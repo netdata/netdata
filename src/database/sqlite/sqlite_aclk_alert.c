@@ -1993,7 +1993,7 @@ int alert_queue_unittest(void)
         sql_health_alarm_log_save(h, expired);
         sql_health_alarm_log_save(h, current);
         h->health_log.health_log_retention_s = 3600;
-        sql_health_alarm_log_cleanup(h);
+        (void)sql_health_alarm_log_cleanup(h, now_monotonic_sec());
         int remaining = 0;
         sqlite3_stmt *cnt = NULL;
         if (PREPARE_STATEMENT(
