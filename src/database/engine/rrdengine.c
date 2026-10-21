@@ -30,6 +30,7 @@ static const struct {
     [RRDENG_OPCODE_SHUTDOWN_EVLOOP]     = { "dbengine shutdown", NULL },
     [RRDENG_OPCODE_MRG_LOAD]            = { "mrg tier load",     "mrg tier load cb" },
     [RRDENG_OPCODE_CLEANUP]             = { "cleanup",           "cleanup cb" },
+    [RRDENG_OPCODE_JOURNAL_FILTER]      = { "journal filter",    "journal filter cb" },
 };
 
 struct rrdeng_cmd {
@@ -64,6 +65,7 @@ struct rrdeng_main {
 
     size_t flushes_running;
     size_t cleanup_running;
+    size_t journal_filter_running;
 
     // pool threads that may wait for an EXTENT_WRITE - owned by the event loop thread
     // see extent_waiters_max() for why they are bounded
@@ -117,6 +119,7 @@ struct rrdeng_main {
         .retention_timer = {},
         .flushes_running = 0,
         .cleanup_running = 0,
+        .journal_filter_running = 0,
         .extent_waiters = {
                 .running = 0,
                 .deferred = NULL,
@@ -2399,6 +2402,29 @@ static void after_cleanup(struct rrdengine_instance *ctx __maybe_unused, void *d
     rrdeng_main.cleanup_running--;
 }
 
+static void after_journal_filter(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t* req __maybe_unused, int status __maybe_unused) {
+    rrdeng_main.journal_filter_running--;
+}
+
+// Give existing tier-0 journals their time filters, one journal at a time, for up to a second per run.
+// New journals get theirs when they are indexed (journalfile_migrate_to_v2_callback).
+static void *journal_filter_tp_worker(struct rrdengine_instance *ctx __maybe_unused, void *data, struct completion *completion __maybe_unused, uv_work_t *uv_work_req __maybe_unused) {
+    njtf_test_knob_refresh();
+
+    struct rrdengine_instance *ctx0 = multidb_ctx[0];
+    if(!dbengine_journal_time_filters || !ctx0 || !ctx_is_available_for_queries(ctx0))
+        return data;
+
+    worker_is_busy(UV_EVENT_DBENGINE_JOURNAL_FILTER);
+
+    usec_t until_ut = now_monotonic_usec() + USEC_PER_SEC;
+    while(njtf_backfill_one(ctx0) && ctx_is_available_for_queries(ctx0) && now_monotonic_usec() < until_ut)
+        ;
+
+    worker_is_idle();
+    return data;
+}
+
 static void *cleanup_tp_worker(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t *uv_work_req __maybe_unused) {
     worker_is_busy(UV_EVENT_DBENGINE_BUFFERS_CLEANUP);
 
@@ -2515,6 +2541,10 @@ static void timer_per_sec_cb(uv_timer_t *handle __maybe_unused)
 
     rrdeng_enq_cmd(NULL, RRDENG_OPCODE_FLUSH_MAIN, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
     rrdeng_enq_cmd(NULL, RRDENG_OPCODE_CLEANUP, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
+
+    static size_t journal_filter_ticks = 0;
+    if(++journal_filter_ticks % 5 == 0 && dbengine_journal_time_filters)
+        rrdeng_enq_cmd(NULL, RRDENG_OPCODE_JOURNAL_FILTER, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
 
     worker_is_idle();
 }
@@ -2822,6 +2852,14 @@ void dbengine_event_loop(void* arg) {
                     if(!rrdeng_main.cleanup_running) {
                         rrdeng_main.cleanup_running++;
                         work_dispatch(NULL, NULL, NULL, opcode, cleanup_tp_worker, after_cleanup);
+                    }
+                    break;
+                }
+
+                case RRDENG_OPCODE_JOURNAL_FILTER: {
+                    if(!rrdeng_main.journal_filter_running) {
+                        rrdeng_main.journal_filter_running++;
+                        work_dispatch(NULL, NULL, NULL, opcode, journal_filter_tp_worker, after_journal_filter);
                     }
                     break;
                 }
