@@ -105,8 +105,13 @@ done:
  *
 */
 
-int calculate_delay(RRDCALC_STATUS old_status, RRDCALC_STATUS new_status)
+int calculate_delay(RRDCALC_STATUS old_status, RRDCALC_STATUS new_status, uint32_t flags)
 {
+    // a child that disconnected usually comes back (restart, update): give it the long delay, so that a
+    // reconnect overwrites the queued REMOVED and the cloud does not see the alert removed and raised again
+    if (new_status == RRDCALC_STATUS_REMOVED && (flags & HEALTH_ENTRY_FLAG_CHILD_DISCONNECTED))
+        return ALERT_TRANSITION_DELAY_LONG;
+
     int delay = ALERT_TRANSITION_DELAY_NONE;
     switch(old_status) {
         case RRDCALC_STATUS_REMOVED:
@@ -197,6 +202,7 @@ static void insert_alert_queue(
     nd_uuid_t *transition_id,
     RRDCALC_STATUS old_status,
     RRDCALC_STATUS new_status,
+    uint32_t flags,
     time_t trigger_time)
 {
     // check before preparing: an early return after PREPARE_STATEMENT would leak the statement
@@ -220,7 +226,7 @@ static void insert_alert_queue(
 
     int rc;
 
-    time_t submit_delay = nd_time_t_add_saturating(trigger_time, calculate_delay(old_status, new_status));
+    time_t submit_delay = nd_time_t_add_saturating(trigger_time, calculate_delay(old_status, new_status, flags));
 
     int param = 0;
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, &host->host_id.uuid, sizeof(host->host_id.uuid), SQLITE_STATIC));
@@ -416,6 +422,7 @@ static void sql_health_alarm_log_insert(RRDHOST *host, ALARM_ENTRY *ae)
                 &ae->transition_id,
                 ae->old_status,
                 ae->new_status,
+                ae->flags,
                 ae->when);
         }
     } else
@@ -609,6 +616,7 @@ static void sql_inject_removed_status(
             &transition_id,
             old_status,
             RRDCALC_STATUS_REMOVED,
+            0,
             now);
     }
 
