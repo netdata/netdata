@@ -814,7 +814,6 @@ static void stop_apps_workers(struct functions_evloop_globals *wg) {
 
 int main(int argc, char **argv) {
     nd_log_initialize_for_external_plugins("apps.plugin");
-    netdata_threads_init_for_external_plugins(0);
 
     pagesize = (size_t)sysconf(_SC_PAGESIZE);
 
