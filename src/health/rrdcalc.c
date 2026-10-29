@@ -782,18 +782,21 @@ bool rrdcalc_add_from_prototype(RRDHOST *host, RRDSET *st, RRD_ALERT_PROTOTYPE *
     if(!locked)
         dictionary_write_lock(dict);
 
-    // a child that went offline while the health thread was looking up the id has had its alerts deleted
-    // already (rrdcalc_child_disconnected() takes this lock after clearing the online flag): do not add one back.
+    // Prototype matching, or the id lookup above, may have started before a disconnect that has deleted the alerts
+    // of the host already (rrdcalc_host_disconnected() takes this lock): do not add one back.
     // Only the atomic flag: the full eligibility check takes the receiver lock, which can wait on network I/O.
-    // This pass may already have consumed the pending flags that cleanup raised for the reconnect: raise them
+    // A health pass may already have consumed the pending flags that cleanup raised for the reconnect: raise them
     // again (chart first, host last, as cleanup does), or a child that re-sends identical charts gets no alerts.
-    if(is_health_thread && !rrdhost_flag_check(host, RRDHOST_FLAG_COLLECTOR_ONLINE)) {
+    if(!host->health.enabled || !rrdhost_flag_check(host, RRDHOST_FLAG_COLLECTOR_ONLINE)) {
         dictionary_write_unlock(dict);
-        rrdset_flag_set(st, RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION);
-        rrdhost_flag_set(host, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
+        if(is_health_thread) {
+            rrdset_flag_set(st, RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION);
+            rrdhost_flag_set(host, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
+        }
         return false;
     }
 
+    __atomic_store_n(&host->health.alert_status_snapshot.valid, 0, __ATOMIC_RELEASE);
     dictionary_set_advanced(dict, key, (ssize_t)key_len, NULL, sizeof(RRDCALC), &tmp);
     dictionary_write_unlock(dict);
 
@@ -811,6 +814,7 @@ static void rrdcalc_unlink_and_delete_flagged(
     if(unlikely(!dict))
         return;
 
+    __atomic_store_n(&host->health.alert_status_snapshot.valid, 0, __ATOMIC_RELEASE);
     // alerts are linked and unlinked only under this write lock: it serializes with rrdcalc_add_from_prototype()
     // and keeps out the health thread, which reads rc->rrdset under the read lock. The lock is recursive:
     // chart and host cleanup already hold it; reentrant prototype walkers acquire it here.
@@ -882,13 +886,17 @@ void rrdcalc_delete_all(RRDHOST *host) {
     rrdcalc_delete_all_flagged(host, 0);
 }
 
-void rrdcalc_child_disconnected(RRDHOST *host) {
-    // the REMOVED transitions are flagged: a child that only restarts comes back within minutes, so they reach
-    // the cloud after ALERT_TRANSITION_DELAY_LONG instead of the delay of an alert that is really gone
-    rrdcalc_delete_all_flagged(host, HEALTH_ENTRY_FLAG_CHILD_DISCONNECTED);
+void rrdcalc_host_disconnected(RRDHOST *host, RRDCALC_DISCONNECT_REASON reason) {
+    dictionary_write_lock(host->rrdcalc_root_index);
+    host->health.enabled = false;
+    __atomic_store_n(&host->health.alert_status_snapshot.valid, 0, __ATOMIC_RELEASE);
+
+    // Only streamed children receive the reconnect grace period. Vnodes use ordinary removal timing.
+    rrdcalc_delete_all_flagged(host, reason == RRDCALC_DISCONNECT_CHILD ? HEALTH_ENTRY_FLAG_CHILD_DISCONNECTED : 0);
+    dictionary_write_unlock(host->rrdcalc_root_index);
 
     // We just deleted every alert of this host, so we must also ask health to re-create them when
-    // the child comes back. We cannot rely on chart re-registration to do it: rrdset_conflict_callback()
+    // collection resumes. We cannot rely on chart re-registration to do it: rrdset_conflict_callback()
     // only raises these flags when a chart definition actually changed, and a reconnecting child
     // normally re-sends identical definitions. RRDHOST_FLAG_INITIALIZED_HEALTH is never cleared, so
     // health_initialize_rrdhost() will not re-apply the prototypes either.
@@ -896,11 +904,9 @@ void rrdcalc_child_disconnected(RRDHOST *host) {
     // This is the initialization flag rather than the label-recheck one on purpose: the alert lists
     // are now empty, so the incremental apply path is correct and cheaper than detach-and-reattach.
     //
-    // The flags stay pending, inert, for as long as the child is away: our caller clears
-    // RRDHOST_FLAG_COLLECTOR_ONLINE before calling us, so rrdhost_should_run_health() is already
-    // false by the time we raise them and nothing consumes them (health.enabled = false, set later
-    // in the same caller, only reinforces this). They are consumed on the first health pass after
-    // the host is online again, whichever path brings it back.
+    // Health admission is now disabled, and the caller excludes new collection until we return.
+    // Do not hold the alert lock while walking the chart index: chart destruction takes these in
+    // the opposite order. Pending-flag consumers recheck health admission under the alert lock.
     RRDSET *st;
     rrdset_foreach_read(st, host) {
         rrdset_flag_set(st, RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION);
