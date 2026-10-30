@@ -755,6 +755,11 @@ static bool rebuild_host_alert_version_table(RRDHOST *host)
     bool rebuilt = false;
     int param = 0;
 
+    // A snapshot can stay held for a whole grace period and this is retried every sync tick: skip the
+    // preparation while it is held. The check is repeated under the DB mutex before the rebuild.
+    if (alert_snapshot_held(host))
+        return false;
+
     if (!PREPARE_STATEMENT(db_meta, SQL_DELETE_HOST_ALERT_VERSION_TABLE, &res_delete))
         return false;
 
@@ -887,9 +892,14 @@ void alert_queue_next_due_lower(RRDHOST *host, time_t when)
 // it runs, so the queue itself is read. A failed read answers false, so a snapshot is never held by it.
 static bool alert_queue_has_rows_not_due(RRDHOST *host, time_t now)
 {
+    static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (!PREPARE_STATEMENT(db_meta, SQL_ALERT_PENDING_QUEUE_NOT_DUE, &res))
+    if (is_health_thread) {
+        if (!compiled_res && !PREPARE_COMPILED_STATEMENT(db_meta, SQL_ALERT_PENDING_QUEUE_NOT_DUE, &compiled_res))
+            return false;
+        res = compiled_res;
+    } else if (!PREPARE_STATEMENT(db_meta, SQL_ALERT_PENDING_QUEUE_NOT_DUE, &res))
         return false;
 
     bool not_due = false;
@@ -902,7 +912,10 @@ static bool alert_queue_has_rows_not_due(RRDHOST *host, time_t now)
 
 done:
     REPORT_BIND_FAIL(res, param);
-    SQLITE_FINALIZE(res);
+    if (is_health_thread)
+        SQLITE_RESET(res);
+    else
+        SQLITE_FINALIZE(res);
     return not_due;
 }
 
