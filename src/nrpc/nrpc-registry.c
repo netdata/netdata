@@ -532,8 +532,13 @@ bool nrpc_cmd_is_dyncfg_tree(const char *cmd) {
 }
 
 static inline NRPC_METHOD_FLAGS nrpc_method_flags_for(const char *name, const char *tags) {
-    if(nrpc_method_name_is_dyncfg(name))
+    if(nrpc_method_name_is_dyncfg(name)) {
+        // per-entry methods are named "config <id>"; only the bare "config" serves the listing
+        if(strcmp(name, PLUGINSD_FUNCTION_CONFIG) == 0)
+            return NRPC_METHOD_FLAG_DYNCFG | NRPC_METHOD_FLAG_DYNCFG_LISTING;
+
         return NRPC_METHOD_FLAG_DYNCFG;
+    }
 
     return nrpc_method_is_restricted(name, tags) ? NRPC_METHOD_FLAG_RESTRICTED : NRPC_METHOD_FLAG_NONE;
 }

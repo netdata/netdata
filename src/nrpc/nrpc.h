@@ -194,6 +194,7 @@ typedef enum __attribute__((packed)) {
     NRPC_METHOD_FLAG_NONE = 0,
     NRPC_METHOD_FLAG_DYNCFG = (1 << 0),
     NRPC_METHOD_FLAG_RESTRICTED = (1 << 1), // this method is restricted (hidden from users)
+    NRPC_METHOD_FLAG_DYNCFG_LISTING = (1 << 2), // the bare dyncfg `config` method, the one that serves `config tree`
 
     // the enum is packed to one byte - keep the flags within 8 bits
 } NRPC_METHOD_FLAGS;

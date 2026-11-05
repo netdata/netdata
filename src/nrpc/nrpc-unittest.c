@@ -86,6 +86,28 @@ static bool nrpc_ut_owner_wants_del(NRPC_OWNER id) {
     return probe->wants_del;
 }
 
+static int nrpc_ut_check_authorize(NRPC_OWNER owner, size_t i, const char *cmd, HTTP_ACCESS user_access, int expect_code) {
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    NRPC_METHOD_ACQUIRED *item = NULL;
+
+    int code = nrpc_method_authorize(owner, wb, cmd, user_access, false, &item);
+
+    int errors = 0;
+    bool expect_item = (expect_code == HTTP_RESP_OK);
+    if(code != expect_code || (item != NULL) != expect_item || (!expect_item && buffer_strlen(wb) == 0)) {
+        fprintf(stderr, "  FAILED case %zu ('%s', access 0x%x): got code %d (item %s, body %zu bytes), expected %d\n",
+                i, cmd, (unsigned)user_access, code, item ? "set" : "NULL", buffer_strlen(wb), expect_code);
+        errors++;
+    }
+    else
+        fprintf(stderr, "  OK case %zu: '%s' (access 0x%x) -> %d\n", i, cmd, (unsigned)user_access, code);
+
+    if(item)
+        nrpc_method_acquired_release(item);
+
+    return errors;
+}
+
 // Listing the dyncfg tree requires a signed-in member of the agent's space,
 // enforced in authorize, not in the tree handler. The `config` method here
 // belongs to a fake owner and is advertised ANONYMOUS_DATA, exactly as a
@@ -152,27 +174,30 @@ static int nrpc_dyncfg_tree_access_unittest(void) {
         { "config",                   HTTP_ACCESS_ANONYMOUS_DATA,                             HTTP_RESP_OK },
     };
 
-    for(size_t i = 0; i < _countof(cases); i++) {
-        CLEAN_BUFFER *wb = buffer_create(0, NULL);
-        NRPC_METHOD_ACQUIRED *item = NULL;
+    size_t i;
+    for(i = 0; i < _countof(cases); i++)
+        errors += nrpc_ut_check_authorize(synth, i, cases[i].cmd, cases[i].user_access, cases[i].expect_code);
 
-        int code = nrpc_method_authorize(synth, wb, cases[i].cmd, cases[i].user_access, false, &item);
+    // An entry whose id is "tree" registers its own "config tree" method, and
+    // the registry resolves "config tree get" to it (longest name wins). That
+    // call is a per-entry action, checked against the entry's own access, so
+    // the listing rule MUST NOT apply: it applies only to the bare "config".
+    nrpc_method_register(&(struct nrpc_method_desc) {
+        .owner = synth,
+        .name = PLUGINSD_FUNCTION_CONFIG " tree",
+        .help = "Dynamic configuration",
+        .tags = "config",
+        .timeout_s = 120,
+        .priority = 1000,
+        .version = 1,
+        .access = HTTP_ACCESS_ANONYMOUS_DATA,
+        .sync = true,
+        .source = NRPC_SOURCE_STREAM,
+        .handler = nrpc_unittest_noop_cb,
+    });
 
-        bool expect_item = (cases[i].expect_code == HTTP_RESP_OK);
-        if(code != cases[i].expect_code || (item != NULL) != expect_item ||
-           (!expect_item && buffer_strlen(wb) == 0)) {
-            fprintf(stderr, "  FAILED case %zu ('%s', access 0x%x): got code %d (item %s, body %zu bytes), expected %d\n",
-                    i, cases[i].cmd, (unsigned)cases[i].user_access, code,
-                    item ? "set" : "NULL", buffer_strlen(wb), cases[i].expect_code);
-            errors++;
-        }
-        else
-            fprintf(stderr, "  OK case %zu: '%s' (access 0x%x) -> %d\n",
-                    i, cases[i].cmd, (unsigned)cases[i].user_access, code);
-
-        if(item)
-            nrpc_method_acquired_release(item);
-    }
+    errors += nrpc_ut_check_authorize(synth, i++, "config tree get", HTTP_ACCESS_ANONYMOUS_DATA, HTTP_RESP_OK);
+    errors += nrpc_ut_check_authorize(synth, i++, "config tree", HTTP_ACCESS_ANONYMOUS_DATA, HTTP_RESP_OK);
 
     nrpc_registry_destroy(synth);
 

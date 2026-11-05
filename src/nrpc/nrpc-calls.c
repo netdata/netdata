@@ -554,7 +554,9 @@ static int nrpc_method_authorize_acquire(NRPC_OWNER owner, BUFFER *result_wb, co
     // access. The rule is applied here because every route reaches the tree
     // through this check, including a parent forwarding to a child that
     // advertised `config` without it.
-    if((method->options & NRPC_METHOD_FLAG_DYNCFG) && nrpc_cmd_is_dyncfg_tree(sanitized_cmd))
+    // Only the bare `config` method serves the listing: an entry whose id is
+    // "tree" has its own "config tree" method, and its actions are per entry.
+    if((method->options & NRPC_METHOD_FLAG_DYNCFG_LISTING) && nrpc_cmd_is_dyncfg_tree(sanitized_cmd))
         required |= HTTP_ACCESS_SIGNED_ID | HTTP_ACCESS_SAME_SPACE;
 
     if(!http_access_user_has_enough_access_level_for_endpoint(user_access, required)) {

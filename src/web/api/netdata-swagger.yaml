@@ -772,7 +772,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/config_default_response'
         "412":
-          description: Precondition failed. The caller is not signed in to Netdata Cloud; listing (`tree`) and the configuration entries require it.
+          description: Precondition failed. The caller is not signed in to Netdata Cloud; listing (`tree`) requires it, as does any configuration entry whose own permissions require sign-in.
           content:
             application/json:
               schema:
@@ -5141,7 +5141,7 @@ paths:
             Forbidden. The caller is signed in to another Netdata Cloud space, or lacks the permission this action needs.
         "412":
           description: |
-            Precondition failed. The caller is not signed in to Netdata Cloud; listing (`tree`) and the configuration entries require it.
+            Precondition failed. The caller is not signed in to Netdata Cloud; listing (`tree`) requires it, as does any configuration entry whose own permissions require sign-in.
         "404":
           description: |
             Configuration component not found. The specified `id` does not exist.
