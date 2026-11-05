@@ -297,6 +297,9 @@ bool nrpc_method_name_is_dyncfg(const char *name);
 // true if a caller's command resolves to a dynamic-configuration method
 bool nrpc_cmd_is_dyncfg(const char *cmd);
 
+// true if cmd is the dyncfg tree listing ("config tree ..."), split as the tree handler splits it
+bool nrpc_cmd_is_dyncfg_tree(const char *cmd);
+
 // Call specification: the caller's input to one method invocation. Stack-
 // filled by the caller; the in-flight call record copies what it keeps, so
 // pointers into dying scopes are safe. Every field's zero keeps the meaning a
