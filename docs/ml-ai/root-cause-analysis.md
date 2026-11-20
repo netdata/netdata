@@ -129,6 +129,8 @@ The MCP server of every Agent and Parent gives AI assistants three tools that qu
 | `find_correlated_metrics` | The metrics that changed the most in a window against a baseline. By default the baseline is the period just before the window, 4 times its length. |
 | `find_unstable_metrics` | The metrics with the highest variability in a window. |
 
+The Netdata Cloud MCP server gives assistants the anomaly ranking across your whole infrastructure, with the tools `get_anomalous_nodes` and `get_anomalous_contexts`.
+
 See [Netdata MCP](/docs/netdata-ai/mcp/README.md).
 
 ### From any chart

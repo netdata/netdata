@@ -232,6 +232,7 @@ For what Ask AI costs, see [Cost](/docs/ml-ai/root-cause-analysis.md#cost).
 
 ## How to read the results
 
+- **Start at the top.** The root cause is usually among the top 30 to 50 ranked metrics.
 - **Rankings are leads.** A metric at the top may be the cause or an effect of the cause. Confirm in the data before you act.
 - **Timing labels describe order.** They do not prove that one node caused the problem of another.
 - **A stopped service shows gaps, not anomalies.** A process that crashed sends no data. Look for the gap in its metrics and for the anomalies of what depends on it.
