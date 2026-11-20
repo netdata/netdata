@@ -73,11 +73,10 @@ Context:
 
 Automate recurring investigations (weekly health, monthly optimization, SLO conformance) from the `Insights` tab. See `Scheduled Investigations` for examples and setup.
 
-## Availability and credits
+## Availability and cost
 
 - Generally available in Netdata Cloud (Business and Free Trial)
-- Eligible Spaces receive 10 free AI runs per month; additional usage via AI Credits
-- Track usage in `Settings → Usage & Billing → AI Credits`
+- AI Investigations are bought per investigation or as an annual bundle. See the [pricing page](https://www.netdata.cloud/pricing/)
 
 ## Related
 

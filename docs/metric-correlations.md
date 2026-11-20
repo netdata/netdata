@@ -19,7 +19,7 @@ When viewing the [Metrics tab or a single-node dashboard](/docs/dashboards-and-c
 
 1. Click **Metric Correlations**.
 2. Highlight a selection of metrics on a single chart. **The selected timeframe must be at least 15 seconds**.
-3. The menu displays details about your selected area and reference baseline. Metric Correlations compares your highlighted window to a reference baseline, which is four times its length and precedes it immediately.
+3. The menu displays details about your selected area and reference baseline. Metric Correlations compares your highlighted window to a reference baseline that precedes it immediately. The baseline is four times the length of the window for windows shorter than one hour, two times for windows from one hour to less than six hours, and equal to the window for longer windows.
 4. Click **Find Correlations**.
 
 :::note
@@ -38,6 +38,8 @@ This button is only active if you've selected a valid timeframe.
 If you have [annotated](/docs/dashboards-and-charts/chart-annotations.md) the moment you care about, hover the annotation and click **Run metrics correlation**. This runs Metric Correlations on a five-minute window centered on the annotation, with no manual highlighting.
 
 :::
+
+Metric Correlations is one of the ways to reach Netdata's scoring engine. For the whole method, from the anomaly verdict of every sample to the analysis by Netdata AI, see [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md).
 
 ## Integration with Anomaly Detection
 
