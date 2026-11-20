@@ -47,7 +47,7 @@ The order tells you where to look first. It is not a probability that an inciden
 
 Netdata refines the first ten findings with narrower queries, to get a more precise timing. The window of a finding stays as it was first found, so your selection does not move while the refinement runs. If a window is already highlighted, Netdata skips this refinement.
 
-Click **More · next 10 timeframes** to add the next ten findings. This does not query the infrastructure again.
+Click **More · next 10 timeframes** to add the next ten findings. Netdata does not scan the infrastructure again. It refines these ten with narrower queries, the same way as the first ten.
 
 When no finding qualifies, the list says: "No exceptional events detected in available samples. Missing data is not treated as zero; this is not a health verdict."
 
@@ -111,7 +111,7 @@ The two lists show what was affected in the selected timeframe and set the scope
 | Column | Meaning |
 |:-------|:--------|
 | **Peak** | The highest number of concurrently anomalous metrics of the node in the selected timeframe. |
-| **Avg** | The average of the same peaks across the timeframe. It is not the average per-second anomaly count. |
+| **Avg** | The average of the anomaly counts across the selected timeframe, where each point of the chart holds the highest count of its interval. It is not the average per-second anomaly count. |
 | **Findings** | In how many findings of the visible range the node takes part. |
 
 ### Affected Areas
@@ -184,7 +184,7 @@ Every successful Anomaly Analysis or Find Changes opens a **Suspects** tab with 
 
 - **Title.** The method (Anomaly rate, KS2 or Volume), the analyzed timeframe and the number of nodes.
 - **Facts.** The number of results, nodes and contexts of the analysis.
-- **Ranking.** The strongest scores come first. The tab states it itself: "Ranked leads, not a diagnosis. An unusual metric may be a cause or an effect."
+- **Ranking.** The tab states it itself: "Strongest raw scores first. Ranked leads, not a diagnosis. An unusual metric may be a cause or an effect."
 - **Views.** **Global ranking** lists all metrics in one order. **Group by area** groups them by area.
 - **Each suspect** is a chart of one metric over the analyzed timeframe, with its node, area, context, dimension and score.
 - **Limited to 1,000** appears when the result reached the limit. Narrow the nodes or the areas to go deeper.
