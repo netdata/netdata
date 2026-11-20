@@ -61,7 +61,7 @@ Context:
 ## Availability and credits
 
 - Available to Business and Free Trial plans
-- Each run consumes 1 AI credit (10 free per month on eligible plans)
+- AI Investigations are bought per investigation or as an annual bundle. See the [pricing page](https://www.netdata.cloud/pricing/)
 
 ## Related documentation
 

@@ -2,7 +2,7 @@
 
 ## Overview
 
-When an alert fires, you can use AI to generate a detailed troubleshooting report that analyzes whether the alert requires immediate action or is just noise. The AI examines your alert's history, correlates it with thousands of other metrics across your stack, and provides actionable insights—all within minutes.
+When an alert fires, you can use AI to generate a detailed troubleshooting report that analyzes whether the alert requires immediate action or is just noise. The report is an AI Investigation. Its agents start from the alert, read its history and the metric it watches, ask the scoring engine what was anomalous around the alert when that helps, and read metrics, processes, logs and alert history. You get the report within minutes.
 
 ![Ask AI from Alerts](https://raw.githubusercontent.com/netdata/docs-images/refs/heads/master/netdata-cloud/netdata-ai/alert-troubleshoot-1.png)
 
@@ -15,11 +15,13 @@ When an alert fires, you can use AI to generate a detailed troubleshooting repor
 
 ### How It Works
 
-The AI troubleshooting engine performs three key analyses when you trigger an investigation:
+**Ask AI** on an alert starts an AI Investigation. A group of AI agents, each with its own specialty, works on it under a manager agent:
 
-1. **Alert Analysis** - Examines the alert's history and underlying metric behavior to determine if it's a transient false positive or legitimate issue
-2. **Correlation Discovery** - Scans thousands of metrics and log patterns across your stack to identify what else was behaving abnormally at the same time
+1. **Alert Analysis** - The agents start from the alert. They read the alert, its transitions over the previous 12 hours and the metric it watches, to determine if it's a transient false positive or legitimate issue
+2. **Evidence Around the Alert** - When it helps, the agents ask the scoring engine which metrics were anomalous around the alert. For an alert that explains itself, such as a full disk, they do not need to. They also read metrics, processes, logs and the alert history
 3. **Root Cause Hypothesis** - Provides a summary of findings and suggests likely root causes, pointing you to the most relevant metrics or dimensions
+
+For the method behind this, see [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md).
 
 ### Starting an Alert Investigation
 
@@ -49,7 +51,7 @@ Click the **"Ask AI"** button next to any active or recent alert.
 
 #### From Alert Notifications
 
-When you receive an alert email, click the **"Troubleshoot with AI"** link to automatically start the investigation.
+When you receive an alert email, click the **"Troubleshoot with AI"** link to start the investigation.
 
 <!--
 
@@ -70,8 +72,7 @@ Reports typically generate in 1-2 minutes. Once complete:
 ### Access and Availability
 
 - Generally available in Netdata Cloud (Business and Free Trial)
-- Eligible Spaces receive 10 free AI runs per month; additional usage via AI Credits
+- Alert troubleshooting is an AI Investigation. AI Investigations are bought per investigation or as an annual bundle
+- AI conversations are included in the Business plan for every user, subject to fair use
 
-:::note
-Track AI credit usage from `Settings → Usage & Billing → AI Credits`.
-:::
+See the [pricing page](https://www.netdata.cloud/pricing/).

@@ -34,6 +34,7 @@ Ask open‑ended questions ("what changed here?", "why did X regress?") and get 
 
 ### 4) Troubleshooting
 
+- [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md) – how Netdata finds the root cause and the blast radius of an incident, starting from the evidence
 - [Alert Troubleshooting](/docs/troubleshooting/troubleshoot.md) – one‑click analysis for any alert with a root‑cause hypothesis and supporting signals
 - [Anomaly Advisor](/docs/ml-ai/anomaly-advisor.md) – interactive exploration of how anomalies propagate across systems
 - [Metric Correlations](/docs/metric-correlations.md) – focus on the most relevant charts for any time window
