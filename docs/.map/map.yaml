@@ -1100,6 +1100,17 @@ sidebar:
           edit_url: https://github.com/netdata/netdata/edit/master/docs/netdata-ai/troubleshooting/index.md
         items:
           - meta:
+              label: Root Cause Analysis
+              edit_url: https://github.com/netdata/netdata/edit/master/docs/ml-ai/root-cause-analysis.md
+              description: How Netdata finds the root cause and the blast radius of an incident, starting from the evidence. Machine learning scores every metric, the scoring engine ranks what was anomalous and what changed, and Netdata AI analyzes the ranked evidence.
+              keywords:
+                - root cause analysis
+                - blast radius
+                - dependencies
+                - cascade
+                - anomaly detection
+                - AI
+          - meta:
               label: Alert Troubleshooting
               edit_url: https://github.com/netdata/netdata/edit/master/docs/troubleshooting/troubleshoot.md
               description: Use Netdata AI to investigate alerts, correlate abnormal metrics and logs, assess urgency, and develop a root-cause hypothesis.
