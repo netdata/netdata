@@ -59,16 +59,12 @@ Alerts Automation is available directly within the alert configuration workflow 
 
 Click **"New Alert"** from the Alerts tab to access the AI-powered alert creation workflow.
 
-## AI credits consumption
+## Cost
 
-Usage is based on AI credits. You get 10 monthly complimentary credits with a paid plan, and you can top up credits based on your needs. You also get 10 free credits on the free trial.
-
-- **Alert creation**: 0.2 credits per run (create up to 5 alerts per AI credit)
-- **Alert suggestion**: 0.2 credits per run (up to 5 suggestions per AI credit)
-- **Alert explanation**: Free to use
+For how Netdata AI features are charged, see the [pricing page](https://www.netdata.cloud/pricing/).
 
 :::info
-Track your AI credit usage from `Settings → Usage & Billing → AI Credits`.
+Track your usage from `Settings → Usage & Billing`.
 :::
 
 ## Availability

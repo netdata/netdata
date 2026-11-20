@@ -58,13 +58,9 @@ Click the **"Conversations"** button above the space selectors in Netdata Cloud.
 
 Conversations are also where Netdata AI learns. Tell it what only your team knows — *"remember that this alert is expected on the batch nodes"*, *"db-3 is the replica, not the primary"* — and it keeps that for every future conversation, investigation, and report in your Space. See [Infrastructure Knowledge](/docs/netdata-ai/infrastructure-knowledge.md).
 
-## AI credits consumption
+## Cost
 
-Usage is based on AI credits (10 monthly complimentary credits on Business plans, plus the ability to top up as needed).
-
-The conversations window displays a live measure of credits consumed by the current conversation:
-- Short conversations use a small fraction of a single credit
-- Long, involved conversations may consume more than 1 credit
+AI conversations are included in the Business plan for every user, subject to fair use. See the [pricing page](https://www.netdata.cloud/pricing/).
 
 ## Availability
 

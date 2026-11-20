@@ -58,7 +58,7 @@ Context:
 - Goal: save $2–3K/month without reliability impact
 ```
 
-## Availability and credits
+## Availability and cost
 
 - Available to Business and Free Trial plans
 - AI Investigations are bought per investigation or as an annual bundle. See the [pricing page](https://www.netdata.cloud/pricing/)

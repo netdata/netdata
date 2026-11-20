@@ -46,7 +46,7 @@ Generate a 7‑day summary Monday morning to reconstruct what happened while the
 ## Availability and usage
 
 - Available in Netdata Cloud for Business and Free Trial
-- Each generated report consumes 1 AI credit (10 free per month on eligible plans)
+- Each generated report counts as one AI Investigation. AI Investigations are bought per investigation or as an annual bundle. See the [pricing page](https://www.netdata.cloud/pricing/)
 - Data privacy: metrics are summarized into structured context; your data is not used to train foundation models
 
 ## See also

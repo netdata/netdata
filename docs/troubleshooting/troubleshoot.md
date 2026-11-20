@@ -76,3 +76,7 @@ Reports typically generate in 1-2 minutes. Once complete:
 - AI conversations are included in the Business plan for every user, subject to fair use
 
 See the [pricing page](https://www.netdata.cloud/pricing/).
+
+:::note
+Track usage from `Settings → Usage & Billing`.
+:::

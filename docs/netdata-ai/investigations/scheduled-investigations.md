@@ -42,10 +42,10 @@ breaches, contributing factors, and remediation recommendations.
 ## Manage schedules
 
 - Edit, pause, or delete schedules from the Insights tab
-- Scheduled runs consume AI credits when they execute
+- Each scheduled run counts as one AI Investigation when it executes
 
-## Availability and credits
+## Availability and cost
 
 - Available on Business and Free Trial plans
-- 10 free AI runs/month on eligible Spaces; additional usage via AI Credits
+- AI Investigations are bought per investigation or as an annual bundle. See the [pricing page](https://www.netdata.cloud/pricing/)
 
