@@ -57,10 +57,11 @@ Connect AI clients to Netdata’s MCP server to bring live observability into na
 
 [Infrastructure Knowledge](/docs/netdata-ai/infrastructure-knowledge.md) is what Netdata AI knows about *your* environment that telemetry cannot show: service tiers, ownership, known behaviours, SLOs. Write it down in a shared document, or simply tell Netdata AI in a conversation and let it remember — every conversation, investigation, and report uses it.
 
-## Usage and credits
+## Usage and cost
 
-- Eligible Spaces receive 10 free AI credits; each Insights report, investigation, or alert troubleshooting run consumes 1 AI credit.
-- Additional usage is available via AI Credits. Track usage from Settings → Usage & Billing → AI Credits.
+- AI conversations are included in the Business plan for every user, subject to fair use.
+- Each Insights report, investigation, scheduled report, or alert troubleshooting run is an AI Investigation. AI Investigations are bought per investigation or as an annual bundle.
+- See the [pricing page](https://www.netdata.cloud/pricing/). Track usage from Settings → Usage & Billing.
 
 ## Note
 

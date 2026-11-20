@@ -49,6 +49,6 @@ An SRE investigating cluster slowness sees synthesized findings about container 
 ## Availability and usage
 
 - Available on Business and Free Trial plans
-- Each report consumes 1 AI credit (10 free per month on eligible plans)
+- Each report counts as one AI Investigation. AI Investigations are bought per investigation or as an annual bundle. See the [pricing page](https://www.netdata.cloud/pricing/)
 - Results are saved in Insights and downloadable as PDFs
 

@@ -41,12 +41,12 @@ At the scheduled time, Netdata AI runs the report and delivers it to your email 
 ## Managing schedules
 
 - View, pause, or edit schedules from the Insights tab
-- Scheduled runs consume AI credits when they execute
+- Each scheduled run counts as one AI Investigation when it executes
 
 ## Availability and usage
 
 - Available to Business and Free Trial plans
-- Each scheduled run consumes 1 AI credit (10 free/month on eligible plans)
+- AI Investigations are bought per investigation or as an annual bundle. See the [pricing page](https://www.netdata.cloud/pricing/)
 
 ## Tips
 

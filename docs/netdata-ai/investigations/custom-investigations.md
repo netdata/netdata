@@ -77,6 +77,7 @@ Automate recurring investigations (weekly health, monthly optimization, SLO conf
 
 - Generally available in Netdata Cloud (Business and Free Trial)
 - AI Investigations are bought per investigation or as an annual bundle. See the [pricing page](https://www.netdata.cloud/pricing/)
+- Track usage in `Settings → Usage & Billing`
 
 ## Related
 
