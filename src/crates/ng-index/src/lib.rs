@@ -4,15 +4,16 @@
 //! in production, `ng-ingest` standalone — in the frame format owned by `ng-flatten`.
 //! This crate decodes it, feeds the typed, array-collapsed entries into an
 //! [`sfst::RowIndex`], and writes a standard SFST file: logs via [`index_logs_dir`],
-//! traces via [`index_traces_file`]. Consumers: `otel-ledger` and `sfsq`.
+//! traces via [`index_traces_file`], profiles via [`index_profiles_file`].
+//! Consumers: `otel-ledger` and `sfsq`.
 
 use std::path::{Path, PathBuf};
 
 mod indexing;
 mod perf;
 pub use indexing::{
-    SfstStats, index_logs_dir, index_logs_file, index_logs_range, index_traces_file,
-    index_traces_range, to_sfst_tree,
+    SfstStats, index_logs_dir, index_logs_file, index_logs_range, index_profiles_file,
+    index_profiles_range, index_traces_file, index_traces_range, to_sfst_tree,
 };
 pub use perf::{Metrics, Rss, read_rss};
 

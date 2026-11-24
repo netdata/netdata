@@ -22,11 +22,12 @@ use serde::Serialize;
 use crate::{
     ALL_COLUMNS, BitmapValue, CHUNK_DROPPED_ATTRS, CHUNK_DURATION, CHUNK_EVENTS, CHUNK_FLAGS,
     CHUNK_LINKS, CHUNK_META, CHUNK_OBSERVED_TS, CHUNK_PARENT_SPAN_IDS, CHUNK_PRIMARY,
-    CHUNK_SPAN_IDS, CHUNK_SUMMARY, CHUNK_TIMS, CHUNK_TRACE_BLOOM, CHUNK_TRACE_IDS,
-    CHUNK_TRACE_INDEX, CHUNK_TRACE_ROLLUP, CHUNK_TRACE_ROLLUP_STATS, ColumnSpec, ColumnsTable,
-    DroppedAttributeCounts, Durations, Error, Flags, HighField, MAGIC, MAX_STREAM_BATCHES,
-    Metadata, ObservedTimestamps, ParentSpanIds, SpanIds, StreamBatch, Summary, TraceIdIndex,
-    TraceIds, VERSION, ZSTD_LEVEL_DEFAULT, ZSTD_LEVEL_FST, high_field_id, mid_field_id,
+    CHUNK_SPAN_IDS, CHUNK_STACK_DICTIONARY, CHUNK_STACK_IDS, CHUNK_SUMMARY, CHUNK_TIMS,
+    CHUNK_TRACE_BLOOM, CHUNK_TRACE_IDS, CHUNK_TRACE_INDEX, CHUNK_TRACE_ROLLUP,
+    CHUNK_TRACE_ROLLUP_STATS, CHUNK_VALUES, ColumnSpec, ColumnsTable, DroppedAttributeCounts,
+    Durations, Error, Flags, HighField, MAGIC, MAX_STREAM_BATCHES, Metadata, ObservedTimestamps,
+    ParentSpanIds, SpanIds, StackDictionary, StackIds, StreamBatch, Summary, TraceIdIndex,
+    TraceIds, VERSION, Values, ZSTD_LEVEL_DEFAULT, ZSTD_LEVEL_FST, high_field_id, mid_field_id,
     stream_batch_id,
 };
 
@@ -71,6 +72,10 @@ pub struct ColumnsPresent {
     pub parent_span_id: bool,
     /// Span `duration` (traces signal) — see [`Durations`].
     pub duration: bool,
+    /// Profile sample `value` (profiles signal) — see [`Values`].
+    pub value: bool,
+    /// Profile sample `stack_id` (profiles signal) — see [`StackIds`].
+    pub stack_id: bool,
 }
 
 impl ColumnsPresent {
@@ -88,6 +93,8 @@ impl ColumnsPresent {
             4 => self.dropped_attributes_count,
             5 => self.parent_span_id,
             6 => self.duration,
+            7 => self.value,
+            8 => self.stack_id,
             _ => false,
         }
     }
@@ -137,6 +144,10 @@ pub struct ChunkCounts {
     /// (`TRSS`), right after the rollup it is index-parallel to; requires
     /// `trace_rollup`.
     pub trace_rollup_stats: bool,
+    /// Whether the file carries the optional per-file stack dictionary
+    /// (`PDIC`), after the trace chunks. Resolves the `PSTK` column's ids,
+    /// so a file that sets this must also carry the stack_id column.
+    pub stack_dictionary: bool,
     /// Mid-cardinality per-field FST chunks (`MF{i}`).
     pub mid_fields: u16,
     /// High-cardinality per-field sorted-list chunks (`HF{i}`).
@@ -165,6 +176,7 @@ enum Stage {
     LinkIndex,
     TraceRollup,
     TraceRollupStats,
+    StackDictionary,
     Secondary,
 }
 
@@ -182,6 +194,7 @@ impl Stage {
             Stage::LinkIndex => "the declared span link structure chunk",
             Stage::TraceRollup => "the declared trace rollup chunk",
             Stage::TraceRollupStats => "the declared trace rollup stats chunk",
+            Stage::StackDictionary => "the declared stack dictionary chunk",
             Stage::Secondary => "a mid-field, high-field, or stream-batch chunk",
         }
     }
@@ -191,8 +204,8 @@ impl Stage {
 ///
 /// The writer enforces the format's canonical chunk order — SUMR →
 /// META → TIMS → PRIM, then the declared optional cold-region sections
-/// (per-row columns, `TIDX`/`TBLM`, `EVNB`/`LNKB`, `TRSU`), then
-/// mid-card fields → high-card fields → stream batches — by accepting
+/// (per-row columns, `TIDX`/`TBLM`, `EVNB`/`LNKB`, `TRSU`/`TRSS`, `PDIC`),
+/// then mid-card fields → high-card fields → stream batches — by accepting
 /// chunks only through typed methods called in that order; a call out
 /// of order, beyond a declared count, or before the previous section is
 /// complete returns [`Error::WriterMisuse`], and
@@ -213,9 +226,9 @@ pub struct ChunkWriter<W: Write + Seek> {
     stage: Stage,
     /// Bitmask of per-row columns already written (one bit per column ordinal),
     /// used to reject duplicates and to detect when the column phase is complete.
-    /// A `u8` caps the format at 8 per-row columns (7 used today, ordinals 0–6);
-    /// a ninth needs a wider mask here.
-    cols_written: u8,
+    /// A `u16` caps the format at 16 per-row columns (9 used today, ordinals
+    /// 0–8); a seventeenth needs a wider mask here.
+    cols_written: u16,
     mids: u16,
     highs: u16,
     batches: u8,
@@ -261,8 +274,15 @@ impl<W: Write + Seek> ChunkWriter<W> {
                 "trace rollup stats declared without the trace rollup they extend".into(),
             ));
         }
+        // The dictionary resolves the stack_id column's ids, so it is
+        // meaningless without it.
+        if counts.stack_dictionary && !counts.columns.stack_id {
+            return Err(Error::WriterMisuse(
+                "stack dictionary declared without the stack_id column it resolves".into(),
+            ));
+        }
         // TOC size: the 4 prefix chunks, one chunk per declared optional
-        // (per-row columns, TIDX/TBLM, EVNB/LNKB, TRSU/TRSS), and the
+        // (per-row columns, TIDX/TBLM, EVNB/LNKB, TRSU/TRSS, PDIC), and the
         // mid/high-field and stream-batch chunks.
         let num_chunks = 4u32
             + counts.columns.count()
@@ -272,6 +292,7 @@ impl<W: Write + Seek> ChunkWriter<W> {
             + u32::from(counts.link_index)
             + u32::from(counts.trace_rollup)
             + u32::from(counts.trace_rollup_stats)
+            + u32::from(counts.stack_dictionary)
             + u32::from(counts.mid_fields)
             + u32::from(counts.high_fields)
             + u32::from(counts.stream_batches);
@@ -396,10 +417,20 @@ impl<W: Write + Seek> ChunkWriter<W> {
     }
 
     /// The stage after the span link structure: the trace rollup if
-    /// declared, otherwise the secondary sections.
+    /// declared, otherwise whatever follows it and its stats.
     fn after_link_index(&self) -> Stage {
         if self.counts.trace_rollup {
             Stage::TraceRollup
+        } else {
+            self.after_trace_rollup()
+        }
+    }
+
+    /// The stage after the trace rollup and its stats: the stack dictionary
+    /// if declared, otherwise the secondary sections.
+    fn after_trace_rollup(&self) -> Stage {
+        if self.counts.stack_dictionary {
+            Stage::StackDictionary
         } else {
             Stage::Secondary
         }
@@ -450,7 +481,7 @@ impl<W: Write + Seek> ChunkWriter<W> {
                 "per-row column chunk not declared in ChunkCounts.columns".into(),
             ));
         }
-        let bit = 1u8 << ordinal;
+        let bit = 1u16 << ordinal;
         if self.cols_written & bit != 0 {
             return Err(Error::WriterMisuse("per-row column written twice".into()));
         }
@@ -520,6 +551,18 @@ impl<W: Write + Seek> ChunkWriter<W> {
     pub fn durations(&mut self, durations: &Durations) -> Result<(), Error> {
         let packed = pack(&durations.0, ZSTD_LEVEL_DEFAULT)?;
         self.write_column(6, self.counts.columns.duration, CHUNK_DURATION, &packed)
+    }
+
+    /// Write the per-row profile sample-value column (`PVAL`).
+    pub fn values(&mut self, values: &Values) -> Result<(), Error> {
+        let packed = pack(&values.0, ZSTD_LEVEL_DEFAULT)?;
+        self.write_column(7, self.counts.columns.value, CHUNK_VALUES, &packed)
+    }
+
+    /// Write the per-row profile stack-ids column (`PSTK`).
+    pub fn stack_ids(&mut self, stack_ids: &StackIds) -> Result<(), Error> {
+        let packed = pack(stack_ids, ZSTD_LEVEL_DEFAULT)?;
+        self.write_column(8, self.counts.columns.stack_id, CHUNK_STACK_IDS, &packed)
     }
 
     /// Write the optional `trace_id` index chunk (`TIDX`, declared via
@@ -598,7 +641,7 @@ impl<W: Write + Seek> ChunkWriter<W> {
         self.stage = if self.counts.trace_rollup_stats {
             Stage::TraceRollupStats
         } else {
-            Stage::Secondary
+            self.after_trace_rollup()
         };
         Ok(())
     }
@@ -614,6 +657,21 @@ impl<W: Write + Seek> ChunkWriter<W> {
         }
         let packed = pack(stats, ZSTD_LEVEL_DEFAULT)?;
         self.inner.write_chunk(CHUNK_TRACE_ROLLUP_STATS, &packed)?;
+        self.stage = self.after_trace_rollup();
+        Ok(())
+    }
+
+    /// Write the optional per-file stack dictionary chunk (`PDIC`, declared
+    /// via [`ChunkCounts::stack_dictionary`]), after the trace chunks.
+    pub fn stack_dictionary(&mut self, dictionary: &StackDictionary) -> Result<(), Error> {
+        if self.stage != Stage::StackDictionary {
+            return Err(Error::WriterMisuse(format!(
+                "stack dictionary chunk out of order: the writer expects {} next",
+                self.stage.expects(),
+            )));
+        }
+        let packed = pack(dictionary, ZSTD_LEVEL_DEFAULT)?;
+        self.inner.write_chunk(CHUNK_STACK_DICTIONARY, &packed)?;
         self.stage = Stage::Secondary;
         Ok(())
     }

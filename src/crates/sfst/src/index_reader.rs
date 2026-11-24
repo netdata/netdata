@@ -528,6 +528,27 @@ impl<'a> IndexReader<'a> {
         self.sfst.durations()
     }
 
+    /// The per-row sample-value column (`PVAL`, profiles signal).
+    pub fn values(&self) -> Result<crate::Values, crate::Error> {
+        self.sfst.values()
+    }
+
+    /// The per-row stack-ids column (`PSTK`, profiles signal).
+    pub fn stack_ids(&self) -> Result<crate::StackIds, crate::Error> {
+        self.sfst.stack_ids()
+    }
+
+    /// Whether the file carries the optional per-file stack dictionary (`PDIC`).
+    pub fn has_stack_dictionary(&self) -> bool {
+        self.sfst.has_stack_dictionary()
+    }
+
+    /// Decode and validate the per-file stack dictionary (`PDIC`). Gate on
+    /// [`has_stack_dictionary`](Self::has_stack_dictionary).
+    pub fn stack_dictionary(&self) -> Result<crate::StackDictionary, crate::Error> {
+        self.sfst.stack_dictionary()
+    }
+
     /// Whether the file carries the optional per-file trace rollup (`TRSU`).
     pub fn has_trace_rollup(&self) -> bool {
         self.sfst.has_trace_rollup()
