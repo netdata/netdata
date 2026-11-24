@@ -230,6 +230,8 @@ USAGE: ${PROGRAM} [options]
   --disable-plugin-scripts   Explicitly disable the scripts.d plugin.
   --enable-plugin-dem        Enable the DEM plugin. Default: enabled on Linux.
   --disable-plugin-dem       Explicitly disable the DEM plugin.
+  --enable-plugin-ebpf-profiler  Enable whole-host profiling with eBPF. Default: disabled.
+  --disable-plugin-ebpf-profiler Explicitly disable the eBPF profiling plugin.
   --enable-plugin-statsd     Enable the experimental Go StatsD plugin. Default: disabled.
   --disable-plugin-statsd    Explicitly disable the Go StatsD plugin.
   --enable-plugin-ha         Enable the experimental high availability coordinator plugin. Default: disabled.
@@ -289,6 +291,7 @@ ENABLE_STATSD=0
 ENABLE_HA=0
 ENABLE_WMI=0
 [ "$(uname -s)" = "Linux" ] && ENABLE_WMI=1
+ENABLE_EBPF_PROFILER=0
 ENABLE_IPMI=0
 [ "$(uname -s)" = "Linux" ] && ENABLE_IPMI=1
 ENABLE_DEM=0
@@ -331,6 +334,7 @@ while [ -n "${1}" ]; do
       ENABLE_STATSD=0
       ENABLE_HA=0
       ENABLE_WMI=0
+      ENABLE_EBPF_PROFILER=0
       ENABLE_IPMI=0
       ENABLE_DEM=0
       ;;
@@ -355,6 +359,8 @@ while [ -n "${1}" ]; do
     "--disable-plugin-scripts") ENABLE_SCRIPTS=0 ;;
     "--enable-plugin-dem") ENABLE_DEM=1 ;;
     "--disable-plugin-dem") ENABLE_DEM=0 ;;
+    "--enable-plugin-ebpf-profiler") ENABLE_EBPF_PROFILER=1 ;;
+    "--disable-plugin-ebpf-profiler") ENABLE_EBPF_PROFILER=0 ;;
     "--enable-plugin-statsd") ENABLE_STATSD=1 ;;
     "--disable-plugin-statsd") ENABLE_STATSD=0 ;;
     "--enable-plugin-ha") ENABLE_HA=1 ;;
@@ -623,7 +629,7 @@ trap build_error EXIT
 # -----------------------------------------------------------------------------
 # If we’re building any Go-based component, ensure a working Go toolchain exists.
 NEED_GO_TOOLCHAIN=0
-if [ "${ENABLE_GO}" -eq 1 ] || [ "${ENABLE_IBM}" -eq 1 ] || [ "${ENABLE_SCRIPTS}" -eq 1 ] || [ "${ENABLE_STATSD}" -eq 1 ] || [ "${ENABLE_HA}" -eq 1 ] || [ "${ENABLE_WMI}" -eq 1 ] || [ "${ENABLE_IPMI}" -eq 1 ] || [ "${ENABLE_DEM}" -eq 1 ] || [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
+if [ "${ENABLE_GO}" -eq 1 ] || [ "${ENABLE_IBM}" -eq 1 ] || [ "${ENABLE_SCRIPTS}" -eq 1 ] || [ "${ENABLE_STATSD}" -eq 1 ] || [ "${ENABLE_HA}" -eq 1 ] || [ "${ENABLE_WMI}" -eq 1 ] || [ "${ENABLE_IPMI}" -eq 1 ] || [ "${ENABLE_DEM}" -eq 1 ] || [ "${ENABLE_EBPF_DEV}" -eq 1 ] || [ "${ENABLE_EBPF_PROFILER}" -eq 1 ]; then
   NEED_GO_TOOLCHAIN=1
 fi
 
@@ -1137,6 +1143,11 @@ if [ "$(id -u)" -eq 0 ]; then
     fi
   fi
 
+  if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-profiler.plugin" ]; then
+    run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-profiler.plugin"
+    run chmod 4750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-profiler.plugin"
+  fi
+
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/cgroup-network" ]; then
     run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/cgroup-network"
     run chmod 4750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/cgroup-network"
@@ -1274,6 +1285,17 @@ if grep -q docker /proc/1/cgroup > /dev/null 2>&1; then
   echo >&2
 else
   install_netdata_service || run_failed "Cannot install netdata init service."
+fi
+
+# ebpf-profiler.plugin reads kernel symbol addresses, which needs CAP_SYSLOG;
+# netdata.service does not grant it. Add it with a drop-in only when the plugin
+# is installed. The uninstaller removes the drop-in.
+if [ "$(id -u)" -eq 0 ] && [ -d /run/systemd/system ] &&
+  [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-profiler.plugin" ]; then
+  run mkdir -p /etc/systemd/system/netdata.service.d
+  run install -m 0644 "${NETDATA_SOURCE_DIR}/src/collectors/ebpf.plugin/ebpfprofiler.plugin/systemd-ebpf-profiler.conf" \
+    /etc/systemd/system/netdata.service.d/ebpf-profiler.conf
+  run systemctl daemon-reload
 fi
 
 # -----------------------------------------------------------------------------

@@ -867,6 +867,8 @@ if issystemd; then
     done
   done
 
+  # The CAP_SYSLOG drop-in that the source installer adds with ebpf-profiler.plugin.
+  rm_file /etc/systemd/system/netdata.service.d/ebpf-profiler.conf
   rm_file /usr/lib/systemd/journald@netdata.conf.d/netdata.conf
   rm_file /lib/systemd/journald@netdata.conf.d/netdata.conf
   rm_dir /usr/lib/systemd/journald@netdata.conf.d/

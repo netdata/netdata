@@ -408,6 +408,7 @@ prepare_cmake_options() {
   enable_feature PLUGIN_STATSD "${ENABLE_STATSD:-0}"
   enable_feature PLUGIN_HA "${ENABLE_HA:-0}"
   enable_feature PLUGIN_WMI "${ENABLE_WMI:-${IS_LINUX}}"
+  enable_feature PLUGIN_EBPF_PROFILER "${ENABLE_EBPF_PROFILER:-0}"
   enable_feature PLUGIN_IPMI "${ENABLE_IPMI:-${IS_LINUX}}"
   enable_feature PLUGIN_DEM "${ENABLE_DEM:-${IS_LINUX}}"
 
