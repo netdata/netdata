@@ -25,6 +25,7 @@ use std::fmt;
 pub enum Signal {
     Logs,
     Traces,
+    Profiles,
 }
 
 impl Signal {
@@ -35,6 +36,7 @@ impl Signal {
         match self {
             Signal::Logs => 0,
             Signal::Traces => 1,
+            Signal::Profiles => 2,
         }
     }
 
@@ -45,6 +47,7 @@ impl Signal {
         match self {
             Signal::Logs => "logs",
             Signal::Traces => "traces",
+            Signal::Profiles => "profiles",
         }
     }
 
@@ -77,6 +80,7 @@ impl TryFrom<u16> for Signal {
         match pipeline_id {
             0 => Ok(Signal::Logs),
             1 => Ok(Signal::Traces),
+            2 => Ok(Signal::Profiles),
             other => Err(UnknownPipelineId(other)),
         }
     }
@@ -115,7 +119,7 @@ mod tests {
     /// `try_from` arm would silently mis-route production telemetry otherwise.
     #[test]
     fn pipeline_id_round_trips_through_try_from() {
-        for signal in [Signal::Logs, Signal::Traces] {
+        for signal in [Signal::Logs, Signal::Traces, Signal::Profiles] {
             assert_eq!(Signal::try_from(signal.pipeline_id()), Ok(signal));
         }
     }
@@ -127,22 +131,23 @@ mod tests {
     fn pipeline_ids_are_the_stable_wire_values() {
         assert_eq!(Signal::Logs.pipeline_id(), 0);
         assert_eq!(Signal::Traces.pipeline_id(), 1);
+        assert_eq!(Signal::Profiles.pipeline_id(), 2);
     }
 
     #[test]
     fn unknown_pipeline_id_is_rejected() {
-        // 0 and 1 are the only known ids today; everything else must be an error
-        // (a logged drop at the boundary, never a panic or a mis-route).
-        assert_eq!(Signal::try_from(2), Err(UnknownPipelineId(2)));
+        // 0, 1 and 2 are the only known ids today; everything else must be an
+        // error (a logged drop at the boundary, never a panic or a mis-route).
+        assert_eq!(Signal::try_from(3), Err(UnknownPipelineId(3)));
         assert_eq!(Signal::try_from(u16::MAX), Err(UnknownPipelineId(u16::MAX)));
-        assert_eq!(UnknownPipelineId(2).to_string(), "unknown pipeline_id 2");
+        assert_eq!(UnknownPipelineId(3).to_string(), "unknown pipeline_id 3");
     }
 
     /// `SignalSpec` is the opaque pair handed to the substrate; it must carry the
     /// same axis/segment the `Signal` exposes directly.
     #[test]
     fn spec_matches_signal() {
-        for signal in [Signal::Logs, Signal::Traces] {
+        for signal in [Signal::Logs, Signal::Traces, Signal::Profiles] {
             let spec = signal.spec();
             assert_eq!(spec.pipeline_id(), signal.pipeline_id());
             assert_eq!(spec.segment(), signal.segment());

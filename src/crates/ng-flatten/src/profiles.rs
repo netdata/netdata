@@ -334,7 +334,10 @@ fn flatten_sample(
     let value = if sample.values.is_empty() {
         i64::try_from(sample.timestamps_unix_nano.len()).unwrap_or(i64::MAX)
     } else {
-        sample.values.iter().fold(0i64, |acc, &v| acc.saturating_add(v))
+        sample
+            .values
+            .iter()
+            .fold(0i64, |acc, &v| acc.saturating_add(v))
     };
     if value == 0 {
         return None;
@@ -428,8 +431,10 @@ pub fn flatten_profile_request(
                     wire.string(sample_type.map_or(0, |t| t.unit_strindex)),
                     &mut profile_entries,
                 );
-                flattener
-                    .flatten_attributes(wire.attributes(&profile.attribute_indices), &mut profile_entries);
+                flattener.flatten_attributes(
+                    wire.attributes(&profile.attribute_indices),
+                    &mut profile_entries,
+                );
                 let ctx = SampleContext {
                     wire: &wire,
                     profile,
@@ -781,7 +786,10 @@ mod tests {
                     Value::Str("checkout".to_string())
                 ),
                 ("scope.name".to_string(), Value::Str("test".to_string())),
-                ("profile.type".to_string(), Value::Str("samples".to_string())),
+                (
+                    "profile.type".to_string(),
+                    Value::Str("samples".to_string())
+                ),
                 ("profile.unit".to_string(), Value::Str("count".to_string())),
                 (
                     "attributes.thread.name".to_string(),
@@ -792,7 +800,12 @@ mod tests {
         let native = |name: &str| (name.to_string(), "native".to_string());
         assert_eq!(
             stack_names(&flat.stacks, row.stack_id),
-            vec![native("app+0x1f"), native("inlined"), native("work"), native("main")]
+            vec![
+                native("app+0x1f"),
+                native("inlined"),
+                native("work"),
+                native("main")
+            ]
         );
     }
 
@@ -833,7 +846,12 @@ mod tests {
         for (name, rejected) in cases {
             let (flat, norm, _) = flatten_profile_request(request(vec![rejected]), T0, bounds);
             assert_eq!(
-                (norm.records, norm.rejected, norm.ts_range, flat.resources.len()),
+                (
+                    norm.records,
+                    norm.rejected,
+                    norm.ts_range,
+                    flat.resources.len()
+                ),
                 (0, 1, None, 0),
                 "{name}"
             );
@@ -897,7 +915,10 @@ mod tests {
 
     #[test]
     fn frame_round_trips_through_the_codec() {
-        let req = request(vec![sample(vec![T0], vec![]), sample(vec![T0 + 5], vec![9])]);
+        let req = request(vec![
+            sample(vec![T0], vec![]),
+            sample(vec![T0 + 5], vec![9]),
+        ]);
         let prepared = prepare_profile_frame(req.clone(), T0, None).unwrap();
         assert_eq!((prepared.records, prepared.rejected), (2, 0));
         assert_eq!(prepared.ts_range, Some((T0, T0 + 5)));

@@ -1,6 +1,6 @@
 //! OTel ingestor worker: the production OTLP receiver of the otel-plugin
 //! pipeline. It serves the three OpenTelemetry Collector services —
-//! metrics, logs, traces — on TWO transports with one shared set of
+//! metrics, logs, traces, profiles — on TWO transports with one shared set of
 //! ingestion cores, and splits them by signal:
 //!
 //! - **Logs + traces** — each export request is normalized, flattened, and
@@ -17,14 +17,14 @@
 //!
 //! # Modules
 //!
-//! - Services: `logs_service` and `trace_service` (WAL writers),
+//! - Services: `logs_service`, `trace_service` and `profiles_service` (WAL writers),
 //!   `metrics_service` (chart emission); `tenant_writers` (the WAL writers
 //!   of one signal, one per tenant: the wait for durable frames and the
 //!   lifecycle events to the ledger, shared by logs and traces); `tenant`
 //!   (tenant extraction from the `X-Scope-OrgID` header). Each service
 //!   exposes a transport-agnostic core that the gRPC wrappers and the
 //!   OTLP/HTTP front end both call.
-//! - Transports: `http_service` (OTLP/HTTP, `POST /v1/{logs,traces,metrics}`
+//! - Transports: `http_service` (OTLP/HTTP, `POST /v1/{logs,traces,profiles,metrics}`
 //!   with protobuf + JSON codecs on `receivers.otlp.protocols.http`) and
 //!   `otlp_json` (its OTLP/JSON decoding over the `opentelemetry-proto`
 //!   derives); gRPC serving (`receivers.otlp.protocols.grpc`) is `bind_grpc`
@@ -48,6 +48,7 @@ use ferryboat::{Connection, Endpoint};
 use netdata_plugin_protocol::Chunker;
 use opentelemetry_proto::tonic::collector::logs::v1::logs_service_server::LogsServiceServer;
 use opentelemetry_proto::tonic::collector::metrics::v1::metrics_service_server::MetricsServiceServer;
+use opentelemetry_proto::tonic::collector::profiles::v1development::profiles_service_server::ProfilesServiceServer;
 use opentelemetry_proto::tonic::collector::trace::v1::trace_service_server::TraceServiceServer;
 use otel_bridge::config::{AuthConfig, LifecycleConfig, PluginConfig, ProtocolConfig};
 use otel_bridge::driver::{CallDriver, CallResponse, oversized_result};
@@ -72,6 +73,7 @@ mod observer;
 mod otel;
 mod otlp_json;
 mod output;
+mod profiles_service;
 mod tenant;
 mod tenant_writers;
 mod trace_service;
@@ -79,6 +81,7 @@ mod trace_service;
 use chart_config::ChartConfigManager;
 use logs_service::NetdataLogsService;
 use metrics_service::{ChartManager, NetdataMetricsService};
+use profiles_service::NetdataProfilesService;
 use trace_service::NetdataTracesService;
 
 /// The largest export request that the plugin accepts, in bytes, after
@@ -280,6 +283,7 @@ async fn run_ingestor(
     let clock = Arc::new(std::sync::Mutex::new(file_registry::MonotonicClock::new()));
     let logs_lifecycle = config.lifecycle_for(Signal::Logs);
     let traces_lifecycle = config.lifecycle_for(Signal::Traces);
+    let profiles_lifecycle = config.lifecycle_for(Signal::Profiles);
     // The supervisor always resolves the identity before configuring a worker;
     // its absence here is a supervisor bug, not a runtime condition.
     let instance_identity = config
@@ -295,6 +299,17 @@ async fn run_ingestor(
     );
     logs_service.set_derived_metrics(Arc::clone(&derived_metrics));
     let logs_service = Arc::new(logs_service);
+
+    let mut profiles_service = create_profiles_service(
+        &profiles_lifecycle,
+        &config.auth,
+        Arc::clone(&ledger_sender),
+        Arc::clone(&seq_allocator),
+        Arc::clone(&clock),
+        instance_identity,
+    );
+    profiles_service.set_derived_metrics(Arc::clone(&derived_metrics));
+    let profiles_service = Arc::new(profiles_service);
 
     let mut traces_service = create_traces_service(
         &traces_lifecycle,
@@ -336,6 +351,12 @@ async fn run_ingestor(
         traces_service.ingest_future_skew(),
         traces_service.ingest_max_age(),
     );
+    warn_signal_config(
+        "profiles",
+        profiles_service.default_max_file_duration(),
+        profiles_lifecycle.ingest.future_skew,
+        profiles_lifecycle.ingest.max_age,
+    );
 
     // Idle-rotation sweeps: a periodic task per signal closes WAL streams that
     // have passed their duration threshold with no new frames, so quiet streams
@@ -349,6 +370,9 @@ async fn run_ingestor(
     let traces_sweep_handle = spawn_sweep("traces", Arc::clone(&traces_service), |s| {
         s.sweep_expired_rotations()
     });
+    let profiles_sweep_handle = spawn_sweep("profiles", Arc::clone(&profiles_service), |s| {
+        s.sweep_expired_rotations()
+    });
 
     let grpc_server = match grpc_incoming {
         Some(incoming) => Some(grpc_server(
@@ -357,6 +381,7 @@ async fn run_ingestor(
             &metrics_service,
             &logs_service,
             &traces_service,
+            &profiles_service,
             stop.clone(),
         )?),
         None => None,
@@ -369,6 +394,7 @@ async fn run_ingestor(
         let router = http_service::router(http_service::HttpState {
             logs: Arc::clone(&logs_service),
             traces: Arc::clone(&traces_service),
+            profiles: Arc::clone(&profiles_service),
             metrics: Arc::clone(&metrics_service),
             auth: config.auth.clone(),
         });
@@ -480,6 +506,7 @@ async fn run_ingestor(
     tick_handle.abort();
     logs_sweep_handle.abort();
     traces_sweep_handle.abort();
+    profiles_sweep_handle.abort();
 
     // The stop work, all of it inside one budget (`otel_bridge::shutdown`).
     //
@@ -564,10 +591,17 @@ fn create_shared_writer_state(
         &traces_lc.index.dir,
         &traces_lc.catalog.dir,
     )?;
+    let profiles_lc = config.lifecycle_for(Signal::Profiles);
+    let profiles_scan = scan_seq_dirs(
+        &profiles_lc.wal.dir,
+        &profiles_lc.index.dir,
+        &profiles_lc.catalog.dir,
+    )?;
     let highwater = wal::read_seq_highwater(&highwater_path);
     let seed = logs_scan
         .max()
         .max(traces_scan.max())
+        .max(profiles_scan.max())
         .max(highwater.unwrap_or(0));
 
     let seq_allocator = Arc::new(
@@ -588,9 +622,12 @@ fn create_shared_writer_state(
         traces_wal = traces_scan.wal_max,
         traces_sfst = traces_scan.sfst_max,
         traces_catalog = traces_scan.catalog_max,
+        profiles_wal = profiles_scan.wal_max,
+        profiles_sfst = profiles_scan.sfst_max,
+        profiles_catalog = profiles_scan.catalog_max,
         highwater,
         seed,
-        "ingestion enabled (multi-tenant WAL); seq allocator + ledger sender shared across logs + traces"
+        "ingestion enabled (multi-tenant WAL); seq allocator + ledger sender shared across logs + traces + profiles"
     );
 
     Ok((ledger_sender, seq_allocator))
@@ -643,6 +680,31 @@ fn create_traces_service(
     )
 }
 
+/// The profiles ingestion service, built from the derived profiles lifecycle
+/// (`{base_dir}/profiles/wal`) the same way as [`create_traces_service`].
+fn create_profiles_service(
+    lifecycle: &LifecycleConfig,
+    auth: &AuthConfig,
+    ledger_sender: Arc<ledger_sender::LedgerSender>,
+    seq_allocator: Arc<wal::SeqAllocator>,
+    clock: Arc<std::sync::Mutex<file_registry::MonotonicClock>>,
+    instance_identity: file_registry::Identity,
+) -> NetdataProfilesService {
+    tracing::info!(
+        wal_dir = %lifecycle.wal.dir.display(),
+        "profiles ingestion enabled"
+    );
+    NetdataProfilesService::new(
+        ledger_sender,
+        lifecycle.wal.clone(),
+        lifecycle.ingest.clone(),
+        seq_allocator,
+        clock,
+        auth.clone(),
+        instance_identity,
+    )
+}
+
 /// Bind the OTLP/gRPC listener, or return `None` when it is disabled.
 /// tonic's `serve(addr)` would bind lazily, only when the server future is
 /// polled, so the socket is bound here to fail fast (see `run_ingestor`).
@@ -666,14 +728,15 @@ fn bind_grpc(listener: &ProtocolConfig) -> Result<Option<TcpIncoming>> {
     Ok(Some(incoming))
 }
 
-/// Build the OTLP/gRPC server (with TLS if configured) for metrics, logs and
-/// traces over the bound `incoming` socket.
+/// Build the OTLP/gRPC server (with TLS if configured) for metrics, logs,
+/// traces and profiles over the bound `incoming` socket.
 fn grpc_server(
     listener: &ProtocolConfig,
     incoming: TcpIncoming,
     metrics_service: &Arc<NetdataMetricsService>,
     logs_service: &Arc<NetdataLogsService>,
     traces_service: &Arc<NetdataTracesService>,
+    profiles_service: &Arc<NetdataProfilesService>,
     stop: CancellationToken,
 ) -> Result<impl std::future::Future<Output = Result<()>> + use<>> {
     let endpoint = listener.endpoint.clone();
@@ -712,11 +775,16 @@ fn grpc_server(
         .accept_compressed(tonic::codec::CompressionEncoding::Gzip)
         .max_decoding_message_size(MAX_REQUEST_BYTES);
 
-    tracing::info!(%endpoint, "OTLP/gRPC server starting (metrics + logs + traces)");
+    let profiles_svc = ProfilesServiceServer::from_arc(Arc::clone(profiles_service))
+        .accept_compressed(tonic::codec::CompressionEncoding::Gzip)
+        .max_decoding_message_size(MAX_REQUEST_BYTES);
+
+    tracing::info!(%endpoint, "OTLP/gRPC server starting (metrics + logs + traces + profiles)");
     let server = server_builder
         .add_service(metrics_svc)
         .add_service(logs_svc)
         .add_service(traces_svc)
+        .add_service(profiles_svc)
         .serve_with_incoming_shutdown(incoming, stop.cancelled_owned());
     Ok(async move {
         server

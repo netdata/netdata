@@ -3,7 +3,7 @@
 //!
 //! Names mirror the YAML keys: the dotted path upper-cased with `.` → `_`
 //! under `NETDATA_OTEL_CFG_` for the global sections (`RECEIVERS_OTLP_PROTOCOLS_`,
-//! `METRICS_`, `BASE_DIR`, `REMOTE_STORAGE_`, `AUTH_`) and `NETDATA_OTEL_CFG_{LOGS|TRACES}_{FIELD}` for per-signal
+//! `METRICS_`, `BASE_DIR`, `REMOTE_STORAGE_`, `AUTH_`) and `NETDATA_OTEL_CFG_{LOGS|TRACES|PROFILES}_{FIELD}` for per-signal
 //! tuning. Values parse like the YAML layer's overrides: integers and byte
 //! sizes (`"2GiB"`) via `FromStr`, durations (`"2 hours"`) via `humantime`.
 //!
@@ -208,6 +208,7 @@ impl ConfigOverride {
         let auth = AuthOverride::from_map(env)?;
         let logs = SignalOverride::from_map(env, "LOGS")?;
         let traces = SignalOverride::from_map(env, "TRACES")?;
+        let profiles = SignalOverride::from_map(env, "PROFILES")?;
         for name in env.unrecognized() {
             tracing::warn!("configuration: environment: {name} is not a known option, ignoring it");
         }
@@ -230,6 +231,11 @@ impl ConfigOverride {
             auth: if auth.has_any() { Some(auth) } else { None },
             logs: if logs.has_any() { Some(logs) } else { None },
             traces: if traces.has_any() { Some(traces) } else { None },
+            profiles: if profiles.has_any() {
+                Some(profiles)
+            } else {
+                None
+            },
         })
     }
 }
@@ -301,7 +307,7 @@ impl AuthOverride {
 
 impl SignalOverride {
     /// Build a per-signal tuning override from `NETDATA_OTEL_CFG_{PREFIX}_*`
-    /// entries in the map (`PREFIX` is `LOGS` or `TRACES`). Dirs and storage
+    /// entries in the map (`PREFIX` is `LOGS`, `TRACES` or `PROFILES`). Dirs and storage
     /// are not per-signal and so have no per-signal env vars. Rotation and
     /// retention are per-tenant maps in YAML; the env vars can only fill the
     /// `default` tenant's entry.

@@ -29,6 +29,7 @@ mod cleaner;
 mod indexer;
 mod ingestor;
 mod pipeline;
+mod profiles_pipeline;
 mod retention;
 mod rpc;
 mod traces_pipeline;
@@ -78,6 +79,7 @@ const UPLOAD_CONCURRENCY: usize = 8;
 struct PerSignal<T> {
     logs: T,
     traces: T,
+    profiles: T,
 }
 
 impl<T> PerSignal<T> {
@@ -85,13 +87,14 @@ impl<T> PerSignal<T> {
         match signal {
             Signal::Logs => &self.logs,
             Signal::Traces => &self.traces,
+            Signal::Profiles => &self.profiles,
         }
     }
 
-    /// Both values, logs first. Used for the per-pipeline declaration scan and the
-    /// function-name dispatch lookup.
+    /// Every value, in signal order (logs first). Used for the per-pipeline
+    /// declaration scan and the function-name dispatch lookup.
     fn iter(&self) -> impl Iterator<Item = &T> {
-        [&self.logs, &self.traces].into_iter()
+        [&self.logs, &self.traces, &self.profiles].into_iter()
     }
 }
 
@@ -192,6 +195,9 @@ impl Ledger {
         // list instead of two explicit args) is deliberately deferred until a
         // third signal exists.
         traces_lifecycle: &LifecycleConfig,
+        // The profiles pipeline's lifecycle config, derived the same way
+        // (`{base}/profiles/...` dirs).
+        profiles_lifecycle: &LifecycleConfig,
         // Process-global remote storage (one backend for every signal). The shell
         // owns it: it builds the storage handle / uploader / read cache from this
         // and decides upload+retention gating from whether that handle exists.
@@ -350,21 +356,43 @@ impl Ledger {
         // independently per handler — a clash there would route to whichever the
         // scan yields first, so fail loudly at startup. Hardcoded by us, so a
         // clash is a programming error.
-        let pipelines = PerSignal { logs, traces };
-        assert!(
-            pipelines.logs.function_name() != pipelines.traces.function_name(),
-            "duplicate pipeline function name {:?}",
-            pipelines.logs.function_name(),
-        );
+        // The profiles pipeline: the same shared cleaner/uploader/storage,
+        // its own `{base}/profiles/...` dirs, profiles indexing
+        // (`ng_index::index_profiles_file`), and the `otel-profiles` Function
+        // handler.
+        let profiles = profiles_pipeline::build_profiles_pipeline(
+            Signal::Profiles,
+            profiles_lifecycle,
+            own_machine,
+            seq_highwater_path,
+            remote_storage_config.startup_op_timeout,
+            &cancel,
+            &mut cleaner,
+            uploader.as_mut(),
+            storage.as_ref(),
+            &indexing_operations,
+            &pipeline_tx,
+        )
+        .await?;
+
+        let pipelines = PerSignal {
+            logs,
+            traces,
+            profiles,
+        };
+        let names: Vec<&str> = pipelines.iter().map(|p| p.function_name()).collect();
+        for (i, name) in names.iter().enumerate() {
+            assert!(
+                !names[..i].contains(name),
+                "duplicate pipeline function name {name:?}",
+            );
+        }
 
         // Signal Ready between pipeline construction and the ingestor accept;
         // see the method docstring for the full ordering rationale. Both
         // Functions are reported: `otel-logs` and `otel-traces`. The supervisor
         // advertises them once the ingestor is bound.
-        let declarations = vec![
-            pipelines.logs.declaration().clone(),
-            pipelines.traces.declaration().clone(),
-        ];
+        let declarations: Vec<_> = pipelines.iter().map(|p| p.declaration().clone()).collect();
         supervisor
             .send(LedgerResponse::Ready { declarations })
             .await
@@ -550,7 +578,7 @@ mod tests {
     use super::*;
 
     /// `PerSignal::iter()` backs the declaration scan and function-name dispatch,
-    /// so pin that it yields every signal (in the fixed logs→traces order) and
+    /// so pin that it yields every signal (in the fixed signal order) and
     /// that `get` addresses the matching slot. Unlike the `get`
     /// match, `iter()`'s hand-written array is not compiler-checked against the
     /// `Signal` variant set, so this test is the guard if a variant is added.
@@ -559,9 +587,11 @@ mod tests {
         let ps = PerSignal {
             logs: 1u8,
             traces: 2u8,
+            profiles: 3u8,
         };
         assert_eq!(*ps.get(Signal::Logs), 1);
         assert_eq!(*ps.get(Signal::Traces), 2);
-        assert_eq!(ps.iter().copied().collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(*ps.get(Signal::Profiles), 3);
+        assert_eq!(ps.iter().copied().collect::<Vec<_>>(), vec![1, 2, 3]);
     }
 }

@@ -315,6 +315,7 @@ impl TenantWriters {
         let wal_label = match self.signal {
             Signal::Logs => "WAL",
             Signal::Traces => "traces WAL",
+            Signal::Profiles => "profiles WAL",
         };
 
         let writers: Vec<Arc<TenantWriter>> = {

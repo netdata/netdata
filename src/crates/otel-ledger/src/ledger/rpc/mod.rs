@@ -18,6 +18,9 @@
 //!   resolution, and the `OtelTracesHandler` glue over the wire-neutral
 //!   [`sfsq::traces`] engine.
 //!
+//! - `profiles` — the `otel-profiles` Function: wire types and the
+//!   `OtelProfilesHandler`.
+//!
 //! The multi-file query engines themselves live in the [`sfsq`] crate;
 //! this layer adapts the netdata function protocol to them. The module
 //! itself holds only glue: the handler re-exports below — each signal's
@@ -29,6 +32,7 @@
 mod dispatch;
 mod grid;
 mod logs;
+mod profiles;
 mod traces;
 
 /// The traces fixtures, for the ledger-level tests that need real WALs.
@@ -36,6 +40,7 @@ mod traces;
 pub(crate) use traces::fixtures as traces_fixtures;
 
 pub(crate) use logs::OtelLogsHandler;
+pub(crate) use profiles::OtelProfilesHandler;
 pub(crate) use traces::OtelTracesHandler;
 
 /// The logs pipeline's GET shim (its `arg_shim`, installed by
@@ -106,6 +111,18 @@ pub(crate) fn patch_traces_args_into_payload(
         return None;
     }
     Some(br#"{"info": {}}"#.to_vec())
+}
+
+/// The profiles pipeline's GET shim, installed by
+/// [`build_profiles_pipeline`](super::profiles_pipeline::build_profiles_pipeline):
+/// the same rule as [`patch_traces_args_into_payload`] — the literal `info`
+/// token synthesizes the strict `{"info": {}}` selector, anything else
+/// synthesizes nothing, and a call that already carries a payload keeps it.
+pub(crate) fn patch_profiles_args_into_payload(
+    args: &[String],
+    payload: Option<&[u8]>,
+) -> Option<Vec<u8>> {
+    patch_traces_args_into_payload(args, payload)
 }
 
 #[cfg(test)]

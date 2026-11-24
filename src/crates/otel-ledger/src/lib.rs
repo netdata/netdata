@@ -85,6 +85,7 @@ pub async fn run_worker(socket_path: &str) -> Result<()> {
         &config.seq_highwater_path(),
         &config.lifecycle_for(Signal::Logs),
         &config.lifecycle_for(Signal::Traces),
+        &config.lifecycle_for(Signal::Profiles),
         &config.remote_storage,
         &config.read_cache_dir(),
         &config.legacy_read_cache_dir(),

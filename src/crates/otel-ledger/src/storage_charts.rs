@@ -33,10 +33,11 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 columns! {
-    /// The signal whose files a value counts. Logs first, then traces.
+    /// The signal whose files a value counts, in signal order.
     enum PerSignal {
         Logs = "logs",
         Traces = "traces",
+        Profiles = "profiles",
     }
 }
 
@@ -96,6 +97,7 @@ pub(crate) struct UploadTotals {
 pub(crate) struct StorageTotals {
     logs: SignalTotals,
     traces: SignalTotals,
+    profiles: SignalTotals,
     uploads_in_progress: AtomicU64,
     uploads_waiting_for_retry: AtomicU64,
     uploads_succeeded: AtomicU64,
@@ -163,6 +165,7 @@ impl StorageTotals {
         match signal {
             Signal::Logs => &self.logs,
             Signal::Traces => &self.traces,
+            Signal::Profiles => &self.profiles,
         }
     }
 }
@@ -257,7 +260,7 @@ impl StorageCharts {
         })
     }
 
-    /// Record the totals of both signals and of the uploads at `now` (Unix
+    /// Record the totals of every signal and of the uploads at `now` (Unix
     /// seconds), then return the chart text of every window that ended by
     /// `now`. The two upload totals are charted as their increase from one
     /// window to the next.
@@ -266,12 +269,17 @@ impl StorageCharts {
         now: u64,
         logs: IndexTotals,
         traces: IndexTotals,
+        profiles: IndexTotals,
         upload_totals: UploadTotals,
     ) -> Vec<Vec<u8>> {
         let mut batch = Batch::new(&self.metric_set);
         let mut entity = batch.entity(Labels::new());
         let mut measurements = entity.record(now);
-        for (signal, totals) in [(PerSignal::Logs, logs), (PerSignal::Traces, traces)] {
+        for (signal, totals) in [
+            (PerSignal::Logs, logs),
+            (PerSignal::Traces, traces),
+            (PerSignal::Profiles, profiles),
+        ] {
             measurements
                 .set_value(self.index_files, signal, totals.files as f64)
                 .set_value(self.index_size, signal, totals.bytes as f64)
@@ -335,6 +343,7 @@ pub(crate) async fn run(
             next_second.as_secs(),
             totals.get(Signal::Logs),
             totals.get(Signal::Traces),
+            totals.get(Signal::Profiles),
             totals.uploads(),
         );
         for payload in chunks {
@@ -371,23 +380,29 @@ mod tests {
             waiting_for_remote: 0,
             tenants: 1,
         };
+        let profiles = IndexTotals {
+            files: 7,
+            bytes: 900,
+            waiting_for_remote: 1,
+            tenants: 2,
+        };
 
-        let mut chunks = charts.emit(100, logs, traces, UploadTotals::default());
-        chunks.extend(charts.emit(101, logs, traces, UploadTotals::default()));
+        let mut chunks = charts.emit(100, logs, traces, profiles, UploadTotals::default());
+        chunks.extend(charts.emit(101, logs, traces, profiles, UploadTotals::default()));
         let out = readable(chunks);
 
         netdata_plugin_protocol::validate_chart_stream(out.as_bytes()).unwrap();
         assert!(out.contains(
-            "BEGIN netdata.otel.index_files 1000000\nSET logs = 12\nSET traces = 4\nEND 101 0 1\n"
+            "BEGIN netdata.otel.index_files 1000000\nSET logs = 12\nSET traces = 4\nSET profiles = 7\nEND 101 0 1\n"
         ));
         assert!(out.contains(
-            "BEGIN netdata.otel.index_size 1000000\nSET logs = 3000\nSET traces = 500\nEND 101 0 1\n"
+            "BEGIN netdata.otel.index_size 1000000\nSET logs = 3000\nSET traces = 500\nSET profiles = 900\nEND 101 0 1\n"
         ));
         assert!(out.contains(
-            "BEGIN netdata.otel.index_files_waiting_for_remote 1000000\nSET logs = 2\nSET traces = 0\nEND 101 0 1\n"
+            "BEGIN netdata.otel.index_files_waiting_for_remote 1000000\nSET logs = 2\nSET traces = 0\nSET profiles = 1\nEND 101 0 1\n"
         ));
         assert!(out.contains(
-            "BEGIN netdata.otel.tenants 1000000\nSET logs = 3\nSET traces = 1\nEND 101 0 1\n"
+            "BEGIN netdata.otel.tenants 1000000\nSET logs = 3\nSET traces = 1\nSET profiles = 2\nEND 101 0 1\n"
         ));
     }
 
@@ -396,8 +411,8 @@ mod tests {
         let mut charts = StorageCharts::new(false).unwrap();
         let none = IndexTotals::default();
 
-        let mut chunks = charts.emit(100, none, none, UploadTotals::default());
-        chunks.extend(charts.emit(101, none, none, UploadTotals::default()));
+        let mut chunks = charts.emit(100, none, none, none, UploadTotals::default());
+        chunks.extend(charts.emit(101, none, none, none, UploadTotals::default()));
         let out = readable(chunks);
 
         assert!(out.contains("CHART netdata.otel.index_files "));
@@ -422,9 +437,9 @@ mod tests {
             failed: 3,
         };
 
-        let mut chunks = charts.emit(100, none, none, earlier);
-        chunks.extend(charts.emit(101, none, none, later));
-        chunks.extend(charts.emit(102, none, none, later));
+        let mut chunks = charts.emit(100, none, none, none, earlier);
+        chunks.extend(charts.emit(101, none, none, none, later));
+        chunks.extend(charts.emit(102, none, none, none, later));
         let out = readable(chunks);
 
         netdata_plugin_protocol::validate_chart_stream(out.as_bytes()).unwrap();

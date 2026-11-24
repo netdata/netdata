@@ -54,11 +54,12 @@ enum WorkerKind {
 }
 
 /// The signal a WAL file of `index` belongs to. It selects the indexing
-/// function: a logs file and a traces file hold different frames.
+/// function: the files of each signal hold different frames.
 #[derive(Clone, Copy, ValueEnum)]
 enum IndexSignal {
     Logs,
     Traces,
+    Profiles,
 }
 
 impl From<IndexSignal> for Signal {
@@ -66,6 +67,7 @@ impl From<IndexSignal> for Signal {
         match signal {
             IndexSignal::Logs => Signal::Logs,
             IndexSignal::Traces => Signal::Traces,
+            IndexSignal::Profiles => Signal::Profiles,
         }
     }
 }
@@ -401,7 +403,7 @@ mod tests {
     // on.
     #[test]
     fn the_ledgers_index_arguments_route_to_index() {
-        for signal in [Signal::Logs, Signal::Traces] {
+        for signal in [Signal::Logs, Signal::Traces, Signal::Profiles] {
             let (wal, sfst) = (PathBuf::from("/x/1.wal"), PathBuf::from("/y/1.sfst"));
             let mut argv = vec!["otel-plugin".into()];
             argv.extend(otel_ledger::index_child::arguments(signal, &wal, &sfst));

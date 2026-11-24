@@ -1,6 +1,6 @@
 //! The OTLP/HTTP receiver: a second listener (config
 //! `receivers.otlp.protocols.http`, stock address `127.0.0.1:4318`, off by
-//! default) that serves `POST /v1/{logs,traces,metrics}` with
+//! default) that serves `POST /v1/{logs,traces,profiles,metrics}` with
 //! collector-parity semantics, so SDKs and exporters defaulting to
 //! `http/protobuf` or `http/json` reach the same ingestion cores as gRPC.
 //!
@@ -62,6 +62,7 @@ use axum::routing::post;
 use file_registry::TenantId;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
+use opentelemetry_proto::tonic::collector::profiles::v1development::ExportProfilesServiceRequest;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use otel_bridge::config::{AuthConfig, ProtocolConfig};
 use prost::Message as _;
@@ -71,6 +72,7 @@ use tonic::{Code, Status};
 use crate::logs_service::NetdataLogsService;
 use crate::metrics_service::NetdataMetricsService;
 use crate::otlp_json::{OtlpJson, OtlpJsonResponse};
+use crate::profiles_service::NetdataProfilesService;
 use crate::tenant::extract_tenant_id_from_headers;
 use crate::trace_service::NetdataTracesService;
 
@@ -88,6 +90,7 @@ const MAX_BODY_BYTES: usize = crate::MAX_REQUEST_BYTES;
 pub(crate) struct HttpState {
     pub(crate) logs: Arc<NetdataLogsService>,
     pub(crate) traces: Arc<NetdataTracesService>,
+    pub(crate) profiles: Arc<NetdataProfilesService>,
     pub(crate) metrics: Arc<NetdataMetricsService>,
     pub(crate) auth: AuthConfig,
 }
@@ -171,6 +174,10 @@ pub(crate) fn router(state: HttpState) -> Router {
         .route(
             "/v1/traces",
             post(export_traces).fallback(method_not_allowed),
+        )
+        .route(
+            "/v1/profiles",
+            post(export_profiles).fallback(method_not_allowed),
         )
         .route(
             "/v1/metrics",
@@ -465,6 +472,22 @@ async fn export_traces(
     .await
 }
 
+async fn export_profiles(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response<Body> {
+    serve_export::<ExportProfilesServiceRequest, _, _, _>(
+        headers,
+        body,
+        move |headers, req| async move {
+            let tenant: TenantId = extract_tenant_id_from_headers(&headers, &state.auth)?;
+            state.profiles.export_profiles(&tenant, req).await
+        },
+    )
+    .await
+}
+
 async fn export_metrics(
     State(state): State<HttpState>,
     headers: HeaderMap,
@@ -734,6 +757,7 @@ mod tests {
     use super::*;
     use crate::ledger_sender::LedgerSender;
     use crate::logs_service::NetdataLogsService;
+    use crate::profiles_service::NetdataProfilesService;
     use crate::trace_service::NetdataTracesService;
 
     /// A request-scoped logs export of `n_records` records, attributed to
@@ -860,6 +884,16 @@ mod tests {
             identity,
         ));
 
+        let profiles = Arc::new(NetdataProfilesService::new(
+            Arc::clone(&sender),
+            wal_config(&tmp.path().join("profiles/wal")),
+            ingest.clone(),
+            Arc::clone(&seq),
+            Arc::clone(&clock),
+            auth.clone(),
+            identity,
+        ));
+
         let traces = Arc::new(NetdataTracesService::new(
             sender,
             wal_config(&tmp.path().join("traces/wal")),
@@ -874,6 +908,7 @@ mod tests {
             HttpState {
                 logs,
                 traces,
+                profiles,
                 metrics: Arc::new(NetdataMetricsService::default()),
                 // The router's tenant policy must be the SAME auth config the
                 // services carry — the test builds both from one value.
@@ -1023,6 +1058,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn profiles_export_both_codecs() {
+        for (ct, json) in [
+            ("application/x-protobuf", false),
+            ("application/json", true),
+        ] {
+            let (state, tmp) = test_state(AuthConfig::default());
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos() as u64;
+            let req = crate::profiles_service::tests::samples_req(2, now);
+            let body = if json {
+                serde_json::to_vec(&req).unwrap()
+            } else {
+                req.encode_to_vec()
+            };
+            let resp = post(state, "/v1/profiles", Some(ct), None, None, body).await;
+            assert_eq!(resp.status(), StatusCode::OK, "content-type {ct}");
+            assert_eq!(resp.headers().get(header::CONTENT_TYPE).unwrap(), ct);
+            let bytes = body_bytes(resp).await;
+            if json {
+                assert_eq!(bytes, b"{}");
+            } else {
+                assert!(bytes.is_empty());
+            }
+            assert!(any_file_under(&tmp.path().join("profiles/wal")));
+        }
+    }
+
+    #[tokio::test]
     async fn metrics_export_both_codecs() {
         for ct in ["application/x-protobuf", "application/json"] {
             let (state, _tmp) = test_state(AuthConfig::default());
@@ -1148,7 +1213,7 @@ mod tests {
         let (state, _tmp) = test_state(AuthConfig::default());
         let request = Request::builder()
             .method("POST")
-            .uri("/v1/profiles")
+            .uri("/v1/unknown")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::empty())
             .unwrap();

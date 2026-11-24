@@ -416,6 +416,11 @@ fn validate(config: &PluginConfig) -> Result<()> {
         .retention
         .validate()
         .map_err(|e| anyhow::anyhow!("traces.{e}"))?;
+    config
+        .profiles
+        .retention
+        .validate()
+        .map_err(|e| anyhow::anyhow!("profiles.{e}"))?;
 
     Ok(())
 }
@@ -451,6 +456,8 @@ pub(crate) struct ConfigOverride {
     logs: Option<SignalOverride>,
     #[serde(default)]
     traces: Option<SignalOverride>,
+    #[serde(default)]
+    profiles: Option<SignalOverride>,
 }
 
 impl ConfigOverride {
@@ -474,6 +481,7 @@ impl ConfigOverride {
             || self.auth.is_some()
             || self.logs.is_some()
             || self.traces.is_some()
+            || self.profiles.is_some()
     }
 }
 
@@ -501,6 +509,9 @@ fn apply_overrides(config: &mut PluginConfig, o: &ConfigOverride) {
     }
     if let Some(t) = &o.traces {
         signal::apply_signal(&mut config.traces, t);
+    }
+    if let Some(p) = &o.profiles {
+        signal::apply_signal(&mut config.profiles, p);
     }
 }
 
@@ -745,6 +756,18 @@ traces:
         assert_eq!(retention.max_files, 10);
         assert_eq!(retention.max_total_size, ByteSize::gb(1));
         assert_eq!(retention.max_age, Duration::from_secs(7 * 24 * 3600));
+    }
+
+    #[test]
+    fn stock_yaml_profiles_tuning_parsed() {
+        let config = resolved_stock();
+        let profiles = config.lifecycle_for(otel_bridge::signals::Signal::Profiles);
+        assert_eq!(
+            profiles.wal.dir,
+            std::path::Path::new("/var/log/netdata/otel/v2/profiles/wal")
+        );
+        let rotation = config.profiles.rotation.resolve("default");
+        assert_eq!(rotation.max_entries, 50000);
     }
 
     #[test]
@@ -2129,6 +2152,18 @@ logs:
     }
 
     #[test]
+    fn env_override_profiles_tuning_separate_from_traces() {
+        let o = ConfigOverride::from_map(&env_map(&[(
+            "NETDATA_OTEL_CFG_PROFILES_RETENTION_MAX_AGE",
+            "3 days",
+        )]))
+        .unwrap();
+        assert!(o.profiles.is_some());
+        assert!(o.traces.is_none());
+        assert!(o.logs.is_none());
+    }
+
+    #[test]
     fn env_override_invalid_number_rejected() {
         assert!(
             ConfigOverride::from_map(&env_map(&[(
@@ -2391,7 +2426,7 @@ logs:
         assert!(!substituted.contains("catalog:"));
         assert!(!substituted.contains("ingest:"));
 
-        for signal in [&config.logs, &config.traces] {
+        for signal in [&config.logs, &config.traces, &config.profiles] {
             // crc/compression are intentionally NOT in the shipped file; the
             // schema's defaults (true) must cover them.
             assert!(signal.crc_enabled);
