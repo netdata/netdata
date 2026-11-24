@@ -7,14 +7,14 @@
 //! owns no storage; which bytes take which form is *policy*, resolved
 //! by the caller (`otel-ledger`'s ledger).
 //!
-//! Both engines are wire-neutral: plain Rust data in, plain Rust data
+//! Every engine is wire-neutral: plain Rust data in, plain Rust data
 //! out; each consumer maps its own request/response format onto them.
 //! Consumers: `otel-ledger` (the RPC layer) and `sfsq-cli`. The traces
 //! contracts are pinned by the integration suites under `tests/`; the
 //! design authority is the phase-4 design record in the traces plan
 //! repo.
 //!
-//! # The two engines
+//! # The engines
 //!
 //! [`logs`] — multi-file log queries. A set of time-overlapping sources
 //! ([`logs::LogSource`]: a sealed SFST or an in-memory WAL chunk through
@@ -36,6 +36,15 @@
 //! ([`traces::QueryStatus`]), and source identity is validated up
 //! front — duplicate ids and overlapping WAL ranges are rejected.
 //!
+//! [`profiles`] — profile queries over the same source kinds and under
+//! the traces status and source-identity contracts: what a selection
+//! holds per profile type ([`profiles::profile_types`]), one type's
+//! value by call stack and time bucket ([`profiles::aggregate`]), the
+//! merged call tree of one or two such aggregates
+//! ([`profiles::build_tree`]) and the filter suggestions
+//! ([`profiles::suggest`]), over a source set opened once
+//! ([`profiles::open`]).
+//!
 //! # Module map
 //!
 //! - `source` (private) — signal-neutral plumbing shared by both
@@ -55,10 +64,16 @@
 //!   shapes; `vocab`/`window`/`wal_scan`/`order`/`duration_hist` are
 //!   shared support.
 //!
+//! - `profiles/` — `open` (the source set made readable; a WAL tail is
+//!   indexed into an image), `select` (window and conditions, lowered to
+//!   index plans), `aggregate`, `tree` and `suggest`; the source model,
+//!   status and window types are the traces ones, re-exported.
+//!
 //! Each subsystem module's own docs are the authority for its pieces;
 //! their `pub use`s are the crate's public surface.
 
 pub mod logs;
+pub mod profiles;
 pub mod traces;
 
 mod source;

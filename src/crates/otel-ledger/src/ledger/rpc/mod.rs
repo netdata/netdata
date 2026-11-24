@@ -9,8 +9,9 @@
 //! - `grid` — the shared time-grid derivation behind the otel
 //!   Functions' histogram views: picks a "nice" bucket width and snaps
 //!   the window outward before handing the engine an exact
-//!   [`sfst::Grid`]. Consumed by the logs histogram and the traces
-//!   overview; a change here re-grids every otel Function view.
+//!   [`sfst::Grid`]. Consumed by the logs histogram, the traces
+//!   overview and the profiles timeline; a change here re-grids every
+//!   otel Function view.
 //! - `logs` — the `otel-logs` Function: wire types, engine adapter, and
 //!   the `OtelLogsHandler` glue over the wire-neutral [`sfsq::logs`]
 //!   engine.
@@ -19,7 +20,8 @@
 //!   [`sfsq::traces`] engine.
 //!
 //! - `profiles` — the `otel-profiles` Function: wire types and the
-//!   `OtelProfilesHandler`.
+//!   `OtelProfilesHandler` glue over the wire-neutral [`sfsq::profiles`]
+//!   engine; it captures its sources through the traces supplier.
 //!
 //! The multi-file query engines themselves live in the [`sfsq`] crate;
 //! this layer adapts the netdata function protocol to them. The module

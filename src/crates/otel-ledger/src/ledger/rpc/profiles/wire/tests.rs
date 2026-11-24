@@ -1,0 +1,340 @@
+//! Tests for the `otel-profiles` wire types in `wire.rs` (this file is
+//! its child `mod tests`): which JSON shape selects which
+//! [`ProfilesMode`], every strictness rule that turns a bad request into
+//! a transport 400 before the handler runs, and the exact JSON of the
+//! responses' fixed parts.
+//!
+//! Not pinned here: semantic validation (windows, limits — the handler's)
+//! and the data responses end to end (`handler/tests.rs`).
+use super::*;
+use serde_json::json;
+
+fn req(v: serde_json::Value) -> OtelProfilesRequest {
+    serde_json::from_value(v).expect("request deserializes")
+}
+
+fn req_err(v: serde_json::Value) -> String {
+    serde_json::from_value::<OtelProfilesRequest>(v)
+        .expect_err("request must be rejected")
+        .to_string()
+}
+
+fn view(v: serde_json::Value) -> ViewParams {
+    match req(v).mode {
+        ProfilesMode::View(params) => params,
+        other => panic!("expected the view, got {other:?}"),
+    }
+}
+
+#[test]
+fn no_selector_is_the_view_with_defaults() {
+    let params = view(json!({}));
+    assert_eq!((params.after, params.before), (0, 0));
+    assert!(params.conditions.is_empty());
+    assert_eq!(params.profile_type, None);
+    assert_eq!(params.node_budget(), MAX_NODES_DEFAULT);
+    assert!(params.diff.is_none());
+}
+
+#[test]
+fn the_view_reads_every_top_level_field() {
+    let request = req(json!({
+        "tenant": "acme",
+        "after": -3600,
+        "before": 1700000000,
+        "conditions": [
+            {"key": "resource.attributes.service.name", "op": "=", "values": ["a", "b"]},
+            {"key": "attributes.thread.name", "op": "!=", "values": ["main"]},
+            {"key": "profile.unit", "op": "=~", "values": ["sec"]},
+            {"key": "scope.name", "op": "!~", "values": ["x"]},
+        ],
+        "profile_type": "cpu",
+        "max_nodes": 500,
+        "diff": {"after": 1, "before": 2, "conditions": []},
+    }));
+    assert_eq!(request.tenant.as_deref(), Some("acme"));
+    let ProfilesMode::View(params) = request.mode else {
+        panic!("the view");
+    };
+    assert_eq!((params.after, params.before), (-3600, 1_700_000_000));
+    assert_eq!(
+        params.conditions.iter().map(|c| c.op).collect::<Vec<_>>(),
+        vec![
+            OpWire::Eq,
+            OpWire::Ne,
+            OpWire::Contains,
+            OpWire::NotContains
+        ]
+    );
+    assert_eq!(params.conditions[0].key, "resource.attributes.service.name");
+    assert_eq!(params.conditions[0].values, vec!["a", "b"]);
+    assert_eq!(params.profile_type.as_deref(), Some("cpu"));
+    assert_eq!(params.node_budget(), 500);
+    let diff = params.diff.expect("a baseline");
+    assert_eq!((diff.after, diff.before), (1, 2));
+    // Present and empty is "no conditions", not "the top-level ones".
+    assert_eq!(diff.conditions.map(|c| c.len()), Some(0));
+    // Absent: the top-level conditions apply (the handler's default).
+    assert!(view(json!({"diff": {}})).diff.unwrap().conditions.is_none());
+}
+
+#[test]
+fn max_nodes_is_held_to_its_range() {
+    let budget = |n: u64| view(json!({"max_nodes": n})).node_budget();
+    assert_eq!(budget(0), MAX_NODES_MIN);
+    assert_eq!(budget(99), MAX_NODES_MIN);
+    assert_eq!(budget(100), 100);
+    assert_eq!(budget(20_000), 20_000);
+    assert_eq!(budget(20_001), MAX_NODES_MAX);
+    assert_eq!(budget(u64::MAX), MAX_NODES_MAX);
+    assert!(req_err(json!({"max_nodes": -1})).contains("invalid request"));
+    assert!(req_err(json!({"max_nodes": "many"})).contains("invalid request"));
+}
+
+#[test]
+fn the_selectors_pick_their_modes() {
+    assert!(matches!(req(json!({"info": {}})).mode, ProfilesMode::Info));
+    // `tenant` rides beside a selector.
+    let request = req(json!({"info": {}, "tenant": "acme"}));
+    assert_eq!(request.tenant.as_deref(), Some("acme"));
+
+    let ProfilesMode::Suggest(params) = req(json!({"suggest": {}})).mode else {
+        panic!("suggest");
+    };
+    assert_eq!(
+        (
+            params.after,
+            params.before,
+            &params.key,
+            &params.term,
+            params.max_items
+        ),
+        (0, 0, &None, &None, None)
+    );
+    // Suggestions read the top-level window.
+    let ProfilesMode::Suggest(params) = req(json!({
+        "suggest": {"key": "profile.type", "term": "cp", "max_items": 5},
+        "after": -600,
+        "before": 0,
+    }))
+    .mode
+    else {
+        panic!("suggest");
+    };
+    assert_eq!((params.after, params.before), (-600, 0));
+    assert_eq!(params.key.as_deref(), Some("profile.type"));
+    assert_eq!(params.term.as_deref(), Some("cp"));
+    assert_eq!(params.max_items, Some(5));
+}
+
+#[test]
+fn an_unknown_top_level_key_is_ignored_in_every_mode() {
+    assert!(matches!(
+        req(json!({"timeout": 30, "info": {}})).mode,
+        ProfilesMode::Info
+    ));
+    assert!(matches!(
+        req(json!({"timeout": 30, "suggest": {}})).mode,
+        ProfilesMode::Suggest(_)
+    ));
+    assert!(matches!(
+        req(json!({"timeout": 30, "last": 200, "query": "x"})).mode,
+        ProfilesMode::View(_)
+    ));
+}
+
+#[test]
+fn malformed_requests_are_rejected() {
+    for (body, needle) in [
+        (
+            json!({"info": {}, "suggest": {}}),
+            "conflicting mode selectors: info, suggest",
+        ),
+        // Reported as the conflict even when a selector is also malformed.
+        (
+            json!({"info": null, "suggest": 7}),
+            "conflicting mode selectors",
+        ),
+        (json!({"info": {"x": 1}}), "invalid info selector"),
+        (
+            json!({"info": true}),
+            "invalid info selector: expected an object",
+        ),
+        (json!({"info": null}), "invalid info selector"),
+        (
+            json!({"info": {}, "after": 1}),
+            "cannot mix the info selector with 'after'",
+        ),
+        (
+            json!({"info": {}, "conditions": []}),
+            "cannot mix the info selector with 'conditions'",
+        ),
+        (
+            json!({"suggest": []}),
+            "invalid suggest selector: expected an object",
+        ),
+        (json!({"suggest": {"bogus": 1}}), "unknown field"),
+        (
+            json!({"suggest": {"max_items": -1}}),
+            "invalid suggest selector",
+        ),
+        (
+            json!({"suggest": {}, "profile_type": "cpu"}),
+            "cannot mix the suggest selector with 'profile_type'",
+        ),
+        (
+            json!({"suggest": {}, "diff": {}}),
+            "cannot mix the suggest selector with 'diff'",
+        ),
+        (
+            json!({"suggest": {}, "after": "soon"}),
+            "invalid suggest request",
+        ),
+        (json!({"after": "soon"}), "invalid request"),
+        (json!({"after": null}), "invalid request"),
+        (json!({"profile_type": 7}), "invalid request"),
+        (json!({"conditions": {}}), "invalid request"),
+        (
+            json!({"conditions": [{"key": "k", "op": "=", "values": ["v"], "x": 1}]}),
+            "unknown field",
+        ),
+        (
+            json!({"conditions": [{"key": "k", "op": ">", "values": ["v"]}]}),
+            "unknown variant",
+        ),
+        (
+            json!({"conditions": [{"key": "k", "op": "=", "values": [1]}]}),
+            "invalid request",
+        ),
+        (
+            json!({"conditions": [{"key": "k", "op": "="}]}),
+            "missing field",
+        ),
+        (json!({"diff": []}), "invalid diff: expected an object"),
+        (json!({"diff": null}), "invalid diff: expected an object"),
+        (json!({"diff": {"window": 1}}), "unknown field"),
+        (json!([]), "an otel-profiles request object"),
+        (json!("info"), "an otel-profiles request object"),
+    ] {
+        let message = req_err(body.clone());
+        assert!(message.contains(needle), "for {body}: {message}");
+    }
+    // A duplicate top-level key (not expressible as a `json!` literal).
+    let duplicate = serde_json::from_slice::<OtelProfilesRequest>(
+        br#"{"info": {}, "tenant": "a", "tenant": "b"}"#,
+    )
+    .expect_err("duplicate key");
+    assert!(duplicate.to_string().contains("duplicate field"));
+}
+
+#[test]
+fn info_response_shape() {
+    let v = serde_json::to_value(OtelProfilesResponse::Info(InfoResponse::default())).unwrap();
+    assert_eq!(
+        v,
+        json!({
+            "mode": "info",
+            "version": 1,
+            "status": 200,
+            "type": "profiles",
+            "has_history": true,
+            "v": 3,
+            "accepted_params": [
+                "info", "suggest", "diff", "tenant", "after", "before", "conditions",
+                "profile_type", "max_nodes"
+            ],
+            "required_params": [],
+            "help": "Query and visualize OpenTelemetry profiles.",
+        })
+    );
+}
+
+/// Every accepted param is a key the request reads: the raw struct's
+/// fields are the list (a renamed field would break one side only).
+#[test]
+fn accepted_params_are_exactly_the_keys_the_request_reads() {
+    // A body with every accepted key set to a wrong-typed value: each
+    // one is either refused by name or selects its mode, never ignored.
+    for &param in ACCEPTED_PARAMS {
+        if param == "tenant" {
+            continue;
+        }
+        let mut body = serde_json::Map::new();
+        body.insert(param.to_string(), json!(false));
+        let message = req_err(serde_json::Value::Object(body));
+        assert!(message.contains("invalid"), "{param}: {message}");
+    }
+    assert_eq!(req(json!({"tenant": "t"})).tenant.as_deref(), Some("t"));
+}
+
+#[test]
+fn suggest_response_shapes() {
+    use sfsq::profiles::{QueryStatus, SuggestData, SuggestedValue, Suggestions};
+    let keys = SuggestResponse::new(SuggestData {
+        items: Suggestions::Keys(vec!["profile.type".into()]),
+        truncated: true,
+        status: QueryStatus::Complete,
+    });
+    assert_eq!(
+        serde_json::to_value(OtelProfilesResponse::Suggest(keys)).unwrap(),
+        json!({
+            "mode": "suggest",
+            "status": 200,
+            "type": "profiles",
+            "keys": ["profile.type"],
+            "truncated": true,
+            "query_status": {"complete": true},
+        })
+    );
+    let values = SuggestResponse::new(SuggestData {
+        items: Suggestions::Values(vec![SuggestedValue {
+            value: "cpu".into(),
+            rows: 7,
+        }]),
+        truncated: false,
+        status: QueryStatus::Complete.with(sfsq::profiles::PartialReason::RemoteUnavailable),
+    });
+    assert_eq!(
+        serde_json::to_value(OtelProfilesResponse::Suggest(values)).unwrap(),
+        json!({
+            "mode": "suggest",
+            "status": 200,
+            "type": "profiles",
+            "values": [{"value": "cpu", "rows": 7}],
+            "truncated": false,
+            "query_status": {"partial": ["remote_unavailable"]},
+        })
+    );
+}
+
+#[test]
+fn the_tree_wire_renames_the_value_columns_and_omits_an_absent_baseline() {
+    let tree = sfsq::profiles::Tree {
+        names: vec!["all".into(), "".into()],
+        name: vec![0],
+        kind: vec![1],
+        parent: vec![-1],
+        self_value: vec![0],
+        total_value: vec![i64::MAX],
+        baseline_self: None,
+        baseline_total: None,
+    };
+    let mut with_baseline = tree.clone();
+    with_baseline.baseline_self = Some(vec![0]);
+    with_baseline.baseline_total = Some(vec![-5]);
+    assert_eq!(
+        serde_json::to_value(TreeWire::from(tree)).unwrap(),
+        json!({
+            "names": ["all", ""],
+            "name": [0],
+            "kind": [1],
+            "parent": [-1],
+            "self": [0],
+            // 64-bit values are JSON numbers.
+            "total": [9223372036854775807i64],
+        })
+    );
+    let v = serde_json::to_value(TreeWire::from(with_baseline)).unwrap();
+    assert_eq!(v["baseline_self"], json!([0]));
+    assert_eq!(v["baseline_total"], json!([-5]));
+}

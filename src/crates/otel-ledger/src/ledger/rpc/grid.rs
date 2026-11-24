@@ -8,7 +8,8 @@
 //!
 //! Consumers: the logs adapter's `into_query` (`rpc/logs/adapter.rs`),
 //! the traces `overview` and the aggregate section of the traces
-//! Functions view (`rpc/traces/handler.rs`).
+//! Functions view (`rpc/traces/handler.rs`), and the profiles view's
+//! timeline (`rpc/profiles/handler.rs`).
 //! A change here re-grids every otel Function view at once.
 
 /// Aim for at least this many buckets across the window when picking

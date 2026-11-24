@@ -7,9 +7,16 @@
 //! GET shim differ.
 //!
 //! The handler is [`OtelProfilesHandler`] (`rpc/profiles/`), the
-//! `otel-profiles` Function. Its GET shim
+//! `otel-profiles` Function. Like the traces one it shares the chunk
+//! cache (seqs are process-global, so `(seq, index)` keys never collide
+//! across signals) and the download cache, and reads its active WALs
+//! through its own [`WalPrefixes`](super::wal_prefix::WalPrefixes). Unlike
+//! traces, no chunk indexer runs ahead of the queries: a query indexes
+//! the chunks it needs through the chunk cache, and each stays cached
+//! until its WAL's indexed file registers. Its GET shim
 //! ([`super::rpc::patch_profiles_args_into_payload`]) synthesizes a payload
-//! only for the literal `info` token.
+//! only for the literal `info` token; a GET without it reaches the bridge
+//! with no payload, which deserializes `{}` into the default view.
 
 use otel_bridge::config::LifecycleConfig;
 use otel_bridge::function::{HandlerAdapter, RawFunctionHandler};
@@ -22,15 +29,26 @@ use crate::event::PipelineResp;
 use crate::indexer::{Indexer, IndexingOperations};
 use file_lifecycle::ArgShim;
 use file_lifecycle::Pipeline;
+use file_lifecycle::chunk::ChunkCache;
 use file_lifecycle::component::ComponentHandle;
 use file_lifecycle::ipc::{CleanerRequest, CleanerResponse, UploaderRequest, UploaderResponse};
+use file_lifecycle::remote_read::RemoteRead;
 use file_lifecycle::storage::OpendalStorage;
 
 use super::rpc::OtelProfilesHandler;
 
+/// Minimum samples per chunk when indexing an active profiles WAL's prefix
+/// at query time: the traces threshold
+/// ([`super::traces_pipeline::TRACES_CHUNK_MIN_ENTRIES`]) and its reasoning —
+/// every query indexes the un-chunked tail (up to this many rows, plus the
+/// frame that crosses it) from scratch, so the threshold bounds that
+/// per-request cost.
+pub(crate) const PROFILES_CHUNK_MIN_ENTRIES: u64 = 4_096;
+
 /// Build the profiles pipeline: spawn the shared [`Indexer`] for the profiles
 /// signal, then delegate to [`super::pipeline::build_pipeline`] with a closure
-/// that wires the [`OtelProfilesHandler`] and the profiles GET shim.
+/// that wires the [`OtelProfilesHandler`] and the profiles GET shim, with the
+/// remote-read cache when storage is enabled.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn build_profiles_pipeline(
     signal: Signal,
@@ -42,6 +60,9 @@ pub(crate) async fn build_profiles_pipeline(
     cleaner: &mut ComponentHandle<CleanerRequest, CleanerResponse>,
     uploader: Option<&mut ComponentHandle<UploaderRequest, UploaderResponse>>,
     storage: Option<&OpendalStorage>,
+    read_cache: Option<&file_cache::FileCache>,
+    chunk_cache: Arc<ChunkCache>,
+    prefixes: Arc<super::wal_prefix::WalPrefixes>,
     indexing_operations: &IndexingOperations,
     pipeline_tx: &mpsc::UnboundedSender<(Signal, PipelineResp)>,
 ) -> anyhow::Result<Pipeline> {
@@ -51,6 +72,14 @@ pub(crate) async fn build_profiles_pipeline(
         (signal, indexing_operations.clone()),
         cancel.child_token(),
     );
+
+    // Owned clones for the handler closure (the builder only borrows
+    // `storage` for recovery): reading evicted files back needs the
+    // storage client + the download cache every signal shares.
+    let remote = match (storage, read_cache) {
+        (Some(storage), Some(cache)) => Some(RemoteRead::new(storage.clone(), cache.clone())),
+        _ => None,
+    };
 
     super::pipeline::build_pipeline(
         signal,
@@ -64,9 +93,11 @@ pub(crate) async fn build_profiles_pipeline(
         storage,
         indexer,
         pipeline_tx,
-        move |_registries| {
+        move |registries| {
+            let profiles_handler =
+                OtelProfilesHandler::new(registries, chunk_cache, prefixes, remote);
             let handler: Arc<dyn RawFunctionHandler> =
-                Arc::new(HandlerAdapter::new(OtelProfilesHandler));
+                Arc::new(HandlerAdapter::new(profiles_handler));
             (
                 handler,
                 super::rpc::patch_profiles_args_into_payload as ArgShim,

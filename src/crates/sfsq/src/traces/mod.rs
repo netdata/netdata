@@ -74,7 +74,7 @@ mod duration_hist;
 mod explore;
 mod fold;
 mod gate;
-mod order;
+pub(crate) mod order;
 mod overview;
 mod predicate;
 mod rollup;

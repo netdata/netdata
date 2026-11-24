@@ -13,7 +13,10 @@
 //! traces chunk indexer (`traces_chunk_indexer`) is traces-only state on
 //! the shell; it shares the traces WAL prefixes with the traces pipeline,
 //! and the ingestor and indexer handlers reach it by matching
-//! `Signal::Traces`.
+//! `Signal::Traces`. Profiles keep WAL prefixes too (`profiles_prefixes`,
+//! shared with the profiles pipeline) but no chunk indexer: queries index
+//! the chunks they read, and the indexer handler forgets a WAL's prefix
+//! when its chunks drop.
 //!
 //! Routing:
 //! - writer events → `Signal::try_from(msg.event.pipeline_id())` →
@@ -130,6 +133,10 @@ pub struct Ledger {
     /// queries rarely index one; fed each traces `Synced` event, told to
     /// forget a WAL when its chunks drop.
     traces_chunk_indexer: chunk_indexer::ChunkIndexer,
+    /// The profiles WALs' chunk boundaries, shared with the profiles
+    /// pipeline's queries; a WAL's entry is forgotten when its chunks
+    /// drop.
+    profiles_prefixes: Arc<wal_prefix::WalPrefixes>,
     pub(crate) cancel: CancellationToken,
 
     /// Sender side of the outbound funnel. Spawned function-handler
@@ -299,6 +306,14 @@ impl Ledger {
             cancel.child_token(),
         );
 
+        // Profiles chunk boundaries, kept current across queries. No
+        // chunk indexer runs ahead of them: a profiles query indexes the
+        // chunks it reads through the shared cache, where they stay until
+        // the WAL's indexed file registers.
+        let profiles_prefixes = Arc::new(wal_prefix::WalPrefixes::new(
+            profiles_pipeline::PROFILES_CHUNK_MIN_ENTRIES,
+        ));
+
         let (pipeline_tx, pipeline_rx) = mpsc::unbounded_channel();
         let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
 
@@ -357,9 +372,9 @@ impl Ledger {
         // scan yields first, so fail loudly at startup. Hardcoded by us, so a
         // clash is a programming error.
         // The profiles pipeline: the same shared cleaner/uploader/storage,
-        // its own `{base}/profiles/...` dirs, profiles indexing
-        // (`ng_index::index_profiles_file`), and the `otel-profiles` Function
-        // handler.
+        // download cache and chunk cache, its own `{base}/profiles/...`
+        // dirs, profiles indexing (`ng_index::index_profiles_file`), and
+        // the `otel-profiles` Function handler.
         let profiles = profiles_pipeline::build_profiles_pipeline(
             Signal::Profiles,
             profiles_lifecycle,
@@ -370,6 +385,9 @@ impl Ledger {
             &mut cleaner,
             uploader.as_mut(),
             storage.as_ref(),
+            read_cache.as_ref(),
+            chunk_cache.clone(),
+            Arc::clone(&profiles_prefixes),
             &indexing_operations,
             &pipeline_tx,
         )
@@ -441,6 +459,7 @@ impl Ledger {
             chunk_cache,
             storage_totals,
             traces_chunk_indexer,
+            profiles_prefixes,
             cancel,
             outbound_tx,
             outbound_rx,

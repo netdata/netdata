@@ -139,9 +139,7 @@ impl Ledger {
                 // A query may have indexed a chunk for this seq against the
                 // active WAL; drop it.
                 self.chunk_cache.drop_seq(file_id.seq).await;
-                if signal == Signal::Traces {
-                    self.traces_chunk_indexer.forget(file_id.seq);
-                }
+                self.forget_wal_prefix(signal, file_id.seq);
 
                 if let Err(e) = self.cleaner.send(CleanerRequest::DeleteWalFile {
                     pipeline_id: file_id.pipeline_id,
@@ -177,9 +175,7 @@ impl Ledger {
                 // queued, so a racing query resolves the seq to the SFST, never
                 // a gap.
                 self.chunk_cache.drop_seq(file_id.seq).await;
-                if signal == Signal::Traces {
-                    self.traces_chunk_indexer.forget(file_id.seq);
-                }
+                self.forget_wal_prefix(signal, file_id.seq);
 
                 if let Err(e) = self.cleaner.send(CleanerRequest::DeleteWalFile {
                     pipeline_id: file_id.pipeline_id,
@@ -202,6 +198,20 @@ impl Ledger {
 
                 self.evaluate_retention(signal, &tenant_id).await;
             }
+        }
+    }
+
+    /// WAL `seq` of `signal` lost its query-time chunks (the caller just
+    /// dropped them from the chunk cache): forget its chunk boundaries
+    /// too. Traces go through their chunk indexer, which queues the
+    /// forget behind any indexing it still owes the WAL and drops the
+    /// chunks once more; profiles have no chunk indexer and forget the
+    /// boundaries directly; logs keep none across queries.
+    fn forget_wal_prefix(&self, signal: Signal, seq: u64) {
+        match signal {
+            Signal::Logs => {}
+            Signal::Traces => self.traces_chunk_indexer.forget(seq),
+            Signal::Profiles => self.profiles_prefixes.forget(seq),
         }
     }
 }
