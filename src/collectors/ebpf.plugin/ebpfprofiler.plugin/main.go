@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"sync"
 	"syscall"
 	"time"
@@ -45,7 +46,15 @@ func main() {
 	}
 	defer exp.close()
 
-	sym := newSymbolizer(maxSymbols)
+	if cfg.Memory.LimitMiB > 0 {
+		debug.SetMemoryLimit(int64(cfg.Memory.LimitMiB) << 20)
+	}
+	sym := newSymbolizer(cfg.Memory.SymbolsMiB << 20)
+	if cfg.Debug.PprofAddress != "" {
+		if err := startDebugListener(cfg.Debug.PprofAddress, sym); err != nil {
+			logf("debug listener: %v", err)
+		}
+	}
 	eng, err := startEngine(cfg, sym, exp.consumer(sym))
 	if err != nil {
 		disable(out, "the eBPF profiler failed to start: %v", err)

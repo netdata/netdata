@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componenttest"
@@ -16,7 +15,6 @@ import (
 	"go.opentelemetry.io/collector/extension"
 	"go.opentelemetry.io/collector/receiver"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 
 	"go.opentelemetry.io/ebpf-profiler/collector"
 	"go.opentelemetry.io/ebpf-profiler/collector/config"
@@ -35,8 +33,7 @@ type engine struct {
 func startEngine(cfg pluginConfig, executables reporter.ExecutableReporter, next xconsumer.Profiles) (*engine, error) {
 	ctx := context.Background()
 	telemetry := componenttest.NewNopTelemetrySettings()
-	telemetry.Logger = zap.New(zapcore.NewCore(
-		zapcore.NewConsoleEncoder(zap.NewProductionEncoderConfig()), zapcore.Lock(os.Stderr), zapcore.WarnLevel))
+	telemetry.Logger = zap.New(newEngineLog(engineLogLevels[cfg.Log.Level]))
 
 	factory := collector.NewFactory()
 	engineCfg := factory.CreateDefaultConfig().(*config.Config)
@@ -59,7 +56,15 @@ func startEngine(cfg pluginConfig, executables reporter.ExecutableReporter, next
 		engineCfg.Probes = []component.ID{offID}
 	}
 
-	create := collector.BuildProfilesReceiver(collector.WithExecutableReporter(executables))
+	labels := newWorkloadLabels()
+	create := collector.BuildProfilesReceiver(
+		collector.WithExecutableReporter(executables),
+		collector.WithProcessMetaEnricher(labels),
+		// The default reporter, with the hook that puts the labels on samples.
+		collector.WithReporterFactory(func(cfg *reporter.Config, next xconsumer.Profiles) (reporter.Reporter, error) {
+			cfg.ExtraSampleAttrProd = labels
+			return reporter.NewCollector(cfg, next)
+		}))
 	recv, err := create(ctx, receiver.Settings{ID: component.NewID(factory.Type()), TelemetrySettings: telemetry}, engineCfg, next)
 	if err != nil {
 		return nil, errors.Join(err, eng.shutdownOffCPU(ctx))

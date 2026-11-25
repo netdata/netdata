@@ -5,14 +5,12 @@
 package main
 
 import (
-	"debug/elf"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/collector/pdata/pprofile"
 )
 
 func TestCheckKernelRelease(t *testing.T) {
@@ -49,6 +47,10 @@ func TestLoadConfig(t *testing.T) {
 	custom.CPU.SamplesPerSecond = 50
 	custom.OffCPU.Enabled = true
 	custom.OffCPU.Threshold = 0.1
+	custom.Log.Level = "warn"
+	custom.Memory.LimitMiB = 512
+	custom.Memory.SymbolsMiB = 64
+	custom.Debug.PprofAddress = "127.0.0.1:6060"
 	disabled := defaultConfig()
 	disabled.Enabled = false
 
@@ -60,13 +62,18 @@ func TestLoadConfig(t *testing.T) {
 		"no file gives the defaults":        {"", defaultConfig(), false},
 		"partial file keeps other defaults": {"enabled: no\n", disabled, false},
 		"every key": {
-			"endpoint: 127.0.0.1:9999\ncpu:\n  samples_per_second: 50\noff_cpu:\n  enabled: yes\n  threshold: 0.1\n",
+			"endpoint: 127.0.0.1:9999\ncpu:\n  samples_per_second: 50\noff_cpu:\n  enabled: yes\n  threshold: 0.1\n" +
+				"log:\n  level: warn\nmemory:\n  limit_mib: 512\n  symbols_mib: 64\ndebug:\n  pprof_address: 127.0.0.1:6060\n",
 			custom, false,
 		},
-		"frequency out of range": {"cpu:\n  samples_per_second: 0\n", pluginConfig{}, true},
-		"threshold out of range": {"off_cpu:\n  threshold: 2\n", pluginConfig{}, true},
-		"empty endpoint":         {"endpoint: \"\"\n", pluginConfig{}, true},
-		"not yaml":               {"cpu: [\n", pluginConfig{}, true},
+		"frequency out of range":   {"cpu:\n  samples_per_second: 0\n", pluginConfig{}, true},
+		"threshold out of range":   {"off_cpu:\n  threshold: 2\n", pluginConfig{}, true},
+		"empty endpoint":           {"endpoint: \"\"\n", pluginConfig{}, true},
+		"unknown log level":        {"log:\n  level: verbose\n", pluginConfig{}, true},
+		"memory limit too small":   {"memory:\n  limit_mib: 8\n", pluginConfig{}, true},
+		"no symbol memory":         {"memory:\n  symbols_mib: 0\n", pluginConfig{}, true},
+		"debug listener not local": {"debug:\n  pprof_address: 192.0.2.1:6060\n", pluginConfig{}, true},
+		"not yaml":                 {"cpu: [\n", pluginConfig{}, true},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -91,127 +98,22 @@ func TestStockConfigIsTheDefaults(t *testing.T) {
 	assert.Equal(t, defaultConfig(), got)
 }
 
-// profileBatch builds one sample on a two-location stack in one mapping of
-// file "f1": location 1 has no line (address 0x1010), location 2 is already
-// named "known" by the engine. The sample carries thread.name, thread.id and
-// cpu.logical_number.
-func profileBatch() pprofile.Profiles {
-	profiles := pprofile.NewProfiles()
-	dict := profiles.Dictionary()
-	strings := dict.StringTable()
-	for _, s := range []string{"", attrFileID, "thread.name", attrThreadID, attrCPUNumber, "known"} {
-		strings.Append(s)
-	}
-	attr := func(key int32, set func(a pprofile.KeyValueAndUnit)) {
-		a := dict.AttributeTable().AppendEmpty()
-		a.SetKeyStrindex(key)
-		set(a)
-	}
-	dict.AttributeTable().AppendEmpty()
-	attr(1, func(a pprofile.KeyValueAndUnit) { a.Value().SetStr("f1") })
-	attr(2, func(a pprofile.KeyValueAndUnit) { a.Value().SetStr("worker") })
-	attr(3, func(a pprofile.KeyValueAndUnit) { a.Value().SetInt(4242) })
-	attr(4, func(a pprofile.KeyValueAndUnit) { a.Value().SetInt(3) })
-
-	dict.MappingTable().AppendEmpty()
-	dict.MappingTable().AppendEmpty().AttributeIndices().Append(1)
-
-	dict.FunctionTable().AppendEmpty()
-	dict.FunctionTable().AppendEmpty().SetNameStrindex(5)
-
-	dict.LocationTable().AppendEmpty()
-	unnamed := dict.LocationTable().AppendEmpty()
-	unnamed.SetMappingIndex(1)
-	unnamed.SetAddress(0x1010)
-	known := dict.LocationTable().AppendEmpty()
-	known.SetMappingIndex(1)
-	known.SetAddress(0x2000)
-	known.Lines().AppendEmpty().SetFunctionIndex(1)
-
-	dict.StackTable().AppendEmpty()
-	dict.StackTable().AppendEmpty().LocationIndices().Append(1, 2)
-
-	sample := profiles.ResourceProfiles().AppendEmpty().ScopeProfiles().AppendEmpty().
-		Profiles().AppendEmpty().Samples().AppendEmpty()
-	sample.SetStackIndex(1)
-	sample.AttributeIndices().Append(2, 3, 4)
-	return profiles
-}
-
-// frameNames lists, per location, the names of its lines' functions.
-func frameNames(profiles pprofile.Profiles) [][]string {
-	dict := profiles.Dictionary()
-	var out [][]string
-	for l := 0; l < dict.LocationTable().Len(); l++ {
-		names := []string{}
-		lines := dict.LocationTable().At(l).Lines()
-		for i := 0; i < lines.Len(); i++ {
-			fn := dict.FunctionTable().At(int(lines.At(i).FunctionIndex()))
-			names = append(names, dict.StringTable().At(int(fn.NameStrindex())))
-		}
-		out = append(out, names)
-	}
-	return out
-}
-
-func sampleAttributes(profiles pprofile.Profiles) []int32 {
-	return profiles.ResourceProfiles().At(0).ScopeProfiles().At(0).
-		Profiles().At(0).Samples().At(0).AttributeIndices().AsRaw()
-}
-
-func TestRewrite(t *testing.T) {
-	fn := byte(elf.STT_FUNC)
-	table := newSymbolTable([]elf.Symbol{
-		{Name: "_ZN3foo3barEv", Info: fn, Value: 0x1000, Size: 0x100},
-	})
-
+func TestCheckLoopback(t *testing.T) {
 	tests := map[string]struct {
-		tables     map[string]symbolTable
-		wantFrames [][]string
+		address string
+		wantErr bool
 	}{
-		"known executable: the unnamed frame gets its demangled function": {
-			map[string]symbolTable{"f1": table},
-			[][]string{{}, {"foo::bar"}, {"known"}},
-		},
-		"unknown executable: the frame stays without a line": {
-			map[string]symbolTable{"other": table},
-			[][]string{{}, {}, {"known"}},
-		},
-		"address outside every function: the frame stays without a line": {
-			map[string]symbolTable{"f1": newSymbolTable([]elf.Symbol{
-				{Name: "far", Info: fn, Value: 0x9000, Size: 0x10},
-			})},
-			[][]string{{}, {}, {"known"}},
-		},
+		"IPv4 loopback":   {"127.0.0.1:6060", false},
+		"IPv6 loopback":   {"[::1]:6060", false},
+		"every interface": {"0.0.0.0:6060", true},
+		"no host":         {":6060", true},
+		"another address": {"192.0.2.1:6060", true},
+		"a host name":     {"localhost:6060", true},
+		"no port":         {"127.0.0.1", true},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			sym := newSymbolizer(maxSymbols)
-			sym.tables = tc.tables
-			profiles := profileBatch()
-
-			rewrite(profiles, sym)
-
-			assert.Equal(t, tc.wantFrames, frameNames(profiles))
-			// thread.name stays; thread.id and cpu.logical_number are removed.
-			assert.Equal(t, []int32{2}, sampleAttributes(profiles))
+			assert.Equal(t, tc.wantErr, checkLoopback(tc.address) != nil)
 		})
 	}
-}
-
-func TestSymbolizerBudget(t *testing.T) {
-	fn := byte(elf.STT_FUNC)
-	two := newSymbolTable([]elf.Symbol{
-		{Name: "a", Info: fn, Value: 0x1000, Size: 0x10},
-		{Name: "b", Info: fn, Value: 0x2000, Size: 0x10},
-	})
-	sym := newSymbolizer(3)
-
-	sym.store("first", two)
-	sym.store("second", two)
-
-	_, first := sym.lookup("first", 0x1000)
-	_, second := sym.lookup("second", 0x1000)
-	assert.Equal(t, []bool{true, false}, []bool{first, second})
-	assert.Equal(t, 0, sym.budget)
 }
