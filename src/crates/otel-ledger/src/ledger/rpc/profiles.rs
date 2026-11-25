@@ -5,7 +5,7 @@
 //! but for the chunk indexing function.
 
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
 mod handler;
 mod wire;
 

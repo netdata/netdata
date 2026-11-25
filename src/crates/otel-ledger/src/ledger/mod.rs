@@ -10,13 +10,11 @@
 //! wire `pipeline_id` is decoded to a `Signal` at each boundary, after
 //! which routing is total. Adding a signal means adding a `Pipeline` (and
 //! widening `PerSignal`), not reworking the shell. One exception: the
-//! traces chunk indexer (`traces_chunk_indexer`) is traces-only state on
-//! the shell; it shares the traces WAL prefixes with the traces pipeline,
-//! and the ingestor and indexer handlers reach it by matching
-//! `Signal::Traces`. Profiles keep WAL prefixes too (`profiles_prefixes`,
-//! shared with the profiles pipeline) but no chunk indexer: queries index
-//! the chunks they read, and the indexer handler forgets a WAL's prefix
-//! when its chunks drop.
+//! chunk indexers of traces and profiles (`traces_chunk_indexer`,
+//! `profiles_chunk_indexer`) are state on the shell; each shares its
+//! signal's WAL prefixes with that signal's pipeline, and the ingestor
+//! and indexer handlers reach them by signal (`chunk_indexer`). Logs
+//! have none.
 //!
 //! Routing:
 //! - writer events → `Signal::try_from(msg.event.pipeline_id())` →
@@ -133,10 +131,9 @@ pub struct Ledger {
     /// queries rarely index one; fed each traces `Synced` event, told to
     /// forget a WAL when its chunks drop.
     traces_chunk_indexer: chunk_indexer::ChunkIndexer,
-    /// The profiles WALs' chunk boundaries, shared with the profiles
-    /// pipeline's queries; a WAL's entry is forgotten when its chunks
-    /// drop.
-    profiles_prefixes: Arc<wal_prefix::WalPrefixes>,
+    /// The same for the profiles WALs: a view after the WAL grew does
+    /// not index the new chunks while the user waits.
+    profiles_chunk_indexer: chunk_indexer::ChunkIndexer,
     pub(crate) cancel: CancellationToken,
 
     /// Sender side of the outbound funnel. Spawned function-handler
@@ -293,8 +290,8 @@ impl Ledger {
         let chunk_cache = Arc::new(ChunkCache::new(CHUNK_CACHE_BYTES));
 
         // Traces chunk boundaries, kept current across queries, and the
-        // chunk indexer that indexes new chunks as the writer syncs (traces
-        // only: logs have no per-keystroke query path, and indexing ahead
+        // chunk indexer that indexes new chunks as the writer syncs (not
+        // for logs: they have no per-keystroke query path, and indexing ahead
         // chunks nobody queries spends CPU and the shared cache).
         let traces_prefixes = Arc::new(wal_prefix::WalPrefixes::new(
             traces_pipeline::TRACES_CHUNK_MIN_ENTRIES,
@@ -306,13 +303,18 @@ impl Ledger {
             cancel.child_token(),
         );
 
-        // Profiles chunk boundaries, kept current across queries. No
-        // chunk indexer runs ahead of them: a profiles query indexes the
-        // chunks it reads through the shared cache, where they stay until
-        // the WAL's indexed file registers.
+        // The same for profiles: the explorer polls its view, and a
+        // profiler writes all the time, so every view would index the
+        // chunks written since the last one.
         let profiles_prefixes = Arc::new(wal_prefix::WalPrefixes::new(
             profiles_pipeline::PROFILES_CHUNK_MIN_ENTRIES,
         ));
+        let profiles_chunk_indexer = chunk_indexer::ChunkIndexer::spawn(
+            Arc::clone(&profiles_prefixes),
+            ng_index::index_profiles_range,
+            Arc::clone(&chunk_cache),
+            cancel.child_token(),
+        );
 
         let (pipeline_tx, pipeline_rx) = mpsc::unbounded_channel();
         let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
@@ -387,7 +389,7 @@ impl Ledger {
             storage.as_ref(),
             read_cache.as_ref(),
             chunk_cache.clone(),
-            Arc::clone(&profiles_prefixes),
+            profiles_prefixes,
             &indexing_operations,
             &pipeline_tx,
         )
@@ -459,7 +461,7 @@ impl Ledger {
             chunk_cache,
             storage_totals,
             traces_chunk_indexer,
-            profiles_prefixes,
+            profiles_chunk_indexer,
             cancel,
             outbound_tx,
             outbound_rx,

@@ -82,6 +82,32 @@ impl StackDictionary {
         Some(self.stack_frames_at(stack))
     }
 
+    /// Number of distinct `(name, kind)` frames the stacks index.
+    pub fn frame_count(&self) -> usize {
+        self.frame_names.len()
+    }
+
+    /// The `(name, kind)` of frame `index`; `None` past
+    /// [`frame_count`](Self::frame_count).
+    pub fn frame(&self, index: u32) -> Option<(&str, &str)> {
+        let name = *self.frame_names.get(index as usize)?;
+        let kind = *self.frame_kinds.get(index as usize)?;
+        Some((
+            self.strings[name as usize].as_str(),
+            self.strings[kind as usize].as_str(),
+        ))
+    }
+
+    /// The frame indexes of a stack, leaf first, for [`frame`](Self::frame);
+    /// `None` if the id is not in this file. A reader of many stacks
+    /// resolves each distinct frame once instead of once per stack.
+    pub fn frame_indexes(&self, id: u64) -> Option<&[u32]> {
+        let stack = self.stack_ids.binary_search(&id).ok()?;
+        let start = self.stack_offsets[stack] as usize;
+        let end = self.stack_offsets[stack + 1] as usize;
+        Some(&self.stack_frames[start..end])
+    }
+
     /// Iterate all `(id, frames)` in ascending id order, for tests and tools.
     pub fn iter(&self) -> impl Iterator<Item = (u64, Vec<(&str, &str)>)> + '_ {
         self.stack_ids
@@ -275,6 +301,31 @@ mod tests {
             vec!["leaf", "native", "main", "read", "kernel"]
         );
         assert_eq!(dict.frame_names.len(), 3);
+    }
+
+    #[test]
+    fn frame_indexes_resolve_to_the_frames_of_the_stack() {
+        let mut b = StackDictionaryBuilder::default();
+        b.add(30, [("leaf", "native"), ("main", "native")].into_iter());
+        b.add(10, [("read", "kernel"), ("main", "native")].into_iter());
+        let dict = b.finish();
+        assert_eq!(dict.frame_count(), 3);
+        for id in [10, 30] {
+            let by_index: Vec<(&str, &str)> = dict
+                .frame_indexes(id)
+                .unwrap()
+                .iter()
+                .map(|&f| dict.frame(f).unwrap())
+                .collect();
+            assert_eq!(Some(by_index), frames_of(&dict, id));
+        }
+        // The shared frame has one index in both stacks.
+        assert_eq!(
+            dict.frame_indexes(10).unwrap()[1],
+            dict.frame_indexes(30).unwrap()[1]
+        );
+        assert_eq!(dict.frame_indexes(11), None);
+        assert_eq!(dict.frame(3), None);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Tests for [`WalPrefixes`] and the chunk indexer over real traces
-//! WALs written by the shared fixtures.
+//! WALs written by the shared fixtures, and the chunk indexer over a
+//! real profiles WAL.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -232,5 +233,51 @@ async fn a_forget_right_behind_a_sync_leaves_nothing() {
     assert!(!cached(&cache, 8, chunks[0].index).await);
     let seqs: Vec<u64> = prefixes.entries.lock().unwrap().keys().copied().collect();
     assert_eq!(seqs, [9]);
+    cancel.cancel();
+}
+
+/// The profiles pipeline runs the same chunk indexer with its own range
+/// indexing function: a chunk it indexed is a profiles image (samples and
+/// their stack dictionary), there for the next view.
+#[tokio::test]
+async fn the_chunk_indexer_indexes_profiles_chunks() {
+    use crate::ledger::rpc::profiles_fixtures::{install_wal, profile_req};
+    let registries = make_registries();
+    // Three frames of two samples each: with a threshold of 3, one chunk
+    // of two frames and a tail.
+    let reqs = (0..3)
+        .map(|i| {
+            profile_req(
+                "svc",
+                ("cpu", "nanoseconds"),
+                &[("work", "native"), ("main", "native")],
+                &[&[0, 1]],
+                &[(1_700_000_000 + i, 1, 0), (1_700_000_001 + i, 2, 0)],
+            )
+        })
+        .collect();
+    let path = install_wal(&registries, "default", 10, reqs).await;
+    let end = std::fs::metadata(&path).unwrap().len();
+    let prefixes = Arc::new(WalPrefixes::new(3));
+    let cache = Arc::new(ChunkCache::new(64 * 1024 * 1024));
+    let cancel = CancellationToken::new();
+    let chunk_indexer =
+        spawn_chunk_indexer(&prefixes, ng_index::index_profiles_range, &cache, &cancel);
+    chunk_indexer.synced(10, path.clone(), end);
+    let chunks = prefixes.chunks(10, &path, end).await.unwrap();
+    assert_eq!(chunks.len(), 1);
+    await_cached(&cache, 10, &chunks, true).await;
+
+    // A query asking for the chunk gets the indexed image, not its own.
+    let indexed = cache
+        .get_or_index(10, chunks[0].index, async {
+            Err::<Arc<IndexedChunk>, &str>("not indexed")
+        })
+        .await
+        .unwrap();
+    assert_eq!(indexed.summary.record_count, 4);
+    let reader = sfst::IndexReader::open(&indexed.bytes).unwrap();
+    assert!(reader.has_stack_dictionary());
+    assert_eq!(reader.values().unwrap().0, vec![1, 2, 1, 2]);
     cancel.cancel();
 }

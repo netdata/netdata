@@ -1,8 +1,10 @@
 //! The `otel-profiles` Function handler pinned end to end through
 //! `on_call`: the view over sealed files and a live WAL (chunk and
 //! tail), the profile type's selection and default, conditions, the
-//! comparison, suggestions, the node budget, an empty window, tenant
-//! scoping, admission, and the transport status boundary (400s).
+//! samples linked to a trace or a span, the comparison, the top
+//! functions, suggestions of a selection, the stored profile types, the
+//! node budget, an empty window, tenant scoping, admission, and the
+//! transport status boundary (400s).
 //!
 //! Fixtures are real profiles: OTLP requests written into real WALs or
 //! indexed by the production indexing, installed through the `fixtures`
@@ -12,7 +14,8 @@
 //! (`sfsq/tests/profiles.rs`) and its tree unit tests, source capture in
 //! the traces `sources/tests.rs`.
 use super::*;
-use crate::ledger::rpc::profiles::fixtures::{install_sealed, install_wal, profile_req};
+use crate::ledger::rpc::profiles::fixtures::{install_sealed, install_wal, linked, profile_req};
+use crate::ledger::rpc::profiles::wire::MAX_FUNCTIONS_DEFAULT;
 use crate::ledger::rpc::traces::fixtures::make_registries;
 use otel_bridge::function::ProgressState;
 use serde_json::{Value, json};
@@ -177,11 +180,42 @@ fn condition(op: &str, values: &[&str]) -> Value {
     json!([{"key": SERVICE, "op": op, "values": values}])
 }
 
+/// The top functions as `name:kind self/total`, with ` | baseline
+/// self/total` when they carry a baseline; in output order. `name` and
+/// `kind` index the tree's string table.
+fn function_rows(data: &Value) -> Vec<String> {
+    let names = data["tree"]["names"].as_array().unwrap();
+    let top = &data["top_functions"];
+    let column = |key: &str| top[key].as_array().cloned();
+    let (name, kind) = (column("name").unwrap(), column("kind").unwrap());
+    let (own, total) = (column("self").unwrap(), column("total").unwrap());
+    let baseline = column("baseline_self").zip(column("baseline_total"));
+    (0..name.len())
+        .map(|i| {
+            let text = |index: &Value| names[index.as_u64().unwrap() as usize].as_str().unwrap();
+            let mut row = format!(
+                "{}:{} {}/{}",
+                text(&name[i]),
+                text(&kind[i]),
+                own[i],
+                total[i]
+            );
+            if let Some((own, total)) = &baseline {
+                row += &format!(" | {}/{}", own[i], total[i]);
+            }
+            row
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn info_returns_the_descriptor() {
     let v = call_on(&make_handler_over(make_registries()), json!({"info": {}}))
         .await
         .unwrap();
+    // Nothing stored: no profile type, and that is the whole answer.
+    assert_eq!(v["profile_types"], json!([]));
+    assert_eq!(v["query_status"], json!({"complete": true}));
     assert_eq!(v["mode"], "info");
     assert_eq!(v["status"], 200);
     assert_eq!(v["type"], "profiles");
@@ -198,8 +232,48 @@ async fn info_returns_the_descriptor() {
             "before",
             "conditions",
             "profile_type",
-            "max_nodes"
+            "max_nodes",
+            "max_functions"
         ])
+    );
+}
+
+/// `info` lists the profile types of everything stored — sealed files
+/// and the live WAL's chunk and tail — for the tenant asked.
+#[tokio::test]
+async fn info_lists_the_stored_profile_types() {
+    let registries = make_registries();
+    install_world(&registries, "default").await;
+    install_sealed(
+        &registries,
+        "acme",
+        4,
+        vec![profile_req(
+            "billing",
+            ("wall", "nanoseconds"),
+            &[("main", "native")],
+            &[&[0]],
+            &[(T0 + 1, 9, 0)],
+        )],
+    )
+    .await;
+    let h = make_handler_over(registries);
+    let v = call_on(&h, json!({"info": {}})).await.unwrap();
+    assert_eq!(v["mode"], "info");
+    assert_eq!(
+        v["profile_types"],
+        json!([
+            {"name": "cpu", "unit": "nanoseconds", "rows": 8},
+            {"name": "alloc_space", "unit": "bytes", "rows": 1},
+        ])
+    );
+    assert_eq!(v["query_status"], json!({"complete": true}));
+    let v = call_on(&h, json!({"info": {}, "tenant": "acme"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        v["profile_types"],
+        json!([{"name": "wall", "unit": "nanoseconds", "rows": 1}])
     );
 }
 
@@ -241,6 +315,13 @@ async fn the_default_view_merges_sealed_files_and_the_live_wal() {
                     "parent": [-1, 0, 1, 1, 1, 0],
                     "self": [0, 0, 122, 20, 3, 1],
                     "total": [146, 145, 122, 20, 3, 1],
+                },
+                // By self; `main` is the leaf of no stack.
+                "top_functions": {
+                    "name": [4, 5, 7, 9, 2],
+                    "kind": [3, 6, 8, 6, 3],
+                    "self": [122, 20, 3, 1, 0],
+                    "total": [122, 20, 3, 1, 145],
                 },
                 "timeline": {
                     "bucket_start_s": T0,
@@ -457,6 +538,213 @@ async fn diff_compares_two_selections_node_by_node() {
     assert!(data.get("baseline").is_none());
     assert!(data["tree"].get("baseline_self").is_none());
     assert!(data["tree"].get("baseline_total").is_none());
+    assert!(data["top_functions"].get("baseline_self").is_none());
+    assert!(data["top_functions"].get("baseline_total").is_none());
+}
+
+#[tokio::test]
+async fn top_functions_come_from_every_sample_and_follow_the_diff() {
+    let h = world_handler().await;
+    let data = view_of(&h, json!({})).await;
+    assert_eq!(
+        function_rows(&data),
+        vec![
+            "work:native 122/122",
+            "read:kernel 20/20",
+            "gc:jvm 3/3",
+            "idle:kernel 1/1",
+            "main:native 0/145",
+        ]
+    );
+    // The cut is the request's; zero lists none.
+    let data = view_of(&h, json!({"max_functions": 2})).await;
+    assert_eq!(
+        function_rows(&data),
+        vec!["work:native 122/122", "read:kernel 20/20"]
+    );
+    let data = view_of(&h, json!({"max_functions": 0})).await;
+    assert_eq!(function_rows(&data), Vec::<String>::new());
+
+    // With a baseline, both sides per function; the cut keeps the
+    // largest of either side's self, and the order is the comparison's.
+    let diff = json!({"conditions": condition("=", &["checkout"])});
+    let data = view_of(
+        &h,
+        json!({"conditions": condition("=", &["cart"]), "diff": diff}),
+    )
+    .await;
+    assert_eq!(
+        function_rows(&data),
+        vec![
+            "work:native 7/7 | 15/15",
+            "gc:jvm 3/3 | 0/0",
+            "main:native 0/10 | 0/35",
+            "read:kernel 0/0 | 20/20",
+        ]
+    );
+    let data = view_of(
+        &h,
+        json!({
+            "conditions": condition("=", &["cart"]),
+            "diff": diff,
+            "max_functions": 2,
+        }),
+    )
+    .await;
+    assert_eq!(
+        function_rows(&data),
+        vec!["work:native 7/7 | 15/15", "read:kernel 0/0 | 20/20"]
+    );
+}
+
+/// The samples of a span: `trace_id` and `span_id` conditions over a
+/// sealed file and the live WAL.
+#[tokio::test]
+async fn trace_and_span_conditions_select_the_linked_samples() {
+    let registries = make_registries();
+    let frames = [("work", "native"), ("main", "native"), ("read", "kernel")];
+    // Sealed: 10 and 20 link to trace 0x11 (spans 0xa1, 0xa2), 30 to
+    // trace 0x22 (span 0xa3); 40 links to nothing.
+    install_sealed(
+        &registries,
+        "default",
+        1,
+        vec![linked(
+            profile_req(
+                "checkout",
+                CPU,
+                &frames,
+                &[&[0, 1], &[2, 1]],
+                &[
+                    (T0 + 1, 10, 0),
+                    (T0 + 2, 20, 1),
+                    (T0 + 3, 30, 0),
+                    (T0 + 4, 40, 0),
+                ],
+            ),
+            &[(0, 0x11, 0xa1), (1, 0x11, 0xa2), (2, 0x22, 0xa3)],
+        )],
+    )
+    .await;
+    // Live: one more sample of span 0xa2 in the chunk, and an unlinked
+    // tail.
+    install_wal(
+        &registries,
+        "default",
+        2,
+        vec![
+            linked(
+                profile_req(
+                    "checkout",
+                    CPU,
+                    &frames,
+                    &[&[0, 1]],
+                    &[(T0 + 5, 1, 0), (T0 + 6, 2, 0)],
+                ),
+                &[(1, 0x11, 0xa2)],
+            ),
+            profile_req("checkout", CPU, &frames, &[&[0, 1]], &[(T0 + 7, 4, 0)]),
+        ],
+    )
+    .await;
+    let h = make_handler_over(registries);
+    let trace = |byte: &str| byte.repeat(16);
+    let span = |byte: &str| byte.repeat(8);
+    let on = |key: &str, values: &[String]| json!({"key": key, "op": "=", "values": values});
+
+    let data = view_of(&h, json!({})).await;
+    assert_eq!((&data["rows"], &data["total"]), (&json!(7), &json!(107)));
+
+    // A trace: the samples of its spans, wherever they are stored.
+    let data = view_of(&h, json!({"conditions": [on("trace_id", &[trace("11")])]})).await;
+    assert_eq!(data["status"], json!({"complete": true}));
+    assert_eq!((&data["rows"], &data["total"]), (&json!(3), &json!(32)));
+    assert_eq!(
+        data["profile_types"],
+        json!([{"name": "cpu", "unit": "nanoseconds", "rows": 3, "total": 32}])
+    );
+    assert_eq!(
+        tree_rows(&data["tree"]),
+        vec![
+            "all: 0/32",
+            "all/main:native 0/32",
+            "all/main/read:kernel 20/20",
+            "all/main/work:native 12/12",
+        ]
+    );
+
+    // A span: only its samples. Hex in either case.
+    let data = view_of(&h, json!({"conditions": [on("span_id", &[span("A2")])]})).await;
+    assert_eq!((&data["rows"], &data["total"]), (&json!(2), &json!(22)));
+    assert_eq!(
+        function_rows(&data),
+        vec!["read:kernel 20/20", "work:native 2/2", "main:native 0/22"]
+    );
+    // Several values OR; the id conditions AND with each other and with
+    // the field conditions.
+    let data = view_of(
+        &h,
+        json!({"conditions": [on("span_id", &[span("a1"), span("a3")])]}),
+    )
+    .await;
+    assert_eq!((&data["rows"], &data["total"]), (&json!(2), &json!(40)));
+    let data = view_of(
+        &h,
+        json!({"conditions": [
+            on("trace_id", &[trace("11")]),
+            on("span_id", &[span("a3")]),
+        ]}),
+    )
+    .await;
+    assert_eq!(
+        (&data["rows"], &data["profile_type"]),
+        (&json!(0), &Value::Null)
+    );
+    let data = view_of(
+        &h,
+        json!({"conditions": [
+            on("trace_id", &[trace("11")]),
+            {"key": SERVICE, "op": "!=", "values": ["checkout"]},
+        ]}),
+    )
+    .await;
+    assert_eq!(data["rows"], 0);
+    // An id nothing links to; the all-zero id is "no link", not the
+    // unlinked samples.
+    for id in ["99", "00"] {
+        let data = view_of(&h, json!({"conditions": [on("trace_id", &[trace(id)])]})).await;
+        assert_eq!(data["rows"], 0, "trace {id}");
+        assert_eq!(data["status"], json!({"complete": true}));
+    }
+
+    // The baseline of a comparison takes them too: a span against its
+    // whole trace.
+    let data = view_of(
+        &h,
+        json!({
+            "conditions": [on("span_id", &[span("a2")])],
+            "diff": {"conditions": [on("trace_id", &[trace("11")])]},
+        }),
+    )
+    .await;
+    assert_eq!(
+        (&data["total"], &data["baseline"]["total"]),
+        (&json!(22), &json!(32))
+    );
+
+    // Suggestions of the linked samples.
+    let v = call_on(
+        &h,
+        json!({
+            "after": T0,
+            "before": T0 + 900,
+            "conditions": [on("trace_id", &[trace("22")])],
+            "suggest": {"key": "profile.type"},
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(v["values"], json!([{"value": "cpu", "rows": 1}]));
 }
 
 #[tokio::test]
@@ -526,6 +814,107 @@ async fn suggest_lists_keys_and_values() {
     assert_eq!(v["keys"], json!([]));
 }
 
+/// Suggestions come from the rows the request selects: its window, its
+/// conditions and its profile type.
+#[tokio::test]
+async fn suggest_honours_the_conditions_and_the_profile_type() {
+    let h = world_handler().await;
+    let ask = |extra: Value, suggest: Value| {
+        let mut body = json!({"after": T0, "before": T0 + 900, "suggest": suggest});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        call_on(&h, body)
+    };
+
+    // The profile type narrows the rows counted.
+    let v = ask(
+        json!({"profile_type": "alloc_space"}),
+        json!({"key": SERVICE}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(v["values"], json!([{"value": "checkout", "rows": 1}]));
+    assert_eq!(v["query_status"], json!({"complete": true}));
+    let v = ask(json!({"profile_type": "cpu"}), json!({"key": SERVICE}))
+        .await
+        .unwrap();
+    assert_eq!(
+        v["values"],
+        json!([
+            {"value": "checkout", "rows": 3},
+            {"value": "checkout-canary", "rows": 3},
+            {"value": "cart", "rows": 2},
+        ])
+    );
+    // So do the conditions on other keys, and the window.
+    let v = ask(
+        json!({"conditions": condition("=", &["checkout"])}),
+        json!({"key": "profile.type"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        v["values"],
+        json!([{"value": "cpu", "rows": 3}, {"value": "alloc_space", "rows": 1}])
+    );
+    let v = call_on(
+        &h,
+        json!({
+            "after": T0 + 60,
+            "before": T0 + 900,
+            "conditions": condition("=~", &["check"]),
+            "suggest": {"key": SERVICE},
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        v["values"],
+        json!([
+            {"value": "checkout", "rows": 1},
+            {"value": "checkout-canary", "rows": 1},
+        ])
+    );
+    // The conditions on the suggested key itself are left out, so the
+    // values not picked stay listed; `profile_type` likewise for its
+    // field.
+    let v = ask(
+        json!({"conditions": condition("=", &["cart"]), "profile_type": "cpu"}),
+        json!({"key": SERVICE}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(v["values"].as_array().unwrap().len(), 3);
+    let v = ask(
+        json!({"profile_type": "alloc_space"}),
+        json!({"key": "profile.type"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        v["values"],
+        json!([{"value": "cpu", "rows": 8}, {"value": "alloc_space", "rows": 1}])
+    );
+    // Keys: of the files holding a selected row; none when nothing is
+    // selected.
+    let v = ask(json!({"conditions": condition("=", &["cart"])}), json!({}))
+        .await
+        .unwrap();
+    assert!(v["keys"].as_array().unwrap().contains(&json!(SERVICE)));
+    let v = ask(
+        json!({"conditions": condition("=", &["nobody"])}),
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(v["keys"], json!([]));
+    let v = ask(json!({"profile_type": "wall"}), json!({"key": SERVICE}))
+        .await
+        .unwrap();
+    assert_eq!(v["values"], json!([]));
+}
+
 #[tokio::test]
 async fn max_nodes_folds_the_rest_into_other_with_exact_totals() {
     let registries = make_registries();
@@ -565,7 +954,22 @@ async fn max_nodes_folds_the_rest_into_other_with_exact_totals() {
         assert!(rows.contains(&"all/main/f053:native 54/54".to_string()));
         assert!(!rows.iter().any(|r| r.starts_with("all/main/f052:")));
         assert_eq!(data["total"], total);
+        // The top functions are those of the whole tree: the node
+        // budget folds nodes, never functions.
+        assert_eq!(function_rows(&data), function_rows(&whole));
     }
+    let functions = function_rows(&whole);
+    assert_eq!(functions.len(), MAX_FUNCTIONS_DEFAULT);
+    assert_eq!(functions[0], "f149:native 150/150");
+
+    // A function the cut tree does not name is still named: its name
+    // joins the tree's string table. The lightest is folded away.
+    let data = view_of(&h, json!({"max_nodes": 100, "max_functions": 1000})).await;
+    let functions = function_rows(&data);
+    assert_eq!(functions.len(), 151);
+    assert_eq!(functions[149], "f000:native 1/1");
+    assert_eq!(functions[150], format!("main:native 0/{total}"));
+    assert!(!tree_rows(&data["tree"]).iter().any(|r| r.contains("f000")));
 }
 
 #[tokio::test]
@@ -591,6 +995,7 @@ async fn an_empty_window_is_an_empty_tree() {
                 "self": [0],
                 "total": [0],
             },
+            "top_functions": {"name": [], "kind": [], "self": [], "total": []},
             "timeline": {
                 "bucket_start_s": T0 + 6000,
                 "bucket_width_s": 15,
@@ -663,6 +1068,10 @@ async fn a_request_over_the_admission_limit_answers_busy() {
         .await
         .unwrap();
     assert_eq!(v["values"], json!([]));
+    assert_eq!(v["query_status"], json!({"partial": ["busy"]}));
+    let v = call_on(&h, json!({"info": {}})).await.unwrap();
+    assert_eq!(v["mode"], "info");
+    assert_eq!(v["profile_types"], json!([]));
     assert_eq!(v["query_status"], json!({"partial": ["busy"]}));
     // A bad request is a client error first, not `busy`.
     assert!(
@@ -788,6 +1197,42 @@ async fn requests_the_handler_rejects_are_400s_too() {
         (many_conditions.as_bytes(), "exceed the limit of 32"),
         (long_value.as_bytes(), "'value' is 1025 bytes"),
         (br#"{"profile_type": ""}"#, "'profile_type' is empty"),
+        (
+            br#"{"conditions": [{"key": "trace_id", "op": "!=", "values": ["0af7651916cd43dd8448eb211c80319c"]}]}"#,
+            "the condition on \"trace_id\" supports only the '=' operator",
+        ),
+        (
+            br#"{"conditions": [{"key": "span_id", "op": "=~", "values": ["b7ad"]}]}"#,
+            "the condition on \"span_id\" supports only the '=' operator",
+        ),
+        (
+            br#"{"conditions": [{"key": "trace_id", "op": "=", "values": ["b7ad6b7169203331"]}]}"#,
+            "trace id must be 32 hex characters",
+        ),
+        (
+            br#"{"conditions": [{"key": "span_id", "op": "=", "values": ["b7ad6b716920333z"]}]}"#,
+            "span id must be 16 hex characters",
+        ),
+        (
+            br#"{"conditions": [{"key": "trace_id", "op": "=", "values": []}]}"#,
+            "the condition on \"trace_id\" has no values",
+        ),
+        (
+            br#"{"diff": {"conditions": [{"key": "span_id", "op": "!~", "values": ["x"]}]}}"#,
+            "diff: the condition on \"span_id\" supports only the '=' operator",
+        ),
+        (
+            br#"{"suggest": {}, "conditions": [{"key": "trace_id", "op": "=", "values": ["x"]}]}"#,
+            "trace id must be 32 hex characters",
+        ),
+        (
+            br#"{"suggest": {}, "profile_type": ""}"#,
+            "'profile_type' is empty",
+        ),
+        (
+            br#"{"suggest": {}, "conditions": [{"key": "", "op": "=", "values": ["x"]}]}"#,
+            "a key is empty",
+        ),
         (
             br#"{"diff": {"after": 200, "before": 100}}"#,
             "diff: invalid window",

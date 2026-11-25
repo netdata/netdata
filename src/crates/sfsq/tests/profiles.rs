@@ -5,11 +5,13 @@
 //! queried through `sfsq::profiles`.
 //!
 //! Pins: the total is the sum of the matching rows' values; each
-//! condition op; window clipping; two profile types never mix; the
-//! timeline's buckets sum to the total; stacks merge and resolve across
-//! files; a tail answers as its sealed file would; the suggestions; and
-//! the partial statuses (failed and unavailable sources, an unreadable
-//! dictionary, the work ceiling, cancellation).
+//! condition op; window clipping; two profile types never mix; the view
+//! reads the types and one type's aggregate in one pass; the timeline's
+//! buckets sum to the total; stacks merge and resolve across files; a
+//! tail answers as its sealed file would; the rows linked to a trace or a
+//! span; the top functions; the suggestions of a selection; the stored
+//! types; and the partial statuses (failed and unavailable sources, an
+//! unreadable dictionary, the work ceiling, cancellation).
 
 mod common;
 
@@ -22,7 +24,7 @@ use file_registry::{ByteSize, MonotonicClock};
 use opentelemetry_proto::tonic::collector::profiles::v1development::ExportProfilesServiceRequest;
 use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue, any_value::Value as Av};
 use opentelemetry_proto::tonic::profiles::v1development::{
-    Function, KeyValueAndUnit, Line, Location, Profile, ProfilesDictionary, ResourceProfiles,
+    Function, KeyValueAndUnit, Line, Link, Location, Profile, ProfilesDictionary, ResourceProfiles,
     Sample, ScopeProfiles, Stack, ValueType,
 };
 use opentelemetry_proto::tonic::resource::v1::Resource;
@@ -33,9 +35,9 @@ use sfsq::Source;
 use sfsq::profiles::{
     Aggregate, Condition, DEFAULT_LIMITS, Op, Opened, PROFILE_TYPE_FIELD, PROFILE_UNIT_FIELD,
     PartialReason, ProfileSfstCandidate, ProfileSource, ProfileType, ProfileUnavailable,
-    ProfileWalTail, ProfilesRequestError, QueryStatus, Selection, SourceId, SuggestQuery,
-    SuggestedValue, Suggestions, TimeWindow, UNKNOWN_FRAME, WalCoverage, aggregate, build_tree,
-    open, profile_types, suggest,
+    ProfileWalTail, ProfilesRequestError, QueryStatus, Selection, SourceId, StoredType,
+    SuggestQuery, SuggestedValue, Suggestions, TimeWindow, UNKNOWN_FRAME, WalCoverage, aggregate,
+    build_tree, open, stored_types, suggest, view,
 };
 
 const NS: i64 = 1_000_000_000;
@@ -221,6 +223,34 @@ fn tail(wal_path: &Path, id: &str) -> ProfileSource {
     })
 }
 
+/// `request` with a link table: every sample of `links` (its position in
+/// the request) links to that `(trace id byte, span id byte)`, each byte
+/// repeated to the id's length; the other samples link to nothing.
+fn linked(
+    mut request: ExportProfilesServiceRequest,
+    links: &[(usize, u8, u8)],
+) -> ExportProfilesServiceRequest {
+    let mut table = vec![Link::default()];
+    let samples = &mut request.resource_profiles[0].scope_profiles[0].profiles[0].samples;
+    for &(sample, trace, span) in links {
+        table.push(Link {
+            trace_id: vec![trace; 16],
+            span_id: vec![span; 8],
+        });
+        samples[sample].link_index = table.len() as i32 - 1;
+    }
+    request.dictionary.as_mut().unwrap().link_table = table;
+    request
+}
+
+fn trace_id(byte: u8) -> sfst::TraceId {
+    sfst::TraceId::from([byte; 16])
+}
+
+fn span_id(byte: u8) -> sfst::SpanId {
+    sfst::SpanId::from([byte; 8])
+}
+
 const CPU: (&str, &str) = ("cpu", "nanoseconds");
 const ALLOC: (&str, &str) = ("alloc_space", "bytes");
 
@@ -350,10 +380,73 @@ fn cpu(opened: &Opened, selection: &Selection) -> Aggregate {
 
 /// A stack's frames as `(name, kind)` pairs, leaf first.
 fn frames(aggregate: &Aggregate, id: u64) -> Vec<(String, String)> {
-    aggregate.stacks[&id]
-        .iter()
+    aggregate
+        .frames_of(id)
+        .expect("the aggregate holds the stack")
         .map(|f| (f.name.to_string(), f.kind.to_string()))
         .collect()
+}
+
+/// An aggregate's stacks with their values and resolved frames (ordered
+/// by id), its timeline, rows and total, and its status: what it says,
+/// whatever order its frame table is in.
+type Content = (
+    Vec<(u64, i64, Vec<(String, String)>)>,
+    Option<Vec<i64>>,
+    (u64, i64),
+    QueryStatus,
+);
+
+fn content(aggregate: &Aggregate) -> Content {
+    assert_eq!(aggregate.stacks.len(), aggregate.by_stack.len());
+    let mut stacks: Vec<_> = aggregate
+        .by_stack
+        .iter()
+        .map(|(&id, &value)| (id, value, frames(aggregate, id)))
+        .collect();
+    stacks.sort_unstable();
+    (
+        stacks,
+        aggregate.timeline.clone(),
+        (aggregate.rows, aggregate.total),
+        aggregate.status.clone(),
+    )
+}
+
+/// What a selection holds per profile type, and the status of the pass.
+#[derive(Debug, PartialEq)]
+struct Types {
+    types: Vec<ProfileType>,
+    status: QueryStatus,
+}
+
+/// The types of the view of `selection` with no type asked for.
+fn profile_types(
+    opened: &Opened,
+    selection: &Selection,
+    limits: sfst::ScanLimits,
+    cancel: &CancellationToken,
+) -> Result<Types, ProfilesRequestError> {
+    view(opened, selection, None, None, limits, cancel).map(|view| Types {
+        types: view.types,
+        status: view.aggregate.status,
+    })
+}
+
+/// A suggestion request over every row of `window`.
+fn suggest_query(
+    window: TimeWindow,
+    key: Option<&str>,
+    term: Option<&str>,
+    max_items: usize,
+) -> SuggestQuery {
+    SuggestQuery {
+        selection: Selection::new(window),
+        profile_type: None,
+        key: key.map(String::from),
+        term: term.map(String::from),
+        max_items,
+    }
 }
 
 fn pairs(frames: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -694,16 +787,17 @@ fn a_tail_answers_as_its_sealed_file_does() {
     let run = |sources: Vec<ProfileSource>| {
         let opened = opened(sources);
         let cancel = CancellationToken::new();
+        let data = aggregate(
+            &opened,
+            &selection,
+            "cpu",
+            Some(grid),
+            DEFAULT_LIMITS,
+            &cancel,
+        )
+        .unwrap();
         (
-            aggregate(
-                &opened,
-                &selection,
-                "cpu",
-                Some(grid),
-                DEFAULT_LIMITS,
-                &cancel,
-            )
-            .unwrap(),
+            content(&data),
             profile_types(&opened, &selection, DEFAULT_LIMITS, &cancel).unwrap(),
         )
     };
@@ -718,7 +812,7 @@ fn a_tail_answers_as_its_sealed_file_does() {
         tail(&canary, "c"),
     ]);
     assert_eq!(all_sealed, all_tails);
-    assert_eq!(all_sealed.0.total, 136);
+    assert_eq!(all_sealed.0.2, (5, 136));
 }
 
 #[test]
@@ -731,7 +825,7 @@ fn the_tree_of_an_engine_aggregate_is_exact() {
         &Selection::new(everything()).conditions(vec![condition(SERVICE, Op::Eq, &["checkout"])]),
     );
 
-    let tree = build_tree(&current, Some(&baseline), 100);
+    let (tree, top) = build_tree(&current, Some(&baseline), 100, 3);
     let rows: Vec<(String, &str, i64, i64, i64, i64)> = (0..tree.len())
         .map(|i| {
             let mut path = tree.names[tree.name[i] as usize].clone();
@@ -764,6 +858,29 @@ fn the_tree_of_an_engine_aggregate_is_exact() {
     );
     assert_eq!(tree.total_value[0], current.total);
     assert_eq!(tree.baseline_total.as_ref().unwrap()[0], baseline.total);
+
+    // The top functions of the same stacks: `main` is in every stack
+    // but one, and is the leaf of none.
+    let functions: Vec<(&str, &str, i64, i64, i64, i64)> = (0..top.len())
+        .map(|i| {
+            (
+                tree.names[top.name[i] as usize].as_str(),
+                tree.names[top.kind[i] as usize].as_str(),
+                top.self_value[i],
+                top.total_value[i],
+                top.baseline_self.as_ref().unwrap()[i],
+                top.baseline_total.as_ref().unwrap()[i],
+            )
+        })
+        .collect();
+    assert_eq!(
+        functions,
+        vec![
+            ("work", "native", 122, 122, 15, 15),
+            ("read", "kernel", 20, 20, 20, 20),
+            ("gc", "jvm", 3, 3, 0, 0),
+        ]
+    );
 }
 
 #[test]
@@ -774,12 +891,7 @@ fn suggestions_list_keys_and_values() {
     let ask = |window, key: Option<&str>, term: Option<&str>, max_items| {
         suggest(
             &opened,
-            &SuggestQuery {
-                window,
-                key: key.map(String::from),
-                term: term.map(String::from),
-                max_items,
-            },
+            &suggest_query(window, key, term, max_items),
             &cancel,
         )
         .unwrap()
@@ -856,12 +968,7 @@ fn suggestions_list_keys_and_values() {
     let bad = |key: Option<&str>, max_items| {
         suggest(
             &opened,
-            &SuggestQuery {
-                window: everything(),
-                key: key.map(String::from),
-                term: None,
-                max_items,
-            },
+            &suggest_query(everything(), key, None, max_items),
             &cancel,
         )
     };
@@ -935,12 +1042,7 @@ fn broken_and_unavailable_sources_are_partial_and_the_rest_still_count() {
     assert_eq!(types.types.len(), 2);
     let keys = suggest(
         &opened,
-        &SuggestQuery {
-            window: everything(),
-            key: None,
-            term: None,
-            max_items: 10,
-        },
+        &suggest_query(everything(), None, None, 10),
         &cancel,
     )
     .unwrap();
@@ -963,7 +1065,7 @@ fn a_stack_its_file_cannot_resolve_is_one_unknown_frame() {
     let unknown = pairs(&[(UNKNOWN_FRAME, "")]);
     assert_eq!(frames(&data, work_main()), unknown);
     assert_eq!(frames(&data, read_main()), unknown);
-    let tree = build_tree(&data, None, 100);
+    let (tree, _) = build_tree(&data, None, 100, 0);
     assert_eq!(tree.names, vec!["all", "", UNKNOWN_FRAME]);
     assert_eq!(tree.total_value, vec![35, 35]);
 
@@ -1047,15 +1149,460 @@ fn cancellation_is_all_or_empty() {
     assert_eq!((data.rows, data.status), (0, reason.clone()));
     let keys = suggest(
         &nothing,
-        &SuggestQuery {
-            window: everything(),
-            key: None,
-            term: None,
-            max_items: 10,
-        },
+        &suggest_query(everything(), None, None, 10),
         &live,
     )
     .unwrap();
     assert_eq!(keys.items, Suggestions::Keys(Vec::new()));
     assert_eq!(keys.status, reason);
+}
+
+#[test]
+fn one_view_pass_answers_the_types_and_one_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let opened = opened(world(dir.path()));
+    let cancel = CancellationToken::new();
+    let grid = Some(sfst::Grid::new(T0, 60 * NS, 3));
+    let selection = Selection::new(everything());
+    let ask = |selection: &Selection, profile_type| {
+        view(
+            &opened,
+            selection,
+            profile_type,
+            grid,
+            DEFAULT_LIMITS,
+            &cancel,
+        )
+        .unwrap()
+    };
+    let alone = |selection: &Selection, profile_type| {
+        aggregate(
+            &opened,
+            selection,
+            profile_type,
+            grid,
+            DEFAULT_LIMITS,
+            &cancel,
+        )
+        .unwrap()
+    };
+
+    // No type asked for: the one with the most rows, and exactly what
+    // reading that type alone answers.
+    let default = ask(&selection, None);
+    assert_eq!(default.profile_type.as_deref(), Some("cpu"));
+    assert_eq!(
+        default
+            .types
+            .iter()
+            .map(|t| (&*t.name, t.rows, t.total))
+            .collect::<Vec<_>>(),
+        vec![("cpu", 7, 146), ("alloc_space", 1, 1000)]
+    );
+    assert_eq!(
+        content(&default.aggregate),
+        content(&alone(&selection, "cpu"))
+    );
+    assert_eq!(default.aggregate.timeline, Some(vec![140, 5, 1]));
+
+    // An asked type is read whatever its rank; the types stay those of
+    // the selection.
+    let alloc = ask(&selection, Some("alloc_space"));
+    assert_eq!(alloc.profile_type.as_deref(), Some("alloc_space"));
+    assert_eq!(alloc.types, default.types);
+    assert_eq!(
+        content(&alloc.aggregate),
+        content(&alone(&selection, "alloc_space"))
+    );
+    assert_eq!((alloc.aggregate.rows, alloc.aggregate.total), (1, 1000));
+    // Only the stacks of the type read.
+    assert_eq!(alloc.aggregate.stacks.len(), 1);
+
+    // A type the selection does not hold reads as nothing; the types
+    // still list what it holds.
+    let wall = ask(&selection, Some("wall"));
+    assert_eq!(wall.profile_type.as_deref(), Some("wall"));
+    assert_eq!(wall.types, default.types);
+    assert_eq!((wall.aggregate.rows, wall.aggregate.total), (0, 0));
+    assert!(wall.aggregate.by_stack.is_empty() && wall.aggregate.stacks.is_empty());
+    assert_eq!(wall.aggregate.timeline, Some(vec![0, 0, 0]));
+
+    // Conditions narrow both; nothing selected is no type at all.
+    let cart = selection
+        .clone()
+        .conditions(vec![condition(SERVICE, Op::Eq, &["cart"])]);
+    let narrowed = ask(&cart, None);
+    assert_eq!(narrowed.types.len(), 1);
+    assert_eq!(content(&narrowed.aggregate), content(&alone(&cart, "cpu")));
+    let nobody = selection
+        .clone()
+        .conditions(vec![condition(SERVICE, Op::Eq, &["nobody"])]);
+    let empty = ask(&nobody, None);
+    assert_eq!((empty.profile_type, empty.types.len()), (None, 0));
+    assert_eq!(empty.aggregate.status, QueryStatus::Complete);
+
+    assert!(matches!(
+        view(&opened, &selection, Some(""), None, DEFAULT_LIMITS, &cancel),
+        Err(ProfilesRequestError::EmptyProfileType)
+    ));
+}
+
+/// Two WALs: one whose samples link to spans, one with no link at all.
+///
+/// - linked: cpu `[work, main]` 10 @1s (trace 1, span 1), 20 @2s (trace
+///   1, span 2), 30 @3s (trace 2, span 3), 40 @4s (no link).
+/// - plain: cpu `[work, main]` 5 @5s.
+fn linked_wals(dir: &Path) -> [PathBuf; 2] {
+    let frames = [("work", "native"), ("main", "native")];
+    let linked_wal = write_wal(
+        dir,
+        vec![linked(
+            request(
+                "checkout",
+                CPU,
+                &frames,
+                &[&[0, 1]],
+                &[(1, 10, 0), (2, 20, 0), (3, 30, 0), (4, 40, 0)],
+            ),
+            &[(0, 1, 1), (1, 1, 2), (2, 2, 3)],
+        )],
+    );
+    let plain = write_wal(
+        dir,
+        vec![request("cart", CPU, &frames, &[&[0, 1]], &[(5, 5, 0)])],
+    );
+    [linked_wal, plain]
+}
+
+#[test]
+fn a_selection_reads_the_rows_linked_to_a_trace_or_a_span() {
+    let dir = tempfile::tempdir().unwrap();
+    let [linked_wal, plain] = linked_wals(dir.path());
+    let all = Selection::new(everything());
+    let sealed_set = vec![
+        sealed(dir.path(), &linked_wal, "linked"),
+        sealed(dir.path(), &plain, "plain"),
+    ];
+    let tails = vec![tail(&linked_wal, "linked"), tail(&plain, "plain")];
+    for sources in [sealed_set, tails] {
+        let opened = opened(sources);
+        let read = |selection: Selection| {
+            let data = cpu(&opened, &selection);
+            assert_eq!(data.status, QueryStatus::Complete);
+            (data.rows, data.total)
+        };
+        assert_eq!(read(all.clone()), (5, 105));
+        // A trace: every sample of its spans.
+        assert_eq!(read(all.clone().trace_ids(vec![trace_id(1)])), (2, 30));
+        assert_eq!(read(all.clone().trace_ids(vec![trace_id(2)])), (1, 30));
+        // Several ids OR.
+        assert_eq!(
+            read(all.clone().trace_ids(vec![trace_id(1), trace_id(2)])),
+            (3, 60)
+        );
+        // A span: only its samples.
+        assert_eq!(read(all.clone().span_ids(vec![span_id(2)])), (1, 20));
+        assert_eq!(
+            read(all.clone().span_ids(vec![span_id(1), span_id(3)])),
+            (2, 40)
+        );
+        // Both, and with a field condition and a window: all AND.
+        assert_eq!(
+            read(
+                all.clone()
+                    .trace_ids(vec![trace_id(1)])
+                    .span_ids(vec![span_id(2)])
+            ),
+            (1, 20)
+        );
+        assert_eq!(
+            read(
+                all.clone()
+                    .trace_ids(vec![trace_id(1)])
+                    .span_ids(vec![span_id(3)])
+            ),
+            (0, 0)
+        );
+        assert_eq!(
+            read(
+                all.clone()
+                    .trace_ids(vec![trace_id(1)])
+                    .conditions(vec![condition(SERVICE, Op::Eq, &["cart"])])
+            ),
+            (0, 0)
+        );
+        assert_eq!(
+            read(Selection::new(window(2, 200)).trace_ids(vec![trace_id(1)])),
+            (1, 20)
+        );
+        // An id nothing links to, and the unset id (which is "no link",
+        // never a match for the unlinked rows).
+        assert_eq!(read(all.clone().trace_ids(vec![trace_id(9)])), (0, 0));
+        assert_eq!(
+            read(all.clone().trace_ids(vec![sfst::TraceId::UNSET])),
+            (0, 0)
+        );
+        assert_eq!(
+            read(all.clone().span_ids(vec![sfst::SpanId::UNSET])),
+            (0, 0)
+        );
+
+        // The view's types follow the links too.
+        let cancel = CancellationToken::new();
+        let linked_view = view(
+            &opened,
+            &all.clone().span_ids(vec![span_id(3)]),
+            None,
+            None,
+            DEFAULT_LIMITS,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(
+            linked_view.types,
+            vec![ProfileType {
+                name: "cpu".into(),
+                unit: "nanoseconds".into(),
+                rows: 1,
+                total: 30,
+            }]
+        );
+    }
+
+    // A file with no linked sample carries no id column: it holds no
+    // row of a linked selection, and is not a failed source.
+    let alone = opened(vec![sealed(dir.path(), &plain, "alone")]);
+    let data = cpu(&alone, &all.clone().trace_ids(vec![trace_id(1)]));
+    assert_eq!((data.rows, data.status), (0, QueryStatus::Complete));
+    let data = cpu(&alone, &all.clone().span_ids(vec![span_id(1)]));
+    assert_eq!((data.rows, data.status), (0, QueryStatus::Complete));
+
+    assert!(matches!(
+        all.clone().trace_ids(Vec::new()).validate(),
+        Err(ProfilesRequestError::NoIds)
+    ));
+}
+
+#[test]
+fn suggestions_follow_the_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let opened = opened(world(dir.path()));
+    let cancel = CancellationToken::new();
+    let ask = |selection: Selection, profile_type: Option<&str>, key: Option<&str>| {
+        let data = suggest(
+            &opened,
+            &SuggestQuery {
+                selection,
+                profile_type: profile_type.map(String::from),
+                key: key.map(String::from),
+                term: None,
+                max_items: 100,
+            },
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(data.status, QueryStatus::Complete);
+        data.items
+    };
+    let values = |items: &[(&str, u64)]| {
+        Suggestions::Values(
+            items
+                .iter()
+                .map(|&(value, rows)| SuggestedValue {
+                    value: value.into(),
+                    rows,
+                })
+                .collect(),
+        )
+    };
+    let all = Selection::new(everything());
+    let of = |service: &str| {
+        all.clone()
+            .conditions(vec![condition(SERVICE, Op::Eq, &[service])])
+    };
+
+    // The profile type narrows the rows counted.
+    assert_eq!(
+        ask(all.clone(), Some("cpu"), Some(SERVICE)),
+        values(&[("checkout", 3), ("cart", 2), ("checkout-canary", 2)])
+    );
+    assert_eq!(
+        ask(all.clone(), Some("alloc_space"), Some(SERVICE)),
+        values(&[("checkout", 1)])
+    );
+    // So do the conditions on other keys.
+    assert_eq!(
+        ask(of("checkout"), None, Some(PROFILE_TYPE_FIELD)),
+        values(&[("cpu", 3), ("alloc_space", 1)])
+    );
+    assert_eq!(
+        ask(of("cart"), None, Some(PROFILE_UNIT_FIELD)),
+        values(&[("nanoseconds", 2)])
+    );
+    // And the window, together with them.
+    let late = Selection::new(window(60, 200)).conditions(vec![condition(
+        SERVICE,
+        Op::Contains,
+        &["check"],
+    )]);
+    assert_eq!(
+        ask(late, Some("cpu"), Some(PROFILE_UNIT_FIELD)),
+        values(&[("nanoseconds", 2)])
+    );
+    // The conditions on the suggested key itself are left out, so the
+    // other values stay listed; the profile type likewise for its field.
+    assert_eq!(
+        ask(of("cart"), Some("cpu"), Some(SERVICE)),
+        values(&[("checkout", 3), ("cart", 2), ("checkout-canary", 2)])
+    );
+    assert_eq!(
+        ask(
+            of("checkout"),
+            Some("alloc_space"),
+            Some(PROFILE_TYPE_FIELD)
+        ),
+        values(&[("cpu", 3), ("alloc_space", 1)])
+    );
+    // A selection of nothing suggests nothing.
+    assert_eq!(
+        ask(of("nobody"), None, Some(PROFILE_TYPE_FIELD)),
+        values(&[])
+    );
+    assert_eq!(ask(all.clone(), Some("wall"), Some(SERVICE)), values(&[]));
+
+    // Keys: of the files holding a selected row.
+    let Suggestions::Keys(keys) = ask(of("cart"), Some("cpu"), None) else {
+        panic!("keys were asked for");
+    };
+    assert!(keys.iter().any(|k| k == SERVICE));
+    assert_eq!(ask(of("nobody"), None, None), Suggestions::Keys(Vec::new()));
+    assert_eq!(
+        ask(all.clone(), Some("wall"), None),
+        Suggestions::Keys(Vec::new())
+    );
+
+    let bad = suggest(
+        &opened,
+        &SuggestQuery {
+            profile_type: Some(String::new()),
+            ..suggest_query(everything(), None, None, 10)
+        },
+        &cancel,
+    );
+    assert!(matches!(bad, Err(ProfilesRequestError::EmptyProfileType)));
+}
+
+#[test]
+fn suggestions_follow_the_linked_spans() {
+    let dir = tempfile::tempdir().unwrap();
+    let [linked_wal, plain] = linked_wals(dir.path());
+    let opened = opened(vec![
+        sealed(dir.path(), &linked_wal, "linked"),
+        tail(&plain, "plain"),
+    ]);
+    let data = suggest(
+        &opened,
+        &SuggestQuery {
+            selection: Selection::new(everything()).trace_ids(vec![trace_id(1)]),
+            profile_type: None,
+            key: Some(SERVICE.into()),
+            term: None,
+            max_items: 10,
+        },
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(data.status, QueryStatus::Complete);
+    assert_eq!(
+        data.items,
+        Suggestions::Values(vec![SuggestedValue {
+            value: "checkout".into(),
+            rows: 2,
+        }])
+    );
+}
+
+#[test]
+fn the_stored_types_are_those_of_every_opened_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let cancel = CancellationToken::new();
+    let stored = stored_types(&opened(world(dir.path())), &cancel);
+    assert_eq!(stored.status, QueryStatus::Complete);
+    assert_eq!(
+        stored.types,
+        vec![
+            StoredType {
+                name: "cpu".into(),
+                unit: "nanoseconds".into(),
+                rows: 7,
+            },
+            StoredType {
+                name: "alloc_space".into(),
+                unit: "bytes".into(),
+                rows: 1,
+            },
+        ]
+    );
+
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let stored = stored_types(&opened(world(dir.path())), &cancelled);
+    assert!(stored.types.is_empty());
+    assert_eq!(
+        stored.status,
+        QueryStatus::Partial([PartialReason::Cancelled].into())
+    );
+}
+
+#[test]
+fn a_high_cardinality_field_is_counted_only_for_a_narrowed_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    // 1010 services in one file, past the cardinality the index counts
+    // per value; the last 10 send another profile type.
+    let names: Vec<String> = (0..1010).map(|i| format!("svc-{i:04}")).collect();
+    let requests = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let profile = if i < 1000 { CPU } else { ALLOC };
+            request(name, profile, &[("main", "native")], &[&[0]], &[(1, 1, 0)])
+        })
+        .collect();
+    let wal = write_wal(dir.path(), requests);
+    let opened = opened(vec![sealed(dir.path(), &wal, "many")]);
+    let ask = |profile_type: Option<&str>| {
+        let data = suggest(
+            &opened,
+            &SuggestQuery {
+                profile_type: profile_type.map(String::from),
+                ..suggest_query(everything(), Some(SERVICE), None, 200)
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(data.status, QueryStatus::Complete);
+        let Suggestions::Values(values) = data.items else {
+            panic!("values were asked for");
+        };
+        (values, data.truncated)
+    };
+
+    // The whole window: the values of the file, uncounted, up to the
+    // items bound.
+    let (listed, truncated) = ask(None);
+    assert_eq!((listed.len(), truncated), (200, true));
+    assert!(listed.iter().all(|v| v.rows == 0));
+    // Narrowed: the selected rows are read and counted.
+    let (counted, truncated) = ask(Some("alloc_space"));
+    assert!(!truncated);
+    assert_eq!(
+        counted,
+        names[1000..]
+            .iter()
+            .map(|name| SuggestedValue {
+                value: name.clone(),
+                rows: 1,
+            })
+            .collect::<Vec<_>>()
+    );
 }

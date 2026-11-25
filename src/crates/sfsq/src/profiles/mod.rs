@@ -15,8 +15,9 @@
 //! timestamp, a signed `value`, a `stack_id`, and facet fields
 //! (`resource.attributes.*`, `scope.*`, `profile.type`, `profile.unit`,
 //! `attributes.*`); each file carries the dictionary resolving its stack
-//! ids to frames. Values of different profile types have different units
-//! and are never summed together: every aggregation reads ONE
+//! ids to frames, and, when a sample of it links to a span, the trace id
+//! and span id columns. Values of different profile types have different
+//! units and are never summed together: every aggregation reads ONE
 //! `profile.type`.
 //!
 //! Flow: [`open`] maps the sealed files and chunk images and indexes each
@@ -24,20 +25,24 @@
 //! (`ng_index::index_profiles_range`), once; every operation then reads
 //! every source one way, through the index reader, so conditions evaluate
 //! identically everywhere. The operations take the opened set by
-//! reference: one request runs several over it (the types of the window,
-//! then the aggregate of one type) without mapping or indexing twice.
+//! reference: one request can run several over it (a view, then its
+//! baseline) without mapping or indexing twice.
 //!
 //! # Module map
 //!
 //! - open — [`open`] and [`Opened`]: the source set made readable.
-//! - select — [`Selection`] and [`Condition`]: the window and the
-//!   conditions, lowered to `sfst::TracePlan`s and compiled per file.
-//! - aggregate — [`profile_types`] (what the selection holds, per profile
-//!   type) and [`aggregate`] (one type's value by stack and by time
-//!   bucket, with its stacks resolved).
+//! - select — [`Selection`], [`Condition`] and [`Link`]: the window, the
+//!   conditions and the linked spans, lowered to `sfst::TracePlan`s and
+//!   compiled per file.
+//! - aggregate — [`view`] (what the selection holds per profile type, and
+//!   one type's value by stack and by time bucket with its stacks
+//!   resolved, in one pass), [`aggregate`] (one type only) and
+//!   [`stored_types`] (the types the sources hold, from the indexes).
 //! - tree — [`build_tree`]: the root-first call tree of one or two
-//!   aggregates, cut to a node budget with exact totals.
-//! - suggest — [`suggest`]: field names, or the values of one field.
+//!   aggregates, cut to a node budget with exact totals, and their top
+//!   functions.
+//! - suggest — [`suggest`]: field names, or the values of one field, of
+//!   a selection.
 //!
 //! The source model is the traces one, which holds nothing trace-specific
 //! (ids, WAL coverage, the three source kinds): it is re-exported here
@@ -67,15 +72,15 @@ pub type ProfileWalTail = crate::traces::TraceWalTail;
 pub type ProfileUnavailable = crate::traces::TraceUnavailable;
 
 pub use aggregate::{
-    Aggregate, DEFAULT_LIMITS, Frame, ProfileType, ProfileTypes, UNKNOWN_FRAME, aggregate,
-    profile_types,
+    Aggregate, DEFAULT_LIMITS, Frame, ProfileType, StoredType, StoredTypes, UNKNOWN_FRAME, View,
+    aggregate, stored_types, view,
 };
 pub use open::{Opened, open};
 pub use select::{
-    Condition, Op, PROFILE_TYPE_FIELD, PROFILE_UNIT_FIELD, ProfilesRequestError, Selection,
+    Condition, Link, Op, PROFILE_TYPE_FIELD, PROFILE_UNIT_FIELD, ProfilesRequestError, Selection,
 };
 pub use suggest::{
-    SUGGEST_ITEMS_MAX, SuggestData, SuggestQuery, SuggestedValue, Suggestions,
+    SUGGEST_ITEMS_MAX, SUGGEST_SCAN_ROWS, SuggestData, SuggestQuery, SuggestedValue, Suggestions,
     UNCOUNTED_VALUES_MAX, suggest,
 };
-pub use tree::{OTHER_NODE, ROOT_NODE, Tree, build_tree};
+pub use tree::{OTHER_NODE, ROOT_NODE, TopFunctions, Tree, build_tree};

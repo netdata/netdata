@@ -4,16 +4,25 @@
 //!
 //! Pinned semantics:
 //!
+//! - **Selection**: suggestions come from the rows of the request's
+//!   selection — its window, its conditions and, when given, its profile
+//!   type. For the values of a key, the conditions on that key itself are
+//!   left out (and the profile type, for `profile.type`), so the values
+//!   the user did not pick stay listed.
 //! - **Keys**: every storage field name of the opened sources (those
-//!   overlapping the window, file-granular), without the internal
-//!   `_`-prefixed ones, in name order.
-//! - **Values**: the values of the key with at least one row in the
-//!   window, most rows first, then by value. Rows are counted from the
-//!   index where the file can (a low- or mid-cardinality field). A file
-//!   where the field is high-cardinality cannot count per value without
-//!   scanning its rows: its values are listed whole-file (not clipped to
-//!   the window) with no rows added, at most [`UNCOUNTED_VALUES_MAX`] of
-//!   them over the request (more sets `truncated`).
+//!   overlapping the window), without the internal `_`-prefixed ones, in
+//!   name order. File-granular: with conditions or a profile type, the
+//!   names of the files holding at least one selected row.
+//! - **Values**: the values of the key with at least one selected row,
+//!   most rows first, then by value. Rows are counted from the index
+//!   where the file can (a low- or mid-cardinality field). A file where
+//!   the field is high-cardinality cannot count per value without reading
+//!   its rows. When conditions or a profile type narrow the selection, its
+//!   selected rows are read and counted, up to [`SUGGEST_SCAN_ROWS`] over
+//!   the request. Otherwise, and past that bound, the file's values are
+//!   listed whole-file (not clipped to the selection) with no rows added,
+//!   at most [`UNCOUNTED_VALUES_MAX`] of them over the request (more sets
+//!   `truncated`).
 //! - **Term**: when given and not empty, only names or values containing
 //!   it, case-insensitively (`sfst::ContainsMatcher`, the rule of the
 //!   contains conditions).
@@ -27,9 +36,10 @@ use std::ops::ControlFlow;
 
 use tokio_util::sync::CancellationToken;
 
+use super::aggregate::DEFAULT_LIMITS;
 use super::open::Opened;
-use super::select::ProfilesRequestError;
-use crate::traces::{PartialReason, QueryStatus, TimeWindow};
+use super::select::{Lowered, PROFILE_TYPE_FIELD, ProfilesRequestError, Selection};
+use crate::traces::{PartialReason, QueryStatus};
 
 /// The most items one answer lists; a larger `max_items` is cut to it.
 pub const SUGGEST_ITEMS_MAX: usize = 200;
@@ -37,11 +47,17 @@ pub const SUGGEST_ITEMS_MAX: usize = 200;
 /// The most values held without a row count (see the module docs).
 pub const UNCOUNTED_VALUES_MAX: usize = 10_000;
 
+/// The most rows one request reads to count the values of
+/// high-cardinality fields (see the module docs).
+pub const SUGGEST_SCAN_ROWS: u64 = 200_000;
+
 /// A suggestion request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuggestQuery {
-    /// Values count the rows inside it.
-    pub window: TimeWindow,
+    /// The rows the suggestions come from.
+    pub selection: Selection,
+    /// Only the rows of this `profile.type`; `None` for every type.
+    pub profile_type: Option<String>,
     /// `None`: suggest field names. `Some`: the values of this storage
     /// field.
     pub key: Option<String>,
@@ -90,7 +106,27 @@ pub fn suggest(
     if query.key.as_deref() == Some("") {
         return Err(ProfilesRequestError::EmptyKey);
     }
+    if query.profile_type.as_deref() == Some("") {
+        return Err(ProfilesRequestError::EmptyProfileType);
+    }
     let max_items = query.max_items.min(SUGGEST_ITEMS_MAX);
+    // The selection without what the suggested key itself is held to.
+    let mut selection = query.selection.clone();
+    let mut profile_type = query.profile_type.as_deref();
+    if let Some(key) = &query.key {
+        selection.conditions.retain(|c| &c.key != key);
+        if key == PROFILE_TYPE_FIELD {
+            profile_type = None;
+        }
+    }
+    let narrowed = !selection.is_unconditional() || profile_type.is_some();
+    let lowered = Lowered::new(&selection, profile_type.map(|t| (PROFILE_TYPE_FIELD, t)))?;
+    let scope = Scope {
+        lowered: narrowed.then_some(&lowered),
+        range: selection.window.range_ns(),
+    };
+    let mut work = sfst::ScanWork::default();
+    let mut scanned = 0u64;
     let matcher = query
         .term
         .as_deref()
@@ -111,12 +147,25 @@ pub fn suggest(
             }
             let bytes = source.mapped.bytes();
             let visited = match &query.key {
-                None => source_keys(bytes, &matches, &mut keys),
-                Some(key) => source_values(bytes, key, query.window, &matches, &mut values),
+                None => source_keys(bytes, &scope, &mut work, &matches, &mut keys),
+                Some(key) => {
+                    let mut counts = Counts {
+                        values: &mut values,
+                        scanned: &mut scanned,
+                    };
+                    source_values(bytes, key, &scope, &mut work, &matches, &mut counts)
+                }
             };
-            if let Err(error) = visited {
-                tracing::warn!("sfsq profiles: source {} failed: {error}", source.id);
-                status.add(PartialReason::SourceFailure);
+            match visited {
+                Ok(true) => {}
+                Ok(false) => {
+                    status.add(PartialReason::WorkCeiling);
+                    break;
+                }
+                Err(error) => {
+                    tracing::warn!("sfsq profiles: source {} failed: {error}", source.id);
+                    status.add(PartialReason::SourceFailure);
+                }
             }
         }
     }
@@ -172,50 +221,138 @@ struct Values {
     overflowed: bool,
 }
 
-/// Add one source's field names.
+/// The rows suggestions come from, for every source.
+struct Scope<'a> {
+    /// The selection's conditions and profile type; `None` when the
+    /// selection is the whole window.
+    lowered: Option<&'a Lowered>,
+    /// The window, `[start, end)` nanoseconds.
+    range: std::ops::Range<i64>,
+}
+
+/// What a source holds of a scope.
+enum Selected {
+    /// Every row of the window.
+    Window,
+    /// The compiled selection over the position range.
+    Rows(sfst::CompiledTracePlan, u32, u32),
+    /// No row.
+    Nothing,
+}
+
+impl Scope<'_> {
+    /// The rows of `reader`'s file in the scope. `Ok(None)`: the
+    /// request's budget ran out.
+    fn select(
+        &self,
+        reader: &sfst::IndexReader<'_>,
+        work: &mut sfst::ScanWork,
+    ) -> Result<Option<Selected>, sfst::Error> {
+        let (lo, hi) = reader.load_timestamps()?.window(self.range.clone());
+        if lo >= hi {
+            return Ok(Some(Selected::Nothing));
+        }
+        let Some(lowered) = self.lowered else {
+            return Ok(Some(Selected::Window));
+        };
+        if lowered.links_absent(reader) {
+            return Ok(Some(Selected::Nothing));
+        }
+        let Some(set) = lowered.compile(reader, (lo, hi), DEFAULT_LIMITS, work)? else {
+            return Ok(None);
+        };
+        Ok(Some(if set.count_in_range(lo, hi) == 0 {
+            Selected::Nothing
+        } else {
+            Selected::Rows(set, lo, hi)
+        }))
+    }
+}
+
+/// Add one source's field names. `Ok(false)`: the request's budget ran
+/// out.
 fn source_keys(
     bytes: &[u8],
+    scope: &Scope<'_>,
+    work: &mut sfst::ScanWork,
     matches: &impl Fn(&[u8]) -> bool,
     keys: &mut BTreeSet<String>,
-) -> Result<(), sfst::Error> {
+) -> Result<bool, sfst::Error> {
+    if scope.lowered.is_some() {
+        let reader = sfst::IndexReader::open(bytes)?;
+        match scope.select(&reader, work)? {
+            None => return Ok(false),
+            Some(Selected::Nothing) => return Ok(true),
+            Some(_) => {}
+        }
+    }
     let meta = sfst::MetaReader::open(bytes)?;
     for name in meta.field_table()?.names() {
         if !name.starts_with('_') && matches(name.as_bytes()) && !keys.contains(name) {
             keys.insert(name.to_string());
         }
     }
-    Ok(())
+    Ok(true)
 }
 
-/// Add one source's values of `key` with rows in the window.
+/// Where a source's value counts go, and the rows read so far to count
+/// high-cardinality values.
+struct Counts<'a> {
+    values: &'a mut Values,
+    scanned: &'a mut u64,
+}
+
+/// Add one source's values of `key` with selected rows. `Ok(false)`: the
+/// request's budget ran out.
 fn source_values(
     bytes: &[u8],
     key: &str,
-    window: TimeWindow,
+    scope: &Scope<'_>,
+    work: &mut sfst::ScanWork,
     matches: &impl Fn(&[u8]) -> bool,
-    values: &mut Values,
-) -> Result<(), sfst::Error> {
+    counts: &mut Counts<'_>,
+) -> Result<bool, sfst::Error> {
     let reader = sfst::IndexReader::open(bytes)?;
     if !reader.field_table().contains(key) {
-        return Ok(());
+        return Ok(true);
     }
-    let range = window.range_ns();
-    let (lo, hi) = reader.load_timestamps()?.window(range.clone());
-    if lo >= hi {
-        return Ok(());
-    }
-    let every_row = reader.compile_filter(&sfst::Filter::new(), None)?;
-    match reader.facets(&[key], &every_row, range) {
+    let (filter, rows) = match scope.select(&reader, work)? {
+        None => return Ok(false),
+        Some(Selected::Nothing) => return Ok(true),
+        Some(Selected::Window) => (reader.compile_filter(&sfst::Filter::new(), None)?, None),
+        Some(Selected::Rows(set, lo, hi)) => (set.to_filter(), Some((set, lo, hi))),
+    };
+    let values = &mut *counts.values;
+    match reader.facets(&[key], &filter, scope.range.clone()) {
         Ok(facets) => {
             for (value, rows) in facets.into_iter().flat_map(|facet| facet.values) {
                 if rows > 0 && matches(value.as_bytes()) {
                     *values.rows.entry(value).or_default() += u64::from(rows);
                 }
             }
-            Ok(())
+            Ok(true)
         }
-        // High-cardinality here: list the values, uncounted.
         Err(sfst::Error::HighCardFacet(_)) => {
+            // High-cardinality here. A narrowed selection within the
+            // bound: read its rows and count.
+            if let Some((set, lo, hi)) = rows {
+                let selected = set.count_in_range(lo, hi);
+                if counts.scanned.saturating_add(selected) <= SUGGEST_SCAN_ROWS {
+                    *counts.scanned += selected;
+                    let positions = set.matched_in_range(lo, hi, work);
+                    for value in reader
+                        .materialize_field(key, &positions)?
+                        .into_iter()
+                        .flatten()
+                    {
+                        if matches(value.as_bytes()) {
+                            *values.rows.entry(value).or_default() += 1;
+                        }
+                    }
+                    return Ok(true);
+                }
+            }
+            // Otherwise list the values, uncounted.
             reader
                 .into_meta_reader()
                 .for_each_field_value(key, |value| {
@@ -234,7 +371,7 @@ fn source_values(
                     values.rows.insert(value.into_owned(), 0);
                     ControlFlow::Continue(())
                 })?;
-            Ok(())
+            Ok(true)
         }
         Err(error) => Err(error),
     }

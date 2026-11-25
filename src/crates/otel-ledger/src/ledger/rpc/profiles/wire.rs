@@ -2,11 +2,12 @@
 //!
 //! The transport layer between the netdata function protocol and the
 //! wire-neutral `sfsq::profiles` engine. A request without a selector is
-//! the view: one profile type's merged call tree and timeline over a
-//! window and conditions, with `diff` compared against a second
-//! selection, wrapped as `type: "profiles"`. Two selectors pick the other
-//! modes, each a strict object: `info` (capability discovery) and
-//! `suggest` (field names, or one field's values).
+//! the view: one profile type's merged call tree, top functions and
+//! timeline over a window and conditions, with `diff` compared against a
+//! second selection, wrapped as `type: "profiles"`. Two selectors pick
+//! the other modes, each a strict object: `info` (capability discovery
+//! and the stored profile types) and `suggest` (field names, or one
+//! field's values).
 //!
 //! Strictness follows the traces Function: an unknown key inside a mode
 //! object, a condition or `diff` is a client error, as is naming both
@@ -24,15 +25,49 @@
 //!   (`resource.attributes.service.name`, `attributes.thread.name`, ...);
 //!   ops `=`, `!=`, `=~` (contains, case-insensitive), `!~`. The values of
 //!   one condition OR, the conditions AND.
+//!   Two keys are not storage fields: [`TRACE_ID_KEY`] and
+//!   [`SPAN_ID_KEY`] select the samples linked to a span. Their values
+//!   are ids as hex text (32 and 16 characters, either case), their only
+//!   op is `=`, and they AND with the other conditions like any other.
+//!   A sample without a link matches no id. The ids are compared row by
+//!   row over the window (the files keep no index of them).
 //! - `profile_type`: the `profile.type` to read; absent, the type with
 //!   the most rows in the window.
 //! - `max_nodes`: the tree's node budget ([`MAX_NODES_DEFAULT`], held to
 //!   [`MAX_NODES_MIN`]..=[`MAX_NODES_MAX`]).
+//! - `max_functions`: how many top functions to list
+//!   ([`MAX_FUNCTIONS_DEFAULT`], cut to [`MAX_FUNCTIONS_MAX`]; `0` lists
+//!   none).
 //! - `diff`: `{"after", "before", "conditions"}`, the baseline selection;
 //!   the top-level fields are the comparison side.
 //! - `suggest`: `{"key", "term", "max_items"}`, read with the top-level
-//!   `after`/`before`.
+//!   `after`/`before`, `conditions` and `profile_type`: suggestions come
+//!   from the rows those select. For the values of a key, the conditions
+//!   on that key itself are left out (and `profile_type` for
+//!   `profile.type`), so the values not picked stay listed.
+//! - `info`: `{}`; reads `tenant` only.
 //! - `tenant`: whose data the call reads.
+//!
+//! View response (`data`), beside the profile types, window, totals, tree
+//! and timeline:
+//!
+//! - `top_functions`: `{name[], kind[], self[], total[]}`, one entry per
+//!   function, `name` and `kind` indexes into `tree.names`. A function is
+//!   a `(name, kind)` wherever it is called from: `self` is the value of
+//!   the samples it is the leaf of, `total` the value of the samples whose
+//!   stack holds it, each sample once however deep it recurs. Summed over
+//!   every selected sample, so `max_nodes` never changes them and the
+//!   tree's `all` and `other` are not functions. Ordered by `self`
+//!   descending. With `diff`, `baseline_self[]` and `baseline_total[]`
+//!   too, and the cut to `max_functions` keeps the largest
+//!   `max(self, baseline_self)`.
+//!
+//! Info response: the descriptor, and `profile_types` — every profile
+//! type the tenant's stored data holds, `[{"name", "unit", "rows"}]`,
+//! most rows first — with `query_status` saying whether every local file
+//! was read. The types come from each file's index (no sample is read);
+//! every local file of the retention is opened, and offloaded files are
+//! not downloaded (`remote_unavailable`).
 //!
 //! Sample values and their sums are 64-bit JSON numbers: beyond 2^53 a
 //! JavaScript consumer reads them rounded, as it does the traces
@@ -58,7 +93,13 @@ pub const ACCEPTED_PARAMS: &[&str] = &[
     "conditions",
     "profile_type",
     "max_nodes",
+    "max_functions",
 ];
+
+/// The condition key selecting the samples linked to a trace.
+pub const TRACE_ID_KEY: &str = "trace_id";
+/// The condition key selecting the samples linked to a span.
+pub const SPAN_ID_KEY: &str = "span_id";
 
 /// The tree's node budget when the request names none.
 pub const MAX_NODES_DEFAULT: usize = 4_000;
@@ -66,6 +107,11 @@ pub const MAX_NODES_DEFAULT: usize = 4_000;
 pub const MAX_NODES_MIN: usize = 100;
 /// The largest node budget; a larger `max_nodes` is cut to it.
 pub const MAX_NODES_MAX: usize = 20_000;
+
+/// How many top functions the view lists when the request names none.
+pub const MAX_FUNCTIONS_DEFAULT: usize = 100;
+/// The most top functions; a larger `max_functions` is cut to it.
+pub const MAX_FUNCTIONS_MAX: usize = 1_000;
 
 /// Most conditions one selection carries.
 pub const CONDITIONS_MAX: usize = 32;
@@ -100,6 +146,8 @@ struct RawOtelProfilesRequest {
     profile_type: Option<serde_json::Value>,
     #[serde(default, deserialize_with = "present")]
     max_nodes: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "present")]
+    max_functions: Option<serde_json::Value>,
     /// Tenant whose data the query reads — a scoping selector supplied by
     /// the caller, not a security boundary; omitted or invalid falls back
     /// to the default tenant (`file_registry::TenantId::resolve_query`).
@@ -175,16 +223,18 @@ impl TryFrom<RawOtelProfilesRequest> for OtelProfilesRequest {
         if raw.info.is_some() && raw.suggest.is_some() {
             return Err("conflicting mode selectors: info, suggest".into());
         }
-        // The fields only the view reads; `suggest` reads the window too.
+        // The fields only the view reads; `suggest` reads the selection
+        // too.
         let view_only = [
             ("diff", raw.diff.is_some()),
-            ("conditions", raw.conditions.is_some()),
-            ("profile_type", raw.profile_type.is_some()),
             ("max_nodes", raw.max_nodes.is_some()),
+            ("max_functions", raw.max_functions.is_some()),
         ];
-        let window = [
+        let selection = [
             ("after", raw.after.is_some()),
             ("before", raw.before.is_some()),
+            ("conditions", raw.conditions.is_some()),
+            ("profile_type", raw.profile_type.is_some()),
         ];
         let refuse =
             |selector: &str, fields: &[(&str, bool)]| match fields.iter().find(|(_, set)| *set) {
@@ -217,19 +267,26 @@ impl TryFrom<RawOtelProfilesRequest> for OtelProfilesRequest {
 
         let mode = if let Some(v) = &raw.info {
             refuse("info", &view_only)?;
-            refuse("info", &window)?;
+            refuse("info", &selection)?;
             typed::<InfoParams>("info selector", v)?;
             ProfilesMode::Info
         } else if let Some(v) = &raw.suggest {
             refuse("suggest", &view_only)?;
-            let window: WindowParams = typed(
+            let selection: SelectionParams = typed(
                 "suggest request",
-                &object(&[("after", &raw.after), ("before", &raw.before)]),
+                &object(&[
+                    ("after", &raw.after),
+                    ("before", &raw.before),
+                    ("conditions", &raw.conditions),
+                    ("profile_type", &raw.profile_type),
+                ]),
             )?;
             let selector: SuggestSelector = typed("suggest selector", v)?;
             ProfilesMode::Suggest(SuggestParams {
-                after: window.after,
-                before: window.before,
+                after: selection.after,
+                before: selection.before,
+                conditions: selection.conditions,
+                profile_type: selection.profile_type,
                 key: selector.key,
                 term: selector.term,
                 max_items: selector.max_items,
@@ -248,6 +305,7 @@ impl TryFrom<RawOtelProfilesRequest> for OtelProfilesRequest {
                     ("conditions", &raw.conditions),
                     ("profile_type", &raw.profile_type),
                     ("max_nodes", &raw.max_nodes),
+                    ("max_functions", &raw.max_functions),
                     ("diff", &raw.diff),
                 ]),
             )?)
@@ -264,15 +322,19 @@ impl TryFrom<RawOtelProfilesRequest> for OtelProfilesRequest {
 #[serde(deny_unknown_fields)]
 struct InfoParams {}
 
-/// A Functions-convention window on its own (what `suggest` reads of the
-/// top level).
+/// A selection on its own (what `suggest` reads of the top level): the
+/// Functions-convention window, the conditions and the profile type.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WindowParams {
+struct SelectionParams {
     #[serde(default)]
     after: i64,
     #[serde(default)]
     before: i64,
+    #[serde(default)]
+    conditions: Vec<ConditionParams>,
+    #[serde(default)]
+    profile_type: Option<String>,
 }
 
 /// The view's parameters: the comparison side's selection, the profile
@@ -297,6 +359,9 @@ pub struct ViewParams {
     /// The tree's node budget; see [`Self::node_budget`].
     #[serde(default)]
     pub max_nodes: Option<u64>,
+    /// How many top functions to list; see [`Self::function_budget`].
+    #[serde(default)]
+    pub max_functions: Option<u64>,
     /// The baseline selection of a comparison.
     #[serde(default)]
     pub diff: Option<DiffParams>,
@@ -311,6 +376,17 @@ impl ViewParams {
             Some(n) => usize::try_from(n)
                 .unwrap_or(MAX_NODES_MAX)
                 .clamp(MAX_NODES_MIN, MAX_NODES_MAX),
+        }
+    }
+
+    /// How many top functions to list: `max_functions`, or
+    /// [`MAX_FUNCTIONS_DEFAULT`], at most [`MAX_FUNCTIONS_MAX`].
+    pub fn function_budget(&self) -> usize {
+        match self.max_functions {
+            None => MAX_FUNCTIONS_DEFAULT,
+            Some(n) => usize::try_from(n)
+                .unwrap_or(MAX_FUNCTIONS_MAX)
+                .min(MAX_FUNCTIONS_MAX),
         }
     }
 }
@@ -332,11 +408,12 @@ pub struct DiffParams {
     pub conditions: Option<Vec<ConditionParams>>,
 }
 
-/// One condition on a storage field.
+/// One condition on a storage field, or on the linked span.
 ///
 /// - `key`: the field name exactly as stored
 ///   (`resource.attributes.service.name`, `attributes.thread.name`,
-///   `profile.unit`, ...); `suggest` lists them.
+///   `profile.unit`, ...); `suggest` lists them. Or [`TRACE_ID_KEY`] or
+///   [`SPAN_ID_KEY`], with hex ids as values and `=` as the only op.
 /// - `op`: see [`OpWire`].
 /// - `values`: one to [`CONDITION_VALUES_MAX`] strings; several OR.
 #[derive(Debug, Clone, Deserialize)]
@@ -392,10 +469,12 @@ struct SuggestSelector {
 /// that field's values. Both narrowed to those containing `term`.
 #[derive(Debug, Clone)]
 pub struct SuggestParams {
-    /// The top-level window, with the view's conventions: suggestions
-    /// come from the data it holds.
+    /// The top-level selection, with the view's conventions: suggestions
+    /// come from the rows it holds.
     pub after: i64,
     pub before: i64,
+    pub conditions: Vec<ConditionParams>,
+    pub profile_type: Option<String>,
     pub key: Option<String>,
     pub term: Option<String>,
     /// At most `sfsq::profiles::SUGGEST_ITEMS_MAX`, which is also the
@@ -430,10 +509,25 @@ pub struct InfoResponse {
     accepted_params: Vec<&'static str>,
     required_params: Vec<&'static str>,
     help: &'static str,
+    /// Every profile type the stored data holds; most rows first.
+    pub profile_types: Vec<StoredTypeWire>,
+    /// Whether every stored file was read for `profile_types` (the
+    /// view's `status`; named apart from the envelope's numeric `status`).
+    pub query_status: StatusWire,
 }
 
-impl Default for InfoResponse {
-    fn default() -> Self {
+/// A profile type the stored data holds.
+#[derive(Debug, Serialize)]
+pub struct StoredTypeWire {
+    pub name: String,
+    /// The unit most of its samples carry; empty when unknown.
+    pub unit: String,
+    /// Its stored samples.
+    pub rows: u64,
+}
+
+impl InfoResponse {
+    pub fn new(stored: sfsq::profiles::StoredTypes) -> Self {
         Self {
             mode: "info",
             version: 1,
@@ -444,6 +538,16 @@ impl Default for InfoResponse {
             accepted_params: ACCEPTED_PARAMS.to_vec(),
             required_params: vec![],
             help: "Query and visualize OpenTelemetry profiles.",
+            profile_types: stored
+                .types
+                .into_iter()
+                .map(|t| StoredTypeWire {
+                    name: t.name,
+                    unit: t.unit,
+                    rows: t.rows,
+                })
+                .collect(),
+            query_status: StatusWire::from(&stored.status),
         }
     }
 }
@@ -488,6 +592,9 @@ pub struct ViewData {
     /// The rows (samples) summed.
     pub rows: u64,
     pub tree: TreeWire,
+    /// The functions with the largest self value, from every selected
+    /// sample (before the tree's node budget).
+    pub top_functions: TopFunctionsWire,
     pub timeline: TimelineWire,
     /// The baseline side of a comparison; absent without `diff`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -548,6 +655,42 @@ impl From<sfsq::profiles::Tree> for TreeWire {
             total: tree.total_value,
             baseline_self: tree.baseline_self,
             baseline_total: tree.baseline_total,
+        }
+    }
+}
+
+/// The top functions, columnar: one entry per function in every array,
+/// ordered by `self` descending. A function is a `(name, kind)` wherever
+/// it is called from.
+#[derive(Debug, Serialize)]
+pub struct TopFunctionsWire {
+    /// Per function: its name, an index into the tree's `names`.
+    pub name: Vec<u32>,
+    /// Per function: its frame kind, an index into the tree's `names`.
+    pub kind: Vec<u32>,
+    /// Per function: the value of the samples it is the leaf of.
+    #[serde(rename = "self")]
+    pub self_value: Vec<i64>,
+    /// Per function: the value of the samples whose stack holds it, each
+    /// sample once.
+    pub total: Vec<i64>,
+    /// The baseline's `self`; present with `diff`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_self: Option<Vec<i64>>,
+    /// The baseline's `total`; present with `diff`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_total: Option<Vec<i64>>,
+}
+
+impl From<sfsq::profiles::TopFunctions> for TopFunctionsWire {
+    fn from(top: sfsq::profiles::TopFunctions) -> Self {
+        Self {
+            name: top.name,
+            kind: top.kind,
+            self_value: top.self_value,
+            total: top.total_value,
+            baseline_self: top.baseline_self,
+            baseline_total: top.baseline_total,
         }
     }
 }

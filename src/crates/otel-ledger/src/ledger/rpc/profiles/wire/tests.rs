@@ -33,6 +33,7 @@ fn no_selector_is_the_view_with_defaults() {
     assert!(params.conditions.is_empty());
     assert_eq!(params.profile_type, None);
     assert_eq!(params.node_budget(), MAX_NODES_DEFAULT);
+    assert_eq!(params.function_budget(), MAX_FUNCTIONS_DEFAULT);
     assert!(params.diff.is_none());
 }
 
@@ -50,6 +51,7 @@ fn the_view_reads_every_top_level_field() {
         ],
         "profile_type": "cpu",
         "max_nodes": 500,
+        "max_functions": 7,
         "diff": {"after": 1, "before": 2, "conditions": []},
     }));
     assert_eq!(request.tenant.as_deref(), Some("acme"));
@@ -70,6 +72,7 @@ fn the_view_reads_every_top_level_field() {
     assert_eq!(params.conditions[0].values, vec!["a", "b"]);
     assert_eq!(params.profile_type.as_deref(), Some("cpu"));
     assert_eq!(params.node_budget(), 500);
+    assert_eq!(params.function_budget(), 7);
     let diff = params.diff.expect("a baseline");
     assert_eq!((diff.after, diff.before), (1, 2));
     // Present and empty is "no conditions", not "the top-level ones".
@@ -92,6 +95,37 @@ fn max_nodes_is_held_to_its_range() {
 }
 
 #[test]
+fn max_functions_is_cut_to_its_maximum() {
+    let budget = |n: u64| view(json!({"max_functions": n})).function_budget();
+    // Zero is a valid ask: no function is listed.
+    assert_eq!(budget(0), 0);
+    assert_eq!(budget(1), 1);
+    assert_eq!(budget(1_000), 1_000);
+    assert_eq!(budget(1_001), MAX_FUNCTIONS_MAX);
+    assert_eq!(budget(u64::MAX), MAX_FUNCTIONS_MAX);
+    assert!(req_err(json!({"max_functions": -1})).contains("invalid request"));
+    assert!(req_err(json!({"max_functions": "all"})).contains("invalid request"));
+}
+
+/// The link keys are conditions like any other on the wire; the handler
+/// reads their values as ids.
+#[test]
+fn the_link_keys_are_ordinary_conditions_on_the_wire() {
+    let params = view(json!({"conditions": [
+        {"key": "trace_id", "op": "=", "values": ["0af7651916cd43dd8448eb211c80319c"]},
+        {"key": "span_id", "op": "=", "values": ["b7ad6b7169203331"]},
+    ]}));
+    assert_eq!(
+        params
+            .conditions
+            .iter()
+            .map(|c| &*c.key)
+            .collect::<Vec<_>>(),
+        vec![TRACE_ID_KEY, SPAN_ID_KEY]
+    );
+}
+
+#[test]
 fn the_selectors_pick_their_modes() {
     assert!(matches!(req(json!({"info": {}})).mode, ProfilesMode::Info));
     // `tenant` rides beside a selector.
@@ -111,17 +145,24 @@ fn the_selectors_pick_their_modes() {
         ),
         (0, 0, &None, &None, None)
     );
-    // Suggestions read the top-level window.
+    assert!(params.conditions.is_empty() && params.profile_type.is_none());
+    // Suggestions read the top-level selection: the window, the
+    // conditions and the profile type.
     let ProfilesMode::Suggest(params) = req(json!({
         "suggest": {"key": "profile.type", "term": "cp", "max_items": 5},
         "after": -600,
         "before": 0,
+        "conditions": [{"key": "scope.name", "op": "=", "values": ["x"]}],
+        "profile_type": "cpu",
     }))
     .mode
     else {
         panic!("suggest");
     };
     assert_eq!((params.after, params.before), (-600, 0));
+    assert_eq!(params.conditions.len(), 1);
+    assert_eq!(params.conditions[0].key, "scope.name");
+    assert_eq!(params.profile_type.as_deref(), Some("cpu"));
     assert_eq!(params.key.as_deref(), Some("profile.type"));
     assert_eq!(params.term.as_deref(), Some("cp"));
     assert_eq!(params.max_items, Some(5));
@@ -179,12 +220,28 @@ fn malformed_requests_are_rejected() {
             "invalid suggest selector",
         ),
         (
-            json!({"suggest": {}, "profile_type": "cpu"}),
-            "cannot mix the suggest selector with 'profile_type'",
+            json!({"info": {}, "max_functions": 5}),
+            "cannot mix the info selector with 'max_functions'",
+        ),
+        (
+            json!({"suggest": {}, "max_nodes": 100}),
+            "cannot mix the suggest selector with 'max_nodes'",
+        ),
+        (
+            json!({"suggest": {}, "max_functions": 5}),
+            "cannot mix the suggest selector with 'max_functions'",
         ),
         (
             json!({"suggest": {}, "diff": {}}),
             "cannot mix the suggest selector with 'diff'",
+        ),
+        (
+            json!({"suggest": {}, "profile_type": 7}),
+            "invalid suggest request",
+        ),
+        (
+            json!({"suggest": {}, "conditions": [{"key": "k", "op": ">", "values": ["v"]}]}),
+            "unknown variant",
         ),
         (
             json!({"suggest": {}, "after": "soon"}),
@@ -229,7 +286,16 @@ fn malformed_requests_are_rejected() {
 
 #[test]
 fn info_response_shape() {
-    let v = serde_json::to_value(OtelProfilesResponse::Info(InfoResponse::default())).unwrap();
+    use sfsq::profiles::{PartialReason, QueryStatus, StoredType, StoredTypes};
+    let stored = StoredTypes {
+        types: vec![StoredType {
+            name: "cpu".into(),
+            unit: "nanoseconds".into(),
+            rows: 7,
+        }],
+        status: QueryStatus::Complete.with(PartialReason::RemoteUnavailable),
+    };
+    let v = serde_json::to_value(OtelProfilesResponse::Info(InfoResponse::new(stored))).unwrap();
     assert_eq!(
         v,
         json!({
@@ -241,10 +307,12 @@ fn info_response_shape() {
             "v": 3,
             "accepted_params": [
                 "info", "suggest", "diff", "tenant", "after", "before", "conditions",
-                "profile_type", "max_nodes"
+                "profile_type", "max_nodes", "max_functions"
             ],
             "required_params": [],
             "help": "Query and visualize OpenTelemetry profiles.",
+            "profile_types": [{"name": "cpu", "unit": "nanoseconds", "rows": 7}],
+            "query_status": {"partial": ["remote_unavailable"]},
         })
     );
 }
@@ -337,4 +405,31 @@ fn the_tree_wire_renames_the_value_columns_and_omits_an_absent_baseline() {
     let v = serde_json::to_value(TreeWire::from(with_baseline)).unwrap();
     assert_eq!(v["baseline_self"], json!([0]));
     assert_eq!(v["baseline_total"], json!([-5]));
+}
+
+#[test]
+fn the_top_functions_wire_renames_the_value_columns_and_omits_an_absent_baseline() {
+    let top = sfsq::profiles::TopFunctions {
+        name: vec![2, 4],
+        kind: vec![3, 3],
+        self_value: vec![7, 0],
+        total_value: vec![7, i64::MAX],
+        baseline_self: None,
+        baseline_total: None,
+    };
+    let mut with_baseline = top.clone();
+    with_baseline.baseline_self = Some(vec![4, 0]);
+    with_baseline.baseline_total = Some(vec![4, 13]);
+    assert_eq!(
+        serde_json::to_value(TopFunctionsWire::from(top)).unwrap(),
+        json!({
+            "name": [2, 4],
+            "kind": [3, 3],
+            "self": [7, 0],
+            "total": [7, 9223372036854775807i64],
+        })
+    );
+    let v = serde_json::to_value(TopFunctionsWire::from(with_baseline)).unwrap();
+    assert_eq!(v["baseline_self"], json!([4, 0]));
+    assert_eq!(v["baseline_total"], json!([4, 13]));
 }

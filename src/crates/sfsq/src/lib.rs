@@ -38,12 +38,13 @@
 //!
 //! [`profiles`] — profile queries over the same source kinds and under
 //! the traces status and source-identity contracts: what a selection
-//! holds per profile type ([`profiles::profile_types`]), one type's
-//! value by call stack and time bucket ([`profiles::aggregate`]), the
-//! merged call tree of one or two such aggregates
-//! ([`profiles::build_tree`]) and the filter suggestions
-//! ([`profiles::suggest`]), over a source set opened once
-//! ([`profiles::open`]).
+//! holds per profile type and one type's value by call stack and time
+//! bucket, in one pass ([`profiles::view`]; one type alone is
+//! [`profiles::aggregate`]), the merged call tree and the top functions
+//! of one or two such aggregates ([`profiles::build_tree`]), the filter
+//! suggestions of a selection ([`profiles::suggest`]) and the stored
+//! profile types ([`profiles::stored_types`]), over a source set opened
+//! once ([`profiles::open`]).
 //!
 //! # Module map
 //!

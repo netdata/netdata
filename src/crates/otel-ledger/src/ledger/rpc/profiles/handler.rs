@@ -1,18 +1,22 @@
 //! `OtelProfilesHandler` — the typed `FunctionHandler` for the
 //! `otel-profiles` Function.
 //!
-//! Three modes: the view (one profile type's merged call tree and
-//! timeline over a window and conditions, optionally compared with a
-//! baseline selection), `info` (capability discovery) and `suggest`
-//! (field names, or one field's values). Mode selection and every
-//! request-SHAPE check happen at deserialization ([`super::wire`]); this
-//! handler owns the semantic validation (windows, condition limits).
+//! Three modes: the view (one profile type's merged call tree, top
+//! functions and timeline over a window and conditions, optionally
+//! compared with a baseline selection), `info` (capability discovery and
+//! the stored profile types) and `suggest` (field names, or one field's
+//! values, of a selection). Mode selection and every request-SHAPE check
+//! happen at deserialization ([`super::wire`]); this handler owns the
+//! semantic validation (windows, condition limits, trace and span ids).
 //!
 //! The view answers over its window snapped outward to the timeline's
 //! buckets (the shared grid derivation, `rpc/grid.rs`), so the tree's
 //! root total, the reported total and the sum of the timeline are one
-//! number. Offloaded files download as for the traces list; suggestions
-//! never download (each offloaded file reports `remote_unavailable`).
+//! number. One engine pass over the selected rows answers the profile
+//! types and the type read; the baseline is a second pass over its own
+//! selection. Offloaded files download as for the traces list;
+//! suggestions and `info` never download (each offloaded file reports
+//! `remote_unavailable`).
 //!
 //! Netdata-plugin glue only: the engine ([`sfsq::profiles`]) stays
 //! wire-neutral; `otel-bridge`'s `HandlerAdapter` owns the JSON
@@ -33,20 +37,21 @@ use tokio_util::sync::CancellationToken;
 
 use sfsq::profiles::{
     Aggregate, Condition, DEFAULT_LIMITS, Opened, PartialReason, ProfileSource, ProfileType,
-    ProfilesRequestError, QueryStatus, SUGGEST_ITEMS_MAX, Selection, SuggestData, SuggestQuery,
-    Suggestions, TimeWindow, aggregate, build_tree, open, profile_types, suggest,
+    ProfilesRequestError, QueryStatus, SUGGEST_ITEMS_MAX, Selection, StoredTypes, SuggestData,
+    SuggestQuery, Suggestions, TimeWindow, aggregate, build_tree, open, stored_types, suggest,
+    view,
 };
 
 use super::super::grid::grid_for_window_s;
 use super::super::traces::{
-    Capture, CaptureError, RemotePolicy, StatusWire, TracesSourceSupplier, resolve_relative_window,
-    resolve_window,
+    Capture, CaptureError, RemotePolicy, StatusWire, TracesSourceSupplier, parse_span_id,
+    parse_trace_id, resolve_relative_window, resolve_window,
 };
 use super::wire::{
-    BaselineWire, CONDITION_VALUES_MAX, CONDITIONS_MAX, ConditionParams, InfoResponse,
+    BaselineWire, CONDITION_VALUES_MAX, CONDITIONS_MAX, ConditionParams, InfoResponse, OpWire,
     OtelProfilesRequest, OtelProfilesResponse, ProfileTypeWire, ProfilesMode,
-    REQUEST_TEXT_MAX_BYTES, SuggestParams, SuggestResponse, TimelineWire, TreeWire, ViewData,
-    ViewParams, ViewResponse, WindowWire,
+    REQUEST_TEXT_MAX_BYTES, SPAN_ID_KEY, SuggestParams, SuggestResponse, TRACE_ID_KEY,
+    TimelineWire, TopFunctionsWire, TreeWire, ViewData, ViewParams, ViewResponse, WindowWire,
 };
 use crate::ledger::wal_prefix::WalPrefixes;
 
@@ -121,8 +126,8 @@ fn capture_error(e: CaptureError) -> netdata_plugin_error::NetdataPluginError {
 /// cannot stack CPU and memory.
 const VIEW_CONCURRENCY: usize = 2;
 
-/// How many suggestion requests may run at once (a pool of its own, so a
-/// slow view never makes a keystroke `busy`).
+/// How many suggestion and `info` requests may run at once (a pool of
+/// their own, so a slow view never makes a keystroke `busy`).
 const SUGGEST_CONCURRENCY: usize = 2;
 
 pub(crate) struct OtelProfilesHandler {
@@ -131,7 +136,7 @@ pub(crate) struct OtelProfilesHandler {
     supplier: TracesSourceSupplier,
     /// Admission for views (see [`VIEW_CONCURRENCY`]).
     views: Arc<tokio::sync::Semaphore>,
-    /// Admission for suggestions (see [`SUGGEST_CONCURRENCY`]).
+    /// Admission for suggestions and `info` (see [`SUGGEST_CONCURRENCY`]).
     suggestions: Arc<tokio::sync::Semaphore>,
 }
 
@@ -150,12 +155,12 @@ impl Side {
     /// `window` is the canonical `(after, before)` seconds.
     fn new(
         (after, before): (u32, u32),
-        conditions: Vec<Condition>,
+        conditions: Conditions,
     ) -> netdata_plugin_error::Result<Self> {
         let (grid, after, before) = grid_for_window_s(after, before);
         let window = TimeWindow::new(i64::from(after) * NS_PER_S, i64::from(before) * NS_PER_S)
             .map_err(client_err)?;
-        let selection = Selection::new(window).conditions(conditions);
+        let selection = conditions.over(window);
         selection.validate().map_err(client_err)?;
         Ok(Self {
             selection,
@@ -195,18 +200,6 @@ struct Computed {
     status: QueryStatus,
 }
 
-/// An aggregate of nothing: the view of a window without rows.
-fn no_rows() -> Aggregate {
-    Aggregate {
-        by_stack: Default::default(),
-        stacks: Default::default(),
-        total: 0,
-        rows: 0,
-        timeline: None,
-        status: QueryStatus::Complete,
-    }
-}
-
 /// `status` with every reason of `other`.
 fn merged(status: QueryStatus, other: &QueryStatus) -> QueryStatus {
     match other {
@@ -216,6 +209,8 @@ fn merged(status: QueryStatus, other: &QueryStatus) -> QueryStatus {
 }
 
 /// The engine half of a view: synchronous, run off the runtime thread.
+/// One pass over the current side's rows answers its profile types and
+/// the type read; the baseline is one more pass, of that type only.
 /// `baseline` carries the baseline side and its sources — `None` for the
 /// sources when both sides read one range, which is then opened once.
 fn compute(
@@ -227,10 +222,16 @@ fn compute(
 ) -> Result<Computed, ProfilesRequestError> {
     let (side, sources) = current;
     let opened = open(sources, side.selection.window, cancel, progress)?;
-    let types = profile_types(&opened, &side.selection, DEFAULT_LIMITS, cancel)?;
-    let mut status = types.status;
-    let profile_type = asked_type.or_else(|| types.types.first().map(|t| t.name.clone()));
-    let read = |opened: &Opened, side: &Side| match &profile_type {
+    let seen = view(
+        &opened,
+        &side.selection,
+        asked_type.as_deref(),
+        Some(side.grid),
+        DEFAULT_LIMITS,
+        cancel,
+    )?;
+    let mut status = seen.aggregate.status.clone();
+    let read = |opened: &Opened, side: &Side| match &seen.profile_type {
         Some(profile_type) => aggregate(
             opened,
             &side.selection,
@@ -239,10 +240,8 @@ fn compute(
             DEFAULT_LIMITS,
             cancel,
         ),
-        None => Ok(no_rows()),
+        None => Ok(Aggregate::empty(None)),
     };
-    let current = read(&opened, side)?;
-    status = merged(status, &current.status);
     let baseline = match baseline {
         None => None,
         Some((side, sources)) => {
@@ -261,9 +260,9 @@ fn compute(
         }
     };
     Ok(Computed {
-        types: types.types,
-        profile_type,
-        current,
+        types: seen.types,
+        profile_type: seen.profile_type,
+        current: seen.aggregate,
         baseline,
         status,
     })
@@ -302,9 +301,9 @@ impl OtelProfilesHandler {
     }
 
     /// The view: the profile types of the window, and one type's call
-    /// tree and timeline — the requested type, or the one with the most
-    /// rows. With `diff`, the same type over the baseline selection too,
-    /// each tree node carrying both sides.
+    /// tree, top functions and timeline — the requested type, or the one
+    /// with the most rows. With `diff`, the same type over the baseline
+    /// selection too, each tree node and function carrying both sides.
     async fn view(
         &self,
         ctx: &FunctionCallContext,
@@ -343,7 +342,10 @@ impl OtelProfilesHandler {
             }
         };
         let current = Side::new(window, conditions)?;
-        let max_nodes = params.node_budget();
+        let budget = Budget {
+            max_nodes: params.node_budget(),
+            max_functions: params.function_budget(),
+        };
 
         // Admission before capture (which may download); the permit
         // moves into the blocking task, held until the engine stops.
@@ -354,11 +356,11 @@ impl OtelProfilesHandler {
                 Computed {
                     types: Vec::new(),
                     profile_type: params.profile_type.clone(),
-                    current: no_rows(),
-                    baseline: baseline.as_ref().map(|_| no_rows()),
+                    current: Aggregate::empty(None),
+                    baseline: baseline.as_ref().map(|_| Aggregate::empty(None)),
                     status: QueryStatus::Partial([PartialReason::Busy].into()),
                 },
-                max_nodes,
+                budget,
             ));
         };
 
@@ -415,7 +417,7 @@ impl OtelProfilesHandler {
                 if refused {
                     computed.status = computed.status.with(PartialReason::SourceFailure);
                 }
-                view_response(&current, baseline.as_ref(), computed, max_nodes)
+                view_response(&current, baseline.as_ref(), computed, budget)
             })
         })
         .await;
@@ -427,7 +429,7 @@ impl OtelProfilesHandler {
     }
 
     /// The `suggest` mode: field names, or one field's values with their
-    /// row counts, from the data of the window (see
+    /// row counts, from the rows of the request's selection (see
     /// `sfsq::profiles::suggest`).
     async fn suggest(
         &self,
@@ -455,12 +457,25 @@ impl OtelProfilesHandler {
         if let Some(term) = &params.term {
             check_text("term", term).map_err(client_err)?;
         }
+        if let Some(profile_type) = &params.profile_type {
+            check_text("profile_type", profile_type).map_err(client_err)?;
+            if profile_type.is_empty() {
+                return Err(client_err(
+                    "'profile_type' is empty; omit it for every profile type",
+                ));
+            }
+        }
         let (after, before) =
             canonical_window(params.after, params.before, unix_now_s()).map_err(client_err)?;
         let window = TimeWindow::new(i64::from(after) * NS_PER_S, i64::from(before) * NS_PER_S)
             .map_err(client_err)?;
+        let selection = conditions(&params.conditions)
+            .map_err(client_err)?
+            .over(window);
+        selection.validate().map_err(client_err)?;
         let query = SuggestQuery {
-            window,
+            selection,
+            profile_type: params.profile_type.clone(),
             key: params.key.clone(),
             term: params.term.clone(),
             max_items,
@@ -505,7 +520,7 @@ impl OtelProfilesHandler {
         match tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let _pins = pins;
-            let opened = open(sources, query.window, &cancel, &done)?;
+            let opened = open(sources, query.selection.window, &cancel, &done)?;
             suggest(&opened, &query, &cancel)
         })
         .await
@@ -522,15 +537,81 @@ impl OtelProfilesHandler {
             ))),
         }
     }
+
+    /// The `info` mode: the descriptor and the profile types the
+    /// tenant's stored data holds, from the index of every local file of
+    /// the retention and of the active WAL (see
+    /// `sfsq::profiles::stored_types`).
+    async fn info(
+        &self,
+        ctx: &FunctionCallContext,
+        tenant: Option<&str>,
+    ) -> netdata_plugin_error::Result<OtelProfilesResponse> {
+        let answer = |stored| OtelProfilesResponse::Info(InfoResponse::new(stored));
+        let Ok(permit) = Arc::clone(&self.suggestions).try_acquire_owned() else {
+            return Ok(answer(StoredTypes {
+                types: Vec::new(),
+                status: QueryStatus::Partial([PartialReason::Busy].into()),
+            }));
+        };
+        let Capture {
+            mut sets,
+            pins,
+            refused,
+        } = self
+            .supplier
+            .capture(
+                &TenantId::resolve_query(tenant),
+                0..u32::MAX,
+                1,
+                // The descriptor stays cheap whatever the retention
+                // holds: offloaded files are reported, never downloaded.
+                RemotePolicy::Skip,
+                &ctx.cancellation,
+                &ctx.progress,
+            )
+            .await
+            .map_err(capture_error)?;
+        let sources = sets.pop().unwrap_or_default();
+        let refused = refused.first().copied().unwrap_or(false);
+        let done = ctx.progress.done_counter();
+        let cancel = ctx.cancellation.clone();
+        let everything = TimeWindow::new(0, i64::from(u32::MAX) * NS_PER_S).map_err(client_err)?;
+        match tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let _pins = pins;
+            let opened = open(sources, everything, &cancel, &done)?;
+            Ok(stored_types(&opened, &cancel))
+        })
+        .await
+        {
+            Ok(Ok(mut stored)) => {
+                if refused {
+                    stored.status = stored.status.with(PartialReason::SourceFailure);
+                }
+                Ok(answer(stored))
+            }
+            Ok(Err(e)) => Err(engine_rejected(e)),
+            Err(e) => Err(handler_err(format!("otel-profiles info task failed: {e}"))),
+        }
+    }
 }
 
-/// Shape a view's answer. The tree is built here, on the caller's
-/// (blocking) thread: it walks every stack of both sides.
+/// The sizes a view's answer is cut to.
+#[derive(Clone, Copy)]
+struct Budget {
+    max_nodes: usize,
+    max_functions: usize,
+}
+
+/// Shape a view's answer. The tree and the top functions are built here,
+/// on the caller's (blocking) thread: one walk over every stack of both
+/// sides.
 fn view_response(
     current: &Side,
     baseline: Option<&Side>,
     computed: Computed,
-    max_nodes: usize,
+    budget: Budget,
 ) -> OtelProfilesResponse {
     let Computed {
         types,
@@ -539,7 +620,12 @@ fn view_response(
         baseline: baseline_data,
         status,
     } = computed;
-    let tree = build_tree(&data, baseline_data.as_ref(), max_nodes);
+    let (tree, top_functions) = build_tree(
+        &data,
+        baseline_data.as_ref(),
+        budget.max_nodes,
+        budget.max_functions,
+    );
     // The read type's unit, from the comparison side's rows; a type only
     // the baseline holds has none to report.
     let unit = profile_type
@@ -571,6 +657,7 @@ fn view_response(
         total: data.total,
         rows: data.rows,
         tree: TreeWire::from(tree),
+        top_functions: TopFunctionsWire::from(top_functions),
         timeline: current.timeline(data.timeline),
         baseline,
         status: StatusWire::from(&status),
@@ -587,35 +674,80 @@ fn canonical_window(after: i64, before: i64, now_s: u32) -> Result<(u32, u32), S
     Ok((window.capture.start, window.capture.end))
 }
 
+/// The conditions of one selection as the engine reads them: those on
+/// storage fields, and those on the linked span.
+#[derive(Clone, Default)]
+struct Conditions {
+    fields: Vec<Condition>,
+    /// Each list is one condition: the sample links to one of its ids.
+    trace_ids: Vec<Vec<sfst::TraceId>>,
+    span_ids: Vec<Vec<sfst::SpanId>>,
+}
+
+impl Conditions {
+    /// The selection of the rows of `window` satisfying every condition.
+    fn over(self, window: TimeWindow) -> Selection {
+        let mut selection = Selection::new(window).conditions(self.fields);
+        for ids in self.trace_ids {
+            selection = selection.trace_ids(ids);
+        }
+        for ids in self.span_ids {
+            selection = selection.span_ids(ids);
+        }
+        selection
+    }
+}
+
 /// The wire conditions as the engine's, within the request limits.
-fn conditions(params: &[ConditionParams]) -> Result<Vec<Condition>, String> {
+fn conditions(params: &[ConditionParams]) -> Result<Conditions, String> {
     if params.len() > CONDITIONS_MAX {
         return Err(format!(
             "{} conditions exceed the limit of {CONDITIONS_MAX}",
             params.len()
         ));
     }
-    params
-        .iter()
-        .map(|c| {
-            check_text("key", &c.key)?;
-            if c.values.len() > CONDITION_VALUES_MAX {
-                return Err(format!(
-                    "the condition on {:?} carries {} values, more than {CONDITION_VALUES_MAX}",
-                    c.key,
-                    c.values.len()
-                ));
-            }
-            for value in &c.values {
-                check_text("value", value)?;
-            }
-            Ok(Condition {
+    let mut out = Conditions::default();
+    for c in params {
+        check_text("key", &c.key)?;
+        if c.values.len() > CONDITION_VALUES_MAX {
+            return Err(format!(
+                "the condition on {:?} carries {} values, more than {CONDITION_VALUES_MAX}",
+                c.key,
+                c.values.len()
+            ));
+        }
+        for value in &c.values {
+            check_text("value", value)?;
+        }
+        let is_trace = c.key == TRACE_ID_KEY;
+        if !is_trace && c.key != SPAN_ID_KEY {
+            out.fields.push(Condition {
                 key: c.key.clone(),
                 op: c.op.into(),
                 values: c.values.clone(),
-            })
-        })
-        .collect()
+            });
+            continue;
+        }
+        // An id is compared whole: the other ops have no meaning for it.
+        if c.op != OpWire::Eq {
+            return Err(format!(
+                "the condition on {:?} supports only the '=' operator",
+                c.key
+            ));
+        }
+        if c.values.is_empty() {
+            return Err(format!("the condition on {:?} has no values", c.key));
+        }
+        let invalid = |e: String| format!("the condition on {:?}: {e}", c.key);
+        if is_trace {
+            let ids: Result<Vec<_>, _> = c.values.iter().map(|v| parse_trace_id(v)).collect();
+            out.trace_ids.push(ids.map_err(invalid)?);
+        } else {
+            let ids: Result<Vec<_>, _> = c.values.iter().map(|v| parse_span_id(v)).collect();
+            out.span_ids.push(ids.map_err(invalid)?);
+        }
+    }
+    Ok(out)
 }
 
 /// Refuse a request string longer than [`REQUEST_TEXT_MAX_BYTES`].
@@ -652,7 +784,7 @@ impl FunctionHandler for OtelProfilesHandler {
         let tenant = req.tenant.as_deref();
         match &req.mode {
             ProfilesMode::View(params) => self.view(&ctx, params, tenant).await,
-            ProfilesMode::Info => Ok(OtelProfilesResponse::Info(InfoResponse::default())),
+            ProfilesMode::Info => self.info(&ctx, tenant).await,
             ProfilesMode::Suggest(params) => self.suggest(&ctx, params, tenant).await,
         }
     }

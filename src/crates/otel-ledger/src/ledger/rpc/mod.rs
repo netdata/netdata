@@ -41,6 +41,10 @@ mod traces;
 #[cfg(test)]
 pub(crate) use traces::fixtures as traces_fixtures;
 
+/// The profiles fixtures, likewise.
+#[cfg(test)]
+pub(crate) use profiles::fixtures as profiles_fixtures;
+
 pub(crate) use logs::OtelLogsHandler;
 pub(crate) use profiles::OtelProfilesHandler;
 pub(crate) use traces::OtelTracesHandler;

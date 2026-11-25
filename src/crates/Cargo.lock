@@ -4260,6 +4260,7 @@ dependencies = [
  "chunk-file",
  "clap",
  "file-registry",
+ "hashbrown 0.17.1",
  "libc",
  "memmap2",
  "ng-flatten",

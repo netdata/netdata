@@ -33,8 +33,9 @@ impl Ledger {
                 return;
             }
 
-            // A traces WAL grew: let the chunk indexer index its new chunks.
-            if signal == Signal::Traces
+            // A traces or profiles WAL grew: let its chunk indexer index
+            // the new chunks.
+            if let Some(chunk_indexer) = self.chunk_indexer(signal)
                 && let wal::FileEvent::Synced {
                     file_id,
                     valid_up_to,
@@ -43,11 +44,7 @@ impl Ledger {
                 && valid_up_to.0 > 0
                 && let Some(registry) = registries.get(&msg.tenant_id)
             {
-                self.traces_chunk_indexer.synced(
-                    file_id.seq,
-                    registry.wal.file_path(file_id),
-                    valid_up_to.0,
-                );
+                chunk_indexer.synced(file_id.seq, registry.wal.file_path(file_id), valid_up_to.0);
             }
 
             // Closed WAL: queue an indexing operation (WAL → SFST) with the

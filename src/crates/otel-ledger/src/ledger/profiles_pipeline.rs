@@ -10,10 +10,10 @@
 //! `otel-profiles` Function. Like the traces one it shares the chunk
 //! cache (seqs are process-global, so `(seq, index)` keys never collide
 //! across signals) and the download cache, and reads its active WALs
-//! through its own [`WalPrefixes`](super::wal_prefix::WalPrefixes). Unlike
-//! traces, no chunk indexer runs ahead of the queries: a query indexes
-//! the chunks it needs through the chunk cache, and each stays cached
-//! until its WAL's indexed file registers. Its GET shim
+//! through its own [`WalPrefixes`](super::wal_prefix::WalPrefixes). As for
+//! traces, a chunk indexer on the ledger shell indexes each new chunk of
+//! the active WAL when the writer syncs, so a query rarely indexes one;
+//! each chunk stays cached until its WAL's indexed file registers. Its GET shim
 //! ([`super::rpc::patch_profiles_args_into_payload`]) synthesizes a payload
 //! only for the literal `info` token; a GET without it reaches the bridge
 //! with no payload, which deserializes `{}` into the default view.

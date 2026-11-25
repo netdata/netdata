@@ -203,15 +203,25 @@ impl Ledger {
 
     /// WAL `seq` of `signal` lost its query-time chunks (the caller just
     /// dropped them from the chunk cache): forget its chunk boundaries
-    /// too. Traces go through their chunk indexer, which queues the
-    /// forget behind any indexing it still owes the WAL and drops the
-    /// chunks once more; profiles have no chunk indexer and forget the
-    /// boundaries directly; logs keep none across queries.
+    /// too. Traces and profiles go through their chunk indexer, which
+    /// queues the forget behind any indexing it still owes the WAL and
+    /// drops the chunks once more; logs keep none across queries.
     fn forget_wal_prefix(&self, signal: Signal, seq: u64) {
+        if let Some(chunk_indexer) = self.chunk_indexer(signal) {
+            chunk_indexer.forget(seq);
+        }
+    }
+
+    /// The chunk indexer of `signal`; logs have none (no per-keystroke
+    /// query path).
+    pub(super) fn chunk_indexer(
+        &self,
+        signal: Signal,
+    ) -> Option<&super::chunk_indexer::ChunkIndexer> {
         match signal {
-            Signal::Logs => {}
-            Signal::Traces => self.traces_chunk_indexer.forget(seq),
-            Signal::Profiles => self.profiles_prefixes.forget(seq),
+            Signal::Logs => None,
+            Signal::Traces => Some(&self.traces_chunk_indexer),
+            Signal::Profiles => Some(&self.profiles_chunk_indexer),
         }
     }
 }

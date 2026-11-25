@@ -1,5 +1,6 @@
 //! Fixtures for the profiles rpc test suite (`handler/tests.rs`): OTLP
-//! profiles request builders and REAL profile-WAL bytes (OTLP → the
+//! profiles request builders (with span links when asked) and REAL
+//! profile-WAL bytes (OTLP → the
 //! production `ng_flatten::prepare_profile_frame` recipe), installed into
 //! registries as a sealed SFST (written by the production range indexing)
 //! or as an active synced WAL. The registries and file ids are the traces
@@ -12,7 +13,7 @@ use file_registry::{ByteSize, MonotonicClock, TenantId, TimestampNs};
 use opentelemetry_proto::tonic::collector::profiles::v1development::ExportProfilesServiceRequest;
 use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue, any_value::Value as Av};
 use opentelemetry_proto::tonic::profiles::v1development::{
-    Function, KeyValueAndUnit, Line, Location, Profile, ProfilesDictionary, ResourceProfiles,
+    Function, KeyValueAndUnit, Line, Link, Location, Profile, ProfilesDictionary, ResourceProfiles,
     Sample, ScopeProfiles, Stack, ValueType,
 };
 use opentelemetry_proto::tonic::resource::v1::Resource;
@@ -115,6 +116,31 @@ pub(crate) fn profile_req(
     }
 }
 
+/// `request` with a link table: each `(sample, trace, span)` of `links`
+/// links that sample of the request (by position) to the span whose ids
+/// are those bytes, repeated to the id's length. The other samples link
+/// to nothing.
+pub(crate) fn linked(
+    mut request: ExportProfilesServiceRequest,
+    links: &[(usize, u8, u8)],
+) -> ExportProfilesServiceRequest {
+    let mut table = vec![Link::default()];
+    let samples = &mut request.resource_profiles[0].scope_profiles[0].profiles[0].samples;
+    for &(sample, trace, span) in links {
+        table.push(Link {
+            trace_id: vec![trace; 16],
+            span_id: vec![span; 8],
+        });
+        samples[sample].link_index = table.len() as i32 - 1;
+    }
+    request
+        .dictionary
+        .as_mut()
+        .expect("fixture requests carry a dictionary")
+        .link_table = table;
+    request
+}
+
 /// A profiles WAL written from requests: its bytes and what a `Synced`
 /// event would say of it.
 pub(crate) struct WrittenWal {
@@ -212,12 +238,13 @@ pub(crate) async fn install_sealed(
 /// sequence `seq` and register it as an active synced WAL: `Created`,
 /// then `Synced` with `valid_up_to` = the file length and the real frame
 /// and entry counts. The event timestamps are dummies, never asserted on.
+/// Returns the WAL's path.
 pub(crate) async fn install_wal(
     registries: &Arc<RwLock<TenantRegistries>>,
     tenant: &str,
     seq: u64,
     reqs: Vec<ExportProfilesServiceRequest>,
-) {
+) -> std::path::PathBuf {
     let wal = write_profiles_wal(reqs);
     let id = test_file_id(seq);
     let mut guard = registries.write().await;
@@ -242,4 +269,5 @@ pub(crate) async fn install_wal(
             max_timestamp_ns: TimestampNs(u64::MAX),
         })
         .unwrap();
+    path
 }
