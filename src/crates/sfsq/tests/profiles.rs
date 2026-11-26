@@ -10,8 +10,10 @@
 //! buckets sum to the total; stacks merge and resolve across files; a
 //! tail answers as its sealed file would; the rows linked to a trace or a
 //! span; the top functions; the suggestions of a selection; the stored
-//! types; and the partial statuses (failed and unavailable sources, an
-//! unreadable dictionary, the work ceiling, cancellation).
+//! types; the breakdown by a grouping field (its sums against the total
+//! and the timeline, absent fields, a baseline, the cut); the focus of an
+//! engine aggregate; and the partial statuses (failed and unavailable
+//! sources, an unreadable dictionary, the work ceiling, cancellation).
 
 mod common;
 
@@ -33,11 +35,12 @@ use tokio_util::sync::CancellationToken;
 use common::{hide_chunk, rand_suffix, whole_range};
 use sfsq::Source;
 use sfsq::profiles::{
-    Aggregate, Condition, DEFAULT_LIMITS, Op, Opened, PROFILE_TYPE_FIELD, PROFILE_UNIT_FIELD,
-    PartialReason, ProfileSfstCandidate, ProfileSource, ProfileType, ProfileUnavailable,
-    ProfileWalTail, ProfilesRequestError, QueryStatus, Selection, SourceId, StoredType,
-    SuggestQuery, SuggestedValue, Suggestions, TimeWindow, UNKNOWN_FRAME, WalCoverage, aggregate,
-    build_tree, open, stored_types, suggest, view,
+    Aggregate, Condition, DEFAULT_LIMITS, GroupSum, Groups, Op, Opened, PROFILE_TYPE_FIELD,
+    PROFILE_UNIT_FIELD, PartialReason, ProfileSfstCandidate, ProfileSource, ProfileType,
+    ProfileUnavailable, ProfileWalTail, ProfilesRequestError, QueryStatus, Selection, SourceId,
+    StoredType, SuggestQuery, SuggestedValue, Suggestions, TimeWindow, UNKNOWN_FRAME, WalCoverage,
+    aggregate, aggregate_by, breakdown, build_focus, build_tree, open, stored_types, suggest, view,
+    view_by,
 };
 
 const NS: i64 = 1_000_000_000;
@@ -1604,5 +1607,422 @@ fn a_high_cardinality_field_is_counted_only_for_a_narrowed_selection() {
                 rows: 1,
             })
             .collect::<Vec<_>>()
+    );
+}
+
+/// The groups of an aggregate as `(value, total, rows, series)`, by
+/// value, checked against the aggregate: they sum to its total and rows,
+/// and per bucket to its timeline.
+fn group_rows(data: &Aggregate) -> Vec<(String, i64, u64, Vec<i64>)> {
+    let groups = data.groups.as_ref().expect("the aggregation grouped");
+    let sums = || groups.by_value.values().chain([&groups.untracked]);
+    assert_eq!(sums().map(|g| g.total).sum::<i64>(), data.total);
+    assert_eq!(sums().map(|g| g.rows).sum::<u64>(), data.rows);
+    let buckets = data.timeline.as_ref().map_or(0, Vec::len);
+    let mut per_bucket = vec![0; buckets];
+    for group in sums() {
+        assert_eq!(group.timeline.len(), buckets);
+        for (sum, value) in per_bucket.iter_mut().zip(&group.timeline) {
+            *sum += value;
+        }
+    }
+    assert_eq!(per_bucket, data.timeline.clone().unwrap_or_default());
+    let mut rows: Vec<_> = groups
+        .by_value
+        .iter()
+        .map(|(value, g)| (value.clone(), g.total, g.rows, g.timeline.clone()))
+        .collect();
+    rows.sort_unstable();
+    rows
+}
+
+#[test]
+fn the_groups_of_a_field_sum_to_the_total_and_to_the_timeline() {
+    let dir = tempfile::tempdir().unwrap();
+    let opened = opened(world(dir.path()));
+    let cancel = CancellationToken::new();
+    let grid = sfst::Grid::new(T0, 60 * NS, 3);
+    let selection = Selection::new(window(0, 180));
+    let row = |value: &str, total, rows, series: &[i64]| {
+        (value.to_string(), total, rows, series.to_vec())
+    };
+
+    // The view groups the type it reads, in its one pass, and says the
+    // same about everything else as the view that does not group.
+    let seen = view_by(
+        &opened,
+        &selection,
+        None,
+        Some(SERVICE),
+        Some(grid),
+        DEFAULT_LIMITS,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(seen.profile_type.as_deref(), Some("cpu"));
+    assert_eq!(seen.aggregate.timeline, Some(vec![140, 5, 1]));
+    assert_eq!(
+        group_rows(&seen.aggregate),
+        vec![
+            row("cart", 10, 2, &[10, 0, 0]),
+            row("checkout", 35, 3, &[30, 5, 0]),
+            row("checkout-canary", 101, 2, &[100, 0, 1]),
+        ]
+    );
+    let groups = seen.aggregate.groups.clone().unwrap();
+    assert!(!groups.truncated);
+    assert_eq!((groups.untracked.total, groups.untracked.rows), (0, 0));
+    let plain = view(
+        &opened,
+        &selection,
+        None,
+        Some(grid),
+        DEFAULT_LIMITS,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(plain.aggregate.groups, None);
+    assert_eq!(plain.types, seen.types);
+    assert_eq!(content(&plain.aggregate), content(&seen.aggregate));
+
+    // The type asked for, of two in one file.
+    let alloc = view_by(
+        &opened,
+        &selection,
+        Some("alloc_space"),
+        Some(SERVICE),
+        Some(grid),
+        DEFAULT_LIMITS,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(
+        group_rows(&alloc.aggregate),
+        vec![row("checkout", 1000, 1, &[1000, 0, 0])]
+    );
+
+    // One type only (a baseline's read), under a condition, by another
+    // field; and with no grid there is no series.
+    let not_cart = selection
+        .clone()
+        .conditions(vec![condition(SERVICE, Op::Ne, &["cart"])]);
+    let data = aggregate_by(
+        &opened,
+        &not_cart,
+        "cpu",
+        Some(PROFILE_UNIT_FIELD),
+        Some(grid),
+        DEFAULT_LIMITS,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(
+        group_rows(&data),
+        vec![row("nanoseconds", 136, 5, &[130, 5, 1])]
+    );
+    let data = aggregate_by(
+        &opened,
+        &selection,
+        "cpu",
+        Some(SERVICE),
+        None,
+        DEFAULT_LIMITS,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(group_rows(&data)[0], row("cart", 10, 2, &[]));
+
+    // A grid narrower than the window: the rows outside it are in their
+    // group's total only, as they are in the aggregate's.
+    let first_minute = sfst::Grid::new(T0, 30 * NS, 2);
+    let data = aggregate_by(
+        &opened,
+        &selection,
+        "cpu",
+        Some(SERVICE),
+        Some(first_minute),
+        DEFAULT_LIMITS,
+        &cancel,
+    )
+    .unwrap();
+    let groups = data.groups.as_ref().unwrap();
+    assert_eq!(
+        groups.by_value["checkout"],
+        GroupSum {
+            total: 35,
+            rows: 3,
+            timeline: vec![30, 0],
+        }
+    );
+
+    // No row: grouped, and empty. An empty field is a request error.
+    let data = aggregate_by(
+        &opened,
+        &selection,
+        "wall",
+        Some(SERVICE),
+        Some(grid),
+        DEFAULT_LIMITS,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(data.groups, Some(Groups::default()));
+    assert!(matches!(
+        aggregate_by(
+            &opened,
+            &selection,
+            "cpu",
+            Some(""),
+            None,
+            DEFAULT_LIMITS,
+            &cancel
+        ),
+        Err(ProfilesRequestError::EmptyKey)
+    ));
+    assert!(matches!(
+        view_by(
+            &opened,
+            &selection,
+            None,
+            Some(""),
+            None,
+            DEFAULT_LIMITS,
+            &cancel
+        ),
+        Err(ProfilesRequestError::EmptyKey)
+    ));
+}
+
+#[test]
+fn rows_without_the_grouping_field_are_the_empty_group() {
+    let dir = tempfile::tempdir().unwrap();
+    // One file where some rows carry the service and some do not, and one
+    // file that does not hold the field at all.
+    let anonymous = |samples: &[(i64, i64, i32)]| {
+        let mut request = request("", CPU, &[("main", "native")], &[&[0]], samples);
+        request.resource_profiles[0].resource = None;
+        request
+    };
+    let mixed = write_wal(
+        dir.path(),
+        vec![
+            request(
+                "checkout",
+                CPU,
+                &[("main", "native")],
+                &[&[0]],
+                &[(1, 10, 0)],
+            ),
+            anonymous(&[(2, 4, 0), (70, 1, 0)]),
+        ],
+    );
+    let without = write_wal(dir.path(), vec![anonymous(&[(3, 2, 0)])]);
+    let cancel = CancellationToken::new();
+    let grid = sfst::Grid::new(T0, 60 * NS, 2);
+    let selection = Selection::new(window(0, 120));
+    let row = |value: &str, total, rows, series: &[i64]| {
+        (value.to_string(), total, rows, series.to_vec())
+    };
+    // The same from sealed files and from tails.
+    for sources in [
+        vec![
+            sealed(dir.path(), &mixed, "mixed"),
+            sealed(dir.path(), &without, "without"),
+        ],
+        vec![tail(&mixed, "mixed-tail"), tail(&without, "without-tail")],
+    ] {
+        let opened = opened(sources);
+        let data = aggregate_by(
+            &opened,
+            &selection,
+            "cpu",
+            Some(SERVICE),
+            Some(grid),
+            DEFAULT_LIMITS,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(data.status, QueryStatus::Complete);
+        assert_eq!(
+            group_rows(&data),
+            vec![row("", 7, 3, &[6, 1]), row("checkout", 10, 1, &[10, 0])]
+        );
+        // A field no source holds: every row is the empty group.
+        let data = aggregate_by(
+            &opened,
+            &selection,
+            "cpu",
+            Some("attributes.thread.name"),
+            Some(grid),
+            DEFAULT_LIMITS,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(group_rows(&data), vec![row("", 17, 4, &[16, 1])]);
+    }
+}
+
+#[test]
+fn a_high_cardinality_grouping_field_is_read_row_by_row() {
+    let dir = tempfile::tempdir().unwrap();
+    // 1010 services in one file, past the cardinality the index keeps a
+    // position set per value for; service i has the value i + 1.
+    let names: Vec<String> = (0..1010).map(|i| format!("svc-{i:04}")).collect();
+    let requests = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            request(
+                name,
+                CPU,
+                &[("main", "native")],
+                &[&[0]],
+                &[(1, i as i64 + 1, 0)],
+            )
+        })
+        .collect();
+    let wal = write_wal(dir.path(), requests);
+    let opened = opened(vec![sealed(dir.path(), &wal, "many")]);
+    let cancel = CancellationToken::new();
+    let grid = sfst::Grid::new(T0, 100 * NS, 2);
+    let selection = Selection::new(everything());
+    let current = aggregate_by(
+        &opened,
+        &selection,
+        "cpu",
+        Some(SERVICE),
+        Some(grid),
+        DEFAULT_LIMITS,
+        &cancel,
+    )
+    .unwrap();
+    let rows = group_rows(&current);
+    assert_eq!(rows.len(), 1010);
+    assert_eq!(rows[0], ("svc-0000".to_string(), 1, 1, vec![1, 0]));
+    assert_eq!(rows[1009], ("svc-1009".to_string(), 1010, 1, vec![1010, 0]));
+
+    // The breakdown lists the largest and sums the rest; against a
+    // baseline of the first ten services only.
+    let first_ten = selection.clone().conditions(vec![condition(
+        SERVICE,
+        Op::Eq,
+        &names[..10].iter().map(String::as_str).collect::<Vec<_>>(),
+    )]);
+    let baseline = aggregate_by(
+        &opened,
+        &first_ten,
+        "cpu",
+        Some(SERVICE),
+        Some(grid),
+        DEFAULT_LIMITS,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!((baseline.rows, baseline.total), (10, 55));
+    let out = breakdown(
+        current.groups.clone().unwrap(),
+        baseline.groups.clone(),
+        3,
+        grid.num_buckets,
+    );
+    assert_eq!(out.values, vec!["svc-1009", "svc-1008", "svc-1007"]);
+    assert_eq!(out.total, vec![1010, 1009, 1008]);
+    assert_eq!(out.rows, vec![1, 1, 1]);
+    assert_eq!(out.series[0], vec![1010, 0]);
+    assert_eq!(out.baseline_total, Some(vec![0, 0, 0]));
+    assert_eq!(out.other.count, 1007);
+    assert_eq!(out.other.rows, 1007);
+    assert_eq!(out.other.baseline_total, Some(55));
+    assert!(!out.truncated);
+    // The sums the frontend stacks: exact on both sides.
+    assert_eq!(
+        out.total.iter().sum::<i64>() + out.other.total,
+        current.total
+    );
+    let timeline = current.timeline.as_ref().unwrap();
+    for (bucket, &value) in timeline.iter().enumerate() {
+        let listed: i64 = out.series.iter().map(|series| series[bucket]).sum();
+        assert_eq!(listed + out.other.series[bucket], value);
+    }
+}
+
+#[test]
+fn the_group_read_counts_into_the_work_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let opened = opened(world(dir.path()));
+    let cancel = CancellationToken::new();
+    let selection = Selection::new(everything());
+    // Room for every cpu row once (7), not twice.
+    let limits = sfst::ScanLimits {
+        rows: 7,
+        ..DEFAULT_LIMITS
+    };
+    let plain = aggregate(&opened, &selection, "cpu", None, limits, &cancel).unwrap();
+    assert_eq!(plain.status, QueryStatus::Complete);
+    let grouped = aggregate_by(
+        &opened,
+        &selection,
+        "cpu",
+        Some(SERVICE),
+        None,
+        limits,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(
+        grouped.status,
+        QueryStatus::Partial([PartialReason::WorkCeiling].into())
+    );
+    // Newest first: the tail's two rows and the next file's two, each
+    // read twice, fit; and the groups still sum to what was read.
+    assert_eq!((grouped.rows, grouped.total), (2, 101));
+    assert_eq!(group_rows(&grouped).len(), 1);
+}
+
+#[test]
+fn the_focus_of_an_engine_aggregate_cuts_at_the_function() {
+    let dir = tempfile::tempdir().unwrap();
+    let opened = opened(world(dir.path()));
+    let data = cpu(&opened, &Selection::new(everything()));
+    let focus = build_focus(&data, None, "main", "native", 100);
+    // `main` is in six of the seven rows' stacks (three distinct stacks)
+    // and the leaf of none.
+    assert_eq!(
+        (focus.self_value, focus.total_value, focus.occurrences),
+        (0, 145, 3)
+    );
+    let names = |tree: &sfsq::profiles::Tree| -> Vec<(String, i64, i64)> {
+        (0..tree.len())
+            .map(|i| {
+                (
+                    tree.names[tree.name[i] as usize].clone(),
+                    tree.self_value[i],
+                    tree.total_value[i],
+                )
+            })
+            .collect()
+    };
+    let row = |name: &str, own, total| (name.to_string(), own, total);
+    assert_eq!(
+        names(&focus.callees),
+        vec![
+            row("main", 0, 145),
+            row("work", 122, 122),
+            row("read", 20, 20),
+            row("gc", 3, 3),
+        ]
+    );
+    // The outermost frame of every stack: no caller.
+    assert_eq!(names(&focus.callers), vec![row("main", 145, 145)]);
+
+    let focus = build_focus(&data, None, "work", "native", 100);
+    assert_eq!(
+        (focus.self_value, focus.total_value, focus.occurrences),
+        (122, 122, 1)
+    );
+    assert_eq!(names(&focus.callees), vec![row("work", 122, 122)]);
+    assert_eq!(
+        names(&focus.callers),
+        vec![row("work", 0, 122), row("main", 122, 122)]
     );
 }

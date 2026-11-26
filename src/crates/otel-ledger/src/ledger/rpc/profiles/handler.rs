@@ -3,19 +3,23 @@
 //!
 //! Three modes: the view (one profile type's merged call tree, top
 //! functions and timeline over a window and conditions, optionally
-//! compared with a baseline selection), `info` (capability discovery and
+//! compared with a baseline selection, broken down by a field and
+//! focused on one function), `info` (capability discovery and
 //! the stored profile types) and `suggest` (field names, or one field's
 //! values, of a selection). Mode selection and every request-SHAPE check
 //! happen at deserialization ([`super::wire`]); this handler owns the
-//! semantic validation (windows, condition limits, trace and span ids).
+//! semantic validation (windows, condition limits, trace and span ids,
+//! the grouping field).
 //!
 //! The view answers over its window snapped outward to the timeline's
 //! buckets (the shared grid derivation, `rpc/grid.rs`), so the tree's
 //! root total, the reported total and the sum of the timeline are one
 //! number. One engine pass over the selected rows answers the profile
-//! types and the type read; the baseline is a second pass over its own
-//! selection. Offloaded files download as for the traces list;
-//! suggestions and `info` never download (each offloaded file reports
+//! types, the type read and its groups; the baseline is a second pass
+//! over its own selection. The trees (the view's, and a focus's two) are
+//! walks over the distinct stacks the pass summed, not over rows.
+//! Offloaded files download as for the traces list; suggestions and
+//! `info` never download (each offloaded file reports
 //! `remote_unavailable`).
 //!
 //! Netdata-plugin glue only: the engine ([`sfsq::profiles`]) stays
@@ -38,8 +42,8 @@ use tokio_util::sync::CancellationToken;
 use sfsq::profiles::{
     Aggregate, Condition, DEFAULT_LIMITS, Opened, PartialReason, ProfileSource, ProfileType,
     ProfilesRequestError, QueryStatus, SUGGEST_ITEMS_MAX, Selection, StoredTypes, SuggestData,
-    SuggestQuery, Suggestions, TimeWindow, aggregate, build_tree, open, stored_types, suggest,
-    view,
+    SuggestQuery, Suggestions, TimeWindow, aggregate_by, breakdown, build_focus, build_tree, open,
+    stored_types, suggest, view_by,
 };
 
 use super::super::grid::grid_for_window_s;
@@ -48,8 +52,8 @@ use super::super::traces::{
     parse_trace_id, resolve_relative_window, resolve_window,
 };
 use super::wire::{
-    BaselineWire, CONDITION_VALUES_MAX, CONDITIONS_MAX, ConditionParams, InfoResponse, OpWire,
-    OtelProfilesRequest, OtelProfilesResponse, ProfileTypeWire, ProfilesMode,
+    BaselineWire, CONDITION_VALUES_MAX, CONDITIONS_MAX, ConditionParams, FocusWire, GroupsWire,
+    InfoResponse, OpWire, OtelProfilesRequest, OtelProfilesResponse, ProfileTypeWire, ProfilesMode,
     REQUEST_TEXT_MAX_BYTES, SPAN_ID_KEY, SuggestParams, SuggestResponse, TRACE_ID_KEY,
     TimelineWire, TopFunctionsWire, TreeWire, ViewData, ViewParams, ViewResponse, WindowWire,
 };
@@ -210,32 +214,36 @@ fn merged(status: QueryStatus, other: &QueryStatus) -> QueryStatus {
 
 /// The engine half of a view: synchronous, run off the runtime thread.
 /// One pass over the current side's rows answers its profile types and
-/// the type read; the baseline is one more pass, of that type only.
+/// the type read; the baseline is one more pass, of that type only. Each
+/// pass also sums the type read per value of `group_by` when given.
 /// `baseline` carries the baseline side and its sources — `None` for the
 /// sources when both sides read one range, which is then opened once.
 fn compute(
     current: (&Side, Vec<ProfileSource>),
     baseline: Option<(&Side, Option<Vec<ProfileSource>>)>,
     asked_type: Option<String>,
+    group_by: Option<&str>,
     cancel: &CancellationToken,
     progress: &Arc<std::sync::atomic::AtomicUsize>,
 ) -> Result<Computed, ProfilesRequestError> {
     let (side, sources) = current;
     let opened = open(sources, side.selection.window, cancel, progress)?;
-    let seen = view(
+    let seen = view_by(
         &opened,
         &side.selection,
         asked_type.as_deref(),
+        group_by,
         Some(side.grid),
         DEFAULT_LIMITS,
         cancel,
     )?;
     let mut status = seen.aggregate.status.clone();
     let read = |opened: &Opened, side: &Side| match &seen.profile_type {
-        Some(profile_type) => aggregate(
+        Some(profile_type) => aggregate_by(
             opened,
             &side.selection,
             profile_type,
+            group_by,
             Some(side.grid),
             DEFAULT_LIMITS,
             cancel,
@@ -342,9 +350,30 @@ impl OtelProfilesHandler {
             }
         };
         let current = Side::new(window, conditions)?;
-        let budget = Budget {
+        if let Some(field) = &params.group_by {
+            check_text("group_by", field).map_err(client_err)?;
+            if field.is_empty() {
+                return Err(client_err("'group_by' is empty; omit it for no breakdown"));
+            }
+            if field == TRACE_ID_KEY || field == SPAN_ID_KEY {
+                return Err(client_err(format!(
+                    "'group_by' cannot be {field:?}: it is not a storage field"
+                )));
+            }
+        }
+        if let Some(focus) = &params.focus {
+            check_text("focus.name", &focus.name).map_err(client_err)?;
+            check_text("focus.kind", &focus.kind).map_err(client_err)?;
+        }
+        let shape = Shape {
             max_nodes: params.node_budget(),
             max_functions: params.function_budget(),
+            group_by: params.group_by.clone(),
+            max_groups: params.group_budget(),
+            focus: params
+                .focus
+                .as_ref()
+                .map(|f| (f.name.clone(), f.kind.clone())),
         };
 
         // Admission before capture (which may download); the permit
@@ -360,7 +389,7 @@ impl OtelProfilesHandler {
                     baseline: baseline.as_ref().map(|_| Aggregate::empty(None)),
                     status: QueryStatus::Partial([PartialReason::Busy].into()),
                 },
-                budget,
+                &shape,
             ));
         };
 
@@ -410,6 +439,7 @@ impl OtelProfilesHandler {
                 (&current, current_sources),
                 baseline.as_ref().map(|side| (side, baseline_sources)),
                 asked_type,
+                shape.group_by.as_deref(),
                 &cancel,
                 &done,
             );
@@ -417,7 +447,7 @@ impl OtelProfilesHandler {
                 if refused {
                     computed.status = computed.status.with(PartialReason::SourceFailure);
                 }
-                view_response(&current, baseline.as_ref(), computed, budget)
+                view_response(&current, baseline.as_ref(), computed, &shape)
             })
         })
         .await;
@@ -597,35 +627,59 @@ impl OtelProfilesHandler {
     }
 }
 
-/// The sizes a view's answer is cut to.
-#[derive(Clone, Copy)]
-struct Budget {
+/// What a view's answer holds beside the selection: the sizes it is cut
+/// to, and the optional breakdown and focus.
+struct Shape {
     max_nodes: usize,
     max_functions: usize,
+    /// The storage field to break the answer down by.
+    group_by: Option<String>,
+    max_groups: usize,
+    /// The `(name, kind)` of the function to focus on.
+    focus: Option<(String, String)>,
 }
 
 /// Shape a view's answer. The tree and the top functions are built here,
 /// on the caller's (blocking) thread: one walk over every stack of both
-/// sides.
+/// sides; a focus is one more walk, for its two trees.
 fn view_response(
     current: &Side,
     baseline: Option<&Side>,
     computed: Computed,
-    budget: Budget,
+    shape: &Shape,
 ) -> OtelProfilesResponse {
     let Computed {
         types,
         profile_type,
-        current: data,
-        baseline: baseline_data,
+        current: mut data,
+        baseline: mut baseline_data,
         status,
     } = computed;
     let (tree, top_functions) = build_tree(
         &data,
         baseline_data.as_ref(),
-        budget.max_nodes,
-        budget.max_functions,
+        shape.max_nodes,
+        shape.max_functions,
     );
+    let focus = shape.focus.as_ref().map(|(name, kind)| {
+        let focus = build_focus(&data, baseline_data.as_ref(), name, kind, shape.max_nodes);
+        FocusWire::from(focus)
+    });
+    // An answer that read nothing (busy) still carries the keys asked
+    // for: an empty breakdown.
+    let groups = shape.group_by.as_ref().map(|key| {
+        let current_groups = data.groups.take().unwrap_or_default();
+        let baseline_groups = baseline_data
+            .as_mut()
+            .map(|data| data.groups.take().unwrap_or_default());
+        let groups = breakdown(
+            current_groups,
+            baseline_groups,
+            shape.max_groups,
+            current.grid.num_buckets,
+        );
+        GroupsWire::new(key.clone(), groups)
+    });
     // The read type's unit, from the comparison side's rows; a type only
     // the baseline holds has none to report.
     let unit = profile_type
@@ -660,6 +714,8 @@ fn view_response(
         top_functions: TopFunctionsWire::from(top_functions),
         timeline: current.timeline(data.timeline),
         baseline,
+        groups,
+        focus,
         status: StatusWire::from(&status),
     })))
 }

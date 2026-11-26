@@ -4,10 +4,11 @@
 //! wire-neutral `sfsq::profiles` engine. A request without a selector is
 //! the view: one profile type's merged call tree, top functions and
 //! timeline over a window and conditions, with `diff` compared against a
-//! second selection, wrapped as `type: "profiles"`. Two selectors pick
-//! the other modes, each a strict object: `info` (capability discovery
-//! and the stored profile types) and `suggest` (field names, or one
-//! field's values).
+//! second selection, with `group_by` broken down by a field and with
+//! `focus` around one function, wrapped as `type: "profiles"`. Two
+//! selectors pick the other modes, each a strict object: `info`
+//! (capability discovery and the stored profile types) and `suggest`
+//! (field names, or one field's values).
 //!
 //! Strictness follows the traces Function: an unknown key inside a mode
 //! object, a condition or `diff` is a client error, as is naming both
@@ -40,6 +41,22 @@
 //!   none).
 //! - `diff`: `{"after", "before", "conditions"}`, the baseline selection;
 //!   the top-level fields are the comparison side.
+//! - `group_by`: a string, one storage field name exactly as stored (any
+//!   field `conditions` accept as a storage field; `suggest` lists them).
+//!   The view then also answers `groups` (below). Not [`TRACE_ID_KEY`]
+//!   or [`SPAN_ID_KEY`], which are not storage fields; an empty name, one
+//!   longer than [`REQUEST_TEXT_MAX_BYTES`] or a value that is not a
+//!   string is a client error (`null` reads as absent, as it does for
+//!   `profile_type`). A field no file of the window holds is not an
+//!   error: every sample is then in the group `""`.
+//! - `max_groups`: how many groups to list ([`MAX_GROUPS_DEFAULT`], held
+//!   to [`MAX_GROUPS_MIN`]..=[`MAX_GROUPS_MAX`]). Read with `group_by`;
+//!   without it, it is checked and has no effect.
+//! - `focus`: `{"name", "kind"}`, a strict object of two strings naming
+//!   one function by the `(name, kind)` identity of `top_functions`
+//!   (`kind` may be the empty string; both keys are required, each at
+//!   most [`REQUEST_TEXT_MAX_BYTES`]). The view then also answers `focus`
+//!   (below).
 //! - `suggest`: `{"key", "term", "max_items"}`, read with the top-level
 //!   `after`/`before`, `conditions` and `profile_type`: suggestions come
 //!   from the rows those select. For the values of a key, the conditions
@@ -48,8 +65,13 @@
 //! - `info`: `{}`; reads `tenant` only.
 //! - `tenant`: whose data the call reads.
 //!
+//! `suggest` and `info` refuse `diff`, `max_nodes`, `max_functions`,
+//! `group_by`, `max_groups` and `focus`: only the view reads them.
+//!
 //! View response (`data`), beside the profile types, window, totals, tree
-//! and timeline:
+//! and timeline. `groups` and `focus` are present only when the request
+//! carries `group_by` and `focus`; a request without them answers exactly
+//! as before they existed.
 //!
 //! - `top_functions`: `{name[], kind[], self[], total[]}`, one entry per
 //!   function, `name` and `kind` indexes into `tree.names`. A function is
@@ -61,8 +83,76 @@
 //!   descending. With `diff`, `baseline_self[]` and `baseline_total[]`
 //!   too, and the cut to `max_functions` keeps the largest
 //!   `max(self, baseline_self)`.
+//! - `groups` (with `group_by`): `{"key", "values"[], "total"[], "rows"[],
+//!   "series"[][], "other": {"total", "rows", "series"[], "count"},
+//!   "truncated"}`, the selected samples of the answered profile type
+//!   broken down by the field `key`, columnar: one entry per listed group
+//!   in `values`, `total`, `rows` and `series`.
+//!   - A group is one distinct value of the field. Every sample is in
+//!     exactly one group: a sample without the field is in the group of
+//!     the empty string `""` (as is a sample whose value is the empty
+//!     string), and a sample carrying several values of the field is in
+//!     the group of the first.
+//!   - `total[i]` is the sum of the group's sample values, `rows[i]` its
+//!     samples, `series[i]` its value per bucket of `timeline`: the same
+//!     bucket count, start and width as `timeline.values`.
+//!   - Listed: the `max_groups` groups with the largest `total`, ordered
+//!     by `total` descending, then by value. Everything else is summed in
+//!     `other`, which is always present: `count` is the number of
+//!     distinct values folded into it (`0`, with zero sums, when none).
+//!   - Exact sums: the listed `total`s plus `other.total` equal
+//!     `data.total`, the `rows` plus `other.rows` equal `data.rows`, and
+//!     per bucket the listed `series` plus `other.series` equal
+//!     `timeline.values`.
+//!   - `truncated`: the selection held more than
+//!     `sfsq::profiles::GROUP_VALUES_MAX` (10,000) distinct values. The
+//!     samples of the values beyond it are in `other` (the sums stay
+//!     exact), but those values are not in `other.count` and could not
+//!     be ranked.
+//!   - With `diff`: `baseline_total[]`, each listed value's total in the
+//!     baseline selection, and `other.baseline_total` (they sum to
+//!     `baseline.total`). The cut to `max_groups` then keeps the largest
+//!     `max(total, baseline_total)`, so a value only the baseline holds
+//!     can be listed with zeros; the order is by `total` descending, then
+//!     `baseline_total` descending, then value. `other.count` counts the
+//!     folded values of either side. `series` are the comparison side's.
+//!   - Computed in the view's one pass: the field is one more column
+//!     read at the selected samples of the answered type, which counts
+//!     into the work budget (a grouped view reaches `work_ceiling` at
+//!     half the samples).
+//! - `focus` (with `focus`): `{"self", "total", "occurrences",
+//!   "callers", "callees"}`, the named function in every selected sample
+//!   of the answered profile type, before `max_nodes` is applied.
+//!   - `self` and `total` are the function's `top_functions` values: the
+//!     value of the samples it is the leaf of, and of the samples whose
+//!     stack holds it, each sample once. `occurrences` is the number of
+//!     distinct call stacks of the selection (not of the baseline) that
+//!     hold it.
+//!   - `callees` and `callers` are trees in exactly the shape of `tree`
+//!     (the same columns, parents before children), each with its OWN
+//!     `names` table, and each cut to `max_nodes` on its own with the
+//!     `other` folding of `tree`. Node 0 of both is the function itself
+//!     (its name and kind) instead of `all`, and its `total` is `total`.
+//!   - A stack is cut at the function's OUTERMOST occurrence (the one
+//!     nearest the stack's root), so recursion does not count a sample
+//!     twice. `callees`: the frames the function calls from there down
+//!     to the leaf, merged under the root; a node's `self` is the value
+//!     of the samples whose leaf it is, so the root's `self` is the
+//!     value of the samples where the function calls nothing further
+//!     (less than `self` above when the function recurs). `callers`:
+//!     the frames from there up to the stack's root as an inverted
+//!     chain — the root's children are the function's callers, their
+//!     children the callers of those; a node's `self` is the value of
+//!     the samples whose stack starts at it, so the root's `self` is the
+//!     value of the samples where the function has no caller.
+//!   - With `diff`: `baseline_self` and `baseline_total`, and both trees
+//!     carry `baseline_self[]` and `baseline_total[]` as `tree` does.
+//!   - A function no selected sample holds is not an error: zeros, and
+//!     two trees of the root alone.
 //!
-//! Info response: the descriptor, and `profile_types` — every profile
+//! Info response: the descriptor — its `accepted_params` are
+//! [`ACCEPTED_PARAMS`], so a client detects `group_by`, `max_groups` and
+//! `focus` there — and `profile_types` — every profile
 //! type the tenant's stored data holds, `[{"name", "unit", "rows"}]`,
 //! most rows first — with `query_status` saying whether every local file
 //! was read. The types come from each file's index (no sample is read);
@@ -94,6 +184,9 @@ pub const ACCEPTED_PARAMS: &[&str] = &[
     "profile_type",
     "max_nodes",
     "max_functions",
+    "group_by",
+    "max_groups",
+    "focus",
 ];
 
 /// The condition key selecting the samples linked to a trace.
@@ -113,12 +206,20 @@ pub const MAX_FUNCTIONS_DEFAULT: usize = 100;
 /// The most top functions; a larger `max_functions` is cut to it.
 pub const MAX_FUNCTIONS_MAX: usize = 1_000;
 
+/// How many groups the view lists when the request names no `max_groups`.
+pub const MAX_GROUPS_DEFAULT: usize = 10;
+/// The fewest groups listed; a smaller `max_groups` is raised to it.
+pub const MAX_GROUPS_MIN: usize = 1;
+/// The most groups listed; a larger `max_groups` is cut to it.
+pub const MAX_GROUPS_MAX: usize = 50;
+
 /// Most conditions one selection carries.
 pub const CONDITIONS_MAX: usize = 32;
 /// Most values one condition carries.
 pub const CONDITION_VALUES_MAX: usize = 64;
 /// Longest request string, in bytes: a key, a condition value, a profile
-/// type, a suggestion term. A longer one is a client error.
+/// type, a suggestion term, a grouping field, a focus name or kind. A
+/// longer one is a client error.
 pub const REQUEST_TEXT_MAX_BYTES: usize = 1024;
 
 /// The raw top-level shape: the two mode selectors and the view's fields
@@ -148,6 +249,12 @@ struct RawOtelProfilesRequest {
     max_nodes: Option<serde_json::Value>,
     #[serde(default, deserialize_with = "present")]
     max_functions: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "present")]
+    group_by: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "present")]
+    max_groups: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "present")]
+    focus: Option<serde_json::Value>,
     /// Tenant whose data the query reads — a scoping selector supplied by
     /// the caller, not a security boundary; omitted or invalid falls back
     /// to the default tenant (`file_registry::TenantId::resolve_query`).
@@ -229,6 +336,9 @@ impl TryFrom<RawOtelProfilesRequest> for OtelProfilesRequest {
             ("diff", raw.diff.is_some()),
             ("max_nodes", raw.max_nodes.is_some()),
             ("max_functions", raw.max_functions.is_some()),
+            ("group_by", raw.group_by.is_some()),
+            ("max_groups", raw.max_groups.is_some()),
+            ("focus", raw.focus.is_some()),
         ];
         let selection = [
             ("after", raw.after.is_some()),
@@ -292,10 +402,10 @@ impl TryFrom<RawOtelProfilesRequest> for OtelProfilesRequest {
                 max_items: selector.max_items,
             })
         } else {
-            if let Some(diff) = &raw.diff
-                && !diff.is_object()
-            {
-                return Err("invalid diff: expected an object".into());
+            for (name, value) in [("diff", &raw.diff), ("focus", &raw.focus)] {
+                if value.as_ref().is_some_and(|v| !v.is_object()) {
+                    return Err(format!("invalid {name}: expected an object"));
+                }
             }
             ProfilesMode::View(typed(
                 "request",
@@ -307,6 +417,9 @@ impl TryFrom<RawOtelProfilesRequest> for OtelProfilesRequest {
                     ("max_nodes", &raw.max_nodes),
                     ("max_functions", &raw.max_functions),
                     ("diff", &raw.diff),
+                    ("group_by", &raw.group_by),
+                    ("max_groups", &raw.max_groups),
+                    ("focus", &raw.focus),
                 ]),
             )?)
         };
@@ -338,7 +451,8 @@ struct SelectionParams {
 }
 
 /// The view's parameters: the comparison side's selection, the profile
-/// type, the node budget, and the optional baseline.
+/// type, the budgets, and the optional baseline, grouping field and
+/// focus.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ViewParams {
@@ -365,6 +479,15 @@ pub struct ViewParams {
     /// The baseline selection of a comparison.
     #[serde(default)]
     pub diff: Option<DiffParams>,
+    /// The storage field to break the answer down by.
+    #[serde(default)]
+    pub group_by: Option<String>,
+    /// How many groups to list; see [`Self::group_budget`].
+    #[serde(default)]
+    pub max_groups: Option<u64>,
+    /// The function to answer the callers and callees of.
+    #[serde(default)]
+    pub focus: Option<FocusParams>,
 }
 
 impl ViewParams {
@@ -389,6 +512,26 @@ impl ViewParams {
                 .min(MAX_FUNCTIONS_MAX),
         }
     }
+
+    /// How many groups to list: `max_groups`, or [`MAX_GROUPS_DEFAULT`],
+    /// held to [`MAX_GROUPS_MIN`]..=[`MAX_GROUPS_MAX`].
+    pub fn group_budget(&self) -> usize {
+        match self.max_groups {
+            None => MAX_GROUPS_DEFAULT,
+            Some(n) => usize::try_from(n)
+                .unwrap_or(MAX_GROUPS_MAX)
+                .clamp(MAX_GROUPS_MIN, MAX_GROUPS_MAX),
+        }
+    }
+}
+
+/// The function a view is focused on: the `(name, kind)` identity of the
+/// top functions. Both keys are required; `kind` may be empty.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FocusParams {
+    pub name: String,
+    pub kind: String,
 }
 
 /// The baseline selection of a comparison: what the top-level selection
@@ -599,6 +742,12 @@ pub struct ViewData {
     /// The baseline side of a comparison; absent without `diff`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub baseline: Option<BaselineWire>,
+    /// The breakdown by the grouping field; absent without `group_by`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub groups: Option<GroupsWire>,
+    /// The focused function; absent without `focus`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus: Option<FocusWire>,
     pub status: StatusWire,
 }
 
@@ -711,6 +860,105 @@ pub struct BaselineWire {
     pub total: i64,
     pub rows: u64,
     pub timeline: TimelineWire,
+}
+
+/// The breakdown by a grouping field, columnar: one entry per listed
+/// group in `values`, `total`, `rows` and `series` (and
+/// `baseline_total`), largest `total` first. The listed groups and
+/// `other` sum to the view's total, rows and timeline.
+#[derive(Debug, Serialize)]
+pub struct GroupsWire {
+    /// The grouping field, as asked.
+    pub key: String,
+    /// Per group: the field's value; `""` for the samples without the
+    /// field.
+    pub values: Vec<String>,
+    /// Per group: the sum of its sample values.
+    pub total: Vec<i64>,
+    /// Per group: its samples.
+    pub rows: Vec<u64>,
+    /// Per group: its value per bucket of the view's `timeline`.
+    pub series: Vec<Vec<i64>>,
+    /// Per group: its total in the baseline selection; present with
+    /// `diff`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_total: Option<Vec<i64>>,
+    pub other: OtherGroupsWire,
+    /// More distinct values existed than the engine tracks; their samples
+    /// are in `other`.
+    pub truncated: bool,
+}
+
+/// The samples outside the listed groups, together; zeros when none.
+#[derive(Debug, Serialize)]
+pub struct OtherGroupsWire {
+    pub total: i64,
+    pub rows: u64,
+    pub series: Vec<i64>,
+    /// The distinct values folded here.
+    pub count: u64,
+    /// The baseline's total; present with `diff`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_total: Option<i64>,
+}
+
+impl GroupsWire {
+    pub fn new(key: String, groups: sfsq::profiles::Breakdown) -> Self {
+        Self {
+            key,
+            values: groups.values,
+            total: groups.total,
+            rows: groups.rows,
+            series: groups.series,
+            baseline_total: groups.baseline_total,
+            other: OtherGroupsWire {
+                total: groups.other.total,
+                rows: groups.other.rows,
+                series: groups.other.series,
+                count: groups.other.count,
+                baseline_total: groups.other.baseline_total,
+            },
+            truncated: groups.truncated,
+        }
+    }
+}
+
+/// One function in every selected sample: its sums, and its caller and
+/// callee trees, each a [`TreeWire`] whose node 0 is the function.
+#[derive(Debug, Serialize)]
+pub struct FocusWire {
+    /// The value of the samples the function is the leaf of.
+    #[serde(rename = "self")]
+    pub self_value: i64,
+    /// The value of the samples whose stack holds the function, each
+    /// sample once.
+    pub total: i64,
+    /// The distinct call stacks of the selection that hold the function.
+    pub occurrences: u64,
+    /// The baseline's `self`; present with `diff`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_self: Option<i64>,
+    /// The baseline's `total`; present with `diff`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_total: Option<i64>,
+    /// Who calls the function: a node's children are its callers.
+    pub callers: TreeWire,
+    /// What the function calls: a node's children are its callees.
+    pub callees: TreeWire,
+}
+
+impl From<sfsq::profiles::Focus> for FocusWire {
+    fn from(focus: sfsq::profiles::Focus) -> Self {
+        Self {
+            self_value: focus.self_value,
+            total: focus.total_value,
+            occurrences: focus.occurrences,
+            baseline_self: focus.baseline_self,
+            baseline_total: focus.baseline_total,
+            callers: TreeWire::from(focus.callers),
+            callees: TreeWire::from(focus.callees),
+        }
+    }
 }
 
 /// Suggestions: `keys` (field names, in name order) or `values` (the

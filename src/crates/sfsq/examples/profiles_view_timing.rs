@@ -1,15 +1,20 @@
 //! Phase timings of a profiles view over a directory of stored profile
 //! files: every `.sfst` under it as a sealed source, every `.wal` as a
 //! tail. Also times the stored profile types of the whole directory (the
-//! `info` listing). Reads only; run it on a copy of a live directory.
+//! `info` listing), and the two optional parts of a view: the pass again
+//! with a grouping field, and the focus trees of one function. Reads
+//! only; run it on a copy of a live directory.
 //!
 //! ```text
-//! cargo run --release -p sfsq --example profiles_view_timing -- <dir> [seconds] [runs]
+//! cargo run --release -p sfsq --example profiles_view_timing -- <dir> [seconds] [runs] [group_by]
 //! ```
 //!
 //! `seconds` is the window length counted back from the newest row
 //! (default 7200), `runs` how many times the view repeats (default 5; the
-//! table reports the fastest run of each phase).
+//! table reports the fastest run of each phase), `group_by` the grouping
+//! field (default `resource.attributes.service.name`). The focus is timed
+//! on the function with the largest total among the top functions, the
+//! one most stacks hold.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,7 +24,8 @@ use std::time::{Duration, Instant};
 use sfsq::Source;
 use sfsq::profiles::{
     DEFAULT_LIMITS, PROFILE_TYPE_FIELD, ProfileSfstCandidate, ProfileSource, ProfileWalTail,
-    Selection, SourceId, TimeWindow, WalCoverage, build_tree, open, stored_types, view,
+    Selection, SourceId, TimeWindow, WalCoverage, breakdown, build_focus, build_tree, open,
+    stored_types, view, view_by,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -181,6 +187,9 @@ fn main() {
     let dir = PathBuf::from(args.get(1).expect("usage: <dir> [seconds] [runs]"));
     let seconds: i64 = args.get(2).map_or(7200, |s| s.parse().expect("seconds"));
     let runs: usize = args.get(3).map_or(5, |s| s.parse().expect("runs"));
+    let group_by = args
+        .get(4)
+        .map_or("resource.attributes.service.name", String::as_str);
 
     let mut paths = Vec::new();
     files(&dir, &mut paths);
@@ -235,6 +244,47 @@ fn main() {
             top.len(),
             data.status
         );
+        // The optional parts of a view, each beside what it adds to.
+        let grouped = phases.time("one pass with group_by", || {
+            view_by(
+                &opened,
+                &selection,
+                None,
+                Some(group_by),
+                Some(grid),
+                DEFAULT_LIMITS,
+                &cancel,
+            )
+            .unwrap()
+        });
+        let groups = grouped.aggregate.groups.expect("the pass grouped");
+        let distinct = groups.by_value.len();
+        let listed = phases.time("rank groups", || {
+            breakdown(groups, None, 10, grid.num_buckets)
+        });
+        // The function most stacks hold: the largest total.
+        let heaviest = (0..top.len()).max_by_key(|&i| top.total_value[i]);
+        let focus = heaviest.map(|i| {
+            let name = &tree.names[top.name[i] as usize];
+            let kind = &tree.names[top.kind[i] as usize];
+            phases.time("focus (callers, callees)", || {
+                build_focus(&data, None, name, kind, 4000)
+            })
+        });
+        shape += &format!(
+            "\ngroups: {distinct} distinct values, {} listed, {} folded, truncated {}",
+            listed.values.len(),
+            listed.other.count,
+            listed.truncated
+        );
+        if let Some(focus) = focus {
+            shape += &format!(
+                "\nfocus: in {} stacks, {} caller nodes, {} callee nodes",
+                focus.occurrences,
+                focus.callers.len(),
+                focus.callees.len()
+            );
+        }
         best.keep_fastest(phases);
     }
     println!("{shape}");

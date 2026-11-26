@@ -2,8 +2,8 @@
 //! `on_call`: the view over sealed files and a live WAL (chunk and
 //! tail), the profile type's selection and default, conditions, the
 //! samples linked to a trace or a span, the comparison, the top
-//! functions, suggestions of a selection, the stored profile types, the
-//! node budget, an empty window, tenant scoping, admission, and the
+//! functions, the breakdown by a field, the focus on a function,
+//! suggestions of a selection, the stored profile types, the node budget, an empty window, tenant scoping, admission, and the
 //! transport status boundary (400s).
 //!
 //! Fixtures are real profiles: OTLP requests written into real WALs or
@@ -233,7 +233,10 @@ async fn info_returns_the_descriptor() {
             "conditions",
             "profile_type",
             "max_nodes",
-            "max_functions"
+            "max_functions",
+            "group_by",
+            "max_groups",
+            "focus"
         ])
     );
 }
@@ -343,6 +346,380 @@ async fn the_default_view_merges_sealed_files_and_the_live_wal() {
         .sum();
     assert_eq!(data["tree"]["total"][0], data["total"]);
     assert_eq!(json!(sum), data["total"]);
+    // A request without `group_by` and `focus` answers without their
+    // keys: the whole-answer comparison above is the answer of before.
+    let mut keys: Vec<&String> = data.as_object().unwrap().keys().collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "profile_type",
+            "profile_types",
+            "rows",
+            "status",
+            "timeline",
+            "top_functions",
+            "total",
+            "tree",
+            "unit",
+            "window"
+        ]
+    );
+}
+
+/// The `groups` of an answer as `value total/rows` (` | baseline` with
+/// one), then `other`, checked against the answer: every series is as
+/// long as the timeline, and the groups with `other` sum to the total,
+/// the rows and the timeline bucket by bucket.
+fn group_rows(data: &Value) -> Vec<String> {
+    let groups = &data["groups"];
+    let numbers = |v: &Value| -> Vec<i64> {
+        let array = v.as_array().expect("an array");
+        array.iter().map(|n| n.as_i64().unwrap()).collect()
+    };
+    let values = groups["values"].as_array().unwrap();
+    let (total, rows) = (numbers(&groups["total"]), numbers(&groups["rows"]));
+    let series = groups["series"].as_array().unwrap();
+    let other = &groups["other"];
+    assert_eq!(
+        [total.len(), rows.len(), series.len()],
+        [values.len(); 3],
+        "one entry per group"
+    );
+    let timeline = numbers(&data["timeline"]["values"]);
+    let mut stacked = numbers(&other["series"]);
+    assert_eq!(stacked.len(), timeline.len());
+    for one in series {
+        let one = numbers(one);
+        assert_eq!(one.len(), timeline.len());
+        for (sum, value) in stacked.iter_mut().zip(one) {
+            *sum += value;
+        }
+    }
+    assert_eq!(stacked, timeline, "the series stack to the timeline");
+    assert_eq!(
+        json!(total.iter().sum::<i64>() + other["total"].as_i64().unwrap()),
+        data["total"]
+    );
+    assert_eq!(
+        json!(rows.iter().sum::<i64>() + other["rows"].as_i64().unwrap()),
+        data["rows"]
+    );
+    let baseline = groups.get("baseline_total").map(numbers);
+    if let Some(baseline) = &baseline {
+        assert_eq!(baseline.len(), values.len());
+        assert_eq!(
+            json!(baseline.iter().sum::<i64>() + other["baseline_total"].as_i64().unwrap()),
+            data["baseline"]["total"]
+        );
+    } else {
+        assert!(other.get("baseline_total").is_none());
+    }
+    let mut out: Vec<String> = (0..values.len())
+        .map(|i| {
+            let mut row = format!("{} {}/{}", values[i].as_str().unwrap(), total[i], rows[i]);
+            if let Some(baseline) = &baseline {
+                row += &format!(" | {}", baseline[i]);
+            }
+            row
+        })
+        .collect();
+    let mut row = format!(
+        "other {}/{} of {}",
+        other["total"], other["rows"], other["count"]
+    );
+    if baseline.is_some() {
+        row += &format!(" | {}", other["baseline_total"]);
+    }
+    out.push(row);
+    out
+}
+
+/// `group_by` breaks the answered type down by a field, in the same
+/// answer, and changes nothing else of it.
+#[tokio::test]
+async fn group_by_breaks_the_view_down_by_a_field() {
+    let h = world_handler().await;
+    let plain = view_of(&h, json!({})).await;
+    let mut data = view_of(&h, json!({"group_by": SERVICE})).await;
+    assert_eq!(
+        group_rows(&data),
+        vec![
+            "checkout-canary 101/3",
+            "checkout 35/3",
+            "cart 10/2",
+            "other 0/0 of 0",
+        ]
+    );
+    let mut canary = vec![0; 60];
+    canary[0] = 100; // 6 s and 7 s
+    canary[8] = 1; // 120 s
+    assert_eq!(data["groups"]["key"], SERVICE);
+    assert_eq!(data["groups"]["series"][0], json!(canary));
+    assert_eq!(data["groups"]["truncated"], false);
+    assert!(data["groups"].get("baseline_total").is_none());
+    // The rest of the answer is the plain view's.
+    data.as_object_mut().unwrap().remove("groups");
+    assert_eq!(data, plain);
+
+    // The cut: the largest listed, the rest in `other`.
+    let data = view_of(&h, json!({"group_by": SERVICE, "max_groups": 1})).await;
+    assert_eq!(
+        group_rows(&data),
+        vec!["checkout-canary 101/3", "other 45/5 of 2"]
+    );
+    let mut other = vec![0; 60];
+    other[0] = 40; // checkout 30, cart 10
+    other[4] = 5; // checkout @61 s
+    assert_eq!(data["groups"]["other"]["series"], json!(other));
+    // Held to its range: zero lists one.
+    let data = view_of(&h, json!({"group_by": SERVICE, "max_groups": 0})).await;
+    assert_eq!(group_rows(&data).len(), 2);
+
+    // Of the type asked for, under the conditions.
+    let data = view_of(
+        &h,
+        json!({"group_by": SERVICE, "profile_type": "alloc_space"}),
+    )
+    .await;
+    assert_eq!(group_rows(&data), vec!["checkout 1000/1", "other 0/0 of 0"]);
+    let data = view_of(
+        &h,
+        json!({"group_by": "profile.unit", "conditions": condition("!=", &["cart"])}),
+    )
+    .await;
+    assert_eq!(
+        group_rows(&data),
+        vec!["nanoseconds 136/6", "other 0/0 of 0"]
+    );
+
+    // A field no sample carries: every sample is the empty group.
+    let data = view_of(&h, json!({"group_by": "attributes.thread.name"})).await;
+    assert_eq!(group_rows(&data), vec![" 146/8", "other 0/0 of 0"]);
+    assert_eq!(data["groups"]["values"], json!([""]));
+
+    // An empty window: no group, a zero `other` of the timeline's length.
+    let data = call_on(
+        &h,
+        json!({"after": T0 + 3600, "before": T0 + 4500, "group_by": SERVICE}),
+    )
+    .await
+    .unwrap()["data"]
+        .clone();
+    assert_eq!(group_rows(&data), vec!["other 0/0 of 0"]);
+}
+
+/// With `diff`, each listed group carries its baseline total, and the
+/// cut ranks by the larger side.
+#[tokio::test]
+async fn group_by_follows_the_diff() {
+    let h = world_handler().await;
+    // The comparison side is everything but `cart`; the baseline is
+    // everything but the canary.
+    let body = |max_groups: u64| {
+        json!({
+            "group_by": SERVICE,
+            "max_groups": max_groups,
+            "conditions": condition("!=", &["cart"]),
+            "diff": {"conditions": condition("!=", &["checkout-canary"])},
+        })
+    };
+    let data = view_of(&h, body(10)).await;
+    assert_eq!(data["total"], 136);
+    assert_eq!(data["baseline"]["total"], 45);
+    assert_eq!(
+        group_rows(&data),
+        vec![
+            "checkout-canary 101/3 | 0",
+            "checkout 35/3 | 35",
+            // Only in the baseline: zeros on the comparison side.
+            "cart 0/0 | 10",
+            "other 0/0 of 0 | 0",
+        ]
+    );
+    assert_eq!(data["groups"]["series"][2], json!(vec![0; 60]));
+    // Two places: by max(total, baseline_total), `cart` (10) is dropped.
+    let data = view_of(&h, body(2)).await;
+    assert_eq!(
+        group_rows(&data),
+        vec![
+            "checkout-canary 101/3 | 0",
+            "checkout 35/3 | 35",
+            "other 0/0 of 1 | 10",
+        ]
+    );
+    // One place, and a baseline that outweighs the comparison side: the
+    // listed group is the baseline's largest.
+    let data = view_of(
+        &h,
+        json!({
+            "group_by": SERVICE,
+            "max_groups": 1,
+            "conditions": condition("=", &["cart", "checkout"]),
+            "diff": {"conditions": condition("=", &["checkout-canary", "cart"])},
+        }),
+    )
+    .await;
+    assert_eq!(
+        group_rows(&data),
+        vec!["checkout-canary 0/0 | 101", "other 45/5 of 2 | 10"]
+    );
+}
+
+/// `focus` answers one function's callers and callees from every
+/// selected sample, as two trees of the view's shape.
+#[tokio::test]
+async fn focus_answers_the_callers_and_callees_of_a_function() {
+    let h = world_handler().await;
+    let plain = view_of(&h, json!({})).await;
+    let mut data = view_of(&h, json!({"focus": {"name": "main", "kind": "native"}})).await;
+    let focus = data["focus"].clone();
+    assert_eq!(
+        (&focus["self"], &focus["total"], &focus["occurrences"]),
+        (&json!(0), &json!(145), &json!(3))
+    );
+    assert!(focus.get("baseline_self").is_none() && focus.get("baseline_total").is_none());
+    assert_eq!(
+        tree_rows(&focus["callees"]),
+        vec![
+            "main:native 0/145",
+            "main/work:native 122/122",
+            "main/read:kernel 20/20",
+            "main/gc:jvm 3/3",
+        ]
+    );
+    // The outermost frame of every stack that holds it: no caller.
+    assert_eq!(tree_rows(&focus["callers"]), vec!["main:native 145/145"]);
+    // Each tree has its own string table.
+    assert_eq!(focus["callers"]["names"], json!(["main", "native"]));
+    // The rest of the answer is the plain view's.
+    data.as_object_mut().unwrap().remove("focus");
+    assert_eq!(data, plain);
+
+    let data = view_of(&h, json!({"focus": {"name": "work", "kind": "native"}})).await;
+    let focus = &data["focus"];
+    assert_eq!(
+        (&focus["self"], &focus["total"], &focus["occurrences"]),
+        (&json!(122), &json!(122), &json!(1))
+    );
+    assert_eq!(tree_rows(&focus["callees"]), vec!["work:native 122/122"]);
+    assert_eq!(
+        tree_rows(&focus["callers"]),
+        vec!["work:native 0/122", "work/main:native 122/122"]
+    );
+
+    // The kind is part of the identity; a function no sample holds is
+    // zeros and two roots, not an error.
+    for (name, kind) in [("work", ""), ("absent", "native"), ("all", ""), ("", "")] {
+        let data = view_of(&h, json!({"focus": {"name": name, "kind": kind}})).await;
+        let focus = &data["focus"];
+        assert_eq!(
+            (&focus["self"], &focus["total"], &focus["occurrences"]),
+            (&json!(0), &json!(0), &json!(0))
+        );
+        let root = vec![format!("{name}:{kind} 0/0")];
+        assert_eq!(tree_rows(&focus["callees"]), root);
+        assert_eq!(tree_rows(&focus["callers"]), root);
+    }
+
+    // With `diff`: both sides in the sums and in the trees. The baseline
+    // is `cart` alone.
+    let data = view_of(
+        &h,
+        json!({
+            "focus": {"name": "main", "kind": "native"},
+            "conditions": condition("!=", &["cart"]),
+            "diff": {"conditions": condition("=", &["cart"])},
+            "group_by": SERVICE,
+        }),
+    )
+    .await;
+    let focus = &data["focus"];
+    assert_eq!(
+        (
+            &focus["self"],
+            &focus["total"],
+            &focus["occurrences"],
+            &focus["baseline_self"],
+            &focus["baseline_total"]
+        ),
+        (&json!(0), &json!(135), &json!(2), &json!(0), &json!(10))
+    );
+    assert_eq!(
+        tree_rows(&focus["callees"]),
+        vec![
+            "main:native 0/135 | 0/10",
+            "main/work:native 115/115 | 7/7",
+            "main/read:kernel 20/20 | 0/0",
+            "main/gc:jvm 0/0 | 3/3",
+        ]
+    );
+    assert_eq!(
+        tree_rows(&focus["callers"]),
+        vec!["main:native 135/135 | 10/10"]
+    );
+    // Asked together with `group_by`: both keys, each as on its own.
+    assert_eq!(
+        group_rows(&data),
+        vec![
+            "checkout-canary 101/3 | 0",
+            "checkout 35/3 | 0",
+            "cart 0/0 | 10",
+            "other 0/0 of 0 | 0",
+        ]
+    );
+}
+
+/// The focus trees are built before the node budget and cut with it.
+#[tokio::test]
+async fn the_focus_trees_are_cut_to_max_nodes_on_their_own() {
+    let registries = make_registries();
+    // `hub` is called by 150 functions and calls 150 others.
+    let mut frames: Vec<(String, &str)> = vec![("hub".to_string(), "native")];
+    for i in 0..150 {
+        frames.push((format!("caller{i:03}"), "native"));
+        frames.push((format!("callee{i:03}"), "native"));
+    }
+    let frames: Vec<(&str, &str)> = frames.iter().map(|(n, k)| (n.as_str(), *k)).collect();
+    // Stack i, leaf first: callee i, hub, caller i.
+    let stacks: Vec<Vec<i32>> = (0..150).map(|i| vec![2 * i + 2, 0, 2 * i + 1]).collect();
+    let stacks: Vec<&[i32]> = stacks.iter().map(Vec::as_slice).collect();
+    let samples: Vec<(u32, i64, i32)> = (0..150).map(|i| (T0 + 1, i as i64 + 1, i)).collect();
+    install_sealed(
+        &registries,
+        "default",
+        1,
+        vec![profile_req("svc", CPU, &frames, &stacks, &samples)],
+    )
+    .await;
+    let h = make_handler_over(registries);
+    let data = view_of(
+        &h,
+        json!({"focus": {"name": "hub", "kind": "native"}, "max_nodes": 100}),
+    )
+    .await;
+    let total: i64 = (1..=150).sum();
+    let focus = &data["focus"];
+    assert_eq!(
+        (&focus["self"], &focus["total"], &focus["occurrences"]),
+        (&json!(0), &json!(total), &json!(150))
+    );
+    for side in ["callers", "callees"] {
+        let rows = tree_rows(&focus[side]);
+        assert_eq!(rows.len(), 100, "{side}");
+        assert_eq!(rows[0], format!("hub:native 0/{total}"));
+        // 98 of the 150 children kept, the lightest 52 folded: 1..=52.
+        let folded: i64 = (1..=52).sum();
+        assert!(
+            rows.contains(&format!("hub/other: {folded}/{folded}")),
+            "{side}: {rows:?}"
+        );
+        let children: i64 = focus[side]["total"].as_array().unwrap()[1..]
+            .iter()
+            .map(|n| n.as_i64().unwrap())
+            .sum();
+        assert_eq!(children, total, "{side}: the root's total stays exact");
+    }
 }
 
 /// A window that is not on bucket boundaries is snapped outward, and the
@@ -1064,6 +1441,19 @@ async fn a_request_over_the_admission_limit_answers_busy() {
     assert_eq!(data["total"], 0);
     assert_eq!(tree_rows(&data["tree"]), vec!["all: 0/0 | 0/0"]);
     assert_eq!(data["baseline"]["total"], 0);
+    // A busy answer still has the shape asked for.
+    let data = view_of(
+        &h,
+        json!({"group_by": SERVICE, "focus": {"name": "main", "kind": "native"}}),
+    )
+    .await;
+    assert_eq!(data["status"], json!({"partial": ["busy"]}));
+    assert_eq!(group_rows(&data), vec!["other 0/0 of 0"]);
+    assert_eq!(data["focus"]["total"], 0);
+    assert_eq!(
+        tree_rows(&data["focus"]["callers"]),
+        vec!["main:native 0/0"]
+    );
     let v = call_on(&h, json!({"suggest": {"key": SERVICE}}))
         .await
         .unwrap();
@@ -1148,6 +1538,22 @@ async fn shape_errors_are_transport_400s() {
         ),
         (br#"{"info": true}"#, "invalid info selector"),
         (br#"{"diff": []}"#, "invalid diff: expected an object"),
+        (br#"{"group_by": 5}"#, "invalid request"),
+        (br#"{"max_groups": "many"}"#, "invalid request"),
+        (br#"{"focus": "work"}"#, "invalid focus: expected an object"),
+        (br#"{"focus": {"name": "work"}}"#, "missing field `kind`"),
+        (
+            br#"{"focus": {"name": "work", "kind": "", "x": 1}}"#,
+            "unknown field",
+        ),
+        (
+            br#"{"suggest": {}, "group_by": "k"}"#,
+            "cannot mix the suggest selector with 'group_by'",
+        ),
+        (
+            br#"{"info": {}, "focus": {"name": "f", "kind": ""}}"#,
+            "cannot mix the info selector with 'focus'",
+        ),
         (
             br#"{"conditions": [{"key": "k", "op": "~", "values": ["x"]}]}"#,
             "unknown variant",
@@ -1178,6 +1584,10 @@ async fn requests_the_handler_rejects_are_400s_too() {
         r#"{{"conditions": [{{"key": "k", "op": "=", "values": ["{}"]}}]}}"#,
         "v".repeat(REQUEST_TEXT_MAX_BYTES + 1)
     );
+    let long = "v".repeat(REQUEST_TEXT_MAX_BYTES + 1);
+    let long_group = format!(r#"{{"group_by": "{long}"}}"#);
+    let long_focus_name = format!(r#"{{"focus": {{"name": "{long}", "kind": ""}}}}"#);
+    let long_focus_kind = format!(r#"{{"focus": {{"name": "f", "kind": "{long}"}}}}"#);
     for (payload, needle) in [
         (&br#"{"after": 200, "before": 100}"#[..], "invalid window"),
         (br#"{"before": 99999999999}"#, "'before' is outside"),
@@ -1247,6 +1657,18 @@ async fn requests_the_handler_rejects_are_400s_too() {
             "exceeds the maximum 200",
         ),
         (br#"{"suggest": {"key": ""}}"#, "'key' is empty"),
+        (br#"{"group_by": ""}"#, "'group_by' is empty"),
+        (
+            br#"{"group_by": "trace_id"}"#,
+            "'group_by' cannot be \"trace_id\": it is not a storage field",
+        ),
+        (
+            br#"{"group_by": "span_id"}"#,
+            "'group_by' cannot be \"span_id\": it is not a storage field",
+        ),
+        (long_group.as_bytes(), "'group_by' is 1025 bytes"),
+        (long_focus_name.as_bytes(), "'focus.name' is 1025 bytes"),
+        (long_focus_kind.as_bytes(), "'focus.kind' is 1025 bytes"),
         (
             br#"{"suggest": {}, "after": 200, "before": 100}"#,
             "invalid window",

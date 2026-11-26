@@ -34,6 +34,22 @@
 //!   ordered by current self descending, then current total descending,
 //!   baseline self descending, name and kind.
 //!
+//! - **Focus**: [`build_focus`] answers one function — a `(name, kind)`,
+//!   the identity of the top functions — from every stack that holds it,
+//!   as two trees of the shape above whose root is the function instead
+//!   of [`ROOT_NODE`]. A stack is cut at the function's OUTERMOST
+//!   occurrence (the one nearest the stack's root), so a stack counts
+//!   once however deep the function recurs. *Callees*: the frames the
+//!   function calls from there, down to the leaf, merged under the root;
+//!   a stack's value is the `self` of the node of its leaf. *Callers*:
+//!   the frames from there up to the stack's root, inverted — the
+//!   function's caller is the root's child, that one's caller its child,
+//!   and so on; a stack's value is the `self` of the node of its
+//!   outermost frame. Both roots' `total` is the value of the stacks
+//!   that hold the function. Each tree is cut to the node budget on its
+//!   own, with the fold rule of the main tree. A function no stack holds
+//!   answers zeros and two trees of the root alone.
+//!
 //! Sums saturate at the `i64` range, as the aggregate's do.
 
 use std::cmp::Reverse;
@@ -199,6 +215,8 @@ impl Function<'_> {
 /// The full tree — nodes found by `(parent, function)` — and the
 /// functions' own sums.
 struct Full<'a> {
+    /// The `(name, kind)` of node 0.
+    root: (&'a str, &'a str),
     nodes: Vec<Node>,
     functions: Vec<Function<'a>>,
 }
@@ -207,7 +225,7 @@ impl<'a> Full<'a> {
     /// The `(name, kind)` of a node.
     fn label(&self, node: NodeId) -> (&'a str, &'a str) {
         if node == 0 {
-            return (ROOT_NODE, "");
+            return self.root;
         }
         let function = &self.functions[self.nodes[node as usize].function as usize];
         (function.name, function.kind)
@@ -237,9 +255,16 @@ struct Builder<'a> {
 }
 
 impl<'a> Builder<'a> {
+    /// An empty tree whose root is the synthetic [`ROOT_NODE`].
     fn new() -> Self {
+        Self::rooted_at(ROOT_NODE, "")
+    }
+
+    /// An empty tree whose root is named `(name, kind)`.
+    fn rooted_at(name: &'a str, kind: &'a str) -> Self {
         Self {
             full: Full {
+                root: (name, kind),
                 nodes: vec![Node::new(0, NO_NODE, NO_NODE)],
                 functions: Vec::new(),
             },
@@ -348,6 +373,18 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Add one path of functions below the root, outermost first, on one
+    /// side: `value` is the `own` of its last node (the root's for an
+    /// empty path). The functions' sums are not touched.
+    fn add_path(&mut self, path: impl Iterator<Item = FunctionId>, value: i64, side: Side) {
+        let mut node = 0;
+        for function in path {
+            node = self.child(node, function);
+        }
+        let own = &mut self.full.nodes[node as usize].side(side).own;
+        *own = own.saturating_add(value);
+    }
+
     /// The full tree, every node's total summed from its own value and
     /// its children's: a child's index is above its parent's, so one
     /// walk from the last node up does it.
@@ -390,10 +427,202 @@ pub fn build_tree(
         builder.add(baseline, Side::Baseline);
     }
     let full = builder.finish();
-    let kept = keep(&full, max_nodes);
+    let mut out = emit(&full, max_nodes, baseline.is_some());
+
+    let functions = top(&full.functions, max_functions);
+    let mut top = TopFunctions {
+        name: Vec::with_capacity(functions.len()),
+        kind: Vec::with_capacity(functions.len()),
+        self_value: Vec::with_capacity(functions.len()),
+        total_value: Vec::with_capacity(functions.len()),
+        baseline_self: baseline.is_some().then(Vec::new),
+        baseline_total: baseline.is_some().then(Vec::new),
+    };
+    for function in functions {
+        top.name.push(out.intern(function.name));
+        top.kind.push(out.intern(function.kind));
+        top.self_value.push(function.current.own);
+        top.total_value.push(function.current.total);
+        if let Some(column) = &mut top.baseline_self {
+            column.push(function.baseline.own);
+        }
+        if let Some(column) = &mut top.baseline_total {
+            column.push(function.baseline.total);
+        }
+    }
+    (out.finish(), top)
+}
+
+/// One function's place in the stacks of an aggregate, or of two
+/// compared: its sums, and its caller and callee trees. See the module
+/// docs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Focus {
+    /// The value of the stacks the function is the leaf of (the top
+    /// functions' `self`).
+    pub self_value: i64,
+    /// The value of the stacks that hold the function, each once.
+    pub total_value: i64,
+    /// The distinct stacks of `current` that hold the function.
+    pub occurrences: u64,
+    /// The baseline's `self_value`; `None` without a baseline.
+    pub baseline_self: Option<i64>,
+    /// The baseline's `total_value`; `None` without a baseline.
+    pub baseline_total: Option<i64>,
+    /// Who calls the function: the root is the function, a node's
+    /// children are its callers.
+    pub callers: Tree,
+    /// What the function calls: the root is the function, a node's
+    /// children are its callees.
+    pub callees: Tree,
+}
+
+/// The two trees of a focus under construction, and the function's sums.
+struct FocusBuilder<'a> {
+    name: &'a str,
+    kind: &'a str,
+    callers: Builder<'a>,
+    callees: Builder<'a>,
+    current: Values,
+    baseline: Values,
+    occurrences: u64,
+}
+
+impl<'a> FocusBuilder<'a> {
+    /// Add every stack of `aggregate` that holds the function, on one
+    /// side.
+    fn add(&mut self, aggregate: &'a Aggregate, side: Side) {
+        // The frames of one aggregate are distinct: at most one is the
+        // function.
+        let target = aggregate
+            .frames
+            .iter()
+            .position(|f| &*f.name == self.name && &*f.kind == self.kind)
+            .map(|at| at as u32);
+        // A stack the aggregate does not resolve is the unknown function
+        // alone, as it is in the main tree.
+        let unresolved = self.name == UNKNOWN_FRAME && self.kind.is_empty();
+        if target.is_none() && !unresolved {
+            return;
+        }
+        // The aggregate's frames as each tree's functions, on first use.
+        const UNMAPPED: FunctionId = FunctionId::MAX;
+        let mut in_callers = vec![UNMAPPED; aggregate.frames.len()];
+        let mut in_callees = vec![UNMAPPED; aggregate.frames.len()];
+        fn function<'a>(
+            builder: &mut Builder<'a>,
+            map: &mut [FunctionId],
+            aggregate: &'a Aggregate,
+            frame: u32,
+        ) -> FunctionId {
+            let slot = &mut map[frame as usize];
+            if *slot == UNMAPPED {
+                let frame = &aggregate.frames[frame as usize];
+                *slot = builder.function(&frame.name, &frame.kind);
+            }
+            *slot
+        }
+        let mut path: Vec<FunctionId> = Vec::new();
+        for (id, &value) in &aggregate.by_stack {
+            // Leaf first, as stored: the frames the function calls come
+            // before its outermost occurrence, its callers after.
+            let (below, above): (&[u32], &[u32]) = match aggregate.stacks.get(id) {
+                Some(frames) => {
+                    let outermost = target.and_then(|t| frames.iter().rposition(|&f| f == t));
+                    let Some(at) = outermost else {
+                        continue;
+                    };
+                    (&frames[..at], &frames[at + 1..])
+                }
+                None if unresolved => (&[], &[]),
+                None => continue,
+            };
+            let sums = match side {
+                Side::Current => {
+                    self.occurrences += 1;
+                    &mut self.current
+                }
+                Side::Baseline => &mut self.baseline,
+            };
+            sums.total = sums.total.saturating_add(value);
+            // The leaf is the function: the innermost occurrence, or the
+            // outermost one with nothing below it.
+            let leaf = match aggregate.stacks.get(id) {
+                Some(frames) => frames.first().copied() == target,
+                None => true,
+            };
+            if leaf {
+                sums.own = sums.own.saturating_add(value);
+            }
+            path.clear();
+            for &frame in below.iter().rev() {
+                path.push(function(
+                    &mut self.callees,
+                    &mut in_callees,
+                    aggregate,
+                    frame,
+                ));
+            }
+            self.callees.add_path(path.iter().copied(), value, side);
+            path.clear();
+            for &frame in above {
+                path.push(function(
+                    &mut self.callers,
+                    &mut in_callers,
+                    aggregate,
+                    frame,
+                ));
+            }
+            self.callers.add_path(path.iter().copied(), value, side);
+        }
+    }
+}
+
+/// The function `(name, kind)` in the stacks of `current`, compared with
+/// `baseline` when given: its sums, and its caller and callee trees, each
+/// of at most `max_nodes` nodes with its own string table. One walk over
+/// the stacks of each side, before any cut. See the module docs for the
+/// pinned semantics.
+pub fn build_focus(
+    current: &Aggregate,
+    baseline: Option<&Aggregate>,
+    name: &str,
+    kind: &str,
+    max_nodes: usize,
+) -> Focus {
+    let mut builder = FocusBuilder {
+        name,
+        kind,
+        callers: Builder::rooted_at(name, kind),
+        callees: Builder::rooted_at(name, kind),
+        current: Values::default(),
+        baseline: Values::default(),
+        occurrences: 0,
+    };
+    builder.add(current, Side::Current);
+    if let Some(baseline) = baseline {
+        builder.add(baseline, Side::Baseline);
+    }
+    let with_baseline = baseline.is_some();
+    let tree = |builder: Builder<'_>| emit(&builder.finish(), max_nodes, with_baseline).finish();
+    Focus {
+        self_value: builder.current.own,
+        total_value: builder.current.total,
+        occurrences: builder.occurrences,
+        baseline_self: with_baseline.then_some(builder.baseline.own),
+        baseline_total: with_baseline.then_some(builder.baseline.total),
+        callers: tree(builder.callers),
+        callees: tree(builder.callees),
+    }
+}
+
+/// The full tree cut to `max_nodes` and emitted in output order (module
+/// docs: budget, order).
+fn emit(full: &Full<'_>, max_nodes: usize, with_baseline: bool) -> Output {
+    let kept = keep(full, max_nodes);
     let nodes = &full.nodes;
 
-    let mut out = Output::new(baseline.is_some());
+    let mut out = Output::new(with_baseline);
     // Depth first, parents before children: `(node, its parent's output
     // index)`, the next to emit on top.
     let mut pending: Vec<(Emit, i32)> = vec![(Emit::Node(0), -1)];
@@ -439,29 +668,7 @@ pub fn build_tree(
         // Pushed in reverse, so the first child is emitted next.
         pending.extend(children.into_iter().rev().map(|child| (child, at)));
     }
-
-    let functions = top(&full.functions, max_functions);
-    let mut top = TopFunctions {
-        name: Vec::with_capacity(functions.len()),
-        kind: Vec::with_capacity(functions.len()),
-        self_value: Vec::with_capacity(functions.len()),
-        total_value: Vec::with_capacity(functions.len()),
-        baseline_self: baseline.is_some().then(Vec::new),
-        baseline_total: baseline.is_some().then(Vec::new),
-    };
-    for function in functions {
-        top.name.push(out.intern(function.name));
-        top.kind.push(out.intern(function.kind));
-        top.self_value.push(function.current.own);
-        top.total_value.push(function.current.total);
-        if let Some(column) = &mut top.baseline_self {
-            column.push(function.baseline.own);
-        }
-        if let Some(column) = &mut top.baseline_total {
-            column.push(function.baseline.total);
-        }
-    }
-    (out.finish(), top)
+    out
 }
 
 /// The `max_functions` functions to list, in output order (module docs).
@@ -1058,6 +1265,259 @@ mod tests {
             assert_consistent(&a.0);
             assert!(a.0.len() <= max_nodes);
             assert_eq!(a, b);
+        }
+    }
+
+    /// A focus as `(self, total, occurrences, baseline self, baseline
+    /// total)`, its trees checked consistent and within `max_nodes`.
+    fn focus_of(
+        current: &Aggregate,
+        baseline: Option<&Aggregate>,
+        function: &str,
+        max_nodes: usize,
+    ) -> (Focus, (i64, i64, u64, i64, i64)) {
+        let (name, kind) = function.split_once(':').unwrap_or((function, "native"));
+        let focus = build_focus(current, baseline, name, kind, max_nodes);
+        for tree in [&focus.callers, &focus.callees] {
+            assert_consistent(tree);
+            assert!(tree.len() <= max_nodes.max(2));
+            assert_eq!(tree.names[tree.name[0] as usize], name);
+            assert_eq!(tree.names[tree.kind[0] as usize], kind);
+            assert_eq!(tree.total_value[0], focus.total_value);
+            assert_eq!(
+                tree.baseline_total.as_ref().map(|c| c[0]),
+                focus.baseline_total
+            );
+            assert_eq!(tree.baseline_self.is_some(), baseline.is_some());
+        }
+        let sums = (
+            focus.self_value,
+            focus.total_value,
+            focus.occurrences,
+            focus.baseline_self.unwrap_or(0),
+            focus.baseline_total.unwrap_or(0),
+        );
+        (focus, sums)
+    }
+
+    #[test]
+    fn a_focus_merges_the_callees_below_and_the_callers_above_the_function() {
+        let current = aggregate(&[
+            (&["main", "serve", "work", "read"], 5),
+            (&["main", "serve", "work", "parse", "read"], 3),
+            (&["main", "serve", "work"], 2),
+            (&["main", "batch", "work", "read"], 7),
+            (&["start", "work"], 1),
+            (&["main", "idle"], 100),
+        ]);
+        let (focus, sums) = focus_of(&current, None, "work", 100);
+        // Self: the stacks `work` is the leaf of; total: those holding it.
+        assert_eq!(sums, (3, 18, 5, 0, 0));
+        let row = |path: &str, own, total| (path.to_string(), own, total, 0, 0);
+        assert_eq!(
+            rows(&focus.callees),
+            vec![
+                row("work", 3, 18),
+                // Under two callers of `work`: one node.
+                row("work/read", 12, 12),
+                row("work/parse", 0, 3),
+                row("work/parse/read", 3, 3),
+            ]
+        );
+        // Inverted: the caller is the child, its caller the grandchild;
+        // the value is at the stack's outermost frame.
+        assert_eq!(
+            rows(&focus.callers),
+            vec![
+                row("work", 0, 18),
+                row("work/serve", 0, 10),
+                row("work/serve/main", 10, 10),
+                row("work/batch", 0, 7),
+                row("work/batch/main", 7, 7),
+                row("work/start", 1, 1),
+            ]
+        );
+        // The trees carry their own string tables.
+        assert_eq!(focus.callees.names, vec!["work", "native", "read", "parse"]);
+    }
+
+    #[test]
+    fn a_recursive_focus_is_cut_at_its_outermost_occurrence() {
+        let current = aggregate(&[
+            (&["main", "walk", "walk", "leaf"], 3),
+            (&["main", "walk", "step", "walk"], 4),
+            (&["walk"], 1),
+        ]);
+        let (focus, sums) = focus_of(&current, None, "walk", 100);
+        // Each stack once; `walk` is the leaf of the last two.
+        assert_eq!(sums, (5, 8, 3, 0, 0));
+        let row = |path: &str, own, total| (path.to_string(), own, total, 0, 0);
+        assert_eq!(
+            rows(&focus.callees),
+            vec![
+                // Only the stack that is `walk` alone ends at the root.
+                row("walk", 1, 8),
+                row("walk/step", 0, 4),
+                row("walk/step/walk", 4, 4),
+                row("walk/walk", 0, 3),
+                row("walk/walk/leaf", 3, 3),
+            ]
+        );
+        assert_eq!(
+            rows(&focus.callers),
+            vec![
+                // The stack with no caller is the root's own.
+                row("walk", 1, 8),
+                row("walk/main", 7, 7),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_kind_is_part_of_the_focus_identity() {
+        let current = aggregate(&[(&["main", "read:kernel"], 3), (&["main", "read:native"], 4)]);
+        assert_eq!(
+            focus_of(&current, None, "read:kernel", 100).1,
+            (3, 3, 1, 0, 0)
+        );
+        assert_eq!(
+            focus_of(&current, None, "read:native", 100).1,
+            (4, 4, 1, 0, 0)
+        );
+        assert_eq!(focus_of(&current, None, "read:", 100).1, (0, 0, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_focus_no_stack_holds_is_zeros_and_two_roots() {
+        let current = aggregate(&[(&["main", "work"], 2)]);
+        for baseline in [None, Some(&current)] {
+            let (focus, sums) = focus_of(&current, baseline, "absent:jvm", 100);
+            assert_eq!(sums, (0, 0, 0, 0, 0));
+            for tree in [&focus.callers, &focus.callees] {
+                assert_eq!(rows(tree), vec![("absent".to_string(), 0, 0, 0, 0)]);
+                assert_eq!(tree.names, vec!["absent", "jvm"]);
+            }
+            assert_eq!(focus.baseline_total.is_some(), baseline.is_some());
+        }
+        // The synthetic nodes of the main tree are not functions.
+        assert_eq!(focus_of(&current, None, "all:", 100).1, (0, 0, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_focus_carries_both_sides() {
+        let current = aggregate(&[(&["main", "work", "read"], 7), (&["main", "work"], 1)]);
+        let baseline = aggregate(&[
+            (&["main", "work", "read"], 4),
+            (&["old", "work", "gone"], 9),
+        ]);
+        let (focus, sums) = focus_of(&current, Some(&baseline), "work", 100);
+        // Occurrences count the current side's stacks only.
+        assert_eq!(sums, (1, 8, 2, 0, 13));
+        let row = |path: &str, s, t, bs, bt| (path.to_string(), s, t, bs, bt);
+        assert_eq!(
+            rows(&focus.callees),
+            vec![
+                row("work", 1, 8, 0, 13),
+                row("work/read", 7, 7, 4, 4),
+                row("work/gone", 0, 0, 9, 9),
+            ]
+        );
+        assert_eq!(
+            rows(&focus.callers),
+            vec![
+                row("work", 0, 8, 0, 13),
+                row("work/main", 8, 8, 4, 4),
+                row("work/old", 0, 0, 9, 9),
+            ]
+        );
+        // A function only the baseline holds.
+        assert_eq!(
+            focus_of(&current, Some(&baseline), "gone", 100).1,
+            (0, 0, 0, 9, 9)
+        );
+    }
+
+    #[test]
+    fn the_focus_trees_come_from_every_stack_and_fold_under_their_own_budget() {
+        // `shared` is under fifty light callers: the main tree folds
+        // them all, the focus still sees every one.
+        let light: Vec<String> = (0..50).map(|i| format!("light{i:02}")).collect();
+        let mut stacks: Vec<(Vec<&str>, i64)> = vec![(vec!["main", "hot"], 1000)];
+        for name in &light {
+            stacks.push((vec!["main", name, "shared", name], 1));
+        }
+        let stacks: Vec<(&[&str], i64)> = stacks.iter().map(|(p, v)| (p.as_slice(), *v)).collect();
+        let current = aggregate(&stacks);
+        let main_tree = tree_of(&current, None, 4);
+        assert!(!main_tree.names.iter().any(|n| n == "shared"));
+
+        let (full, sums) = focus_of(&current, None, "shared", 1000);
+        assert_eq!(sums, (0, 50, 50, 0, 0));
+        assert_eq!(full.callees.len(), 51);
+        assert_eq!(full.callers.len(), 101);
+
+        let (cut, sums) = focus_of(&current, None, "shared", 3);
+        assert_eq!(sums, (0, 50, 50, 0, 0));
+        let row = |path: &str, own, total| (path.to_string(), own, total, 0, 0);
+        assert_eq!(
+            rows(&cut.callees),
+            vec![
+                row("shared", 0, 50),
+                row("shared/other", 49, 49),
+                row("shared/light00", 1, 1),
+            ]
+        );
+        assert_eq!(cut.callers.total_value[0], 50);
+        assert!(cut.callers.names.iter().any(|n| n == OTHER_NODE));
+    }
+
+    #[test]
+    fn an_unresolved_stack_is_the_unknown_focus() {
+        let mut current = aggregate(&[(&["main"], 2)]);
+        current.by_stack.insert(42, 5);
+        let focus = build_focus(&current, None, UNKNOWN_FRAME, "", 100);
+        assert_eq!(
+            (focus.self_value, focus.total_value, focus.occurrences),
+            (5, 5, 1)
+        );
+        assert_eq!(
+            rows(&focus.callees),
+            vec![("[unknown]".to_string(), 5, 5, 0, 0)]
+        );
+    }
+
+    #[test]
+    fn the_focus_does_not_depend_on_map_order() {
+        let names: Vec<String> = (0..200).map(|i| format!("f{i:03}")).collect();
+        let paths: Vec<Vec<&str>> = (0..200)
+            .map(|i| {
+                vec![
+                    names[i % 20].as_str(),
+                    "hub",
+                    names[i % 7].as_str(),
+                    names[i].as_str(),
+                ]
+            })
+            .collect();
+        let forward: Vec<(&[&str], i64)> = paths.iter().map(|p| (p.as_slice(), 1)).collect();
+        let backward: Vec<(&[&str], i64)> = forward.iter().rev().copied().collect();
+        for max_nodes in [1000, 30, 5] {
+            let a = build_focus(
+                &aggregate(&forward),
+                Some(&aggregate(&backward)),
+                "hub",
+                "native",
+                max_nodes,
+            );
+            let b = build_focus(
+                &aggregate(&backward),
+                Some(&aggregate(&forward)),
+                "hub",
+                "native",
+                max_nodes,
+            );
+            assert_eq!(a, b);
+            assert!(a.callees.len() <= max_nodes && a.callers.len() <= max_nodes);
         }
     }
 }

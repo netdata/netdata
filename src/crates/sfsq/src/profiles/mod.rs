@@ -37,10 +37,14 @@
 //! - aggregate — [`view`] (what the selection holds per profile type, and
 //!   one type's value by stack and by time bucket with its stacks
 //!   resolved, in one pass), [`aggregate`] (one type only) and
-//!   [`stored_types`] (the types the sources hold, from the indexes).
+//!   [`stored_types`] (the types the sources hold, from the indexes);
+//!   [`view_by`] and [`aggregate_by`] also sum the type read per value of
+//!   a grouping field, in the same pass.
+//! - group — [`breakdown`]: the largest groups of one or two aggregates,
+//!   the rest summed.
 //! - tree — [`build_tree`]: the root-first call tree of one or two
 //!   aggregates, cut to a node budget with exact totals, and their top
-//!   functions.
+//!   functions; [`build_focus`]: one function's caller and callee trees.
 //! - suggest — [`suggest`]: field names, or the values of one field, of
 //!   a selection.
 //!
@@ -49,6 +53,7 @@
 //! under signal-neutral aliases instead of copied.
 
 mod aggregate;
+mod group;
 mod open;
 mod select;
 mod suggest;
@@ -72,9 +77,10 @@ pub type ProfileWalTail = crate::traces::TraceWalTail;
 pub type ProfileUnavailable = crate::traces::TraceUnavailable;
 
 pub use aggregate::{
-    Aggregate, DEFAULT_LIMITS, Frame, ProfileType, StoredType, StoredTypes, UNKNOWN_FRAME, View,
-    aggregate, stored_types, view,
+    Aggregate, DEFAULT_LIMITS, Frame, GROUP_VALUES_MAX, GroupSum, Groups, ProfileType, StoredType,
+    StoredTypes, UNKNOWN_FRAME, View, aggregate, aggregate_by, stored_types, view, view_by,
 };
+pub use group::{Breakdown, OtherGroups, breakdown};
 pub use open::{Opened, open};
 pub use select::{
     Condition, Link, Op, PROFILE_TYPE_FIELD, PROFILE_UNIT_FIELD, ProfilesRequestError, Selection,
@@ -83,4 +89,4 @@ pub use suggest::{
     SUGGEST_ITEMS_MAX, SUGGEST_SCAN_ROWS, SuggestData, SuggestQuery, SuggestedValue, Suggestions,
     UNCOUNTED_VALUES_MAX, suggest,
 };
-pub use tree::{OTHER_NODE, ROOT_NODE, TopFunctions, Tree, build_tree};
+pub use tree::{Focus, OTHER_NODE, ROOT_NODE, TopFunctions, Tree, build_focus, build_tree};

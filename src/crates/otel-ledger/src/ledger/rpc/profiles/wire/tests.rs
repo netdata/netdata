@@ -35,6 +35,9 @@ fn no_selector_is_the_view_with_defaults() {
     assert_eq!(params.node_budget(), MAX_NODES_DEFAULT);
     assert_eq!(params.function_budget(), MAX_FUNCTIONS_DEFAULT);
     assert!(params.diff.is_none());
+    assert_eq!(params.group_by, None);
+    assert_eq!(params.group_budget(), MAX_GROUPS_DEFAULT);
+    assert!(params.focus.is_none());
 }
 
 #[test]
@@ -53,6 +56,9 @@ fn the_view_reads_every_top_level_field() {
         "max_nodes": 500,
         "max_functions": 7,
         "diff": {"after": 1, "before": 2, "conditions": []},
+        "group_by": "resource.attributes.service.name",
+        "max_groups": 3,
+        "focus": {"name": "work", "kind": ""},
     }));
     assert_eq!(request.tenant.as_deref(), Some("acme"));
     let ProfilesMode::View(params) = request.mode else {
@@ -73,6 +79,13 @@ fn the_view_reads_every_top_level_field() {
     assert_eq!(params.profile_type.as_deref(), Some("cpu"));
     assert_eq!(params.node_budget(), 500);
     assert_eq!(params.function_budget(), 7);
+    assert_eq!(
+        params.group_by.as_deref(),
+        Some("resource.attributes.service.name")
+    );
+    assert_eq!(params.group_budget(), 3);
+    let focus = params.focus.expect("a focus");
+    assert_eq!((&*focus.name, &*focus.kind), ("work", ""));
     let diff = params.diff.expect("a baseline");
     assert_eq!((diff.after, diff.before), (1, 2));
     // Present and empty is "no conditions", not "the top-level ones".
@@ -105,6 +118,60 @@ fn max_functions_is_cut_to_its_maximum() {
     assert_eq!(budget(u64::MAX), MAX_FUNCTIONS_MAX);
     assert!(req_err(json!({"max_functions": -1})).contains("invalid request"));
     assert!(req_err(json!({"max_functions": "all"})).contains("invalid request"));
+}
+
+#[test]
+fn max_groups_is_held_to_its_range() {
+    let budget = |n: u64| view(json!({"group_by": "k", "max_groups": n})).group_budget();
+    assert_eq!(budget(0), MAX_GROUPS_MIN);
+    assert_eq!(budget(1), 1);
+    assert_eq!(budget(50), 50);
+    assert_eq!(budget(51), MAX_GROUPS_MAX);
+    assert_eq!(budget(u64::MAX), MAX_GROUPS_MAX);
+    // Read on its own too; it then has nothing to cut.
+    assert_eq!(view(json!({"max_groups": 4})).group_budget(), 4);
+    assert!(req_err(json!({"max_groups": -1})).contains("invalid request"));
+    assert!(req_err(json!({"max_groups": "all"})).contains("invalid request"));
+}
+
+/// The grouping field is any string on the wire (the handler refuses the
+/// empty one and the link keys); the focus is a strict object of two
+/// strings.
+#[test]
+fn group_by_and_focus_shapes() {
+    assert_eq!(view(json!({"group_by": ""})).group_by.as_deref(), Some(""));
+    // `null` reads as absent, as it does for `profile_type`.
+    assert_eq!(view(json!({"group_by": null})).group_by, None);
+    assert_eq!(view(json!({"profile_type": null})).profile_type, None);
+    let focus = view(json!({"focus": {"name": "", "kind": "native"}})).focus;
+    let focus = focus.expect("a focus");
+    assert_eq!((&*focus.name, &*focus.kind), ("", "native"));
+    for (body, needle) in [
+        (json!({"group_by": 7}), "invalid request"),
+        (json!({"group_by": ["a"]}), "invalid request"),
+        (
+            json!({"focus": "work"}),
+            "invalid focus: expected an object",
+        ),
+        (
+            json!({"focus": ["work", ""]}),
+            "invalid focus: expected an object",
+        ),
+        (json!({"focus": null}), "invalid focus: expected an object"),
+        (json!({"focus": {}}), "missing field `name`"),
+        (json!({"focus": {"name": "work"}}), "missing field `kind`"),
+        (
+            json!({"focus": {"name": "work", "kind": 1}}),
+            "invalid request",
+        ),
+        (
+            json!({"focus": {"name": "work", "kind": "", "depth": 2}}),
+            "unknown field",
+        ),
+    ] {
+        let message = req_err(body.clone());
+        assert!(message.contains(needle), "for {body}: {message}");
+    }
 }
 
 /// The link keys are conditions like any other on the wire; the handler
@@ -236,6 +303,30 @@ fn malformed_requests_are_rejected() {
             "cannot mix the suggest selector with 'diff'",
         ),
         (
+            json!({"suggest": {}, "group_by": "k"}),
+            "cannot mix the suggest selector with 'group_by'",
+        ),
+        (
+            json!({"suggest": {}, "max_groups": 5}),
+            "cannot mix the suggest selector with 'max_groups'",
+        ),
+        (
+            json!({"suggest": {}, "focus": {"name": "f", "kind": ""}}),
+            "cannot mix the suggest selector with 'focus'",
+        ),
+        (
+            json!({"info": {}, "group_by": "k"}),
+            "cannot mix the info selector with 'group_by'",
+        ),
+        (
+            json!({"info": {}, "max_groups": 5}),
+            "cannot mix the info selector with 'max_groups'",
+        ),
+        (
+            json!({"info": {}, "focus": {"name": "f", "kind": ""}}),
+            "cannot mix the info selector with 'focus'",
+        ),
+        (
             json!({"suggest": {}, "profile_type": 7}),
             "invalid suggest request",
         ),
@@ -307,7 +398,7 @@ fn info_response_shape() {
             "v": 3,
             "accepted_params": [
                 "info", "suggest", "diff", "tenant", "after", "before", "conditions",
-                "profile_type", "max_nodes", "max_functions"
+                "profile_type", "max_nodes", "max_functions", "group_by", "max_groups", "focus"
             ],
             "required_params": [],
             "help": "Query and visualize OpenTelemetry profiles.",
@@ -432,4 +523,93 @@ fn the_top_functions_wire_renames_the_value_columns_and_omits_an_absent_baseline
     let v = serde_json::to_value(TopFunctionsWire::from(with_baseline)).unwrap();
     assert_eq!(v["baseline_self"], json!([4, 0]));
     assert_eq!(v["baseline_total"], json!([4, 13]));
+}
+
+#[test]
+fn the_groups_wire_is_columnar_and_omits_an_absent_baseline() {
+    use sfsq::profiles::{Breakdown, OtherGroups};
+    let groups = Breakdown {
+        values: vec!["a".into(), "".into()],
+        total: vec![7, 2],
+        rows: vec![3, 1],
+        series: vec![vec![7, 0], vec![0, 2]],
+        baseline_total: None,
+        other: OtherGroups {
+            total: 5,
+            rows: 2,
+            series: vec![1, 4],
+            count: 2,
+            baseline_total: None,
+        },
+        truncated: false,
+    };
+    let mut with_baseline = groups.clone();
+    with_baseline.baseline_total = Some(vec![4, 0]);
+    with_baseline.other.baseline_total = Some(9);
+    with_baseline.truncated = true;
+    assert_eq!(
+        serde_json::to_value(GroupsWire::new("k".into(), groups)).unwrap(),
+        json!({
+            "key": "k",
+            "values": ["a", ""],
+            "total": [7, 2],
+            "rows": [3, 1],
+            "series": [[7, 0], [0, 2]],
+            "other": {"total": 5, "rows": 2, "series": [1, 4], "count": 2},
+            "truncated": false,
+        })
+    );
+    let v = serde_json::to_value(GroupsWire::new("k".into(), with_baseline)).unwrap();
+    assert_eq!(v["baseline_total"], json!([4, 0]));
+    assert_eq!(v["other"]["baseline_total"], 9);
+    assert_eq!(v["truncated"], true);
+}
+
+#[test]
+fn the_focus_wire_holds_two_trees_and_omits_an_absent_baseline() {
+    let tree = |baseline: Option<Vec<i64>>| sfsq::profiles::Tree {
+        names: vec!["work".into(), "native".into()],
+        name: vec![0],
+        kind: vec![1],
+        parent: vec![-1],
+        self_value: vec![3],
+        total_value: vec![8],
+        baseline_self: baseline.clone(),
+        baseline_total: baseline,
+    };
+    let focus = sfsq::profiles::Focus {
+        self_value: 3,
+        total_value: 8,
+        occurrences: 2,
+        baseline_self: None,
+        baseline_total: None,
+        callers: tree(None),
+        callees: tree(None),
+    };
+    let mut with_baseline = focus.clone();
+    with_baseline.baseline_self = Some(1);
+    with_baseline.baseline_total = Some(5);
+    with_baseline.callees = tree(Some(vec![5]));
+    let root = json!({
+        "names": ["work", "native"],
+        "name": [0],
+        "kind": [1],
+        "parent": [-1],
+        "self": [3],
+        "total": [8],
+    });
+    assert_eq!(
+        serde_json::to_value(FocusWire::from(focus)).unwrap(),
+        json!({
+            "self": 3,
+            "total": 8,
+            "occurrences": 2,
+            "callers": root,
+            "callees": root,
+        })
+    );
+    let v = serde_json::to_value(FocusWire::from(with_baseline)).unwrap();
+    assert_eq!(v["baseline_self"], 1);
+    assert_eq!(v["baseline_total"], 5);
+    assert_eq!(v["callees"]["baseline_total"], json!([5]));
 }
