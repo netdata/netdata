@@ -290,7 +290,8 @@ func TestCollector_MemoryCountersFeedNativeDimensions(t *testing.T) {
 	want[""][nativeDimension{"mem.pgfaults", "major"}] = pages
 	results := validQueryResults()
 	osMemory := results[queryMemory].rows[0]
-	commitLimit, commitAvailable := fixtureNumber(t, osMemory["totalvirtualmemorysize"]), fixtureNumber(t, osMemory["freevirtualmemory"])
+	commitLimit := fixtureNumber(t, osMemory["totalvirtualmemorysize"])
+	commitAvailable := fixtureNumber(t, osMemory["freevirtualmemory"])
 	want[""][nativeDimension{"mem.swap", "free"}] = commitAvailable * 1024
 	want[""][nativeDimension{"mem.swap", "used"}] = (commitLimit - commitAvailable) * 1024
 	for _, row := range results[queryPagingFiles].rows {
