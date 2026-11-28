@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -90,7 +91,7 @@ type rawCounter struct {
 // counterQuery selects the leading properties and then the counters from a
 // counter set's class.
 func counterQuery(class string, counters []rawCounter, leading ...string) string {
-	properties := append([]string(nil), leading...)
+	properties := slices.Clone(leading)
 	for _, counter := range counters {
 		properties = append(properties, counter.property)
 	}
@@ -102,8 +103,17 @@ func counterQuery(class string, counters []rawCounter, leading ...string) string
 func readCounters(row map[string]any, counters []rawCounter, values []sample) bool {
 	var usable bool
 	for i, counter := range counters {
-		values[i] = readUnsigned(row[strings.ToLower(counter.property)])
+		values[i] = readProperty(row, counter.property)
 		usable = usable || values[i].valid
 	}
 	return usable
+}
+
+// readOneInstance reads the counters of a counter set that has exactly one
+// instance and reports whether any of them has a value.
+func readOneInstance(rows []map[string]any, counters []rawCounter, values []sample) bool {
+	if len(rows) != 1 {
+		return false
+	}
+	return readCounters(rows[0], counters, values)
 }

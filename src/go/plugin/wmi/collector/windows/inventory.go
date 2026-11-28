@@ -12,8 +12,7 @@ import (
 
 const (
 	inventoryInterval = 5 * time.Minute
-	// inventoryBudget caps the inventory within a poll; it also takes at most
-	// half of the remaining poll time, leaving room to close the session.
+	// inventoryBudget caps the inventory within a poll (withOptionalBudget).
 	inventoryBudget = 5 * time.Second
 )
 
@@ -28,8 +27,7 @@ func (c *Collector) refreshInventory(
 	fixedDrivesRead bool,
 ) {
 	c.nextInventory = time.Now().Add(inventoryInterval)
-	deadline, _ := ctx.Deadline()
-	ctx, cancel := context.WithTimeout(ctx, min(inventoryBudget, time.Until(deadline)/2))
+	ctx, cancel := withOptionalBudget(ctx, inventoryBudget)
 	defer cancel()
 
 	node := c.vnode.Copy()

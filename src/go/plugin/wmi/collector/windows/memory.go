@@ -4,6 +4,7 @@ package windows
 
 import (
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -122,8 +123,8 @@ func (o *observations) readMemoryCounters(rows []map[string]any) bool {
 	}
 	row := rows[0]
 	usable := readCounters(row, memoryCounters[:], o.memoryCounters[:])
-	total := readUnsigned(row[strings.ToLower(pageFaultsProperty)])
-	major := readUnsigned(row[strings.ToLower(pagesProperty)])
+	total := readProperty(row, pageFaultsProperty)
+	major := readProperty(row, pagesProperty)
 	if total.valid && major.valid {
 		o.pageFaults = pageFaults{
 			minor: sample{
@@ -149,7 +150,7 @@ func (o *observations) readPagingFiles(rows []map[string]any) bool {
 			continue
 		}
 		files++
-		if o.hasPagingFile(path) {
+		if slices.ContainsFunc(o.pagingFiles, func(file pagingFile) bool { return file.path == path }) {
 			continue
 		}
 		usedPages := readUnsigned(row["percentusage"])
@@ -193,13 +194,4 @@ func (o *observations) readNUMANodes(rows []map[string]any) bool {
 		}
 	}
 	return nodes == 0 || len(o.numaNodes) > 0
-}
-
-func (o *observations) hasPagingFile(path string) bool {
-	for _, file := range o.pagingFiles {
-		if file.path == path {
-			return true
-		}
-	}
-	return false
 }

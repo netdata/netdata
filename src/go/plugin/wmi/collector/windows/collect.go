@@ -235,6 +235,14 @@ func (c *Collector) pauseGroup(name string) {
 	c.pausedUntil[name] = time.Now().Add(missingClassPause)
 }
 
+// withOptionalBudget bounds an optional lookup within the poll, such as the
+// inventory, by its own budget and by half of the poll's remaining time, which
+// leaves room for the lookups after it and for closing the session.
+func withOptionalBudget(ctx context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
+	deadline, _ := ctx.Deadline()
+	return context.WithTimeout(ctx, min(budget, time.Until(deadline)/2))
+}
+
 // interrupted explains why the poll context ended: an expired collection
 // timeout, or the job's own cancellation.
 func (c *Collector) interrupted(parent, ctx context.Context) error {

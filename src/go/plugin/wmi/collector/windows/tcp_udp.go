@@ -87,7 +87,7 @@ func readProtocol(rows []map[string]any, counters []protocolCounter, values []sa
 	}
 	var usable bool
 	for i, counter := range counters {
-		values[i] = readUnsigned(rows[0][strings.ToLower(counter.property)])
+		values[i] = readProperty(rows[0], counter.property)
 		usable = usable || values[i].valid
 	}
 	return usable
