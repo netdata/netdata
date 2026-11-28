@@ -165,15 +165,9 @@ func TestCollector_ProtocolCountersFeedNativeDimensions(t *testing.T) {
 
 	charts, samples := collectFixture(t, func() map[string]queryResult { return results }, 1)
 
-	got := make(map[nativeDimension]float64)
-	for id, chart := range charts {
-		if !strings.HasPrefix(chart.context, "ip.") && !strings.HasPrefix(chart.context, "ipv4.") &&
-			!strings.HasPrefix(chart.context, "ipv6.") {
-			continue
-		}
-		for dimension, value := range samples[id] {
-			got[nativeDimension{chart.context, dimension}] = value
-		}
+	protocols := func(context string) bool {
+		return strings.HasPrefix(context, "ip.") || strings.HasPrefix(context, "ipv4.") ||
+			strings.HasPrefix(context, "ipv6.")
 	}
-	assert.Equal(t, want, got)
+	assert.Equal(t, want, dimensionValues(charts, samples, protocols)[""])
 }

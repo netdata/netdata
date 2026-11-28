@@ -341,18 +341,6 @@ func TestCollector_MemoryCountersFeedNativeDimensions(t *testing.T) {
 
 	charts, samples := collectFixture(t, timedQueryResults, 1)
 
-	got := make(map[string]map[nativeDimension]float64)
-	for id, chart := range charts {
-		if !strings.HasPrefix(chart.context, "mem.") {
-			continue
-		}
-		instance := chart.labels["pagefile"] + chart.labels["node"]
-		if got[instance] == nil {
-			got[instance] = make(map[nativeDimension]float64)
-		}
-		for dimension, value := range samples[id] {
-			got[instance][nativeDimension{chart.context, dimension}] = value
-		}
-	}
-	assert.Equal(t, want, got)
+	memory := func(context string) bool { return strings.HasPrefix(context, "mem.") }
+	assert.Equal(t, want, dimensionValues(charts, samples, memory, "pagefile", "node"))
 }

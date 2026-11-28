@@ -770,20 +770,9 @@ func TestCollector_DiskCountersFeedNativeDimensions(t *testing.T) {
 			{"system.io", "writes"}: totalWritten,
 		}
 
-		got := make(map[string]map[nativeDimension]float64)
-		for id, chart := range charts {
-			if !strings.HasPrefix(chart.context, "disk.") && chart.context != "system.io" ||
-				chart.context == "disk.space" {
-				continue
-			}
-			device := chart.labels["device"]
-			if got[device] == nil {
-				got[device] = make(map[nativeDimension]float64)
-			}
-			for dimension, value := range samples[id] {
-				got[device][nativeDimension{chart.context, dimension}] = value
-			}
+		disks := func(context string) bool {
+			return strings.HasPrefix(context, "disk.") && context != "disk.space" || context == "system.io"
 		}
-		assert.Equal(t, want, got)
+		assert.Equal(t, want, dimensionValues(charts, samples, disks, "device"))
 	})
 }

@@ -806,6 +806,34 @@ func startFixtureJob(t *testing.T, c *Collector) func(clock int) string {
 	return startJob(t, c, fixtureNode)
 }
 
+// dimensionValues returns the samples of the charts whose context keep
+// accepts, by chart instance and native dimension. A chart's instance is the
+// concatenation of its values of instanceLabels: empty for a host-wide chart.
+func dimensionValues(
+	charts map[string]*wireChart,
+	samples map[string]map[string]float64,
+	keep func(context string) bool,
+	instanceLabels ...string,
+) map[string]map[nativeDimension]float64 {
+	values := make(map[string]map[nativeDimension]float64)
+	for id, chart := range charts {
+		if !keep(chart.context) {
+			continue
+		}
+		var instance string
+		for _, label := range instanceLabels {
+			instance += chart.labels[label]
+		}
+		if values[instance] == nil {
+			values[instance] = make(map[nativeDimension]float64)
+		}
+		for dimension, value := range samples[id] {
+			values[instance][nativeDimension{chart.context, dimension}] = value
+		}
+	}
+	return values
+}
+
 // collectFixture runs a fixture job for the given number of collections,
 // update_every apart, each session answering from a new results map, and
 // returns the charts defined in all of them and the samples of the last one,

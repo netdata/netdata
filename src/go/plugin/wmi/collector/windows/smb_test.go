@@ -137,20 +137,8 @@ func TestCollector_SMBShareCountersFeedNativeDimensions(t *testing.T) {
 
 	charts, samples := collectFixture(t, timedQueryResults, 1)
 
-	got := make(map[string]map[nativeDimension]float64)
-	for id, chart := range charts {
-		if !strings.HasPrefix(chart.context, "smb.") {
-			continue
-		}
-		share := chart.labels["share"]
-		if got[share] == nil {
-			got[share] = make(map[nativeDimension]float64)
-		}
-		for dimension, value := range samples[id] {
-			got[share][nativeDimension{chart.context, dimension}] = value
-		}
-	}
-	assert.Equal(t, want, got)
+	shares := func(context string) bool { return strings.HasPrefix(context, "smb.") }
+	assert.Equal(t, want, dimensionValues(charts, samples, shares, "share"))
 }
 
 // TestCollector_SMBServerCountersReachCharts checks that each Server counter

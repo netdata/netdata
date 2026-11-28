@@ -5,6 +5,7 @@ package windows
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 
@@ -83,7 +84,6 @@ func TestCollector_InterfaceCountersFeedNativeDimensions(t *testing.T) {
 	charts, samples := collectFixture(t, timedQueryResults, 1)
 
 	want := make(map[string]map[nativeDimension]float64)
-	got := make(map[string]map[nativeDimension]float64)
 	for device, base := range map[string]uint64{"Uplink": 1000, "Team Member": 2000} {
 		want[device] = make(map[nativeDimension]float64)
 		row := nativeInterfaceRow(device, base)
@@ -96,15 +96,8 @@ func TestCollector_InterfaceCountersFeedNativeDimensions(t *testing.T) {
 		want[device][nativeDimension{"net.net", "$nic_speed_max"}] = float64(
 			row["CurrentBandwidth"].(uint64),
 		) / 1000
-		got[device] = make(map[nativeDimension]float64)
-		for id, chart := range charts {
-			if chart.labels["device"] != device {
-				continue
-			}
-			for dimension, value := range samples[id] {
-				got[device][nativeDimension{chart.context, dimension}] = value
-			}
-		}
 	}
+	got := dimensionValues(charts, samples, func(string) bool { return true }, "device")
+	maps.DeleteFunc(got, func(device string, _ map[nativeDimension]float64) bool { return want[device] == nil })
 	assert.Equal(t, want, got)
 }
