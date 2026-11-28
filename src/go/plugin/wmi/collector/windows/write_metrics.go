@@ -37,23 +37,35 @@ const (
 // disappears stops being observed. Raw totals are counters: Netdata computes
 // their rate over each collection interval.
 func (m collectorMetrics) write(snapshot observations) {
-	if snapshot.cpu.hasTotal {
-		observeShares(m.cpuTotal, snapshot.cpu.total)
+	m.writeCPU(snapshot.cpu)
+	m.writeMemory(snapshot)
+	m.writeSystem(snapshot.system)
+	observeCounters(m.terminalServices[:], snapshot.terminalServices[:])
+	observeCounters(m.timeService[:], snapshot.timeService[:])
+	m.writeNetwork(snapshot)
+	m.writeDisks(snapshot)
+	m.writeSMB(snapshot)
+}
+
+func (m collectorMetrics) writeCPU(cpu cpuUtilization) {
+	if cpu.hasTotal {
+		observeShares(m.cpuTotal, cpu.total)
 	}
-	for cpu, shares := range snapshot.cpu.cores {
+	for core, shares := range cpu.cores {
 		labels := m.meter.LabelSet(metrix.Label{
 			Key:   cpuLabel,
-			Value: cpu,
+			Value: core,
 		})
 		observeShares(m.cpuCore, shares, labels)
 	}
+}
+
+func (m collectorMetrics) writeMemory(snapshot observations) {
 	observe(m.memoryFree, snapshot.memoryFree)
 	observe(m.memoryUsed, snapshot.memoryUsed)
 	observe(m.swapFree, snapshot.swapFree)
 	observe(m.swapUsed, snapshot.swapUsed)
-	for i, s := range snapshot.memoryCounters {
-		m.memoryCounters[i].observe(s)
-	}
+	observeCounters(m.memoryCounters[:], snapshot.memoryCounters[:])
 	observeTotal(m.pageFaultsMinor, snapshot.pageFaults.minor)
 	observeTotal(m.pageFaultsMajor, snapshot.pageFaults.major)
 	for _, file := range snapshot.pagingFiles {
@@ -72,20 +84,20 @@ func (m collectorMetrics) write(snapshot observations) {
 		observe(m.numaFree, node.free, labels)
 		observe(m.numaStandby, node.standby, labels)
 	}
-	observe(m.processes, snapshot.system.processes)
-	observe(m.threads, snapshot.system.threads)
-	observeTotal(m.contextSwitches, snapshot.system.contextSwitches)
-	observe(m.processorQueue, snapshot.system.processorQueue)
-	observe(m.uptime, snapshot.system.uptime)
-	if offset := snapshot.system.clockOffset; offset.valid {
+}
+
+func (m collectorMetrics) writeSystem(system systemCounters) {
+	observe(m.processes, system.processes)
+	observe(m.threads, system.threads)
+	observeTotal(m.contextSwitches, system.contextSwitches)
+	observe(m.processorQueue, system.processorQueue)
+	observe(m.uptime, system.uptime)
+	if offset := system.clockOffset; offset.valid {
 		m.clockOffset.Observe(float64(offset.value.Microseconds()))
 	}
-	for i, s := range snapshot.terminalServices {
-		m.terminalServices[i].observe(s)
-	}
-	for i, s := range snapshot.timeService {
-		m.timeService[i].observe(s)
-	}
+}
+
+func (m collectorMetrics) writeNetwork(snapshot observations) {
 	observeTotal(m.netTotalReceived, snapshot.netTotalReceived)
 	observeTotal(m.netTotalSent, snapshot.netTotalSent)
 	for _, nic := range snapshot.interfaces {
@@ -103,9 +115,7 @@ func (m collectorMetrics) write(snapshot observations) {
 				Value: interfaceType,
 			},
 		)
-		for i, s := range nic.values {
-			m.netInterface[i].observe(s, labels)
-		}
+		observeCounters(m.netInterface[:], nic.values[:], labels)
 		if speed := nic.values[currentBandwidth]; speed.valid {
 			m.netSpeedKbps.Observe(float64(speed.value)/1000, labels)
 		}
@@ -122,6 +132,9 @@ func (m collectorMetrics) write(snapshot observations) {
 			ipv6: snapshot.udp[ipv6][i],
 		})
 	}
+}
+
+func (m collectorMetrics) writeDisks(snapshot observations) {
 	for _, drive := range snapshot.drives {
 		labels := m.meter.LabelSet(drive.labels()...)
 		observe(m.diskAvail, drive.avail, labels)
@@ -131,9 +144,7 @@ func (m collectorMetrics) write(snapshot observations) {
 	observeTotal(m.diskTotalWritten, snapshot.diskTotalWritten)
 	for _, disk := range snapshot.physicalDisks {
 		labels := m.meter.LabelSet(disk.labels()...)
-		for i, s := range disk.values {
-			m.disk[i].observe(s, labels)
-		}
+		observeCounters(m.disk[:], disk.values[:], labels)
 		observe(m.diskUtilization, disk.interval.utilization, labels)
 		observe(m.diskReadAwait, disk.interval.readAwait, labels)
 		observe(m.diskWriteAwait, disk.interval.writeAwait, labels)
@@ -141,17 +152,16 @@ func (m collectorMetrics) write(snapshot observations) {
 		observe(m.diskReadSize, disk.interval.readSize, labels)
 		observe(m.diskWriteSize, disk.interval.writeSize, labels)
 	}
-	for i, s := range snapshot.smbServer {
-		m.smbServer[i].observe(s)
-	}
+}
+
+func (m collectorMetrics) writeSMB(snapshot observations) {
+	observeCounters(m.smbServer[:], snapshot.smbServer[:])
 	for _, share := range snapshot.smbShares {
 		labels := m.meter.LabelSet(metrix.Label{
 			Key:   shareLabel,
 			Value: share.name,
 		})
-		for i, s := range share.values {
-			m.smbShare[i].observe(s, labels)
-		}
+		observeCounters(m.smbShare[:], share.values[:], labels)
 	}
 }
 
@@ -233,6 +243,14 @@ func (d physicalDisk) labels() []metrix.Label {
 func observeShares(gauges [len(cpuModes)]metrix.SnapshotGauge, shares cpuShares, labels ...metrix.LabelSet) {
 	for i, share := range shares {
 		gauges[i].Observe(share, labels...)
+	}
+}
+
+// observeCounters records the samples of a raw-counter table with its
+// instruments, in table order.
+func observeCounters(instruments []counterInstrument, samples []sample, labels ...metrix.LabelSet) {
+	for i, s := range samples {
+		instruments[i].observe(s, labels...)
 	}
 }
 
