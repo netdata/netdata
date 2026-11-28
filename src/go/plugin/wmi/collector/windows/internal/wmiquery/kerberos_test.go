@@ -5,6 +5,7 @@ package wmiquery
 import (
 	"bytes"
 	"context"
+	"encoding/asn1"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -17,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jcmturner/gofork/encoding/asn1"
 	"github.com/oiweiwei/go-msrpc/dcerpc"
 	activation "github.com/oiweiwei/go-msrpc/msrpc/dcom/iactivation/v0"
 	"github.com/oiweiwei/go-msrpc/ssp/credential"
@@ -641,7 +641,10 @@ func (kdc *testKDC) issue(
 
 // preauthenticate answers an AS request without a valid encrypted timestamp
 // as Active Directory does: KDC_ERR_PREAUTH_REQUIRED with the account's
-// encryption type and salt, or KDC_ERR_PREAUTH_FAILED for a wrong key.
+// encryption type, or KDC_ERR_PREAUTH_FAILED for a wrong key. The ETYPE-INFO2
+// entry leaves out the salt, so the client derives the default one from the
+// realm and the client name in the error, the salt this KDC derives the key
+// with; without a salt the standard library can encode it.
 func (kdc *testKDC) preauthenticate(as messages.ASReq, userKey types.EncryptionKey) ([]byte, bool) {
 	for _, pa := range as.PAData {
 		if pa.PADataType != patype.PA_ENC_TIMESTAMP {
@@ -657,7 +660,6 @@ func (kdc *testKDC) preauthenticate(as messages.ASReq, userKey types.EncryptionK
 	}
 	info, err := asn1.Marshal([]types.ETypeInfo2Entry{{
 		EType: etypeID.AES256_CTS_HMAC_SHA1_96,
-		Salt:  testRealm + testAccount,
 	}})
 	if err != nil {
 		kdc.t.Error(err)
@@ -673,6 +675,8 @@ func (kdc *testKDC) preauthenticate(as messages.ASReq, userKey types.EncryptionK
 	}
 	krbErr := messages.NewKRBError(types.NewPrincipalName(nametype.KRB_NT_SRV_INST, "krbtgt/"+testRealm), testRealm,
 		errorcode.KDC_ERR_PREAUTH_REQUIRED, kdcMarker)
+	krbErr.CName = as.ReqBody.CName
+	krbErr.CRealm = testRealm
 	krbErr.EData = data
 	b, err := krbErr.Marshal()
 	if err != nil {
