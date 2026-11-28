@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/oiweiwei/gokrb5.fork/v9/iana/errorcode"
+	"github.com/oiweiwei/gokrb5.fork/v9/iana/patype"
 	"github.com/oiweiwei/gokrb5.fork/v9/messages"
+	"github.com/oiweiwei/gokrb5.fork/v9/types"
 )
 
 // maxKDCReply bounds the length a KDC reply may declare. gokrb5 allocates the
@@ -23,7 +26,18 @@ import (
 // bytes), so legitimate replies stay far below this.
 const maxKDCReply = 1 << 20
 
-var errKDCReplyTooLarge = errors.New("KDC reply exceeds the size limit")
+// maxS2KIterations bounds the PBKDF2 iteration count a KDC may name for
+// deriving the account's AES key from its password. gokrb5 derives the key
+// with the count the reply names, up to 2^32, synchronously and past any
+// deadline (about 175 ns per iteration on a laptop: over 12 minutes at the
+// maximum). Active Directory sends no count, which means the RFC 3962 default of
+// 4096; this bound allows 256 times that, about 0.2 s.
+const maxS2KIterations = 1 << 20
+
+var (
+	errKDCReplyTooLarge = errors.New("KDC reply exceeds the size limit")
+	errKeyParameters    = errors.New("KDC reply proposes unacceptable key parameters")
+)
 
 type kdcPhase string
 
@@ -43,18 +57,20 @@ type kdcExchange struct {
 	dialTimeout time.Duration
 	dial        func(ctx context.Context, network, address string) (net.Conn, error)
 
-	// answered reports that the last KDC contacted sent a reply; reply is that
+	// answered reports that the last KDC contacted sent data; reply is that
 	// reply's message when it was complete and within maxKDCReply, and
-	// answeredBy the KDC's address.
-	answered   bool
-	reply      []byte
-	answeredBy string
+	// answeredBy the KDC's address. badKeyParameters reports a reply that
+	// checkKeyParameters rejected.
+	answered         bool
+	reply            []byte
+	answeredBy       string
+	badKeyParameters bool
 }
 
 // Dial implements gokrb5's client.KDCDialer. gokrb5 dials once per KDC
 // attempt and returns after the first KDC that answers.
 func (e *kdcExchange) Dial(network, address string) (net.Conn, error) {
-	e.answered, e.reply, e.answeredBy = false, nil, ""
+	e.answered, e.reply, e.answeredBy, e.badKeyParameters = false, nil, "", false
 	ctx, cancel := context.WithTimeout(e.ctx, e.dialTimeout)
 	conn, err := e.dial(ctx, network, address)
 	cancel()
@@ -76,6 +92,10 @@ func (e *kdcExchange) failure(phase kdcPhase) error {
 	if err := e.ctx.Err(); err != nil {
 		return fmt.Errorf("%s: %w", phase, err)
 	}
+	if e.badKeyParameters {
+		return diagnostic(string(phase) +
+			" failed: the KDC proposed key parameters the poller rejects (not AES, or excessive key derivation)")
+	}
 	if !e.answered {
 		return diagnostic(string(phase) + " failed: could not reach a KDC")
 	}
@@ -94,8 +114,8 @@ func (e *kdcExchange) failure(phase kdcPhase) error {
 		return diagnostic(string(phase) +
 			" failed: the KDC's reply could not be verified (wrong password, or the clocks differ by over five minutes)")
 	}
-	// After a valid reply, a referral to another domain's KDC can fail
-	// without reaching it.
+	// After a valid reply, a referral to another domain fails without
+	// contacting it: the poller does not follow referrals.
 	return diagnostic(string(phase) +
 		" failed: the KDC's reply could not be verified, or its referral to another domain could not be followed")
 }
@@ -129,14 +149,66 @@ func kdcErrorText(code int32) string {
 // replied records what the KDC at address sent over TCP: a 4-byte length,
 // then the message.
 func (e *kdcExchange) replied(address string, received []byte) {
-	if len(received) < 4 {
+	if len(received) == 0 {
 		return
 	}
 	e.answered, e.answeredBy = true, address
+	if len(received) < 4 {
+		return
+	}
 	length := binary.BigEndian.Uint32(received)
 	if length <= maxKDCReply && uint64(len(received)-4) >= uint64(length) {
 		e.reply = received[4 : 4+length]
 	}
+}
+
+// checkKeyParameters rejects what a KDC reply proposes for deriving the
+// account's key from its password when gokrb5 must not act on it. gokrb5 uses
+// the first entry of each PA-ETYPE-INFO and PA-ETYPE-INFO2 list as given, in a
+// KDC error asking for preauthentication and in an AS reply: it panics on an
+// empty list, accepts any encryption type, so a reply could switch the poller
+// to RC4, and derives the key with any iteration count.
+func checkKeyParameters(message []byte) error {
+	var pas types.PADataSequence
+	var krbErr messages.KRBError
+	var asRep messages.ASRep
+	switch {
+	case krbErr.Unmarshal(message) == nil:
+		if len(krbErr.EData) == 0 || pas.Unmarshal(krbErr.EData) != nil {
+			return nil
+		}
+	case asRep.Unmarshal(message) == nil:
+		pas = asRep.PAData
+	default:
+		return nil
+	}
+	for _, pa := range pas {
+		switch pa.PADataType {
+		case patype.PA_ETYPE_INFO2:
+			// gokrb5 reports a list it cannot decode as an error.
+			if info, err := pa.GetETypeInfo2(); err == nil &&
+				(len(info) == 0 || !slices.Contains(kerberosEncTypes, info[0].EType) ||
+					!acceptableIterations(info[0].S2KParams)) {
+				return errKeyParameters
+			}
+		case patype.PA_ETYPE_INFO:
+			if info, err := pa.GetETypeInfo(); err == nil &&
+				(len(info) == 0 || !slices.Contains(kerberosEncTypes, info[0].EType)) {
+				return errKeyParameters
+			}
+		}
+	}
+	return nil
+}
+
+// acceptableIterations checks AES string-to-key parameters: a 4-byte
+// big-endian iteration count, which gokrb5 reads only at that length.
+func acceptableIterations(params []byte) bool {
+	if len(params) != 4 {
+		return true
+	}
+	iterations := binary.BigEndian.Uint32(params)
+	return iterations >= 1 && iterations <= maxS2KIterations
 }
 
 type kdcConn struct {
@@ -166,8 +238,20 @@ func (c *kdcConn) Read(b []byte) (int, error) {
 		n, err = c.Conn.Read(b)
 	}
 	c.received = append(c.received, b[:n]...)
-	if len(c.received) >= 4 && binary.BigEndian.Uint32(c.received) > maxKDCReply {
+	if len(c.received) < 4 {
+		return n, err
+	}
+	length := binary.BigEndian.Uint32(c.received)
+	if length > maxKDCReply {
 		return n, errKDCReplyTooLarge
+	}
+	if uint64(len(c.received)-4) == uint64(length) {
+		if checkKeyParameters(c.received[4:]) != nil {
+			c.exchange.badKeyParameters = true
+			// gokrb5 reads the message with io.ReadFull, which drops an error
+			// returned with the last bytes; withhold them instead.
+			return 0, errKeyParameters
+		}
 	}
 	return n, err
 }

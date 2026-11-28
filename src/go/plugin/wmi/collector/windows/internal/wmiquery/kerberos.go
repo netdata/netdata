@@ -85,7 +85,7 @@ func NewKerberosAuth(account, realm, password string, kdcs []string) *KerberosAu
 		realm:         realm,
 		password:      password,
 		kdcs:          kdcs,
-		sessionConfig: kerberosConfig(realm, nil, false),
+		sessionConfig: kerberosConfig(realm, nil),
 		lookupSRV:     net.DefaultResolver.LookupSRV,
 		dial:          (&net.Dialer{}).DialContext,
 		dialTimeout:   kdcDialTimeout,
@@ -157,7 +157,7 @@ func (k *KerberosAuth) requestTicket(ctx context.Context, spn string) (*serviceT
 			return nil, err
 		}
 	}
-	cfg := kerberosConfig(k.realm, kdcs, true)
+	cfg := kerberosConfig(k.realm, kdcs)
 	exchange := &kdcExchange{
 		ctx:         ctx,
 		dialTimeout: k.dialTimeout,
@@ -248,14 +248,14 @@ func (t *serviceTicket) ccache() *credentials.CCache {
 // kerberosConfig builds the client configuration in code: no krb5.conf is
 // read. KDC traffic uses TCP only, so a firewall needs one rule (TCP 88), and
 // Active Directory replies carrying a PAC do not hit UDP size limits. kdcs
-// serve realm. lookupReferrals lets gokrb5 find the KDCs of another realm in
-// DNS when the realm refers a host in another domain of the forest there; that
-// lookup cannot be canceled, so only the resolver's own timeouts bound it.
-func kerberosConfig(realm string, kdcs []string, lookupReferrals bool) *config.Config {
+// serve realm, and no other realm has KDCs: a referral to a host's domain in
+// another realm fails instead of following it, because gokrb5 would look that
+// realm's KDCs up in DNS without the session's deadline.
+func kerberosConfig(realm string, kdcs []string) *config.Config {
 	cfg := config.New()
 	cfg.LibDefaults.DefaultRealm = realm
 	cfg.LibDefaults.UDPPreferenceLimit = 1
-	cfg.LibDefaults.DNSLookupKDC = lookupReferrals
+	cfg.LibDefaults.DNSLookupKDC = false
 	cfg.LibDefaults.DefaultTktEnctypes = kerberosEncTypeNames
 	cfg.LibDefaults.DefaultTGSEnctypes = kerberosEncTypeNames
 	cfg.LibDefaults.PermittedEnctypes = kerberosEncTypeNames

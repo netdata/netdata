@@ -104,7 +104,8 @@ modules:
           description: |
             - WinRM authenticates with NTLMv2 only. For a host or domain that refuses NTLM, use DCOM with `auth: kerberos`.
             - With NTLMv2, every collection logs in again; with Kerberos, the job logs in when it needs a new ticket, which is every collection while the login fails. With a wrong or expired password, each collection then adds one failed logon (and each `autodetection_retry` attempt while the job is starting), which can lock the account under an account lockout policy.
-            - A Kerberos job keeps using its ticket until the ticket expires (after 10 hours by default in Active Directory), the job restarts, or a collection fails after reaching the host. Disabling the account, changing its password or changing its group memberships takes effect on the host only then.
+            - A Kerberos job keeps using its ticket until the ticket expires (after 10 hours by default in Active Directory), the job restarts, or a collection reaches the host but cannot open its WMI session. Disabling the account, changing its password or changing its group memberships takes effect on the host only then.
+            - Kerberos needs an account of the host's own domain: the poller does not follow referrals to other domains of the forest.
             - A WinRM listener with `CbtHardeningLevel` set to `Strict` rejects the plugin, because it sends no TLS channel binding token.
             - Rates, such as traffic, packets and errors, appear from the second collection after a job starts, because a rate needs two readings.
             - When a host restarts, counters that Windows keeps in 32 bits, such as context switches, start again from zero. If such a counter was close to its 32-bit maximum before the restart, the Agent reads the drop as a counter wrap and its chart shows one spike.
@@ -125,7 +126,7 @@ modules:
           description: |
             The poller's own cost is small: a few short-lived connections per job per collection.
 
-            On each Windows host, every collection costs up to eighteen WMI queries, one more while it reads the model of a physical disk that appeared, run by the WMI provider host process (`WmiPrvSE.exe`), and three ICMP echo requests. DCOM opens two authenticated TCP connections per collection (the RPC endpoint mapper and the WMI service); WinRM opens one authenticated HTTPS connection. With Kerberos, each job also sends three requests to a domain controller whenever it needs a new ticket: about every ten hours with Active Directory's default ticket lifetime, and in every collection while collections that reach the host fail. Every five minutes the node labels add up to eight small queries. To reduce the load, raise `update_every` or switch off the metric groups you do not need under `collectors`.
+            On each Windows host, every collection costs up to eighteen WMI queries, one more while it reads the model of a physical disk that appeared, run by the WMI provider host process (`WmiPrvSE.exe`), and three ICMP echo requests. DCOM opens two authenticated TCP connections per collection (the RPC endpoint mapper and the WMI service); WinRM opens one authenticated HTTPS connection. With Kerberos, each job also sends three requests to a domain controller whenever it needs a new ticket: about every ten hours with Active Directory's default ticket lifetime, after a collection that reached the host could not open its WMI session, and in every collection while the login fails. Every five minutes the node labels add up to eight small queries. To reduce the load, raise `update_every` or switch off the metric groups you do not need under `collectors`.
     setup:
       prerequisites:
         list:
@@ -470,6 +471,10 @@ modules:
             when: '`auth: kerberos`'
             cause: The connection to the domain controller broke during its reply, or a service other than a domain controller answered on the port.
             fix: Check that `kdc`, or the domain's SRV records, name domain controllers and their Kerberos port, 88 by default.
+          - error: 'failed to open WMI session: Kerberos login failed: the KDC proposed key parameters the poller rejects (not AES, or excessive key derivation)'
+            when: '`auth: kerberos`'
+            cause: What answered as the domain controller asked the poller to derive the password key with a non-AES encryption type, with no encryption type, or with an excessive number of iterations. Active Directory does none of these when, as here, the poller asks for AES only.
+            fix: Check that `kdc`, or the domain's `_kerberos._tcp` SRV records, name your domain controllers and nothing else.
           - error: 'failed to open WMI session: Kerberos login failed: wrong password (KDC_ERR_PREAUTH_FAILED)'
             when: '`auth: kerberos`'
             cause: The domain controller rejected the password of the account in `username`.
@@ -508,8 +513,8 @@ modules:
             fix: Check the domain controller and the network path to it; the next collection requests the ticket again.
           - error: 'failed to open WMI session: Kerberos service ticket request failed: the KDC''s reply could not be verified, or its referral to another domain could not be followed'
             when: '`auth: kerberos`'
-            cause: The host is in another domain of the forest and the poller could not find or reach that domain's domain controllers, or a domain controller sent an invalid reply.
-            fix: Monitor the host with an account of its own domain, or make that domain's `_kerberos._tcp` SRV records resolvable on the poller and allow TCP 88 to its domain controllers.
+            cause: The host is in another domain of the forest than the account in `username`, and the poller does not follow referrals to other domains; or a domain controller sent an invalid reply.
+            fix: 'Set `username` to an account of the host''s own domain, or use `auth: ntlm`.'
           - error: 'failed to open WMI session: Kerberos service ticket request failed: no AES encryption type in common (KDC_ERR_ETYPE_NOSUPP)'
             when: '`auth: kerberos`'
             cause: The host's computer account does not allow AES for Kerberos, for example because its `msDS-SupportedEncryptionTypes` attribute lists only RC4. The poller uses AES only.

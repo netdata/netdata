@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -39,11 +40,13 @@ import (
 )
 
 const (
-	testRealm    = "EXAMPLE.TEST"
-	testAccount  = "reader"
-	testPassword = "synthetic-password"
-	testHost     = "server.example.test"
-	testSPN      = "host/" + testHost
+	testRealm = "EXAMPLE.TEST"
+	// testOtherRealm is another domain of the forest, for referrals.
+	testOtherRealm = "OTHER.EXAMPLE.TEST"
+	testAccount    = "reader"
+	testPassword   = "synthetic-password"
+	testHost       = "server.example.test"
+	testSPN        = "host/" + testHost
 	// kdcMarker stands for the free-form text and names a KDC error carries;
 	// it must never reach a diagnostic.
 	kdcMarker = "kdc-free-text-marker"
@@ -93,10 +96,19 @@ func TestKerberosReusesTheServiceTicketAcrossSessions(t *testing.T) {
 	assert.Nil(t, auth.ticket)
 
 	// No gokrb5 client outlived its request, such as a TGT renewal goroutine.
+	assert.False(t, clientGoroutines(t))
+}
+
+// clientGoroutines reports whether a goroutine of a gokrb5 client runs, such
+// as a TGT renewal goroutine.
+func clientGoroutines(t *testing.T) bool {
 	var goroutines bytes.Buffer
 	require.NoError(t, pprof.Lookup("goroutine").WriteTo(&goroutines, 1))
-	assert.NotContains(t, goroutines.String(), "gokrb5.fork/v9/client.")
+	return strings.Contains(goroutines.String(), "gokrb5.fork/v9/client.")
 }
+
+const keyParametersRejected = "Kerberos login failed: the KDC proposed key parameters the poller rejects " +
+	"(not AES, or excessive key derivation)"
 
 func TestKerberosFindsTheKDCsInDNS(t *testing.T) {
 	kdc := newTestKDC(t)
@@ -195,6 +207,46 @@ func TestKerberosDiagnostics(t *testing.T) {
 			prepare: func(kdc *testKDC, _ *KerberosAuth) { kdc.truncate = true },
 			want:    "Kerberos login failed: the KDC's reply was incomplete or too large",
 		},
+		"truncated reply length": {
+			prepare: func(kdc *testKDC, _ *KerberosAuth) { kdc.partialHeader = true },
+			want:    "Kerberos login failed: the KDC's reply was incomplete or too large",
+		},
+		"no encryption type to preauthenticate with": {
+			prepare: func(kdc *testKDC, _ *KerberosAuth) { kdc.keyParameters = []types.ETypeInfo2Entry{} },
+			want:    keyParametersRejected,
+		},
+		"RC4 preauthentication": {
+			prepare: func(kdc *testKDC, _ *KerberosAuth) {
+				kdc.keyParameters = []types.ETypeInfo2Entry{{
+					EType: etypeID.RC4_HMAC,
+				}}
+			},
+			want: keyParametersRejected,
+		},
+		"excessive key derivation for preauthentication": {
+			prepare: func(kdc *testKDC, _ *KerberosAuth) {
+				kdc.keyParameters = []types.ETypeInfo2Entry{{
+					EType:     etypeID.AES256_CTS_HMAC_SHA1_96,
+					S2KParams: []byte{0xff, 0xff, 0xff, 0xff},
+				}}
+			},
+			want: keyParametersRejected,
+		},
+		"excessive key derivation in the login reply": {
+			prepare: func(kdc *testKDC, _ *KerberosAuth) {
+				kdc.noPreauth = true
+				kdc.asRepKeyParameters = []types.ETypeInfo2Entry{{
+					EType:     etypeID.AES256_CTS_HMAC_SHA1_96,
+					S2KParams: []byte{0xff, 0xff, 0xff, 0xff},
+				}}
+			},
+			want: keyParametersRejected,
+		},
+		"referral to another domain": {
+			prepare: func(kdc *testKDC, _ *KerberosAuth) { kdc.referral = true },
+			want: "Kerberos service ticket request failed: the KDC's reply could not be verified, " +
+				"or its referral to another domain could not be followed",
+		},
 		"service ticket from an unreachable KDC": {
 			prepare: func(kdc *testKDC, _ *KerberosAuth) { kdc.closeAfterLogin = true },
 			want:    "Kerberos service ticket request failed: could not reach a KDC",
@@ -206,12 +258,17 @@ func TestKerberosDiagnostics(t *testing.T) {
 			auth := kdc.auth(testPassword)
 			tc.prepare(kdc, auth)
 
+			start := time.Now()
 			_, err := auth.bindSecurity(sessionContext(t, 3*time.Second), testHost)
 			require.Error(t, err)
 			assert.Equal(t, tc.want, SafeMessage(err))
 			assert.NotContains(t, err.Error(), kdcMarker)
 			assert.NotContains(t, err.Error(), testAccount)
 			assert.Nil(t, auth.ticket)
+			assert.Less(t, time.Since(start), 3*time.Second)
+			// A referral added a TGT session for the other realm; destroying the
+			// client stopped its renewal goroutine.
+			assert.Eventually(t, func() bool { return !clientGoroutines(t) }, time.Second, 10*time.Millisecond)
 		})
 	}
 }
@@ -420,16 +477,23 @@ type testKDC struct {
 	// noPreauth answers AS requests without preauthentication; silent leaves
 	// requests unanswered; declareLength sends a reply header declaring that
 	// length and nothing else; truncate sends half the reply; splitHeader sends
-	// the reply length one byte at a time; closeAfterLogin stops accepting
-	// connections once it issued a TGT.
-	asError         int32
-	tgsError        int32
-	noPreauth       bool
-	silent          bool
-	declareLength   uint32
-	truncate        bool
-	splitHeader     bool
-	closeAfterLogin bool
+	// the reply length one byte at a time; partialHeader sends two bytes of it
+	// and closes; closeAfterLogin stops accepting connections once it issued a
+	// TGT; keyParameters is the ETYPE-INFO2 list asking for preauthentication,
+	// asRepKeyParameters one added to the AS reply; referral answers a TGS
+	// request with a referral to another realm.
+	asError            int32
+	tgsError           int32
+	noPreauth          bool
+	silent             bool
+	declareLength      uint32
+	truncate           bool
+	splitHeader        bool
+	partialHeader      bool
+	closeAfterLogin    bool
+	keyParameters      []types.ETypeInfo2Entry
+	asRepKeyParameters []types.ETypeInfo2Entry
+	referral           bool
 
 	mu         sync.Mutex
 	n          kdcCounts
@@ -443,10 +507,15 @@ func newTestKDC(t *testing.T) *testKDC {
 		t:           t,
 		krbtgtKeys:  keytab.New(),
 		serviceKeys: keytab.New(),
+		keyParameters: []types.ETypeInfo2Entry{{
+			EType: etypeID.AES256_CTS_HMAC_SHA1_96,
+		}},
 	}
 	now := time.Now()
-	require.NoError(t, kdc.krbtgtKeys.AddEntry("krbtgt/"+testRealm, testRealm, "synthetic-krbtgt", now, 1,
-		etypeID.AES256_CTS_HMAC_SHA1_96))
+	for _, krbtgt := range []string{"krbtgt/" + testRealm, "krbtgt/" + testOtherRealm} {
+		require.NoError(t, kdc.krbtgtKeys.AddEntry(krbtgt, testRealm, "synthetic-krbtgt", now, 1,
+			etypeID.AES256_CTS_HMAC_SHA1_96))
+	}
 	require.NoError(t, kdc.serviceKeys.AddEntry(testSPN, testRealm, "synthetic-host-key", now, 1,
 		etypeID.AES256_CTS_HMAC_SHA1_96))
 
@@ -504,6 +573,11 @@ func (kdc *testKDC) serve(conn net.Conn) {
 	}
 	reply := kdc.reply(request)
 	length := uint32(len(reply))
+	if kdc.partialHeader {
+		binary.BigEndian.PutUint32(header[:], length)
+		_, _ = conn.Write(header[:2])
+		return
+	}
 	if kdc.declareLength != 0 {
 		length, reply = kdc.declareLength, nil
 	}
@@ -568,7 +642,11 @@ func (kdc *testKDC) reply(request []byte) []byte {
 	if kdc.tgsError != 0 {
 		return kdc.krbError(kdc.tgsError)
 	}
-	reply, _ := kdc.issue(tgs.ReqBody.CName, tgs.ReqBody.SName, tgs.ReqBody.Nonce, kdc.serviceKeys, tgtKey,
+	sname, keys := tgs.ReqBody.SName, kdc.serviceKeys
+	if kdc.referral {
+		sname, keys = types.NewPrincipalName(nametype.KRB_NT_SRV_INST, "krbtgt/"+testOtherRealm), kdc.krbtgtKeys
+	}
+	reply, _ := kdc.issue(tgs.ReqBody.CName, sname, tgs.ReqBody.Nonce, keys, tgtKey,
 		keyusage.TGS_REP_ENCPART_SESSION_KEY, msgtype.KRB_TGS_REP)
 	return reply
 }
@@ -621,6 +699,9 @@ func (kdc *testKDC) issue(
 		Ticket:  ticket,
 		EncPart: encrypted,
 	}
+	if msgType == msgtype.KRB_AS_REP && kdc.asRepKeyParameters != nil {
+		fields.PAData = []types.PAData{kdc.etypeInfo2(kdc.asRepKeyParameters)}
+	}
 	var reply []byte
 	if msgType == msgtype.KRB_AS_REP {
 		rep := messages.ASRep{
@@ -640,11 +721,8 @@ func (kdc *testKDC) issue(
 }
 
 // preauthenticate answers an AS request without a valid encrypted timestamp
-// as Active Directory does: KDC_ERR_PREAUTH_REQUIRED with the account's
-// encryption type, or KDC_ERR_PREAUTH_FAILED for a wrong key. The ETYPE-INFO2
-// entry leaves out the salt, so the client derives the default one from the
-// realm and the client name in the error, the salt this KDC derives the key
-// with; without a salt the standard library can encode it.
+// as Active Directory does: KDC_ERR_PREAUTH_REQUIRED with keyParameters, or
+// KDC_ERR_PREAUTH_FAILED for a wrong key.
 func (kdc *testKDC) preauthenticate(as messages.ASReq, userKey types.EncryptionKey) ([]byte, bool) {
 	for _, pa := range as.PAData {
 		if pa.PADataType != patype.PA_ENC_TIMESTAMP {
@@ -658,17 +736,7 @@ func (kdc *testKDC) preauthenticate(as messages.ASReq, userKey types.EncryptionK
 		}
 		return kdc.krbError(errorcode.KDC_ERR_PREAUTH_FAILED), false
 	}
-	info, err := asn1.Marshal([]types.ETypeInfo2Entry{{
-		EType: etypeID.AES256_CTS_HMAC_SHA1_96,
-	}})
-	if err != nil {
-		kdc.t.Error(err)
-		return nil, false
-	}
-	data, err := asn1.Marshal(types.PADataSequence{{
-		PADataType:  patype.PA_ETYPE_INFO2,
-		PADataValue: info,
-	}})
+	data, err := asn1.Marshal(types.PADataSequence{kdc.etypeInfo2(kdc.keyParameters)})
 	if err != nil {
 		kdc.t.Error(err)
 		return nil, false
@@ -683,6 +751,21 @@ func (kdc *testKDC) preauthenticate(as messages.ASReq, userKey types.EncryptionK
 		kdc.t.Error(err)
 	}
 	return b, false
+}
+
+// etypeInfo2 encodes a PA-ETYPE-INFO2 list. Its entries leave out the salt,
+// so the client derives the default one from the realm and the client name,
+// the salt this KDC derives the key with; without a salt the standard library
+// can encode the list.
+func (kdc *testKDC) etypeInfo2(entries []types.ETypeInfo2Entry) types.PAData {
+	info, err := asn1.Marshal(entries)
+	if err != nil {
+		kdc.t.Error(err)
+	}
+	return types.PAData{
+		PADataType:  patype.PA_ETYPE_INFO2,
+		PADataValue: info,
+	}
 }
 
 // krbError carries the marker where a KDC puts free-form text and names.
