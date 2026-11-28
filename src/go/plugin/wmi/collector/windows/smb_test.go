@@ -3,16 +3,12 @@
 package windows
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"testing"
-	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 )
 
 func TestReadSMBServer(t *testing.T) {
@@ -139,37 +135,22 @@ func TestCollector_SMBShareCountersFeedNativeDimensions(t *testing.T) {
 		}
 	}
 
-	synctest.Test(t, func(t *testing.T) {
-		c := configuredCollector()
-		c.Vnode = "fixture"
-		c.newSession = func(context.Context) (querySession, error) {
-			return &fakeSession{
-				results: timedQueryResults(),
-			}, nil
-		}
-		collect := startJob(t, c, vnodes.VirtualNode{
-			Name:     "fixture",
-			Hostname: "fixture",
-			GUID:     "245dea48-ae2a-4697-a22e-050e7e358afb",
-		})
-		output := collect(c.UpdateEvery)
-		samples := parseSamples(t, output)
+	charts, samples := collectFixture(t, timedQueryResults, 1)
 
-		got := make(map[string]map[nativeDimension]float64)
-		for id, chart := range parseCharts(t, output) {
-			if !strings.HasPrefix(chart.context, "smb.") {
-				continue
-			}
-			share := chart.labels["share"]
-			if got[share] == nil {
-				got[share] = make(map[nativeDimension]float64)
-			}
-			for dimension, value := range samples[id] {
-				got[share][nativeDimension{chart.context, dimension}] = value
-			}
+	got := make(map[string]map[nativeDimension]float64)
+	for id, chart := range charts {
+		if !strings.HasPrefix(chart.context, "smb.") {
+			continue
 		}
-		assert.Equal(t, want, got)
-	})
+		share := chart.labels["share"]
+		if got[share] == nil {
+			got[share] = make(map[nativeDimension]float64)
+		}
+		for dimension, value := range samples[id] {
+			got[share][nativeDimension{chart.context, dimension}] = value
+		}
+	}
+	assert.Equal(t, want, got)
 }
 
 // TestCollector_SMBServerCountersReachCharts checks that each Server counter
@@ -189,46 +170,31 @@ func TestCollector_SMBServerCountersReachCharts(t *testing.T) {
 		properties[fixtureNumber(t, value)] = property
 	}
 
-	synctest.Test(t, func(t *testing.T) {
-		c := configuredCollector()
-		c.Vnode = "fixture"
-		c.newSession = func(context.Context) (querySession, error) {
-			return &fakeSession{
-				results: timedQueryResults(),
-			}, nil
-		}
-		collect := startJob(t, c, vnodes.VirtualNode{
-			Name:     "fixture",
-			Hostname: "fixture",
-			GUID:     "245dea48-ae2a-4697-a22e-050e7e358afb",
-		})
-		output := collect(c.UpdateEvery)
-		samples := parseSamples(t, output)
+	charts, samples := collectFixture(t, timedQueryResults, 1)
 
-		reached := make(map[string][]string)
-		for id, chart := range parseCharts(t, output) {
-			if !strings.HasPrefix(chart.context, "wmi.smb_server_") {
-				continue
-			}
-			for _, dimension := range chart.dimensions {
-				where := chart.context + " " + dimension.name
-				value, ok := samples[id][dimension.name]
-				require.True(t, ok, "%s has no value", where)
-				property, ok := properties[value]
-				require.True(t, ok, "%s shows %v, no Server counter's value", where, value)
-				reached[property] = append(reached[property], where)
+	reached := make(map[string][]string)
+	for id, chart := range charts {
+		if !strings.HasPrefix(chart.context, "wmi.smb_server_") {
+			continue
+		}
+		for _, dimension := range chart.dimensions {
+			where := chart.context + " " + dimension.name
+			value, ok := samples[id][dimension.name]
+			require.True(t, ok, "%s has no value", where)
+			property, ok := properties[value]
+			require.True(t, ok, "%s shows %v, no Server counter's value", where, value)
+			reached[property] = append(reached[property], where)
 
-				algorithm := "incremental"
-				if pointValues[property] {
-					algorithm = "absolute"
-				}
-				assert.Equal(t, algorithm, dimension.algorithm, where)
-				assert.Equal(t, 1, max(dimension.multiplier, -dimension.multiplier), where)
-				assert.Equal(t, 1, dimension.divisor, where)
+			algorithm := "incremental"
+			if pointValues[property] {
+				algorithm = "absolute"
 			}
+			assert.Equal(t, algorithm, dimension.algorithm, where)
+			assert.Equal(t, 1, max(dimension.multiplier, -dimension.multiplier), where)
+			assert.Equal(t, 1, dimension.divisor, where)
 		}
-		for property := range row {
-			assert.Len(t, reached[property], 1, "%s reaches %v", property, reached[property])
-		}
-	})
+	}
+	for property := range row {
+		assert.Len(t, reached[property], 1, "%s reaches %v", property, reached[property])
+	}
 }

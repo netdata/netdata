@@ -7,13 +7,11 @@ import (
 	"errors"
 	"slices"
 	"testing"
-	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -82,47 +80,31 @@ func TestCollector_NetworkAdapterQuery(t *testing.T) {
 // TestCollector_InterfaceCountersFeedNativeDimensions checks that each WMI
 // counter reaches the native chart dimension that reads it.
 func TestCollector_InterfaceCountersFeedNativeDimensions(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		c := configuredCollector()
-		c.Vnode = "fixture"
-		c.newSession = func(context.Context) (querySession, error) {
-			return &fakeSession{
-				results: timedQueryResults(),
-			}, nil
-		}
-		collect := startJob(t, c, vnodes.VirtualNode{
-			Name:     "fixture",
-			Hostname: "fixture",
-			GUID:     "245dea48-ae2a-4697-a22e-050e7e358afb",
-		})
-		output := collect(c.UpdateEvery)
-		charts := parseCharts(t, output)
-		samples := parseSamples(t, output)
+	charts, samples := collectFixture(t, timedQueryResults, 1)
 
-		want := make(map[string]map[nativeDimension]float64)
-		got := make(map[string]map[nativeDimension]float64)
-		for device, base := range map[string]uint64{"Uplink": 1000, "Team Member": 2000} {
-			want[device] = make(map[nativeDimension]float64)
-			row := nativeInterfaceRow(device, base)
-			for property, value := range row {
-				if property != "Name" {
-					want[device][nativeInterfaceCounters[property]] = float64(value.(uint64))
-				}
-			}
-			// The native agent sets net.net's nic_speed_max to the speed in kilobits/s.
-			want[device][nativeDimension{"net.net", "$nic_speed_max"}] = float64(
-				row["CurrentBandwidth"].(uint64),
-			) / 1000
-			got[device] = make(map[nativeDimension]float64)
-			for id, chart := range charts {
-				if chart.labels["device"] != device {
-					continue
-				}
-				for dimension, value := range samples[id] {
-					got[device][nativeDimension{chart.context, dimension}] = value
-				}
+	want := make(map[string]map[nativeDimension]float64)
+	got := make(map[string]map[nativeDimension]float64)
+	for device, base := range map[string]uint64{"Uplink": 1000, "Team Member": 2000} {
+		want[device] = make(map[nativeDimension]float64)
+		row := nativeInterfaceRow(device, base)
+		for property, value := range row {
+			if property != "Name" {
+				want[device][nativeInterfaceCounters[property]] = float64(value.(uint64))
 			}
 		}
-		assert.Equal(t, want, got)
-	})
+		// The native agent sets net.net's nic_speed_max to the speed in kilobits/s.
+		want[device][nativeDimension{"net.net", "$nic_speed_max"}] = float64(
+			row["CurrentBandwidth"].(uint64),
+		) / 1000
+		got[device] = make(map[nativeDimension]float64)
+		for id, chart := range charts {
+			if chart.labels["device"] != device {
+				continue
+			}
+			for dimension, value := range samples[id] {
+				got[device][nativeDimension{chart.context, dimension}] = value
+			}
+		}
+	}
+	assert.Equal(t, want, got)
 }

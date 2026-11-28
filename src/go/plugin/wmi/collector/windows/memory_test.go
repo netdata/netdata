@@ -3,18 +3,14 @@
 package windows
 
 import (
-	"context"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 )
 
 func validSample(v uint64) sample {
@@ -343,35 +339,20 @@ func TestCollector_MemoryCountersFeedNativeDimensions(t *testing.T) {
 		}
 	}
 
-	synctest.Test(t, func(t *testing.T) {
-		c := configuredCollector()
-		c.Vnode = "fixture"
-		c.newSession = func(context.Context) (querySession, error) {
-			return &fakeSession{
-				results: timedQueryResults(),
-			}, nil
-		}
-		collect := startJob(t, c, vnodes.VirtualNode{
-			Name:     "fixture",
-			Hostname: "fixture",
-			GUID:     "245dea48-ae2a-4697-a22e-050e7e358afb",
-		})
-		output := collect(c.UpdateEvery)
-		samples := parseSamples(t, output)
+	charts, samples := collectFixture(t, timedQueryResults, 1)
 
-		got := make(map[string]map[nativeDimension]float64)
-		for id, chart := range parseCharts(t, output) {
-			if !strings.HasPrefix(chart.context, "mem.") {
-				continue
-			}
-			instance := chart.labels["pagefile"] + chart.labels["node"]
-			if got[instance] == nil {
-				got[instance] = make(map[nativeDimension]float64)
-			}
-			for dimension, value := range samples[id] {
-				got[instance][nativeDimension{chart.context, dimension}] = value
-			}
+	got := make(map[string]map[nativeDimension]float64)
+	for id, chart := range charts {
+		if !strings.HasPrefix(chart.context, "mem.") {
+			continue
 		}
-		assert.Equal(t, want, got)
-	})
+		instance := chart.labels["pagefile"] + chart.labels["node"]
+		if got[instance] == nil {
+			got[instance] = make(map[nativeDimension]float64)
+		}
+		for dimension, value := range samples[id] {
+			got[instance][nativeDimension{chart.context, dimension}] = value
+		}
+	}
+	assert.Equal(t, want, got)
 }
