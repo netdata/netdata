@@ -145,68 +145,6 @@ func withTerminalServicesCounters(metrics map[string]metrix.SampleValue) map[str
 	return metrics
 }
 
-// withMemoryCounters adds the metrics of memoryCountersRow and of the paging
-// files and NUMA nodes of validQueryResults to a collection's metrics.
-func withMemoryCounters(metrics map[string]metrix.SampleValue) map[string]metrix.SampleValue {
-	for metric, value := range map[string]metrix.SampleValue{
-		"memory_page_faults_minor":                    573162306,
-		"memory_page_faults_major":                    2304136,
-		"memory_available_bytes":                      10437402624,
-		"memory_page_reads":                           291996,
-		"memory_page_writes":                          5,
-		"memory_pages_input":                          2304130,
-		"memory_pages_output":                         6,
-		"memory_committed_bytes":                      2267668480,
-		"memory_commit_limit_bytes":                   14808518656,
-		"memory_system_cache_bytes":                   85794816,
-		"memory_system_cache_peak_bytes":              235356160,
-		"memory_system_cache_resident_bytes":          81920,
-		"memory_free_and_zero_page_list_bytes":        4500127744,
-		"memory_modified_page_list_bytes":             191234048,
-		"memory_standby_cache_core_bytes":             4096,
-		"memory_standby_cache_normal_priority_bytes":  2746179584,
-		"memory_standby_cache_reserve_bytes":          3191095296,
-		"memory_pool_paged_bytes":                     346816512,
-		"memory_pool_nonpaged_bytes":                  87597056,
-		"memory_pool_paged_resident_bytes":            335323136,
-		"memory_pool_paged_allocations":               423244,
-		"memory_pool_nonpaged_allocations":            221739,
-		"memory_free_system_page_table_entries":       12302931,
-		"memory_system_code_resident_bytes":           8192,
-		"memory_system_code_total_bytes":              12288,
-		"memory_system_driver_resident_bytes":         29765632,
-		"memory_system_driver_total_bytes":            16011264,
-		"memory_cache_faults":                         49373616,
-		"memory_demand_zero_faults":                   199225414,
-		"memory_transition_faults":                    348256032,
-		"memory_write_copy_faults":                    2372610,
-		"memory_transition_pages_repurposed":          3,
-		`numa_node_free_and_zero_mebibytes{node="0"}`: 4304,
-		`numa_node_standby_mebibytes{node="0"}`:       5662,
-		`numa_node_free_and_zero_mebibytes{node="1"}`: 1157,
-		`numa_node_standby_mebibytes{node="1"}`:       6598,
-		// 88040 of 475136 and 1024 of 262144 pages of 4 KiB in use.
-		`pagefile_used_bytes{pagefile="C:\\pagefile.sys"}`: 360611840,
-		`pagefile_free_bytes{pagefile="C:\\pagefile.sys"}`: 1585545216,
-		`pagefile_used_bytes{pagefile="D:\\pagefile.sys"}`: 4194304,
-		`pagefile_free_bytes{pagefile="D:\\pagefile.sys"}`: 1069547520,
-	} {
-		metrics[metric] = value
-	}
-	return metrics
-}
-
-// withAnsweredPing adds the metrics of answeredPing to a collection's metrics.
-func withAnsweredPing(metrics map[string]metrix.SampleValue) map[string]metrix.SampleValue {
-	const host = `{host="windows.example.com"}`
-	metrics["ping_packet_loss"+host] = 0
-	metrics["ping_rtt_min"+host] = 1200
-	metrics["ping_rtt_max"+host] = 2500
-	metrics["ping_rtt_avg"+host] = 1800
-	metrics["ping_rtt_std_dev"+host] = 500
-	return metrics
-}
-
 func TestCollector_Collect(t *testing.T) {
 	c := configuredCollector()
 	sessions := []*fakeSession{
