@@ -27,7 +27,7 @@ type hostMetrics struct {
 	packetsRecv metrix.SnapshotGaugeVec
 	packetsSent metrix.SnapshotGaugeVec
 
-	// rtt counts echo replies by round-trip time (milliseconds) since the job started.
+	// rtt is a cumulative count of echo replies by round-trip time in milliseconds.
 	rtt metrix.StatefulHistogramVec
 }
 
