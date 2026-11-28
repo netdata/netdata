@@ -3,7 +3,6 @@
 package windows
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -90,20 +89,12 @@ func TestReadSMBShares(t *testing.T) {
 
 // smbServerValues places samples, by property, where readSMBServer stores them.
 func smbServerValues(values map[string]sample) [len(smbServerCounters)]sample {
-	var samples [len(smbServerCounters)]sample
-	for property, value := range values {
-		samples[slices.IndexFunc(smbServerCounters[:], func(c rawCounter) bool { return c.property == property })] = value
-	}
-	return samples
+	return [len(smbServerCounters)]sample(counterValues(smbServerCounters[:], values))
 }
 
 // smbShareValues places samples, by property, where readSMBShares stores them.
 func smbShareValues(values map[string]sample) [len(smbShareCounters)]sample {
-	var samples [len(smbShareCounters)]sample
-	for property, value := range values {
-		samples[slices.IndexFunc(smbShareCounters[:], func(c rawCounter) bool { return c.property == property })] = value
-	}
-	return samples
+	return [len(smbShareCounters)]sample(counterValues(smbShareCounters[:], values))
 }
 
 // TestCollector_SMBShareCountersFeedNativeDimensions checks that each SMB

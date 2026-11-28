@@ -882,6 +882,16 @@ func publishedCharts(t *testing.T) []wireChart {
 	return charts
 }
 
+// counterValues places samples, by WMI property, where the counter set's
+// reader stores them.
+func counterValues(counters []rawCounter, values map[string]sample) []sample {
+	samples := make([]sample, len(counters))
+	for property, value := range values {
+		samples[slices.IndexFunc(counters, func(c rawCounter) bool { return c.property == property })] = value
+	}
+	return samples
+}
+
 // fixtureNumber reads a fixture's counter value as DCOM (unsigned integers) or
 // WinRM (decimal text) returns it.
 func fixtureNumber(t *testing.T, value any) float64 {

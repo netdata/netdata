@@ -3,7 +3,6 @@
 package windows
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -110,10 +109,5 @@ func TestCollector_TimeServiceCountersReachCharts(t *testing.T) {
 // timeServiceValues places samples, by property, where readTimeService stores
 // them.
 func timeServiceValues(values map[string]sample) [len(timeServiceCounters)]sample {
-	var samples [len(timeServiceCounters)]sample
-	for property, value := range values {
-		index := slices.IndexFunc(timeServiceCounters[:], func(c rawCounter) bool { return c.property == property })
-		samples[index] = value
-	}
-	return samples
+	return [len(timeServiceCounters)]sample(counterValues(timeServiceCounters[:], values))
 }
