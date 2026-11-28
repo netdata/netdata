@@ -125,7 +125,7 @@ modules:
             - `system_reboot_detection` sees a reboot only when a collection succeeds within the host's first 10 minutes of uptime. After a long outage, the longer wait between attempts can miss that window; the `wmi_host_last_collected_secs` alert reports the outage instead.
             - A collection must finish within `timeout` (15 seconds by default); a collection that does not is discarded and leaves a gap in every chart of the host.
             - The clock offset is measured against the poller's clock, so it includes the poller's own error with the opposite sign: a poller whose clock is 2 seconds behind shows every host 2 seconds ahead. Keep the poller's clock synchronized. When every host of one poller shows a similar offset, check the poller's clock first.
-            - Time synchronization needs Windows Server 2016 or later, which added the Windows Time service's counters. On an older host its query fails in every collection, and the job logs a warning once a minute. The charts show the Windows Time service's own synchronization, not that of another NTP client installed on the host.
+            - Time synchronization needs Windows Server 2016 or later, which added the Windows Time service's counters. On an older host its query fails in every collection, and the job logs a warning once an hour. The charts show the Windows Time service's own synchronization, not that of another NTP client installed on the host.
         performance_impact:
           description: |
             The poller's own cost is small: a few short-lived connections per job per collection.
@@ -550,7 +550,7 @@ modules:
           - error: 'time service WMI query failed: read WMI query results: StatusInvalidClass (0x80041010)'
             when: '`transport: dcom`; with `transport: winrm` the message ends in `WinRM returned a WS-Management fault`'
             cause: The host has no Windows Time service counters, because it runs a Windows version older than Windows Server 2016. The other metric groups keep collecting.
-            fix: Nothing to change for the other charts; the job repeats this warning once a minute. Time synchronization charts need Windows Server 2016 or later on the host.
+            fix: Nothing to change for the other charts; the job repeats this warning once an hour. Time synchronization charts need Windows Server 2016 or later on the host.
           - error: '`group` WMI query failed: WinRM returned a WS-Management fault'
             when: '`transport: winrm`'
             cause: The listener accepted the login but refused the query, most often because the account lacks permissions on the `root\cimv2` WMI namespace.

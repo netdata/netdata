@@ -183,7 +183,7 @@ func (c *Collector) poll(parent context.Context, inventoryDue bool) (observation
 	}
 	for i, err := range failures {
 		if err != nil {
-			c.Limit("wmi:"+groups[i].name, 1, time.Minute).Warning(err)
+			c.Limit("wmi:"+groups[i].name, 1, time.Hour).Warning(err)
 		}
 	}
 	// Check's poll primes the CPU sample, so the first collection already has

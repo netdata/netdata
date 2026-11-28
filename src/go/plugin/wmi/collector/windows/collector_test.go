@@ -3,8 +3,10 @@
 package windows
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/netdata/netdata/go/plugins/plugin/wmi/collector/windows/internal/wmiquery"
@@ -666,4 +669,45 @@ func TestCollector_DCOMAuthenticator(t *testing.T) {
 	require.NoError(t, krb.Init(t.Context()))
 	assert.IsType(t, &wmiquery.KerberosAuth{}, krb.dcomAuth)
 	krb.Cleanup(t.Context())
+}
+
+// TestCollector_FailedGroupWarnsOnceAnHour checks that a group the host keeps
+// failing is still queried in every collection, while its warning repeats at
+// most once an hour.
+func TestCollector_FailedGroupWarnsOnceAnHour(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		c := configuredCollector()
+		c.Logger = logger.NewWithWriter(&logs)
+		results := validQueryResults()
+		results[queryTimeService] = queryResult{
+			err: errors.New("fixture failure"),
+		}
+		session := &fakeSession{
+			results: results,
+		}
+		c.newSession = func(context.Context) (querySession, error) { return session, nil }
+		require.NoError(t, c.Init(t.Context()))
+		require.NoError(t, c.Check(t.Context()))
+
+		warnings := func() int { return strings.Count(logs.String(), "time service WMI query failed") }
+		// The startup check and a collection every 30 seconds for 59 minutes.
+		for range 118 {
+			time.Sleep(30 * time.Second)
+			_, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+		}
+		assert.Equal(t, 1, warnings())
+		time.Sleep(2 * time.Minute)
+		_, err := collecttest.CollectScalarSeries(c)
+		require.NoError(t, err)
+		assert.Equal(t, 2, warnings())
+		var timeServiceQueries int
+		for _, query := range session.queries {
+			if query == queryTimeService {
+				timeServiceQueries++
+			}
+		}
+		assert.Equal(t, 1+118+1, timeServiceQueries)
+	})
 }
