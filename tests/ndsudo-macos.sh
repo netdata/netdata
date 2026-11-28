@@ -142,7 +142,7 @@ run_expect 2 "${ndsudo_cmd[@]}" --test smartctl-json-device-info \
 
 run_expect 5 "${ndsudo_cmd[@]}" --test smartctl-json-device-info \
     --deviceType nvme --powerMode standby
-# A value starting with '-' would be parsed by smartctl as an option.
+# Values starting with '-' are rejected, so that smartctl cannot parse them as options.
 run_expect 5 "${ndsudo_cmd[@]}" --test smartctl-json-device-info \
     --deviceName --version --deviceType nvme --powerMode standby
 run_expect 5 "${ndsudo_cmd[@]}" --test smartctl-json-device-info \

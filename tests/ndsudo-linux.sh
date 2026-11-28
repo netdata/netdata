@@ -28,7 +28,7 @@ while [[ $# -gt 0 && "$1" == --* ]]; do
     esac
     shift
 done
-if [[ $# -ne 1 ]]; then
+if [[ $# -ne 1 || -z "$1" ]]; then
     echo "${usage}" >&2
     exit 1
 fi
@@ -122,6 +122,13 @@ expect_args() {
     ok
 
     if [[ "${exec_cases}" -eq 1 ]]; then
+        # check the executable ndsudo itself selected (it searches as root), never run a real tool
+        local exe
+        exe=$(printf '%s\n' "${output}" | sed -n "/^Command to run:/{n;s/^'\\([^']*\\)'.*/\\1/p;}")
+        if ! grep -qF "${stub_marker}" "${exe}" 2>/dev/null; then
+            fail "--exec: ndsudo selected '${exe}', which is not a stub; not running it"
+            return
+        fi
         set +e
         output=$("${ndsudo}" "$@" 2>&1)
         rc=$?
