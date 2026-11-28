@@ -202,17 +202,25 @@ const cimInvalidClass = "5"
 
 // invalidClassFault reports a fault whose WMI error detail names a missing
 // class. A WQL enumeration of an unknown class fails with the same fault code
-// and subcode as any other rejected filter; only the detail's CIM status tells
-// them apart.
+// and subcode as any other rejected filter; only the CIM status of the detail's
+// MSFT_WmiError, wherever it sits in the detail, tells them apart.
 func invalidClassFault(fault *wsman.Fault) bool {
-	var detail struct {
-		XMLName       xml.Name
-		CIMStatusCode string `xml:"CIMStatusCode"`
+	decoder := xml.NewDecoder(strings.NewReader(fault.Detail))
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok || start.Name.Local != "MSFT_WmiError" {
+			continue
+		}
+		var wmiError struct {
+			CIMStatusCode string `xml:"CIMStatusCode"`
+		}
+		return decoder.DecodeElement(&wmiError, &start) == nil &&
+			strings.TrimSpace(wmiError.CIMStatusCode) == cimInvalidClass
 	}
-	if xml.Unmarshal([]byte(fault.Detail), &detail) != nil {
-		return false
-	}
-	return detail.XMLName.Local == "MSFT_WmiError" && strings.TrimSpace(detail.CIMStatusCode) == cimInvalidClass
 }
 
 // winRMRow converts WS-Management text values to the value shapes DCOM returns

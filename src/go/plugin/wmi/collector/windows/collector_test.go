@@ -712,11 +712,11 @@ func TestCollector_FailedGroupWarnsOnceAnHour(t *testing.T) {
 	})
 }
 
-// missingClass is the error the query transports report for a class the host
+// missingClassFailure is the error the query transports report for a class the host
 // does not have.
-type missingClass struct{ error }
+type missingClassFailure struct{ error }
 
-func (missingClass) MissingClass() bool { return true }
+func (missingClassFailure) MissingClass() bool { return true }
 
 // TestCollector_PausesMissingClass checks that a metric group whose WMI class
 // the host does not have is queried once an hour and logged once per check,
@@ -728,7 +728,7 @@ func TestCollector_PausesMissingClass(t *testing.T) {
 		c.Logger = logger.NewWithWriter(&logs)
 		results := validQueryResults()
 		results[queryTimeService] = queryResult{
-			err: missingClass{errors.New("fixture missing class")},
+			err: missingClassFailure{errors.New("fixture missing class")},
 		}
 		session := &fakeSession{
 			results: results,
@@ -783,7 +783,7 @@ func TestCollector_NoPauseWithoutSuccess(t *testing.T) {
 	}
 	results[querySystemUUID] = systemUUIDResult()
 	results[queryTimeService] = queryResult{
-		err: missingClass{errors.New("fixture missing class")},
+		err: missingClassFailure{errors.New("fixture missing class")},
 	}
 	session := &fakeSession{
 		results: results,
@@ -796,4 +796,37 @@ func TestCollector_NoPauseWithoutSuccess(t *testing.T) {
 		require.ErrorContains(t, c.Check(t.Context()), "no WMI query group succeeded")
 	}
 	assert.Equal(t, 2, strings.Count(strings.Join(session.queries, "\n"), queryTimeService))
+}
+
+// TestCollector_PausedGroupFailingOtherwise checks that a paused group whose
+// re-check fails for another reason is queried in every collection again, its
+// warning limited as for any other failure.
+func TestCollector_PausedGroupFailingOtherwise(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		c := configuredCollector()
+		c.Logger = logger.NewWithWriter(&logs)
+		results := validQueryResults()
+		results[queryTimeService] = queryResult{
+			err: missingClassFailure{errors.New("fixture missing class")},
+		}
+		session := &fakeSession{
+			results: results,
+		}
+		c.newSession = func(context.Context) (querySession, error) { return session, nil }
+		require.NoError(t, c.Init(t.Context()))
+		require.NoError(t, c.Check(t.Context()))
+
+		results[queryTimeService] = queryResult{
+			err: errors.New("fixture failure"),
+		}
+		time.Sleep(missingClassPause)
+		for range 3 {
+			_, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			time.Sleep(30 * time.Second)
+		}
+		assert.Equal(t, 1+3, strings.Count(strings.Join(session.queries, "\n"), queryTimeService))
+		assert.Equal(t, 2, strings.Count(logs.String(), "time service WMI query failed"))
+	})
 }

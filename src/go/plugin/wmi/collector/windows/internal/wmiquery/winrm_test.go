@@ -261,6 +261,16 @@ func TestWinRMMissingClass(t *testing.T) {
 		"invalid query": {
 			detail: fmt.Sprintf(wmiError, 4),
 		},
+		"missing class inside a WS-Management fault": {
+			detail: `<f:WSManFault xmlns:f="http://schemas.microsoft.com/wbem/wsman/1/wsmanfault" Code="2150858778">` +
+				`<f:Message>` + fmt.Sprintf(wmiError, 5) + `</f:Message></f:WSManFault>`,
+			wantMissing: true,
+		},
+		"missing class after a WS-Management fault": {
+			detail: `<f:WSManFault xmlns:f="http://schemas.microsoft.com/wbem/wsman/1/wsmanfault" Code="2150858778">` +
+				`<f:Message>fixture message</f:Message></f:WSManFault>` + fmt.Sprintf(wmiError, 5),
+			wantMissing: true,
+		},
 		"WS-Management fault without a WMI error": {
 			detail: `<f:WSManFault xmlns:f="http://schemas.microsoft.com/wbem/wsman/1/wsmanfault" Code="2150858778">` +
 				`<f:Message>fixture message</f:Message></f:WSManFault>`,
