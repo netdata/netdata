@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+#
+# Linux checks for ndsudo template binding.
+#
+# usage: tests/ndsudo-linux.sh [--install-stubs] [--exec] /path/to/ndsudo
+#
+# Every case runs `ndsudo --test`, which prints the argv it would execute without running it, so no
+# privileges are needed. `--test` still resolves the executable in ndsudo's fixed PATH, so every listed
+# tool must be installed. In a disposable environment, `--install-stubs` (root) writes argv-printing
+# stubs to /usr/local/bin for the tools that are missing. `--exec` additionally runs the accepted cases
+# for real (requires root or a setuid-root ndsudo, and the stubs) and compares the argv the stub received.
+
+set -euo pipefail
+
+RED=$'\033[0;31m'
+GREEN=$'\033[0;32m'
+YELLOW=$'\033[1;33m'
+NC=$'\033[0m'
+
+install_stubs=0
+exec_cases=0
+while [[ $# -gt 1 ]]; do
+    case "$1" in
+        --install-stubs) install_stubs=1 ;;
+        --exec) exec_cases=1 ;;
+        *) echo "unknown option: $1" >&2; exit 1 ;;
+    esac
+    shift
+done
+ndsudo="${1:?usage: $0 [--install-stubs] [--exec] /path/to/ndsudo}"
+
+tools=(arcconf chronyc dmsetup ethtool exim fail2ban-client intel_gpu_top lvs megacli nsd-control nvme smartctl
+       smbstatus ssacli storcli varnishadm varnishstat)
+ndsudo_path=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin
+
+if [[ "${install_stubs}" -eq 1 ]]; then
+    for t in "${tools[@]}"; do
+        PATH="${ndsudo_path}" command -v "${t}" >/dev/null 2>&1 && continue
+        printf '#!/bin/sh\nfor a in "$@"; do printf "[%%s]" "$a"; done\necho\n' > "/usr/local/bin/${t}"
+        chmod 0755 "/usr/local/bin/${t}"
+    done
+fi
+
+for t in "${tools[@]}"; do
+    if ! PATH="${ndsudo_path}" command -v "${t}" >/dev/null 2>&1; then
+        echo "${RED}[ERROR]${NC} '${t}' is not installed; use --install-stubs in a disposable environment" >&2
+        exit 1
+    fi
+done
+
+failures=0
+passed=0
+
+fail() {
+    echo "${RED}[FAIL]${NC} $*" >&2
+    failures=$((failures + 1))
+}
+
+ok() {
+    passed=$((passed + 1))
+}
+
+show() {
+    printf '%s> %s' "${YELLOW}" "${NC}" >&2
+    printf '%q ' "$@" >&2
+    printf '\n' >&2
+}
+
+# The arguments ndsudo would pass after the executable path, one per line, from `--test` output.
+rendered_args() {
+    local line
+    line=$(printf '%s\n' "$1" | sed -n '/^Command to run:/{n;p;}')
+    # drop the executable path (first quoted token), then print one argument per line
+    line="${line#\'*\' }"
+    eval "set -- ${line}"
+    local a
+    for a in "$@"; do
+        printf '[%s]' "${a}"
+    done
+    printf '\n'
+}
+
+# expect_args "<[arg1][arg2]...>" command --var value ...
+expect_args() {
+    local expected="$1" output rc got
+    shift
+    show "$@"
+    set +e
+    output=$("${ndsudo}" --test "$@" 2>&1)
+    rc=$?
+    set -e
+    if [[ "${rc}" -ne 0 ]]; then
+        fail "expected exit 0, got ${rc}: $(printf '%s' "${output}" | head -n 2)"
+        return
+    fi
+    got=$(rendered_args "${output}")
+    if [[ "${got}" != "${expected}" ]]; then
+        fail "argv mismatch: expected ${expected} got ${got}"
+        return
+    fi
+    ok
+
+    if [[ "${exec_cases}" -eq 1 ]]; then
+        set +e
+        output=$("${ndsudo}" "$@" 2>&1)
+        rc=$?
+        set -e
+        if [[ "${rc}" -ne 0 || "${output}" != "${expected}" ]]; then
+            fail "exec mismatch (exit ${rc}): expected ${expected} got ${output}"
+            return
+        fi
+        ok
+    fi
+}
+
+# expect_exit <code> command --var value ...
+expect_exit() {
+    local expected="$1" output rc
+    shift
+    show "$@"
+    set +e
+    output=$("${ndsudo}" --test "$@" 2>&1)
+    rc=$?
+    set -e
+    if [[ "${rc}" -ne "${expected}" ]]; then
+        fail "expected exit ${expected}, got ${rc}: $(printf '%s' "${output}" | head -n 3 | tr '\n' ' ')"
+        return
+    fi
+    if [[ "${output}" == *"Command to run"* ]]; then
+        fail "rejected command was rendered: ${output}"
+        return
+    fi
+    ok
+}
+
+# --- commands without variables -------------------------------------------------------------------
+expect_args '[serverstats]' chronyc-serverstats
+expect_args '[backend.list]' varnishadm-backend-list
+expect_args '[-P]' smbstatus-profile
+expect_args '[-bpc]' exim-bpc
+expect_args '[stats_noreset]' nsd-control-stats
+expect_args '[status][--target][cache][--noflush]' dmsetup-status-cache
+expect_args '[ctrl][all][show][config][detail]' ssacli-controllers-info
+expect_args '[--json][--scan]' smartctl-json-scan
+expect_args '[--json][--scan-open]' smartctl-json-scan-open
+expect_args '[status]' fail2ban-client-status
+expect_args '[-s][/host/var/run/fail2ban/fail2ban.sock][status]' fail2ban-client-status-socket
+expect_args '[/cALL][show][all][J][nolog]' storcli-controllers-info
+expect_args '[/cALL/eALL/sALL][show][all][J][nolog]' storcli-drives-info
+expect_args '[-L]' igt-list-gpus
+expect_args '[list][--output-format=json]' nvme-list
+expect_args '[-LDPDInfo][-aAll][-NoLog]' megacli-disk-info
+expect_args '[-AdpBbuCmd][-aAll][-NoLog]' megacli-battery-info
+expect_args '[GETCONFIG][1][LD]' arcconf-ld-info
+expect_args '[GETCONFIG][1][PD]' arcconf-pd-info
+
+# --- values the in-tree callers send --------------------------------------------------------------
+expect_args '[-m][eth0]' ethtool-module-info --devname eth0
+expect_args '[-1][-t][off][-n][]' varnishstat-stats --instanceName ''
+expect_args '[-1][-t][off][-n][/var/lib/varnish/node1]' varnishstat-stats --instanceName /var/lib/varnish/node1
+expect_args '[--json][--all][/dev/sda][--device][sat][--nocheck][standby]' \
+    smartctl-json-device-info --deviceName /dev/sda --deviceType sat --powerMode standby
+expect_args '[--json][--all][/dev/bus/0][--device][megaraid,0][--nocheck][never]' \
+    smartctl-json-device-info --deviceName /dev/bus/0 --deviceType megaraid,0 --powerMode never
+expect_args '[--json][--all][/dev/nvme0][--device][nvme][--nocheck][idle]' \
+    smartctl-json-device-info --deviceName /dev/nvme0 --deviceType nvme --powerMode idle
+expect_args '[--json][--all][/dev/sdb][--device][auto][--nocheck][sleep]' \
+    smartctl-json-device-info --deviceName /dev/sdb --deviceType auto --powerMode sleep
+expect_args '[status][sshd]' fail2ban-client-status-jail --jail sshd
+expect_args '[-s][/host/var/run/fail2ban/fail2ban.sock][status][nginx-http-auth]' \
+    fail2ban-client-status-jail-socket --jail nginx-http-auth
+expect_args '[--reportformat][json][--units][b][--nosuffix][-o][vg_name,lv_name,lv_size,data_percent,metadata_percent,lv_attr]' \
+    lvs-report-json --options vg_name,lv_name,lv_size,data_percent,metadata_percent,lv_attr
+expect_args '[-J][-s][1000]' igt-json --interval 1000
+expect_args '[-d][pci:vendor=8086,card=0][-J][-s][1000]' igt-device-json --device pci:vendor=8086,card=0 --interval 1000
+expect_args '[-d][drm:/dev/dri/card0][-J][-s][500]' igt-device-json --device drm:/dev/dri/card0 --interval 500
+expect_args '[smart-log][/dev/nvme0][--output-format=json]' nvme-smart-log --device /dev/nvme0
+
+# --- the first occurrence of a variable is used ---------------------------------------------------
+expect_args '[--json][--all][/dev/sda][--device][sat][--nocheck][standby]' \
+    smartctl-json-device-info --deviceName /dev/sda --deviceName /dev/sdb --deviceType sat --powerMode standby
+
+# --- slots the command always consumes as data may start with '-' ---------------------------------
+expect_args '[-m][-wan0]' ethtool-module-info --devname -wan0
+expect_args '[-1][-t][off][-n][-node1]' varnishstat-stats --instanceName -node1
+expect_args '[status][-legacy]' fail2ban-client-status-jail --jail -legacy
+expect_args '[-s][/host/var/run/fail2ban/fail2ban.sock][status][-legacy]' fail2ban-client-status-jail-socket --jail -legacy
+expect_args '[--reportformat][json][--units][b][--nosuffix][-o][-lv_attr]' lvs-report-json --options -lv_attr
+
+# --- every other slot rejects a value starting with '-' -------------------------------------------
+expect_exit 5 smartctl-json-device-info --deviceName --version --deviceType auto --powerMode never
+expect_exit 5 smartctl-json-device-info --deviceName --scan --deviceType auto --powerMode never
+expect_exit 5 smartctl-json-device-info --deviceName --drivedb=/tmp/db --deviceType auto --powerMode never
+expect_exit 5 smartctl-json-device-info --deviceName -a --deviceType auto --powerMode never
+expect_exit 5 smartctl-json-device-info --deviceName - --deviceType auto --powerMode never
+expect_exit 5 smartctl-json-device-info --deviceName /dev/sda --deviceType -x --powerMode never
+expect_exit 5 smartctl-json-device-info --deviceName /dev/sda --deviceType auto --powerMode --scan
+expect_exit 5 smartctl-json-device-info --deviceName --deviceType --deviceType auto --powerMode never
+expect_exit 5 nvme-smart-log --device -h
+expect_exit 5 nvme-smart-log --device --output-format=binary
+expect_exit 5 igt-device-json --device -L --interval 1000
+expect_exit 5 igt-device-json --device drm:/dev/dri/card0 --interval -1
+expect_exit 5 igt-json --interval --help
+
+# --- unchanged pre-existing rejections ------------------------------------------------------------
+expect_exit 2 smartctl-json-device-info --deviceName '/dev/sda;id' --deviceType auto --powerMode never
+expect_exit 2 fail2ban-client-status-jail --jail 'name@example'
+expect_exit 2 powermetrics-thermal --sampleWindowMs -1
+expect_exit 5 smartctl-json-device-info --deviceType auto --powerMode never
+expect_exit 3 no-such-command
+
+# --- help documents the rule ----------------------------------------------------------------------
+help=$("${ndsudo}" --help)
+if [[ "${help}" == *"must not start with '-'"* && "${help}" == *"May start with '-': {{devname}}"* ]]; then
+    ok
+else
+    fail "--help does not document the leading '-' rule"
+fi
+
+if [[ "${failures}" -ne 0 ]]; then
+    echo "${RED}${failures} failed${NC}, ${passed} passed" >&2
+    exit 1
+fi
+echo "${GREEN}all ${passed} checks passed${NC}" >&2
