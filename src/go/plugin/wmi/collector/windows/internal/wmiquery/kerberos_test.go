@@ -247,6 +247,10 @@ func TestKerberosDiagnostics(t *testing.T) {
 			want: "Kerberos service ticket request failed: the KDC's reply could not be verified, " +
 				"or its referral to another domain could not be followed",
 		},
+		"login retry to an unreachable KDC": {
+			prepare: func(kdc *testKDC, _ *KerberosAuth) { kdc.closeAfterHint = true },
+			want:    "Kerberos login failed: could not reach a KDC",
+		},
 		"service ticket from an unreachable KDC": {
 			prepare: func(kdc *testKDC, _ *KerberosAuth) { kdc.closeAfterLogin = true },
 			want:    "Kerberos service ticket request failed: could not reach a KDC",
@@ -332,6 +336,20 @@ func TestKerberosTriesTheNextKDCWhenOneDropsConnections(t *testing.T) {
 		}, kdc.counts())
 		// The service ticket request goes to the KDC that issued the TGT.
 		assert.Zero(t, afterLogin)
+	}
+}
+
+func TestKerberosKeepsTheReasonWhenTheNextKDCIsUnreachable(t *testing.T) {
+	// gokrb5 tries the KDCs in random order; whichever comes first, the KDC
+	// that answered decides the message.
+	for range 10 {
+		kdc := newTestKDC(t)
+		kdc.keyParameters = []types.ETypeInfo2Entry{{
+			EType: etypeID.RC4_HMAC,
+		}}
+		auth := NewKerberosAuth(testAccount, testRealm, testPassword, []string{kdc.address, closedAddress(t)})
+		_, err := auth.bindSecurity(sessionContext(t, 3*time.Second), testHost)
+		assert.Equal(t, keyParametersRejected, SafeMessage(err))
 	}
 }
 
@@ -479,9 +497,10 @@ type testKDC struct {
 	// length and nothing else; truncate sends half the reply; splitHeader sends
 	// the reply length one byte at a time; partialHeader sends two bytes of it
 	// and closes; closeAfterLogin stops accepting connections once it issued a
-	// TGT; keyParameters is the ETYPE-INFO2 list asking for preauthentication,
-	// asRepKeyParameters one added to the AS reply; referral answers a TGS
-	// request with a referral to another realm.
+	// TGT, closeAfterHint once it asked for preauthentication; keyParameters is
+	// the ETYPE-INFO2 list asking for preauthentication, asRepKeyParameters one
+	// added to the AS reply; referral answers a TGS request with a referral to
+	// another realm.
 	asError            int32
 	tgsError           int32
 	noPreauth          bool
@@ -491,6 +510,7 @@ type testKDC struct {
 	splitHeader        bool
 	partialHeader      bool
 	closeAfterLogin    bool
+	closeAfterHint     bool
 	keyParameters      []types.ETypeInfo2Entry
 	asRepKeyParameters []types.ETypeInfo2Entry
 	referral           bool
@@ -735,6 +755,9 @@ func (kdc *testKDC) preauthenticate(as messages.ASReq, userKey types.EncryptionK
 			}
 		}
 		return kdc.krbError(errorcode.KDC_ERR_PREAUTH_FAILED), false
+	}
+	if kdc.closeAfterHint {
+		_ = kdc.listener.Close()
 	}
 	data, err := asn1.Marshal(types.PADataSequence{kdc.etypeInfo2(kdc.keyParameters)})
 	if err != nil {

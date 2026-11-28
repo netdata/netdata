@@ -57,20 +57,27 @@ type kdcExchange struct {
 	dialTimeout time.Duration
 	dial        func(ctx context.Context, network, address string) (net.Conn, error)
 
-	// answered reports that the last KDC contacted sent data; reply is that
-	// reply's message when it was complete and within maxKDCReply, and
-	// answeredBy the KDC's address. badKeyParameters reports a reply that
-	// checkKeyParameters rejected.
+	// The state of the current send. gokrb5 sends each request to the KDCs in
+	// turn until one delivers a reply, so a KDC that sends no data leaves the
+	// state of an earlier one in the same send. answered reports that a KDC
+	// sent data; reply is the last such KDC's message when it was complete and
+	// within maxKDCReply, answeredBy its address, and badKeyParameters reports
+	// a reply that checkKeyParameters rejected. delivered reports that gokrb5
+	// got that reply, which ends the send.
 	answered         bool
 	reply            []byte
 	answeredBy       string
 	badKeyParameters bool
+	delivered        bool
 }
 
 // Dial implements gokrb5's client.KDCDialer. gokrb5 dials once per KDC
-// attempt and returns after the first KDC that answers.
+// attempt and returns after the first KDC that delivers a reply.
 func (e *kdcExchange) Dial(network, address string) (net.Conn, error) {
-	e.answered, e.reply, e.answeredBy, e.badKeyParameters = false, nil, "", false
+	if e.delivered {
+		// A new request: the login's second try or the service ticket request.
+		e.answered, e.reply, e.answeredBy, e.badKeyParameters, e.delivered = false, nil, "", false, false
+	}
 	ctx, cancel := context.WithTimeout(e.ctx, e.dialTimeout)
 	conn, err := e.dial(ctx, network, address)
 	cancel()
@@ -146,19 +153,20 @@ func kdcErrorText(code int32) string {
 	}
 }
 
-// replied records what the KDC at address sent over TCP: a 4-byte length,
-// then the message.
-func (e *kdcExchange) replied(address string, received []byte) {
-	if len(received) == 0 {
+// replied records what a KDC sent over TCP, a 4-byte length and then the
+// message, when it sent anything.
+func (e *kdcExchange) replied(c *kdcConn) {
+	if len(c.received) == 0 {
 		return
 	}
-	e.answered, e.answeredBy = true, address
-	if len(received) < 4 {
+	e.answered, e.reply, e.answeredBy = true, nil, c.address
+	e.badKeyParameters, e.delivered = c.badKeyParameters, c.delivered
+	if len(c.received) < 4 {
 		return
 	}
-	length := binary.BigEndian.Uint32(received)
-	if length <= maxKDCReply && uint64(len(received)-4) >= uint64(length) {
-		e.reply = received[4 : 4+length]
+	length := binary.BigEndian.Uint32(c.received)
+	if length <= maxKDCReply && uint64(len(c.received)-4) >= uint64(length) {
+		e.reply = c.received[4 : 4+length]
 	}
 }
 
@@ -217,6 +225,9 @@ type kdcConn struct {
 	address  string
 	stop     func() bool
 	received []byte
+	// badKeyParameters and delivered describe the reply, as in kdcExchange.
+	badKeyParameters bool
+	delivered        bool
 }
 
 // SetDeadline keeps gokrb5's fixed per-KDC deadline within the session's.
@@ -247,17 +258,18 @@ func (c *kdcConn) Read(b []byte) (int, error) {
 	}
 	if uint64(len(c.received)-4) == uint64(length) {
 		if checkKeyParameters(c.received[4:]) != nil {
-			c.exchange.badKeyParameters = true
+			c.badKeyParameters = true
 			// gokrb5 reads the message with io.ReadFull, which drops an error
 			// returned with the last bytes; withhold them instead.
 			return 0, errKeyParameters
 		}
+		c.delivered = true
 	}
 	return n, err
 }
 
 func (c *kdcConn) Close() error {
 	c.stop()
-	c.exchange.replied(c.address, c.received)
+	c.exchange.replied(c)
 	return c.Conn.Close()
 }
