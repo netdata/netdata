@@ -80,7 +80,9 @@ func onlyRow(rows []map[string]any) map[string]any {
 	return nil
 }
 
-// rawCounter is a raw performance counter that feeds one chart dimension.
+// rawCounter is a raw performance counter that feeds one chart dimension. The
+// plugin reads the Win32_PerfRawData classes because the formatted classes
+// describe only a moment around each query, not the interval between polls.
 type rawCounter struct {
 	property string
 	metric   string
