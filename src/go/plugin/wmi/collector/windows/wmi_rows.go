@@ -50,6 +50,12 @@ func readUnsigned(value any) sample {
 	return sample{}
 }
 
+// readProperty reads a property by its WMI name; the query transports return
+// property names in lowercase.
+func readProperty(row map[string]any, name string) sample {
+	return readUnsigned(row[strings.ToLower(name)])
+}
+
 func signedSample(v int64) sample {
 	if v < 0 {
 		return sample{}

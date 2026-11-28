@@ -58,13 +58,23 @@ var diskCounters = [...]diskCounter{
 // ticks and their number, both 32-bit, and the queue-length integral of the
 // same operations in 100 ns units, which does not wrap.
 var (
-	readLatency     = averageTimerProperties{"avgdisksecperread", "avgdisksecperread_base", "avgdiskreadqueuelength"}
-	writeLatency    = averageTimerProperties{"avgdisksecperwrite", "avgdisksecperwrite_base", "avgdiskwritequeuelength"}
-	transferLatency = averageTimerProperties{
-		"avgdisksecpertransfer",
-		"avgdisksecpertransfer_base",
-		"avgdiskqueuelength",
-	}
+	readLatency     = averageTimerProperties{"AvgDisksecPerRead", "AvgDisksecPerRead_Base", "AvgDiskReadQueueLength"}
+	writeLatency    = averageTimerProperties{"AvgDisksecPerWrite", "AvgDisksecPerWrite_Base", "AvgDiskWriteQueueLength"}
+	transferLatency = averageTimerProperties{"AvgDisksecPerTransfer", "AvgDisksecPerTransfer_Base", "AvgDiskQueueLength"}
+)
+
+// Average sizes: the bytes of the completed operations and their number.
+var (
+	readSize  = averageBulkProperties{"AvgDiskBytesPerRead", "AvgDiskBytesPerRead_Base"}
+	writeSize = averageBulkProperties{"AvgDiskBytesPerWrite", "AvgDiskBytesPerWrite_Base"}
+)
+
+// The idle time and its timestamp give the utilization; the performance counter
+// frequency converts the average timers' ticks.
+const (
+	idleTimeProperty      = "PercentIdleTime"
+	idleTimeStampProperty = "PercentIdleTime_Base"
+	frequencyProperty     = "Frequency_PerfTime"
 )
 
 var queryPhysicalDisks = func() string {
@@ -72,15 +82,14 @@ var queryPhysicalDisks = func() string {
 	for _, counter := range diskCounters {
 		properties = append(properties, counter.property)
 	}
-	properties = append(properties,
-		"PercentIdleTime", "PercentIdleTime_Base",
-		"AvgDisksecPerRead", "AvgDisksecPerRead_Base", "AvgDiskReadQueueLength",
-		"AvgDisksecPerWrite", "AvgDisksecPerWrite_Base", "AvgDiskWriteQueueLength",
-		"AvgDisksecPerTransfer", "AvgDisksecPerTransfer_Base", "AvgDiskQueueLength",
-		"AvgDiskBytesPerRead", "AvgDiskBytesPerRead_Base",
-		"AvgDiskBytesPerWrite", "AvgDiskBytesPerWrite_Base",
-		"Frequency_PerfTime",
-	)
+	properties = append(properties, idleTimeProperty, idleTimeStampProperty)
+	for _, timer := range [...]averageTimerProperties{readLatency, writeLatency, transferLatency} {
+		properties = append(properties, timer.ticks, timer.operations, timer.queueTime)
+	}
+	for _, size := range [...]averageBulkProperties{readSize, writeSize} {
+		properties = append(properties, size.total, size.operations)
+	}
+	properties = append(properties, frequencyProperty)
 	return "SELECT " + strings.Join(properties, ", ") + " FROM Win32_PerfRawData_PerfDisk_PhysicalDisk"
 }()
 
@@ -112,6 +121,10 @@ type physicalDisk struct {
 
 type averageTimerProperties struct {
 	ticks, operations, queueTime string
+}
+
+type averageBulkProperties struct {
+	total, operations string
 }
 
 type averageTimer struct {
@@ -173,19 +186,13 @@ func readPhysicalDisk(name string, row map[string]any) (physicalDisk, bool) {
 	disk := physicalDisk{
 		device:          first,
 		mountPoint:      strings.TrimSpace(rest),
-		idleTime:        [2]sample{readUnsigned(row["percentidletime"]), readUnsigned(row["percentidletime_base"])},
+		idleTime:        [2]sample{readProperty(row, idleTimeProperty), readProperty(row, idleTimeStampProperty)},
 		readLatency:     readLatency.read(row),
 		writeLatency:    writeLatency.read(row),
 		transferLatency: transferLatency.read(row),
-		readSize: averageBulk{
-			total:      readUnsigned(row["avgdiskbytesperread"]),
-			operations: readUnsigned(row["avgdiskbytesperread_base"]),
-		},
-		writeSize: averageBulk{
-			total:      readUnsigned(row["avgdiskbytesperwrite"]),
-			operations: readUnsigned(row["avgdiskbytesperwrite_base"]),
-		},
-		frequency: readUnsigned(row["frequency_perftime"]),
+		readSize:        readSize.read(row),
+		writeSize:       writeSize.read(row),
+		frequency:       readProperty(row, frequencyProperty),
 	}
 	if index, err := strconv.ParseUint(first, 10, 32); err == nil {
 		disk.device = "Disk " + strconv.FormatUint(index, 10)
@@ -205,9 +212,16 @@ func readPhysicalDisk(name string, row map[string]any) (physicalDisk, bool) {
 
 func (p averageTimerProperties) read(row map[string]any) averageTimer {
 	return averageTimer{
-		ticks:      readUnsigned(row[p.ticks]),
-		operations: readUnsigned(row[p.operations]),
-		queueTime:  readUnsigned(row[p.queueTime]),
+		ticks:      readProperty(row, p.ticks),
+		operations: readProperty(row, p.operations),
+		queueTime:  readProperty(row, p.queueTime),
+	}
+}
+
+func (p averageBulkProperties) read(row map[string]any) averageBulk {
+	return averageBulk{
+		total:      readProperty(row, p.total),
+		operations: readProperty(row, p.operations),
 	}
 }
 
