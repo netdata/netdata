@@ -290,6 +290,29 @@ func TestKerberosKDCExchangeStaysWithinTheSessionDeadline(t *testing.T) {
 	assert.Less(t, time.Since(start), 2*time.Second)
 }
 
+// pendingDeadlineContext exposes the socket deadline while the session's
+// cancellation notification is still pending.
+type pendingDeadlineContext struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c pendingDeadlineContext) Deadline() (time.Time, bool) { return c.deadline, true }
+
+func TestKerberosKDCSocketDeadlineBeforeContextCancellation(t *testing.T) {
+	kdc := newTestKDC(t)
+	kdc.silent = true
+	ctx := pendingDeadlineContext{
+		Context:  t.Context(),
+		deadline: time.Now().Add(200 * time.Millisecond),
+	}
+
+	_, err := kdc.auth(testPassword).bindSecurity(ctx, testHost)
+	require.NoError(t, ctx.Err())
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Equal(t, "WMI collection timed out", SafeMessage(err))
+}
+
 func TestKerberosReadsASplitReplyLengthWhole(t *testing.T) {
 	t.Run("valid reply", func(t *testing.T) {
 		kdc := newTestKDC(t)
