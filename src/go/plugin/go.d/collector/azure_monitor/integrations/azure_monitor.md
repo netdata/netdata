@@ -28,7 +28,7 @@ This collector provides real-time visibility into your Azure resources by collec
 
 - **Multi-subscription** -- monitor resources across one or more Azure subscriptions in a single job
 - **Automatic service detection** -- discovers resources and enables matching metric profiles without manual configuration
-- **[39 built-in service profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default)** -- covers databases, compute, networking, storage, AI, analytics, and more
+- **[40 built-in service profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default)** -- covers databases, compute, networking, storage, AI, analytics, and more
 - **Flexible discovery** -- use structured filters (resource groups, regions, tags) or a custom Azure Resource Graph KQL query
 
 

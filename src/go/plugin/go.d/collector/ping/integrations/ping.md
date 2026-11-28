@@ -24,6 +24,8 @@ Module: ping
 
 This module measures round-trip time and packet loss by sending ping messages to network hosts.
 
+For each host it also charts the round-trip time of every reply as a distribution heatmap, which keeps occasional latency spikes and multiple latency levels visible at any time range.
+
 There are two operational modes:
 
 - **Privileged** (send raw ICMP ping, default). Requires the necessary permissions ([CAP_NET_RAW](https://man7.org/linux/man-pages/man7/capabilities.7.html) on Linux, `setuid` bit on other systems).
@@ -251,6 +253,7 @@ Metrics:
 | Metric | Description | Dimensions | Unit |
 |:------|:------------|:----------|:----|
 | ping.host_rtt | Ping round-trip time | min, max, avg | milliseconds |
+| ping.host_rtt_distribution | Ping round-trip time distribution | 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, +Inf | replies/s |
 | ping.host_std_dev_rtt | Ping round-trip time standard deviation | std_dev | milliseconds |
 | ping.host_jitter | Ping latency jitter | mean, ewma, sma | milliseconds |
 | ping.host_rtt_variance | Ping round-trip time variance | variance | ms² |
