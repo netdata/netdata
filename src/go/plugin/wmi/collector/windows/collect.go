@@ -81,8 +81,8 @@ func (p *pollState) metricGroups() []metricGroup {
 }
 
 // poll opens one session, identifies the host for a generated node, queries
-// every metric group and, when due, refreshes the host inventory in the same
-// session. It fails when the host is not the one the node belongs to, or when
+// the metric groups that are due and, when due, refreshes the host inventory in
+// the same session. It fails when the host is not the one the node belongs to, or when
 // no group produced observations; failed groups are logged and leave gaps.
 func (c *Collector) poll(parent context.Context, inventoryDue bool) (observations, error) {
 	ctx, cancel := context.WithTimeout(parent, c.Timeout.Duration())
@@ -116,7 +116,7 @@ func (c *Collector) poll(parent context.Context, inventoryDue bool) (observation
 	if err != nil {
 		return observations{}, err
 	}
-	c.logGroupFailures(groups, results)
+	c.logAndPauseFailedGroups(groups, results)
 	c.updateCPU(&p.snapshot)
 	sessionLost := results.sessionLost
 	if p.snapshot.physicalDisksRead {
@@ -213,9 +213,9 @@ func noGroupSucceeded(failures []error) error {
 	return dyncfg.NewPublicError(summary, errors.Join(failures...))
 }
 
-// logGroupFailures logs the failed groups of a poll that succeeded and pauses
-// the groups whose class the host does not have.
-func (c *Collector) logGroupFailures(groups []metricGroup, results groupResults) {
+// logAndPauseFailedGroups logs the failed groups of a poll that succeeded and
+// pauses the groups whose class the host does not have.
+func (c *Collector) logAndPauseFailedGroups(groups []metricGroup, results groupResults) {
 	for i, err := range results.failures {
 		switch {
 		case err == nil:

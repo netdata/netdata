@@ -6,10 +6,11 @@ import (
 	"math"
 )
 
-// observations holds one poll's values as the counter sets' readers decode
-// them: raw counters and processor times, sizes in bytes, and the units their
-// types state where they differ (MiB for NUMA nodes, milliseconds for uptime,
-// a duration for the clock offset).
+// observations holds one poll's values: raw counters and processor times as
+// the counter sets' readers decode them, sizes in bytes and other units as each
+// field's type states (such as MiB for NUMA nodes, milliseconds for uptime, a
+// duration for the clock offset), and the interval values the poll derives from
+// the previous poll's samples (CPU shares, disk utilization and latencies).
 type observations struct {
 	cpuTimes   cpuSample
 	cpu        cpuUtilization

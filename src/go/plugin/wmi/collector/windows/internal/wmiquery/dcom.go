@@ -113,7 +113,8 @@ func (s *DCOMSession) connect(host string, auth DCOMAuth) error {
 }
 
 // activate binds the host's object resolver and activates WMI's level-1 login
-// object through it.
+// object through it. It records the COM version and the exporter's OXID, which
+// the session's later calls use and check.
 func (s *DCOMSession) activate(
 	host string,
 	security []dcerpc.Option,
