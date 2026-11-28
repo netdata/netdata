@@ -83,8 +83,9 @@ def reusable_run(repo, branch, before, landed):
     if len(runs) != 1:
         return None
     run = runs[0]
+    # GitHub reports whole seconds. A tie cannot prove completion before the merge.
     if (run["status"] != "completed" or run["conclusion"] != "success" or run["run_attempt"] != 1
-            or run["updated_at"] > pr["merged_at"]):
+            or run["updated_at"] >= pr["merged_at"]):
         return None
     result = github_get(repo, f"actions/runs/{run['id']}/attempts/1/jobs?per_page=100")
     if len(result["jobs"]) != result["total_count"]:

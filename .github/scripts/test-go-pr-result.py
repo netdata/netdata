@@ -78,7 +78,8 @@ class GoResultTest(unittest.TestCase):
         self.assertIsNone(find(prs=[]))
         self.assertIsNone(find(prs=[pr, pr]))
         for changes in ({"status": "in_progress"}, {"conclusion": "failure"}, {"run_attempt": 2},
-                        {"updated_at": "2026-01-01T00:06:00Z"}, {"head_repository": {"id": 456}}):
+                        {"updated_at": merged}, {"updated_at": "2026-01-01T00:06:00Z"},
+                        {"head_repository": {"id": 456}}):
             with self.subTest(changes=changes):
                 self.assertIsNone(find(run_changes=changes))
         self.assertIsNone(find(job_rows=jobs[1:]))
