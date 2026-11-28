@@ -334,7 +334,7 @@ modules:
                 | `_system_disk_space` | Total partition size of the fixed drives, in bytes; requires the disk group |
                 | `_net_default_iface`, `_net_default_iface_ip`, `_net_default_iface_detection` | Interface and IPv4 address of the default route |
 
-                The generated node turns Stale after about three missed collections, as the Overview describes. It turns Stale too when the address reaches another machine: the job then stops collecting until the original machine answers again, and restarting the job gives the new machine a node of its own (see Troubleshooting).
+                The generated node turns Stale after about three missed collections, as the Overview describes. It turns Stale too when the address reaches a machine with a different system UUID: the job then stops collecting until the original machine answers again, and restarting the job gives that machine a node of its own (see Troubleshooting). A host identified by `host`, or machines that share a UUID, get no such protection.
 
                 Set `vnode` to the name of a virtual node defined in `vnodes.conf` to use its name and labels instead; the job then reads neither the host's system UUID nor its system information, and collects from whichever machine answers at `host`. Use it for an address that moves between machines, such as a failover cluster's name, and for machines that share a system UUID. Give that node the label `_os: windows`, which the generated node has, so the stock Windows alerts apply to it. Such a node turns Stale only after its own `stale_after` time (or `_node_stale_after_seconds` label); without one it stays live, with gaps in its charts, while the host is down.
         examples:
