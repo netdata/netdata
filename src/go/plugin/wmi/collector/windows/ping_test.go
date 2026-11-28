@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
@@ -25,64 +24,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/pinger"
 )
-
-// fakePinger answers every probe with its sample and error, or with probe when
-// set. It records the configuration it was created with and the probed hosts.
-type fakePinger struct {
-	sample pinger.Sample
-	err    error
-	probe  func(ctx context.Context) (pinger.Sample, error)
-	config pinger.Config
-	hosts  []string
-}
-
-func (f *fakePinger) Probe(ctx context.Context, host string) (pinger.Sample, error) {
-	f.hosts = append(f.hosts, host)
-	if f.probe != nil {
-		return f.probe(ctx)
-	}
-	return f.sample, f.err
-}
-
-func (f *fakePinger) ProbeAndTrack(ctx context.Context, host string) (pinger.Sample, error) {
-	return f.Probe(ctx, host)
-}
-
-func (f *fakePinger) factory(cfg pinger.Config, _ *logger.Logger) (pinger.Client, error) {
-	f.config = cfg
-	return f, nil
-}
-
-// answeredPing is a probe whose three echo requests all got replies.
-func answeredPing() pinger.Sample {
-	return pinger.Sample{
-		Host:        "windows.example.com",
-		PacketsSent: 3,
-		PacketsRecv: 3,
-		RTT: pinger.RTTSummary{
-			Valid:  true,
-			Min:    1200 * time.Microsecond,
-			Max:    2500 * time.Microsecond,
-			Avg:    1800 * time.Microsecond,
-			StdDev: 500 * time.Microsecond,
-		},
-	}
-}
-
-// notPermitted is the error the pinger returns when the system refuses to
-// create a raw ICMP socket.
-func notPermitted(errno syscall.Errno) error {
-	listen := &net.OpError{
-		Op:  "listen",
-		Net: "ip4:icmp",
-		Err: os.NewSyscallError("socket", errno),
-	}
-	return &pinger.ProbeError{
-		Host:  "windows.example.com",
-		Stage: "run",
-		Err:   fmt.Errorf("ip %q iface %q: %w", "192.0.2.1", "", listen),
-	}
-}
 
 // refusedSend is the error the pinger returns when sending fails, for example
 // because a local firewall rejects outgoing ICMP.
