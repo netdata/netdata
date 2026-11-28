@@ -142,6 +142,11 @@ run_expect 2 "${ndsudo_cmd[@]}" --test smartctl-json-device-info \
 
 run_expect 5 "${ndsudo_cmd[@]}" --test smartctl-json-device-info \
     --deviceType nvme --powerMode standby
+# A value starting with '-' would be parsed by smartctl as an option.
+run_expect 5 "${ndsudo_cmd[@]}" --test smartctl-json-device-info \
+    --deviceName --version --deviceType nvme --powerMode standby
+run_expect 5 "${ndsudo_cmd[@]}" --test smartctl-json-device-info \
+    --deviceName /dev/disk0 --deviceType -x --powerMode standby
 run_expect_output 0 "${iokit_path}" /dev/disk0 "${ndsudo_cmd[@]}" --test smartctl-json-device-info \
     --deviceName "${iokit_path}" --deviceName /dev/disk0 --deviceType nvme --powerMode standby
 run_expect 2 "${ndsudo_cmd[@]}" --test smartctl-json-device-info \

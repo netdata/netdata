@@ -26,7 +26,9 @@ struct command {
 
     // Variables whose value may start with '-'. Every other variable is rejected when its value
     // starts with '-', so that it cannot be parsed as an option by the command. List a variable here
-    // only when the command always consumes that slot as data (e.g. the argument of a preceding option).
+    // only when BOTH hold: the command never parses that slot as one of its options (e.g. it is the
+    // argument of a preceding option, or option parsing stops before it), AND a value starting with
+    // '-' is legitimate there (an interface or jail name, a relative path, an lvs column removal).
     const char *dash_ok[MAX_DASH_OK];
 } allowed_commands[] = {
     {
@@ -570,7 +572,10 @@ bool search_and_replace_params(struct command *cmd, char **params, size_t max_pa
     }
 
     size_t param_count = 0;
-    params[param_count++] = strdup(filename);
+    params[param_count] = strdup(filename);
+    if (!params[param_count])
+        goto cleanup;
+    param_count++;
 
     token = strtok(temp_params, delim);
     while (token && param_count < max_params - 1) {

@@ -19,31 +19,53 @@ NC=$'\033[0m'
 
 install_stubs=0
 exec_cases=0
-while [[ $# -gt 1 ]]; do
+usage="usage: $0 [--install-stubs] [--exec] /path/to/ndsudo"
+while [[ $# -gt 0 && "$1" == --* ]]; do
     case "$1" in
         --install-stubs) install_stubs=1 ;;
         --exec) exec_cases=1 ;;
-        *) echo "unknown option: $1" >&2; exit 1 ;;
+        *) echo "unknown option: $1; ${usage}" >&2; exit 1 ;;
     esac
     shift
 done
-ndsudo="${1:?usage: $0 [--install-stubs] [--exec] /path/to/ndsudo}"
+if [[ $# -ne 1 ]]; then
+    echo "${usage}" >&2
+    exit 1
+fi
+ndsudo="$1"
 
-tools=(arcconf chronyc dmsetup ethtool exim fail2ban-client intel_gpu_top lvs megacli nsd-control nvme smartctl
-       smbstatus ssacli storcli varnishadm varnishstat)
+# One entry per command, with the names ndsudo searches, in its order, separated by '|'.
+tools=(arcconf chronyc dmsetup ethtool exim fail2ban-client intel_gpu_top lvs 'megacli|MegaCli|MegaCli64' nsd-control
+       nvme smartctl smbstatus ssacli storcli varnishadm varnishstat)
 ndsudo_path=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin
+stub_marker='# ndsudo-linux.sh argv stub'
+
+# The executable ndsudo would pick for a tools entry, or nothing.
+resolve_tool() {
+    local names name
+    IFS='|' read -r -a names <<< "$1"
+    for name in "${names[@]}"; do
+        PATH="${ndsudo_path}" command -v "${name}" 2>/dev/null && return 0
+    done
+    return 1
+}
 
 if [[ "${install_stubs}" -eq 1 ]]; then
     for t in "${tools[@]}"; do
-        PATH="${ndsudo_path}" command -v "${t}" >/dev/null 2>&1 && continue
-        printf '#!/bin/sh\nfor a in "$@"; do printf "[%%s]" "$a"; done\necho\n' > "/usr/local/bin/${t}"
-        chmod 0755 "/usr/local/bin/${t}"
+        resolve_tool "${t}" >/dev/null && continue
+        printf '#!/bin/sh\n%s\nfor a in "$@"; do printf "[%%s]" "$a"; done\necho\n' "${stub_marker}" > "/usr/local/bin/${t%%|*}"
+        chmod 0755 "/usr/local/bin/${t%%|*}"
     done
 fi
 
 for t in "${tools[@]}"; do
-    if ! PATH="${ndsudo_path}" command -v "${t}" >/dev/null 2>&1; then
+    if ! exe=$(resolve_tool "${t}"); then
         echo "${RED}[ERROR]${NC} '${t}' is not installed; use --install-stubs in a disposable environment" >&2
+        exit 1
+    fi
+    # --exec really runs the commands: never let it reach a real tool
+    if [[ "${exec_cases}" -eq 1 ]] && ! grep -qF "${stub_marker}" "${exe}" 2>/dev/null; then
+        echo "${RED}[ERROR]${NC} --exec needs every tool to be a stub, but '${exe}' is not" >&2
         exit 1
     fi
 done
@@ -66,18 +88,17 @@ show() {
     printf '\n' >&2
 }
 
-# The arguments ndsudo would pass after the executable path, one per line, from `--test` output.
+# The arguments ndsudo would pass after the executable path, as "[arg1][arg2]...", from `--test` output.
+# ndsudo prints every argument in single quotes; values cannot contain a single quote (character allow-list).
 rendered_args() {
-    local line
+    local line rest
     line=$(printf '%s\n' "$1" | sed -n '/^Command to run:/{n;p;}')
-    # drop the executable path (first quoted token), then print one argument per line
-    line="${line#\'*\' }"
-    eval "set -- ${line}"
-    local a
-    for a in "$@"; do
-        printf '[%s]' "${a}"
-    done
-    printf '\n'
+    line="${line% }"          # trailing space
+    line="${line#\'}"         # opening quote of the executable
+    line="${line%\'}"         # closing quote of the last argument
+    rest="${line#*\' \'}"     # drop the executable
+    [[ "${rest}" == "${line}" ]] && { printf '\n'; return; }
+    printf '[%s]\n' "${rest//\' \'/][}"
 }
 
 # expect_args "<[arg1][arg2]...>" command --var value ...
@@ -175,6 +196,7 @@ expect_args '[-J][-s][1000]' igt-json --interval 1000
 expect_args '[-d][pci:vendor=8086,card=0][-J][-s][1000]' igt-device-json --device pci:vendor=8086,card=0 --interval 1000
 expect_args '[-d][drm:/dev/dri/card0][-J][-s][500]' igt-device-json --device drm:/dev/dri/card0 --interval 500
 expect_args '[smart-log][/dev/nvme0][--output-format=json]' nvme-smart-log --device /dev/nvme0
+expect_args '[-1][-t][off][-n][my instance]' varnishstat-stats --instanceName 'my instance'
 
 # --- the first occurrence of a variable is used ---------------------------------------------------
 expect_args '[--json][--all][/dev/sda][--device][sat][--nocheck][standby]' \
@@ -188,19 +210,27 @@ expect_args '[-s][/host/var/run/fail2ban/fail2ban.sock][status][-legacy]' fail2b
 expect_args '[--reportformat][json][--units][b][--nosuffix][-o][-lv_attr]' lvs-report-json --options -lv_attr
 
 # --- every other slot rejects a value starting with '-' -------------------------------------------
-expect_exit 5 smartctl-json-device-info --deviceName --version --deviceType auto --powerMode never
-expect_exit 5 smartctl-json-device-info --deviceName --scan --deviceType auto --powerMode never
-expect_exit 5 smartctl-json-device-info --deviceName --drivedb=/tmp/db --deviceType auto --powerMode never
-expect_exit 5 smartctl-json-device-info --deviceName -a --deviceType auto --powerMode never
-expect_exit 5 smartctl-json-device-info --deviceName - --deviceType auto --powerMode never
-expect_exit 5 smartctl-json-device-info --deviceName /dev/sda --deviceType -x --powerMode never
-expect_exit 5 smartctl-json-device-info --deviceName /dev/sda --deviceType auto --powerMode --scan
-expect_exit 5 smartctl-json-device-info --deviceName --deviceType --deviceType auto --powerMode never
-expect_exit 5 nvme-smart-log --device -h
-expect_exit 5 nvme-smart-log --device --output-format=binary
-expect_exit 5 igt-device-json --device -L --interval 1000
-expect_exit 5 igt-device-json --device drm:/dev/dri/card0 --interval -1
-expect_exit 5 igt-json --interval --help
+expect_dash_reject() {
+    local output
+    output=$("${ndsudo}" --test "$@" 2>&1) || true
+    expect_exit 5 "$@"
+    if [[ "${output}" != *"must not start with '-'"* ]]; then
+        fail "rejected for another reason: ${output}"
+    fi
+}
+expect_dash_reject smartctl-json-device-info --deviceName --version --deviceType auto --powerMode never
+expect_dash_reject smartctl-json-device-info --deviceName --scan --deviceType auto --powerMode never
+expect_dash_reject smartctl-json-device-info --deviceName --drivedb=/tmp/db --deviceType auto --powerMode never
+expect_dash_reject smartctl-json-device-info --deviceName -a --deviceType auto --powerMode never
+expect_dash_reject smartctl-json-device-info --deviceName - --deviceType auto --powerMode never
+expect_dash_reject smartctl-json-device-info --deviceName /dev/sda --deviceType -x --powerMode never
+expect_dash_reject smartctl-json-device-info --deviceName /dev/sda --deviceType auto --powerMode --scan
+expect_dash_reject smartctl-json-device-info --deviceName --deviceType --deviceType auto --powerMode never
+expect_dash_reject nvme-smart-log --device -h
+expect_dash_reject nvme-smart-log --device --output-format=binary
+expect_dash_reject igt-device-json --device -L --interval 1000
+expect_dash_reject igt-device-json --device drm:/dev/dri/card0 --interval -1
+expect_dash_reject igt-json --interval --help
 
 # --- unchanged pre-existing rejections ------------------------------------------------------------
 expect_exit 2 smartctl-json-device-info --deviceName '/dev/sda;id' --deviceType auto --powerMode never
