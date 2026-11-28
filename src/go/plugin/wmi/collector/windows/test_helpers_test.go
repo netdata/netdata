@@ -834,8 +834,8 @@ func dimensionValues(
 	return values
 }
 
-// collectFixture runs a fixture job for the given number of collections,
-// update_every apart, each session answering from a new results map, and
+// collectFixture runs a fixture job for the given number of collections (at
+// least one), update_every apart, every session answering from results(), and
 // returns the charts defined in all of them and the samples of the last one,
 // by chart ID.
 func collectFixture(
@@ -883,11 +883,15 @@ func publishedCharts(t *testing.T) []wireChart {
 }
 
 // counterValues places samples, by WMI property, where the counter set's
-// reader stores them.
+// reader stores them. It panics on a property the counter set does not have.
 func counterValues(counters []rawCounter, values map[string]sample) []sample {
 	samples := make([]sample, len(counters))
 	for property, value := range values {
-		samples[slices.IndexFunc(counters, func(c rawCounter) bool { return c.property == property })] = value
+		i := slices.IndexFunc(counters, func(c rawCounter) bool { return c.property == property })
+		if i < 0 {
+			panic("no counter reads property " + property)
+		}
+		samples[i] = value
 	}
 	return samples
 }
