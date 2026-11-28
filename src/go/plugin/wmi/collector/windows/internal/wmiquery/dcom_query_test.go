@@ -324,3 +324,20 @@ func (p *coldEnumPresentation) Invoke(ctx context.Context, op dcerpc.Operation, 
 	require.NoError(p.t, err)
 	return op.UnmarshalNDRResponse(ctx, ndr.NDR20(wire))
 }
+
+// TestReadPagesMarksMissingClass checks the reply Windows sends over DCOM for a
+// query of a class it does not have: the enumeration's first page returns
+// WBEM_E_INVALID_CLASS.
+func TestReadPagesMarksMissingClass(t *testing.T) {
+	rows, err := readPages(t.Context(), "NTLM", &dcom.ORPCThis{}, time.Now().Add(time.Second), func(
+		_ context.Context, _ *enumerator.NextRequest, _ ...dcerpc.CallOption,
+	) (*enumerator.NextResponse, error) {
+		return &enumerator.NextResponse{
+			Return: int32(wmi.StatusInvalidClass),
+		}, nil
+	})
+	assert.Nil(t, rows)
+	assert.Equal(t, "read WMI query results: StatusInvalidClass (0x80041010)", SafeMessage(err))
+	assert.True(t, MissingClass(err))
+	assert.False(t, SessionFailed(err))
+}

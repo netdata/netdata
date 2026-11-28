@@ -236,3 +236,55 @@ func TestWinRMQueryFailuresKeepTheSession(t *testing.T) {
 	}
 	assert.Equal(t, 2, requests, "a fault or a canceled query must not stop later queries")
 }
+
+// TestWinRMMissingClass checks the faults WinRM sends for a rejected WQL
+// enumeration: they share their code and subcode, and only the WMI error
+// detail's CIM status tells a missing class (5) from an invalid query (4).
+// The fault text stays the same either way.
+func TestWinRMMissingClass(t *testing.T) {
+	const fault = `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><s:Fault>` +
+		`<s:Code><s:Value>s:Sender</s:Value><s:Subcode><s:Value>n:CannotProcessFilter</s:Value></s:Subcode></s:Code>` +
+		`<s:Reason><s:Text xml:lang="">fixture reason</s:Text></s:Reason><s:Detail>%s</s:Detail></s:Fault></s:Body></s:Envelope>`
+	const wmiError = `<p:MSFT_WmiError b:IsCIM_Error="true" xmlns:b="http://schemas.dmtf.org/wbem/wsman/1/cimbinding.xsd" ` +
+		`xmlns:p="http://schemas.dmtf.org/wbem/wscim/1/cim-schema/2/MSFT_WmiError" ` +
+		`xmlns:cim="http://schemas.dmtf.org/wbem/wscim/1/common" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ` +
+		`xsi:type="p:MSFT_WmiError_Type"><p:CIMStatusCode xsi:type="cim:cimUnsignedInt">%d</p:CIMStatusCode>` +
+		`<p:error_Code xsi:type="cim:cimUnsignedInt">2150858778</p:error_Code></p:MSFT_WmiError>`
+	tests := map[string]struct {
+		detail      string
+		wantMissing bool
+	}{
+		"missing class": {
+			detail:      fmt.Sprintf(wmiError, 5),
+			wantMissing: true,
+		},
+		"invalid query": {
+			detail: fmt.Sprintf(wmiError, 4),
+		},
+		"WS-Management fault without a WMI error": {
+			detail: `<f:WSManFault xmlns:f="http://schemas.microsoft.com/wbem/wsman/1/wsmanfault" Code="2150858778">` +
+				`<f:Message>fixture message</f:Message></f:WSManFault>`,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+				fmt.Fprintf(w, fault, tc.detail)
+			}))
+			defer server.Close()
+			ca := x509.NewCertPool()
+			ca.AddCert(server.Certificate())
+			client := newWinRMSession(server.URL+"/wsman", "reader", "synthetic", &tls.Config{
+				RootCAs: ca,
+			})
+			defer client.Close()
+
+			rows, err := client.Query(t.Context(), "SELECT Name FROM Win32_PerfRawData_Fixture_Fixture")
+			assert.Nil(t, rows)
+			assert.Equal(t, "WinRM returned a WS-Management fault", SafeMessage(err))
+			assert.Equal(t, tc.wantMissing, MissingClass(err))
+			assert.False(t, SessionFailed(err))
+		})
+	}
+}

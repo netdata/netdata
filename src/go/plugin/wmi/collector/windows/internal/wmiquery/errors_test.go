@@ -11,7 +11,9 @@ import (
 	"testing"
 
 	"github.com/oiweiwei/go-msrpc/dcerpc"
+	"github.com/oiweiwei/go-msrpc/msrpc/dcom/wmi"
 	"github.com/oiweiwei/go-msrpc/msrpc/erref/hresult"
+	wmistatus "github.com/oiweiwei/go-msrpc/msrpc/erref/wmi"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -47,4 +49,48 @@ func TestSafeMessageRedactsRawErrors(t *testing.T) {
 		"WMI collection timed out",
 		SafeMessage(fmt.Errorf("untrusted detail: %w", context.DeadlineExceeded)),
 	)
+}
+
+// TestMissingClass checks that only WBEM_E_INVALID_CLASS marks a missing
+// class, whether a page status or an RPC fault carries it, and that the
+// marker keeps the diagnostic text.
+func TestMissingClass(t *testing.T) {
+	ctx := t.Context()
+	invalidClass := uint32(wmi.StatusInvalidClass)
+	tests := map[string]struct {
+		err         error
+		wantMessage string
+		wantMissing bool
+	}{
+		"invalid class status": {
+			err:         statusError("read WMI query results", invalidClass),
+			wantMessage: "read WMI query results: StatusInvalidClass (0x80041010)",
+			wantMissing: true,
+		},
+		"invalid class RPC fault": {
+			err: rpcFailure(
+				ctx,
+				"NTLM",
+				"execute WMI query",
+				fmt.Errorf("wrapped: %w", wmistatus.FromCode(int32(invalidClass))),
+			),
+			wantMessage: "execute WMI query: StatusInvalidClass (0x80041010)",
+			wantMissing: true,
+		},
+		"invalid query status": {
+			err:         statusError("read WMI query results", uint32(wmi.StatusInvalidQuery)),
+			wantMessage: "read WMI query results: StatusInvalidQuery (0x80041017)",
+		},
+		"access denied": {
+			err:         statusError("read WMI query results", uint32(wmi.StatusAccessDenied)),
+			wantMessage: "read WMI query results: StatusAccessDenied (0x80041003)",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.wantMessage, SafeMessage(tc.err))
+			assert.Equal(t, tc.wantMissing, MissingClass(tc.err))
+			assert.False(t, SessionFailed(tc.err))
+		})
+	}
 }

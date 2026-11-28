@@ -187,9 +187,32 @@ func responseError(ctx context.Context, err error) error {
 	}
 	var fault *wsman.Fault
 	if errors.As(err, &fault) {
-		return diagnostic("WinRM returned a WS-Management fault")
+		faultErr := diagnostic("WinRM returned a WS-Management fault")
+		if invalidClassFault(fault) {
+			return missingClassError{faultErr}
+		}
+		return faultErr
 	}
 	return diagnostic("WinRM returned an invalid response")
+}
+
+// cimInvalidClass is CIM_ERR_INVALID_CLASS, the DMTF CIM status of a query for a
+// class that does not exist in the namespace.
+const cimInvalidClass = "5"
+
+// invalidClassFault reports a fault whose WMI error detail names a missing
+// class. A WQL enumeration of an unknown class fails with the same fault code
+// and subcode as any other rejected filter; only the detail's CIM status tells
+// them apart.
+func invalidClassFault(fault *wsman.Fault) bool {
+	var detail struct {
+		XMLName       xml.Name
+		CIMStatusCode string `xml:"CIMStatusCode"`
+	}
+	if xml.Unmarshal([]byte(fault.Detail), &detail) != nil {
+		return false
+	}
+	return detail.XMLName.Local == "MSFT_WmiError" && strings.TrimSpace(detail.CIMStatusCode) == cimInvalidClass
 }
 
 // winRMRow converts WS-Management text values to the value shapes DCOM returns
