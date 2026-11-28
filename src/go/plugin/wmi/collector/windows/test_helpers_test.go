@@ -127,7 +127,7 @@ var fixturePollerTime = time.Date(2022, 6, 19, 4, 26, 39, 734567800, time.UTC)
 
 func configuredCollector() *Collector {
 	c := New()
-	c.now = func() time.Time { return fixturePollerTime }
+	c.queryClock = func() time.Time { return fixturePollerTime }
 	c.Host = "windows.example.com"
 	c.Auth = "ntlm"
 	c.Username = "fixture-account"

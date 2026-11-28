@@ -149,11 +149,11 @@ func (c *Collector) poll(parent context.Context, inventoryDue bool) (observation
 		if ctx.Err() != nil {
 			return observations{}, c.interrupted(parent, ctx)
 		}
-		sent := c.now()
+		sent := c.queryClock()
 		rows, err := session.Query(ctx, group.query)
 		timing = queryTiming{
 			sent:     sent,
-			duration: c.now().Sub(sent),
+			duration: c.queryClock().Sub(sent),
 		}
 		failed := wmiquery.SessionFailed(err)
 		if failed && !reached && ctx.Err() == nil {
