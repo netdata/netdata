@@ -59,7 +59,7 @@ or virtual-node targets.
   cleanup; never for a job with a configured vnode. A nil result targets the
   global host, and a changed GUID switches hosts. An identity read from the
   target is therefore established in `Check` and kept for the job's life
-  (`src/go/plugin/wmi/collector/windows/identity.go`).
+  (`src/go/plugin/wmi/collector/windows/host_scope.go`).
 - Explicit non-default scopes emit under their `metrix.HostScope` GUID, subject to configured host authority.
 - Collection and `metrix.CommitCycleSuccess()` are still all-or-nothing.
 - Post-collect plan/apply/commit is per-scope partial success. A failed scope

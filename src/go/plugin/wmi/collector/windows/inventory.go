@@ -5,7 +5,6 @@ package windows
 import (
 	"context"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/wmi/collector/windows/internal/wmiquery"
@@ -88,19 +87,6 @@ func (c *Collector) refreshInventory(
 func (c *Collector) logInventoryError(provider string, err error) {
 	c.Limit("wmi:inventory:"+provider, 1, inventoryInterval).
 		Warning(safeTransportError(provider+" WMI inventory query failed", err))
-}
-
-// onlyRow returns the row of a single-instance reply and nil for any other count.
-func onlyRow(rows []map[string]any) map[string]any {
-	if len(rows) == 1 {
-		return rows[0]
-	}
-	return nil
-}
-
-func textProperty(row map[string]any, key string) string {
-	v, _ := row[key].(string)
-	return strings.TrimSpace(v)
 }
 
 // setLabel removes the label when the value is unknown.

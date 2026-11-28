@@ -13,11 +13,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/wmi/collector/windows/internal/wmiquery"
 )
 
-// Raw performance counters: the formatted classes describe only a moment around
-// each query, not the interval between polls.
-const queryCPU = "SELECT Name, PercentInterruptTime, PercentUserTime, PercentPrivilegedTime, PercentDPCTime, " +
-	"PercentIdleTime FROM Win32_PerfRawData_Counters_ProcessorInformation"
-
 type metricGroup struct {
 	name    string
 	enabled bool
@@ -227,44 +222,6 @@ func (c *Collector) poll(parent context.Context, inventoryDue bool) (observation
 	return snapshot, parent.Err()
 }
 
-// lookupDiskDrives reads the model and device ID of this poll's disks. The
-// labels are optional, so the lookup has a budget of its own, as the inventory
-// has, and a lookup that fails or runs out of it only leaves them out until a
-// later poll reads them. It reports whether the session failed.
-func (c *Collector) lookupDiskDrives(ctx context.Context, session querySession, snapshot *observations) bool {
-	deadline, _ := ctx.Deadline()
-	ctx, cancel := context.WithTimeout(ctx, min(diskDriveBudget, time.Until(deadline)/2))
-	defer cancel()
-	rows, err := session.Query(ctx, queryDiskDrives)
-	if err != nil {
-		c.Limit("wmi:disk drive", 1, time.Minute).Warning(safeTransportError("disk drive WMI query failed", err))
-		return wmiquery.SessionFailed(err)
-	}
-	c.diskDrives = snapshot.diskDrivesOf(rows)
-	return false
-}
-
-// updatePhysicalDisks completes this poll's disks with their cached model and
-// device ID and the values of the interval since the previous poll's sample,
-// and keeps the samples for the next poll. Disks that disappeared are
-// forgotten.
-func (c *Collector) updatePhysicalDisks(previous map[string]physicalDisk, disks []physicalDisk) {
-	c.lastDisks = make(map[string]physicalDisk, len(disks))
-	drives := make(map[string]diskDrive, len(disks))
-	for i := range disks {
-		disk := &disks[i]
-		if drive, ok := c.diskDrives[disk.device]; ok {
-			disk.drive = drive
-			drives[disk.device] = drive
-		}
-		if last, ok := previous[disk.device]; ok {
-			disk.interval = disk.intervalSince(last)
-		}
-		c.lastDisks[disk.device] = *disk
-	}
-	c.diskDrives = drives
-}
-
 // interrupted explains why the poll context ended: an expired collection
 // timeout, or the job's own cancellation.
 func (c *Collector) interrupted(parent, ctx context.Context) error {
@@ -274,20 +231,4 @@ func (c *Collector) interrupted(parent, ctx context.Context) error {
 		return fmt.Errorf("%w of %s", expired, c.Timeout.Duration())
 	}
 	return ctx.Err()
-}
-
-// safeTransportError keeps only the operation and the transport's classified
-// message, which hold fixed text and protocol status codes. Other error text can
-// carry account names or server-supplied details, so it stays the private cause.
-func safeTransportError(operation string, err error) error {
-	if detail := wmiquery.SafeMessage(err); detail != "" {
-		return dyncfg.NewPublicError(operation+": "+detail, err)
-	}
-	return dyncfg.NewPublicError(operation, err)
-}
-
-// publicError reports a failure in fixed text, which the Agent shows even for
-// jobs whose options use secret references.
-func publicError(message string) error {
-	return dyncfg.NewPublicError(message, errors.New(message))
 }

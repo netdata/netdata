@@ -9,6 +9,11 @@ import (
 	"strings"
 )
 
+// Raw performance counters: the formatted classes describe only a moment around
+// each query, not the interval between polls.
+const queryCPU = "SELECT Name, PercentInterruptTime, PercentUserTime, PercentPrivilegedTime, PercentDPCTime, " +
+	"PercentIdleTime FROM Win32_PerfRawData_Counters_ProcessorInformation"
+
 // cpuModes are the native Windows Agent's CPU chart dimensions, in its order,
 // and cpuCounters the raw Processor Information properties behind them. Each
 // counter is the time spent in its mode, in 100 ns units.
