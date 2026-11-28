@@ -280,7 +280,7 @@ func TestCollector_CheckRetryRereadsIdentity(t *testing.T) {
 	}
 	require.NoError(t, c.Init(t.Context()))
 
-	require.ErrorContains(t, c.Check(t.Context()), "no enabled WMI query group succeeded")
+	require.ErrorContains(t, c.Check(t.Context()), "no WMI query group succeeded")
 	assert.Nil(t, c.VirtualNode())
 	require.NoError(t, c.Check(t.Context()))
 	assert.Equal(t, otherNodeGUID, c.VirtualNode().GUID)
@@ -332,7 +332,7 @@ func TestCollector_SessionLostAfterIdentity(t *testing.T) {
 			err := run(t.Context())
 			message, ok := dyncfg.PublicMessage(err)
 			require.True(t, ok, "%v", err)
-			assert.Contains(t, message, "no enabled WMI query group succeeded")
+			assert.Contains(t, message, "no WMI query group succeeded")
 			assert.NotContains(t, message, "failed to open WMI session")
 		})
 	}

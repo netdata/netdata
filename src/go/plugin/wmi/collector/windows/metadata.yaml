@@ -50,7 +50,7 @@ modules:
 
           The charts use the same contexts as the Netdata Agent running on Windows, so the dashboard and the stock Windows alerts treat these hosts like Windows hosts that run the Agent. The ping charts use the contexts of Netdata's Ping collector, so its stock ping alerts apply too. TCP connections, connection opens, failures and resets, retransmissions, UDP errors and the Windows Time service's offset from the time source, which the Netdata Agent on Windows does not chart, use the contexts of the Netdata Agent on Linux; the Linux TCP and UDP alerts do not apply to them. The clock offset from the poller, the NTP round trip and time sources, and the SMB server's server-wide counters, which no other collector charts this way, have contexts of their own.
         method_description: |
-          `wmi.plugin` runs on a Netdata Agent, the poller. Every `update_every` seconds (30 by default) it connects to each configured Windows host, runs read-only WQL queries in the `root\cimv2` namespace, one for the host's system UUID (none when the job sets `vnode`) and one per enabled metric group (four for the memory group, six for the network group, two for the system, disk and SMB groups, and one more when a physical disk appears, until it has read the disk's model), and disconnects. Every five minutes the same connection also reads the host's system information for its node labels. The plugin only reads: it changes nothing on the host and opens no shell.
+          `wmi.plugin` runs on a Netdata Agent, the poller. Every `update_every` seconds (30 by default) it connects to each configured Windows host, runs read-only WQL queries in the `root\cimv2` namespace, one for the host's system UUID (none when the job sets `vnode`) and one per metric group (four for the memory group, six for the network group, two for the system, disk and SMB groups, and one more when a physical disk appears, until it has read the disk's model), and disconnects. Every five minutes the same connection also reads the host's system information for its node labels. The plugin only reads: it changes nothing on the host and opens no shell.
 
           While the queries run, the plugin also pings the host: it sends three ICMP echo requests, 100 ms apart, and charts the replies.
 
@@ -114,23 +114,23 @@ modules:
             - Rates, such as traffic, packets and errors, appear from the second collection after a job starts, because a rate needs two readings.
             - When a host restarts, counters that Windows keeps in 32 bits, such as context switches, start again from zero. If such a counter was close to its 32-bit maximum before the restart, the Agent reads the drop as a counter wrap and its chart shows one spike.
             - Disk space covers fixed drives that have a drive letter. Volumes mounted only into a folder, removable drives and network drives are not charted.
-            - Every share of the host gets seven charts, as on the Netdata Agent running on Windows, including the hidden administrative shares that every Windows host has (`C$` and one for each other drive, `ADMIN$`, `IPC$`). A file server with 200 shares gets 1,400 share charts; switch off `collectors.smb` for a host whose SMB charts you do not need.
+            - Every share of the host gets seven charts, as on the Netdata Agent running on Windows, including the hidden administrative shares that every Windows host has (`C$` and one for each other drive, `ADMIN$`, `IPC$`). A file server with 200 shares gets 1,400 share charts.
             - Some stock packet alerts expect the one-second collection of the Netdata Agent running on Windows. At the default `update_every` of 30, `10s_received_packets_storm` cannot reach its thresholds; `net_interface_inbound_packets` and `net_interface_outbound_packets` add up per-second rates, so they show the packets divided by `update_every`; and the drop-ratio alerts evaluate only interfaces that average more than about 500 received or 50 sent packets per second, and report 0 below that.
             - Every job pings its host; ping cannot be switched off. A host that does not answer ICMP echo requests, for example because Windows Firewall blocks them, shows 100% packet loss in every collection and raises the `ping_host_reachable` alert.
             - Ping charts update only in collections whose WMI queries succeed. A host that is down leaves a gap in the ping charts instead of 100% packet loss, so the ping alerts do not report it; its node turns Stale and the `wmi_host_last_collected_secs` alert reports it instead.
             - A host that cannot be reached when its job starts gets no node and no host status alert until the job collects from it, twice for the alert. Set `autodetection_retry` so the job keeps trying.
-            - Stopping or removing a job leaves its charts on the generated node, which then turns Stale. A job restarted after an edit does not remove the charts it no longer sends, such as those of a metric group you switched off: they stay on the node without new data.
+            - Stopping or removing a job leaves its charts on the generated node, which then turns Stale. A job restarted after an edit does not remove the charts it no longer sends: they stay on the node without new data.
             - With `update_every` shorter than `timeout`, one unusually slow collection can raise `wmi_host_last_collected_secs` for a moment. Keep `update_every` at least as long as `timeout`, as the defaults (30 and 15 seconds) are.
             - After five failed collections in a row, the plugin waits longer between attempts, up to 10 minutes more than `update_every`. A host that comes back after a long outage can take that long to turn live again.
             - `system_reboot_detection` sees a reboot only when a collection succeeds within the host's first 10 minutes of uptime. After a long outage, the longer wait between attempts can miss that window; the `wmi_host_last_collected_secs` alert reports the outage instead.
             - A collection must finish within `timeout` (15 seconds by default); a collection that does not is discarded and leaves a gap in every chart of the host.
             - The clock offset is measured against the poller's clock, so it includes the poller's own error with the opposite sign: a poller whose clock is 2 seconds behind shows every host 2 seconds ahead. Keep the poller's clock synchronized. When every host of one poller shows a similar offset, check the poller's clock first.
-            - Time synchronization needs Windows Server 2016 or later, which added the Windows Time service's counters. On an older host its query fails in every collection and the job logs a warning once a minute; switch off `collectors.time` for that host. The charts show the Windows Time service's own synchronization, not that of another NTP client installed on the host.
+            - Time synchronization needs Windows Server 2016 or later, which added the Windows Time service's counters. On an older host its query fails in every collection, and the job logs a warning once a minute. The charts show the Windows Time service's own synchronization, not that of another NTP client installed on the host.
         performance_impact:
           description: |
             The poller's own cost is small: a few short-lived connections per job per collection.
 
-            On each Windows host, every collection costs up to nineteen WMI queries, one more while it reads the model of a physical disk that appeared, run by the WMI provider host process (`WmiPrvSE.exe`), and three ICMP echo requests. DCOM opens two authenticated TCP connections per collection (the RPC endpoint mapper and the WMI service); WinRM opens one authenticated HTTPS connection. With Kerberos, each job also sends three requests to a domain controller whenever it needs a new ticket: about every ten hours with Active Directory's default ticket lifetime, after a collection that reached the host could not open its WMI session, and in every collection while the login fails. Every five minutes the node labels add up to eight small queries. To reduce the load, raise `update_every` or switch off the metric groups you do not need under `collectors`.
+            On each Windows host, every collection costs up to nineteen WMI queries, one more while it reads the model of a physical disk that appeared, run by the WMI provider host process (`WmiPrvSE.exe`), and three ICMP echo requests. DCOM opens two authenticated TCP connections per collection (the RPC endpoint mapper and the WMI service); WinRM opens one authenticated HTTPS connection. With Kerberos, each job also sends three requests to a domain controller whenever it needs a new ticket: about every ten hours with Active Directory's default ticket lifetime, after a collection that reached the host could not open its WMI session, and in every collection while the login fails. Every five minutes the node labels add up to eight small queries. To reduce the load, raise `update_every`.
     setup:
       prerequisites:
         list:
@@ -271,50 +271,8 @@ modules:
               required: false
               group: Collection
             - name: timeout
-              description: "Time limit for one collection, including the connection and every enabled query, in seconds."
+              description: "Time limit for one collection, including the connection and every query, in seconds."
               default_value: 15
-              required: false
-              group: Collection
-            - name: collectors
-              description: "Metric groups to collect. Each enabled group runs one WMI query per collection, the memory group four, the network group six, and the system, disk and SMB groups two. Keep at least one group enabled."
-              default_value: ''
-              required: false
-              group: Collection
-            - name: collectors.cpu
-              description: "Collect processor utilization by mode, in total and per logical processor."
-              default_value: true
-              required: false
-              group: Collection
-              detailed_description: |
-                As on the Netdata Agent running on Windows, each mode is its share of the time all modes accumulated in the interval. The privileged time Windows reports (`system`) already includes the interrupt (`irq`) and DPC (`dpc`) time, so those two also count within `system`.
-            - name: collectors.memory
-              description: "Collect physical and available memory, commit charge, paging activity, page faults, kernel memory pools, the system cache and page lists, the usage of each paging file, and the free and standby memory of each NUMA node."
-              default_value: true
-              required: false
-              group: Collection
-            - name: collectors.system
-              description: "Collect the number of processes and threads, context switches, processor queue length, uptime, the host's clock offset and its Remote Desktop sessions."
-              default_value: true
-              required: false
-              group: Collection
-            - name: collectors.network
-              description: "Collect traffic, packets, errors, drops, speed and output queue length per network interface, the host's total traffic, and TCP and UDP packets, connections and errors."
-              default_value: true
-              required: false
-              group: Collection
-            - name: collectors.disk
-              description: "Collect available and used space per fixed drive, and bandwidth, operations, latency, utilization and queue per physical disk."
-              default_value: true
-              required: false
-              group: Collection
-            - name: collectors.smb
-              description: "Collect the SMB file server's traffic, sessions, logons, open files, logon and access errors and resource shortages, and the open files, requests, connections and traffic of each share."
-              default_value: true
-              required: false
-              group: Collection
-            - name: collectors.time
-              description: "Collect the Windows Time service's offset from its time source, NTP round-trip delay and number of answering time sources. Needs Windows Server 2016 or later."
-              default_value: true
               required: false
               group: Collection
             - name: vnode
@@ -331,7 +289,7 @@ modules:
                 | `_hw_sys_vendor`, `_hw_product_name`, `_virtualization`, `_virt_detection`, `_hw_product_type` | Manufacturer, model, and the platform of a recognized virtual machine |
                 | `_system_cores`, `_architecture`, `_system_cpu_model`, `_system_cpu_freq` | Logical processors, architecture, processor model and clock in Hz |
                 | `_system_ram_total` | Sum of the installed memory modules, in bytes |
-                | `_system_disk_space` | Total partition size of the fixed drives, in bytes; requires the disk group |
+                | `_system_disk_space` | Total partition size of the fixed drives, in bytes |
                 | `_net_default_iface`, `_net_default_iface_ip`, `_net_default_iface_detection` | Interface and IPv4 address of the default route |
 
                 The generated node turns Stale after about three missed collections, as the Overview describes. It turns Stale too when the address reaches a machine with a different system UUID: the job then stops collecting until the original machine answers again, and restarting the job gives that machine a node of its own (see Troubleshooting). A host identified by `host`, or machines that share a UUID, get no such protection.
@@ -371,21 +329,6 @@ modules:
                     auth: ntlm
                     username: 'EXAMPLE\monitor'
                     password: '${env:WMI_PASSWORD}'
-            - name: CPU and memory only
-              description: Skip the system, network, disk, SMB and time synchronization queries.
-              config: |
-                jobs:
-                  - name: fileserver
-                    host: fileserver.example.com
-                    auth: ntlm
-                    username: 'EXAMPLE\monitor'
-                    password: '${env:WMI_PASSWORD}'
-                    collectors:
-                      system: false
-                      network: false
-                      disk: false
-                      smb: false
-                      time: false
             - name: Multi-instance
               description: Monitor several Windows hosts with one account. Each job creates its own node.
               config: |
@@ -452,9 +395,6 @@ modules:
           - error: 'timeout must be positive'
             cause: '`timeout` is zero or negative.'
             fix: Remove `timeout` to use the default of 15 seconds, or set a positive number of seconds.
-          - error: 'at least one collector group must be enabled'
-            cause: Every group under `collectors` is set to `false`.
-            fix: Enable at least one of `cpu`, `memory`, `system`, `network`, `disk`, `smb` or `time`, or remove `collectors` to collect them all.
           - error: 'failed to open WMI session: open DCOM object resolver interface: connection refused'
             when: '`transport: dcom`'
             cause: Nothing accepts connections on TCP 135 at the configured `host`, or a firewall rejects them.
@@ -610,7 +550,7 @@ modules:
           - error: 'time service WMI query failed: read WMI query results: StatusInvalidClass (0x80041010)'
             when: '`transport: dcom`; with `transport: winrm` the message ends in `WinRM returned a WS-Management fault`'
             cause: The host has no Windows Time service counters, because it runs a Windows version older than Windows Server 2016. The other metric groups keep collecting.
-            fix: 'Set `time: false` under `collectors` in the host''s job.'
+            fix: Nothing to change for the other charts; the job repeats this warning once a minute. Time synchronization charts need Windows Server 2016 or later on the host.
           - error: '`group` WMI query failed: WinRM returned a WS-Management fault'
             when: '`transport: winrm`'
             cause: The listener accepted the login but refused the query, most often because the account lacks permissions on the `root\cimv2` WMI namespace.
@@ -622,6 +562,7 @@ modules:
       description: |
         - Charts belong to the Windows host's node, not to the poller.
         - CPU utilization and the per-second rates, such as traffic, packets, errors, paging and page faults, are averages over each collection interval, computed from Windows' raw performance counters, so a short spike counts toward the interval it happens in.
+        - As on the Netdata Agent running on Windows, each `system.cpu` and `cpu.cpu` mode is its share of the time all modes accumulated in the interval. The privileged time Windows reports (`system`) already includes the interrupt (`irq`) and DPC (`dpc`) time, so those two also count within `system`.
         - Memory sizes, processes, threads, TCP connections (`ip.tcpsock`), the processor queue length and the disk queue (`disk.qops`) are the values at the moment of the collection. As on the Netdata Agent running on Windows, `system.processes` counts every process on the host as `running`.
         - As on the Netdata Agent running on Windows, `mem.swap` and `mem.committed` show the commit charge against the commit limit, which counts physical memory and all paging files; `mem.pagefile_usage` shows how full each paging file is.
         - As on the Netdata Agent running on Windows, `mem.system_pool_allocs` shows how fast the number of outstanding pool allocations grows, and 0 while it shrinks.

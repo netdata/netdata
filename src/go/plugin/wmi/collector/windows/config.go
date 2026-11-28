@@ -39,28 +39,12 @@ type Config struct {
 	Password           string                      `yaml:"password"                      json:"password"`
 	KDC                []string                    `yaml:"kdc,omitempty"                 json:"kdc,omitempty"`
 	Timeout            confopt.Duration            `yaml:"timeout,omitempty"             json:"timeout,omitempty"`
-	Collectors         Collectors                  `yaml:"collectors,omitempty"          json:"collectors,omitzero"`
 }
 
 type transportSpec struct{}
 
 func (transportSpec) Values() []string { return []string{transportDCOM, transportWinRM} }
 func (transportSpec) Default() string  { return transportDCOM }
-
-// Collectors switches the metric groups. An omitted group is enabled. Pointers
-// keep an explicit false distinct from omission when the framework decodes or
-// reserializes a job.
-type Collectors struct {
-	CPU     *bool `yaml:"cpu,omitempty"     json:"cpu,omitempty"`
-	Memory  *bool `yaml:"memory,omitempty"  json:"memory,omitempty"`
-	System  *bool `yaml:"system,omitempty"  json:"system,omitempty"`
-	Network *bool `yaml:"network,omitempty" json:"network,omitempty"`
-	Disk    *bool `yaml:"disk,omitempty"    json:"disk,omitempty"`
-	SMB     *bool `yaml:"smb,omitempty"     json:"smb,omitempty"`
-	Time    *bool `yaml:"time,omitempty"    json:"time,omitempty"`
-}
-
-func groupEnabled(option *bool) bool { return option == nil || *option }
 
 func defaultConfig() Config {
 	return Config{
@@ -100,12 +84,6 @@ func (c *Config) validate() error {
 	}
 	if c.Timeout <= 0 {
 		return publicError("timeout must be positive")
-	}
-	groups := c.Collectors
-	if !groupEnabled(groups.CPU) && !groupEnabled(groups.Memory) && !groupEnabled(groups.System) &&
-		!groupEnabled(groups.Network) && !groupEnabled(groups.Disk) && !groupEnabled(groups.SMB) &&
-		!groupEnabled(groups.Time) {
-		return publicError("at least one collector group must be enabled")
 	}
 	return nil
 }

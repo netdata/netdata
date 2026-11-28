@@ -5,6 +5,7 @@ package windows
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"testing/synctest"
 
@@ -47,12 +48,8 @@ func TestCollector_NetworkAdapterQuery(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := configuredCollector()
-			c.Collectors.CPU = new(false)
-			c.Collectors.Memory = new(false)
-			c.Collectors.System = new(false)
-			c.Collectors.Disk = new(false)
-			c.Collectors.SMB = new(false)
-			c.Collectors.Time = new(false)
+			// Only the network group's queries are answered; the other groups
+			// fail and add no samples.
 			session := &fakeSession{
 				results: map[string]queryResult{
 					querySystemUUID:        systemUUIDResult(),
@@ -66,7 +63,18 @@ func TestCollector_NetworkAdapterQuery(t *testing.T) {
 			metrics, err := collecttest.CollectScalarSeries(c)
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantMetrics, metrics)
-			assert.Equal(t, tc.wantQueries, metricQueries(session.queries))
+			network := []string{
+				queryNetworkInterfaces,
+				queryNetworkAdapters,
+				queryTCPv4,
+				queryTCPv6,
+				queryUDPv4,
+				queryUDPv6,
+			}
+			sent := slices.DeleteFunc(metricQueries(session.queries), func(query string) bool {
+				return !slices.Contains(network, query)
+			})
+			assert.Equal(t, tc.wantQueries, sent)
 		})
 	}
 }

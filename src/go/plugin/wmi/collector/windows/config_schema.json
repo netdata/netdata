@@ -57,59 +57,10 @@
       },
       "timeout": {
         "title": "Timeout",
-        "description": "Time limit for one collection, including the connection and every enabled query, in seconds.",
+        "description": "Time limit for one collection, including the connection and every query, in seconds.",
         "type": "number",
         "exclusiveMinimum": 0,
         "default": 15
-      },
-      "collectors": {
-        "title": "Metric groups",
-        "description": "Metric groups to collect. Each enabled group runs one WMI query per collection, the memory group four, the network group six, and the system, disk and SMB groups two. Keep at least one group enabled.",
-        "type": "object",
-        "properties": {
-          "cpu": {
-            "title": "CPU",
-            "description": "Collect processor utilization by mode, in total and per logical processor.",
-            "type": "boolean",
-            "default": true
-          },
-          "memory": {
-            "title": "Memory",
-            "description": "Collect physical and available memory, commit charge, paging activity, page faults, kernel memory pools, the system cache and page lists, the usage of each paging file, and the free and standby memory of each NUMA node.",
-            "type": "boolean",
-            "default": true
-          },
-          "system": {
-            "title": "System",
-            "description": "Collect the number of processes and threads, context switches, processor queue length, uptime, the host's clock offset and its Remote Desktop sessions.",
-            "type": "boolean",
-            "default": true
-          },
-          "network": {
-            "title": "Network",
-            "description": "Collect traffic, packets, errors, drops, speed and output queue length per network interface, the host's total traffic, and TCP and UDP packets, connections and errors.",
-            "type": "boolean",
-            "default": true
-          },
-          "disk": {
-            "title": "Disk",
-            "description": "Collect available and used space per fixed drive, and bandwidth, operations, latency, utilization and queue per physical disk.",
-            "type": "boolean",
-            "default": true
-          },
-          "smb": {
-            "title": "SMB",
-            "description": "Collect the SMB file server's traffic, sessions, logons, open files, logon and access errors and resource shortages, and the open files, requests, connections and traffic of each share.",
-            "type": "boolean",
-            "default": true
-          },
-          "time": {
-            "title": "Time synchronization",
-            "description": "Collect the Windows Time service's offset from its time source, NTP round-trip delay and number of answering time sources. Needs Windows Server 2016 or later.",
-            "type": "boolean",
-            "default": true
-          }
-        }
       },
       "vnode": {
         "title": "Virtual node",
@@ -213,7 +164,6 @@
       "update_every",
       "autodetection_retry",
       "timeout",
-      "collectors",
       "vnode"
     ],
     "ui:options": {
@@ -235,8 +185,7 @@
           "fields": [
             "update_every",
             "autodetection_retry",
-            "timeout",
-            "collectors"
+            "timeout"
           ]
         },
         {

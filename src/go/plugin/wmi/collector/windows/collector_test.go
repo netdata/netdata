@@ -405,33 +405,44 @@ func TestCollector_CheckFailure(t *testing.T) {
 		"queries rejected": {
 			queryErr: errors.New(secret), wantError: "CPU WMI query failed",
 		},
-		"empty fixed-dimension groups": {
+		"no usable samples": {
 			wantError: "CPU WMI query returned no usable observations",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := configuredCollector()
-			c.Collectors.System = new(false)
-			c.Collectors.Network = new(false)
-			c.Collectors.Disk = new(false)
-			c.Collectors.SMB = new(false)
-			c.Collectors.Time = new(false)
+			// Every metric query answers without a usable sample: no rows from a
+			// single-instance counter set, and named instances without values.
+			results := map[string]queryResult{
+				queryCPU:               {},
+				queryMemory:            {},
+				queryMemoryCounters:    {},
+				queryPagingFiles:       fixtureRows(map[string]any{"Name": `\??\C:\pagefile.sys`}),
+				queryNUMANodes:         fixtureRows(map[string]any{"Name": "0"}),
+				querySystem:            {},
+				queryTerminalServices:  {},
+				queryTimeService:       {},
+				queryNetworkInterfaces: fixtureRows(map[string]any{"Name": "Ethernet"}),
+				queryTCPv4:             {},
+				queryTCPv6:             {},
+				queryUDPv4:             {},
+				queryUDPv6:             {},
+				queryDisk:              fixtureRows(map[string]any{"DeviceID": "C:"}),
+				queryPhysicalDisks:     fixtureRows(map[string]any{"Name": "0 C:"}),
+				querySMBServer:         {},
+				querySMBShares:         fixtureRows(map[string]any{"Name": `\\*\C$`}),
+			}
+			for query, result := range results {
+				if tc.queryErr != nil {
+					result = queryResult{
+						err: tc.queryErr,
+					}
+				}
+				results[query] = result
+			}
+			results[querySystemUUID] = systemUUIDResult()
 			session := &fakeSession{
-				results: map[string]queryResult{
-					querySystemUUID:     systemUUIDResult(),
-					queryCPU:            {err: tc.queryErr},
-					queryMemory:         {err: tc.queryErr},
-					queryMemoryCounters: {err: tc.queryErr},
-					// A paging file without a size and a node without values give no sample.
-					queryPagingFiles: {
-						rows: fixtureRows(map[string]any{"Name": `\??\C:\pagefile.sys`}).rows,
-						err:  tc.queryErr,
-					},
-					queryNUMANodes: {
-						rows: fixtureRows(map[string]any{"Name": "0"}).rows,
-						err:  tc.queryErr,
-					},
-				},
+				results: results,
 			}
 			c.newSession = func(_ context.Context) (querySession, error) {
 				if tc.openErr != nil {
@@ -598,7 +609,7 @@ func TestCollector_SessionLostMidPoll(t *testing.T) {
 				querySMBServer:         lost,
 				querySMBShares:         lost,
 			},
-			wantErr: "no enabled WMI query group succeeded",
+			wantErr: "no WMI query group succeeded",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

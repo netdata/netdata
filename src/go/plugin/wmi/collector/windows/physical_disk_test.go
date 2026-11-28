@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -200,14 +201,8 @@ func TestCollector_DiskIntervalsSpanConsecutivePolls(t *testing.T) {
 	}
 	polls := []queryResult{results(first), results(), results(afterGap), results(next)}
 	c := configuredCollector()
-	c.Collectors = Collectors{
-		CPU:     new(false),
-		Memory:  new(false),
-		System:  new(false),
-		Network: new(false),
-		SMB:     new(false),
-		Time:    new(false),
-	}
+	// Only the disk group's queries are answered; the other groups fail and add
+	// no samples.
 	c.newSession = func(context.Context) (querySession, error) {
 		session := &fakeSession{
 			results: map[string]queryResult{
@@ -660,14 +655,8 @@ func TestCollector_DiskDriveLookup(t *testing.T) {
 		},
 	}
 	c := configuredCollector()
-	c.Collectors = Collectors{
-		CPU:     new(false),
-		Memory:  new(false),
-		System:  new(false),
-		Network: new(false),
-		SMB:     new(false),
-		Time:    new(false),
-	}
+	// Only the disk group's queries are answered; the other groups fail and add
+	// no samples.
 	var current *fakeSession
 	c.newSession = func(context.Context) (querySession, error) { return current, nil }
 	require.NoError(t, c.Init(t.Context()))
@@ -693,7 +682,11 @@ func TestCollector_DiskDriveLookup(t *testing.T) {
 		if poll.wantLookup {
 			wantQueries = append(wantQueries, queryDiskDrives)
 		}
-		assert.Equal(t, wantQueries, metricQueries(current.queries), "poll %d", i)
+		disk := []string{queryDisk, queryPhysicalDisks, queryDiskDrives}
+		sent := slices.DeleteFunc(metricQueries(current.queries), func(query string) bool {
+			return !slices.Contains(disk, query)
+		})
+		assert.Equal(t, wantQueries, sent, "poll %d", i)
 	}
 }
 

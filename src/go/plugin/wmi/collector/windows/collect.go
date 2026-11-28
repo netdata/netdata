@@ -14,8 +14,7 @@ import (
 )
 
 type metricGroup struct {
-	name    string
-	enabled bool
+	name string
 	// needs, when set, reports whether the earlier queries of this poll gave the
 	// observations this query's rows depend on; the query is skipped otherwise.
 	needs func() bool
@@ -24,10 +23,9 @@ type metricGroup struct {
 }
 
 // poll opens one session, identifies the host for a generated node, queries
-// every enabled metric group and, when due, refreshes the host inventory in the
-// same session. It fails when the host is not the one the node belongs to, or
-// when no enabled group produced observations; failed groups are logged and
-// leave gaps.
+// every metric group and, when due, refreshes the host inventory in the same
+// session. It fails when the host is not the one the node belongs to, or when
+// no group produced observations; failed groups are logged and leave gaps.
 func (c *Collector) poll(parent context.Context, inventoryDue bool) (observations, error) {
 	ctx, cancel := context.WithTimeout(parent, c.Timeout.Duration())
 	defer cancel()
@@ -55,96 +53,84 @@ func (c *Collector) poll(parent context.Context, inventoryDue bool) (observation
 	}
 
 	var snapshot observations
-	// The fixed-drive rows also feed the inventory's disk capacity label, so a
-	// disabled disk group issues no disk query at all.
+	// The fixed-drive rows also feed the inventory's disk capacity label. A disk
+	// query without an answer keeps the label's previous value.
 	var fixedDrives []map[string]any
 	var fixedDrivesRead bool
 	// timing is the poller's clock around the query whose rows are being read.
 	var timing queryTiming
 	groups := [...]metricGroup{
-		{name: "CPU", enabled: groupEnabled(c.Collectors.CPU), query: queryCPU, read: snapshot.readCPU},
-		{name: "memory", enabled: groupEnabled(c.Collectors.Memory), query: queryMemory, read: snapshot.readMemory},
+		{name: "CPU", query: queryCPU, read: snapshot.readCPU},
+		{name: "memory", query: queryMemory, read: snapshot.readMemory},
 		{
-			name:    "memory counters",
-			enabled: groupEnabled(c.Collectors.Memory),
-			query:   queryMemoryCounters,
-			read:    snapshot.readMemoryCounters,
+			name:  "memory counters",
+			query: queryMemoryCounters,
+			read:  snapshot.readMemoryCounters,
 		},
 		{
-			name:    "paging file",
-			enabled: groupEnabled(c.Collectors.Memory),
-			query:   queryPagingFiles,
-			read:    snapshot.readPagingFiles,
+			name:  "paging file",
+			query: queryPagingFiles,
+			read:  snapshot.readPagingFiles,
 		},
 		{
-			name:    "NUMA node",
-			enabled: groupEnabled(c.Collectors.Memory),
-			query:   queryNUMANodes,
-			read:    snapshot.readNUMANodes,
+			name:  "NUMA node",
+			query: queryNUMANodes,
+			read:  snapshot.readNUMANodes,
 		},
 		{
-			name:    "system",
-			enabled: groupEnabled(c.Collectors.System),
-			query:   querySystem,
-			read:    func(rows []map[string]any) bool { return snapshot.readSystem(rows, timing) },
+			name:  "system",
+			query: querySystem,
+			read:  func(rows []map[string]any) bool { return snapshot.readSystem(rows, timing) },
 		},
 		{
-			name:    "terminal services",
-			enabled: groupEnabled(c.Collectors.System),
-			query:   queryTerminalServices,
-			read:    snapshot.readTerminalServices,
+			name:  "terminal services",
+			query: queryTerminalServices,
+			read:  snapshot.readTerminalServices,
 		},
 		{
-			name:    "time service",
-			enabled: groupEnabled(c.Collectors.Time),
-			query:   queryTimeService,
-			read:    snapshot.readTimeService,
+			name:  "time service",
+			query: queryTimeService,
+			read:  snapshot.readTimeService,
 		},
 		{
-			name:    "network",
-			enabled: groupEnabled(c.Collectors.Network),
-			query:   queryNetworkInterfaces,
-			read:    snapshot.readNetworkInterfaces,
+			name:  "network",
+			query: queryNetworkInterfaces,
+			read:  snapshot.readNetworkInterfaces,
 		},
 		{
-			name:    "network adapter",
-			enabled: groupEnabled(c.Collectors.Network),
+			name: "network adapter",
 			// Adapters are virtual only when this poll's interface list lacks
 			// them; a host reached over the network lists at least one interface.
 			needs: func() bool { return len(snapshot.physicalInterfaces) > 0 },
 			query: queryNetworkAdapters,
 			read:  snapshot.readNetworkAdapters,
 		},
-		{name: "TCPv4", enabled: groupEnabled(c.Collectors.Network), query: queryTCPv4, read: snapshot.readTCP(ipv4)},
-		{name: "TCPv6", enabled: groupEnabled(c.Collectors.Network), query: queryTCPv6, read: snapshot.readTCP(ipv6)},
-		{name: "UDPv4", enabled: groupEnabled(c.Collectors.Network), query: queryUDPv4, read: snapshot.readUDP(ipv4)},
-		{name: "UDPv6", enabled: groupEnabled(c.Collectors.Network), query: queryUDPv6, read: snapshot.readUDP(ipv6)},
+		{name: "TCPv4", query: queryTCPv4, read: snapshot.readTCP(ipv4)},
+		{name: "TCPv6", query: queryTCPv6, read: snapshot.readTCP(ipv6)},
+		{name: "UDPv4", query: queryUDPv4, read: snapshot.readUDP(ipv4)},
+		{name: "UDPv6", query: queryUDPv6, read: snapshot.readUDP(ipv6)},
 		{
-			name:    "disk",
-			enabled: groupEnabled(c.Collectors.Disk),
-			query:   queryDisk,
+			name:  "disk",
+			query: queryDisk,
 			read: func(rows []map[string]any) bool {
 				fixedDrives, fixedDrivesRead = rows, true
 				return snapshot.readDisks(rows)
 			},
 		},
 		{
-			name:    "physical disk",
-			enabled: groupEnabled(c.Collectors.Disk),
-			query:   queryPhysicalDisks,
-			read:    snapshot.readPhysicalDisks,
+			name:  "physical disk",
+			query: queryPhysicalDisks,
+			read:  snapshot.readPhysicalDisks,
 		},
 		{
-			name:    "SMB server",
-			enabled: groupEnabled(c.Collectors.SMB),
-			query:   querySMBServer,
-			read:    snapshot.readSMBServer,
+			name:  "SMB server",
+			query: querySMBServer,
+			read:  snapshot.readSMBServer,
 		},
 		{
-			name:    "SMB share",
-			enabled: groupEnabled(c.Collectors.SMB),
-			query:   querySMBShares,
-			read:    snapshot.readSMBShares,
+			name:  "SMB share",
+			query: querySMBShares,
+			read:  snapshot.readSMBShares,
 		},
 	}
 
@@ -153,7 +139,7 @@ func (c *Collector) poll(parent context.Context, inventoryDue bool) (observation
 	var succeeded, sessionLost bool
 	var failures [len(groups)]error
 	for i, group := range groups {
-		if !group.enabled || (group.needs != nil && !group.needs()) {
+		if group.needs != nil && !group.needs() {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -192,7 +178,7 @@ func (c *Collector) poll(parent context.Context, inventoryDue bool) (observation
 				messages = append(messages, message)
 			}
 		}
-		summary := "no enabled WMI query group succeeded: " + strings.Join(messages, "\n")
+		summary := "no WMI query group succeeded: " + strings.Join(messages, "\n")
 		return observations{}, dyncfg.NewPublicError(summary, errors.Join(failures[:]...))
 	}
 	for i, err := range failures {
