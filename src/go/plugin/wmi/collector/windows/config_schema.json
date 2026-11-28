@@ -249,7 +249,7 @@
     },
     "host": {
       "ui:placeholder": "windows.example.com",
-      "ui:help": "Changing it later keeps the job's virtual node, which follows the host's system UUID. With WinRM, it must match a name in the listener certificate."
+      "ui:help": "Changing it later keeps the job's virtual node when the host reports a system UUID. With WinRM, it must match a name in the listener certificate."
     },
     "transport": {
       "ui:widget": "radio",

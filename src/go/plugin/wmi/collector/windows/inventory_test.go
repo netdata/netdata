@@ -73,7 +73,7 @@ func TestInventoryRefresh(t *testing.T) {
 				queryDiskDrives,
 			},
 			session.queries,
-			"readiness must only wait for metrics",
+			"readiness waits for the identity and metric queries, not the inventory",
 		)
 		_, err := collecttest.CollectScalarSeries(c)
 		require.NoError(t, err)

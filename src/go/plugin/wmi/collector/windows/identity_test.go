@@ -261,6 +261,82 @@ func TestCollector_IdentityChangeError(t *testing.T) {
 	}
 }
 
+// The runtime retries a failed startup check on the same collector; the node
+// takes the identity of the check that succeeds, here after the address moved
+// to another machine between the attempts.
+func TestCollector_CheckRetryRereadsIdentity(t *testing.T) {
+	c := configuredCollector()
+	attempts := []map[string]queryResult{
+		{querySystemUUID: systemUUIDResult()},
+		withOtherSystemUUID(validQueryResults()),
+	}
+	c.newSession = func(context.Context) (querySession, error) {
+		results := attempts[0]
+		attempts = attempts[1:]
+		return &fakeSession{
+			results: results,
+		}, nil
+	}
+	require.NoError(t, c.Init(t.Context()))
+
+	require.ErrorContains(t, c.Check(t.Context()), "no enabled WMI query group succeeded")
+	assert.Nil(t, c.VirtualNode())
+	require.NoError(t, c.Check(t.Context()))
+	assert.Equal(t, otherNodeGUID, c.VirtualNode().GUID)
+}
+
+func withOtherSystemUUID(results map[string]queryResult) map[string]queryResult {
+	results[querySystemUUID] = fixtureRows(map[string]any{"UUID": otherSystemUUID})
+	return results
+}
+
+// The identity query reached the host, so a session lost after it is not a
+// failure to open the session: the poll reports its query failures.
+func TestCollector_SessionLostAfterIdentity(t *testing.T) {
+	lostAfterIdentity := func() map[string]queryResult {
+		results := validQueryResults()
+		for query := range results {
+			if query != querySystemUUID {
+				results[query] = queryResult{
+					err: sessionFailure{errors.New("connection reset")},
+				}
+			}
+		}
+		return results
+	}
+	tests := map[string]struct {
+		checkFirst bool
+	}{
+		"startup check":       {},
+		"collection after it": {checkFirst: true},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := configuredCollector()
+			c.Transport = transportWinRM
+			results := validQueryResults()
+			c.newSession = func(context.Context) (querySession, error) {
+				return &fakeSession{
+					results: results,
+				}, nil
+			}
+			require.NoError(t, c.Init(t.Context()))
+			run := c.Check
+			if test.checkFirst {
+				require.NoError(t, c.Check(t.Context()))
+				run = c.Collect
+			}
+
+			results = lostAfterIdentity()
+			err := run(t.Context())
+			message, ok := dyncfg.PublicMessage(err)
+			require.True(t, ok, "%v", err)
+			assert.Contains(t, message, "no enabled WMI query group succeeded")
+			assert.NotContains(t, message, "failed to open WMI session")
+		})
+	}
+}
+
 // A failed read fails the startup check, before any metric query, but not a
 // collection: the startup check identified the host.
 func TestCollector_IdentityReadFailure(t *testing.T) {

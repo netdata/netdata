@@ -50,7 +50,7 @@ modules:
 
           The charts use the same contexts as the Netdata Agent running on Windows, so the dashboard and the stock Windows alerts treat these hosts like Windows hosts that run the Agent. The ping charts use the contexts of Netdata's Ping collector, so its stock ping alerts apply too. TCP connections, connection opens, failures and resets, retransmissions, UDP errors and the Windows Time service's offset from the time source, which the Netdata Agent on Windows does not chart, use the contexts of the Netdata Agent on Linux; the Linux TCP and UDP alerts do not apply to them. The clock offset from the poller, the NTP round trip and time sources, and the SMB server's server-wide counters, which no other collector charts this way, have contexts of their own.
         method_description: |
-          `wmi.plugin` runs on a Netdata Agent, the poller. Every `update_every` seconds (30 by default) it connects to each configured Windows host, runs read-only WQL queries in the `root\cimv2` namespace, one for the host's system UUID and one per enabled metric group (four for the memory group, six for the network group, two for the system, disk and SMB groups, and one more when a physical disk appears, until it has read the disk's model), and disconnects. Every five minutes the same connection also reads the host's system information for its node labels. The plugin only reads: it changes nothing on the host and opens no shell.
+          `wmi.plugin` runs on a Netdata Agent, the poller. Every `update_every` seconds (30 by default) it connects to each configured Windows host, runs read-only WQL queries in the `root\cimv2` namespace, one for the host's system UUID (none when the job sets `vnode`) and one per enabled metric group (four for the memory group, six for the network group, two for the system, disk and SMB groups, and one more when a physical disk appears, until it has read the disk's model), and disconnects. Every five minutes the same connection also reads the host's system information for its node labels. The plugin only reads: it changes nothing on the host and opens no shell.
 
           While the queries run, the plugin also pings the host: it sends three ICMP echo requests, 100 ms apart, and charts the replies.
 
@@ -109,7 +109,7 @@ modules:
             - Kerberos needs an account of the host's own domain: the poller does not follow referrals to other domains of the forest.
             - Two jobs that monitor the same host, for example one by IP address and one by DNS name, share its node, so each of its charts appears twice. Define one job per host.
             - Machines that report the same system UUID, such as virtual machines copied together with their UUID, share one node. Give each virtual machine its own UUID in the hypervisor, or set `vnode` on their jobs.
-            - A job whose address moves between machines, such as a failover cluster's name, stops collecting after a move, because the address then reaches another machine. Set `vnode` to monitor such an address.
+            - A job whose address moves between machines, such as a failover cluster's name, stops collecting after a move when the machines report system UUIDs, because the address then reaches another machine. Set `vnode` to monitor such an address.
             - A WinRM listener with `CbtHardeningLevel` set to `Strict` rejects the plugin, because it sends no TLS channel binding token.
             - Rates, such as traffic, packets and errors, appear from the second collection after a job starts, because a rate needs two readings.
             - When a host restarts, counters that Windows keeps in 32 bits, such as context switches, start again from zero. If such a counter was close to its 32-bit maximum before the restart, the Agent reads the drop as a counter wrap and its chart shows one spike.
@@ -323,7 +323,7 @@ modules:
               required: false
               group: Virtual Node
               detailed_description: |
-                Leave `vnode` empty and the job creates a node for the Windows host. Its identity is the host's SMBIOS system UUID, read when the job starts, so the node keeps its history when the host's address changes, when `host` changes from an IP address to a DNS name, and when the Windows computer is renamed. A host that reports no usable UUID (empty, all zeros or a firmware placeholder) is identified by `host` instead, and changing `host` then creates a new node. The node is named after the Windows computer name, carries `host` in the `address` label, and gets these labels from WMI, refreshed every five minutes. A label is left out when Windows does not report its value unambiguously.
+                Leave `vnode` empty and the job creates a node for the Windows host. Its identity is the host's SMBIOS system UUID, read when the job starts, so the node keeps its history when the host's address changes, when `host` changes from an IP address to a DNS name, and when the Windows computer is renamed. A host that reports no usable UUID (empty, all zeros, all F's or a firmware placeholder) is identified by `host` instead, and changing `host` then creates a new node. The node is named after the Windows computer name, carries `host` in the `address` label, and gets these labels from WMI, refreshed every five minutes. A label is left out when Windows does not report its value unambiguously.
 
                 | Labels | Meaning |
                 |---|---|
@@ -334,7 +334,7 @@ modules:
                 | `_system_disk_space` | Total partition size of the fixed drives, in bytes; requires the disk group |
                 | `_net_default_iface`, `_net_default_iface_ip`, `_net_default_iface_detection` | Interface and IPv4 address of the default route |
 
-                The generated node turns Stale after about three missed collections, as the Overview describes. It turns Stale too when the address reaches another machine, because the job then stops collecting until you restart it (see Troubleshooting).
+                The generated node turns Stale after about three missed collections, as the Overview describes. It turns Stale too when the address reaches another machine: the job then stops collecting until the original machine answers again, and restarting the job gives the new machine a node of its own (see Troubleshooting).
 
                 Set `vnode` to the name of a virtual node defined in `vnodes.conf` to use its name and labels instead; the job then reads neither the host's system UUID nor its system information, and collects from whichever machine answers at `host`. Use it for an address that moves between machines, such as a failover cluster's name, and for machines that share a system UUID. Give that node the label `_os: windows`, which the generated node has, so the stock Windows alerts apply to it. Such a node turns Stale only after its own `stale_after` time (or `_node_stale_after_seconds` label); without one it stays live, with gaps in its charts, while the host is down.
         examples:
@@ -416,7 +416,7 @@ modules:
             fix: 'Remove `transport` to use DCOM, or set `auth: ntlm` to keep WinRM.'
           - error: 'auth kerberos requires host to be the Windows host''s DNS name, not an IP address'
             cause: '`host` is an IP address. Active Directory issues Kerberos tickets for host names, not addresses.'
-            fix: Set `host` to the host's DNS name, such as `fileserver.ad.example.com`. The job keeps its node, whose identity comes from the host's system UUID.
+            fix: Set `host` to the host's DNS name, such as `fileserver.ad.example.com`. The job keeps its node when the host reports a system UUID, which then identifies the node.
           - error: 'auth kerberos requires username as user@domain, with the Active Directory DNS domain'
             cause: '`username` is a `DOMAIN\user` or local account name, or its domain part is not a DNS name.'
             fix: Write the account as its logon name and the domain's DNS name, such as `monitor@ad.example.com`.
