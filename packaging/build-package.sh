@@ -59,6 +59,7 @@ add_cmake_option ENABLE_PLUGIN_DEBUGFS On
 add_cmake_option ENABLE_PLUGIN_FREEIPMI On
 add_cmake_option ENABLE_PLUGIN_GO On
 add_cmake_option ENABLE_PLUGIN_IPMI On
+add_cmake_option ENABLE_PLUGIN_WMI On
 add_cmake_option ENABLE_PLUGIN_SCRIPTS On
 add_cmake_option ENABLE_PLUGIN_PYTHON On
 add_cmake_option ENABLE_PLUGIN_CHARTS On

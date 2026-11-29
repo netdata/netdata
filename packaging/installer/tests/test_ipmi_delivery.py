@@ -208,7 +208,7 @@ class IPMIPermissionTests(unittest.TestCase):
         flags = ('ENABLE_GO', 'ENABLE_IBM', 'ENABLE_SCRIPTS', 'ENABLE_STATSD', 'ENABLE_IPMI', 'ENABLE_DEM', 'ENABLE_WMI')
         output = '\nprintf "%s\\n" ' + ' '.join('"$' + flag + '"' for flag in flags)
         for options, enabled in (
-                ((), {'ENABLE_GO', 'ENABLE_SCRIPTS', 'ENABLE_IPMI', 'ENABLE_DEM'}),
+                ((), {'ENABLE_GO', 'ENABLE_SCRIPTS', 'ENABLE_IPMI', 'ENABLE_DEM', 'ENABLE_WMI'}),
                 (('--disable-go',), set()),
                 (('--enable-plugin-ibm', '--enable-plugin-scripts', '--enable-plugin-statsd',
                   '--enable-plugin-ipmi', '--enable-plugin-dem', '--enable-plugin-wmi', '--disable-go'), set()),
@@ -219,7 +219,7 @@ class IPMIPermissionTests(unittest.TestCase):
                 (('--disable-go', '--enable-plugin-wmi', '--disable-plugin-wmi'), set()),
                 (('--disable-go', '--enable-plugin-go', '--enable-plugin-ibm', '--enable-plugin-scripts',
                   '--enable-plugin-statsd', '--enable-plugin-ipmi', '--enable-plugin-dem', '--enable-plugin-wmi'), set(flags)),
-                (('--disable-plugin-go',), {'ENABLE_SCRIPTS', 'ENABLE_IPMI', 'ENABLE_DEM'})):
+                (('--disable-plugin-go',), {'ENABLE_SCRIPTS', 'ENABLE_IPMI', 'ENABLE_DEM', 'ENABLE_WMI'})):
             with self.subTest(options=options):
                 result = subprocess.run(['bash', '-c', parser + output, 'installer-fixture', *options],
                                         capture_output=True, text=True)
@@ -316,14 +316,15 @@ class IPMIPermissionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='netdata-ipmi-runtime-check-') as temporary:
             root = Path(temporary)
             for part in filter(None, parts):
-                if part == 'plugins.d/ipmi.plugin':
+                # wmi.plugin has its own mode check, covered by the WMI delivery tests.
+                if part in ('plugins.d/ipmi.plugin', 'plugins.d/wmi.plugin'):
                     continue
                 binary = root / part
                 binary.parent.mkdir(parents=True, exist_ok=True)
                 binary.touch()
                 binary.chmod(0o755)
             script = 'check_systemd_capability_bounding_set() { return 0; }\n' + checks
-            for skip, expected in (('freeipmi|xenstat|cups', 1), ('freeipmi|xenstat|cups|ipmi', 0)):
+            for skip, expected in (('freeipmi|xenstat|cups|wmi', 1), ('freeipmi|xenstat|cups|ipmi|wmi', 0)):
                 with self.subTest(skip=skip):
                     result = subprocess.run(['sh', '-c', script], capture_output=True, text=True,
                                             env=dict(os.environ, NETDATA_LIBEXEC_PREFIX=str(root),

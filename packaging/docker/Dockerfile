@@ -82,6 +82,8 @@ RUN mkdir -p /app/usr/sbin/ \
     # Apply the permissions per https://learn.netdata.cloud/docs/collecting-metrics#file-permissions-and-ownership
     # TODO: "5" is used for the "others" bit, not consistent with the documentation
     chmod 0755 /app/usr/libexec/netdata/plugins.d/*.plugin && \
+    # wmi.plugin needs root only to ping (raw ICMP sockets). Unlike a file capability,
+    # setuid still lets it start when the container runtime drops NET_RAW.
     for name in cgroup-network \
                 local-listeners \
                 apps.plugin \
@@ -92,8 +94,11 @@ RUN mkdir -p /app/usr/sbin/ \
                 ndsudo \
                 slabinfo.plugin \
                 network-viewer.plugin \
-                systemd-journal.plugin; do \
-        [ -f "/app/usr/libexec/netdata/plugins.d/$name" ] && chmod 4755 "/app/usr/libexec/netdata/plugins.d/$name"; \
+                systemd-journal.plugin \
+                wmi.plugin; do \
+        if [ -f "/app/usr/libexec/netdata/plugins.d/$name" ]; then \
+            chmod 4755 "/app/usr/libexec/netdata/plugins.d/$name" || exit 1; \
+        fi; \
     done && \
     if [ -f /app/usr/libexec/netdata/plugins.d/ipmi.plugin ]; then \
         chmod u=rwx,g=rx,o=,u+s /app/usr/libexec/netdata/plugins.d/ipmi.plugin; \
@@ -208,8 +213,11 @@ RUN addgroup --gid ${NETDATA_GID} --system "${DOCKER_GRP}" && \
                 ndsudo \
                 slabinfo.plugin \
                 network-viewer.plugin \
-                systemd-journal.plugin; do \
-        [ -f "/usr/libexec/netdata/plugins.d/$name" ] && test $(stat -c %a "/usr/libexec/netdata/plugins.d/$name") = "4755"; \
+                systemd-journal.plugin \
+                wmi.plugin; do \
+        if [ -f "/usr/libexec/netdata/plugins.d/$name" ]; then \
+            test "$(stat -c %a "/usr/libexec/netdata/plugins.d/$name")" = "4755" || exit 1; \
+        fi; \
     done && \
     if [ -f /usr/libexec/netdata/plugins.d/ipmi.plugin ]; then \
         chown "root:${NETDATA_GID}" /usr/libexec/netdata/plugins.d/ipmi.plugin && \

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# wmi.plugin: the experimental remote Windows WMI plugin and its config tree.
+# wmi.plugin: the remote Windows WMI plugin and its config tree.
 #
 # include()d from the root file, so paths resolve against the repository and
 # build roots; nothing here may use CMAKE_CURRENT_LIST_DIR.
@@ -30,4 +30,6 @@ if(ENABLE_PLUGIN_WMI)
     install(FILES src/go/plugin/wmi/config/wmi/windows.conf
             COMPONENT plugin-wmi
             DESTINATION ${LIBCONFIG_DEST}/wmi)
+
+    netdata_add_deb_copyright(plugin-wmi netdata-plugin-wmi)
 endif()

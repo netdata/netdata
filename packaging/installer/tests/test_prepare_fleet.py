@@ -158,6 +158,22 @@ class PrepareFleetTests(unittest.TestCase):
         for path in paths:
             self.assertFalse((target / path).exists(), path)
 
+    def test_wmi_capability_follows_selection(self):
+        paths = ('usr/libexec/netdata/plugins.d/wmi.plugin',
+                 'usr/lib/netdata/conf.d/wmi.conf',
+                 'usr/lib/netdata/conf.d/wmi/windows.conf')
+        for path in paths:
+            self.put(path, 'stock WMI')
+        for keep in ('wmi', 'none'):
+            with self.subTest(keep=keep):
+                target = self.root / ('wmi-' + keep)
+                self.run_script('--source', self.source, '--keep', keep,
+                                '--strip-mode', 'none', '--apply', '--output', target)
+                manifest = json.loads((target / 'usr/share/netdata/fleet-manifest.json').read_text())
+                self.assertEqual('wmi' in manifest['resolved'], keep == 'wmi')
+                for path in paths:
+                    self.assertEqual((target / path).is_file(), keep == 'wmi', path)
+
     def test_dependency_and_shared_user_unknown_preservation(self):
         target, _ = self.prepare('network')
         for name in ('apps.plugin', 'network-viewer.plugin', 'ndsudo', 'loopsleepms.sh.inc'):

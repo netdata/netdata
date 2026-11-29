@@ -230,7 +230,7 @@ USAGE: ${PROGRAM} [options]
   --disable-plugin-dem       Explicitly disable the DEM plugin.
   --enable-plugin-statsd     Enable the experimental Go StatsD plugin. Default: disabled.
   --disable-plugin-statsd    Explicitly disable the Go StatsD plugin.
-  --enable-plugin-wmi        Enable the experimental remote Windows WMI plugin. Default: disabled.
+  --enable-plugin-wmi        Enable the remote Windows WMI plugin. Default: enabled on Linux.
   --disable-plugin-wmi       Explicitly disable the remote Windows WMI plugin.
   --enable-plugin-ipmi       Enable the Go IPMI plugin (Linux). Default: enabled on Linux.
   --disable-plugin-ipmi      Explicitly disable the Go IPMI plugin.
@@ -282,6 +282,7 @@ ENABLE_IBM=0
 ENABLE_SCRIPTS=1
 ENABLE_STATSD=0
 ENABLE_WMI=0
+[ "$(uname -s)" = "Linux" ] && ENABLE_WMI=1
 ENABLE_IPMI=0
 [ "$(uname -s)" = "Linux" ] && ENABLE_IPMI=1
 ENABLE_DEM=0
@@ -621,7 +622,7 @@ if [ "${NEED_GO_TOOLCHAIN}" -eq 1 ]; then
   . "${NETDATA_SOURCE_DIR}/packaging/check-for-go-toolchain.sh"
 
   if ! ensure_go_toolchain; then
-    warning "Go ${GOLANG_MIN_VERSION} needed to build Go-based plugins (go.d, scripts.d, Go StatsD, Go IPMI, DEM, IBM), but could not find or install a usable toolchain: ${GOLANG_FAILURE_REASON}. Disabling those components."
+    warning "Go ${GOLANG_MIN_VERSION} needed to build Go-based plugins (go.d, scripts.d, Go StatsD, Go IPMI, WMI, DEM, IBM), but could not find or install a usable toolchain: ${GOLANG_FAILURE_REASON}. Disabling those components."
     ENABLE_GO=0
     ENABLE_IBM=0
     ENABLE_SCRIPTS=0
@@ -1157,11 +1158,18 @@ if [ "$(id -u)" -eq 0 ]; then
   fi
 
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/wmi.plugin" ]; then
-    # Pinging the monitored hosts needs raw ICMP sockets. There is deliberately
-    # no setuid-root fallback: without the capability the plugin skips ping.
-    if iscontainer || ! command -v setcap 1> /dev/null 2>&1 ||
-      ! run setcap cap_net_raw+ep "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/wmi.plugin"; then
-      warning "wmi.plugin did not get the CAP_NET_RAW capability, so it cannot ping the Windows hosts it monitors. See the 'ICMP ping disabled' error in the Windows (WMI) integration's troubleshooting to grant it."
+    # Only the netdata group may run it: it carries a capability. chown clears
+    # file capabilities, so setcap comes last.
+    run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/wmi.plugin"
+    run chmod 0750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/wmi.plugin"
+    # Pinging the monitored hosts needs raw ICMP sockets, which on Linux take
+    # CAP_NET_RAW. There is deliberately no setuid-root fallback: without the
+    # capability the plugin skips ping.
+    if [ "$(uname -s)" = "Linux" ]; then
+      if iscontainer || ! command -v setcap 1> /dev/null 2>&1 ||
+        ! run setcap cap_net_raw+ep "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/wmi.plugin"; then
+        warning "wmi.plugin did not get the CAP_NET_RAW capability, so it cannot ping the Windows hosts it monitors. See the 'ICMP ping disabled' error in the Windows (WMI) integration's troubleshooting to grant it."
+      fi
     fi
   fi
 
