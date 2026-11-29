@@ -123,6 +123,10 @@ func BenchmarkPromQLWideCatalogue(b *testing.B) {
 			req.Header.Set("Accept-Encoding", "identity")
 			var elapsed time.Duration
 			var visited, opened float64
+			traversal := map[string]float64{
+				"contextsVisited": 0, "contextsAdmitted": 0, "candidateContexts": 0,
+				"instancesVisited": 0, "candidateInstances": 0, "candidateMetrics": 0, "aliasesEmitted": 0,
+			}
 			for i := 0; i < b.N; i++ {
 				doc, code, took := benchmarkPromResponse(b, req, "timed")
 				if code != http.StatusOK {
@@ -134,11 +138,17 @@ func BenchmarkPromQLWideCatalogue(b *testing.B) {
 				sel := stats["selection"].(map[string]any)
 				visited += sel["metricsVisited"].(float64)
 				opened += sel["readersOpened"].(float64)
+				for key := range traversal {
+					traversal[key] += sel[key].(float64)
+				}
 			}
 			b.ReportMetric(0, "ns/op")
 			b.ReportMetric(float64(elapsed.Nanoseconds())/float64(b.N), "mean-ns/http")
 			b.ReportMetric(visited/float64(b.N), "metrics-visited/http")
 			b.ReportMetric(opened/float64(b.N), "reader-opens/http")
+			for key, total := range traversal {
+				b.ReportMetric(total/float64(b.N), key+"/http")
+			}
 			b.ReportMetric(float64(len(tc.want)), "series/http")
 		})
 	}

@@ -15,9 +15,28 @@ The ordinary range endpoint streams direct exact-name float selectors, `rate` an
 | `rate` | 2.279× | 1.683× | 4.40 / 12.17 s | 31,172,372 → 12,132,020 | −6.76% |
 | `avg_over_time` | 1.873× | 1.374× | 5.18 / 11.56 s | 31,180,366 → 12,132,020 | −5.32% |
 
-The original series-at-a-time population remains the acceptance reference. The seven-day average missed its 2× target in both qualifying experiments (1.965× and 1.873×). The reader delivered each required sample once. The short selector's p95 fell 58.5%. On all 15 short history and series-count tests the maximum pin was one 4,296-byte page. The separate 25% reduction target for the 2,048-series catalogue remains open. Both final Release builds evaluated the complete 280-contract Go corpus and reported the same 80 pre-existing failures outside PromQL. All eight PromQL contracts passed. The [qualification receipt](forward-range-qualification.json) includes the individual pairs, the excluded calibration, memory peaks, codec work and upstream differential.
+The original series-at-a-time population remains the acceptance reference. The seven-day average missed its 2× target in both qualifying experiments (1.965× and 1.873×). The reader delivered each required sample once. The short selector's p95 fell 58.5%. On all 15 short history and series-count tests the maximum pin was one 4,296-byte page. Both final Release builds evaluated the complete 280-contract Go corpus and reported the same 80 pre-existing failures outside PromQL. All eight PromQL contracts passed. The [qualification receipt](forward-range-qualification.json) includes the individual pairs, the excluded calibration, memory peaks, codec work and upstream differential.
 
-On the 2,048-series metadata control, the request and its distinct pinned pages used 11.38 MB at their combined peak. Returning only the top ten still took 11.32 MB.
+### Native catalogue memory
+
+Sharing chart and host labels across dimensions and reserving retention promises for the host's configured tiers reduced the 2,048-series query's simultaneous peak by **29.8%**. Each case ran as the first measured request on a separate restored Agent. The two runs of each build agreed within three bytes. The table gives decimal MB and the full generated result size in series.
+
+| Query | Series returned | Reference peak | Native catalogue peak | Change |
+|---|---:|---:|---:|---:|
+| All series | 2,048 | 11.382 MB | 7.991 MB | −29.8% |
+| Top ten | 10 | 11.319 MB | 7.928 MB | −30.0% |
+| One selected dimension | 1 | 0.343 MB | 0.343 MB | +256 bytes |
+| Broad matcher with no matches | 0 | 0.040 MB | 0.040 MB | 0–3 bytes |
+
+Both the query-owned peak and the simultaneous peak including distinct pinned pages met the 25% all-series target. The fixture has one generated host, 32 charts, 64 dimensions per chart and three configured storage tiers. Sharing labels alone reduced the all-series peak by 22.0%. Reserving three tier records per series saved a further 0.885 MB. A host using all five tiers gets the label saving only. The amount shared also depends on how many selected dimensions have the same chart or host labels.
+
+On the existing 20-host fixture, a 15-minute selector matched one dimension in one chart per host. Its query-owned peak rose from 257,486 to 262,606 bytes and its combined peak rose from 552,920 to 558,040 bytes (+0.93%). The extra 256 bytes per selected host bought no label sharing on this query. Both builds pinned 299,162 bytes at peak and returned the same 20 series.
+
+The exact selector admitted one chart, visited its 64 dimensions and matched one. The broad-empty case visited all 2,048 dimensions and opened zero readers. The complete generated rows, the physical plans including the label fingerprints, the traversal counts and the reader opens matched the reference. These gauge queries have no counter-origin records. Reproduce the four cases individually with the sealed wide-catalogue benchmark. [Catalogue measurements](contexts-metadata-qualification.json) · [Corpus commands](../query-corpus/README.md#native-promql)
+
+The ordinary short selector's median paired p95 change was +3.8% on the catalogue implementation and −3.6% after the borrowed-key accounting correction. Both four-pair runs met the +5% limit, with 1,000 checked requests per launch and zero timeouts. The final Release corpus evaluated all 280 contracts and passed all eight PromQL contracts. It reported 82 failures, including 80 also seen on the initial complete reference run. The two additional failures involved wall-clock incremental collection and a native volume query that consumes those samples. Both passed on each build when exercised in isolation. The receipt also records incomplete real-time fixture runs.
+
+### Storage layout and extent cache
 
 Writing history one series at a time grouped its pages in the same extent. A prototype that prepared the next such page in PGC reduced extent loads from 11,855 to 5,982 on that population. Collecting 120 metrics at every timestamp reduced the gain to 11,856 versus 10,778 with the same selected series and values. A six-hour control with 128 dimensions had 2,816 consecutive same-series runs of one page each. The shipping reader keeps demand loading. Reproduce both seven-day populations with the [corpus layout option](../query-corpus/README.md#native-promql).
 
