@@ -6,12 +6,12 @@
 // rrdset_done math — so a counter advancing by K per update_every=UE
 // seconds must be stored as K*(mul/div)/UE per second.
 //
-// These v1 fixtures send a duration in BEGIN and a bare END. The parent
-// anchors a new chart to its wall clock and resynchronizes the first
-// interval. It then advances by the positive durations supplied by the
-// child. A delayed first store can shorten the observed span by one slot.
-// The fixtures pace collection in real time and discover the assertion
-// window from the stored retention.
+// v1 samples carry no absolute timestamps and the engine clamps any
+// sample whose chart clock would run ahead of the wall clock
+// (rrdset-collection.c: "COLLECTION TIME IN FUTURE" → duration 0), so
+// these fixtures are PACED IN REAL TIME with explicit BEGIN microseconds
+// — the only corpus fixtures not on the fixed 2023 epoch. The assertion
+// window is discovered from the db retention.
 package corpus
 
 import (
