@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -18,7 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/tests/query-corpus/canon"
 	"github.com/netdata/netdata/tests/query-corpus/daemon"
+	"github.com/netdata/netdata/tests/query-corpus/fixture"
 	"github.com/netdata/netdata/tests/query-corpus/stream"
 )
 
@@ -177,6 +180,7 @@ func checkNoisyGaugeRate(b *testing.B, child promChild) {
 		if !present {
 			b.Fatalf("missing generated point %d", i)
 		}
+		v = fixture.SNRoundTrip(v)
 		if i > end-width+1 && v < previous {
 			drops++
 		}
@@ -222,6 +226,7 @@ const (
 var promHistoryFrom = flag.String("promql.history-from", "", "restore a completed generated history run for a benchmark comparison")
 var promRequireForward = flag.Bool("promql.require-forward", false, "require one native forward range reader per matched series and exact delivery work")
 var promHistoryReference = flag.Bool("promql.history-reference", false, "start the stored-history benchmark with the extended correctness deadline")
+var promTierAudit = flag.Bool("promql.tier-audit", false, "audit fine and minute counter sums on generated rate windows and the small-increment control")
 
 const promHistoryMarker = "promql-history-v1"
 
@@ -409,6 +414,7 @@ func BenchmarkPromQLStoredHistory(b *testing.B) {
 				timings := make([]time.Duration, 0, b.N)
 				var fetched, encounters float64
 				timeouts := 0
+				audit := *promTierAudit && shape == "rate" && grid.history >= 86400
 				for i := 0; i < b.N; i++ {
 					doc, code, took := benchmarkPromResponse(b, req, firstAttempt)
 					elapsed += took
@@ -426,9 +432,20 @@ func BenchmarkPromQLStoredHistory(b *testing.B) {
 						checkForwardWork(b, stats, shape, len(hosts), grid.history, grid.step)
 					}
 					fetched += stats["samplesFetched"].(float64)
-					for _, raw := range stats["storage"].(map[string]any)["tiers"].([]any) {
-						encounters += raw.(map[string]any)["pageEncounters"].(float64)
+					tiers := stats["storage"].(map[string]any)["tiers"].([]any)
+					if audit && len(tiers) < queryCorpusStorageTiers {
+						b.Fatalf("PromQL reported %d tier counters for %d configured tiers", len(tiers), queryCorpusStorageTiers)
 					}
+					for tier, raw := range tiers {
+						observed := raw.(map[string]any)
+						encounters += observed["pageEncounters"].(float64)
+						if audit && (observed["points"].(float64) > 0) != (tier == 0) {
+							b.Fatalf("fine PromQL reference used inconsistent tier %d: %v", tier, observed)
+						}
+					}
+				}
+				if audit {
+					auditStoredRate(b, hosts, ids, first, grid.step, want)
 				}
 				b.ReportMetric(0, "ns/op")
 				b.ReportMetric(float64(elapsed.Nanoseconds())/float64(b.N), "mean-ns/timed-request")
@@ -442,4 +459,70 @@ func BenchmarkPromQLStoredHistory(b *testing.B) {
 			})
 		}
 	}
+}
+
+// On these dense, reset-free inputs each endpoint delta is the sum of increments in (T-step,T].
+// All three comparisons use the evaluated grid's Prometheus extrapolation factor.
+func auditStoredRate(b *testing.B, hosts, ids []string, first, step int, want map[string]promExpected) {
+	b.Helper()
+	window := float64(step + 1)
+	factor := (window / float64(step)) / window
+	last := int64(promEpoch + promHistoryEnd)
+	after := int64(promEpoch + first - step)
+	rows := (last - after) / int64(step)
+	var points [2]int64
+	var maxAbsolute, maxRelative float64
+	compared, changed := 0, 0
+	for i, host := range hosts {
+		for tier := range points {
+			column, reads := storedCounterSums(b, host, ids[i], promCounter, tier, after, last, rows)
+			points[tier] += reads
+			for j, p := range column {
+				expected := want[host].samples[j]
+				if p.Value == nil || p.T != expected.time {
+					b.Fatalf("tier %d at row %d returned missing or off-grid point %d, want %d", tier, j, p.T, expected.time)
+				}
+				value := *p.Value * factor
+				if math.IsNaN(value) || math.IsInf(value, 0) || expected.value <= 0 {
+					b.Fatalf("invalid audit values at %d: got %g, expected %g", p.T, value, expected.value)
+				}
+				if tier == 0 {
+					if math.Float64bits(value) != math.Float64bits(expected.value) {
+						b.Fatalf("fine sum disagrees with generated rate at %d: %.17g, want %.17g", p.T, value, expected.value)
+					}
+					continue
+				}
+				compared++
+				if value != expected.value {
+					changed++
+				}
+				absolute := math.Abs(value - expected.value)
+				maxAbsolute = max(maxAbsolute, absolute)
+				maxRelative = max(maxRelative, absolute/expected.value)
+			}
+		}
+	}
+	b.Logf("tier audit: compared=%d changed=%d finePoints=%d minutePoints=%d maxAbsolute=%.17g maxRelative=%.17g",
+		compared, changed, points[0], points[1], maxAbsolute, maxRelative)
+}
+
+func storedCounterSums(t testing.TB, host, id, metric string, tier int, after, last, rows int64) ([]canon.Pt, int64) {
+	t.Helper()
+	params := daemon.DataParamsTier(metric, tier, after, last, rows, "sum")
+	params.Set("scope_nodes", id)
+	params.Set("options", "jsonwrap|unaligned")
+	doc, err := td.DataV3(host, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !assertSelectedTier(t, doc, tier) {
+		t.Fatalf("counter sum did not use the requested tier %d", tier)
+	}
+	reads, _ := strictTierPoints(t, doc)
+	cols, err := canon.Columns(doc)
+	if err != nil || len(cols) != 1 || int64(len(cols["load"])) != rows {
+		t.Fatalf("tier %d has %d columns and %d rows, want one column and %d rows: %v",
+			tier, len(cols), len(cols["load"]), rows, err)
+	}
+	return cols["load"], reads[tier]
 }

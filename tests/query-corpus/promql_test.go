@@ -280,6 +280,9 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 	for _, tc := range cases {
 		registerContract(t, "PromQL/"+tc.op)
 	}
+	if *promTierAudit {
+		t.Run("tier-input-precision", checkPromTierInputPrecision)
+	}
 	children := []promChild{seedPromChild(t, 1, false), seedPromChild(t, 2, false)}
 	for _, tc := range cases {
 		t.Run(tc.op, func(t *testing.T) {
@@ -370,5 +373,55 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 				checkPromRows(t, doc, "vector", nil, false)
 			}
 		})
+	}
+}
+
+// Raw storage rounds these positive increments before their sum. Collection builds the minute sum from the input values.
+func checkPromTierInputPrecision(t *testing.T) {
+	const host, metric = "promql-precision", "corpus.precision_total"
+	const after, end = promEpoch + 600, promEpoch + 900
+	id := guid(8525)
+	ch := fixture.Series(metric, metric, promEpoch, 1800, 1, func(i int) string {
+		if i%2 == 0 {
+			return "0.00000144"
+		}
+		return "0.00000124"
+	}, notAnom)
+	ch.Dimensions[0].Algorithm = "incremental"
+	pushLiveBurst(t, host, id, ch)
+	if _, err := td.WaitStoredRetention(host, metric, ch.FirstT(), ch.LastT(), 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := td.Restart(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := td.WaitStoredRetention(host, metric, ch.FirstT(), ch.LastT(), 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	// A 301-second rate window covers 301 samples and 300 successive increments.
+	stamp := strconv.Itoa(end)
+	doc, err := td.PromQL(host, true, url.Values{"query": {`rate({__name__="corpus.precision_total"}[301s])`},
+		"start": {stamp}, "end": {stamp}, "step": {"300"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, _ := promExpectedValue("rate", ch.Dimensions[0], end-promEpoch, end-after+1)
+	checkPromRows(t, doc, "matrix", map[string]promExpected{host: {samples: []promSample{{end, value}}}}, false)
+	factor := (float64(301) / 300) / 301
+	rawRate := (fixture.SNRoundTrip(1.24e-6) + fixture.SNRoundTrip(1.44e-6)) / 2
+	inputRate := (1.24e-6 + 1.44e-6) / 2
+	for tier, expected := range []float64{rawRate, inputRate} {
+		const step = end - after
+		col, reads := storedCounterSums(t, host, id, metric, tier, after, end+step, 2)
+		for i, point := range col {
+			if point.T != int64(end+i*step) || point.Value == nil {
+				t.Fatalf("missing or off-grid precision control on tier %d at row %d", tier, i)
+			}
+			got := *point.Value * factor
+			if math.IsNaN(got) || math.Abs(got-expected) > 1e-12 {
+				t.Fatalf("tier %d at %d gives %.17g from %d reads, want %.17g within 1e-12", tier, point.T, got, reads, expected)
+			}
+			t.Logf("precision control tier %d gives %.17g", tier, got)
+		}
 	}
 }
