@@ -42,7 +42,7 @@ the SHA-1 name-based UUID, in the DNS namespace, of `wmi:` plus the UUID in lowe
 firmware reports no usable UUID (empty, all zeros, all F's or a known firmware placeholder) gets `wmi:` plus its
 canonical `host` (a lowercase DNS name without the trailing dot, or an unmapped IP address) instead. The startup check
 reads the UUID and fixes the GUID for the life of the job; every collection reads it again as its first query and fails,
-publishing nothing, while the host reports another identity (`collector/windows/identity.go`). The plugin never logs
+publishing nothing, while the host reports another identity (`collector/windows/host_scope.go`). The plugin never logs
 the UUID. To see a host's UUID:
 
 ```powershell

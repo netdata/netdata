@@ -5,7 +5,6 @@ package windows
 import (
 	"context"
 	"errors"
-	"math"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -233,10 +232,6 @@ func TestInventoryDisabledQueries(t *testing.T) {
 			assert.NotContains(t, strings.Join(session.queries, " "), "Win32_LogicalDisk")
 		})
 	}
-}
-
-func TestInstalledMemoryRejectsOverflow(t *testing.T) {
-	assert.Empty(t, installedMemory([]map[string]any{{"capacity": uint64(math.MaxUint64)}, {"capacity": uint64(1)}}))
 }
 
 func TestInventoryStopsWhenSessionIsLost(t *testing.T) {

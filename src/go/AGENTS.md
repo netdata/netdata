@@ -196,6 +196,10 @@ when diagnosing cold compilation.
 - Before deleting Go code as unused, check every reference form: selector reads and writes, struct literals,
   constructor arguments, method values, interface satisfaction, reflection, build-tagged and platform files,
   generated code, and test-only injection. A call-site-only search is not proof of unreachability.
+- A move-only refactor (files split or renamed, declarations moved between files) is proven by comparing a hash of
+  every top-level declaration's exact source text, doc comment included, before and after, and by running one scenario
+  test against the base and the moved package with `go test -c -overlay` (each changed file mapped to its base copy,
+  each added file to `""`). `git diff --color-moved` alone does not show a doc comment moved away from its declaration.
 
 ## Batching
 

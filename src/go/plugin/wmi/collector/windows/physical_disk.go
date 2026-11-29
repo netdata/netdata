@@ -3,14 +3,14 @@
 package windows
 
 import (
+	"context"
 	"math"
 	"strconv"
 	"strings"
 	"time"
-)
 
-const queryDisk = "SELECT DeviceID, Size, FreeSpace, FileSystem, VolumeSerialNumber, Access FROM Win32_LogicalDisk " +
-	"WHERE DriveType = 3"
+	"github.com/netdata/netdata/go/plugins/plugin/wmi/collector/windows/internal/wmiquery"
+)
 
 // queryDiskDrives reads each physical disk's model and device ID, the labels
 // the native Windows Agent adds to its disk charts.
@@ -84,14 +84,6 @@ var queryPhysicalDisks = func() string {
 	return "SELECT " + strings.Join(properties, ", ") + " FROM Win32_PerfRawData_PerfDisk_PhysicalDisk"
 }()
 
-type diskSpace struct {
-	mountPoint   string
-	fileSystem   string
-	serialNumber string
-	avail        sample
-	used         sample
-}
-
 // physicalDisk is one physical disk's raw counters, named as the native
 // Windows Agent names it: the instance "0 C: D:" is the device "Disk 0" with
 // the mount point "C: D:".
@@ -147,55 +139,6 @@ type diskInterval struct {
 	serviceTime sample
 	readSize    sample
 	writeSize   sample
-}
-
-// Win32_LogicalDisk Access value of media that can only be read.
-const accessReadOnly = 1
-
-// readDisks leaves out read-only drives, as the native Windows Agent does, so
-// a full read-only volume does not hold a disk space alert forever.
-func (o *observations) readDisks(rows []map[string]any) bool {
-	var usable bool
-	for _, row := range rows {
-		drive, _ := row["deviceid"].(string)
-		if strings.TrimSpace(drive) == "" {
-			continue
-		}
-		size := readUnsigned(row["size"])
-		free := readUnsigned(row["freespace"])
-		if !free.valid {
-			continue
-		}
-		usable = true
-		if access := readUnsigned(row["access"]); access.valid && access.value == accessReadOnly {
-			continue
-		}
-		o.drives = append(o.drives, diskSpace{
-			mountPoint:   drive,
-			fileSystem:   fileSystem(row),
-			serialNumber: volumeSerialNumber(row),
-			avail:        free,
-			used:         used(size, free),
-		})
-	}
-	return len(rows) == 0 || usable
-}
-
-// fileSystem names an unformatted volume's file system "unknown", as the
-// native Windows Agent does.
-func fileSystem(row map[string]any) string {
-	if name := textProperty(row, "filesystem"); name != "" {
-		return name
-	}
-	return "unknown"
-}
-
-// volumeSerialNumber formats WMI's hexadecimal serial as the native Windows
-// Agent does: 0x and uppercase digits without leading zeros, and 0x0 when the
-// serial is unknown.
-func volumeSerialNumber(row map[string]any) string {
-	n, _ := strconv.ParseUint(textProperty(row, "volumeserialnumber"), 16, 32)
-	return "0x" + strings.ToUpper(strconv.FormatUint(n, 16))
 }
 
 // readPhysicalDisks keeps each disk's first instance. The counter set's _Total
@@ -408,4 +351,42 @@ func (d physicalDisk) intervalSince(previous physicalDisk) diskInterval {
 		readSize:    averagePerOperation(previous.readSize, d.readSize),
 		writeSize:   averagePerOperation(previous.writeSize, d.writeSize),
 	}
+}
+
+// lookupDiskDrives reads the model and device ID of this poll's disks. The
+// labels are optional, so the lookup has a budget of its own, as the inventory
+// has, and a lookup that fails or runs out of it only leaves them out until a
+// later poll reads them. It reports whether the session failed.
+func (c *Collector) lookupDiskDrives(ctx context.Context, session querySession, snapshot *observations) bool {
+	deadline, _ := ctx.Deadline()
+	ctx, cancel := context.WithTimeout(ctx, min(diskDriveBudget, time.Until(deadline)/2))
+	defer cancel()
+	rows, err := session.Query(ctx, queryDiskDrives)
+	if err != nil {
+		c.Limit("wmi:disk drive", 1, time.Minute).Warning(safeTransportError("disk drive WMI query failed", err))
+		return wmiquery.SessionFailed(err)
+	}
+	c.diskDrives = snapshot.diskDrivesOf(rows)
+	return false
+}
+
+// updatePhysicalDisks completes this poll's disks with their cached model and
+// device ID and the values of the interval since the previous poll's sample,
+// and keeps the samples for the next poll. Disks that disappeared are
+// forgotten.
+func (c *Collector) updatePhysicalDisks(previous map[string]physicalDisk, disks []physicalDisk) {
+	c.lastDisks = make(map[string]physicalDisk, len(disks))
+	drives := make(map[string]diskDrive, len(disks))
+	for i := range disks {
+		disk := &disks[i]
+		if drive, ok := c.diskDrives[disk.device]; ok {
+			disk.drive = drive
+			drives[disk.device] = drive
+		}
+		if last, ok := previous[disk.device]; ok {
+			disk.interval = disk.intervalSince(last)
+		}
+		c.lastDisks[disk.device] = *disk
+	}
+	c.diskDrives = drives
 }

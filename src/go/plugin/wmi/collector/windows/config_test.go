@@ -14,7 +14,6 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-	"github.com/netdata/netdata/go/plugins/plugin/wmi/collector/windows/internal/wmiquery"
 )
 
 func TestCollector_GroupConfig(t *testing.T) {
@@ -256,23 +255,4 @@ func TestKerberosOptions(t *testing.T) {
 			assert.Equal(t, tc.wantKDC, kdcs)
 		})
 	}
-}
-
-func TestCollector_DCOMAuthenticator(t *testing.T) {
-	ntlm := configuredCollector()
-	require.NoError(t, ntlm.Init(t.Context()))
-	assert.Equal(t, wmiquery.NewNTLMAuth("fixture-account", "fixture-secret"), ntlm.dcomAuth)
-
-	krb := configuredCollector()
-	kerberos("monitor@example.com")(krb)
-	require.NoError(t, krb.Init(t.Context()))
-	assert.IsType(t, &wmiquery.KerberosAuth{}, krb.dcomAuth)
-	krb.Cleanup(t.Context())
-}
-
-func TestConfigSchemaAndMetadata(t *testing.T) {
-	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
-		collecttest.ConfigSchemaCheck{
-			Defaults: true,
-		})
 }

@@ -37,12 +37,6 @@ func init() {
 	})
 }
 
-// querySession is one collection cycle's WMI session, over either transport.
-type querySession interface {
-	Query(ctx context.Context, wql string) ([]map[string]any, error)
-	Close()
-}
-
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
@@ -88,17 +82,6 @@ func New() *Collector {
 	}
 	c.newSession = c.openSession
 	return c
-}
-
-func (c *Collector) openSession(ctx context.Context) (querySession, error) {
-	if c.Transport == transportWinRM {
-		return wmiquery.OpenWinRM(c.Host, c.Username, c.Password, c.winrmTLS), nil
-	}
-	session, err := wmiquery.OpenDCOM(ctx, c.Host, c.dcomAuth)
-	if err != nil {
-		return nil, err
-	}
-	return session, nil
 }
 
 func (c *Collector) Configuration() any { return c.Config }
