@@ -65,9 +65,9 @@ type Collector struct {
 	// job's service ticket between polls.
 	dcomAuth   wmiquery.DCOMAuth
 	newSession func(context.Context) (querySession, error)
-	// now reads the poller's clock around each query, so the host's clock can
-	// be compared with it.
-	now func() time.Time
+	// queryClock reads the poller's clock around each query, so the host's
+	// clock can be compared with it.
+	queryClock func() time.Time
 
 	// pingClient is nil once the poller turned out to lack the privilege to ping.
 	pingClient pinger.Client
@@ -77,11 +77,11 @@ type Collector struct {
 func New() *Collector {
 	store := metrix.NewCollectorStore()
 	c := &Collector{
-		Config:    defaultConfig(),
-		store:     store,
-		metrics:   newCollectorMetrics(store),
-		now:       time.Now,
-		newPinger: pinger.New,
+		Config:     defaultConfig(),
+		store:      store,
+		metrics:    newCollectorMetrics(store),
+		queryClock: time.Now,
+		newPinger:  pinger.New,
 	}
 	c.newSession = c.openSession
 	return c

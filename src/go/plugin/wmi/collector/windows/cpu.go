@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// Raw performance counters: the formatted classes describe only a moment around
-// each query, not the interval between polls.
+// queryCPU reads each processor's raw time per mode (rawCounter says why the
+// plugin reads raw counters).
 const queryCPU = "SELECT Name, PercentInterruptTime, PercentUserTime, PercentPrivilegedTime, PercentDPCTime, " +
 	"PercentIdleTime FROM Win32_PerfRawData_Counters_ProcessorInformation"
 

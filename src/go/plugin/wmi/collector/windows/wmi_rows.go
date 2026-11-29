@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -50,6 +51,12 @@ func readUnsigned(value any) sample {
 	return sample{}
 }
 
+// readProperty reads a property by its WMI name; the query transports return
+// property names in lowercase.
+func readProperty(row map[string]any, name string) sample {
+	return readUnsigned(row[strings.ToLower(name)])
+}
+
 func signedSample(v int64) sample {
 	if v < 0 {
 		return sample{}
@@ -73,7 +80,9 @@ func onlyRow(rows []map[string]any) map[string]any {
 	return nil
 }
 
-// rawCounter is a raw performance counter that feeds one chart dimension.
+// rawCounter is a raw performance counter that feeds one chart dimension. The
+// plugin reads the Win32_PerfRawData classes because the formatted classes
+// describe only a moment around each query, not the interval between polls.
 type rawCounter struct {
 	property string
 	metric   string
@@ -84,7 +93,7 @@ type rawCounter struct {
 // counterQuery selects the leading properties and then the counters from a
 // counter set's class.
 func counterQuery(class string, counters []rawCounter, leading ...string) string {
-	properties := append([]string(nil), leading...)
+	properties := slices.Clone(leading)
 	for _, counter := range counters {
 		properties = append(properties, counter.property)
 	}
@@ -96,8 +105,17 @@ func counterQuery(class string, counters []rawCounter, leading ...string) string
 func readCounters(row map[string]any, counters []rawCounter, values []sample) bool {
 	var usable bool
 	for i, counter := range counters {
-		values[i] = readUnsigned(row[strings.ToLower(counter.property)])
+		values[i] = readProperty(row, counter.property)
 		usable = usable || values[i].valid
 	}
 	return usable
+}
+
+// readOneInstance reads the counters of a counter set that has exactly one
+// instance and reports whether any of them has a value.
+func readOneInstance(rows []map[string]any, counters []rawCounter, values []sample) bool {
+	if len(rows) != 1 {
+		return false
+	}
+	return readCounters(rows[0], counters, values)
 }

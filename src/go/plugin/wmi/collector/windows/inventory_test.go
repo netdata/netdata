@@ -181,7 +181,7 @@ func TestInventoryTimeoutPreservesMetrics(t *testing.T) {
 	})
 }
 
-func TestInventoryDisabledQueries(t *testing.T) {
+func TestInventorySkippedQueries(t *testing.T) {
 	for name, vnode := range map[string]string{
 		"a disk query without an answer skips the disk capacity query": "",
 		"named vnode skips the inventory":                              "manual",

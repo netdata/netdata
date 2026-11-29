@@ -19,8 +19,5 @@ var queryTerminalServices = counterQuery(
 )
 
 func (o *observations) readTerminalServices(rows []map[string]any) bool {
-	if len(rows) != 1 {
-		return false
-	}
-	return readCounters(rows[0], terminalServicesCounters[:], o.terminalServices[:])
+	return readOneInstance(rows, terminalServicesCounters[:], o.terminalServices[:])
 }

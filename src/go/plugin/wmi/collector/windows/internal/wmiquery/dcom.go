@@ -86,40 +86,63 @@ func (s *DCOMSession) open(host string, auth DCOMAuth) error {
 }
 
 func (s *DCOMSession) connect(host string, auth DCOMAuth) error {
-	ctx := s.ctx
 	// An IPv6 zone selects an interface on the poller. Only the socket dialer
 	// needs it; the DCOM address parser and the authentication target use the
 	// remote address.
 	host, _, _ = strings.Cut(host, "%")
-	security, err := auth.bindSecurity(ctx, host)
+	security, err := auth.bindSecurity(s.ctx, host)
 	if err != nil {
 		return err
 	}
 	cid, _ := rpcuuid.Parse(uuid.NewString())
 	s.orpc.CID = (*dcom.CID)(dtyp.GUIDFromUUID(cid))
 
+	resolver, act, err := s.activate(host, security)
+	if err != nil {
+		return err
+	}
+	endpoints, err := s.exporterEndpoints(resolver, act)
+	if err != nil {
+		return err
+	}
+	s.objects, err = s.dial(host, security, endpoints...)
+	if err != nil {
+		return rpcFailure(s.ctx, s.auth, "open WMI object transport", err)
+	}
+	return s.login(act)
+}
+
+// activate binds the host's object resolver and activates WMI's level-1 login
+// object through it. It records the COM version and the exporter's OXID, which
+// the session's later calls use and check.
+func (s *DCOMSession) activate(
+	host string,
+	security []dcerpc.Option,
+) (exporter.ObjectExporterClient, *activation.RemoteActivationResponse, error) {
+	ctx := s.ctx
+	var err error
 	s.resolver, err = s.dial(host, security, dcerpc.WithEndpoint(dcomEndpointMapper))
 	if err != nil {
-		return rpcFailure(ctx, s.auth, "open DCOM resolver", err)
+		return nil, nil, rpcFailure(ctx, s.auth, "open DCOM resolver", err)
 	}
 	// Windows can reject additional interfaces in a combined bind. Each generated
 	// client negotiates its own interface on the existing endpoint transport.
 	resolver, err := exporter.NewObjectExporterClient(ctx, s.resolver)
 	if err != nil {
-		return rpcFailure(ctx, s.auth, "open DCOM object resolver interface", err)
+		return nil, nil, rpcFailure(ctx, s.auth, "open DCOM object resolver interface", err)
 	}
 	alive, err := resolver.ServerAlive2(ctx, &exporter.ServerAlive2Request{})
 	if err != nil {
-		return rpcFailure(ctx, s.auth, "read DCOM server version", err)
+		return nil, nil, rpcFailure(ctx, s.auth, "read DCOM server version", err)
 	}
 	if alive.COMVersion == nil {
-		return diagnostic("DCOM resolver returned no COM version")
+		return nil, nil, diagnostic("DCOM resolver returned no COM version")
 	}
 	s.orpc.Version = alive.COMVersion
 
 	activator, err := activation.NewActivationClient(ctx, s.resolver)
 	if err != nil {
-		return rpcFailure(ctx, s.auth, "open DCOM activation interface", err)
+		return nil, nil, rpcFailure(ctx, s.auth, "open DCOM activation interface", err)
 	}
 	act, err := activator.RemoteActivation(ctx, &activation.RemoteActivationRequest{
 		ORPCThis:                   &s.orpc,
@@ -128,42 +151,45 @@ func (s *DCOMSession) connect(host string, auth DCOMAuth) error {
 		RequestedProtocolSequences: []uint16{uint16(dcetypes.ProtocolTCP)},
 	})
 	if err != nil {
-		return rpcFailure(ctx, s.auth, "activate WMI", err)
+		return nil, nil, rpcFailure(ctx, s.auth, "activate WMI", err)
 	}
 	if act.HResult != 0 {
-		return statusError("activate WMI", uint32(act.HResult))
+		return nil, nil, statusError("activate WMI", uint32(act.HResult))
 	}
 	if len(act.Results) != 1 || len(act.InterfaceData) != 1 {
-		return diagnostic("DCOM activation returned an invalid WMI interface count")
+		return nil, nil, diagnostic("DCOM activation returned an invalid WMI interface count")
 	}
 	if act.Results[0] != 0 {
-		return statusError("activate WMI interface", uint32(act.Results[0]))
+		return nil, nil, statusError("activate WMI interface", uint32(act.Results[0]))
 	}
 	if act.RemoteUnknown.GUID().IsZero() {
-		return diagnostic("DCOM activation returned no remote release interface")
+		return nil, nil, diagnostic("DCOM activation returned no remote release interface")
 	}
 	s.oxid = act.OXID
+	return resolver, act, nil
+}
 
+// exporterEndpoints returns the TCP endpoints of the activated object's
+// exporter, asking the resolver when the activation reply lists none.
+func (s *DCOMSession) exporterEndpoints(
+	resolver exporter.ObjectExporterClient,
+	act *activation.RemoteActivationResponse,
+) ([]dcerpc.Option, error) {
 	endpoints := tcpEndpoints(act.OXIDBindings)
 	if len(endpoints) == 0 {
-		resolved, err := resolver.ResolveOxid2(ctx, &exporter.ResolveOxid2Request{
+		resolved, err := resolver.ResolveOxid2(s.ctx, &exporter.ResolveOxid2Request{
 			OXID:                       act.OXID,
 			RequestedProtocolSequences: []uint16{uint16(dcetypes.ProtocolTCP)},
 		})
 		if err != nil {
-			return rpcFailure(ctx, s.auth, "resolve WMI exporter endpoint", err)
+			return nil, rpcFailure(s.ctx, s.auth, "resolve WMI exporter endpoint", err)
 		}
 		endpoints = tcpEndpoints(resolved.OXIDBindings)
 	}
 	if len(endpoints) == 0 {
-		return diagnostic("DCOM activation returned no WMI TCP endpoint")
+		return nil, diagnostic("DCOM activation returned no WMI TCP endpoint")
 	}
-
-	s.objects, err = s.dial(host, security, endpoints...)
-	if err != nil {
-		return rpcFailure(ctx, s.auth, "open WMI object transport", err)
-	}
-	return s.login(act)
+	return endpoints, nil
 }
 
 func (s *DCOMSession) login(act *activation.RemoteActivationResponse) error {

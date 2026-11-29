@@ -97,18 +97,10 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 		metrics.cpuTotal[i] = m.Gauge("cpu_total_"+mode+"_percent", metrix.WithFloat(true))
 		metrics.cpuCore[i] = m.Gauge("cpu_core_"+mode+"_percent", metrix.WithFloat(true))
 	}
-	for i, counter := range memoryCounters {
-		metrics.memoryCounters[i] = newCounterInstrument(m, counter.metric, counter.total)
-	}
-	for i, counter := range terminalServicesCounters {
-		metrics.terminalServices[i] = newCounterInstrument(m, counter.metric, counter.total)
-	}
-	for i, counter := range timeServiceCounters {
-		metrics.timeService[i] = newCounterInstrument(m, counter.metric, counter.total)
-	}
-	for i, counter := range interfaceCounters {
-		metrics.netInterface[i] = newCounterInstrument(m, counter.metric, counter.total)
-	}
+	newCounterInstruments(m, memoryCounters[:], metrics.memoryCounters[:])
+	newCounterInstruments(m, terminalServicesCounters[:], metrics.terminalServices[:])
+	newCounterInstruments(m, timeServiceCounters[:], metrics.timeService[:])
+	newCounterInstruments(m, interfaceCounters[:], metrics.netInterface[:])
 	for i, counter := range tcpCounters {
 		metrics.tcp[i] = newProtocolInstruments(m, counter)
 	}
@@ -118,12 +110,8 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 	for i, counter := range diskCounters {
 		metrics.disk[i] = newCounterInstrument(m, counter.metric, counter.total)
 	}
-	for i, counter := range smbServerCounters {
-		metrics.smbServer[i] = newCounterInstrument(m, counter.metric, counter.total)
-	}
-	for i, counter := range smbShareCounters {
-		metrics.smbShare[i] = newCounterInstrument(m, counter.metric, counter.total)
-	}
+	newCounterInstruments(m, smbServerCounters[:], metrics.smbServer[:])
+	newCounterInstruments(m, smbShareCounters[:], metrics.smbShare[:])
 	// Chart variables are sent unscaled, so the speed variable has its own gauge.
 	metrics.netSpeedKbps = m.Gauge("network_speed_kilobits_per_second", metrix.WithFloat(true))
 	return metrics
@@ -134,6 +122,14 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 type counterInstrument struct {
 	total metrix.SnapshotCounter
 	gauge metrix.SnapshotGauge
+}
+
+// newCounterInstruments creates the instruments of a raw-counter table, in
+// table order.
+func newCounterInstruments(m metrix.SnapshotMeter, counters []rawCounter, instruments []counterInstrument) {
+	for i, counter := range counters {
+		instruments[i] = newCounterInstrument(m, counter.metric, counter.total)
+	}
 }
 
 func newCounterInstrument(m metrix.SnapshotMeter, metric string, total bool) counterInstrument {

@@ -21,8 +21,5 @@ var queryTimeService = counterQuery(
 )
 
 func (o *observations) readTimeService(rows []map[string]any) bool {
-	if len(rows) != 1 {
-		return false
-	}
-	return readCounters(rows[0], timeServiceCounters[:], o.timeService[:])
+	return readOneInstance(rows, timeServiceCounters[:], o.timeService[:])
 }

@@ -287,7 +287,7 @@ func TestCollector_JobV2ClockOffset(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := configuredCollector()
 		poller := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
-		c.now = func() time.Time { return poller }
+		c.queryClock = func() time.Time { return poller }
 		var queryTime, hostAhead time.Duration
 		results := timedQueryResults()
 		c.newSession = func(context.Context) (querySession, error) {
