@@ -175,7 +175,18 @@ impl SampleAccess for ValidatedPage<'_> {
     fn sample(&self, index: usize) -> SampleRef<'_> {
         // Slice references stay within this access, so moving/dropping the owner cannot protect freed data.
         let samples = unsafe { std::slice::from_raw_parts(self.data, self.length) };
-        unsafe { sample_view(samples[index], None) }.expect("validated immutable foreign sample")
+        let sample = samples[index];
+        let value = if sample.value.kind == types::VALUE_FLOAT {
+            SampleValueRef::Float(f64::from_bits(unsafe { sample.value.payload.float_bits }))
+        } else {
+            unsafe { histogram_value(sample.value, None) }
+                .expect("validated immutable foreign histogram")
+        };
+        SampleRef {
+            time_ms: sample.time_ms,
+            start_time_ms: sample.start_time_ms,
+            value,
+        }
     }
 }
 impl std::fmt::Debug for ValidatedPage<'_> {
@@ -696,7 +707,13 @@ impl storage::SampleCursor for Cursor<'_> {
         footprint.add(page.samples.data, page.samples.len)?;
         for sample in raw {
             provider.account.work(1);
-            unsafe { sample_view(*sample, Some(&mut footprint)) }?;
+            if sample.value.reserved != 0 {
+                return Err(Invalid("nonzero reserved value field").into());
+            }
+            // All float bit patterns are valid and their inline storage is already charged.
+            if sample.value.kind != types::VALUE_FLOAT {
+                unsafe { histogram_value(sample.value, Some(&mut footprint)) }?;
+            }
         }
         self.borrowed.resize(footprint.bytes()?);
         raw.len()
@@ -759,19 +776,13 @@ pub(super) unsafe fn float_histogram<'a>(
     }
     Ok(h)
 }
-unsafe fn sample_view<'a>(
-    value: types::Sample,
+unsafe fn histogram_value<'a>(
+    value: types::Value,
     mut footprint: Option<&mut Footprint>,
-) -> Result<SampleRef<'a>, Invalid> {
-    if value.value.reserved != 0 {
-        return Err(Invalid("nonzero reserved value field"));
-    }
-    let sample = match value.value.kind {
-        types::VALUE_FLOAT => {
-            SampleValueRef::Float(f64::from_bits(unsafe { value.value.payload.float_bits }))
-        }
+) -> Result<SampleValueRef<'a>, Invalid> {
+    Ok(match value.kind {
         types::VALUE_INTEGER_HISTOGRAM => {
-            let pointer = unsafe { value.value.payload.integer_histogram };
+            let pointer = unsafe { value.payload.integer_histogram };
             let h = unsafe { checked::read(pointer) }?;
             let h = IntegerHistogramRef {
                 reset_hint: u8::try_from(h.reset_hint)
@@ -798,14 +809,9 @@ unsafe fn sample_view<'a>(
             SampleValueRef::IntegerHistogram(h)
         }
         types::VALUE_FLOAT_HISTOGRAM => {
-            let pointer = unsafe { value.value.payload.float_histogram };
+            let pointer = unsafe { value.payload.float_histogram };
             SampleValueRef::FloatHistogram(unsafe { float_histogram(pointer, footprint) }?)
         }
         _ => return Err(Invalid("invalid sample value tag")),
-    };
-    Ok(SampleRef {
-        time_ms: value.time_ms,
-        start_time_ms: value.start_time_ms,
-        value: sample,
     })
 }
