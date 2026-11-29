@@ -2782,7 +2782,142 @@
           19
         ]
       },
-      "applicability": "Cross-series scheduling can avoid a repeat when several selected series need pages from the same extent. An extent with one selected page needs its first read on a cold cache. With at most one such page per extent, cross-series scheduling saves no datafile read for this forward scan."
+      "applicability": "Cross-series scheduling can avoid a repeat when several selected series need pages from the same extent. An extent with one selected page needs its first read on a cold cache. With at most one such page per extent, cross-series scheduling saves no datafile read for this forward scan.",
+      "ext4Comparison": {
+        "rig": {
+          "kernel": "Linux 7.0.0-42-generic x86_64",
+          "filesystem": "ext4",
+          "mountOptions": [
+            "rw",
+            "relatime"
+          ],
+          "blockDevice": "Linux LVM logical volume on one NVMe SSD"
+        },
+        "method": "Four diagnostic and four ordinary first requests restored the same sealed history on ext4. Both Release binaries, both Go runners, query parameters, cache settings, CPU set and result checks match the Btrfs control above. Each of the eight requests yielded the 6,740 expected values. All 20 tier-0 file descriptors showed O_DIRECT before and after each diagnostic. There were zero buffered-fallback messages and zero attributed storage reads during the preceding idle sample for each diagnostic. The logical volume and backing NVMe counters were sampled every 50 ms around each separate ordinary request. Both include concurrent I/O from other processes.",
+        "interpretation": "Compare cache sizes within each storage stack. The filesystem and backing device both changed between the two experiments. Read calls, process-attributed storage bytes, and device-wide reads have distinct scopes. These individual timings do not enter the paired speed gate.",
+        "cases": {
+          "reference": {
+            "0": {
+              "engineDeliveries": 31204742,
+              "tier0DatafileReads": {
+                "calls": 11385,
+                "locations": 657,
+                "bytes": 3404206080,
+                "distinctBytes": 196448256
+              },
+              "agentStorageReadBytes": 3404214272,
+              "agentReadCharBytes": 3451737265,
+              "extentLoads": 21201,
+              "compressedInputBytes": 6188802408,
+              "sharedExtentCacheBytes": {
+                "before": 2072515,
+                "after": 9473814
+              },
+              "sharedExtentCacheReferencedBytesAfter": 0,
+              "ordinaryRequest": {
+                "clientSeconds": 16.154455696,
+                "cpuSomeAvg10BeforeLaunchPct": 2.09,
+                "cpuSomeAvg10AfterLaunchPct": 1.78,
+                "deviceDuringRequest": {
+                  "wholeVolumeReadBytes": 3412615168,
+                  "wholeNvmeReadBytes": 3412615168,
+                  "sampleBeforeStartMs": 8.67,
+                  "sampleAfterEndMs": 41.32
+                }
+              }
+            },
+            "256": {
+              "engineDeliveries": 31204742,
+              "tier0DatafileReads": {
+                "calls": 650,
+                "locations": 650,
+                "bytes": 194355200,
+                "distinctBytes": 194355200
+              },
+              "agentStorageReadBytes": 194355200,
+              "agentReadCharBytes": 228252434,
+              "extentLoads": 21180,
+              "compressedInputBytes": 6182670687,
+              "sharedExtentCacheBytes": {
+                "before": 2072515,
+                "after": 194516806
+              },
+              "sharedExtentCacheReferencedBytesAfter": 0,
+              "ordinaryRequest": {
+                "clientSeconds": 9.543228047,
+                "cpuSomeAvg10BeforeLaunchPct": 1.78,
+                "cpuSomeAvg10AfterLaunchPct": 1.29,
+                "deviceDuringRequest": {
+                  "wholeVolumeReadBytes": 740577280,
+                  "wholeNvmeReadBytes": 740577280,
+                  "sampleBeforeStartMs": 24.91,
+                  "sampleAfterEndMs": 8.14
+                }
+              }
+            }
+          },
+          "forward": {
+            "0": {
+              "engineDeliveries": 12132020,
+              "tier0DatafileReads": {
+                "calls": 10728,
+                "locations": 657,
+                "bytes": 3207757824,
+                "distinctBytes": 196448256
+              },
+              "agentStorageReadBytes": 3207761920,
+              "agentReadCharBytes": 3232907283,
+              "extentLoads": 11856,
+              "compressedInputBytes": 3460868943,
+              "sharedExtentCacheBytes": {
+                "before": 2072515,
+                "after": 9770515
+              },
+              "sharedExtentCacheReferencedBytesAfter": 0,
+              "ordinaryRequest": {
+                "clientSeconds": 9.653406832,
+                "cpuSomeAvg10BeforeLaunchPct": 1.29,
+                "cpuSomeAvg10AfterLaunchPct": 1.2,
+                "deviceDuringRequest": {
+                  "wholeVolumeReadBytes": 3216429056,
+                  "wholeNvmeReadBytes": 3216429056,
+                  "sampleBeforeStartMs": 1.48,
+                  "sampleAfterEndMs": 27.6
+                }
+              }
+            },
+            "256": {
+              "engineDeliveries": 12132020,
+              "tier0DatafileReads": {
+                "calls": 650,
+                "locations": 650,
+                "bytes": 194355200,
+                "distinctBytes": 194355200
+              },
+              "agentStorageReadBytes": 194367488,
+              "agentReadCharBytes": 214203921,
+              "extentLoads": 11856,
+              "compressedInputBytes": 3460868943,
+              "sharedExtentCacheBytes": {
+                "before": 2072515,
+                "after": 194516806
+              },
+              "sharedExtentCacheReferencedBytesAfter": 0,
+              "ordinaryRequest": {
+                "clientSeconds": 4.610499133,
+                "cpuSomeAvg10BeforeLaunchPct": 2.64,
+                "cpuSomeAvg10AfterLaunchPct": 2.09,
+                "deviceDuringRequest": {
+                  "wholeVolumeReadBytes": 202235904,
+                  "wholeNvmeReadBytes": 202235904,
+                  "sampleBeforeStartMs": 21.47,
+                  "sampleAfterEndMs": 32.34
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "localSourceCommits": {
