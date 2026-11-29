@@ -196,7 +196,8 @@ static bool visit_label(LABEL_WALK *walk, const char *prefix, const char *name, 
     size_t prefix_len = strlen(prefix), key_len = strlen(name), value_len = strlen(text);
     if(prefix_len >= UINT32_C(16777216) || key_len >= UINT32_C(16777216) - prefix_len ||
        value_len >= UINT32_C(16777216)) return false;
-    uint64_t borrowed = (uint64_t)key_len + value_len + 2;
+    // A prefixed key is owned by the query. Only its value is exposed as a borrowed view.
+    uint64_t borrowed = (uint64_t)value_len + 1 + (prefix_len ? 0 : key_len + 1);
     if(borrowed > UINT64_MAX - set->borrowed_bytes) return false;
     if(set->count == set->capacity) {
         size_t capacity = set->capacity ? set->capacity * 2 : 8;
