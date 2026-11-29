@@ -53,11 +53,13 @@ typedef struct promql_provider_query {
     PROMQL_PROVIDER_CONTEXT *context;
     netdata_promql_bounds_t bounds;
     time_t first, last;
-    bool empty;
+    bool empty, forward_batch_in_use;
     PROMQL_HOST *hosts;
     PROMQL_PHYSICAL **physical;
     size_t capacity, used, tombstones;
     PROMQL_CHECKPOINT_BACKING checkpoints;
+    netdata_promql_sample_t *forward_batch;
+    int64_t forward_first_ms, forward_step_ms, forward_window_ms;
 } PROMQL_PROVIDER_QUERY;
 
 static inline int64_t promql_ceil_seconds(int64_t milliseconds) {

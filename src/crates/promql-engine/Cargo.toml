@@ -12,6 +12,7 @@ autobins = false
 [features]
 fixtures = ["dep:serde_json"]
 qualification = []
+netdata-provider = []
 
 [dependencies]
 regex-automata = "=0.4.16"

@@ -100,6 +100,14 @@ pub(crate) struct ObservedCursor<'a, C> {
     parent: &'a dyn SeriesObservation,
 }
 impl<Q: QueryProvider> QueryProvider for ObservedQuery<Q> {
+    fn set_forward_range(&self, first_ms: i64, step_ms: i64, window_ms: i64) -> bool {
+        self.value.set_forward_range(first_ms, step_ms, window_ms)
+    }
+
+    fn forward_range_work(&self, folds: u64, max_windows: u64, max_resets: u64) {
+        self.value
+            .forward_range_work(folds, max_windows, max_resets);
+    }
     type Selection<'a>
         = ObservedSelection<'a, Q, Q::Selection<'a>>
     where

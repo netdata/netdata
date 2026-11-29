@@ -39,6 +39,9 @@ use crate::{
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use tokens::TokenKind;
 
+#[path = "forward_range.rs"]
+mod forward_range;
+
 #[path = "scheduled_output.rs"]
 mod scheduled_output;
 
@@ -738,6 +741,9 @@ impl CompiledQuery {
         let root_type = self.expression.arena[self.expression.root].value_type;
         if root_type == ValueType::Matrix {
             return self.evaluate_matrix(catalog, scope, control, account, sink, annotations);
+        }
+        if self.try_forward_range(catalog, scope, root, control, account, sink, annotations)? {
+            return Ok(());
         }
         let mut rosters = self.prepare_rosters(
             catalog,

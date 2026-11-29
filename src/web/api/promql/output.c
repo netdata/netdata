@@ -156,6 +156,15 @@ bool promql_output_resources(PROMQL_BODY *body, const netdata_promql_query_obser
            !resource_number(body, ",\"metricsVisited\":", s->metrics_visited, frame, error) ||
            !resource_number(body, ",\"candidateMetrics\":", s->metrics_selected, frame, error) ||
            !resource_number(body, ",\"aliasesEmitted\":", s->aliases_emitted, frame, error) ||
+           !resource_number(body, ",\"mainCacheReferences\":", s->cache_lookups, frame, error) ||
+           !resource_number(body, ",\"acquiredPages\":", s->acquired_pages, frame, error) ||
+           !resource_number(body, ",\"pinnedReplayPoints\":", s->replay_points, frame, error) ||
+           !resource_number(body, ",\"codecPrefixPoints\":", s->codec_prefix, frame, error) ||
+           !resource_number(body, ",\"counterPrefixPoints\":", s->counter_prefix, frame, error) ||
+           !resource_number(body, ",\"foldUpdates\":", s->fold_updates, frame, error) ||
+           !resource_number(body, ",\"maxOpenWindows\":", s->max_open_windows, frame, error) ||
+           !resource_number(body, ",\"maxResetEvents\":", s->max_reset_events, frame, error) ||
+           !resource_number(body, ",\"forwardSelectors\":", s->forward_selectors, frame, error) ||
            !resource_number(body, ",\"cursorsOpened\":", s->cursors_opened, frame, error) ||
            !resource_number(body, ",\"readersOpened\":", s->readers_opened, frame, error) ||
            !promql_json_text(body, "}", frame, error)) return false;

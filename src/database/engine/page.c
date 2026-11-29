@@ -1218,6 +1218,7 @@ static void pgdc_seek(PGDC *pgdc, uint32_t position)
                     // this is fine, the reader will return empty points
                     break;
                 }
+                pgdc->codec_prefix++;
             }
 
             break;
@@ -1242,6 +1243,7 @@ void pgdc_reset(PGDC *pgdc, PGD *pgd, uint32_t position)
     pgdc->position = position;
     pgdc->counter_value = pgd_counter_anchor(pgd);
     pgdc->counter_position = 0;
+    pgdc->codec_prefix = pgdc->counter_prefix = 0;
 
     if (!pgd)
         return;
@@ -1327,6 +1329,7 @@ bool pgdc_get_next_point(PGDC *pgdc, uint32_t expected_position, STORAGE_POINT *
                 sp->flags |= SP_FLAG_COUNTER_INVALID;
                 return false;
             }
+            pgdc->counter_prefix++;
             if(!storage_counter_fold(&prefix.counter_value, &prior, true)) {
                 prefix.counter_value = NAN;
             }

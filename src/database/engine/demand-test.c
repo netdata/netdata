@@ -571,13 +571,27 @@ static int fixture_reader_window(struct rrdengine_instance *ctx, READ_TEST_ACCOU
     RRDENG_READ_OPERATION operation = {.context = account, .poll = read_test_poll, .acquire = read_test_acquire};
     int errors = 0;
     const RRDENG_READ_ERROR_CODE exits[] = {RRDENG_READ_OK, RRDENG_READ_CANCELLED,
-                                            RRDENG_READ_EXPIRED, RRDENG_READ_ACCOUNTING};
+                                            RRDENG_READ_EXPIRED, RRDENG_READ_ACCOUNTING, RRDENG_READ_OK};
     for(size_t n = 0; n < _countof(exits); n++) {
         RRDENG_READ_PROMISE promise = {0};
         RRDENG_READ_ERROR error;
         RRDENG_READER *reader = NULL;
         RRDENG_DEMAND_PAGE pages[3] = {0};
         size_t acquired = 0;
+        bool collision_case = n == 4;
+        PGC_PAGE *collision = NULL;
+        if(collision_case) {
+            time_t middle = fixture_time(0, 0, 65);
+            errors += fixture_evict_clean(main_cache, section, id, middle);
+            bool added;
+            RRDENG_PAGE_PROVENANCE provenance = {.origin = RRDENG_PAGE_FAILED, .error = {.code = RRDENG_READ_PAYLOAD}};
+            collision = pgc_page_add_and_acquire(main_cache, (PGC_ENTRY){
+                .section = section, .metric_id = id, .start_time_s = middle,
+                .end_time_s = fixture_time(0, 0, 170), .update_every_s = 1,
+                .data = PGD_EMPTY, .custom_data = (uint8_t *)&provenance,
+            }, &added);
+            errors += !collision || !added;
+        }
         if(!rrdeng_read_freeze_metric(metric, &promise, first, last) ||
            !rrdeng_reader_open(metric, &promise, first, last, &operation, &reader, &error)) errors++;
         while(reader && acquired < _countof(pages)) {
@@ -587,7 +601,7 @@ static int fixture_reader_window(struct rrdengine_instance *ctx, READ_TEST_ACCOU
                 account->fault_kind = RRDENG_READ_MEMORY_WORKSPACE;
                 account->mode = READ_TEST_REFUSE_ACQUIRE;
             }
-            RRDENG_DEMAND_STATUS status = rrdeng_reader_window_next(reader, &operation, &pages[acquired], &error);
+            RRDENG_DEMAND_STATUS status = rrdeng_reader_window_next(reader, first, &operation, &pages[acquired], &error);
             account->armed = false;
             account->mode = READ_TEST_ACCEPT;
             if(refuse) {
@@ -598,8 +612,15 @@ static int fixture_reader_window(struct rrdengine_instance *ctx, READ_TEST_ACCOU
             acquired++;
         }
         if(acquired == _countof(pages)) {
+            if(collision_case && collision) {
+                errors += !pgc_page_to_clean_evict_or_release(main_cache, collision);
+                collision = NULL;
+                errors += account->current[RRDENG_READ_MEMORY_PAGE] != pgd_memory_footprint(pages[1].data);
+                errors += account->current[RRDENG_READ_MEMORY_BORROWED] !=
+                    (uint64_t)pgd_memory_footprint(pages[0].data) + pgd_memory_footprint(pages[2].data);
+            }
             for(size_t i = 0; i < acquired; i++)
-                errors += !fixture_pin_state(section, id, pages[i].first, true);
+                errors += !fixture_pin_state(section, id, pages[i].first, !collision_case || i != 1);
             time_t from = first + 2, until = pages[2].first + 1, expected = from;
             errors += !rrdeng_reader_window_visit(reader, from, until, fixture_window_point, &expected, &operation, &error);
             errors += expected != until + 1;
@@ -608,7 +629,7 @@ static int fixture_reader_window(struct rrdengine_instance *ctx, READ_TEST_ACCOU
             if(exits[n] == RRDENG_READ_OK) {
                 rrdeng_reader_window_trim(reader, pages[1].first);
                 errors += !fixture_pin_state(section, id, pages[0].first, false);
-                errors += !fixture_pin_state(section, id, pages[1].first, true);
+                errors += !fixture_pin_state(section, id, pages[1].first, !collision_case);
                 expected = pages[1].first;
                 errors += !rrdeng_reader_window_visit(reader, expected, until, fixture_window_point, &expected, &operation, &error);
                 errors += expected != until + 1;
@@ -626,6 +647,7 @@ static int fixture_reader_window(struct rrdengine_instance *ctx, READ_TEST_ACCOU
         }
         rrdeng_reader_close(reader, &operation);
         rrdeng_read_unfreeze_metric(&promise);
+        if(collision) pgc_page_release(main_cache, collision);
         read_test_drain(account);
         __atomic_store_n(&account->cancelled, false, __ATOMIC_RELEASE);
         for(size_t i = 0; i < acquired; i++)
@@ -633,6 +655,63 @@ static int fixture_reader_window(struct rrdengine_instance *ctx, READ_TEST_ACCOU
     }
     mrg_metric_release(main_mrg, metric);
     printf("{\"retained_window\":true,\"exit_cases\":%zu,\"errors\":%d}\n", _countof(exits), errors);
+    return errors;
+}
+
+static bool fixture_overlap_point(void *data, const STORAGE_POINT *point) {
+    time_t *expected = data;
+    if(point->end_time_s != *expected || point->sum != (point->end_time_s <= FIXTURE_START + 8 ? 4 : 9))
+        return false;
+    ++*expected;
+    return true;
+}
+
+static int fixture_window_overlap(struct rrdengine_instance *ctx, READ_TEST_ACCOUNT *account) {
+    nd_uuid_t uuid;
+    fixture_uuid(901, &uuid);
+    bool added;
+    const time_t first = FIXTURE_START + 1, last = FIXTURE_START + 12;
+    METRIC *metric = mrg_metric_add_and_acquire(main_mrg, (MRG_ENTRY){
+        .uuid = &uuid, .section = (Word_t)ctx, .first_time_s = first, .last_time_s = last, .latest_update_every_s = 1,
+    }, &added);
+    if(!metric) return 1;
+    int errors = 0;
+    Word_t id = mrg_metric_id(main_mrg, metric);
+    for(unsigned n = 0; n < 2; n++) {
+        time_t start = first + n * 4;
+        PGD *pg = pgd_create(RRDENG_PAGE_TYPE_ARRAY_32BIT, 8);
+        double value = n ? 9 : 4;
+        for(unsigned i = 0; i < 8; i++)
+            pgd_append_point(pg, (usec_t)(start + i) * USEC_PER_SEC, value, value, value, 1, 0, SN_FLAG_NOT_ANOMALOUS, i);
+        RRDENG_PAGE_PROVENANCE provenance = {.origin = RRDENG_PAGE_COLLECTED};
+        PGC_PAGE *entry = pgc_page_add_and_acquire(main_cache, (PGC_ENTRY){
+            .section = (Word_t)ctx, .metric_id = id, .start_time_s = start, .end_time_s = start + 7,
+            .update_every_s = 1, .data = pg, .size = pgd_memory_footprint(pg), .custom_data = (uint8_t *)&provenance,
+        }, &added);
+        if(!added) { pgd_free(pg); errors++; }
+        if(entry) pgc_page_release(main_cache, entry);
+        else errors++;
+    }
+    RRDENG_READ_OPERATION op = {.context = account, .poll = read_test_poll, .acquire = read_test_acquire};
+    RRDENG_READ_ERROR error;
+    RRDENG_READER *reader = NULL;
+    if(!rrdeng_reader_open(metric, NULL, first, last, &op, &reader, &error)) errors++;
+    if(reader) {
+        RRDENG_DEMAND_PAGE page;
+        errors += rrdeng_reader_window_next(reader, first, &op, &page, &error) != RRDENG_DEMAND_READY || page.first != first;
+        errors += rrdeng_reader_work(reader).main_lookups != 1;
+        errors += rrdeng_reader_window_next(reader, first, &op, &page, &error) != RRDENG_DEMAND_READY || page.first != first + 4;
+        time_t expected = first;
+        errors += !rrdeng_reader_window_visit(reader, first, last, fixture_overlap_point, &expected, &op, &error) || expected != last + 1;
+        rrdeng_reader_window_trim(reader, first + 8);
+        expected = first + 8;
+        errors += !rrdeng_reader_window_visit(reader, expected, last, fixture_overlap_point, &expected, &op, &error) || expected != last + 1;
+        rrdeng_reader_close(reader, &op);
+    }
+    read_test_drain(account);
+    for(unsigned n = 0; n < 2; n++) errors += fixture_evict_clean(main_cache, (Word_t)ctx, id, first + n * 4);
+    mrg_metric_release(main_mrg, metric);
+    printf("{\"window_overlap\":true,\"errors\":%d}\n", errors);
     return errors;
 }
 
@@ -1022,6 +1101,8 @@ int promql_dbengine_storage_fixture(void) {
             errors += fixture_singletons_read(contexts[tier], tier, &account);
     if(!errors && reading_fixture)
         errors += fixture_reader_window(contexts[0], &account);
+    if(!errors && reading_fixture)
+        errors += fixture_window_overlap(contexts[0], &account);
     if(!errors && reading_fixture)
         errors += fixture_reader_failures(contexts[0], &account);
     if(!errors && reading_fixture)

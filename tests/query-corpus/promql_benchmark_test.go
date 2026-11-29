@@ -142,6 +142,16 @@ func BenchmarkPromQLGenerated(b *testing.B) {
 						elapsed += took
 					}
 				}
+				if *promRequireForward {
+					probe := promBenchRequest(b, shape, hosts, first, end, step, "25s")
+					doc, code, _ := benchmarkPromResponse(b, probe, "work")
+					if code != http.StatusOK {
+						b.Fatalf("work probe HTTP %d: %v", code, doc["error"])
+					}
+					checkPromRows(b, doc, "matrix", want, false)
+					stats := doc["data"].(map[string]any)["stats"].(map[string]any)["netdata"].(map[string]any)
+					checkForwardWork(b, stats, shape, len(hosts), size.history, step)
+				}
 				slices.Sort(timings)
 				b.ReportMetric(0, "ns/op")
 				b.ReportMetric(float64(elapsed.Nanoseconds())/float64(b.N), "mean-ns/http")
@@ -150,6 +160,41 @@ func BenchmarkPromQLGenerated(b *testing.B) {
 			})
 		}
 	}
+	if *promRequireForward {
+		checkNoisyGaugeRate(b, children[0])
+	}
+}
+
+// A decreasing gauge exercises the chronological corrections that ordinary monotonic counters do not retain.
+func checkNoisyGaugeRate(b *testing.B, child promChild) {
+	b.Helper()
+	const end, width = 4800, 300
+	dimension := child.gauge.Dimensions[0]
+	var previous float64
+	drops := 0
+	for i := end - width + 1; i <= end; i++ {
+		v, present := dimension.Points[i-1].CollectedValue(dimension.ID)
+		if !present {
+			b.Fatalf("missing generated point %d", i)
+		}
+		if i > end-width+1 && v < previous {
+			drops++
+		}
+		previous = v
+	}
+	expr := fmt.Sprintf(`rate({__name__=%q}[%ds])`, promGauge, width)
+	timestamp := strconv.Itoa(promEpoch + end)
+	doc, err := td.PromQL(child.name, true, url.Values{"query": {expr}, "start": {timestamp},
+		"end": {timestamp}, "step": {"1"}, "stats": {"all"}})
+	if err != nil || doc["status"] != "success" {
+		b.Fatalf("gauge rate: %v, %v", err, doc["error"])
+	}
+	s := doc["data"].(map[string]any)["stats"].(map[string]any)["netdata"].(map[string]any)["selection"].(map[string]any)
+	if drops == 0 || s["maxOpenWindows"] != float64(1) || s["maxResetEvents"] != float64(drops) {
+		b.Fatalf("gauge rate held %v windows and %v resets, want one window and %d resets", s["maxOpenWindows"], s["maxResetEvents"], drops)
+	}
+	checkShiftedRange(b, child.name, expr, end, end, 1, doc)
+	b.Logf("single %d-second gauge rate window retained %d chronological reset corrections", width, drops)
 }
 
 // These positive integer values fit the unscaled storage-number mantissa. All
@@ -175,6 +220,7 @@ const (
 )
 
 var promHistoryFrom = flag.String("promql.history-from", "", "restore a completed generated history run for a benchmark comparison")
+var promRequireForward = flag.Bool("promql.require-forward", false, "require one native forward range reader per matched series and exact delivery work")
 var promHistoryReference = flag.Bool("promql.history-reference", false, "start the stored-history benchmark with the extended correctness deadline")
 
 const promHistoryMarker = "promql-history-v1"
@@ -287,6 +333,46 @@ func waitPromHistoryTiers(b *testing.B, host, id, metric string) {
 
 // Run with -benchtime=1x. Keep original deadlines and qualify censored
 // requests separately against the deterministic answer.
+func checkForwardWork(b *testing.B, stats map[string]any, shape string, series, history, step int) {
+	b.Helper()
+	selection := stats["selection"].(map[string]any)
+	window := step + 1
+	if shape == "selector" {
+		window = 300
+	}
+	steps := history/step + 1
+	positions := history + window
+	if step >= window {
+		positions = steps * window
+	}
+	folds, windows := 0, 0
+	if shape != "selector" {
+		windows = (window + step - 1) / step
+	}
+	if shape == "average" {
+		folds = series * steps * window
+	}
+	for key, want := range map[string]int{
+		"forwardSelectors": 1, "cursorsOpened": series, "readersOpened": series,
+		"foldUpdates": folds, "maxOpenWindows": windows, "pinnedReplayPoints": 0,
+	} {
+		if selection[key] != float64(want) {
+			b.Fatalf("%s = %v, want %d", key, selection[key], want)
+		}
+	}
+	for _, key := range []string{"acquiredPages", "mainCacheReferences", "codecPrefixPoints", "counterPrefixPoints",
+		"pinnedReplayPoints", "foldUpdates", "maxOpenWindows", "maxResetEvents"} {
+		value, ok := selection[key].(float64)
+		if !ok {
+			b.Fatalf("missing native reader counter %s", key)
+		}
+		b.ReportMetric(value, key+"/request")
+	}
+	if stats["samplesFetched"] != float64(series*positions) {
+		b.Fatalf("fetched %v samples, want the %d positions in the window union", stats["samplesFetched"], series*positions)
+	}
+}
+
 func BenchmarkPromQLStoredHistory(b *testing.B) {
 	var hosts, ids []string
 	for i := 1; i <= promHistoryChildren; i++ {
@@ -336,6 +422,9 @@ func BenchmarkPromQLStoredHistory(b *testing.B) {
 					}
 					checkPromRows(b, doc, "matrix", want, false)
 					stats := doc["data"].(map[string]any)["stats"].(map[string]any)["netdata"].(map[string]any)
+					if *promRequireForward {
+						checkForwardWork(b, stats, shape, len(hosts), grid.history, grid.step)
+					}
 					fetched += stats["samplesFetched"].(float64)
 					for _, raw := range stats["storage"].(map[string]any)["tiers"].([]any) {
 						encounters += raw.(map[string]any)["pageEncounters"].(float64)

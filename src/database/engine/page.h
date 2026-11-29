@@ -15,6 +15,7 @@ typedef struct pgd_cursor {
     uint32_t slots;
     double counter_value;
     uint32_t counter_position;
+    uint32_t codec_prefix, counter_prefix;
 
     gorilla_reader_t gr;
 } PGDC;

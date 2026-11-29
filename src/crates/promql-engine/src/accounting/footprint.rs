@@ -17,6 +17,7 @@ struct State {
     combined_phase: u32,
     duplicate_pins: u64,
     max_pages: usize,
+    pinned_peak: u64,
     matched_series: u64,
     invalid: bool,
 }
@@ -110,6 +111,7 @@ impl Footprint {
                     return;
                 };
                 s.pinned = total;
+                s.pinned_peak = s.pinned_peak.max(total);
             } else {
                 s.duplicate_pins = s.duplicate_pins.saturating_add(1);
             }
@@ -142,7 +144,7 @@ impl Drop for Footprint {
             && s.pages.is_empty();
         // One short write keeps the record together with concurrent native stderr writers.
         let line = format!(
-            "PROMQL_FOOTPRINT {{\"transaction\":\"{id:032x}\",\"ownedPeak\":{},\"combinedPeak\":{},\"ownedPeakPhase\":{},\"combinedPeakPhase\":{},\"ownedFinal\":{},\"pinnedFinal\":{},\"maximumDistinctPages\":{},\"duplicatePins\":{},\"regexEstimatePeak\":{},\"matchedSeries\":{},\"planTrace\":{},\"valid\":{valid}}}\n",
+            "PROMQL_FOOTPRINT {{\"transaction\":\"{id:032x}\",\"ownedPeak\":{},\"combinedPeak\":{},\"ownedPeakPhase\":{},\"combinedPeakPhase\":{},\"ownedFinal\":{},\"pinnedFinal\":{},\"maximumDistinctPages\":{},\"pinnedPeak\":{},\"duplicatePins\":{},\"regexEstimatePeak\":{},\"matchedSeries\":{},\"planTrace\":{},\"valid\":{valid}}}\n",
             s.owned_peak,
             s.combined_peak,
             s.owned_phase,
@@ -150,6 +152,7 @@ impl Drop for Footprint {
             s.owned,
             s.pinned,
             s.max_pages,
+            s.pinned_peak,
             s.duplicate_pins,
             s.regex_estimate_peak,
             s.matched_series,

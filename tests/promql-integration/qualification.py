@@ -19,11 +19,11 @@ def request_records(log, transactions, *, census=None, tiers=()):
     wanted = set(transactions)
     if not wanted or len(wanted) != len(transactions) or None in wanted:
         raise ValueError("missing or reused HTTP transaction identity")
-    footprints, plans, bases, ends = {}, {}, {}, {}
+    footprints, plans, bases, streams, ends = {}, {}, {}, {}, {}
     with log.open() as source:
         for line in source:
             prefix, _, payload = line.partition(" ")
-            if prefix not in ("PROMQL_FOOTPRINT", "PROMQL_PLAN", "PROMQL_BASIS", "PROMQL_PLAN_END"):
+            if prefix not in ("PROMQL_FOOTPRINT", "PROMQL_PLAN", "PROMQL_BASIS", "PROMQL_FORWARD", "PROMQL_PLAN_END"):
                 continue
             row = json.loads(payload)
             identity = row.pop("transaction")
@@ -33,6 +33,8 @@ def request_records(log, transactions, *, census=None, tiers=()):
                 plans.setdefault(identity, []).append(row)
             elif prefix == "PROMQL_BASIS":
                 bases.setdefault(identity, []).append(row)
+            elif prefix == "PROMQL_FORWARD":
+                streams.setdefault(identity, []).append(row)
             else:
                 dest = footprints if prefix == "PROMQL_FOOTPRINT" else ends
                 if identity in dest:
@@ -47,14 +49,26 @@ def request_records(log, transactions, *, census=None, tiers=()):
                 or fp["ownedFinal"] or fp["pinnedFinal"]):
             raise ValueError(f"invalid terminal footprint for {identity}")
         selected, counters = plans.get(identity, []), bases.get(identity, [])
+        forward = streams.get(identity, [])
         if not fp["planTrace"]:
-            if selected or counters or identity in ends or census is not None:
+            if selected or counters or forward or identity in ends or census is not None:
                 raise ValueError("selected-series trace was disabled")
             continue
         if (len(selected) != fp["matchedSeries"] or
                 ends.get(identity, {}).get("basisEvents") != len(counters)):
             raise ValueError(f"incomplete selection or counter-basis trace for {identity}")
         physical = {(s["host"], s["metric"]) for s in selected}
+        if len(forward) != ends[identity].get("forwardStreams", 0):
+            raise ValueError("incomplete forward stream trace")
+        stream_keys = {(s["host"], s["metric"], s["start"], s["end"]) for s in forward}
+        if len(stream_keys) != len(forward):
+            raise ValueError("a physical forward stream was opened twice")
+        for s in forward:
+            if ((s["host"], s["metric"]) not in physical or not s["ordered"] or
+                    (s["positions"] and not s["start"] <= s["first"] <= s["last"] <= s["end"])):
+                raise ValueError("unordered or out-of-bounds forward delivery")
+        fp["forwardStreams"] = len(forward)
+        fp["forwardPositions"] = sum(s["positions"] for s in forward)
         if any((b["host"], b["metric"]) not in physical for b in counters):
             raise ValueError("counter basis has no matched physical series")
         fp["planSha256"] = digest(selected)
@@ -83,7 +97,7 @@ def benchmark_requests(path):
         if not marker:
             continue
         case, identity, status, deadline, attempt = fields.split()
-        if attempt not in ("warmup", "timed", "extended"):
+        if attempt not in ("warmup", "timed", "extended", "work"):
             raise ValueError("unexpected benchmark attempt type")
         if identity in attempts or len(identity) != 32 or any(c not in "0123456789abcdef" for c in identity):
             raise ValueError("invalid or reused benchmark transaction")
@@ -102,6 +116,9 @@ def benchmark_summary(attempts, footprints):
              "combinedPeakBytes": [min(r["combinedPeak"] for r in rows), max(r["combinedPeak"] for r in rows)],
              "ownedPeakPhases": sorted({r["ownedPeakPhase"] for r in rows}),
              "combinedPeakPhases": sorted({r["combinedPeakPhase"] for r in rows}),
+             "forwardStreams": max(r.get("forwardStreams", 0) for r in rows),
+             "forwardPositions": max(r.get("forwardPositions", 0) for r in rows),
+             "maximumPinnedBytes": max((r["pinnedPeak"] for r in rows if "pinnedPeak" in r), default=None),
              "maximumDistinctPages": max(r["maximumDistinctPages"] for r in rows)}
             for (case, status, timeout, attempt), rows in sorted(groups.items())]
 

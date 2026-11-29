@@ -350,7 +350,10 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
     request->request.kind = range ? NETDATA_PROMQL_REQUEST_RANGE : NETDATA_PROMQL_REQUEST_INSTANT;
     report = NULL;
     request->execution_started = true;
-    status = netdata_promql_execute_precise(request->query, &provider, &request->request, request->operation.control, &output, &report);
+    status = range ? netdata_promql_execute_native_range(request->query, &provider, &request->request,
+                        promql_native_range, request->operation.control, &output, &report) :
+                     netdata_promql_execute_precise(request->query, &provider, &request->request,
+                        request->operation.control, &output, &report);
     promql_api_replace_report(request, report);
     if(status != NETDATA_PROMQL_OK) { promql_api_report_failure(request, status, NULL, source); return false; }
     request->body = promql_output_take_body(request->output);
@@ -515,8 +518,8 @@ static int dispatch(struct web_client *client, PROMQL_API_KIND kind) {
 #ifdef NETDATA_PROMQL_QUALIFICATION
     if(view && trace_plan) {
         uuid_unparse_lower_compact(client->transaction, request.context.trace_transaction);
-        promql_qualification_record("PROMQL_PLAN_END {\"transaction\":\"%s\",\"basisEvents\":%" PRIu64 "}\n",
-            request.context.trace_transaction, request.context.trace_basis_events);
+        promql_qualification_record("PROMQL_PLAN_END {\"transaction\":\"%s\",\"basisEvents\":%" PRIu64 ",\"forwardStreams\":%" PRIu64 "}\n",
+            request.context.trace_transaction, request.context.trace_basis_events, request.context.trace_streams);
     }
 #endif
     cleanup(&request);

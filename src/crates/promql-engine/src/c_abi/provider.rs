@@ -33,7 +33,16 @@ fn bounds(value: TimeBounds) -> types::Bounds {
     }
 }
 
+// Private Netdata integration. Both callbacks are borrowed only during the synchronous request.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct NativeRange {
+    pub select: unsafe extern "C" fn(*mut c_void, i64, i64, i64),
+    pub work: unsafe extern "C" fn(*mut c_void, u64, u64, u64),
+}
+
 pub(crate) struct Provider<'a> {
+    pub(super) forward_range: Option<NativeRange>,
     table: types::Provider,
     account: &'a QueryAccounting,
 }
@@ -73,7 +82,11 @@ impl<'a> Provider<'a> {
         if temporary != 0 && temporary != 5 {
             return Err(Invalid("incomplete temporary storage callbacks"));
         }
-        Ok(Self { table, account })
+        Ok(Self {
+            table,
+            account,
+            forward_range: None,
+        })
     }
     unsafe fn status(&self, status: u32, error: types::Bytes) -> Result<(), StorageError> {
         match status {
@@ -332,6 +345,20 @@ impl storage::Provider for Provider<'_> {
     }
 }
 impl storage::QueryProvider for Query<'_> {
+    fn set_forward_range(&self, first_ms: i64, step_ms: i64, window_ms: i64) -> bool {
+        if let Some(native) = self.owner.provider.forward_range {
+            unsafe { (native.select)(self.owner.handle, first_ms, step_ms, window_ms) };
+            return true;
+        }
+        false
+    }
+
+    fn forward_range_work(&self, folds: u64, max_windows: u64, max_resets: u64) {
+        if let Some(native) = self.owner.provider.forward_range {
+            unsafe { (native.work)(self.owner.handle, folds, max_windows, max_resets) };
+        }
+    }
+
     type Selection<'a>
         = Selection<'a>
     where

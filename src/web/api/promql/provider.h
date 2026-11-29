@@ -11,7 +11,9 @@ typedef struct promql_selection_stats {
     uint64_t contexts_visited, contexts_admitted, contexts_selected;
     uint64_t instances_visited, instances_selected;
     uint64_t metrics_visited, metrics_selected, aliases_emitted;
-    uint64_t cursors_opened, readers_opened;
+    uint64_t cursors_opened, readers_opened, forward_selectors;
+    uint64_t fold_updates, max_open_windows, max_reset_events;
+    uint64_t cache_lookups, acquired_pages, replay_points, codec_prefix, counter_prefix;
 } PROMQL_SELECTION_STATS;
 
 typedef struct {
@@ -24,7 +26,7 @@ typedef struct {
     PROMQL_SELECTION_STATS *selection_stats;
 #ifdef NETDATA_PROMQL_QUALIFICATION
     char trace_transaction[UUID_COMPACT_STR_LEN];
-    uint64_t trace_basis_events;
+    uint64_t trace_basis_events, trace_streams;
 #endif
     uint64_t storage_pages[RRD_STORAGE_TIERS];
     // Cursor reads and provider folds exclude native page-prefix decoding work.
@@ -34,6 +36,15 @@ typedef struct {
     char error[192];
 } PROMQL_PROVIDER_CONTEXT;
 
+// Private handshake with the float-only native provider and label-sorted range sink.
+typedef struct {
+    void (*select)(void *, int64_t, int64_t, int64_t);
+    void (*work)(void *, uint64_t, uint64_t, uint64_t);
+} PROMQL_NATIVE_RANGE;
+uint32_t netdata_promql_execute_native_range(const netdata_promql_query_t *, const netdata_promql_provider_t *,
+    const netdata_promql_precise_request_t *, PROMQL_NATIVE_RANGE, const netdata_promql_control_t *,
+    const netdata_promql_output_t *, netdata_promql_report_t **);
+extern const PROMQL_NATIVE_RANGE promql_native_range;
 netdata_promql_provider_t promql_provider(PROMQL_PROVIDER_CONTEXT *context);
 
 typedef struct {

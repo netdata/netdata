@@ -208,12 +208,22 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
   references rather than additional owned RAM. Peaks need not occur together: do not sum category peaks as total RAM.
 - `samplesRead`, `providerCalls`, `sampleBatches`, `samplesFetched`, `work`, and `outputSamples` report execution work.
   `sampleBatches` counts returned provider batches, not disk reads. The existing standard `timings` and `samples`
-  fields remain unchanged.
+  fields remain unchanged. On the forward path, `samplesRead` counts a sample once per physical series
+  when used. The generic range path counts reads for each window acquisition.
 - `temporaryStorage` reports accounted extent bytes plus read/write calls and bytes. It describes query backing,
   not total filesystem usage.
 - `storage.tiers` is ordered by tier index. Each entry reports `pageEncounters` and `points` across storage cursors;
   repeated encounters are counted and cache hits are not distinguished from physical I/O. `reconstructionPoints`
   reports additional counter reconstruction work. Overflow fields are numeric flags.
+- On range queries, `selection.forwardSelectors` counts direct selector sites using the forward float reader.
+  `foldUpdates` counts chronological average updates across open windows. `maxOpenWindows` and
+  `maxResetEvents` give the largest number held at once for one physical series. A plain lookup holds its
+  most recent sample. The two window counters for that case are zero.
+  `mainCacheReferences` counts successful main-cache lookups and `acquiredPages` counts pages delivered
+  by DBengine to a reader. `codecPrefixPoints` counts skipped values decoded when seeking within a
+  Gorilla page. `counterPrefixPoints` counts internal prefix folds needed to reconstruct a native
+  counter on a seek. These can overlap. `pinnedReplayPoints` counts positions revisited through a
+  retained cache interval. Direct selectors, `rate` and `avg_over_time` must perform zero pinned replay.
 - `selection` counts native provider traversal for this request. Each entry into a context, instance or metric
   increments its visited count. `contextsAdmitted` counts contexts that pass the native prefilter.
   `candidateMetrics` counts metrics that emit a primary series. Their contexts and instances increment

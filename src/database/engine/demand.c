@@ -13,8 +13,9 @@ struct rrdeng_reader {
     RRDENG_READ_ERROR error;
     RRDENG_READ_LEASE allocation, borrowed;
     uint32_t verified_file, verified_page;
+    RRDENG_READER_WORK work;
     struct page_details *oldest, *newest;
-    time_t keep_from, scanned_to;
+    time_t keep_from, scanned_to, front_floor;
     enum { READER_UNUSED, READER_DEMAND, READER_WINDOW } mode;
     bool window_end;
 };
@@ -23,7 +24,7 @@ typedef struct {
     time_t first, last;
     uint32_t cadence, block, bytes;
     struct rrdengine_datafile *file;
-    bool main;
+    PGC_PAGE *page;
 } DEMAND_CANDIDATE;
 
 bool rrdeng_read_promise_valid(const RRDENG_READ_PROMISE *promise) {
@@ -268,7 +269,9 @@ static bool better_candidate(const DEMAND_CANDIDATE *candidate, const DEMAND_CAN
     return candidate->first < best->first;
 }
 
-static void candidate_release(DEMAND_CANDIDATE *candidate) {
+static void candidate_release(RRDENG_READER *reader __maybe_unused, DEMAND_CANDIDATE *candidate) {
+    if(candidate->page)
+        rrdeng_release_observed_page(&reader->allocation, main_cache, candidate->page);
     if(candidate->file)
         datafile_release(candidate->file, DATAFILE_ACQUIRE_PAGE_DETAILS);
     *candidate = (DEMAND_CANDIDATE){0};
@@ -282,10 +285,11 @@ static bool cache_candidate(RRDENG_READER *reader, PGC *cache, bool main, time_t
     PGC_SEARCH search = PGC_SEARCH_CLOSEST;
     PGC_PAGE *page;
     while((page = pgc_page_get_and_acquire(cache, (Word_t)pdc->ctx, mrg_metric_id(main_mrg, pdc->metric), cursor, search))) {
+        if(main) reader->work.main_lookups++;
         rrdeng_observe_page(&reader->allocation, cache, page, true);
         DEMAND_CANDIDATE candidate = {
             .first = pgc_page_start_time_s(page), .last = pgc_page_end_time_s(page),
-            .cadence = pgc_page_update_every_s(page), .main = main,
+            .cadence = pgc_page_update_every_s(page),
         };
         cursor = candidate.first;
         search = PGC_SEARCH_NEXT;
@@ -314,9 +318,12 @@ static bool cache_candidate(RRDENG_READER *reader, PGC *cache, bool main, time_t
                 return false;
             }
         }
-        rrdeng_release_observed_page(&reader->allocation, cache, page);
+        if(keep && main)
+            candidate.page = page;
+        else
+            rrdeng_release_observed_page(&reader->allocation, cache, page);
         if(keep) {
-            candidate_release(best);
+            candidate_release(reader, best);
             *best = candidate;
         }
         break;
@@ -378,7 +385,7 @@ static bool journal_candidate(RRDENG_READER *reader, struct rrdengine_datafile *
     if(better_candidate(&candidate, best, minimum)) {
         if(!datafile_acquire(file, DATAFILE_ACQUIRE_PAGE_DETAILS))
             return false;
-        candidate_release(best);
+        candidate_release(reader, best);
         *best = candidate;
     }
     return true;
@@ -411,7 +418,7 @@ static bool select_candidate(RRDENG_READER *reader, time_t minimum, DEMAND_CANDI
                              const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
     if(!cache_candidate(reader, main_cache, true, minimum, candidate, error, operation))
         return false;
-    if(candidate->main && candidate->first <= minimum)
+    if(candidate->page && candidate->first <= minimum)
         return true;
     if(!cache_candidate(reader, open_cache, false, minimum, candidate, error, operation) ||
        failed_journal(reader, minimum, error))
@@ -500,22 +507,22 @@ static RRDENG_DEMAND_STATUS acquire_page(RRDENG_READER *reader, time_t minimum,
     reader->page = (RRDENG_DEMAND_PAGE){0};
     DEMAND_CANDIDATE candidate = {0};
     if(!select_candidate(reader, minimum, &candidate, operation, error)) {
-        candidate_release(&candidate);
+        candidate_release(reader, &candidate);
         goto failed;
     }
     if(!rrdeng_read_promise_valid(reader->promise) || !rrdeng_read_operation_poll(operation)) {
-        candidate_release(&candidate);
+        candidate_release(reader, &candidate);
         error->code = rrdeng_read_promise_valid(reader->promise) ? RRDENG_READ_CANCELLED : RRDENG_READ_EXPIRED;
         goto failed;
     }
     if(!candidate.first) return RRDENG_DEMAND_END;
     if(candidate.first > minimum) {
         out->first = minimum; out->last = candidate.first - 1;
-        candidate_release(&candidate);
+        candidate_release(reader, &candidate);
         return RRDENG_DEMAND_GAP;
     }
     if(!pdc_demand_page(reader->pdc, operation)) {
-        candidate_release(&candidate);
+        candidate_release(reader, &candidate);
         error->code = RRDENG_READ_ACCOUNTING;
         goto failed;
     }
@@ -528,10 +535,10 @@ static RRDENG_DEMAND_STATUS acquire_page(RRDENG_READER *reader, time_t minimum,
     pd->metric_id = mrg_metric_id(main_mrg, reader->pdc->metric);
     pd->first_time_s = candidate.first; pd->last_time_s = candidate.last;
     pd->update_every_s = candidate.cadence;
-    if(candidate.main) {
-        pd->page = pgc_page_get_and_acquire(main_cache, (Word_t)reader->pdc->ctx, pd->metric_id, candidate.first, PGC_SEARCH_EXACT);
-        if(!pd->page) { error->code = RRDENG_READ_EXPIRED; goto failed; }
-        rrdeng_observe_page(&pd->allocation, main_cache, pd->page, true);
+    if(candidate.page) {
+        // Transfer the selected reference; eviction must never intervene between selection and use.
+        pd->page = candidate.page;
+        candidate.page = NULL;
         pdc_page_status_set(pd, PDC_PAGE_READY | PDC_PAGE_SOURCE_MAIN_CACHE);
     }
     else {
@@ -548,7 +555,7 @@ static RRDENG_DEMAND_STATUS acquire_page(RRDENG_READER *reader, time_t minimum,
         }
         drain_reader(reader, operation);
     }
-    candidate_release(&candidate);
+    candidate_release(reader, &candidate);
     if(pd->error.code) { *error = pd->error; goto failed; }
     if(!rrdeng_read_operation_poll(operation)) { error->code = RRDENG_READ_CANCELLED; goto failed; }
     if(!rrdeng_read_promise_valid(reader->promise)) { error->code = RRDENG_READ_EXPIRED; goto failed; }
@@ -577,6 +584,7 @@ static RRDENG_DEMAND_STATUS acquire_page(RRDENG_READER *reader, time_t minimum,
         .data = data, .first = pd->first_time_s, .last = pd->last_time_s,
         .cadence = pd->update_every_s, .entries = entries,
     };
+    reader->work.pages++;
     pgdc_reset(&reader->cursor, data, 0);
     *out = reader->page;
     return RRDENG_DEMAND_READY;
@@ -601,12 +609,18 @@ static void retain_front(RRDENG_READER *reader, const RRDENG_READ_OPERATION *ope
     reader->pdc->demand_page = NULL;
     // Keep the existing cache reference and private collision payload. No lookup or duplication.
     pd->retained.next = NULL;
-    pd->retained.file = 0;
+    pd->retained.first_position = reader->front_floor;
+    pd->datafile.retained_file = 0;
     if(pd->status & PDC_PAGE_DATAFILE_ACQUIRED) {
-        pd->retained.file = pd->datafile.ptr->fileno;
+        pd->datafile.retained_file = pd->datafile.ptr->fileno;
         datafile_release(pd->datafile.ptr, DATAFILE_ACQUIRE_PAGE_DETAILS);
         pd->status &= ~PDC_PAGE_DATAFILE_ACQUIRED;
         pd->datafile.ptr = NULL;
+    }
+    if(pd->private_page && pd->page) {
+        // Only the private replacement supplies the retained positions.
+        rrdeng_release_observed_page(&pd->allocation, main_cache, pd->page);
+        pd->page = NULL;
     }
     rrdeng_read_lease_release(&pd->scratch_allocation);
     rrdeng_read_lease_release(&pd->extent_allocation);
@@ -635,12 +649,13 @@ void rrdeng_reader_window_trim(RRDENG_READER *reader, time_t first) {
     }
 }
 
-RRDENG_DEMAND_STATUS rrdeng_reader_window_next(RRDENG_READER *reader,
+RRDENG_DEMAND_STATUS rrdeng_reader_window_next(RRDENG_READER *reader, time_t keep_from,
                        const RRDENG_READ_OPERATION *operation, RRDENG_DEMAND_PAGE *page,
                        RRDENG_READ_ERROR *error) {
     if(reader->mode == READER_DEMAND && !reader->error.code)
         reader->error.code = RRDENG_READ_DESCRIPTOR;
     time_t minimum = reader->first;
+    rrdeng_reader_window_trim(reader, keep_from);
     if(reader->mode == READER_WINDOW) {
         if(!reader->error.code && !rrdeng_read_operation_poll(operation))
             reader->error.code = RRDENG_READ_CANCELLED;
@@ -656,6 +671,7 @@ RRDENG_DEMAND_STATUS rrdeng_reader_window_next(RRDENG_READER *reader,
     }
     reader->mode = READER_WINDOW;
     reader->keep_from = MAX(reader->first, reader->keep_from);
+    reader->front_floor = minimum;
     RRDENG_DEMAND_STATUS status = acquire_page(reader, minimum, operation, page, error);
     if(status == RRDENG_DEMAND_READY || status == RRDENG_DEMAND_GAP)
         reader->scanned_to = MIN(page->last, reader->last);
@@ -679,11 +695,16 @@ static bool read_point(RRDENG_READER *reader, const RRDENG_DEMAND_PAGE *page, PG
         error->code = RRDENG_READ_EXPIRED;
         goto failed;
     }
-    if(cursor->pgd != page->data || cursor->position != position)
-        pgdc_reset(cursor, page->data, position);
+    bool seek = cursor->pgd != page->data || cursor->position != position;
+    if(seek) pgdc_reset(cursor, page->data, position);
     point->end_time_s = page->first + (time_t)position * page->cadence;
     point->start_time_s = point->end_time_s - page->cadence;
-    if(!pgdc_get_next_point(cursor, position, point) || (point->flags & SP_FLAG_COUNTER_INVALID)) {
+    bool valid = pgdc_get_next_point(cursor, position, point);
+    if(seek) {
+        reader->work.codec_prefix += cursor->codec_prefix;
+        reader->work.counter_prefix += cursor->counter_prefix;
+    }
+    if(!valid || (point->flags & SP_FLAG_COUNTER_INVALID)) {
         error->code = RRDENG_READ_PAYLOAD;
         error->slot = position;
         if(pd) {
@@ -734,14 +755,17 @@ bool rrdeng_reader_window_visit(RRDENG_READER *reader, time_t first, time_t last
                 .first = pd->first_time_s, .last = pd->last_time_s, .cadence = pd->update_every_s,
                 .entries = (pd->last_time_s - pd->first_time_s) / pd->update_every_s + 1,
             };
-            uint64_t offset = (uint64_t)(MAX(first, page.first) - page.first);
+            // Overlapping descriptors contribute only the suffix selected by the forward cursor.
+            time_t floor = pd == front ? reader->front_floor : pd->retained.first_position;
+            uint64_t offset = (uint64_t)(MAX(MAX(first, floor), page.first) - page.first);
             uint64_t start = offset / page.cadence + (offset % page.cadence != 0);
             uint64_t end = (MIN(last, page.last) - page.first) / page.cadence;
-            uint32_t file = pd == front ? (pd->datafile.ptr ? pd->datafile.ptr->fileno : 0) : pd->retained.file;
+            uint32_t file = pd == front ? (pd->datafile.ptr ? pd->datafile.ptr->fileno : 0) : pd->datafile.retained_file;
             PGDC cursor = {0};
             for(uint64_t i = start; i <= end; i++) {
                 STORAGE_POINT point = STORAGE_POINT_UNSET;
                 if(!read_point(reader, &page, &cursor, pd, file, (uint32_t)i, &point, operation, error)) return false;
+                reader->work.replay_points++;
                 if(!visit(context, &point)) return true;
             }
         }
@@ -785,6 +809,10 @@ bool rrdeng_reader_counter_before(RRDENG_READER *reader, uint32_t position, doub
 failed:
     reader->error = *error;
     return false;
+}
+
+RRDENG_READER_WORK rrdeng_reader_work(const RRDENG_READER *reader) {
+    return reader->work;
 }
 
 void rrdeng_reader_close(RRDENG_READER *reader, const RRDENG_READ_OPERATION *operation) {

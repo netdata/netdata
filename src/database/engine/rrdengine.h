@@ -161,7 +161,7 @@ struct page_details {
     struct {
         struct rrdengine_datafile *ptr;
         uint32_t block;     // the block in the datafile. Offset in the datafile is block * RRDENG_BLOCK_SIZE
-        uint32_t bytes;
+        union { uint32_t bytes, retained_file; };
     } datafile;
 
     struct pgc_page *page;
@@ -184,7 +184,7 @@ struct page_details {
         // After the demand worker drains, the reader may keep the pin without the datafile.
         struct {
             struct page_details *next;
-            uint32_t file;
+            time_t first_position;
         } retained;
     };
 };

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -225,6 +226,43 @@ func checkPromRows(t testing.TB, doc map[string]any, kind string, wanted map[str
 	}
 }
 
+// Move the evaluation and its storage offset together to send identical windows through the generic path.
+func checkShiftedRange(t testing.TB, scope, expression string, first, end, step int, direct map[string]any) {
+	t.Helper()
+	if strings.HasSuffix(expression, "])") {
+		expression = strings.TrimSuffix(expression, ")") + " offset 1s)"
+	} else {
+		expression += " offset 1s"
+	}
+	params := url.Values{"query": {expression}, "start": {strconv.Itoa(promEpoch + first + 1)},
+		"end": {strconv.Itoa(promEpoch + end + 1)}, "step": {strconv.Itoa(step)}, "stats": {"all"}}
+	shifted, err := td.PromQL(scope, true, params)
+	if err != nil || shifted["status"] != "success" {
+		t.Fatalf("shifted query failed: %v, %v", err, shifted["error"])
+	}
+	forwardData := direct["data"].(map[string]any)
+	shiftedData := shifted["data"].(map[string]any)
+	for _, raw := range shiftedData["result"].([]any) {
+		for _, rawPoint := range raw.(map[string]any)["values"].([]any) {
+			point := rawPoint.([]any)
+			point[0] = point[0].(float64) - 1
+		}
+	}
+	stats := func(data map[string]any) (any, any) {
+		view := data["stats"].(map[string]any)
+		selection := view["netdata"].(map[string]any)["selection"].(map[string]any)
+		return selection["forwardSelectors"], view["samples"].(map[string]any)["totalQueryableSamples"]
+	}
+	fPath, fCount := stats(forwardData)
+	gPath, gCount := stats(shiftedData)
+	if fPath != float64(1) || gPath != float64(0) || fCount != gCount ||
+		!reflect.DeepEqual(forwardData["result"], shiftedData["result"]) ||
+		!reflect.DeepEqual(direct["warnings"], shifted["warnings"]) || !reflect.DeepEqual(direct["infos"], shifted["infos"]) {
+		t.Fatalf("forward/generic mismatch in %q on [%d,%d] step %d: paths %v/%v, logical samples %v/%v",
+			expression, first, end, step, fPath, gPath, fCount, gCount)
+	}
+}
+
 func TestPromQLGeneratedCorpus(t *testing.T) {
 	gauge := `{__name__="` + promGauge + `"}`
 	counter := `{__name__="` + promCounter + `"}`
@@ -308,11 +346,19 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 						want[c.name] = row
 					}
 				}
+				compare := *promRequireForward && kind == "matrix" &&
+					(tc.op == "selector" || tc.op == "rate" || tc.op == "average" || tc.op == "counter-level")
+				if compare {
+					params.Set("stats", "all")
+				}
 				doc, err := td.PromQL(scope, kind == "matrix", params)
 				if err != nil {
 					t.Fatal(err)
 				}
 				checkPromRows(t, doc, kind, want, tc.op == "identity")
+				if compare {
+					checkShiftedRange(t, scope, expr, start, end, step, doc)
+				}
 			}
 			if tc.op == "alias-match" {
 				params := url.Values{"query": {`corpus_pressure{netdata_host_name=~"promql-child-[2]",netdata_dimension_id="missing"}`},

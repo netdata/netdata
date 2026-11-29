@@ -156,6 +156,7 @@ def qualify(binary, codec, run, observe=None):
                 if compressed and observed["headers"].get("Content-Encoding") != "gzip":
                     raise RuntimeError(f"{name}: requested gzip response was not encoded")
                 record["passed"] = True
+                return value
 
             def scalar(value, when=base + 4):
                 return {"status": "success", "data": {"resultType": "scalar", "result": [when, str(value)]}}
@@ -230,6 +231,36 @@ def qualify(binary, codec, run, observe=None):
             check("statistics-selection-hit", "query",
                   {"query": 'fixture_http{fixture_role="child"}', "time": base + 4, "stats": "all"},
                   inspect=lambda value: selection_result(value, True))
+            gauge_leaf = 'fixture_http{netdata_dimension_id="gauge"}'
+            counter_leaf = 'fixture_http{netdata_dimension_id="counter"}'
+            for name, expr, forward in [
+                ("direct", gauge_leaf, 1), ("average", f"avg_over_time({gauge_leaf}[3s])", 1),
+                ("rate", f"rate({counter_leaf}[3s])", 1), ("offset", gauge_leaf + " offset 1s", 0),
+                ("timestamp", f"{gauge_leaf} @ {base + 3}", 0), ("aggregation", f"sum({gauge_leaf})", 0),
+            ]:
+                check("range-path-" + name, "query_range",
+                      {"query": expr, "start": base + 3, "end": base + 5, "step": 1, "stats": "all"},
+                      inspect=lambda doc, expected=forward: bool(doc["data"]["result"]) and
+                      doc["data"]["stats"]["netdata"]["selection"]["forwardSelectors"] == expected)
+            # Shifting both the evaluation clock and the storage offset by one second preserves the input.
+            for name, leaf, direct, offset in [
+                ("selector", gauge_leaf, "{}", "{} offset 1s"),
+                ("average", gauge_leaf, "avg_over_time({}[4s])", "avg_over_time({}[4s] offset 1s)"),
+                ("rate", counter_leaf, "rate({}[4s])", "rate({}[4s] offset 1s)"),
+            ]:
+                packets = []
+                for shift, expression in enumerate((direct, offset)):
+                    reply = check(f"range-equivalent-{name}-{shift}", "query_range",
+                                  {"query": expression.format(leaf), "start": base + 3 + shift,
+                                   "end": base + 7 + shift, "step": 1, "stats": "all"},
+                                  inspect=lambda doc, path=1-shift:
+                                  doc["data"]["stats"]["netdata"]["selection"]["forwardSelectors"] == path)
+                    rows = [(row["metric"], [(t - shift, value) for t, value in row["values"]])
+                            for row in reply["data"]["result"]]
+                    packets.append((rows, reply.get("infos"), reply.get("warnings"),
+                                    reply["data"]["stats"]["samples"]["totalQueryableSamples"]))
+                if not packets[0][0] or packets[0] != packets[1]:
+                    raise RuntimeError(f"{name}: forward rows, annotations or logical sample count differ: {packets!r}")
             check("statistics-postfilter-empty", "query",
                   {"query": 'fixture_http{fixture_role="absent"}', "time": base + 4, "stats": "all"},
                   inspect=lambda value: selection_result(value, False))

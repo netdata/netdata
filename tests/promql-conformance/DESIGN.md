@@ -102,6 +102,16 @@ Alertmanager remains outside this work.
   Counter queries exceeding the short checkpoint prefix can require backing even for a tiny result. This adds
   a reached backing requirement to those queries; short histories remain independent of it.
 
+### Native float range queries
+
+For a direct exact-name selector, `rate(m[r])` or `avg_over_time(m[r])`, the native range endpoint scans one physical series at a time. Equality on `__name__` includes both canonical names and underscore aliases. Other label matchers are applied during normal selection. Offsets, fixed-time modifiers, subqueries and extended selectors use the general evaluator. Conflicting output label keys use its existing duplicate and error-order rules.
+
+The ordinary reader acquires each required position once. A selector keeps the latest sample, including staleness. Rate captures the first level at each open window and shares the latest level and chronological reset events across those windows. The exact kernel subtracts the endpoints before adding the reset corrections and applying the usual extrapolation. Average uses the existing chronological compensated fold for each open window. A stored gauge can skip the gap between disjoint windows. A legacy counter carries its reconstruction basis across it.
+
+PGC owns the retained raw pages. The native provider shares one transient delivery batch across the active series and omits replay checkpoints on this path. The dbengine reader also supports a lagging lower bound. It retains each intervening cache reference until that bound passes the page. An overlap contributes the suffix selected by the forward cursor. A private collision replacement owns its payload and releases the rejected cache entry when retained. The three direct operators use coincident bounds. An operator that needs all window values must qualify a retained-page walk against the resource and speed gates before using it.
+
+A float `rate` window needs its first value and the shared last value. For exact Prometheus arithmetic, the reader also saves each downward transition inside the oldest still-open window. After subtracting the endpoints it adds those corrections in chronological order. The combined bound per active series is the number of open windows plus the number of drops inside their union. Each saved drop is a timestamp and a binary64 value (16 bytes before vector capacity). For a seven-day window at one-second cadence, one drop every two seconds requires about 4.6 MiB for the entries alone. `selection.maxResetEvents` reports the observed maximum. The generated scaling cases with monotonic counters exercise the zero-drop case.
+
 ## API and response ownership
 
 - Five v1 routes expose instant/range evaluation and labels/values/series discovery through the existing metrics

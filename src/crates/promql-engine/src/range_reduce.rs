@@ -164,7 +164,7 @@ fn retain_histogram(
     Ok(value)
 }
 
-enum NumericalFold {
+pub(crate) enum NumericalFold {
     Sum {
         sum: f64,
         compensation: f64,
@@ -185,7 +185,7 @@ enum NumericalFold {
     },
 }
 impl NumericalFold {
-    fn new(kind: FoldKind) -> Option<Self> {
+    pub(crate) fn new(kind: FoldKind) -> Option<Self> {
         Some(match kind {
             FoldKind::Sum => Self::Sum {
                 sum: 0.0,
@@ -208,7 +208,7 @@ impl NumericalFold {
             _ => return None,
         })
     }
-    fn add(&mut self, value: f64) {
+    pub(crate) fn add(&mut self, value: f64) {
         match self {
             Self::Sum { sum, compensation } => {
                 (*sum, *compensation) = compensated_add(value, *sum, *compensation);
@@ -266,7 +266,7 @@ impl NumericalFold {
             }
         }
     }
-    fn finish(self, kind: FoldKind) -> f64 {
+    pub(crate) fn finish(self, kind: FoldKind) -> f64 {
         match self {
             Self::Sum { sum, compensation } => {
                 if sum.is_infinite() {

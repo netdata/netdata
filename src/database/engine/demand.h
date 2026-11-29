@@ -34,6 +34,10 @@ typedef struct {
 } RRDENG_DEMAND_PAGE;
 
 typedef struct rrdeng_reader RRDENG_READER;
+typedef struct {
+    uint64_t main_lookups, pages, replay_points, codec_prefix, counter_prefix;
+} RRDENG_READER_WORK;
+RRDENG_READER_WORK rrdeng_reader_work(const RRDENG_READER *reader);
 
 bool rrdeng_read_freeze_metric(METRIC *metric, RRDENG_READ_PROMISE *promise, time_t first, time_t last);
 bool rrdeng_read_freeze_tiers(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
@@ -58,8 +62,9 @@ bool rrdeng_reader_open(METRIC *metric, const RRDENG_READ_PROMISE *promise,
 RRDENG_DEMAND_STATUS rrdeng_reader_acquire(RRDENG_READER *reader, time_t minimum,
                        const RRDENG_READ_OPERATION *operation, RRDENG_DEMAND_PAGE *page,
                        RRDENG_READ_ERROR *error);
-// A window reader starts at the frozen first time and advances across every page and gap.
-RRDENG_DEMAND_STATUS rrdeng_reader_window_next(RRDENG_READER *reader,
+// A window reader advances over each page and gap starting at the frozen lower bound.
+// keep_from is the oldest position its consumer still needs. A page may begin before the new positions.
+RRDENG_DEMAND_STATUS rrdeng_reader_window_next(RRDENG_READER *reader, time_t keep_from,
                        const RRDENG_READ_OPERATION *operation, RRDENG_DEMAND_PAGE *page,
                        RRDENG_READ_ERROR *error);
 // Discard positions before first. The bounds only advance, and an eviction pin covers each retained page.

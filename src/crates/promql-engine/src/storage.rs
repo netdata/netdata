@@ -325,6 +325,14 @@ pub trait Provider {
     fn open(&self, bounds: TimeBounds, control: &Control) -> Result<Self::Query<'_>, StorageError>;
 }
 pub trait QueryProvider {
+    /// Private native integration. Positive step selects a float-only forward range plan.
+    /// The Netdata matrix sink orders the finished rows by their labels.
+    #[doc(hidden)]
+    fn set_forward_range(&self, _first_ms: i64, _step_ms: i64, _window_ms: i64) -> bool {
+        false
+    }
+    #[doc(hidden)]
+    fn forward_range_work(&self, _folds: u64, _max_windows: u64, _max_resets: u64) {}
     type Selection<'a>: SeriesSelection + 'a
     where
         Self: 'a;
