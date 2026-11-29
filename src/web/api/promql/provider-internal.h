@@ -10,6 +10,14 @@
 #include "database/engine/demand.h"
 #include "database/engine/rrdengineapi.h"
 
+static inline void promql_provider_count(PROMQL_PROVIDER_CONTEXT *context, uint64_t *counter, uint64_t amount) {
+    if(amount > UINT64_MAX - *counter) {
+        *counter = UINT64_MAX;
+        context->counters_overflowed = true;
+    }
+    else *counter += amount;
+}
+
 typedef struct promql_host {
     struct promql_host *next;
     RRDHOST *host;
@@ -74,6 +82,7 @@ typedef struct {
     struct dictionary_foreach hosts, contexts, instances, metrics;
     bool hosts_started, contexts_started, instances_started, metrics_started, scoped_done;
     bool context_represented, names_only;
+    bool context_selected, instance_selected;
     PROMQL_HOST *host;
     PROMQL_PHYSICAL *pending_alias;
     netdata_promql_matcher_t *prefilters;

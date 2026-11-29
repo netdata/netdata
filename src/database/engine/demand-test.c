@@ -772,11 +772,115 @@ static int fixture_journal_pages(struct rrdengine_instance *ctx, READ_TEST_ACCOU
     return errors;
 }
 
+static void census_interval(size_t request, const char *kind, time_t first, time_t last) {
+    if(first <= last)
+        printf("{\"census\":%zu,\"kind\":\"%s\",\"first\":%" PRId64 ",\"last\":%" PRId64 "}\n",
+               request, kind, (int64_t)first, (int64_t)last);
+}
+
+static int census_metric(size_t request, unsigned tier, struct rrdengine_instance *ctx,
+                         nd_uuid_t *uuid, time_t first, time_t last) {
+    METRIC *metric = ctx ? mrg_metric_get_and_acquire_by_uuid(main_mrg, uuid, (Word_t)ctx) : NULL;
+    RRDENG_READER *reader = NULL;
+    RRDENG_READ_ERROR error = {0};
+    time_t retained_first = 0, retained_last = 0;
+    uint64_t bytes = ctx ? __atomic_load_n(&ctx->stats.io_read_bytes, __ATOMIC_RELAXED) : 0;
+    uint64_t reads = ctx ? __atomic_load_n(&ctx->stats.io_read_requests, __ATOMIC_RELAXED) : 0;
+    if(metric) mrg_metric_get_retention(main_mrg, metric, &retained_first, &retained_last, NULL);
+    if(!metric || retained_first <= 0 || retained_last < retained_first)
+        census_interval(request, "unknown-retention", first, last);
+    else {
+        time_t minimum = MAX(first, retained_first), end = MIN(last, retained_last), no_endpoint = 0;
+        census_interval(request, "outside-retention", first, MIN(last, retained_first - 1));
+        if(minimum <= end && rrdeng_reader_open(metric, NULL, minimum, end, NULL, &reader, &error)) {
+            while(minimum <= end) {
+                RRDENG_DEMAND_PAGE page;
+                RRDENG_DEMAND_STATUS status = rrdeng_reader_acquire(reader, minimum, NULL, &page, &error);
+                if(status == RRDENG_DEMAND_ERROR || status == RRDENG_DEMAND_END) break;
+                time_t until = MIN(page.last, end);
+                if(until < minimum) {
+                    error.code = RRDENG_READ_DESCRIPTOR;
+                    break;
+                }
+                if(status == RRDENG_DEMAND_GAP) {
+                    if(!no_endpoint) no_endpoint = minimum;
+                }
+                else {
+                    time_t covered = minimum;
+                    if(no_endpoint) {
+                        // A coarse point at E covers (E - cadence, E], including across page boundaries.
+                        covered = MAX(no_endpoint, page.first - (time_t)page.cadence + 1);
+                        census_interval(request, "gap", no_endpoint, covered - 1);
+                        no_endpoint = 0;
+                    }
+                    printf("{\"census\":%zu,\"kind\":\"page\",\"first\":%" PRId64 ",\"last\":%" PRId64
+                           ",\"page_first\":%" PRId64 ",\"page_last\":%" PRId64
+                           ",\"cadence\":%u,\"format\":%u}\n", request, (int64_t)covered, (int64_t)until,
+                           (int64_t)page.first, (int64_t)page.last, page.cadence, (unsigned)pgd_type(page.data));
+                }
+                minimum = until + 1;
+            }
+        }
+        if(no_endpoint) census_interval(request, "no-page-endpoint", no_endpoint, minimum - 1);
+        census_interval(request, error.code ? "read-failure" : "unknown-tail", minimum, end);
+        if(last > retained_last) census_interval(request, "outside-retention", MAX(first, retained_last + 1), last);
+    }
+    rrdeng_reader_close(reader, NULL);
+    if(metric) mrg_metric_release(main_mrg, metric);
+    if(ctx) {
+        bytes = __atomic_load_n(&ctx->stats.io_read_bytes, __ATOMIC_RELAXED) - bytes;
+        reads = __atomic_load_n(&ctx->stats.io_read_requests, __ATOMIC_RELAXED) - reads;
+    }
+    printf("{\"census\":%zu,\"kind\":\"summary\",\"tier\":%u,\"retained_first\":%" PRId64
+           ",\"retained_last\":%" PRId64 ",\"tier_io_reads\":%" PRIu64 ",\"tier_io_bytes\":%" PRIu64
+           ",\"error\":%u}\n", request, tier, (int64_t)retained_first, (int64_t)retained_last,
+           reads, bytes, (unsigned)error.code);
+    return error.code != 0;
+}
+
+static bool census_time(const char *token, time_t *out) {
+    if(!token || *token < '0' || *token > '9') return false;
+    errno = 0;
+    char *end;
+    uintmax_t value = strtoumax(token, &end, 10);
+    if(errno || *end || !value || value >= (uintmax_t)nd_time_t_max()) return false;
+    *out = (time_t)value;
+    return true;
+}
+
+static int census_inputs(struct rrdengine_instance **contexts) {
+    char line[160];
+    size_t request = 0;
+    int errors = 0;
+    while(fgets(line, sizeof(line), stdin)) {
+        ++request;
+        if(!strchr(line, '\n') && !feof(stdin)) {
+            fprintf(stderr, "Census request too long at line %zu.\n", request);
+            return 1;
+        }
+        char *save = NULL;
+        const char *sep = " \t\r\n";
+        char *id = strtok_r(line, sep, &save), *tier = strtok_r(NULL, sep, &save);
+        time_t first, last;
+        nd_uuid_t uuid;
+        if(!id || uuid_parse(id, uuid) || !tier || tier[0] < '0' || tier[0] >= '0' + RRD_STORAGE_TIERS ||
+           tier[1] || !census_time(strtok_r(NULL, sep, &save), &first) ||
+           !census_time(strtok_r(NULL, sep, &save), &last) || first > last || strtok_r(NULL, sep, &save)) {
+            fprintf(stderr, "Invalid census request at line %zu (expected UUID tier first last).\n", request);
+            return 1;
+        }
+        unsigned slot = (unsigned)(tier[0] - '0');
+        errors += census_metric(request, slot, contexts[slot], &uuid, first, last);
+    }
+    return !request || errors || ferror(stdin) || fflush(stdout) != 0;
+}
+
 int promql_dbengine_storage_fixture(void) {
     const char *phase = getenv("PROMQL_STORAGE_FIXTURE_PHASE");
     const char *codec = getenv("PROMQL_STORAGE_FIXTURE_CODEC");
     bool journal_order = phase && !strcmp(phase, "journal-order");
-    if(!phase || (!journal_order && strcmp(phase, "write") && strcmp(phase, "read") && strcmp(phase, "append")) ||
+    bool census = phase && !strcmp(phase, "census");
+    if(!phase || (!journal_order && !census && strcmp(phase, "write") && strcmp(phase, "read") && strcmp(phase, "append")) ||
        !codec || (strcmp(codec, "array") && strcmp(codec, "gorilla"))) return 1;
     tier_page_type[0] = !strcmp(codec, "array") ? RRDENG_PAGE_TYPE_ARRAY_32BIT : RRDENG_PAGE_TYPE_GORILLA_32BIT;
     nd_profile.storage_tiers = RRD_STORAGE_TIERS;
@@ -789,29 +893,42 @@ int promql_dbengine_storage_fixture(void) {
     for(unsigned tier = 0; tier < (journal_order ? 1 : RRD_STORAGE_TIERS); tier++) {
         char path[PATH_MAX];
         snprintfz(path, sizeof(path) - 1, "%s/storage-tier%u", netdata_configured_cache_dir, tier);
-        if(rrdeng_init(NULL, path, 128, tier, 0)) { errors++; break; }
+        if(census) {
+            // Only open existing tier directories inside the private working copy.
+            char resolved[PATH_MAX], cache[PATH_MAX];
+            if(!realpath(path, resolved)) {
+                if(errno == ENOENT && tier) break;
+                errors++;
+                break;
+            }
+            if(!realpath(netdata_configured_cache_dir, cache) ||
+               strncmp(resolved, cache, strlen(cache)) || resolved[strlen(cache)] != '/') { errors++; break; }
+        }
+        if(rrdeng_init(NULL, path, census ? 0 : 128, tier, 0)) { errors++; break; }
         contexts[tier] = multidb_ctx[tier];
         initialized++;
         rrdeng_readiness_wait(contexts[tier]);
     }
-    bool writing = strcmp(phase, "read") != 0;
+    bool writing = !strcmp(phase, "write") || !strcmp(phase, "append");
+    bool reading_fixture = !strcmp(phase, "read");
     unsigned last = !strcmp(phase, "append") ? FIXTURE_POINTS + 1 : FIXTURE_POINTS;
     if(!errors && journal_order) errors += fixture_journal_order(contexts[0], &account);
     if(!errors && journal_order) errors += fixture_journal_pages(contexts[0], &account);
-    for(unsigned tier = 0; !errors && !journal_order && tier < initialized; tier++) {
+    if(!errors && census) errors += census_inputs(contexts);
+    for(unsigned tier = 0; !errors && !journal_order && !census && tier < initialized; tier++) {
         if(writing && !strcmp(phase, "write")) errors += fixture_singletons_write(contexts[tier]);
         if(writing) errors += fixture_write(contexts[tier], tier, !strcmp(phase, "append") ? last : 1, last);
         for(unsigned metric = 0; !errors && metric < FIXTURE_METRICS; metric++)
             errors += fixture_read_metric(contexts[tier], tier, metric, last, &account);
     }
-    if(!errors && !writing)
+    if(!errors && reading_fixture)
         errors += fixture_singleton_geometry();
-    if(!errors && !writing)
+    if(!errors && reading_fixture)
         for(unsigned tier = 0; tier < initialized; tier++)
             errors += fixture_singletons_read(contexts[tier], tier, &account);
-    if(!errors && !writing)
+    if(!errors && reading_fixture)
         errors += fixture_reader_failures(contexts[0], &account);
-    if(!errors && !writing)
+    if(!errors && reading_fixture)
         errors += promql_dbengine_collection_fixture();
     // Keep the static tier contexts live until their caches and retained file references are destroyed.
     bool saved_unittest = unittest_running;

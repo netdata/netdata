@@ -109,7 +109,8 @@ def source_binding():
         "src/database/rrdset-index-name.c", "src/database/rrdhost.c", "src/database/rrdhost.h",
         "src/libnetdata/storage-point.h", "src/libnetdata/storage_number/storage_number.c",
         "src/libnetdata/storage_number/storage_number.h", "src/libnetdata/aral/aral.c",
-        "packaging/cmake/Modules/NetdataSourceLists.cmake", "tests/promql-integration/storage.py",
+        "packaging/cmake/Modules/NetdataSourceLists.cmake", "packaging/cmake/Modules/NetdataOptions.cmake",
+        "packaging/cmake/Modules/NetdataRust.cmake", "tests/promql-integration/storage.py",
         "packaging/cmake/Modules/NetdataDaemon.cmake", "src/database/rrdlabels.c", "src/database/rrdlabels.h",
         "src/web/server/web_client.c", "src/web/server/web_client.h", "src/web/api/http_header.c",
         "src/web/api/web_api.c", "src/web/api/web_api_v1.c", "src/web/api/web_api.h",
@@ -155,6 +156,47 @@ def make_fixture(parent, codec):
     return root
 
 
+# Metric 2 changes from ordinary to counter and back twice in the stored fixture.
+CENSUS_REQUESTS = [
+    ("92d6da9f-4a6c-43c5-9dd5-000000000002", 0, 1699999990, 1700000265),
+    ("92d6da9f-4a6c-43c5-9dd5-000000000002", 1, 1700000010, 1700002570),
+    ("92d6da9f-4a6c-43c5-9dd5-000000000001", 4, 1700003600, 1700007200),
+    ("92d6da9f-4a6c-43c5-9dd5-000000009999", 1, 1700000010, 1700000100),
+]
+
+
+def check_census(rows, codec):
+    if len([row for row in rows if row.get("storage_phase") == "census" and row["errors"] == 0]) != 1:
+        raise RuntimeError("page census did not complete")
+    census = [row for row in rows if "census" in row]
+    if {row["census"] for row in census} != set(range(1, len(CENSUS_REQUESTS) + 1)):
+        raise RuntimeError("page census request roster differs")
+    for i, (_, tier, first, last) in enumerate(CENSUS_REQUESTS, 1):
+        records = [row for row in census if row["census"] == i]
+        summary = records.pop()
+        if summary["kind"] != "summary" or summary["tier"] != tier or summary["error"]:
+            raise RuntimeError(f"missing census summary for request {i}")
+        position, formats, kinds = first, [], set()
+        for row in records:
+            if row["first"] != position or not position <= row["last"] <= last:
+                raise RuntimeError(f"overlapping or missing census coverage for request {i}")
+            position = row["last"] + 1
+            kinds.add(row["kind"])
+            if row["kind"] == "page":
+                if not (row["page_first"] - row["cadence"] < row["first"] and row["last"] <= row["page_last"]
+                        and row["cadence"] == (1, 10, 3600, None)[i - 1]):
+                    raise RuntimeError(f"invalid physical page geometry for request {i}")
+                if not formats or formats[-1] != row["format"]:
+                    formats.append(row["format"])
+        raw = 0 if codec == "array" else 2
+        if (position != last + 1 or formats != ([raw, raw + 3, raw, raw + 3], [1, 4, 1, 4], [4], [])[i - 1]
+                or (i == 1 and "outside-retention" not in kinds)
+                or (i == 2 and ("gap" in kinds or not any(r["kind"] == "page" and
+                        r["first"] < r["page_first"] for r in records)))
+                or (i == 4 and kinds != {"unknown-retention"})):
+            raise RuntimeError(f"unexpected stored format or coverage for census request {i}: {kinds}, {formats}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True, help="Existing DBengine-enabled Agent build")
@@ -178,7 +220,7 @@ def main():
     try:
         for codec in args.codecs:
             root = make_fixture(run, codec)
-            for phase in ["write", "read", "append", "journal-order"]:
+            for phase in ["write", "read", "census", "append", "journal-order"]:
                 if phase == "journal-order":
                     root = make_fixture(run, codec + "-journal-order")
                 environment = os.environ.copy()
@@ -188,11 +230,17 @@ def main():
                 command = [str(binary), "-c", "config/netdata.conf", "-W", "promql-dbengine-storage"]
                 print(f"{root.name}/{phase}: {shlex.join(command)}", flush=True)
                 start = time.monotonic()
+                census_input = None
+                if phase == "census":
+                    census_input = "".join(f"{uuid} {tier} {first} {last}\n" for uuid, tier, first, last in CENSUS_REQUESTS).encode()
+                    (root / "census.stdin").write_bytes(census_input)
                 with (root / f"{phase}.stdout").open("wb") as stdout, (root / f"{phase}.stderr").open("wb") as stderr:
-                    process = subprocess.Popen(command, cwd=root, env=environment, stdout=stdout, stderr=stderr)
+                    process = subprocess.Popen(command, cwd=root, env=environment, stdout=stdout, stderr=stderr,
+                                               stdin=subprocess.PIPE if census_input else None)
                     (root / f"{phase}.process.json").write_text(json.dumps({"pid": process.pid, "command": command,
                                                                           "binary_sha256": binary_hash}, indent=2) + "\n")
-                    result = process.wait()
+                    process.communicate(input=census_input)
+                    result = process.returncode
                 rows = [json.loads(line) for line in (root / f"{phase}.stdout").read_text().splitlines()
                         if line.startswith("{")]
                 item = {"codec": codec, "phase": phase, "exit": result, "seconds": time.monotonic() - start,
@@ -200,6 +248,11 @@ def main():
                         "stderr_sha256": sha256(root / f"{phase}.stderr")}
                 receipt["phases"].append(item)
                 receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
+                if phase == "census":
+                    if result:
+                        raise RuntimeError(f"{codec}/{phase} failed; retained logs in {root}")
+                    check_census(rows, codec)
+                    continue
                 if phase == "journal-order":
                     cases = [row for row in rows if "journal_order_case" in row]
                     page_cases = [row for row in rows if "journal_page_case" in row]

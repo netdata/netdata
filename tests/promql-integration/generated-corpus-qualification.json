@@ -1,0 +1,779 @@
+{
+  "scope": "Native PromQL correctness, elapsed time and request working sets on generated and persisted Netdata data.",
+  "base_revision": "1cf8b45d7d62cbc02b0abdf27b1a10d08d4cbbbc",
+  "tools": {
+    "platform": "linux/amd64",
+    "go": "go1.27.3",
+    "cc": "gcc 13.3.0",
+    "rustc": "1.97.1",
+    "build": "Release with DBengine and PromQL. Latency runs disable internal checks and the private observer. A matching qualification build records memory. The separate native storage fixture requires NETDATA_INTERNAL_CHECKS."
+  },
+  "fixture": {
+    "sha256": {
+      "tests/query-corpus/promql_test.go": "a0b27be40022d8773901b63d7d23b6ec89de8333803cdb8e01d4314372be9ecb",
+      "tests/query-corpus/daemon/daemon.go": "daae5db022ef50cf6a6594b59e62de9d5fe1a7adbf2af8e96e75986834b39389",
+      "tests/query-corpus/fixture/fixture.go": "3bc39e3b4bd0ee38fbe9210fe033a6dc16ae4de80efd55fb55cc3bb689286fd6",
+      "tests/query-corpus/stream/stream.go": "734d8c23c8cad95e827123f9a7bfa3b7241faa0942c1af1a9e51274a6f78510c",
+      "tests/query-corpus/manifest.json": "aff3b93d7f0ee49c4fb5cf8b6e941940d59a18e32895767e1a18232e6412c169",
+      "tests/query-corpus/fixture/sn.go": "3d6fde59db14a09d73a82c57b0519bff2f55401f156761a242d7c25c17213153",
+      "tests/query-corpus/promql_benchmark_test.go": "a50368df42b4f5a2fa1c1914048fa71c8426de5a6982819ee67346a79a57a7e9",
+      "tests/query-corpus/promql_catalogue_benchmark_test.go": "69acdf28cfc445bba42dcc601bef702548e2994fd74d6321f0854249a478358e",
+      "tests/query-corpus/layer0_test.go": "8dd5c29b829aecaabcc968f4bed7c9b14345b882ef4ffa9b3607c3d965f77899",
+      "tests/query-corpus/layer4c_test.go": "ec9b5a5e0c7db68e2f056934f1b4be5ec46ce667d1574fc88abddc1b6e307a77",
+      "tests/promql-integration/qualification.py": "39aeca817c16c681b8cd931c36ff31e1818b6330846ce327084bf1d34a8c6778"
+    },
+    "children": 2,
+    "series_per_child": 2,
+    "slots_per_series": 6000,
+    "empty_gauge_slots": 8,
+    "counter_resets": 2,
+    "dashboard_window_seconds": [31, 61, 301, 1801],
+    "expectations": "Computed from the generated stream at fixed timestamps. The separate identity contract compares every label.",
+    "source_scope": "File digests identify the current reproducible harness. Each restored timing series identifies its compiled benchmark executable. The bounded tier-readiness retry changes setup before timing."
+  },
+  "command": "go test -count=1 -timeout 25m ./... (tests/query-corpus, isolated Agent per run)",
+  "full_go_corpus": {
+    "original_harness": {
+      "binary_sha256": "10ecf26db3c539044b533d7fedd4b88c2b8cf1d18f72b209c011695e82c614f4",
+      "total": 272,
+      "passing": 192,
+      "broken": 80
+    },
+    "final_default": {
+      "binary_sha256": "057eb375fe9cfa9e1d39cf882fe105ce7eb9c70d07f99e8f8e2fc5c469ce9300",
+      "total": 280,
+      "passing": 200,
+      "broken": 80
+    },
+    "final_observed": {
+      "binary_sha256": "4be212cb571eae1bfdb675af2177de3c476e1813c1d2767e5f3b1951b202dcad",
+      "total": 280,
+      "passing": 200,
+      "broken": 80
+    },
+    "new_promql_contracts_passed_on_each_final_build": 8,
+    "original_harness_rig": "The unchanged harness needed the same private stock, web and plugin directories supplied in the disposable Agent configuration. Its documentation mirror check also failed.",
+    "sorted_broken_ids_sha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
+    "broken_contract_ids": [
+      "CASE-018/multipass-average",
+      "CASE-020/badge-rate-sum-units",
+      "CASE-020/sum-over-time-units",
+      "CASE-020/units-across-query-surfaces",
+      "CASE-023/badge-invalid-options",
+      "CASE-023/cadence-change-availability-higher-tiers",
+      "CASE-023/cadence-change-availability-tier0",
+      "CASE-023/expression-default-zero",
+      "CASE-023/expression-grammar-and-state",
+      "CASE-023/fleet-grouping-echo",
+      "CASE-023/fleet-grouping-units",
+      "CASE-023/gap-slot-width",
+      "CASE-023/gap-weight",
+      "CASE-023/historical-gap-slots-after-cadence-change",
+      "CASE-023/leading-gap-chronology",
+      "CASE-023/mcp-default-zero-options",
+      "CASE-023/mcp-hidden-dimension-selection",
+      "CASE-023/mcp-invalid-options",
+      "CASE-023/mcp-query-tool-schema",
+      "CASE-023/mcp-valid-query-echo",
+      "CASE-023/mcp-valid-query-units",
+      "CASE-023/mcp-valid-query-values",
+      "CASE-023/nonzero-follows-answer",
+      "CASE-023/number-of-flaps",
+      "CASE-023/number-of-times",
+      "CASE-023/percentage-of-samples",
+      "CASE-023/percentage-of-samples-denominator",
+      "CASE-023/percentage-of-time",
+      "CASE-023/percentage-of-time-denominator",
+      "CASE-023/previous-drop-at-every-zoom",
+      "CASE-023/previous-survives-redelivery",
+      "CASE-023/redelivery-counted-once",
+      "CASE-023/redelivery-samples-everywhere",
+      "CASE-023/redelivery-zero-not-empty",
+      "CASE-023/reset-counted-once",
+      "CASE-023/tier-anomaly-bit",
+      "CASE-023/tier-estimation-number-of-flaps",
+      "CASE-023/tier-estimation-number-of-times",
+      "CASE-023/tier-estimation-percentage-of-samples",
+      "CASE-023/tier-estimation-percentage-of-time",
+      "CASE-023/tier-resolution-number-of-flaps",
+      "CASE-023/tier-resolution-number-of-times",
+      "CASE-023/tier-resolution-percentage-of-samples",
+      "CASE-023/tier-resolution-percentage-of-time",
+      "CASE-023/tier-resolution-slow-metric-upsampling",
+      "CASE-023/tier-wide-point-number-of-flaps",
+      "CASE-023/tier-wide-point-number-of-times",
+      "CASE-023/tier-wide-point-time-share",
+      "CASE-023/trailing-gaps",
+      "CASE-023/v1-data-invalid-options",
+      "CASE-023/v2-data-invalid-options",
+      "CASE-023/weights-invalid-options",
+      "CASE-023/window-outside-retention",
+      "CASE-025/gap-evidence-follows-row-overlap",
+      "CASE-026/partial-evidence-survives-a-plan-switch",
+      "CASE-028/rate-with-gaps-totals-what-was-measured",
+      "CASE-035/completed-rollup-keeps-original-cadence",
+      "CASE-035/tier0-page-boundary-keeps-every-sample",
+      "CASE-035/transition-volume-slowing-down",
+      "CASE-035/transition-volume-speeding-up",
+      "CASE-038/higher-tier-only-rate-partial-evidence",
+      "CASE-038/higher-tier-only-rate-volume",
+      "CASE-039/sparse-active-chart",
+      "L1/storage-backend-gap-state",
+      "L2/historical-tier-grouping",
+      "L2/partial-wide-point",
+      "L2/tier-rollup-original-values",
+      "L2/tier1-interior-gaps",
+      "L2/tier1-reset-flags",
+      "L2/tier2",
+      "L2/update-every-5",
+      "L2/update-every-sweep",
+      "L2/v1-rollup-count-65536",
+      "L2/whole-chart-absence",
+      "L3/registry-countif-grammar",
+      "L4/auto-tier-annotations",
+      "L4/family-tier-annotations",
+      "L4/plan-switching",
+      "L4/three-tier-condition-groupings",
+      "L5/gap-only-db-average-is-null"
+    ],
+    "internal_build_comparison": "The original branch harness, final internal builds, and the shared contracts on the upstream merge base have the same 80 broken IDs in the matched runs.",
+    "upstream_merge_base": "07472677400fc02a14175f95b03713aa7012da3c",
+    "matched_internal_merge_base": {
+      "exit": 1,
+      "broken": 88,
+      "additional_shared_broken_ids": [],
+      "promql_broken_ids": [
+        "PromQL/alias-match",
+        "PromQL/average",
+        "PromQL/count",
+        "PromQL/counter-level",
+        "PromQL/host-scope",
+        "PromQL/identity",
+        "PromQL/rate",
+        "PromQL/selector"
+      ],
+      "missing_base_ids": [],
+      "missing_contract_components": []
+    },
+    "release_runs": {
+      "initial_branch": {
+        "exit": 1,
+        "broken": 81,
+        "additional_shared_broken_ids": [
+          "L1/incremental-rates"
+        ],
+        "promql_broken_ids": [],
+        "missing_base_ids": [],
+        "missing_contract_components": []
+      },
+      "initial_branch_qualified": {
+        "exit": 1,
+        "broken": 80,
+        "additional_shared_broken_ids": [],
+        "promql_broken_ids": [],
+        "missing_base_ids": [],
+        "missing_contract_components": []
+      },
+      "second_branch": {
+        "exit": 1,
+        "broken": 82,
+        "additional_shared_broken_ids": [
+          "CASE-034/api-timestamp-grid-is-immutable",
+          "L1/incremental-rates"
+        ],
+        "promql_broken_ids": [],
+        "missing_base_ids": [],
+        "missing_contract_components": []
+      },
+      "matched_merge_base": {
+        "exit": 1,
+        "broken": 89,
+        "additional_shared_broken_ids": [
+          "L1/reset-after-gap"
+        ],
+        "promql_broken_ids": [
+          "PromQL/alias-match",
+          "PromQL/average",
+          "PromQL/count",
+          "PromQL/counter-level",
+          "PromQL/host-scope",
+          "PromQL/identity",
+          "PromQL/rate",
+          "PromQL/selector"
+        ],
+        "missing_base_ids": [],
+        "missing_contract_components": [
+          "L1/reset-implausible-backward-step",
+          "L1/reset-percentage-row",
+          "L1/reset-plausible-32bit-wrap",
+          "L1/subsecond-rate-blending/implausible-backward-step",
+          "L1/subsecond-rate-blending/pcent-over-diff-reset",
+          "L1/subsecond-rate-blending/plausible-32bit-wrap"
+        ]
+      },
+      "matched_branch": {
+        "exit": 1,
+        "broken": 80,
+        "additional_shared_broken_ids": [],
+        "promql_broken_ids": [],
+        "missing_base_ids": [],
+        "missing_contract_components": [
+          "L1/reset-percentage-row",
+          "L1/subsecond-rate-blending/pcent-over-diff-reset"
+        ]
+      },
+      "controlled_merge_base": {
+        "exit": 1,
+        "broken": 88,
+        "additional_shared_broken_ids": [],
+        "promql_broken_ids": [
+          "PromQL/alias-match",
+          "PromQL/average",
+          "PromQL/count",
+          "PromQL/counter-level",
+          "PromQL/host-scope",
+          "PromQL/identity",
+          "PromQL/rate",
+          "PromQL/selector"
+        ],
+        "missing_base_ids": [],
+        "missing_contract_components": []
+      },
+      "controlled_branch": {
+        "exit": 1,
+        "broken": 80,
+        "additional_shared_broken_ids": [],
+        "promql_broken_ids": [],
+        "missing_base_ids": [],
+        "missing_contract_components": []
+      }
+    },
+    "isolated_rechecks": {
+      "branch_incremental_rates": {
+        "exit": 0,
+        "broken": []
+      },
+      "merge_base_rechecks": {
+        "exit": 1,
+        "broken": [
+          "CASE-034/api-timestamp-grid-is-immutable"
+        ]
+      },
+      "branch_rechecks": {
+        "exit": 0,
+        "broken": []
+      },
+      "base_reset_components": {
+        "exit": 0,
+        "broken": []
+      },
+      "branch_reset_components": {
+        "exit": 1,
+        "broken": [
+          "L1/reset-after-gap"
+        ]
+      }
+    },
+    "release_variability": "Real-time legacy contracts varied between complete runs. Keep every observed failure and unevaluated component visible even if its isolated repeat passed.",
+    "release_merge_base_binary_sha256": "56d98cfec45cb8c02311cb7af3d86f38aaa71970aa1cfdc0bc78fdc65a06d195",
+    "release_binary_sha256": "05cb97537882d88fed652b999f58694fd23b24f3682f2174d51f718871e6b037",
+    "release_qualified_sha256": "4d9069cd27859b200b7bbf613ad69678cca283582ad462339cdf3043943de87f",
+    "controlled_release_protocol": "Same corpus executable, four parallel Go tests, six distinct CPU cores on one NUMA node, and the same Netdata Release compiler flags for merge base and branch.",
+    "balanced_legacy_rate_rechecks": {
+      "protocol": "Four fresh launches in AB, BA order on the same six distinct cores, four parallel test slots, both binaries in normal Release. TestIncrementalRates and TestIncrementalRateUE10 only.",
+      "merge_base": {
+        "runs": 2,
+        "failed": [
+          [],
+          []
+        ],
+        "exits": [0, 0]
+      },
+      "branch": {
+        "runs": 2,
+        "failed": [
+          [],
+          []
+        ],
+        "exits": [0, 0]
+      }
+    }
+  },
+  "http_working_set": {
+    "transactions_with_one_valid_balanced_receipt": 39,
+    "by_query_shape": {
+      "avg_over_time": {
+        "requests": 8,
+        "largest_owned_peak_bytes": 330547,
+        "largest_combined_peak_bytes": 330547,
+        "maximum_distinct_pages_in_one_request": 1
+      },
+      "count_over_time": {
+        "requests": 5,
+        "largest_owned_peak_bytes": 330548,
+        "largest_combined_peak_bytes": 330548,
+        "maximum_distinct_pages_in_one_request": 1
+      },
+      "rate": {
+        "requests": 8,
+        "largest_owned_peak_bytes": 330541,
+        "largest_combined_peak_bytes": 330541,
+        "maximum_distinct_pages_in_one_request": 1
+      },
+      "selector": {
+        "requests": 18,
+        "largest_owned_peak_bytes": 330879,
+        "largest_combined_peak_bytes": 330879,
+        "maximum_distinct_pages_in_one_request": 1
+      }
+    },
+    "units": "Bytes charged to request-owned memory, including resident response buffers and compression state. The encoded response can be spooled to temporary files and exceed its resident peak. Combined adds simultaneous distinct query-pinned pages. The semantic HTTP client negotiates gzip. The resource benchmarks use identity encoding."
+  },
+  "pinned_prometheus": {
+    "revision": "5241a27fe3c6983549fccc32f6e65917408c63cd",
+    "required": 21442,
+    "passed": 21442,
+    "failed": 0,
+    "open": {},
+    "semantic_pass": true,
+    "bitwise_pass": true,
+    "page_size": 1024,
+    "binary_sha256": "bf20db7a87fc5a00cd1a045f4104c5d3e7d9b23acbb5b16c33d1587173455a1d",
+    "oracle_sha256": "28f31b32475f05ca6ff47e9dc79a65df4811155fec8d80c4eab8e266d76e7f62",
+    "capture_manifest_sha256": "1f7cb76bd2bab704318af7d1e6d9cb466017b46664ced9b3b582417d1c4733ec"
+  },
+  "native_integration": {
+    "http_binary_sha256": "4be212cb571eae1bfdb675af2177de3c476e1813c1d2767e5f3b1951b202dcad",
+    "http_checks_with_valid_trace": {
+      "array": 79,
+      "gorilla": 79
+    },
+    "storage_binary_sha256": "59b22eb2e78e929fda5a140147393c02e12a18422aa53d5ac9a2c0b46ecf7911",
+    "storage_phases": 10,
+    "storage_records": 1082,
+    "compression_and_page_controls": {
+      "array": {
+        "statistics-all-False": [103615, 105383, 2],
+        "statistics-all-True": [327579, 327579, 3],
+        "statistics-selection-hit": [88228, 89996, 2]
+      },
+      "gorilla": {
+        "statistics-all-False": [103621, 104405, 2],
+        "statistics-all-True": [327587, 327587, 3],
+        "statistics-selection-hit": [88234, 89018, 2]
+      }
+    },
+    "compression_and_page_columns": [
+      "owned_peak_bytes",
+      "combined_peak_bytes",
+      "combined_peak_phase (2 evaluation, 3 output)"
+    ],
+    "deadline_cleanup": {
+      "array": {
+        "timeouts_with_page_holds_and_zero_final_bytes": 3,
+        "storage_points_before_timeout": [13912, 55737, 225676]
+      },
+      "gorilla": {
+        "timeouts_with_page_holds_and_zero_final_bytes": 3,
+        "storage_points_before_timeout": [13248, 55269, 228214]
+      }
+    },
+    "concurrent_trace_checks": {
+      "qualification_agent_sha256": "0e7d1b7234d4f47afb7fe702d07c084703ef1b07ffc0b7cacbb361a83776281a",
+      "native_source_git_tree": "7d704cc20cd7f98cfa77d250b5a8da6ee2d16bf3",
+      "results": {
+        "array": {
+          "joined_transactions": 111,
+          "overlapping_successes": 24,
+          "overlapping_timeouts": 8
+        },
+        "gorilla": {
+          "joined_transactions": 111,
+          "overlapping_successes": 24,
+          "overlapping_timeouts": 8
+        }
+      },
+      "protocol": "Four clients issue 32 overlapping storage-hit and expired requests per codec. Every transaction must have one valid, balanced terminal footprint and complete native selection records. These checks exercise overlap. The original torn record was observed separately during a timeout followed by its correctness retry.",
+      "generated_semantic_recheck": {
+        "status": 0,
+        "successful_http_queries": 39,
+        "valid_unique_receipts": 39,
+        "binary_sha256": "3625293e5d8f9741db0f2e78e9120f786f1195fdde299c5ab7f10af1392ecc79"
+      }
+    }
+  },
+  "native_source_git_tree": "d9a5bddddc9a4d588359c5a8331b2b0a18d32643",
+  "short_generated_baseline": {
+    "profile": "Four children, deterministic varying per-second gauge and counter streams, restarted storage. One warm-up per case before timed requests. Timed latency excludes JSON verification. Observer peaks use separate generated storage and include cold or warm reads as encountered.",
+    "step_seconds": 30,
+    "window_seconds": 31,
+    "timed_observations_per_case": 200,
+    "http_transactions_with_balanced_memory_receipts": 90,
+    "columns": [
+      "output_points",
+      "mean_ns",
+      "p95_ns",
+      "min_owned_peak_bytes",
+      "max_owned_peak_bytes",
+      "min_combined_peak_bytes",
+      "max_combined_peak_bytes",
+      "largest_warmup_combined_peak_bytes"
+    ],
+    "cases": {
+      "selector/1-series/900s": [31, 1093687, 1312939, 86804, 86804, 91100, 91100, 383093],
+      "selector/1-series/1800s": [61, 1789018, 2140974, 86804, 86804, 91100, 91100, 327661],
+      "selector/1-series/3600s": [121, 2153721, 3647652, 86804, 86804, 91100, 91100, 330244],
+      "selector/2-series/900s": [62, 1656140, 2519171, 93533, 93533, 97829, 97829, 336973],
+      "selector/4-series/900s": [124, 2801977, 4237677, 107751, 107751, 112047, 112047, 351071],
+      "rate/1-series/900s": [31, 5991041, 7232775, 86211, 86211, 90507, 90507, 330867],
+      "rate/1-series/1800s": [61, 11110636, 13615425, 86211, 86211, 90507, 90507, 327735],
+      "rate/1-series/3600s": [121, 22679186, 28968477, 86211, 86211, 90507, 90507, 330867],
+      "rate/2-series/900s": [62, 10794449, 13127769, 93789, 93789, 98085, 98085, 336449],
+      "rate/4-series/900s": [124, 20129892, 23920896, 109705, 109705, 114001, 114001, 354241],
+      "average/1-series/900s": [31, 3469186, 4065348, 85765, 85765, 90061, 90061, 90061],
+      "average/1-series/1800s": [61, 7109356, 8572834, 85765, 85765, 90061, 90061, 90061],
+      "average/1-series/3600s": [121, 14610345, 17466925, 85765, 85765, 90061, 90061, 90061],
+      "average/2-series/900s": [62, 6358356, 7655201, 92895, 92895, 97191, 97191, 97191],
+      "average/4-series/900s": [124, 12169410, 15153413, 107915, 107915, 112211, 112211, 112211]
+    }
+  },
+  "stored_history_baseline": {
+    "sealed_cache": {
+      "files": 26,
+      "bytes": 72285672,
+      "sha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2"
+    },
+    "benchmark_executable_sha256": "06cc6f9ca4766ef7736226749872ccdfbc8e13b8fbe87bacc49bed0c49d8f261",
+    "protocol": "Four freshly restored ordinary Release launches in AB, BA order, one observation per cell per launch. Each cell uses the same query order and complete deterministic oracle. The CPU scheduler could use the full machine. Each cell inherits daemon cache state from readiness and any preceding cells. OS cache state was uncontrolled. A separate qualification run supplies peaks, phases and pin counts. Source cache hashes were verified after every launch.",
+    "columns": [
+      "samples_fetched",
+      "page_encounters",
+      "timeouts_per_launch",
+      "min_elapsed_ns",
+      "max_elapsed_ns",
+      "owned_peak_bytes",
+      "combined_peak_bytes",
+      "http_response_bytes_in_measured_run",
+      "owned_peak_phase",
+      "combined_peak_phase",
+      "maximum_distinct_pages"
+    ],
+    "cases": {
+      "selector/20-series/900s": [48000, 86, 0, 19352623, 37922704, 288346, 583780, 24318, 2, 2, 2],
+      "rate/20-series/900s": [441274, 1282, 0, 111475414, 142265038, 756660, 756660, 30131, 2, 2, 2],
+      "average/20-series/900s": [461088, 1274, 0, 65633090, 75544223, 204166, 207438, 30010, 2, 2, 1],
+      "selector/20-series/21600s": [876000, 894, 0, 244093451, 367107873, 784519, 784519, 176131, 2, 2, 2],
+      "rate/20-series/21600s": [8150638, 15318, 0, 1565786681, 1634183482, 765417, 765417, 232897, 2, 2, 2],
+      "average/20-series/21600s": [8178156, 15294, 0, 970493788, 992446078, 204166, 207438, 250739, 2, 2, 1],
+      "selector/20-series/86400s": [3468000, 3422, 0, 772548476, 982011182, 787222, 787222, 143024, 2, 2, 2],
+      "rate/20-series/86400s": [9383114, 14970, 0, 1942243765, 2078382051, 799065, 799065, 193726, 2, 2, 2],
+      "average/20-series/86400s": [9394406, 14956, 0, 1104593816, 1822817292, 204169, 207441, 202844, 2, 2, 1],
+      "selector/20-series/604800s": [10926784, 17418, 0, 5514389594, 11286364519, 791172, 791172, 165109, 2, 2, 2],
+      "rate/20-series/604800s": [31172372, 37242, 0, 10004035455, 13422457600, 811890, 811890, 230948, 2, 2, 2],
+      "average/20-series/604800s": [31180366, 37188, 0, 10142898657, 12340644590, 799394, 799394, 235216, 2, 2, 2]
+    },
+    "children": 20,
+    "physical_series": 40,
+    "slots_per_series": 615600,
+    "query_deadline_seconds": 25,
+    "tier_census": {
+      "source_storage_files": 24,
+      "spans": 720,
+      "physical_series": 40,
+      "tiers": {
+        "0": {
+          "spans": 240,
+          "formats": [2, 5],
+          "cadences": [1],
+          "kinds": {
+            "page": 42191
+          }
+        },
+        "1": {
+          "spans": 240,
+          "formats": [1, 4],
+          "cadences": [60],
+          "kinds": {
+            "page": 13957
+          }
+        },
+        "2": {
+          "spans": 240,
+          "formats": [1, 4],
+          "cadences": [3600],
+          "kinds": {
+            "page": 1465
+          }
+        }
+      }
+    },
+    "seven_day_rate_unique_window_positions": 12132020,
+    "matched_input": "Two qualification restores matched all selector plan/label digests, physical series and counter basis for all 12 cases. The largest difference in either observed peak across the same input was three bytes.",
+    "case_order": "Within one launch, advance through 15m, 6h, 24h, 7d. At each grid run selector, rate, average. Each history cell follows the post-restart retention probes on this process."
+  },
+  "wide_catalogue_baseline": {
+    "sealed_cache": {
+      "files": 11,
+      "bytes": 16207884,
+      "sha256": "1560a9a04b4007f4290226bf40b3a4b34eae7fbaaae2e7dbc52357a21abdb210"
+    },
+    "benchmark_executable_sha256": "71dad979cff9431105ef6b7721b29ee7b0c01abca3b05d0c823a8d3fbade9d76",
+    "protocol": "Four freshly restored ordinary Release launches in AB, BA order, one observation per cell per launch. Each cell uses the same query order and complete deterministic oracle. The CPU scheduler could use the full machine. Each cell inherits daemon cache state from readiness and any preceding cells. OS cache state was uncontrolled. A separate qualification run supplies peaks, phases and pin counts. Source cache hashes were verified after every launch.",
+    "columns": [
+      "returned_series",
+      "metrics_visited",
+      "reader_opens",
+      "min_elapsed_ns",
+      "max_elapsed_ns",
+      "owned_peak_bytes",
+      "combined_peak_bytes",
+      "http_response_bytes_in_measured_run",
+      "owned_peak_phase",
+      "combined_peak_phase",
+      "maximum_distinct_pages"
+    ],
+    "cases": {
+      "selective": [1, 64, 2, 3987094, 7200696, 342725, 342725, 2247, 2, 2, 2],
+      "broad-empty": [0, 2048, 0, 1607386, 2398008, 39893, 39893, 1799, 2, 2, 0],
+      "ranking": [10, 2048, 26906, 2568884961, 2734184453, 11318781, 11318781, 6191, 2, 2, 2],
+      "all-series": [2048, 2048, 4096, 301896177, 338042093, 11381571, 11381571, 876420, 2, 2, 1]
+    },
+    "generated_contexts": 32,
+    "dimensions_per_context": 64,
+    "seconds_of_history": 3600,
+    "scope": "All requests are scoped to the generated host. A preliminary parent-wide comparison was voided because self-monitoring changed the visited metric population from 2,150 to 2,254. The scoped case gives exactly 2,048 in each restore.",
+    "case_order": "Within one launch, run the selective lookup, empty broad match, ranking, then the all-series selector. The all-series selector follows the ranking."
+  },
+  "short_grid_restored_selector_calibration": {
+    "case": "20 series, 15 minutes, 30-second step, regular Release with the observer disabled",
+    "default_cpu_affinity": {
+      "requests_per_launch": 200,
+      "benchmark_executable_sha256": "22ffde740d9ff9811b091e117d397d2bff78108b7eba3ffaa56b501a7657ba65",
+      "order": [
+        "1a",
+        "1b",
+        "2b",
+        "2a",
+        "3a",
+        "3b",
+        "4b",
+        "4a"
+      ],
+      "p95_ns": [16732664, 15093762, 14480327, 13677477, 14153252, 14297170, 19953362, 14975814],
+      "paired_B_minus_A_p95_ns": [-1638902, 802850, 143918, 4977548],
+      "paired_p95_change_percent": [
+        -9.795,
+        5.87,
+        1.017,
+        33.237
+      ]
+    },
+    "six_distinct_cores_one_numa_node": {
+      "requests_per_launch": 200,
+      "benchmark_executable_sha256": "5af568ff1a2d7fe35a7a536111e114de2421b4e3a0635b5c0573459e1eabf66d",
+      "order": [
+        "1a",
+        "1b",
+        "2b",
+        "2a",
+        "3a",
+        "3b",
+        "4b",
+        "4a"
+      ],
+      "p95_ns": [12740875, 12895554, 12929993, 12904883, 12720865, 12453647, 13429739, 12763584],
+      "paired_B_minus_A_p95_ns": [154679, 25110, -267218, 666155],
+      "paired_p95_change_percent": [
+        1.214,
+        0.195,
+        -2.101,
+        5.219
+      ]
+    },
+    "incomplete_1000_observation_trial": "An initial eight-launch series completed seven blocks. The last restore reported zero tier-0 retention at HTTP startup, before any timed query. This series was excluded from the four-pair calibration. The benchmark now polls the same bounds on the final slot until all three tiers are ready.",
+    "six_distinct_cores_1000_observations": {
+      "requests_per_launch": 1000,
+      "benchmark_executable_sha256": "8f1ae3aa794765318afff1342b5cf44bd2bf741ea2310edf5a0e1ca9bfae0c3a",
+      "order": [
+        "1a",
+        "1b",
+        "2b",
+        "2a",
+        "3a",
+        "3b",
+        "4b",
+        "4a"
+      ],
+      "p95_ns": [84191843, 85373924, 84293036, 84915574, 70863106, 78511462, 81518727, 83678960],
+      "paired_B_minus_A_p95_ns": [1182081, -622538, 7648356, -2160233],
+      "paired_p95_change_percent": [
+        1.404,
+        -0.733,
+        10.793,
+        -2.582
+      ]
+    }
+  },
+  "qualification_scope": "The 360 dashboard requests retain their original manifest. These numbers describe generated, stored inputs at one request in flight. RSS, ingestion impact, controlled cold-disk performance, automatic tier savings and a production-fleet speedup require their own comparisons.",
+  "temporary_storage_scope": "data.stats.netdata.temporaryStorage exposes engine evaluation backing extents and read/write calls and bytes at its snapshot. HTTP output backing uses body.c and backing.c, including separate file I/O observations. Header-joined memory peaks and wire-body sizes do not measure total disk usage. Temporary I/O and process/PGC budgets use the separate matched operational protocol.",
+  "phase_codes": {
+    "0": "request setup",
+    "1": "compile or metadata setup",
+    "2": "evaluation or traversal",
+    "3": "HTTP output",
+    "4": "retirement or delivery"
+  },
+  "isolated_gate_cases": {
+    "protocol": "One case per fresh restore, after the same readiness probes. No preceding benchmark cell. OS page cache uncontrolled. Four AB/BA pairs used the normal Release Agent and six fixed physical cores on one NUMA node. Elapsed times include attempts cut by the original deadline. Every complete response and extended retry matched the generator. Two separate restores with the corrected observer supply complete first-request peaks for each case. The runtime and the observer used different core sets; elapsed times use ordinary runs only.",
+    "extended_reference_conditions": "One first request per case on the shared host after the earlier slowdown, on the same six physical cores as the ordinary deadline runs. CPU capacity was unreserved and OS page cache uncontrolled. We did not sample host pressure during each extended reference. These observations measure completion on that launch.",
+    "ordinary_launch_order": [
+      "1a",
+      "1b",
+      "2b",
+      "2a",
+      "3a",
+      "3b",
+      "4b",
+      "4a"
+    ],
+    "benchmark_executable_sha256": "a9da32b92e2c2d343411492f5377926ead5396188221e32c07cfbb001caa3d24",
+    "extended_reference_benchmark_executable_sha256": "28d14186f6b3c658864e4924bd377b0c6062142e6b9213f364cda9760f6db834",
+    "memory_benchmark_executable_sha256": "28d14186f6b3c658864e4924bd377b0c6062142e6b9213f364cda9760f6db834",
+    "qualification_agent_sha256": "3625293e5d8f9741db0f2e78e9120f786f1195fdde299c5ab7f10af1392ecc79",
+    "qualification_native_source_git_tree": "7d704cc20cd7f98cfa77d250b5a8da6ee2d16bf3",
+    "datasets_sha256": {
+      "long": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+      "wide": "1560a9a04b4007f4290226bf40b3a4b34eae7fbaaae2e7dbc52357a21abdb210"
+    },
+    "shared_host_timing": "During the slow period, the Linux host CPU pressure average over the preceding minute was 61 percent. This single observation and the per-cell launch ages do not isolate the effect of OS cache, startup activity or CPU contention. The frozen input and demand counters are reproducible; individual wall times require contemporaneous paired controls.",
+    "discarded_memory_series": "A previous observer produced an interleaved native selector and engine retirement record during a timeout followed by its correctness retry. The mandatory transaction join rejected the series. All five definitive memory cases were run twice after the native trace emission fix.",
+    "cases": {
+      "selector": {
+        "elapsed_ns_at_original_deadline": [5536045434, 5317747261, 5140113380, 5268267937, 9970530146, 15871640044, 15880575493, 16867591362],
+        "timeouts_by_launch": [0, 0, 0, 0, 0, 0, 0, 0],
+        "seconds_from_first_daemon_log_to_request": [
+          1.066,
+          0.757,
+          0.718,
+          0.746,
+          0.939,
+          4.041,
+          1.315,
+          1.383
+        ],
+        "work_per_completed_request": {
+          "fetched/completed-request": 10926784,
+          "page-encounters/completed-request": 17418
+        },
+        "memory_request_deadline_seconds": 300,
+        "ownedPeak": [791158, 791449],
+        "combinedPeak": [791158, 791449],
+        "ownedPeakPhase": [2],
+        "combinedPeakPhase": [2],
+        "maximumDistinctPages": [2]
+      },
+      "rate": {
+        "elapsed_ns_at_original_deadline": [9428570204, 9427969495, 9456338777, 11008842678, 24376560729, 25004473920, 25007141936, 25005268437],
+        "timeouts_by_launch": [0, 0, 0, 0, 0, 1, 1, 1],
+        "seconds_from_first_daemon_log_to_request": [
+          0.821,
+          0.8,
+          0.753,
+          1.004,
+          1.101,
+          1.541,
+          1.373,
+          1.511
+        ],
+        "work_per_completed_request": {
+          "fetched/completed-request": 31172372,
+          "page-encounters/completed-request": 37242
+        },
+        "memory_request_deadline_seconds": 300,
+        "ownedPeak": [811958, 812095],
+        "combinedPeak": [811958, 812095],
+        "ownedPeakPhase": [2],
+        "combinedPeakPhase": [2],
+        "maximumDistinctPages": [2],
+        "ordinary_first_request_300_second_deadline_elapsed_ns": 20492401444,
+        "ordinary_reference_seconds_from_first_daemon_log_to_request": 1.609
+      },
+      "average": {
+        "elapsed_ns_at_original_deadline": [8535882669, 8216432349, 8304414884, 10322614122, 25042823775, 25005851474, 25005220995, 25004287573],
+        "timeouts_by_launch": [0, 0, 0, 0, 1, 1, 1, 1],
+        "seconds_from_first_daemon_log_to_request": [
+          0.832,
+          0.749,
+          0.807,
+          1.328,
+          2.684,
+          1.318,
+          1.929,
+          1.55
+        ],
+        "work_per_completed_request": {
+          "fetched/completed-request": 31180366,
+          "page-encounters/completed-request": 37188
+        },
+        "memory_request_deadline_seconds": 300,
+        "ownedPeak": [799566, 799637],
+        "combinedPeak": [799566, 799637],
+        "ownedPeakPhase": [2],
+        "combinedPeakPhase": [2],
+        "maximumDistinctPages": [2],
+        "ordinary_first_request_300_second_deadline_elapsed_ns": 14706328728,
+        "ordinary_reference_seconds_from_first_daemon_log_to_request": 1.245
+      },
+      "all-series": {
+        "elapsed_ns_at_original_deadline": [1195877107, 1143735702, 1051861858, 985770602, 3198963804, 4354787805, 4251272616, 3936776554],
+        "timeouts_by_launch": [0, 0, 0, 0, 0, 0, 0, 0],
+        "seconds_from_first_daemon_log_to_request": [
+          0.854,
+          0.622,
+          0.795,
+          0.608,
+          1.504,
+          0.817,
+          1.064,
+          1.129
+        ],
+        "work_per_completed_request": {
+          "metrics-visited/http": 2048,
+          "reader-opens/http": 4096,
+          "series/http": 2048
+        },
+        "memory_request_deadline_seconds": 25,
+        "ownedPeak": [11381556, 11381556],
+        "combinedPeak": [11381556, 11381556],
+        "ownedPeakPhase": [2],
+        "combinedPeakPhase": [2],
+        "maximumDistinctPages": [2]
+      },
+      "ranking": {
+        "elapsed_ns_at_original_deadline": [2511169343, 2466095546, 2480768026, 2703854078, 6832569974, 7131408502, 8190794517, 8004471294],
+        "timeouts_by_launch": [0, 0, 0, 0, 0, 0, 0, 0],
+        "seconds_from_first_daemon_log_to_request": [
+          0.572,
+          0.706,
+          0.644,
+          0.622,
+          1.193,
+          0.862,
+          0.897,
+          0.91
+        ],
+        "work_per_completed_request": {
+          "metrics-visited/http": 2048,
+          "reader-opens/http": 26906,
+          "series/http": 10
+        },
+        "memory_request_deadline_seconds": 25,
+        "ownedPeak": [11318766, 11318766],
+        "combinedPeak": [11318766, 11318766],
+        "ownedPeakPhase": [2],
+        "combinedPeakPhase": [2],
+        "maximumDistinctPages": [2]
+      }
+    }
+  }
+}

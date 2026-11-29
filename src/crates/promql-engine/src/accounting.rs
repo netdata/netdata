@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Observations remain active without admitting, throttling or limiting queries.
+#[cfg(feature = "qualification")]
+pub(crate) mod footprint;
 use crate::shared::Strong;
 use crate::statistics::{PHASES, Phase, Statistics};
 use std::{
@@ -157,16 +159,27 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 #[derive(Clone, Debug)]
-pub struct EngineAccounting(Strong<Mutex<EngineObservations>>);
+pub struct EngineAccounting(
+    Strong<Mutex<EngineObservations>>,
+    #[cfg(feature = "qualification")] pub(crate) Option<std::sync::Arc<footprint::Footprint>>,
+);
 impl Default for EngineAccounting {
     fn default() -> Self {
         let mut observations = EngineObservations::default();
         // The terminal root cannot retain a lease to itself.
         observations.memory[MemoryKind::Accounting as usize].acquire(Self::allocation_bytes());
-        Self(Strong::new_in(Mutex::new(observations), None))
+        Self(
+            Strong::new_in(Mutex::new(observations), None),
+            #[cfg(feature = "qualification")]
+            None,
+        )
     }
 }
 impl EngineAccounting {
+    #[cfg(feature = "qualification")]
+    pub(crate) fn observed(&self, observer: std::sync::Arc<footprint::Footprint>) -> Self {
+        Self(self.0.clone(), Some(observer))
+    }
     pub(crate) fn allocation_bytes() -> u64 {
         Strong::<Mutex<EngineObservations>>::allocation_bytes()
     }
@@ -213,6 +226,12 @@ struct TimerState {
 #[derive(Clone, Debug)]
 pub struct QueryAccounting(Strong<QueryState>);
 impl QueryAccounting {
+    #[cfg(feature = "qualification")]
+    pub(crate) fn qualification_match(&self, site: usize, handle: *const std::ffi::c_void) {
+        if let Some(observer) = &self.0.engine.1 {
+            observer.matched(site, handle);
+        }
+    }
     pub(crate) fn allocation_bytes() -> u64 {
         Strong::<QueryState>::allocation_bytes()
     }
@@ -407,6 +426,10 @@ impl EngineLease {
         } else {
             observation.release(self.bytes - bytes);
         }
+        #[cfg(feature = "qualification")]
+        if let Some(observer) = &self.engine.1 {
+            observer.ledger([(MemoryKind::Accounting, self.bytes, bytes)]);
+        }
         self.bytes = bytes;
     }
 }
@@ -491,6 +514,12 @@ impl AllocationContext {
     }
 }
 impl MemoryLease {
+    #[cfg(feature = "qualification")]
+    pub(crate) fn qualification_page(&self, key: usize, bytes: u64, acquire: bool) {
+        if let Some(observer) = &self.query.0.engine.1 {
+            observer.page(key, bytes, acquire);
+        }
+    }
     pub(crate) fn reconcile<const N: usize>(mut targets: [(&mut Self, u64); N]) {
         if N == 0 {
             return;
@@ -508,6 +537,10 @@ impl MemoryLease {
         let owner = owner.clone();
         let mut engine = lock(&owner.0.engine.0);
         let mut query = lock(&owner.0.observations);
+        #[cfg(feature = "qualification")]
+        if let Some(observer) = &owner.0.engine.1 {
+            observer.ledger(targets.iter().map(|(lease, bytes)| (lease.kind, lease.bytes, *bytes)));
+        }
         // Ownership transfer is one observation, not overlapping allocations.
         for (lease, bytes) in &mut targets {
             if *bytes < lease.bytes {
@@ -538,6 +571,10 @@ impl MemoryLease {
         } else {
             engine.memory[index].release(self.bytes - bytes);
             query.memory[index].release(self.bytes - bytes);
+        }
+        #[cfg(feature = "qualification")]
+        if let Some(observer) = &self.query.0.engine.1 {
+            observer.ledger([(self.kind, self.bytes, bytes)]);
         }
         self.bytes = bytes;
     }

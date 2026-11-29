@@ -5,6 +5,7 @@
 
 #include "libnetdata/libnetdata.h"
 #include "netdata-promql.h"
+#include "qualification.h"
 #include "database/engine/read-types.h"
 
 typedef union {
@@ -73,6 +74,12 @@ static inline void promql_read_release(void *allocation) {
     netdata_promql_allocation_release(allocation);
 }
 
+#ifdef NETDATA_PROMQL_QUALIFICATION
+static inline void promql_read_page(void *allocation, uintptr_t identity, uint64_t bytes, bool acquire) {
+    netdata_promql_qualification_page(allocation, identity, bytes, acquire);
+}
+#endif
+
 static inline bool promql_read_acquire(void *context, RRDENG_READ_MEMORY_KIND kind, uint64_t bytes,
                                       RRDENG_READ_LEASE *out) {
     PROMQL_READ_FRAME *frame = context;
@@ -85,6 +92,9 @@ static inline bool promql_read_acquire(void *context, RRDENG_READ_MEMORY_KIND ki
     if(netdata_promql_allocation_acquire(frame->account, categories[kind], bytes, &lease) != NETDATA_PROMQL_OK)
         return false;
     *out = (RRDENG_READ_LEASE){.allocation = lease, .resize = promql_read_resize, .release = promql_read_release};
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    out->page = promql_read_page;
+#endif
     return true;
 }
 

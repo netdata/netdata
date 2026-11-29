@@ -3,6 +3,8 @@
 For a hands-on installation and real query examples, use [Install and try the PromQL branch](GETTING_STARTED.md).
 For live dashboards and reusable query workloads, see [the Grafana dashboard set](grafana/README.md).
 
+Qualify the engine against independently calculated values in the [generated Go query corpus](../query-corpus/README.md#native-promql) before replaying the fleet workload. The corpus sends known gauges, counters, gaps and resets through the streaming receiver. Its short and multi-day benchmarks measure native query latency and memory on generated, persisted storage. The frozen fleet requests preserve the historical query shapes, settings and load for a separate field comparison.
+
 The runners use private directories under the repository's ignored `.tmp/` and preserve storage files, process
 identities and logs. They install nothing and change no existing service. Use an existing Agent with DBengine,
 PromQL and `NETDATA_INTERNAL_CHECKS` explicitly enabled. Debug is useful for correctness checks; performance
@@ -351,6 +353,37 @@ packet ceilings, acknowledgement/discard ownership and errors; WebRTC frame chec
 and stopped/send-failure cases. Operation checks cover socket retirement, copied IDs, descriptor reuse, deadline
 precedence, watcher retirement and shutdown.
 
+### Stored page formats for baseline qualification
+
+The storage fixture's `census` phase identifies pages by reading their payload
+headers through the demand reader. Run the census after timing or on a separate
+private working copy. Run `storage.py` to exercise ordinary, counter and mixed
+format spans on five-tier fixture data under both raw and Gorilla configurations.
+
+On a separately authorized working copy, use the existing private fixture
+directory layout, with sequential `cache/storage-tierN` directories containing
+copies of the tier data and journal files. The same directory marker and
+configuration checks as the storage fixture apply. DBengine starts with disk
+and time retention limits disabled in this phase. Keep the restore master
+offline. The working copy is opened by DBengine and can acquire runtime files.
+
+From that private directory, run the internal-check binary with
+`-c config/netdata.conf -W promql-dbengine-storage`, set
+`PROMQL_PROTOTYPE_FIXTURE_ROOT` to its absolute path,
+`PROMQL_STORAGE_FIXTURE_PHASE=census` and `PROMQL_STORAGE_FIXTURE_CODEC`
+to `array` or `gorilla`. Feed one line per requested span to standard input,
+`physical-uuid tier first-second last-second`. Both ends are inclusive.
+Each private JSON output row identifies a request by its one-based line number.
+Page rows give clipped coverage, full physical bounds, cadence and stored
+page type from `rrddiskprotocol.h`. A bucket ending at E with cadence C covers the integer
+seconds E−C+1 through E. Adjacent coarse pages can cover the seconds preceding the
+next page's first endpoint. Longer uncovered intervals, tails without a known endpoint,
+unknown retention and read failures have separate records. The summary gives retained bounds
+and the tier's I/O counter deltas during the walk, including concurrent background activity.
+A read failure exits nonzero.
+The format describes a page's encoding. Bucket counts, flags and eligibility
+require a separate qualification.
+
 ## Actual loopback WebRTC peers
 
 With `--rtc-peers`, the fixture creates one SDK client and uses Netdata's real answerer and channel worker.
@@ -404,6 +437,61 @@ quantile is exactly 0.5 and their fleet sum is 1. Both codecs pass all 74 combin
 
 The runner requests the fixture Agent's native `/exit` endpoint and waits for that exact child to exit normally.
 It sends no signal to a running Agent or unrelated process; its PID, command, exit status and logs are retained.
+
+### Cheap-query timing calibration
+
+Run `python3 tests/promql-integration/calibrate.py --binary /path/to/netdata`
+with the internal-check build. The runner relaunches a private seeded Agent
+for every block and alternates the two sides as AB, BA, AB, BA. It compares the
+complete result and diagnostics of the frozen `cheap-constant` range control
+and verifies zero catalogue visits and storage readers. After one warm-up
+per block it records 1,000 HTTP timings per block and 4,000 per side. The receipt
+includes pooled p95, its difference and the range of the four paired block differences.
+`completed` records completion of the run. The receipt and fixture logs stay under
+`.tmp/`. `--compare-binary` repeats the same switch procedure with a second build.
+`--observer-cost` compares one qualification executable with footprint observation off and on.
+Keep selection tracing off for timed runs. This calibration covers the input-free
+control on the local loopback rig. Storage-dependent fleet cases need their own
+matched data and noise bands.
+
+### Qualification-only request measurements
+
+Build the internal-check Agent with `-DENABLE_PROMQL_QUALIFICATION=On` for private
+measurement. The default build omits the observer. Set `PROMQL_QUALIFICATION_FOOTPRINT=1`
+on the private HTTP instance. After the last request owner releases its leases, the
+Agent writes one terminal record to its log for the HTTP transaction. Join the
+`X-Transaction-ID` from every measured response to exactly one valid record. A missing,
+duplicate, invalid or unbalanced record fails the measurement.
+
+- `ownedPeak` measures simultaneously live compiled, workspace, result, provider-held and
+  accounting leases. `combinedPeak` takes the maximum of that live sum plus the distinct
+  PGC page bytes the request pins at the same instant. Two cursors referencing one page
+  charge it once in that request. Different requests can still share the page.
+  `maximumDistinctPages` is the largest number held simultaneously during that request.
+  The known storage-hit control must show that pins increase its combined peak.
+- Page size uses PGC's own `assumed_size`, including the cache entry overhead. Catalogue
+  probes, main-cache demand reads and extent-cache loads on behalf of the demand reader
+  contribute while their references live. A private collision copy is owned memory and the
+  cache page it still references contributes to pins. A page changing size during a
+  reference invalidates the receipt. Use a sealed input for peak comparisons.
+- `regexEstimatePeak` reports the dependency estimate separately. Other borrowed views,
+  observer allocations, untracked allocator overhead, persistent cache contents and kernel
+  memory are outside the two peaks. Compare process memory and system-wide referenced
+  PGC bytes at matched concurrency separately. Qualification adds observation overhead.
+  Use observer-off runs for latency and the on/off calibration to quantify that overhead.
+- The peak phases are request setup (0), preparation (1), evaluation or enumeration (2),
+  output (3) and retirement or delivery (4). This HTTP fixture covers the ordinary server.
+  ACLK and WebRTC have their own post-dispatch transport charges.
+
+For a separate input-identity run, set `PROMQL_QUALIFICATION_PLAN=1`. It also enables
+the footprint receipt. The private trace records the matched selector sites, label
+fingerprints, physical metric identities, tier spans and the first counter projection
+used during each read. From this directory, run `python3 qualification.py --log LOG
+--transaction ID --census NEW_FILE --tier 0 --tier 1` to validate the records and
+derive census intervals for those physical metrics. The command reports separate plan
+and counter-basis hashes. Keep the generated UUID file and raw logs in the private
+working directory. A result comparison also needs matched query, dataset and metadata
+identities. Equal plan hashes alone cannot establish equal stored values.
 
 ## Evidence and limits
 

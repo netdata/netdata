@@ -11,6 +11,14 @@ set at the end.
 
 | Case | Proves | Cloud | Fixed by |
 |------|--------|-------|----------|
+| PromQL/identity | the exact generated context name and the complete host and chart label set identify both children through the PromQL endpoint | n/a |  |
+| PromQL/alias-match | the underscore metric alias with a dashboard-style host regex and dimension equality selects only the matching child and preserves its requested metric name | n/a |  |
+| PromQL/selector | a plain PromQL selector returns the generated gauge at each evaluation time and omits an explicit stale slot | n/a |  |
+| PromQL/average | avg_over_time averages the present generated values in each left-open right-closed window and omits an empty window | n/a |  |
+| PromQL/count | count_over_time returns the number of present generated samples in each left-open right-closed window and omits an empty window | n/a |  |
+| PromQL/rate | rate on the dense generated counters returns the mean of the intervening increments across slope changes and a reset | n/a |  |
+| PromQL/counter-level | a plain counter selector reconstructs the generated cumulative level and starts a new level on the flagged reset | n/a |  |
+| PromQL/host-scope | the host-scoped PromQL endpoint returns only the specified generated child with its complete series identity | n/a |  |
 | L0/live-burst | a live BEGIN2/SET2 burst sent without historical spike-3 pre-burst pacing preserves exactly the fixture dimensions, timestamps, storage-number-quantized values, gaps, anomaly rates and annotations after the retention barrier (pins #23096 green) | n/a | #23096 |
 | L0/live-paced | legacy spike-3 pacing still works (control for live-burst) | n/a |  |
 | L0/replication | a replication dialogue preserves exactly the fixture dimensions, timestamps, storage-number-quantized values, gaps, anomaly rates and annotations | n/a |  |
@@ -154,6 +162,7 @@ set at the end.
 | CASE-023/mcp-valid-query-units | valid MCP condition queries report their canonical percentage, event or flap units consistently at view and dimension scope | n/a |  |
 | CASE-023/mcp-valid-query-echo | valid MCP condition queries echo the canonical grouping name and exact expression, including canonicalizing countif to percentage-of-samples | n/a |  |
 | CASE-023/mcp-valid-query-timestamps | valid one-point MCP condition queries return the exact requested bucket endpoint as an RFC3339 timestamp | n/a |  |
+| CASE-023/mcp-hidden-dimension-selection | MCP query_metrics returns an explicitly requested hidden dimension series while leaving a visible peer query scoped to the requested dimension | n/a |  |
 | CASE-023/mcp-valid-query-values | valid MCP numeric and gap expressions return the exact percentage, occurrence and flap values, including cadence-sensitive sample and time denominators | n/a |  |
 | CASE-023/mcp-valid-query-anomaly-rates | valid MCP condition queries preserve the exact anomaly rate of their selected source dimension independently of the grouped value | n/a |  |
 | CASE-023/mcp-valid-query-annotations | valid MCP condition queries preserve the exact RESET point-annotation bitmap independently of the grouped value | n/a |  |
@@ -281,7 +290,7 @@ set at the end.
 | W/limit-node-ties | equal weights select physical metrics by stable node and metric identity while retaining metadata for nodes without selected metrics | n/a |  |
 | W/v1-host-scope | v1 weights respect the URL-selected host while v2/v3 retain explicit multi-node scope | n/a |  |
 | W/limit-mcp | MCP weights preserve caller default and minimum limits and descending raw scores while reporting exact-boundary truncation truthfully | n/a |  |
-| W/anomaly-gaps | Anomaly-rate weights count missing samples as zero without changing ordinary value weights | n/a | |
+| W/anomaly-gaps | anomaly-rate weights count missing samples as zero without changing ordinary value weights | n/a |  |
 
 ## Corpus-wide pusher discipline
 

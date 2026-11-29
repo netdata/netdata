@@ -1,5 +1,37 @@
 [
   {
+    "name": "PromQL/identity",
+    "proves": "the exact generated context name and the complete host and chart label set identify both children through the PromQL endpoint"
+  },
+  {
+    "name": "PromQL/alias-match",
+    "proves": "the underscore metric alias with a dashboard-style host regex and dimension equality selects only the matching child and preserves its requested metric name"
+  },
+  {
+    "name": "PromQL/selector",
+    "proves": "a plain PromQL selector returns the generated gauge at each evaluation time and omits an explicit stale slot"
+  },
+  {
+    "name": "PromQL/average",
+    "proves": "avg_over_time averages the present generated values in each left-open right-closed window and omits an empty window"
+  },
+  {
+    "name": "PromQL/count",
+    "proves": "count_over_time returns the number of present generated samples in each left-open right-closed window and omits an empty window"
+  },
+  {
+    "name": "PromQL/rate",
+    "proves": "rate on the dense generated counters returns the mean of the intervening increments across slope changes and a reset"
+  },
+  {
+    "name": "PromQL/counter-level",
+    "proves": "a plain counter selector reconstructs the generated cumulative level and starts a new level on the flagged reset"
+  },
+  {
+    "name": "PromQL/host-scope",
+    "proves": "the host-scoped PromQL endpoint returns only the specified generated child with its complete series identity"
+  },
+  {
     "name": "W/anomaly-gaps",
     "proves": "anomaly-rate weights count missing samples as zero without changing ordinary value weights"
   },

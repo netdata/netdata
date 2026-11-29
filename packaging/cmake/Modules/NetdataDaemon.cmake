@@ -63,6 +63,7 @@ if(ENABLE_PROMQL)
         src/web/api/promql/request-test.c
         src/web/api/promql/api.h
         src/web/api/promql/api-internal.h
+        src/web/api/promql/qualification.h
         src/web/api/promql/api.c
         src/web/api/promql/api-test.c
         src/web/api/promql/live-test.c
@@ -272,4 +273,7 @@ netdata_add_protobuf(netdata)
 if(ENABLE_PROMQL)
     target_include_directories(netdata PRIVATE "${CMAKE_SOURCE_DIR}/src/crates/promql-engine/include")
     target_link_libraries(netdata PRIVATE netdata_promql_engine)
+    if(ENABLE_PROMQL_QUALIFICATION)
+        target_compile_definitions(netdata PRIVATE NETDATA_PROMQL_QUALIFICATION=1)
+    endif()
 endif()

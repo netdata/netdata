@@ -87,6 +87,9 @@ if(ENABLE_PROMQL OR ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR 
                 LOCKED)
         # This crate contains panics before returning through the C interface.
         corrosion_add_target_rustflags(netdata_promql_engine "-C" "panic=unwind")
+        if(ENABLE_PROMQL_QUALIFICATION)
+            corrosion_set_features(netdata_promql_engine FEATURES qualification)
+        endif()
         if(STATIC_BUILD)
             corrosion_add_target_rustflags(netdata_promql_engine "-C" "target-feature=+crt-static")
         endif()

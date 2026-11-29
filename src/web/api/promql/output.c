@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "output.h"
+#include "provider.h"
+#include "qualification.h"
 #include "keys.h"
 #include "notes.h"
 #include "web/server/web_client.h"
@@ -141,6 +143,21 @@ bool promql_output_resources(PROMQL_BODY *body, const netdata_promql_query_obser
         }
         if(!resource_number(body, "],\"reconstructionPoints\":", *storage.reconstruction_points, frame, error) ||
            !resource_number(body, ",\"counterOverflowed\":", *storage.overflowed, frame, error) ||
+           !promql_json_text(body, "}", frame, error)) return false;
+    }
+    if(storage.selection) {
+        const PROMQL_SELECTION_STATS *s = storage.selection;
+        if(!promql_json_text(body, ",\"selection\":", frame, error) ||
+           !resource_number(body, "{\"contextsVisited\":", s->contexts_visited, frame, error) ||
+           !resource_number(body, ",\"contextsAdmitted\":", s->contexts_admitted, frame, error) ||
+           !resource_number(body, ",\"candidateContexts\":", s->contexts_selected, frame, error) ||
+           !resource_number(body, ",\"instancesVisited\":", s->instances_visited, frame, error) ||
+           !resource_number(body, ",\"candidateInstances\":", s->instances_selected, frame, error) ||
+           !resource_number(body, ",\"metricsVisited\":", s->metrics_visited, frame, error) ||
+           !resource_number(body, ",\"candidateMetrics\":", s->metrics_selected, frame, error) ||
+           !resource_number(body, ",\"aliasesEmitted\":", s->aliases_emitted, frame, error) ||
+           !resource_number(body, ",\"cursorsOpened\":", s->cursors_opened, frame, error) ||
+           !resource_number(body, ",\"readersOpened\":", s->readers_opened, frame, error) ||
            !promql_json_text(body, "}", frame, error)) return false;
     }
     return promql_json_text(body, "}", frame, error);
@@ -479,6 +496,7 @@ static bool write_stats(PROMQL_OUTPUT *output, const netdata_promql_query_observ
 static uint32_t commit(void *context, const netdata_promql_query_observations_t *observations,
                         const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     PROMQL_OUTPUT *output = context;
+    promql_qualification_phase(output->storage.qualification_engine, 3);
     PROMQL_READ_FRAME frame; promql_read_operation(&frame, control);
     static const char *const types[] = {NULL, "scalar", "vector", "matrix", "string"};
     uint32_t type = output->header.value_type;

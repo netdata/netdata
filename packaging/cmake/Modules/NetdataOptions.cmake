@@ -76,6 +76,8 @@ endif()
 
 option(ENABLE_DBENGINE "Enable dbengine metrics storage" True)
 cmake_dependent_option(ENABLE_PROMQL "Enable the PromQL query and discovery APIs" True "ENABLE_DBENGINE" False)
+cmake_dependent_option(ENABLE_PROMQL_QUALIFICATION "Build private PromQL measurement hooks" False "ENABLE_PROMQL" False)
+mark_as_advanced(ENABLE_PROMQL_QUALIFICATION)
 option(ENABLE_DASHBOARD "Enable local dashboard" True)
 mark_as_advanced(ENABLE_DASHBOARD)
 

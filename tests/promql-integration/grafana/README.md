@@ -231,3 +231,23 @@ Memory categories are not summed as a total; regex memory is estimated and share
 Page encounters and sample batches are not physical disk reads. Successful snapshots precede response assembly, and
 failure snapshots come from the execution report. Caller concurrency is measured separately. No caches are flushed;
 first-pass and repeated live measurements are not claimed isolated cold-cache or warm-cache benchmarks.
+
+## Frozen baseline workload
+
+Run `python3 baseline.py` in this directory to print the 360 historical requests, their nine cohorts and the additional qualification cases. The original runner submitted each repeat in catalogue order and recorded requests as they finished. The manifest restores submission order from the hash-bound catalogue. It freezes executed templates, rate windows and endpoint modes. Two historical expressions placed `offset 1h` inside a host regex. Their four requests returned empty and provide no offset coverage. The earlier capture had 66 timeouts across 33 panels. The later capture had nine across five. The generator verifies both compressed and uncompressed capture hashes. `--end UNIX_SECONDS` moves the clocks while preserving each original duration and step.
+
+Run a cohort through `measure.py --baseline-cohort NAME --url URL --output NEW.jsonl.gz`. Supply the recorded number of distinct `--host` arguments for host or group scope. Use the same `--end` and hosts on both measured sides. `--plan` prints the bound plan without making requests. The cohort fixes the selectors, endpoint, scope, repeats, concurrency and deadline. Its output records the manifest and host-selection digests. Each completed HTTP response records its transaction ID so private plan and memory receipts can be joined even when body capture is disabled. Separate comparisons must establish dataset, metadata, tier/span and counter-basis identity. For a reference that times out, repeat the same cohort with `--reference-deadline SECONDS` and a new output file. Its plan records `reference_only`, the original deadline and the extended deadline. Use that result to check values. Keep the original run for timing and timeout counts.
+
+`leaves-*` includes the designated plain selector, rate, constructed average and timeout-panel extracts. Subquery extracts use the parent evaluator's aligned child grid and strict lower boundary. One seven-day extract has 20,170 evaluations. It exercises Netdata's public range endpoint beyond the pinned Prometheus HTTP limit of 11,000 steps (11,001 inclusive grid positions). `tier-count` is the pre-registered exact-count candidate. `controls` includes an input-free constant, the selective PostgreSQL metric selector and a broad matcher with a deliberately absent dimension. `controls-host` reads a single host's used-RAM selector. For storage controls, `control_exercised` requires a nonempty answer and fetched samples. For the broad metadata reference it requires an empty answer and positive metrics visited. These cases are additional to the 360. The control cohort writes the IDs of unmet controls and exits unsuccessfully if a case skips its intended work. A changed prefilter can legitimately avoid traversal on the candidate. Use the matched reference and result to document that change.
+
+Two completing requests provide three historical memory controls. The instant
+applications ranking reached 18,637,800 bytes in `providerHeld` and 36,656,948
+bytes in `workspace` in 6.9 seconds. Its range counterpart reached 40,551,182 bytes
+in 23.1 seconds and remains in the 360 as a stress case. The short fleet
+applications panel reached 160,990 bytes in `result`. The 24-hour service CPU request timed
+out after 25 seconds at 20,756,138 bytes in `providerHeld`. Record that
+observation as partial. Whole-request peaks for a timeout case require completed
+reference runs on both sides under the same extended deadline. Keep the original
+deadline for the 360-request latency gate. For new runs `semantic_sha256` covers the entire response envelope,
+including ordering and diagnostic text, with timing and resource statistics
+removed. A transport failure has no comparable result digest.

@@ -3,6 +3,7 @@
 """Exercise real HTTP queries over collected DBengine data in an isolated internal-check Agent."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import http.client
 import json
@@ -14,6 +15,7 @@ import tempfile
 import time
 from urllib.parse import urlencode
 
+from qualification import request_records
 from storage import REPO, make_fixture, safe_parent, sha256, source_binding
 
 HOST_CASES = {"context-prepare", "context-step", "chart-prepare", "chart-step", "dimension-prepare",
@@ -84,6 +86,10 @@ def fixture_expressions():
     rate = 'scalar(rate(fixture_http{netdata_dimension_id="counter"}[3s]))'
     return {"gauge": gauge, "counter": counter, "average": average, "quantile": quantile,
             "grouped_quantile": grouped_quantile, "rate": rate}
+
+
+def request_footprints(root, transactions):
+    return request_records(root / "agent.stderr", transactions)
 
 
 def qualify(binary, codec, run, observe=None):
@@ -197,7 +203,12 @@ def qualify(binary, codec, run, observe=None):
                 stats = value.get("stats", {}) if failed else value.get("data", {}).get("stats", {})
                 resources = stats.get("netdata", {})
                 memory = resources.get("memoryBytes", {})
+                selection = resources.get("selection", {})
                 return (resources.get("snapshot") == ("execution-report" if failed else "evaluation-before-output-commit") and
+                        selection.get("contextsVisited", -1) >= selection.get("contextsAdmitted", -2) >=
+                        selection.get("candidateContexts", -3) >= 0 and
+                        selection.get("instancesVisited", -1) >= selection.get("candidateInstances", -2) >= 0 and
+                        selection.get("metricsVisited", -1) >= selection.get("candidateMetrics", -2) >= 0 and
                         len(memory) == 8 and all(set(v) == {"current", "peak", "acquired", "released", "overflowed"}
                                                 and v["peak"] >= v["current"] for v in memory.values()) and
                         len(resources.get("storage", {}).get("tiers", [])) > 0)
@@ -209,8 +220,24 @@ def qualify(binary, codec, run, observe=None):
                           inspect=lambda value, mode=mode: (value["data"]["result"] == [base + 4, "12"] and
                               (resource_stats(value) if mode == "all" else
                                set(value["data"]["stats"]) == {"timings", "samples"})))
+            def selection_result(value, hit):
+                selection = value["data"]["stats"]["netdata"]["selection"]
+                return (resource_stats(value) and bool(value["data"]["result"]) == hit and
+                        all(selection[key] > 0 for key in
+                            ("candidateContexts", "candidateInstances", "candidateMetrics", "aliasesEmitted")) and
+                        all((selection[key] > 0) == hit for key in ("cursorsOpened", "readersOpened")))
+
+            check("statistics-selection-hit", "query",
+                  {"query": 'fixture_http{fixture_role="child"}', "time": base + 4, "stats": "all"},
+                  inspect=lambda value: selection_result(value, True))
+            check("statistics-postfilter-empty", "query",
+                  {"query": 'fixture_http{fixture_role="absent"}', "time": base + 4, "stats": "all"},
+                  inspect=lambda value: selection_result(value, False))
             check("statistics-empty", "query", {"query": "missing_fixture_metric", "time": base + 4, "stats": "all"},
-                  inspect=lambda value: resource_stats(value) and value["data"]["result"] == [])
+                  inspect=lambda value: resource_stats(value) and value["data"]["result"] == [] and
+                  value["data"]["stats"]["netdata"]["selection"]["contextsVisited"] > 0 and
+                  all(value["data"]["stats"]["netdata"]["selection"][key] == 0 for key in
+                      ("contextsAdmitted", "instancesVisited", "metricsVisited", "cursorsOpened", "readersOpened")))
             check("statistics-timeout", "query", {"query": "1", "time": base + 4, "stats": "all", "timeout": "0"},
                   status=503, inspect=lambda value: resource_stats(value, failed=True))
             check("statistics-execution-error", "query",
@@ -285,6 +312,18 @@ def qualify(binary, codec, run, observe=None):
                   inspect=lambda v: v["status"] == "error" and v["errorType"] == "timeout")
             check("parse-error", "query", {"query": "sum(", "time": base}, status=400,
                   inspect=lambda v: v["status"] == "error" and v["errorType"] == "bad_data")
+            if os.environ.get("PROMQL_QUALIFICATION_PLAN") == "1":
+                # Native selection and engine retirement can write records on different threads.
+                def trace_request(i):
+                    params = {"query": f"scalar({gauge})", "time": base + 4}
+                    if i % 4 == 0:
+                        check(f"trace-overlap-{i}", "query", {**params, "timeout": "0"}, status=503,
+                              inspect=lambda v: v["errorType"] == "timeout")
+                    else:
+                        check(f"trace-overlap-{i}", "query", params, scalar(12))
+
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    list(pool.map(trace_request, range(32)))
             if observe is not None:
                 item["measurements"] = observe(root, ready)
             item["passed"] = True
@@ -308,6 +347,27 @@ def qualify(binary, codec, run, observe=None):
                 (root / "result.json").write_text(json.dumps(item, indent=2) + "\n")
     if not item["passed"]:
         raise RuntimeError("initial host metadata qualification failed")
+    if os.environ.get("PROMQL_QUALIFICATION_FOOTPRINT") == "1" or os.environ.get("PROMQL_QUALIFICATION_PLAN") == "1":
+        ids = [check["headers"].get("X-Transaction-ID") for check in item["checks"]]
+        receipts = request_footprints(root, ids)
+        for check, transaction in zip(item["checks"], ids):
+            check["footprint"] = receipts[transaction]
+        by_name = {check["name"]: check["footprint"] for check in item["checks"]}
+        hit = by_name["statistics-selection-hit"]
+        if (hit["matchedSeries"] == 0 or hit["combinedPeak"] <= hit["ownedPeak"] or
+                by_name["statistics-postfilter-empty"]["matchedSeries"] or
+                by_name["statistics-selection-hit"]["maximumDistinctPages"] == 0 or
+                by_name["statistics-empty"]["maximumDistinctPages"] != 0):
+            raise RuntimeError("selected or pruned query did not account for the expected cache references")
+        if os.environ.get("PROMQL_QUALIFICATION_PLAN") == "1":
+            counter_id = next(c["headers"]["X-Transaction-ID"] for c in item["checks"] if c["name"] == "counter-rate")
+            census = root / "selected-census.txt"
+            counter = request_records(root / "agent.stderr", [counter_id], census=census, tiers=[0, 1])[counter_id]
+            if (counter["physicalSeries"] != 1 or counter["selectorSitesWithMatches"] != 1 or
+                    counter["counterBasisSha256"] == by_name["statistics-empty"]["counterBasisSha256"] or
+                    {line.split()[1] for line in census.read_text().splitlines()} != {"0", "1"}):
+                raise RuntimeError("counter plan, physical IDs or reconstruction basis missing")
+        (root / "result.json").write_text(json.dumps(item, indent=2) + "\n")
     return item
 
 

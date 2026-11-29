@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "pdc.h"
+#include "read-footprint.h"
 #include "dbengine-compression.h"
 
 struct extent_page_details_list {
@@ -441,7 +442,7 @@ static void pdc_cleanup_page(struct page_details *pd) {
     if(pd->status & PDC_PAGE_DATAFILE_ACQUIRED)
         datafile_release(pd->datafile.ptr, DATAFILE_ACQUIRE_PAGE_DETAILS);
     if(pd->page && !(pd->status & PDC_PAGE_RELEASED))
-        pgc_page_release(main_cache, pd->page);
+        rrdeng_release_observed_page(&pd->allocation, main_cache, pd->page);
     page_details_release(pd);
 }
 
@@ -493,7 +494,7 @@ static ALWAYS_INLINE void pdc_destroy(PDC *pdc) {
             cancelled++;
 
         if(pd->page && !(status & PDC_PAGE_RELEASED)) {
-            pgc_page_release(main_cache, pd->page);
+            rrdeng_release_observed_page(&pd->allocation, main_cache, pd->page);
             // pdc_page_status_set(pd, PDC_PAGE_RELEASED);
         }
 
@@ -1663,6 +1664,7 @@ static bool epdl_populate_pages_from_extent_data(
 
         bool added = true;
         PGC_PAGE *page = pgc_page_add_and_acquire(main_cache, page_entry, &added);
+        rrdeng_observe_page(&pd_list->allocation, main_cache, page, true);
         if (false == added) {
             PGD *fresh = pgd;
             RRDENG_PAGE_PROVENANCE *existing = pgc_page_custom_data(main_cache, page);
@@ -1731,8 +1733,10 @@ static bool epdl_populate_pages_from_extent_data(
         //
         // Taking all the references first keeps the count above 0 for the whole loop, so the
         // page never becomes evictable while we still need it.
-        for(struct page_details *pd = pd_list->load.next; pd ; pd = pd->load.next)
+        for(struct page_details *pd = pd_list->load.next; pd ; pd = pd->load.next) {
             pgc_page_dup(main_cache, page);
+            rrdeng_observe_page(&pd->allocation, main_cache, page, true);
+        }
 
         PDC_PAGE_STATUS status = PDC_PAGE_READY | tags | (pgd_is_empty(pgd) ? PDC_PAGE_EMPTY : 0);
         for(struct page_details *pd = pd_list; pd ; pd = pd->load.next) {
@@ -1849,10 +1853,14 @@ NOT_INLINE_HOT void epdl_find_extent_and_populate_pages(struct rrdengine_instanc
             (Word_t)epdl->datafile->fileno, (time_t)epdl->extent_block,
             PGC_SEARCH_EXACT);
 
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    RRDENG_READ_LEASE *extent_owner = epdl->demand_page ? &epdl->demand_page->allocation : NULL;
+#endif
     if(extent_cache_page) {
+        rrdeng_observe_page(extent_owner, extent_cache, extent_cache_page, true);
         if(epdl->extent_size != pgc_page_data_size(extent_cache, extent_cache_page)) {
             epdl_read_error(epdl, RRDENG_READ_EXTENT, 0);
-            pgc_page_release(extent_cache, extent_cache_page);
+            rrdeng_release_observed_page(extent_owner, extent_cache, extent_cache_page);
             not_loaded_pages_tag = PDC_PAGE_FAILED_INVALID_EXTENT;
             statistics_counter = &rrdeng_cache_efficiency_stats.pages_load_fail_invalid_extent;
             goto cleanup;
@@ -1863,7 +1871,7 @@ NOT_INLINE_HOT void epdl_find_extent_and_populate_pages(struct rrdengine_instanc
         not_loaded_pages_tag |= PDC_PAGE_EXTENT_FROM_CACHE;
         extent_found_in_cache = true;
         if(!epdl_borrowed_resize(epdl, dbengine_extent_memory_footprint(epdl->extent_size))) {
-            pgc_page_release(extent_cache, extent_cache_page);
+            rrdeng_release_observed_page(extent_owner, extent_cache, extent_cache_page);
             goto cleanup;
         }
     }
@@ -1899,12 +1907,13 @@ NOT_INLINE_HOT void epdl_find_extent_and_populate_pages(struct rrdengine_instanc
                     .update_every_s = 0,
                     .data = extent_data,
             }, &added);
+            rrdeng_observe_page(extent_owner, extent_cache, extent_cache_page, true);
 
             if (!added) {
                 dbengine_extent_free(extent_data, epdl->extent_size);
                 if(epdl->extent_size != pgc_page_data_size(extent_cache, extent_cache_page)) {
                     epdl_read_error(epdl, RRDENG_READ_EXTENT, 0);
-                    pgc_page_release(extent_cache, extent_cache_page);
+                    rrdeng_release_observed_page(extent_owner, extent_cache, extent_cache_page);
                     not_loaded_pages_tag = PDC_PAGE_FAILED_INVALID_EXTENT;
                     statistics_counter = &rrdeng_cache_efficiency_stats.pages_load_fail_invalid_extent;
                     goto cleanup;
@@ -1915,7 +1924,7 @@ NOT_INLINE_HOT void epdl_find_extent_and_populate_pages(struct rrdengine_instanc
 
             epdl_scratch_resize(epdl, 0);
             if(!epdl_borrowed_resize(epdl, dbengine_extent_memory_footprint(epdl->extent_size))) {
-                pgc_page_release(extent_cache, extent_cache_page);
+                rrdeng_release_observed_page(extent_owner, extent_cache, extent_cache_page);
                 goto cleanup;
             }
 
@@ -1948,7 +1957,7 @@ NOT_INLINE_HOT void epdl_find_extent_and_populate_pages(struct rrdengine_instanc
     }
 
     if(extent_cache_page)
-        pgc_page_release(extent_cache, extent_cache_page);
+        rrdeng_release_observed_page(extent_owner, extent_cache, extent_cache_page);
     epdl_borrowed_resize(epdl, 0);
 
 cleanup:

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "api-internal.h"
+#include "qualification.h"
 #include "keys.h"
 #include "notes.h"
 
@@ -187,6 +188,7 @@ static uint32_t compare_entries(void *context, uint64_t left, uint64_t right,
 static uint32_t commit(void *context, const netdata_promql_query_observations_t *observations __maybe_unused,
                         const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     DISCOVERY_OUTPUT *output = context;
+    promql_qualification_phase(output->request->engine, 3);
     PROMQL_READ_FRAME frame; promql_read_operation(&frame, control);
     bool sorted = output->kind != PROMQL_API_SERIES || output->request->selector_count > 1;
     uint64_t *order = NULL;
@@ -269,6 +271,7 @@ bool promql_api_discovery(PROMQL_API_REQUEST *request, PROMQL_API_KIND kind) {
             promql_api_report_failure(request, NETDATA_PROMQL_INTERNAL_ERROR, NULL, (netdata_promql_bytes_t){0}); return false;
         }
     }
+    promql_qualification_phase(request->engine, 1);
     size_t selected = 0;
     for(size_t i = 0; i < request->form->count; i++) {
         PROMQL_FORM_FIELD *field = &request->form->fields[i];
@@ -301,6 +304,7 @@ bool promql_api_discovery(PROMQL_API_REQUEST *request, PROMQL_API_KIND kind) {
     netdata_promql_provider_t provider = promql_provider(&request->context);
     netdata_promql_bounds_t bounds = {.start_ms = promql_api_milliseconds(start), .end_ms = promql_api_milliseconds(end)};
     netdata_promql_report_t *report = NULL;
+    promql_qualification_phase(request->engine, 2);
     uint32_t status = netdata_promql_discover(request->engine, &provider, bounds,
         (const netdata_promql_selector_t *const *)request->selectors, request->selector_count,
         request->operation.control, &callbacks, &report);
@@ -402,6 +406,7 @@ static void prepare_descriptions(void *context, void *handle __maybe_unused,
     output->status = promql_metadata_describe(&request->context, promql_form_value(request->form, PROMQL_PARAM_METRIC),
         &frame, description_visit, output, &message);
     if(output->status != NETDATA_PROMQL_OK) goto failed;
+    promql_qualification_phase(request->engine, 3);
     if(output->count) {
         if(output->count > SIZE_MAX / sizeof(*order)) { output->failure = EOVERFLOW; goto failed; }
         order = promql_malloc(account, NETDATA_PROMQL_MEMORY_WORKSPACE, output->count * sizeof(*order));
@@ -462,6 +467,7 @@ bool promql_api_metadata(PROMQL_API_REQUEST *request) {
     if(!description_limit(request, PROMQL_PARAM_LIMIT, "limit must be a number", &output.metric_limit) ||
        !description_limit(request, PROMQL_PARAM_LIMIT_PER_METRIC, "limit_per_metric must be a number", &output.description_limit))
         return false;
+    promql_qualification_phase(request->engine, 2);
     uint32_t status = netdata_promql_report_accounted(request->report, prepare_descriptions, &output, NULL);
     if(status == NETDATA_PROMQL_OK) status = output.status;
     if(status == NETDATA_PROMQL_OK && output.committed) { request->body = output.body; output.body = NULL; }

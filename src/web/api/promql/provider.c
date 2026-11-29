@@ -1,6 +1,66 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "provider-internal.h"
+#ifdef NETDATA_PROMQL_QUALIFICATION
+#include "qualification.h"
+#include <openssl/evp.h>
+
+// C stdio may flush midway through a line while an engine worker writes to the same descriptor.
+bool promql_qualification_record(const char *format, ...) {
+    char record[2048];
+    va_list args;
+    va_start(args, format);
+    int length = vsnprintf(record, sizeof(record), format, args);
+    va_end(args);
+    if(length <= 0 || (size_t)length >= sizeof(record)) return false;
+
+    ssize_t written;
+    do {
+        written = write(STDERR_FILENO, record, (size_t)length);
+    } while(written < 0 && errno == EINTR);
+    return written == length;
+}
+
+// The provider owns this handle and its sorted labels for the entire callback.
+uint32_t promql_qualification_series(uint64_t site, const void *handle) {
+    const PROMQL_SERIES *series = handle;
+    const PROMQL_PHYSICAL *p = series->physical;
+    EVP_MD_CTX *digest = EVP_MD_CTX_create();
+    if(!digest) return 0;
+    unsigned char hash[32];
+    bool ok = EVP_DigestInit_ex(digest, EVP_sha256(), NULL) == 1;
+    for(size_t i = 0; ok && i <= p->label_count; i++) {
+        netdata_promql_bytes_t fields[] = {series->labels[i].name, series->labels[i].value};
+        for(size_t j = 0; ok && j < 2; j++) {
+            uint8_t length[8];
+            for(size_t k = 0; k < sizeof(length); k++)
+                length[sizeof(length) - 1 - k] = (uint8_t)(fields[j].len >> (k * 8));
+            ok = EVP_DigestUpdate(digest, length, sizeof(length)) == 1 &&
+                EVP_DigestUpdate(digest, fields[j].data, fields[j].len) == 1;
+        }
+    }
+    ok = ok && EVP_DigestFinal_ex(digest, hash, NULL) == 1;
+    EVP_MD_CTX_destroy(digest);
+    if(!ok) return 0;
+    char labels[65], metric[UUID_STR_LEN], spans[RRDENG_READ_MAX_SPANS * 160 + 1] = "";
+    for(size_t i = 0; i < sizeof(hash); i++) snprintf(&labels[i * 2], 3, "%02x", hash[i]);
+    uuid_unparse_lower(p->uuid, metric);
+    size_t used = 0;
+    for(uint32_t i = 0; i < p->span_count; i++) {
+        RRDENG_READ_TIER_SPAN span = p->spans[i];
+        const RRDENG_READ_PROMISE *promise = &p->promises[span.tier];
+        int n = snprintf(spans + used, sizeof(spans) - used,
+            "%s[%u,%" PRId64 ",%" PRId64 ",%u]", i ? "," : "", span.tier,
+            (int64_t)span.first, (int64_t)span.last, promise->cadence);
+        if(n < 0 || (size_t)n >= sizeof(spans) - used) return 0;
+        used += (size_t)n;
+    }
+    return promql_qualification_record("PROMQL_PLAN {\"transaction\":\"%s\",\"site\":%" PRIu64
+        ",\"host\":\"%s\",\"metric\":\"%s\",\"labels\":\"%s\",\"counter\":%s,\"spans\":[%s]}\n",
+        p->query->context->trace_transaction, site, p->host->host->machine_guid, metric, labels,
+        p->incremental ? "true" : "false", spans);
+}
+#endif
 
 #define PROMQL_STORAGE_PAGE_SAMPLES 1024U
 #define PROMQL_STALE_BITS UINT64_C(0x7ff0000000000002)
@@ -20,11 +80,6 @@ typedef struct {
 
 static uint32_t temporary_failure(PROMQL_PROVIDER_CONTEXT *context, PROMQL_READ_FRAME *frame, int cause,
                                    netdata_promql_bytes_t *error);
-
-static void counted(PROMQL_PROVIDER_CONTEXT *context, uint64_t *counter, uint64_t amount) {
-    if(amount > UINT64_MAX - *counter) { *counter = UINT64_MAX; context->counters_overflowed = true; }
-    else *counter += amount;
-}
 
 static uint32_t query_open(void *context, netdata_promql_bounds_t bounds,
                             const netdata_promql_callback_control_t *control, void **out,
@@ -183,6 +238,9 @@ static uint32_t cursor_open(void *context, void *handle, netdata_promql_bounds_t
         return status;
     }
     *out = (netdata_promql_cursor_open_t){cursor, PROMQL_STORAGE_PAGE_SAMPLES};
+    PROMQL_PROVIDER_CONTEXT *owner = context;
+    if(owner->selection_stats)
+        promql_provider_count(owner, &owner->selection_stats->cursors_opened, 1);
     return NETDATA_PROMQL_OK;
 }
 
@@ -271,6 +329,8 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle,
                                    &operation, &cursor->reader, &failure))
                 return reader_error(cursor, &frame, failure, error);
             cursor->reader_span = span_index;
+            if(owner->selection_stats)
+                promql_provider_count(owner, &owner->selection_stats->readers_opened, 1);
         }
         RRDENG_DEMAND_PAGE page;
         RRDENG_DEMAND_STATUS status = rrdeng_reader_acquire(cursor->reader, cursor->next, &operation, &page, &failure);
@@ -284,22 +344,36 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle,
         }
         bool new_page = cursor->page.data != page.data || cursor->page.first != page.first;
         cursor->page = page;
-        if(new_page) counted(owner, &owner->storage_pages[span.tier], 1);
+        if(new_page) promql_provider_count(owner, &owner->storage_pages[span.tier], 1);
         uint32_t position = cursor->next > page.first ?
             (uint32_t)(((uint64_t)(cursor->next - page.first) + page.cadence - 1) / page.cadence) : 0;
         if(position >= page.entries) { cursor_advance(cursor, page.last, 1); continue; }
         cursor->next = page.first + (time_t)position * page.cadence;
         if(physical->incremental && !cursor->projection_started) {
             bool native_counter = rrdeng_page_type_is_counter(pgd_type(page.data));
+#ifdef NETDATA_PROMQL_QUALIFICATION
+            bool trace_basis = owner->trace_transaction[0] && !physical->basis_selected;
+#endif
             physical->anchored = native_counter;
             physical->basis_selected = true;
             cursor->counter = 0.0;
             if(native_counter) {
                 if(!rrdeng_reader_counter_before(cursor->reader, position, &cursor->counter, &operation, &failure))
                     return reader_error(cursor, &frame, failure, error);
-                if(position) counted(owner, &owner->storage_points[span.tier], 1);
+                if(position) promql_provider_count(owner, &owner->storage_points[span.tier], 1);
             }
             cursor->projection_started = true;
+#ifdef NETDATA_PROMQL_QUALIFICATION
+            if(trace_basis) {
+                char metric[UUID_STR_LEN];
+                uuid_unparse_lower(physical->uuid, metric);
+                owner->trace_basis_events++;
+                promql_qualification_record("PROMQL_BASIS {\"transaction\":\"%s\",\"host\":\"%s\",\"metric\":\"%s\","
+                    "\"tier\":%u,\"first\":%" PRId64 ",\"anchored\":%s,\"bits\":\"%016" PRIx64 "\"}\n",
+                    owner->trace_transaction, physical->host->host->machine_guid, metric, span.tier,
+                    (int64_t)cursor->next, native_counter ? "true" : "false", netdata_promql_double_bits(cursor->counter));
+            }
+#endif
         }
         if(physical->incremental && (new_page || !physical->checkpoints)) {
             int cause;
@@ -315,7 +389,7 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle,
             // The batch loop polls before each page acquisition; this loop reads at most one page.
             if(!rrdeng_reader_point(cursor->reader, position, &point, NULL, &failure))
                 return reader_error(cursor, &frame, failure, error);
-            counted(owner, &owner->storage_points[span.tier], 1);
+            promql_provider_count(owner, &owner->storage_points[span.tier], 1);
             double value;
             if(physical->incremental) {
                 if(!remember && timestamp >= cursor->wanted) {
@@ -327,7 +401,7 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle,
                 bool positive = native_counter || owner->absolute;
                 bool valid = native_counter ? storage_counter_fold(&cursor->counter, &point, positive) :
                                                  storage_counter_fold_legacy(&cursor->counter, &point, positive);
-                counted(owner, &owner->reconstruction_points, 1);
+                promql_provider_count(owner, &owner->reconstruction_points, 1);
                 if(!valid) return reader_error(cursor, &frame,
                     (RRDENG_READ_ERROR){.code = RRDENG_READ_PAYLOAD, .slot = position}, error);
                 value = cursor->counter;

@@ -579,6 +579,8 @@ done:
 uint32_t promql_metadata_next(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *frame,
                               netdata_promql_series_open_t *out, netdata_promql_bytes_t *error) {
     if(selection->query->empty) return NETDATA_PROMQL_END;
+    PROMQL_PROVIDER_CONTEXT *owner = selection->query->context;
+    PROMQL_SELECTION_STATS *stats = owner->selection_stats;
     if(selection->pending_alias) {
         PROMQL_PHYSICAL *physical = selection->pending_alias;
         selection->pending_alias = NULL;
@@ -588,6 +590,7 @@ uint32_t promql_metadata_next(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *fr
             return promql_provider_error(selection->query->context, "cannot account series alias", error);
         }
         *out = (netdata_promql_series_open_t){series, {series->labels, physical->label_count + 1}};
+        if(stats) promql_provider_count(owner, &stats->aliases_emitted, 1);
         return NETDATA_PROMQL_OK;
     }
     for(;;) {
@@ -621,6 +624,7 @@ uint32_t promql_metadata_next(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *fr
         RRDINSTANCE *instance;
         if(!selection->instances_started) {
             // Excluded contexts need neither dimension traversal nor metadata copies.
+            if(stats) promql_provider_count(owner, &stats->contexts_visited, 1);
             bool failed = false;
             if(!context_prefilter(selection, context, frame->account, &failed)) {
                 if(failed) return promql_provider_error(selection->query->context,
@@ -630,6 +634,10 @@ uint32_t promql_metadata_next(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *fr
             }
             instance = traverse_start(&selection->instances, context->rrdinstances);
             selection->instances_started = true;
+            if(stats) {
+                promql_provider_count(owner, &stats->contexts_admitted, 1);
+                selection->context_selected = false;
+            }
         }
         else instance = selection->instances.value;
         if(!instance) {
@@ -642,6 +650,10 @@ uint32_t promql_metadata_next(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *fr
         if(!selection->metrics_started) {
             metric = traverse_start(&selection->metrics, instance->rrdmetrics);
             selection->metrics_started = true;
+            if(stats) {
+                promql_provider_count(owner, &stats->instances_visited, 1);
+                selection->instance_selected = false;
+            }
         }
         else metric = selection->metrics.value;
         if(!metric) {
@@ -651,6 +663,7 @@ uint32_t promql_metadata_next(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *fr
             continue;
         }
         uint32_t status = NETDATA_PROMQL_OK;
+        if(stats) promql_provider_count(owner, &stats->metrics_visited, 1);
         PROMQL_PHYSICAL *physical = physical_create(selection, context, instance, metric, frame, &status, error);
         traverse_next(&selection->metrics);
         if(status != NETDATA_PROMQL_OK) return status;
@@ -664,6 +677,12 @@ uint32_t promql_metadata_next(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *fr
         if(strcmp(physical->name, physical->alias)) {
             physical->references++;
             selection->pending_alias = physical;
+        }
+        if(stats) {
+            promql_provider_count(owner, &stats->metrics_selected, 1);
+            if(!selection->context_selected) promql_provider_count(owner, &stats->contexts_selected, 1);
+            if(!selection->instance_selected) promql_provider_count(owner, &stats->instances_selected, 1);
+            selection->context_selected = selection->instance_selected = true;
         }
         *out = (netdata_promql_series_open_t){series, {series->labels, physical->label_count + 1}};
         return NETDATA_PROMQL_OK;

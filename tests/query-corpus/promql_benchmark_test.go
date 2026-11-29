@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package corpus
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/netdata/netdata/tests/query-corpus/daemon"
+	"github.com/netdata/netdata/tests/query-corpus/stream"
+)
+
+func benchmarkPromResponse(b *testing.B, req *http.Request, attempt string) (map[string]any, int, time.Duration) {
+	b.Helper()
+	start := time.Now()
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		b.Fatal(err)
+	}
+	raw, readErr := io.ReadAll(response.Body)
+	elapsed := time.Since(start)
+	err = response.Body.Close()
+	if readErr != nil || err != nil {
+		b.Fatalf("HTTP %d, read %v, close %v", response.StatusCode, readErr, err)
+	}
+	if os.Getenv("PROMQL_QUALIFICATION_FOOTPRINT") == "1" {
+		id := response.Header.Get("X-Transaction-ID")
+		if len(id) != 32 {
+			b.Fatalf("missing X-Transaction-ID for HTTP %d", response.StatusCode)
+		}
+		deadline := req.URL.Query().Get("timeout")
+		if deadline == "" {
+			deadline = "default"
+		}
+		b.Logf("PROMQL_REQUEST %s %s %d %s %s", b.Name(), id, response.StatusCode, deadline, attempt)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		b.Fatal(err)
+	}
+	return doc, response.StatusCode, elapsed
+}
+
+func promBenchRequest(b *testing.B, shape string, hosts []string, first, end, step int, deadline string) *http.Request {
+	b.Helper()
+	name := promGauge
+	if shape == "rate" {
+		name = promCounter
+	}
+	expr := fmt.Sprintf(`{__name__=%q,netdata_host_name=~%q,netdata_dimension_id="load"}`, name, strings.Join(hosts, "|"))
+	if shape == "rate" || shape == "average" {
+		fun := "rate"
+		if shape == "average" {
+			fun = "avg_over_time"
+		}
+		expr = fmt.Sprintf("%s(%s[%ds])", fun, expr, step+1)
+	}
+	params := url.Values{"query": {expr}, "start": {strconv.Itoa(promEpoch + first)}, "end": {strconv.Itoa(promEpoch + end)}, "step": {strconv.Itoa(step)}}
+	if deadline != "" {
+		params.Set("timeout", deadline)
+		params.Set("stats", "all")
+	}
+	req, err := http.NewRequestWithContext(b.Context(), http.MethodGet, td.BaseURL+"/api/v1/query_range?"+params.Encode(), nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	req.Header.Set("Accept-Encoding", "identity")
+	return req
+}
+
+// Measure completed HTTP requests against persisted, deterministically varied
+// values. Every response is checked outside its timed interval.
+func BenchmarkPromQLGenerated(b *testing.B) {
+	children := make([]promChild, 4)
+	for i := range children {
+		children[i] = seedPromChild(b, 21+i, true)
+	}
+	if err := td.Restart(); err != nil {
+		b.Fatal(err)
+	}
+	for _, child := range children {
+		for _, ch := range []string{promGauge, promCounter} {
+			if _, err := td.WaitStoredRetention(child.name, ch, promEpoch+1, promEpoch+promSlots, 30*time.Second); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	for _, shape := range []string{"selector", "rate", "average"} {
+		for _, size := range []struct{ series, history int }{{1, 900}, {1, 1800}, {1, 3600}, {2, 900}, {4, 900}} {
+			b.Run(fmt.Sprintf("%s/%d-series/%ds", shape, size.series, size.history), func(b *testing.B) {
+				const end, step, window = 4800, 30, 31
+				first := end - size.history
+				hosts := make([]string, 0, size.series)
+				want := make(map[string]promExpected, size.series)
+				for _, c := range children[:size.series] {
+					hosts = append(hosts, c.name)
+					ch := c.gauge
+					if shape == "rate" {
+						ch = c.counter
+					}
+					name := ""
+					if shape == "selector" {
+						name = ch.Context
+					}
+					row := promExpected{labels: promLabels(c, ch, name)}
+					for at := first; at <= end; at += step {
+						value, present := promExpectedValue(shape, ch.Dimensions[0], at, window)
+						if !present {
+							b.Fatalf("fixture missing slot %d", at)
+						}
+						row.samples = append(row.samples, promSample{int64(promEpoch + at), value})
+					}
+					want[c.name] = row
+				}
+				req := promBenchRequest(b, shape, hosts, first, end, step, "")
+				var elapsed time.Duration
+				timings := make([]time.Duration, 0, b.N)
+				for i := 0; i <= b.N; i++ {
+					attempt := "timed"
+					if i == 0 {
+						attempt = "warmup"
+					}
+					value, code, took := benchmarkPromResponse(b, req, attempt)
+					if code != http.StatusOK {
+						b.Fatalf("HTTP %d: %v", code, value["error"])
+					}
+					checkPromRows(b, value, "matrix", want, false)
+					if i != 0 {
+						timings = append(timings, took)
+						elapsed += took
+					}
+				}
+				slices.Sort(timings)
+				b.ReportMetric(0, "ns/op")
+				b.ReportMetric(float64(elapsed.Nanoseconds())/float64(b.N), "mean-ns/http")
+				b.ReportMetric(float64(timings[(95*b.N-1)/100].Nanoseconds()), "p95-ns/http")
+				b.ReportMetric(float64(size.series*(size.history/step+1)), "points/http")
+			})
+		}
+	}
+}
+
+// These positive integer values fit the unscaled storage-number mantissa. All
+// seven days of counter increments also sum exactly in binary64.
+func promHistoryValue(child, slot int, counter bool) int {
+	seed := uint64(child) << 1
+	if counter {
+		seed++
+		// Each grid's first included counter increment covers at least one
+		// average interval even if this is the first reconstructed level.
+		if slot%30 == 0 {
+			return (1 << 21) + 65535
+		}
+	}
+	rng := rand.NewPCG(seed, uint64(slot))
+	return (1 << 21) + int(rng.Uint64()&65535)
+}
+
+const (
+	promHistoryEnd      = 7*86400 + 2*3600
+	promHistorySlots    = promHistoryEnd + 3600
+	promHistoryChildren = 20
+)
+
+var promHistoryFrom = flag.String("promql.history-from", "", "restore a completed generated history run for a benchmark comparison")
+var promHistoryReference = flag.Bool("promql.history-reference", false, "start the stored-history benchmark with the extended correctness deadline")
+
+const promHistoryMarker = "promql-history-v1"
+
+var promHistoryGenerated, promWideGenerated bool
+
+func restorePromHistory(runDir string) error {
+	root, _, _ := strings.Cut(flag.Lookup("test.bench").Value.String(), "/")
+	markerName := map[string]string{
+		"^BenchmarkPromQLStoredHistory$": promHistoryMarker,
+		"^BenchmarkPromQLWideCatalogue$": promWideMarker,
+	}[root]
+	if markerName == "" || flag.Lookup("test.run").Value.String() != "^$" {
+		return fmt.Errorf("-promql.history-from requires one generated storage benchmark alone")
+	}
+	marker, err := os.ReadFile(filepath.Join(*promHistoryFrom, markerName))
+	if err != nil || string(marker) != "complete\n" {
+		return fmt.Errorf("missing completed generated history marker in %q", *promHistoryFrom)
+	}
+	// Only stored metrics and their catalogue belong to a replay. Daemon
+	// configuration, process identity and credentials are created afresh.
+	return os.CopyFS(filepath.Join(runDir, "cache"), os.DirFS(filepath.Join(*promHistoryFrom, "cache")))
+}
+
+func seedPromHistory(b *testing.B, child int, name, id string) {
+	b.Helper()
+	conn := connect(b, name, id, stream.CapsLive)
+	for _, metric := range []string{promGauge, promCounter} {
+		counter := metric == promCounter
+		algorithm := "absolute"
+		if counter {
+			algorithm = "incremental"
+		}
+		conn.DefineChart(stream.Chart{ID: metric, Context: metric, Title: "Generated history", Family: "fixture", Units: "units", UpdateEvery: 1})
+		conn.Dimension("load", algorithm, 1, 1)
+		for i := 1; i <= promHistorySlots; i++ {
+			conn.Begin2(metric, 1, int64(promEpoch+i))
+			conn.Set2("load", strconv.Itoa(promHistoryValue(child, i, counter)), stream.FlagNotAnomalous)
+			conn.End2()
+		}
+		if err := conn.Flush(); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := td.WaitStoredRetention(name, metric, promEpoch+1, promEpoch+promHistorySlots, 60*time.Second); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func promHistoryRows(shape string, hosts []string, first, step int) map[string]promExpected {
+	want := make(map[string]promExpected, len(hosts))
+	for child, host := range hosts {
+		row := promExpected{labels: map[string]any{}}
+		if shape == "selector" {
+			row.labels["__name__"] = promGauge
+		}
+		for at := first; at <= promHistoryEnd; at += step {
+			value := float64(promHistoryValue(child+1, at, false))
+			if shape != "selector" {
+				var sum int64
+				start := at - step
+				if shape == "rate" {
+					start++ // The endpoint difference excludes the first increment.
+				}
+				for i := start; i <= at; i++ {
+					sum += int64(promHistoryValue(child+1, i, shape == "rate"))
+				}
+				if shape == "rate" {
+					window := float64(step + 1)
+					value = float64(sum) * ((window / float64(step)) / window)
+				} else {
+					value = float64(sum) / float64(step+1)
+				}
+			}
+			row.samples = append(row.samples, promSample{int64(promEpoch + at), value})
+		}
+		want[host] = row
+	}
+	return want
+}
+
+func waitPromHistoryTiers(b *testing.B, host, id, metric string) {
+	b.Helper()
+	const until = promEpoch + promHistoryEnd
+	const firstNeeded = until - 7*86400 - 1801
+	params := daemon.DataParams(metric, until-1, until, 1)
+	params.Set("scope_nodes", id)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		// Restored child catalogues can become queryable after the parent HTTP API.
+		doc, err := td.DataV3(host, params)
+		var tiers []daemon.Retention
+		if err == nil {
+			tiers = perTierRetention(b, doc)
+			if len(tiers) != 3 {
+				b.Fatalf("%s %s has %d tiers", host, metric, len(tiers))
+			}
+			if !slices.ContainsFunc(tiers, func(span daemon.Retention) bool {
+				return span.FirstEntry < 1 || span.FirstEntry > firstNeeded || span.LastEntry < until
+			}) {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			b.Fatalf("%s %s did not publish seven-day retention on every tier: %+v, HTTP error: %v", host, metric, tiers, err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// Run with -benchtime=1x. Keep original deadlines and qualify censored
+// requests separately against the deterministic answer.
+func BenchmarkPromQLStoredHistory(b *testing.B) {
+	var hosts, ids []string
+	for i := 1; i <= promHistoryChildren; i++ {
+		host, id := fmt.Sprintf("promql-history-%d", i), guid(8600+i)
+		hosts, ids = append(hosts, host), append(ids, id)
+		if *promHistoryFrom == "" {
+			seedPromHistory(b, i, host, id)
+		}
+	}
+	if *promHistoryFrom == "" {
+		if err := td.Restart(); err != nil {
+			b.Fatal(err)
+		}
+		promHistoryGenerated = true
+	}
+	for i, host := range hosts {
+		for _, metric := range []string{promGauge, promCounter} {
+			waitPromHistoryTiers(b, host, ids[i], metric)
+		}
+	}
+	for _, grid := range []struct{ history, step int }{{900, 30}, {6 * 3600, 60}, {86400, 300}, {7 * 86400, 1800}} {
+		for _, shape := range []string{"selector", "rate", "average"} {
+			b.Run(fmt.Sprintf("%s/%d-series/%ds", shape, len(hosts), grid.history), func(b *testing.B) {
+				first := promHistoryEnd - grid.history
+				want := promHistoryRows(shape, hosts, first, grid.step)
+				req := promBenchRequest(b, shape, hosts, first, promHistoryEnd, grid.step, "25s")
+				extended := promBenchRequest(b, shape, hosts, first, promHistoryEnd, grid.step, "300s")
+				firstAttempt := "timed"
+				if *promHistoryReference {
+					req = extended
+					firstAttempt = "extended"
+				}
+				var elapsed time.Duration
+				timings := make([]time.Duration, 0, b.N)
+				var fetched, encounters float64
+				timeouts := 0
+				for i := 0; i < b.N; i++ {
+					doc, code, took := benchmarkPromResponse(b, req, firstAttempt)
+					elapsed += took
+					timings = append(timings, took)
+					if !*promHistoryReference && code == http.StatusServiceUnavailable && doc["errorType"] == "timeout" {
+						timeouts++
+						doc, code, _ = benchmarkPromResponse(b, extended, "extended")
+					}
+					if code != http.StatusOK {
+						b.Fatalf("HTTP %d: %v", code, doc["error"])
+					}
+					checkPromRows(b, doc, "matrix", want, false)
+					stats := doc["data"].(map[string]any)["stats"].(map[string]any)["netdata"].(map[string]any)
+					fetched += stats["samplesFetched"].(float64)
+					for _, raw := range stats["storage"].(map[string]any)["tiers"].([]any) {
+						encounters += raw.(map[string]any)["pageEncounters"].(float64)
+					}
+				}
+				b.ReportMetric(0, "ns/op")
+				b.ReportMetric(float64(elapsed.Nanoseconds())/float64(b.N), "mean-ns/timed-request")
+				if b.N > 1 {
+					slices.Sort(timings)
+					b.ReportMetric(float64(timings[(95*b.N-1)/100].Nanoseconds()), "p95-ns/timed-request")
+				}
+				b.ReportMetric(float64(timeouts), "timeouts")
+				b.ReportMetric(fetched/float64(b.N), "fetched/completed-request")
+				b.ReportMetric(encounters/float64(b.N), "page-encounters/completed-request")
+			})
+		}
+	}
+}

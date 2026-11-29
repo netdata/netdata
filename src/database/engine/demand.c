@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "demand.h"
+#include "read-footprint.h"
 
 struct rrdeng_reader {
     PDC *pdc;
@@ -277,6 +278,7 @@ static bool cache_candidate(RRDENG_READER *reader, PGC *cache, bool main, time_t
     PGC_SEARCH search = PGC_SEARCH_CLOSEST;
     PGC_PAGE *page;
     while((page = pgc_page_get_and_acquire(cache, (Word_t)pdc->ctx, mrg_metric_id(main_mrg, pdc->metric), cursor, search))) {
+        rrdeng_observe_page(&reader->allocation, cache, page, true);
         DEMAND_CANDIDATE candidate = {
             .first = pgc_page_start_time_s(page), .last = pgc_page_end_time_s(page),
             .cadence = pgc_page_update_every_s(page), .main = main,
@@ -284,16 +286,16 @@ static bool cache_candidate(RRDENG_READER *reader, PGC *cache, bool main, time_t
         cursor = candidate.first;
         search = PGC_SEARCH_NEXT;
         if(!rrdeng_read_operation_poll(operation)) {
-            pgc_page_release(cache, page);
+            rrdeng_release_observed_page(&reader->allocation, cache, page);
             error->code = RRDENG_READ_CANCELLED;
             return false;
         }
         if(candidate.first > reader->last) {
-            pgc_page_release(cache, page);
+            rrdeng_release_observed_page(&reader->allocation, cache, page);
             break;
         }
         if(candidate.last < minimum || (main && pgc_page_data(page) == PGD_EMPTY)) {
-            pgc_page_release(cache, page);
+            rrdeng_release_observed_page(&reader->allocation, cache, page);
             continue;
         }
         bool keep = better_candidate(&candidate, best, minimum);
@@ -303,12 +305,12 @@ static bool cache_candidate(RRDENG_READER *reader, PGC *cache, bool main, time_t
             candidate.block = data.block;
             candidate.bytes = data.bytes;
             if(!datafile_acquire(candidate.file, DATAFILE_ACQUIRE_PAGE_DETAILS)) {
-                pgc_page_release(cache, page);
+                rrdeng_release_observed_page(&reader->allocation, cache, page);
                 error->code = RRDENG_READ_EXPIRED;
                 return false;
             }
         }
-        pgc_page_release(cache, page);
+        rrdeng_release_observed_page(&reader->allocation, cache, page);
         if(keep) {
             candidate_release(best);
             *best = candidate;
@@ -525,6 +527,7 @@ RRDENG_DEMAND_STATUS rrdeng_reader_acquire(RRDENG_READER *reader, time_t minimum
     if(candidate.main) {
         pd->page = pgc_page_get_and_acquire(main_cache, (Word_t)reader->pdc->ctx, pd->metric_id, candidate.first, PGC_SEARCH_EXACT);
         if(!pd->page) { error->code = RRDENG_READ_EXPIRED; goto failed; }
+        rrdeng_observe_page(&pd->allocation, main_cache, pd->page, true);
         pdc_page_status_set(pd, PDC_PAGE_READY | PDC_PAGE_SOURCE_MAIN_CACHE);
     }
     else {

@@ -131,6 +131,8 @@ in use: a metric measured in KiB remains in KiB. This can differ from evaluating
 The live adapter currently supplies floating-point samples; the standalone engine's histogram language support
 does not add native histogram storage to Netdata.
 
+A stored empty slot or a gap reported by the storage reader supplies a PromQL stale marker. At that point an instant selector stops carrying the prior value forward. Range functions skip stale slots and omit a series when the window has no usable samples.
+
 Counter pages contain one 8-byte counter anchor per page at every tier. Higher-tier counter records retain aggregate
 statistics and reset/gap flags. Counter levels are reconstructed page by page, with reset applied before adding
 the flagged contribution. Coarse buckets do not retain exact reset order, missing-point positions or original
@@ -212,6 +214,14 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
 - `storage.tiers` is ordered by tier index. Each entry reports `pageEncounters` and `points` across storage cursors;
   repeated encounters are counted and cache hits are not distinguished from physical I/O. `reconstructionPoints`
   reports additional counter reconstruction work. Overflow fields are numeric flags.
+- `selection` counts native provider traversal for this request. Each entry into a context, instance or metric
+  increments its visited count. `contextsAdmitted` counts contexts that pass the native prefilter.
+  `candidateMetrics` counts metrics that emit a primary series. Their contexts and instances increment
+  `candidateContexts` and `candidateInstances` once per visit. `aliasesEmitted` counts extra emitted names.
+  The engine applies the full label matchers to these candidates. A query can visit and emit candidates and
+  still return zero series. The shared `storage.counterOverflowed` flag includes selection counter overflow.
+  `cursorsOpened` counts successful provider cursor opens and `readersOpened` counts successful tier-specific
+  dbengine reader opens. Repeated walks count again.
 
 If execution started and its report is available, an error response requested with `stats=all` includes
 `stats.netdata` at the top level, with `snapshot: "execution-report"`. This later snapshot includes any output work

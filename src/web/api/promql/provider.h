@@ -7,6 +7,13 @@
 
 typedef enum { PROMQL_FLEET, PROMQL_HOST_GUID, PROMQL_HOST_NODE, PROMQL_HOST_NAME } PROMQL_HOST_SCOPE;
 
+typedef struct promql_selection_stats {
+    uint64_t contexts_visited, contexts_admitted, contexts_selected;
+    uint64_t instances_visited, instances_selected;
+    uint64_t metrics_visited, metrics_selected, aliases_emitted;
+    uint64_t cursors_opened, readers_opened;
+} PROMQL_SELECTION_STATS;
+
 typedef struct {
     PROMQL_HOST_SCOPE scope;
     const char *host;
@@ -14,6 +21,11 @@ typedef struct {
     bool absolute;
     // Only metric-name discovery with exclusively name predicates may project metadata.
     bool names_only;
+    PROMQL_SELECTION_STATS *selection_stats;
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    char trace_transaction[UUID_COMPACT_STR_LEN];
+    uint64_t trace_basis_events;
+#endif
     uint64_t storage_pages[RRD_STORAGE_TIERS];
     // Cursor reads and provider folds exclude native page-prefix decoding work.
     uint64_t storage_points[RRD_STORAGE_TIERS];

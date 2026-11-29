@@ -28,6 +28,9 @@ typedef struct {
     void *allocation;
     bool (*resize)(void *allocation, uint64_t bytes);
     void (*release)(void *allocation);
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    void (*page)(void *allocation, uintptr_t identity, uint64_t bytes, bool acquire);
+#endif
 } RRDENG_READ_LEASE;
 
 typedef enum {

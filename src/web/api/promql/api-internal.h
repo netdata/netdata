@@ -35,6 +35,7 @@ typedef struct {
     PROMQL_BODY *body;
     netdata_promql_bytes_t label_name;
     PROMQL_PROVIDER_CONTEXT context;
+    PROMQL_SELECTION_STATS selection_stats;
     PROMQL_API_ERROR failure;
     netdata_promql_precise_request_t request;
     uint64_t limit;

@@ -537,6 +537,10 @@ impl<'a> storage::SeriesSelection for Selection<'a> {
     }
 }
 impl storage::Series for Series<'_> {
+    #[cfg(feature = "qualification")]
+    fn qualification_handle(&self) -> *const std::ffi::c_void {
+        self.owner.handle
+    }
     type Cursor<'a>
         = Cursor<'a>
     where

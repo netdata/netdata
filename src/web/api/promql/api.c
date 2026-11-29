@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "api-internal.h"
+#include "qualification.h"
 #include "daemon/config/netdata-conf-directories.h"
 
 static pthread_mutex_t api_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -263,14 +264,19 @@ static void prepare_label_name(void *context, void *handle __maybe_unused,
 
 static PROMQL_OUTPUT_STORAGE output_storage(PROMQL_API_REQUEST *request) {
     return (PROMQL_OUTPUT_STORAGE){.pages = request->context.storage_pages,
+#ifdef NETDATA_PROMQL_QUALIFICATION
+        .qualification_engine = request->engine,
+#endif
         .points = request->context.storage_points, .tiers = RRD_STORAGE_TIERS,
         .reconstruction_points = &request->context.reconstruction_points,
-        .overflowed = &request->context.counters_overflowed};
+        .overflowed = &request->context.counters_overflowed, .selection = request->context.selection_stats};
 }
 
 static void prepare_output(void *context, void *handle __maybe_unused, const netdata_promql_accounting_context_t *account) {
     PROMQL_API_REQUEST *request = context;
     netdata_promql_bytes_t stats = promql_form_value(request->form, PROMQL_PARAM_STATS);
+    if(stats.len == 3 && !memcmp(stats.data, "all", 3))
+        request->context.selection_stats = &request->selection_stats;
     request->output = promql_output_create(account, request->directory, request->limit, stats.len != 0, request->gzip, &request->error);
     if(request->output) {
         promql_output_stats_parameter(request->output, stats);
@@ -313,6 +319,7 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
     }
     netdata_promql_bytes_t source = promql_form_value(request->form, PROMQL_PARAM_QUERY);
     netdata_promql_report_t *report = NULL;
+    promql_qualification_phase(request->engine, 1);
     uint32_t status = netdata_promql_compile(request->engine, source, request->operation.control, &request->query, &report);
     promql_api_replace_report(request, report);
     if(status != NETDATA_PROMQL_OK) { promql_api_report_failure(request, status, "query", source); return false; }
@@ -332,6 +339,7 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
         promql_api_bad_data(request, "options", "unsupported PromQL option; supported value is absolute"); return false;
     }
     request->context.absolute = options.len != 0;
+    promql_qualification_phase(request->engine, 2);
     promql_operation_activate(&request->operation);
     status = netdata_promql_report_accounted(request->report, prepare_output, request, NULL);
     if(status != NETDATA_PROMQL_OK || !request->output) {
@@ -422,6 +430,16 @@ static int dispatch(struct web_client *client, PROMQL_API_KIND kind) {
     PROMQL_API_REQUEST request = {.client = client,
         .request = {.header = {NETDATA_PROMQL_ABI_VERSION, sizeof(netdata_promql_precise_request_t)}}};
     uint32_t status = engine_acquire(&request);
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    netdata_promql_engine_t *view = NULL;
+    const char *measure = getenv("PROMQL_QUALIFICATION_FOOTPRINT");
+    const char *trace = getenv("PROMQL_QUALIFICATION_PLAN");
+    bool trace_plan = trace && !strcmp(trace, "1");
+    if(status == NETDATA_PROMQL_OK && (trace_plan || (measure && !strcmp(measure, "1"))) &&
+       netdata_promql_qualification_request(request.engine, client->transaction,
+           trace_plan ? promql_qualification_series : NULL, &view) == NETDATA_PROMQL_OK)
+        request.engine = view;
+#endif
     netdata_promql_control_options_t caller;
     if(status == NETDATA_PROMQL_OK) status = netdata_promql_control_options_default(&caller);
     if(status == NETDATA_PROMQL_OK && client->timings.timeout_ut) {
@@ -443,6 +461,9 @@ static int dispatch(struct web_client *client, PROMQL_API_KIND kind) {
         request.gzip = client->response.zoutput && !web_client_check_conn_webrtc(client);
         request.context = (PROMQL_PROVIDER_CONTEXT){.scope = client->promql_scoped ? PROMQL_HOST_GUID : PROMQL_FLEET,
             .host = client->promql_scoped ? client->promql_host_guid : NULL, .backing_directory = request.directory};
+#ifdef NETDATA_PROMQL_QUALIFICATION
+        if(trace_plan && view) uuid_unparse_lower_compact(client->transaction, request.context.trace_transaction);
+#endif
         int64_t initial_limit;
         status = netdata_promql_api_parse_limit(request.engine, (netdata_promql_bytes_t){0}, request.operation.control,
             &initial_limit, &request.report);
@@ -467,6 +488,7 @@ static int dispatch(struct web_client *client, PROMQL_API_KIND kind) {
         }
     }
     int code = request.failure.code ? request.failure.code : HTTP_RESP_OK;
+    promql_qualification_phase(request.engine, 3);
     if(request.failure.code && request.report) {
         promql_body_release(request.body); request.body = NULL;
         netdata_promql_report_accounted(request.report, prepare_error, &request, NULL);
@@ -489,7 +511,18 @@ static int dispatch(struct web_client *client, PROMQL_API_KIND kind) {
             code == HTTP_RESP_CLIENT_CLOSED_REQUEST ? "canceled" : "internal",
             request.error ? "PromQL response backing unavailable" : "PromQL response construction failed");
     }
+    promql_qualification_phase(request.engine, 4);
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    if(view && trace_plan) {
+        uuid_unparse_lower_compact(client->transaction, request.context.trace_transaction);
+        promql_qualification_record("PROMQL_PLAN_END {\"transaction\":\"%s\",\"basisEvents\":%" PRIu64 "}\n",
+            request.context.trace_transaction, request.context.trace_basis_events);
+    }
+#endif
     cleanup(&request);
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    if(view) netdata_promql_engine_release(view);
+#endif
     client->response.code = code;
     return code;
 }

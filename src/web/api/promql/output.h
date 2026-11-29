@@ -12,6 +12,10 @@ typedef struct {
     const uint64_t *pages, *points, *reconstruction_points;
     const bool *overflowed;
     size_t tiers;
+    const struct promql_selection_stats *selection;
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    const netdata_promql_engine_t *qualification_engine;
+#endif
 } PROMQL_OUTPUT_STORAGE;
 
 void promql_output_storage(PROMQL_OUTPUT *output, PROMQL_OUTPUT_STORAGE storage);

@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package corpus
+
+import (
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"net/url"
+	"reflect"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/netdata/netdata/tests/query-corpus/fixture"
+	"github.com/netdata/netdata/tests/query-corpus/stream"
+)
+
+const (
+	promGauge   = "corpus.pressure"
+	promCounter = "corpus.events_total"
+	promEpoch   = fixture.T0 - fixture.T0%1800
+	promSlots   = 6000
+)
+
+type promChild struct {
+	name, id       string
+	gauge, counter fixture.Chart
+}
+
+func seedPromChild(t testing.TB, n int, varied bool) promChild {
+	t.Helper()
+	c := promChild{name: fmt.Sprintf("promql-child-%d", n), id: guid(8500 + n)}
+	noise := rand.New(rand.NewPCG(uint64(n), 8500))
+	c.gauge = fixture.Series(promGauge, promGauge, promEpoch, promSlots, 1,
+		func(i int) string {
+			if varied {
+				return strconv.Itoa(6 * (1 + noise.IntN(1024)))
+			}
+			return strconv.Itoa(6 * (i + n))
+		},
+		func(i int) string {
+			if i >= 1023 && i <= 1026 {
+				return stream.FlagEmpty
+			}
+			return stream.FlagNotAnomalous
+		})
+	c.counter = fixture.Series(promCounter, promCounter, promEpoch, promSlots, 1,
+		func(i int) string {
+			if varied {
+				return strconv.Itoa(1 + noise.IntN(32))
+			}
+			if i < 1020 {
+				return strconv.Itoa(2 * n)
+			}
+			return strconv.Itoa(4 * n)
+		}, func(i int) string {
+			if i == 1028 {
+				return stream.FlagReset
+			}
+			return stream.FlagNotAnomalous
+		})
+	c.counter.Dimensions[0].Algorithm = "incremental"
+	conn := connect(t, c.name, c.id, stream.CapsLive)
+	conn.Linef("LABEL population 2 generated")
+	conn.Linef("OVERWRITE")
+	for _, chart := range []*fixture.Chart{&c.gauge, &c.counter} {
+		chart.Labels = [][2]string{{"site", "test"}}
+		chart.Define(conn)
+		chart.PushLive(conn)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	for _, chart := range []fixture.Chart{c.gauge, c.counter} {
+		if _, err := td.WaitRetention(c.name, chart.Context, chart.FirstT(), chart.LastT(), 30*time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return c
+}
+
+type promSample struct {
+	time  int64
+	value float64
+}
+
+type promExpected struct {
+	labels  map[string]any
+	samples []promSample
+}
+
+// Class A window arithmetic uses the submitted samples. The Netdata input is
+// Class B: this branch @ 1cf8b45d7d62cbc02b0abdf27b1a10d08d4cbbbc,
+// src/web/api/promql/provider.c:274-281,
+// 292-305 and 321-338, src/libnetdata/storage-point.h:46-66. Empty slots mark
+// staleness. Each dense counter slot contributes its stored rate after any reset.
+// In a W-second window, W samples span W-1 seconds. The left extrapolation
+// is one second and the right is zero, including after the specified reset.
+func promExpectedValue(op string, dim fixture.Dimension, i, window int) (float64, bool) {
+	read := func(j int) (float64, bool) {
+		value, present := dim.Points[j-1].CollectedValue(dim.ID)
+		return fixture.SNRoundTrip(value), present
+	}
+	switch op {
+	case "selector", "host-scope", "identity", "alias-match":
+		return read(i)
+	case "counter-level", "rate":
+		var level, firstLevel float64
+		var resetLevels []float64
+		first := i - window + 1
+		for j := 1; j <= i; j++ {
+			previous := level
+			if dim.Points[j-1].Flags == stream.FlagReset {
+				level = 0
+			}
+			x, _ := read(j)
+			level += x
+			if j == first {
+				firstLevel = level
+			}
+			if j > first && level < previous {
+				resetLevels = append(resetLevels, previous)
+			}
+		}
+		if op == "counter-level" {
+			return level, true
+		}
+		// Prometheus subtracts the endpoint levels before adding resets in order.
+		delta := level - firstLevel
+		for _, previous := range resetLevels {
+			delta += previous
+		}
+		factor := (float64(window) / float64(window-1)) / float64(window)
+		return delta * factor, true
+	case "average", "count":
+		sum, count := 0.0, 0.0
+		for j := i - window + 1; j <= i; j++ {
+			if x, ok := read(j); ok {
+				sum += x
+				count++
+			}
+		}
+		if count == 0 {
+			return 0, false
+		}
+		if op == "count" {
+			return count, true
+		}
+		return sum / count, true
+	default:
+		panic("unknown PromQL fixture operation: " + op)
+	}
+}
+
+// The generated labels follow the Class B Netdata mapping on this branch
+// @ 1cf8b45d7d62cbc02b0abdf27b1a10d08d4cbbbc: src/plugins.d/pluginsd_parser.c:195-208,813-834,
+// src/database/rrdset-index-id.c:23-27, src/web/api/promql/metadata.c:191-211,320-367.
+func promLabels(c promChild, ch fixture.Chart, metricName string) map[string]any {
+	dim := ch.Dimensions[0].ID
+	labels := map[string]any{
+		"netdata_chart_id": ch.ID, "netdata_chart_name": ch.ID, "netdata_context": ch.Context,
+		"netdata_dimension_id": dim, "netdata_dimension_name": dim, "netdata_units": ch.Units,
+		"netdata_host_name": c.name, "netdata_host_id": c.id,
+		"netdata_host_label_population": "generated", "netdata_host_label__os": "linux",
+		"netdata_host_label__hostname": c.name, "netdata_host_label__is_ephemeral": "false",
+		"_collect_plugin": "fixture-pusher", "_collect_module": "corpus", "site": "test",
+	}
+	if metricName != "" {
+		labels["__name__"] = metricName
+	}
+	return labels
+}
+
+func checkPromRows(t testing.TB, doc map[string]any, kind string, wanted map[string]promExpected, identity bool) {
+	t.Helper()
+	data, ok := doc["data"].(map[string]any)
+	if doc["status"] != "success" || !ok || data["resultType"] != kind ||
+		doc["warnings"] != nil || doc["infos"] != nil {
+		t.Fatalf("unexpected PromQL envelope for %s: %+v", kind, doc)
+	}
+	rows, ok := data["result"].([]any)
+	if !ok || len(rows) != len(wanted) {
+		t.Fatalf("result has %d series, want %d: %v", len(rows), len(wanted), data)
+	}
+	seen := map[string]bool{}
+	for _, raw := range rows {
+		row, ok := raw.(map[string]any)
+		if !ok || len(row) != 2 {
+			t.Fatalf("invalid result row: %v", raw)
+		}
+		labels, ok := row["metric"].(map[string]any)
+		host, _ := labels["netdata_host_name"].(string)
+		want, exists := wanted[host]
+		if !ok || !exists || seen[host] || labels["__name__"] != want.labels["__name__"] {
+			t.Fatalf("unexpected or duplicate series %q with name %v", host, labels["__name__"])
+		}
+		if identity && !reflect.DeepEqual(labels, want.labels) {
+			t.Fatalf("unexpected or duplicate series labels: got %v, want %v", labels, want.labels)
+		}
+		seen[host] = true
+		if identity {
+			continue
+		}
+		values, ok := row["values"].([]any)
+		if kind == "vector" {
+			values, ok = []any{row["value"]}, row["value"] != nil
+		}
+		if !ok || len(values) != len(want.samples) {
+			t.Fatalf("%s: got %v, want %v", host, values, want.samples)
+		}
+		for i, rawPoint := range values {
+			pair, ok := rawPoint.([]any)
+			if !ok || len(pair) != 2 {
+				t.Fatalf("invalid sample %v", rawPoint)
+			}
+			stamp, stampOK := pair[0].(float64)
+			str, strOK := pair[1].(string)
+			value, err := strconv.ParseFloat(str, 64)
+			w := want.samples[i]
+			if !stampOK || !strOK || err != nil || stamp != float64(w.time) || math.Float64bits(value) != math.Float64bits(w.value) {
+				t.Fatalf("%s sample %d: got %v, want [%d, %v]", host, i, pair, w.time, w.value)
+			}
+		}
+	}
+}
+
+func TestPromQLGeneratedCorpus(t *testing.T) {
+	gauge := `{__name__="` + promGauge + `"}`
+	counter := `{__name__="` + promCounter + `"}`
+	cases := []struct {
+		op, expression string
+		window         int
+	}{
+		{"selector", gauge, 0}, {"average", "avg_over_time(" + gauge + "[%ds])", 4},
+		{"count", "count_over_time(" + gauge + "[%ds])", 4},
+		{"rate", "rate(" + counter + "[%ds])", 5}, {"counter-level", counter, 0},
+		{"host-scope", gauge, 0},
+		{"identity", gauge, 0},
+		{"alias-match", `corpus_pressure{netdata_host_name=~"promql-child-[2]",netdata_dimension_id="load"}`, 0},
+	}
+	for _, tc := range cases {
+		registerContract(t, "PromQL/"+tc.op)
+	}
+	children := []promChild{seedPromChild(t, 1, false), seedPromChild(t, 2, false)}
+	for _, tc := range cases {
+		t.Run(tc.op, func(t *testing.T) {
+			trackContract(t, "PromQL/"+tc.op)
+			scope := ""
+			if tc.op == "host-scope" {
+				scope = children[1].name
+			}
+			// Dense samples at both edges of the gap and reset, then a longer sparse grid.
+			type grid struct{ first, last, step, window int }
+			grids := []grid{{1018, 1034, 1, tc.window}, {64, 1984, 60, tc.window},
+				{1024, 1024, 0, tc.window}, {1030, 1030, 0, tc.window}}
+			if tc.op == "identity" {
+				grids = []grid{{1030, 1030, 0, 0}}
+			}
+			if tc.op == "average" || tc.op == "rate" {
+				for _, step := range []int{30, 60, 300, 1800} {
+					first := (max(1020, step+1) + step - 1) / step * step
+					grids = append(grids, grid{first, first + step, step, step + 1})
+				}
+			}
+			if tc.op == "count" {
+				grids = append(grids, grid{1200, 1800, 300, 300})
+			}
+			for _, g := range grids {
+				start, end, step := g.first, g.last, g.step
+				expr := tc.expression
+				if tc.window != 0 {
+					expr = fmt.Sprintf(tc.expression, g.window)
+				}
+				params := url.Values{"query": {expr}}
+				kind := "matrix"
+				if step == 0 {
+					kind, step = "vector", 1
+					params.Set("time", strconv.Itoa(promEpoch+start))
+				} else {
+					params.Set("start", strconv.Itoa(promEpoch+start))
+					params.Set("end", strconv.Itoa(promEpoch+end))
+					params.Set("step", strconv.Itoa(step))
+				}
+				want := map[string]promExpected{}
+				for _, c := range children {
+					if (scope != "" && scope != c.name) || (tc.op == "alias-match" && c.name != children[1].name) {
+						continue
+					}
+					ch := c.gauge
+					if tc.op == "rate" || tc.op == "counter-level" {
+						ch = c.counter
+					}
+					name := ""
+					if tc.window == 0 {
+						name = ch.Context
+					}
+					if tc.op == "alias-match" {
+						name = "corpus_pressure"
+					}
+					row := promExpected{labels: promLabels(c, ch, name)}
+					for i := start; i <= end; i += step {
+						if x, present := promExpectedValue(tc.op, ch.Dimensions[0], i, g.window); present {
+							row.samples = append(row.samples, promSample{int64(promEpoch + i), x})
+						}
+					}
+					if len(row.samples) > 0 {
+						want[c.name] = row
+					}
+				}
+				doc, err := td.PromQL(scope, kind == "matrix", params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkPromRows(t, doc, kind, want, tc.op == "identity")
+			}
+			if tc.op == "alias-match" {
+				params := url.Values{"query": {`corpus_pressure{netdata_host_name=~"promql-child-[2]",netdata_dimension_id="missing"}`},
+					"time": {strconv.Itoa(promEpoch + 1030)}}
+				doc, err := td.PromQL("", false, params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkPromRows(t, doc, "vector", nil, false)
+			}
+		})
+	}
+}

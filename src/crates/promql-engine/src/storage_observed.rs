@@ -416,6 +416,11 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection> SeriesObservation
     }
 }
 impl<Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSeries<'_, Q, S, P> {
+    #[cfg(feature = "qualification")]
+    fn qualification_handle(&self) -> *const std::ffi::c_void {
+        self.value.as_ref().expect("live series").qualification_handle()
+    }
+
     type Cursor<'a>
         = ObservedCursor<'a, S::Cursor<'a>>
     where

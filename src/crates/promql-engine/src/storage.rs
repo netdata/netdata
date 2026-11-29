@@ -457,6 +457,11 @@ pub struct ProviderDiagnosticRef<'a> {
     pub position: Option<crate::frontend::Span>,
 }
 pub trait Series {
+    #[cfg(feature = "qualification")]
+    #[doc(hidden)]
+    fn qualification_handle(&self) -> *const std::ffi::c_void {
+        std::ptr::null()
+    }
     type Cursor<'a>: SampleCursor
     where
         Self: 'a;
