@@ -99,6 +99,10 @@ func (e *kdcExchange) failure(phase kdcPhase) error {
 	if err := e.ctx.Err(); err != nil {
 		return fmt.Errorf("%s: %w", phase, err)
 	}
+	// The socket deadline can unblock I/O before the context timer reports expiry.
+	if deadline, ok := e.ctx.Deadline(); ok && time.Until(deadline) <= 0 {
+		return fmt.Errorf("%s: %w", phase, context.DeadlineExceeded)
+	}
 	if e.badKeyParameters {
 		return diagnostic(string(phase) +
 			" failed: the KDC proposed key parameters the poller rejects (not AES, or excessive key derivation)")
