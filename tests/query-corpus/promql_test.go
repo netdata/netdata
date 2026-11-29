@@ -295,6 +295,12 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 			type grid struct{ first, last, step, window int }
 			grids := []grid{{1018, 1034, 1, tc.window}, {64, 1984, 60, tc.window},
 				{1024, 1024, 0, tc.window}, {1030, 1030, 0, tc.window}}
+			const fixedStart, fixedEnd = 1740, 2340
+			if *promRequireForward && (tc.op == "selector" || tc.op == "rate" || tc.op == "average") {
+				for _, step := range []int{60, 30} {
+					grids = append(grids, grid{fixedStart, fixedEnd, step, 301})
+				}
+			}
 			if tc.op == "identity" {
 				grids = []grid{{1030, 1030, 0, 0}}
 			}
@@ -361,6 +367,17 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 				checkPromRows(t, doc, kind, want, tc.op == "identity")
 				if compare {
 					checkShiftedRange(t, scope, expr, start, end, step, doc)
+					if start == fixedStart && end == fixedEnd {
+						window := g.window
+						if tc.op == "selector" {
+							window = 300 // Default lookback.
+						}
+						wantPositions := len(children) * (end - start + window)
+						stats := doc["data"].(map[string]any)["stats"].(map[string]any)["netdata"].(map[string]any)
+						if stats["samplesFetched"] != float64(wantPositions) {
+							t.Fatalf("%s with step %d fetched %v positions in the same input interval, want %d", tc.op, step, stats["samplesFetched"], wantPositions)
+						}
+					}
 				}
 			}
 			if tc.op == "alias-match" {
@@ -376,12 +393,16 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 	}
 }
 
-// Raw storage rounds these positive increments before their sum. Collection builds the minute sum from the input values.
+// Class B: this branch @ 1cf8b45d7d62cbc02b0abdf27b1a10d08d4cbbbc,
+// src/database/rrddim-collection.c:130-168. Collection builds the minute sum from the input values.
 func checkPromTierInputPrecision(t *testing.T) {
 	const host, metric = "promql-precision", "corpus.precision_total"
-	const after, end = promEpoch + 600, promEpoch + 900
-	id := guid(8525)
-	ch := fixture.Series(metric, metric, promEpoch, 1800, 1, func(i int) string {
+	const section = 1800
+	id := guid(8550)
+	ch := fixture.Series(metric, metric, promEpoch, 2*section, 1, func(i int) string {
+		if i > section {
+			return "0.00000004"
+		}
 		if i%2 == 0 {
 			return "0.00000144"
 		}
@@ -398,30 +419,46 @@ func checkPromTierInputPrecision(t *testing.T) {
 	if _, err := td.WaitStoredRetention(host, metric, ch.FirstT(), ch.LastT(), 30*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	// A 301-second rate window covers 301 samples and 300 successive increments.
-	stamp := strconv.Itoa(end)
-	doc, err := td.PromQL(host, true, url.Values{"query": {`rate({__name__="corpus.precision_total"}[301s])`},
-		"start": {stamp}, "end": {stamp}, "step": {"300"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	value, _ := promExpectedValue("rate", ch.Dimensions[0], end-promEpoch, end-after+1)
-	checkPromRows(t, doc, "matrix", map[string]promExpected{host: {samples: []promSample{{end, value}}}}, false)
-	factor := (float64(301) / 300) / 301
-	rawRate := (fixture.SNRoundTrip(1.24e-6) + fixture.SNRoundTrip(1.44e-6)) / 2
-	inputRate := (1.24e-6 + 1.44e-6) / 2
-	for tier, expected := range []float64{rawRate, inputRate} {
-		const step = end - after
-		col, reads := storedCounterSums(t, host, id, metric, tier, after, end+step, 2)
-		for i, point := range col {
-			if point.T != int64(end+i*step) || point.Value == nil {
-				t.Fatalf("missing or off-grid precision control on tier %d at row %d", tier, i)
+	const step = 300
+	factor := (float64(step+1) / step) / (step + 1)
+	for _, tc := range []struct {
+		name        string
+		offset      int
+		left, right float64
+	}{
+		{"rounded-positive", 0, 1.24e-6, 1.44e-6},
+		{"rounded-to-zero", section, 4e-8, 4e-8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := promEpoch + tc.offset + 900
+			end := first + step
+			doc, err := td.PromQL(host, true, url.Values{"query": {`rate({__name__="corpus.precision_total"}[301s])`},
+				"start": {strconv.Itoa(first)}, "end": {strconv.Itoa(end)}, "step": {"300"}})
+			if err != nil {
+				t.Fatal(err)
 			}
-			got := *point.Value * factor
-			if math.IsNaN(got) || math.Abs(got-expected) > 1e-12 {
-				t.Fatalf("tier %d at %d gives %.17g from %d reads, want %.17g within 1e-12", tier, point.T, got, reads, expected)
+			var row promExpected
+			for at := first; at <= end; at += step {
+				v, _ := promExpectedValue("rate", ch.Dimensions[0], at-promEpoch, step+1)
+				row.samples = append(row.samples, promSample{int64(at), v})
 			}
-			t.Logf("precision control tier %d gives %.17g", tier, got)
-		}
+			checkPromRows(t, doc, "matrix", map[string]promExpected{host: row}, false)
+
+			fine := (fixture.SNRoundTrip(tc.left) + fixture.SNRoundTrip(tc.right)) / 2
+			minute := (tc.left + tc.right) / 2
+			for tier, expected := range []float64{fine, minute} {
+				col, reads := storedCounterSums(t, host, id, metric, tier, int64(first-step), int64(end), 2)
+				for i, point := range col {
+					if point.T != int64(first+i*step) || point.Value == nil {
+						t.Fatalf("missing or off-grid precision control on tier %d at row %d", tier, i)
+					}
+					got := *point.Value * factor
+					if math.IsNaN(got) || math.Abs(got-expected) > 1e-12 || (got == 0) != (expected == 0) {
+						t.Fatalf("tier %d at %d gives %.17g from %d reads, want %.17g within 1e-12 with identical zero status", tier, point.T, got, reads, expected)
+					}
+					t.Logf("%s tier %d gives %.17g", tc.name, tier, got)
+				}
+			}
+		})
 	}
 }

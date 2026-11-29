@@ -11,7 +11,7 @@ contains no test hooks; storage and contexts are real.
 
 With DBengine and PromQL enabled, run `go test -count=1 -run '^TestPromQLGeneratedCorpus$' .` from this module. Two generated streaming children supply per-second gauges and counter increments at a fixed epoch. Eight independently reported contracts cover instant and range queries, host and fleet scope, labels, selector aliases and arithmetic. Expected results come from the submitted points. Dense grids cross a gap, a counter reset and a change in rate. Aligned grids use the dashboard windows of 31, 61, 301 and 1,801 seconds and a five-minute count. A build with PromQL disabled fails the PromQL contracts in a full run.
 
-To compare the native reader with the generic evaluator on the same storage windows, run `go test -count=1 -run '^TestPromQLGeneratedCorpus$' -promql.require-forward .`. This also checks diagnostics and logical sample totals across gaps, resets and disjoint windows.
+To compare the native reader with the generic evaluator on the same storage windows, run `go test -count=1 -run '^TestPromQLGeneratedCorpus$' -promql.require-forward .`. This also checks diagnostics and logical sample totals across gaps, resets and disjoint windows. Halving the evaluation step from 60 to 30 seconds over the same input interval must deliver exactly the same number of physical sample positions.
 
 Three benchmarks use the same HTTP endpoints on persisted data. Set `QUERY_CORPUS_NETDATA` to the test executable and `QUERY_CORPUS_SRC` to its source directory as for the rest of this module.
 
@@ -31,7 +31,7 @@ The qualification summary gives the phase of each peak and the maximum number of
 
 To audit minute counter rollups, restore the sealed corpus and select `-bench '^BenchmarkPromQLStoredHistory$/^rate$/^20-series$/^(86400s|604800s)$' -benchtime=1x -promql.history-reference -promql.tier-audit`. The benchmark verifies every normal PromQL result against the generator and checks that fine storage served it. For each physical series it then reads aligned sums through the native data API on tiers 0 and 1, verifies the requested tier actually served the request, and applies the same endpoint factor. The report gives the number of differing values, maximum absolute and relative differences, and storage points read. These inputs have complete, positive, reset-free counter increments.
 
-The companion command `go test -count=1 -run '^TestPromQLGeneratedCorpus$/^tier-input-precision$' -promql.tier-audit .` exercises small positive fractional increments. Fine storage rounds each increment before accumulation. The minute rollup sums the submitted values before it rounds the bucket.
+The companion command `go test -count=1 -run '^TestPromQLGeneratedCorpus$/^tier-input-precision$' -promql.tier-audit .` exercises small positive fractional increments, including values below the fine format's smallest nonzero increment. Fine storage rounds each increment before accumulation. The minute rollup sums the submitted values before it rounds the bucket.
 
 If a stored-history query reaches the 25-second deadline, retain that observation. To measure the complete request on equally conditioned pages, repeat the case in a separate restore with `-promql.history-reference`. Its first request uses the 300-second correctness deadline. Go reports its elapsed time as `mean-ns/timed-request`, and the transaction log marks it as `extended`. Keep this run separate from latency qualification.
 
