@@ -6,7 +6,7 @@
 #include "provider.h"
 #include "backing.h"
 #include "checkpoint.h"
-#include "database/contexts/rrdcontext-internal.h"
+#include "database/contexts/rrdcontext-promql.h"
 #include "database/engine/demand.h"
 #include "database/engine/rrdengineapi.h"
 
@@ -18,35 +18,30 @@ static inline void promql_provider_count(PROMQL_PROVIDER_CONTEXT *context, uint6
     else *counter += amount;
 }
 
+typedef struct promql_label_set PROMQL_LABEL_SET;
+
 typedef struct promql_host {
     struct promql_host *next;
     RRDHOST *host;
     size_t references;
+    uint32_t tier_count;
+    PROMQL_LABEL_SET *labels;
 } PROMQL_HOST;
-
-typedef struct {
-    STRING *name, *value;
-    char *generated_name;
-} PROMQL_LABEL_REFERENCE;
 
 typedef struct promql_physical {
     struct promql_provider_query *query;
     PROMQL_HOST *host;
     nd_uuid_t uuid;
     size_t references;
-    netdata_promql_label_t *labels;
-    PROMQL_LABEL_REFERENCE *label_references;
-    netdata_promql_allocation_handle_t *metadata_view;
-    uint64_t metadata_view_bytes;
-    size_t label_count, label_capacity;
-    const char *name;
-    char *alias;
+    PROMQL_LABEL_SET *chart_labels, *host_labels;
+    STRING *dimension_id, *dimension_name;
+    netdata_promql_allocation_handle_t *dimension_view;
     bool incremental, basis_selected, anchored;
     METRIC *metrics[RRD_STORAGE_TIERS];
-    RRDENG_READ_PROMISE promises[RRD_STORAGE_TIERS];
     RRDENG_READ_TIER_SPAN spans[RRDENG_READ_MAX_SPANS];
     uint32_t span_count;
     PROMQL_CHECKPOINTS *checkpoints;
+    RRDENG_READ_PROMISE promises[];
 } PROMQL_PHYSICAL;
 
 typedef struct promql_provider_query {
@@ -81,8 +76,10 @@ static inline bool promql_storage_interval(netdata_promql_bounds_t bounds, time_
 
 typedef struct {
     PROMQL_PROVIDER_QUERY *query;
-    struct dictionary_foreach hosts, contexts, instances, metrics;
-    bool hosts_started, contexts_started, instances_started, metrics_started, scoped_done;
+    struct dictionary_foreach hosts;
+    RRDCONTEXT_PROMQL_CURSOR catalogue;
+    PROMQL_LABEL_SET *chart_labels;
+    bool hosts_started, scoped_done;
     bool context_represented, names_only;
     bool context_selected, instance_selected;
     PROMQL_HOST *host;
@@ -93,6 +90,7 @@ typedef struct {
 
 typedef struct {
     PROMQL_PHYSICAL *physical;
+    size_t label_count;
     netdata_promql_label_t labels[];
 } PROMQL_SERIES;
 

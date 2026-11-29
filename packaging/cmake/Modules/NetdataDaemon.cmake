@@ -77,6 +77,8 @@ if(ENABLE_PROMQL)
         src/web/api/promql/operations-test.c
         src/web/api/promql/provider.h
         src/web/api/promql/provider-internal.h
+        src/database/contexts/rrdcontext-promql.c
+        src/database/contexts/rrdcontext-promql.h
         src/web/api/promql/metadata.c
         src/web/api/promql/metadata-test.c
         src/web/api/promql/provider.c

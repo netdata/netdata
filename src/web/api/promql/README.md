@@ -53,6 +53,11 @@ starting with `netdata_` and the key `__name__`, which use `netdata_chart_label_
 Labels come from the existing contexts system. They are the values selected during the query, rather than
 historical labels for every sample; a fleet query does not promise an atomic metadata snapshot across hosts.
 
+The native contexts reader shares one copy of matching chart and host label descriptors across dimensions in
+a request. Each selected series keeps the values it saw. If a chart is renamed or a label changes during
+selection, newly selected metrics see the updated fields. An alias of an already selected physical metric
+keeps that metric's labels. The catalogue requires no additional persistent memory per Netdata metric.
+
 ## Query parameters
 
 | Parameter | Endpoint | Meaning |

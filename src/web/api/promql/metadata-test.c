@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "provider-internal.h"
+#include "database/contexts/rrdcontext-internal.h"
 #include "database/rrddim-collection.h"
 #include "daemon/config/netdata-conf-directories.h"
 
@@ -256,6 +257,64 @@ typedef struct {
     unsigned checks;
 } CONTEXT_FILTER_PROBE;
 
+static int changed_labels_during_selection(PROMQL_PROVIDER_QUERY *query, PROMQL_READ_FRAME *frame) {
+    RRDSET *chart = rrdset_create(localhost, "promql_fixture", "shared_labels", NULL, "fixture", "fixture_shared_labels",
+        "Labels changing during selection", "units", "fixture", "fixture", 1, 1, RRDSET_TYPE_LINE);
+    if(!chart) return 1;
+    const char *dimensions[] = {"first", "second", "third"};
+    for(size_t i = 0; i < 3; i++) {
+        RRDDIM *dimension = rrddim_add(chart, dimensions[i], NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+        if(!dimension) { rrdset_free(chart); return 1; }
+        rrddim_store_metric(dimension, (REFERENCE_BASE + 1) * USEC_PER_SEC, 5, SN_FLAG_NOT_ANOMALOUS);
+        rrddim_finalize_collection_and_check_retention(dimension);
+    }
+    PROMQL_SELECTION *selection = promql_malloc(frame->account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD, sizeof(*selection));
+    if(!selection) { rrdset_free(chart); return 1; }
+    selection->query = query;
+    RRDLABELS *saved = rrdlabels_create();
+    rrdlabels_copy(saved, localhost->rrdlabels);
+    rrdlabels_add(localhost->rrdlabels, "changing_host", "before", RRDLABEL_SRC_AUTO);
+    rrdlabels_add(chart->rrdlabels, "netdata_changing", "present", RRDLABEL_SRC_AUTO);
+    netdata_promql_matcher_t exact = {.kind = NETDATA_PROMQL_MATCH_EQUAL,
+        .name = promql_bytes("__name__"), .value = promql_bytes("fixture_shared_labels")};
+    netdata_promql_series_open_t rows[3] = {0};
+    netdata_promql_bytes_t error = {0};
+    int errors = !promql_selection_prefilters(selection, (netdata_promql_matchers_t){&exact, 1}, frame->account);
+    size_t count = 0;
+    while(!errors && count < 3) {
+        if(count == 2) {
+            // A removal may leave the chart-label version unchanged.
+            rrdlabels_flush(chart->rrdlabels);
+            rrdlabels_add(localhost->rrdlabels, "changing_host", "after", RRDLABEL_SRC_AUTO);
+        }
+        if(promql_metadata_next(selection, frame, &rows[count], &error) == NETDATA_PROMQL_OK) count++;
+        else errors++;
+    }
+    promql_selection_destroy(selection);
+    rrdlabels_migrate_to_these(localhost->rrdlabels, saved);
+    rrdlabels_destroy(saved);
+    if(count == 3) {
+        PROMQL_PHYSICAL *first = ((PROMQL_SERIES *)rows[0].handle)->physical;
+        PROMQL_PHYSICAL *second = ((PROMQL_SERIES *)rows[1].handle)->physical;
+        PROMQL_PHYSICAL *third = ((PROMQL_SERIES *)rows[2].handle)->physical;
+        errors += first->chart_labels != second->chart_labels || first->host_labels != second->host_labels;
+        errors += first->chart_labels == third->chart_labels || first->host_labels == third->host_labels;
+    }
+    netdata_promql_provider_t provider = promql_provider(query->context);
+    for(size_t i = 0; i < count; i++) {
+        const netdata_promql_label_t *chart_label = find_label(rows[i].labels, "netdata_chart_label_netdata_changing");
+        const netdata_promql_label_t *host_label = find_label(rows[i].labels, "netdata_host_label_changing_host");
+        if(i < 2) errors += !chart_label || promql_label_compare(chart_label->value, promql_bytes("present"));
+        else errors += chart_label != NULL;
+        errors += !host_label || promql_label_compare(host_label->value, promql_bytes(i < 2 ? "before" : "after"));
+        provider.series_close(provider.context, rows[i].handle, frame->account);
+    }
+    errors += query->used != 0 || query->hosts != NULL;
+    rrdset_free(chart);
+    if(errors) fprintf(stderr, "shared metadata changed during selection: %zu rows, %d errors\n", count, errors);
+    return errors;
+}
+
 static void context_filter_scan(CONTEXT_FILTER_PROBE *probe, PROMQL_PROVIDER_QUERY *query,
                                  const netdata_promql_accounting_context_t *account,
                                  netdata_promql_matcher_t *matchers, size_t count, const char *name,
@@ -295,6 +354,9 @@ static void context_filter_accounted(void *context, void *handle __maybe_unused,
     CONTEXT_FILTER_PROBE *probe = context;
     PROMQL_PROVIDER_CONTEXT provider_context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid};
     PROMQL_PROVIDER_QUERY query = {.context = &provider_context, .first = REFERENCE_BASE, .last = REFERENCE_BASE + 10};
+    PROMQL_READ_FRAME frame = {.account = account, .call_control = probe->control};
+    probe->errors += changed_labels_during_selection(&query, &frame);
+    probe->checks++;
     netdata_promql_matcher_t exact = {.kind = NETDATA_PROMQL_MATCH_EQUAL,
         .name = promql_bytes("__name__"), .value = promql_bytes("fixture.filter")};
     netdata_promql_matcher_t alias = exact;
@@ -391,7 +453,7 @@ static int context_filter_fixture(netdata_promql_engine_t *engine) {
     else probe.errors++;
     for(unsigned i = 0; i < 2; i++) if(charts[i]) rrdset_free(charts[i]);
     netdata_promql_engine_observations_t observed = {0};
-    probe.errors += probe.checks != 16 || netdata_promql_engine_observations(engine, &observed) != NETDATA_PROMQL_OK ||
+    probe.errors += probe.checks != 17 || netdata_promql_engine_observations(engine, &observed) != NETDATA_PROMQL_OK ||
         observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current || observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current;
     printf("{\"metadata_ref_case\":\"context-prefilters\",\"errors\":%d,\"checks\":%u,\"rows\":0,\"pointer_checks\":0,"
            "\"remaining_provider\":%"PRIu64",\"remaining_views\":%"PRIu64"}\n", probe.errors, probe.checks,

@@ -29,7 +29,7 @@ uint32_t promql_qualification_series(uint64_t site, const void *handle) {
     if(!digest) return 0;
     unsigned char hash[32];
     bool ok = EVP_DigestInit_ex(digest, EVP_sha256(), NULL) == 1;
-    for(size_t i = 0; ok && i <= p->label_count; i++) {
+    for(size_t i = 0; ok && i < series->label_count; i++) {
         netdata_promql_bytes_t fields[] = {series->labels[i].name, series->labels[i].value};
         for(size_t j = 0; ok && j < 2; j++) {
             uint8_t length[8];
