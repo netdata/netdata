@@ -1733,7 +1733,7 @@
     }
   },
   "extentIoObservation": {
-    "scope": "One generated seven-day fine-tier average with 20 series, first request after restoring the sealed cache. Count successful process reads from tier-0 datafiles during the HTTP request with a one-millisecond log timestamp margin. The key is datafile, offset and returned byte length. OS cache hits and repeated decompression of a shared extent cache entry are not distinguishable here. Traced elapsed time is excluded from timing qualification.",
+    "scope": "One generated seven-day fine-tier average with 20 series on the original series-at-a-time store. Count successful tier-0 datafile reads during the sole HTTP range request with a one-millisecond log timestamp margin. The key is file, offset and returned length. This trace measured process file reads. The later cache-capacity experiment measured storage-layer bytes on the interleaved store.",
     "sourceTree": "fb4c72d31425e508a28551ab5041e0d31b36fba9",
     "readCalls": 117,
     "distinctReads": 117,
@@ -2395,7 +2395,395 @@
         }
       }
     },
-    "normalReaderStorageMethod": "Process read traces on ordinary Release binaries count successful tier-0 datafile reads during the sole HTTP range request, grouped by file, byte offset and length. The operating system may cache these reads. The decompression figures are separate raw native counter observations on the internal-check Release Agents with the same input and oracle. Traced and instrumented elapsed times are excluded from the latency comparison."
+    "normalReaderStorageMethod": "Process read traces on ordinary Release binaries count successful tier-0 datafile reads during the sole HTTP range request, grouped by file, byte offset and length. Both layouts used the stock 32 MiB page-cache budget and 0 MiB additional extent cache. The decompression figures are separate raw native counter observations on the internal-check Release Agents with the same input and oracle. The cache-capacity control measures file calls, Agent storage I/O and array I/O separately. Traced launches are excluded from the paired latency comparison.",
+    "extentCacheCapacityControl": {
+      "cases": {
+        "reference": {
+          "0": {
+            "diagnostic": {
+              "checkedValues": 6740,
+              "engineDeliveries": 31204742,
+              "datafileDescriptorFlags": {
+                "before": {
+                  "open": 20,
+                  "direct": 20
+                },
+                "after": {
+                  "open": 20,
+                  "direct": 20
+                }
+              },
+              "fallbackMessages": 0,
+              "datafileReads": {
+                "calls": 11385,
+                "locations": 657,
+                "bytes": 3404206080,
+                "distinctBytes": 196448256
+              },
+              "storageCounters": {
+                "extentInsertions": 11385,
+                "extentLoads": 21193,
+                "extentEvictions": 11359,
+                "compressedInputBytes": 6186465785,
+                "expandedOutputBytes": 7099513912
+              },
+              "processReadDeltas": {
+                "rchar": 3443647423,
+                "read_bytes": 194134016,
+                "syscr": 144268
+              },
+              "idleProcessReadBytesDelta": 0,
+              "processResidentBytes": {
+                "VmHWM": {
+                  "before": 84205568,
+                  "after": 138440704
+                },
+                "VmRSS": {
+                  "before": 84205568,
+                  "after": 138440704
+                }
+              },
+              "mainCacheBytes": {
+                "current": {
+                  "before": 1421832,
+                  "after": 28024576
+                },
+                "wanted": {
+                  "before": 24517272,
+                  "after": 28598840
+                },
+                "referenced": {
+                  "before": 962560,
+                  "after": 4732080
+                }
+              },
+              "extentCacheBytes": {
+                "current": {
+                  "before": 2072515,
+                  "after": 9769793
+                },
+                "wanted": {
+                  "before": 30144210,
+                  "after": 10066960
+                },
+                "referenced": {
+                  "before": 0,
+                  "after": 0
+                }
+              }
+            },
+            "ordinary": {
+              "clientSeconds": 15.11602056,
+              "engineDeliveries": 31204742,
+              "cpuSomeAvg10BeforeLaunchPct": 1.49,
+              "cpuSomeAvg10AfterLaunchPct": 1.2,
+              "arrayDuringRequest": {
+                "wholeArrayReadBytes": 194641920,
+                "sampleBeforeStartMs": 47.58,
+                "sampleAfterEndMs": 31.81
+              }
+            }
+          },
+          "256": {
+            "diagnostic": {
+              "checkedValues": 6740,
+              "engineDeliveries": 31204742,
+              "datafileDescriptorFlags": {
+                "before": {
+                  "open": 20,
+                  "direct": 20
+                },
+                "after": {
+                  "open": 20,
+                  "direct": 20
+                }
+              },
+              "fallbackMessages": 0,
+              "datafileReads": {
+                "calls": 650,
+                "locations": 650,
+                "bytes": 194355200,
+                "distinctBytes": 194355200
+              },
+              "storageCounters": {
+                "extentInsertions": 650,
+                "extentLoads": 21183,
+                "extentEvictions": 0,
+                "compressedInputBytes": 6183546713,
+                "expandedOutputBytes": 7096164032
+              },
+              "processReadDeltas": {
+                "rchar": 228599953,
+                "read_bytes": 194134016,
+                "syscr": 125269
+              },
+              "idleProcessReadBytesDelta": 0,
+              "processResidentBytes": {
+                "VmHWM": {
+                  "before": 84484096,
+                  "after": 321925120
+                },
+                "VmRSS": {
+                  "before": 84484096,
+                  "after": 321925120
+                }
+              },
+              "mainCacheBytes": {
+                "current": {
+                  "before": 2501024,
+                  "after": 25322856
+                },
+                "wanted": {
+                  "before": 25596464,
+                  "after": 25841496
+                },
+                "referenced": {
+                  "before": 1983024,
+                  "after": 2055216
+                }
+              },
+              "extentCacheBytes": {
+                "current": {
+                  "before": 2072515,
+                  "after": 194516806
+                },
+                "wanted": {
+                  "before": 278501944,
+                  "after": 278515224
+                },
+                "referenced": {
+                  "before": 0,
+                  "after": 0
+                }
+              }
+            },
+            "ordinary": {
+              "clientSeconds": 9.295992959,
+              "engineDeliveries": 31204742,
+              "cpuSomeAvg10BeforeLaunchPct": 1.2,
+              "cpuSomeAvg10AfterLaunchPct": 1.04,
+              "arrayDuringRequest": {
+                "wholeArrayReadBytes": 196149248,
+                "sampleBeforeStartMs": 43.73,
+                "sampleAfterEndMs": 1.79
+              }
+            }
+          }
+        },
+        "forward": {
+          "0": {
+            "diagnostic": {
+              "checkedValues": 6740,
+              "engineDeliveries": 12132020,
+              "datafileDescriptorFlags": {
+                "before": {
+                  "open": 20,
+                  "direct": 20
+                },
+                "after": {
+                  "open": 20,
+                  "direct": 20
+                }
+              },
+              "fallbackMessages": 0,
+              "datafileReads": {
+                "calls": 10728,
+                "locations": 657,
+                "bytes": 3207757824,
+                "distinctBytes": 196448256
+              },
+              "storageCounters": {
+                "extentInsertions": 10728,
+                "extentLoads": 11856,
+                "extentEvictions": 10702,
+                "compressedInputBytes": 3460868943,
+                "expandedOutputBytes": 3971680912
+              },
+              "processReadDeltas": {
+                "rchar": 3237436964,
+                "read_bytes": 194134016,
+                "syscr": 117387
+              },
+              "idleProcessReadBytesDelta": 0,
+              "processResidentBytes": {
+                "VmHWM": {
+                  "before": 84025344,
+                  "after": 133836800
+                },
+                "VmRSS": {
+                  "before": 84025344,
+                  "after": 133836800
+                }
+              },
+              "mainCacheBytes": {
+                "current": {
+                  "before": 2500072,
+                  "after": 25328320
+                },
+                "wanted": {
+                  "before": 25595512,
+                  "after": 25846960
+                },
+                "referenced": {
+                  "before": 1981520,
+                  "after": 2055216
+                }
+              },
+              "extentCacheBytes": {
+                "current": {
+                  "before": 2072515,
+                  "after": 9770515
+                },
+                "wanted": {
+                  "before": 30370050,
+                  "after": 10067104
+                },
+                "referenced": {
+                  "before": 0,
+                  "after": 0
+                }
+              }
+            },
+            "ordinary": {
+              "clientSeconds": 8.878085155,
+              "engineDeliveries": 12132020,
+              "cpuSomeAvg10BeforeLaunchPct": 1.04,
+              "cpuSomeAvg10AfterLaunchPct": 1.52,
+              "arrayDuringRequest": {
+                "wholeArrayReadBytes": 194834432,
+                "sampleBeforeStartMs": 38.47,
+                "sampleAfterEndMs": 9.68
+              }
+            }
+          },
+          "256": {
+            "diagnostic": {
+              "checkedValues": 6740,
+              "engineDeliveries": 12132020,
+              "datafileDescriptorFlags": {
+                "before": {
+                  "open": 20,
+                  "direct": 20
+                },
+                "after": {
+                  "open": 20,
+                  "direct": 20
+                }
+              },
+              "fallbackMessages": 0,
+              "datafileReads": {
+                "calls": 650,
+                "locations": 650,
+                "bytes": 194355200,
+                "distinctBytes": 194355200
+              },
+              "storageCounters": {
+                "extentInsertions": 650,
+                "extentLoads": 11856,
+                "extentEvictions": 0,
+                "compressedInputBytes": 3460868943,
+                "expandedOutputBytes": 3971680912
+              },
+              "processReadDeltas": {
+                "rchar": 211639335,
+                "read_bytes": 194134016,
+                "syscr": 67805
+              },
+              "idleProcessReadBytesDelta": 0,
+              "processResidentBytes": {
+                "VmHWM": {
+                  "before": 84905984,
+                  "after": 320344064
+                },
+                "VmRSS": {
+                  "before": 84905984,
+                  "after": 320344064
+                }
+              },
+              "mainCacheBytes": {
+                "current": {
+                  "before": 2514560,
+                  "after": 25329424
+                },
+                "wanted": {
+                  "before": 25610000,
+                  "after": 25848064
+                },
+                "referenced": {
+                  "before": 1995808,
+                  "after": 2057472
+                }
+              },
+              "extentCacheBytes": {
+                "current": {
+                  "before": 2072515,
+                  "after": 194516806
+                },
+                "wanted": {
+                  "before": 278501944,
+                  "after": 278515224
+                },
+                "referenced": {
+                  "before": 0,
+                  "after": 0
+                }
+              }
+            },
+            "ordinary": {
+              "clientSeconds": 4.473184186,
+              "engineDeliveries": 12132020,
+              "cpuSomeAvg10BeforeLaunchPct": 1.84,
+              "cpuSomeAvg10AfterLaunchPct": 1.49,
+              "arrayDuringRequest": {
+                "wholeArrayReadBytes": 194158592,
+                "sampleBeforeStartMs": 29.49,
+                "sampleAfterEndMs": 45.3
+              }
+            }
+          }
+        }
+      },
+      "scope": "One seven-day avg_over_time request per fresh restore of the sealed interleaved history, 20 selected series and 6,740 independently checked samples. Same ordinary Release executable on each side as the four-pair layout experiment. Each side uses the stock cache and a separate run with 256 MiB extra for the shared compressed-extent cache. No production configuration is changed by this diagnostic.",
+      "inputSha256": "f5fd69e6117cf6d823ace1d91b1b09ae57a094f5429772ae72c0ac401578adf6",
+      "referenceReleaseSha256": "05cb97537882d88fed652b999f58694fd23b24f3682f2174d51f718871e6b037",
+      "forwardReleaseSha256": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd",
+      "ordinaryRunnerSha256": "f2f11d81572f4307106387f348a7da0f2a53a92702ca792a3a8b08dcb25e838c",
+      "diagnosticRunnerSha256": "f6d8cd9db4362c3893747eb7649eb0aa90a91948379807a361a9baa2caf60edc",
+      "rig": {
+        "kernel": "Linux 7.0.0-42-generic x86_64",
+        "filesystem": "Btrfs",
+        "mountCompression": "zstd:3",
+        "blockDevice": "Linux md RAID5 (md127), three NVMe members"
+      },
+      "configuration": {
+        "pageCacheSettingMiB": 32,
+        "extraExtentCacheSettingMiB": [
+          0,
+          256
+        ],
+        "directIoSetting": true,
+        "collector": "1 second",
+        "scope": "The 64-bit stock extent-cache setting is zero additional MiB. DBengine assigns part of the page-cache budget to compressed extents and adjusts its target with cache use. Each diagnostic records the actual target and resident shared bytes before and after the request."
+      },
+      "diagnosticMethod": "One first request per case, extended pulse counters enabled. Inspect the private Agent tier-0 fdinfo flags before and after the request and count explicit buffered-fallback messages. Strace counts successful tier-0 reads between the access-log bounds. Native work counters were flat in the preceding idle interval. PGC observations are from collector ticks before the request and after completion. They are endpoints, including evictable data retained for subsequent queries. Process /proc/PID/io and resident bytes bracket the client request on the same verified Agent. read_bytes is attributed storage I/O and rchar includes all process reads. Seven compressed extents were inserted during readiness.",
+      "ordinaryMethod": "Separate first request per build and cache setting using the regular corpus runner, ordinary Release binaries, normal pulse configuration, restored pages, six CPUs and a 300-second correctness deadline. Client wall times are individual exploratory observations. Sampling the md block counters outside the fixture at 50 ms intervals brackets each request and includes activity of every process using that array. The four-pair speed gate remains on its original protocol.",
+      "selection": {
+        "selectedPages": 11868,
+        "distinctExtents": 657,
+        "selectedPagesPerExtentMean": 18.06392694063927,
+        "extentsWithOneSelectedPage": 0,
+        "extentsWithSeveralSelectedSeries": 657,
+        "selectedPageCountRange": [
+          8,
+          20
+        ],
+        "selectedSeriesCountRange": [
+          3,
+          19
+        ]
+      },
+      "applicability": "Cross-series scheduling can avoid a repeat when several selected series need pages from the same extent. An extent with one selected page needs its first read on a cold cache. With at most one such page per extent, cross-series scheduling saves no datafile read for this forward scan."
+    }
   },
   "localSourceCommits": {
     "444c61dd0c0d3057d891c48cd0c781f3cd4b5d6d": "0af62858ead62fc1713360c4fab8b935ca0fc948",
