@@ -339,6 +339,12 @@
       "matchedSeries": 20,
       "planSha256": "f339707e3b342decf60bb6ad94dbf73c279c11b50427c3b21595132edb843ccd",
       "counterBasisSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "fiveTierProjection": {
+      "basis": "Same 20 series, charts and hosts and same objects live at peak. Two additional 216-byte tier records per series. Projection only.",
+      "projectedIncreaseBytes": 13760,
+      "combinedIncreasePercent": 2.489,
+      "ownedIncreasePercent": 5.344
     }
   },
   "nativeValidation": {
@@ -381,6 +387,7 @@
   "goCorpus": {
     "full": {
       "reference": {
+        "agentSha256": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd",
         "evaluated": 280,
         "broken": 80,
         "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
@@ -399,6 +406,7 @@
         ]
       },
       "candidate": {
+        "agentSha256": "efa284cd3cf5de4cc81b63f5937a2dd94961b1765c8d35da8b4d0d2361073d97",
         "evaluated": 276,
         "broken": 80,
         "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
@@ -426,6 +434,7 @@
     },
     "controlled": {
       "reference": {
+        "agentSha256": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd",
         "evaluated": 278,
         "broken": 82,
         "brokenIdSha256": "0779f6746569f61468b9c606e0737f064669d8f0d10ab0e839c4e2fb38c2587d",
@@ -450,6 +459,7 @@
         ]
       },
       "candidate": {
+        "agentSha256": "efa284cd3cf5de4cc81b63f5937a2dd94961b1765c8d35da8b4d0d2361073d97",
         "evaluated": 276,
         "broken": 81,
         "brokenIdSha256": "cd6c1ad525c4229378016b6492610c90e0a39f9d523aa748a982411ef8f2098e",
@@ -479,6 +489,7 @@
     },
     "controlledProtocol": "Four parallel test slots on six fixed cores. Legacy real-time counter-reset collection can finish one second short of its retention precondition. Initial and controlled runs are included.",
     "finalAccountingBuild": {
+      "agentSha256": "cf1ffb6dde2d94c29f8996a5542668a87e408b5afb4b590199a10df90dc7921d",
       "evaluated": 280,
       "broken": 82,
       "brokenIdSha256": "3b7a238259990b53a3e4de5a5bdcdbdd274507cf248d010d47dff502b51abbfa",
@@ -501,6 +512,7 @@
     },
     "matchedWallClockControls": {
       "reference": {
+        "agentSha256": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd",
         "TestIncrementalRates": "pass",
         "TestIncrementalRates/incremental-ue1": "pass",
         "TestIncrementalRates/incremental-scaled-ue2": "pass",
@@ -521,6 +533,7 @@
         "TestIncrementalRateUE10": "pass"
       },
       "candidate": {
+        "agentSha256": "cf1ffb6dde2d94c29f8996a5542668a87e408b5afb4b590199a10df90dc7921d",
         "TestIncrementalRates": "pass",
         "TestIncrementalRates/incremental-ue1": "pass",
         "TestIncrementalRates/incremental-scaled-ue2": "pass",
@@ -543,12 +556,62 @@
     },
     "matchedDependentVolumeControls": {
       "reference": {
+        "agentSha256": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd",
         "TestSumOverTimeVolume/rate-volume": "pass",
         "TestSumOverTimeVolume/gauge-plain-sum": "pass"
       },
       "candidate": {
+        "agentSha256": "cf1ffb6dde2d94c29f8996a5542668a87e408b5afb4b590199a10df90dc7921d",
         "TestSumOverTimeVolume/rate-volume": "pass",
         "TestSumOverTimeVolume/gauge-plain-sum": "pass"
+      }
+    },
+    "runnerSha256": "f2f11d81572f4307106387f348a7da0f2a53a92702ca792a3a8b08dcb25e838c",
+    "binding": "Historical agent hashes identify the immutable Release files selected in the recorded launch commands. Each retained daemon status file also matches that executable\u2019s version. The verification pair hashed both the executable and the runner before and after its launch.",
+    "verificationPair": {
+      "protocol": "One additional full pair on six fixed cores with four test slots. Candidate then reference. Each started with fresh generated data. All outcomes retained.",
+      "candidate": {
+        "agentSha256": "cf1ffb6dde2d94c29f8996a5542668a87e408b5afb4b590199a10df90dc7921d",
+        "evaluated": 278,
+        "broken": 81,
+        "brokenIdSha256": "cd6c1ad525c4229378016b6492610c90e0a39f9d523aa748a982411ef8f2098e",
+        "additionalBrokenComparedWithInitialReference": [
+          "L1/incremental-rates"
+        ],
+        "clearedFromInitialReference": [],
+        "unevaluatedScopes": [
+          "L1/reset-plausible-32bit-wrap",
+          "L1/subsecond-rate-blending/plausible-32bit-wrap"
+        ],
+        "passedPromQLContracts": [
+          "alias-match",
+          "average",
+          "count",
+          "counter-level",
+          "host-scope",
+          "identity",
+          "rate",
+          "selector"
+        ]
+      },
+      "reference": {
+        "agentSha256": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd",
+        "evaluated": 280,
+        "broken": 80,
+        "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
+        "additionalBrokenComparedWithInitialReference": [],
+        "clearedFromInitialReference": [],
+        "unevaluatedScopes": [],
+        "passedPromQLContracts": [
+          "alias-match",
+          "average",
+          "count",
+          "counter-level",
+          "host-scope",
+          "identity",
+          "rate",
+          "selector"
+        ]
       }
     }
   },
@@ -931,6 +994,14 @@
     "complete": true,
     "calibrationMedianChange": -0.013053434816806153,
     "comparisonMedianChange": -0.03570812311206467
+  },
+  "shortTimingSpread": {
+    "unchangedPairRangePercent": [
+      -8.547,
+      10.418
+    ],
+    "allEightComparisonPairsMedianPercent": 1.107,
+    "scope": "Descriptive across both rounds. Each round was adjudicated against its own preregistered four-pair gate."
   },
   "limits": [
     "Matched single requests on a generated stored catalogue. Process RSS, shared PGC pressure under concurrent ingestion and fleet impact are separate gates.",
