@@ -43,7 +43,9 @@ The initial complete reference run identified 80 failing contracts. The first co
 | Corrected first | 280 / 80 | 278 / 81 |
 | Reference first | 276 / 82 | 280 / 80 |
 
-The reference-first pair closed the corpus comparison gate. Its corrected build evaluated all 280 contracts and matched the initial reference's 80 failed IDs exactly. On an earlier affected reference and on the affected corrected build, the one-second rate and counter-wrap fixtures stored eight and six records respectively. Each needed one more. Their first counter writes were logged about two seconds after stream negotiation. In the passing verification reference and the passing corrected build, the first writes took about one second and the fixtures stored nine and seven records. The Release binaries omit the future-clock diagnostic. These runs leave the relative frequency on the two builds uncertain. [Corpus results, stored records and executable hashes](contexts-metadata-qualification.json)
+In both pairs, a paced fixture failed to settle on the first launch and the second launch reproduced the initial reference's 80 failed IDs. In the reference-first pair, host CPU pressure (`some avg10` in `/proc/pressure/cpu`) was 53.67% at reference startup and 53.74% at corrected-build startup. The reason for the launch-order pattern remains unresolved.
+
+The corrected build's complete 280-contract run closed the corpus comparison gate. On an earlier affected reference and on the affected corrected build, the one-second rate and counter-wrap fixtures stored eight and six records respectively. Each needed one more. Their first counter writes were logged about two seconds after stream negotiation. In the passing verification reference and the passing corrected build, the first writes took about one second and the fixtures stored nine and seven records. The Release binaries omit the future-clock diagnostic. These runs leave the relative frequency on the two builds uncertain. [Corpus results, stored records and executable hashes](contexts-metadata-qualification.json)
 
 ### Storage layout and extent cache
 
