@@ -138,6 +138,18 @@
 - Feat(wmi): chart the host's time synchronization from the Windows Time service ([#25025](https://github.com/netdata/netdata/issues/25025))
 - Ci: test the NetFlow crate and sample native packages on NetFlow-only PRs ([#25024](https://github.com/netdata/netdata/issues/25024))
 - Regenerate integrations docs ([#25023](https://github.com/netdata/netdata/issues/25023))
+- Feat(wmi): chart the host's Remote Desktop sessions ([#25027](https://github.com/netdata/netdata/issues/25027))
+- Fix(go.d/azure_monitor): recover supported metrics from rejected batches ([#25028](https://github.com/netdata/netdata/issues/25028))
+- Regenerate integrations docs ([#25031](https://github.com/netdata/netdata/issues/25031))
+- Feat(go.d/azure_monitor): add a Virtual WAN site-to-site VPN gateway profile ([#25032](https://github.com/netdata/netdata/issues/25032))
+- Feat(wmi): authenticate DCOM sessions with Kerberos ([#25034](https://github.com/netdata/netdata/issues/25034))
+- Ci: fix C/C++ input matching for CodeQL on pull requests ([#25035](https://github.com/netdata/netdata/issues/25035))
+- Build(deps): bump k8s.io/client-go from 0.37.2 to 0.37.3 in /src/go ([#25039](https://github.com/netdata/netdata/issues/25039))
+- Build(deps): bump github.com/redis/go-redis/v9 from 9.23.0 to 9.24.0 in /src/go ([#25041](https://github.com/netdata/netdata/issues/25041))
+- Build(deps): bump github.com/aws/smithy-go from 1.28.9 to 1.28.10 in /src/go ([#25040](https://github.com/netdata/netdata/issues/25040))
+- Feat(go.d/ping): chart the round-trip time distribution as a heatmap ([#25037](https://github.com/netdata/netdata/issues/25037))
+- Feat(wmi): identify a host's node by its SMBIOS system UUID ([#25038](https://github.com/netdata/netdata/issues/25038))
+- Regenerate integrations docs ([#25036](https://github.com/netdata/netdata/issues/25036))
 
 ## [2.13.0] - 2026-11-19
 
