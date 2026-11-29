@@ -32,6 +32,8 @@ The same Release binaries queried the same sealed history on two storage setups.
 | ext4 LVM, reference | 11,385 → 650 | 3.40 GB → 194.36 MB | 6.19 → 6.18 GB | 16.15 → 9.54 s |
 | ext4 LVM, forward | 10,728 → 650 | 3.21 GB → 194.37 MB | 3.46 → 3.46 GB | 9.65 → 4.61 s |
 
+Each timing above comes from one request with a 300-second deadline. On Btrfs, four alternating build pairs on the same interleaved history with the stock cache and a 25-second deadline measured a median speedup of 1.374×. A 2× claim at +256 MiB would require a paired comparison at that setting.
+
 Device counters covered the whole device during separate ordinary HTTP requests. The Btrfs array recorded 194–196 MB in each run. For the ext4 forward reader the logical volume and its backing NVMe both recorded 3.22 GB with the stock setting and 202.24 MB with the larger cache. For the ext4 reference the corresponding totals were 3.41 GB and 740.58 MB. These totals include other users of the device. [Linux block device counters](https://docs.kernel.org/admin-guide/iostats.html)
 
 Both builds had loaded seven extents during readiness. After the forward query completed, the shared extent cache held 9.77 MB at the stock setting and 194.52 MB at the larger setting on both setups, an additional 184.75 MB. The cache reported zero bytes referenced at both endpoints. The reader processed the same 3.46 GB of compressed input at either setting. Each of the 657 extents contained pages from several selected series, averaging 18.1 selected pages per extent. A forward scan needing just one page in each extent has no cross-series reread to eliminate. The four-pair speed target uses the stock settings. [Detailed counters and memory observations](forward-range-qualification.json)
