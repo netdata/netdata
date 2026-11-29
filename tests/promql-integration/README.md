@@ -36,7 +36,14 @@ The exact selector admitted one chart, visited its 64 dimensions and matched one
 
 For the ordinary short selector, the catalogue and corrected-accounting builds each met the +5% p95 limit. Their four-pair medians were +3.8% and −3.6%, with 1,000 checked requests per launch and zero timeouts. Individual unchanged-build pairs ranged from −8.5% to +10.4%. The eight comparison pairs had a descriptive median of +1.1%. The rounds bracket zero and this protocol cannot resolve a speed change of a few percent.
 
-The initial complete run of the corrected Release binary evaluated all 280 contracts and passed all eight PromQL contracts. It reported 82 failures, including the 80 seen on the initial complete reference run. The two additional failures involved wall-clock incremental collection and a native volume query that consumes those samples. Both passed on the same corrected and reference executables in isolation. In an additional full pair, the reference evaluated 280 contracts and reproduced the same 80 failed IDs. The corrected binary evaluated 278, reported 81 failures including incremental rates, and missed two reset-related scopes when collection failed to settle. All eight PromQL contracts passed on both builds. The corrected binary has yet to reproduce the complete reference failure list. The receipt identifies each full and isolated run by executable hash. [Corpus results and binary identities](contexts-metadata-qualification.json)
+The initial complete reference run identified 80 failing contracts. The first complete run of the corrected Release binary reported those 80 plus two failures involving paced incremental collection and its native volume query. Both passed on the same executables in isolation. Two further full pairs used the same runner and Release binaries, with four test slots on six cores. All eight PromQL contracts passed in every full run.
+
+| Launch order | Reference evaluated / failed | Corrected evaluated / failed |
+|---|---:|---:|
+| Corrected first | 280 / 80 | 278 / 81 |
+| Reference first | 276 / 82 | 280 / 80 |
+
+The reference-first pair closed the corpus comparison gate. Its corrected build evaluated all 280 contracts and matched the initial reference's 80 failed IDs exactly. On an earlier affected reference and on the affected corrected build, the one-second rate and counter-wrap fixtures stored eight and six records respectively. Each needed one more. Their first counter writes were logged about two seconds after stream negotiation. In the passing verification reference and the passing corrected build, the first writes took about one second and the fixtures stored nine and seven records. The Release binaries omit the future-clock diagnostic. These runs leave the relative frequency on the two builds uncertain. [Corpus results, stored records and executable hashes](contexts-metadata-qualification.json)
 
 ### Storage layout and extent cache
 

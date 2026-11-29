@@ -613,6 +613,152 @@
           "selector"
         ]
       }
+    },
+    "referenceFirstPair": {
+      "protocol": "One ordered full pair on the same six cores with four test slots. Reference then corrected candidate, both on fresh generated data. No concurrent builds, tests or benchmarks from this work. Both agents and the runner were hashed before and after each launch.",
+      "hostCpuPressureSomeAvg10PercentStartEnd": {
+        "reference": [
+          53.67,
+          53.74
+        ],
+        "candidate": [
+          53.74,
+          48.58
+        ]
+      },
+      "reference": {
+        "agentSha256": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd",
+        "evaluated": 276,
+        "broken": 82,
+        "brokenIdSha256": "0779f6746569f61468b9c606e0737f064669d8f0d10ab0e839c4e2fb38c2587d",
+        "additionalBrokenComparedWithInitialReference": [
+          "L1/incremental-rates",
+          "L1/reset-after-gap"
+        ],
+        "clearedFromInitialReference": [],
+        "unevaluatedScopes": [
+          "L1/reset-implausible-backward-step",
+          "L1/reset-percentage-row",
+          "L1/reset-plausible-32bit-wrap",
+          "L1/subsecond-rate-blending/implausible-backward-step",
+          "L1/subsecond-rate-blending/pcent-over-diff-reset",
+          "L1/subsecond-rate-blending/plausible-32bit-wrap"
+        ],
+        "passedPromQLContracts": [
+          "alias-match",
+          "average",
+          "count",
+          "counter-level",
+          "host-scope",
+          "identity",
+          "rate",
+          "selector"
+        ]
+      },
+      "candidate": {
+        "agentSha256": "cf1ffb6dde2d94c29f8996a5542668a87e408b5afb4b590199a10df90dc7921d",
+        "evaluated": 280,
+        "broken": 80,
+        "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
+        "additionalBrokenComparedWithInitialReference": [],
+        "clearedFromInitialReference": [],
+        "unevaluatedScopes": [],
+        "passedPromQLContracts": [
+          "alias-match",
+          "average",
+          "count",
+          "counter-level",
+          "host-scope",
+          "identity",
+          "rate",
+          "selector"
+        ]
+      },
+      "completeCandidateMatchesInitialReferenceFailureList": true
+    },
+    "pacedFixtureStorage": {
+      "fixturesInColumnOrder": [
+        "incremental-ue1",
+        "plausible-32bit-wrap"
+      ],
+      "requiredRetentionSpanSeconds": [
+        8,
+        6
+      ],
+      "method": "Tier-zero counter page descriptors from each stopped daemon, matched to the fixture dimensions through its retained metadata catalogue. Each recorded span is contiguous. Times are milliseconds from the negotiated stream link to the first tier-zero counter storage diagnostic for that node. Null means the rate-limited diagnostic was absent.",
+      "launches": {
+        "controlled.reference": {
+          "subtestResults": [
+            "fail",
+            "fail"
+          ],
+          "storedOneSecondRecords": [
+            8,
+            6
+          ],
+          "firstCounterStoreLogMsAfterStreamLink": [
+            2005,
+            2005
+          ]
+        },
+        "verificationPair.candidate": {
+          "subtestResults": [
+            "fail",
+            "fail"
+          ],
+          "storedOneSecondRecords": [
+            8,
+            6
+          ],
+          "firstCounterStoreLogMsAfterStreamLink": [
+            2000,
+            2001
+          ]
+        },
+        "verificationPair.reference": {
+          "subtestResults": [
+            "pass",
+            "pass"
+          ],
+          "storedOneSecondRecords": [
+            9,
+            7
+          ],
+          "firstCounterStoreLogMsAfterStreamLink": [
+            1000,
+            1000
+          ]
+        },
+        "referenceFirstPair.reference": {
+          "subtestResults": [
+            "fail",
+            "fail"
+          ],
+          "storedOneSecondRecords": [
+            8,
+            6
+          ],
+          "firstCounterStoreLogMsAfterStreamLink": [
+            null,
+            2002
+          ]
+        },
+        "referenceFirstPair.candidate": {
+          "subtestResults": [
+            "pass",
+            "pass"
+          ],
+          "storedOneSecondRecords": [
+            9,
+            7
+          ],
+          "firstCounterStoreLogMsAfterStreamLink": [
+            1001,
+            1002
+          ]
+        }
+      },
+      "clockDiagnostic": "The retained logs contained zero COLLECTION TIME IN FUTURE messages. Both ordinary Release executables omit this internal-checks diagnostic. The streaming receiver trusts the positive interval on a synchronized chart. The first-interval clock sync follows a separate path. These runs show when the first store was delayed and how many records landed. They do not establish that the future-clock clamp ran."
     }
   },
   "cheapStoredSelector": {
