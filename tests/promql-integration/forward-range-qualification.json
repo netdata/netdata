@@ -1,0 +1,2408 @@
+{
+  "scope": "Native range evaluation on generated Netdata storage. A1 covers a direct exact-name selector, rate and avg_over_time.",
+  "referenceTree": "444c61dd0c0d3057d891c48cd0c781f3cd4b5d6d",
+  "candidateSourceTree": "fb4c72d31425e508a28551ab5041e0d31b36fba9",
+  "sealedHistorySha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+  "normalRelease": {
+    "referenceSha256": "05cb97537882d88fed652b999f58694fd23b24f3682f2174d51f718871e6b037",
+    "candidateSha256": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd"
+  },
+  "observedRelease": {
+    "referenceSha256": "3625293e5d8f9741db0f2e78e9120f786f1195fdde299c5ab7f10af1392ecc79",
+    "candidateSha256": "1370b3a20456442b712d0fe05f2c602a24864247058edde1829043c8fd0c25f7"
+  },
+  "goBenchmarkSha256": "1117bb74eba62e9db692f97d17d0d1a470f4b76fcb3264266b427b6df7be854e",
+  "correctness": {
+    "generatedContracts": 8,
+    "nativeStoragePhases": 10,
+    "httpChecksPerCodec": {
+      "array": 123,
+      "gorilla": 123
+    },
+    "strictUpstreamComparisons": 21442,
+    "upstreamNumericOracleSha256": "28f31b32475f05ca6ff47e9dc79a65df4811155fec8d80c4eab8e266d76e7f62",
+    "releaseRustTests": {
+      "passed": 1118,
+      "ignored": 2,
+      "profiles": [
+        "release",
+        "release-min"
+      ]
+    },
+    "standaloneCEmbedding": {
+      "layouts": 58,
+      "callbacks": 17,
+      "sharedConstants": 33,
+      "profiles": [
+        "release",
+        "release-min"
+      ]
+    },
+    "smallStackDebug": "The same 128 KiB nested binary test aborts in unoptimized unit-test builds of the reference and candidate.",
+    "nativeDifferential": "Equivalent direct and one-second-shifted generic queries compare result order, labels, values, evaluation times, infos, warnings and totalQueryableSamples across gaps, a reset and disjoint windows on stored data. The pinned upstream cohort exercises the generic engine.",
+    "borrowedPageMiri": {
+      "toolchain": "nightly-2026-09-21",
+      "profile": "debug",
+      "testsPassed": [
+        "nested_foreign_views_preserve_bits_and_union_the_actual_exposed_regions",
+        "foreign_page_borrows_end_before_mutation_end_failure_and_unwind_close",
+        "foreign_page_shapes_precede_cancellation_and_unread_tail_timestamps_stay_in_the_walker"
+      ]
+    },
+    "noisyGaugeRate": {
+      "windowSeconds": 300,
+      "chronologicalResetEvents": 158,
+      "bytesPerEventBeforeVectorCapacity": 16,
+      "comparedWithGenericEvaluator": true
+    },
+    "storedGeneratedCorpus": {
+      "flags": [
+        "-test.run=^TestPromQLGeneratedCorpus$",
+        "-promql.require-forward",
+        "-promql.tier-audit"
+      ],
+      "extendedTestTree": "143bf546787963b539ebdefef30e9a60de06f16b",
+      "runnerSha256": "64c2031b0a2eddfba551ba9ae47ec1afafb6d9fafe80d5e5eae86f0fad707046",
+      "sameInputUnion": {
+        "stepSeconds": [
+          60,
+          30
+        ],
+        "durationSeconds": 600,
+        "physicalSeries": 2,
+        "deliveredPositionsAtEachStep": {
+          "selector": 1800,
+          "rate": 1802,
+          "average": 1802
+        }
+      }
+    },
+    "fullGoCorpus": {
+      "reference": {
+        "sourceTree": "444c61dd0c0d3057d891c48cd0c781f3cd4b5d6d",
+        "evaluated": 280,
+        "broken": 80,
+        "promQLPassed": 8,
+        "brokenIdsSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8"
+      },
+      "beforeFinalAdapter": {
+        "sourceTree": "fbe62b56ffad402e6306ec45452bcc099505ffd4",
+        "evaluated": 280,
+        "broken": 80,
+        "promQLPassed": 8,
+        "brokenIdsSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8"
+      },
+      "finalCandidate": {
+        "sourceTree": "fb4c72d31425e508a28551ab5041e0d31b36fba9",
+        "evaluated": 280,
+        "broken": 80,
+        "promQLPassed": 8,
+        "brokenIdsSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8"
+      }
+    }
+  },
+  "rawStateScaling": {
+    "protocol": "One page-sized transient batch per active stream. Post-warm-up work probes at a 30-second step verify the exact outputs, union of input positions, stream count and window counts. Peak pinned bytes count actual distinct page references. Owned and combined bytes include the output and the selected-series roster.",
+    "cases": [
+      {
+        "operator": "selector",
+        "series": 1,
+        "historySeconds": 900,
+        "forwardStreams": 1,
+        "positions": 1200,
+        "pinnedBytes": 4296,
+        "distinctPages": 1,
+        "ownedBytes": 81424,
+        "combinedBytes": 85720,
+        "openWindows": 0,
+        "resetEvents": 0
+      },
+      {
+        "operator": "selector",
+        "series": 1,
+        "historySeconds": 1800,
+        "forwardStreams": 1,
+        "positions": 2100,
+        "pinnedBytes": 4296,
+        "distinctPages": 1,
+        "ownedBytes": 81424,
+        "combinedBytes": 85720,
+        "openWindows": 0,
+        "resetEvents": 0
+      },
+      {
+        "operator": "selector",
+        "series": 1,
+        "historySeconds": 3600,
+        "forwardStreams": 1,
+        "positions": 3900,
+        "pinnedBytes": 4296,
+        "distinctPages": 1,
+        "ownedBytes": 81424,
+        "combinedBytes": 85720,
+        "openWindows": 0,
+        "resetEvents": 0
+      },
+      {
+        "operator": "selector",
+        "series": 2,
+        "historySeconds": 900,
+        "forwardStreams": 2,
+        "positions": 2400,
+        "pinnedBytes": 4296,
+        "distinctPages": 1,
+        "ownedBytes": 86146,
+        "combinedBytes": 90442,
+        "openWindows": 0,
+        "resetEvents": 0
+      },
+      {
+        "operator": "selector",
+        "series": 4,
+        "historySeconds": 900,
+        "forwardStreams": 4,
+        "positions": 4800,
+        "pinnedBytes": 4296,
+        "distinctPages": 1,
+        "ownedBytes": 96350,
+        "combinedBytes": 100646,
+        "openWindows": 0,
+        "resetEvents": 0
+      },
+      {
+        "operator": "rate",
+        "series": 1,
+        "historySeconds": 900,
+        "forwardStreams": 1,
+        "positions": 931,
+        "pinnedBytes": 4296,
+        "distinctPages": 1,
+        "ownedBytes": 81754,
+        "combinedBytes": 86050,
+        "openWindows": 2,
+        "resetEvents": 0
+      },
+      {
+        "operator": "rate",
+        "series": 1,
+        "historySeconds": 1800,
+        "forwardStreams": 1,
+        "positions": 1831,
+        "pinnedBytes": 4296,
+        "distinctPages": 1,
+        "ownedBytes": 81754,
+        "combinedBytes": 86050,
+        "openWindows": 2,
+        "resetEvents": 0
+      },
+      {
+        "operator": "rate",
+        "series": 1,
+        "historySeconds": 3600,
+        "forwardStreams": 1,
+        "positions": 3631,
+        "pinnedBytes": 4296,
+        "distinctPages": 1,
+        "ownedBytes": 81754,
+        "combinedBytes": 86050,
+        "openWindows": 2,
+        "resetEvents": 0
+      },
+      {
+        "operator": "rate",
+        "series": 2,
+        "historySeconds": 900,
+        "forwardStreams": 2,
+        "positions": 1862,
+        "pinnedBytes": 4296,
+        "distinctPages": 1,
+        "ownedBytes": 86480,
+        "combinedBytes": 90776,
+        "openWindows": 2,
+        "resetEvents": 0
+      },
+      {
+        "operator": "rate",
+        "series": 4,
+        "historySeconds": 900,
+        "forwardStreams": 4,
+        "positions": 3724,
+        "pinnedBytes": 4296,
+        "distinctPages": 1,
+        "ownedBytes": 96692,
+        "combinedBytes": 100988,
+        "openWindows": 2,
+        "resetEvents": 0
+      },
+      {
+        "operator": "average",
+        "series": 1,
+        "historySeconds": 900,
+        "forwardStreams": 1,
+        "positions": 931,
+        "pinnedBytes": 4296,
+        "distinctPages": 1,
+        "ownedBytes": 81752,
+        "combinedBytes": 86048,
+        "openWindows": 2,
+        "resetEvents": 0
+      },
+      {
+        "operator": "average",
+        "series": 1,
+        "historySeconds": 1800,
+        "forwardStreams": 1,
+        "positions": 1831,
+        "pinnedBytes": 4296,
+        "distinctPages": 1,
+        "ownedBytes": 81752,
+        "combinedBytes": 86048,
+        "openWindows": 2,
+        "resetEvents": 0
+      },
+      {
+        "operator": "average",
+        "series": 1,
+        "historySeconds": 3600,
+        "forwardStreams": 1,
+        "positions": 3631,
+        "pinnedBytes": 4296,
+        "distinctPages": 1,
+        "ownedBytes": 81752,
+        "combinedBytes": 86048,
+        "openWindows": 2,
+        "resetEvents": 0
+      },
+      {
+        "operator": "average",
+        "series": 2,
+        "historySeconds": 900,
+        "forwardStreams": 2,
+        "positions": 1862,
+        "pinnedBytes": 4296,
+        "distinctPages": 1,
+        "ownedBytes": 86474,
+        "combinedBytes": 90770,
+        "openWindows": 2,
+        "resetEvents": 0
+      },
+      {
+        "operator": "average",
+        "series": 4,
+        "historySeconds": 900,
+        "forwardStreams": 4,
+        "positions": 3724,
+        "pinnedBytes": 4296,
+        "distinctPages": 1,
+        "ownedBytes": 96678,
+        "combinedBytes": 100974,
+        "openWindows": 2,
+        "resetEvents": 0
+      }
+    ]
+  },
+  "storedHistoryWork": {
+    "protocol": "Twenty stored physical series. Four grids use 30, 60, 300 and 1800 second steps. All expected values, labels, timestamps, path counters and stream ordering are checked. The benchmark exercises each case in sequence for work counts.",
+    "cases": [
+      {
+        "operator": "selector",
+        "series": 20,
+        "historySeconds": 900,
+        "physicalStreams": 20,
+        "engineDeliveries": 24000,
+        "cursorPages": 43,
+        "mainCacheReferences": 43,
+        "codecPrefixPoints": 10673,
+        "counterPrefixPoints": 0,
+        "pinnedReplayPoints": 0,
+        "foldUpdates": 0,
+        "openWindows": 0,
+        "resetEvents": 0
+      },
+      {
+        "operator": "rate",
+        "series": 20,
+        "historySeconds": 900,
+        "physicalStreams": 20,
+        "engineDeliveries": 18620,
+        "cursorPages": 40,
+        "mainCacheReferences": 40,
+        "codecPrefixPoints": 10560,
+        "counterPrefixPoints": 10560,
+        "pinnedReplayPoints": 0,
+        "foldUpdates": 0,
+        "openWindows": 2,
+        "resetEvents": 0
+      },
+      {
+        "operator": "average",
+        "series": 20,
+        "historySeconds": 900,
+        "physicalStreams": 20,
+        "engineDeliveries": 18620,
+        "cursorPages": 37,
+        "mainCacheReferences": 37,
+        "codecPrefixPoints": 9909,
+        "counterPrefixPoints": 0,
+        "pinnedReplayPoints": 0,
+        "foldUpdates": 19220,
+        "openWindows": 2,
+        "resetEvents": 0
+      },
+      {
+        "operator": "selector",
+        "series": 20,
+        "historySeconds": 21600,
+        "physicalStreams": 20,
+        "engineDeliveries": 438000,
+        "cursorPages": 447,
+        "mainCacheReferences": 447,
+        "codecPrefixPoints": 10369,
+        "counterPrefixPoints": 0,
+        "pinnedReplayPoints": 0,
+        "foldUpdates": 0,
+        "openWindows": 0,
+        "resetEvents": 0
+      },
+      {
+        "operator": "rate",
+        "series": 20,
+        "historySeconds": 21600,
+        "physicalStreams": 20,
+        "engineDeliveries": 433220,
+        "cursorPages": 446,
+        "mainCacheReferences": 446,
+        "codecPrefixPoints": 10892,
+        "counterPrefixPoints": 10892,
+        "pinnedReplayPoints": 0,
+        "foldUpdates": 0,
+        "openWindows": 2,
+        "resetEvents": 0
+      },
+      {
+        "operator": "average",
+        "series": 20,
+        "historySeconds": 21600,
+        "physicalStreams": 20,
+        "engineDeliveries": 433220,
+        "cursorPages": 442,
+        "mainCacheReferences": 442,
+        "codecPrefixPoints": 10029,
+        "counterPrefixPoints": 0,
+        "pinnedReplayPoints": 0,
+        "foldUpdates": 440420,
+        "openWindows": 2,
+        "resetEvents": 0
+      },
+      {
+        "operator": "selector",
+        "series": 20,
+        "historySeconds": 86400,
+        "physicalStreams": 20,
+        "engineDeliveries": 1734000,
+        "cursorPages": 1711,
+        "mainCacheReferences": 1711,
+        "codecPrefixPoints": 8705,
+        "counterPrefixPoints": 0,
+        "pinnedReplayPoints": 0,
+        "foldUpdates": 0,
+        "openWindows": 0,
+        "resetEvents": 0
+      },
+      {
+        "operator": "rate",
+        "series": 20,
+        "historySeconds": 86400,
+        "physicalStreams": 20,
+        "engineDeliveries": 1734020,
+        "cursorPages": 1718,
+        "mainCacheReferences": 1718,
+        "codecPrefixPoints": 10076,
+        "counterPrefixPoints": 10076,
+        "pinnedReplayPoints": 0,
+        "foldUpdates": 0,
+        "openWindows": 2,
+        "resetEvents": 0
+      },
+      {
+        "operator": "average",
+        "series": 20,
+        "historySeconds": 86400,
+        "physicalStreams": 20,
+        "engineDeliveries": 1734020,
+        "cursorPages": 1711,
+        "mainCacheReferences": 1711,
+        "codecPrefixPoints": 8685,
+        "counterPrefixPoints": 0,
+        "pinnedReplayPoints": 0,
+        "foldUpdates": 1739780,
+        "openWindows": 2,
+        "resetEvents": 0
+      },
+      {
+        "operator": "selector",
+        "series": 20,
+        "historySeconds": 604800,
+        "physicalStreams": 20,
+        "engineDeliveries": 2022000,
+        "cursorPages": 8705,
+        "mainCacheReferences": 6902,
+        "codecPrefixPoints": 3447889,
+        "counterPrefixPoints": 0,
+        "pinnedReplayPoints": 0,
+        "foldUpdates": 0,
+        "openWindows": 0,
+        "resetEvents": 0
+      },
+      {
+        "operator": "rate",
+        "series": 20,
+        "historySeconds": 604800,
+        "physicalStreams": 20,
+        "engineDeliveries": 12132020,
+        "cursorPages": 11892,
+        "mainCacheReferences": 0,
+        "codecPrefixPoints": 9904,
+        "counterPrefixPoints": 9904,
+        "pinnedReplayPoints": 0,
+        "foldUpdates": 0,
+        "openWindows": 2,
+        "resetEvents": 0
+      },
+      {
+        "operator": "average",
+        "series": 20,
+        "historySeconds": 604800,
+        "physicalStreams": 20,
+        "engineDeliveries": 12132020,
+        "cursorPages": 11867,
+        "mainCacheReferences": 0,
+        "codecPrefixPoints": 10429,
+        "counterPrefixPoints": 0,
+        "pinnedReplayPoints": 0,
+        "foldUpdates": 12138740,
+        "openWindows": 2,
+        "resetEvents": 0
+      }
+    ]
+  },
+  "sevenDayFootprint": {
+    "protocol": "Each case is the first request after a separate fresh restore. Two alternating pairs use the 300-second oracle deadline. All peaks occurred during evaluation. All plan and counter-basis digests matched across builds.",
+    "cases": {
+      "selector": {
+        "reference": {
+          "ownedPeak": [
+            791161,
+            791158
+          ],
+          "combinedPeak": [
+            791161,
+            791158
+          ],
+          "maximumDistinctPages": [
+            2,
+            2
+          ],
+          "ownedPeakPhase": "evaluation",
+          "combinedPeakPhase": "evaluation"
+        },
+        "candidate": {
+          "ownedPeak": [
+            756542,
+            756471
+          ],
+          "combinedPeak": [
+            756542,
+            756471
+          ],
+          "maximumDistinctPages": [
+            2,
+            2
+          ],
+          "ownedPeakPhase": "evaluation",
+          "combinedPeakPhase": "evaluation"
+        },
+        "combinedChangePct": -4.380027036267653
+      },
+      "rate": {
+        "reference": {
+          "ownedPeak": [
+            811879,
+            811879
+          ],
+          "combinedPeak": [
+            811879,
+            811879
+          ],
+          "maximumDistinctPages": [
+            2,
+            2
+          ],
+          "ownedPeakPhase": "evaluation",
+          "combinedPeakPhase": "evaluation"
+        },
+        "candidate": {
+          "ownedPeak": [
+            757029,
+            757029
+          ],
+          "combinedPeak": [
+            757029,
+            757029
+          ],
+          "maximumDistinctPages": [
+            2,
+            2
+          ],
+          "ownedPeakPhase": "evaluation",
+          "combinedPeakPhase": "evaluation"
+        },
+        "combinedChangePct": -6.755932842209244
+      },
+      "average": {
+        "reference": {
+          "ownedPeak": [
+            799380,
+            799380
+          ],
+          "combinedPeak": [
+            799380,
+            799380
+          ],
+          "maximumDistinctPages": [
+            2,
+            2
+          ],
+          "ownedPeakPhase": "evaluation",
+          "combinedPeakPhase": "evaluation"
+        },
+        "candidate": {
+          "ownedPeak": [
+            756815,
+            756812
+          ],
+          "combinedPeak": [
+            756815,
+            756812
+          ],
+          "maximumDistinctPages": [
+            2,
+            2
+          ],
+          "ownedPeakPhase": "evaluation",
+          "combinedPeakPhase": "evaluation"
+        },
+        "combinedChangePct": -5.324939327979184
+      }
+    }
+  },
+  "tierCensus": {
+    "scope": "Six generated day and week requests selected the physical metrics for this census. The 360 tier and span combinations had full page coverage. Page count is unique by physical metric and page start within each format and cadence. Format alone does not certify a query for approximate tier use.",
+    "uniquePages": [
+      {
+        "tier": 0,
+        "cadenceSeconds": 1,
+        "ordinaryGorilla": 11867,
+        "counterGorilla": 11892
+      },
+      {
+        "tier": 1,
+        "cadenceSeconds": 60,
+        "ordinaryRollup": 3079,
+        "counterRollup": 5518
+      },
+      {
+        "tier": 2,
+        "cadenceSeconds": 3600,
+        "ordinaryRollup": 308,
+        "counterRollup": 476
+      }
+    ]
+  },
+  "goWorkAndTierAuditRunnerSha256": "0b124a11d4561263fceca1a1f5ea1b7bb32c90ab8787e5cc7f64baec057c2dd9",
+  "resourceCriteria": {
+    "rawState": "One active series at a time with one transient page-sized sample batch. Every required logical sample position reaches the engine once. Codec prefix decodes and chronological folds are counted separately.",
+    "memory": "Both simultaneous per-request peaks must remain within 5% of the fine-tier reference for these leaves. The 25% reduction applies to a separate 2,048-series catalogue case at Gate A after the contexts work.",
+    "latency": "Seven-day rate and average each need a median paired speedup of at least 2. The plain selector must improve. Each candidate block must complete within ten seconds. Cheap stored selector p95 may rise by at most 5% on the four paired changes."
+  },
+  "latency": {
+    "protocol": "Each timed cell runs first after a separate restore of the same sealed catalogue and stored pages, with 20 physical series. A normal Release Agent and client share six pinned physical cores on one NUMA node at nice 14. OS page cache is uncontrolled. Linux CPU some avg10 at admission is at most 5%. Record pressure at both ends, preserving increases. One same-binary pair per seven-day shape precedes four reference/candidate pairs per shape in AB, BA, AB, BA order. Each arm of the four short-selector calibration pairs and four benchmark pairs runs 1,000 timed requests. All HTTP rows are checked independently against generated values. A censored reference yields an unknown ratio and the median requires four complete pairs.",
+    "firstExperiment": {
+      "sourceTree": "f02f58109ed7a6b70af8c38080abb549c168aba4",
+      "benchmarkRunnerSha256": "f745b5ac26c62b64cd7320eab0d0dd5737a080f3b330cf3c320b4990620f77e3",
+      "binarySha256": "73c724ffb2fb7720963d35fbda287742eb0b238da7493b84bb82f6ac93f18fb1",
+      "initialCalibration": [
+        {
+          "operator": "selector",
+          "side": "A",
+          "seconds": 5.13487425,
+          "engineDeliveries": 10926784,
+          "pageEncounters": 17418,
+          "timeouts": 0,
+          "cpuPressureBeforePct": 1.14,
+          "cpuPressureAfterPct": 0.9
+        },
+        {
+          "operator": "selector",
+          "side": "B",
+          "seconds": 5.077698063,
+          "engineDeliveries": 10926784,
+          "pageEncounters": 17418,
+          "timeouts": 0,
+          "cpuPressureBeforePct": 0.9,
+          "cpuPressureAfterPct": 0.98
+        },
+        {
+          "operator": "rate",
+          "side": "A",
+          "seconds": 9.115749512,
+          "engineDeliveries": 31172372,
+          "pageEncounters": 37242,
+          "timeouts": 0,
+          "cpuPressureBeforePct": 0.98,
+          "cpuPressureAfterPct": 1.23
+        },
+        {
+          "operator": "rate",
+          "side": "B",
+          "seconds": 9.098635104,
+          "engineDeliveries": 31172372,
+          "pageEncounters": 37242,
+          "timeouts": 0,
+          "cpuPressureBeforePct": 1.23,
+          "cpuPressureAfterPct": 1.05
+        },
+        {
+          "operator": "average",
+          "side": "A",
+          "seconds": 8.022432784,
+          "engineDeliveries": 31180366,
+          "pageEncounters": 37188,
+          "timeouts": 0,
+          "cpuPressureBeforePct": 1.05,
+          "cpuPressureAfterPct": 1.3
+        },
+        {
+          "operator": "average",
+          "side": "B",
+          "seconds": 8.178511818,
+          "engineDeliveries": 31180366,
+          "pageEncounters": 37188,
+          "timeouts": 0,
+          "cpuPressureBeforePct": 1.3,
+          "cpuPressureAfterPct": 1.35
+        }
+      ],
+      "sevenDay": {
+        "selector": {
+          "blocks": [
+            {
+              "reference": {
+                "seconds": 5.773360377,
+                "engineDeliveries": 10926784,
+                "pageEncounters": 17418,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.35,
+                "cpuPressureAfterPct": 1.33
+              },
+              "candidate": {
+                "seconds": 1.986613428,
+                "engineDeliveries": 2022000,
+                "pageEncounters": 8705,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.33,
+                "cpuPressureAfterPct": 1.8
+              },
+              "speedup": 2.906131759520152
+            },
+            {
+              "reference": {
+                "seconds": 5.610099246,
+                "engineDeliveries": 10926784,
+                "pageEncounters": 17418,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.2,
+                "cpuPressureAfterPct": 2.12
+              },
+              "candidate": {
+                "seconds": 2.291879358,
+                "engineDeliveries": 2022000,
+                "pageEncounters": 8705,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.8,
+                "cpuPressureAfterPct": 1.2
+              },
+              "speedup": 2.447816123661776
+            },
+            {
+              "reference": {
+                "seconds": 5.803580428,
+                "engineDeliveries": 10926784,
+                "pageEncounters": 17418,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 2.12,
+                "cpuPressureAfterPct": 1.84
+              },
+              "candidate": {
+                "seconds": 2.185734815,
+                "engineDeliveries": 2022000,
+                "pageEncounters": 8705,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.84,
+                "cpuPressureAfterPct": 1.71
+              },
+              "speedup": 2.6552079365583974
+            },
+            {
+              "reference": {
+                "seconds": 5.53215461,
+                "engineDeliveries": 10926784,
+                "pageEncounters": 17418,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.69,
+                "cpuPressureAfterPct": 1.5
+              },
+              "candidate": {
+                "seconds": 2.432192259,
+                "engineDeliveries": 2022000,
+                "pageEncounters": 8705,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.71,
+                "cpuPressureAfterPct": 1.69
+              },
+              "speedup": 2.27455481347291
+            }
+          ],
+          "medianPairedSpeedup": 2.5515120301100866,
+          "meetsSpeedThreshold": true,
+          "allCandidateRequestsWithinTenSeconds": true
+        },
+        "rate": {
+          "blocks": [
+            {
+              "reference": {
+                "seconds": 9.161598454,
+                "engineDeliveries": 31172372,
+                "pageEncounters": 37242,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.5,
+                "cpuPressureAfterPct": 1.85
+              },
+              "candidate": {
+                "seconds": 3.816809605,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11892,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.85,
+                "cpuPressureAfterPct": 1.38
+              },
+              "speedup": 2.4003289139700223
+            },
+            {
+              "reference": {
+                "seconds": 9.15926267,
+                "engineDeliveries": 31172372,
+                "pageEncounters": 37242,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.48,
+                "cpuPressureAfterPct": 3.94
+              },
+              "candidate": {
+                "seconds": 3.763607995,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11892,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.38,
+                "cpuPressureAfterPct": 1.48
+              },
+              "speedup": 2.43363885988344
+            },
+            {
+              "reference": {
+                "seconds": 9.342941454,
+                "engineDeliveries": 31172372,
+                "pageEncounters": 37242,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 3.94,
+                "cpuPressureAfterPct": 1.94
+              },
+              "candidate": {
+                "seconds": 3.677397552,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11892,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.94,
+                "cpuPressureAfterPct": 1.79
+              },
+              "speedup": 2.540639493524088
+            },
+            {
+              "reference": {
+                "seconds": 9.073993247,
+                "engineDeliveries": 31172372,
+                "pageEncounters": 37242,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 2.31,
+                "cpuPressureAfterPct": 1.41
+              },
+              "candidate": {
+                "seconds": 4.077594668,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11892,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.79,
+                "cpuPressureAfterPct": 2.31
+              },
+              "speedup": 2.2253298784723645
+            }
+          ],
+          "medianPairedSpeedup": 2.4169838869267313,
+          "meetsSpeedThreshold": true,
+          "allCandidateRequestsWithinTenSeconds": true
+        },
+        "average": {
+          "blocks": [
+            {
+              "reference": {
+                "seconds": 8.06692221,
+                "engineDeliveries": 31180366,
+                "pageEncounters": 37188,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.41,
+                "cpuPressureAfterPct": 1.58
+              },
+              "candidate": {
+                "seconds": 3.708793159,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11867,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.58,
+                "cpuPressureAfterPct": 1.61
+              },
+              "speedup": 2.1750801040021006
+            },
+            {
+              "reference": {
+                "seconds": 8.170249057,
+                "engineDeliveries": 31180366,
+                "pageEncounters": 37188,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.77,
+                "cpuPressureAfterPct": 2.03
+              },
+              "candidate": {
+                "seconds": 3.721260422,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11867,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.61,
+                "cpuPressureAfterPct": 1.77
+              },
+              "speedup": 2.195559603594978
+            },
+            {
+              "reference": {
+                "seconds": 8.100708294,
+                "engineDeliveries": 31180366,
+                "pageEncounters": 37188,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 2.03,
+                "cpuPressureAfterPct": 1.11
+              },
+              "candidate": {
+                "seconds": 4.617022036,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11867,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.11,
+                "cpuPressureAfterPct": 1.09
+              },
+              "speedup": 1.7545310008999058
+            },
+            {
+              "reference": {
+                "seconds": 7.939660942,
+                "engineDeliveries": 31180366,
+                "pageEncounters": 37188,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.45,
+                "cpuPressureAfterPct": 1.91
+              },
+              "candidate": {
+                "seconds": 4.609469842,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11867,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.09,
+                "cpuPressureAfterPct": 1.45
+              },
+              "speedup": 1.7224672715409426
+            }
+          ],
+          "medianPairedSpeedup": 1.9648055524510033,
+          "meetsSpeedThreshold": false,
+          "allCandidateRequestsWithinTenSeconds": true
+        }
+      },
+      "shortStoredSelector": {
+        "cheapCalibration": {
+          "pairs": [
+            {
+              "firstArmP95Ns": 13090324,
+              "secondArmP95Ns": 13262322,
+              "changePct": 1.3139323365869426
+            },
+            {
+              "firstArmP95Ns": 12997996,
+              "secondArmP95Ns": 13551860,
+              "changePct": 4.261149180227486
+            },
+            {
+              "firstArmP95Ns": 13068166,
+              "secondArmP95Ns": 13092226,
+              "changePct": 0.18411152720281265
+            },
+            {
+              "firstArmP95Ns": 13210955,
+              "secondArmP95Ns": 13281174,
+              "changePct": 0.5315209990496506
+            }
+          ],
+          "medianChangePct": 0.9227266678182966,
+          "meetsThreshold": true
+        },
+        "cheapPairs": {
+          "pairs": [
+            {
+              "firstArmP95Ns": 13062848,
+              "secondArmP95Ns": 5909474,
+              "changePct": -54.761212868740415
+            },
+            {
+              "firstArmP95Ns": 12914180,
+              "secondArmP95Ns": 6049524,
+              "changePct": -53.155957250092534
+            },
+            {
+              "firstArmP95Ns": 13286927,
+              "secondArmP95Ns": 6272401,
+              "changePct": -52.79268863296984
+            },
+            {
+              "firstArmP95Ns": 13064070,
+              "secondArmP95Ns": 6208903,
+              "changePct": -52.47344051279579
+            }
+          ],
+          "medianChangePct": -52.974322941531184,
+          "meetsThreshold": true
+        }
+      }
+    },
+    "voidExperiment": {
+      "sourceTree": "fbe62b56ffad402e6306ec45452bcc099505ffd4",
+      "excludedFromVerdict": true,
+      "sevenDay": {
+        "selector": {
+          "blocks": [
+            {
+              "reference": {
+                "seconds": 5.7202146,
+                "engineDeliveries": 10926784,
+                "pageEncounters": 17418,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.43,
+                "cpuPressureAfterPct": 1.13
+              },
+              "candidate": {
+                "seconds": 1.926322076,
+                "engineDeliveries": 2022000,
+                "pageEncounters": 8705,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.13,
+                "cpuPressureAfterPct": 1.65
+              },
+              "speedup": 2.9695006205182484
+            },
+            {
+              "reference": {
+                "seconds": 5.544787888,
+                "engineDeliveries": 10926784,
+                "pageEncounters": 17418,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.41,
+                "cpuPressureAfterPct": 1.4
+              },
+              "candidate": {
+                "seconds": 2.609011826,
+                "engineDeliveries": 2022000,
+                "pageEncounters": 8705,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.65,
+                "cpuPressureAfterPct": 1.41
+              },
+              "speedup": 2.1252444441775404
+            },
+            {
+              "reference": {
+                "seconds": 5.237995377,
+                "engineDeliveries": 10926784,
+                "pageEncounters": 17418,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.4,
+                "cpuPressureAfterPct": 1.11
+              },
+              "candidate": {
+                "seconds": 2.35349693,
+                "engineDeliveries": 2022000,
+                "pageEncounters": 8705,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.11,
+                "cpuPressureAfterPct": 1.49
+              },
+              "speedup": 2.2256223537967394
+            },
+            {
+              "reference": {
+                "seconds": 5.452081903,
+                "engineDeliveries": 10926784,
+                "pageEncounters": 17418,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.72,
+                "cpuPressureAfterPct": 1.81
+              },
+              "candidate": {
+                "seconds": 2.343567542,
+                "engineDeliveries": 2022000,
+                "pageEncounters": 8705,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.49,
+                "cpuPressureAfterPct": 1.72
+              },
+              "speedup": 2.32640271948262
+            }
+          ],
+          "medianPairedSpeedup": 2.27601253663968,
+          "meetsSpeedThreshold": true,
+          "allCandidateRequestsWithinTenSeconds": true
+        },
+        "rate": {
+          "blocks": [
+            {
+              "reference": {
+                "seconds": 9.350281249,
+                "engineDeliveries": 31172372,
+                "pageEncounters": 37242,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.81,
+                "cpuPressureAfterPct": 2.13
+              },
+              "candidate": {
+                "seconds": 3.937953675,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11892,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 2.13,
+                "cpuPressureAfterPct": 1.86
+              },
+              "speedup": 2.3744010266956734
+            },
+            {
+              "reference": {
+                "seconds": 9.234814833,
+                "engineDeliveries": 31172372,
+                "pageEncounters": 37242,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.46,
+                "cpuPressureAfterPct": 1.26
+              },
+              "candidate": {
+                "seconds": 4.46749794,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11892,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.86,
+                "cpuPressureAfterPct": 1.46
+              },
+              "speedup": 2.0671111564071585
+            },
+            {
+              "reference": {
+                "seconds": 9.510144342,
+                "engineDeliveries": 31172372,
+                "pageEncounters": 37242,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.26,
+                "cpuPressureAfterPct": 3.73
+              },
+              "candidate": {
+                "seconds": 4.115549924,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11892,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 3.73,
+                "cpuPressureAfterPct": 3.18
+              },
+              "speedup": 2.3107833746691298
+            },
+            {
+              "reference": {
+                "seconds": 9.177739071,
+                "engineDeliveries": 31172372,
+                "pageEncounters": 37242,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 2.01,
+                "cpuPressureAfterPct": 1.17
+              },
+              "candidate": {
+                "seconds": 3.718708736,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11892,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 3.18,
+                "cpuPressureAfterPct": 2.01
+              },
+              "speedup": 2.467990832987894
+            }
+          ],
+          "medianPairedSpeedup": 2.3425922006824016,
+          "meetsSpeedThreshold": true,
+          "allCandidateRequestsWithinTenSeconds": true
+        },
+        "average": {
+          "blocks": [
+            {
+              "reference": {
+                "seconds": 8.19185544,
+                "engineDeliveries": 31180366,
+                "pageEncounters": 37188,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.17,
+                "cpuPressureAfterPct": 1.62
+              },
+              "candidate": {
+                "seconds": 3.670502253,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11867,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.62,
+                "cpuPressureAfterPct": 1.51
+              },
+              "speedup": 2.23180776780741
+            },
+            {
+              "reference": {
+                "seconds": 8.432907806,
+                "engineDeliveries": 31180366,
+                "pageEncounters": 37188,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.72,
+                "cpuPressureAfterPct": 2.29
+              },
+              "candidate": {
+                "seconds": 4.091628228,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11867,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.51,
+                "cpuPressureAfterPct": 1.72
+              },
+              "speedup": 2.0610151597575688
+            },
+            {
+              "reference": {
+                "seconds": 8.079546267,
+                "engineDeliveries": 31180366,
+                "pageEncounters": 37188,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 2.29,
+                "cpuPressureAfterPct": 1.61
+              },
+              "candidate": {
+                "seconds": 3.372712087,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11867,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.61,
+                "cpuPressureAfterPct": 2.09
+              },
+              "speedup": 2.3955635875775836
+            },
+            {
+              "reference": {
+                "seconds": 8.086710638,
+                "engineDeliveries": 31180366,
+                "pageEncounters": 37188,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 2.0,
+                "cpuPressureAfterPct": 2.62
+              },
+              "candidate": {
+                "seconds": 3.38637432,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11867,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 2.09,
+                "cpuPressureAfterPct": 2.0
+              },
+              "speedup": 2.3880143994241014
+            }
+          ],
+          "medianPairedSpeedup": 2.3099110836157557,
+          "meetsSpeedThreshold": true,
+          "allCandidateRequestsWithinTenSeconds": true
+        }
+      },
+      "reason": "Release-min unit tests were still running during the first unchanged-build calibration and first selector reference. The complete timing run is excluded."
+    },
+    "profileBeforeFinalChange": {
+      "sourceTree": "fbe62b56ffad402e6306ec45452bcc099505ffd4",
+      "candidateSha256": "f7eff29f7d179499c5b7ed61d24ebcb52724a1144243af9433d47f5dc80545a8",
+      "sampleIntervalMs": 2,
+      "sampledProcessCpuSeconds": 3.376,
+      "crc32ExclusiveSeconds": 0.614,
+      "extentLoadCrc32Seconds": 0.586,
+      "sampleViewExclusiveSeconds": 0.106,
+      "sampleViewFromPageValidationSeconds": 0.048,
+      "sampleViewFromSampleAccessSeconds": 0.058,
+      "averageFoldInclusiveSeconds": 0.102,
+      "scope": "One generated seven-day average on a private Agent. Process sampling covers launch, readiness, query and shutdown. The final build validates the inline float tag and reserved bits at the page boundary and constructs its value on consumption."
+    },
+    "finalExperiment": {
+      "sourceTree": "fb4c72d31425e508a28551ab5041e0d31b36fba9",
+      "benchmarkRunnerSha256": "1117bb74eba62e9db692f97d17d0d1a470f4b76fcb3264266b427b6df7be854e",
+      "binarySha256": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd",
+      "initialCalibration": [
+        {
+          "operator": "selector",
+          "side": "A",
+          "seconds": 6.683960558,
+          "engineDeliveries": 10926784,
+          "pageEncounters": 17418,
+          "timeouts": 0,
+          "cpuPressureBeforePct": 1.16,
+          "cpuPressureAfterPct": 1.61
+        },
+        {
+          "operator": "selector",
+          "side": "B",
+          "seconds": 5.00998966,
+          "engineDeliveries": 10926784,
+          "pageEncounters": 17418,
+          "timeouts": 0,
+          "cpuPressureBeforePct": 1.61,
+          "cpuPressureAfterPct": 1.66
+        },
+        {
+          "operator": "rate",
+          "side": "A",
+          "seconds": 9.25447952,
+          "engineDeliveries": 31172372,
+          "pageEncounters": 37242,
+          "timeouts": 0,
+          "cpuPressureBeforePct": 1.66,
+          "cpuPressureAfterPct": 1.45
+        },
+        {
+          "operator": "rate",
+          "side": "B",
+          "seconds": 9.120813553,
+          "engineDeliveries": 31172372,
+          "pageEncounters": 37242,
+          "timeouts": 0,
+          "cpuPressureBeforePct": 1.45,
+          "cpuPressureAfterPct": 1.27
+        },
+        {
+          "operator": "average",
+          "side": "A",
+          "seconds": 8.022988955,
+          "engineDeliveries": 31180366,
+          "pageEncounters": 37188,
+          "timeouts": 0,
+          "cpuPressureBeforePct": 1.27,
+          "cpuPressureAfterPct": 1.47
+        },
+        {
+          "operator": "average",
+          "side": "B",
+          "seconds": 7.908777033,
+          "engineDeliveries": 31180366,
+          "pageEncounters": 37188,
+          "timeouts": 0,
+          "cpuPressureBeforePct": 1.47,
+          "cpuPressureAfterPct": 2.43
+        }
+      ],
+      "sevenDay": {
+        "selector": {
+          "blocks": [
+            {
+              "reference": {
+                "seconds": 7.014976784,
+                "engineDeliveries": 10926784,
+                "pageEncounters": 17418,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 2.43,
+                "cpuPressureAfterPct": 1.5
+              },
+              "candidate": {
+                "seconds": 2.207059934,
+                "engineDeliveries": 2022000,
+                "pageEncounters": 8705,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.5,
+                "cpuPressureAfterPct": 1.45
+              },
+              "speedup": 3.1784260481256146
+            },
+            {
+              "reference": {
+                "seconds": 5.484473084,
+                "engineDeliveries": 10926784,
+                "pageEncounters": 17418,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 3.32,
+                "cpuPressureAfterPct": 2.91
+              },
+              "candidate": {
+                "seconds": 2.188505379,
+                "engineDeliveries": 2022000,
+                "pageEncounters": 8705,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.45,
+                "cpuPressureAfterPct": 3.32
+              },
+              "speedup": 2.5060359168530058
+            },
+            {
+              "reference": {
+                "seconds": 5.462565795,
+                "engineDeliveries": 10926784,
+                "pageEncounters": 17418,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 2.91,
+                "cpuPressureAfterPct": 2.33
+              },
+              "candidate": {
+                "seconds": 2.053895098,
+                "engineDeliveries": 2022000,
+                "pageEncounters": 8705,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 2.33,
+                "cpuPressureAfterPct": 2.1
+              },
+              "speedup": 2.659612849906125
+            },
+            {
+              "reference": {
+                "seconds": 5.135685842,
+                "engineDeliveries": 10926784,
+                "pageEncounters": 17418,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.41,
+                "cpuPressureAfterPct": 2.05
+              },
+              "candidate": {
+                "seconds": 2.206054385,
+                "engineDeliveries": 2022000,
+                "pageEncounters": 8705,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 2.1,
+                "cpuPressureAfterPct": 1.41
+              },
+              "speedup": 2.32799602626297
+            }
+          ],
+          "medianPairedSpeedup": 2.5828243833795654,
+          "meetsSpeedThreshold": true,
+          "allCandidateRequestsWithinTenSeconds": true
+        },
+        "rate": {
+          "blocks": [
+            {
+              "reference": {
+                "seconds": 9.472649533,
+                "engineDeliveries": 31172372,
+                "pageEncounters": 37242,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 2.05,
+                "cpuPressureAfterPct": 1.92
+              },
+              "candidate": {
+                "seconds": 4.2555635,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11892,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.92,
+                "cpuPressureAfterPct": 1.96
+              },
+              "speedup": 2.2259448209385195
+            },
+            {
+              "reference": {
+                "seconds": 10.612963987,
+                "engineDeliveries": 31172372,
+                "pageEncounters": 37242,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 2.52,
+                "cpuPressureAfterPct": 1.68
+              },
+              "candidate": {
+                "seconds": 3.946891616,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11892,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.96,
+                "cpuPressureAfterPct": 2.52
+              },
+              "speedup": 2.6889423423680863
+            },
+            {
+              "reference": {
+                "seconds": 9.333335726,
+                "engineDeliveries": 31172372,
+                "pageEncounters": 37242,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.68,
+                "cpuPressureAfterPct": 1.27
+              },
+              "candidate": {
+                "seconds": 4.002216973,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11892,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.27,
+                "cpuPressureAfterPct": 1.29
+              },
+              "speedup": 2.3320414132879645
+            },
+            {
+              "reference": {
+                "seconds": 9.377838759,
+                "engineDeliveries": 31172372,
+                "pageEncounters": 37242,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.6,
+                "cpuPressureAfterPct": 2.02
+              },
+              "candidate": {
+                "seconds": 4.397279135,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11892,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.29,
+                "cpuPressureAfterPct": 1.6
+              },
+              "speedup": 2.1326457727819457
+            }
+          ],
+          "medianPairedSpeedup": 2.278993117113242,
+          "meetsSpeedThreshold": true,
+          "allCandidateRequestsWithinTenSeconds": true
+        },
+        "average": {
+          "blocks": [
+            {
+              "reference": {
+                "seconds": 7.947935141,
+                "engineDeliveries": 31180366,
+                "pageEncounters": 37188,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 2.02,
+                "cpuPressureAfterPct": 1.65
+              },
+              "candidate": {
+                "seconds": 4.237021422,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11867,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.65,
+                "cpuPressureAfterPct": 2.24
+              },
+              "speedup": 1.8758307663330953
+            },
+            {
+              "reference": {
+                "seconds": 7.826479536,
+                "engineDeliveries": 31180366,
+                "pageEncounters": 37188,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.95,
+                "cpuPressureAfterPct": 1.89
+              },
+              "candidate": {
+                "seconds": 3.623606335,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11867,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 2.24,
+                "cpuPressureAfterPct": 1.95
+              },
+              "speedup": 2.159859215501675
+            },
+            {
+              "reference": {
+                "seconds": 7.856371968,
+                "engineDeliveries": 31180366,
+                "pageEncounters": 37188,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.89,
+                "cpuPressureAfterPct": 1.06
+              },
+              "candidate": {
+                "seconds": 5.180865383,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11867,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.06,
+                "cpuPressureAfterPct": 1.12
+              },
+              "speedup": 1.516420788268144
+            },
+            {
+              "reference": {
+                "seconds": 8.117384039,
+                "engineDeliveries": 31180366,
+                "pageEncounters": 37188,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.39,
+                "cpuPressureAfterPct": 1.09
+              },
+              "candidate": {
+                "seconds": 4.338568927,
+                "engineDeliveries": 12132020,
+                "pageEncounters": 11867,
+                "timeouts": 0,
+                "cpuPressureBeforePct": 1.12,
+                "cpuPressureAfterPct": 1.39
+              },
+              "speedup": 1.8709819241279049
+            }
+          ],
+          "medianPairedSpeedup": 1.8734063452305,
+          "meetsSpeedThreshold": false,
+          "allCandidateRequestsWithinTenSeconds": true
+        }
+      },
+      "shortStoredSelector": {
+        "cheapCalibration": {
+          "pairs": [
+            {
+              "firstArmP95Ns": 13061650,
+              "secondArmP95Ns": 13068090,
+              "changePct": 0.049304643747150045
+            },
+            {
+              "firstArmP95Ns": 12932360,
+              "secondArmP95Ns": 13191559,
+              "changePct": 2.004266815956246
+            },
+            {
+              "firstArmP95Ns": 12914880,
+              "secondArmP95Ns": 12651632,
+              "changePct": -2.0383309794593574
+            },
+            {
+              "firstArmP95Ns": 13175368,
+              "secondArmP95Ns": 13119938,
+              "changePct": -0.42070931149702506
+            }
+          ],
+          "medianChangePct": -0.1857023338749375,
+          "meetsThreshold": true
+        },
+        "cheapPairs": {
+          "pairs": [
+            {
+              "firstArmP95Ns": 13051438,
+              "secondArmP95Ns": 5090874,
+              "changePct": -60.993769422189345
+            },
+            {
+              "firstArmP95Ns": 13052317,
+              "secondArmP95Ns": 5870959,
+              "changePct": -55.01979456980703
+            },
+            {
+              "firstArmP95Ns": 13010308,
+              "secondArmP95Ns": 5475181,
+              "changePct": -57.916591982295884
+            },
+            {
+              "firstArmP95Ns": 13200045,
+              "secondArmP95Ns": 5403942,
+              "changePct": -59.06118501868743
+            }
+          ],
+          "medianChangePct": -58.488888500491655,
+          "meetsThreshold": true
+        }
+      }
+    }
+  },
+  "higherTierAudit": {
+    "mode": "Ordinary fine-tier PromQL verified against the independent generator. Separate native forced-tier sums audit the stored counter records on the dense aligned windows. Automatic coarse PromQL coverage and speed remain unqualified.",
+    "denseResetFreeCounterRates": [
+      {
+        "historySeconds": 86400,
+        "comparisons": 5780,
+        "differentFloatValues": 5356,
+        "nativeFineSumPoints": 1734000,
+        "nativeMinuteSumPoints": 29000,
+        "pointReductionFactor": 59.793103448275865,
+        "maxAbsoluteError": 0.05333333369344473,
+        "maxRelativeError": 2.5044051811558723e-08
+      },
+      {
+        "historySeconds": 604800,
+        "comparisons": 6740,
+        "differentFloatValues": 6535,
+        "nativeFineSumPoints": 12132000,
+        "nativeMinuteSumPoints": 202300,
+        "pointReductionFactor": 59.970341077607515,
+        "maxAbsoluteError": 0.026666666846722364,
+        "maxRelativeError": 1.2509731665282942e-08
+      }
+    ],
+    "smallIncrementControl": {
+      "sourceValues": [
+        1.24e-06,
+        1.44e-06
+      ],
+      "windowSeconds": 301,
+      "stepSeconds": 300,
+      "checkedEndpoints": 2,
+      "fineRate": 1.3e-06,
+      "minuteRate": 1.34e-06,
+      "relativeError": 0.030769230769230882
+    },
+    "endpointLayoutEstimate": {
+      "scope": "Layout calculation using the generated counter page map. Read costs assume a fine decode from each page start through its last selected endpoint. Confirmation of identical cumulative counter basis and the extra coarse records are outside this estimate.",
+      "cases": [
+        {
+          "historySeconds": 86400,
+          "stepSeconds": 300,
+          "series": 20,
+          "finePagesInWindow": 1718,
+          "finePagesAtEndpoints": 1718,
+          "endpointPrefixDecodes": 1489285,
+          "requiredFinePositions": 1734020
+        },
+        {
+          "historySeconds": 604800,
+          "stepSeconds": 1800,
+          "series": 20,
+          "finePagesInWindow": 11892,
+          "finePagesAtEndpoints": 6760,
+          "endpointPrefixDecodes": 3456334,
+          "requiredFinePositions": 12132020
+        }
+      ]
+    },
+    "zeroControl": {
+      "submittedIncrement": 4e-08,
+      "fineRate": 0.0,
+      "minuteRate": 4e-08,
+      "checkedEndpoints": 2,
+      "relativeError": null
+    },
+    "pageLayout": {
+      "scope": "Distinct pages by physical metric and page start in the frozen tier spans, counted separately for each horizon from the payload census. A running automatic PromQL plan must still measure actual page acquisitions and wall time.",
+      "cases": [
+        {
+          "historySeconds": 86400,
+          "series": 20,
+          "finePageCount": 1718,
+          "minutePageCount": 806,
+          "ratio": 2.13151364764268
+        },
+        {
+          "historySeconds": 604800,
+          "series": 20,
+          "finePageCount": 11892,
+          "minutePageCount": 5518,
+          "ratio": 2.1551286698079015
+        }
+      ],
+      "weekHourlyCounterPages": {
+        "fine": 11892,
+        "hourly": 476,
+        "scope": "Unique native counter pages across the generated census. An hourly record spans two evaluation steps on the seven-day grid. The page count alone establishes neither eligibility nor elapsed time."
+      }
+    }
+  },
+  "extentIoObservation": {
+    "scope": "One generated seven-day fine-tier average with 20 series, first request after restoring the sealed cache. Count successful process reads from tier-0 datafiles during the HTTP request with a one-millisecond log timestamp margin. The key is datafile, offset and returned byte length. OS cache hits and repeated decompression of a shared extent cache entry are not distinguishable here. Traced elapsed time is excluded from timing qualification.",
+    "sourceTree": "fb4c72d31425e508a28551ab5041e0d31b36fba9",
+    "readCalls": 117,
+    "distinctReads": 117,
+    "bytesRead": 34918400,
+    "distinctReadBytes": 34918400,
+    "maxCallsPerLocation": 1,
+    "locationsReadMoreThanOnce": 0,
+    "layoutEstimate": {
+      "scope": "Stored descriptors and the complete seven-day gauge page map. Per series, group consecutive selected pages in the same extent. Estimated decompression assumes a cold main page for each group and intact compressed-extent cache; excludes readiness, pre-existing hot pages and all page/roster memory costs. An extent may have separate groups. No timing implication follows from this calculation.",
+      "requiredPages": 11867,
+      "distinctExtents": 127,
+      "consecutiveSameSeriesGroups": 127,
+      "uniqueCompressedBytes": 37010000,
+      "requiredConsecutivePagesPerDecode": {
+        "1": {
+          "extentDecodes": 11867,
+          "compressedPayloadBytes": 3459757028
+        },
+        "2": {
+          "extentDecodes": 5988,
+          "compressedPayloadBytes": 1745767229
+        },
+        "4": {
+          "extentDecodes": 3047,
+          "compressedPayloadBytes": 888336270
+        }
+      }
+    },
+    "decompression": {
+      "scope": "Separate internal-check Release Agent, same production source, stored pages and query. Deltas of the native raw cumulative dbengine_decompression_throughput counters between collection ticks bracketing the request. Both counters were flat over the preceding idle ticks. Counter snapshots include concurrent work of this isolated fixture.",
+      "agentSha256": "5da82c9e34202a0ec619e323a861eb7618d78f4de202efd1958bae3a01c12741",
+      "compressedInputBytes": {
+        "idleDelta": 0,
+        "queryDelta": 3456271317
+      },
+      "expandedOutputBytes": {
+        "idleDelta": 0,
+        "queryDelta": 3966906128
+      }
+    },
+    "nativeSourceCounters": {
+      "scope": "A separate restore with one demand per cold page, one HTTP request, raw cumulative counts, and zero idle deltas. The compressed-page count includes the compressed extent cache and datafiles. Source changes between launches are possible.",
+      "counters": {
+        "dbengine_decompression_throughput/compressed": {
+          "idleDelta": 0,
+          "queryDelta": 3456271317
+        },
+        "dbengine_decompression_throughput/uncompressed": {
+          "idleDelta": 0,
+          "queryDelta": 3966906128
+        },
+        "dbengine_query_pages_data_source/extent cache": {
+          "idleDelta": 0,
+          "queryDelta": 11740
+        },
+        "dbengine_query_pages_data_source/main cache": {
+          "idleDelta": 0,
+          "queryDelta": 0
+        },
+        "dbengine_query_pages_disk_load/ok compressed": {
+          "idleDelta": 0,
+          "queryDelta": 11855
+        },
+        "dbengine_query_pages_disk_load/ok uncompressed": {
+          "idleDelta": 0,
+          "queryDelta": 0
+        },
+        "dbengine_query_pages_disk_load/fail invalid page": {
+          "idleDelta": 0,
+          "queryDelta": 0
+        }
+      }
+    }
+  },
+  "catalogueBeforeContextsChange": {
+    "scope": "Each request ran first after restoring the same 32-context, 2048-series generated catalogue into a separate qualification Agent. Per-category HTTP stats peaks can occur at different times. The owned and combined peaks are simultaneous observations joined by transaction ID. A3 owns the 25% reduction.",
+    "cases": {
+      "all-series": {
+        "physicalSeries": 2048,
+        "returnedSeries": 2048,
+        "ownedPeak": 11381579,
+        "combinedPeak": 11381579,
+        "maximumDistinctPages": 2,
+        "peakPhase": "evaluation",
+        "apiCategoryPeaksBytes": {
+          "regexEstimate": 1136,
+          "sharedCacheReference": 0,
+          "accounting": 887232,
+          "compiled": 0,
+          "workspace": 4409173,
+          "result": 304520,
+          "providerHeld": 5997288,
+          "borrowedView": 1410066
+        }
+      },
+      "ranking": {
+        "physicalSeries": 2048,
+        "returnedSeries": 10,
+        "ownedPeak": 11318930,
+        "combinedPeak": 11318930,
+        "maximumDistinctPages": 2,
+        "peakPhase": "evaluation",
+        "apiCategoryPeaksBytes": {
+          "workspace": 4409965,
+          "result": 19382,
+          "providerHeld": 5997288,
+          "borrowedView": 1410066,
+          "regexEstimate": 1136,
+          "sharedCacheReference": 0,
+          "accounting": 887160,
+          "compiled": 0
+        }
+      }
+    }
+  },
+  "layoutQualification": {
+    "scope": "Original series-at-a-time loading and generated interleaved collection. Same stored-value oracle, selectors and grid for the seven-day experiment. The interleaved store also contains 80 unmatched gauge dimensions. These populations illustrate different physical placement and do not estimate how common either is on deployed systems.",
+    "shortInterleaved": {
+      "metricCount": 128,
+      "slotCount": 21600,
+      "comparedValues": 8960,
+      "queryPositions": 2688128,
+      "requiredPages": 2816,
+      "distinctExtents": 27,
+      "seriesPerExtentRange": [
+        31,
+        109
+      ],
+      "sameSeriesRunLengthHistogram": {
+        "1": 2816
+      },
+      "consecutiveSameSeriesGroups": 2816,
+      "layoutEstimates": {
+        "1": {
+          "assumedColdDecodes": 2816,
+          "compressedBytes": 776783687
+        },
+        "2": {
+          "assumedColdDecodes": 2816,
+          "compressedBytes": 776783687
+        },
+        "4": {
+          "assumedColdDecodes": 2816,
+          "compressedBytes": 776783687
+        },
+        "109": {
+          "assumedColdDecodes": 2816,
+          "compressedBytes": 776783687
+        }
+      }
+    },
+    "sevenDayInterleaved": {
+      "identity": {
+        "inputSha256": "f5fd69e6117cf6d823ace1d91b1b09ae57a094f5429772ae72c0ac401578adf6",
+        "runnerSha256": "f2f11d81572f4307106387f348a7da0f2a53a92702ca792a3a8b08dcb25e838c",
+        "referenceSha256": "05cb97537882d88fed652b999f58694fd23b24f3682f2174d51f718871e6b037",
+        "candidateSha256": "08b3f21576e262ffa69422f4404d6931ec654504ed8f9872f7ee7b698f38e9bd"
+      },
+      "benchmarkSourceTree": "b1c2671398467ff51d778df9f857ae9de7e1179c",
+      "layout": {
+        "rate": {
+          "selectedSeries": 20,
+          "comparedValues": 6740,
+          "acquiredPages": 11890,
+          "distinctExtents": 657,
+          "sameSeriesRunLengthHistogram": {
+            "1": 9768,
+            "2": 952,
+            "3": 62,
+            "4": 8
+          },
+          "distinctMetricsPerSelectedExtentRange": [
+            24,
+            109
+          ],
+          "coldDecodeModel": {
+            "1": {
+              "requests": 11890,
+              "compressedBytes": 3470796117
+            },
+            "2": {
+              "requests": 10860,
+              "compressedBytes": 3170128256
+            },
+            "109": {
+              "requests": 10790,
+              "compressedBytes": 3149693754
+            }
+          }
+        },
+        "average": {
+          "selectedSeries": 20,
+          "comparedValues": 6740,
+          "acquiredPages": 11868,
+          "distinctExtents": 657,
+          "sameSeriesRunLengthHistogram": {
+            "1": 9654,
+            "2": 1014,
+            "3": 54,
+            "4": 6
+          },
+          "distinctMetricsPerSelectedExtentRange": [
+            24,
+            109
+          ],
+          "coldDecodeModel": {
+            "1": {
+              "requests": 11868,
+              "compressedBytes": 3464371995
+            },
+            "2": {
+              "requests": 10788,
+              "compressedBytes": 3149106940
+            },
+            "109": {
+              "requests": 10728,
+              "compressedBytes": 3131591643
+            }
+          }
+        }
+      },
+      "timing": {
+        "protocol": "Supplementary first-request timing. The same Release binaries and six CPUs as the original run, independently sealed interleaved input and fixed four-pair alternating order for each shape. All six unchanged-build calibration launches and 24 timed launches met the 25-second deadline. CPU pressure at admissible launch was at most 5%. The original population remains the acceptance reference.",
+        "cases": {
+          "selector": {
+            "unchangedBuildSeconds": [
+              14.120589957,
+              13.557690714
+            ],
+            "pairedBlocks": [
+              {
+                "reference": {
+                  "seconds": 16.565963248,
+                  "deliveries": 10951744,
+                  "acquiredPages": 17456,
+                  "cpuPressureBeforePct": 0.98,
+                  "cpuPressureAfterPct": 2.05
+                },
+                "candidate": {
+                  "seconds": 5.87094724,
+                  "deliveries": 2022000,
+                  "acquiredPages": 8719,
+                  "cpuPressureBeforePct": 2.05,
+                  "cpuPressureAfterPct": 2.55
+                },
+                "ratio": 2.821684912297049
+              },
+              {
+                "reference": {
+                  "seconds": 14.18038836,
+                  "deliveries": 10951744,
+                  "acquiredPages": 17456,
+                  "cpuPressureBeforePct": 1.78,
+                  "cpuPressureAfterPct": 1.19
+                },
+                "candidate": {
+                  "seconds": 6.111215462,
+                  "deliveries": 2022000,
+                  "acquiredPages": 8719,
+                  "cpuPressureBeforePct": 2.55,
+                  "cpuPressureAfterPct": 1.78
+                },
+                "ratio": 2.3203875641719276
+              },
+              {
+                "reference": {
+                  "seconds": 13.990222716,
+                  "deliveries": 10951744,
+                  "acquiredPages": 17456,
+                  "cpuPressureBeforePct": 1.19,
+                  "cpuPressureAfterPct": 1.24
+                },
+                "candidate": {
+                  "seconds": 6.080016608,
+                  "deliveries": 2022000,
+                  "acquiredPages": 8719,
+                  "cpuPressureBeforePct": 1.24,
+                  "cpuPressureAfterPct": 1.62
+                },
+                "ratio": 2.3010171876162087
+              },
+              {
+                "reference": {
+                  "seconds": 13.995935281,
+                  "deliveries": 10951744,
+                  "acquiredPages": 17456,
+                  "cpuPressureBeforePct": 1.2,
+                  "cpuPressureAfterPct": 1.67
+                },
+                "candidate": {
+                  "seconds": 6.191288077,
+                  "deliveries": 2022000,
+                  "acquiredPages": 8719,
+                  "cpuPressureBeforePct": 1.62,
+                  "cpuPressureAfterPct": 1.2
+                },
+                "ratio": 2.2605853752781204
+              }
+            ],
+            "medianPairedSpeedup": 2.310702375894068,
+            "candidateWithinTenSeconds": 4
+          },
+          "rate": {
+            "unchangedBuildSeconds": [
+              16.990222513,
+              15.797571293
+            ],
+            "pairedBlocks": [
+              {
+                "reference": {
+                  "seconds": 16.137149125,
+                  "deliveries": 31176168,
+                  "acquiredPages": 37236,
+                  "cpuPressureBeforePct": 1.67,
+                  "cpuPressureAfterPct": 1.24
+                },
+                "candidate": {
+                  "seconds": 10.357772106,
+                  "deliveries": 12132020,
+                  "acquiredPages": 11890,
+                  "cpuPressureBeforePct": 1.24,
+                  "cpuPressureAfterPct": 2.19
+                },
+                "ratio": 1.5579749158269423
+              },
+              {
+                "reference": {
+                  "seconds": 16.393938469,
+                  "deliveries": 31176168,
+                  "acquiredPages": 37236,
+                  "cpuPressureBeforePct": 1.49,
+                  "cpuPressureAfterPct": 1.73
+                },
+                "candidate": {
+                  "seconds": 12.169412045,
+                  "deliveries": 12132020,
+                  "acquiredPages": 11890,
+                  "cpuPressureBeforePct": 2.19,
+                  "cpuPressureAfterPct": 1.49
+                },
+                "ratio": 1.3471430179517765
+              },
+              {
+                "reference": {
+                  "seconds": 17.471870016,
+                  "deliveries": 31176168,
+                  "acquiredPages": 37236,
+                  "cpuPressureBeforePct": 1.73,
+                  "cpuPressureAfterPct": 1.26
+                },
+                "candidate": {
+                  "seconds": 9.610196919,
+                  "deliveries": 12132020,
+                  "acquiredPages": 11890,
+                  "cpuPressureBeforePct": 1.26,
+                  "cpuPressureAfterPct": 1.34
+                },
+                "ratio": 1.8180553596625006
+              },
+              {
+                "reference": {
+                  "seconds": 17.241582028,
+                  "deliveries": 31176168,
+                  "acquiredPages": 37236,
+                  "cpuPressureBeforePct": 2.8,
+                  "cpuPressureAfterPct": 1.63
+                },
+                "candidate": {
+                  "seconds": 9.531481697,
+                  "deliveries": 12132020,
+                  "acquiredPages": 11890,
+                  "cpuPressureBeforePct": 1.34,
+                  "cpuPressureAfterPct": 2.8
+                },
+                "ratio": 1.808908895395217
+              }
+            ],
+            "medianPairedSpeedup": 1.6834419056110796,
+            "candidateWithinTenSeconds": 2
+          },
+          "average": {
+            "unchangedBuildSeconds": [
+              14.696552606,
+              15.686746016
+            ],
+            "pairedBlocks": [
+              {
+                "reference": {
+                  "seconds": 14.608621272,
+                  "deliveries": 31204742,
+                  "acquiredPages": 37202,
+                  "cpuPressureBeforePct": 1.63,
+                  "cpuPressureAfterPct": 1.85
+                },
+                "candidate": {
+                  "seconds": 11.400417915,
+                  "deliveries": 12132020,
+                  "acquiredPages": 11868,
+                  "cpuPressureBeforePct": 1.85,
+                  "cpuPressureAfterPct": 1.43
+                },
+                "ratio": 1.2814110307990407
+              },
+              {
+                "reference": {
+                  "seconds": 15.064471461,
+                  "deliveries": 31204742,
+                  "acquiredPages": 37202,
+                  "cpuPressureBeforePct": 2.34,
+                  "cpuPressureAfterPct": 2.77
+                },
+                "candidate": {
+                  "seconds": 11.40649068,
+                  "deliveries": 12132020,
+                  "acquiredPages": 11868,
+                  "cpuPressureBeforePct": 1.43,
+                  "cpuPressureAfterPct": 2.34
+                },
+                "ratio": 1.3206929180605793
+              },
+              {
+                "reference": {
+                  "seconds": 15.412120023,
+                  "deliveries": 31204742,
+                  "acquiredPages": 37202,
+                  "cpuPressureBeforePct": 2.77,
+                  "cpuPressureAfterPct": 1.54
+                },
+                "candidate": {
+                  "seconds": 9.899487755,
+                  "deliveries": 12132020,
+                  "acquiredPages": 11868,
+                  "cpuPressureBeforePct": 1.54,
+                  "cpuPressureAfterPct": 1.86
+                },
+                "ratio": 1.5568603552457243
+              },
+              {
+                "reference": {
+                  "seconds": 16.499641957,
+                  "deliveries": 31204742,
+                  "acquiredPages": 37202,
+                  "cpuPressureBeforePct": 1.23,
+                  "cpuPressureAfterPct": 1.16
+                },
+                "candidate": {
+                  "seconds": 11.559349067,
+                  "deliveries": 12132020,
+                  "acquiredPages": 11868,
+                  "cpuPressureBeforePct": 1.86,
+                  "cpuPressureAfterPct": 1.23
+                },
+                "ratio": 1.427385042303438
+              }
+            ],
+            "medianPairedSpeedup": 1.3740389801820085,
+            "candidateWithinTenSeconds": 1
+          }
+        }
+      },
+      "benchmarkCommit": "0deac93420169fed544b3ca0f76dd2da1bfde7dd"
+    },
+    "readAheadComparison": {
+      "referenceSource": "fb4c72d31425e508a28551ab5041e0d31b36fba9",
+      "twoPageExperimentalTree": "65a3dad8bfe24450dbd2e8eb4d5bd4aea7e0ac27",
+      "referenceInternalReleaseSha256": "5da82c9e34202a0ec619e323a861eb7618d78f4de202efd1958bae3a01c12741",
+      "twoPageInternalReleaseSha256": "ac7c080b9946d5b57a5ccbf6989d9f2e743198a755e6acb9a12696b7e1e8b53b",
+      "method": "Separate generated first-request restores and one successful seven-day average on each private internal Release Agent. Exact-match compressed extent cache lookups count one operation per reader load on these valid stores. Source and decompression counters were stationary during the preceding idle interval. Shared main-cache byte peaks are sampled on collector ticks. Query peaks are high-water observations. The production proposal excludes read-ahead.",
+      "seriesAtATime": {
+        "forward": {
+          "ownedPeak": 756854,
+          "combinedPeak": 756854,
+          "maximumDistinctPages": 2,
+          "totalDelivered": 12132020,
+          "extentLoads": 11855,
+          "newExtentEntries": 115,
+          "compressedBytesProcessed": 3456271317,
+          "expandedBytes": 3966906128,
+          "mainCacheInsertions": 11855,
+          "mainCacheEvictions": 4944,
+          "globalMainCacheBytes": {
+            "current": {
+              "before": 1330568,
+              "sampledPeak": 25715464,
+              "after": 25553208,
+              "samplesDuringRequest": 5
+            },
+            "referenced": {
+              "before": 1128176,
+              "sampledPeak": 2278304,
+              "after": 2278304,
+              "samplesDuringRequest": 5
+            }
+          }
+        },
+        "twoPage": {
+          "ownedPeak": 756974,
+          "combinedPeak": 756974,
+          "maximumDistinctPages": 3,
+          "totalDelivered": 12132020,
+          "extentLoads": 5982,
+          "newExtentEntries": 115,
+          "compressedBytesProcessed": 1744023875,
+          "expandedBytes": 2001689976,
+          "mainCacheInsertions": 11855,
+          "mainCacheEvictions": 4944,
+          "globalMainCacheBytes": {
+            "current": {
+              "before": 2466664,
+              "sampledPeak": 25631664,
+              "after": 25552968,
+              "samplesDuringRequest": 4
+            },
+            "referenced": {
+              "before": 2204608,
+              "sampledPeak": 2277520,
+              "after": 2277520,
+              "samplesDuringRequest": 4
+            }
+          }
+        }
+      },
+      "interleaved": {
+        "forward": {
+          "ownedPeak": 757125,
+          "combinedPeak": 757125,
+          "maximumDistinctPages": 2,
+          "totalDelivered": 12132020,
+          "extentLoads": 11856,
+          "newExtentEntries": 10728,
+          "compressedBytesProcessed": 3460868943,
+          "expandedBytes": 3971680912,
+          "mainCacheInsertions": 11856,
+          "mainCacheEvictions": 5025,
+          "globalMainCacheBytes": {
+            "current": {
+              "before": 1595704,
+              "sampledPeak": 25764504,
+              "after": 25548144,
+              "samplesDuringRequest": 16
+            },
+            "referenced": {
+              "before": 1125824,
+              "sampledPeak": 2277520,
+              "after": 2277520,
+              "samplesDuringRequest": 16
+            }
+          }
+        },
+        "twoPage": {
+          "ownedPeak": 757458,
+          "combinedPeak": 757458,
+          "maximumDistinctPages": 3,
+          "totalDelivered": 12132020,
+          "extentLoads": 10778,
+          "newExtentEntries": 10728,
+          "compressedBytesProcessed": 3146187836,
+          "expandedBytes": 3610559024,
+          "mainCacheInsertions": 11856,
+          "mainCacheEvictions": 5051,
+          "globalMainCacheBytes": {
+            "current": {
+              "before": 2724584,
+              "sampledPeak": 29941704,
+              "after": 29688680,
+              "samplesDuringRequest": 52
+            },
+            "referenced": {
+              "before": 2195200,
+              "sampledPeak": 6389496,
+              "after": 6386192,
+              "samplesDuringRequest": 52
+            }
+          }
+        }
+      }
+    },
+    "fullGoCorpus": {
+      "benchmarkCommit": "0deac93420169fed544b3ca0f76dd2da1bfde7dd",
+      "runnerSha256": "f2f11d81572f4307106387f348a7da0f2a53a92702ca792a3a8b08dcb25e838c",
+      "reference": {
+        "sourceTree": "444c61dd0c0d3057d891c48cd0c781f3cd4b5d6d",
+        "evaluated": 280,
+        "broken": 80,
+        "promQLPassed": 8,
+        "brokenIdsSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8"
+      },
+      "forward": {
+        "sourceTree": "fb4c72d31425e508a28551ab5041e0d31b36fba9",
+        "evaluated": 280,
+        "broken": 80,
+        "promQLPassed": 8,
+        "brokenIdsSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8"
+      }
+    },
+    "markerMismatchControls": {
+      "serialAsInterleaved": "rejected during input validation",
+      "interleavedAsSerial": "rejected during input validation"
+    },
+    "normalReaderStorageComparison": {
+      "seriesAtATime": {
+        "reference": {
+          "sourceTree": "444c61dd0c0d3057d891c48cd0c781f3cd4b5d6d",
+          "engineDeliveries": 31180366,
+          "extentLoads": 21249,
+          "compressedInputBytes": 6195030818,
+          "datafileReads": {
+            "readCalls": 221,
+            "distinctReads": 127,
+            "bytesRead": 65953792,
+            "distinctReadBytes": 37883904,
+            "maxCallsPerLocation": 2,
+            "locationsReadMoreThanOnce": 94
+          }
+        },
+        "forward": {
+          "sourceTree": "fb4c72d31425e508a28551ab5041e0d31b36fba9",
+          "engineDeliveries": 12132020,
+          "extentLoads": 11855,
+          "compressedInputBytes": 3456271317,
+          "datafileReads": {
+            "readCalls": 117,
+            "distinctReads": 117,
+            "bytesRead": 34918400,
+            "distinctReadBytes": 34918400,
+            "maxCallsPerLocation": 1,
+            "locationsReadMoreThanOnce": 0
+          }
+        }
+      },
+      "interleaved": {
+        "reference": {
+          "sourceTree": "444c61dd0c0d3057d891c48cd0c781f3cd4b5d6d",
+          "engineDeliveries": 31204742,
+          "extentLoads": 21245,
+          "compressedInputBytes": 6201646123,
+          "datafileReads": {
+            "readCalls": 11385,
+            "distinctReads": 657,
+            "bytesRead": 3404206080,
+            "distinctReadBytes": 196448256,
+            "maxCallsPerLocation": 20,
+            "locationsReadMoreThanOnce": 657
+          }
+        },
+        "forward": {
+          "sourceTree": "fb4c72d31425e508a28551ab5041e0d31b36fba9",
+          "engineDeliveries": 12132020,
+          "extentLoads": 11856,
+          "compressedInputBytes": 3460868943,
+          "datafileReads": {
+            "readCalls": 10728,
+            "distinctReads": 657,
+            "bytesRead": 3207757824,
+            "distinctReadBytes": 196448256,
+            "maxCallsPerLocation": 19,
+            "locationsReadMoreThanOnce": 657
+          }
+        }
+      }
+    },
+    "normalReaderStorageMethod": "Process read traces on ordinary Release binaries count successful tier-0 datafile reads during the sole HTTP range request, grouped by file, byte offset and length. The operating system may cache these reads. The decompression figures are separate raw native counter observations on the internal-check Release Agents with the same input and oracle. Traced and instrumented elapsed times are excluded from the latency comparison."
+  },
+  "localSourceCommits": {
+    "444c61dd0c0d3057d891c48cd0c781f3cd4b5d6d": "0af62858ead62fc1713360c4fab8b935ca0fc948",
+    "6bb333a38653095e450f342916fb413cb9fe0187": "5d0a8e8c691b829a985557dbd73cb71a10058b40",
+    "fbe62b56ffad402e6306ec45452bcc099505ffd4": "87a87a5b117dc6e7b92cf9693a4c80185eceec46",
+    "15ad60d96a7cf195d2f92383a8783e4a62f613a5": "a1bdf56e1f892523bedb823ee9140a059774832b",
+    "fb4c72d31425e508a28551ab5041e0d31b36fba9": "6f30746075daa74b898d9cd3a2c08a3eed3d8f3c",
+    "143bf546787963b539ebdefef30e9a60de06f16b": "c58f3cf89ea61bbf3ea5c03b09e1f44a0dddd0be"
+  }
+}

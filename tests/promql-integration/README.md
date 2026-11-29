@@ -5,6 +5,26 @@ For live dashboards and reusable query workloads, see [the Grafana dashboard set
 
 Qualify the engine against independently calculated values in the [generated Go query corpus](../query-corpus/README.md#native-promql) before replaying the fleet workload. The corpus sends known gauges, counters, gaps and resets through the streaming receiver. Its short and multi-day benchmarks measure native query latency and memory on generated, persisted storage. The frozen fleet requests preserve the historical query shapes, settings and load for a separate field comparison.
 
+## Native forward reader on generated storage
+
+The ordinary range endpoint streams direct exact-name float selectors, `rate` and `avg_over_time` through one DBengine cursor per physical series. Each layout comparison used four alternating pairs of Release Agents. Each request ran first after restoring the same seven-day population and selected 20 series. Every output point was checked against its generated value. Request memory includes the simultaneous query-owned and distinct pinned-page bytes.
+
+| Seven-day query | Speedup, series-at-a-time | Speedup, interleaved | Slowest candidate, series-at-a-time / interleaved | Fine deliveries, previous → forward on original | Request memory change on original |
+|---|---:|---:|---:|---:|---:|
+| Selector | 2.583× | 2.311× | 2.21 / 6.19 s | 10,926,784 → 2,022,000 | −4.38% |
+| `rate` | 2.279× | 1.683× | 4.40 / 12.17 s | 31,172,372 → 12,132,020 | −6.76% |
+| `avg_over_time` | 1.873× | 1.374× | 5.18 / 11.56 s | 31,180,366 → 12,132,020 | −5.32% |
+
+The original series-at-a-time population remains the acceptance reference. The seven-day average missed its 2× target in both qualifying experiments (1.965× and 1.873×). The reader delivered each required sample once. The short selector's p95 fell 58.5%. On all 15 short history and series-count tests the maximum pin was one 4,296-byte page. The separate 25% reduction target for the 2,048-series catalogue remains open. Both final Release builds evaluated the complete 280-contract Go corpus and reported the same 80 pre-existing failures outside PromQL. All eight PromQL contracts passed. The [qualification receipt](forward-range-qualification.json) includes the individual pairs, the excluded calibration, memory peaks, codec work and upstream differential.
+
+On the 2,048-series metadata control, the request and its distinct pinned pages used 11.38 MB at their combined peak. Returning only the top ten still took 11.32 MB.
+
+Writing history one series at a time grouped its pages in the same extent. A prototype that prepared the next such page in PGC reduced extent loads from 11,855 to 5,982 on that population. Collecting 120 metrics at every timestamp reduced the gain to 11,856 versus 10,778 with the same selected series and values. A six-hour control with 128 dimensions had 2,816 consecutive same-series runs of one page each. The shipping reader keeps demand loading. Reproduce both seven-day populations with the [corpus layout option](../query-corpus/README.md#native-promql).
+
+On the interleaved seven-day average, the reference and forward readers each accessed 657 distinct datafile locations. Compressed input processed fell from 6.20 GB to 3.46 GB. Datafile reads fell from 11,385 to 10,728, or 3.40 GB to 3.21 GB. On the original series-at-a-time population, 11,867 selected pages belonged to 127 extents. The corresponding reads fell from 221 to 117, or 66.0 MB to 34.9 MB. These process read counts include data the operating system may have cached. The interleaved query selected 20 of 120 metrics. The fraction of selected pages sharing an extent can differ on an Agent or Parent.
+
+The stored-tier audit compared native forced sums against the fine PromQL answer on 12,520 dense counter rates. The minute tier read about 60× fewer storage points. The census found 2.13× fewer distinct counter pages at 24 hours and 2.16× fewer at seven days. At small magnitudes the tiers round at different stages. One submitted rate of `0.00000004` became zero in fine storage and remained positive in the minute rollup. The automatic tier planner still needs a correctness rule and its own ordinary-HTTP qualification. Reproduce both controls with the [generated tier audit](../query-corpus/README.md#native-promql).
+
 The runners use private directories under the repository's ignored `.tmp/` and preserve storage files, process
 identities and logs. They install nothing and change no existing service. Use an existing Agent with DBengine,
 PromQL and `NETDATA_INTERNAL_CHECKS` explicitly enabled. Debug is useful for correctness checks; performance
