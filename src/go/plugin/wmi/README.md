@@ -67,8 +67,8 @@ A performance counter set's WMI class name cannot be guessed from the counter se
 after their service and object (`Win32_PerfRawData_PerfNet_Server` for the Server object), manifest-based ones after
 their provider: often `Counters` (`Win32_PerfRawData_Counters_SMBServerShares` for SMB Server Shares), but not always
 (`Win32_PerfRawData_MicrosoftWindowsW32TimePerf_WindowsTimeService` for Windows Time Service). A query for a name that
-does not exist fails with `StatusInvalidClass`, exactly as for a counter set the host does not have, so list the
-classes on the host before concluding that one is missing:
+does not exist fails with `StatusInvalidClass`, exactly as for a counter set the host does not have, and the plugin
+then queries that metric group only once an hour. List the classes on the host before concluding that one is missing:
 
 ```powershell
 Get-CimClass -ClassName Win32_PerfRawData_* | Where-Object CimClassName -Match 'SMB' | Select-Object CimClassName

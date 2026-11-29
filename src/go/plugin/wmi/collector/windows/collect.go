@@ -138,8 +138,12 @@ func (c *Collector) poll(parent context.Context, inventoryDue bool) (observation
 	// fail the same way.
 	var succeeded, sessionLost bool
 	var failures [len(groups)]error
+	var missingClass [len(groups)]bool
 	for i, group := range groups {
 		if group.needs != nil && !group.needs() {
+			continue
+		}
+		if time.Now().Before(c.pausedUntil[group.name]) {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -161,6 +165,7 @@ func (c *Collector) poll(parent context.Context, inventoryDue bool) (observation
 		switch {
 		case err != nil:
 			failures[i] = safeTransportError(group.name+" WMI query failed", err)
+			missingClass[i] = wmiquery.MissingClass(err)
 		case !group.read(rows):
 			failures[i] = publicError(group.name + " WMI query returned no usable observations")
 		default:
@@ -182,7 +187,14 @@ func (c *Collector) poll(parent context.Context, inventoryDue bool) (observation
 		return observations{}, dyncfg.NewPublicError(summary, errors.Join(failures[:]...))
 	}
 	for i, err := range failures {
-		if err != nil {
+		switch {
+		case err == nil:
+		case missingClass[i]:
+			// The host does not have the group's class: the pause, not the
+			// logger's limit, keeps this to one warning per check.
+			c.pauseGroup(groups[i].name)
+			c.Warning(err)
+		default:
 			c.Limit("wmi:"+groups[i].name, 1, time.Hour).Warning(err)
 		}
 	}
@@ -206,6 +218,21 @@ func (c *Collector) poll(parent context.Context, inventoryDue bool) (observation
 	}
 	// Exhausting the optional inventory budget must not discard successful samples.
 	return snapshot, parent.Err()
+}
+
+// missingClassPause is how long a metric group whose WMI class the host does
+// not have goes unqueried. The class can appear later, for example after an
+// upgrade of the host, without the job restarting.
+const missingClassPause = time.Hour
+
+// pauseGroup stops querying a metric group until missingClassPause has passed.
+// A poll in which no group succeeded pauses nothing, so a host that answered
+// nothing usable is queried in full again.
+func (c *Collector) pauseGroup(name string) {
+	if c.pausedUntil == nil {
+		c.pausedUntil = make(map[string]time.Time)
+	}
+	c.pausedUntil[name] = time.Now().Add(missingClassPause)
 }
 
 // interrupted explains why the poll context ended: an expired collection

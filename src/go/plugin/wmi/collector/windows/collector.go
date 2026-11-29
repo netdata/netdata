@@ -49,7 +49,10 @@ type Collector struct {
 	vnode         *vnodes.VirtualNode
 	systemUUID    string
 	nextInventory time.Time
-	lastCPU       cpuSample
+	// pausedUntil holds, by metric group name, when to query a group again
+	// whose WMI class the host does not have.
+	pausedUntil map[string]time.Time
+	lastCPU     cpuSample
 	// lastDisks holds each physical disk's sample of the previous poll, by
 	// device, when that poll read the disks.
 	lastDisks map[string]physicalDisk

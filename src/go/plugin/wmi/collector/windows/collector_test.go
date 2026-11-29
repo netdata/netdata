@@ -711,3 +711,122 @@ func TestCollector_FailedGroupWarnsOnceAnHour(t *testing.T) {
 		assert.Equal(t, 1+118+1, timeServiceQueries)
 	})
 }
+
+// missingClassFailure is the error the query transports report for a class the host
+// does not have.
+type missingClassFailure struct{ error }
+
+func (missingClassFailure) MissingClass() bool { return true }
+
+// TestCollector_PausesMissingClass checks that a metric group whose WMI class
+// the host does not have is queried once an hour and logged once per check,
+// and is queried in every collection again once the class answers.
+func TestCollector_PausesMissingClass(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		c := configuredCollector()
+		c.Logger = logger.NewWithWriter(&logs)
+		results := validQueryResults()
+		results[queryTimeService] = queryResult{
+			err: missingClassFailure{errors.New("fixture missing class")},
+		}
+		session := &fakeSession{
+			results: results,
+		}
+		c.newSession = func(context.Context) (querySession, error) { return session, nil }
+		require.NoError(t, c.Init(t.Context()))
+		require.NoError(t, c.Check(t.Context()))
+
+		timeServiceQueries := func() int {
+			var n int
+			for _, query := range session.queries {
+				if query == queryTimeService {
+					n++
+				}
+			}
+			return n
+		}
+		warnings := func() int { return strings.Count(logs.String(), "time service WMI query failed") }
+		collect := func(collections int) {
+			t.Helper()
+			for range collections {
+				time.Sleep(30 * time.Second)
+				_, err := collecttest.CollectScalarSeries(c)
+				require.NoError(t, err)
+			}
+		}
+
+		collect(119)
+		assert.Equal(t, 1, timeServiceQueries(), "paused for the hour after the startup check")
+		assert.Equal(t, 1, warnings())
+		collect(1)
+		assert.Equal(t, 2, timeServiceQueries(), "checked again after an hour")
+		assert.Equal(t, 2, warnings())
+
+		results[queryTimeService] = fixtureRows(timeServiceRow())
+		collect(119)
+		assert.Equal(t, 2, timeServiceQueries())
+		collect(3)
+		assert.Equal(t, 5, timeServiceQueries(), "queried in every collection once the class answers")
+		assert.Equal(t, 2, warnings())
+	})
+}
+
+// TestCollector_NoPauseWithoutSuccess checks that a poll in which no group
+// succeeded pauses nothing: the host is queried in full again.
+func TestCollector_NoPauseWithoutSuccess(t *testing.T) {
+	results := validQueryResults()
+	for query := range results {
+		results[query] = queryResult{
+			err: errors.New("fixture failure"),
+		}
+	}
+	results[querySystemUUID] = systemUUIDResult()
+	results[queryTimeService] = queryResult{
+		err: missingClassFailure{errors.New("fixture missing class")},
+	}
+	session := &fakeSession{
+		results: results,
+	}
+	c := configuredCollector()
+	c.newSession = func(context.Context) (querySession, error) { return session, nil }
+	require.NoError(t, c.Init(t.Context()))
+
+	for range 2 {
+		require.ErrorContains(t, c.Check(t.Context()), "no WMI query group succeeded")
+	}
+	assert.Equal(t, 2, strings.Count(strings.Join(session.queries, "\n"), queryTimeService))
+}
+
+// TestCollector_PausedGroupFailingOtherwise checks that a paused group whose
+// re-check fails for another reason is queried in every collection again, its
+// warning limited as for any other failure.
+func TestCollector_PausedGroupFailingOtherwise(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		c := configuredCollector()
+		c.Logger = logger.NewWithWriter(&logs)
+		results := validQueryResults()
+		results[queryTimeService] = queryResult{
+			err: missingClassFailure{errors.New("fixture missing class")},
+		}
+		session := &fakeSession{
+			results: results,
+		}
+		c.newSession = func(context.Context) (querySession, error) { return session, nil }
+		require.NoError(t, c.Init(t.Context()))
+		require.NoError(t, c.Check(t.Context()))
+
+		results[queryTimeService] = queryResult{
+			err: errors.New("fixture failure"),
+		}
+		time.Sleep(missingClassPause)
+		for range 3 {
+			_, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			time.Sleep(30 * time.Second)
+		}
+		assert.Equal(t, 1+3, strings.Count(strings.Join(session.queries, "\n"), queryTimeService))
+		assert.Equal(t, 2, strings.Count(logs.String(), "time service WMI query failed"))
+	})
+}

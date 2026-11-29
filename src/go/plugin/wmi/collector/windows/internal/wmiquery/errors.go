@@ -11,6 +11,7 @@ import (
 
 	"github.com/oiweiwei/go-msrpc/dcerpc"
 	rpcerrors "github.com/oiweiwei/go-msrpc/dcerpc/errors"
+	"github.com/oiweiwei/go-msrpc/msrpc/dcom/wmi"
 	"github.com/oiweiwei/go-msrpc/msrpc/erref/hresult"
 	"github.com/oiweiwei/go-msrpc/msrpc/erref/win32"
 	wmistatus "github.com/oiweiwei/go-msrpc/msrpc/erref/wmi"
@@ -37,6 +38,21 @@ func SessionFailed(err error) bool {
 	return errors.As(err, &failed) && failed.SessionFailed()
 }
 
+// missingClassError marks a query for a class that the host's namespace does
+// not have.
+type missingClassError struct{ error }
+
+func (e missingClassError) Unwrap() error { return e.error }
+
+func (missingClassError) MissingClass() bool { return true }
+
+// MissingClass reports whether err answers a query for a class the host does
+// not have, such as a performance counter set its Windows version lacks.
+func MissingClass(err error) bool {
+	var missing interface{ MissingClass() bool }
+	return errors.As(err, &missing) && missing.MissingClass()
+}
+
 // SafeMessage returns a diagnostic containing only fixed text and protocol status
 // codes. It returns an empty string for errors outside this package.
 func SafeMessage(err error) string {
@@ -54,12 +70,17 @@ func SafeMessage(err error) string {
 	}
 }
 
-// statusError names a WMI, HRESULT, RPC or Win32 status code, in that order of precedence.
+// statusError names a WMI, HRESULT, RPC or Win32 status code, in that order of
+// precedence, and marks WBEM_E_INVALID_CLASS as a missing class.
 func statusError(operation string, code uint32) error {
+	var err error = diagnostic(fmt.Sprintf("%s: status 0x%08x", operation, code))
 	if name := statusName(code); name != "" {
-		return diagnostic(fmt.Sprintf("%s: %s (0x%08x)", operation, name, code))
+		err = diagnostic(fmt.Sprintf("%s: %s (0x%08x)", operation, name, code))
 	}
-	return diagnostic(fmt.Sprintf("%s: status 0x%08x", operation, code))
+	if code == uint32(wmi.StatusInvalidClass) {
+		return missingClassError{err}
+	}
+	return err
 }
 
 func statusName(code uint32) string {
