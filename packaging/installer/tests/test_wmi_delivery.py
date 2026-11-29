@@ -166,7 +166,7 @@ class WMIPrivilegeTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), expected)
 
-    def test_source_installer_assigns_mode_then_capability(self):
+    def test_source_installer_grants_capability_on_linux_outside_containers(self):
         source = (ROOT / 'netdata-installer.sh').read_text()
         begin = source.index('  if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/wmi.plugin" ]; then')
         end = source.index('  if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/snmp-trap-profile-gen" ]',
@@ -174,23 +174,20 @@ class WMIPrivilegeTests(unittest.TestCase):
         prefix = ('run() { printf "%s\\n" "$*"; [ "$1" != setcap ] || [ -z "$TEST_SETCAP_FAIL" ]; }\n'
                   'warning() { printf "warning\\n"; }\n'
                   'iscontainer() { [ -n "$TEST_CONTAINER" ]; }\n'
-                  'uname() { printf "%s\\n" "$TEST_PLATFORM"; }\n'
-                  'NETDATA_GROUP=netdata\n')
+                  'uname() { printf "%s\\n" "$TEST_PLATFORM"; }\n')
         with_setcap = self.commands('setcap')
         without_setcap = self.commands()
         with tempfile.TemporaryDirectory(prefix='netdata-wmi-installer-') as temporary:
             plugin = Path(temporary) / PLUGIN
             plugin.parent.mkdir(parents=True)
             plugin.touch()
-            owner = f'chown root:netdata {plugin}'
-            mode = f'chmod 0750 {plugin}'
             capability = f'setcap cap_net_raw+ep {plugin}'
             for name, environment, path, expected in (
-                    ('linux', {}, with_setcap, [owner, mode, capability]),
-                    ('container', {'TEST_CONTAINER': '1'}, with_setcap, [owner, mode, 'warning']),
-                    ('no setcap', {}, without_setcap, [owner, mode, 'warning']),
-                    ('setcap fails', {'TEST_SETCAP_FAIL': '1'}, with_setcap, [owner, mode, capability, 'warning']),
-                    ('macos', {'TEST_PLATFORM': 'Darwin'}, without_setcap, [owner, mode])):
+                    ('linux', {}, with_setcap, [capability]),
+                    ('container', {'TEST_CONTAINER': '1'}, with_setcap, ['warning']),
+                    ('no setcap', {}, without_setcap, ['warning']),
+                    ('setcap fails', {'TEST_SETCAP_FAIL': '1'}, with_setcap, [capability, 'warning']),
+                    ('macos', {'TEST_PLATFORM': 'Darwin'}, without_setcap, [])):
                 with self.subTest(case=name):
                     env = dict(TEST_PLATFORM='Linux', NETDATA_PREFIX=temporary, PATH=str(path))
                     env.update(environment)

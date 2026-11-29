@@ -1158,13 +1158,10 @@ if [ "$(id -u)" -eq 0 ]; then
   fi
 
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/wmi.plugin" ]; then
-    # Only the netdata group may run it: it carries a capability. chown clears
-    # file capabilities, so setcap comes last.
-    run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/wmi.plugin"
-    run chmod 0750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/wmi.plugin"
     # Pinging the monitored hosts needs raw ICMP sockets, which on Linux take
     # CAP_NET_RAW. There is deliberately no setuid-root fallback: without the
-    # capability the plugin skips ping.
+    # capability the plugin skips ping. The generic *plugin step above already
+    # made it root:netdata 0750.
     if [ "$(uname -s)" = "Linux" ]; then
       if iscontainer || ! command -v setcap 1> /dev/null 2>&1 ||
         ! run setcap cap_net_raw+ep "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/wmi.plugin"; then

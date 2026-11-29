@@ -116,6 +116,7 @@ modules:
             - Disk space covers fixed drives that have a drive letter. Volumes mounted only into a folder, removable drives and network drives are not charted.
             - Every share of the host gets seven charts, as on the Netdata Agent running on Windows, including the hidden administrative shares that every Windows host has (`C$` and one for each other drive, `ADMIN$`, `IPC$`). A file server with 200 shares gets 1,400 share charts.
             - Some stock packet alerts expect the one-second collection of the Netdata Agent running on Windows. At the default `update_every` of 30, `10s_received_packets_storm` cannot reach its thresholds; `net_interface_inbound_packets` and `net_interface_outbound_packets` add up per-second rates, so they show the packets divided by `update_every`; and the drop-ratio alerts evaluate only interfaces that average more than about 500 received or 50 sent packets per second, and report 0 below that.
+            - In a container that drops the `NET_RAW` capability, the `wmi.plugin` of a native package or the static installer cannot start, because its `CAP_NET_RAW` file capability is not allowed there. Remove the capability (`sudo setcap -r` on the plugin) to collect without ping, or run the Netdata Docker image, where the plugin is setuid root and starts without `NET_RAW`.
             - Every job pings its host; ping cannot be switched off. A host that does not answer ICMP echo requests, for example because Windows Firewall blocks them, shows 100% packet loss in every collection and raises the `ping_host_reachable` alert.
             - Ping charts update only in collections whose WMI queries succeed. A host that is down leaves a gap in the ping charts instead of 100% packet loss, so the ping alerts do not report it; its node turns Stale and the `wmi_host_last_collected_secs` alert reports it instead.
             - A host that cannot be reached when its job starts gets no node and no host status alert until the job collects from it, twice for the alert. Set `autodetection_retry` so the job keeps trying.
@@ -507,7 +508,7 @@ modules:
               sudo setcap cap_net_raw+ep /usr/libexec/netdata/plugins.d/wmi.plugin
               ```
 
-              Static installations keep the plugin in `/opt/netdata/usr/libexec/netdata/plugins.d/`.
+              Static installations keep the plugin in `/opt/netdata/usr/libexec/netdata/plugins.d/`. If `getcap` already shows `cap_net_raw=ep` on the plugin, the Agent started it before the capability was granted, for example during a package installation or upgrade: restart the Netdata service.
 
               In the Netdata Docker image the plugin is setuid root and needs only the container's `NET_RAW` capability: if your container runtime drops it, add it back, for example with `--cap-add NET_RAW`. In other containers, run the `setcap` command inside the container only when it keeps `cap_net_raw` in its capability bounding set (`capsh --print` lists it under `Bounding set`). A binary whose file capability the container does not allow fails to start, which would stop all WMI collection.
           - error: 'ICMP ping failed: could not resolve the host'
