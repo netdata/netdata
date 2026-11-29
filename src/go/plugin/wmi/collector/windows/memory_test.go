@@ -3,18 +3,11 @@
 package windows
 
 import (
-	"context"
 	"math"
-	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-
-	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 )
 
 func validSample(v uint64) sample {
@@ -81,12 +74,7 @@ func TestReadMemory(t *testing.T) {
 // memoryCounterValues places values by WMI property where readMemoryCounters
 // stores them.
 func memoryCounterValues(values map[string]sample) [len(memoryCounters)]sample {
-	var samples [len(memoryCounters)]sample
-	for property, value := range values {
-		i := slices.IndexFunc(memoryCounters[:], func(c rawCounter) bool { return c.property == property })
-		samples[i] = value
-	}
-	return samples
+	return [len(memoryCounters)]sample(counterValues(memoryCounters[:], values))
 }
 
 func TestReadMemoryCounters(t *testing.T) {
@@ -290,33 +278,20 @@ func TestCollector_MemoryCountersFeedNativeDimensions(t *testing.T) {
 		"WriteCopiesPersec":               {"mem.page_faults_breakdown", "write_copies"},
 		"TransitionPagesRePurposedPersec": {"mem.transition_repurposed", "repurposed"},
 	}
-	number := func(value any) float64 {
-		switch v := value.(type) {
-		case uint32:
-			return float64(v)
-		case uint64:
-			return float64(v)
-		case string:
-			n, err := strconv.ParseUint(v, 10, 64)
-			require.NoError(t, err)
-			return float64(n)
-		}
-		t.Fatalf("unexpected fixture value %v", value)
-		return 0
-	}
 
 	// Values by the native pagefile or node label, empty for the host's charts.
 	want := map[string]map[nativeDimension]float64{"": {}}
 	counters := memoryCountersRow()
 	for property, dimension := range native {
-		want[""][dimension] = number(counters[property])
+		want[""][dimension] = fixtureNumber(t, counters[property])
 	}
-	faults, pages := number(counters["PageFaultsPersec"]), number(counters["PagesPersec"])
+	faults, pages := fixtureNumber(t, counters["PageFaultsPersec"]), fixtureNumber(t, counters["PagesPersec"])
 	want[""][nativeDimension{"mem.pgfaults", "minor"}] = faults - pages
 	want[""][nativeDimension{"mem.pgfaults", "major"}] = pages
 	results := validQueryResults()
 	osMemory := results[queryMemory].rows[0]
-	commitLimit, commitAvailable := number(osMemory["totalvirtualmemorysize"]), number(osMemory["freevirtualmemory"])
+	commitLimit := fixtureNumber(t, osMemory["totalvirtualmemorysize"])
+	commitAvailable := fixtureNumber(t, osMemory["freevirtualmemory"])
 	want[""][nativeDimension{"mem.swap", "free"}] = commitAvailable * 1024
 	want[""][nativeDimension{"mem.swap", "used"}] = (commitLimit - commitAvailable) * 1024
 	for _, row := range results[queryPagingFiles].rows {
@@ -325,7 +300,7 @@ func TestCollector_MemoryCountersFeedNativeDimensions(t *testing.T) {
 			continue
 		}
 		path := strings.ReplaceAll(strings.TrimPrefix(name, `\??\`), `\`, "/")
-		used, size := number(row["percentusage"]), number(row["percentusage_base"])
+		used, size := fixtureNumber(t, row["percentusage"]), fixtureNumber(t, row["percentusage_base"])
 		want[path] = map[nativeDimension]float64{
 			{"mem.pagefile_usage", "used"}: used * 4096,
 			{"mem.pagefile_usage", "free"}: (size - used) * 4096,
@@ -338,40 +313,13 @@ func TestCollector_MemoryCountersFeedNativeDimensions(t *testing.T) {
 			continue
 		}
 		want[node] = map[nativeDimension]float64{
-			{"mem.numa_node_mem_usage", "free"}:    number(row["freeandzeropagelistmbytes"]),
-			{"mem.numa_node_mem_usage", "standby"}: number(row["standbylistmbytes"]),
+			{"mem.numa_node_mem_usage", "free"}:    fixtureNumber(t, row["freeandzeropagelistmbytes"]),
+			{"mem.numa_node_mem_usage", "standby"}: fixtureNumber(t, row["standbylistmbytes"]),
 		}
 	}
 
-	synctest.Test(t, func(t *testing.T) {
-		c := configuredCollector()
-		c.Vnode = "fixture"
-		c.newSession = func(context.Context) (querySession, error) {
-			return &fakeSession{
-				results: timedQueryResults(),
-			}, nil
-		}
-		collect := startJob(t, c, vnodes.VirtualNode{
-			Name:     "fixture",
-			Hostname: "fixture",
-			GUID:     "245dea48-ae2a-4697-a22e-050e7e358afb",
-		})
-		output := collect(c.UpdateEvery)
-		samples := parseSamples(t, output)
+	charts, samples := collectFixture(t, timedQueryResults, 1)
 
-		got := make(map[string]map[nativeDimension]float64)
-		for id, chart := range parseCharts(t, output) {
-			if !strings.HasPrefix(chart.context, "mem.") {
-				continue
-			}
-			instance := chart.labels["pagefile"] + chart.labels["node"]
-			if got[instance] == nil {
-				got[instance] = make(map[nativeDimension]float64)
-			}
-			for dimension, value := range samples[id] {
-				got[instance][nativeDimension{chart.context, dimension}] = value
-			}
-		}
-		assert.Equal(t, want, got)
-	})
+	memory := func(context string) bool { return strings.HasPrefix(context, "mem.") }
+	assert.Equal(t, want, dimensionValues(charts, samples, memory, "pagefile", "node"))
 }

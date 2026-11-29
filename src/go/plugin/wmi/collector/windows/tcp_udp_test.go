@@ -10,13 +10,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -165,32 +163,11 @@ func TestCollector_ProtocolCountersFeedNativeDimensions(t *testing.T) {
 		want[dimension] = float64(rows[queryTCPv4][property].(uint32) + rows[queryTCPv6][property].(uint32))
 	}
 
-	synctest.Test(t, func(t *testing.T) {
-		c := configuredCollector()
-		c.Vnode = "fixture"
-		c.newSession = func(context.Context) (querySession, error) {
-			return &fakeSession{
-				results: results,
-			}, nil
-		}
-		collect := startJob(t, c, vnodes.VirtualNode{
-			Name:     "fixture",
-			Hostname: "fixture",
-			GUID:     "245dea48-ae2a-4697-a22e-050e7e358afb",
-		})
-		output := collect(c.UpdateEvery)
-		samples := parseSamples(t, output)
+	charts, samples := collectFixture(t, func() map[string]queryResult { return results }, 1)
 
-		got := make(map[nativeDimension]float64)
-		for id, chart := range parseCharts(t, output) {
-			if !strings.HasPrefix(chart.context, "ip.") && !strings.HasPrefix(chart.context, "ipv4.") &&
-				!strings.HasPrefix(chart.context, "ipv6.") {
-				continue
-			}
-			for dimension, value := range samples[id] {
-				got[nativeDimension{chart.context, dimension}] = value
-			}
-		}
-		assert.Equal(t, want, got)
-	})
+	protocols := func(context string) bool {
+		return strings.HasPrefix(context, "ip.") || strings.HasPrefix(context, "ipv4.") ||
+			strings.HasPrefix(context, "ipv6.")
+	}
+	assert.Equal(t, want, dimensionValues(charts, samples, protocols)[""])
 }

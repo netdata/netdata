@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
@@ -712,17 +711,12 @@ func TestCollector_DiskCountersFeedNativeDimensions(t *testing.T) {
 	}
 	synctest.Test(t, func(t *testing.T) {
 		c := configuredCollector()
-		c.Vnode = "fixture"
 		c.newSession = func(context.Context) (querySession, error) {
 			return &fakeSession{
 				results: timedQueryResults(),
 			}, nil
 		}
-		collect := startJob(t, c, vnodes.VirtualNode{
-			Name:     "fixture",
-			Hostname: "fixture",
-			GUID:     "245dea48-ae2a-4697-a22e-050e7e358afb",
-		})
+		collect := startFixtureJob(t, c)
 		charts := parseCharts(t, collect(c.UpdateEvery))
 		time.Sleep(time.Duration(c.UpdateEvery) * time.Second)
 		output := collect(2 * c.UpdateEvery)
@@ -776,20 +770,9 @@ func TestCollector_DiskCountersFeedNativeDimensions(t *testing.T) {
 			{"system.io", "writes"}: totalWritten,
 		}
 
-		got := make(map[string]map[nativeDimension]float64)
-		for id, chart := range charts {
-			if !strings.HasPrefix(chart.context, "disk.") && chart.context != "system.io" ||
-				chart.context == "disk.space" {
-				continue
-			}
-			device := chart.labels["device"]
-			if got[device] == nil {
-				got[device] = make(map[nativeDimension]float64)
-			}
-			for dimension, value := range samples[id] {
-				got[device][nativeDimension{chart.context, dimension}] = value
-			}
+		disks := func(context string) bool {
+			return strings.HasPrefix(context, "disk.") && context != "disk.space" || context == "system.io"
 		}
-		assert.Equal(t, want, got)
+		assert.Equal(t, want, dimensionValues(charts, samples, disks, "device"))
 	})
 }

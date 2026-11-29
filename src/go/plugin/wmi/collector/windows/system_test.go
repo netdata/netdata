@@ -12,8 +12,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 )
 
 func TestReadSystem(t *testing.T) {
@@ -235,32 +233,17 @@ func TestCollector_SystemCountersFeedNativeDimensions(t *testing.T) {
 		want[dimension] = float64(sessions[property].(uint32))
 	}
 
-	synctest.Test(t, func(t *testing.T) {
-		c := configuredCollector()
-		c.Vnode = "fixture"
-		c.newSession = func(context.Context) (querySession, error) {
-			return &fakeSession{
-				results: timedQueryResults(),
-			}, nil
-		}
-		collect := startJob(t, c, vnodes.VirtualNode{
-			Name:     "fixture",
-			Hostname: "fixture",
-			GUID:     "245dea48-ae2a-4697-a22e-050e7e358afb",
-		})
-		output := collect(c.UpdateEvery)
-		samples := parseSamples(t, output)
+	charts, samples := collectFixture(t, timedQueryResults, 1)
 
-		got := make(map[nativeDimension]float64)
-		for id, chart := range parseCharts(t, output) {
-			for dimension, value := range samples[id] {
-				if _, ok := want[nativeDimension{chart.context, dimension}]; ok {
-					got[nativeDimension{chart.context, dimension}] = value
-				}
+	got := make(map[nativeDimension]float64)
+	for id, chart := range charts {
+		for dimension, value := range samples[id] {
+			if _, ok := want[nativeDimension{chart.context, dimension}]; ok {
+				got[nativeDimension{chart.context, dimension}] = value
 			}
 		}
-		assert.Equal(t, want, got)
-	})
+	}
+	assert.Equal(t, want, got)
 }
 
 // querySessionFunc answers each query with a function, which can act on the
@@ -303,7 +286,6 @@ func TestCollector_JobV2ClockOffset(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		c := configuredCollector()
-		c.Vnode = "fixture"
 		poller := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 		c.now = func() time.Time { return poller }
 		var queryTime, hostAhead time.Duration
@@ -319,11 +301,7 @@ func TestCollector_JobV2ClockOffset(t *testing.T) {
 				return fixtureRows(row).rows, nil
 			}), nil
 		}
-		collect := startJob(t, c, vnodes.VirtualNode{
-			Name:     "fixture",
-			Hostname: "fixture",
-			GUID:     "245dea48-ae2a-4697-a22e-050e7e358afb",
-		})
+		collect := startFixtureJob(t, c)
 
 		var chartID string
 		var dimension wireDimension

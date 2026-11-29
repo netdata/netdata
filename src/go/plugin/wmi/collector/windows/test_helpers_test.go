@@ -790,35 +790,110 @@ func parseSamples(t *testing.T, output string) map[string]map[string]float64 {
 	return samples
 }
 
+// fixtureNode is the configured node of the fixture jobs. A job with a
+// configured node reads neither the host's system UUID nor its inventory.
+var fixtureNode = vnodes.VirtualNode{
+	Name:     "fixture",
+	Hostname: "fixture",
+	GUID:     "245dea48-ae2a-4697-a22e-050e7e358afb",
+}
+
+// startFixtureJob starts c as a job on fixtureNode through the real V2 job path
+// and returns its collect function. Call it inside a synctest bubble.
+func startFixtureJob(t *testing.T, c *Collector) func(clock int) string {
+	t.Helper()
+	c.Vnode = fixtureNode.Name
+	return startJob(t, c, fixtureNode)
+}
+
+// dimensionValues returns the samples of the charts whose context keep
+// accepts, by chart instance and native dimension. A chart's instance is the
+// concatenation of its values of instanceLabels: empty for a host-wide chart.
+func dimensionValues(
+	charts map[string]*wireChart,
+	samples map[string]map[string]float64,
+	keep func(context string) bool,
+	instanceLabels ...string,
+) map[string]map[nativeDimension]float64 {
+	values := make(map[string]map[nativeDimension]float64)
+	for id, chart := range charts {
+		if !keep(chart.context) {
+			continue
+		}
+		var instance string
+		for _, label := range instanceLabels {
+			instance += chart.labels[label]
+		}
+		if values[instance] == nil {
+			values[instance] = make(map[nativeDimension]float64)
+		}
+		for dimension, value := range samples[id] {
+			values[instance][nativeDimension{chart.context, dimension}] = value
+		}
+	}
+	return values
+}
+
+// collectFixture runs a fixture job for the given number of collections (at
+// least one), update_every apart, every session answering from results(), and
+// returns the charts defined in all of them and the samples of the last one,
+// by chart ID.
+func collectFixture(
+	t *testing.T,
+	results func() map[string]queryResult,
+	collections int,
+) (map[string]*wireChart, map[string]map[string]float64) {
+	t.Helper()
+	var charts map[string]*wireChart
+	var samples map[string]map[string]float64
+	synctest.Test(t, func(t *testing.T) {
+		c := configuredCollector()
+		c.newSession = func(context.Context) (querySession, error) {
+			return &fakeSession{
+				results: results(),
+			}, nil
+		}
+		collect := startFixtureJob(t, c)
+		var all, last string
+		for clock := c.UpdateEvery; clock <= collections*c.UpdateEvery; clock += c.UpdateEvery {
+			if clock > c.UpdateEvery {
+				time.Sleep(time.Duration(c.UpdateEvery) * time.Second)
+			}
+			last = collect(clock)
+			all += last
+		}
+		charts, samples = parseCharts(t, all), parseSamples(t, last)
+	})
+	return charts, samples
+}
+
 // publishedCharts runs two collections through the V2 job path, so the CPU
 // charts have an interval, and returns every chart the job defined.
 func publishedCharts(t *testing.T) []wireChart {
 	t.Helper()
 	var charts []wireChart
-	synctest.Test(t, func(t *testing.T) {
-		c := configuredCollector()
-		c.Vnode = "fixture"
-		c.newSession = func(context.Context) (querySession, error) {
-			return &fakeSession{
-				results: timedQueryResults(),
-			}, nil
+	defined, _ := collectFixture(t, timedQueryResults, 2)
+	for _, chart := range defined {
+		// The job runtime's own collection charts are not the collector's.
+		if !strings.HasPrefix(chart.context, "netdata.") {
+			charts = append(charts, *chart)
 		}
-		collect := startJob(t, c, vnodes.VirtualNode{
-			Name:     "fixture",
-			Hostname: "fixture",
-			GUID:     "245dea48-ae2a-4697-a22e-050e7e358afb",
-		})
-		output := collect(c.UpdateEvery)
-		time.Sleep(time.Duration(c.UpdateEvery) * time.Second)
-		output += collect(2 * c.UpdateEvery)
-		for _, chart := range parseCharts(t, output) {
-			// The job runtime's own collection charts are not the collector's.
-			if !strings.HasPrefix(chart.context, "netdata.") {
-				charts = append(charts, *chart)
-			}
-		}
-	})
+	}
 	return charts
+}
+
+// counterValues places samples, by WMI property, where the counter set's
+// reader stores them. It panics on a property the counter set does not have.
+func counterValues(counters []rawCounter, values map[string]sample) []sample {
+	samples := make([]sample, len(counters))
+	for property, value := range values {
+		i := slices.IndexFunc(counters, func(c rawCounter) bool { return c.property == property })
+		if i < 0 {
+			panic("no counter reads property " + property)
+		}
+		samples[i] = value
+	}
+	return samples
 }
 
 // fixtureNumber reads a fixture's counter value as DCOM (unsigned integers) or
