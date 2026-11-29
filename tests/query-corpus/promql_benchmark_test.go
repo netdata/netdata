@@ -224,6 +224,7 @@ const (
 )
 
 var promHistoryFrom = flag.String("promql.history-from", "", "restore a completed generated history run for a benchmark comparison")
+var promInterleaved = flag.Bool("promql.interleaved", false, "collect the stored-history series together at every timestamp")
 var promRequireForward = flag.Bool("promql.require-forward", false, "require one native forward range reader per matched series and exact delivery work")
 var promHistoryReference = flag.Bool("promql.history-reference", false, "start the stored-history benchmark with the extended correctness deadline")
 var promTierAudit = flag.Bool("promql.tier-audit", false, "audit fine and minute counter sums on generated rate windows and the small-increment control")
@@ -232,10 +233,17 @@ const promHistoryMarker = "promql-history-v1"
 
 var promHistoryGenerated, promWideGenerated bool
 
+func storedHistoryMarker() string {
+	if *promInterleaved {
+		return "promql-interleaved-history-v1"
+	}
+	return promHistoryMarker
+}
+
 func restorePromHistory(runDir string) error {
 	root, _, _ := strings.Cut(flag.Lookup("test.bench").Value.String(), "/")
 	markerName := map[string]string{
-		"^BenchmarkPromQLStoredHistory$": promHistoryMarker,
+		"^BenchmarkPromQLStoredHistory$": storedHistoryMarker(),
 		"^BenchmarkPromQLWideCatalogue$": promWideMarker,
 	}[root]
 	if markerName == "" || flag.Lookup("test.run").Value.String() != "^$" {
@@ -250,17 +258,21 @@ func restorePromHistory(runDir string) error {
 	return os.CopyFS(filepath.Join(runDir, "cache"), os.DirFS(filepath.Join(*promHistoryFrom, "cache")))
 }
 
+func definePromHistoryChart(conn *stream.Conn, metric string) {
+	algorithm := "absolute"
+	if metric == promCounter {
+		algorithm = "incremental"
+	}
+	conn.DefineChart(stream.Chart{ID: metric, Context: metric, Title: "Generated history", Family: "fixture", Units: "units", UpdateEvery: 1})
+	conn.Dimension("load", algorithm, 1, 1)
+}
+
 func seedPromHistory(b *testing.B, child int, name, id string) {
 	b.Helper()
 	conn := connect(b, name, id, stream.CapsLive)
 	for _, metric := range []string{promGauge, promCounter} {
 		counter := metric == promCounter
-		algorithm := "absolute"
-		if counter {
-			algorithm = "incremental"
-		}
-		conn.DefineChart(stream.Chart{ID: metric, Context: metric, Title: "Generated history", Family: "fixture", Units: "units", UpdateEvery: 1})
-		conn.Dimension("load", algorithm, 1, 1)
+		definePromHistoryChart(conn, metric)
 		for i := 1; i <= promHistorySlots; i++ {
 			conn.Begin2(metric, 1, int64(promEpoch+i))
 			conn.Set2("load", strconv.Itoa(promHistoryValue(child, i, counter)), stream.FlagNotAnomalous)
@@ -271,6 +283,48 @@ func seedPromHistory(b *testing.B, child int, name, id string) {
 		}
 		if _, err := td.WaitStoredRetention(name, metric, promEpoch+1, promEpoch+promHistorySlots, 60*time.Second); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+// The 20 children collect 120 metrics per timestamp. An extent holds up to 109 pages
+// (MAX_PAGES_PER_EXTENT in src/database/engine/rrdengine.h).
+func seedInterleavedPromHistory(b *testing.B, hosts, ids []string) {
+	b.Helper()
+	peers := [...]string{"peer_a", "peer_b", "peer_c", "peer_d"}
+	conns := make([]*stream.Conn, len(hosts))
+	for i, host := range hosts {
+		conn := connect(b, host, ids[i], stream.CapsLive)
+		definePromHistoryChart(conn, promGauge)
+		for _, peer := range peers {
+			conn.Dimension(peer, "absolute", 1, 1)
+		}
+		definePromHistoryChart(conn, promCounter)
+		conns[i] = conn
+	}
+	for slot := 1; slot <= promHistorySlots; slot++ {
+		at := int64(promEpoch + slot)
+		for i, conn := range conns {
+			conn.Begin2(promGauge, 1, at)
+			conn.Set2("load", strconv.Itoa(promHistoryValue(i+1, slot, false)), stream.FlagNotAnomalous)
+			for j, peer := range peers {
+				seed := len(hosts) + i*len(peers) + j + 1
+				conn.Set2(peer, strconv.Itoa(promHistoryValue(seed, slot, false)), stream.FlagNotAnomalous)
+			}
+			conn.End2()
+			conn.Begin2(promCounter, 1, at)
+			conn.Set2("load", strconv.Itoa(promHistoryValue(i+1, slot, true)), stream.FlagNotAnomalous)
+			conn.End2()
+		}
+	}
+	for i, conn := range conns {
+		if err := conn.Flush(); err != nil {
+			b.Fatal(err)
+		}
+		for _, metric := range []string{promGauge, promCounter} {
+			if _, err := td.WaitStoredRetention(hosts[i], metric, promEpoch+1, promEpoch+promHistorySlots, 60*time.Second); err != nil {
+				b.Fatal(err)
+			}
 		}
 	}
 }
@@ -383,11 +437,14 @@ func BenchmarkPromQLStoredHistory(b *testing.B) {
 	for i := 1; i <= promHistoryChildren; i++ {
 		host, id := fmt.Sprintf("promql-history-%d", i), guid(8600+i)
 		hosts, ids = append(hosts, host), append(ids, id)
-		if *promHistoryFrom == "" {
+		if *promHistoryFrom == "" && !*promInterleaved {
 			seedPromHistory(b, i, host, id)
 		}
 	}
 	if *promHistoryFrom == "" {
+		if *promInterleaved {
+			seedInterleavedPromHistory(b, hosts, ids)
+		}
 		if err := td.Restart(); err != nil {
 			b.Fatal(err)
 		}

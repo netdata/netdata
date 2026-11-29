@@ -112,7 +112,7 @@ func TestMain(m *testing.M) {
 	}
 
 	if code == 0 && os.Getenv("QUERY_CORPUS_KEEP") != "" {
-		for marker, generated := range map[string]bool{promHistoryMarker: promHistoryGenerated, promWideMarker: promWideGenerated} {
+		for marker, generated := range map[string]bool{storedHistoryMarker(): promHistoryGenerated, promWideMarker: promWideGenerated} {
 			if generated {
 				if err := os.WriteFile(filepath.Join(runDir, marker), []byte("complete\n"), 0o600); err != nil {
 					fmt.Fprintln(os.Stderr, err)
