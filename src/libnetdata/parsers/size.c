@@ -132,14 +132,31 @@ bool size_parse(const char *size_str, uint64_t *result, const char *default_unit
     if (unit_len == 0)
         su = su_def;
     else {
-        if (unit_len >= sizeof(unit)) unit_len = sizeof(unit) - 1;
-        memcpy(unit, unit_start, unit_len);
-        unit[unit_len] = '\0';
+        // Backwards compatibility: units longer than any known unit have always been
+        // truncated to sizeof(unit) - 1 characters before the lookup, so values like
+        // "50GiBs" or "10 KiBytes" are accepted as "GiB" / "KiB" by existing configs.
+        // Rejecting them would make such configs silently fall back to the option
+        // defaults on upgrade (e.g. dbengine retention size), so we keep accepting
+        // them and only warn about the extra characters.
+        bool truncated = false;
+        size_t copy_len = unit_len;
+        if (copy_len >= sizeof(unit)) {
+            copy_len = sizeof(unit) - 1;
+            truncated = true;
+        }
+        memcpy(unit, unit_start, copy_len);
+        unit[copy_len] = '\0';
         su = size_find_unit(unit);
         if (!su) {
             *result = 0;
             return false;
         }
+
+        if (truncated)
+            nd_log(NDLS_DAEMON, NDLP_WARNING,
+                   "SIZE PARSER: size '%s' has an unknown unit '%.*s' with extra characters; "
+                   "interpreting it as '%s'. Please fix the configuration.",
+                   size_str, (int)unit_len, unit_start, unit);
     }
 
     uint64_t bytes;
