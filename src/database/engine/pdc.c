@@ -438,7 +438,7 @@ static bool epdl_check_if_pages_are_already_in_cache(struct rrdengine_instance *
 // ----------------------------------------------------------------------------
 // PDC logic
 
-static void pdc_cleanup_page(struct page_details *pd) {
+void pdc_release_page_details(struct page_details *pd) {
     if(pd->status & PDC_PAGE_DATAFILE_ACQUIRED)
         datafile_release(pd->datafile.ptr, DATAFILE_ACQUIRE_PAGE_DETAILS);
     if(pd->page && !(pd->status & PDC_PAGE_RELEASED))
@@ -448,7 +448,7 @@ static void pdc_cleanup_page(struct page_details *pd) {
 
 void pdc_demand_release_page(PDC *pdc) {
     if(pdc->demand_page) {
-        pdc_cleanup_page(pdc->demand_page);
+        pdc_release_page_details(pdc->demand_page);
         pdc->demand_page = NULL;
     }
 }

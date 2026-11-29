@@ -35,6 +35,8 @@ size_t extent_buffer_cache_size(void);
 void pdc_init(void);
 struct page_details_control *pdc_create(struct metric *metric, time_t start, time_t end, STORAGE_PRIORITY priority,
                 const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
+struct page_details;
+void pdc_release_page_details(struct page_details *pd);
 void pdc_demand_release_page(struct page_details_control *pdc);
 bool pdc_demand_drained(struct page_details_control *pdc);
 bool pdc_demand_page(struct page_details_control *pdc, const RRDENG_READ_OPERATION *operation);

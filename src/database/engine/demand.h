@@ -58,6 +58,17 @@ bool rrdeng_reader_open(METRIC *metric, const RRDENG_READ_PROMISE *promise,
 RRDENG_DEMAND_STATUS rrdeng_reader_acquire(RRDENG_READER *reader, time_t minimum,
                        const RRDENG_READ_OPERATION *operation, RRDENG_DEMAND_PAGE *page,
                        RRDENG_READ_ERROR *error);
+// A window reader starts at the frozen first time and advances across every page and gap.
+RRDENG_DEMAND_STATUS rrdeng_reader_window_next(RRDENG_READER *reader,
+                       const RRDENG_READ_OPERATION *operation, RRDENG_DEMAND_PAGE *page,
+                       RRDENG_READ_ERROR *error);
+// Discard positions before first. The bounds only advance, and an eviction pin covers each retained page.
+void rrdeng_reader_window_trim(RRDENG_READER *reader, time_t first);
+typedef bool (*rrdeng_window_visit_t)(void *context, const STORAGE_POINT *point);
+// Visit stored positions in the inclusive interval already acquired. A false visitor result ends the walk.
+bool rrdeng_reader_window_visit(RRDENG_READER *reader, time_t first, time_t last,
+                       rrdeng_window_visit_t visit, void *context,
+                       const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
 bool rrdeng_reader_point(RRDENG_READER *reader, uint32_t position, STORAGE_POINT *point,
                        const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
 bool rrdeng_reader_counter_before(RRDENG_READER *reader, uint32_t position, double *counter,

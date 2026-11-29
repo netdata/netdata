@@ -277,6 +277,10 @@ def main():
                 if phase == "read":
                     expected_singletons |= {(kind + "-" + cache, 0) for kind in ["known", "default"]
                                             for cache in ["journal", "journal-warm"]}
+                windows = [row for row in rows if "retained_window" in row]
+                expected_windows = [{"retained_window": True, "exit_cases": 4, "errors": 0}] if phase == "read" else []
+                if windows != expected_windows:
+                    raise RuntimeError("retained PGC window coverage differs")
                 faults = [row for row in rows if "storage_fault" in row]
                 collections = [row for row in rows if "collection_case" in row]
                 providers = [row for row in rows if "provider_case" in row]
@@ -319,7 +323,7 @@ def main():
                 expected_operations = OPERATION_CASES if phase == "read" else set()
                 expected_routes = API_ROUTE_CASES if phase == "read" else set()
                 expected_peers = RTC_PEER_CASES if phase == "read" and args.rtc_peers else set()
-                if (result or len(rows) != 36 + len(expected_prefix) + len(expected_geometry) + len(expected_singletons) + len(expected_faults) + len(expected_collections) + len(expected_providers) + len(expected_checkpoints) + len(expected_checkpoint_callbacks) + len(expected_discoveries) + len(expected_outputs) + len(expected_natives) + len(expected_refs) + len(expected_descriptions) + len(expected_description_sorts) + len(expected_description_costs) + len(expected_description_keys) + len(expected_requests) + len(expected_api) + len(expected_mqtt) + len(expected_aclk) + len(expected_rtc) + len(expected_operations) + len(expected_routes) + len(expected_peers)
+                if (result or len(rows) != 36 + len(expected_windows) + len(expected_prefix) + len(expected_geometry) + len(expected_singletons) + len(expected_faults) + len(expected_collections) + len(expected_providers) + len(expected_checkpoints) + len(expected_checkpoint_callbacks) + len(expected_discoveries) + len(expected_outputs) + len(expected_natives) + len(expected_refs) + len(expected_descriptions) + len(expected_description_sorts) + len(expected_description_costs) + len(expected_description_keys) + len(expected_requests) + len(expected_api) + len(expected_mqtt) + len(expected_aclk) + len(expected_rtc) + len(expected_operations) + len(expected_routes) + len(expected_peers)
                         or {row["storage_geometry"] for row in geometry} != expected_geometry
                         or any(row["errors"] for row in rows)
                         or {(row["storage_singleton"], row["tier"]) for row in singletons} != expected_singletons

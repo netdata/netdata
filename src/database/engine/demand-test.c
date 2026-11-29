@@ -542,6 +542,100 @@ static int fixture_failure_case(struct rrdengine_instance *ctx, METRIC *metric,
     return errors;
 }
 
+static bool fixture_window_point(void *data, const STORAGE_POINT *point) {
+    time_t *expected = data;
+    if(point->end_time_s != *expected || point->sum != 2 ||
+       point->counter != 2.0 * (*expected - FIXTURE_START)) return false;
+    ++*expected;
+    return true;
+}
+
+static bool fixture_pin_state(Word_t section, Word_t metric, time_t first, bool pinned) {
+    PGC_PAGE *page = pgc_page_get_and_acquire(main_cache, section, metric, first, PGC_SEARCH_EXACT);
+    if(!page) return !pinned;
+    if(!pgc_is_page_clean(page)) {
+        pgc_page_release(main_cache, page);
+        return false;
+    }
+    bool evicted = pgc_page_to_clean_evict_or_release(main_cache, page);
+    return evicted != pinned;
+}
+
+static int fixture_reader_window(struct rrdengine_instance *ctx, READ_TEST_ACCOUNT *account) {
+    nd_uuid_t uuid;
+    fixture_uuid(0, &uuid);
+    METRIC *metric = mrg_metric_get_and_acquire_by_uuid(main_mrg, &uuid, (Word_t)ctx);
+    if(!metric) return 1;
+    Word_t section = (Word_t)ctx, id = mrg_metric_id(main_mrg, metric);
+    time_t first = fixture_time(0, 0, 1), last = fixture_time(0, 0, FIXTURE_POINTS);
+    RRDENG_READ_OPERATION operation = {.context = account, .poll = read_test_poll, .acquire = read_test_acquire};
+    int errors = 0;
+    const RRDENG_READ_ERROR_CODE exits[] = {RRDENG_READ_OK, RRDENG_READ_CANCELLED,
+                                            RRDENG_READ_EXPIRED, RRDENG_READ_ACCOUNTING};
+    for(size_t n = 0; n < _countof(exits); n++) {
+        RRDENG_READ_PROMISE promise = {0};
+        RRDENG_READ_ERROR error;
+        RRDENG_READER *reader = NULL;
+        RRDENG_DEMAND_PAGE pages[3] = {0};
+        size_t acquired = 0;
+        if(!rrdeng_read_freeze_metric(metric, &promise, first, last) ||
+           !rrdeng_reader_open(metric, &promise, first, last, &operation, &reader, &error)) errors++;
+        while(reader && acquired < _countof(pages)) {
+            bool refuse = exits[n] == RRDENG_READ_ACCOUNTING && acquired == 2;
+            if(refuse) {
+                account->armed = true;
+                account->fault_kind = RRDENG_READ_MEMORY_WORKSPACE;
+                account->mode = READ_TEST_REFUSE_ACQUIRE;
+            }
+            RRDENG_DEMAND_STATUS status = rrdeng_reader_window_next(reader, &operation, &pages[acquired], &error);
+            account->armed = false;
+            account->mode = READ_TEST_ACCEPT;
+            if(refuse) {
+                errors += status != RRDENG_DEMAND_ERROR || error.code != exits[n];
+                break;
+            }
+            if(status != RRDENG_DEMAND_READY) { errors++; break; }
+            acquired++;
+        }
+        if(acquired == _countof(pages)) {
+            for(size_t i = 0; i < acquired; i++)
+                errors += !fixture_pin_state(section, id, pages[i].first, true);
+            time_t from = first + 2, until = pages[2].first + 1, expected = from;
+            errors += !rrdeng_reader_window_visit(reader, from, until, fixture_window_point, &expected, &operation, &error);
+            errors += expected != until + 1;
+            STORAGE_POINT point = STORAGE_POINT_UNSET;
+            errors += !rrdeng_reader_point(reader, 0, &point, &operation, &error) || point.end_time_s != pages[2].first;
+            if(exits[n] == RRDENG_READ_OK) {
+                rrdeng_reader_window_trim(reader, pages[1].first);
+                errors += !fixture_pin_state(section, id, pages[0].first, false);
+                errors += !fixture_pin_state(section, id, pages[1].first, true);
+                expected = pages[1].first;
+                errors += !rrdeng_reader_window_visit(reader, expected, until, fixture_window_point, &expected, &operation, &error);
+                errors += expected != until + 1;
+                rrdeng_reader_window_trim(reader, pages[2].last + 1);
+                errors += !fixture_pin_state(section, id, pages[2].first, false);
+            }
+            else {
+                if(exits[n] == RRDENG_READ_CANCELLED)
+                    __atomic_store_n(&account->cancelled, true, __ATOMIC_RELEASE);
+                else
+                    __atomic_store_n(&promise.expired, true, __ATOMIC_RELEASE);
+                errors += rrdeng_reader_window_visit(reader, from, until, fixture_window_point, &expected, &operation, &error);
+                errors += error.code != exits[n];
+            }
+        }
+        rrdeng_reader_close(reader, &operation);
+        rrdeng_read_unfreeze_metric(&promise);
+        read_test_drain(account);
+        __atomic_store_n(&account->cancelled, false, __ATOMIC_RELEASE);
+        for(size_t i = 0; i < acquired; i++)
+            errors += !fixture_pin_state(section, id, pages[i].first, false);
+    }
+    mrg_metric_release(main_mrg, metric);
+    printf("{\"retained_window\":true,\"exit_cases\":%zu,\"errors\":%d}\n", _countof(exits), errors);
+    return errors;
+}
+
 static int fixture_reader_failures(struct rrdengine_instance *ctx, READ_TEST_ACCOUNT *account) {
     nd_uuid_t uuid;
     fixture_uuid(0, &uuid);
@@ -926,6 +1020,8 @@ int promql_dbengine_storage_fixture(void) {
     if(!errors && reading_fixture)
         for(unsigned tier = 0; tier < initialized; tier++)
             errors += fixture_singletons_read(contexts[tier], tier, &account);
+    if(!errors && reading_fixture)
+        errors += fixture_reader_window(contexts[0], &account);
     if(!errors && reading_fixture)
         errors += fixture_reader_failures(contexts[0], &account);
     if(!errors && reading_fixture)

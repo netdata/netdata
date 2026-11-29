@@ -176,10 +176,17 @@ struct page_details {
     RRDENG_READ_LEASE allocation, private_allocation, scratch_allocation, borrowed_allocation;
     RRDENG_READ_LEASE router_allocation, extent_allocation;
 
-    struct {
-        struct page_details *prev;
-        struct page_details *next;
-    } load;
+    union {
+        struct {
+            struct page_details *prev;
+            struct page_details *next;
+        } load;
+        // After the demand worker drains, the reader may keep the pin without the datafile.
+        struct {
+            struct page_details *next;
+            uint32_t file;
+        } retained;
+    };
 };
 
 struct page_details *page_details_get(void);
