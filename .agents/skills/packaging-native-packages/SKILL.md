@@ -160,7 +160,10 @@ For a real transaction of one component without a full Agent build, configure th
 binary, limit `CPACK_COMPONENTS_ALL` in the generated `CPackConfig.cmake` and run `cpack`. Keep a second component in
 that list: with only one, CPack builds a monolithic package that carries the main `netdata` metadata. Install the
 result in a disposable container (`dpkg -i --force-depends`, `rpm -i --nodeps`) to run its scriptlets and check owner,
-mode and `getcap`; dependency resolution and the main package still need a full build or CI.
+mode and `getcap`. Those flags also skip the pre-dependencies the scriptlets use, so first create the `netdata` group
+(`groupadd --system netdata`, standing in for `netdata-user`) and, for DEB, install `setcap` (`libcap2-bin`); without
+the group the DEB `postinst` fails and RPM falls back to `root`. Dependency resolution and the main package still need
+a full build or CI.
 
 Capture reusable findings under `AGENTS.md#knowledge-capture`. Keep task logs and generated metadata under
 `<repo>/.local/audits/native-packages/`; do not copy incident history into this skill.
