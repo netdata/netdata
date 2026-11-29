@@ -5,7 +5,6 @@ package windows
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -184,15 +183,18 @@ func TestInventoryTimeoutPreservesMetrics(t *testing.T) {
 
 func TestInventoryDisabledQueries(t *testing.T) {
 	for name, vnode := range map[string]string{
-		"generated vnode skips the disk capacity query": "",
-		"named vnode skips the inventory":               "manual",
+		"a disk query without an answer skips the disk capacity query": "",
+		"named vnode skips the inventory":                              "manual",
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := configuredCollector()
 			c.Vnode = vnode
-			c.Collectors.Disk = new(false)
+			results := validQueryResults()
+			results[queryDisk] = queryResult{
+				err: errors.New("fixture failure"),
+			}
 			session := &fakeSession{
-				results: validQueryResults(),
+				results: results,
 			}
 			c.newSession = func(context.Context) (querySession, error) { return session, nil }
 			require.NoError(t, c.Init(t.Context()))
@@ -220,6 +222,8 @@ func TestInventoryDisabledQueries(t *testing.T) {
 						queryTCPv6,
 						queryUDPv4,
 						queryUDPv6,
+						queryDisk,
+						queryPhysicalDisks,
 						querySMBServer,
 						querySMBShares,
 					},
@@ -229,7 +233,7 @@ func TestInventoryDisabledQueries(t *testing.T) {
 			}
 			assert.Equal(t, querySystemUUID, session.queries[0])
 			assert.Contains(t, session.queries, queryOSInfo)
-			assert.NotContains(t, strings.Join(session.queries, " "), "Win32_LogicalDisk")
+			assert.NotContains(t, session.queries, queryDiskExtents)
 		})
 	}
 }
@@ -278,4 +282,57 @@ func TestInventoryStopsWhenSessionIsLost(t *testing.T) {
 		session.queries,
 	)
 	assert.Equal(t, "FILE01", c.VirtualNode().Hostname, "providers read before the failure are published")
+}
+
+// TestInventoryDiskCapacityFollowsTheDiskQuery checks that the disk capacity
+// label follows the poll's fixed-drive rows: a disk query without an answer
+// keeps the label's previous value, and an answer without drives removes it.
+func TestInventoryDiskCapacityFollowsTheDiskQuery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := configuredCollector()
+		results := validQueryResults()
+		results[queryDiskExtents] = fixtureRows(
+			map[string]any{
+				"Dependent":       `Win32_LogicalDisk.DeviceID="C:"`,
+				"StartingAddress": uint64(0),
+				"EndingAddress":   uint64(1023),
+			},
+			map[string]any{
+				"Dependent":       `Win32_LogicalDisk.DeviceID="D:"`,
+				"StartingAddress": uint64(0),
+				"EndingAddress":   uint64(1023),
+			},
+		)
+		c.newSession = func(context.Context) (querySession, error) {
+			return &fakeSession{
+				results: results,
+			}, nil
+		}
+		require.NoError(t, c.Init(t.Context()))
+		require.NoError(t, c.Check(t.Context()))
+		capacity := func() (string, bool) {
+			t.Helper()
+			_, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			value, ok := c.VirtualNode().Labels["_system_disk_space"]
+			return value, ok
+		}
+
+		value, ok := capacity()
+		assert.True(t, ok)
+		assert.Equal(t, "2048", value)
+
+		time.Sleep(inventoryInterval)
+		results[queryDisk] = queryResult{
+			err: errors.New("fixture failure"),
+		}
+		value, ok = capacity()
+		assert.True(t, ok, "an unanswered disk query keeps the label")
+		assert.Equal(t, "2048", value)
+
+		time.Sleep(inventoryInterval)
+		results[queryDisk] = fixtureRows()
+		_, ok = capacity()
+		assert.False(t, ok, "an answer without fixed drives removes the label")
+	})
 }

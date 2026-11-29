@@ -3,8 +3,10 @@
 package windows
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/netdata/netdata/go/plugins/plugin/wmi/collector/windows/internal/wmiquery"
@@ -405,33 +408,44 @@ func TestCollector_CheckFailure(t *testing.T) {
 		"queries rejected": {
 			queryErr: errors.New(secret), wantError: "CPU WMI query failed",
 		},
-		"empty fixed-dimension groups": {
+		"no usable samples": {
 			wantError: "CPU WMI query returned no usable observations",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := configuredCollector()
-			c.Collectors.System = new(false)
-			c.Collectors.Network = new(false)
-			c.Collectors.Disk = new(false)
-			c.Collectors.SMB = new(false)
-			c.Collectors.Time = new(false)
+			// Every metric query answers without a usable sample: no rows from a
+			// single-instance counter set, and named instances without values.
+			results := map[string]queryResult{
+				queryCPU:               {},
+				queryMemory:            {},
+				queryMemoryCounters:    {},
+				queryPagingFiles:       fixtureRows(map[string]any{"Name": `\??\C:\pagefile.sys`}),
+				queryNUMANodes:         fixtureRows(map[string]any{"Name": "0"}),
+				querySystem:            {},
+				queryTerminalServices:  {},
+				queryTimeService:       {},
+				queryNetworkInterfaces: fixtureRows(map[string]any{"Name": "Ethernet"}),
+				queryTCPv4:             {},
+				queryTCPv6:             {},
+				queryUDPv4:             {},
+				queryUDPv6:             {},
+				queryDisk:              fixtureRows(map[string]any{"DeviceID": "C:"}),
+				queryPhysicalDisks:     fixtureRows(map[string]any{"Name": "0 C:"}),
+				querySMBServer:         {},
+				querySMBShares:         fixtureRows(map[string]any{"Name": `\\*\C$`}),
+			}
+			for query, result := range results {
+				if tc.queryErr != nil {
+					result = queryResult{
+						err: tc.queryErr,
+					}
+				}
+				results[query] = result
+			}
+			results[querySystemUUID] = systemUUIDResult()
 			session := &fakeSession{
-				results: map[string]queryResult{
-					querySystemUUID:     systemUUIDResult(),
-					queryCPU:            {err: tc.queryErr},
-					queryMemory:         {err: tc.queryErr},
-					queryMemoryCounters: {err: tc.queryErr},
-					// A paging file without a size and a node without values give no sample.
-					queryPagingFiles: {
-						rows: fixtureRows(map[string]any{"Name": `\??\C:\pagefile.sys`}).rows,
-						err:  tc.queryErr,
-					},
-					queryNUMANodes: {
-						rows: fixtureRows(map[string]any{"Name": "0"}).rows,
-						err:  tc.queryErr,
-					},
-				},
+				results: results,
 			}
 			c.newSession = func(_ context.Context) (querySession, error) {
 				if tc.openErr != nil {
@@ -598,7 +612,7 @@ func TestCollector_SessionLostMidPoll(t *testing.T) {
 				querySMBServer:         lost,
 				querySMBShares:         lost,
 			},
-			wantErr: "no enabled WMI query group succeeded",
+			wantErr: "no WMI query group succeeded",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -655,4 +669,45 @@ func TestCollector_DCOMAuthenticator(t *testing.T) {
 	require.NoError(t, krb.Init(t.Context()))
 	assert.IsType(t, &wmiquery.KerberosAuth{}, krb.dcomAuth)
 	krb.Cleanup(t.Context())
+}
+
+// TestCollector_FailedGroupWarnsOnceAnHour checks that a group the host keeps
+// failing is still queried in every collection, while its warning repeats at
+// most once an hour.
+func TestCollector_FailedGroupWarnsOnceAnHour(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		c := configuredCollector()
+		c.Logger = logger.NewWithWriter(&logs)
+		results := validQueryResults()
+		results[queryTimeService] = queryResult{
+			err: errors.New("fixture failure"),
+		}
+		session := &fakeSession{
+			results: results,
+		}
+		c.newSession = func(context.Context) (querySession, error) { return session, nil }
+		require.NoError(t, c.Init(t.Context()))
+		require.NoError(t, c.Check(t.Context()))
+
+		warnings := func() int { return strings.Count(logs.String(), "time service WMI query failed") }
+		// The startup check and a collection every 30 seconds for 59 minutes.
+		for range 118 {
+			time.Sleep(30 * time.Second)
+			_, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+		}
+		assert.Equal(t, 1, warnings())
+		time.Sleep(2 * time.Minute)
+		_, err := collecttest.CollectScalarSeries(c)
+		require.NoError(t, err)
+		assert.Equal(t, 2, warnings())
+		var timeServiceQueries int
+		for _, query := range session.queries {
+			if query == queryTimeService {
+				timeServiceQueries++
+			}
+		}
+		assert.Equal(t, 1+118+1, timeServiceQueries)
+	})
 }

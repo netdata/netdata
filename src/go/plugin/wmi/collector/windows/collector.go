@@ -111,7 +111,7 @@ func (c *Collector) Init(ctx context.Context) error {
 	return c.initPinger()
 }
 
-// Check polls the enabled metric groups, without the inventory, and reads the
+// Check polls the metric groups, without the inventory, and reads the
 // host's system UUID, which fixes the generated node's identity for the life of
 // the job.
 func (c *Collector) Check(ctx context.Context) error {

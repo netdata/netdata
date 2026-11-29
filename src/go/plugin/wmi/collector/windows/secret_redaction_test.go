@@ -111,25 +111,28 @@ func TestCollector_SecretReferenceJobKeepsPublicMessages(t *testing.T) {
 			wantErr:    "failed to open WMI session",
 		},
 		"no group succeeded": {
-			options: map[string]any{
-				"collectors": map[string]any{
-					"system":  false,
-					"network": false,
-					"disk":    false,
-					"smb":     false,
-					"time":    false,
-				},
-			},
 			newSession: sessionWith(map[string]queryResult{
 				querySystemUUID: systemUUIDResult(),
 				queryCPU:        {err: classified},
 				queryMemory:     {},
 			}),
-			wantErr: "no enabled WMI query group succeeded: CPU WMI query failed: WMI collection timed out\n" +
+			wantErr: "no WMI query group succeeded: CPU WMI query failed: WMI collection timed out\n" +
 				"memory WMI query returned no usable observations\n" +
 				"memory counters WMI query failed\n" +
 				"paging file WMI query failed\n" +
-				"NUMA node WMI query failed",
+				"NUMA node WMI query failed\n" +
+				"system WMI query failed\n" +
+				"terminal services WMI query failed\n" +
+				"time service WMI query failed\n" +
+				"network WMI query failed\n" +
+				"TCPv4 WMI query failed\n" +
+				"TCPv6 WMI query failed\n" +
+				"UDPv4 WMI query failed\n" +
+				"UDPv6 WMI query failed\n" +
+				"disk WMI query failed\n" +
+				"physical disk WMI query failed\n" +
+				"SMB server WMI query failed\n" +
+				"SMB share WMI query failed",
 		},
 		"unreadable system UUID": {
 			newSession: sessionWith(withSystemUUID(queryResult{

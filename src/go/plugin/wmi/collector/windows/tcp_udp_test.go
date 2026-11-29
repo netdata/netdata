@@ -73,12 +73,8 @@ func TestCollector_SumsBothIPVersions(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := configuredCollector()
-			c.Collectors.CPU = new(false)
-			c.Collectors.Memory = new(false)
-			c.Collectors.System = new(false)
-			c.Collectors.Disk = new(false)
-			c.Collectors.SMB = new(false)
-			c.Collectors.Time = new(false)
+			// Only the network group's queries are answered; the other groups
+			// fail and add no samples.
 			session := &fakeSession{
 				results: map[string]queryResult{
 					querySystemUUID:        systemUUIDResult(),

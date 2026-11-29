@@ -152,20 +152,20 @@ func TestCollector_Ping(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := configuredCollector()
-			c.Collectors.CPU = new(false)
-			c.Collectors.System = new(false)
-			c.Collectors.Network = new(false)
-			c.Collectors.Disk = new(false)
-			c.Collectors.SMB = new(false)
-			c.Collectors.Time = new(false)
 			ping := &fakePinger{
 				sample: tc.sample,
 				err:    tc.err,
 			}
 			c.newPinger = ping.factory
+			// Only the memory group's queries are answered; the other groups
+			// fail and add no samples.
+			results := make(map[string]queryResult)
+			for _, query := range []string{querySystemUUID, queryMemory, queryMemoryCounters, queryPagingFiles, queryNUMANodes} {
+				results[query] = validQueryResults()[query]
+			}
 			c.newSession = func(context.Context) (querySession, error) {
 				return &fakeSession{
-					results: validQueryResults(),
+					results: results,
 				}, nil
 			}
 			require.NoError(t, c.Init(t.Context()))

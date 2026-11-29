@@ -16,53 +16,49 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-func TestCollector_GroupConfig(t *testing.T) {
+// TestCollector_ConfigQueriesEveryGroup checks that a job decoded the way file
+// and DynCfg jobs are queries every metric group, also when its configuration
+// still carries the metric group switches that earlier versions accepted.
+func TestCollector_ConfigQueriesEveryGroup(t *testing.T) {
 	creator, ok := collectorapi.DefaultRegistry.Lookup("windows")
 	require.True(t, ok)
+	everyGroup := []string{
+		queryCPU,
+		queryMemory,
+		queryMemoryCounters,
+		queryPagingFiles,
+		queryNUMANodes,
+		querySystem,
+		queryTerminalServices,
+		queryTimeService,
+		queryNetworkInterfaces,
+		queryNetworkAdapters,
+		queryTCPv4,
+		queryTCPv6,
+		queryUDPv4,
+		queryUDPv6,
+		queryDisk,
+		queryPhysicalDisks,
+		querySMBServer,
+		querySMBShares,
+		queryDiskDrives,
+	}
 	for name, tc := range map[string]struct {
-		yamlGroups  string
-		jsonGroups  string
-		wantQueries []string
+		yamlExtra string
+		jsonExtra string
 	}{
-		"omitted": {
-			wantQueries: []string{queryCPU, queryMemory, queryMemoryCounters, queryPagingFiles, queryNUMANodes, querySystem, queryTerminalServices, queryTimeService, queryNetworkInterfaces, queryNetworkAdapters, queryTCPv4, queryTCPv6, queryUDPv4, queryUDPv6, queryDisk, queryPhysicalDisks, querySMBServer, querySMBShares, queryDiskDrives},
-		},
-		"empty object": {
-			yamlGroups:  "collectors: {}\n",
-			jsonGroups:  `,"collectors":{}`,
-			wantQueries: []string{queryCPU, queryMemory, queryMemoryCounters, queryPagingFiles, queryNUMANodes, querySystem, queryTerminalServices, queryTimeService, queryNetworkInterfaces, queryNetworkAdapters, queryTCPv4, queryTCPv6, queryUDPv4, queryUDPv6, queryDisk, queryPhysicalDisks, querySMBServer, querySMBShares, queryDiskDrives},
-		},
-		"disable one group": {
-			yamlGroups:  "collectors: {cpu: false}\n",
-			jsonGroups:  `,"collectors":{"cpu":false}`,
-			wantQueries: []string{queryMemory, queryMemoryCounters, queryPagingFiles, queryNUMANodes, querySystem, queryTerminalServices, queryTimeService, queryNetworkInterfaces, queryNetworkAdapters, queryTCPv4, queryTCPv6, queryUDPv4, queryUDPv6, queryDisk, queryPhysicalDisks, querySMBServer, querySMBShares, queryDiskDrives},
-		},
-		"one group only": {
-			yamlGroups:  "collectors: {cpu: false, memory: false, system: true, network: false, disk: false, smb: false, time: false}\n",
-			jsonGroups:  `,"collectors":{"cpu":false,"memory":false,"system":true,"network":false,"disk":false,"smb":false,"time":false}`,
-			wantQueries: []string{querySystem, queryTerminalServices},
-		},
-		"SMB only": {
-			yamlGroups:  "collectors: {cpu: false, memory: false, system: false, network: false, disk: false, smb: true, time: false}\n",
-			jsonGroups:  `,"collectors":{"cpu":false,"memory":false,"system":false,"network":false,"disk":false,"smb":true,"time":false}`,
-			wantQueries: []string{querySMBServer, querySMBShares},
-		},
-		"time synchronization only": {
-			yamlGroups:  "collectors: {cpu: false, memory: false, system: false, network: false, disk: false, smb: false, time: true}\n",
-			jsonGroups:  `,"collectors":{"cpu":false,"memory":false,"system":false,"network":false,"disk":false,"smb":false,"time":true}`,
-			wantQueries: []string{queryTimeService},
-		},
-		"all disabled": {
-			yamlGroups: "collectors: {cpu: false, memory: false, system: false, network: false, disk: false, smb: false, time: false}\n",
-			jsonGroups: `,"collectors":{"cpu":false,"memory":false,"system":false,"network":false,"disk":false,"smb":false,"time":false}`,
+		"plain": {},
+		"leftover group switches": {
+			yamlExtra: "collectors: {cpu: false, memory: false, system: false, network: false, disk: false, smb: false, time: false}\n",
+			jsonExtra: `,"collectors":{"cpu":false,"memory":false,"system":false,"network":false,"disk":false,"smb":false,"time":false}`,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			const yamlBase = "host: windows.example.com\nauth: ntlm\nusername: fixture-account\npassword: fixture-secret\n"
 			const jsonBase = `{"host":"windows.example.com","auth":"ntlm","username":"fixture-account","password":"fixture-secret"`
 			for format, data := range map[string][]byte{
-				"yaml": []byte(yamlBase + tc.yamlGroups),
-				"json": []byte(jsonBase + tc.jsonGroups + "}"),
+				"yaml": []byte(yamlBase + tc.yamlExtra),
+				"json": []byte(jsonBase + tc.jsonExtra + "}"),
 			} {
 				t.Run(format, func(t *testing.T) {
 					// DynCfg parses into the registry's config type and returns YAML.
@@ -74,10 +70,11 @@ func TestCollector_GroupConfig(t *testing.T) {
 					}
 					rendered, err := yaml.Marshal(cfg)
 					require.NoError(t, err)
+					assert.NotContains(t, string(rendered), "collectors")
 
 					// File jobs and rendered DynCfg jobs both decode YAML into
 					// an already constructed collector before its lifecycle begins.
-					for _, payload := range [][]byte{[]byte(yamlBase + tc.yamlGroups), rendered} {
+					for _, payload := range [][]byte{[]byte(yamlBase + tc.yamlExtra), rendered} {
 						c := creator.CreateV2().(*Collector)
 						require.NoError(t, yaml.Unmarshal(payload, c))
 						session := &fakeSession{
@@ -86,16 +83,10 @@ func TestCollector_GroupConfig(t *testing.T) {
 						c.newSession = func(context.Context) (querySession, error) {
 							return session, nil
 						}
-						if len(tc.wantQueries) == 0 {
-							assert.ErrorContains(t, c.Init(t.Context()), "at least one collector group")
-							assert.Empty(t, session.queries)
-							continue
-						}
-
 						require.NoError(t, c.Init(t.Context()))
 						_, err = collecttest.CollectScalarSeries(c)
 						require.NoError(t, err)
-						assert.Equal(t, tc.wantQueries, metricQueries(session.queries))
+						assert.Equal(t, everyGroup, metricQueries(session.queries))
 						assert.Equal(t, 1, session.closed)
 					}
 				})
