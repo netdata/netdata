@@ -10,8 +10,14 @@ integration page, generated from [`collector/windows/metadata.yaml`](collector/w
 
 ## Build
 
-The plugin is experimental. Netdata packages do not include it, and source builds include it only on request: pass
-`--enable-plugin-wmi` to `netdata-installer.sh`, or configure CMake with `-DENABLE_PLUGIN_WMI=ON`.
+Linux builds include the plugin by default: native packages ship it as `netdata-plugin-wmi`, which the `netdata`
+package recommends, and static installers, Docker images and `netdata-installer.sh` builds contain it. On other
+platforms it is built only on request: pass `--enable-plugin-wmi` to `netdata-installer.sh`, or configure CMake with
+`-DENABLE_PLUGIN_WMI=ON`. `--disable-plugin-wmi` and `-DENABLE_PLUGIN_WMI=OFF` leave it out.
+
+Installed plugins are `root:netdata` with mode `0750` and the `CAP_NET_RAW` file capability, which ping needs; there is
+no setuid fallback. The Docker image makes the plugin setuid root instead, so it still starts when the container
+runtime drops `NET_RAW` (ping is then disabled).
 
 To build a standalone executable from `src/go` (no C compiler needed):
 
