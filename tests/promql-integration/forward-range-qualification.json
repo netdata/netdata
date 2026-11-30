@@ -1642,6 +1642,70 @@
     }
   },
   "higherTierAudit": {
+    "generatedCountAndRateBoundaries": {
+      "corpusSource": "dae9dbe17d351b72663e1e89e99458b2a15072f4",
+      "agentSource": "a9e46487fd86ac9d857b672898190b3390ede925",
+      "corpusExecutableSHA256": "02fefa83f41670d85afd025f2a9981a3801cba9d55e6520fd6902eaf811343bd",
+      "agentSHA256": {
+        "release": "cf1ffb6dde2d94c29f8996a5542668a87e408b5afb4b590199a10df90dc7921d",
+        "internalRelease": "886515a6c2ef0ae5c530dd588a538b2f94fd1e40d878e2d1894d42e7071ed26e"
+      },
+      "procedure": "Both builds ran TestPromQLGeneratedCorpus with -promql.tier-audit and -promql.require-forward on private stores. All eight registered PromQL contracts and the additional audit assertions passed on each build. The fine query checked rows against independent generated expectations. Each forced minute query verified the selected tier and fine and minute retention.",
+      "fullReleaseCorpusWithTierAuditOff": {
+        "evaluated": 280,
+        "broken": 80,
+        "brokenPromQLContracts": 0,
+        "sortedBrokenNamesSHA256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
+        "comparison": "Matches the complete shipping reference fingerprint from the metadata qualification."
+      },
+      "countOverTime": {
+        "series": 2,
+        "historySeconds": 86400,
+        "windowAndStepSeconds": 300,
+        "evaluationsPerSeries": 289,
+        "matchedWindows": 578,
+        "numericSamplesPerWindow": [75, 150, 225, 300],
+        "windowsAtEachCount": [144, 145, 145, 144],
+        "distinctFineTimeSlots": 173400,
+        "numericFineSamples": 108375,
+        "distinctMinuteRecords": 2890,
+        "minuteRecordsWithGapFlag": 2170,
+        "minuteRecordsWithUnknownCount": 0,
+        "ordinaryFineTierPoints": {"release": 1230358, "internalRelease": 1231208},
+        "sumOfPointsFor578SeparateForcedMinuteRequests": 5780,
+        "pageLayout": {
+          "method": "Identify the generated metrics in the sealed catalogue and intersect the page ranges with the left-open query windows. The nominal-only projection assigns complete five-minute windows to the minute tier and every other window to the fine tier.",
+          "completeWindows": 144,
+          "release": {"allFinePages": 172, "allMinutePages": 84, "finePagesAvoidedIfOnlyCompleteWindowsUsedMinutes": 0, "extraMinutePagesInThatPlan": 83},
+          "internalRelease": {"allFinePages": 173, "allMinutePages": 80, "finePagesAvoidedIfOnlyCompleteWindowsUsedMinutes": 0, "extraMinutePagesInThatPlan": 80}
+        }
+      },
+      "restartAndRepeatedTimestamp": {
+        "identicalCorrespondingMinutePayloads": 29,
+        "payloadFieldsInOrder": ["sum", "minimum", "maximum", "count", "anomalies", "flags"],
+        "restart": {"fiveMinuteFineCounts": [280, 270], "fiveMinuteStoredCounts": [260, 260], "affectedMinuteOnBothSeries": [189, 1, 17, 20, 0, 16777218]},
+        "undisturbedControl": {"fiveMinuteFineCounts": [300, 300], "fiveMinuteStoredCounts": [300, 300]},
+        "repeatedTimestamp": {
+          "fiveMinuteFineCounts": [300, 299],
+          "fiveMinuteStoredCounts": [300, 300],
+          "affectedMinuteOnBothSeries": [560, 1, 17, 60, 0, 16777216],
+          "fineRatesWith301SecondWindow": [9.0300000000000011, 9.0066666666666677]
+        }
+      },
+      "fractionalIncrements": {
+        "incrementsInUnitsOfTwoToMinus28": [[4, 24, 12, 16], [4, 24, 14, 14]],
+        "identicalCorrespondingMinutePayloads": 29,
+        "identicalMinutePayloadBytesEach": 24,
+        "chronologicalPayloadSHA256PerSeries": "06a2c227097589ce6ce8cc2c9ff356c1730658ab315af40641d9ec0c8806d73d",
+        "pageAnchorsCheckedAgainstCommonMinuteHistory": 3,
+        "equalFiveMinuteDatabaseSummariesPerSeries": 4,
+        "fineRateEndpointsPerSeries": 2,
+        "fineRatesAtFirstEndpoint": [5.0000000000001149e-8, 7.5000000000001823e-8],
+        "ordinaryFineTierPoints": 1204
+      },
+      "physicalComparison": "On each sealed store, match the series through the metadata catalogue, verify the containing extent checksums, decompress each selected counter page and compare its minute records byte for byte at matching end times. Check the fractional fixture's page-start counter anchors at their own timestamps.",
+      "scope": "The fine PromQL request and the forced native minute requests use different entry points. The observed request counters and page-layout projections do not qualify an automatic plan or establish its latency."
+    },
     "mode": "Ordinary fine-tier PromQL verified against the independent generator. Separate native forced-tier sums audit the stored counter records on the dense aligned windows. Automatic coarse PromQL coverage and speed remain unqualified.",
     "denseResetFreeCounterRates": [
       {

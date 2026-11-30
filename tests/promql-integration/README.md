@@ -72,6 +72,20 @@ To reproduce the larger setting, point `QUERY_CORPUS_NETDATA` at a private launc
 
 The stored-tier audit compared native forced sums against the fine PromQL answer on 12,520 dense counter rates. The minute tier read about 60× fewer storage points. The census found 2.13× fewer distinct counter pages at 24 hours and 2.16× fewer at seven days. At small magnitudes the tiers round at different stages. One submitted rate of `0.00000004` became zero in fine storage and remained positive in the minute rollup. The automatic tier planner still needs a correctness rule and its own ordinary-HTTP qualification. Reproduce both controls with the [generated tier audit](../query-corpus/README.md#native-promql).
 
+### Can the minute records certify the fine answer?
+
+The generated 24-hour count used two children, a five-minute window and 289 evaluation times per child. The generator, ordinary fine-tier PromQL and forced minute-tier database counts agreed on all 578 answers, including counts of 75, 150, 225 and 300. Both tiers retained the entire measured interval.
+
+| Generated input | Ordinary fine PromQL on the two series | Evidence in the minute records |
+|---|---|---|
+| Collection restarted 20 seconds into a minute | Five-minute counts of 280 and 270 | Both counts were 260. The affected minute had a known count of 20 and the gap flag. |
+| One sample used the previous timestamp, leaving the following second empty | Five-minute counts of 300 and 299 | Both counts were 300. The affected minute had a nominal count of 60 and clear gap and reset flags. |
+| Two different sequences of small, positive increments | Rates of approximately 5.0 × 10⁻⁸ and 7.5 × 10⁻⁸ | All 29 corresponding persisted minute payloads were byte-identical, including the sum, extrema, counts and flags. The page anchors also agreed with the same minute-level counter history. |
+
+The restart and repeated-timestamp cases produced identical minute payloads across the paired histories, including the affected records. On the repeated-timestamp case the fine rates also differed, about 9.0300 and 9.0067, even though every submitted increment was a positive integer. Alignment, full retention and the existing count flags therefore cannot certify exact fine counts or rates from these records alone.
+
+The sealed Release store contained 172 distinct fine pages and 84 minute pages for the day-count query. Only 144 of the 578 five-minute windows contained all 300 samples. On this page layout, reading just those windows from the minute tier would still touch all 172 fine pages for the other windows and add 83 minute pages. Accounting for the deliberately empty slots as well would make more windows eligible if the writer could attest to their contents. These figures come from the stored page ranges. Automatic coverage and avoided reads must be measured through ordinary PromQL. [Qualification results](forward-range-qualification.json)
+
 The runners use private directories under the repository's ignored `.tmp/` and preserve storage files, process
 identities and logs. They install nothing and change no existing service. Use an existing Agent with DBengine,
 PromQL and `NETDATA_INTERNAL_CHECKS` explicitly enabled. Debug is useful for correctness checks; performance
