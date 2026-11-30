@@ -79,7 +79,6 @@ These are the WMI classes it reads, for audit and access reviews:
 This collector is only supported on the following platforms:
 
 - Linux
-- Windows
 
 This collector supports collecting metrics from multiple instances of this integration.
 
@@ -94,7 +93,7 @@ The Windows account needs remote read access to WMI on each monitored host. Memb
 
 The plugin only reads: do not grant **Execute Methods**, write or full-control permissions. See [Securing a remote WMI connection](https://learn.microsoft.com/en-us/windows/win32/wmisdk/securing-a-remote-wmi-connection).
 
-On a Linux poller, `wmi.plugin` needs the `CAP_NET_RAW` capability to send ICMP echo requests. The installer grants it that capability and no other privilege.
+On the poller, `wmi.plugin` needs the `CAP_NET_RAW` capability to send ICMP echo requests. Netdata packages and installers grant it that capability and no other privilege. In the Netdata Docker image it is setuid root instead, so ping works whenever the container keeps the `NET_RAW` capability, as Docker containers do by default.
 
 
 ### Default Behavior
@@ -118,6 +117,7 @@ The plugin does not discover Windows hosts. The stock configuration has no jobs,
 - Disk space covers fixed drives that have a drive letter. Volumes mounted only into a folder, removable drives and network drives are not charted.
 - Every share of the host gets seven charts, as on the Netdata Agent running on Windows, including the hidden administrative shares that every Windows host has (`C$` and one for each other drive, `ADMIN$`, `IPC$`). A file server with 200 shares gets 1,400 share charts.
 - Some stock packet alerts expect the one-second collection of the Netdata Agent running on Windows. At the default `update_every` of 30, `10s_received_packets_storm` cannot reach its thresholds; `net_interface_inbound_packets` and `net_interface_outbound_packets` add up per-second rates, so they show the packets divided by `update_every`; and the drop-ratio alerts evaluate only interfaces that average more than about 500 received or 50 sent packets per second, and report 0 below that.
+- In a container that drops the `NET_RAW` capability, the `wmi.plugin` of a native package or the static installer cannot start, because its `CAP_NET_RAW` file capability is not allowed there. Remove the capability (`sudo setcap -r` on the plugin) to collect without ping, or run the Netdata Docker image, where the plugin is setuid root and starts without `NET_RAW`.
 - Every job pings its host; ping cannot be switched off. A host that does not answer ICMP echo requests, for example because Windows Firewall blocks them, shows 100% packet loss in every collection and raises the `ping_host_reachable` alert.
 - Ping charts update only in collections whose WMI queries succeed. A host that is down leaves a gap in the ping charts instead of 100% packet loss, so the ping alerts do not report it; its node turns Stale and the `wmi_host_last_collected_secs` alert reports it instead.
 - A host that cannot be reached when its job starts gets no node and no host status alert until the job collects from it, twice for the alert. Set `autodetection_retry` so the job keeps trying.
@@ -132,7 +132,7 @@ The plugin does not discover Windows hosts. The stock configuration has no jobs,
 
 #### Performance Impact
 
-The poller's own cost is small: a few short-lived connections per job per collection.
+The poller's own cost is small: a few short-lived connections per job per collection. The plugin runs on every Agent that has it installed, even without jobs, using about 25 MB of memory and almost no CPU; set `wmi = no` in the `[plugins]` section of `netdata.conf` to stop it.
 
 On each Windows host, every collection costs up to nineteen WMI queries, one more while it reads the model of a physical disk that appeared, run by the WMI provider host process (`WmiPrvSE.exe`), and three ICMP echo requests. DCOM opens two authenticated TCP connections per collection (the RPC endpoint mapper and the WMI service); WinRM opens one authenticated HTTPS connection. With Kerberos, each job also sends three requests to a domain controller whenever it needs a new ticket: about every ten hours with Active Directory's default ticket lifetime, after a collection that reached the host could not open its WMI session, and in every collection while the login fails. Every five minutes the node labels add up to eight small queries. To reduce the load, raise `update_every`.
 
@@ -142,17 +142,17 @@ On each Windows host, every collection costs up to nineteen WMI queries, one mor
 
 ### Prerequisites
 
-#### Build the plugin from source
+#### Install the plugin
 
-Netdata packages do not include this experimental plugin yet. On the poller, build and install Netdata from source with the plugin enabled:
+Netdata on Linux includes the plugin: static installations, Docker images and source builds contain it, and the `netdata` DEB and RPM packages recommend the `netdata-plugin-wmi` package, so package managers install it with Netdata. If your package manager skips recommended packages, or Netdata was installed before the plugin shipped, install it on the poller:
 
 ```bash
-./netdata-installer.sh --enable-plugin-wmi
+sudo apt install netdata-plugin-wmi    # Debian, Ubuntu
+sudo dnf install netdata-plugin-wmi    # Fedora, RHEL and derivatives
+sudo zypper install netdata-plugin-wmi # openSUSE
 ```
 
-CMake builds use `-DENABLE_PLUGIN_WMI=ON`. Check that `wmi.plugin` is in the Netdata plugins directory, usually `/usr/libexec/netdata/plugins.d/`.
-
-The installer also gives `wmi.plugin` the `CAP_NET_RAW` capability, which ping needs. When the `setcap` tool is missing, or the installer runs inside a container, it does not, and prints a warning; the plugin then collects without ping charts until you grant the capability (see the `ICMP ping disabled` error under Troubleshooting).
+Installation gives `wmi.plugin` the `CAP_NET_RAW` capability, which ping needs. When that fails, for example because the `setcap` tool is missing or a source install runs inside a container, it prints a warning, and the plugin collects without ping charts until you grant the capability (see the `ICMP ping disabled` error under Troubleshooting).
 
 
 #### Allow the poller through the Windows firewall
@@ -1184,17 +1184,23 @@ Use a name the poller resolves and that matches the listener certificate, such a
 
 **Cause**
 
-`wmi.plugin` lacks the `CAP_NET_RAW` capability on the poller, for example because the installer ran without the `setcap` tool or inside a container, where it does not set capabilities. The job logs this once and keeps collecting WMI metrics without ping charts.
+`wmi.plugin` lacks the `CAP_NET_RAW` capability on the poller, for example because the installation could not set it (no `setcap` tool, or a source install inside a container), or because the container it runs in drops `NET_RAW`. The job logs this once and keeps collecting WMI metrics without ping charts.
 
 **Fix**
 
-Grant the capability, then restart the Netdata service:
+The fix depends on where the plugin runs.
+
+In the Netdata Docker image, do not run `setcap`: the plugin is setuid root and needs only the container's `NET_RAW` capability. If your container runtime drops it, add it back, for example with `--cap-add NET_RAW`, and recreate the container.
+
+On a host with a native package or a static installation, grant the capability, then restart the Netdata service:
 
 ```bash
 sudo setcap cap_net_raw+ep /usr/libexec/netdata/plugins.d/wmi.plugin
 ```
 
-In a container, run the same command inside it only when the container keeps `cap_net_raw` in its capability bounding set (`capsh --print` lists it under `Bounding set`). A binary whose file capability the container does not allow fails to start, which would stop all WMI collection.
+Static installations keep the plugin in `/opt/netdata/usr/libexec/netdata/plugins.d/`. If `getcap` already shows `cap_net_raw=ep` on the plugin, the Agent started it before the capability was granted, for example during a package installation or upgrade: restart the Netdata service.
+
+For a native package or static installation inside another container, run the `setcap` command there only when the container keeps `cap_net_raw` in its capability bounding set (`capsh --print` lists it under `Bounding set`). A binary whose file capability the container does not allow fails to start, which would stop all WMI collection.
 
 
 #### ICMP ping failed: could not resolve the host
