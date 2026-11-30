@@ -1,0 +1,1515 @@
+{
+  "scope": "Private synchronized DBengine reader and native PromQL qualification hook. Range requests for dense direct selectors, rates and averages can submit the full roster with one shared decoded sample batch. A series with a tier handoff or a sparse schedule uses the ordinary reader. All selected metrics can be active together. Each request dispatches one extent batch at a time. One worker verifies and expands its input for all selected member pages. A later batch can revisit the same extent.",
+  "sourceCommit": "07d477e394631180961581cd5aa2458473e2a759",
+  "candidateSha256": "d0c5bad32152b878bab330b6338f531df6e20b455f7c59d4180b3c6bc3670566",
+  "storageFixtureSha256": "461e44c48859c80693eabbed4b50ebff6cba423b8d4e6636cd4bf38e34bbcf0b",
+  "sourceBinding": "The final endpoint and storage binaries contain the signed synchronized reader sources. The existing public C embedding tests run on both ordinary Rust release profiles.",
+  "inputs": {
+    "serial": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+    "interleaved": "f5fd69e6117cf6d823ace1d91b1b09ae57a094f5429772ae72c0ac401578adf6",
+    "gridOracleSha256": "30a8d25a0d3cf4ebde9ef172c54a666fc1d239df670ece679240d1dd2244e7ae",
+    "wideCatalogue": "1560a9a04b4007f4290226bf40b3a4b34eae7fbaaae2e7dbc52357a21abdb210"
+  },
+  "method": {
+    "restore": "Each isolated request used a fresh restore of its generated population. The Go driver performed the existing last-slot retention probe. The hot and cold 2,048-metric controls have separate readiness rules below.",
+    "values": "Every timestamp and every generated fine value was checked. The minute-tier mean permits two ULP against the independent arithmetic. The joined group and single results must also have identical result type, ordered rows, complete labels, timestamps, serialized numbers, warnings, infos and totalQueryableSamples. Answer SHA-256 covers these fields with sorted JSON object keys.",
+    "memory": "Bytes. Owned and combined are request high-water values. Combined includes query-owned memory and physically distinct cache pins simultaneously. The independent peak of pinned bytes and maximum concurrent pin count may occur at a different instant. The public maxOpenWindows and maxResetEvents counters give the maximum for any one member. The footprint includes every concurrently active member. Optional cache insertions release their reference immediately. aheadCacheBytes is cumulative materialized page payload and does not measure shared cache residency.",
+    "work": "decompressions is successful worker decompressions; fileReads is datafile calls inside this request (including repeated offsets if any). Cached input can be decompressed again. diskPages counts demanded pages submitted in chains. aheadInserted counts independently selected successors successfully added for future demand. No application-wide one-decode guarantee under eviction or overlapping queries.",
+    "comparison": "Footprint controls use one candidate executable switched on and off. Historical one-series loader counts are from the independently instrumented fine reader. Timed pairs use the original reference executable, with footprint and plan observers disabled."
+  },
+  "historicalSingleReader": {
+    "serial": {
+      "source": "fb4c72d31425e508a28551ab5041e0d31b36fba9",
+      "decompressions": 11855,
+      "compressedBytes": 3456271317,
+      "fileReads": 117,
+      "readBytes": 34918400,
+      "distinctOffsets": 117
+    },
+    "interleaved": {
+      "source": "fb4c72d31425e508a28551ab5041e0d31b36fba9",
+      "decompressions": 11856,
+      "compressedBytes": 3460868943,
+      "fileReads": 10728,
+      "readBytes": 3207757824,
+      "distinctOffsets": 657
+    }
+  },
+  "nativeStorage": {
+    "array": {
+      "group_metrics": 20,
+      "pages": 20,
+      "extents": 1,
+      "largest_batch": 20,
+      "decompressions": 1,
+      "successors": 20,
+      "errors": 0
+    },
+    "gorilla": {
+      "group_metrics": 20,
+      "pages": 20,
+      "extents": 1,
+      "largest_batch": 20,
+      "decompressions": 1,
+      "successors": 20,
+      "errors": 0
+    }
+  },
+  "nativeFaultCoverage": [
+    "Refused dispatch reservation and refused shared borrowed allocation",
+    "Cancellation after a grouped page while another cached metric remains evictable",
+    "Two colliding future cache pages preserve their later demand results through private copies",
+    "Every exit drains all fixture leases"
+  ],
+  "endpointCases": [
+    {
+      "layout": "interleaved",
+      "shape": "average",
+      "history": 604800,
+      "series": 20,
+      "tier": 0,
+      "values": 6740,
+      "answerSha256": "7876991f0671f3a24224b1dcdf17aa1b305d6d6f9be86f84866bf2757d8b89b8",
+      "totalQueryableSamples": 12138740,
+      "oracleMaxUlps": 0,
+      "fetched": 12132020,
+      "single": {
+        "owned": 762089,
+        "combined": 762089,
+        "pinnedPeak": 299611,
+        "maxDistinctPins": 2,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 11868
+      },
+      "group": {
+        "owned": 799236,
+        "combined": 799236,
+        "pinnedPeak": 348633,
+        "maxDistinctPins": 17,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 11868,
+        "reader": {
+          "members": 20,
+          "extentCommands": 657,
+          "diskPages": 2778,
+          "largestBatch": 15,
+          "decompressions": 657,
+          "compressedBytes": 191784035,
+          "fileReads": 657,
+          "readBytes": 196448256,
+          "aheadSearches": 28296,
+          "aheadSelected": 9070,
+          "aheadInserted": 9070,
+          "aheadCacheBytes": 28298400
+        }
+      }
+    },
+    {
+      "layout": "serial",
+      "shape": "average",
+      "history": 604800,
+      "series": 20,
+      "tier": 0,
+      "values": 6740,
+      "answerSha256": "7876991f0671f3a24224b1dcdf17aa1b305d6d6f9be86f84866bf2757d8b89b8",
+      "totalQueryableSamples": 12138740,
+      "oracleMaxUlps": 0,
+      "fetched": 12132020,
+      "single": {
+        "owned": 761655,
+        "combined": 761655,
+        "pinnedPeak": 299414,
+        "maxDistinctPins": 2,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 11867
+      },
+      "group": {
+        "owned": 791476,
+        "combined": 791476,
+        "pinnedPeak": 302686,
+        "maxDistinctPins": 3,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 11867,
+        "reader": {
+          "members": 20,
+          "extentCommands": 127,
+          "diskPages": 127,
+          "largestBatch": 1,
+          "decompressions": 127,
+          "compressedBytes": 37010000,
+          "fileReads": 127,
+          "readBytes": 37883904,
+          "aheadSearches": 141961,
+          "aheadSelected": 11720,
+          "aheadInserted": 11720,
+          "aheadCacheBytes": 36566400
+        }
+      }
+    },
+    {
+      "layout": "interleaved",
+      "shape": "rate",
+      "history": 604800,
+      "series": 20,
+      "tier": 0,
+      "values": 6740,
+      "answerSha256": "657b77ab2aec6c137854c0e0dcbdfb5be0fe2810ddd0c655dbd2937825ef5d76",
+      "totalQueryableSamples": 12138740,
+      "oracleMaxUlps": 0,
+      "fetched": 12132020,
+      "single": {
+        "owned": 762161,
+        "combined": 762161,
+        "pinnedPeak": 299611,
+        "maxDistinctPins": 2,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 11890
+      },
+      "group": {
+        "owned": 800372,
+        "combined": 800372,
+        "pinnedPeak": 355064,
+        "maxDistinctPins": 19,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 11890,
+        "reader": {
+          "members": 20,
+          "extentCommands": 657,
+          "diskPages": 3123,
+          "largestBatch": 18,
+          "decompressions": 657,
+          "compressedBytes": 191784035,
+          "fileReads": 657,
+          "readBytes": 196448256,
+          "aheadSearches": 27062,
+          "aheadSelected": 8747,
+          "aheadInserted": 8747,
+          "aheadCacheBytes": 27290640
+        }
+      }
+    },
+    {
+      "layout": "interleaved",
+      "shape": "average",
+      "history": 21600,
+      "series": 20,
+      "tier": 0,
+      "values": 7220,
+      "answerSha256": "b6adc0b2841f0699fbb9e07b144c20f1f7fa664d579867ad967a05265d753bdd",
+      "totalQueryableSamples": 440420,
+      "oracleMaxUlps": 0,
+      "fetched": 433220,
+      "single": {
+        "owned": 760081,
+        "combined": 760081,
+        "pinnedPeak": 299489,
+        "maxDistinctPins": 2,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 444
+      },
+      "group": {
+        "owned": 794615,
+        "combined": 794615,
+        "pinnedPeak": 335286,
+        "maxDistinctPins": 13,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 444,
+        "reader": {
+          "members": 20,
+          "extentCommands": 28,
+          "diskPages": 131,
+          "largestBatch": 11,
+          "decompressions": 28,
+          "compressedBytes": 8173126,
+          "fileReads": 21,
+          "readBytes": 6279168,
+          "aheadSearches": 1023,
+          "aheadSelected": 293,
+          "aheadInserted": 293,
+          "aheadCacheBytes": 914160
+        }
+      }
+    },
+    {
+      "layout": "interleaved",
+      "shape": "selector",
+      "history": 86400,
+      "series": 20,
+      "tier": 0,
+      "values": 5780,
+      "answerSha256": "1c0c7b0c5cf173c8617eb2a920d5b98db6a1c1efd0e4ab37630c168e4f18c477",
+      "totalQueryableSamples": 5780,
+      "oracleMaxUlps": 0,
+      "fetched": 1734000,
+      "single": {
+        "owned": 761589,
+        "combined": 761589,
+        "pinnedPeak": 299611,
+        "maxDistinctPins": 2,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 1713
+      },
+      "group": {
+        "owned": 794748,
+        "combined": 794748,
+        "pinnedPeak": 341835,
+        "maxDistinctPins": 15,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 1713,
+        "reader": {
+          "members": 20,
+          "extentCommands": 100,
+          "diskPages": 456,
+          "largestBatch": 13,
+          "decompressions": 100,
+          "compressedBytes": 29192395,
+          "fileReads": 100,
+          "readBytes": 29900800,
+          "aheadSearches": 4037,
+          "aheadSelected": 1237,
+          "aheadInserted": 1237,
+          "aheadCacheBytes": 3859440
+        }
+      }
+    },
+    {
+      "layout": "interleaved",
+      "shape": "average",
+      "history": 604800,
+      "series": 20,
+      "tier": 1,
+      "values": 6740,
+      "answerSha256": "4bdc0a0057f23a9eb26ae54c427d5a9bfccad97099f2fe9c0f6c7dcb615f0d3d",
+      "totalQueryableSamples": 208940,
+      "oracleMaxUlps": 1.0,
+      "fetched": 202220,
+      "single": {
+        "owned": 296038,
+        "combined": 324831,
+        "pinnedPeak": 64433,
+        "maxDistinctPins": 2,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 3056
+      },
+      "group": {
+        "owned": 325678,
+        "combined": 352807,
+        "pinnedPeak": 75592,
+        "maxDistinctPins": 16,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 3056,
+        "reader": {
+          "members": 20,
+          "extentCommands": 192,
+          "diskPages": 437,
+          "largestBatch": 15,
+          "decompressions": 192,
+          "compressedBytes": 9293347,
+          "fileReads": 192,
+          "readBytes": 10444800,
+          "aheadSearches": 10866,
+          "aheadSelected": 2619,
+          "aheadInserted": 2619,
+          "aheadCacheBytes": 3453712
+        }
+      }
+    },
+    {
+      "layout": "interleaved",
+      "shape": "average",
+      "history": 21600,
+      "series": 4,
+      "tier": 0,
+      "values": 1444,
+      "answerSha256": "fd0342ef51f7e8f570805618cce91c9375fa3a70fa1f71461c95766cd554be69",
+      "totalQueryableSamples": 88084,
+      "oracleMaxUlps": 0,
+      "fetched": 86644,
+      "single": {
+        "owned": 688757,
+        "combined": 688757,
+        "pinnedPeak": 299489,
+        "maxDistinctPins": 2,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 89
+      },
+      "group": {
+        "owned": 694461,
+        "combined": 694461,
+        "pinnedPeak": 309305,
+        "maxDistinctPins": 5,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 89,
+        "reader": {
+          "members": 4,
+          "extentCommands": 23,
+          "diskPages": 48,
+          "largestBatch": 3,
+          "decompressions": 23,
+          "compressedBytes": 6713523,
+          "fileReads": 21,
+          "readBytes": 6279168,
+          "aheadSearches": 127,
+          "aheadSelected": 37,
+          "aheadInserted": 37,
+          "aheadCacheBytes": 115440
+        }
+      }
+    },
+    {
+      "layout": "interleaved",
+      "shape": "average",
+      "history": 21600,
+      "series": 8,
+      "tier": 0,
+      "values": 2888,
+      "answerSha256": "2476b105e4b86e23f65e174155c96029750b9e7ad5ddca1a73ba3d78dbd6e848",
+      "totalQueryableSamples": 176168,
+      "oracleMaxUlps": 0,
+      "fetched": 173288,
+      "single": {
+        "owned": 707393,
+        "combined": 707393,
+        "pinnedPeak": 299489,
+        "maxDistinctPins": 2,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 178
+      },
+      "group": {
+        "owned": 721454,
+        "combined": 721454,
+        "pinnedPeak": 322302,
+        "maxDistinctPins": 9,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 178,
+        "reader": {
+          "members": 8,
+          "extentCommands": 25,
+          "diskPages": 75,
+          "largestBatch": 7,
+          "decompressions": 25,
+          "compressedBytes": 7297346,
+          "fileReads": 21,
+          "readBytes": 6279168,
+          "aheadSearches": 330,
+          "aheadSelected": 95,
+          "aheadInserted": 95,
+          "aheadCacheBytes": 296400
+        }
+      }
+    },
+    {
+      "layout": "interleaved",
+      "shape": "average",
+      "history": 21600,
+      "series": 1,
+      "tier": 0,
+      "values": 361,
+      "answerSha256": "554c77b132e0d9b2bb68036e25e49e51ebc24c2d0a90fa481c38bdc2ab296f81",
+      "totalQueryableSamples": 22021,
+      "oracleMaxUlps": 0,
+      "fetched": 21661,
+      "single": {
+        "owned": 675596,
+        "combined": 675596,
+        "pinnedPeak": 299489,
+        "maxDistinctPins": 2,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 22
+      },
+      "group": {
+        "owned": 675596,
+        "combined": 675596,
+        "pinnedPeak": 299489,
+        "maxDistinctPins": 2,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 22
+      }
+    },
+    {
+      "layout": "interleaved",
+      "shape": "selector",
+      "history": 604800,
+      "series": 20,
+      "tier": 0,
+      "values": 6740,
+      "answerSha256": "bd1886647f76a22bfffee6c31efda82b717b8218cbecac629fbd1e15accf4501",
+      "totalQueryableSamples": 6740,
+      "oracleMaxUlps": 0,
+      "fetched": 2022000,
+      "single": {
+        "owned": 761653,
+        "combined": 761653,
+        "pinnedPeak": 299611,
+        "maxDistinctPins": 2,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 8719
+      },
+      "group": {
+        "owned": 761653,
+        "combined": 761653,
+        "pinnedPeak": 299611,
+        "maxDistinctPins": 2,
+        "ownedPhase": 2,
+        "combinedPhase": 2,
+        "pageEncounters": 8719
+      }
+    }
+  ],
+  "wideRange": {
+    "recipe": "Use the Go wide-catalogue generator with one context, 2,048 dimensions and 240 one-second stored values. Query an exact-name avg_over_time with a 31-second window at offsets 150, 180 and 210. Recompute the three integer sums per dimension from its PCG input, divide once by 31, and verify all 6,144 values and the ordered label sets. Each build mode used an independent restore of this same snapshot.",
+    "coldMetadataReady": {
+      "inputSha256": "0995ac3b93bcadc6fdd0853f154b9d858ddc21cd59818478ec87dba35c1250cc",
+      "results": [
+        {
+          "group": [],
+          "mode": "single",
+          "values": 6144,
+          "answerSha256": "fa1df855a87e2e11edb51b2114fa03701adbac285314060e2712a9ebcd6f7002",
+          "seconds": 1.559830749,
+          "ownedPeak": 4948460,
+          "combinedPeak": 4989527,
+          "pinnedPeak": 52122,
+          "maximumDistinctPages": 2
+        },
+        {
+          "group": [
+            {
+              "members": 2048,
+              "extentCommands": 19,
+              "diskPages": 2048,
+              "largestBatch": 109,
+              "decompressions": 19,
+              "compressedBytes": 885801,
+              "fileReads": 19,
+              "readBytes": 999424,
+              "aheadSearches": 0,
+              "aheadSelected": 0,
+              "aheadInserted": 0,
+              "aheadCacheBytes": 0
+            }
+          ],
+          "mode": "group",
+          "values": 6144,
+          "answerSha256": "fa1df855a87e2e11edb51b2114fa03701adbac285314060e2712a9ebcd6f7002",
+          "seconds": 0.335946612,
+          "ownedPeak": 8055324,
+          "combinedPeak": 8096106,
+          "pinnedPeak": 129018,
+          "maximumDistinctPages": 110
+        }
+      ]
+    },
+    "hotStorageReady": {
+      "inputSha256": "0995ac3b93bcadc6fdd0853f154b9d858ddc21cd59818478ec87dba35c1250cc",
+      "results": [
+        {
+          "group": [],
+          "mode": "single",
+          "values": 6144,
+          "answerSha256": "fa1df855a87e2e11edb51b2114fa03701adbac285314060e2712a9ebcd6f7002",
+          "seconds": 0.24868281,
+          "ownedPeak": 4915988,
+          "combinedPeak": 4916700,
+          "pinnedPeak": 712,
+          "maximumDistinctPages": 1
+        },
+        {
+          "group": [
+            {
+              "members": 2048,
+              "extentCommands": 0,
+              "diskPages": 0,
+              "largestBatch": 0,
+              "decompressions": 0,
+              "compressedBytes": 0,
+              "fileReads": 0,
+              "readBytes": 0,
+              "aheadSearches": 0,
+              "aheadSelected": 0,
+              "aheadInserted": 0,
+              "aheadCacheBytes": 0
+            }
+          ],
+          "mode": "group",
+          "values": 6144,
+          "answerSha256": "fa1df855a87e2e11edb51b2114fa03701adbac285314060e2712a9ebcd6f7002",
+          "seconds": 0.264779415,
+          "ownedPeak": 7659404,
+          "combinedPeak": 7660116,
+          "pinnedPeak": 712,
+          "maximumDistinctPages": 1
+        }
+      ]
+    },
+    "query": "avg_over_time({__name__=\"corpus.width_00\",netdata_host_name=\"promql-catalogue\"}[31s])",
+    "readiness": "Cold runs polled the series catalogue only. Hot runs read the final stored data before the timed range. Both use the same master and timestamp grid.",
+    "coldPeakIncreasePercent": 62.26199397257495,
+    "hotPeakIncreasePercent": 55.79791323448655
+  },
+  "existingCatalogue": {
+    "selective": {
+      "returned": 1,
+      "ownedPeak": 342973,
+      "combinedPeak": 342973,
+      "maximumDistinctPages": 2
+    },
+    "broad-empty": {
+      "returned": 0,
+      "ownedPeak": 39941,
+      "combinedPeak": 39941,
+      "maximumDistinctPages": 0
+    },
+    "all-series": {
+      "returned": 2048,
+      "ownedPeak": 7990787,
+      "combinedPeak": 7990787,
+      "maximumDistinctPages": 2
+    },
+    "ranking": {
+      "returned": 10,
+      "ownedPeak": 7927941,
+      "combinedPeak": 7927941,
+      "maximumDistinctPages": 2
+    }
+  },
+  "concurrentDayAverages": {
+    "method": "Four and eight HTTP clients started together against otherwise idle restored storage. Each request independently checked twenty series against the generated day oracle and joined a balanced footprint by response-header ID. These observations cover concurrent request correctness, independent of global pinning and ingestion under pressure.",
+    "four": [
+      {
+        "values": 5780,
+        "seconds": 0.387965224,
+        "tempRead": 0,
+        "tempWritten": 0,
+        "combined": 797702,
+        "pinned": 341835,
+        "expansions": 100,
+        "members": 20
+      },
+      {
+        "values": 5780,
+        "seconds": 0.386251378,
+        "tempRead": 0,
+        "tempWritten": 0,
+        "combined": 797702,
+        "pinned": 341835,
+        "expansions": 100,
+        "members": 20
+      },
+      {
+        "values": 5780,
+        "seconds": 0.386526676,
+        "tempRead": 0,
+        "tempWritten": 0,
+        "combined": 796383,
+        "pinned": 338636,
+        "expansions": 99,
+        "members": 20
+      },
+      {
+        "values": 5780,
+        "seconds": 0.388060163,
+        "tempRead": 0,
+        "tempWritten": 0,
+        "combined": 797702,
+        "pinned": 341835,
+        "expansions": 100,
+        "members": 20
+      }
+    ],
+    "eight": [
+      {
+        "values": 5780,
+        "seconds": 0.404016621,
+        "tempRead": 0,
+        "tempWritten": 0,
+        "combined": 796383,
+        "pinned": 338875,
+        "expansions": 100,
+        "members": 20
+      },
+      {
+        "values": 5780,
+        "seconds": 0.40402327,
+        "tempRead": 0,
+        "tempWritten": 0,
+        "combined": 796383,
+        "pinned": 338875,
+        "expansions": 99,
+        "members": 20
+      },
+      {
+        "values": 5780,
+        "seconds": 0.401964047,
+        "tempRead": 0,
+        "tempWritten": 0,
+        "combined": 797702,
+        "pinned": 341835,
+        "expansions": 100,
+        "members": 20
+      },
+      {
+        "values": 5780,
+        "seconds": 0.404264379,
+        "tempRead": 0,
+        "tempWritten": 0,
+        "combined": 797702,
+        "pinned": 341835,
+        "expansions": 99,
+        "members": 20
+      },
+      {
+        "values": 5780,
+        "seconds": 0.404222419,
+        "tempRead": 0,
+        "tempWritten": 0,
+        "combined": 796383,
+        "pinned": 338875,
+        "expansions": 100,
+        "members": 20
+      },
+      {
+        "values": 5780,
+        "seconds": 0.403125048,
+        "tempRead": 0,
+        "tempWritten": 0,
+        "combined": 796383,
+        "pinned": 338875,
+        "expansions": 99,
+        "members": 20
+      },
+      {
+        "values": 5780,
+        "seconds": 0.401934298,
+        "tempRead": 0,
+        "tempWritten": 0,
+        "combined": 796383,
+        "pinned": 341835,
+        "expansions": 99,
+        "members": 20
+      },
+      {
+        "values": 5780,
+        "seconds": 0.40177149,
+        "tempRead": 0,
+        "tempWritten": 0,
+        "combined": 796383,
+        "pinned": 338875,
+        "expansions": 99,
+        "members": 20
+      }
+    ]
+  },
+  "functional": {
+    "profiles": {
+      "release": {
+        "unitPassed": 1119,
+        "unitIgnored": 2,
+        "upstreamBitwiseMatchesByPageSize": {
+          "1": 21442,
+          "17": 21442,
+          "1024": 21442
+        }
+      },
+      "release-min": {
+        "unitPassed": 1118,
+        "unitIgnored": 2,
+        "upstreamBitwiseMatchesByPageSize": {
+          "1": 21442,
+          "17": 21442,
+          "1024": 21442
+        }
+      }
+    },
+    "embedding": {
+      "structures": 58,
+      "callbacks": 17,
+      "constants": 33
+    },
+    "generatedPromqlContracts": 8,
+    "upstreamScope": "Pinned upstream comparisons exercise the Rust evaluator. The C group entry point is exercised by the native Go corpus, the restored HTTP cases, and the standalone DBengine fixture.",
+    "wideCorpusBenchmark": {
+      "sourceCommit": "36c930181e228adedc66a817be73ce5d534bddc1",
+      "benchmark": "BenchmarkPromQLWideCatalogue/multi-page-average",
+      "method": "The checked-in Go generator seeded an independent 2,048-dimension store, restarted it and checked eleven bit-exact arithmetic means per series with grouping enabled. A restored request checked the same values with grouping disabled. An additional grouped restore joined the HTTP transaction ID to a balanced memory receipt and the worker counters.",
+      "qualifiedAgentSha256": "d0c5bad32152b878bab330b6338f531df6e20b455f7c59d4180b3c6bc3670566",
+      "valuesPerRequest": 22528,
+      "seedAndRestoreVerified": true,
+      "pagesPerRequest": {
+        "seed": 10240,
+        "restore": 10240
+      },
+      "joinedGroupedRequest": {
+        "members": 2048,
+        "extentCommands": 96,
+        "diskPages": 10102,
+        "largestBatch": 109,
+        "decompressions": 96,
+        "compressedBytes": 13352378,
+        "fileReads": 96,
+        "readBytes": 13934592,
+        "aheadSearches": 85370,
+        "aheadSelected": 138,
+        "aheadInserted": 138,
+        "aheadCacheBytes": 277472
+      },
+      "existingCatalogueRestorePassed": true,
+      "wrongLayoutRestoreRejected": true
+    },
+    "ordinaryRelease": {
+      "agentSha256": "0c507d5fb3476135d61681239877da067066c5486d1610e68a01320a286ea27b",
+      "qualificationBuild": false,
+      "generatedPromqlContractsPassed": 8,
+      "fullQueryCorpus": {
+        "evaluated": 276,
+        "fullyEvaluated": false,
+        "total": 280,
+        "broken": 82,
+        "brokenIdSha256": "0779f6746569f61468b9c606e0737f064669d8f0d10ab0e839c4e2fb38c2587d",
+        "extraBrokenIds": [
+          "L1/incremental-rates",
+          "L1/reset-after-gap"
+        ],
+        "earlierBrokenIdsNowAbsent": [],
+        "unevaluatedScopes": [
+          "L1/reset-implausible-backward-step",
+          "L1/reset-percentage-row",
+          "L1/reset-plausible-32bit-wrap",
+          "L1/subsecond-rate-blending/implausible-backward-step",
+          "L1/subsecond-rate-blending/pcent-over-diff-reset",
+          "L1/subsecond-rate-blending/plausible-32bit-wrap"
+        ],
+        "generatedPromqlContractsPassed": 8
+      },
+      "fullQueryCorpusRepeat": {
+        "evaluated": 280,
+        "fullyEvaluated": true,
+        "total": 280,
+        "broken": 80,
+        "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
+        "extraBrokenIds": [],
+        "earlierBrokenIdsNowAbsent": [],
+        "unevaluatedScopes": [],
+        "generatedPromqlContractsPassed": 8
+      },
+      "pacedRetentionControl": {
+        "scope": "Tier-0 page descriptors for the paced one-second rate and counter-wrap fixtures. Both receive ten and eight inputs respectively. The corpus admission needs stored spans of at least eight and six seconds. The stock and grouped binaries in this trial reproduced the earlier lower and higher record counts. Other fixture results and complete lists are retained separately.",
+        "counts": {
+          "shipping-full": {
+            "incremental-ue1": {
+              "storedCounterRecords": 8,
+              "storedSpanSeconds": 7
+            },
+            "plausible-32bit-wrap": {
+              "storedCounterRecords": 6,
+              "storedSpanSeconds": 5
+            }
+          },
+          "grouped-full": {
+            "incremental-ue1": {
+              "storedCounterRecords": 9,
+              "storedSpanSeconds": 8
+            },
+            "plausible-32bit-wrap": {
+              "storedCounterRecords": 7,
+              "storedSpanSeconds": 6
+            }
+          },
+          "previous-ordered-candidate": {
+            "incremental-ue1": {
+              "storedCounterRecords": 9,
+              "storedSpanSeconds": 8
+            },
+            "plausible-32bit-wrap": {
+              "storedCounterRecords": 7,
+              "storedSpanSeconds": 6
+            }
+          },
+          "previous-ordered-reference": {
+            "incremental-ue1": {
+              "storedCounterRecords": 8,
+              "storedSpanSeconds": 7
+            },
+            "plausible-32bit-wrap": {
+              "storedCounterRecords": 6,
+              "storedSpanSeconds": 5
+            }
+          }
+        }
+      }
+    },
+    "fullQueryCorpus": {
+      "agentSha256": "d0c5bad32152b878bab330b6338f531df6e20b455f7c59d4180b3c6bc3670566",
+      "evaluated": 280,
+      "fullyEvaluated": true,
+      "total": 280,
+      "broken": 80,
+      "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
+      "earlierFailureListSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
+      "extraBrokenIds": [],
+      "earlierBrokenIdsNowAbsent": [],
+      "unevaluatedScopes": [],
+      "generatedPromqlContractsPassed": 8
+    }
+  },
+  "earlierVersions": [
+    {
+      "method": "Twenty current page heads per time slice, before warming future selected pages",
+      "interleavedExtentCommands": 2286,
+      "combined": 816108,
+      "singleCombined": 762433,
+      "changePercent": 7.039962855752568
+    },
+    {
+      "method": "Same-extent successors of the current members before scanning a neighbouring stream past its preceding extent",
+      "serialWorkerDecompressions": 127,
+      "interleavedWorkerDecompressions": 1415,
+      "interleavedFileReads": 657
+    }
+  ],
+  "earlyCacheDelivery": {
+    "before": {
+      "cold": [
+        {
+          "group": [],
+          "mode": "single",
+          "values": 6144,
+          "answerSha256": "fa1df855a87e2e11edb51b2114fa03701adbac285314060e2712a9ebcd6f7002",
+          "seconds": 0.562397858,
+          "ownedPeak": 4948460,
+          "combinedPeak": 4989313,
+          "pinnedPeak": 52122,
+          "maximumDistinctPages": 2
+        },
+        {
+          "group": [
+            {
+              "members": 2048,
+              "extentCommands": 19,
+              "diskPages": 2048,
+              "largestBatch": 109,
+              "decompressions": 19,
+              "compressedBytes": 885801,
+              "fileReads": 19,
+              "readBytes": 999424,
+              "aheadSearches": 0,
+              "aheadSelected": 0,
+              "aheadInserted": 0,
+              "aheadCacheBytes": 0
+            }
+          ],
+          "mode": "group",
+          "values": 6144,
+          "answerSha256": "fa1df855a87e2e11edb51b2114fa03701adbac285314060e2712a9ebcd6f7002",
+          "seconds": 0.214291101,
+          "ownedPeak": 8055292,
+          "combinedPeak": 8096074,
+          "pinnedPeak": 129018,
+          "maximumDistinctPages": 110
+        }
+      ],
+      "hot": [
+        {
+          "group": [],
+          "mode": "single",
+          "values": 6144,
+          "answerSha256": "fa1df855a87e2e11edb51b2114fa03701adbac285314060e2712a9ebcd6f7002",
+          "seconds": 0.184343509,
+          "ownedPeak": 4915988,
+          "combinedPeak": 4916700,
+          "pinnedPeak": 712,
+          "maximumDistinctPages": 1
+        },
+        {
+          "group": [
+            {
+              "members": 2048,
+              "extentCommands": 0,
+              "diskPages": 0,
+              "largestBatch": 0,
+              "decompressions": 0,
+              "compressedBytes": 0,
+              "fileReads": 0,
+              "readBytes": 0,
+              "aheadSearches": 0,
+              "aheadSelected": 0,
+              "aheadInserted": 0,
+              "aheadCacheBytes": 0
+            }
+          ],
+          "mode": "group",
+          "values": 6144,
+          "answerSha256": "fa1df855a87e2e11edb51b2114fa03701adbac285314060e2712a9ebcd6f7002",
+          "seconds": 0.196993903,
+          "ownedPeak": 7970284,
+          "combinedPeak": 9381004,
+          "pinnedPeak": 1458176,
+          "maximumDistinctPages": 2048
+        }
+      ]
+    },
+    "after": "Each resident page is delivered and released while scanning the synchronized roster. Only mandatory disk misses wait for shared dispatch."
+  },
+  "lookaheadComparison": {
+    "input": "Interleaved seven-day fine average, twenty series",
+    "withinSlice": {
+      "decompressions": 1347,
+      "fileReads": 657,
+      "aheadSearches": 30061,
+      "aheadInserted": 7725,
+      "largestBatch": 15,
+      "compressedBytes": 393199164
+    },
+    "allMembersStopAtCacheHit": {
+      "decompressions": 1152,
+      "fileReads": 657,
+      "aheadSearches": 29402,
+      "aheadInserted": 7451,
+      "largestBatch": 15,
+      "compressedBytes": 336277128
+    },
+    "allMembersAdvancePastCacheHit": {
+      "members": 20,
+      "extentCommands": 657,
+      "diskPages": 2778,
+      "largestBatch": 15,
+      "decompressions": 657,
+      "compressedBytes": 191784035,
+      "fileReads": 657,
+      "readBytes": 196448256,
+      "aheadSearches": 28296,
+      "aheadSelected": 9070,
+      "aheadInserted": 9070,
+      "aheadCacheBytes": 28298400
+    }
+  },
+  "sevenDayAverageTiming": {
+    "method": "Four alternating pairs per layout on six pinned logical CPUs, each query first on a fresh restore. Before each launch host CPU some avg10 had to be at most 5%. All paired ratios are original reference duration divided by grouped duration. Four uncensored ratios are required for a verdict. Post-launch pressure stays recorded. While the host exceeded admission after the first serial reference, validation of a separate wide store and the two Release builds ran between launches. The admission controller had no active query during that work. Single observations from other controls are diagnostic only.",
+    "layouts": {
+      "serial": {
+        "referenceSha256": "05cb97537882d88fed652b999f58694fd23b24f3682f2174d51f718871e6b037",
+        "runnerSha256": "1117bb74eba62e9db692f97d17d0d1a470f4b76fcb3264266b427b6df7be854e",
+        "admissionCpuSomeAvg10Percent": 5,
+        "pairs": [
+          {
+            "index": 1,
+            "case": "average",
+            "role": "R",
+            "pre": {
+              "avg10": 1.31,
+              "avg60": 9.21,
+              "avg300": 24.04,
+              "total": 164679825880.0
+            },
+            "post": {
+              "avg10": 11.99,
+              "avg60": 9.89,
+              "avg300": 23.47,
+              "total": 164681663616.0
+            },
+            "seconds": 11.533151162,
+            "timeouts": 0,
+            "positions": 31180366,
+            "pageEncounters": 37188
+          },
+          {
+            "index": 1,
+            "case": "average",
+            "role": "C",
+            "pre": {
+              "avg10": 0.89,
+              "avg60": 1.46,
+              "avg300": 7.41,
+              "total": 165025857310.0
+            },
+            "post": {
+              "avg10": 1.19,
+              "avg60": 1.5,
+              "avg300": 7.34,
+              "total": 165025946135.0
+            },
+            "seconds": 1.726186526,
+            "timeouts": 0,
+            "positions": 12132020,
+            "pageEncounters": 11867
+          },
+          {
+            "index": 2,
+            "case": "average",
+            "role": "C",
+            "pre": {
+              "avg10": 1.19,
+              "avg60": 1.5,
+              "avg300": 7.34,
+              "total": 165025946135.0
+            },
+            "post": {
+              "avg10": 0.97,
+              "avg60": 1.45,
+              "avg300": 7.29,
+              "total": 165026033472.0
+            },
+            "seconds": 1.760323469,
+            "timeouts": 0,
+            "positions": 12132020,
+            "pageEncounters": 11867
+          },
+          {
+            "index": 2,
+            "case": "average",
+            "role": "R",
+            "pre": {
+              "avg10": 0.97,
+              "avg60": 1.45,
+              "avg300": 7.29,
+              "total": 165026033478.0
+            },
+            "post": {
+              "avg10": 1.08,
+              "avg60": 1.42,
+              "avg300": 7.05,
+              "total": 165026171931.0
+            },
+            "seconds": 8.026150403,
+            "timeouts": 0,
+            "positions": 31180366,
+            "pageEncounters": 37188
+          },
+          {
+            "index": 3,
+            "case": "average",
+            "role": "R",
+            "pre": {
+              "avg10": 1.08,
+              "avg60": 1.42,
+              "avg300": 7.05,
+              "total": 165026171931.0
+            },
+            "post": {
+              "avg10": 1.37,
+              "avg60": 1.46,
+              "avg300": 6.9,
+              "total": 165026376861.0
+            },
+            "seconds": 7.933728959,
+            "timeouts": 0,
+            "positions": 31180366,
+            "pageEncounters": 37188
+          },
+          {
+            "index": 3,
+            "case": "average",
+            "role": "C",
+            "pre": {
+              "avg10": 1.37,
+              "avg60": 1.46,
+              "avg300": 6.9,
+              "total": 165026376862.0
+            },
+            "post": {
+              "avg10": 2.01,
+              "avg60": 1.56,
+              "avg300": 6.85,
+              "total": 165026465462.0
+            },
+            "seconds": 1.791775166,
+            "timeouts": 0,
+            "positions": 12132020,
+            "pageEncounters": 11867
+          },
+          {
+            "index": 4,
+            "case": "average",
+            "role": "C",
+            "pre": {
+              "avg10": 2.01,
+              "avg60": 1.56,
+              "avg300": 6.85,
+              "total": 165026465462.0
+            },
+            "post": {
+              "avg10": 1.34,
+              "avg60": 1.46,
+              "avg300": 6.75,
+              "total": 165026478289.0
+            },
+            "seconds": 1.722850829,
+            "timeouts": 0,
+            "positions": 12132020,
+            "pageEncounters": 11867
+          },
+          {
+            "index": 4,
+            "case": "average",
+            "role": "R",
+            "pre": {
+              "avg10": 1.34,
+              "avg60": 1.46,
+              "avg300": 6.75,
+              "total": 165026478289.0
+            },
+            "post": {
+              "avg10": 2.29,
+              "avg60": 1.64,
+              "avg300": 6.61,
+              "total": 165026687572.0
+            },
+            "seconds": 8.211004671,
+            "timeouts": 0,
+            "positions": 31180366,
+            "pageEncounters": 37188
+          }
+        ],
+        "complete": true,
+        "ratios": [
+          6.681289065976639,
+          4.559474746740425,
+          4.427859649774831,
+          4.765940575230149
+        ],
+        "median": 4.662707660985287,
+        "secondsBetweenLaunchDirectoriesPerPair": [
+          2056,
+          4,
+          10,
+          3
+        ],
+        "metTwofoldTimeTarget": true
+      },
+      "interleaved": {
+        "referenceSha256": "05cb97537882d88fed652b999f58694fd23b24f3682f2174d51f718871e6b037",
+        "runnerSha256": "f2f11d81572f4307106387f348a7da0f2a53a92702ca792a3a8b08dcb25e838c",
+        "admissionCpuSomeAvg10Percent": 5,
+        "pairs": [
+          {
+            "index": 1,
+            "case": "average",
+            "role": "R",
+            "pre": {
+              "avg10": 2.29,
+              "avg60": 1.64,
+              "avg300": 6.61,
+              "total": 165026688275.0
+            },
+            "post": {
+              "avg10": 1.39,
+              "avg60": 1.56,
+              "avg300": 6.27,
+              "total": 165027099889.0
+            },
+            "seconds": 18.104448698,
+            "timeouts": 0,
+            "positions": 31204742,
+            "pageEncounters": 37202
+          },
+          {
+            "index": 1,
+            "case": "average",
+            "role": "C",
+            "pre": {
+              "avg10": 1.39,
+              "avg60": 1.56,
+              "avg300": 6.27,
+              "total": 165027099889.0
+            },
+            "post": {
+              "avg10": 1.13,
+              "avg60": 1.51,
+              "avg300": 6.16,
+              "total": 165027121367.0
+            },
+            "seconds": 2.598219553,
+            "timeouts": 0,
+            "positions": 12132020,
+            "pageEncounters": 11868
+          },
+          {
+            "index": 2,
+            "case": "average",
+            "role": "C",
+            "pre": {
+              "avg10": 1.13,
+              "avg60": 1.51,
+              "avg300": 6.16,
+              "total": 165027121367.0
+            },
+            "post": {
+              "avg10": 1.5,
+              "avg60": 1.57,
+              "avg300": 6.11,
+              "total": 165027232852.0
+            },
+            "seconds": 2.619819646,
+            "timeouts": 0,
+            "positions": 12132020,
+            "pageEncounters": 11868
+          },
+          {
+            "index": 2,
+            "case": "average",
+            "role": "R",
+            "pre": {
+              "avg10": 1.5,
+              "avg60": 1.57,
+              "avg300": 6.11,
+              "total": 165027232852.0
+            },
+            "post": {
+              "avg10": 1.3,
+              "avg60": 1.49,
+              "avg300": 5.79,
+              "total": 165027610810.0
+            },
+            "seconds": 19.027673989,
+            "timeouts": 0,
+            "positions": 31204742,
+            "pageEncounters": 37202
+          },
+          {
+            "index": 3,
+            "case": "average",
+            "role": "R",
+            "pre": {
+              "avg10": 1.3,
+              "avg60": 1.49,
+              "avg300": 5.79,
+              "total": 165027610810.0
+            },
+            "post": {
+              "avg10": 1.12,
+              "avg60": 1.42,
+              "avg300": 5.46,
+              "total": 165027916167.0
+            },
+            "seconds": 18.43817431,
+            "timeouts": 0,
+            "positions": 31204742,
+            "pageEncounters": 37202
+          },
+          {
+            "index": 3,
+            "case": "average",
+            "role": "C",
+            "pre": {
+              "avg10": 1.12,
+              "avg60": 1.42,
+              "avg300": 5.46,
+              "total": 165027916167.0
+            },
+            "post": {
+              "avg10": 1.49,
+              "avg60": 1.48,
+              "avg300": 5.41,
+              "total": 165028018211.0
+            },
+            "seconds": 2.65632877,
+            "timeouts": 0,
+            "positions": 12132020,
+            "pageEncounters": 11868
+          },
+          {
+            "index": 4,
+            "case": "average",
+            "role": "C",
+            "pre": {
+              "avg10": 1.49,
+              "avg60": 1.48,
+              "avg300": 5.41,
+              "total": 165028018211.0
+            },
+            "post": {
+              "avg10": 1.9,
+              "avg60": 1.55,
+              "avg300": 5.37,
+              "total": 165028131193.0
+            },
+            "seconds": 2.651574351,
+            "timeouts": 0,
+            "positions": 12132020,
+            "pageEncounters": 11868
+          },
+          {
+            "index": 4,
+            "case": "average",
+            "role": "R",
+            "pre": {
+              "avg10": 1.9,
+              "avg60": 1.55,
+              "avg300": 5.37,
+              "total": 165028131193.0
+            },
+            "post": {
+              "avg10": 1.05,
+              "avg60": 1.38,
+              "avg300": 5.05,
+              "total": 165028445931.0
+            },
+            "seconds": 18.762699065,
+            "timeouts": 0,
+            "positions": 31204742,
+            "pageEncounters": 37202
+          }
+        ],
+        "complete": true,
+        "ratios": [
+          6.968021111647758,
+          7.262970952237833,
+          6.941224489316509,
+          7.076059948280893
+        ],
+        "median": 7.022040529964325,
+        "secondsBetweenLaunchDirectoriesPerPair": [
+          20,
+          5,
+          20,
+          4
+        ],
+        "metTwofoldTimeTarget": true
+      }
+    },
+    "firstSerialPair": "The two launch directories in the first serial pair were created 2,056 seconds apart. Host pressure rose from 1.31% to 11.99% during the reference launch. This pair remains in the fixed statistic. The other three serial ratios each exceed 4.4."
+  },
+  "resourceVerdict": {
+    "allowedCombinedIncreasePercent": 5,
+    "wideMultiPageReferenceCombinedBytes": 5257178,
+    "wideMultiPageGroupedCombinedBytes": 8897561,
+    "wideMultiPageExcessOverAllowedBytes": 3377525,
+    "wideMemoryWithinBand": false,
+    "adoptForLaterOperators": false,
+    "basis": "The simultaneous footprint increases exceed the allowed band on both 2,048-metric ranged controls, on the fine seven-day rate and on the forced-minute average. Ingestion under load and matched process-level measurements are outstanding."
+  },
+  "limitations": [
+    "The 2,048-series same-name ranged average is a separate stress control from the existing 2,048-series instant catalogue gate. Every member retains its cursor and fold state across the walk. Hot cache hits are delivered as selected. The fully hot 2,048-metric trial pinned one page. A cold extent batch can pin multiple demanded pages until consumed.",
+    "Directory-only lookahead cannot establish precedence for overlapping stored pages. Only pages selected by the ordinary reader can be inserted early, and pressure, eviction and concurrent requests can introduce repeat work.",
+    "A score for whole-process RSS, global cache pins and latency under live ingestion on the proposed reserved runner is outstanding. Per-request pins cannot be summed into a global measurement.",
+    "The private callback is disabled by default. The results cover these generated inputs and query shapes."
+  ],
+  "wideMultiPageRange": {
+    "agentSha256": "d0c5bad32152b878bab330b6338f531df6e20b455f7c59d4180b3c6bc3670566",
+    "runnerSha256": "0b53c622e9130fc3c545a25892f95f83c15a2a888f73190e1b2696351c02077a",
+    "inputSha256": "a8539d9ded937c6295926c52184bf49cc7cc5121a2b904fb3c239bb8e5785e53",
+    "oracleSumSha256": "7096a884c03ac3ccfa22ac8974ed21898a3e4d74ad39d704a373193006ee5443",
+    "metricCount": 2048,
+    "historySeconds": 3600,
+    "expression": "avg_over_time({__name__=\"corpus.width_00\",netdata_host_name=\"promql-catalogue\"}[301s])",
+    "firstEvaluationOffset": 600,
+    "lastEvaluationOffset": 3600,
+    "step": 300,
+    "valuesPerRequest": 22528,
+    "diagnostic": [
+      {
+        "group": false,
+        "seconds": 73.710465715,
+        "answerSha256": "47ac5fb85fd739ef828451531387402e99b90984bd8f22ac8a82aa7dd7b63173",
+        "pressureBefore": 22.09,
+        "pressureAfter": 19.23,
+        "ownedPeak": 5257178,
+        "combinedPeak": 5257178,
+        "pinnedPeak": 208301,
+        "maximumDistinctPages": 2,
+        "tier0": {
+          "pageEncounters": 10240,
+          "points": 6760448
+        },
+        "processDatafileTrace": {
+          "reads": 103,
+          "distinctFileOffsets": 98,
+          "bytes": 14467072,
+          "scope": "Tier-0 read syscalls over the complete private process, including startup and shutdown."
+        }
+      },
+      {
+        "group": true,
+        "seconds": 37.159042636,
+        "answerSha256": "47ac5fb85fd739ef828451531387402e99b90984bd8f22ac8a82aa7dd7b63173",
+        "pressureBefore": 20.6,
+        "pressureAfter": 18.31,
+        "ownedPeak": 8856617,
+        "combinedPeak": 8897561,
+        "pinnedPeak": 451085,
+        "maximumDistinctPages": 110,
+        "work": {
+          "members": 2048,
+          "extentCommands": 96,
+          "diskPages": 10102,
+          "largestBatch": 109,
+          "decompressions": 96,
+          "compressedBytes": 13375742,
+          "fileReads": 96,
+          "readBytes": 13950976,
+          "aheadSearches": 85370,
+          "aheadSelected": 138,
+          "aheadInserted": 138,
+          "aheadCacheBytes": 289248
+        },
+        "tier0": {
+          "pageEncounters": 10240,
+          "points": 6760448
+        },
+        "processDatafileTrace": {
+          "reads": 100,
+          "distinctFileOffsets": 98,
+          "bytes": 13967360,
+          "scope": "Tier-0 read syscalls over the complete private process, including startup and shutdown."
+        }
+      }
+    ],
+    "ordinary": [
+      {
+        "group": false,
+        "seconds": 7.374189115,
+        "answerSha256": "47ac5fb85fd739ef828451531387402e99b90984bd8f22ac8a82aa7dd7b63173",
+        "pressureBefore": 19.34,
+        "pressureAfter": 17.37
+      },
+      {
+        "group": true,
+        "seconds": 1.808213436,
+        "answerSha256": "47ac5fb85fd739ef828451531387402e99b90984bd8f22ac8a82aa7dd7b63173",
+        "pressureBefore": 15.85,
+        "pressureAfter": 14.61
+      },
+      {
+        "group": true,
+        "seconds": 1.951929367,
+        "answerSha256": "47ac5fb85fd739ef828451531387402e99b90984bd8f22ac8a82aa7dd7b63173",
+        "pressureBefore": 15.95,
+        "pressureAfter": 15.6
+      },
+      {
+        "group": false,
+        "seconds": 6.731570917,
+        "answerSha256": "47ac5fb85fd739ef828451531387402e99b90984bd8f22ac8a82aa7dd7b63173",
+        "pressureBefore": 14.58,
+        "pressureAfter": 12.91
+      }
+    ],
+    "geometry": {
+      "distinctExtents": 96,
+      "selectedPages": 10240,
+      "pagesPerSelectedMetricHistogram": {
+        "5": 2048
+      }
+    },
+    "method": "Six fresh copies of the same generated store. Each has a fully checked generated average at eleven ticks for every dimension. Metadata-only readiness preserves a cold page cache. The two observed requests collect plan, footprint and process read offsets. Two separate ordinary pairs alternate the single-series and grouped modes of the same build with observers disabled on six pinned logical CPUs. These exploratory times carry no quiet-host admission or registered speed verdict."
+  }
+}
