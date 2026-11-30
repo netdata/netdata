@@ -1619,5 +1619,375 @@
         }
       }
     }
+  },
+  "twelveSeriesRequestAndProcessMemory": {
+    "scope": "Diagnostic on twelve actual series per request. Both arms use the same qualified executable, switching only synchronized reading. The 2,048-metric trial and the formal operating profiles keep their original verdicts.",
+    "sourceCommit": "07d477e394631180961581cd5aa2458473e2a759",
+    "qualifiedExecutableSha256": "d0c5bad32152b878bab330b6338f531df6e20b455f7c59d4180b3c6bc3670566",
+    "processObserverExecutableSha256": "7eaa5461ef1c044b030666822db94e3128df3a89e3ce6a28e77f67bbdd3c3efc",
+    "interleavedStoreSha256": "f5fd69e6117cf6d823ace1d91b1b09ae57a094f5429772ae72c0ac401578adf6",
+    "observerSourceSha256": {
+      "src/database/engine/cache.c": "9e4fa620c180325cfc8e6f3799d4ff489d2d859fb923ce1aca154cfc4b0985c4",
+      "src/plugins.d/pluginsd_parser.c": "0f580a9b8a3f5711db6df7ae06a43da38c101e01bfe8703ced78e5b01aa1e1e2"
+    },
+    "disjointDayOracleIntegerSumsSha256": "1876f0841d59bea018aa6bb3723cad9ad98dd83dd6580751870513f79a6b5d86",
+    "burstDriverSha256": "bdf0cb483f82a9877207096a1a1f9eb560ae4d7627dff2b7ff6c6b796e437cf2",
+    "liveDriverSha256": "db585d844b1ea3f3b9c867e3ef7b0eccb54d03d118f166a7cbcb0850e6365fe3",
+    "metric": "Global DBengine main-cache referenced size in bytes, observed at every change of the referenced total. Each distinct main-cache page counts once while any reader holds it. Request-owned memory, private collision copies and the compressed-extent cache are outside this metric.",
+    "difference": "For each arm subtract its own idle event peak from its loaded event peak, then subtract the single-series result from the synchronized result. The columns also retain the difference of the absolute loaded peaks.",
+    "proposedAdditionalPinAllowanceBytes": 65536,
+    "method": {
+      "query": "Eight simultaneous direct avg_over_time range queries on forced tier 0. Day requests use a 301-second window and a 300-second step. Week requests use an 1,801-second window and an 1,800-second step.",
+      "selection": "The shared control repeats the load dimension for the same twelve hosts. The disjoint control partitions 96 physical series among eight clients. Five requests each select four hosts and load, peer_a and peer_b. Three each select six hosts and peer_c and peer_d.",
+      "oracle": "Each response matches the independent generator's integer window sums divided by the number of seconds. The 96-series control checks the full label set, all samples and timestamps. All clients overlap and each grouped response is joined to a twelve-member native trace by HTTP transaction ID. Native plan traces verify twelve distinct storage metric IDs per request and either twelve or 96 across the clients. Every response reports zero temporary reads and writes.",
+      "burst": "Separate restores on the same ext4 filesystem and eight logical CPUs of the shared host, with no incoming stream. A two-second idle window follows a retention probe of the newest stored slots, which can warm their pages. A barrier then releases the eight requests. Global cache peaks are recorded until the last response completes.",
+      "live": "Twenty children stream 64 dimensions each. A separate numbered sentinel is checked every second. Idle and loaded windows last twelve seconds, starting 90 and 150 seconds after ingestion begins, both at second 15 of the minute. The same eight disjoint day queries each run once between windows. During load each client repeats its own query until the window closes. The two pairs run in opposite orders on eight CPUs.",
+      "applicability": "The burst measures cold stored pages. The live control measures repeated selections after warmup. Each pair uses a fresh process for each arm. Other profile sizes, query mixes, RSS, latency and chunking a wider request are separate measurements."
+    },
+    "bursts": [
+      {
+        "control": "Shared series, one day",
+        "rangeSeconds": 86400,
+        "clients": 8,
+        "seriesPerRequest": 12,
+        "distinctSeries": 12,
+        "valuesPerRequest": 3468,
+        "restorePairs": [
+          {
+            "order": "single then grouped",
+            "single": {
+              "idlePeakBytes": 221088,
+              "loadedPeakBytes": 240720,
+              "peakAboveIdleBytes": 19632,
+              "largestExtentBatch": 0
+            },
+            "grouped": {
+              "idlePeakBytes": 221088,
+              "loadedPeakBytes": 276712,
+              "peakAboveIdleBytes": 55624,
+              "largestExtentBatch": 10
+            },
+            "loadedPeakDifferenceBytes": 35992,
+            "differenceAboveIdleBytes": 35992
+          },
+          {
+            "order": "grouped then single",
+            "single": {
+              "idlePeakBytes": 221088,
+              "loadedPeakBytes": 237448,
+              "peakAboveIdleBytes": 16360,
+              "largestExtentBatch": 0
+            },
+            "grouped": {
+              "idlePeakBytes": 221088,
+              "loadedPeakBytes": 270168,
+              "peakAboveIdleBytes": 49080,
+              "largestExtentBatch": 10
+            },
+            "loadedPeakDifferenceBytes": 32720,
+            "differenceAboveIdleBytes": 32720
+          },
+          {
+            "order": "single then grouped",
+            "single": {
+              "idlePeakBytes": 221088,
+              "loadedPeakBytes": 240720,
+              "peakAboveIdleBytes": 19632,
+              "largestExtentBatch": 0
+            },
+            "grouped": {
+              "idlePeakBytes": 221088,
+              "loadedPeakBytes": 270168,
+              "peakAboveIdleBytes": 49080,
+              "largestExtentBatch": 10
+            },
+            "loadedPeakDifferenceBytes": 29448,
+            "differenceAboveIdleBytes": 29448
+          }
+        ]
+      },
+      {
+        "control": "Shared series, seven days",
+        "rangeSeconds": 604800,
+        "clients": 8,
+        "seriesPerRequest": 12,
+        "distinctSeries": 12,
+        "valuesPerRequest": 4044,
+        "restorePairs": [
+          {
+            "order": "single then grouped",
+            "single": {
+              "idlePeakBytes": 221088,
+              "loadedPeakBytes": 241960,
+              "peakAboveIdleBytes": 20872,
+              "largestExtentBatch": 0
+            },
+            "grouped": {
+              "idlePeakBytes": 221088,
+              "loadedPeakBytes": 296344,
+              "peakAboveIdleBytes": 75256,
+              "largestExtentBatch": 11
+            },
+            "loadedPeakDifferenceBytes": 54384,
+            "differenceAboveIdleBytes": 54384
+          },
+          {
+            "order": "grouped then single",
+            "single": {
+              "idlePeakBytes": 221088,
+              "loadedPeakBytes": 363968,
+              "peakAboveIdleBytes": 142880,
+              "largestExtentBatch": 0
+            },
+            "grouped": {
+              "idlePeakBytes": 225600,
+              "loadedPeakBytes": 291040,
+              "peakAboveIdleBytes": 65440,
+              "largestExtentBatch": 11
+            },
+            "loadedPeakDifferenceBytes": -72928,
+            "differenceAboveIdleBytes": -77440
+          },
+          {
+            "order": "single then grouped",
+            "single": {
+              "idlePeakBytes": 221088,
+              "loadedPeakBytes": 241960,
+              "peakAboveIdleBytes": 20872,
+              "largestExtentBatch": 0
+            },
+            "grouped": {
+              "idlePeakBytes": 221088,
+              "loadedPeakBytes": 286528,
+              "peakAboveIdleBytes": 65440,
+              "largestExtentBatch": 11
+            },
+            "loadedPeakDifferenceBytes": 44568,
+            "differenceAboveIdleBytes": 44568
+          }
+        ]
+      },
+      {
+        "control": "Disjoint series, one day",
+        "rangeSeconds": 86400,
+        "clients": 8,
+        "seriesPerRequest": 12,
+        "distinctSeries": 96,
+        "valuesPerRequest": 3468,
+        "restorePairs": [
+          {
+            "order": "single then grouped",
+            "single": {
+              "idlePeakBytes": 225600,
+              "loadedPeakBytes": 262704,
+              "peakAboveIdleBytes": 37104,
+              "largestExtentBatch": 0
+            },
+            "grouped": {
+              "idlePeakBytes": 221088,
+              "loadedPeakBytes": 374872,
+              "peakAboveIdleBytes": 153784,
+              "largestExtentBatch": 12
+            },
+            "loadedPeakDifferenceBytes": 112168,
+            "differenceAboveIdleBytes": 116680
+          },
+          {
+            "order": "grouped then single",
+            "single": {
+              "idlePeakBytes": 221088,
+              "loadedPeakBytes": 247264,
+              "peakAboveIdleBytes": 26176,
+              "largestExtentBatch": 0
+            },
+            "grouped": {
+              "idlePeakBytes": 225600,
+              "loadedPeakBytes": 382656,
+              "peakAboveIdleBytes": 157056,
+              "largestExtentBatch": 12
+            },
+            "loadedPeakDifferenceBytes": 135392,
+            "differenceAboveIdleBytes": 130880
+          },
+          {
+            "order": "single then grouped",
+            "single": {
+              "idlePeakBytes": 225600,
+              "loadedPeakBytes": 251776,
+              "peakAboveIdleBytes": 26176,
+              "largestExtentBatch": 0
+            },
+            "grouped": {
+              "idlePeakBytes": 221088,
+              "loadedPeakBytes": 371600,
+              "peakAboveIdleBytes": 150512,
+              "largestExtentBatch": 12
+            },
+            "loadedPeakDifferenceBytes": 119824,
+            "differenceAboveIdleBytes": 124336
+          }
+        ]
+      }
+    ],
+    "liveDisjointDay": [
+      {
+        "order": "single then grouped",
+        "single": {
+          "idlePeakBytes": 10644664,
+          "loadedPeakBytes": 10939632,
+          "peakAboveIdleBytes": 294968,
+          "responses": 412,
+          "warmupResponses": 8,
+          "numberedStreamSamples": 168,
+          "maximumConcurrent": 8,
+          "processAgeAtFirstSendSeconds": 11.347,
+          "priorRssRangePercent": 0.071,
+          "priorMainPinRangePercent": 0.0,
+          "withinThreePercentPrewindow": true,
+          "largestExtentBatch": 0
+        },
+        "grouped": {
+          "idlePeakBytes": 10873936,
+          "loadedPeakBytes": 11273832,
+          "peakAboveIdleBytes": 399896,
+          "responses": 401,
+          "warmupResponses": 8,
+          "numberedStreamSamples": 168,
+          "maximumConcurrent": 8,
+          "processAgeAtFirstSendSeconds": 11.277,
+          "priorRssRangePercent": 0.086,
+          "priorMainPinRangePercent": 0.021,
+          "withinThreePercentPrewindow": true,
+          "largestExtentBatch": 12,
+          "largestBatchDuringLoadedQueries": 12,
+          "loadedQueriesWithExtentCommands": 103,
+          "loadedQueryExtentCommands": 8880
+        },
+        "loadedPeakDifferenceBytes": 334200,
+        "differenceAboveIdleBytes": 104928
+      },
+      {
+        "order": "grouped then single",
+        "single": {
+          "idlePeakBytes": 10551576,
+          "loadedPeakBytes": 10819088,
+          "peakAboveIdleBytes": 267512,
+          "responses": 622,
+          "warmupResponses": 8,
+          "numberedStreamSamples": 168,
+          "maximumConcurrent": 8,
+          "processAgeAtFirstSendSeconds": 11.527,
+          "priorRssRangePercent": 0.033,
+          "priorMainPinRangePercent": 0.0,
+          "withinThreePercentPrewindow": true,
+          "largestExtentBatch": 0
+        },
+        "grouped": {
+          "idlePeakBytes": 10948088,
+          "loadedPeakBytes": 11278832,
+          "peakAboveIdleBytes": 330744,
+          "responses": 371,
+          "warmupResponses": 8,
+          "numberedStreamSamples": 168,
+          "maximumConcurrent": 8,
+          "processAgeAtFirstSendSeconds": 11.407,
+          "priorRssRangePercent": 0.06,
+          "priorMainPinRangePercent": 0.016,
+          "withinThreePercentPrewindow": true,
+          "largestExtentBatch": 12,
+          "largestBatchDuringLoadedQueries": 12,
+          "loadedQueriesWithExtentCommands": 126,
+          "loadedQueryExtentCommands": 10979
+        },
+        "loadedPeakDifferenceBytes": 459744,
+        "differenceAboveIdleBytes": 63232
+      }
+    ],
+    "individualTwelveSeries": [
+      {
+        "shape": "average",
+        "tier": 0,
+        "series": 12,
+        "values": 4044,
+        "oracleMaxUlps": 0,
+        "answerSha256": "f587ee39949b3c8278939e1469c5249be6b178bda46d308abffd15a7fd38c252",
+        "sourcePositions": 7279212,
+        "ref": {
+          "owned": 726240,
+          "combined": 726240,
+          "pinnedPeak": 299611,
+          "combinedPhase": 2,
+          "ownedPhase": 2
+        },
+        "grouped": {
+          "owned": 748229,
+          "combined": 748229,
+          "pinnedPeak": 335386,
+          "combinedPhase": 2,
+          "ownedPhase": 2
+        },
+        "extentCommands": 655,
+        "expansions": 655,
+        "peakDifferenceBytes": 21989,
+        "allowedPeakIncreasePercent": 5,
+        "withinFivePercent": true
+      },
+      {
+        "shape": "rate",
+        "tier": 0,
+        "series": 12,
+        "values": 4044,
+        "oracleMaxUlps": 0,
+        "answerSha256": "6ec44459801a140ab863431f0b157c7ef266bfc8337ee7f27256659960bfe9f6",
+        "sourcePositions": 7279212,
+        "ref": {
+          "owned": 726239,
+          "combined": 726239,
+          "pinnedPeak": 299611,
+          "combinedPhase": 2,
+          "ownedPhase": 2
+        },
+        "grouped": {
+          "owned": 748576,
+          "combined": 748576,
+          "pinnedPeak": 335330,
+          "combinedPhase": 2,
+          "ownedPhase": 2
+        },
+        "extentCommands": 655,
+        "expansions": 655,
+        "peakDifferenceBytes": 22337,
+        "allowedPeakIncreasePercent": 5,
+        "withinFivePercent": true
+      },
+      {
+        "shape": "average",
+        "tier": 1,
+        "series": 12,
+        "values": 4044,
+        "oracleMaxUlps": 1.0,
+        "answerSha256": "1c4871e317ab8a8260ae4354efba831d413efced5b86974e5c818680c4b484d7",
+        "sourcePositions": 121332,
+        "ref": {
+          "owned": 262022,
+          "combined": 288935,
+          "pinnedPeak": 64433,
+          "combinedPhase": 2,
+          "ownedPhase": 2
+        },
+        "grouped": {
+          "owned": 277622,
+          "combined": 305087,
+          "pinnedPeak": 69721,
+          "combinedPhase": 2,
+          "ownedPhase": 2
+        },
+        "extentCommands": 192,
+        "expansions": 192,
+        "peakDifferenceBytes": 16152,
+        "allowedPeakIncreasePercent": 5,
+        "withinFivePercent": false
+      }
+    ]
   }
 }
