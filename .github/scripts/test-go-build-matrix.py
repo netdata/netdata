@@ -87,6 +87,8 @@ class GoBuildMatrixTest(unittest.TestCase):
                     'goarch': goarch,
                     'version': MODULE_VERSIONS[entry['module']],
                     'targets': entry['targets'],
+                    # Native tests run on Linux only: every other OS compiles the test packages in its build entry.
+                    'compile_tests': goos != 'linux',
                 })
                 self.assertTrue(entry['targets'])
 

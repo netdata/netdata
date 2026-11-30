@@ -33,7 +33,8 @@ def expected_steps():
     for entry in json.loads(matrices["matrix"]):
         steps[f"Go toolchain tests ({entry['module']})"] = {"Compile", "Go fmt", "Go vet", "Go test"}
     for entry in json.loads(matrices["build_matrix"]):
-        steps[f"Go build tests ({entry['module']}, {entry['platform']})"] = {"Compile"}
+        steps[f"Go build tests ({entry['module']}, {entry['platform']})"] = (
+            {"Compile", "Compile tests"} if entry["compile_tests"] else {"Compile"})
     return steps
 
 

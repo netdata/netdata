@@ -346,8 +346,10 @@ jobs:
           key: go-mod-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.module }}-${{ hashFiles(format('{0}/go.mod', matrix.module), format('{0}/go.sum', matrix.module)) }}
           restore-keys: |
             go-mod-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.module }}-
-      - name: Cache Go build outputs
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restored and saved in separate steps: the save follows Compile, so the test compile does not grow the cache.
+      - name: Restore Go build outputs
+        id: build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/go-build
@@ -368,4 +370,22 @@ jobs:
           read -ra targets <<< "${TARGETS}"
           mkdir -p "${RUNNER_TEMP}/go-test-build"
           CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/go-test-build/" "${targets[@]}"
+        working-directory: ${{ matrix.module }}
+      - name: Save Go build outputs
+        if: steps.build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+          key: ${{ steps.build-cache.outputs.cache-primary-key }}
+      # The native tests run on Linux only. Type-check and compile every test package for this platform (no linking),
+      # so test files that build only here fail CI when they break. get-go-version.py sets compile_tests.
+      - name: Compile tests
+        if: matrix.compile_tests
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          : "${GOOS:?}" "${GOARCH:?}"
+          CGO_ENABLED=0 go list -export -test ./... > /dev/null
         working-directory: ${{ matrix.module }}

@@ -163,17 +163,18 @@ class WorkflowTimingTest(unittest.TestCase):
             with self.subTest(job=job):
                 steps = job_steps(job)
                 names = list(steps)
+                build_cache = "Restore Go build outputs" if job == "build-tests" else "Cache Go build outputs"
                 self.assertLess(names.index("Checkout"), names.index("Install Go"))
                 self.assertLess(names.index("Install Go"), names.index("Cache Go modules"))
-                self.assertLess(names.index("Install Go"), names.index("Cache Go build outputs"))
+                self.assertLess(names.index("Install Go"), names.index(build_cache))
                 self.assertIn("          cache: false", steps["Install Go"])
                 for name, path in (("Cache Go modules", "~/go/pkg/mod"),
-                                   ("Cache Go build outputs", "~/.cache/go-build")):
+                                   (build_cache, "~/.cache/go-build")):
                     cache = steps[name]
                     key = next(line.strip()[5:] for line in cache if line.strip().startswith("key: "))
                     fallback = cache[cache.index("          restore-keys: |") + 1].strip()
                     self.assertTrue(key.startswith(fallback))
-                    if name == "Cache Go build outputs":
+                    if name == build_cache:
                         self.assertTrue(fallback.endswith(purpose))
                     else:
                         module = ("src/collectors/ebpf.plugin/ebpfgo.plugin"
@@ -185,6 +186,21 @@ class WorkflowTimingTest(unittest.TestCase):
                     self.assertIn("/go.mod", key)
                     self.assertIn("/go.sum", key)
                     self.assertIn("            " + path, cache)
+
+    def test_build_cache_is_saved_before_test_compile(self):
+        steps = job_steps("build-tests")
+        names = list(steps)
+        restore, save = steps["Restore Go build outputs"], steps["Save Go build outputs"]
+        self.assertTrue(any(line.strip().startswith("uses: actions/cache/restore@") for line in restore))
+        self.assertIn("        id: build-cache", restore)
+        self.assertTrue(any(line.strip().startswith("uses: actions/cache/save@") for line in save))
+        self.assertIn("        if: steps.build-cache.outputs.cache-hit != 'true'", save)
+        self.assertIn("          key: ${{ steps.build-cache.outputs.cache-primary-key }}", save)
+        self.assertIn("            ~/.cache/go-build", save)
+        # Test compile outputs would grow every platform's saved cache.
+        self.assertLess(names.index("Compile"), names.index("Save Go build outputs"))
+        self.assertLess(names.index("Save Go build outputs"), names.index("Compile tests"))
+        self.assertIn("        if: matrix.compile_tests", steps["Compile tests"])
 
     def test_reporting_covers_success_and_failure_with_unique_artifacts(self):
         artifact_names = []
