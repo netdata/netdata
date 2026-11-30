@@ -43,17 +43,24 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
 		config   Config
+		prepare  func(t *testing.T)
 		wantFail bool
 	}{
 		"success with default config": {
 			wantFail: false,
 			config:   New().Config,
+			// Init on Windows resolves the storcli binary; elsewhere storcli runs through ndsudo.
+			prepare: func(t *testing.T) { collecttest.InstallFakeExecutable(t, "storcli") },
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
+			if test.prepare != nil {
+				test.prepare(t)
+			}
 			collr := New()
+			collr.Config = test.config
 
 			if test.wantFail {
 				assert.Error(t, collr.Init(context.Background()))

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -82,7 +81,7 @@ func TestCollector_Init(t *testing.T) {
 			wantFail: false,
 			config:   New().Config,
 			// Init on Windows resolves the smartctl binary; elsewhere smartctl runs through ndsudo.
-			prepare: func(t *testing.T) { installFakeSmartctlInPath(t) },
+			prepare: func(t *testing.T) { collecttest.InstallFakeExecutable(t, "smartctl") },
 		},
 	}
 
@@ -109,7 +108,7 @@ func TestCollector_initDirectSmartctlCli(t *testing.T) {
 		wantFail bool
 	}{
 		"found in PATH": {
-			prepare: installFakeSmartctlInPath,
+			prepare: func(t *testing.T) string { return collecttest.InstallFakeExecutable(t, "smartctl") },
 		},
 		"found in the smartmontools install directory": {
 			prepare: func(t *testing.T) string {
@@ -1126,20 +1125,6 @@ func prepareMockUnexpectedResponse() *mockSmartctlCliExec {
 
 func prepareMockEmptyResponse() *mockSmartctlCliExec {
 	return &mockSmartctlCliExec{}
-}
-
-// installFakeSmartctlInPath makes PATH a fresh directory holding an empty smartctl file and returns the file's path.
-// The binary lookup checks only that the file exists (outside Windows, also that it is executable); nothing runs it.
-func installFakeSmartctlInPath(t *testing.T) string {
-	dir := t.TempDir()
-	name := "smartctl"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	path := filepath.Join(dir, name)
-	require.NoError(t, os.WriteFile(path, nil, 0o755))
-	t.Setenv("PATH", dir)
-	return path
 }
 
 // manualClock drives the scan and device-poll schedules without depending on the wall clock, whose readings do
