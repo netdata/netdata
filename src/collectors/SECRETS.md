@@ -44,7 +44,7 @@ jobs:
 
 - Netdata trims leading and trailing whitespace from the environment variable value.
 - The variable must be set in the environment of the Netdata service or process that runs the collector.
-- On Windows, the Netdata service takes its environment from the multi-string registry value `Environment` under `HKLM\SYSTEM\CurrentControlSet\Services\Netdata`, one `NAME=value` per line, and needs a restart after a change. Every local user can read that key, so for a secret prefer a [file](#files) that only SYSTEM and Administrators can read, for example after `icacls <file> /inheritance:r /grant:r *S-1-5-18:R *S-1-5-32-544:F`.
+- On Windows, the Netdata service takes its environment from the multi-string registry value `Environment` under `HKLM\SYSTEM\CurrentControlSet\Services\Netdata`, one `NAME=value` per line, and needs a restart after a change. Every local user can read that key, so for a secret prefer a [file](#files) that only SYSTEM and Administrators can read: create it empty, restrict it with `icacls <file> /inheritance:r /grant:r *S-1-5-18:R *S-1-5-32-544:F`, check that `icacls` succeeded, and only then write the secret.
 
 ## Files
 

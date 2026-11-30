@@ -266,12 +266,15 @@ modules:
               detailed_description: |
                 Keep the password out of the configuration file with a secret reference, for example `${env:WMI_PASSWORD}` with the variable set in the Netdata service environment. See [secrets management](/src/collectors/SECRETS.md).
 
-                On a Windows poller, every local user can read the configuration file and the Netdata service's registry key, which holds its environment. Keep the password in a file that only SYSTEM and Administrators can read instead:
+                On a Windows poller, every local user can read the configuration file and the Netdata service's registry key, which holds its environment. Keep the password in a file that only SYSTEM and Administrators can read instead. In PowerShell as Administrator, create the file empty, restrict it, and only then write the password:
 
                 ```powershell
                 $f = 'C:\Program Files\Netdata\etc\netdata\wmi-password.txt'
-                Set-Content -Path $f -Value '...' -NoNewline
+                Remove-Item -Path $f -ErrorAction SilentlyContinue
+                New-Item -ItemType File -Path $f | Out-Null
                 icacls $f /inheritance:r /grant:r '*S-1-5-18:R' '*S-1-5-32-544:F'
+                if ($LASTEXITCODE -ne 0) { throw 'icacls failed: the file is still readable by other users' }
+                Set-Content -Path $f -Value '...' -NoNewline
                 ```
 
                 Then reference it with `password: '${file:C:\Program Files\Netdata\etc\netdata\wmi-password.txt}'`.
