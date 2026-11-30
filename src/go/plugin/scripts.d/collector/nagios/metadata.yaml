@@ -264,7 +264,7 @@ modules:
               group: Target
 
             - name: timeout
-              description: Maximum time allowed for one command run. If the check exceeds this limit, the job state becomes `timeout`.
+              description: Maximum time allowed for one command run. If the check exceeds this limit, Netdata ends the check and every process it started, and the job state becomes `timeout`.
               default_value: 5s
               required: false
               group: Scheduling
