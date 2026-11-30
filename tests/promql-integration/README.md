@@ -90,7 +90,7 @@ The sealed Release store contained 172 distinct fine pages and 84 minute pages f
 
 The same Release Agent served ordinary PromQL against two private copies of each generated history. One copy held all tiers. The other held the same catalogue and higher-tier files, with an empty fine tier. Every request reported positive storage work only on its intended tier. This exercises the existing retention fallback. Selecting a minute tier while fine data exists would require a planner policy.
 
-These timings cover a bare `rate` or `avg_over_time` over a selector. Of the 136 frozen dashboard targets, 32 contain `rate` and one contains `avg_over_time`. All 33 wrap the function in a larger expression. A planner limited to these two direct query shapes would select minute data for zero of the 136 complete targets while fine history is available. [Frozen dashboard workload](grafana/workload-catalogue.json)
+The direct-query table covers a bare `rate` or `avg_over_time` over a selector. Of the 136 frozen dashboard targets, 32 contain `rate` and one contains `avg_over_time`. All 33 wrap the function in a larger expression. A planner limited to these two direct query shapes would select minute data for zero of the 136 complete targets while fine history is available. [Frozen dashboard workload](grafana/workload-catalogue.json)
 
 The evaluation times and steps were on minute boundaries. The submitted windows were 301 and 1,801 seconds. At one-second resolution they contain 301 and 1,801 gauge samples. At minute resolution they contain six and 31 timestamped means. The provider divides each stored gauge sum by its stored count. PromQL then gives each resulting minute sample equal weight, including the earliest one. A retention count on a legacy gauge page cannot establish the exact number of surviving fine samples. Counters use the minute records to reconstruct levels before the ordinary `rate` kernel evaluates the endpoints. [Provider and retention semantics](../../src/web/api/promql/README.md#retained-data-behavior)
 
@@ -117,6 +117,14 @@ The small-increment control exposes a different outcome. At two timestamps the f
 | Interleaved collection, seven-day average | 10.772 / 0.909 | 12.27× | 11,868 / 3,056 | 762,195 / 325,032 |
 
 Each case used four alternating fine/minute pairs, with one timed HTTP query per fresh private restore on ext4 at stock cache settings. Both layouts returned identical answers at a given resolution. The interleaved workload selected 20 of 120 series. The combined peak comes from a separate observed request and includes query-owned memory and distinct query-pinned page bytes. Operating-system cache and host load were uncontrolled. The fixed-fine seven-day average performance target remains open. [Generated corpus reproduction](../query-corpus/README.md#native-promql)
+
+### How much can a complete dashboard expression save?
+
+Three dashboard expressions have one rate selector and the qualified step and window in both the 24-hour and seven-day cohorts. They sum network bandwidth, group database transaction rates, and group service CPU rates and divide by 100. This accounts for six of the 360 frozen requests. The service CPU target timed out on both grids in the later historical capture. On these grids, allowing multiple rate selectors would add no frozen request. [Frozen request manifest](grafana/baseline.py)
+
+The unchanged Agent evaluated all three expressions on 20 generated counters, with both the fine and minute results checked against independent arithmetic. The service-shaped weekly query took a median of 25.51 seconds on fine input and 3.89 seconds on minute input. Its four paired speedups ranged from 4.21× to 9.62×, with a median of **7.02×**. Two separate memory observations measured **848,104 and 359,732 bytes**, a 57.6% reduction in the combined peak. These measurements use the series-at-a-time layout and existing retention fallback. They price the complete expression on generated data. Production selection with both tiers retained still needs qualification. [Per-pair durations, storage work and oracle results](forward-range-qualification.json)
+
+All three expressions used the existing generic evaluator. Per weekly query it read 57,058,742 fine points or 1,376,603 minute points. Page encounters fell from 55,863 to 36,891. This counter includes repeated visits to a page. The generated values, labels, timestamps and annotations matched the oracle for the chosen resolution on both grids.
 
 The runners use private directories under the repository's ignored `.tmp/` and preserve storage files, process
 identities and logs. They install nothing and change no existing service. Use an existing Agent with DBengine,

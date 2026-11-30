@@ -1782,6 +1782,42 @@
         "submittedPerSecond": 4e-8, "windowSeconds": 301, "stepSeconds": 300, "endpoints": 2, "fineRates": [0, 0],
         "minuteRates": [4.000000141483421e-8, 4.000000141483421e-8], "positiveFilterFineSeries": 0,
         "positiveFilterMinuteSeries": 1, "positiveFilterMinuteOutputs": 2
+      },
+      "wrappedCounterRates": {
+        "protocol": "The same ordinary Agent and sealed series-at-a-time master as the direct cases. Each covered window had 20 generated counters. Fresh fine and minute restores used the ordinary retention policy, a 300-second deadline and stats=all. The existing generic evaluator served every query. Only the requested input tier reported points. No complete fleet panel was timed on fleet data, and selection with both tiers retained remains untested.",
+        "frozenWorkload": {
+          "catalogueTargets": 136, "rateTemplates": 32, "averageTemplates": 1, "directTargets": 0,
+          "syntax": "With an eligible step and window, the one-selector rate rule accepts 27 of the 32 rate templates. Requiring all selectors to be unmodified direct inputs to rate on the same grid accepts 31. One template uses an offset. The one average takes subqueries. These are syntactic upper limits before storage eligibility.",
+          "frontendTree": "7b7e4cccba8ee722ad334bdecf23c814936cbe24",
+          "oneRateWithOptionalSumAndLiteralScaling": 24, "ofThoseRangeTargets": 22,
+          "historicalRequests": 360, "shapeAndGridCandidates": 6,
+          "cohorts": ["focus-24h", "focus-7d"],
+          "targetIDsInEach": ["nd-pql-database-instances/1/A", "nd-pql-fleet-bandwidth/1/A", "nd-pql-service-instances/7/A"],
+          "retimedCoverage": "All three shapes have one selector. Generalizing to every compatible rate site adds no request on the actual frozen grids. The service target timed out in both long cohorts of the later historical capture."
+        },
+        "oracle": "For each resolution, check all labels, rows, timestamps, float bits, empty warning/info sets and the tier work. Grouped sums have one selected counter per group. The fleet sum uses an independently rounded sum of generator-derived rates. Apply ordinary binary64 division by 100 to the grouped values for the service query.",
+        "shapes": ["sum(rate(m[r]))", "sum by (netdata_host_id,netdata_host_name,netdata_chart_id) (rate(m[r]))", "sum by (netdata_host_id,netdata_host_name,netdata_chart_id) (rate(m[r])) / 100"],
+        "day": {
+          "stepSeconds": 300, "windowSeconds": 301, "checkedOutputsPerShapePerResolution": [289, 5780, 5780],
+          "fineMinuteValueDifferencesPerShape": [283, 5356, 5356], "identityOrPresenceDifferences": 0,
+          "storagePointsPerShapeFineMinute": [18509363, 534980], "pageEncountersPerShapeFineMinute": [22455, 20184]
+        },
+        "week": {
+          "stepSeconds": 1800, "windowSeconds": 1801, "checkedOutputsPerShapePerResolution": [337, 6740, 6740],
+          "fineMinuteValueDifferencesPerShape": [335, 6535, 6535], "identityOrPresenceDifferences": 0,
+          "storagePointsPerShapeFineMinute": [57058742, 1376603], "pageEncountersPerShapeFineMinute": [55863, 36891]
+        },
+        "serviceWeek": {
+          "timing": "Four alternating fine/minute pairs, service query first after readiness on every restore. Host load and operating-system cache were uncontrolled. Other queries sharing the first two launches are used for correctness and work only.",
+          "secondsFine": [28.460283, 25.049753, 25.974440, 22.831784], "secondsMinute": [3.453520, 4.318685, 6.163262, 2.373036],
+          "pairedRatios": [8.240948, 5.800320, 4.214399, 9.621339], "medianPairedRatio": 7.020634,
+          "cpuPressureSomeAvg10Range": [42.6, 51.0],
+          "ownedPeaksFineMinuteBytes": [848104, 344157], "combinedPeaksFineMinuteBytes": [848104, 359732],
+          "maximumDistinctPagesFineMinute": [2, 2], "peakPhasesFineMinute": [2, 2],
+          "memory": "Two separate first-request launches used the footprint Agent and a balanced transaction receipt. The combined peak includes query-owned memory and distinct query-pinned pages."
+        },
+        "scalarControls": "Left and right multiplication of the grouped rate by 0.01 each matched all 20 generated groups at three timestamps on both resolutions (240 values).",
+        "limits": "Page encounters include repeat visits. One baseline can check a fully fine or fully minute answer. A future preference that mixes resolutions across series also needs a mixed-input oracle."
       }
     },
     "generatedCountAndRateBoundaries": {
