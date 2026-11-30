@@ -354,3 +354,35 @@ func TestSDKValidatesSessionLocationBeforeOriginIsDiscarded(t *testing.T) {
 		})
 	}
 }
+
+func TestForbiddenResponseClassification(t *testing.T) {
+	const licenseBody = `{"error":{"@Message.ExtendedInfo":[{"MessageId":"Vendor.2.1.LicenseNotPassed"}]}}`
+	for name, tc := range map[string]struct {
+		status      int
+		body, class string
+	}{
+		"another registry":          {http.StatusForbidden, licenseBody, "license_required"},
+		"insufficient privilege":    {http.StatusForbidden, `{"error":{"@Message.ExtendedInfo":[{"MessageId":"Base.1.0.InsufficientPrivilege","Message":"LicenseNotPassed"}]}}`, "auth"},
+		"malformed":                 {http.StatusForbidden, licenseBody + "!", "auth"},
+		"missing envelope":          {http.StatusForbidden, `{"@Message.ExtendedInfo":[{"MessageId":"SMC.1.0.OemLicenseNotPassed"}]}`, "auth"},
+		"top-level error code only": {http.StatusForbidden, `{"error":{"code":"SMC.1.0.OemLicenseNotPassed"}}`, "auth"},
+		"unauthorized":              {http.StatusUnauthorized, licenseBody, "auth"},
+		"server error":              {http.StatusInternalServerError, licenseBody, "protocol"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := testutil.NewResourceServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, tc.body, tc.status)
+			}))
+			t.Cleanup(server.Close)
+			client := newTestResourceClient(t, testConfig(server.URL, "none"))
+			target, err := client.resolveURI(client.root, "/redfish/v1/Systems/1", false)
+			require.NoError(t, err)
+			stats := &wireStats{}
+			_, err = client.get(t.Context(), target, stats)
+			require.Error(t, err)
+			assert.Equal(t, tc.class, classifyError(err))
+			assert.Equal(t, map[string]int{tc.class: 1}, stats.failures)
+			assert.NotContains(t, err.Error(), tc.body)
+		})
+	}
+}

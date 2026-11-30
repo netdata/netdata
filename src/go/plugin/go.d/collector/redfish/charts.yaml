@@ -3887,6 +3887,7 @@ groups:
       - collection_duration_seconds
       - collection_failures_auth
       - collection_failures_internal
+      - collection_failures_license_required
       - collection_failures_limit
       - collection_failures_protocol
       - collection_failures_timeout
@@ -3897,6 +3898,7 @@ groups:
       - collection_operations_failed
       - collection_operations_successful
       - collection_resources_discovered
+      - collection_resources_license_required
       - collection_resources_readable
       - collection_resources_unknown
       - collection_resources_unreadable
@@ -3928,6 +3930,8 @@ groups:
             name: limit
           - selector: collection_failures_internal
             name: internal
+          - selector: collection_failures_license_required
+            name: license_required
       - title: Redfish Collection HTTP Requests
         context: collection.http_requests
         units: requests/cycle
@@ -3957,6 +3961,8 @@ groups:
             name: unreadable
           - selector: collection_resources_unknown
             name: unknown
+          - selector: collection_resources_license_required
+            name: license_required
       - title: Redfish Collection Status
         context: collection.status
         units: state

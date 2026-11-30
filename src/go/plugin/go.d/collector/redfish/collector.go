@@ -181,6 +181,10 @@ func (c *Collector) Collect(ctx context.Context) error {
 		return err
 	}
 	c.functionSnapshot.Store(result.Snapshot)
+	if n := result.Metrics.Resources["license_required"]; n > 0 {
+		c.Limit("redfish:license-required", 1, time.Hour).
+			Warningf("Redfish collection members requiring a license: %d", n)
+	}
 	c.warnCollectionDiagnostics(result.Diagnostics)
 	c.metrics.observe(c.endpointKey, result.Metrics)
 	c.hardware.observe(result.Hardware)
