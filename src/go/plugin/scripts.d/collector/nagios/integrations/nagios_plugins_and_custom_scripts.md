@@ -250,7 +250,7 @@ Add jobs under `jobs:`. Each job runs one Nagios-compatible check command.
 |  | args | Arguments passed to the command. |  | no |
 |  | arg_values | Values exposed to `$ARG1$` through `$ARG32$` for macro expansion. The first value maps to `$ARG1$`, the second to `$ARG2$`, and so on. |  | no |
 |  | working_directory | Working directory used when running the command. |  | no |
-| **Scheduling** | timeout | Maximum time allowed for one command run. If the check exceeds this limit, the job state becomes `timeout`. | 5s | no |
+| **Scheduling** | timeout | Maximum time allowed for one command run. If the check exceeds this limit, Netdata ends the check and every process it started, and the job state becomes `timeout`. | 5s | no |
 |  | check_interval | Interval between regular checks. | 5m | no |
 |  | retry_interval | Interval between retries while a check remains in a non-OK soft state. | 1m | no |
 |  | max_check_attempts | Number of attempts before a non-OK result becomes a hard state. | 3 | no |
