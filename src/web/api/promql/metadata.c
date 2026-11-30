@@ -465,10 +465,13 @@ static PROMQL_PHYSICAL *physical_create(PROMQL_SELECTION *selection, PROMQL_READ
         if(query->resolution.max_cadence && (!query->resolution_counter || physical->incremental) &&
            (!query->resolution_average || !physical->incremental))
             resolution = &query->resolution;
+        RRDENG_READ_OPERATION operation = {.context = frame, .poll = promql_read_poll, .acquire = promql_read_acquire};
+        RRDENG_READ_ERROR failure;
         if(!rrdeng_read_freeze_tiers(physical->metrics, tiers, physical->promises,
-                                   query->first, query->last, resolution, physical->spans, &physical->span_count)) {
+                                   query->first, query->last, resolution, physical->spans, &physical->span_count,
+                                   &operation, &failure)) {
             physical_destroy(physical);
-            *status = promql_provider_error(query->context, "cannot freeze metric retention", error);
+            *status = promql_storage_error(query->context, frame, failure, error);
             return NULL;
         }
         if(!physical->span_count) { physical_destroy(physical); return NULL; }

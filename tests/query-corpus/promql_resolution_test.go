@@ -152,3 +152,71 @@ func checkPromRetainedPrefix(t *testing.T, dd *daemon.Daemon, last int64) {
 	}
 	t.Logf("checked %d generated averages across both retention boundaries", len(want.samples))
 }
+
+// A tier index survives a change in collection interval. Its older pages can
+// be hourly even though the newest pages of that very same series are minutes.
+func checkPromHistoricalCadence(t *testing.T) {
+	const host, metric = "promql-cadence-change", "corpus.cadence"
+	const transition, finish, slowEnd = promEpoch + 12*3600, promEpoch + 14*3600, promEpoch + 20*3600
+	write := func(conn *stream.Conn, first, last, cadence int) {
+		t.Helper()
+		conn.DefineChart(stream.Chart{ID: metric, Context: metric, Title: "Cadence change", Family: "fixture", Units: "units", UpdateEvery: cadence})
+		conn.Dimension("level", "absolute", 1, 1)
+		for ts := first + cadence; ts <= last; ts += cadence {
+			conn.Begin2(metric, cadence, int64(ts))
+			conn.Set2("level", strconv.Itoa(1+(ts-promEpoch)/60%31), stream.FlagNotAnomalous)
+			conn.End2()
+		}
+		if err := conn.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := td.WaitStoredRetention(host, metric, promEpoch+60, int64(last), 30*time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restart := func(end int) {
+		t.Helper()
+		if err := td.Restart(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := td.WaitStoredRetention(host, metric, promEpoch+60, int64(end), 30*time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(start, end, step, window, tier int) {
+		t.Helper()
+		params := url.Values{"query": {"avg_over_time(corpus_cadence{netdata_dimension_id=\"level\"}[" + strconv.Itoa(window) + "s])"},
+			"start": {strconv.Itoa(start)}, "end": {strconv.Itoa(end)}, "step": {strconv.Itoa(step)}, "stats": {"all"}}
+		automatic, err := td.PromQL(host, true, params)
+		if err != nil || automatic["status"] != "success" {
+			t.Fatalf("automatic query: %v, %v", err, automatic["error"])
+		}
+		params.Set("tier", strconv.Itoa(tier))
+		forced, err := td.PromQL(host, true, params)
+		if err != nil || forced["status"] != "success" {
+			t.Fatalf("forced tier %d: %v, %v", tier, err, forced["error"])
+		}
+		rows := automatic["data"].(map[string]any)["result"].([]any)
+		if len(rows) != 1 || len(rows[0].(map[string]any)["values"].([]any)) != (end-start)/step+1 ||
+			!reflect.DeepEqual(rows, forced["data"].(map[string]any)["result"]) {
+			t.Fatalf("grid %d..%d: expected every evaluation to agree with forced tier %d", start, end, tier)
+		}
+		onlyPromTierPoints(t, automatic, tier)
+	}
+	conn := connect(t, host, guid(8561), stream.CapsLive)
+	write(conn, promEpoch, transition, 60)
+	write(conn, transition, finish, 1)
+	restart(finish)
+	check(promEpoch+3600, transition-3600, 60, 300, 0)
+	check(transition+1800, finish-120, 60, 300, 1)
+	check(transition-3600, transition+1800, 60, 300, 0)
+
+	// Both minute and ten-minute records fit this window. Mixing them would
+	// change the weights and the lower edge used to preserve the older span.
+	conn = connect(t, host, guid(8561), stream.CapsLive)
+	write(conn, finish, slowEnd, 10)
+	restart(slowEnd)
+	check(transition+3600, finish-600, 600, 3000, 0)
+	check(finish-1800, finish+3600, 600, 3000, 0)
+	check(finish+7200, slowEnd-1200, 600, 3000, 1)
+}

@@ -109,5 +109,7 @@ bool promql_selection_prefilters(PROMQL_SELECTION *selection, netdata_promql_mat
                                  const netdata_promql_accounting_context_t *account);
 uint32_t promql_provider_error(PROMQL_PROVIDER_CONTEXT *context, const char *message,
                                netdata_promql_bytes_t *error);
+uint32_t promql_storage_error(PROMQL_PROVIDER_CONTEXT *context, const PROMQL_READ_FRAME *frame,
+                              RRDENG_READ_ERROR failure, netdata_promql_bytes_t *error);
 
 #endif

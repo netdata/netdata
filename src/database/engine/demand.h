@@ -27,7 +27,7 @@ typedef struct rrdeng_read_promise {
     RRDENG_READ_INTERVAL required[RRDENG_READ_MAX_SPANS];
     uint32_t required_count;
     uint32_t cadence;
-    bool expired;
+    bool expired, check_cadence;
 } RRDENG_READ_PROMISE;
 
 typedef enum { RRDENG_DEMAND_READY, RRDENG_DEMAND_GAP, RRDENG_DEMAND_END, RRDENG_DEMAND_ERROR } RRDENG_DEMAND_STATUS;
@@ -48,7 +48,12 @@ RRDENG_READER_WORK rrdeng_reader_work(const RRDENG_READER *reader);
 bool rrdeng_read_freeze_metric(METRIC *metric, RRDENG_READ_PROMISE *promise, time_t first, time_t last);
 bool rrdeng_read_freeze_tiers(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
                             time_t first, time_t last, const RRDENG_READ_RESOLUTION *resolution,
-                            RRDENG_READ_TIER_SPAN *spans, uint32_t *count);
+                            RRDENG_READ_TIER_SPAN *spans, uint32_t *count,
+                            const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
+// Register the proposed spans under the registry locks. Descriptor checks run after those locks are released.
+bool rrdeng_read_freeze_tier_spans(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
+                                  time_t first, time_t last, const RRDENG_READ_RESOLUTION *resolution,
+                                  RRDENG_READ_TIER_SPAN *spans, uint32_t *count);
 bool rrdeng_read_plan_tiers(RRDENG_READ_PROMISE *promises, uint32_t tiers, time_t first, time_t last,
                           RRDENG_READ_TIER_SPAN *spans, uint32_t *count);
 void rrdeng_read_unfreeze_metric(RRDENG_READ_PROMISE *promise);

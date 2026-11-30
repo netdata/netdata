@@ -345,20 +345,22 @@ static uint32_t cursor_seek(void *context __maybe_unused, void *handle, int64_t 
     return cursor_restore(cursor, promql_ceil_seconds(timestamp), &frame, error);
 }
 
-static uint32_t reader_error(PROMQL_CURSOR *cursor, PROMQL_READ_FRAME *frame, RRDENG_READ_ERROR failure,
-                              netdata_promql_bytes_t *error) {
-    PROMQL_PROVIDER_CONTEXT *context = cursor->physical->query->context;
+uint32_t promql_storage_error(PROMQL_PROVIDER_CONTEXT *context, const PROMQL_READ_FRAME *frame,
+                              RRDENG_READ_ERROR failure, netdata_promql_bytes_t *error) {
     if(failure.code == RRDENG_READ_CANCELLED && frame->interrupted != NETDATA_PROMQL_OK)
-        cursor->error_status = frame->interrupted;
-    else {
-        static const char *const causes[] = {"unknown", "cancelled", "I/O", "extent", "checksum", "decompression",
-                                             "descriptor", "payload", "expired retention", "allocation accounting"};
-        const char *cause = (unsigned)failure.code < sizeof(causes) / sizeof(causes[0]) ? causes[failure.code] : "unknown";
-        snprintfz(context->error, sizeof(context->error) - 1, "dbengine %s error (file %u, block %u, slot %u, errno %d)",
-                  cause, failure.file, failure.block, failure.slot, failure.system_errno);
-        *error = promql_bytes(context->error);
-        cursor->error_status = NETDATA_PROMQL_PROVIDER_ERROR;
-    }
+        return frame->interrupted;
+    static const char *const causes[] = {"unknown", "cancelled", "I/O", "extent", "checksum", "decompression",
+                                         "descriptor", "payload", "expired retention", "allocation accounting"};
+    const char *cause = (unsigned)failure.code < sizeof(causes) / sizeof(causes[0]) ? causes[failure.code] : "unknown";
+    snprintfz(context->error, sizeof(context->error) - 1, "dbengine %s error (file %u, block %u, slot %u, errno %d)",
+              cause, failure.file, failure.block, failure.slot, failure.system_errno);
+    *error = promql_bytes(context->error);
+    return NETDATA_PROMQL_PROVIDER_ERROR;
+}
+
+static uint32_t reader_error(PROMQL_CURSOR *cursor, PROMQL_READ_FRAME *frame, RRDENG_READ_ERROR failure,
+                             netdata_promql_bytes_t *error) {
+    cursor->error_status = promql_storage_error(cursor->physical->query->context, frame, failure, error);
     return cursor->error_status;
 }
 

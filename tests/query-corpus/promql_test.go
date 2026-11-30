@@ -289,6 +289,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 		t.Run("tier-page-gap", checkPromTierPageGap)
 		if *promRequireAutoTiers {
 			t.Run("tier-automatic-roles", checkPromAutomaticRoles)
+			t.Run("tier-cadence-change", checkPromHistoricalCadence)
 		}
 	}
 	children := []promChild{seedPromChild(t, 1, false), seedPromChild(t, 2, false)}

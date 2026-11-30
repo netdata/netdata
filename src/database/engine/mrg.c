@@ -371,6 +371,7 @@ static void select_stored_resolution(RRDENG_READ_PROMISE *promises, uint32_t tie
     time_t end = MIN(last, promises[best].last);
     fatal_assert(n < RRDENG_READ_MAX_SPANS);
     selected[n++] = (RRDENG_READ_TIER_SPAN){ .first = MAX(first, promises[best].first), .last = end, .tier = best };
+    promises[best].check_cadence = true;
     if(resolution->fine_tail && end < last) {
         for(uint32_t i = 0; i < *count; i++) {
             RRDENG_READ_TIER_SPAN span = spans[i];
@@ -392,7 +393,7 @@ static void select_stored_resolution(RRDENG_READ_PROMISE *promises, uint32_t tie
     *count = n;
 }
 
-bool rrdeng_read_freeze_tiers(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
+bool rrdeng_read_freeze_tier_spans(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
                             time_t first, time_t last, const RRDENG_READ_RESOLUTION *resolution,
                             RRDENG_READ_TIER_SPAN *spans, uint32_t *count) {
     *count = 0;
