@@ -62,6 +62,7 @@ func checkPromTierHorizon(t *testing.T) {
 
 	const gaugeSelector = `corpus_horizon_total{netdata_host_name="promql-horizon",netdata_dimension_id="level"}`
 	const counterSelector = `corpus_horizon_total{netdata_host_name="promql-horizon",netdata_dimension_id="events"}`
+	const groupedIncrease = "sum by (netdata_host_name) (increase(" + counterSelector + "[6h]))"
 	for _, tc := range []struct {
 		name, expr, lookback string
 		tier, cadence, width int
@@ -73,6 +74,7 @@ func checkPromTierHorizon(t *testing.T) {
 		{"hour-gauge-at-every-page-boundary", gaugeSelector, "1h", 1, 3600, 3600, 1800},
 		{"minute-six-hour-rate", "rate(" + counterSelector + "[6h])", "", 0, 60, 21600, step},
 		{"hour-six-hour-rate", "rate(" + counterSelector + "[6h])", "", 1, 3600, 21600, step},
+		{"hour-grouped-increase", groupedIncrease, "", 1, 3600, 21600, step},
 		{"minute-five-minute-rate", "rate(" + counterSelector + "[5m])", "", 0, 60, 300, step},
 		{"hour-five-minute-rate", "rate(" + counterSelector + "[5m])", "", 1, 3600, 300, step},
 	} {
@@ -119,7 +121,10 @@ func checkPromTierHorizon(t *testing.T) {
 							delta += tc.cadence * increment((stamp+3599)/3600)
 						}
 					}
-					factor := (float64(tc.width) / float64(last-first)) / float64(tc.width)
+					factor := float64(tc.width) / float64(last-first)
+					if tc.expr != groupedIncrease {
+						factor /= float64(tc.width)
+					}
 					value = float64(delta) * factor
 					if tick == start+100*step {
 						partialRate = value
@@ -133,8 +138,65 @@ func checkPromTierHorizon(t *testing.T) {
 			}
 			checkPromRows(t, doc, "matrix", rows, false)
 			points := onlyPromTierPoints(t, doc, tc.tier)
-			t.Logf("evaluations=%d present=%d tier=%d points=%.0f partial-window rate=%.9g",
+			t.Logf("evaluations=%d present=%d tier=%d points=%.0f partial-window value=%.9g",
 				1+duration/tc.grid, len(expected.samples), tc.tier, points, partialRate)
+			if *promRequireAutoTiers {
+				// The fine source runs once a minute. Only the long explicit
+				// lookback and six-hour functions can use hourly records here.
+				expectedTier := 0
+				if tc.grid >= 3600 && (tc.lookback == "1h" || tc.width == 21600) {
+					expectedTier = 1
+				}
+				if tc.tier == expectedTier {
+					params.Del("tier")
+					automatic, err := td.PromQL("", true, params)
+					if err != nil {
+						t.Fatal(err)
+					}
+					checkPromRows(t, automatic, "matrix", rows, false)
+					onlyPromTierPoints(t, automatic, expectedTier)
+				}
+			}
 		})
+	}
+}
+
+func checkPromTierPageGap(t *testing.T) {
+	const host, metric = "promql-page-gap", "corpus.page_gap"
+	const last = promEpoch + 180
+	// The restart closes the page at last. The next page starts two
+	// intervals later, so the missing minute has no stored empty slot.
+	for _, base := range []int64{promEpoch, last + 60} {
+		ch := fixture.Series(metric, metric, base, 3, 60,
+			func(i int) string { return strconv.Itoa(int((base-promEpoch)/60) + i) },
+			func(int) string { return stream.FlagNotAnomalous })
+		pushLiveBurst(t, host, guid(8558), ch)
+		if _, err := td.WaitStoredRetention(host, metric, promEpoch+60, ch.LastT(), 30*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if err := td.Restart(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := td.WaitStoredRetention(host, metric, promEpoch+60, last+240, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	const selector = `corpus_page_gap{netdata_host_name="promql-page-gap"}`
+	for _, expr := range []string{selector, "floor(" + selector + ")"} {
+		params := url.Values{"query": {expr}, "tier": {"0"}, "start": {strconv.Itoa(last)},
+			"end": {strconv.Itoa(last + 120)}, "step": {"30"}, "stats": {"all"}}
+		doc, err := td.PromQL("", true, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := promExpected{samples: []promSample{{last, 3}, {last + 30, 3}, {last + 120, 5}}}
+		if expr == selector {
+			want.labels = map[string]any{"__name__": "corpus_page_gap"}
+		}
+		checkPromRows(t, doc, "matrix", map[string]promExpected{host: want}, false)
+		points := onlyPromTierPoints(t, doc, 0)
+		if expr == selector && points != 4 {
+			t.Fatalf("read %.0f stored points, want three on the first page and one on the second", points)
+		}
 	}
 }

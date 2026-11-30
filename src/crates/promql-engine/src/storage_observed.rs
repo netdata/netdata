@@ -100,6 +100,13 @@ pub(crate) struct ObservedCursor<'a, C> {
     parent: &'a dyn SeriesObservation,
 }
 impl<Q: QueryProvider> QueryProvider for ObservedQuery<Q> {
+    fn requests_tier_plan(&self) -> bool {
+        self.value.requests_tier_plan()
+    }
+    fn set_tier_plan(&self, ceiling_ms: i64, last_ms: i64, counter: bool, average: bool) {
+        self.value
+            .set_tier_plan(ceiling_ms, last_ms, counter, average);
+    }
     fn set_forward_range(&self, first_ms: i64, step_ms: i64, window_ms: i64) -> bool {
         self.value.set_forward_range(first_ms, step_ms, window_ms)
     }
@@ -426,7 +433,10 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection> SeriesObservation
 impl<Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSeries<'_, Q, S, P> {
     #[cfg(feature = "qualification")]
     fn qualification_handle(&self) -> *const std::ffi::c_void {
-        self.value.as_ref().expect("live series").qualification_handle()
+        self.value
+            .as_ref()
+            .expect("live series")
+            .qualification_handle()
     }
 
     type Cursor<'a>

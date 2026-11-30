@@ -333,8 +333,56 @@ bool rrdeng_read_plan_tiers(RRDENG_READ_PROMISE *promises, uint32_t tiers, time_
     return true;
 }
 
+static void select_stored_resolution(RRDENG_READ_PROMISE *promises, uint32_t tiers,
+                                     const RRDENG_READ_RESOLUTION *resolution,
+                                     RRDENG_READ_TIER_SPAN *spans, uint32_t *count) {
+    if(!resolution || !*count) return;
+    time_t first = spans[0].first;
+    time_t last = MIN(resolution->last_evaluation, spans[*count - 1].last);
+    if(last < first) return;
+    uint32_t best = tiers, cadence = 0;
+    for(uint32_t tier = 0; tier < tiers; tier++) {
+        const RRDENG_READ_PROMISE *p = &promises[tier];
+        if(p->first <= 0 || p->last < p->first || p->last < first || p->first > last ||
+           p->cadence <= cadence || p->cadence > resolution->max_cadence)
+            continue;
+        int64_t interval = p->cadence;
+        // One closed bucket may still be pending publication at the current edge.
+        if((int64_t)p->first - interval >= first || p->last < (int64_t)last - last % interval - interval)
+            continue;
+        best = tier;
+        cadence = p->cadence;
+    }
+    if(best == tiers || best == 0) return;
+
+    RRDENG_READ_TIER_SPAN selected[RRDENG_READ_MAX_SPANS];
+    time_t end = MIN(last, promises[best].last);
+    uint32_t n = 1;
+    selected[0] = (RRDENG_READ_TIER_SPAN){ .first = first, .last = end, .tier = best };
+    if(resolution->fine_tail && end < last) {
+        for(uint32_t i = 0; i < *count; i++) {
+            RRDENG_READ_TIER_SPAN span = spans[i];
+            if(span.last <= end || span.first > last || !promises[span.tier].cadence || promises[span.tier].cadence >= cadence)
+                continue;
+            span.first = MAX(end + 1, span.first);
+            span.last = MIN(last, span.last);
+            fatal_assert(n < RRDENG_READ_MAX_SPANS);
+            selected[n++] = span;
+        }
+    }
+    for(uint32_t tier = 0; tier < tiers; tier++) promises[tier].required_count = 0;
+    for(uint32_t i = 0; i < n; i++) {
+        RRDENG_READ_TIER_SPAN span = selected[i];
+        spans[i] = span;
+        RRDENG_READ_PROMISE *p = &promises[span.tier];
+        p->required[p->required_count++] = (RRDENG_READ_INTERVAL){ span.first, span.last };
+    }
+    *count = n;
+}
+
 bool rrdeng_read_freeze_tiers(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
-                            time_t first, time_t last, RRDENG_READ_TIER_SPAN *spans, uint32_t *count) {
+                            time_t first, time_t last, const RRDENG_READ_RESOLUTION *resolution,
+                            RRDENG_READ_TIER_SPAN *spans, uint32_t *count) {
     *count = 0;
     if(tiers > RRD_STORAGE_TIERS || first > last) return false;
     memset(promises, 0, tiers * sizeof(*promises));
@@ -365,6 +413,7 @@ bool rrdeng_read_freeze_tiers(METRIC *const *metrics, uint32_t tiers, RRDENG_REA
         nd_uuid_copy(promise->uuid, *mrg_metric_uuid(main_mrg, metric));
     }
     (void)rrdeng_read_plan_tiers(promises, tiers, first, last, spans, count);
+    select_stored_resolution(promises, tiers, resolution, spans, count);
     for(uint32_t tier = 0; tier < tiers; tier++) {
         RRDENG_READ_PROMISE *promise = &promises[tier];
         if(!promise->metric || !promise->required_count) continue;

@@ -60,6 +60,9 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             control,
             account,
         )?;
+        if query.requests_tier_plan() {
+            query_bounds::configure_tiers(query, expression, &requests, options, control, account)?;
+        }
         let mut sites = AccountedVec::new(account, MemoryKind::Workspace);
         for _ in &expression.arena.nodes {
             control.check()?;

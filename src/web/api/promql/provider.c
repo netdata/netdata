@@ -120,7 +120,18 @@ static void forward_range_work(void *handle, uint64_t folds, uint64_t max_window
     stats->max_reset_events = MAX(stats->max_reset_events, max_resets);
 }
 
-const PROMQL_NATIVE_RANGE promql_native_range = {promql_set_forward_range, forward_range_work};
+static void set_tier_plan(void *handle, int64_t ceiling_ms, int64_t last_ms, bool counter, bool average) {
+    PROMQL_PROVIDER_QUERY *query = handle;
+    query->resolution = (RRDENG_READ_RESOLUTION){
+        .max_cadence = (uint32_t)MIN(ceiling_ms / 1000, (int64_t)UINT32_MAX),
+        .last_evaluation = (time_t)MAX(INT64_C(0), MIN(promql_floor_seconds(last_ms), (int64_t)nd_time_t_max())),
+        .fine_tail = !counter && !average,
+    };
+    query->resolution_counter = counter;
+    query->resolution_average = average;
+}
+
+const PROMQL_NATIVE_RANGE promql_native_range = {promql_set_forward_range, forward_range_work, set_tier_plan};
 
 static void query_close(void *context __maybe_unused, void *handle,
                          const netdata_promql_accounting_context_t *account __maybe_unused) {
@@ -437,10 +448,13 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle,
         if(status == RRDENG_DEMAND_ERROR) return reader_error(cursor, &frame, failure, error);
         if(status == RRDENG_DEMAND_END) { cursor_advance(cursor, span.last, 1); continue; }
         if(status == RRDENG_DEMAND_GAP) {
-            time_t marker = MAX(page.first, cursor->wanted);
-            // Adjacent coarse pages have no endpoint between their consecutive samples.
-            if(page.last - page.first + 1 >= (time_t)page.cadence && marker <= MIN(page.last, cursor->last))
-                cursor->samples[count++] = sample(marker, PROMQL_STALE_BITS);
+            // Emit the first missing endpoint on the next page's grid, as for a stored empty slot.
+            time_t duration = page.last - page.first + 1;
+            if(page.cadence && duration >= (time_t)page.cadence) {
+                time_t marker = MAX(page.first + duration % page.cadence, cursor->wanted);
+                if(marker <= MIN(page.last, cursor->last))
+                    cursor->samples[count++] = sample(marker, PROMQL_STALE_BITS);
+            }
             cursor_advance(cursor, page.last, 1);
             continue;
         }
@@ -486,7 +500,10 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle,
         }
         for(; !cursor->ended && position < page.entries && count < PROMQL_STORAGE_PAGE_SAMPLES; position++) {
             time_t timestamp = page.first + (time_t)position * page.cadence;
-            if(timestamp > span.last || timestamp > cursor->last) break;
+            if(timestamp > span.last || timestamp > cursor->last) {
+                cursor_advance(cursor, MIN(span.last, cursor->last), 1);
+                break;
+            }
             if(physical->query->forward_step_ms > physical->query->forward_window_ms &&
                (int64_t)timestamp * 1000 > cursor->window_end_ms) {
                 forward_interval(cursor, timestamp);
@@ -514,7 +531,8 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle,
                 value = cursor->counter;
             }
             else value = point.count ? (double)point.sum / point.count : NAN;
-            cursor_advance(cursor, timestamp, page.cadence);
+            // The following page or tier can have a finer cadence than this page.
+            cursor_advance(cursor, timestamp, 1);
             if(timestamp >= cursor->wanted)
                 cursor->samples[count++] = sample(timestamp, isnan(point.sum) ? PROMQL_STALE_BITS : netdata_promql_double_bits(value));
         }

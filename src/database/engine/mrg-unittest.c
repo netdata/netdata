@@ -2387,7 +2387,7 @@ int mrg_read_promises_unittest(void) {
         READ_CHECK(metrics[tier] && added, "acquired tier metric");
     }
     if(!metrics[0] || !metrics[1] || !metrics[2]) goto cleanup;
-    bool frozen = rrdeng_read_freeze_tiers(metrics, RRD_STORAGE_TIERS, promises, 85, 135, spans, &count);
+    bool frozen = rrdeng_read_freeze_tiers(metrics, RRD_STORAGE_TIERS, promises, 85, 135, NULL, spans, &count);
     READ_CHECK(frozen, "all-tier freeze");
     if(!frozen) goto cleanup;
     READ_CHECK(count == 5, "coarse-fine-coarse spans");
@@ -2414,7 +2414,7 @@ int mrg_read_promises_unittest(void) {
     READ_CHECK(!rrdeng_read_promise_valid(&promises[0]), "required fine endpoint shrink expires");
     for(uint32_t tier = 0; tier < RRD_STORAGE_TIERS; tier++) rrdeng_read_unfreeze_metric(&promises[tier]);
     for(uint32_t tier = 0; tier < 3; tier++) READ_CHECK(!contexts[tier].read_promises.head, "promises drained");
-    READ_CHECK(rrdeng_read_freeze_tiers(metrics, RRD_STORAGE_TIERS, promises, 300, 400, spans, &count) && !count,
+    READ_CHECK(rrdeng_read_freeze_tiers(metrics, RRD_STORAGE_TIERS, promises, 300, 400, NULL, spans, &count) && !count,
                "initially absent coverage is empty");
     for(uint32_t tier = 0; tier < 3; tier++)
         READ_CHECK(!promises[tier].required_count && !contexts[tier].read_promises.head,

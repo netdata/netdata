@@ -228,6 +228,7 @@ var promInterleaved = flag.Bool("promql.interleaved", false, "collect the stored
 var promRequireForward = flag.Bool("promql.require-forward", false, "require one native forward range reader per matched series and exact delivery work")
 var promHistoryReference = flag.Bool("promql.history-reference", false, "start the stored-history benchmark with the extended correctness deadline")
 var promTierAudit = flag.Bool("promql.tier-audit", false, "compare fine PromQL counts and rates with stored minute counter records")
+var promRequireAutoTiers = flag.Bool("promql.require-auto-tiers", false, "also require automatic native tier selection in the tier audit")
 
 const promHistoryMarker = "promql-history-v1"
 

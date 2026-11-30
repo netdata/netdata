@@ -375,8 +375,15 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
     request->request.kind = range ? NETDATA_PROMQL_REQUEST_RANGE : NETDATA_PROMQL_REQUEST_INSTANT;
     report = NULL;
     request->execution_started = true;
+    PROMQL_NATIVE_RANGE hooks = promql_native_range;
+    hooks.resolution = NULL;
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    const char *automatic = getenv("PROMQL_QUALIFICATION_AUTO_TIERS");
+    if(!request->context.tier_forced && automatic && !strcmp(automatic, "1"))
+        hooks.resolution = promql_native_range.resolution;
+#endif
     status = range ? netdata_promql_execute_native_range(request->query, &provider, &request->request,
-                        promql_native_range, request->operation.control, &output, &report) :
+                        hooks, request->operation.control, &output, &report) :
                      netdata_promql_execute_precise(request->query, &provider, &request->request,
                         request->operation.control, &output, &report);
     promql_api_replace_report(request, report);

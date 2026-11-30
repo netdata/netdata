@@ -325,6 +325,12 @@ pub trait Provider {
     fn open(&self, bounds: TimeBounds, control: &Control) -> Result<Self::Query<'_>, StorageError>;
 }
 pub trait QueryProvider {
+    #[doc(hidden)]
+    fn requests_tier_plan(&self) -> bool {
+        false
+    }
+    #[doc(hidden)]
+    fn set_tier_plan(&self, _ceiling_ms: i64, _last_ms: i64, _counter: bool, _average: bool) {}
     /// Private native integration. Positive step selects a float-only forward range plan.
     /// The Netdata matrix sink orders the finished rows by their labels.
     #[doc(hidden)]

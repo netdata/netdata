@@ -461,8 +461,12 @@ static PROMQL_PHYSICAL *physical_create(PROMQL_SELECTION *selection, PROMQL_READ
             if((!query->context->tier_forced || tier == query->context->forced_tier) &&
                host->db[tier].mode == RRD_DB_MODE_DBENGINE && host->db[tier].si)
                 physical->metrics[tier] = (METRIC *)rrdeng_metric_get_by_uuid(host->db[tier].si, &physical->uuid);
+        const RRDENG_READ_RESOLUTION *resolution = NULL;
+        if(query->resolution.max_cadence && (!query->resolution_counter || physical->incremental) &&
+           (!query->resolution_average || !physical->incremental))
+            resolution = &query->resolution;
         if(!rrdeng_read_freeze_tiers(physical->metrics, tiers, physical->promises,
-                                   query->first, query->last, physical->spans, &physical->span_count)) {
+                                   query->first, query->last, resolution, physical->spans, &physical->span_count)) {
             physical_destroy(physical);
             *status = promql_provider_error(query->context, "cannot freeze metric retention", error);
             return NULL;

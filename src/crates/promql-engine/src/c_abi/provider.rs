@@ -33,12 +33,13 @@ fn bounds(value: TimeBounds) -> types::Bounds {
     }
 }
 
-// Private Netdata integration. Both callbacks are borrowed only during the synchronous request.
+// Private Netdata integration. Callbacks are borrowed only during the synchronous request.
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct NativeRange {
     pub select: unsafe extern "C" fn(*mut c_void, i64, i64, i64),
     pub work: unsafe extern "C" fn(*mut c_void, u64, u64, u64),
+    pub resolution: Option<unsafe extern "C" fn(*mut c_void, i64, i64, bool, bool)>,
 }
 
 pub(crate) struct Provider<'a> {
@@ -356,6 +357,22 @@ impl storage::Provider for Provider<'_> {
     }
 }
 impl storage::QueryProvider for Query<'_> {
+    fn requests_tier_plan(&self) -> bool {
+        self.owner
+            .provider
+            .forward_range
+            .is_some_and(|hooks| hooks.resolution.is_some())
+    }
+    fn set_tier_plan(&self, ceiling_ms: i64, last_ms: i64, counter: bool, average: bool) {
+        if let Some(set) = self
+            .owner
+            .provider
+            .forward_range
+            .and_then(|hooks| hooks.resolution)
+        {
+            unsafe { set(self.owner.handle, ceiling_ms, last_ms, counter, average) };
+        }
+    }
     fn set_forward_range(&self, first_ms: i64, step_ms: i64, window_ms: i64) -> bool {
         if let Some(native) = self.owner.provider.forward_range {
             unsafe { (native.select)(self.owner.handle, first_ms, step_ms, window_ms) };

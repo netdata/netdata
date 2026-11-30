@@ -13,6 +13,11 @@ extern "C" {
 
 typedef struct { time_t first, last; } RRDENG_READ_INTERVAL;
 typedef struct { time_t first, last; uint32_t tier; } RRDENG_READ_TIER_SPAN;
+typedef struct {
+    uint32_t max_cadence;
+    time_t last_evaluation;
+    bool fine_tail;
+} RRDENG_READ_RESOLUTION;
 
 typedef struct rrdeng_read_promise {
     struct rrdeng_read_promise *prev, *next;
@@ -42,7 +47,8 @@ RRDENG_READER_WORK rrdeng_reader_work(const RRDENG_READER *reader);
 
 bool rrdeng_read_freeze_metric(METRIC *metric, RRDENG_READ_PROMISE *promise, time_t first, time_t last);
 bool rrdeng_read_freeze_tiers(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
-                            time_t first, time_t last, RRDENG_READ_TIER_SPAN *spans, uint32_t *count);
+                            time_t first, time_t last, const RRDENG_READ_RESOLUTION *resolution,
+                            RRDENG_READ_TIER_SPAN *spans, uint32_t *count);
 bool rrdeng_read_plan_tiers(RRDENG_READ_PROMISE *promises, uint32_t tiers, time_t first, time_t last,
                           RRDENG_READ_TIER_SPAN *spans, uint32_t *count);
 void rrdeng_read_unfreeze_metric(RRDENG_READ_PROMISE *promise);

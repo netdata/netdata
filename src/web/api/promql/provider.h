@@ -42,6 +42,7 @@ typedef struct {
 typedef struct {
     void (*select)(void *, int64_t, int64_t, int64_t);
     void (*work)(void *, uint64_t, uint64_t, uint64_t);
+    void (*resolution)(void *, int64_t, int64_t, bool, bool);
 } PROMQL_NATIVE_RANGE;
 uint32_t netdata_promql_execute_native_range(const netdata_promql_query_t *, const netdata_promql_provider_t *,
     const netdata_promql_precise_request_t *, PROMQL_NATIVE_RANGE, const netdata_promql_control_t *,

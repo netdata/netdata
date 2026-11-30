@@ -3,9 +3,9 @@
 use crate::{
     accounting::{AccountedVec, MemoryKind, QueryAccounting},
     evaluator::EvaluationOptions,
-    frontend::ast::{Expr, NodeId, ParsedExpression},
+    frontend::ast::{Expr, MatchType, NodeId, ParsedExpression},
     query_preparation::{Prepared, SelectorReference},
-    storage::{Control, Interrupted, SelectionHints, TimeBounds},
+    storage::{Control, Interrupted, QueryProvider, SelectionHints, TimeBounds},
 };
 
 #[derive(Clone, Copy, Default)]
@@ -67,6 +67,91 @@ pub(crate) struct SelectionSite<'a> {
     pub(crate) node: NodeId,
     pub(crate) bounds: TimeBounds,
     pub(crate) hints: SelectionHints<'a>,
+}
+
+/// The native provider shares a series across selector sites, so settle its constraints before expansion.
+pub(crate) fn configure_tiers<Q: QueryProvider>(
+    query: &Q,
+    expression: &ParsedExpression,
+    sites: &[SelectionSite<'_>],
+    options: EvaluationOptions,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<(), Interrupted> {
+    let mut ceiling = options.step_ms;
+    if ceiling < 1000 || sites.is_empty() {
+        return Ok(());
+    }
+    for node in &expression.arena.nodes {
+        control.check()?;
+        account.work(1);
+        match &node.expression {
+            Expr::Subquery { .. }
+            | Expr::Matrix {
+                range_expression: Some(_),
+                ..
+            } => return Ok(()),
+            Expr::Call {
+                function: Some(f), ..
+            } if f.name == "info" => return Ok(()),
+            _ => (),
+        }
+    }
+    let mut counter = false;
+    let mut average = false;
+    for site in sites {
+        control.check()?;
+        account.work(1);
+        let Expr::Selector(s) = &expression.arena[site.node].expression else {
+            return Ok(());
+        };
+        if s.anchored
+            || s.smoothed
+            || s.modifiers.original_offset != 0
+            || s.modifiers.original_offset_expression.is_some()
+            || s.modifiers.timestamp.is_some()
+            || s.modifiers.start_or_end.is_some()
+        {
+            return Ok(());
+        }
+        let mut named = false;
+        for matcher in s.matchers.iter().flatten() {
+            control.check()?;
+            account.work(1);
+            if matcher.kind == MatchType::Equal
+                && &*matcher.name == b"__name__"
+                && !matcher.value.is_empty()
+            {
+                named = true;
+                break;
+            }
+        }
+        if !named {
+            return Ok(());
+        }
+        let width = site.hints.range_ms;
+        if width == 0 {
+            ceiling = ceiling.min(options.lookback_ms);
+        } else {
+            match site.hints.function {
+                "rate" | "increase" => counter = true,
+                "avg_over_time" => average = true,
+                _ => return Ok(()),
+            }
+            ceiling = ceiling.min(width / 5);
+        }
+    }
+    if ceiling >= 1000 && !(counter && average) {
+        if let Some(span) = options
+            .end_ms
+            .checked_sub(options.start_ms)
+            .filter(|span| *span >= 0)
+        {
+            let last = options.end_ms - span % options.step_ms;
+            query.set_tier_plan(ceiling, last, counter, average);
+        }
+    }
+    Ok(())
 }
 
 /// Syntax traversal precedes evaluation; identical selectors remain distinct sites.
