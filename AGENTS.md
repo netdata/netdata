@@ -789,8 +789,8 @@ and the rule for adding one; each skill's frontmatter description is the authori
 - Packaging.
   - `packaging-component-releases`: component and paired Agent/runtime release workflows, native coverage, managed
     archive signing and promotion, platform qualification and SRE review handoff
-  - `packaging-installers`: kickstart, source installer, updater, Docker deployment and shared service lifecycle;
-    caller contracts, state preservation and installation/update validation
+  - `packaging-installers`: kickstart, source installer, updater, Docker deployment, the Windows MSI and shared service
+    lifecycle; caller contracts, state preservation and installation/update validation
   - `packaging-native-packages`: native DEB/RPM component dependencies, account creation, transaction ordering and
     installed ownership; CPack metadata and native packaging validation
   - `packaging-static-installer`: building, testing, reviewing or troubleshooting the static self-extracting installer
