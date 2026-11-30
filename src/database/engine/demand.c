@@ -29,14 +29,13 @@ typedef struct {
 
 typedef struct {
     uint32_t expected;
-    time_t endpoint, singleton;
+    time_t endpoint;
     bool seen, mismatch, covers_endpoint;
 } CADENCE_CHECK;
 
 static void check_page_cadence(CADENCE_CHECK *check, time_t first, time_t last, uint32_t cadence) {
     check->seen = true;
     check->mismatch = !cadence || cadence != check->expected;
-    if(first == last && (!check->singleton || first < check->singleton)) check->singleton = first;
     if(check->endpoint && !check->mismatch) {
         check->mismatch = (check->endpoint - first) % cadence != 0;
         if(first <= check->endpoint && check->endpoint <= last) check->covers_endpoint = true;
@@ -325,7 +324,7 @@ static bool cache_candidate(RRDENG_READER *reader, PGC *cache, bool main, time_t
         if(check) {
             check_page_cadence(check, candidate.first, candidate.last, candidate.cadence);
             rrdeng_release_observed_page(&reader->allocation, cache, page);
-            if(check->mismatch || (check->singleton && candidate.first >= check->singleton)) break;
+            if(check->mismatch) break;
             continue;
         }
         bool keep = better_candidate(&candidate, best, minimum);
@@ -392,7 +391,7 @@ static bool journal_candidate(RRDENG_READER *reader, struct rrdengine_datafile *
             if((uint64_t)base + page.delta_start_s > (uint64_t)reader->last) break;
             if(page.delta_end_s < page.delta_start_s) return false;
             check_page_cadence(check, base + page.delta_start_s, base + page.delta_end_s, page.update_every_s);
-            if(check->mismatch || (check->singleton && base + page.delta_start_s >= check->singleton)) break;
+            if(check->mismatch) break;
             if(++lo == metric.entries) break;
             if(!rrdeng_read_operation_poll(operation) ||
                !journal_copy(journal, offset + (size_t)lo * sizeof(page), &page, sizeof(page)))
@@ -525,20 +524,9 @@ bool rrdeng_reader_open(METRIC *metric, const RRDENG_READ_PROMISE *promise,
     return true;
 }
 
-static bool page_declares_cadence(const struct page_details *pd, PGD *data) {
-    if(pd->first_time_s != pd->last_time_s || rrdeng_page_type_is_counter(pgd_type(data))) return true;
-    // Legacy disk singletons store no interval. A collector still owns its original page geometry.
-    if(pd->private_page || !pd->page) return false;
-    RRDENG_PAGE_PROVENANCE *p = pgc_page_custom_data(main_cache, pd->page);
-    rrdeng_page_provenance_lock(p);
-    bool declared = p->origin == RRDENG_PAGE_COLLECTED && p->cadence == pd->update_every_s;
-    rrdeng_page_provenance_unlock(p);
-    return declared;
-}
-
 static RRDENG_DEMAND_STATUS acquire_page(RRDENG_READER *reader, time_t minimum,
                        const RRDENG_READ_OPERATION *operation, RRDENG_DEMAND_PAGE *out,
-                       RRDENG_READ_ERROR *error, bool enforce_cadence) {
+                       RRDENG_READ_ERROR *error) {
     *out = (RRDENG_DEMAND_PAGE){0};
     *error = reader->error;
     if(error->code) return RRDENG_DEMAND_ERROR;
@@ -566,7 +554,7 @@ static RRDENG_DEMAND_STATUS acquire_page(RRDENG_READER *reader, time_t minimum,
         goto failed;
     }
     if(!candidate.first) return RRDENG_DEMAND_END;
-    if(enforce_cadence && candidate.cadence != reader->promise->cadence) {
+    if(reader->promise->check_cadence && candidate.cadence != reader->promise->cadence) {
         candidate_release(reader, &candidate);
         error->code = RRDENG_READ_EXPIRED;
         goto failed;
@@ -626,7 +614,7 @@ static RRDENG_DEMAND_STATUS acquire_page(RRDENG_READER *reader, time_t minimum,
         rrdeng_page_provenance_unlock(provenance);
         if(error->code) goto failed;
     }
-    if(enforce_cadence && (pd->update_every_s != reader->promise->cadence || !page_declares_cadence(pd, data))) {
+    if(reader->promise->check_cadence && pd->update_every_s != reader->promise->cadence) {
         error->code = RRDENG_READ_EXPIRED;
         goto failed;
     }
@@ -659,7 +647,7 @@ RRDENG_DEMAND_STATUS rrdeng_reader_acquire(RRDENG_READER *reader, time_t minimum
     if(reader->mode == READER_WINDOW && !reader->error.code)
         reader->error.code = RRDENG_READ_DESCRIPTOR;
     reader->mode = READER_DEMAND;
-    return acquire_page(reader, minimum, operation, page, error, reader->promise->check_cadence);
+    return acquire_page(reader, minimum, operation, page, error);
 }
 
 bool rrdeng_read_check_cadence(RRDENG_READ_PROMISE *promise, time_t first, time_t last, bool need_endpoint,
@@ -667,22 +655,9 @@ bool rrdeng_read_check_cadence(RRDENG_READ_PROMISE *promise, time_t first, time_
     RRDENG_READER *reader;
     if(!rrdeng_reader_open(promise->metric, promise, first, last, operation, &reader, error)) return false;
     CADENCE_CHECK check = {.expected = promise->cadence, .endpoint = need_endpoint ? last : 0};
-    bool ok;
-    for(time_t next = first;; next = check.singleton + 1) {
-        DEMAND_CANDIDATE candidate = {0};
-        check.singleton = 0;
-        ok = select_candidate(reader, next, &candidate, &check, operation, error);
-        candidate_release(reader, &candidate);
-        if(!ok || check.mismatch || !check.singleton) break;
-
-        // The index omits page type. Inspect only the ambiguous page, outside index locks.
-        RRDENG_DEMAND_PAGE page;
-        RRDENG_DEMAND_STATUS status = acquire_page(reader, check.singleton, operation, &page, error, false);
-        ok = status != RRDENG_DEMAND_ERROR;
-        check.mismatch = status != RRDENG_DEMAND_READY || page.cadence != check.expected ||
-                         !page_declares_cadence(reader->pdc->demand_page, page.data);
-        if(check.mismatch || check.singleton >= last) break;
-    }
+    DEMAND_CANDIDATE candidate = {0};
+    bool ok = select_candidate(reader, first, &candidate, &check, operation, error);
+    candidate_release(reader, &candidate);
     rrdeng_reader_close(reader, operation);
     if(!ok) return false;
     if(!rrdeng_read_promise_valid(promise)) { error->code = RRDENG_READ_EXPIRED; return false; }
@@ -760,7 +735,7 @@ RRDENG_DEMAND_STATUS rrdeng_reader_window_next(RRDENG_READER *reader, time_t kee
     reader->mode = READER_WINDOW;
     reader->keep_from = MAX(reader->first, reader->keep_from);
     reader->front_floor = minimum;
-    RRDENG_DEMAND_STATUS status = acquire_page(reader, minimum, operation, page, error, reader->promise->check_cadence);
+    RRDENG_DEMAND_STATUS status = acquire_page(reader, minimum, operation, page, error);
     if(status == RRDENG_DEMAND_READY || status == RRDENG_DEMAND_GAP)
         reader->scanned_to = MIN(page->last, reader->last);
     else if(status == RRDENG_DEMAND_END) {

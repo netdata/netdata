@@ -221,15 +221,23 @@ func checkPromHistoricalCadence(t *testing.T) {
 	check(finish+7200, slowEnd-1200, 600, 3000, 1)
 }
 
-// Each stop seals a page with one minute record. Typed counters keep the
-// original collection interval on disk; legacy gauges do not.
 func checkPromStoredSingleton(t *testing.T) {
-	const host, metric = "promql-single-record", "corpus.singleton"
+	t.Run("first-record", func(t *testing.T) {
+		checkStoppedPromPages(t, "promql-single-record", guid(8563), 1)
+	})
+	t.Run("prior-interval", func(t *testing.T) {
+		checkStoppedPromPages(t, "promql-stored-interval", guid(8566), 3)
+	})
+}
+
+// The first cold gauge page can recover its interval from earlier records.
+func checkStoppedPromPages(t *testing.T, host, id string, firstPageMinutes int) {
+	const metric = "corpus.singleton"
 	const first = promEpoch + 60
 	start := promEpoch + 1
-	var want []any
-	for _, end := range []int{first, first + 60} {
-		conn := connect(t, host, guid(8563), stream.CapsLive)
+	for _, minute := range []int{firstPageMinutes, firstPageMinutes + 1} {
+		end := promEpoch + minute*60
+		conn := connect(t, host, id, stream.CapsLive)
 		conn.DefineChart(stream.Chart{ID: metric, Context: metric, Title: "Single record", Family: "fixture", Units: "units", UpdateEvery: 1})
 		conn.Dimension("counter", "incremental", 1, 1)
 		conn.Dimension("gauge", "absolute", 1, 1)
@@ -254,27 +262,31 @@ func checkPromStoredSingleton(t *testing.T) {
 		}
 		ready()
 		start = end + 2
-		want = append(want, []any{float64(end), strconv.Itoa(end)})
-		for _, c := range []struct {
-			dimension string
-			tier      int
-		}{{"counter", 1}, {"gauge", 0}} {
-			params := url.Values{"query": {`timestamp(corpus_singleton{netdata_dimension_id="` + c.dimension + `"})`},
+		var want []any
+		for tick := first; tick <= end; tick += 60 {
+			want = append(want, []any{float64(tick), strconv.Itoa(tick)})
+		}
+		for _, dimension := range []string{"counter", "gauge"} {
+			params := url.Values{"query": {`timestamp(corpus_singleton{netdata_dimension_id="` + dimension + `"})`},
 				"start": {strconv.Itoa(first)}, "end": {strconv.Itoa(end)}, "step": {"60"}, "stats": {"all"}}
 			doc, err := td.PromQL(host, true, params)
 			if err != nil || doc["status"] != "success" {
-				t.Fatalf("%s: %v, %v", c.dimension, err, doc["error"])
+				t.Fatalf("%s: %v, %v", dimension, err, doc["error"])
 			}
 			rows := doc["data"].(map[string]any)["result"].([]any)
 			if len(rows) != 1 || !reflect.DeepEqual(rows[0].(map[string]any)["values"], want) {
-				t.Fatalf("%s: got %v, want timestamps %v", c.dimension, rows, want)
+				t.Fatalf("%s: got %v, want timestamps %v", dimension, rows, want)
 			}
-			points := onlyPromTierPoints(t, doc, c.tier)
-			bounds := c4DimensionRetention(t, td, metric, host, c.dimension, int64(end+1), 2)[1]
+			tier := 1
+			if dimension == "gauge" && firstPageMinutes == 1 {
+				tier = 0 // The first cold gauge descriptor has no previous interval to inherit.
+			}
+			points := onlyPromTierPoints(t, doc, tier)
+			bounds := c4DimensionRetention(t, td, metric, host, dimension, int64(end+1), 2)[1]
 			if bounds.FirstEntry != int64(first) || bounds.LastEntry != int64(end) {
-				t.Fatalf("%s: expected minute records %d..%d, got %+v", c.dimension, first, end, bounds)
+				t.Fatalf("%s: expected minute records %d..%d, got %+v", dimension, first, end, bounds)
 			}
-			t.Logf("%s: %d minute record(s), tier %d delivered %.0f positions", c.dimension, len(want), c.tier, points)
+			t.Logf("%s: %d minute record(s), tier %d delivered %.0f positions", dimension, len(want), tier, points)
 		}
 	}
 }

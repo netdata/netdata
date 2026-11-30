@@ -150,7 +150,7 @@ static void fixture_uuid(unsigned metric, nd_uuid_t *uuid) {
 }
 
 static int fixture_singleton_cadence(METRIC *metric, const RRDENG_READ_OPERATION *operation,
-                                    uint32_t expected, bool declared) {
+                                    uint32_t expected, bool eligible) {
     RRDENG_READ_PROMISE promise = {0};
     RRDENG_READ_ERROR error = {0};
     bool matches = false;
@@ -159,10 +159,10 @@ static int fixture_singleton_cadence(METRIC *metric, const RRDENG_READ_OPERATION
     promise.check_cadence = true;
     if(!failed) {
         failed = !rrdeng_read_check_cadence(&promise, FIXTURE_START, FIXTURE_START, false, operation, &matches, &error)
-                 || matches != declared;
+                 || matches != eligible;
         if(!failed)
             failed = !rrdeng_read_check_cadence(&promise, FIXTURE_START, FIXTURE_START, true, operation, &matches, &error)
-                     || matches != declared;
+                     || matches != eligible;
     }
     if(!failed && matches) {
         RRDENG_READER *reader = NULL;
@@ -174,8 +174,8 @@ static int fixture_singleton_cadence(METRIC *metric, const RRDENG_READ_OPERATION
     }
     rrdeng_read_unfreeze_metric(&promise);
     if(failed)
-        fprintf(stderr, "singleton interval %u: expected declared=%d, got %d, storage error %u\n",
-                expected, (int)declared, (int)matches, error.code);
+        fprintf(stderr, "singleton interval %u: expected eligible=%d, got %d, storage error %u\n",
+                expected, (int)eligible, (int)matches, error.code);
     return failed;
 }
 
