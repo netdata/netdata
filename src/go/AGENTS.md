@@ -188,6 +188,12 @@ caches also distinguish toolchain, module and build purpose/target. This does no
 `-count=1` remain enabled. Inspect the cache actions' hit/miss and save messages separately from the Go test timings
 when diagnosing cold compilation.
 
+The Linux tests never compile Windows-only files. The `Go Windows tests (src/go)` job runs `go test -count=1` on
+`windows-latest` (no race detector, timing artifacts or Go caches) for the packages whose Windows build has files the
+Linux build lacks: `_windows.go` files, `//go:build windows` or `!unix` files, and their tests. A Windows behavior
+difference in a package without such files is not covered. To list the selection, run from the repository root
+`python3 .github/scripts/go-windows-test-packages.py src/go`.
+
 ## Go Review And Reachability
 
 - Start review at the declared interface and the shipped production adapter. Inspect implementation internals
