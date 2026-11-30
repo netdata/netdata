@@ -27,8 +27,10 @@ Cache hit ratio is the percentage of cache accesses to an existing item in the c
 - Queries using inefficient indexes or not using indexes properly might contribute to a higher cache miss ratio. To find the most expensive queries, you can run:
 
   ```
-  SELECT * FROM pg_stat_statements ORDER BY total_time DESC LIMIT 10;
+  SELECT * FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 10;
   ```
+
+  On PostgreSQL 12 and earlier, use `total_time` instead of `total_exec_time`.
 
 - Check if your database is using proper indexes. You can create a missing index based on your query plan or modify existing indexes to cover more cases.
 

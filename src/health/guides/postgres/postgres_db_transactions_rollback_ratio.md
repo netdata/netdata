@@ -31,11 +31,13 @@ In a PostgreSQL database, the transactions rollback ratio represents the proport
 4. Identify the most frequent queries that cause transaction rollbacks using pg_stat_statements view:
 
    ```
-   SELECT substring(query, 1, 50) as short_query, calls, total_time, rows, 100.0 * shared_blks_hit/nullif(shared_blks_hit + shared_blks_read, 0) AS hit_percent
+   SELECT substring(query, 1, 50) as short_query, calls, total_exec_time, rows, 100.0 * shared_blks_hit/nullif(shared_blks_hit + shared_blks_read, 0) AS hit_percent
    FROM pg_stat_statements
    WHERE calls > 50
-   ORDER BY (total_time / calls) DESC;
+   ORDER BY (total_exec_time / calls) DESC;
    ```
+
+   On PostgreSQL 12 and earlier, use `total_time` instead of `total_exec_time`.
 
 5. Investigate database locks and deadlocks using pg_locks:
 
