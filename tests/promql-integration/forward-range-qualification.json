@@ -1643,6 +1643,287 @@
   },
   "higherTierAudit": {
     "requestedResolution": {
+      "retainedSelectorAge": {
+        "sourceCommit": "076a7db2cb3167a4ef526f20fc06aa8bf06e7640",
+        "scope": "Private automatic range-query trial for plain selectors on retained rollups. An explicit positive age, force and ordinary Release use the configured lookback.",
+        "qualificationReleaseSha256": {
+          "registry": "03264237b3c944c54323012bcf5e3e144dc685c8fbd66465035e1657727cf08d",
+          "descriptor": "e37ac6546138aaa43cbd41ca66bcc65ed8088bf62038980ace35b61142aefe93"
+        },
+        "sealedRollupStoreSha256": "10ec769d3eb653b3d55b4d2ae7505b7031de7b572660df05fdba41a3d0fc348d",
+        "correctness": {
+          "children": 3,
+          "gridEvaluations": 4,
+          "croppedEvaluations": 1,
+          "firstSum": {
+            "promotedSpanOnly": 112,
+            "expectedAndObservedUsingPageIntervals": 11116
+          },
+          "croppedSum": {
+            "latestTierInterval": 1117,
+            "expectedAndObservedUsingPageIntervals": 11119
+          },
+          "checks": "Raw selector, timestamp() and sum at shared evaluations. One child's last record on the previous page supplies the answer. The ten-minute record before a later hourly period expires after ten minutes. A positive explicit age follows its own bound.",
+          "oracle": "Values, source times and absent rows derived from the generated stream. A second read forced the archived tier with explicit lookback."
+        },
+        "stableHistory": {
+          "method": "One stored series, hourly tier only. One first request per fresh restore with stats=all. Four alternating pairs without the footprint observer for time, one separate restore per side for owned and combined peaks. Peak phase 2 is evaluation. No OS cache flush. The latency comparison includes the entire policy and does not isolate the predecessor lookup.",
+          "cases": {
+            "fourHours": {
+              "outputValues": 9,
+              "storedPositions": 5,
+              "pageEncounters": 1,
+              "firstRequestPeakBytes": {
+                "registry": {
+                  "ownedPeak": 79495,
+                  "combinedPeak": 81743,
+                  "ownedPeakPhase": 2,
+                  "combinedPeakPhase": 2,
+                  "maximumDistinctPages": 1
+                },
+                "descriptor": {
+                  "ownedPeak": 79501,
+                  "combinedPeak": 81749,
+                  "ownedPeakPhase": 2,
+                  "combinedPeakPhase": 2,
+                  "maximumDistinctPages": 1
+                }
+              },
+              "firstRequestTimingPairs": [
+                {
+                  "registry": {
+                    "seconds": 0.00126845,
+                    "cpuPressureAvg10Before": 1.55,
+                    "cpuPressureAvg10After": 1.55
+                  },
+                  "descriptor": {
+                    "seconds": 0.001603847,
+                    "cpuPressureAvg10Before": 1.99,
+                    "cpuPressureAvg10After": 1.99
+                  }
+                },
+                {
+                  "descriptor": {
+                    "seconds": 0.002272362,
+                    "cpuPressureAvg10Before": 1.63,
+                    "cpuPressureAvg10After": 1.63
+                  },
+                  "registry": {
+                    "seconds": 0.002281962,
+                    "cpuPressureAvg10Before": 1.63,
+                    "cpuPressureAvg10After": 1.63
+                  }
+                },
+                {
+                  "registry": {
+                    "seconds": 0.001699626,
+                    "cpuPressureAvg10Before": 1.33,
+                    "cpuPressureAvg10After": 1.33
+                  },
+                  "descriptor": {
+                    "seconds": 0.00252986,
+                    "cpuPressureAvg10Before": 1.82,
+                    "cpuPressureAvg10After": 1.82
+                  }
+                },
+                {
+                  "descriptor": {
+                    "seconds": 0.001531208,
+                    "cpuPressureAvg10Before": 1.49,
+                    "cpuPressureAvg10After": 1.49
+                  },
+                  "registry": {
+                    "seconds": 0.002611649,
+                    "cpuPressureAvg10Before": 1.22,
+                    "cpuPressureAvg10After": 1.22
+                  }
+                }
+              ],
+              "medianDescriptorOverRegistry": 1.1301039654217329
+            },
+            "sixMonths": {
+              "outputValues": 8636,
+              "storedPositions": 4321,
+              "pageEncounters": 63,
+              "firstRequestPeakBytes": {
+                "registry": {
+                  "ownedPeak": 175279,
+                  "combinedPeak": 180645,
+                  "ownedPeakPhase": 2,
+                  "combinedPeakPhase": 2,
+                  "maximumDistinctPages": 2
+                },
+                "descriptor": {
+                  "ownedPeak": 175501,
+                  "combinedPeak": 180867,
+                  "ownedPeakPhase": 2,
+                  "combinedPeakPhase": 2,
+                  "maximumDistinctPages": 2
+                }
+              },
+              "firstRequestTimingPairs": [
+                {
+                  "registry": {
+                    "seconds": 0.020742873,
+                    "cpuPressureAvg10Before": 1.72,
+                    "cpuPressureAvg10After": 1.72
+                  },
+                  "descriptor": {
+                    "seconds": 0.020988442,
+                    "cpuPressureAvg10Before": 1.72,
+                    "cpuPressureAvg10After": 1.41
+                  }
+                },
+                {
+                  "descriptor": {
+                    "seconds": 0.034961,
+                    "cpuPressureAvg10Before": 1.41,
+                    "cpuPressureAvg10After": 1.41
+                  },
+                  "registry": {
+                    "seconds": 0.018828179,
+                    "cpuPressureAvg10Before": 1.15,
+                    "cpuPressureAvg10After": 1.15
+                  }
+                },
+                {
+                  "registry": {
+                    "seconds": 0.017027413,
+                    "cpuPressureAvg10Before": 2.21,
+                    "cpuPressureAvg10After": 2.21
+                  },
+                  "descriptor": {
+                    "seconds": 0.019725802,
+                    "cpuPressureAvg10Before": 1.81,
+                    "cpuPressureAvg10After": 1.81
+                  }
+                },
+                {
+                  "descriptor": {
+                    "seconds": 0.027764617,
+                    "cpuPressureAvg10Before": 1.48,
+                    "cpuPressureAvg10After": 1.48
+                  },
+                  "registry": {
+                    "seconds": 0.020197608,
+                    "cpuPressureAvg10Before": 2.12,
+                    "cpuPressureAvg10After": 2.12
+                  }
+                }
+              ],
+              "medianDescriptorOverRegistry": 1.2665609961322488
+            }
+          }
+        },
+        "sparseIndex": {
+          "method": "Two series on 24 journal files. One started after the first evaluation. The other has an expired hourly record before a 22.5-day gap and ten-minute records after it. Relevant descriptors were evicted from the two page caches before measurement. The clock measures the metadata lookup inside one instrumented process. Repeat timings are warm.",
+          "instrumentedAgentSha256": "1ef4fa5259678b9e9aa6cc2fb6901a3e09e5f41d9027c559a50108b596e4b276",
+          "cases": {
+            "birth": {
+              "inRange": {
+                "slices": 1,
+                "healthChecks": 24,
+                "journalOpens": 1,
+                "pageDescriptors": 1,
+                "widestSeconds": 600,
+                "microsecondsInOrder": [
+                  41,
+                  4,
+                  4,
+                  4
+                ]
+              },
+              "predecessor": {
+                "slices": 1,
+                "healthChecks": 24,
+                "journalOpens": 1,
+                "pageDescriptors": 1,
+                "widestSeconds": 600,
+                "microsecondsInOrder": [
+                  5,
+                  4,
+                  4,
+                  4
+                ]
+              }
+            },
+            "gap": {
+              "inRange": {
+                "slices": 1,
+                "healthChecks": 24,
+                "journalOpens": 1,
+                "pageDescriptors": 1,
+                "widestSeconds": 600,
+                "microsecondsInOrder": [
+                  4,
+                  4,
+                  4,
+                  4
+                ]
+              },
+              "predecessor": {
+                "slices": 13,
+                "healthChecks": 24,
+                "journalOpens": 24,
+                "pageDescriptors": 2,
+                "widestSeconds": 600,
+                "microsecondsInOrder": [
+                  244,
+                  35,
+                  34,
+                  35
+                ]
+              }
+            }
+          },
+          "previousGapHealthChecks": 312,
+          "previousInstrumentedAgentSha256": "f8805021522a831a38b5b3265aebec2b82d7520b27d2b99ec1fc53782525542d",
+          "scale": "The first trial walked all tier datafiles once per slice. The qualified trial checks file health once per width survey. The number of journal lookups still depends on files intersecting the slices, including any file that spans multiple slice boundaries. Incidence on production series and latency on tiers with more files are unmeasured.",
+          "stops": "Stop at a predecessor slot, the first retained time or the maximum representable record interval. An expired predecessor ends the lookup without widening the plan. The born-after-start case needs no prior slice.",
+          "damagedJournal": "The long-gap lookup failed on a damaged middle journal. Two controls whose intervals excluded that journal returned the ten-minute width."
+        },
+        "validation": {
+          "ordinaryReleaseSha256": "c87fa99cce89d807335bbebfd793d6518a4bd8dc4b1433f0df78a37e2a978d9c",
+          "contractsEvaluated": 280,
+          "preExistingBroken": 80,
+          "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
+          "newBroken": 0,
+          "ordinaryPromqlContractsPassed": [
+            "alias-match",
+            "average",
+            "count",
+            "counter-level",
+            "host-scope",
+            "identity",
+            "rate",
+            "selector"
+          ],
+          "requireAutomaticAndForward": true,
+          "nativeFixtureSha256": "3099f07f618da43bb7044f0afb2e86ba29e99bdfaeb04194147c9ab3e335bd0e",
+          "storageAndHttpCodecs": [
+            "array",
+            "gorilla"
+          ],
+          "readPromiseFailures": 0,
+          "engineReleasePassed": 1118,
+          "engineReleaseMinPassed": 1118,
+          "ignoredPerProfile": 2,
+          "pinnedComparisonsPerPageSize": 21442,
+          "pageSizes": [
+            1,
+            17,
+            1024
+          ],
+          "bitDifferences": 0,
+          "conformanceBinarySha256": "47ee93a8ed1c9dc0228e8f635f24ac5942ee8ef194c3d1c78152e13c4127a7cb",
+          "embedding": {
+            "structures": 58,
+            "callbacks": 17,
+            "shared_constants": 33
+          },
+          "tierPromiseBytesOnTestBuild": 216
+        }
+      },
       "implicitSelectorLookback": {
         "sourceCommit": "ec75cbd911166aea00ae0545d43ae03268adc132",
         "qualificationReleaseSha256": "a8c7cb3002672370e451342f8295e898184a833a06125c95cb6ecc54bf9c8fd1",
