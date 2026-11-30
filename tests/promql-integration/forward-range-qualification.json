@@ -1783,6 +1783,15 @@
         "minuteRates": [4.000000141483421e-8, 4.000000141483421e-8], "positiveFilterFineSeries": 0,
         "positiveFilterMinuteSeries": 1, "positiveFilterMinuteOutputs": 2
       },
+      "liveMinutePublication": {
+        "protocol": "One continuously connected generated child. Define 60 one-second counter charts followed by a sentinel on the same stream. Submit 2,040 seconds through the shared boundary and advance one input second per probe. Wait for the sentinel's fine timestamp before reading each chart's per-tier bounds. The minute ending at the boundary contains sixty 11-unit increments. Surrounding minutes contain 7-unit increments. On each first publication, a forced minute read returned its expected sum of 660 at the boundary.",
+        "boundaryUnixSeconds": 1700002800, "charts": 60, "firstAndLastNeededMinutesWithinHistoryOncePublished": true,
+        "secondsAfterBoundary": [0, 1, 2, 15, 30, 60, 61], "chartsWithLastMinuteStored": [0, 0, 2, 26, 46, 59, 60],
+        "publicationDelaySeconds": {"min": 2, "median": 16.5, "mean": 20.4, "max": 61, "sum": 1224},
+        "collectorCheck": "The observed distribution matches all 60 chart flush divisors at this boundary. The collector saves the completed minute after the next interval begins and flushes it on a later input. See src/database/rrddim-collection.c and src/database/rrdset-index-id.c.",
+        "uniformRefreshAtThisBoundary": {"fiveMinuteStepFraction": 0.068, "thirtyMinuteStepFraction": 0.011333333333333334},
+        "limits": "Fractions divide the sum of observed delays by 60 charts times the step. They model one request at each possible integer refresh second after this boundary. No production arrival distribution was measured. Paused collection can leave the last required minute unavailable."
+      },
       "wrappedCounterRates": {
         "protocol": "The same ordinary Agent and sealed series-at-a-time master as the direct cases. Each covered window had 20 generated counters. Fresh fine and minute restores used the ordinary retention policy, a 300-second deadline and stats=all. The existing generic evaluator served every query. Only the requested input tier reported points. No complete fleet panel was timed on fleet data, and selection with both tiers retained remains untested.",
         "frozenWorkload": {
@@ -1790,7 +1799,7 @@
           "syntax": "With an eligible step and window, the one-selector rate rule accepts 27 of the 32 rate templates. Requiring all selectors to be unmodified direct inputs to rate on the same grid accepts 31. One template uses an offset. The one average takes subqueries. These are syntactic upper limits before storage eligibility.",
           "frontendTree": "7b7e4cccba8ee722ad334bdecf23c814936cbe24",
           "oneRateWithOptionalSumAndLiteralScaling": 24, "ofThoseRangeTargets": 22,
-          "historicalRequests": 360, "shapeAndGridCandidates": 6,
+          "historicalRequests": 360, "historicalRangeRequests": 208, "rangeStartsAndEndsAlignedToStep": 208, "shapeAndGridCandidates": 6,
           "cohorts": ["focus-24h", "focus-7d"],
           "targetIDsInEach": ["nd-pql-database-instances/1/A", "nd-pql-fleet-bandwidth/1/A", "nd-pql-service-instances/7/A"],
           "retimedCoverage": "All three shapes have one selector. Generalizing to every compatible rate site adds no request on the actual frozen grids. The service target timed out in both long cohorts of the later historical capture."
@@ -1800,12 +1809,14 @@
         "day": {
           "stepSeconds": 300, "windowSeconds": 301, "checkedOutputsPerShapePerResolution": [289, 5780, 5780],
           "fineMinuteValueDifferencesPerShape": [283, 5356, 5356], "identityOrPresenceDifferences": 0,
-          "storagePointsPerShapeFineMinute": [18509363, 534980], "pageEncountersPerShapeFineMinute": [22455, 20184]
+          "storagePointsPerShapeFineMinute": [18509363, 534980], "pageEncountersPerShapeFineMinute": [22455, 20184],
+          "distinctRequiredFinePositions": 1734020
         },
         "week": {
           "stepSeconds": 1800, "windowSeconds": 1801, "checkedOutputsPerShapePerResolution": [337, 6740, 6740],
           "fineMinuteValueDifferencesPerShape": [335, 6535, 6535], "identityOrPresenceDifferences": 0,
-          "storagePointsPerShapeFineMinute": [57058742, 1376603], "pageEncountersPerShapeFineMinute": [55863, 36891]
+          "storagePointsPerShapeFineMinute": [57058742, 1376603], "pageEncountersPerShapeFineMinute": [55863, 36891],
+          "distinctRequiredFinePositions": 12132020
         },
         "serviceWeek": {
           "timing": "Four alternating fine/minute pairs, service query first after readiness on every restore. Host load and operating-system cache were uncontrolled. Other queries sharing the first two launches are used for correctness and work only.",
@@ -1862,6 +1873,17 @@
         "identicalCorrespondingMinutePayloads": 29,
         "payloadFieldsInOrder": ["sum", "minimum", "maximum", "count", "anomalies", "flags"],
         "restart": {"fiveMinuteFineCounts": [280, 270], "fiveMinuteStoredCounts": [260, 260], "affectedMinuteOnBothSeries": [189, 1, 17, 20, 0, 16777218]},
+        "ordinaryRangeRateControl": {
+          "sealedCacheSHA256": "d933d697f9c362ef44f2f1315e30531ab76a932cd09602f8da05daeaed52bbce",
+          "procedure": "Use the Release binary and the same two generated restart histories. Restore all tiers or only the higher tiers. Request both counters together with rate over 301 seconds on a 300-second step. All points came from the intended tier and both resolutions returned the same counter-name advisory.",
+          "windows": ["contains restart", "undisturbed", "contains repeated timestamp"],
+          "fineIncreasesBySeries": [[2536, 2673, 2709], [2454, 2673, 2702]],
+          "minuteIncreasesBySeries": [[2740, 2673, 2709], [2740, 2673, 2709]],
+          "fineRatesBySeries": [[8.453333333333333, 8.91, 9.030000000000001], [8.18, 8.91, 9.006666666666668]],
+          "minuteRatesBySeries": [[9.133333333333335, 8.91, 9.030000000000001], [9.133333333333335, 8.91, 9.030000000000001]],
+          "endBetweenSteps": "Adding 43 seconds to the HTTP end with the aligned start and step unchanged preserved both complete rows, all three timestamps and values, and the diagnostic on each resolution.",
+          "oracle": "Sum accepted numeric increments at fine resolution. At minute resolution use the increments retained in each rollup, divide their sum by their count, and multiply by 60. The partial minute contributes 189 / 20 times 60 = 567. Both endpoint times are present in every window so use the ordinary extrapolation factor (301 / 300) / 301. All twelve results matched bit for bit."
+        },
         "undisturbedControl": {"fiveMinuteFineCounts": [300, 300], "fiveMinuteStoredCounts": [300, 300]},
         "repeatedTimestamp": {
           "fiveMinuteFineCounts": [300, 299],
