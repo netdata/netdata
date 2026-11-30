@@ -88,6 +88,21 @@ For a partially collected, numeric counter minute, Netdata advances the reconstr
 
 The sealed Release store contained 172 distinct fine pages and 84 minute pages for the day-count query. Only 144 of the 578 five-minute windows contained all 300 samples. On this page layout, reading just those windows from the minute tier would still touch all 172 fine pages for the other windows and add 83 minute pages. Accounting for the deliberately empty slots as well would make more windows eligible if the writer could attest to their contents. These figures come from the stored page ranges. Automatic coverage and avoided reads must be measured through ordinary PromQL. [Qualification results](forward-range-qualification.json)
 
+### Automatic tier selection on the same stored data
+
+The qualification build ran ordinary range requests on the intact 20-series generated store. Its automatic minute results matched the forced-minute responses, including labels, times, values and annotations. All four cases also ran against forced base data on the same executable. Dense minute counter rates matched the generated minute arithmetic bit for bit. Minute averages differed from the independently calculated means by at most one binary64 unit in the last place.
+
+| Query | Stored points, forced base → automatic | Page encounters, forced base → automatic | Median paired speedup | Combined peak bytes, forced base → automatic |
+|---|---:|---:|---:|---:|
+| One-day rate | 1,734,040 → 28,940 | 1,718 → 806 | 4.65× | 762,036 → 323,511 |
+| One-day average | 1,734,020 → 28,920 | 1,711 → 463 | 4.27× | 761,619 → 337,933 |
+| Seven-day rate | 12,132,040 → 202,240 | 11,892 → 5,518 | 6.03× | 762,155 → 336,212 |
+| Seven-day average | 12,132,020 → 202,220 | 11,867 → 3,079 | 5.43× | 761,938 → 337,936 |
+
+Each speedup is the median of four fine/automatic timing ratios. Each request was the first measured PromQL request on its own restore with both tiers present. Memory runs used separate first-request restores and measured the simultaneous peak of query-owned and distinct query-pinned page bytes. These observations describe this generated series-at-a-time layout at one request in flight. A Parent's page density and locality determine how much of the point reduction becomes an I/O or time saving. [Timing pairs and work counters](forward-range-qualification.json)
+
+The role census found 102 of 136 dashboard expressions syntactically eligible at a day-scale grid. Applying their actual range/instant flags leaves 88 range expressions. On the frozen long-range workload, 12 of 24 requests pass the syntax and resolution checks. The other 336 frozen requests use instant evaluation or a step too short for minute data. The planner also checks each matched series' source type, cadence and retention. A syntax count measures potential coverage.
+
 ### What changes at minute resolution?
 
 The same Release Agent served ordinary PromQL against two private copies of each generated history. One copy held all tiers. The other held the same catalogue and higher-tier files, with an empty fine tier. Every request reported positive storage work only on its intended tier. This exercises the existing retention fallback. Selecting a minute tier while fine data exists would require a planner policy.

@@ -1642,6 +1642,527 @@
     }
   },
   "higherTierAudit": {
+    "requestedResolution": {
+      "sourceCommit": "9082fd4300441a0ca2466886528b8d1cd9e11637",
+      "qualificationReleaseSha256": "6d456066c92ad818afeb5e2d6b65cbc6b51df7119310188c2b47f9080ec34c6d",
+      "sealedCacheSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+      "scope": "Ordinary range HTTP requests in the private automatic trial, with all three tiers and the same catalogue present. Forced base and forced minute run on the same binary. The default Release build retains its existing selection policy.",
+      "method": "Four fixed alternating pairs per case (automatic/fine, fine/automatic, repeated), one query per restored Agent on six CPUs. Private Release build, observer disabled for timing. Combined peaks come from additional first-request restores with the observer enabled. Storage layout and store are identical on both sides. OS cache and system load were not controlled.",
+      "joinedDiagnosticRequests": 28,
+      "correctness": "All ordinary closed-history rows, labels, timestamps, values and annotations equal the corresponding forced tier. Dense rate values also equal generated rounded minute arithmetic bitwise. Dense averages are within one binary64 ulp of the independent arithmetic.",
+      "workAndPerformance": {
+        "rate-86400": {
+          "series": 20,
+          "values": 5780,
+          "automatic": [
+            {
+              "tier": 1,
+              "points": 28940,
+              "pageEncounters": 806
+            }
+          ],
+          "forcedBase": [
+            {
+              "tier": 0,
+              "points": 1734040,
+              "pageEncounters": 1718
+            }
+          ],
+          "automaticMaximumGeneratorUlp": 0,
+          "medianPairedFineOverAutomatic": 4.647614462247499,
+          "firstRequestPeaks": {
+            "auto": {
+              "ownedPeak": 296346,
+              "combinedPeak": 323511,
+              "maximumDistinctPages": 2,
+              "ownedPeakPhase": 2,
+              "combinedPeakPhase": 2
+            },
+            "fine": {
+              "ownedPeak": 762036,
+              "combinedPeak": 762036,
+              "maximumDistinctPages": 2,
+              "ownedPeakPhase": 2,
+              "combinedPeakPhase": 2
+            }
+          },
+          "timingPairs": [
+            {
+              "auto": {
+                "seconds": 0.17406115,
+                "cpuPressureAvg10Before": 1.38,
+                "cpuPressureAvg10After": 1.13
+              },
+              "fine": {
+                "seconds": 0.79395306,
+                "cpuPressureAvg10Before": 1.13,
+                "cpuPressureAvg10After": 0.93
+              },
+              "fineOverAutomatic": 4.561345596073564
+            },
+            {
+              "fine": {
+                "seconds": 1.023654141,
+                "cpuPressureAvg10Before": 1.84,
+                "cpuPressureAvg10After": 1.84
+              },
+              "auto": {
+                "seconds": 0.207381531,
+                "cpuPressureAvg10Before": 1.51,
+                "cpuPressureAvg10After": 1.51
+              },
+              "fineOverAutomatic": 4.936091155581256
+            },
+            {
+              "auto": {
+                "seconds": 0.159785427,
+                "cpuPressureAvg10Before": 1.23,
+                "cpuPressureAvg10After": 1.23
+              },
+              "fine": {
+                "seconds": 0.756405569,
+                "cpuPressureAvg10Before": 1.92,
+                "cpuPressureAvg10After": 1.92
+              },
+              "fineOverAutomatic": 4.733883328421434
+            },
+            {
+              "fine": {
+                "seconds": 0.920202591,
+                "cpuPressureAvg10Before": 1.57,
+                "cpuPressureAvg10After": 1.57
+              },
+              "auto": {
+                "seconds": 0.22318117,
+                "cpuPressureAvg10Before": 1.28,
+                "cpuPressureAvg10After": 1.28
+              },
+              "fineOverAutomatic": 4.123119307063405
+            }
+          ]
+        },
+        "average-86400": {
+          "series": 20,
+          "values": 5780,
+          "automatic": [
+            {
+              "tier": 1,
+              "points": 28920,
+              "pageEncounters": 463
+            }
+          ],
+          "forcedBase": [
+            {
+              "tier": 0,
+              "points": 1734020,
+              "pageEncounters": 1711
+            }
+          ],
+          "automaticMaximumGeneratorUlp": 1.0,
+          "medianPairedFineOverAutomatic": 4.267618124336707,
+          "firstRequestPeaks": {
+            "auto": {
+              "ownedPeak": 320556,
+              "combinedPeak": 337933,
+              "maximumDistinctPages": 2,
+              "ownedPeakPhase": 2,
+              "combinedPeakPhase": 2
+            },
+            "fine": {
+              "ownedPeak": 761619,
+              "combinedPeak": 761619,
+              "maximumDistinctPages": 2,
+              "ownedPeakPhase": 2,
+              "combinedPeakPhase": 2
+            }
+          },
+          "timingPairs": [
+            {
+              "auto": {
+                "seconds": 0.145969122,
+                "cpuPressureAvg10Before": 1.07,
+                "cpuPressureAvg10After": 1.6
+              },
+              "fine": {
+                "seconds": 0.892428612,
+                "cpuPressureAvg10Before": 1.6,
+                "cpuPressureAvg10After": 1.31
+              },
+              "fineOverAutomatic": 6.113817770308984
+            },
+            {
+              "fine": {
+                "seconds": 0.543822936,
+                "cpuPressureAvg10Before": 1.61,
+                "cpuPressureAvg10After": 1.61
+              },
+              "auto": {
+                "seconds": 0.176465029,
+                "cpuPressureAvg10Before": 1.68,
+                "cpuPressureAvg10After": 1.68
+              },
+              "fineOverAutomatic": 3.0817603866429533
+            },
+            {
+              "auto": {
+                "seconds": 0.123593952,
+                "cpuPressureAvg10Before": 1.38,
+                "cpuPressureAvg10After": 1.38
+              },
+              "fine": {
+                "seconds": 0.551340561,
+                "cpuPressureAvg10Before": 1.31,
+                "cpuPressureAvg10After": 1.31
+              },
+              "fineOverAutomatic": 4.460902431536455
+            },
+            {
+              "fine": {
+                "seconds": 0.805493184,
+                "cpuPressureAvg10Before": 1.43,
+                "cpuPressureAvg10After": 1.43
+              },
+              "auto": {
+                "seconds": 0.197699359,
+                "cpuPressureAvg10Before": 1.17,
+                "cpuPressureAvg10After": 1.17
+              },
+              "fineOverAutomatic": 4.074333817136959
+            }
+          ]
+        },
+        "rate-604800": {
+          "series": 20,
+          "values": 6740,
+          "automatic": [
+            {
+              "tier": 1,
+              "points": 202240,
+              "pageEncounters": 5518
+            }
+          ],
+          "forcedBase": [
+            {
+              "tier": 0,
+              "points": 12132040,
+              "pageEncounters": 11892
+            }
+          ],
+          "automaticMaximumGeneratorUlp": 0,
+          "medianPairedFineOverAutomatic": 6.0286138807654375,
+          "firstRequestPeaks": {
+            "auto": {
+              "ownedPeak": 320637,
+              "combinedPeak": 336212,
+              "maximumDistinctPages": 2,
+              "ownedPeakPhase": 2,
+              "combinedPeakPhase": 2
+            },
+            "fine": {
+              "ownedPeak": 762155,
+              "combinedPeak": 762155,
+              "maximumDistinctPages": 2,
+              "ownedPeakPhase": 2,
+              "combinedPeakPhase": 2
+            }
+          },
+          "timingPairs": [
+            {
+              "auto": {
+                "seconds": 0.915679799,
+                "cpuPressureAvg10Before": 1.25,
+                "cpuPressureAvg10After": 1.93
+              },
+              "fine": {
+                "seconds": 5.842522302,
+                "cpuPressureAvg10Before": 1.93,
+                "cpuPressureAvg10After": 1.78
+              },
+              "fineOverAutomatic": 6.380529862491812
+            },
+            {
+              "fine": {
+                "seconds": 5.150820107,
+                "cpuPressureAvg10Before": 1.46,
+                "cpuPressureAvg10After": 1.24
+              },
+              "auto": {
+                "seconds": 0.854759498,
+                "cpuPressureAvg10Before": 1.02,
+                "cpuPressureAvg10After": 1.02
+              },
+              "fineOverAutomatic": 6.026046062140395
+            },
+            {
+              "auto": {
+                "seconds": 0.95856392,
+                "cpuPressureAvg10Before": 1.92,
+                "cpuPressureAvg10After": 1.57
+              },
+              "fine": {
+                "seconds": 5.781273172,
+                "cpuPressureAvg10Before": 1.57,
+                "cpuPressureAvg10After": 1.45
+              },
+              "fineOverAutomatic": 6.03118169939048
+            },
+            {
+              "fine": {
+                "seconds": 5.522459999,
+                "cpuPressureAvg10Before": 1.19,
+                "cpuPressureAvg10After": 1.14
+              },
+              "auto": {
+                "seconds": 1.187596246,
+                "cpuPressureAvg10Before": 1.65,
+                "cpuPressureAvg10After": 1.35
+              },
+              "fineOverAutomatic": 4.650115742282331
+            }
+          ]
+        },
+        "average-604800": {
+          "series": 20,
+          "values": 6740,
+          "automatic": [
+            {
+              "tier": 1,
+              "points": 202220,
+              "pageEncounters": 3079
+            }
+          ],
+          "forcedBase": [
+            {
+              "tier": 0,
+              "points": 12132020,
+              "pageEncounters": 11867
+            }
+          ],
+          "automaticMaximumGeneratorUlp": 1.0,
+          "medianPairedFineOverAutomatic": 5.429242216964937,
+          "firstRequestPeaks": {
+            "auto": {
+              "ownedPeak": 320847,
+              "combinedPeak": 337936,
+              "maximumDistinctPages": 2,
+              "ownedPeakPhase": 2,
+              "combinedPeakPhase": 2
+            },
+            "fine": {
+              "ownedPeak": 761938,
+              "combinedPeak": 761938,
+              "maximumDistinctPages": 2,
+              "ownedPeakPhase": 2,
+              "combinedPeakPhase": 2
+            }
+          },
+          "timingPairs": [
+            {
+              "auto": {
+                "seconds": 0.778653517,
+                "cpuPressureAvg10Before": 1.53,
+                "cpuPressureAvg10After": 1.8
+              },
+              "fine": {
+                "seconds": 4.835280623,
+                "cpuPressureAvg10Before": 1.47,
+                "cpuPressureAvg10After": 1.64
+              },
+              "fineOverAutomatic": 6.209797448330282
+            },
+            {
+              "fine": {
+                "seconds": 4.489394212,
+                "cpuPressureAvg10Before": 1.34,
+                "cpuPressureAvg10After": 1.35
+              },
+              "auto": {
+                "seconds": 0.824765917,
+                "cpuPressureAvg10Before": 1.1,
+                "cpuPressureAvg10After": 1.1
+              },
+              "fineOverAutomatic": 5.443234400773619
+            },
+            {
+              "auto": {
+                "seconds": 1.124763526,
+                "cpuPressureAvg10Before": 1.81,
+                "cpuPressureAvg10After": 1.48
+              },
+              "fine": {
+                "seconds": 4.941641884,
+                "cpuPressureAvg10Before": 1.21,
+                "cpuPressureAvg10After": 1.4
+              },
+              "fineOverAutomatic": 4.393494072104184
+            },
+            {
+              "fine": {
+                "seconds": 5.562772502,
+                "cpuPressureAvg10Before": 1.15,
+                "cpuPressureAvg10After": 1.6
+              },
+              "auto": {
+                "seconds": 1.027242042,
+                "cpuPressureAvg10Before": 2.4,
+                "cpuPressureAvg10After": 2.4
+              },
+              "fineOverAutomatic": 5.415250033156256
+            }
+          ]
+        }
+      },
+      "controlWork": {
+        "wrapper": {
+          "series": 20,
+          "selectorSites": 1,
+          "values": 980,
+          "automatic": [
+            {
+              "tier": 1,
+              "points": 198839,
+              "pageEncounters": 5373
+            }
+          ],
+          "forcedBase": [
+            {
+              "tier": 0,
+              "points": 8270624,
+              "pageEncounters": 8124
+            }
+          ]
+        },
+        "unsupported": {
+          "series": 1,
+          "selectorSites": 1,
+          "values": 13,
+          "automatic": [
+            {
+              "tier": 0,
+              "points": 12046,
+              "pageEncounters": 16
+            }
+          ],
+          "forcedBase": [
+            {
+              "tier": 0,
+              "points": 12046,
+              "pageEncounters": 16
+            }
+          ]
+        },
+        "gauge-rate": {
+          "series": 1,
+          "selectorSites": 1,
+          "values": 13,
+          "automatic": [
+            {
+              "tier": 0,
+              "points": 3901,
+              "pageEncounters": 4
+            }
+          ],
+          "forcedBase": [
+            {
+              "tier": 0,
+              "points": 3901,
+              "pageEncounters": 4
+            }
+          ]
+        },
+        "mixed-window": {
+          "series": 1,
+          "selectorSites": 2,
+          "values": 13,
+          "automatic": [
+            {
+              "tier": 1,
+              "points": 7184,
+              "pageEncounters": 166
+            }
+          ],
+          "forcedBase": [
+            {
+              "tier": 0,
+              "points": 235610,
+              "pageEncounters": 303
+            }
+          ]
+        },
+        "pending-rate": {
+          "series": 1,
+          "selectorSites": 1,
+          "values": 13,
+          "automatic": [
+            {
+              "tier": 1,
+              "points": 65,
+              "pageEncounters": 3
+            }
+          ],
+          "forcedBase": [
+            {
+              "tier": 0,
+              "points": 3901,
+              "pageEncounters": 5
+            }
+          ]
+        },
+        "instant-tail": {
+          "series": 1,
+          "selectorSites": 1,
+          "values": 13,
+          "automatic": [
+            {
+              "tier": 0,
+              "points": 60,
+              "pageEncounters": 1
+            },
+            {
+              "tier": 1,
+              "points": 64,
+              "pageEncounters": 1
+            }
+          ],
+          "forcedBase": [
+            {
+              "tier": 0,
+              "points": 3900,
+              "pageEncounters": 5
+            }
+          ]
+        }
+      },
+      "liveEdge": "The stored minute stream ends one minute before the fine stream on the 20-series master. The plain gauge agrees with forced minute through its last published record and with forced fine afterward. A gauge shared by an instant selector and avg_over_time, and a counter rate, agree with forced minute through the final evaluation.",
+      "horizon": {
+        "historyDays": 180,
+        "evaluations": 200,
+        "sourceCadenceSeconds": 60,
+        "hourCadenceSeconds": 3600,
+        "plainGauge": {
+          "forcedHourFiveMinuteLookback": 17,
+          "forcedHourOneHourLookback": 199,
+          "forcedMinuteFiveMinuteLookback": 199
+        },
+        "sixHourRate": {
+          "minutePoints": 259558,
+          "hourPoints": 4326,
+          "valuesOnEither": 200,
+          "partialWindowMinuteValue": 3.43732591,
+          "partialWindowHourValue": 4
+        },
+        "fiveMinuteRate": {
+          "minuteValues": 200,
+          "hourValues": 0
+        },
+        "hourlyPageBoundaryGauge": {
+          "evaluations": 8641,
+          "present": 8637
+        },
+        "controls": "Automatic long-grid queries chose hourly records for an explicit one-hour selector lookback, a six-hour counter rate and a grouped six-hour increase. A five-minute rate chose the minute source. Two children with different collection cadences independently chose tier indices 0 and 1 for the same minute resolution. The end-of-range timestamp control checks the collection time of the finest fresh sample."
+      },
+      "limits": "First-request timings and peaks are for this generated layout at one in-flight request. The shipping default, dynamic implicit per-span lookback, in-range cadence changes and Gate A system qualification are separate. The seven-day fine-tier average speed gate remains open."
+    },
     "existingMinuteTierPolicy": {
       "source": "a9e46487fd86ac9d857b672898190b3390ede925",
       "ordinaryAgentSHA256": "cf1ffb6dde2d94c29f8996a5542668a87e408b5afb4b590199a10df90dc7921d",
