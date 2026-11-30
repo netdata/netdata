@@ -1116,8 +1116,8 @@ create_netdata_conf() {
     return 0
   fi
 
-  # every line of the stub is a comment, so even a partial copy configures nothing
-  if [ -r "${stub}" ] && cp "${stub}" "${path}" && chmod 0644 "${path}"; then
+  # write through a symlinked config; every line of the stub is a comment, so even a partial copy configures nothing
+  if [ -r "${stub}" ] && cat "${stub}" > "${path}" && chmod 0644 "${path}"; then
     return 0
   fi
 

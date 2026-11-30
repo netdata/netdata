@@ -86,6 +86,15 @@ class NetdataConfStubTests(unittest.TestCase):
         self.assertEqual(managed.read_bytes(), STUB.read_bytes())
         self.assert_no_network()
 
+    def test_dangling_symlink_config_is_written_through(self):
+        managed = self.root / 'managed.conf'
+        self.conf.symlink_to(managed)
+        result = self.create()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.conf.is_symlink())
+        self.assertEqual(managed.read_bytes(), STUB.read_bytes())
+        self.assert_no_network()
+
     def test_stub_configures_nothing(self):
         # A partial copy must stay harmless: every line is blank or a comment.
         for line in STUB.read_text().splitlines():
