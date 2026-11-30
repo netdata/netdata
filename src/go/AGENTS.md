@@ -190,8 +190,9 @@ when diagnosing cold compilation.
 
 The Linux tests never compile Windows-only files. The `Go Windows tests (src/go)` job runs `go test -count=1` on
 `windows-latest` (no race detector, timing artifacts or Go caches) for the packages whose Windows build has files the
-Linux build lacks: `_windows.go` files, `//go:build windows` or `!unix` files, and their tests. A Windows behavior
-difference in a package without such files is not covered. To list the selection, run from the repository root
+Linux build lacks: `_windows.go` files, `//go:build windows` or `!unix` files, and their tests. Code that CMake
+builds only on Linux is excluded (the script's `LINUX_ONLY` list). A Windows behavior difference in a package without
+such files is not covered. To list the selection, run from the repository root
 `python3 .github/scripts/go-windows-test-packages.py src/go`.
 
 ## Go Review And Reachability

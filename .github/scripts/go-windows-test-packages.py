@@ -12,11 +12,19 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
+
+# Module-relative directories of Go code that CMake builds only on Linux. Their `!linux` fallbacks keep the
+# cross-builds compiling but never ship on Windows. Match each entry to packaging/cmake/Modules/NetdataOptions.cmake.
+LINUX_ONLY = [
+    'cmd/demplugin',  # ENABLE_PLUGIN_DEM requires OS_LINUX.
+    'plugin/dem',
+]
 
 
-def package_files(module_dir, goos, tolerate_errors):
-    """Map each package import path to its Go source and test files for goos/amd64, as the CMake build sees it."""
-    args = ['go', 'list', '-json=ImportPath,GoFiles,TestGoFiles,XTestGoFiles']
+def list_packages(module_dir, goos, tolerate_errors):
+    """Return the go list records of the module's packages for goos/amd64, as the CMake build sees them."""
+    args = ['go', 'list', '-json=ImportPath,Dir,GoFiles,TestGoFiles,XTestGoFiles']
     if tolerate_errors:
         # A package can have no Go files for this platform; -e reports it instead of failing the listing.
         args.append('-e')
@@ -26,25 +34,37 @@ def package_files(module_dir, goos, tolerate_errors):
 
     # go list -json prints one JSON object per package, back to back.
     decoder = json.JSONDecoder()
-    files = {}
+    packages = []
     index = 0
     while index < len(output):
         package, index = decoder.raw_decode(output, index)
-        files[package['ImportPath']] = {
-            name
-            for key in ('GoFiles', 'TestGoFiles', 'XTestGoFiles')
-            for name in package.get(key) or []
-        }
+        packages.append(package)
         while index < len(output) and output[index].isspace():
             index += 1
-    return files
+    return packages
+
+
+def go_files(package):
+    return {name for key in ('GoFiles', 'TestGoFiles', 'XTestGoFiles') for name in package.get(key) or []}
+
+
+def linux_only(directory):
+    return any(directory == entry or directory.startswith(f'{entry}/') for entry in LINUX_ONLY)
 
 
 def windows_packages(module_dir):
+    root = Path(module_dir).resolve()
     # Windows is listed strictly: a load error there must fail the selection, not shrink it.
-    windows = package_files(module_dir, 'windows', tolerate_errors=False)
-    linux = package_files(module_dir, 'linux', tolerate_errors=True)
-    return sorted(path for path, names in windows.items() if names - linux.get(path, set()))
+    windows = list_packages(module_dir, 'windows', tolerate_errors=False)
+    linux = {package['ImportPath']: go_files(package)
+             for package in list_packages(module_dir, 'linux', tolerate_errors=True)}
+
+    selected = []
+    for package in windows:
+        directory = Path(package['Dir']).resolve().relative_to(root).as_posix()
+        if go_files(package) - linux.get(package['ImportPath'], set()) and not linux_only(directory):
+            selected.append(package['ImportPath'])
+    return sorted(selected)
 
 
 def main():

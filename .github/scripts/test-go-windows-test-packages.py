@@ -17,6 +17,9 @@ SHARED = {
     'shared': {'shared.go': ('', 'shared', []), 'shared_test.go': ('', 'shared', [])},
     # The Windows build only drops a file: nothing in it is Windows-specific.
     'linuxonly': {'common.go': ('', 'linuxonly', []), 'common_linux.go': ('', 'linuxonly', [])},
+    # CMake builds these only on Linux (LINUX_ONLY): their `!linux` fallbacks never ship on Windows.
+    'cmd/demplugin': {'main_linux.go': ('', 'main', []), 'main_other.go': ('!linux', 'main', [])},
+    'plugin/dem/runner': {'root_linux.go': ('', 'runner', []), 'root_other.go': ('!linux', 'runner', [])},
 }
 WINDOWS_SPECIFIC = {
     'suffix': {'common.go': ('', 'suffix', []), 'common_windows.go': ('', 'suffix', [])},
@@ -25,13 +28,15 @@ WINDOWS_SPECIFIC = {
     'testonly': {'common.go': ('', 'testonly', []), 'common_windows_test.go': ('', 'testonly', [])},
     'xtest': {'common.go': ('', 'xtest', []), 'external_windows_test.go': ('', 'xtest_test', [])},
     'windowsonly': {'only_windows.go': ('', 'windowsonly', [])},
+    # Shares a name prefix with a Linux-only directory but is not inside it.
+    'plugin/demo': {'common.go': ('', 'demo', []), 'common_windows.go': ('', 'demo', [])},
 }
 
 
 def write_module(root, packages):
     (root / 'go.mod').write_text(f'module {MODULE}\n\ngo 1.22\n', encoding='utf-8')
     for directory, files in packages.items():
-        (root / directory).mkdir()
+        (root / directory).mkdir(parents=True)
         for name, (constraint, package, imports) in files.items():
             lines = [f'//go:build {constraint}', ''] if constraint else []
             lines.append(f'package {package}')
