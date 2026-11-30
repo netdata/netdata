@@ -1644,6 +1644,7 @@
   "higherTierAudit": {
     "requestedResolution": {
       "designatedGridCoverage": {
+        "sourceCommit": "076a7db2cb3167a4ef526f20fc06aa8bf06e7640",
         "scope": "One selector site and 20 physical series per case. All 12 cases enter the denominator. Counted on sealed series-at-a-time storage with a fine source retained throughout, using the private automatic trial. Page encounters are measured reader work. Ordered automatic results must equal the complete forced stream, including labels, timestamps and annotations. Every value is also checked against the generated source at the chosen resolution. Requests ran in sequence and supply work counts only.",
         "qualificationReleaseSha256": "e37ac6546138aaa43cbd41ca66bcc65ed8088bf62038980ace35b61142aefe93",
         "sealedCacheSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
@@ -3875,6 +3876,441 @@
     }
   },
   "layoutQualification": {
+    "boundedGroupStudy": {
+      "sourceCommit": "076a7db2cb3167a4ef526f20fc06aa8bf06e7640",
+      "sealedInterleavedCacheSha256": "f5fd69e6117cf6d823ace1d91b1b09ae57a094f5429772ae72c0ac401578adf6",
+      "ordinaryReleaseSha256": "c87fa99cce89d807335bbebfd793d6518a4bd8dc4b1433f0df78a37e2a978d9c",
+      "clockedReleaseSha256": "ca5569daf060f209389c9324c91500818f06c2089572aac6dfa69aa33325e3e8",
+      "criticalPath": [
+        {
+          "variant": "ordinaryFine",
+          "launch": 1,
+          "httpSeconds": 11.363472363,
+          "inputPoints": 12132020,
+          "pageEncounters": 11868,
+          "delivered": 12132020,
+          "maximumOracleUlps": 0,
+          "cpuPressure": [
+            1.06,
+            1.07
+          ]
+        },
+        {
+          "variant": "timedFine",
+          "launch": 1,
+          "httpSeconds": 12.322057245,
+          "inputPoints": 12132020,
+          "pageEncounters": 11868,
+          "delivered": 12132020,
+          "maximumOracleUlps": 0,
+          "cpuPressure": [
+            2.5,
+            2.61
+          ],
+          "executeSeconds": 12.318140752,
+          "submittedMisses": 11856,
+          "submitToDrainSeconds": 10.346029969,
+          "fileReadCalls": 10728,
+          "readSeconds": 3.92118605,
+          "checksumSeconds": 1.151817163,
+          "expandSeconds": 0.46211201,
+          "compressedBytes": 3460868943,
+          "readerPoolBytes": 328,
+          "descriptorPoolBytes": 256
+        },
+        {
+          "variant": "timedFine",
+          "launch": 2,
+          "httpSeconds": 11.179846951,
+          "inputPoints": 12132020,
+          "pageEncounters": 11868,
+          "delivered": 12132020,
+          "maximumOracleUlps": 0,
+          "cpuPressure": [
+            1.75,
+            1.26
+          ],
+          "executeSeconds": 11.17780613,
+          "submittedMisses": 11856,
+          "submitToDrainSeconds": 9.092331584,
+          "fileReadCalls": 10728,
+          "readSeconds": 4.072585035,
+          "checksumSeconds": 1.18796738,
+          "expandSeconds": 0.438870999,
+          "compressedBytes": 3460868943,
+          "readerPoolBytes": 328,
+          "descriptorPoolBytes": 256
+        },
+        {
+          "variant": "timedFine",
+          "launch": 3,
+          "httpSeconds": 11.132680677,
+          "inputPoints": 12132020,
+          "pageEncounters": 11868,
+          "delivered": 12132020,
+          "maximumOracleUlps": 0,
+          "cpuPressure": [
+            1.39,
+            1.05
+          ],
+          "executeSeconds": 11.130596366,
+          "submittedMisses": 11856,
+          "submitToDrainSeconds": 9.225075408,
+          "fileReadCalls": 10728,
+          "readSeconds": 4.090442715,
+          "checksumSeconds": 1.175997028,
+          "expandSeconds": 0.43692673,
+          "compressedBytes": 3460868943,
+          "readerPoolBytes": 328,
+          "descriptorPoolBytes": 256
+        }
+      ],
+      "method": "One oracle-checked cold interleaved week per fresh Btrfs restore with the stock extent cache and six allowed CPUs. The ordinary control and three diagnostic runs use strict fine. A monotonic timer on the sole query stream brackets submission of each demand miss and the final drain of its worker. Nested worker timers cover the datafile read call, CRC and decompression call. Additional wait includes routing, memory handling and scheduling. All runs used the same series, labels, ordered points and annotations. The diagnostics do not change the cache, checksums, or the sequence of reads.",
+      "blockedFractionOfHttp": [
+        0.8396349540737749,
+        0.8132787169494052,
+        0.8286481644137075
+      ],
+      "extrapolation": {
+        "scope": "Conditional ceiling on the current forward request under uniformly priced loads. Scale all submission-to-drain time by passes/11868, keep all other HTTP time and assume zero scheduling cost. The actual benefit depends on cost distribution, cache traffic and the new state. These are model ratios, not paired candidate results.",
+        "cases": [
+          {
+            "assumedPasses": 2825,
+            "minimumScalableFractionFor2xFrom1_374": 0.41078005086807473,
+            "idealCurrentForwardSpeedupsByDiagnostic": [
+              2.776022744715267,
+              2.6294330191538373,
+              2.7129742822249256
+            ]
+          },
+          {
+            "assumedPasses": 657,
+            "minimumScalableFractionFor2xFrom1_374": 0.3313427883328873,
+            "idealCurrentForwardSpeedupsByDiagnostic": [
+              4.834506291335313,
+              4.315114934122821,
+              4.603523249853248
+            ]
+          }
+        ],
+        "groupScenarios": [
+          {
+            "group": 2,
+            "medianSecondsIfOtherWaitScales": 7.305879541065472,
+            "medianSecondsIfOtherWaitIsFixed": 8.779688336232477
+          },
+          {
+            "group": 4,
+            "medianSecondsIfOtherWaitScales": 4.8281861333928155,
+            "medianSecondsIfOtherWaitIsFixed": 7.202306087704557
+          },
+          {
+            "group": 8,
+            "medianSecondsIfOtherWaitScales": 3.777448643295491,
+            "medianSecondsIfOtherWaitIsFixed": 6.528463002118872
+          },
+          {
+            "group": 20,
+            "medianSecondsIfOtherWaitScales": 2.9224794532097373,
+            "medianSecondsIfOtherWaitIsFixed": 5.919605572002753
+          }
+        ],
+        "modelLimits": "For each diagnostic run, scale measured read time by modeled file calls and CRC and decompression time by modeled expansions. The two scenarios scale the remainder of the wait by expansions or leave it unchanged. All time outside the wait is fixed. Take medians across launches. These conditional projections use the generated 16-bit-noise population and its actual compressed volumes. They include no empirical time for the new group or discovery. They are not statistical intervals or limits on live hardware."
+      },
+      "scaling": {
+        "members": [
+          1,
+          2,
+          4,
+          8,
+          10,
+          20
+        ],
+        "admittedPageChargeLimit": 32768,
+        "replay": "A descriptor model with one upcoming page per active series. Choose the earliest head and use only the current extent directory to materialize active members' next pages and contiguous successors, up to ten actual 3272-byte page charges. Drain those before the next load. Simulate the measured cold 10066960-byte compressed-cache target. Verify every page exactly once and chronological order within every series. Resolve all users of a physical page and price roster/descriptor discovery in a native trial.",
+        "layouts": {
+          "serial": [
+            {
+              "group": 1,
+              "maximumWaitingAndActivePages": 10,
+              "maximumChargedPageBytes": 32720,
+              "datafileReads": 127,
+              "bytesRead": 37523461,
+              "extentExpansions": 1214,
+              "compressedBytes": 353921373,
+              "frontierComparisons": 1214
+            },
+            {
+              "group": 2,
+              "maximumWaitingAndActivePages": 10,
+              "maximumChargedPageBytes": 32720,
+              "datafileReads": 127,
+              "bytesRead": 37523461,
+              "extentExpansions": 1214,
+              "compressedBytes": 353921373,
+              "frontierComparisons": 2418
+            },
+            {
+              "group": 4,
+              "maximumWaitingAndActivePages": 10,
+              "maximumChargedPageBytes": 32720,
+              "datafileReads": 127,
+              "bytesRead": 37523461,
+              "extentExpansions": 1214,
+              "compressedBytes": 353921373,
+              "frontierComparisons": 4826
+            },
+            {
+              "group": 8,
+              "maximumWaitingAndActivePages": 10,
+              "maximumChargedPageBytes": 32720,
+              "datafileReads": 127,
+              "bytesRead": 37523461,
+              "extentExpansions": 1214,
+              "compressedBytes": 353921373,
+              "frontierComparisons": 8674
+            },
+            {
+              "group": 10,
+              "maximumWaitingAndActivePages": 10,
+              "maximumChargedPageBytes": 32720,
+              "datafileReads": 127,
+              "bytesRead": 37523461,
+              "extentExpansions": 1214,
+              "compressedBytes": 353921373,
+              "frontierComparisons": 12050
+            },
+            {
+              "group": 20,
+              "maximumWaitingAndActivePages": 10,
+              "maximumChargedPageBytes": 32720,
+              "datafileReads": 127,
+              "bytesRead": 37523461,
+              "extentExpansions": 1214,
+              "compressedBytes": 353921373,
+              "frontierComparisons": 24090
+            }
+          ],
+          "interleaved": [
+            {
+              "group": 1,
+              "maximumWaitingAndActivePages": 4,
+              "maximumChargedPageBytes": 13088,
+              "datafileReads": 10728,
+              "bytesRead": 3174964947,
+              "extentExpansions": 10728,
+              "compressedBytes": 3131591643,
+              "frontierComparisons": 10728
+            },
+            {
+              "group": 2,
+              "maximumWaitingAndActivePages": 7,
+              "maximumChargedPageBytes": 22904,
+              "datafileReads": 6267,
+              "bytesRead": 1854728191,
+              "extentExpansions": 6706,
+              "compressedBytes": 1957540076,
+              "frontierComparisons": 13408
+            },
+            {
+              "group": 4,
+              "maximumWaitingAndActivePages": 10,
+              "maximumChargedPageBytes": 32720,
+              "datafileReads": 3249,
+              "bytesRead": 961546495,
+              "extentExpansions": 3560,
+              "compressedBytes": 1039192556,
+              "frontierComparisons": 14224
+            },
+            {
+              "group": 8,
+              "maximumWaitingAndActivePages": 10,
+              "maximumChargedPageBytes": 32720,
+              "datafileReads": 1950,
+              "bytesRead": 577105758,
+              "extentExpansions": 2243,
+              "compressedBytes": 654746996,
+              "frontierComparisons": 15102
+            },
+            {
+              "group": 10,
+              "maximumWaitingAndActivePages": 10,
+              "maximumChargedPageBytes": 32720,
+              "datafileReads": 1309,
+              "bytesRead": 387400712,
+              "extentExpansions": 1875,
+              "compressedBytes": 547327133,
+              "frontierComparisons": 18711
+            },
+            {
+              "group": 20,
+              "maximumWaitingAndActivePages": 10,
+              "maximumChargedPageBytes": 32720,
+              "datafileReads": 657,
+              "bytesRead": 194440286,
+              "extentExpansions": 1383,
+              "compressedBytes": 403709273,
+              "frontierComparisons": 27559
+            }
+          ]
+        },
+        "perSeriesSequenceFingerprints": {
+          "serial": "657755643bddd8669d2b1415cf95506f1f02aabc9dc7d93c045164d69e8b9fae",
+          "interleaved": "5772ce2db2138515be6f486903162e551e224afa967e9cb1ebef5f9d32e1d84d"
+        }
+      },
+      "existingStateFootprint": {
+        "ordinaryCSizesBytes": {
+          "reader": 544,
+          "pdc": 320,
+          "descriptor": 248,
+          "demandPage": 32,
+          "cursor": 136,
+          "decodedSample": 32,
+          "outputSeries": 88,
+          "outputChain": 24
+        },
+        "rustReleaseSizesBytes": {
+          "forward_range::Windows": 136,
+          "forward_range::Window": 72,
+          "forward_range::WindowWork": 24,
+          "range_reduce::NumericalFold": 48
+        },
+        "chargedPoolObjectBytes": {
+          "pdc": 328,
+          "pageDetails": 256
+        },
+        "avgResidentStateSketchBytesPerReader": 1712,
+        "explanation": "C storage reader 544, pool control 328, allocated page descriptor 256 and provider cursor 136 bytes. Existing average state uses 136 bytes for its window container, 24 for its work report and four 72-byte chronological fold slots at this grid. The 1,712 bytes price one open member using existing representations. An output-series record is 88 bytes and is already present for every emitted series. One shared 1,024-sample ABI batch is 32,768 bytes. Roster lookup, additional references, labels, allocator slack, expiry and synchronization of a future scheduler still require a native measurement.",
+        "wideControl": {
+          "matchedSeries": 2048,
+          "currentCombinedPeakBytes": 7990747,
+          "referenceCombinedPeakBytes": 11381576,
+          "maximumBytesAt25PercentReduction": 8536182,
+          "remainingBytesUnderDesignatedTarget": 545435,
+          "allMembersOpenExistingStateProjectionBytes": 3506176
+        }
+      },
+      "automaticAgainstOriginal": {
+        "referenceSource": "444c61dd0c0d3057d891c48cd0c781f3cd4b5d6d",
+        "referenceBinarySha256": "05cb97537882d88fed652b999f58694fd23b24f3682f2174d51f718871e6b037",
+        "automaticTrialBinarySha256": "e37ac6546138aaa43cbd41ca66bcc65ed8088bf62038980ace35b61142aefe93",
+        "alternatingPairs": [
+          {
+            "variant": "originalFine",
+            "launch": 1,
+            "httpSeconds": 15.997209664,
+            "inputPoints": 31204742,
+            "pageEncounters": 37202,
+            "delivered": 31204742,
+            "maximumOracleUlps": 0,
+            "cpuPressure": [
+              1.42,
+              1.4
+            ]
+          },
+          {
+            "variant": "automaticMinute",
+            "launch": 1,
+            "httpSeconds": 0.876317628,
+            "inputPoints": 202220,
+            "pageEncounters": 3056,
+            "delivered": 202220,
+            "maximumOracleUlps": 1.0,
+            "cpuPressure": [
+              1.87,
+              1.53
+            ]
+          },
+          {
+            "variant": "automaticMinute",
+            "launch": 2,
+            "httpSeconds": 1.000454987,
+            "inputPoints": 202220,
+            "pageEncounters": 3056,
+            "delivered": 202220,
+            "maximumOracleUlps": 1.0,
+            "cpuPressure": [
+              1.25,
+              1.25
+            ]
+          },
+          {
+            "variant": "originalFine",
+            "launch": 2,
+            "httpSeconds": 15.236932219,
+            "inputPoints": 31204742,
+            "pageEncounters": 37202,
+            "delivered": 31204742,
+            "maximumOracleUlps": 0,
+            "cpuPressure": [
+              1.75,
+              1.16
+            ]
+          },
+          {
+            "variant": "originalFine",
+            "launch": 3,
+            "httpSeconds": 14.74188309,
+            "inputPoints": 31204742,
+            "pageEncounters": 37202,
+            "delivered": 31204742,
+            "maximumOracleUlps": 0,
+            "cpuPressure": [
+              1.85,
+              1.21
+            ]
+          },
+          {
+            "variant": "automaticMinute",
+            "launch": 3,
+            "httpSeconds": 1.325880687,
+            "inputPoints": 202220,
+            "pageEncounters": 3056,
+            "delivered": 202220,
+            "maximumOracleUlps": 1.0,
+            "cpuPressure": [
+              0.99,
+              1.53
+            ]
+          },
+          {
+            "variant": "automaticMinute",
+            "launch": 4,
+            "httpSeconds": 0.910510255,
+            "inputPoints": 202220,
+            "pageEncounters": 3056,
+            "delivered": 202220,
+            "maximumOracleUlps": 1.0,
+            "cpuPressure": [
+              1.26,
+              1.03
+            ]
+          },
+          {
+            "variant": "originalFine",
+            "launch": 4,
+            "httpSeconds": 17.157022739,
+            "inputPoints": 31204742,
+            "pageEncounters": 37202,
+            "delivered": 31204742,
+            "maximumOracleUlps": 0,
+            "cpuPressure": [
+              1.75,
+              1.8
+            ]
+          }
+        ],
+        "pairedRatios": [
+          18.25503579165704,
+          15.23000276573163,
+          11.118559335346893,
+          18.843305327736257
+        ],
+        "medianPairedRatio": 16.742519278694335,
+        "scope": "Four contemporaneous pairs, one fully restored request per launch on six CPUs. Compared the original normal fine result with the complete current automatic minute result. Both use the ordinary range endpoint with no tier override and no request observation. Each result exactly matches the appropriate forced control in its labels and its own generator arithmetic to at most one ULP. This comparison combines reader and resolution changes and uses different numeric streams. The 2x fixed-fine gate retains its original inputs and verdict."
+      }
+    },
     "scope": "Original series-at-a-time loading and generated interleaved collection. Same stored-value oracle, selectors and grid for the seven-day experiment. The interleaved store also contains 80 unmatched gauge dimensions. These populations illustrate different physical placement and do not estimate how common either is on deployed systems.",
     "shortInterleaved": {
       "metricCount": 128,
