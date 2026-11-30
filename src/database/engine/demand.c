@@ -691,6 +691,9 @@ struct rrdeng_read_group {
     RRDENG_GROUP_WORK work;
     RRDENG_READ_ERROR error;
     size_t count, used, at;
+    size_t scan_origin, scanned;
+    time_t horizon;
+    bool collecting;
     GROUP_MEMBER **order;
     GROUP_MEMBER *delivered;
     GROUP_MEMBER members[];
@@ -730,17 +733,14 @@ bool rrdeng_read_group_open(const RRDENG_GROUP_RANGE *ranges, size_t count,
 static int group_page_order(const void *left, const void *right) {
     const GROUP_MEMBER *a = *(GROUP_MEMBER *const *)left;
     const GROUP_MEMBER *b = *(GROUP_MEMBER *const *)right;
-    if(a->disk != b->disk) return a->disk ? 1 : -1;
-    if(a->disk) {
-        const struct page_details *pa = a->reader->pdc->demand_page;
-        const struct page_details *pb = b->reader->pdc->demand_page;
-        if(pa->datafile.ptr->tier != pb->datafile.ptr->tier)
-            return pa->datafile.ptr->tier < pb->datafile.ptr->tier ? -1 : 1;
-        if(pa->datafile.ptr->fileno != pb->datafile.ptr->fileno)
-            return pa->datafile.ptr->fileno < pb->datafile.ptr->fileno ? -1 : 1;
-        if(pa->datafile.block != pb->datafile.block) return pa->datafile.block < pb->datafile.block ? -1 : 1;
-        if(pa->datafile.bytes != pb->datafile.bytes) return pa->datafile.bytes < pb->datafile.bytes ? -1 : 1;
-    }
+    const struct page_details *pa = a->reader->pdc->demand_page;
+    const struct page_details *pb = b->reader->pdc->demand_page;
+    if(pa->datafile.ptr->tier != pb->datafile.ptr->tier)
+        return pa->datafile.ptr->tier < pb->datafile.ptr->tier ? -1 : 1;
+    if(pa->datafile.ptr->fileno != pb->datafile.ptr->fileno)
+        return pa->datafile.ptr->fileno < pb->datafile.ptr->fileno ? -1 : 1;
+    if(pa->datafile.block != pb->datafile.block) return pa->datafile.block < pb->datafile.block ? -1 : 1;
+    if(pa->datafile.bytes != pb->datafile.bytes) return pa->datafile.bytes < pb->datafile.bytes ? -1 : 1;
     // Both are elements of the same roster array, in caller order.
     return (a > b) - (a < b);
 }
@@ -755,28 +755,40 @@ static bool group_prepare_member(RRDENG_READ_GROUP *group, GROUP_MEMBER *m, cons
     struct page_details *pd = m->reader->pdc->demand_page;
     m->disk = m->status == RRDENG_DEMAND_READY && pdc_page_status_check(pd, PDC_PAGE_DISK_PENDING);
     *last = m->status == RRDENG_DEMAND_GAP ? page.last : pd->last_time_s;
-    group->order[group->used++] = m;
     return true;
 }
 
 // The slowest stream opens a time slice. Other members contribute at most one head
 // in that slice; a sparse or low-resolution member never pulls the others ahead.
-static bool group_prepare_round(RRDENG_READ_GROUP *group, const RRDENG_READ_OPERATION *op) {
-    group->at = group->used = 0;
-    GROUP_MEMBER *first = NULL;
-    for(size_t i = 0; i < group->count; i++) {
-        GROUP_MEMBER *m = &group->members[i];
-        if(!m->done && (!first || m->next < first->next)) first = m;
+static bool group_prepare_round(RRDENG_READ_GROUP *group, const RRDENG_READ_OPERATION *op, GROUP_MEMBER **ready) {
+    if(!group->collecting) {
+        group->at = group->used = group->scanned = 0;
+        GROUP_MEMBER *first = NULL;
+        for(size_t i = 0; i < group->count; i++) {
+            GROUP_MEMBER *m = &group->members[i];
+            if(!m->done && (!first || m->next < first->next)) first = m;
+        }
+        if(!first) return true;
+        group->scan_origin = (size_t)(first - group->members);
+        group->horizon = first->next;
+        group->collecting = true;
     }
-    if(!first) return true;
-    time_t horizon = first->next;
-    if(!group_prepare_member(group, first, op, &horizon)) return false;
-    for(size_t i = 0; i < group->count; i++) {
+    while(group->scanned < group->count) {
+        size_t i = (group->scan_origin + group->scanned++) % group->count;
         GROUP_MEMBER *m = &group->members[i];
-        if(m == first || m->done || m->next > horizon) continue;
+        if(m->done || m->next > group->horizon) continue;
         time_t last;
         if(!group_prepare_member(group, m, op, &last)) return false;
+        if(m->done) continue;
+        if(group->scanned == 1) group->horizon = last;
+        if(!m->disk) {
+            // A cache hit needs no shared disk work. Release its pin before selecting the next member.
+            *ready = m;
+            return true;
+        }
+        group->order[group->used++] = m;
     }
+    group->collecting = false;
     qsort(group->order, group->used, sizeof(*group->order), group_page_order);
     return true;
 }
@@ -793,11 +805,13 @@ static void group_select_successors(RRDENG_READ_GROUP *group, GROUP_MEMBER *memb
         DEMAND_CANDIDATE candidate = {0};
         RRDENG_READ_ERROR ignored = {0};
         group->work.ahead_searches++;
-        bool found = select_candidate(reader, minimum, &candidate, NULL, op, &ignored) &&
-                     candidate.file == head->datafile.ptr && candidate.block <= head->datafile.block &&
-                     candidate.cadence && candidate.first >= minimum && candidate.last >= candidate.first &&
-                     (!reader->promise->check_cadence || candidate.cadence == reader->promise->cadence);
-        bool in_extent = candidate.block == head->datafile.block && candidate.bytes == head->datafile.bytes;
+        bool found = select_candidate(reader, minimum, &candidate, NULL, op, &ignored);
+        bool cached = candidate.page != NULL;
+        bool in_file = candidate.file == head->datafile.ptr && candidate.block <= head->datafile.block;
+        bool in_extent = in_file && candidate.block == head->datafile.block && candidate.bytes == head->datafile.bytes;
+        found = found && (cached || in_file) && candidate.cadence &&
+                candidate.first >= minimum && candidate.last >= candidate.first &&
+                (!reader->promise->check_cadence || candidate.cadence == reader->promise->cadence);
         time_t first = candidate.first, last = candidate.last;
         uint32_t cadence = candidate.cadence;
         candidate_release(reader, &candidate);
@@ -808,8 +822,8 @@ static void group_select_successors(RRDENG_READ_GROUP *group, GROUP_MEMBER *memb
             continue;
         }
         if(!in_extent) {
-            // A neighbouring stream can still be finishing pages from the preceding extent.
-            // File order limits optional searches; it never chooses a source or changes delivery order.
+            // Advance past a page the normal reader already has, or one in an earlier block.
+            // Neither needs a slot in this extent's batch.
             if(last >= end) break;
             minimum = last + 1;
             continue;
@@ -853,17 +867,16 @@ static void group_load_extent(RRDENG_READ_GROUP *group, const RRDENG_READ_OPERAT
     if(!list) return;
     group->wants.count = 0;
     if(!group->error.code) {
-        time_t horizon = 0;
         for(size_t i = group->at; i < end; i++) {
             GROUP_MEMBER *m = group->order[i];
             time_t last = m->reader->pdc->demand_page->last_time_s;
-            horizon = MAX(horizon, last);
             if(last < m->reader->last)
                 group_select_successors(group, m, last + 1, head, op);
         }
+        // The time slice controls delivery. A selected metric just beyond it can still share this extent.
         for(size_t i = 0; i < group->count && group->wants.count < MAX_PAGES_PER_EXTENT; i++) {
             GROUP_MEMBER *m = &group->members[i];
-            if(m->done || m->next > horizon || m->reader->pdc->ctx != owner->ctx) continue;
+            if(m->done || m->reader->pdc->ctx != owner->ctx) continue;
             const struct page_details *pd = m->reader->pdc->demand_page;
             time_t minimum = m->next;
             if(pd && pd->last_time_s >= minimum) {
@@ -915,19 +928,23 @@ RRDENG_DEMAND_STATUS rrdeng_read_group_next(RRDENG_READ_GROUP *group, const RRDE
         if(!rrdeng_read_operation_poll(operation) && !group->error.code) group->error.code = RRDENG_READ_CANCELLED;
         *error = group->error;
         if(error->code) return RRDENG_DEMAND_ERROR;
-        if(group->at == group->used) {
-            if(!group_prepare_round(group, operation)) continue;
-            if(!group->used) {
+        GROUP_MEMBER *m = NULL;
+        if(group->collecting || group->at == group->used) {
+            if(!group_prepare_round(group, operation, &m)) continue;
+            if(!m && !group->used) {
                 bool done = true;
                 for(size_t i = 0; i < group->count; i++) done &= group->members[i].done;
                 if(done) return RRDENG_DEMAND_END;
                 continue;
             }
         }
-        GROUP_MEMBER *m = group->order[group->at];
-        if(m->disk) {
-            group_load_extent(group, operation);
-            continue;
+        if(!m) {
+            m = group->order[group->at];
+            if(m->disk) {
+                group_load_extent(group, operation);
+                continue;
+            }
+            group->at++;
         }
         if(!rrdeng_read_promise_valid(m->reader->promise)) { group->error.code = RRDENG_READ_EXPIRED; continue; }
         RRDENG_DEMAND_PAGE page = m->reader->page;
@@ -937,7 +954,6 @@ RRDENG_DEMAND_STATUS rrdeng_read_group_next(RRDENG_READ_GROUP *group, const RRDE
         m->done = out->last == m->reader->last;
         if(!m->done) m->next = out->last + 1;
         group->delivered = m;
-        group->at++;
         return m->status;
     }
 }

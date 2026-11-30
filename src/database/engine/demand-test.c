@@ -502,10 +502,12 @@ static int fixture_metric_group(struct rrdengine_instance *ctx, bool write, READ
         }
         read_test_drain(account);
 
-        // A consumer may cancel after the first page even when all other borrowed pages are ready.
+        // The other hot pages stay evictable while the caller owns the first.
         if(rrdeng_read_group_open(ranges, GROUP_FIXTURE_METRICS, &op, &group, &err)) {
             RRDENG_GROUP_PAGE item;
             errors += rrdeng_read_group_next(group, &op, &item, &err) != RRDENG_DEMAND_READY;
+            errors += item.member != 0;
+            errors += fixture_evict_clean(main_cache, (Word_t)ctx, mrg_metric_id(main_mrg, ranges[1].metric), FIXTURE_START);
             __atomic_store_n(&account->cancelled, true, __ATOMIC_RELEASE);
             errors += rrdeng_read_group_next(group, &op, &item, &err) != RRDENG_DEMAND_ERROR ||
                       err.code != RRDENG_READ_CANCELLED;
