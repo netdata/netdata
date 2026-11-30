@@ -266,12 +266,15 @@ modules:
               detailed_description: |
                 Keep the password out of the configuration file with a secret reference, for example `${env:WMI_PASSWORD}` with the variable set in the Netdata service environment. See [secrets management](/src/collectors/SECRETS.md).
 
-                On a Windows poller, the service environment is the multi-string registry value `Environment` of the `Netdata` service, one `NAME=value` per line. Setting it this way replaces any variables already there; then restart the service:
+                On a Windows poller, every local user can read the configuration file and the Netdata service's registry key, which holds its environment. Keep the password in a file that only SYSTEM and Administrators can read instead:
 
                 ```powershell
-                Set-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Services\Netdata -Name Environment -Type MultiString -Value 'WMI_PASSWORD=...'
-                Restart-Service -Name Netdata
+                $f = 'C:\Program Files\Netdata\etc\netdata\wmi-password.txt'
+                Set-Content -Path $f -Value '...' -NoNewline
+                icacls $f /inheritance:r /grant:r '*S-1-5-18:R' '*S-1-5-32-544:F'
                 ```
+
+                Then reference it with `password: '${file:C:\Program Files\Netdata\etc\netdata\wmi-password.txt}'`.
             - name: kdc
               description: "Domain controllers that issue the Kerberos tickets, as host names or IP addresses with an optional port. Leave empty to find them in DNS."
               default_value: ''
