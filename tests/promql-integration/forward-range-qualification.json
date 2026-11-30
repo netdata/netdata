@@ -1643,6 +1643,303 @@
   },
   "higherTierAudit": {
     "requestedResolution": {
+      "historicalCadenceQualification": {
+        "sourceCommit": "235a79d78930eeddd027941a7c6abd5b013fe8df",
+        "agentSha256": "f478c1f249ee287cf8667bf92f66ac1832d1acf71e8a0f95cb7c2137c4237fa7",
+        "scope": "Historical-cadence guard on generated, fully retained storage. Every latency pair uses separate first-request restores. The memory runs use separate restores with accounting enabled. Generated series-at-a-time storage, one query in flight, uncontrolled host load.",
+        "cadenceChange": {
+          "collectionIntervalsSeconds": [60, 1, 10],
+          "fiveMinuteAverageBeforeFix": {"old": [51, 601], "crossing": [36, 91], "recent": [89, 89]},
+          "forcedStreamChecks": [
+            {"interval": "old", "points": 601, "tier": 0},
+            {"interval": "crossing", "points": 91, "tier": 0},
+            {"interval": "recent", "points": 89, "tier": 1},
+            {"interval": "before second change", "points": 6, "tier": 0},
+            {"interval": "across second change", "points": 10, "tier": 0},
+            {"interval": "after second change", "points": 23, "tier": 1}
+          ],
+          "proof": "All returned rows, labels, timestamps and values matched the specified forced tier on the same stored history. The historical and crossing results were dense at every evaluation. Unknown or single-record page descriptors decline promotion."
+        },
+        "oneAndSevenDay": {
+          "sealedCacheSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+          "method": "Four fixed alternating pairs per case (automatic/fine, fine/automatic, repeated), one query per restored Agent on six CPUs. Private Release build, observer disabled for timing. Combined peaks come from additional first-request restores with the observer enabled. Storage layout and store are identical on both sides. OS cache and system load were not controlled.",
+          "cases": {
+            "rate-86400": {
+              "pairs": [
+                {
+                  "auto": {"seconds": 0.176805846, "cpuPressureAvg10Before": 9.69, "cpuPressureAvg10After": 9.69},
+                  "fine": {"seconds": 1.516065313, "cpuPressureAvg10Before": 9.02, "cpuPressureAvg10After": 11.37},
+                  "fineOverAutomatic": 8.574746521673271
+                },
+                {
+                  "fine": {"seconds": 0.957401635, "cpuPressureAvg10Before": 12.39, "cpuPressureAvg10After": 12.39},
+                  "auto": {"seconds": 0.370612983, "cpuPressureAvg10Before": 11.96, "cpuPressureAvg10After": 11.96},
+                  "fineOverAutomatic": 2.5832922183408775
+                },
+                {
+                  "auto": {"seconds": 0.319474258, "cpuPressureAvg10Before": 12.87, "cpuPressureAvg10After": 12.87},
+                  "fine": {"seconds": 1.167471291, "cpuPressureAvg10Before": 13.31, "cpuPressureAvg10After": 13.31},
+                  "fineOverAutomatic": 3.6543516786257
+                },
+                {
+                  "fine": {"seconds": 1.503028017, "cpuPressureAvg10Before": 12.53, "cpuPressureAvg10After": 14.6},
+                  "auto": {"seconds": 0.156304551, "cpuPressureAvg10Before": 12.68, "cpuPressureAvg10After": 12.68},
+                  "fineOverAutomatic": 9.61602210162134
+                }
+              ],
+              "medianPairedSpeedup": 6.114549100149485,
+              "firstRequestMemory": {
+                "auto": {"ownedPeak": 296346, "combinedPeak": 323511, "ownedPeakPhase": 2, "combinedPeakPhase": 2, "maximumDistinctPages": 2},
+                "fine": {"ownedPeak": 762036, "combinedPeak": 762036, "ownedPeakPhase": 2, "combinedPeakPhase": 2, "maximumDistinctPages": 2}
+              }
+            },
+            "average-86400": {
+              "pairs": [
+                {
+                  "auto": {"seconds": 0.217145994, "cpuPressureAvg10Before": 10.81, "cpuPressureAvg10After": 10.81},
+                  "fine": {"seconds": 1.278557951, "cpuPressureAvg10Before": 10.48, "cpuPressureAvg10After": 10.94},
+                  "fineOverAutomatic": 5.888010768460227
+                },
+                {
+                  "fine": {"seconds": 1.310082585, "cpuPressureAvg10Before": 12.76, "cpuPressureAvg10After": 12.76},
+                  "auto": {"seconds": 0.334844016, "cpuPressureAvg10Before": 12.62, "cpuPressureAvg10After": 12.62},
+                  "fineOverAutomatic": 3.9125160444856206
+                },
+                {
+                  "auto": {"seconds": 0.3478036, "cpuPressureAvg10Before": 13.05, "cpuPressureAvg10After": 16.66},
+                  "fine": {"seconds": 1.486351736, "cpuPressureAvg10Before": 16.66, "cpuPressureAvg10After": 17.45},
+                  "fineOverAutomatic": 4.273537525201005
+                },
+                {
+                  "fine": {"seconds": 1.084443665, "cpuPressureAvg10Before": 17.0, "cpuPressureAvg10After": 17.0},
+                  "auto": {"seconds": 0.213105461, "cpuPressureAvg10Before": 16.46, "cpuPressureAvg10After": 16.46},
+                  "fineOverAutomatic": 5.0887652522428795
+                }
+              ],
+              "medianPairedSpeedup": 4.681151388721942,
+              "firstRequestMemory": {
+                "auto": {"ownedPeak": 320556, "combinedPeak": 337933, "ownedPeakPhase": 2, "combinedPeakPhase": 2, "maximumDistinctPages": 2},
+                "fine": {"ownedPeak": 761619, "combinedPeak": 761619, "ownedPeakPhase": 2, "combinedPeakPhase": 2, "maximumDistinctPages": 2}
+              }
+            },
+            "rate-604800": {
+              "pairs": [
+                {
+                  "auto": {"seconds": 1.987328036, "cpuPressureAvg10Before": 11.51, "cpuPressureAvg10After": 11.24},
+                  "fine": {"seconds": 5.754218363, "cpuPressureAvg10Before": 11.92, "cpuPressureAvg10After": 10.67},
+                  "fineOverAutomatic": 2.895454730554609
+                },
+                {
+                  "fine": {"seconds": 8.545416568, "cpuPressureAvg10Before": 9.1, "cpuPressureAvg10After": 11.24},
+                  "auto": {"seconds": 2.938006803, "cpuPressureAvg10Before": 13.73, "cpuPressureAvg10After": 14.66},
+                  "fineOverAutomatic": 2.9085761677863617
+                },
+                {
+                  "auto": {"seconds": 2.344284961, "cpuPressureAvg10Before": 16.35, "cpuPressureAvg10After": 17.37},
+                  "fine": {"seconds": 5.511914898, "cpuPressureAvg10Before": 14.59, "cpuPressureAvg10After": 12.73},
+                  "fineOverAutomatic": 2.3512136918921263
+                },
+                {
+                  "fine": {"seconds": 5.78865761, "cpuPressureAvg10Before": 13.32, "cpuPressureAvg10After": 13.77},
+                  "auto": {"seconds": 3.6327003380000003, "cpuPressureAvg10Before": 12.18, "cpuPressureAvg10After": 14.79},
+                  "fineOverAutomatic": 1.5934861319133666
+                }
+              ],
+              "medianPairedSpeedup": 2.6233342112233675,
+              "firstRequestMemory": {
+                "auto": {"ownedPeak": 320637, "combinedPeak": 336212, "ownedPeakPhase": 2, "combinedPeakPhase": 2, "maximumDistinctPages": 2},
+                "fine": {"ownedPeak": 762155, "combinedPeak": 762155, "ownedPeakPhase": 2, "combinedPeakPhase": 2, "maximumDistinctPages": 2}
+              }
+            },
+            "average-604800": {
+              "pairs": [
+                {
+                  "auto": {"seconds": 0.89906815, "cpuPressureAvg10Before": 15.92, "cpuPressureAvg10After": 13.94},
+                  "fine": {"seconds": 8.582253563, "cpuPressureAvg10Before": 13.04, "cpuPressureAvg10After": 12.45},
+                  "fineOverAutomatic": 9.545720825501382
+                },
+                {
+                  "fine": {"seconds": 4.592406186, "cpuPressureAvg10Before": 14.54, "cpuPressureAvg10After": 10.34},
+                  "auto": {"seconds": 0.755265895, "cpuPressureAvg10Before": 9.56, "cpuPressureAvg10After": 9.56},
+                  "fineOverAutomatic": 6.080515771203994
+                },
+                {
+                  "auto": {"seconds": 0.797521719, "cpuPressureAvg10Before": 7.82, "cpuPressureAvg10After": 6.4},
+                  "fine": {"seconds": 3.802222485, "cpuPressureAvg10Before": 6.4, "cpuPressureAvg10After": 4.59},
+                  "fineOverAutomatic": 4.76754725848413
+                },
+                {
+                  "fine": {"seconds": 3.687375229, "cpuPressureAvg10Before": 3.76, "cpuPressureAvg10After": 2.96},
+                  "auto": {"seconds": 0.755878493, "cpuPressureAvg10Before": 2.42, "cpuPressureAvg10After": 2.42},
+                  "fineOverAutomatic": 4.878264513606157
+                }
+              ],
+              "medianPairedSpeedup": 5.479390142405076,
+              "firstRequestMemory": {
+                "auto": {"ownedPeak": 320847, "combinedPeak": 337936, "ownedPeakPhase": 2, "combinedPeakPhase": 2, "maximumDistinctPages": 2},
+                "fine": {"ownedPeak": 761938, "combinedPeak": 761938, "ownedPeakPhase": 2, "combinedPeakPhase": 2, "maximumDistinctPages": 2}
+              }
+            }
+          }
+        },
+        "sixMonths": {
+          "sealedCacheSha256": "e04e8b7d2f08bd2955b99bebc147aa40c2b2b5a04b0a3617243b5aa139ee84df",
+          "population": "One chart collected each minute, with hourly tier 1. 200 evaluation times over 180 stored days, two empty gauge hours and one partially collected counter hour. Full sample values, presence, timestamps and labels checked against the generator.",
+          "work": {
+            "rateAuto": {
+              "outputPoints": 200,
+              "tier": 1,
+              "storedPoints": 4326,
+              "pageEncounters": 99,
+              "ownedPeak": 175583,
+              "combinedPeak": 180829,
+              "ownedPeakPhase": 2,
+              "combinedPeakPhase": 2,
+              "maximumDistinctPages": 2
+            },
+            "rateBase": {
+              "outputPoints": 200,
+              "tier": 0,
+              "storedPoints": 259558,
+              "pageEncounters": 700,
+              "ownedPeak": 176073,
+              "combinedPeak": 183242,
+              "ownedPeakPhase": 2,
+              "combinedPeakPhase": 2,
+              "maximumDistinctPages": 2
+            },
+            "rateHour": {
+              "outputPoints": 200,
+              "tier": 1,
+              "storedPoints": 4326,
+              "pageEncounters": 99,
+              "ownedPeak": 175905,
+              "combinedPeak": 181223,
+              "ownedPeakPhase": 2,
+              "combinedPeakPhase": 2,
+              "maximumDistinctPages": 2
+            },
+            "gaugeDefault": {
+              "outputPoints": 199,
+              "tier": 0,
+              "storedPoints": 1000,
+              "pageEncounters": 202,
+              "ownedPeak": 175467,
+              "combinedPeak": 182727,
+              "ownedPeakPhase": 2,
+              "combinedPeakPhase": 2,
+              "maximumDistinctPages": 2
+            },
+            "gaugeHourAge": {
+              "outputPoints": 199,
+              "tier": 1,
+              "storedPoints": 200,
+              "pageEncounters": 63,
+              "ownedPeak": 175238,
+              "combinedPeak": 180604,
+              "ownedPeakPhase": 2,
+              "combinedPeakPhase": 2,
+              "maximumDistinctPages": 2
+            },
+            "gaugeBase": {
+              "outputPoints": 199,
+              "tier": 0,
+              "storedPoints": 1000,
+              "pageEncounters": 202,
+              "ownedPeak": 175564,
+              "combinedPeak": 182824,
+              "ownedPeakPhase": 2,
+              "combinedPeakPhase": 2,
+              "maximumDistinctPages": 2
+            },
+            "gaugeFixedHour": {
+              "outputPoints": 17,
+              "tier": 1,
+              "storedPoints": 17,
+              "pageEncounters": 63,
+              "ownedPeak": 175459,
+              "combinedPeak": 180825,
+              "ownedPeakPhase": 2,
+              "combinedPeakPhase": 2,
+              "maximumDistinctPages": 2
+            },
+            "narrowAuto": {
+              "outputPoints": 200,
+              "tier": 0,
+              "storedPoints": 259203,
+              "pageEncounters": 699,
+              "ownedPeak": 175973,
+              "combinedPeak": 183208,
+              "ownedPeakPhase": 2,
+              "combinedPeakPhase": 2,
+              "maximumDistinctPages": 2
+            },
+            "narrowForcedHour": {
+              "outputPoints": 0,
+              "tier": 1,
+              "storedPoints": 4321,
+              "pageEncounters": 99,
+              "ownedPeak": 173937,
+              "combinedPeak": 179303,
+              "ownedPeakPhase": 2,
+              "combinedPeakPhase": 2,
+              "maximumDistinctPages": 2
+            }
+          },
+          "fourPairs": {
+            "sixHourRate": {
+              "pairs": [
+                {
+                  "rateBase": {"seconds": 0.094365184, "cpuPressureAvg10Before": 14.88, "cpuPressureAvg10After": 14.88},
+                  "rateAuto": {"seconds": 0.008884401, "cpuPressureAvg10Before": 13.45, "cpuPressureAvg10After": 13.45},
+                  "firstOverSecond": 10.621445835234137
+                },
+                {
+                  "rateAuto": {"seconds": 0.050046858, "cpuPressureAvg10Before": 12.82, "cpuPressureAvg10After": 12.82},
+                  "rateBase": {"seconds": 0.360324696, "cpuPressureAvg10Before": 13.04, "cpuPressureAvg10After": 13.04},
+                  "firstOverSecond": 7.1997466054712165
+                },
+                {
+                  "rateBase": {"seconds": 0.224547858, "cpuPressureAvg10Before": 15.56, "cpuPressureAvg10After": 15.56},
+                  "rateAuto": {"seconds": 0.024100262, "cpuPressureAvg10Before": 15.46, "cpuPressureAvg10After": 15.46},
+                  "firstOverSecond": 9.317237215097494
+                },
+                {
+                  "rateAuto": {"seconds": 0.028239404, "cpuPressureAvg10Before": 15.38, "cpuPressureAvg10After": 15.38},
+                  "rateBase": {"seconds": 0.265776295, "cpuPressureAvg10Before": 17.48, "cpuPressureAvg10After": 17.48},
+                  "firstOverSecond": 9.411540519764511
+                }
+              ],
+              "medianPairedRatio": 9.364388867431003
+            },
+            "gaugeLookback": {
+              "pairs": [
+                {
+                  "gaugeDefault": {"seconds": 0.016586525, "cpuPressureAvg10Before": 16.12, "cpuPressureAvg10After": 16.12},
+                  "gaugeHourAge": {"seconds": 0.009607366, "cpuPressureAvg10Before": 13.56, "cpuPressureAvg10After": 13.56},
+                  "firstOverSecond": 1.7264383390827414
+                },
+                {
+                  "gaugeHourAge": {"seconds": 0.011764696, "cpuPressureAvg10Before": 11.65, "cpuPressureAvg10After": 11.65},
+                  "gaugeDefault": {"seconds": 0.040321097, "cpuPressureAvg10Before": 12.98, "cpuPressureAvg10After": 12.98},
+                  "firstOverSecond": 3.4272961239287443
+                },
+                {
+                  "gaugeDefault": {"seconds": 0.078796501, "cpuPressureAvg10Before": 12.98, "cpuPressureAvg10After": 12.98},
+                  "gaugeHourAge": {"seconds": 0.027523945, "cpuPressureAvg10Before": 12.44, "cpuPressureAvg10After": 12.44},
+                  "firstOverSecond": 2.8628345609613737
+                },
+                {
+                  "gaugeHourAge": {"seconds": 0.007242556, "cpuPressureAvg10Before": 12.54, "cpuPressureAvg10After": 12.54},
+                  "gaugeDefault": {"seconds": 0.022538937, "cpuPressureAvg10Before": 11.17, "cpuPressureAvg10After": 11.17},
+                  "firstOverSecond": 3.112014183942796
+                }
+              ],
+              "medianPairedRatio": 2.987424372452085
+            }
+          }
+        }
+      },
       "sourceCommit": "9082fd4300441a0ca2466886528b8d1cd9e11637",
       "qualificationReleaseSha256": "6d456066c92ad818afeb5e2d6b65cbc6b51df7119310188c2b47f9080ec34c6d",
       "sealedCacheSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
