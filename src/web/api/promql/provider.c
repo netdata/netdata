@@ -82,7 +82,6 @@ typedef struct {
     int64_t traced_first, traced_last;
     bool repeated_position;
 #endif
-    netdata_promql_sample_t replay_batch[];
 } PROMQL_CURSOR;
 
 static uint32_t temporary_failure(PROMQL_PROVIDER_CONTEXT *context, PROMQL_READ_FRAME *frame, int cause,
@@ -154,8 +153,10 @@ static uint32_t selector_page_interval(void *handle) {
     return tier ? MIN(cursor->page.cadence, p->promises[tier].selector_interval) : 0;
 }
 
+static const PROMQL_GROUP_CALLBACKS group_callbacks;
+
 const PROMQL_NATIVE_RANGE promql_native_range = {
-    promql_set_forward_range, forward_range_work, set_tier_plan, selector_span, selector_page_interval
+    promql_set_forward_range, forward_range_work, set_tier_plan, selector_span, selector_page_interval, &group_callbacks
 };
 
 static void query_close(void *context __maybe_unused, void *handle,
@@ -282,9 +283,9 @@ static void cursor_advance(PROMQL_CURSOR *cursor, time_t timestamp, uint32_t inc
     else cursor->next = nd_time_t_add_saturating(timestamp, increment);
 }
 
-static uint32_t cursor_open(void *context, void *handle, netdata_promql_bounds_t bounds,
+static uint32_t open_sample_cursor(void *context, void *handle, netdata_promql_bounds_t bounds,
                              const netdata_promql_callback_control_t *control, netdata_promql_cursor_open_t *out,
-                             netdata_promql_bytes_t *error) {
+                             netdata_promql_bytes_t *error, PROMQL_CURSOR *group_cursor) {
     PROMQL_READ_FRAME frame;
     promql_read_operation(&frame, control);
     if(!promql_read_poll(&frame)) return frame.interrupted;
@@ -292,17 +293,18 @@ static uint32_t cursor_open(void *context, void *handle, netdata_promql_bounds_t
     PROMQL_PROVIDER_QUERY *query = physical->query;
     const size_t bytes = sizeof(netdata_promql_sample_t) * PROMQL_STORAGE_PAGE_SAMPLES;
     bool forward = query->forward_step_ms > 0;
-    if(forward && query->forward_batch_in_use)
+    if(forward && !group_cursor && query->forward_batch_in_use)
         return promql_provider_error(context, "overlapping native forward sample cursors", error);
     if(forward && !query->forward_batch) {
         query->forward_batch = promql_malloc(frame.account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD, bytes);
         if(!query->forward_batch) return promql_provider_error(context, "cannot account forward sample batch", error);
     }
-    PROMQL_CURSOR *cursor = promql_malloc(frame.account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD,
-                                          sizeof(*cursor) + (forward ? 0 : bytes));
+    PROMQL_CURSOR *cursor = group_cursor;
+    if(!cursor) cursor = promql_malloc(frame.account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD,
+                                       sizeof(*cursor) + (forward ? 0 : bytes));
     if(!cursor) return promql_provider_error(context, "cannot account bounded sample cursor", error);
     cursor->physical = physical;
-    cursor->samples = forward ? query->forward_batch : cursor->replay_batch;
+    cursor->samples = forward ? query->forward_batch : (netdata_promql_sample_t *)(cursor + 1);
     cursor->window_end_ms = query->forward_first_ms;
     cursor->physical->references++;
     cursor->bounds = bounds;
@@ -312,10 +314,10 @@ static uint32_t cursor_open(void *context, void *handle, netdata_promql_bounds_t
     uint32_t status = cursor_restore(cursor, promql_ceil_seconds(bounds.start_ms), &frame, error);
     if(status != NETDATA_PROMQL_OK) {
         promql_physical_release(cursor->physical);
-        promql_free(cursor);
+        if(!group_cursor) promql_free(cursor);
         return status;
     }
-    if(forward) query->forward_batch_in_use = true;
+    if(forward && !group_cursor) query->forward_batch_in_use = true;
     *out = (netdata_promql_cursor_open_t){cursor, PROMQL_STORAGE_PAGE_SAMPLES};
     PROMQL_PROVIDER_CONTEXT *owner = context;
     if(owner->selection_stats)
@@ -323,27 +325,32 @@ static uint32_t cursor_open(void *context, void *handle, netdata_promql_bounds_t
     return NETDATA_PROMQL_OK;
 }
 
+static uint32_t cursor_open(void *context, void *handle, netdata_promql_bounds_t bounds,
+                             const netdata_promql_callback_control_t *control, netdata_promql_cursor_open_t *out,
+                             netdata_promql_bytes_t *error) {
+    return open_sample_cursor(context, handle, bounds, control, out, error, NULL);
+}
+
+static void record_reader_work(PROMQL_PROVIDER_CONTEXT *owner, RRDENG_READER_WORK work) {
+    PROMQL_SELECTION_STATS *s = owner->selection_stats;
+    promql_provider_count(owner, &s->cache_lookups, work.main_lookups);
+    promql_provider_count(owner, &s->acquired_pages, work.pages);
+    promql_provider_count(owner, &s->replay_points, work.replay_points);
+    promql_provider_count(owner, &s->codec_prefix, work.codec_prefix);
+    promql_provider_count(owner, &s->counter_prefix, work.counter_prefix);
+}
+
 static void close_reader(PROMQL_CURSOR *cursor, const RRDENG_READ_OPERATION *operation) {
     PROMQL_PROVIDER_CONTEXT *owner = cursor->physical->query->context;
-    PROMQL_SELECTION_STATS *s = owner->selection_stats;
-    if(cursor->reader && s) {
-        RRDENG_READER_WORK work = rrdeng_reader_work(cursor->reader);
-        promql_provider_count(owner, &s->cache_lookups, work.main_lookups);
-        promql_provider_count(owner, &s->acquired_pages, work.pages);
-        promql_provider_count(owner, &s->replay_points, work.replay_points);
-        promql_provider_count(owner, &s->codec_prefix, work.codec_prefix);
-        promql_provider_count(owner, &s->counter_prefix, work.counter_prefix);
-    }
+    if(cursor->reader && owner->selection_stats)
+        record_reader_work(owner, rrdeng_reader_work(cursor->reader));
     rrdeng_reader_close(cursor->reader, operation);
     cursor->reader = NULL;
 }
 
-static void cursor_close(void *context __maybe_unused, void *handle,
-                          const netdata_promql_accounting_context_t *account __maybe_unused) {
-    PROMQL_CURSOR *cursor = handle;
-    PROMQL_PROVIDER_QUERY *query = cursor->physical->query;
-    if(cursor->samples == query->forward_batch) query->forward_batch_in_use = false;
+static void cursor_release(PROMQL_CURSOR *cursor) {
 #ifdef NETDATA_PROMQL_QUALIFICATION
+    PROMQL_PROVIDER_QUERY *query = cursor->physical->query;
     PROMQL_PROVIDER_CONTEXT *owner = query->context;
     if(query->forward_step_ms && owner->trace_transaction[0]) {
         char metric[UUID_STR_LEN];
@@ -359,6 +366,14 @@ static void cursor_close(void *context __maybe_unused, void *handle,
 #endif
     close_reader(cursor, NULL);
     promql_physical_release(cursor->physical);
+}
+
+static void cursor_close(void *context __maybe_unused, void *handle,
+                         const netdata_promql_accounting_context_t *account __maybe_unused) {
+    PROMQL_CURSOR *cursor = handle;
+    PROMQL_PROVIDER_QUERY *query = cursor->physical->query;
+    if(cursor->samples == query->forward_batch) query->forward_batch_in_use = false;
+    cursor_release(cursor);
     promql_free(cursor);
 }
 
@@ -434,9 +449,9 @@ static bool counter_boundary_at(const PROMQL_CURSOR *cursor, uint32_t span, time
     return cursor->next <= *timestamp;
 }
 
-static uint32_t cursor_next(void *context __maybe_unused, void *handle,
+static uint32_t cursor_batch(void *context __maybe_unused, void *handle,
                              const netdata_promql_callback_control_t *control, netdata_promql_page_t *out,
-                             netdata_promql_resources_t *observations, netdata_promql_bytes_t *error) {
+                             netdata_promql_resources_t *observations, netdata_promql_bytes_t *error, const RRDENG_GROUP_PAGE *input) {
     *out = (netdata_promql_page_t){0};
     *observations = (netdata_promql_resources_t){0};
     PROMQL_CURSOR *cursor = handle;
@@ -451,6 +466,7 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle,
     bool remember = false;
     while(!cursor->ended && count < PROMQL_STORAGE_PAGE_SAMPLES && cursor->next <= cursor->last) {
         if(!promql_read_poll(&frame)) { cursor->error_status = frame.interrupted; return frame.interrupted; }
+        if(input && cursor->next > input->last) break;
         if(physical->query->forward_step_ms) forward_interval(cursor, cursor->next);
         uint32_t span_index = 0;
         while(span_index < physical->span_count && physical->spans[span_index].last < cursor->next) span_index++;
@@ -482,7 +498,11 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle,
         }
         RRDENG_DEMAND_PAGE page;
         RRDENG_DEMAND_STATUS status;
-        if(physical->query->forward_step_ms > 0 &&
+        if(input) {
+            page = input->page;
+            status = page.data ? RRDENG_DEMAND_READY : RRDENG_DEMAND_GAP;
+        }
+        else if(physical->query->forward_step_ms > 0 &&
            physical->query->forward_step_ms <= physical->query->forward_window_ms) {
             if(cursor->page.data && read_at >= cursor->page.first && read_at <= cursor->page.last) {
                 page = cursor->page;
@@ -609,7 +629,10 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle,
         }
         if(count) break;
     }
-    if(!count) { cursor->ended = true; return NETDATA_PROMQL_END; }
+    if(!count) {
+        if(!input) cursor->ended = true;
+        return NETDATA_PROMQL_END;
+    }
     // A later point can fail after a prefix was decoded; publish only complete batches.
     if(remember) promql_checkpoints_remember(physical->checkpoints, recent);
     cursor->recent_start = 0;
@@ -627,6 +650,138 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle,
     out->samples = (netdata_promql_samples_t){cursor->samples, count};
     return NETDATA_PROMQL_OK;
 }
+
+static uint32_t cursor_next(void *context __maybe_unused, void *handle,
+                             const netdata_promql_callback_control_t *control, netdata_promql_page_t *out,
+                             netdata_promql_resources_t *observations, netdata_promql_bytes_t *error) {
+    return cursor_batch(context, handle, control, out, observations, error, NULL);
+}
+
+typedef struct {
+    PROMQL_PROVIDER_QUERY *query;
+    RRDENG_READ_GROUP *readers;
+    RRDENG_GROUP_PAGE current;
+    bool have_page;
+    size_t count;
+    PROMQL_CURSOR cursors[];
+} PROMQL_GROUP;
+
+static void group_close(void *context __maybe_unused, void *handle,
+                        const netdata_promql_accounting_context_t *account __maybe_unused) {
+    PROMQL_GROUP *group = handle;
+    if(group->readers) {
+        PROMQL_PROVIDER_CONTEXT *owner = group->query->context;
+        if(owner->selection_stats)
+            for(size_t i = 0; i < group->count; i++)
+                record_reader_work(owner, rrdeng_read_group_member_work(group->readers, i));
+#ifdef NETDATA_PROMQL_QUALIFICATION
+        if(owner->trace_transaction[0]) {
+            RRDENG_GROUP_WORK work = rrdeng_read_group_work(group->readers);
+            promql_qualification_record("PROMQL_GROUP {\"transaction\":\"%s\",\"members\":%zu,"
+                "\"extentCommands\":%" PRIu64 ",\"diskPages\":%" PRIu64 ",\"largestBatch\":%" PRIu64 ",\"decompressions\":%" PRIu64 ",\"compressedBytes\":%" PRIu64
+                ",\"fileReads\":%" PRIu64 ",\"readBytes\":%" PRIu64 ",\"aheadSearches\":%" PRIu64
+                ",\"aheadSelected\":%" PRIu64 ",\"aheadInserted\":%" PRIu64 ",\"aheadCacheBytes\":%" PRIu64 "}\n",
+                owner->trace_transaction, group->count, work.extents_submitted, work.pages_submitted, work.largest_batch,
+                work.decompressions, work.compressed_bytes, work.file_reads, work.read_bytes,
+                work.ahead_searches, work.ahead_selected, work.ahead_inserted, work.ahead_cache_bytes);
+        }
+#endif
+        rrdeng_read_group_close(group->readers, NULL);
+    }
+    for(size_t i = 0; i < group->count; i++)
+        cursor_release(&group->cursors[i]);
+    group->query->forward_batch_in_use = false;
+    promql_free(group);
+}
+
+static uint32_t group_open(void *handle, const PROMQL_GROUP_MEMBER *members, size_t count,
+                           const netdata_promql_callback_control_t *control, netdata_promql_cursor_open_t *out,
+                           netdata_promql_bytes_t *error) {
+    PROMQL_PROVIDER_QUERY *query = handle;
+    PROMQL_PROVIDER_CONTEXT *owner = query->context;
+    PROMQL_READ_FRAME frame;
+    RRDENG_READ_OPERATION op = promql_read_operation(&frame, control);
+    if(!promql_read_poll(&frame)) return frame.interrupted;
+    // Tier handoffs and sparse step schedules still use the ordinary forward cursor.
+    if(count < 2 || query->forward_batch_in_use || query->forward_step_ms <= 0 || query->forward_step_ms > query->forward_window_ms)
+        return NETDATA_PROMQL_END;
+    for(size_t i = 0; i < count; i++) {
+        const PROMQL_PHYSICAL *p = ((const PROMQL_SERIES *)members[i].series)->physical;
+        if(!promql_read_poll(&frame)) return frame.interrupted;
+        if(p->query != query || p->span_count != 1 || p->spans[0].counter_boundary_s)
+            return NETDATA_PROMQL_END;
+    }
+    if(count > (SIZE_MAX - sizeof(PROMQL_GROUP)) / sizeof(PROMQL_CURSOR) || count > SIZE_MAX / sizeof(RRDENG_GROUP_RANGE))
+        return promql_provider_error(owner, "metric group size overflow", error);
+    PROMQL_GROUP *group = promql_malloc(frame.account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD,
+                                        sizeof(*group) + count * sizeof(*group->cursors));
+    if(!group) return promql_provider_error(owner, "cannot account metric group", error);
+    group->query = query;
+    uint32_t status = NETDATA_PROMQL_OK;
+    RRDENG_GROUP_RANGE *ranges = promql_malloc(frame.account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD, count * sizeof(*ranges));
+    if(!ranges) status = promql_provider_error(owner, "cannot account metric ranges", error);
+    for(size_t i = 0; i < count && status == NETDATA_PROMQL_OK; i++) {
+        netdata_promql_cursor_open_t opened;
+        PROMQL_CURSOR *cursor = &group->cursors[i];
+        status = open_sample_cursor(owner, (void *)members[i].series, members[i].bounds, control, &opened, error, cursor);
+        if(status != NETDATA_PROMQL_OK) break;
+        group->count++;
+        PROMQL_PHYSICAL *p = cursor->physical;
+        RRDENG_READ_TIER_SPAN span = p->spans[0];
+        cursor->reader_span = 0;
+        ranges[i] = (RRDENG_GROUP_RANGE){p->metrics[span.tier], &p->promises[span.tier],
+            MAX(cursor->next, span.first), MIN(cursor->last, span.last)};
+    }
+    if(status == NETDATA_PROMQL_OK) {
+        RRDENG_READ_ERROR failure;
+        if(!rrdeng_read_group_open(ranges, count, &op, &group->readers, &failure))
+            status = promql_storage_error(owner, &frame, failure, error);
+    }
+    if(ranges) promql_free(ranges);
+    if(status != NETDATA_PROMQL_OK) {
+        group_close(owner, group, frame.account);
+        return status;
+    }
+    query->forward_batch_in_use = true;
+    if(owner->selection_stats) promql_provider_count(owner, &owner->selection_stats->readers_opened, count);
+    *out = (netdata_promql_cursor_open_t){group, PROMQL_STORAGE_PAGE_SAMPLES};
+    return NETDATA_PROMQL_OK;
+}
+
+static uint32_t group_next(void *handle, const netdata_promql_callback_control_t *control, size_t *member,
+                           uint32_t *interval, netdata_promql_page_t *out, netdata_promql_bytes_t *error) {
+    PROMQL_GROUP *group = handle;
+    PROMQL_PROVIDER_CONTEXT *owner = group->query->context;
+    PROMQL_READ_FRAME frame;
+    RRDENG_READ_OPERATION op = promql_read_operation(&frame, control);
+    for(;;) {
+        if(!group->have_page) {
+            RRDENG_READ_ERROR failure;
+            RRDENG_DEMAND_STATUS status = rrdeng_read_group_next(group->readers, &op, &group->current, &failure);
+            if(status == RRDENG_DEMAND_END) return NETDATA_PROMQL_END;
+            if(status == RRDENG_DEMAND_ERROR) return promql_storage_error(owner, &frame, failure, error);
+            group->have_page = true;
+        }
+        RRDENG_GROUP_PAGE *page = &group->current;
+        PROMQL_CURSOR *cursor = &group->cursors[page->member];
+        cursor->next = MAX(cursor->next, page->first);
+        cursor->reader = page->reader;
+        netdata_promql_resources_t observed;
+        uint32_t status = cursor_batch(owner, cursor, control, out, &observed, error, page);
+        // Borrow the reader from the group only for this batch.
+        cursor->reader = NULL;
+        *interval = selector_page_interval(cursor);
+        if(cursor->ended || cursor->next > page->last || status == NETDATA_PROMQL_END) {
+            group->have_page = false;
+            cursor->page = (RRDENG_DEMAND_PAGE){0};
+        }
+        if(status == NETDATA_PROMQL_END) continue;
+        *member = page->member;
+        return status;
+    }
+}
+
+static const PROMQL_GROUP_CALLBACKS group_callbacks = {group_open, group_next, group_close};
 
 static uint32_t temporary_failure(PROMQL_PROVIDER_CONTEXT *context, PROMQL_READ_FRAME *frame, int cause,
                                    netdata_promql_bytes_t *error) {

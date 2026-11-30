@@ -10,7 +10,7 @@ use crate::{
     range_float::{Extrapolation, RateKind, RateWindow, extrapolation_factor},
     range_reduce::{FoldKind, NumericalFold},
     statistics::PrimaryProgress,
-    storage::{CursorAction, WalkStart, walk},
+    storage::{CursorAction, WalkStart},
     value::SampleValueRef,
 };
 
@@ -28,6 +28,7 @@ struct Plan {
     argument: NodeId,
     grid: Grid,
     width: i64,
+    max_windows: usize,
     span: crate::storage::SelectorSpan,
     range_ns: i64,
 }
@@ -100,6 +101,7 @@ impl CompiledQuery {
             argument,
             grid,
             width,
+            max_windows: usize::try_from((width - 1) / grid.interval_ms + 1).unwrap_or(usize::MAX),
             span: Default::default(),
             range_ns,
         })
@@ -166,6 +168,71 @@ impl CompiledQuery {
         };
         let progress = PrimaryProgress::new(account, 0, true);
         let mut warned = false;
+        let mut output = |index: usize,
+                          name: &[u8],
+                          labels: &[crate::storage::LabelRef<'_>],
+                          time: i64,
+                          value: Option<f64>,
+                          units: u64|
+         -> Result<(), ExecutionError> {
+            progress.add(units);
+            let Some(value) = value else { return Ok(()) };
+            scope
+                .prepared
+                .sample_statistics_time(root, time, control, account)?;
+            if plan.operator == Operator::Rate
+                && !warned
+                && !name.is_empty()
+                && ![
+                    &b"_total"[..],
+                    &b"_sum"[..],
+                    &b"_count"[..],
+                    &b"_bucket"[..],
+                ]
+                .iter()
+                .any(|s| name.ends_with(s))
+            {
+                notes.add(
+                    AnnotationKind::PossibleNonCounter,
+                    name,
+                    self.expression.arena[plan.argument].span,
+                    &self.expression.source,
+                    control,
+                    account,
+                )?;
+                warned = true;
+            }
+            let _output_sample = crate::statistics::OwnedSamples::new(account, 1);
+            scheduled_output::emit_point(
+                sink,
+                index,
+                labels,
+                SampleRef {
+                    time_ms: time,
+                    start_time_ms: 0,
+                    value: SampleValueRef::Float(value),
+                },
+                control,
+                account,
+            )?;
+            account.output(1);
+            Ok(())
+        };
+        #[cfg(feature = "qualification")]
+        if rows > 1 && catalog.query().has_forward_group() {
+            let grouped = scan_group(plan, last, bounds, catalog, control, account, &mut output);
+            match grouped {
+                Ok(true) => {
+                    *annotations = notes.finish();
+                    return Ok(true);
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    *annotations = notes.finish();
+                    return Err(error);
+                }
+            }
+        }
         let mut delivery_width = plan.width;
         for index in 0..rows {
             control.check()?;
@@ -188,65 +255,10 @@ impl CompiledQuery {
                             }
                         }
                         let bounds = plan.span.read_bounds(bounds, plan.width);
-                        let mut labels = AccountedVec::new(account, MemoryKind::Workspace);
-                        let mut name = &[][..];
-                        for n in 0..series.label_count() {
-                            control.check()?;
-                            let label = series.label(n);
-                            if label.name == b"__name__" {
-                                name = label.value;
-                            }
-                            if keeps(label.name) {
-                                labels.push(label);
-                            }
-                        }
-                        let mut emit = |time: i64,
-                                        value: Option<f64>,
-                                        units: u64|
-                         -> Result<(), ExecutionError> {
-                            progress.add(units);
-                            let Some(value) = value else { return Ok(()) };
-                            scope
-                                .prepared
-                                .sample_statistics_time(root, time, control, account)?;
-                            if plan.operator == Operator::Rate
-                                && !warned
-                                && !name.is_empty()
-                                && ![
-                                    &b"_total"[..],
-                                    &b"_sum"[..],
-                                    &b"_count"[..],
-                                    &b"_bucket"[..],
-                                ]
-                                .iter()
-                                .any(|s| name.ends_with(s))
-                            {
-                                notes.add(
-                                    AnnotationKind::PossibleNonCounter,
-                                    name,
-                                    self.expression.arena[plan.argument].span,
-                                    &self.expression.source,
-                                    control,
-                                    account,
-                                )?;
-                                warned = true;
-                            }
-                            let _output_sample = crate::statistics::OwnedSamples::new(account, 1);
-                            scheduled_output::emit_point(
-                                sink,
-                                index,
-                                &labels,
-                                SampleRef {
-                                    time_ms: time,
-                                    start_time_ms: 0,
-                                    value: SampleValueRef::Float(value),
-                                },
-                                control,
-                                account,
-                            )?;
-                            account.output(1);
-                            Ok(())
-                        };
+                        let (name, labels) =
+                            output_labels(series, plan.operator, control, account)?;
+                        let mut emit =
+                            |time, value, units| output(index, name, &labels, time, value, units);
                         if bounds.start_ms <= bounds.end_ms {
                             let mut work = WindowWork::default();
                             let result = scan_series(
@@ -271,6 +283,27 @@ impl CompiledQuery {
         *annotations = notes.finish();
         Ok(true)
     }
+}
+
+fn output_labels<'a>(
+    series: &'a impl Series,
+    operator: Operator,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<(&'a [u8], AccountedVec<crate::storage::LabelRef<'a>>), ExecutionError> {
+    let mut labels = AccountedVec::new(account, MemoryKind::Workspace);
+    let mut name = &[][..];
+    for n in 0..series.label_count() {
+        control.check()?;
+        let label = series.label(n);
+        if label.name == b"__name__" {
+            name = label.value;
+        }
+        if operator == Operator::Selector || !metadata(label.name) {
+            labels.push(label);
+        }
+    }
+    Ok((name, labels))
 }
 
 #[derive(Default)]
@@ -358,6 +391,167 @@ impl Windows {
     }
 }
 
+struct SelectorState {
+    tick: i64,
+    latest: Option<(i64, i64, f64)>,
+    used: bool,
+}
+impl SelectorState {
+    fn flush(
+        &mut self,
+        until: i64,
+        last: i64,
+        plan: Plan,
+        control: &Control,
+        account: &QueryAccounting,
+        emit: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        while self.tick < until && self.tick <= last {
+            control.check()?;
+            if let Some((_, _, value)) = self
+                .latest
+                .filter(|(t, age, _)| *t > self.tick.saturating_sub(*age))
+            {
+                if !self.used {
+                    account.samples_read(1);
+                    self.used = true;
+                }
+                emit(self.tick, Some(value), 1)?;
+            }
+            self.tick += plan.grid.interval_ms;
+        }
+        Ok(())
+    }
+}
+
+enum SeriesState {
+    Selector(SelectorState),
+    Windows(Windows),
+}
+impl SeriesState {
+    fn new(plan: Plan, account: &QueryAccounting) -> Self {
+        if plan.operator == Operator::Selector {
+            Self::Selector(SelectorState {
+                tick: plan.grid.start_ms,
+                latest: None,
+                used: false,
+            })
+        } else {
+            Self::Windows(Windows {
+                active: AccountedVec::new(account, MemoryKind::Workspace),
+                resets: AccountedVec::new(account, MemoryKind::Workspace),
+                previous: None,
+                seen: 0,
+                next: plan.grid.start_ms,
+            })
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn accept(
+        &mut self,
+        s: SampleRef<'_>,
+        interval_ms: i64,
+        plan: Plan,
+        last: i64,
+        control: &Control,
+        account: &QueryAccounting,
+        captures: &mut crate::statistics::OwnedSamples,
+        work: &mut WindowWork,
+        emit: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        let windows = match self {
+            Self::Selector(sel) => {
+                sel.flush(s.time_ms, last, plan, control, account, emit)?;
+                let SampleValueRef::Float(value) = s.value else {
+                    return Err(StorageError::Invalid("non-float native series").into());
+                };
+                sel.latest = (!s.value.is_stale()).then_some((
+                    s.time_ms,
+                    plan.width.max(interval_ms),
+                    value,
+                ));
+                captures.resize(u64::from(sel.latest.is_some()));
+                sel.used = false;
+                return Ok(());
+            }
+            Self::Windows(windows) => windows,
+        };
+        windows.finish_before(s.time_ms, plan, control, emit)?;
+        if s.value.is_stale() {
+            return Ok(());
+        }
+        let SampleValueRef::Float(value) = s.value else {
+            return Err(StorageError::Invalid("non-float native series").into());
+        };
+        // Empty steps need neither a window allocation nor an output record.
+        while windows.next <= last && windows.next - plan.width < s.time_ms {
+            control.check()?;
+            if s.time_ms <= windows.next {
+                windows.active.push_with_capacity_hint(
+                    Window {
+                        end: windows.next,
+                        first_time: s.time_ms,
+                        before: windows.seen,
+                        accumulator: if plan.operator == Operator::Average {
+                            Accumulator::Average(
+                                NumericalFold::new(FoldKind::Avg).expect("average fold"),
+                            )
+                        } else {
+                            Accumulator::First(value)
+                        },
+                    },
+                    plan.max_windows,
+                );
+                work.max_windows = work.max_windows.max(windows.active.len() as u64);
+            }
+            windows.next += plan.grid.interval_ms;
+        }
+        if !windows.active.is_empty() {
+            if plan.operator == Operator::Rate {
+                if let Some((previous_time, previous_value)) = windows.previous
+                    && value < previous_value
+                    && previous_time >= windows.active[0].first_time
+                {
+                    windows.resets.push((s.time_ms, previous_value));
+                    work.max_resets = work.max_resets.max(windows.resets.len() as u64);
+                }
+                windows.previous = Some((s.time_ms, value));
+                captures.resize(1 + windows.resets.len() as u64 + windows.active.len() as u64);
+            } else {
+                work.folds = work.folds.saturating_add(windows.active.len() as u64);
+                let mut stride = crate::storage::ControlStride::new(control);
+                for window in windows.active.iter_mut() {
+                    stride.tick()?;
+                    let Accumulator::Average(avg) = &mut window.accumulator else {
+                        unreachable!("average window")
+                    };
+                    avg.add(value);
+                }
+            }
+            windows.seen += 1;
+        }
+        Ok(())
+    }
+    fn finish(
+        &mut self,
+        plan: Plan,
+        last: i64,
+        control: &Control,
+        account: &QueryAccounting,
+        emit: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        match self {
+            Self::Selector(sel) => sel.flush(last + 1, last, plan, control, account, emit),
+            Self::Windows(windows) => windows.finish_before(last + 1, plan, control, emit),
+        }
+    }
+    fn report_reads(&self, account: &QueryAccounting) {
+        if let Self::Windows(windows) = self {
+            account.samples_read(windows.seen);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scan_series<S: Series>(
     plan: Plan,
@@ -369,117 +563,147 @@ fn scan_series<S: Series>(
     work: &mut WindowWork,
     emit: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
 ) -> Result<(), ExecutionError> {
+    let mut state = SeriesState::new(plan, account);
     let mut captures = crate::statistics::OwnedSamples::new(account, 0);
-    if plan.operator == Operator::Selector {
-        let mut tick = plan.grid.start_ms;
-        let mut latest: Option<(i64, i64, f64)> = None;
-        let mut used = false;
-        let mut flush = |until: i64,
-                         latest: Option<(i64, i64, f64)>,
-                         used: &mut bool|
-         -> Result<(), ExecutionError> {
-            while tick < until && tick <= last {
-                control.check()?;
-                if let Some((_, _, value)) =
-                    latest.filter(|(t, age, _)| *t > tick.saturating_sub(*age))
-                {
-                    if !*used {
-                        account.samples_read(1);
-                        *used = true;
-                    }
-                    emit(tick, Some(value), 1)?;
-                }
-                tick += plan.grid.interval_ms;
-            }
-            Ok(())
-        };
-        let _ = crate::storage::walk_scheduled_pages::<_, ExecutionError>(
-            series,
-            bounds,
-            WalkStart::Next,
-            control,
-            account,
-            |s, interval_ms| {
-                flush(s.time_ms, latest, &mut used)?;
-                let SampleValueRef::Float(value) = s.value else {
-                    return Err(StorageError::Invalid("non-float native series").into());
-                };
-                latest = (!s.value.is_stale()).then_some((
-                    s.time_ms,
-                    plan.width.max(interval_ms),
-                    value,
-                ));
-                captures.resize(u64::from(latest.is_some()));
-                used = false;
-                Ok(CursorAction::Next)
-            },
-            None,
-        )?;
-        return flush(last + 1, latest, &mut used);
-    }
-    let mut windows = Windows {
-        active: AccountedVec::new(account, MemoryKind::Workspace),
-        resets: AccountedVec::new(account, MemoryKind::Workspace),
-        previous: None,
-        seen: 0,
-        next: plan.grid.start_ms,
-    };
-    let walked =
-        walk::<_, ExecutionError>(series, bounds, WalkStart::Next, control, account, |s| {
-            windows.finish_before(s.time_ms, plan, control, emit)?;
-            if s.value.is_stale() {
-                return Ok(CursorAction::Next);
-            }
-            let SampleValueRef::Float(value) = s.value else {
-                return Err(StorageError::Invalid("non-float native series").into());
-            };
-            // Empty steps need neither a window allocation nor an output record.
-            while windows.next <= last && windows.next - plan.width < s.time_ms {
-                control.check()?;
-                if s.time_ms <= windows.next {
-                    windows.active.push(Window {
-                        end: windows.next,
-                        first_time: s.time_ms,
-                        before: windows.seen,
-                        accumulator: if plan.operator == Operator::Average {
-                            Accumulator::Average(
-                                NumericalFold::new(FoldKind::Avg).expect("average fold"),
-                            )
-                        } else {
-                            Accumulator::First(value)
-                        },
-                    });
-                    work.max_windows = work.max_windows.max(windows.active.len() as u64);
-                }
-                windows.next += plan.grid.interval_ms;
-            }
-            if !windows.active.is_empty() {
-                if plan.operator == Operator::Rate {
-                    if let Some((previous_time, previous_value)) = windows.previous
-                        && value < previous_value
-                        && previous_time >= windows.active[0].first_time
-                    {
-                        windows.resets.push((s.time_ms, previous_value));
-                        work.max_resets = work.max_resets.max(windows.resets.len() as u64);
-                    }
-                    windows.previous = Some((s.time_ms, value));
-                    captures.resize(1 + windows.resets.len() as u64 + windows.active.len() as u64);
-                } else {
-                    work.folds = work.folds.saturating_add(windows.active.len() as u64);
-                    let mut stride = crate::storage::ControlStride::new(control);
-                    for window in windows.active.iter_mut() {
-                        stride.tick()?;
-                        let Accumulator::Average(avg) = &mut window.accumulator else {
-                            unreachable!("average window")
-                        };
-                        avg.add(value);
-                    }
-                }
-                windows.seen += 1;
-            }
+    let walked = crate::storage::walk_scheduled_pages::<_, ExecutionError>(
+        series,
+        bounds,
+        WalkStart::Next,
+        control,
+        account,
+        |sample, interval_ms| {
+            state.accept(
+                sample,
+                interval_ms,
+                plan,
+                last,
+                control,
+                account,
+                &mut captures,
+                work,
+                emit,
+            )?;
             Ok(CursorAction::Next)
-        });
-    account.samples_read(windows.seen);
+        },
+        None,
+    );
+    state.report_reads(account);
     let _ = walked?;
-    windows.finish_before(last + 1, plan, control, emit)
+    state.finish(plan, last, control, account, emit)
+}
+
+#[cfg(feature = "qualification")]
+#[allow(clippy::too_many_arguments)]
+fn scan_group<Q: QueryProvider>(
+    plan: Plan,
+    last: i64,
+    bounds: TimeBounds,
+    catalog: &Catalog<'_, Q>,
+    control: &Control,
+    account: &QueryAccounting,
+    emit: &mut impl FnMut(
+        usize,
+        &[u8],
+        &[crate::storage::LabelRef<'_>],
+        i64,
+        Option<f64>,
+        u64,
+    ) -> Result<(), ExecutionError>,
+) -> Result<bool, ExecutionError> {
+    use crate::storage::{ControlStride, NativeReadMember, validate_walk_sample};
+    let rows = catalog.len(plan.selector);
+    let workspace = crate::accounting::AllocationContext::new(account, MemoryKind::Workspace);
+    let mut members = AccountedVec::with_capacity_in(rows, Some(&workspace));
+    let mut states = AccountedVec::with_capacity_in(rows, Some(&workspace));
+    let mut work = WindowWork::default();
+    for index in 0..rows {
+        control.check()?;
+        let (handle, span) = catalog
+            .with_series(plan.selector, index, |series| {
+                (series.qualification_handle(), series.native_selector_span())
+            })
+            .expect("expanded native series");
+        let delivery = if plan.operator == Operator::Selector {
+            span.scan_width(plan.width)
+        } else {
+            plan.width
+        };
+        if handle.is_null() || plan.grid.interval_ms > delivery {
+            return Ok(false);
+        }
+        let bounds = if plan.operator == Operator::Selector {
+            span.read_bounds(bounds, plan.width)
+        } else {
+            bounds
+        };
+        if bounds.start_ms > bounds.end_ms {
+            return Ok(false);
+        }
+        members.push(NativeReadMember {
+            series: handle,
+            start_ms: bounds.start_ms,
+            end_ms: bounds.end_ms,
+        });
+        states.push((
+            SeriesState::new(plan, account),
+            crate::statistics::OwnedSamples::new(account, 0),
+            bounds,
+            None,
+        ));
+    }
+    let walked = catalog
+        .query()
+        .walk_forward_group(&members, control, |index, page| {
+            let (state, captures, bounds, previous) = &mut states[index];
+            catalog
+                .with_series(plan.selector, index, |series| {
+                    let (name, labels) = output_labels(series, plan.operator, control, account)?;
+                    let mut stride = ControlStride::new(control);
+                    for slot in 0..page.len() {
+                        let sample = page.sample(slot);
+                        validate_walk_sample::<ExecutionError>(
+                            sample,
+                            *bounds,
+                            bounds.start_ms,
+                            None,
+                            previous,
+                            &mut stride,
+                            account,
+                        )?;
+                        state.accept(
+                            sample,
+                            page.rollup_interval_ms(),
+                            plan,
+                            last,
+                            control,
+                            account,
+                            captures,
+                            &mut work,
+                            &mut |t, v, n| emit(index, name, &labels, t, v, n),
+                        )?;
+                    }
+                    Ok::<_, ExecutionError>(())
+                })
+                .expect("expanded native series")
+        });
+    for (state, _, _, _) in states.iter() {
+        state.report_reads(account);
+    }
+    catalog
+        .query()
+        .forward_range_work(work.folds, work.max_windows, work.max_resets);
+    if !walked? {
+        return Ok(false);
+    }
+    for (index, (state, _, _, _)) in states.iter_mut().enumerate() {
+        catalog
+            .with_series(plan.selector, index, |series| {
+                let (name, labels) = output_labels(series, plan.operator, control, account)?;
+                state.finish(plan, last, control, account, &mut |t, v, n| {
+                    emit(index, name, &labels, t, v, n)
+                })
+            })
+            .expect("expanded native series")?;
+    }
+    Ok(true)
 }

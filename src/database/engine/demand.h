@@ -82,6 +82,37 @@ static inline bool rrdeng_read_promise_overlaps(const RRDENG_READ_PROMISE *promi
     return false;
 }
 
+typedef struct rrdeng_read_group RRDENG_READ_GROUP;
+typedef struct {
+    METRIC *metric;
+    const RRDENG_READ_PROMISE *promise;
+    time_t first, last;
+} RRDENG_GROUP_RANGE;
+
+typedef struct {
+    size_t member;
+    RRDENG_READER *reader;
+    RRDENG_DEMAND_PAGE page;
+    // Inclusive part of this page or gap inside the member's range, beyond its previous delivery.
+    time_t first, last;
+} RRDENG_GROUP_PAGE;
+
+typedef struct rrdeng_group_work {
+    uint64_t extents_submitted, pages_submitted, largest_batch;
+    uint64_t decompressions, compressed_bytes, file_reads, read_bytes;
+    uint64_t ahead_searches, ahead_selected, ahead_inserted, ahead_cache_bytes;
+} RRDENG_GROUP_WORK;
+
+// Submit the whole roster. Each call returns one member's next page or gap.
+// Page and reader are borrowed until next or close. Point at the clipped interval only.
+bool rrdeng_read_group_open(const RRDENG_GROUP_RANGE *ranges, size_t count,
+                           const RRDENG_READ_OPERATION *operation, RRDENG_READ_GROUP **out, RRDENG_READ_ERROR *error);
+RRDENG_DEMAND_STATUS rrdeng_read_group_next(RRDENG_READ_GROUP *group, const RRDENG_READ_OPERATION *operation,
+                                           RRDENG_GROUP_PAGE *out, RRDENG_READ_ERROR *error);
+RRDENG_GROUP_WORK rrdeng_read_group_work(const RRDENG_READ_GROUP *group);
+RRDENG_READER_WORK rrdeng_read_group_member_work(const RRDENG_READ_GROUP *group, size_t member);
+void rrdeng_read_group_close(RRDENG_READ_GROUP *group, const RRDENG_READ_OPERATION *operation);
+
 bool rrdeng_reader_open(METRIC *metric, const RRDENG_READ_PROMISE *promise,
                        time_t first, time_t last, const RRDENG_READ_OPERATION *operation,
                        RRDENG_READER **reader, RRDENG_READ_ERROR *error);

@@ -332,6 +332,14 @@ pub trait Provider {
     /// Inclusive original query bounds, before adjusted evaluation offsets.
     fn open(&self, bounds: TimeBounds, control: &Control) -> Result<Self::Query<'_>, StorageError>;
 }
+#[cfg(feature = "qualification")]
+#[doc(hidden)]
+#[repr(C)]
+pub struct NativeReadMember {
+    pub(crate) series: *const std::ffi::c_void,
+    pub(crate) start_ms: i64,
+    pub(crate) end_ms: i64,
+}
 pub trait QueryProvider {
     #[doc(hidden)]
     fn requests_tier_plan(&self) -> bool {
@@ -362,6 +370,21 @@ pub trait QueryProvider {
     }
     #[doc(hidden)]
     fn forward_range_work(&self, _folds: u64, _max_windows: u64, _max_resets: u64) {}
+    #[cfg(feature = "qualification")]
+    #[doc(hidden)]
+    fn has_forward_group(&self) -> bool {
+        false
+    }
+    #[cfg(feature = "qualification")]
+    #[doc(hidden)]
+    fn walk_forward_group<E: From<StorageError> + From<Interrupted>>(
+        &self,
+        _members: &[NativeReadMember],
+        _control: &Control,
+        _visit: impl FnMut(usize, PageSamples<'_>) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        Ok(false)
+    }
     type Selection<'a>: SeriesSelection + 'a
     where
         Self: 'a;
@@ -1014,7 +1037,7 @@ pub(crate) fn walk_scheduled_pages<S: Series, E: From<StorageError> + From<Inter
     )
 }
 
-fn validate_walk_sample<E: From<StorageError> + From<Interrupted>>(
+pub(crate) fn validate_walk_sample<E: From<StorageError> + From<Interrupted>>(
     sample: SampleRef<'_>,
     bounds: TimeBounds,
     minimum: i64,

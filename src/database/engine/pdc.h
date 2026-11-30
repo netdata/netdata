@@ -6,6 +6,7 @@
 #include "../engine/rrdengine.h"
 
 struct rrdeng_cmd;
+struct rrdeng_group_work;
 struct page_details_control;
 struct metric;
 
@@ -22,6 +23,19 @@ struct metric;
 typedef struct extent_page_details_list EPDL;
 typedef void (*execute_extent_page_details_list_t)(struct rrdengine_instance *ctx, EPDL *epdl, enum storage_priority priority);
 void pdc_to_epdl_router(struct rrdengine_instance *ctx, struct page_details_control *pdc, execute_extent_page_details_list_t exec_first_extent_list, execute_extent_page_details_list_t exec_rest_extent_list);
+bool pdc_demand_extent_add(EPDL **list, struct page_details_control *pdc, const RRDENG_READ_OPERATION *group_operation, struct rrdeng_group_work *work);
+typedef struct {
+    struct metric *metric;
+    time_t first, last;
+    uint32_t cadence;
+} RRDENG_EXTENT_WANT;
+
+typedef struct {
+    RRDENG_EXTENT_WANT *pages;
+    size_t count;
+} RRDENG_EXTENT_WANTS;
+void pdc_demand_extent_submit(EPDL *head, const RRDENG_EXTENT_WANTS *wants);
+void epdl_populate_pages_asynchronously(struct rrdengine_instance *ctx, EPDL *epdl, enum storage_priority priority);
 void epdl_find_extent_and_populate_pages(struct rrdengine_instance *ctx, EPDL *epdl, bool worker);
 
 struct aral_statistics *pdc_aral_stats(void);
@@ -39,7 +53,7 @@ struct page_details;
 void pdc_release_page_details(struct page_details *pd);
 void pdc_demand_release_page(struct page_details_control *pdc);
 bool pdc_demand_drained(struct page_details_control *pdc);
-bool pdc_demand_page(struct page_details_control *pdc, const RRDENG_READ_OPERATION *operation);
+bool pdc_demand_page(struct page_details_control *pdc, const RRDENG_READ_OPERATION *operation, bool grouped);
 void page_details_init(void);
 void epdl_init(void);
 void deol_init(void);

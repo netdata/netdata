@@ -355,6 +355,173 @@ static int fixture_singletons_read(struct rrdengine_instance *ctx, unsigned tier
     return errors;
 }
 
+// These small pages become dirty together and share an extent after restart.
+#define GROUP_FIXTURE_METRICS 20
+// The native 24-bit mantissa stores integers in this band without decimal scaling.
+#define GROUP_FIXTURE_BASE (1U << 22)
+static int fixture_group_fault(const RRDENG_GROUP_RANGE *ranges, const RRDENG_READ_OPERATION *op,
+                               READ_TEST_ACCOUNT *account, RRDENG_READ_MEMORY_KIND kind) {
+    RRDENG_READ_GROUP *group = NULL;
+    RRDENG_READ_ERROR err;
+    if(!rrdeng_read_group_open(ranges, GROUP_FIXTURE_METRICS, op, &group, &err)) return 1;
+    netdata_mutex_lock(&account->lock);
+    account->fault_hits = 0;
+    account->armed = true;
+    account->fault_kind = kind;
+    account->mode = READ_TEST_REFUSE_GROWTH;
+    netdata_mutex_unlock(&account->lock);
+    RRDENG_GROUP_PAGE item;
+    RRDENG_DEMAND_STATUS status = rrdeng_read_group_next(group, op, &item, &err);
+    RRDENG_GROUP_WORK work = rrdeng_read_group_work(group);
+    rrdeng_read_group_close(group, op);
+    read_test_drain(account);
+    netdata_mutex_lock(&account->lock);
+    int failed = status != RRDENG_DEMAND_ERROR || err.code != RRDENG_READ_ACCOUNTING ||
+                 !account->fault_hits || work.decompressions ||
+                 work.extents_submitted != (kind == RRDENG_READ_MEMORY_BORROWED);
+    account->armed = false;
+    account->mode = READ_TEST_ACCEPT;
+    netdata_mutex_unlock(&account->lock);
+    return failed;
+}
+
+static int fixture_group_successor_collisions(struct rrdengine_instance *ctx, const RRDENG_GROUP_RANGE *ranges,
+                                              const RRDENG_READ_OPERATION *op) {
+    PGC_PAGE *collisions[2] = {0};
+    int errors = 0;
+    for(size_t i = 0; i < _countof(collisions); i++) {
+        Word_t id = mrg_metric_id(main_mrg, ranges[i].metric);
+        time_t second = FIXTURE_START + 6;
+        errors += fixture_evict_clean(main_cache, (Word_t)ctx, id, FIXTURE_START);
+        errors += fixture_evict_clean(main_cache, (Word_t)ctx, id, second);
+        RRDENG_PAGE_PROVENANCE provenance = {.origin = RRDENG_PAGE_FAILED, .error = {.code = RRDENG_READ_PAYLOAD}};
+        bool added = false;
+        collisions[i] = pgc_page_add_and_acquire(main_cache, (PGC_ENTRY){
+            .section = (Word_t)ctx, .metric_id = id, .start_time_s = second, .end_time_s = FIXTURE_START + 11,
+            .update_every_s = 1, .data = PGD_EMPTY, .custom_data = (uint8_t *)&provenance,
+        }, &added);
+        errors += !added;
+    }
+
+    RRDENG_READ_GROUP *group = NULL;
+    RRDENG_READ_ERROR err;
+    if(!rrdeng_read_group_open(ranges, _countof(collisions), op, &group, &err)) errors++;
+    time_t next[] = {ranges[0].first, ranges[1].first};
+    while(!errors) {
+        RRDENG_GROUP_PAGE item;
+        RRDENG_DEMAND_STATUS status = rrdeng_read_group_next(group, op, &item, &err);
+        if(status == RRDENG_DEMAND_END) break;
+        if(status != RRDENG_DEMAND_READY || item.member >= _countof(next) || item.first != next[item.member]) {
+            errors++;
+            break;
+        }
+        for(time_t t = item.first; t <= item.last; t++) {
+            STORAGE_POINT point = STORAGE_POINT_UNSET;
+            if(!rrdeng_reader_point(item.reader, (uint32_t)(t - item.page.first), &point, op, &err) ||
+               point.end_time_s != t || point.sum != GROUP_FIXTURE_BASE + 32 * item.member + (t - FIXTURE_START))
+                errors++;
+        }
+        next[item.member] = item.last + 1;
+    }
+    if(group) {
+        RRDENG_GROUP_WORK work = rrdeng_read_group_work(group);
+        // Optional insertion must leave both colliding pages alone. The real demand gets a private copy.
+        errors += work.ahead_selected < 2 || work.ahead_inserted || work.pages_submitted != 4;
+        rrdeng_read_group_close(group, op);
+    }
+    for(size_t i = 0; i < _countof(collisions); i++) {
+        errors += next[i] != ranges[i].last + 1;
+        if(collisions[i]) errors += !pgc_page_to_clean_evict_or_release(main_cache, collisions[i]);
+    }
+    return errors;
+}
+
+static int fixture_metric_group(struct rrdengine_instance *ctx, bool write, READ_TEST_ACCOUNT *account) {
+    RRDENG_GROUP_RANGE ranges[GROUP_FIXTURE_METRICS] = {0};
+    RRDENG_READ_OPERATION op = {.context = account, .poll = read_test_poll, .acquire = read_test_acquire};
+    int errors = 0;
+    for(unsigned i = 0; i < GROUP_FIXTURE_METRICS; i++) {
+        nd_uuid_t uuid;
+        fixture_uuid(300 + i, &uuid);
+        bool added;
+        METRIC *metric = write ? mrg_metric_add_and_acquire(main_mrg,
+            (MRG_ENTRY){.uuid = &uuid, .section = (Word_t)ctx}, &added) :
+            mrg_metric_get_and_acquire_by_uuid(main_mrg, &uuid, (Word_t)ctx);
+        if(!metric) { errors++; break; }
+        ranges[i] = (RRDENG_GROUP_RANGE){.metric = metric, .first = FIXTURE_START + i % 3,
+                                         .last = FIXTURE_START + 11 - i % 4};
+        if(write) {
+            STORAGE_COLLECT_HANDLE *collector = rrdeng_store_metric_init((STORAGE_METRIC_HANDLE *)metric, 1, NULL);
+            if(!collector) { errors++; break; }
+            for(unsigned k = 0; k < 12; k++) {
+                double value = GROUP_FIXTURE_BASE + 32 * i + k;
+                rrdeng_store_metric_next(collector, (usec_t)(FIXTURE_START + k) * USEC_PER_SEC,
+                    value, value, value, 1, 0, SN_FLAG_NOT_ANOMALOUS | SP_FLAG_ORDINARY_SOURCE);
+                if(k == 5) rrdeng_store_metric_flush_current_page(collector);
+            }
+            rrdeng_store_metric_finalize(collector);
+        }
+    }
+    if(!write && !errors) {
+        RRDENG_READ_GROUP *group = NULL;
+        RRDENG_READ_ERROR err;
+        errors += fixture_group_fault(ranges, &op, account, RRDENG_READ_MEMORY_WORKSPACE);
+        errors += fixture_group_fault(ranges, &op, account, RRDENG_READ_MEMORY_BORROWED);
+        time_t next[GROUP_FIXTURE_METRICS];
+        for(unsigned i = 0; i < GROUP_FIXTURE_METRICS; i++) next[i] = ranges[i].first;
+        if(!rrdeng_read_group_open(ranges, GROUP_FIXTURE_METRICS, &op, &group, &err)) errors++;
+        while(!errors) {
+            RRDENG_GROUP_PAGE item;
+            RRDENG_DEMAND_STATUS status = rrdeng_read_group_next(group, &op, &item, &err);
+            if(status == RRDENG_DEMAND_END) break;
+            if(status != RRDENG_DEMAND_READY || item.member >= GROUP_FIXTURE_METRICS ||
+               item.first != next[item.member] || item.last > ranges[item.member].last) { errors++; break; }
+            for(time_t t = item.first; t <= item.last; t++) {
+                STORAGE_POINT point = STORAGE_POINT_UNSET;
+                double expected = GROUP_FIXTURE_BASE + 32 * item.member + (t - FIXTURE_START);
+                if(!rrdeng_reader_point(item.reader, (uint32_t)(t - item.page.first), &point, &op, &err) ||
+                   point.end_time_s != t || point.sum != expected) {
+                    fprintf(stderr, "group member %zu at %" PRId64 ": got %.17g at %" PRId64
+                            ", expected %.17g, storage error %u\n", item.member, (int64_t)t,
+                            (double)point.sum, (int64_t)point.end_time_s, expected, err.code);
+                    errors++;
+                }
+            }
+            next[item.member] = item.last + 1;
+        }
+        for(unsigned i = 0; i < GROUP_FIXTURE_METRICS; i++) errors += next[i] != ranges[i].last + 1;
+        if(group) {
+            RRDENG_GROUP_WORK work = rrdeng_read_group_work(group);
+            errors += work.pages_submitted + work.ahead_inserted != GROUP_FIXTURE_METRICS * 2 ||
+                      !work.ahead_inserted || work.largest_batch <= 2 || work.decompressions != work.extents_submitted;
+            printf("{\"group_metrics\":%u,\"pages\":%" PRIu64 ",\"extents\":%" PRIu64
+                   ",\"largest_batch\":%" PRIu64 ",\"decompressions\":%" PRIu64 ",\"successors\":%" PRIu64
+                   ",\"errors\":%d}\n", GROUP_FIXTURE_METRICS, work.pages_submitted, work.extents_submitted,
+                   work.largest_batch, work.decompressions, work.ahead_inserted, errors);
+            rrdeng_read_group_close(group, &op);
+        }
+        read_test_drain(account);
+
+        // A consumer may cancel after the first page even when all other borrowed pages are ready.
+        if(rrdeng_read_group_open(ranges, GROUP_FIXTURE_METRICS, &op, &group, &err)) {
+            RRDENG_GROUP_PAGE item;
+            errors += rrdeng_read_group_next(group, &op, &item, &err) != RRDENG_DEMAND_READY;
+            __atomic_store_n(&account->cancelled, true, __ATOMIC_RELEASE);
+            errors += rrdeng_read_group_next(group, &op, &item, &err) != RRDENG_DEMAND_ERROR ||
+                      err.code != RRDENG_READ_CANCELLED;
+            rrdeng_read_group_close(group, &op);
+            __atomic_store_n(&account->cancelled, false, __ATOMIC_RELEASE);
+        }
+        else errors++;
+        read_test_drain(account);
+        errors += fixture_group_successor_collisions(ctx, ranges, &op);
+        read_test_drain(account);
+    }
+    for(unsigned i = 0; i < GROUP_FIXTURE_METRICS; i++)
+        if(ranges[i].metric) mrg_metric_release(main_mrg, ranges[i].metric);
+    return errors;
+}
+
 static int fixture_write(struct rrdengine_instance *ctx, unsigned tier, unsigned first, unsigned last) {
     int errors = 0;
     for(unsigned metric = 0; metric < FIXTURE_METRICS; metric++) {
@@ -1141,6 +1308,8 @@ int promql_dbengine_storage_fixture(void) {
     if(!errors && journal_order) errors += fixture_journal_order(contexts[0], &account);
     if(!errors && journal_order) errors += fixture_journal_pages(contexts[0], &account);
     if(!errors && census) errors += census_inputs(contexts);
+    if(!errors && (!strcmp(phase, "write") || reading_fixture))
+        errors += fixture_metric_group(contexts[0], !reading_fixture, &account);
     for(unsigned tier = 0; !errors && !journal_order && !census && tier < initialized; tier++) {
         if(writing && !strcmp(phase, "write")) {
             RRDENG_READ_OPERATION operation = {.context = &account, .poll = read_test_poll, .acquire = read_test_acquire};

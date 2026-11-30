@@ -42,6 +42,34 @@ pub struct NativeRange {
     pub resolution: Option<unsafe extern "C" fn(*mut c_void, i64, i64, bool, bool, i64)>,
     pub selector_span: Option<unsafe extern "C" fn(*mut c_void) -> storage::SelectorSpan>,
     pub page_interval: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
+    pub group: Option<&'static GroupCallbacks>,
+}
+
+// The table is process-static. A successful open owns its cursors until close.
+#[repr(C)]
+pub struct GroupCallbacks {
+    #[cfg(feature = "qualification")]
+    open: unsafe extern "C" fn(
+        *mut c_void,
+        *const storage::NativeReadMember,
+        usize,
+        *const types::CallbackControl,
+        *mut types::CursorOpen,
+        *mut types::Bytes,
+    ) -> u32,
+    #[cfg(feature = "qualification")]
+    next: unsafe extern "C" fn(
+        *mut c_void,
+        *const types::CallbackControl,
+        *mut usize,
+        *mut u32,
+        *mut types::Page,
+        *mut types::Bytes,
+    ) -> u32,
+    #[cfg(feature = "qualification")]
+    close: types::Close,
+    #[cfg(not(feature = "qualification"))]
+    _unused: [unsafe extern "C" fn(); 3],
 }
 
 pub(crate) struct Provider<'a> {
@@ -411,6 +439,90 @@ impl storage::QueryProvider for Query<'_> {
         }
     }
 
+    #[cfg(feature = "qualification")]
+    fn has_forward_group(&self) -> bool {
+        self.owner
+            .provider
+            .forward_range
+            .and_then(|hooks| hooks.group)
+            .is_some()
+    }
+    #[cfg(feature = "qualification")]
+    fn walk_forward_group<E: From<StorageError> + From<Interrupted>>(
+        &self,
+        members: &[storage::NativeReadMember],
+        control: &Control,
+        mut visit: impl FnMut(usize, PageSamples<'_>) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let provider = self.owner.provider;
+        let Some(group) = provider.forward_range.and_then(|hooks| hooks.group) else {
+            return Ok(false);
+        };
+        let callback = checked::Callback::new(control, provider.account);
+        let mut opened = types::CursorOpen::default();
+        let mut error = types::Bytes::default();
+        control.check()?;
+        provider.account.provider_call();
+        let status = unsafe {
+            (group.open)(
+                self.owner.handle,
+                members.as_ptr(),
+                members.len(),
+                callback.as_ptr(),
+                &mut opened,
+                &mut error,
+            )
+        };
+        if status == types::END {
+            return Ok(false);
+        }
+        unsafe { provider.status(status, error) }?;
+        let owner = Owner {
+            provider,
+            handle: opened.handle,
+            close: group.close,
+            resource: provider
+                .table
+                .cursor_resources
+                .expect("validated cursor resources"),
+        };
+        let mut cursor = Cursor {
+            owner,
+            samples: ValidatedPage::default(),
+            borrowed: provider.account.hold(MemoryKind::BorrowedView, 0),
+            maximum: usize::try_from(opened.max_page_samples)
+                .map_err(|_| StorageError::Invalid("group page size overflow"))?,
+        };
+        loop {
+            cursor.invalidate();
+            control.check()?;
+            provider.account.provider_call();
+            let mut page = types::Page::default();
+            let mut member = 0;
+            let mut interval = 0;
+            let status = unsafe {
+                (group.next)(
+                    cursor.owner.handle,
+                    callback.as_ptr(),
+                    &mut member,
+                    &mut interval,
+                    &mut page,
+                    &mut error,
+                )
+            };
+            if status == types::END {
+                return Ok(true);
+            }
+            unsafe { provider.status(status, error) }?;
+            if member >= members.len() {
+                return Err(StorageError::Invalid("unknown group member").into());
+            }
+            let page =
+                cursor.validated_page(page, interval, control, ProviderResources::default())?;
+            visit(member, page.samples)?;
+        }
+    }
+
     type Selection<'a>
         = Selection<'a>
     where
@@ -747,6 +859,24 @@ impl storage::SampleCursor for Cursor<'_> {
                 "inconsistent foreign page resource snapshot",
             ));
         }
+        let interval = provider
+            .forward_range
+            .and_then(|native| native.page_interval)
+            .map_or(0, |get| unsafe { get(self.owner.handle) });
+        self.validated_page(page, interval, control, *snapshot)
+            .map(Some)
+    }
+}
+
+impl Cursor<'_> {
+    fn validated_page(
+        &mut self,
+        page: types::Page,
+        rollup_interval_s: u32,
+        control: &Control,
+        snapshot: ProviderResources,
+    ) -> Result<SamplePage<'_>, StorageError> {
+        let provider = self.owner.provider;
         let raw = unsafe { checked::slice(page.samples.data, page.samples.len) }?;
         if raw.is_empty() || raw.len() > self.maximum {
             return Err(StorageError::Invalid("invalid cursor page size"));
@@ -776,17 +906,14 @@ impl storage::SampleCursor for Cursor<'_> {
             length: raw.len(),
             borrow: std::marker::PhantomData,
         };
-        Ok(Some(SamplePage {
+        Ok(SamplePage {
             samples: PageSamples::Adapted(AdaptedPage {
                 samples: &self.samples,
                 observation: &self.borrowed,
-                rollup_interval_s: provider
-                    .forward_range
-                    .and_then(|native| native.page_interval)
-                    .map_or(0, |interval| unsafe { interval(self.owner.handle) }),
+                rollup_interval_s,
             }),
-            resources: *snapshot,
-        }))
+            resources: snapshot,
+        })
     }
 }
 

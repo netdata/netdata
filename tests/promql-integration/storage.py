@@ -264,6 +264,13 @@ def main():
                             or any(row.get("found", 1) != 1 for row in cases)):
                         raise RuntimeError(f"{codec}/{phase} failed; retained logs in {root}")
                     continue
+                grouped = [row for row in rows if "group_metrics" in row]
+                if len(grouped) != int(phase == "read") or any(
+                    row["group_metrics"] != 20 or row["pages"] + row["successors"] != 40 or row["largest_batch"] <= 2
+                    or not row["successors"] or row["extents"] != row["decompressions"]
+                    or row["extents"] >= row["pages"] or row["errors"] for row in grouped
+                ):
+                    raise RuntimeError(f"{codec}/{phase}: multi-metric extent read was not exercised")
                 geometry = [row for row in rows if "storage_geometry" in row]
                 prefix_rows = [row for row in rows if "prefix_cost" in row]
                 expected_prefix = {(name, repeat) for name in ("cost_native", "cost_legacy", "cost_gauge")
@@ -326,7 +333,7 @@ def main():
                 expected_operations = OPERATION_CASES if phase == "read" else set()
                 expected_routes = API_ROUTE_CASES if phase == "read" else set()
                 expected_peers = RTC_PEER_CASES if phase == "read" and args.rtc_peers else set()
-                if (result or len(rows) != 36 + len(expected_windows) + len(expected_overlap) + len(expected_prefix) + len(expected_geometry) + len(expected_singletons) + len(expected_faults) + len(expected_collections) + len(expected_providers) + len(expected_checkpoints) + len(expected_checkpoint_callbacks) + len(expected_discoveries) + len(expected_outputs) + len(expected_natives) + len(expected_refs) + len(expected_descriptions) + len(expected_description_sorts) + len(expected_description_costs) + len(expected_description_keys) + len(expected_requests) + len(expected_api) + len(expected_mqtt) + len(expected_aclk) + len(expected_rtc) + len(expected_operations) + len(expected_routes) + len(expected_peers)
+                if (result or len(rows) != 36 + len(grouped) + len(expected_windows) + len(expected_overlap) + len(expected_prefix) + len(expected_geometry) + len(expected_singletons) + len(expected_faults) + len(expected_collections) + len(expected_providers) + len(expected_checkpoints) + len(expected_checkpoint_callbacks) + len(expected_discoveries) + len(expected_outputs) + len(expected_natives) + len(expected_refs) + len(expected_descriptions) + len(expected_description_sorts) + len(expected_description_costs) + len(expected_description_keys) + len(expected_requests) + len(expected_api) + len(expected_mqtt) + len(expected_aclk) + len(expected_rtc) + len(expected_operations) + len(expected_routes) + len(expected_peers)
                         or {row["storage_geometry"] for row in geometry} != expected_geometry
                         or any(row["errors"] for row in rows)
                         or {(row["storage_singleton"], row["tier"]) for row in singletons} != expected_singletons

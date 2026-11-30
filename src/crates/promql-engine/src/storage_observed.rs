@@ -130,6 +130,19 @@ impl<Q: QueryProvider> QueryProvider for ObservedQuery<Q> {
         self.value
             .forward_range_work(folds, max_windows, max_resets);
     }
+    #[cfg(feature = "qualification")]
+    fn has_forward_group(&self) -> bool {
+        self.value.has_forward_group()
+    }
+    #[cfg(feature = "qualification")]
+    fn walk_forward_group<E: From<StorageError> + From<Interrupted>>(
+        &self,
+        members: &[NativeReadMember],
+        control: &Control,
+        visit: impl FnMut(usize, PageSamples<'_>) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        self.value.walk_forward_group(members, control, visit)
+    }
     type Selection<'a>
         = ObservedSelection<'a, Q, Q::Selection<'a>>
     where
