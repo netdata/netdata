@@ -308,7 +308,8 @@ When:
 Why:
 
 - arguments are passed without a shell;
-- timeouts and context cancellation are handled;
+- timeouts and context cancellation are handled, and end the command's whole process tree (its process group on Unix,
+  its Job Object on Windows), not only the command;
 - stderr snippets are bounded;
 - helpers integrate with Netdata's execution model.
 
@@ -322,11 +323,12 @@ Use:
 
 Do not call `exec.Command` directly unless the helper cannot support the case and the reason is documented.
 
-`UnprivilegedCommandContext` returns an unstarted `*exec.Cmd` using the same helper discovery and cancellation
-as the Run APIs. The caller MUST configure stdio and call Start/Wait (or Run), and MUST supply a context deadline
-when execution needs a timeout. Construction does not log arguments or output. Secret consumers MUST bound stdout
-and discard stderr: the Run APIs buffer stdout and include stderr snippets in errors, so they are unsuitable for
-secret output without caller-owned handling.
+`UnprivilegedCommandContext` returns an unstarted `*exec.Cmd` using the same helper discovery as the Run APIs. The
+caller MUST configure stdio, start it with `StartCommand` and wait with the function that returns, and MUST supply a
+context deadline when execution needs a timeout. `StartCommand` gives any `exec.CommandContext` command the Run APIs'
+cancellation; a command started with `Start` or `Run` is not contained. Construction does not log arguments or output.
+Secret consumers MUST bound stdout and discard stderr: the Run APIs buffer stdout and include stderr snippets in errors,
+so they are unsuitable for secret output without caller-owned handling.
 
 For a command that must own descendant cleanup, one-shot or persistent, use `StartUnprivilegedProcess` with
 `ProcessOptions` file descriptors. Nil stdio uses the null device. The caller owns its pipe ends; the returned
@@ -437,7 +439,8 @@ On Unix, `nd-run` uses a minimal environment by default. Passing `Env` to a Run 
 but does not enable preservation. Use `UnprivilegedCommandContextWithPreservedEnv` when the target requires inherited
 application variables, such as authentication tokens or explicit tool configuration. It invokes
 `nd-run --preserve-env -- command [args...]`; a missing helper or one without this option fails without direct fallback.
-Both constructors leave `Cmd.Env` unset to inherit the caller's environment; callers may set it explicitly before Start.
+Both constructors leave `Cmd.Env` unset to inherit the caller's environment; callers may set it explicitly before
+`StartCommand`.
 
 Both modes replace USER, LOGNAME and HOME with the selected account's values, SHELL with `/bin/sh`, and LC_ALL with `C`.
 The helper selects the configured Netdata user (fallback `nobody`); an unprivileged caller that cannot switch users

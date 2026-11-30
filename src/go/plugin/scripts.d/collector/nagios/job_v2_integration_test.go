@@ -83,13 +83,16 @@ func TestNagiosCollectorJobV2(t *testing.T) {
 				t.Helper()
 				dir := t.TempDir()
 				startedFile := filepath.Join(dir, "started")
-				// The script records its start, then waits in a child process that stopping the job must also end.
+				// The script starts a background child that holds the check's output, records its start only then, and
+				// waits, so the stop lands while that child runs. The test checks that the stop returns promptly; that
+				// the child ends is checked by the ndexec tests.
 				scriptPath := filepath.Join(dir, "check_slow.sh")
-				script := "#!/bin/sh\nset -eu\nstarted_file=\"$1\"\necho started > \"$started_file\"\ntrap 'exit 0' TERM INT\nsleep 30\n"
+				script := "#!/bin/sh\nset -eu\nsleep 30 &\necho started > \"$1\"\nwait\n"
 				if runtime.GOOS == "windows" {
-					// Runs through cmd.exe (script_rewrite_windows.go); ping waits about 30 s.
+					// Runs through cmd.exe (script_rewrite_windows.go); each ping waits about 30 s.
 					scriptPath = filepath.Join(dir, "check_slow.cmd")
-					script = "@echo off\r\necho started> \"%~1\"\r\nping -n 31 127.0.0.1 >nul\r\n"
+					script = "@echo off\r\nstart /b \"\" ping -n 31 127.0.0.1 >nul\r\necho started> \"%~1\"\r\n" +
+						"ping -n 31 127.0.0.1 >nul\r\n"
 				}
 				writeExecutable(t, scriptPath, script)
 

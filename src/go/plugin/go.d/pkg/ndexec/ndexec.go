@@ -20,6 +20,10 @@ import (
 
 const stderrLimit = 8 << 10 // 8 KiB
 
+// commandWaitDelay is how long waiting for a command keeps reading output that its descendants hold open after the
+// command exits or is canceled.
+const commandWaitDelay = 250 * time.Millisecond
+
 // Runner holds helper paths for execution.
 type runner struct {
 	ndRunPath  string
@@ -40,8 +44,8 @@ func newRunnerFromBuildinfo() *runner {
 var defaultRunner = newRunnerFromBuildinfo()
 
 // UnprivilegedCommandContext constructs an unstarted command through nd-run.
-// The caller owns stdio, output limits, and Start/Wait. It does not log arguments
-// or output. Cancellation uses the same process containment as the Run helpers.
+// The caller owns stdio and output limits. It does not log arguments or output.
+// Start it with StartCommand, so that cancellation ends its whole process tree as in the Run helpers.
 func UnprivilegedCommandContext(ctx context.Context, binPath string, args ...string) *exec.Cmd {
 	argv := append([]string{binPath}, args...)
 	return commandContext(ctx, defaultRunner.ndRunPath, argv...)
@@ -53,6 +57,15 @@ func UnprivilegedCommandContext(ctx context.Context, binPath string, args ...str
 func UnprivilegedCommandContextWithPreservedEnv(ctx context.Context, binPath string, args ...string) *exec.Cmd {
 	argv := append([]string{"--preserve-env", "--", binPath}, args...)
 	return commandContext(ctx, defaultRunner.ndRunPath, argv...)
+}
+
+// StartCommand starts cmd, which must come from exec.CommandContext, so that canceling its context ends the command's
+// whole process tree, not only the command: its process group on Unix, its Job Object on Windows. It sets cmd.Cancel,
+// cmd.WaitDelay and process-creation attributes in cmd.SysProcAttr. Wait for the command with the returned function
+// instead of cmd.Wait. Descendants of a command that exits on its own keep running; if they hold its output open, the
+// wait stops reading it after a short delay and reports exec.ErrWaitDelay unless the command failed.
+func StartCommand(cmd *exec.Cmd) (wait func() error, err error) {
+	return startCommand(cmd)
 }
 
 // RunUnprivileged runs binPath via nd-run with a timeout.
@@ -242,7 +255,13 @@ func (r *runner) runContext(
 
 	cmdStr := ex.String()
 
-	out, err := ex.Output()
+	var stdout bytes.Buffer
+	ex.Stdout = &stdout
+	wait, err := StartCommand(ex)
+	if err == nil {
+		err = wait()
+	}
+	out := stdout.Bytes()
 	usage := extractUsage(ex.ProcessState)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -276,7 +295,5 @@ func commandContext(ctx context.Context, binPath string, args ...string) *exec.C
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cmd := exec.CommandContext(ctx, binPath, args...) // No shell; arguments are passed separately.
-	configureCommandCancellation(cmd)
-	return cmd
+	return exec.CommandContext(ctx, binPath, args...) // No shell; arguments are passed separately.
 }

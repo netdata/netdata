@@ -21,8 +21,8 @@ import (
 var ErrPreviousRunNotExited = errors.New("a previous run that timed out has not exited")
 
 // ndsudoExitWait bounds two waits of an ndsudo run: for the command to exit after the timeout, and for its output to
-// end after it exits. It matches the WaitDelay of the other Run helpers.
-const ndsudoExitWait = 250 * time.Millisecond
+// end after it exits, as for the other Run helpers.
+const ndsudoExitWait = commandWaitDelay
 
 // ndsudoUnreaped counts, per command line, the timed-out ndsudo runs whose commands are still running, so a command
 // that hangs on every call does not accumulate root processes.
