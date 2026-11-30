@@ -329,15 +329,19 @@ static size_t log_forwarder_detach_deleted_unsafe(LOG_FORWARDER *lf, LOG_FORWARD
 }
 
 // Read what is available on one entry, log the complete lines.
-// Returns the bytes read, 0 on EOF or a hard error, -1 when nothing is available now (EAGAIN/EINTR).
+// Returns the bytes read, 0 on EOF or a hard error, -1 when nothing is available now (EAGAIN).
 static ssize_t log_forwarder_read_entry(LOG_FORWARDER_ENTRY *entry) {
     BUFFER *wb = entry->wb;
     buffer_need_bytes(wb, 1024);
 
-    ssize_t ret = read(entry->fd, &wb->buffer[wb->len], wb->size - wb->len - 1);
+    ssize_t ret;
+    do {
+        ret = read(entry->fd, &wb->buffer[wb->len], wb->size - wb->len - 1);
+    } while(ret == -1 && errno == EINTR);
+
     if(ret > 0)
         wb->len += ret;
-    else if(ret == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK))
+    else if(ret == 0 || (errno != EAGAIN && errno != EWOULDBLOCK))
         // EOF or error
         ret = 0;
     else
@@ -520,6 +524,7 @@ static void log_forwarder_thread_func(void *arg) {
 
 struct logfw_ut_capture {
     int fd;                     // read end of the pipe now at fd 2
+    bool go;                    // start draining
     bool stop;
     SPINLOCK spinlock;
     BUFFER *wb;
@@ -528,6 +533,9 @@ struct logfw_ut_capture {
 static void logfw_ut_capture_thread(void *arg) {
     struct logfw_ut_capture *c = arg;
     char buf[4096];
+
+    while(!__atomic_load_n(&c->go, __ATOMIC_ACQUIRE) && !__atomic_load_n(&c->stop, __ATOMIC_ACQUIRE))
+        sleep_usec(5 * USEC_PER_MS);
 
     while(!__atomic_load_n(&c->stop, __ATOMIC_ACQUIRE)) {
         ssize_t n = read(c->fd, buf, sizeof(buf));
@@ -606,12 +614,26 @@ int log_forwarder_unittest(void) {
         close(out);
         return 1;
     }
+
+    // the capture thread is created now (thread creation may log), and drains only after `go`
+    struct logfw_ut_capture cap = { .fd = sink[PIPE_READ], .wb = buffer_create(0, NULL) };
+    spinlock_init(&cap.spinlock);
+    ND_THREAD *cap_thread = nd_thread_create("logfw-ut-cap", NETDATA_THREAD_OPTION_MANUAL_JOIN, logfw_ut_capture_thread, &cap);
+
     char junk[4096];
     memset(junk, 'x', sizeof(junk));
     while(write(sink[PIPE_WRITE], junk, sizeof(junk)) > 0) ;
     while(write(sink[PIPE_WRITE], junk, 1) > 0) ;
-    sock_setnonblock(sink[PIPE_WRITE], false);
-    dup2(sink[PIPE_WRITE], STDERR_FILENO);
+    if(!cap_thread || sock_setnonblock(sink[PIPE_WRITE], false) != 0 || dup2(sink[PIPE_WRITE], STDERR_FILENO) == -1) {
+        // without all three the worker would not stall and the test would prove nothing
+        fprintf(stderr, "logfw unittest: cannot set up the stalled log sink\n");
+        __atomic_store_n(&cap.stop, true, __ATOMIC_RELEASE);
+        if(cap_thread) nd_thread_join(cap_thread);
+        buffer_free(cap.wb);
+        for(size_t i = 0; i < 8 ; i++) close(fds[i]);
+        close(out);
+        return 1;
+    }
 
     // 1. a stalled log sink must not stall the callers
 
@@ -636,13 +658,7 @@ int log_forwarder_unittest(void) {
                    logfw_ut_wait(&caller.done, 3 * USEC_PER_SEC));
 
     // release the sink and capture everything from now on
-    struct logfw_ut_capture cap = { .fd = sink[PIPE_READ], .wb = buffer_create(0, NULL) };
-    spinlock_init(&cap.spinlock);
-    ND_THREAD *cap_thread = nd_thread_create("logfw-ut-cap", NETDATA_THREAD_OPTION_MANUAL_JOIN, logfw_ut_capture_thread, &cap);
-    if(!cap_thread) {
-        dprintf(out, "logfw unittest: cannot create the capture thread\n");
-        return 1;
-    }
+    __atomic_store_n(&cap.go, true, __ATOMIC_RELEASE);
 
     logfw_ut_wait(&caller.done, 10 * USEC_PER_SEC);
     nd_thread_join(caller_thread);
