@@ -1386,7 +1386,16 @@
         "metTwofoldTimeTarget": true
       }
     },
-    "firstSerialPair": "The two launch directories in the first serial pair were created 2,056 seconds apart. Host pressure rose from 1.31% to 11.99% during the reference launch. This pair remains in the fixed statistic. The other three serial ratios each exceed 4.4."
+    "firstSerialPair": "The two launch directories in the first serial pair were created 2,056 seconds apart. Host pressure rose from 1.31% to 11.99% during the reference launch. This pair remains in the fixed statistic. The other three serial ratios each exceed 4.4.",
+    "earlierInterleavedReference": {
+      "sameReferenceBinary": true,
+      "sameMaster": true,
+      "sameRunner": true,
+      "cpuAffinity": "Both launchers used logical CPUs 50 through 55.",
+      "referenceMedianSeconds": 15.238295742,
+      "medianPairedSpeedupWithSingleSeriesForwardReader": 1.3740389801820085,
+      "reasonForDifferentReferenceTime": "Unresolved."
+    }
   },
   "resourceVerdict": {
     "allowedCombinedIncreasePercent": 5,
@@ -1395,7 +1404,10 @@
     "wideMultiPageExcessOverAllowedBytes": 3377525,
     "wideMemoryWithinBand": false,
     "adoptForLaterOperators": false,
-    "basis": "The simultaneous footprint increases exceed the allowed band on both 2,048-metric ranged controls, on the fine seven-day rate and on the forced-minute average. Ingestion under load and matched process-level measurements are outstanding."
+    "basis": "The simultaneous footprint increases exceed the allowed band on both 2,048-metric ranged controls, on the fine seven-day rate and on the forced-minute average. Ingestion under load and matched process-level measurements are outstanding.",
+    "wideMultiPageAllowedCombinedBytes": 5520036,
+    "wideMultiPageGroupedOwnedPeakBytes": 8856617,
+    "wideMultiPageOwnedExcessOverAllowedBytes": 3336581
   },
   "limitations": [
     "The 2,048-series same-name ranged average is a separate stress control from the existing 2,048-series instant catalogue gate. Every member retains its cursor and fold state across the walk. Hot cache hits are delivered as selected. The fully hot 2,048-metric trial pinned one page. A cold extent batch can pin multiple demanded pages until consumed.",
@@ -1511,5 +1523,101 @@
       }
     },
     "method": "Six fresh copies of the same generated store. Each has a fully checked generated average at eleven ticks for every dimension. Metadata-only readiness preserves a cold page cache. The two observed requests collect plan, footprint and process read offsets. Two separate ordinary pairs alternate the single-series and grouped modes of the same build with observers disabled on six pinned logical CPUs. These exploratory times carry no quiet-host admission or registered speed verdict."
+  },
+  "consecutiveRosterGroups": {
+    "method": "Read the saved grouped request trace in cursor release order, which is the original member order. Join each member UUID and its delivered bounds to tier-0 page descriptors. Partition this same roster into consecutive groups of each size. Count each touched datafile and extent offset once per group. These are stored layout counts; the hypothetical reader assumes no prefetched decoded pages carry over between groups and one expansion of each touched extent per group. No restricted-width reader was timed or memory-qualified.",
+    "populations": {
+      "serial": {
+        "metrics": 20,
+        "selectedPages": 11867,
+        "uniqueExtents": 127,
+        "consecutiveGroups": {
+          "1": {
+            "extentGroupIntersections": 127,
+            "minimumGroupsPerExtent": 1,
+            "maximumGroupsPerExtent": 1
+          },
+          "4": {
+            "extentGroupIntersections": 127,
+            "minimumGroupsPerExtent": 1,
+            "maximumGroupsPerExtent": 1
+          },
+          "12": {
+            "extentGroupIntersections": 127,
+            "minimumGroupsPerExtent": 1,
+            "maximumGroupsPerExtent": 1
+          },
+          "20": {
+            "extentGroupIntersections": 127,
+            "minimumGroupsPerExtent": 1,
+            "maximumGroupsPerExtent": 1
+          }
+        }
+      },
+      "interleaved": {
+        "metrics": 20,
+        "selectedPages": 11868,
+        "uniqueExtents": 657,
+        "consecutiveGroups": {
+          "1": {
+            "extentGroupIntersections": 10728,
+            "minimumGroupsPerExtent": 3,
+            "maximumGroupsPerExtent": 19
+          },
+          "4": {
+            "extentGroupIntersections": 3249,
+            "minimumGroupsPerExtent": 1,
+            "maximumGroupsPerExtent": 5
+          },
+          "12": {
+            "extentGroupIntersections": 1308,
+            "minimumGroupsPerExtent": 1,
+            "maximumGroupsPerExtent": 2
+          },
+          "20": {
+            "extentGroupIntersections": 657,
+            "minimumGroupsPerExtent": 1,
+            "maximumGroupsPerExtent": 1
+          }
+        }
+      },
+      "wide": {
+        "metrics": 2048,
+        "selectedPages": 10240,
+        "uniqueExtents": 96,
+        "consecutiveGroups": {
+          "1": {
+            "extentGroupIntersections": 10240,
+            "minimumGroupsPerExtent": 13,
+            "maximumGroupsPerExtent": 109
+          },
+          "4": {
+            "extentGroupIntersections": 2632,
+            "minimumGroupsPerExtent": 4,
+            "maximumGroupsPerExtent": 28
+          },
+          "12": {
+            "extentGroupIntersections": 941,
+            "minimumGroupsPerExtent": 2,
+            "maximumGroupsPerExtent": 10
+          },
+          "20": {
+            "extentGroupIntersections": 606,
+            "minimumGroupsPerExtent": 1,
+            "maximumGroupsPerExtent": 7
+          },
+          "148": {
+            "extentGroupIntersections": 164,
+            "minimumGroupsPerExtent": 1,
+            "maximumGroupsPerExtent": 2
+          },
+          "2048": {
+            "extentGroupIntersections": 96,
+            "minimumGroupsPerExtent": 1,
+            "maximumGroupsPerExtent": 1
+          }
+        }
+      }
+    }
   }
 }
