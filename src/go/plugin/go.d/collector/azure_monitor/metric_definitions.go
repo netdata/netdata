@@ -5,15 +5,10 @@ package azure_monitor
 import (
 	"context"
 	"errors"
-	"net/http"
 	"net/url"
 	"slices"
 	"strings"
-
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
+	"time"
 )
 
 type definitionKey struct{ resourceID, namespace string }
@@ -32,44 +27,19 @@ type metricDefinition struct {
 }
 type metricDefinitions map[string]metricDefinition
 
-type metricDefinitionsClient struct{ *arm.Client }
-
-func newMetricDefinitionsClient(cred azcore.TokenCredential, options azcore.ClientOptions) (*metricDefinitionsClient, error) {
-	opts := &arm.ClientOptions{
-		ClientOptions:         options,
-		DisableRPRegistration: true, // Definition lookups are read-only and must preserve ARM's error.
-	}
-	client, err := arm.NewClient("azure_monitor", "v1.0.0", cred, opts)
-	if err != nil {
-		return nil, err
-	}
-	return &metricDefinitionsClient{client}, nil
+func (c *managementClient) definitionHeld(key definitionKey, now time.Time) bool {
+	return !c.reads.hold(armDefinitionsRequest(key), now).until.IsZero()
 }
 
-func (c *metricDefinitionsClient) list(ctx context.Context, key definitionKey) (metricDefinitions, error) {
+func (c *managementClient) listMetricDefinitions(ctx context.Context, key definitionKey) (metricDefinitions, error) {
 	endpoint, err := url.Parse(c.Endpoint())
 	if err != nil {
 		return nil, err
 	}
 	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/" + strings.Trim(key.resourceID, "/") + "/providers/Microsoft.Insights/metricDefinitions"
 	endpoint.RawQuery = url.Values{"api-version": {"2023-10-01"}, "metricnamespace": {key.namespace}}.Encode()
-	// The collector schedules retries across polls. Return throttling responses
-	// immediately so server deadlines survive the current recovery budget.
-	ctx = policy.WithRetryOptions(ctx, policy.RetryOptions{MaxRetries: -1})
-	req, err := runtime.NewRequest(ctx, http.MethodGet, endpoint.String())
-	if err != nil {
-		return nil, err
-	}
-	resp, err := c.Pipeline().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, runtime.NewResponseError(resp)
-	}
 	var result struct{ Value []metricDefinition }
-	if err := runtime.UnmarshalAsJSON(resp, &result); err != nil {
+	if err := c.get(ctx, endpoint, armDefinitionsRequest(key), &result); err != nil {
 		return nil, err
 	}
 	if result.Value == nil {

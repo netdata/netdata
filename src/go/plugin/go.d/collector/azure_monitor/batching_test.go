@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 	azcloud "github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/fake"
 	"github.com/Azure/azure-sdk-for-go/sdk/monitor/query/azmetrics"
@@ -31,7 +30,7 @@ import (
 func TestMetricDefinitionsDoesNotRegisterProviders(t *testing.T) {
 	const resource = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg/providers/Microsoft.Cdn/profiles/edge"
 	var requests []string
-	client, err := newMetricDefinitionsClient(new(fake.TokenCredential), azcore.ClientOptions{
+	client, err := newManagementClient(new(fake.TokenCredential), azcore.ClientOptions{
 		Transport: azureTestTransport(func(req *http.Request) (*http.Response, error) {
 			requests = append(requests, req.Method+" "+req.URL.Path)
 			if req.Method == http.MethodGet {
@@ -41,7 +40,7 @@ func TestMetricDefinitionsDoesNotRegisterProviders(t *testing.T) {
 		}),
 	})
 	require.NoError(t, err)
-	_, err = client.list(t.Context(), definitionKey{resourceID: resource, namespace: recoveryTestNamespace})
+	_, err = client.listMetricDefinitions(t.Context(), definitionKey{resourceID: resource, namespace: recoveryTestNamespace})
 	var response *azcore.ResponseError
 	require.ErrorAs(t, err, &response)
 	assert.Equal(t, "MissingSubscriptionRegistration", response.ErrorCode)
@@ -202,9 +201,7 @@ func TestCollectRecoversPerResourceAndAggregation(t *testing.T) {
 		return azmetrics.NewClient(endpoint, cred, &azmetrics.ClientOptions{ClientOptions: opts})
 	}
 	require.NoError(t, c.Init(t.Context()))
-	armClient, err := arm.NewClient("test", "v1.0.0", cred, &arm.ClientOptions{ClientOptions: opts})
-	require.NoError(t, err)
-	c.queryExecutor.lookupDefinitions = (&metricDefinitionsClient{armClient}).list
+	useRecoveryDefinitionTransport(t, c, transport)
 	require.NoError(t, c.Check(t.Context()))
 	collect := func() map[string]metrix.SampleValue {
 		t.Helper()

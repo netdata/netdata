@@ -43,7 +43,7 @@ func (c *Collector) refreshDiscovery(ctx context.Context, force bool) ([]resourc
 		}
 	}
 
-	fetched, err := c.fetchDiscovery(ctx)
+	fetched, err := c.fetchDiscovery(ctx, c.runtime.DiscoveryScope)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +56,7 @@ func (c *Collector) refreshDiscovery(ctx context.Context, force bool) ([]resourc
 }
 
 func (c *Collector) applyDiscovery(fetched discoveryFetchResult, now time.Time) {
-	resources := filterDiscoveryResourcesByTypes(fetched.Resources, runtimeResourceTypes(c.runtime))
+	resources := filterDiscoveryResourcesByTypes(fetched.Resources, c.runtime.DiscoveryScope.ResourceTypes)
 	scopeReport := applyWorkloadHostScopes(resources, c.runtime)
 	state := discoveryState{
 		Resources:              resources,
@@ -96,7 +96,7 @@ func discoveryExpiresAt(now time.Time, refreshEvery int) time.Time {
 	return now.Add(secondsToDuration(refreshEvery))
 }
 
-func (c *Collector) fetchDiscovery(ctx context.Context) (discoveryFetchResult, error) {
+func (c *Collector) fetchDiscovery(ctx context.Context, scope azureprofiles.DiscoveryScope) (discoveryFetchResult, error) {
 	switch stringsLowerTrim(c.Discovery.Mode) {
 	case discoveryModeQuery:
 		return discoverResourcesFromQuery(
@@ -106,7 +106,7 @@ func (c *Collector) fetchDiscovery(ctx context.Context) (discoveryFetchResult, e
 			c.resourceGraph,
 			c.Discovery.ModeQuery.KQL,
 			c.supportedResourceTypes,
-			c.profileCatalog.ResourceProperties(),
+			scope.Properties,
 		)
 	default:
 		resources, byType, err := discoverResources(
@@ -114,37 +114,15 @@ func (c *Collector) fetchDiscovery(ctx context.Context) (discoveryFetchResult, e
 			c.subscriptionIDs(),
 			c.Timeout.Duration(),
 			c.resourceGraph,
-			runtimeResourceTypes(c.runtime),
+			scope.ResourceTypes,
 			c.Discovery.ModeFilters,
-			c.profileCatalog.ResourceProperties(runtimeResourceTypes(c.runtime)...),
+			scope.Properties,
 		)
 		if err != nil {
 			return discoveryFetchResult{}, err
 		}
 		return discoveryFetchResult{Resources: resources, ByType: byType}, nil
 	}
-}
-
-func runtimeResourceTypes(runtime *collectorRuntime) []string {
-	if runtime == nil || len(runtime.Profiles) == 0 {
-		return nil
-	}
-
-	resourceTypes := make([]string, 0, len(runtime.Profiles))
-	seenTypes := make(map[string]struct{}, len(runtime.Profiles))
-	for _, p := range runtime.Profiles {
-		t := stringsTrim(p.ResourceType)
-		if t == "" {
-			continue
-		}
-		tLower := stringsLowerTrim(t)
-		if _, ok := seenTypes[tLower]; ok {
-			continue
-		}
-		seenTypes[tLower] = struct{}{}
-		resourceTypes = append(resourceTypes, t)
-	}
-	return resourceTypes
 }
 
 func discoverResources(ctx context.Context, subscriptionIDs []string, timeout time.Duration, resourceGraph resourceGraphClient, resourceTypes []string, filters *ResourceFiltersConfig, properties []string) ([]resourceInfo, map[string][]resourceInfo, error) {

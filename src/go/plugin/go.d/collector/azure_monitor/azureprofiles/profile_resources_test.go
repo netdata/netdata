@@ -155,7 +155,7 @@ func TestResourcePropertyColumn(t *testing.T) {
 	assert.Equal(t, "nd_properties_hardwareProfile_vmSize", ResourcePropertyColumn("properties.hardwareProfile.vmSize"))
 }
 
-func TestCatalog_ResourceProperties(t *testing.T) {
+func TestDiscoveryScopeFor_SelectedProfiles(t *testing.T) {
 	dir := t.TempDir()
 	appProfile := strings.NewReplacer(
 		"Microsoft.Compute/virtualMachines", "Microsoft.Web/sites",
@@ -168,18 +168,23 @@ func TestCatalog_ResourceProperties(t *testing.T) {
 	catalog, err := LoadFromDirs([]DirSpec{{Path: dir, IsStock: true}})
 	require.NoError(t, err)
 
+	profiles, err := catalog.Resolve([]string{"test_vm", "test_app"})
+	require.NoError(t, err)
+	scope := DiscoveryScopeFor(profiles)
+	assert.Equal(t, []string{"Microsoft.Compute/virtualMachines", "Microsoft.Web/sites"}, scope.ResourceTypes)
 	assert.Equal(t, []string{
 		"properties.extended.instanceView.powerState.code",
 		"properties.hardwareProfile.vmSize",
 		"properties.serverFarmId",
 		"properties.siteConfig.linuxFxVersion",
-	}, catalog.ResourceProperties())
+	}, scope.Properties)
+	scope = DiscoveryScopeFor(profiles[1:])
+	assert.Equal(t, []string{"Microsoft.Web/sites"}, scope.ResourceTypes)
 	assert.Equal(t, []string{
 		"properties.extended.instanceView.powerState.code",
 		"properties.serverFarmId",
 		"properties.siteConfig.linuxFxVersion",
-	}, catalog.ResourceProperties("microsoft.web/sites"))
-	assert.Empty(t, catalog.ResourceProperties("Microsoft.Sql/servers/databases"))
+	}, scope.Properties)
 }
 
 func TestProfile_RejectsUncompilableTemplate(t *testing.T) {

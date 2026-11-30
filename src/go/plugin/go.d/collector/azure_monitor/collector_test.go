@@ -199,6 +199,7 @@ func TestConfig_WorkloadResourceTagKey(t *testing.T) {
 
 func TestDiscoveryState_WorkloadScopes(t *testing.T) {
 	runtime := &collectorRuntime{
+		DiscoveryScope:         azureprofiles.DiscoveryScope{ResourceTypes: []string{"Microsoft.Sql/servers/databases"}},
 		WorkloadResourceTagKey: "workload",
 		Profiles: []*profileRuntime{{
 			Name:         "sql_database",
@@ -1737,6 +1738,7 @@ func TestCollector_WorkloadMode_QueryModeWarningDedupAcrossRefreshes(t *testing.
 
 func TestCollector_WorkloadMode_UnsafeValueReportResetsPerRefresh(t *testing.T) {
 	runtime := &collectorRuntime{
+		DiscoveryScope:         azureprofiles.DiscoveryScope{ResourceTypes: []string{"Microsoft.DBforPostgreSQL/flexibleServers"}},
 		WorkloadResourceTagKey: "workload",
 		Profiles: []*profileRuntime{{
 			Name:         "postgres_flexible",
@@ -2361,7 +2363,7 @@ template:
 `,
 	})
 
-	_, err := buildCollectorRuntimeFromConfig(profileNames, nil, catalog, "", defaultMaxMetricsQuery)
+	_, err := buildCollectorRuntimeFromConfig(profileNames, nil, catalog, testConfig())
 	require.Error(t, err)
 }
 

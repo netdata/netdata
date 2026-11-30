@@ -40,7 +40,7 @@ func initRecoveryWire(
 ) {
 	t.Helper()
 	cred := new(fake.TokenCredential)
-	opts := azcore.ClientOptions{Transport: azureTestTransport(func(req *http.Request) (*http.Response, error) {
+	transport := azureTestTransport(func(req *http.Request) (*http.Response, error) {
 		switch req.Method {
 		case http.MethodGet:
 			return get(req)
@@ -53,15 +53,22 @@ func initRecoveryWire(
 		default:
 			return nil, fmt.Errorf("unexpected request method %s", req.Method)
 		}
-	})}
+	})
 	c.newMetricsClient = func(endpoint string, _ azcore.TokenCredential, _ azcloud.Configuration) (metricsQueryClient, error) {
-		return azmetrics.NewClient(endpoint, cred, &azmetrics.ClientOptions{ClientOptions: opts})
+		return azmetrics.NewClient(endpoint, cred, &azmetrics.ClientOptions{
+			ClientOptions: azcore.ClientOptions{Transport: transport},
+		})
 	}
 	require.NoError(t, c.Init(t.Context()))
-	definitions, err := newMetricDefinitionsClient(cred, opts)
-	require.NoError(t, err)
-	c.queryExecutor.lookupDefinitions = definitions.list
+	useRecoveryDefinitionTransport(t, c, transport)
 	require.NoError(t, c.Check(t.Context()))
+}
+
+func useRecoveryDefinitionTransport(t *testing.T, c *Collector, transport azureTestTransport) {
+	t.Helper()
+	management, err := newManagementClient(new(fake.TokenCredential), azcore.ClientOptions{Transport: transport})
+	require.NoError(t, err)
+	c.management.Client = management.Client
 }
 
 // Use only the names under test so unknown columns from a stock profile do

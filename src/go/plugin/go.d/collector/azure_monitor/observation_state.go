@@ -152,15 +152,19 @@ func (s *observationState) reconcileResources(current map[string][]resourceInfo)
 
 func (r *resourceObservations) bind(meter metrix.SnapshotMeter, scope metrix.HostScope, labels metrix.Labels) {
 	r.scope, r.labels = scope, labels
-	pairs := make([]metrix.Label, 0, len(labels))
-	for key, value := range labels {
-		pairs = append(pairs, metrix.Label{Key: key, Value: value})
-	}
-	r.meter = meter.WithHostScope(scope).WithLabels(pairs...)
+	r.meter = resourceMeter(meter, scope, labels)
 	for name, obs := range r.metrics {
 		obs.bind(r.meter, name)
 	}
 	r.states = nil
+}
+
+func resourceMeter(meter metrix.SnapshotMeter, scope metrix.HostScope, labels metrix.Labels) metrix.SnapshotMeter {
+	pairs := make([]metrix.Label, 0, len(labels))
+	for key, value := range labels {
+		pairs = append(pairs, metrix.Label{Key: key, Value: value})
+	}
+	return meter.WithHostScope(scope).WithLabels(pairs...)
 }
 
 func (o *metricObservation) bind(meter metrix.SnapshotMeter, name string) {
