@@ -72,7 +72,8 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             )?
         {
             let implicit_first = if native_lookback && !plan.counter && !plan.average {
-                options.start_ms
+                // DBengine starts at Unix second one. Zero disables the native age in this hook.
+                options.start_ms.max(1000)
             } else {
                 0
             };

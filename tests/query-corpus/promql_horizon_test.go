@@ -172,6 +172,27 @@ func checkPromTierHorizon(t *testing.T) {
 			}
 		})
 	}
+	if *promRequireAutoTiers && os.Getenv("PROMQL_QUALIFICATION_AUTO_TIERS") == "lookback" {
+		t.Run("hour-implicit-counter-level", func(t *testing.T) {
+			const firstHour, lastHour = 24, 28
+			params := url.Values{"query": {counterSelector}, "start": {strconv.Itoa(origin + firstHour*3600 + 1800)},
+				"end": {strconv.Itoa(origin + lastHour*3600 + 1800)}, "step": {"3600"}, "stats": {"all"}}
+			want := promExpected{labels: map[string]any{"__name__": "corpus_horizon_total"}}
+			level := 0
+			for hour := 1; hour <= lastHour; hour++ {
+				level += 3600 * increment(hour)
+				if hour >= firstHour {
+					want.samples = append(want.samples, promSample{int64(origin + hour*3600 + 1800), float64(level)})
+				}
+			}
+			doc, err := td.PromQL("", true, params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkPromRows(t, doc, "matrix", map[string]promExpected{host: want}, false)
+			onlyPromTierPoints(t, doc, 1)
+		})
+	}
 }
 
 // One Parent request sees hourly history, a finer tail and a child with only fine samples.
@@ -265,6 +286,22 @@ func checkPromSelectorLookback(t *testing.T) {
 			t.Logf("%s at +%dm: %d hourly-history values, %d short-child values", expr, phase,
 				len(rows[long].samples), len(rows[short].samples))
 		}
+	}
+
+	// The first evaluation predates the stored history. The second still sees the hourly predecessor.
+	const late = origin + 2*3600 + 30*60
+	for _, early := range []float64{-1, 0, 0.5} {
+		first := strconv.FormatFloat(early, 'f', -1, 64)
+		t.Run("start-"+first, func(t *testing.T) {
+			params := url.Values{"query": {"timestamp(" + selector + ")"}, "start": {first}, "end": {strconv.Itoa(late)},
+				"step": {strconv.FormatFloat(late-early, 'f', -1, 64)}, "stats": {"all"}}
+			doc, err := td.PromQL("", true, params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := promExpected{samples: []promSample{{late, origin + 2*3600}}}
+			checkPromRows(t, doc, "matrix", map[string]promExpected{long: want}, false)
+		})
 	}
 	// Both controls use the identical hour grid. Explicit five minutes selects
 	// base input; forcing hourly input leaves each off-hour evaluation empty.
