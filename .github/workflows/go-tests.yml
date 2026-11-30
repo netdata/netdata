@@ -61,6 +61,8 @@ jobs:
             .github/scripts/summarize-go-test-json.py
             .github/scripts/test-go-test-timings.py
             .github/scripts/test-go-build-matrix.py
+            .github/scripts/go-windows-test-packages.py
+            .github/scripts/test-go-windows-test-packages.py
             packaging/cmake/
             src/go/**
             src/health/notifications/alarm-notify/**
@@ -315,6 +317,41 @@ jobs:
             ${{ runner.temp }}/go-test-timings.md
           if-no-files-found: error
           retention-days: 7
+
+  # The native Linux tests never compile Windows-only files. Run the tests of the packages that have them on Windows.
+  windows-tests:
+    name: Go Windows tests (src/go)
+    if: needs.file-check.outputs.run == 'true'
+    runs-on: windows-latest
+    needs:
+      - file-check
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The CMake Go build disables CGO (packaging/cmake/Modules/NetdataGoTools.cmake).
+      CGO_ENABLED: '0'
+    steps:
+      # Tests compare testdata and embedded files byte for byte: check out the LF bytes the Linux tests see.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/go/go.mod
+          # No Go caches: the selected packages build from scratch in a short time.
+          cache: false
+      - name: Test Windows package selection
+        run: python3 .github/scripts/test-go-windows-test-packages.py
+      - name: Select packages
+        run: python3 .github/scripts/go-windows-test-packages.py src/go | tee "${RUNNER_TEMP}/go-windows-test-packages.txt"
+      - name: Go test
+        run: |
+          mapfile -t packages < "${RUNNER_TEMP}/go-windows-test-packages.txt"
+          go test -count=1 "${packages[@]}"
+        working-directory: src/go
 
   build-tests:
     name: Go build tests (${{ matrix.module }}, ${{ matrix.platform }})

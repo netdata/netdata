@@ -157,7 +157,9 @@ func networkFailure(err error) string {
 		netErr net.Error
 	)
 	switch {
-	case errors.As(err, &netErr) && netErr.Timeout():
+	// Windows reports a TCP connect that got no answer as WSAETIMEDOUT, which
+	// Go does not classify as a timeout.
+	case errors.As(err, &netErr) && netErr.Timeout(), errors.Is(err, syscall.Errno(10060)): // WSAETIMEDOUT
 		return "network request timed out"
 	case errors.As(err, &dnsErr):
 		return "could not resolve the WMI host"

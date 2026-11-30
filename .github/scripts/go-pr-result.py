@@ -29,7 +29,7 @@ def expected_steps():
         output = Path(tmp) / "matrix"
         command(sys.executable, str(SCRIPTS / "get-go-version.py"), env=dict(os.environ, GITHUB_OUTPUT=str(output)))
         matrices = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    steps = {"Go ebpf libbpf-tagged tests": {"Go test (libbpf tag)"}}
+    steps = {"Go ebpf libbpf-tagged tests": {"Go test (libbpf tag)"}, "Go Windows tests (src/go)": {"Go test"}}
     for entry in json.loads(matrices["matrix"]):
         steps[f"Go toolchain tests ({entry['module']})"] = {"Compile", "Go fmt", "Go vet", "Go test"}
     for entry in json.loads(matrices["build_matrix"]):

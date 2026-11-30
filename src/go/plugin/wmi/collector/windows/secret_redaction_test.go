@@ -12,7 +12,6 @@ import (
 	"net"
 	"os"
 	"sync"
-	"syscall"
 	"testing"
 
 	"github.com/oiweiwei/gokrb5.fork/v9/iana/errorcode"
@@ -208,7 +207,7 @@ func TestCollector_SecretReferenceJobKeepsPublicMessages(t *testing.T) {
 			},
 		},
 		"missing ping privilege is logged": {
-			pingErr: fmt.Errorf("%w: %s", notPermitted(syscall.EPERM), resolvedMarker),
+			pingErr: fmt.Errorf("%w: %s", notPermitted(rawSocketRefusals["denied"]), resolvedMarker),
 			collect: true,
 			wantLog: []string{pingDisabledMessage},
 		},

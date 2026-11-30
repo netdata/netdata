@@ -32,6 +32,7 @@ on:
       - 'integrations/cloud-authentication/metadata.yaml'
       - 'integrations/_common.py'
       - 'integrations/descriptions.py'
+      - 'integrations/markdoc_dialect.py'
       - 'integrations/gen_npm_catalog.py'
       - 'integrations/gen_integrations.py'
       - 'integrations/health_alerts.py'
@@ -124,6 +125,11 @@ jobs:
         run: |
           source ./virtualenv/bin/activate
           python3 -m unittest integrations.tests.test_context_owners
+      - name: Test Markdoc Dialect Conversion
+        id: test-markdoc-dialect
+        run: |
+          source ./virtualenv/bin/activate
+          python3 -m unittest integrations.tests.test_markdoc_dialect
       - name: Generate Integrations Documentation
         id: generate-integrations-documentation
         run: |
@@ -182,6 +188,7 @@ jobs:
               Test Collector Metadata Content Rules: ${{ steps.test-collector-metadata.outcome }}
               Test Stock Health Alert Metadata: ${{ steps.test-health-alerts.outcome }}
               Test Catalogue Context Owners: ${{ steps.test-context-owners.outcome }}
+              Test Markdoc Dialect Conversion: ${{ steps.test-markdoc-dialect.outcome }}
               Generate Integrations Documentation: ${{ steps.generate-integrations-documentation.outcome }}
               Generate src/collectors/COLLECTORS.md: ${{ steps.generate-collectors-md.outcome }}
               Generate src/collectors/SECRETS.md: ${{ steps.generate-secrets-md.outcome }}

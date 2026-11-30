@@ -10,14 +10,16 @@ integration page, generated from [`collector/windows/metadata.yaml`](collector/w
 
 ## Build
 
-Linux builds include the plugin by default: native packages ship it as `netdata-plugin-wmi`, which the `netdata`
-package recommends, and static installers, Docker images and `netdata-installer.sh` builds contain it. On other
-platforms it is built only on request: pass `--enable-plugin-wmi` to `netdata-installer.sh`, or configure CMake with
-`-DENABLE_PLUGIN_WMI=ON`. `--disable-plugin-wmi` and `-DENABLE_PLUGIN_WMI=OFF` leave it out.
+Linux and Windows builds include the plugin by default. On Linux, native packages ship it as `netdata-plugin-wmi`,
+which the `netdata` package recommends, and static installers, Docker images and `netdata-installer.sh` builds contain
+it. The Windows installer (MSI) contains `wmi.plugin.exe` and its stock configuration. On macOS and FreeBSD it is built
+only on request: pass `--enable-plugin-wmi` to `netdata-installer.sh`, or configure CMake with `-DENABLE_PLUGIN_WMI=ON`.
+`--disable-plugin-wmi` and `-DENABLE_PLUGIN_WMI=OFF` leave it out.
 
-Installed plugins are `root:netdata` with mode `0750` and the `CAP_NET_RAW` file capability, which ping needs; there is
-no setuid fallback. The Docker image makes the plugin setuid root instead, so it still starts when the container
-runtime drops `NET_RAW` (ping is then disabled).
+Installed plugins on Linux are `root:netdata` with mode `0750` and the `CAP_NET_RAW` file capability, which ping needs;
+there is no setuid fallback. The Docker image makes the plugin setuid root instead, so it still starts when the
+container runtime drops `NET_RAW` (ping is then disabled). On Windows the plugin runs as the Netdata service account,
+LocalSystem, which may open raw ICMP sockets.
 
 To build a standalone executable from `src/go` (no C compiler needed):
 
@@ -27,8 +29,9 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o wmi.plugin.exe ./cmd/wmiplug
 ```
 
 A standalone Linux or macOS build cannot read `tls_ca` until it finds the `nd-run` helper; see "Configured credential
-and TLS files" in [helper-packages.md](../go.d/docs/helper-packages.md). It pings the hosts only with the privilege to
-open raw ICMP sockets: on Linux, `sudo setcap cap_net_raw+ep wmi.plugin`; on macOS, run it as root.
+and TLS files" in [helper-packages.md](../go.d/docs/helper-packages.md). A Windows build reads it directly. It pings the
+hosts only with the privilege to open raw ICMP sockets: on Linux, `sudo setcap cap_net_raw+ep wmi.plugin`; on macOS,
+run it as root; on Windows, run it as an administrator.
 
 ## Run one job in the foreground
 
@@ -40,6 +43,13 @@ such as `${env:WMI_PASSWORD}` resolve the same way:
 ```
 
 The debug output shows the job's checks and collections, and the charts it sends for the host's virtual node.
+
+When the Agent runs the plugin, its log lines go to the Agent's collector log. On Windows that is the
+`Netdata/Collectors` event log channel:
+
+```powershell
+Get-WinEvent -LogName Netdata/Collectors -MaxEvents 200 | Where-Object Message -Match 'wmi.plugin' | Select-Object TimeCreated, Message
+```
 
 ## Node identity
 
@@ -60,12 +70,21 @@ Get-CimInstance Win32_ComputerSystemProduct | Select-Object UUID
 Kerberos jobs (`auth: kerberos`, DCOM only) read no `krb5.conf`: the realm comes from the `username` domain and the
 domain controllers from `kdc` or the domain's DNS SRV records. Each job requests a service ticket for `host/<host>` with
 AES encryption over TCP 88, keeps it in memory and reuses it until it nears expiry or a session fails after reaching the
-host (`internal/wmiquery/kerberos.go`). The poller does not follow referrals to other realms, because gokrb5 would look
-their KDCs up in DNS without the collection deadline. go-msrpc still loads a credentials cache named by the
-`KRB5_CCACHE` environment variable, when the Netdata service has one; leave that variable unset for the plugin, because
-a cache it cannot parse makes every Kerberos session fail. The unit tests run these exchanges against an in-process KDC
-and authenticate the ticket with go-msrpc's own Kerberos acceptor, so they need no domain; a live check needs an Active
-Directory domain with the host as a member.
+host (`internal/wmiquery/kerberos.go`). gokrb5 tries the configured or DNS-listed KDCs in random order and moves on from
+one that does not accept the connection within `kdcDialTimeout` (2 seconds). The poller does not follow referrals to
+other realms, because gokrb5 would look their KDCs up in DNS without the collection deadline. go-msrpc still loads a
+credentials cache named by the `KRB5_CCACHE` environment variable, when the Netdata service has one; leave that variable
+unset for the plugin, because a cache it cannot parse makes every Kerberos session fail. The unit tests run these
+exchanges against an in-process KDC and authenticate the ticket with go-msrpc's own Kerberos acceptor, so they need no
+domain; a live check needs an Active Directory domain with the host as a member.
+
+## Clock offset
+
+`wmi.clock_offset` compares the host's clock, which the System query reads as `Timestamp_Object` in FILETIME units,
+with the poller's clock at the middle of that query (`clockOffsetAt` in `collector/windows/system.go`). The host read
+its clock while the query ran, so the result is off by at most half the query's duration. A System query that takes
+longer than `maxClockQueryTime` (one second), such as the first one after the host unloaded its performance counter
+provider, gives no offset.
 
 ## Find a counter set's WMI class
 

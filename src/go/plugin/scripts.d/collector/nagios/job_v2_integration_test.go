@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -82,8 +83,15 @@ func TestNagiosCollectorJobV2(t *testing.T) {
 				t.Helper()
 				dir := t.TempDir()
 				startedFile := filepath.Join(dir, "started")
+				// The script records its start, then waits in a child process that stopping the job must also end.
 				scriptPath := filepath.Join(dir, "check_slow.sh")
-				writeExecutable(t, scriptPath, "#!/bin/sh\nset -eu\nstarted_file=\"$1\"\necho started > \"$started_file\"\ntrap 'exit 0' TERM INT\nsleep 30\n")
+				script := "#!/bin/sh\nset -eu\nstarted_file=\"$1\"\necho started > \"$started_file\"\ntrap 'exit 0' TERM INT\nsleep 30\n"
+				if runtime.GOOS == "windows" {
+					// Runs through cmd.exe (script_rewrite_windows.go); ping waits about 30 s.
+					scriptPath = filepath.Join(dir, "check_slow.cmd")
+					script = "@echo off\r\necho started> \"%~1\"\r\nping -n 31 127.0.0.1 >nul\r\n"
+				}
+				writeExecutable(t, scriptPath, script)
 
 				coll := newTestCollector()
 				coll.Config.JobConfig = JobConfig{
