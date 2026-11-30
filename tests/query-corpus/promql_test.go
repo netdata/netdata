@@ -282,6 +282,9 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 	}
 	if *promTierAudit {
 		t.Run("tier-input-precision", checkPromTierInputPrecision)
+		t.Run("tier-count", checkPromTierCounts)
+		t.Run("tier-rate-ambiguity", checkPromTierRateAmbiguity)
+		t.Run("tier-count-restart", checkPromTierCountRestart)
 	}
 	children := []promChild{seedPromChild(t, 1, false), seedPromChild(t, 2, false)}
 	for _, tc := range cases {

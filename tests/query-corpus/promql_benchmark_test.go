@@ -227,7 +227,7 @@ var promHistoryFrom = flag.String("promql.history-from", "", "restore a complete
 var promInterleaved = flag.Bool("promql.interleaved", false, "collect the stored-history series together at every timestamp")
 var promRequireForward = flag.Bool("promql.require-forward", false, "require one native forward range reader per matched series and exact delivery work")
 var promHistoryReference = flag.Bool("promql.history-reference", false, "start the stored-history benchmark with the extended correctness deadline")
-var promTierAudit = flag.Bool("promql.tier-audit", false, "audit fine and minute counter sums on generated rate windows and the small-increment control")
+var promTierAudit = flag.Bool("promql.tier-audit", false, "compare fine PromQL counts and rates with stored minute counter records")
 
 const promHistoryMarker = "promql-history-v1"
 
