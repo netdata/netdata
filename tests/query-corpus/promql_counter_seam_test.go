@@ -146,6 +146,52 @@ func checkPromRetainedCounter(t *testing.T, dd *daemon.Daemon, last int64) {
 	}
 }
 
+func openPromTierFixture(t *testing.T, dir string, grouping int) *daemon.Daemon {
+	t.Helper()
+	d, err := daemon.Start(daemon.Options{Binary: netdataBinary, RunDir: dir, StorageTiers: 2, TierGrouping: [3]int{0, grouping}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := d.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	return d
+}
+func waitPromFixtureTier(t *testing.T, d *daemon.Daemon, host, metric string, tier int, first, last int64) []daemon.Retention {
+	t.Helper()
+	limit := time.Now().Add(30 * time.Second)
+	var seen []daemon.Retention
+	for {
+		params := daemon.DataParamsTier(metric, tier, last-5, last, 1, "average")
+		params.Set("scope_nodes", host)
+		doc, err := d.DataV3(host, params)
+		if err == nil && doc["db"] != nil {
+			seen = perTierRetention(t, doc)
+			if len(seen) > tier && seen[tier].FirstEntry > 0 && seen[tier].FirstEntry <= first && seen[tier].LastEntry >= last {
+				return seen
+			}
+		}
+		if time.Now().After(limit) {
+			t.Fatalf("%s: wanted tier %d over %d..%d, got %+v", metric, tier, first, last, seen)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+func copyPromFixtureCatalogue(t *testing.T, from, to string) {
+	t.Helper()
+	for _, name := range []string{"netdata-meta.db", "context-meta.db"} {
+		b, err := os.ReadFile(filepath.Join(from, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(to, name), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // Assemble two stopped generated tiers so the fine first record lands inside
 // a known five-second bucket, independently of where quota rotation falls.
 func checkPromCounterBoundaryStates(t *testing.T) {
@@ -153,49 +199,6 @@ func checkPromCounterBoundaryStates(t *testing.T) {
 	const end = int64(promEpoch + 600 - promEpoch%5)
 	const firstFine = end - 3
 	kinds := []string{"complete", "partial", "empty", "missing", "changed"}
-	open := func(dir string) *daemon.Daemon {
-		t.Helper()
-		d, err := daemon.Start(daemon.Options{Binary: netdataBinary, RunDir: dir, StorageTiers: 2, TierGrouping: [3]int{0, 5}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if err := d.Stop(); err != nil {
-				t.Error(err)
-			}
-		})
-		return d
-	}
-	waitTier := func(d *daemon.Daemon, metric string, tier int, first, last int64) {
-		t.Helper()
-		limit := time.Now().Add(30 * time.Second)
-		var seen []daemon.Retention
-		for {
-			doc, err := d.DataV3(host, daemon.DataParamsTier(metric, tier, last-5, last, 1, "average"))
-			if err == nil && doc["db"] != nil {
-				seen = perTierRetention(t, doc)
-				if len(seen) > tier && seen[tier].FirstEntry > 0 && seen[tier].FirstEntry <= first && seen[tier].LastEntry >= last {
-					return
-				}
-			}
-			if time.Now().After(limit) {
-				t.Fatalf("%s: wanted tier %d over %d..%d, got %+v", metric, tier, first, last, seen)
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
-	copyCatalogue := func(from, to string) {
-		t.Helper()
-		for _, name := range []string{"netdata-meta.db", "context-meta.db"} {
-			b, err := os.ReadFile(filepath.Join(from, name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(to, name), b, 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
 	seed := func(coarse bool, catalogue string) string {
 		t.Helper()
 		dir := t.TempDir()
@@ -204,16 +207,16 @@ func checkPromCounterBoundaryStates(t *testing.T) {
 			if err := os.Mkdir(cache, 0700); err != nil {
 				t.Fatal(err)
 			}
-			copyCatalogue(catalogue, cache)
+			copyPromFixtureCatalogue(t, catalogue, cache)
 			// Archived dimensions are reattached only when they still have stored data.
 			if err := os.CopyFS(filepath.Join(cache, "dbengine-tier1"), os.DirFS(filepath.Join(catalogue, "dbengine-tier1"))); err != nil {
 				t.Fatal(err)
 			}
 		}
-		d := open(dir)
+		d := openPromTierFixture(t, dir, 5)
 		if catalogue != "" {
 			for _, kind := range kinds {
-				waitTier(d, "corpus.seam"+kind, 1, end-90, end-5)
+				waitPromFixtureTier(t, d, host, "corpus.seam"+kind, 1, end-90, end-5)
 			}
 		}
 		conn, err := stream.Connect(d.Addr, d.StreamKey, stream.HostInfo{Hostname: host, MachineGUID: guid(8562)}, stream.CapsLive)
@@ -266,7 +269,7 @@ func checkPromCounterBoundaryStates(t *testing.T) {
 			if err := conn.Flush(); err != nil {
 				t.Fatal(err)
 			}
-			waitTier(d, metric, 0, first, last)
+			waitPromFixtureTier(t, d, host, metric, 0, first, last)
 		}
 		if err := d.Stop(); err != nil {
 			t.Fatal(err)
@@ -286,13 +289,13 @@ func checkPromCounterBoundaryStates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	copyCatalogue(fine, cache)
-	d := open(run)
+	copyPromFixtureCatalogue(t, fine, cache)
+	d := openPromTierFixture(t, run, 5)
 	for _, kind := range kinds {
 		t.Run(kind, func(t *testing.T) {
 			metric := "corpus.seam" + kind
-			waitTier(d, metric, 0, firstFine, end+20)
-			waitTier(d, metric, 1, end-90, end-5)
+			waitPromFixtureTier(t, d, host, metric, 0, firstFine, end+20)
+			waitPromFixtureTier(t, d, host, metric, 1, end-90, end-5)
 			sel := "corpus_seam" + kind + `{netdata_dimension_id="volume"}`
 			params := url.Values{"query": {"count_over_time(" + sel + "[1s])"}, "tier": {"1"}, "time": {strconv.FormatInt(end, 10)}, "stats": {"all"}}
 			doc, err := d.PromQL(host, false, params)

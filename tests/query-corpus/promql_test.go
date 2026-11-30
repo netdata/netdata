@@ -301,6 +301,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 			t.Run("tier-cadence-change", checkPromHistoricalCadence)
 			t.Run("tier-single-record", checkPromStoredSingleton)
 			t.Run("tier-selector-lookback", checkPromSelectorLookback)
+			t.Run("tier-retained-selector-age", checkPromRetainedSelectorAge)
 		}
 	}
 	children := []promChild{seedPromChild(t, 1, false), seedPromChild(t, 2, false)}

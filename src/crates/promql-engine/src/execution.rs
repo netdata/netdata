@@ -4109,7 +4109,10 @@ impl CompiledQuery {
                                 hashes.push(crate::label_hash::full(&projected, control, account)?);
                                 Ok(crate::storage::initialize(
                                     series,
-                                    data_bounds,
+                                    series.native_selector_span().read_bounds(
+                                        data_bounds,
+                                        prepared.lookback_ms(self.options.lookback_ms),
+                                    ),
                                     control,
                                     account,
                                 )?)

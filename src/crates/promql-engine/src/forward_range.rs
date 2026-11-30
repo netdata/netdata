@@ -372,16 +372,16 @@ fn scan_series<S: Series>(
     let mut captures = crate::statistics::OwnedSamples::new(account, 0);
     if plan.operator == Operator::Selector {
         let mut tick = plan.grid.start_ms;
-        let mut latest: Option<(i64, f64)> = None;
+        let mut latest: Option<(i64, i64, f64)> = None;
         let mut used = false;
         let mut flush = |until: i64,
-                         latest: Option<(i64, f64)>,
+                         latest: Option<(i64, i64, f64)>,
                          used: &mut bool|
          -> Result<(), ExecutionError> {
             while tick < until && tick <= last {
                 control.check()?;
-                if let Some((_, value)) = latest
-                    .filter(|(t, _)| *t > tick.saturating_sub(plan.span.age_ms(*t, plan.width)))
+                if let Some((_, _, value)) =
+                    latest.filter(|(t, age, _)| *t > tick.saturating_sub(*age))
                 {
                     if !*used {
                         account.samples_read(1);
@@ -393,17 +393,28 @@ fn scan_series<S: Series>(
             }
             Ok(())
         };
-        let _ =
-            walk::<_, ExecutionError>(series, bounds, WalkStart::Next, control, account, |s| {
+        let _ = crate::storage::walk_scheduled_pages::<_, ExecutionError>(
+            series,
+            bounds,
+            WalkStart::Next,
+            control,
+            account,
+            |s, interval_ms| {
                 flush(s.time_ms, latest, &mut used)?;
                 let SampleValueRef::Float(value) = s.value else {
                     return Err(StorageError::Invalid("non-float native series").into());
                 };
-                latest = (!s.value.is_stale()).then_some((s.time_ms, value));
+                latest = (!s.value.is_stale()).then_some((
+                    s.time_ms,
+                    plan.width.max(interval_ms),
+                    value,
+                ));
                 captures.resize(u64::from(latest.is_some()));
                 used = false;
                 Ok(CursorAction::Next)
-            })?;
+            },
+            None,
+        )?;
         return flush(last + 1, latest, &mut used);
     }
     let mut windows = Windows {

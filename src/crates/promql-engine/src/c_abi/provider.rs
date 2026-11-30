@@ -41,6 +41,7 @@ pub struct NativeRange {
     pub work: unsafe extern "C" fn(*mut c_void, u64, u64, u64),
     pub resolution: Option<unsafe extern "C" fn(*mut c_void, i64, i64, bool, bool, i64)>,
     pub selector_span: Option<unsafe extern "C" fn(*mut c_void) -> storage::SelectorSpan>,
+    pub page_interval: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
 }
 
 pub(crate) struct Provider<'a> {
@@ -779,6 +780,10 @@ impl storage::SampleCursor for Cursor<'_> {
             samples: PageSamples::Adapted(AdaptedPage {
                 samples: &self.samples,
                 observation: &self.borrowed,
+                rollup_interval_s: provider
+                    .forward_range
+                    .and_then(|native| native.page_interval)
+                    .map_or(0, |interval| unsafe { interval(self.owner.handle) }),
             }),
             resources: *snapshot,
         }))

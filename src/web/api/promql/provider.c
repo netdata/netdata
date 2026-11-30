@@ -135,19 +135,28 @@ static void set_tier_plan(void *handle, int64_t ceiling_ms, int64_t last_ms, boo
 
 static PROMQL_SELECTOR_SPAN selector_span(void *handle) {
     const PROMQL_PHYSICAL *p = ((PROMQL_SERIES *)handle)->physical;
+    uint32_t widest = 0;
     if(p->query->resolution.implicit_lookback_at) {
         for(uint32_t i = 0; i < p->span_count; i++) {
-            const RRDENG_READ_TIER_SPAN *span = &p->spans[i];
-            const RRDENG_READ_PROMISE *promise = &p->promises[span->tier];
-            if(promise->check_cadence)
-                return (PROMQL_SELECTOR_SPAN){ (int64_t)span->first * 1000, (int64_t)span->last * 1000,
-                                               (int64_t)promise->cadence * 1000 };
+            uint32_t tier = p->spans[i].tier;
+            if(tier) widest = MAX(widest, p->promises[tier].selector_interval);
         }
     }
-    return (PROMQL_SELECTOR_SPAN){0};
+    return (PROMQL_SELECTOR_SPAN){widest ? (int64_t)p->spans[0].first * 1000 : 0, (int64_t)widest * 1000};
 }
 
-const PROMQL_NATIVE_RANGE promql_native_range = {promql_set_forward_range, forward_range_work, set_tier_plan, selector_span};
+static uint32_t selector_page_interval(void *handle) {
+    const PROMQL_CURSOR *cursor = handle;
+    const PROMQL_PHYSICAL *p = cursor->physical;
+    if(!p->query->resolution.implicit_lookback_at || cursor->reader_span >= p->span_count) return 0;
+    // Valued records in a returned batch all come from one page. A stale marker is never retained.
+    uint32_t tier = p->spans[cursor->reader_span].tier;
+    return tier ? MIN(cursor->page.cadence, p->promises[tier].selector_interval) : 0;
+}
+
+const PROMQL_NATIVE_RANGE promql_native_range = {
+    promql_set_forward_range, forward_range_work, set_tier_plan, selector_span, selector_page_interval
+};
 
 static void query_close(void *context __maybe_unused, void *handle,
                          const netdata_promql_accounting_context_t *account __maybe_unused) {

@@ -31,9 +31,22 @@ typedef struct {
     uint32_t expected;
     time_t endpoint;
     bool seen, mismatch, covers_endpoint;
+    bool measure, predecessor;
+    uint32_t widest;
+    time_t floor, cutoff;
 } CADENCE_CHECK;
 
 static void check_page_cadence(CADENCE_CHECK *check, time_t first, time_t last, uint32_t cadence) {
+    if(check->measure) {
+        if(!cadence) cadence = check->expected;  // The reader substitutes the metric interval for a legacy singleton.
+        // An expired predecessor ends the search without widening the requested history.
+        if(!check->endpoint || (int64_t)check->endpoint - last < cadence)
+            check->widest = MAX(check->widest, cadence);
+        time_t at = MIN(last, check->cutoff);
+        if(at >= first && cadence && at - (at - first) % cadence >= check->floor)
+            check->predecessor = true;
+        return;
+    }
     check->seen = true;
     check->mismatch = !cadence || cadence != check->expected;
     if(check->endpoint && !check->mismatch) {
@@ -427,8 +440,7 @@ static bool journal_candidate(RRDENG_READER *reader, struct rrdengine_datafile *
     return true;
 }
 
-static bool failed_journal(RRDENG_READER *reader, time_t minimum, RRDENG_READ_ERROR *error) {
-    struct rrdengine_instance *ctx = reader->pdc->ctx;
+static bool failed_journal(struct rrdengine_instance *ctx, time_t minimum, time_t maximum, RRDENG_READ_ERROR *error) {
     bool failed = false;
     netdata_rwlock_rdlock(&ctx->datafiles.rwlock);
     Word_t index = 0;
@@ -439,7 +451,7 @@ static bool failed_journal(RRDENG_READER *reader, time_t minimum, RRDENG_READ_ER
         spinlock_tracked_lock(&journal->data_spinlock);
         bool known_range = journal->failed_first > 0 && journal->failed_last >= journal->failed_first;
         if(journal->read_failure.code &&
-           (!known_range || (journal->failed_first <= reader->last && journal->failed_last >= minimum))) {
+           (!known_range || (journal->failed_first <= maximum && journal->failed_last >= minimum))) {
             *error = journal->read_failure;
             failed = true;
         }
@@ -459,7 +471,8 @@ static bool select_candidate(RRDENG_READER *reader, time_t minimum, DEMAND_CANDI
     if(!cache_candidate(reader, open_cache, false, minimum, candidate, check, error, operation))
         return false;
     if(check && check->mismatch) return true;
-    if(failed_journal(reader, minimum, error)) return false;
+    // A width survey checks the union of its adjacent slices before publishing any result.
+    if((!check || !check->measure) && failed_journal(reader->pdc->ctx, minimum, reader->last, error)) return false;
     NJFV2IDX_FIND_STATE state = {
         .ctx = reader->pdc->ctx, .wanted_start_time_s = minimum, .wanted_end_time_s = reader->last, .checked = true,
     };
@@ -662,6 +675,41 @@ bool rrdeng_read_check_cadence(RRDENG_READ_PROMISE *promise, time_t first, time_
     if(!ok) return false;
     if(!rrdeng_read_promise_valid(promise)) { error->code = RRDENG_READ_EXPIRED; return false; }
     *matches = check.seen && !check.mismatch && (!need_endpoint || check.covers_endpoint);
+    return true;
+}
+
+bool rrdeng_read_selector_width(RRDENG_READ_PROMISE *p, time_t first, time_t last, time_t evaluation,
+                                const RRDENG_READ_OPERATION *operation, uint32_t *width, RRDENG_READ_ERROR *error) {
+    *width = p->cadence;
+    // No recorded interval is wider than UINT32_MAX seconds. Only a predecessor can precede the query.
+    time_t limit = evaluation ? MAX((int64_t)p->first, (int64_t)evaluation - UINT32_MAX + 1) : MAX(p->first, first);
+    time_t end = MIN(last, p->last);
+    if(limit > end) return true;
+    uint32_t fallback = p->cadence ? p->cadence : nd_profile.update_every;
+    int64_t distance = MAX((int64_t)fallback, evaluation ? (int64_t)evaluation - first + 1 : 1);
+    time_t start = evaluation ? MIN((int64_t)end, MAX((int64_t)limit, (int64_t)evaluation - distance + 1)) : limit;
+    RRDENG_READER *reader;
+    if(!rrdeng_reader_open(p->metric, p, limit, end, operation, &reader, error)) return false;
+    CADENCE_CHECK check = {.measure = true, .expected = fallback, .widest = p->cadence, .endpoint = evaluation};
+    DEMAND_CANDIDATE candidate = {0};
+    bool ok;
+    for(;;) {
+        check.floor = start;
+        check.cutoff = MIN(evaluation, end);
+        reader->last = end;
+        ok = select_candidate(reader, start, &candidate, &check, operation, error);
+        if(!ok || !evaluation || check.predecessor || start <= limit) break;
+        // No sample position was present. Examine only the preceding, disjoint interval.
+        end = start - 1;
+        distance = MIN((int64_t)UINT32_MAX, MAX(distance * 2, (int64_t)evaluation - end + 1));
+        start = MAX((int64_t)limit, (int64_t)evaluation - distance + 1);
+    }
+    if(ok && failed_journal(reader->pdc->ctx, start, MIN(last, p->last), error)) ok = false;
+    candidate_release(reader, &candidate);
+    rrdeng_reader_close(reader, operation);
+    if(!ok) return false;
+    if(!rrdeng_read_promise_valid(p)) { error->code = RRDENG_READ_EXPIRED; return false; }
+    *width = check.widest;
     return true;
 }
 

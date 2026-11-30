@@ -378,12 +378,15 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
     PROMQL_NATIVE_RANGE hooks = promql_native_range;
     hooks.resolution = NULL;
     hooks.selector_span = NULL;
+    hooks.page_interval = NULL;
 #ifdef NETDATA_PROMQL_QUALIFICATION
     const char *automatic = getenv("PROMQL_QUALIFICATION_AUTO_TIERS");
     if(!request->context.tier_forced && automatic && (!strcmp(automatic, "1") || !strcmp(automatic, "lookback"))) {
         hooks.resolution = promql_native_range.resolution;
-        if(!strcmp(automatic, "lookback") && lookback <= 0)
+        if(!strcmp(automatic, "lookback") && lookback <= 0) {
             hooks.selector_span = promql_native_range.selector_span;
+            hooks.page_interval = promql_native_range.page_interval;
+        }
     }
 #endif
     status = range ? netdata_promql_execute_native_range(request->query, &provider, &request->request,

@@ -292,9 +292,17 @@ pub(crate) trait SampleAccess:
 pub struct AdaptedPage<'a> {
     pub(crate) samples: &'a dyn SampleAccess,
     pub(crate) observation: &'a MemoryLease,
+    pub(crate) rollup_interval_s: u32,
 }
 
 impl<'a> PageSamples<'a> {
+    pub(crate) fn rollup_interval_ms(self) -> i64 {
+        match self {
+            Self::Adapted(page) => i64::from(page.rollup_interval_s) * 1000,
+            _ => 0,
+        }
+    }
+
     pub fn len(self) -> usize {
         match self {
             Self::Views(samples) => samples.len(),
@@ -485,32 +493,20 @@ pub struct ProviderDiagnosticRef<'a> {
     pub severity: crate::annotations::Severity,
     pub position: Option<crate::frontend::Span>,
 }
-/// Native instant-selector samples inside this validated span can keep the age of one record.
+/// Bounds for finding predecessors. A returned rollup page supplies the actual record interval.
 #[derive(Clone, Copy, Default)]
 #[doc(hidden)]
 #[repr(C)]
 pub struct SelectorSpan {
     pub first_ms: i64,
-    pub last_ms: i64,
-    pub cadence_ms: i64,
+    pub widest_ms: i64,
 }
 impl SelectorSpan {
     pub(crate) fn scan_width(self, configured_ms: i64) -> i64 {
-        if self.cadence_ms > 0 {
-            configured_ms.max(self.cadence_ms)
-        } else {
-            configured_ms
-        }
-    }
-    pub(crate) fn age_ms(self, source_ms: i64, configured_ms: i64) -> i64 {
-        if (self.first_ms..=self.last_ms).contains(&source_ms) {
-            self.scan_width(configured_ms)
-        } else {
-            configured_ms
-        }
+        configured_ms.max(self.widest_ms)
     }
     pub(crate) fn read_bounds(self, mut bounds: TimeBounds, configured_ms: i64) -> TimeBounds {
-        if self.cadence_ms > configured_ms && self.cadence_ms > 0 {
+        if self.widest_ms > configured_ms {
             bounds.start_ms = bounds.start_ms.min(self.first_ms);
         }
         bounds
@@ -940,7 +936,7 @@ pub(crate) fn walk_observed<S: Series, E: From<StorageError> + From<Interrupted>
     control: &Control,
     account: &QueryAccounting,
     local_seeks: bool,
-    visit: impl for<'a> FnMut(SampleRef<'a>, CursorOrigin) -> Result<CursorAction, E>,
+    mut visit: impl for<'a> FnMut(SampleRef<'a>, CursorOrigin) -> Result<CursorAction, E>,
 ) -> Result<std::ops::ControlFlow<()>, E> {
     walk_observed_inner(
         series,
@@ -949,7 +945,7 @@ pub(crate) fn walk_observed<S: Series, E: From<StorageError> + From<Interrupted>
         control,
         account,
         local_seeks,
-        visit,
+        |sample, origin, _| visit(sample, origin),
         None,
     )
 }
@@ -960,7 +956,7 @@ pub(crate) fn walk_observed_pages<S: Series, E: From<StorageError> + From<Interr
     start: WalkStart<'_>,
     control: &Control,
     account: &QueryAccounting,
-    visit: impl for<'a> FnMut(SampleRef<'a>, CursorOrigin) -> Result<CursorAction, E>,
+    mut visit: impl for<'a> FnMut(SampleRef<'a>, CursorOrigin) -> Result<CursorAction, E>,
     observer: &mut StopPageObserver<'_, E>,
 ) -> Result<std::ops::ControlFlow<()>, E> {
     walk_observed_inner(
@@ -970,7 +966,7 @@ pub(crate) fn walk_observed_pages<S: Series, E: From<StorageError> + From<Interr
         control,
         account,
         false,
-        visit,
+        |sample, origin, _| visit(sample, origin),
         Some(observer),
     )
 }
@@ -984,9 +980,17 @@ pub(crate) fn walk_scheduled<S: Series, E: From<StorageError> + From<Interrupted
     start: WalkStart<'_>,
     control: &Control,
     account: &QueryAccounting,
-    visit: impl for<'a> FnMut(SampleRef<'a>) -> Result<CursorAction, E>,
+    mut visit: impl for<'a> FnMut(SampleRef<'a>) -> Result<CursorAction, E>,
 ) -> Result<std::ops::ControlFlow<()>, E> {
-    walk_scheduled_pages(series, bounds, start, control, account, visit, None)
+    walk_scheduled_pages(
+        series,
+        bounds,
+        start,
+        control,
+        account,
+        |s, _| visit(s),
+        None,
+    )
 }
 
 pub(crate) fn walk_scheduled_pages<S: Series, E: From<StorageError> + From<Interrupted>>(
@@ -995,7 +999,7 @@ pub(crate) fn walk_scheduled_pages<S: Series, E: From<StorageError> + From<Inter
     start: WalkStart<'_>,
     control: &Control,
     account: &QueryAccounting,
-    mut visit: impl for<'a> FnMut(SampleRef<'a>) -> Result<CursorAction, E>,
+    mut visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
     observer: Option<&mut StopPageObserver<'_, E>>,
 ) -> Result<std::ops::ControlFlow<()>, E> {
     walk_observed_inner(
@@ -1005,7 +1009,7 @@ pub(crate) fn walk_scheduled_pages<S: Series, E: From<StorageError> + From<Inter
         control,
         account,
         true,
-        |sample, _| visit(sample),
+        |sample, _, interval| visit(sample, interval),
         observer,
     )
 }
@@ -1045,7 +1049,7 @@ fn walk_observed_inner<S: Series, E: From<StorageError> + From<Interrupted>>(
     control: &Control,
     account: &QueryAccounting,
     local_seeks: bool,
-    mut visit: impl for<'a> FnMut(SampleRef<'a>, CursorOrigin) -> Result<CursorAction, E>,
+    mut visit: impl for<'a> FnMut(SampleRef<'a>, CursorOrigin, i64) -> Result<CursorAction, E>,
     mut observer: Option<&mut StopPageObserver<'_, E>>,
 ) -> Result<std::ops::ControlFlow<()>, E> {
     let _control_observation = control.observe(account);
@@ -1126,6 +1130,7 @@ fn walk_observed_inner<S: Series, E: From<StorageError> + From<Interrupted>>(
         page_bytes(page.samples, account, &mut borrow)?;
         let mut stride = ControlStride::new(control);
         let mut action = CursorAction::Next;
+        let rollup_interval_ms = page.samples.rollup_interval_ms();
         let mut consumed = None;
         let mut tail_validated = false;
         for index in 0..page.samples.len() {
@@ -1153,7 +1158,7 @@ fn walk_observed_inner<S: Series, E: From<StorageError> + From<Interrupted>>(
             }
             if matches!(action, CursorAction::Next) {
                 let initial = origin == CursorOrigin::InitialNext;
-                action = visit(sample, origin)?;
+                action = visit(sample, origin, rollup_interval_ms)?;
                 origin = CursorOrigin::Next;
                 consumed = Some(sample.time_ms);
                 if let CursorAction::Seek(target) = action
@@ -1612,7 +1617,7 @@ mod tests {
                 &Control::default(),
                 &account,
                 scheduled,
-                |_, _| {
+                |_, _, _| {
                     visited += 1;
                     match mode {
                         0 => Ok(CursorAction::Stop),

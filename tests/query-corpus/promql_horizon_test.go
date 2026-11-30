@@ -5,6 +5,7 @@ package corpus
 import (
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -358,4 +359,181 @@ func checkPromTierPageGap(t *testing.T) {
 			t.Fatalf("read %.0f stored points, want three on the first page and one on the second", points)
 		}
 	}
+}
+
+// The three series have only their rollups. Two changed cadence after the shared grid.
+func checkPromRetainedSelectorAge(t *testing.T) {
+	if os.Getenv("PROMQL_QUALIFICATION_AUTO_TIERS") != "lookback" {
+		t.Skip("requires the implicit tier-lookback trial")
+	}
+	const origin = promEpoch - promEpoch%3600
+	const metric = "corpus.retained_age"
+	const sel = "corpus_retained_age"
+	const first = origin + 2*3600 + 7*60
+	const last = first + 3*1800
+	type child struct {
+		host       string
+		step, base int
+	}
+	children := []child{{"promql-ten-minute", 10, 100}, {"promql-hourly", 60, 1000}, {"promql-changed", 60, 10000}}
+	source := openPromTierFixture(t, t.TempDir(), 60)
+	for i, ch := range children {
+		connectChild := func() *stream.Conn {
+			t.Helper()
+			conn, err := stream.Connect(source.Addr, source.StreamKey, stream.HostInfo{Hostname: ch.host, MachineGUID: guid(8567 + i)}, stream.CapsLive)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			return conn
+		}
+		conn := connectChild()
+		write := func(first, end, step int) {
+			t.Helper()
+			conn.DefineChart(stream.Chart{ID: metric, Context: metric, Title: "Retained selector", Family: "fixture", Units: "units", UpdateEvery: step})
+			conn.Dimension("level", "absolute", 1, 1)
+			period := step * 60
+			for at := first + step; at <= end; at += step {
+				conn.Begin2(metric, step, int64(origin+at))
+				conn.Set2("level", strconv.Itoa(ch.base+(at+period-1)/period), stream.FlagNotAnomalous)
+				conn.End2()
+			}
+			if err := conn.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			waitPromFixtureTier(t, source, ch.host, metric, 0, int64(origin+ch.step), int64(origin+end))
+		}
+		switch i {
+		case 0:
+			// Seal the last ten-minute record before starting a fresh hourly bucket.
+			const split = 6*3600 + 60
+			write(0, split, ch.step)
+			if err := source.Restart(); err != nil {
+				t.Fatal(err)
+			}
+			conn = connectChild()
+			write(split, 9*3600, 60)
+		case 2:
+			// The two-hour endpoint is the last record of a sealed page. No descriptor
+			// for it intersects a five-minute query beginning at two hours and 37 minutes.
+			const split = 2*3600 + 60
+			write(0, split, ch.step)
+			if err := source.Restart(); err != nil {
+				t.Fatal(err)
+			}
+			conn = connectChild()
+			write(split, 6*3600, ch.step)
+			write(6*3600, 8*3600, 10)
+		default:
+			write(0, 6*3600, ch.step)
+		}
+	}
+	if err := source.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(source.Opts.RunDir, "cache")
+	restore := t.TempDir()
+	cache := filepath.Join(restore, "cache")
+	if err := os.Mkdir(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	copyPromFixtureCatalogue(t, src, cache)
+	if err := os.CopyFS(filepath.Join(cache, "dbengine-tier1"), os.DirFS(filepath.Join(src, "dbengine-tier1"))); err != nil {
+		t.Fatal(err)
+	}
+	d := openPromTierFixture(t, restore, 60)
+	for _, ch := range children {
+		bounds := waitPromFixtureTier(t, d, ch.host, metric, 1, first-3600, last)
+		if bounds[0].FirstEntry != 0 || bounds[0].LastEntry != 0 {
+			t.Fatalf("%s still has base data: %+v", ch.host, bounds)
+		}
+	}
+	for _, expr := range []string{sel, "timestamp(" + sel + ")", "sum(" + sel + ")"} {
+		want := map[string]promExpected{}
+		for tick := first; tick <= last; tick += 1800 {
+			var sum int
+			for _, ch := range children {
+				period := 60 * ch.step
+				ts := tick - tick%period
+				val := ch.base + (ts-origin)/period
+				sum += val
+				if expr == "sum("+sel+")" {
+					continue
+				}
+				row := want[ch.host]
+				if expr == sel {
+					row.labels = map[string]any{"__name__": sel}
+				} else {
+					val = ts
+				}
+				row.samples = append(row.samples, promSample{int64(tick), float64(val)})
+				want[ch.host] = row
+			}
+			if expr == "sum("+sel+")" {
+				row := want[""]
+				row.samples = append(row.samples, promSample{int64(tick), float64(sum)})
+				want[""] = row
+			}
+		}
+		for _, mode := range []string{"forced-hour-age", "automatic"} {
+			t.Run(mode+"/"+expr, func(t *testing.T) {
+				params := url.Values{"query": {expr}, "start": {strconv.Itoa(first)}, "end": {strconv.Itoa(last)}, "step": {"1800"}, "stats": {"all"}}
+				if mode == "forced-hour-age" {
+					params.Set("tier", "1")
+					params.Set("lookback_delta", "1h")
+				}
+				doc, err := d.PromQL("", true, params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkPromRows(t, doc, "matrix", want, false)
+				onlyPromTierPoints(t, doc, 1)
+				// The value at a shared timestamp must survive a change of either query bound.
+				const single = first + 1800
+				params.Set("start", strconv.Itoa(single))
+				params.Set("end", strconv.Itoa(single))
+				doc, err = d.PromQL("", true, params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				at := map[string]promExpected{}
+				for host, row := range want {
+					at[host] = promExpected{labels: row.labels, samples: row.samples[1:2]}
+				}
+				checkPromRows(t, doc, "matrix", at, false)
+				onlyPromTierPoints(t, doc, 1)
+				if mode == "automatic" && expr == sel {
+					params.Set("lookback_delta", "5m")
+					doc, err = d.PromQL("", true, params)
+					if err != nil {
+						t.Fatal(err)
+					}
+					checkPromRows(t, doc, "matrix", nil, false)
+				}
+			})
+		}
+	}
+	t.Run("narrow-record-before-hourly-history", func(t *testing.T) {
+		const host = "promql-ten-minute"
+		const endpoint = origin + 6*3600
+		const before, after = endpoint + 7*60, endpoint + 17*60
+		query := "timestamp(" + sel + `{netdata_host_name="` + host + `"})`
+		params := url.Values{"query": {query}, "start": {strconv.Itoa(before)}, "end": {strconv.Itoa(after)}, "step": {"600"}, "stats": {"all"}}
+		// The stored ten-minute record expires even though the latest collection yields hourly records.
+		rows := map[string]promExpected{host: {samples: []promSample{{before, endpoint}}}}
+		doc, err := d.PromQL("", true, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkPromRows(t, doc, "matrix", rows, false)
+		onlyPromTierPoints(t, doc, 1)
+		params.Set("tier", "1")
+		params.Set("lookback_delta", "1h")
+		doc, err = d.PromQL("", true, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows[host] = promExpected{samples: []promSample{{before, endpoint}, {after, endpoint}}}
+		checkPromRows(t, doc, "matrix", rows, false)
+	})
 }

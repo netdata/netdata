@@ -981,7 +981,13 @@ static int fixture_journal_pages(struct rrdengine_instance *ctx, READ_TEST_ACCOU
         if(!errors) {
             rrdeng_read_expire_file(file);
             errors += !rrdeng_read_promise_valid(&gap) || rrdeng_read_promise_valid(&hit);
-            checks += 2;
+            RRDENG_READ_ERROR failure = {0};
+            uint32_t width;
+            // Even a gap without a stored slot cannot certify selector history in a damaged file.
+            errors += rrdeng_read_selector_width(&gap, FIXTURE_START + 25, FIXTURE_START + 29,
+                                                  FIXTURE_START + 25, NULL, &width, &failure) ||
+                      failure.code != RRDENG_READ_DESCRIPTOR || failure.file != file->fileno;
+            checks += 3;
         }
         rrdeng_read_unfreeze_metric(&gap);
         rrdeng_read_unfreeze_metric(&hit);

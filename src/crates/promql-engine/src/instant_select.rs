@@ -56,6 +56,13 @@ impl InstantWindow {
         })
     }
 
+    // Cached floats omit their page interval. It matters only between the configured and widest possible ages.
+    pub(crate) fn cached_age_decided(self, source_ms: i64) -> bool {
+        self.span.widest_ms <= self.lookback_ms
+            || source_ms > self.lookup_ms.saturating_sub(self.lookback_ms)
+            || source_ms <= self.lookup_ms.saturating_sub(self.span.widest_ms)
+    }
+
     fn next_lookup(self, current: i64) -> Result<i64, StorageError> {
         current
             .checked_add(self.step_ms)
@@ -110,6 +117,7 @@ struct Point<T> {
     stale: bool,
     value: T,
     units: u64,
+    interval_ms: i64,
     admitted: std::cell::Cell<bool>,
 }
 impl<T> Point<T> {
@@ -119,7 +127,7 @@ impl<T> Point<T> {
         }
     }
     fn valid_ref(&self, lookup_ms: i64, window: InstantWindow) -> Option<&Self> {
-        let lookback_ms = window.span.age_ms(self.time_ms, window.lookback_ms);
+        let lookback_ms = window.lookback_ms.max(self.interval_ms);
         (self.time_ms != i64::MIN
             && self.time_ms > lookup_ms.wrapping_sub(lookback_ms)
             && !self.stale)
@@ -135,6 +143,7 @@ impl<T> Point<T> {
 fn access<P: Projector>(
     projector: &mut P,
     sample: SampleRef<'_>,
+    interval_ms: i64,
     control: &Control,
     account: &QueryAccounting,
     unit_weight: bool,
@@ -152,6 +161,7 @@ fn access<P: Projector>(
         stale: sample.value.is_stale(),
         value,
         units,
+        interval_ms,
         admitted: std::cell::Cell::new(admitted),
     })
 }
@@ -304,6 +314,7 @@ pub(crate) fn visit_future_floats(
     }
     let first = page.sample(0).time_ms;
     let last = page.sample(page.len() - 1).time_ms;
+    let age = window.lookback_ms.max(page.rollup_interval_ms());
     let mut lookup = window.lookup_ms;
     let mut position = 0;
     // Bound eager work even when a sparse page spans millions of requested clock steps.
@@ -330,9 +341,7 @@ pub(crate) fn visit_future_floats(
             position += 1;
         }
         let sample = page.sample(position);
-        let Some(lower) =
-            lookup.checked_sub(window.span.age_ms(sample.time_ms, window.lookback_ms))
-        else {
+        let Some(lower) = lookup.checked_sub(age) else {
             break;
         };
         let SampleValueRef::Float(value) = sample.value else {
@@ -424,6 +433,7 @@ fn scheduled<S: Series, P: Projector>(
                     start_time_ms,
                     value: SampleValueRef::Float(value),
                 },
+                0,
                 control,
                 account,
                 window.unit_weight,
@@ -440,7 +450,7 @@ fn scheduled<S: Series, P: Projector>(
         WalkStart::Next,
         control,
         account,
-        |sample| {
+        |sample, interval_ms| {
             let mut admitted = false;
             projector.moved();
             if !initial {
@@ -471,6 +481,7 @@ fn scheduled<S: Series, P: Projector>(
                     previous = Some(access(
                         &mut projector,
                         sample,
+                        interval_ms,
                         control,
                         account,
                         window.unit_weight,
@@ -482,6 +493,7 @@ fn scheduled<S: Series, P: Projector>(
                 let current = access(
                     &mut projector,
                     sample,
+                    interval_ms,
                     control,
                     account,
                     window.unit_weight,

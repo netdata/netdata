@@ -2534,7 +2534,8 @@ impl<'a, 'q, Q: QueryProvider + 'q> Machine<'a, 'q, Q> {
                                         )?;
                                         Ok(match point {
                                             crate::computed_groups::Cell::Present(point)
-                                                if point.time_ms <= previous_lookup =>
+                                                if point.time_ms <= previous_lookup
+                                                    && window.cached_age_decided(point.time_ms) =>
                                             {
                                                 Some(crate::instant_select::FloatSeed {
                                                     lookup_ms: previous_lookup,
