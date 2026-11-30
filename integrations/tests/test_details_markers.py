@@ -2,10 +2,13 @@
 """Collapsible blocks: raw ``<details>`` in metadata field text becomes the dashboard's Markdoc ``details`` marker in
 the rich variant (``integrations.js``), and the page generator turns markers back into HTML for Learn."""
 
+import contextlib
 import copy
+import io
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 INTEGRATIONS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(INTEGRATIONS_DIR))
@@ -52,6 +55,14 @@ class HtmlToMarkersTest(unittest.TestCase):
                 'Use `<details>` like this:\n\n```html\n<details>\n<summary>S</summary>\n</details>\n```',
                 'Use `<details>` like this:\n\n```html\n<details>\n<summary>S</summary>\n</details>\n```',
             ),
+            'a fence closes only on its own character and at least its length': (
+                '````md\n```\n<details>\n<summary>S</summary>\n```\n````\n~~~\n```\n</details>\n~~~',
+                '````md\n```\n<details>\n<summary>S</summary>\n```\n````\n~~~\n```\n</details>\n~~~',
+            ),
+            'a line starting with inline triple backticks opens no fence': (
+                '```x``` is inline code.\n\n<details>\n<summary>S</summary>\nX\n</details>',
+                '```x``` is inline code.\n\n{% details summary="S" %}\nX\n{% /details %}',
+            ),
             'template markers and plain text pass through': (
                 '{% details open=true summary="Config options" %}\n| a |\n{% /details %}\n',
                 '{% details open=true summary="Config options" %}\n| a |\n{% /details %}\n',
@@ -63,7 +74,12 @@ class HtmlToMarkersTest(unittest.TestCase):
 
     def test_unsupported_markup_is_reported_and_left_unchanged(self):
         cases = {
-            'markup in the summary': '<details><summary><strong>S</strong></summary>\nX\n</details>',
+            'HTML in the summary': '<details><summary><strong>S</strong></summary>\nX\n</details>',
+            'code span in the summary': '<details><summary>The `x.conf` file</summary>\nX\n</details>',
+            'bold in the summary': '<details><summary>**S**</summary>\nX\n</details>',
+            'link in the summary': '<details><summary>[S](https://example.com)</summary>\nX\n</details>',
+            'entity in the summary': '<details><summary>Q&amp;A</summary>\nX\n</details>',
+            'closing tag indented unlike its opener': '- Item\n\n  <details>\n  <summary>S</summary>\n\n  X\n\n</details>',
             'empty summary': '<details>\n<summary></summary>\nX\n</details>',
             'no summary': '<details>\nX\n</details>',
             'summary followed by text on its line': '<details><summary>S</summary> X\n</details>',
@@ -123,6 +139,10 @@ class RenderSectionsTest(unittest.TestCase):
     def setUp(self):
         self.warnings_before = len(_common.WARNINGS)
         self.addCleanup(self._restore_warnings)
+        # warn() would otherwise print a GitHub annotation on a real file in CI.
+        patcher = mock.patch.object(_common, 'GITHUB_ACTIONS', False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _restore_warnings(self):
         del _common.WARNINGS[self.warnings_before:]
@@ -158,13 +178,14 @@ class RenderSectionsTest(unittest.TestCase):
         item = self.logs_item(description)
         clean_item = copy.deepcopy(item)
 
-        render_sections(item, clean_item, ['overview'], item['meta'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            render_sections(item, clean_item, ['overview'], item['meta'])
 
         self.assertIn(description, item['overview'])
         warnings = _common.WARNINGS[self.warnings_before:]
         self.assertEqual(1, len(warnings))
         self.assertEqual('integrations/logs/metadata.yaml', warnings[0][0])
-        self.assertIn('overview section: <summary> must hold plain, non-empty text', warnings[0][1])
+        self.assertIn('overview section: <summary> must hold non-empty plain text', warnings[0][1])
 
     def test_template_folding_titles_are_escaped(self):
         title = 'Say "hi" to C:\\dir'

@@ -14,9 +14,12 @@ import re
 _OPEN_LINE_RE = re.compile(r'(?P<indent>[ \t]*)<details(?P<open>\s+open)?\s*>[ \t]*(?P<rest>.*)')
 _SUMMARY_LINE_RE = re.compile(r'[ \t]*<summary>(?P<text>.*?)</summary>[ \t]*')
 _CLOSE_LINE_RE = re.compile(r'(?P<indent>[ \t]*)</details>[ \t]*')
-_FENCE_RE = re.compile(r'[ \t]*(?P<fence>`{3,}|~{3,})')
+# CommonMark: the info string of a backtick fence holds no backtick, so "```x``` text" is inline code, not a fence.
+_FENCE_RE = re.compile(r'[ \t]*(?P<fence>`{3,}(?![^`]*`)|~{3,})')
 _CODE_SPAN_RE = re.compile(r'`[^`\n]*`')
 _TAG_RE = re.compile(r'</?(?:details|summary)\b', re.IGNORECASE)
+# The dashboard shows the summary verbatim while Learn renders it, so markup of either dialect is refused.
+_SUMMARY_MARKUP_RE = re.compile(r'[<>`]|\*\*|\]\(|&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);')
 
 _OPEN_MARKER_RE = re.compile(
     r'(?P<indent>^[ \t]*)?\{% details (?P<open>open=true )?summary="(?P<summary>(?:[^"\\]|\\.)*)" %\}',
@@ -35,8 +38,8 @@ def html_to_markers(text):
     """Convert raw ``<details>`` blocks into Markdoc details markers.
 
     Accepted form: ``<details>`` or ``<details open>`` starting a line, followed on the same line or on the next one by
-    ``<summary>TEXT</summary>`` ending that line, and ``</details>`` alone on a later line. TEXT is plain text. Blocks
-    may nest; fenced code is left alone. One blank line after each tag is absorbed into the marker so that
+    ``<summary>TEXT</summary>`` ending that line, and ``</details>`` alone on a later line with the same indentation as
+    its ``<details>``. TEXT is plain text. Blocks may nest; fenced code is left alone. One blank line after each tag is absorbed into the marker so that
     ``markers_to_html``, which ends each tag with a newline, reproduces the original spacing.
 
     Returns ``(text, problems)``. Any problem leaves the text unchanged; each problem names the offending line.
@@ -47,7 +50,7 @@ def html_to_markers(text):
     lines = text.split('\n')
     out = []
     problems = []
-    depth = 0
+    open_indents = []
     fence = None
     i = 0
 
@@ -80,8 +83,8 @@ def html_to_markers(text):
 
         opening = _OPEN_LINE_RE.fullmatch(line)
         if opening:
-            # Counted even when unconvertible, so its </details> is not reported as well.
-            depth += 1
+            # Pushed even when unconvertible, so its </details> is not reported as well.
+            open_indents.append(opening['indent'])
             if opening['rest']:
                 summary_line, consumed = opening['rest'], 1
             else:
@@ -94,8 +97,9 @@ def html_to_markers(text):
                 continue
 
             summary_text = ' '.join(summary['text'].split())
-            if not summary_text or '<' in summary_text or '>' in summary_text:
-                problems.append(f'<summary> must hold plain, non-empty text: {summary_line.strip()!r}')
+            if not summary_text or _SUMMARY_MARKUP_RE.search(summary_text):
+                problems.append('<summary> must hold non-empty plain text (no HTML, code spans, bold, links or '
+                                f'entities): {summary_line.strip()!r}')
                 i += 1
                 continue
 
@@ -105,9 +109,11 @@ def html_to_markers(text):
             continue
 
         closing = _CLOSE_LINE_RE.fullmatch(line)
-        if closing and depth:
+        if closing and open_indents:
+            # A different indentation puts the two tags in different list items or blocks, which Markdoc cannot nest.
+            if closing['indent'] != open_indents.pop():
+                problems.append(f'</details> is not indented like its <details>: {line!r}')
             out.append(f'{closing["indent"]}{_CLOSE_MARKER}')
-            depth -= 1
             i = after_tag(i + 1)
             continue
 
@@ -118,8 +124,8 @@ def html_to_markers(text):
                             f'a line, </details> alone on its line): {line.strip()!r}')
         i += 1
 
-    if depth:
-        problems.append(f'{depth} <details> block(s) without </details>')
+    if open_indents:
+        problems.append(f'{len(open_indents)} <details> block(s) without </details>')
 
     if problems:
         return text, problems
