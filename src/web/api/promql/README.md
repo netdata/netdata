@@ -67,6 +67,7 @@ keeps that metric's labels. The catalogue requires no additional persistent memo
 | `start`, `end`, `step` | query_range | Required inclusive evaluation interval and positive step |
 | `timeout` | query, query_range | Explicit execution deadline; an earlier caller deadline still wins |
 | `lookback_delta` | query, query_range | Positive lookback override; default is 5 minutes |
+| `tier` | query, query_range | Read only this configured storage tier. Tier indices start at zero. |
 | `limit` | query, query_range, labels, label values, series | Maximum returned series or discovery entries; omitted or zero means no output limit |
 | `stats` | query, query_range | Optional query statistics; `all` requests the full statistics object |
 | `options=absolute` | query, query_range | Normalize legacy presentation-negated counter inputs before reconstruction |
@@ -137,6 +138,8 @@ The live adapter currently supplies floating-point samples; the standalone engin
 does not add native histogram storage to Netdata.
 
 A stored empty slot or a gap reported by the storage reader supplies a PromQL stale marker. At that point an instant selector stops carrying the prior value forward. Range functions skip stale slots and omit a series when the window has no usable samples.
+
+Use `tier=0` to read the base resolution. Higher tier indices select the records stored at that tier for each series. For example, `count_over_time` counts the numeric records in its window. A forced tier contributes no samples for times outside its retention or beyond its latest published record. The query's lookback still applies. An empty, malformed or unconfigured tier index returns HTTP 400. With `stats=all`, the storage section reports the points read per tier.
 
 Counter pages contain one 8-byte counter anchor per page at every tier. Higher-tier counter records retain aggregate
 statistics and reset/gap flags. Counter levels are reconstructed page by page, with reset applied before adding

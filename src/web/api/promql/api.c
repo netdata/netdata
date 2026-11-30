@@ -3,6 +3,7 @@
 #include "api-internal.h"
 #include "qualification.h"
 #include "daemon/config/netdata-conf-directories.h"
+#include "daemon/config/netdata-conf-profile.h"
 
 static pthread_mutex_t api_lock = PTHREAD_MUTEX_INITIALIZER;
 static netdata_promql_engine_t *api_engine;
@@ -153,6 +154,29 @@ bool promql_api_limit(PROMQL_API_REQUEST *request) {
     if(status != NETDATA_PROMQL_OK) { promql_api_report_failure(request, status, "limit", (netdata_promql_bytes_t){0}); return false; }
     request->limit = (uint64_t)limit;
     return true;
+}
+
+static bool parse_storage_tier(PROMQL_API_REQUEST *request) {
+    netdata_promql_bytes_t value = promql_form_value(request->form, PROMQL_PARAM_TIER);
+    if(!value.data) return true;
+
+    if(value.len && value.data[0] >= '0' && value.data[0] <= '9') {
+        int64_t tier;
+        netdata_promql_report_t *report = NULL;
+        uint32_t status = netdata_promql_api_parse_limit(request->engine, value, request->operation.control, &tier, &report);
+        promql_api_replace_report(request, report);
+        if(status == NETDATA_PROMQL_OK && (uint64_t)tier < nd_profile.storage_tiers) {
+            request->context.tier_forced = true;
+            request->context.forced_tier = (uint32_t)tier;
+            return true;
+        }
+        if(status != NETDATA_PROMQL_OK && status != NETDATA_PROMQL_PARSE_ERROR) {
+            promql_api_report_failure(request, status, "tier", value);
+            return false;
+        }
+    }
+    promql_api_bad_data(request, "tier", "expected a configured storage tier index");
+    return false;
 }
 
 static bool parse_duration(PROMQL_API_REQUEST *request, PROMQL_PARAMETER parameter, const char *name, int64_t *out) {
@@ -317,6 +341,7 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
         }
         if(lookback > 0) request->request.lookback_ns = lookback;
     }
+    if(!parse_storage_tier(request)) return false;
     netdata_promql_bytes_t source = promql_form_value(request->form, PROMQL_PARAM_QUERY);
     netdata_promql_report_t *report = NULL;
     promql_qualification_phase(request->engine, 1);

@@ -21,6 +21,8 @@ typedef struct {
     const char *host;
     const char *backing_directory;
     bool absolute;
+    bool tier_forced;
+    uint32_t forced_tier;
     // Only metric-name discovery with exclusively name predicates may project metadata.
     bool names_only;
     PROMQL_SELECTION_STATS *selection_stats;

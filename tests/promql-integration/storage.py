@@ -62,6 +62,7 @@ DESCRIPTION_SORT_CASES = {"empty", "single", "sorted-long", "reverse-long", "can
                           "cancel-comparison", "cancel-emission", "read-failure", "zero-limit-long"}
 API_HANDLER_CASES = {
     "scalar", "live-gauge", "counter-absolute", "counter-legacy", "fleet-aliases", "form-body-priority", "range",
+    "tier-form-priority", "tier-empty", "tier-negative", "tier-trailing-byte", "tier-out-of-range",
     "range-end-order", "range-zero-step", "range-type", "range-submillisecond", "empty-query", "time-wrapper",
     "limit-before-time", "timeout-before-lookback", "lookback-unwrapped", "expired-timeout", "expired-parse-first",
     "stats-warning", "reject-shaping", "label-values", "label-unescaped", "label-name-before-limit", "label-nul-rune",

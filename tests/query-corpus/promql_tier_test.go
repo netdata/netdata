@@ -109,24 +109,55 @@ func checkPromTierCounts(t *testing.T) {
 		}
 	}
 	t.Logf("count audit: %d series x %d windows; ordinary fine points=%.0f; forced minute points=%d",
-		len(children), (last-first)/step+1, finePromPoints(t, doc), minutePoints)
+		len(children), (last-first)/step+1, onlyPromTierPoints(t, doc, 0), minutePoints)
+
+	const at = promEpoch + 12*3600
+	// Over six hours the four five-minute populations repeat 18 times. Every
+	// expired minute and hour has a numeric record on this generated history.
+	for tier, count := range []float64{18 * (75 + 150 + 225 + 300), 360, 6} {
+		params := url.Values{"query": {`count_over_time(system_net{netdata_host_name=~"promql-count-(a|b)",netdata_dimension_id="InOctets"}[6h])`},
+			"time": {strconv.Itoa(at)}, "tier": {strconv.Itoa(tier)}, "stats": {"all"}}
+		for _, child := range children {
+			want[child.name] = promExpected{samples: []promSample{{at, count}}}
+		}
+		doc, err := td.PromQL("", false, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkPromRows(t, doc, "vector", want, false)
+		onlyPromTierPoints(t, doc, tier)
+	}
+
+	// Fine and minute data exist at the start, before the first hourly record.
+	params.Set("tier", "2")
+	params.Set("start", strconv.Itoa(first))
+	params.Set("end", strconv.Itoa(first))
+	doc, err = td.PromQL("", true, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkPromRows(t, doc, "matrix", nil, false)
+	onlyPromTierPoints(t, doc, -1)
 }
 
-func finePromPoints(t *testing.T, doc map[string]any) float64 {
+// A negative active tier requires zero points on every tier.
+func onlyPromTierPoints(t *testing.T, doc map[string]any, active int) float64 {
 	t.Helper()
 	data := doc["data"].(map[string]any)
 	storage := data["stats"].(map[string]any)["netdata"].(map[string]any)["storage"].(map[string]any)
 	tiers := storage["tiers"].([]any)
 	if len(tiers) < queryCorpusStorageTiers {
-		t.Fatalf("fine query reported %d tier counters for %d configured tiers", len(tiers), queryCorpusStorageTiers)
+		t.Fatalf("query reported %d tier counters for %d configured tiers", len(tiers), queryCorpusStorageTiers)
 	}
+	var total float64
 	for tier, raw := range tiers {
 		points := raw.(map[string]any)["points"].(float64)
-		if (points > 0) != (tier == 0) {
-			t.Fatalf("unexpected fine query storage work on tier %d: %g points", tier, points)
+		if (points > 0) != (tier == active) {
+			t.Fatalf("expected active tier %d, got %g points on tier %d", active, points, tier)
 		}
+		total += points
 	}
-	return tiers[0].(map[string]any)["points"].(float64)
+	return total
 }
 
 func checkPromTierRateAmbiguity(t *testing.T) {
@@ -179,7 +210,7 @@ func checkPromTierRateAmbiguity(t *testing.T) {
 	}
 	checkPromRows(t, doc, "matrix", want, false)
 	t.Logf("rate audit: %d equal five-minute database summaries per series; fine rates %.17g and %.17g; ordinary fine points=%.0f",
-		(last-promEpoch)/step, want[children[0].name].samples[0].value, want[children[1].name].samples[0].value, finePromPoints(t, doc))
+		(last-promEpoch)/step, want[children[0].name].samples[0].value, want[children[1].name].samples[0].value, onlyPromTierPoints(t, doc, 0))
 }
 
 func checkPromTierCountRestart(t *testing.T) {
@@ -240,7 +271,7 @@ func checkPromTierCountRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkPromRows(t, doc, "matrix", want, false)
-	finePromPoints(t, doc)
+	onlyPromTierPoints(t, doc, 0)
 
 	// Both endpoints are present. The one-second start extrapolation gives the
 	// same factor on both series even with one missing interior sample.
@@ -267,6 +298,6 @@ func checkPromTierCountRestart(t *testing.T) {
 	}
 	delete(doc, "infos")
 	checkPromRows(t, doc, "matrix", want, false)
-	finePromPoints(t, doc)
+	onlyPromTierPoints(t, doc, 0)
 	t.Logf("integer rate audit: %.17g and %.17g", want[children[0].name].samples[0].value, want[children[1].name].samples[0].value)
 }

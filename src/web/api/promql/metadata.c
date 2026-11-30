@@ -458,7 +458,8 @@ static PROMQL_PHYSICAL *physical_create(PROMQL_SELECTION *selection, PROMQL_READ
             }
         }
         for(uint32_t tier = 0; tier < tiers; tier++)
-            if(host->db[tier].mode == RRD_DB_MODE_DBENGINE && host->db[tier].si)
+            if((!query->context->tier_forced || tier == query->context->forced_tier) &&
+               host->db[tier].mode == RRD_DB_MODE_DBENGINE && host->db[tier].si)
                 physical->metrics[tier] = (METRIC *)rrdeng_metric_get_by_uuid(host->db[tier].si, &physical->uuid);
         if(!rrdeng_read_freeze_tiers(physical->metrics, tiers, physical->promises,
                                    query->first, query->last, physical->spans, &physical->span_count)) {

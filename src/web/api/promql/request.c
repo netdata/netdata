@@ -4,7 +4,7 @@
 
 static const char *parameter_names[PROMQL_PARAM_COUNT] = {
     "query", "time", "timeout", "lookback_delta", "limit", "stats", "start", "end", "step", "match[]", "options",
-    "metric", "limit_per_metric"
+    "metric", "limit_per_metric", "tier"
 };
 
 int promql_hex_digit(uint8_t byte) {
