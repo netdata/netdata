@@ -10,14 +10,16 @@ integration page, generated from [`collector/windows/metadata.yaml`](collector/w
 
 ## Build
 
-Linux builds include the plugin by default: native packages ship it as `netdata-plugin-wmi`, which the `netdata`
-package recommends, and static installers, Docker images and `netdata-installer.sh` builds contain it. On other
-platforms it is built only on request: pass `--enable-plugin-wmi` to `netdata-installer.sh`, or configure CMake with
-`-DENABLE_PLUGIN_WMI=ON`. `--disable-plugin-wmi` and `-DENABLE_PLUGIN_WMI=OFF` leave it out.
+Linux and Windows builds include the plugin by default. On Linux, native packages ship it as `netdata-plugin-wmi`,
+which the `netdata` package recommends, and static installers, Docker images and `netdata-installer.sh` builds contain
+it. The Windows installer (MSI) contains `wmi.plugin.exe` and its stock configuration. On macOS and FreeBSD it is built
+only on request: pass `--enable-plugin-wmi` to `netdata-installer.sh`, or configure CMake with `-DENABLE_PLUGIN_WMI=ON`.
+`--disable-plugin-wmi` and `-DENABLE_PLUGIN_WMI=OFF` leave it out.
 
-Installed plugins are `root:netdata` with mode `0750` and the `CAP_NET_RAW` file capability, which ping needs; there is
-no setuid fallback. The Docker image makes the plugin setuid root instead, so it still starts when the container
-runtime drops `NET_RAW` (ping is then disabled).
+Installed plugins on Linux are `root:netdata` with mode `0750` and the `CAP_NET_RAW` file capability, which ping needs;
+there is no setuid fallback. The Docker image makes the plugin setuid root instead, so it still starts when the
+container runtime drops `NET_RAW` (ping is then disabled). On Windows the plugin runs as the Netdata service account,
+LocalSystem, which may open raw ICMP sockets.
 
 To build a standalone executable from `src/go` (no C compiler needed):
 
@@ -27,8 +29,9 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o wmi.plugin.exe ./cmd/wmiplug
 ```
 
 A standalone Linux or macOS build cannot read `tls_ca` until it finds the `nd-run` helper; see "Configured credential
-and TLS files" in [helper-packages.md](../go.d/docs/helper-packages.md). It pings the hosts only with the privilege to
-open raw ICMP sockets: on Linux, `sudo setcap cap_net_raw+ep wmi.plugin`; on macOS, run it as root.
+and TLS files" in [helper-packages.md](../go.d/docs/helper-packages.md). A Windows build reads it directly. It pings the
+hosts only with the privilege to open raw ICMP sockets: on Linux, `sudo setcap cap_net_raw+ep wmi.plugin`; on macOS,
+run it as root; on Windows, run it as an administrator.
 
 ## Run one job in the foreground
 
@@ -40,6 +43,13 @@ such as `${env:WMI_PASSWORD}` resolve the same way:
 ```
 
 The debug output shows the job's checks and collections, and the charts it sends for the host's virtual node.
+
+When the Agent runs the plugin, its log lines go to the Agent's collector log. On Windows that is the
+`Netdata/Collectors` event log channel:
+
+```powershell
+Get-WinEvent -LogName Netdata/Collectors -MaxEvents 200 | Where-Object Message -Match 'wmi.plugin' | Select-Object TimeCreated, Message
+```
 
 ## Node identity
 
