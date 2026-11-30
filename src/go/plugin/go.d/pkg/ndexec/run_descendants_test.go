@@ -60,8 +60,10 @@ func TestRunDescendantHelper(t *testing.T) {
 func TestRunContextEndsDescendants(t *testing.T) {
 	self, err := os.Executable()
 	require.NoError(t, err)
-	// Prompt fixture exits under -race.
-	env := append(os.Environ(), "GORACE=atexit_sleep_ms=0")
+	opts := RunOptions{
+		// Prompt fixture exits under -race.
+		Env: append(os.Environ(), "GORACE=atexit_sleep_ms=0"),
+	}
 
 	type command struct {
 		binPath string
@@ -105,10 +107,10 @@ func TestRunContextEndsDescendants(t *testing.T) {
 				}
 
 				started := time.Now()
+				args := cmd.args(dir)
 				result := make(chan error, 1)
 				go func() {
-					_, _, _, err := RunDirectWithOptionsUsageContext(ctx, nil, timeout, RunOptions{Env: env}, cmd.binPath,
-						cmd.args(dir)...)
+					_, _, _, err := RunDirectWithOptionsUsageContext(ctx, nil, timeout, opts, cmd.binPath, args...)
 					result <- err
 				}()
 
