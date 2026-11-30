@@ -2,13 +2,13 @@
 
 The native packaging workflow chooses one build per distribution and version to supply every `*_all.deb`.
 It prefers amd64 and otherwise uses the first architecture in the build matrix order. A suite requires that
-build's tested, signed artifact before it can publish packages from any architecture.
+build's tested artifact from the signing step before it can publish packages from any architecture.
 
-For each selected repository and package host, the publisher reserves the signed files' SHA-256 digests and
+For each selected repository and package host, the publisher reserves the files' SHA-256 digests and
 submits missing shared packages. It waits for APT to resolve each exact version from the signed index,
-downloads the advertised URL, and checks its size and SHA-256. The served file must match the owner's exact
-artifact, either before or after DEB signing. The publisher checks both the destination hostname and the
-ordinary client URL at `repository.netdata.cloud` before submitting the architecture-specific packages.
+downloads the advertised URL, and checks its size and SHA-256. The served file must match the exact bytes saved
+after the owner's signing step. The publisher checks both the destination hostname and the APT client URL
+at `http://repository.netdata.cloud` before submitting the architecture-specific packages.
 A failed check withholds the Agent at that destination. The workflow reports a primary-host failure as a
 warning and a secondary-host failure as an error.
 
@@ -27,6 +27,7 @@ It records the submitted artifact digest even during the interval between upload
 ## Retrying a release
 
 Start this publication procedure with a new package version. After an interrupted upload or an indexing timeout,
-rerun the failed publisher job using the original run's tested artifacts. An identical receipt permits the retry.
-If the receipt, signed index or downloaded bytes conflict with the build, inspect the reported filename and digests.
+rerun the affected suite's publisher job using the original run's tested artifacts, including for a primary-host
+warning. A full workflow rerun also keeps the first tested archive for each architecture within that run.
+An identical receipt permits the retry. If the receipt, signed index or downloaded bytes conflict with the build, inspect the reported filename and digests.
 Recover with the original artifacts or publish a new version. Keep the receipt and historical package in place.

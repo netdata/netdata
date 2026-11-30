@@ -565,11 +565,6 @@ jobs:
                      -e VERSION=${{ needs.version-check.outputs.version }} -e DISTRO_VERSION=${{ matrix.version }} \
                      --platform=${{ matrix.platform }} -v "$PWD":/netdata ${{ matrix.base_image }} \
                      /netdata/.github/scripts/pkg-test.sh
-      - name: Record unsigned shared DEB checksums
-        id: shared-deb-digests
-        if: matrix.format == 'deb' && github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
-        working-directory: artifacts
-        run: sha256sum -- *_all.deb > shared.sha256
       - name: Import GPG Keys
         id: import-keys
         if: matrix.format == 'deb' && github.event_name != 'pull_request'
@@ -591,9 +586,30 @@ jobs:
         if: matrix.format == 'deb' && github.event_name != 'pull_request'
         shell: bash
         run: .github/scripts/deb-sign.sh artifacts ${{ steps.import-keys.outputs.fingerprint }}
+      - name: Record shared DEB checksums
+        id: shared-deb-digests
+        if: matrix.format == 'deb' && github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
+        working-directory: artifacts
+        run: sha256sum -- *_all.deb > shared.sha256
+      - name: Find original tested DEBs on rerun
+        id: original-debs
+        if: >-
+          ${{ github.run_attempt > 1 && matrix.format == 'deb' && github.event_name == 'workflow_dispatch'
+              && github.repository == 'netdata/netdata' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: tested-deb-${{ matrix.distro }}-${{ matrix.version }}-${{ matrix.arch }}
+        run: |
+          # Keep the first successful build for this run, including during a full workflow rerun.
+          count=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            -f name="$ARTIFACT_NAME" --jq '.total_count')
+          echo "count=$count" >> "$GITHUB_OUTPUT"
       - name: Save tested and signed DEBs
         id: tested-debs
-        if: matrix.format == 'deb' && github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
+        if: >-
+          ${{ matrix.format == 'deb' && github.event_name == 'workflow_dispatch'
+              && github.repository == 'netdata/netdata'
+              && (github.run_attempt == 1 || steps.original-debs.outputs.count == '0') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tested-deb-${{ matrix.distro }}-${{ matrix.version }}-${{ matrix.arch }}
@@ -602,8 +618,6 @@ jobs:
             ${{ github.workspace }}/artifacts/shared.sha256
           compression-level: 0
           if-no-files-found: error
-          # Failed-job reruns reuse the completed lanes. A rebuilt lane can replace its artifact.
-          overwrite: true
       - name: SSH setup
         id: ssh-setup
         if: matrix.format == 'rpm' && github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
@@ -657,7 +671,7 @@ jobs:
               Fetch topology stock payload: ${{ steps.fetch-topology-stock.outcome }}
               Build: ${{ steps.build.outcome }}
               Test: ${{ steps.test.outcome }}
-              Record unsigned shared DEB checksums: ${{ steps.shared-deb-digests.outcome }}
+              Record shared DEB checksums: ${{ steps.shared-deb-digests.outcome }}
               Import GPG Keys: ${{ steps.import-keys.outcome }}
               Sign DEB Packages: ${{ steps.sign-deb.outcome }}
               Save tested and signed DEBs: ${{ steps.tested-debs.outcome }}

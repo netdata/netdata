@@ -137,13 +137,13 @@ class PublishDebTests(unittest.TestCase):
             manifest = []
             for name in SHARED_PACKAGES:
                 package = self.build_deb(lane, name, 'all', arch)
-                manifest.append(f'{digest(package)}  {package.name}\n')
                 if arch == OWNER:
                     unsigned = self.root / 'unsigned' / package.name
                     unsigned.parent.mkdir(exist_ok=True)
                     self.unsigned.append(Path(shutil.copyfile(package, unsigned)))
                     self.shared.append(package)
                 self.append_signature_member(package, arch)
+                manifest.append(f'{digest(package)}  {package.name}\n')
             (lane / 'shared.sha256').write_text(''.join(manifest))
 
     def build_deb(self, output, name, arch, payload):
@@ -229,14 +229,14 @@ class PublishDebTests(unittest.TestCase):
         self.publish(upload=upload)
         self.assertEqual(self.uploads, [(False, set(self.native))])
 
-    def test_existing_unsigned_owner_bytes_allow_retry(self):
+    def test_pre_signing_owner_bytes_are_a_conflict(self):
         for path in self.unsigned:
             shutil.copyfile(path, self.suite / path.name)
         self.publish_index(self.unsigned)
 
-        self.publish()
-        self.assertEqual(self.uploads, [(False, set(self.native))])
-        self.assert_downloaded_shared()
+        with self.assertRaisesRegex(RuntimeError, 'indexed SHA256.*conflicts'):
+            self.publish()
+        self.assertEqual(self.uploads, [])
 
     def test_partial_retry_uploads_only_the_missing_shared_package(self):
         existing, missing = self.shared
@@ -275,14 +275,14 @@ class PublishDebTests(unittest.TestCase):
         self.assertIn(f'/{WEB_SUITE}/{changed.name}', self.server.downloads)
         self.assertEqual(self.uploads, [])
 
-    def test_approved_download_must_match_the_signed_index(self):
+    def test_pre_signing_download_must_match_the_signed_index(self):
         for path in self.unsigned:
             shutil.copyfile(path, self.suite / path.name)
         self.publish_index(self.shared)
 
-        with self.assertRaisesRegex(RuntimeError, 'Timed out waiting'):
+        with self.assertRaisesRegex(RuntimeError, 'served SHA256.*conflicts'):
             self.publish(timeout=1)
-        self.assert_downloaded_shared()
+        self.assertIn(f'/{WEB_SUITE}/{self.shared[0].name}', self.server.downloads)
         self.assertEqual(self.uploads, [])
 
     def test_invalid_index_signature_prevents_any_upload(self):
@@ -328,7 +328,7 @@ class PublishDebTests(unittest.TestCase):
         claim(digest(pending), pending.name)
 
         def reserve():
-            claim(*(value for pkg in packages.shared for value in (pkg.signed_sha256, pkg.file.name)))
+            claim(*(value for pkg in packages.shared for value in (pkg.sha256, pkg.file.name)))
 
         with self.assertRaises(subprocess.CalledProcessError):
             PUBLISHER.publish_destination(packages, REPO, DISTRO, self.base_url, self.keyring,

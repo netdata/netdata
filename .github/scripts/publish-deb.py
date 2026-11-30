@@ -34,11 +34,7 @@ SCRIPTS = Path(__file__).resolve().parent
 class SharedPackage:
     file: Path
     version: str
-    unsigned_sha256: str
-    signed_sha256: str
-
-    def accepts(self, digest):
-        return digest in (self.unsigned_sha256, self.signed_sha256)
+    sha256: str
 
 
 @dataclass
@@ -56,21 +52,23 @@ def load_packages(artifacts, owner, artifact_prefix):
     if not owner_dir.is_dir():
         raise RuntimeError(f"Missing tested publisher artifact {owner_dir.name}")
 
-    unsigned = {}
+    manifest = {}
     for line in (owner_dir / "shared.sha256").read_text().splitlines():
         checksum, name = line.split("  ", 1)
-        if not re.fullmatch(r"[0-9a-f]{64}", checksum) or name in unsigned:
+        if not re.fullmatch(r"[0-9a-f]{64}", checksum) or name in manifest:
             raise RuntimeError(f"Invalid shared checksum entry for {name}")
-        unsigned[name] = checksum
+        manifest[name] = checksum
     shared = []
     for file in sorted(owner_dir.glob("*_all.deb")):
-        if control(file, "Architecture") != "all" or file.name not in unsigned:
+        if control(file, "Architecture") != "all":
             raise RuntimeError(f"Invalid architecture-independent package {file.name}")
         with file.open("rb") as stream:
-            signed = hashlib.file_digest(stream, "sha256").hexdigest()
-        shared.append(SharedPackage(file, control(file, "Version"), unsigned[file.name], signed))
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != manifest.get(file.name):
+            raise RuntimeError(f"Artifact checksum mismatch for {file.name}")
+        shared.append(SharedPackage(file, control(file, "Version"), digest))
     names = {package.file.name for package in shared}
-    if not names or names != unsigned.keys():
+    if not names or names != manifest.keys():
         raise RuntimeError(f"Incomplete shared package inventory in {owner_dir.name}")
 
     native = []
@@ -169,12 +167,12 @@ def wait_for_shared(packages, repo, suite, base_url, keyring, submit, timeout, i
                 for package in packages.shared:
                     name = package.file.name
                     record = apt.indexed(package) if has_index else None
-                    if record and not package.accepts(record[2]):
+                    if record and record[2] != package.sha256:
                         raise RuntimeError(f"{destination}{name}: indexed SHA256 {record[2]} conflicts with the build")
                     url = record[0] if record else destination + quote(name).replace("%2B", "%2b")
                     data = public_file(url)
                     digest = hashlib.sha256(data).hexdigest() if data is not None else None
-                    if digest is not None and not package.accepts(digest):
+                    if digest is not None and digest != package.sha256:
                         raise RuntimeError(f"{url}: served SHA256 {digest} conflicts with the build")
                     if not (record and data is not None and (len(data), digest) == record[1:]):
                         waiting.append(name)
@@ -222,13 +220,13 @@ def publish_host(packages, host, repo, distro, keyring):
         directory = f"/home/netdatabot/package-receipts/{repo}/{distro}"
         args = ["sh", "-s", "--", directory]
         for package in packages.shared:
-            args.extend([package.signed_sha256, package.file.name])
+            args.extend([package.sha256, package.file.name])
         cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", f"netdatabot@{host}", shlex.join(args)]
         print(f"Reserving shared package checksums at {host}:{directory}", flush=True)
         with (SCRIPTS / "reserve-deb-checksums.sh").open("rb") as script:
             subprocess.run(cmd, stdin=script, check=True)
 
-    client = f"https://repository.netdata.cloud/repos/{CHANNELS[repo]}/{family}/"
+    client = f"http://repository.netdata.cloud/repos/{CHANNELS[repo]}/{family}/"
     publish_destination(packages, repo, distro, base, keyring, upload, client_base=client, reserve=reserve)
 
 

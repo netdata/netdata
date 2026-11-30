@@ -141,6 +141,22 @@ class PackageReposTest(unittest.TestCase):
                     'tested-deb-debian-13-', 'debian/trixie', 'amd64', *repos.split(),
                 ])
 
+    def test_full_rerun_reuses_the_first_tested_artifact(self):
+        lookup = step('build', 'Find original tested DEBs on rerun')
+        upload = step('build', 'Save tested and signed DEBs')
+        self.assertEqual(lookup['env']['ARTIFACT_NAME'], upload['with']['name'])
+        self.assertNotIn('overwrite', upload['with'])
+        self.assertIn("github.run_attempt == 1 || steps.original-debs.outputs.count == '0'", upload['if'])
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'output'
+            for count in ('0', '1'):
+                script = 'gh() { echo "$COUNT"; }\n' + lookup['run']
+                subprocess.run(['bash', '-eu', '-c', script], check=True,
+                               env={**os.environ, 'COUNT': count, 'GITHUB_OUTPUT': str(output),
+                                    'GITHUB_REPOSITORY': 'test/packages', 'GITHUB_RUN_ID': '123',
+                                    'ARTIFACT_NAME': 'tested-deb-debian-13-amd64'})
+            self.assertEqual(output.read_text().splitlines(), ['count=0', 'count=1'])
+
     def test_deb_publication_matrix_covers_every_active_suite_once(self):
         generator = [sys.executable, str(SCRIPTS / 'gen-matrix-packaging.py')]
         builds = json.loads(subprocess.check_output([*generator, '0'], cwd=ROOT))['include']
