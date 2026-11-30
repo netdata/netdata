@@ -297,10 +297,11 @@ SPAWN_INSTANCE* spawn_server_exec(SPAWN_SERVER *server, int stderr_fd __maybe_un
         goto cleanup;
     }
 
-    // Ensure pipes are in blocking mode
+    // Ensure pipes are in blocking mode; the stderr read end is left to the log forwarder,
+    // which makes it non-blocking (its worker must never block on it)
     if (set_fd_blocking(pipe_stdin[PIPE_READ]) == -1 || set_fd_blocking(pipe_stdin[PIPE_WRITE]) == -1 ||
         set_fd_blocking(pipe_stdout[PIPE_READ]) == -1 || set_fd_blocking(pipe_stdout[PIPE_WRITE]) == -1 ||
-        set_fd_blocking(pipe_stderr[PIPE_READ]) == -1 || set_fd_blocking(pipe_stderr[PIPE_WRITE]) == -1) {
+        set_fd_blocking(pipe_stderr[PIPE_WRITE]) == -1) {
         nd_log(NDLS_COLLECTORS, NDLP_ERR,
                "SPAWN PARENT: Failed to set blocking I/O on pipes for request No %zu, command: %s",
                instance->request_id, command);
@@ -416,9 +417,8 @@ SPAWN_INSTANCE* spawn_server_exec(SPAWN_SERVER *server, int stderr_fd __maybe_un
     instance->stderr_fd = pipe_stderr[PIPE_READ];
 
     // Add stderr_fd to the log forwarder
-    instance->stderr_log_token = log_forwarder_add_fd(server->log_forwarder, instance->stderr_fd);
-    log_forwarder_annotate_token_name(server->log_forwarder, instance->stderr_log_token, command);
-    log_forwarder_annotate_token_pid(server->log_forwarder, instance->stderr_log_token, spawn_server_instance_pid(instance));
+    instance->stderr_log_token = log_forwarder_add_fd(server->log_forwarder, instance->stderr_fd,
+                                                      command, spawn_server_instance_pid(instance));
 
     errno_clear();
     nd_log(NDLS_COLLECTORS, NDLP_INFO,
