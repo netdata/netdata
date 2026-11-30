@@ -82,6 +82,7 @@ pub(crate) fn tier_resolution(
     expression: &ParsedExpression,
     sites: &[SelectionSite<'_>],
     options: EvaluationOptions,
+    native_lookback: bool,
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<Option<TierResolution>, Interrupted> {
@@ -106,6 +107,7 @@ pub(crate) fn tier_resolution(
     }
     let mut counter = false;
     let mut average = false;
+    let mut instant = false;
     for site in sites {
         control.check()?;
         account.work(1);
@@ -138,7 +140,7 @@ pub(crate) fn tier_resolution(
         }
         let width = site.hints.range_ms;
         if width == 0 {
-            ceiling = ceiling.min(options.lookback_ms);
+            instant = true;
         } else {
             match site.hints.function {
                 "rate" | "increase" => counter = true,
@@ -147,6 +149,9 @@ pub(crate) fn tier_resolution(
             }
             ceiling = ceiling.min(width / 5);
         }
+    }
+    if instant && (!native_lookback || counter || average) {
+        ceiling = ceiling.min(options.lookback_ms);
     }
     if ceiling >= 1000 && !(counter && average) {
         if let Some(span) = options
@@ -406,6 +411,7 @@ mod tests {
         };
         for (query, expected) in [
             ("sum(m)", Some((240_000, false, false))),
+            ("sum(m) / n", Some((240_000, false, false))),
             ("sum(rate(m[5m])) / 2", Some((60_000, true, false))),
             ("increase(m[1h])", Some((300_000, true, false))),
             ("m - avg_over_time(m[1h])", Some((240_000, false, true))),
@@ -466,18 +472,31 @@ mod tests {
             let sites =
                 selection_sites(&expression, options, &prepared, 60_000, &control, &account)
                     .unwrap();
-            let observed =
-                tier_resolution(&expression, &sites, options, &control, &account).unwrap();
-            assert_eq!(
-                observed,
-                expected.map(|(ceiling_ms, counter, average)| TierResolution {
-                    ceiling_ms,
+            for tier_lookback in [false, true] {
+                let observed = tier_resolution(
+                    &expression,
+                    &sites,
+                    options,
+                    tier_lookback,
+                    &control,
+                    &account,
+                )
+                .unwrap();
+                let expected_plan = expected.map(|(ceiling_ms, counter, average)| TierResolution {
+                    ceiling_ms: if tier_lookback && !counter && !average {
+                        options.step_ms
+                    } else {
+                        ceiling_ms
+                    },
                     last_ms: 1_800_000,
                     counter,
                     average,
-                }),
-                "{query}"
-            );
+                });
+                assert_eq!(
+                    observed, expected_plan,
+                    "{query}, tier lookback {tier_lookback}"
+                );
+            }
         }
     }
 

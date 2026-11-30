@@ -60,11 +60,29 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             control,
             account,
         )?;
+        let native_lookback = query.can_use_tier_lookback();
         if query.requests_tier_plan()
-            && let Some(plan) =
-                query_bounds::tier_resolution(expression, &requests, options, control, account)?
+            && let Some(plan) = query_bounds::tier_resolution(
+                expression,
+                &requests,
+                options,
+                native_lookback,
+                control,
+                account,
+            )?
         {
-            query.set_tier_plan(plan.ceiling_ms, plan.last_ms, plan.counter, plan.average);
+            let implicit_first = if native_lookback && !plan.counter && !plan.average {
+                options.start_ms
+            } else {
+                0
+            };
+            query.set_tier_plan_with_lookback(
+                plan.ceiling_ms,
+                plan.last_ms,
+                plan.counter,
+                plan.average,
+                implicit_first,
+            );
         }
         let mut sites = AccountedVec::new(account, MemoryKind::Workspace);
         for _ in &expression.arena.nodes {

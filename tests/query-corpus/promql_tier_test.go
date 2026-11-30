@@ -203,13 +203,13 @@ func checkPromTierRateAmbiguity(t *testing.T) {
 			t.Fatalf("unmatched five-minute database statistics at %d: %v and %v", at, a, b)
 		}
 	}
-	doc, err := td.PromQL("", true, url.Values{"query": {`rate(corpus_rounding_total{netdata_host_name=~"promql-round-(a|b)"}[301s])`},
+	doc, err := promFineQuery("", true, url.Values{"query": {`rate(corpus_rounding_total{netdata_host_name=~"promql-round-(a|b)"}[301s])`},
 		"start": {strconv.Itoa(first)}, "end": {strconv.Itoa(last)}, "step": {"300"}, "stats": {"all"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkPromRows(t, doc, "matrix", want, false)
-	t.Logf("rate audit: %d equal five-minute database summaries per series; fine rates %.17g and %.17g; ordinary fine points=%.0f",
+	t.Logf("rate audit: %d equal five-minute database summaries per series; fine rates %.17g and %.17g; fine points=%.0f",
 		(last-promEpoch)/step, want[children[0].name].samples[0].value, want[children[1].name].samples[0].value, onlyPromTierPoints(t, doc, 0))
 }
 
@@ -285,7 +285,7 @@ func checkPromTierCountRestart(t *testing.T) {
 		}
 		want[child.name] = promExpected{samples: []promSample{{end, float64(total) * (1.0 / 300)}}}
 	}
-	doc, err = td.PromQL("", true, url.Values{"query": {"rate(" + selector + "[301s])"},
+	doc, err = promFineQuery("", true, url.Values{"query": {"rate(" + selector + "[301s])"},
 		"start": {strconv.Itoa(end)}, "end": {strconv.Itoa(end)}, "step": {"300"}, "stats": {"all"}})
 	if err != nil {
 		t.Fatal(err)

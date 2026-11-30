@@ -3,8 +3,8 @@
 use crate::{
     accounting::QueryAccounting,
     storage::{
-        Control, CursorAction, Interrupted, PageSamples, Series, StopPageObserver, StorageError,
-        TimeBounds, WalkStart, walk_scheduled_pages,
+        Control, CursorAction, Interrupted, PageSamples, SelectorSpan, Series, StopPageObserver,
+        StorageError, TimeBounds, WalkStart, walk_scheduled_pages,
     },
     value::{SampleRef, SampleValueRef},
 };
@@ -15,6 +15,7 @@ pub(crate) struct InstantWindow {
     pub(crate) lookup_ms: i64,
     pub(crate) step_ms: i64,
     pub(crate) lookback_ms: i64,
+    pub(crate) span: SelectorSpan,
     pub(crate) delta_ms: i64,
     pub(crate) data_bounds: TimeBounds,
     pub(crate) unit_weight: bool,
@@ -27,6 +28,7 @@ impl InstantWindow {
             lookup_ms,
             step_ms: 0,
             lookback_ms,
+            span: SelectorSpan::default(),
             delta_ms: lookback_ms,
             data_bounds,
             unit_weight: false,
@@ -116,16 +118,15 @@ impl<T> Point<T> {
             account.samples_read(self.units);
         }
     }
-    fn valid_ref(&self, lookup_ms: i64, lookback_ms: i64) -> Option<&Self> {
+    fn valid_ref(&self, lookup_ms: i64, window: InstantWindow) -> Option<&Self> {
+        let lookback_ms = window.span.age_ms(self.time_ms, window.lookback_ms);
         (self.time_ms != i64::MIN
             && self.time_ms > lookup_ms.wrapping_sub(lookback_ms)
             && !self.stale)
             .then_some(self)
     }
-    fn valid(self, lookup_ms: i64, lookback_ms: i64) -> Option<Self> {
-        self.valid_ref(lookup_ms, lookback_ms)
-            .is_some()
-            .then_some(self)
+    fn valid(self, lookup_ms: i64, window: InstantWindow) -> Option<Self> {
+        self.valid_ref(lookup_ms, window).is_some().then_some(self)
     }
     fn tuple(self) -> (i64, i64, T) {
         (self.time_ms, self.start_time_ms, self.value)
@@ -278,11 +279,12 @@ pub(crate) fn visit_future_floats(
     account: &QueryAccounting,
     mut visit: impl FnMut(i64, i64, i64, Selected<f64>) -> Result<(), StorageError>,
 ) -> Result<(), StorageError> {
+    let width = window.span.scan_width(window.lookback_ms);
     if page.is_empty()
         || index < 0
         || !grid.forward_without_wrap()
         || window.lookback_ms <= 0
-        || ![window.lookback_ms, window.lookback_ms - 1].contains(&window.delta_ms)
+        || ![width, width - 1].contains(&window.delta_ms)
     {
         return Ok(());
     }
@@ -322,15 +324,17 @@ pub(crate) fn visit_future_floats(
         if lookup < first {
             continue;
         }
-        let Some(lower) = lookup.checked_sub(window.lookback_ms) else {
-            break;
-        };
         while position + 1 < page.len() && page.sample(position + 1).time_ms <= lookup {
             control.check()?;
             account.work(1);
             position += 1;
         }
         let sample = page.sample(position);
+        let Some(lower) =
+            lookup.checked_sub(window.span.age_ms(sample.time_ms, window.lookback_ms))
+        else {
+            break;
+        };
         let SampleValueRef::Float(value) = sample.value else {
             unreachable!("validated Float page")
         };
@@ -486,7 +490,7 @@ fn scheduled<S: Series, P: Projector>(
                 let offered = if current.time_ms > lookup_ms {
                     previous
                         .as_ref()
-                        .and_then(|point| point.valid_ref(lookup_ms, window.lookback_ms))
+                        .and_then(|point| point.valid_ref(lookup_ms, window))
                 } else {
                     (!current.stale).then_some(&current)
                 };
@@ -503,7 +507,7 @@ fn scheduled<S: Series, P: Projector>(
                     selected = if current.time_ms > lookup_ms {
                         previous
                             .take()
-                            .and_then(|point| point.valid(lookup_ms, window.lookback_ms))
+                            .and_then(|point| point.valid(lookup_ms, window))
                     } else {
                         (!current.stale).then_some(current)
                     };
@@ -524,7 +528,7 @@ fn scheduled<S: Series, P: Projector>(
             account.work(1);
             let offered = previous
                 .as_ref()
-                .and_then(|point| point.valid_ref(lookup_ms, window.lookback_ms));
+                .and_then(|point| point.valid_ref(lookup_ms, window));
             if let Some(point) = offered {
                 point.admit(account);
             }
@@ -537,7 +541,7 @@ fn scheduled<S: Series, P: Projector>(
             let Some(next) = next_lookup()? else {
                 selected = previous
                     .take()
-                    .and_then(|point| point.valid(lookup_ms, window.lookback_ms));
+                    .and_then(|point| point.valid(lookup_ms, window));
                 break;
             };
             lookup_ms = next;

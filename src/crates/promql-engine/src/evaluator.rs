@@ -1901,8 +1901,13 @@ impl<'a, 'q, Q: QueryProvider + 'q> Machine<'a, 'q, Q> {
         let (selector, operation) = self.range_spec(node, function, parameters)?;
         self.select(selector, operation)
     }
-    fn instant_window(&self, node: NodeId) -> crate::instant_select::InstantWindow {
+    fn instant_window(
+        &self,
+        node: NodeId,
+        series: &impl Series,
+    ) -> crate::instant_select::InstantWindow {
         let end_ms = self.lookup(node);
+        let span = series.native_selector_span();
         crate::instant_select::InstantWindow {
             first_lookup_ms: if self.invariants[node.0] {
                 end_ms
@@ -1912,11 +1917,11 @@ impl<'a, 'q, Q: QueryProvider + 'q> Machine<'a, 'q, Q> {
             lookup_ms: end_ms,
             step_ms: self.options.step_ms,
             lookback_ms: self.options.lookback_ms,
-            delta_ms: self
-                .options
-                .lookback_ms
+            span,
+            delta_ms: span
+                .scan_width(self.options.lookback_ms)
                 .wrapping_sub(i64::from(self.timestamp_selectors[node.0])),
-            data_bounds: self.data_bounds,
+            data_bounds: span.read_bounds(self.data_bounds, self.options.lookback_ms),
             unit_weight: self.timestamp_selectors[node.0],
         }
     }
@@ -2164,7 +2169,7 @@ impl<'a, 'q, Q: QueryProvider + 'q> Machine<'a, 'q, Q> {
         let window = crate::instant_select::InstantWindow {
             first_lookup_ms,
             lookup_ms: first_lookup_ms,
-            ..self.instant_window(node)
+            ..self.instant_window(node, series)
         };
         if selector.skip_histogram_buckets {
             crate::instant_statistics::visit_scheduled(
@@ -2504,7 +2509,7 @@ impl<'a, 'q, Q: QueryProvider + 'q> Machine<'a, 'q, Q> {
                         == Some(options.time_ms)
                     && self.supports_schedule(selector_node, grid);
                 let single_lookup = supported_lookup && target_index > 0;
-                let mut window = self.instant_window(selector_node);
+                let mut window = self.instant_window(selector_node, series);
                 if single_lookup {
                     // Plain values have no state from earlier logical lookups.
                     window.first_lookup_ms = window.lookup_ms;

@@ -330,7 +330,22 @@ pub trait QueryProvider {
         false
     }
     #[doc(hidden)]
+    fn can_use_tier_lookback(&self) -> bool {
+        false
+    }
+    #[doc(hidden)]
     fn set_tier_plan(&self, _ceiling_ms: i64, _last_ms: i64, _counter: bool, _average: bool) {}
+    #[doc(hidden)]
+    fn set_tier_plan_with_lookback(
+        &self,
+        ceiling_ms: i64,
+        last_ms: i64,
+        counter: bool,
+        average: bool,
+        _implicit_first_ms: i64,
+    ) {
+        self.set_tier_plan(ceiling_ms, last_ms, counter, average);
+    }
     /// Private native integration. Positive step selects a float-only forward range plan.
     /// The Netdata matrix sink orders the finished rows by their labels.
     #[doc(hidden)]
@@ -470,7 +485,42 @@ pub struct ProviderDiagnosticRef<'a> {
     pub severity: crate::annotations::Severity,
     pub position: Option<crate::frontend::Span>,
 }
+/// Native instant-selector samples inside this validated span can keep the age of one record.
+#[derive(Clone, Copy, Default)]
+#[doc(hidden)]
+#[repr(C)]
+pub struct SelectorSpan {
+    pub first_ms: i64,
+    pub last_ms: i64,
+    pub cadence_ms: i64,
+}
+impl SelectorSpan {
+    pub(crate) fn scan_width(self, configured_ms: i64) -> i64 {
+        if self.cadence_ms > 0 {
+            configured_ms.max(self.cadence_ms)
+        } else {
+            configured_ms
+        }
+    }
+    pub(crate) fn age_ms(self, source_ms: i64, configured_ms: i64) -> i64 {
+        if (self.first_ms..=self.last_ms).contains(&source_ms) {
+            self.scan_width(configured_ms)
+        } else {
+            configured_ms
+        }
+    }
+    pub(crate) fn read_bounds(self, mut bounds: TimeBounds, configured_ms: i64) -> TimeBounds {
+        if self.cadence_ms > configured_ms && self.cadence_ms > 0 {
+            bounds.start_ms = bounds.start_ms.min(self.first_ms);
+        }
+        bounds
+    }
+}
 pub trait Series {
+    #[doc(hidden)]
+    fn native_selector_span(&self) -> SelectorSpan {
+        SelectorSpan::default()
+    }
     #[cfg(feature = "qualification")]
     #[doc(hidden)]
     fn qualification_handle(&self) -> *const std::ffi::c_void {

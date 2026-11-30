@@ -335,15 +335,18 @@ bool rrdeng_read_plan_tiers(RRDENG_READ_PROMISE *promises, uint32_t tiers, time_
 
 static void select_stored_resolution(RRDENG_READ_PROMISE *promises, uint32_t tiers,
                                      const RRDENG_READ_RESOLUTION *resolution,
+                                     time_t query_first, time_t query_last,
                                      RRDENG_READ_TIER_SPAN *spans, uint32_t *count) {
-    if(!resolution || !*count) return;
-    time_t first = spans[0].first;
-    time_t last = MIN(resolution->last_evaluation, spans[*count - 1].last);
-    if(last < first) return;
+    if(!resolution || (!*count && !resolution->implicit_lookback_at)) return;
+    time_t first = *count ? spans[0].first : query_first;
+    time_t last = MIN(resolution->last_evaluation, *count ? spans[*count - 1].last : query_last);
     uint32_t best = tiers, cadence = 0;
     for(uint32_t tier = 0; tier < tiers; tier++) {
         const RRDENG_READ_PROMISE *p = &promises[tier];
-        if(p->first <= 0 || p->last < p->first || p->last < first || p->first > last ||
+        time_t lower = first;
+        if(tier && resolution->implicit_lookback_at)
+            lower = MIN(lower, MAX(INT64_C(1), (int64_t)resolution->implicit_lookback_at - p->cadence + 1));
+        if(lower > last || p->first <= 0 || p->last < p->first || p->last < lower || p->first > last ||
            p->cadence <= cadence || p->cadence > resolution->max_cadence)
             continue;
         int64_t interval = p->cadence;
@@ -357,6 +360,16 @@ static void select_stored_resolution(RRDENG_READ_PROMISE *promises, uint32_t tie
     }
     if(best == tiers || best == 0) return;
 
+    if(resolution->implicit_lookback_at) {
+        time_t lower = MAX(INT64_C(1), (int64_t)resolution->implicit_lookback_at - cadence + 1);
+        if(lower < query_first) {
+            // Reserve only this series' needed predecessor. A declined plan retains its original counter basis.
+            rrdeng_read_plan_tiers(promises, tiers, lower, query_last, spans, count);
+            if(!*count) return;
+            first = spans[0].first;
+            last = MIN(resolution->last_evaluation, spans[*count - 1].last);
+        }
+    }
     RRDENG_READ_TIER_SPAN selected[RRDENG_READ_MAX_SPANS];
     uint32_t n = 0;
     // The first record represents (lower, first record]. Preserve older retained inputs once.
@@ -455,7 +468,7 @@ bool rrdeng_read_freeze_tier_spans(METRIC *const *metrics, uint32_t tiers, RRDEN
         nd_uuid_copy(promise->uuid, *mrg_metric_uuid(main_mrg, metric));
     }
     (void)rrdeng_read_plan_tiers(promises, tiers, first, last, spans, count);
-    select_stored_resolution(promises, tiers, resolution, spans, count);
+    select_stored_resolution(promises, tiers, resolution, first, last, spans, count);
     if(counter) reserve_counter_boundaries(promises, spans, *count);
     for(uint32_t tier = 0; tier < tiers; tier++) {
         RRDENG_READ_PROMISE *promise = &promises[tier];

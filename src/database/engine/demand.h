@@ -22,6 +22,8 @@ typedef struct {
     uint32_t max_cadence;
     time_t last_evaluation;
     bool fine_tail;
+    // First evaluation for an instant selector using the promoted record's own lookback.
+    time_t implicit_lookback_at;
 } RRDENG_READ_RESOLUTION;
 
 typedef struct rrdeng_read_promise {

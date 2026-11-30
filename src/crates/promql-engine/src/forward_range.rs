@@ -28,6 +28,7 @@ struct Plan {
     argument: NodeId,
     grid: Grid,
     width: i64,
+    span: crate::storage::SelectorSpan,
     range_ns: i64,
 }
 
@@ -99,6 +100,7 @@ impl CompiledQuery {
             argument,
             grid,
             width,
+            span: Default::default(),
             range_ns,
         })
     }
@@ -164,6 +166,7 @@ impl CompiledQuery {
         };
         let progress = PrimaryProgress::new(account, 0, true);
         let mut warned = false;
+        let mut delivery_width = plan.width;
         for index in 0..rows {
             control.check()?;
             let result = catalog
@@ -171,6 +174,20 @@ impl CompiledQuery {
                     plan.selector,
                     index,
                     |series| -> Result<(), ExecutionError> {
+                        let mut plan = plan;
+                        if plan.operator == Operator::Selector {
+                            plan.span = series.native_selector_span();
+                            let width = plan.span.scan_width(plan.width);
+                            if delivery_width != width {
+                                catalog.query().set_forward_range(
+                                    plan.grid.start_ms,
+                                    plan.grid.interval_ms,
+                                    width,
+                                );
+                                delivery_width = width;
+                            }
+                        }
+                        let bounds = plan.span.read_bounds(bounds, plan.width);
                         let mut labels = AccountedVec::new(account, MemoryKind::Workspace);
                         let mut name = &[][..];
                         for n in 0..series.label_count() {
@@ -363,7 +380,9 @@ fn scan_series<S: Series>(
          -> Result<(), ExecutionError> {
             while tick < until && tick <= last {
                 control.check()?;
-                if let Some((_, value)) = latest.filter(|(t, _)| *t > tick - plan.width) {
+                if let Some((_, value)) = latest
+                    .filter(|(t, _)| *t > tick.saturating_sub(plan.span.age_ms(*t, plan.width)))
+                {
                     if !*used {
                         account.samples_read(1);
                         *used = true;

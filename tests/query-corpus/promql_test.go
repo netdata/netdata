@@ -226,6 +226,14 @@ func checkPromRows(t testing.TB, doc map[string]any, kind string, wanted map[str
 	}
 }
 
+// These expectations use the generated base samples. An automatic-tier trial can choose a different input.
+func promFineQuery(host string, ranged bool, params url.Values) (map[string]any, error) {
+	if *promRequireAutoTiers {
+		params.Set("tier", "0")
+	}
+	return td.PromQL(host, ranged, params)
+}
+
 // Move the evaluation and its storage offset together to send identical windows through the generic path.
 func checkShiftedRange(t testing.TB, scope, expression string, first, end, step int, direct map[string]any) {
 	t.Helper()
@@ -236,7 +244,7 @@ func checkShiftedRange(t testing.TB, scope, expression string, first, end, step 
 	}
 	params := url.Values{"query": {expression}, "start": {strconv.Itoa(promEpoch + first + 1)},
 		"end": {strconv.Itoa(promEpoch + end + 1)}, "step": {strconv.Itoa(step)}, "stats": {"all"}}
-	shifted, err := td.PromQL(scope, true, params)
+	shifted, err := promFineQuery(scope, true, params)
 	if err != nil || shifted["status"] != "success" {
 		t.Fatalf("shifted query failed: %v, %v", err, shifted["error"])
 	}
@@ -292,6 +300,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 			t.Run("tier-automatic-roles", checkPromAutomaticRoles)
 			t.Run("tier-cadence-change", checkPromHistoricalCadence)
 			t.Run("tier-single-record", checkPromStoredSingleton)
+			t.Run("tier-selector-lookback", checkPromSelectorLookback)
 		}
 	}
 	children := []promChild{seedPromChild(t, 1, false), seedPromChild(t, 2, false)}
@@ -371,7 +380,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 				if compare {
 					params.Set("stats", "all")
 				}
-				doc, err := td.PromQL(scope, kind == "matrix", params)
+				doc, err := promFineQuery(scope, kind == "matrix", params)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -443,7 +452,7 @@ func checkPromTierInputPrecision(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			first := promEpoch + tc.offset + 900
 			end := first + step
-			doc, err := td.PromQL(host, true, url.Values{"query": {`rate({__name__="corpus.precision_total"}[301s])`},
+			doc, err := promFineQuery(host, true, url.Values{"query": {`rate({__name__="corpus.precision_total"}[301s])`},
 				"start": {strconv.Itoa(first)}, "end": {strconv.Itoa(end)}, "step": {"300"}})
 			if err != nil {
 				t.Fatal(err)

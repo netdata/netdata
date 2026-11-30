@@ -40,9 +40,13 @@ typedef struct {
 
 // Private handshake with the float-only native provider and label-sorted range sink.
 typedef struct {
+    int64_t first_ms, last_ms, cadence_ms;
+} PROMQL_SELECTOR_SPAN;
+typedef struct {
     void (*select)(void *, int64_t, int64_t, int64_t);
     void (*work)(void *, uint64_t, uint64_t, uint64_t);
-    void (*resolution)(void *, int64_t, int64_t, bool, bool);
+    void (*resolution)(void *, int64_t, int64_t, bool, bool, int64_t);
+    PROMQL_SELECTOR_SPAN (*selector_span)(void *);
 } PROMQL_NATIVE_RANGE;
 uint32_t netdata_promql_execute_native_range(const netdata_promql_query_t *, const netdata_promql_provider_t *,
     const netdata_promql_precise_request_t *, PROMQL_NATIVE_RANGE, const netdata_promql_control_t *,

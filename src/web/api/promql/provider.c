@@ -120,18 +120,34 @@ static void forward_range_work(void *handle, uint64_t folds, uint64_t max_window
     stats->max_reset_events = MAX(stats->max_reset_events, max_resets);
 }
 
-static void set_tier_plan(void *handle, int64_t ceiling_ms, int64_t last_ms, bool counter, bool average) {
+static void set_tier_plan(void *handle, int64_t ceiling_ms, int64_t last_ms, bool counter, bool average,
+                          int64_t implicit_first_ms) {
     PROMQL_PROVIDER_QUERY *query = handle;
     query->resolution = (RRDENG_READ_RESOLUTION){
         .max_cadence = (uint32_t)MIN(ceiling_ms / 1000, (int64_t)UINT32_MAX),
         .last_evaluation = (time_t)MAX(INT64_C(0), MIN(promql_floor_seconds(last_ms), (int64_t)nd_time_t_max())),
         .fine_tail = !counter && !average,
+        .implicit_lookback_at = (time_t)MAX(INT64_C(0), MIN(promql_floor_seconds(implicit_first_ms), (int64_t)nd_time_t_max())),
     };
     query->resolution_counter = counter;
     query->resolution_average = average;
 }
 
-const PROMQL_NATIVE_RANGE promql_native_range = {promql_set_forward_range, forward_range_work, set_tier_plan};
+static PROMQL_SELECTOR_SPAN selector_span(void *handle) {
+    const PROMQL_PHYSICAL *p = ((PROMQL_SERIES *)handle)->physical;
+    if(p->query->resolution.implicit_lookback_at) {
+        for(uint32_t i = 0; i < p->span_count; i++) {
+            const RRDENG_READ_TIER_SPAN *span = &p->spans[i];
+            const RRDENG_READ_PROMISE *promise = &p->promises[span->tier];
+            if(promise->check_cadence)
+                return (PROMQL_SELECTOR_SPAN){ (int64_t)span->first * 1000, (int64_t)span->last * 1000,
+                                               (int64_t)promise->cadence * 1000 };
+        }
+    }
+    return (PROMQL_SELECTOR_SPAN){0};
+}
+
+const PROMQL_NATIVE_RANGE promql_native_range = {promql_set_forward_range, forward_range_work, set_tier_plan, selector_span};
 
 static void query_close(void *context __maybe_unused, void *handle,
                          const netdata_promql_accounting_context_t *account __maybe_unused) {
@@ -240,7 +256,7 @@ static uint32_t cursor_restore(PROMQL_CURSOR *cursor, int64_t wanted, PROMQL_REA
             cursor->projection_started = true;
         }
         else {
-            cursor->next = physical->query->first;
+            cursor->next = MIN(physical->query->first, physical->spans[0].first);
             cursor->counter = 0.0;
             cursor->projection_started = false;
         }

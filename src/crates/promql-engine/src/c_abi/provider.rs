@@ -39,7 +39,8 @@ fn bounds(value: TimeBounds) -> types::Bounds {
 pub struct NativeRange {
     pub select: unsafe extern "C" fn(*mut c_void, i64, i64, i64),
     pub work: unsafe extern "C" fn(*mut c_void, u64, u64, u64),
-    pub resolution: Option<unsafe extern "C" fn(*mut c_void, i64, i64, bool, bool)>,
+    pub resolution: Option<unsafe extern "C" fn(*mut c_void, i64, i64, bool, bool, i64)>,
+    pub selector_span: Option<unsafe extern "C" fn(*mut c_void) -> storage::SelectorSpan>,
 }
 
 pub(crate) struct Provider<'a> {
@@ -363,14 +364,36 @@ impl storage::QueryProvider for Query<'_> {
             .forward_range
             .is_some_and(|hooks| hooks.resolution.is_some())
     }
-    fn set_tier_plan(&self, ceiling_ms: i64, last_ms: i64, counter: bool, average: bool) {
+    fn can_use_tier_lookback(&self) -> bool {
+        self.owner
+            .provider
+            .forward_range
+            .is_some_and(|native| native.selector_span.is_some())
+    }
+    fn set_tier_plan_with_lookback(
+        &self,
+        ceiling_ms: i64,
+        last_ms: i64,
+        counter: bool,
+        average: bool,
+        implicit_first_ms: i64,
+    ) {
         if let Some(set) = self
             .owner
             .provider
             .forward_range
             .and_then(|hooks| hooks.resolution)
         {
-            unsafe { set(self.owner.handle, ceiling_ms, last_ms, counter, average) };
+            unsafe {
+                set(
+                    self.owner.handle,
+                    ceiling_ms,
+                    last_ms,
+                    counter,
+                    average,
+                    implicit_first_ms,
+                )
+            };
         }
     }
     fn set_forward_range(&self, first_ms: i64, step_ms: i64, window_ms: i64) -> bool {
@@ -592,6 +615,15 @@ impl<'a> storage::SeriesSelection for Selection<'a> {
     }
 }
 impl storage::Series for Series<'_> {
+    fn native_selector_span(&self) -> storage::SelectorSpan {
+        self.owner
+            .provider
+            .forward_range
+            .and_then(|native| native.selector_span)
+            .map_or_else(storage::SelectorSpan::default, |span| unsafe {
+                span(self.owner.handle)
+            })
+    }
     #[cfg(feature = "qualification")]
     fn qualification_handle(&self) -> *const std::ffi::c_void {
         self.owner.handle

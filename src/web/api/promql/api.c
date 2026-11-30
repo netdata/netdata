@@ -333,8 +333,8 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
         uint32_t status = promql_operation_timeout(&request->operation, request->engine, timeout);
         if(status != NETDATA_PROMQL_OK) { promql_api_report_failure(request, status, NULL, (netdata_promql_bytes_t){0}); return false; }
     }
+    int64_t lookback = 0;
     if(promql_form_value(request->form, PROMQL_PARAM_LOOKBACK).len) {
-        int64_t lookback;
         if(!parse_duration(request, PROMQL_PARAM_LOOKBACK, NULL, &lookback)) {
             if(request->failure.code == HTTP_RESP_BAD_REQUEST) request->failure.prefix = "error parsing lookback delta duration: ";
             return false;
@@ -377,10 +377,14 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
     request->execution_started = true;
     PROMQL_NATIVE_RANGE hooks = promql_native_range;
     hooks.resolution = NULL;
+    hooks.selector_span = NULL;
 #ifdef NETDATA_PROMQL_QUALIFICATION
     const char *automatic = getenv("PROMQL_QUALIFICATION_AUTO_TIERS");
-    if(!request->context.tier_forced && automatic && !strcmp(automatic, "1"))
+    if(!request->context.tier_forced && automatic && (!strcmp(automatic, "1") || !strcmp(automatic, "lookback"))) {
         hooks.resolution = promql_native_range.resolution;
+        if(!strcmp(automatic, "lookback") && lookback <= 0)
+            hooks.selector_span = promql_native_range.selector_span;
+    }
 #endif
     status = range ? netdata_promql_execute_native_range(request->query, &provider, &request->request,
                         hooks, request->operation.control, &output, &report) :

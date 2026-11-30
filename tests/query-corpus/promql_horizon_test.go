@@ -4,6 +4,7 @@ package corpus
 
 import (
 	"net/url"
+	"os"
 	"strconv"
 	"testing"
 	"time"
@@ -147,7 +148,8 @@ func checkPromTierHorizon(t *testing.T) {
 				if tc.grid >= 3600 && (tc.lookback == "1h" || tc.width == 21600) {
 					expectedTier = 1
 				}
-				if tc.tier == expectedTier {
+				nativeAge := os.Getenv("PROMQL_QUALIFICATION_AUTO_TIERS") == "lookback"
+				if tc.tier == expectedTier && !(nativeAge && tc.name == "minute-gauge") {
 					params.Del("tier")
 					automatic, err := td.PromQL("", true, params)
 					if err != nil {
@@ -156,9 +158,129 @@ func checkPromTierHorizon(t *testing.T) {
 					checkPromRows(t, automatic, "matrix", rows, false)
 					onlyPromTierPoints(t, automatic, expectedTier)
 				}
+				if nativeAge && tc.name == "hour-gauge-one-hour" {
+					params.Del("tier")
+					params.Del("lookback_delta")
+					automatic, err := td.PromQL("", true, params)
+					if err != nil {
+						t.Fatal(err)
+					}
+					checkPromRows(t, automatic, "matrix", rows, false)
+					t.Logf("implicit hourly selector: %d of 200 outputs, %.0f stored positions",
+						len(expected.samples), onlyPromTierPoints(t, automatic, 1))
+				}
 			}
 		})
 	}
+}
+
+// One Parent request sees hourly history, a finer tail and a child with only fine samples.
+func checkPromSelectorLookback(t *testing.T) {
+	if os.Getenv("PROMQL_QUALIFICATION_AUTO_TIERS") != "lookback" {
+		t.Skip("requires the implicit tier-lookback trial")
+	}
+	const origin = promEpoch - promEpoch%3600
+	const metric, long, short = "corpus.selector_age", "promql-age-long", "promql-age-short"
+	const selector = `corpus_selector_age{netdata_host_name=~"promql-age-(long|short)"}`
+	charts := []fixture.Chart{
+		fixture.Series(metric, metric, origin, 8*60+16, 60,
+			func(i int) string { return strconv.Itoa(10 * ((i + 59) / 60)) },
+			func(i int) string {
+				if (i+59)/60 == 4 {
+					return stream.FlagEmpty
+				}
+				return stream.FlagNotAnomalous
+			}),
+		fixture.Series(metric, metric, origin+2*3600+12*60, 4, 60,
+			func(int) string { return "7" }, func(int) string { return stream.FlagNotAnomalous }),
+	}
+	hosts := []string{long, short}
+	ready := func(i int) {
+		t.Helper()
+		if _, err := td.WaitStoredRetention(hosts[i], metric, charts[i].FirstT(), charts[i].LastT(), 30*time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, ch := range charts {
+		pushLiveBurst(t, hosts[i], guid(8564+i), ch)
+		ready(i)
+	}
+	if err := td.Restart(); err != nil {
+		t.Fatal(err)
+	}
+	for i := range charts {
+		ready(i)
+	}
+
+	query := func(expr string, phase int, tier, age string) map[string]any {
+		t.Helper()
+		params := url.Values{"query": {expr}, "start": {strconv.Itoa(origin + 2*3600 + phase*60)},
+			"end": {strconv.Itoa(origin + 8*3600 + phase*60)}, "step": {"3600"}, "stats": {"all"}}
+		if tier != "" {
+			params.Set("tier", tier)
+		}
+		if age != "" {
+			params.Set("lookback_delta", age)
+		}
+		doc, err := td.PromQL("", true, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	for _, phase := range []int{18, 30} {
+		for _, expr := range []string{selector, "timestamp(" + selector + ")", "sum by (netdata_host_name) (" + selector + ")"} {
+			labels := map[string]any{}
+			if expr == selector {
+				labels["__name__"] = "corpus_selector_age"
+			}
+			rows := map[string]promExpected{}
+			appendPoint := func(host string, tick, source int, value float64) {
+				row := rows[host]
+				row.labels = labels
+				if expr == "timestamp("+selector+")" {
+					value = float64(source)
+				}
+				row.samples = append(row.samples, promSample{int64(tick), value})
+				rows[host] = row
+			}
+			for hour := 2; hour <= 8; hour++ {
+				at := origin + hour*3600
+				tick := at + phase*60
+				switch {
+				case hour == 8 && phase == 18:
+					appendPoint(long, tick, at+16*60, fixture.SNRoundTrip(90))
+				case hour < 8 && hour != 4:
+					appendPoint(long, tick, at, float64(10*hour))
+				}
+				if hour == 2 && phase == 18 {
+					appendPoint(short, tick, at+16*60, fixture.SNRoundTrip(7))
+				}
+			}
+			doc := query(expr, phase, "", "")
+			checkPromRows(t, doc, "matrix", rows, false)
+			if expr == selector && phase == 30 {
+				checkPromRows(t, query(expr, phase, "", "0"), "matrix", rows, false)
+			}
+			t.Logf("%s at +%dm: %d hourly-history values, %d short-child values", expr, phase,
+				len(rows[long].samples), len(rows[short].samples))
+		}
+	}
+	// Both controls use the identical hour grid. Explicit five minutes selects
+	// base input; forcing hourly input leaves each off-hour evaluation empty.
+	doc := query("timestamp("+selector+")", 30, "", "5m")
+	want := promExpected{}
+	for hour := 2; hour < 8; hour++ {
+		// This minute falls inside the empty fourth hour.
+		if hour == 3 {
+			continue
+		}
+		tick := int64(origin + hour*3600 + 30*60)
+		want.samples = append(want.samples, promSample{tick, float64(tick)})
+	}
+	checkPromRows(t, doc, "matrix", map[string]promExpected{long: want}, false)
+	onlyPromTierPoints(t, doc, 0)
+	checkPromRows(t, query(selector, 30, "1", ""), "matrix", nil, false)
 }
 
 func checkPromTierPageGap(t *testing.T) {

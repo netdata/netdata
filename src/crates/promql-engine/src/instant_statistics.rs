@@ -201,6 +201,7 @@ mod tests {
             lookup_ms: 5000,
             step_ms: 4000,
             lookback_ms: 500,
+            span: Default::default(),
             delta_ms: 500,
             unit_weight: false,
             data_bounds: TimeBounds {
@@ -427,6 +428,7 @@ mod tests {
                         lookup_ms: count as i64 * 1000,
                         step_ms: 1000,
                         lookback_ms: 5000,
+                        span: Default::default(),
                         delta_ms: 5000,
                         unit_weight: false,
                         data_bounds: TimeBounds {

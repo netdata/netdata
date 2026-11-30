@@ -455,6 +455,7 @@ fn read<S: Series>(
             lookup_ms: lookup,
             step_ms: options.step_ms,
             lookback_ms: options.lookback_ms,
+            span: Default::default(),
             delta_ms: options.lookback_ms,
             data_bounds,
             unit_weight: false,
