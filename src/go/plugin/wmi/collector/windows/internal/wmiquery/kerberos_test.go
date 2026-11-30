@@ -440,6 +440,20 @@ func TestDCOMForgetsTheTicketOnlyWhenTheHostWasReached(t *testing.T) {
 	}
 }
 
+// lastAuthenticatorTime is the clock reading after the latest test AP-REQ.
+var lastAuthenticatorTime time.Time
+
+// waitForNewAuthenticatorTime waits until the clock reads past the latest test
+// AP-REQ. gokrb5 stamps each authenticator with time.Now(), which on Windows
+// advances once per clock tick (15.625 ms by default), and the acceptor's
+// replay cache is shared by the whole test process and keyed on the client and
+// that timestamp: two sessions within one tick would look like a replay.
+func waitForNewAuthenticatorTime() {
+	for !time.Now().Truncate(time.Microsecond).After(lastAuthenticatorTime) {
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // authenticateSession runs the security exchange of one DCOM bind to host:
 // the go-msrpc initiator with the options the session would use, and the
 // go-msrpc Kerberos acceptor with the host's key.
@@ -461,7 +475,9 @@ func authenticateSession(t *testing.T, kdc *testKDC, auth *KerberosAuth, host st
 		}),
 	)
 
+	waitForNewAuthenticatorTime()
 	apReq, err := client.Init(ctx, nil)
+	lastAuthenticatorTime = time.Now()
 	require.NoError(t, err)
 	require.False(t, client.Established(), "DCOM uses three-leg mutual authentication")
 	apRep, err := gssapi.AcceptSecurityContext(

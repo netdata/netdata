@@ -1,6 +1,6 @@
 ---
 name: packaging-installers
-description: Change, review or troubleshoot Netdata kickstart, source installer, updater, Docker deployment helpers, or shared service and logrotate integration. Covers install/update/removal, persistent state and real lifecycle validation. Native package metadata and scriptlets use packaging-native-packages; static builds use packaging-static-installer; publication uses packaging-component-releases.
+description: Change, review or troubleshoot Netdata kickstart, source installer, updater, Docker deployment helpers, the Windows MSI, or shared service and logrotate integration. Covers install/update/removal, persistent state and real lifecycle validation. Native package metadata and scriptlets use packaging-native-packages; static builds use packaging-static-installer; publication uses packaging-component-releases.
 ---
 
 # Installer and deployment lifecycle
@@ -18,6 +18,7 @@ run the installation procedures in linked operator docs. Action boundaries remai
 | Optional DEM pairing, offline inputs or repair | `packaging/installer/netdata-dem-pair.sh`, `packaging/installer/DEM-RUNTIME.md#paired-agent-updates` |
 | Docker entrypoint, host setup or image replacement | `packaging/docker/run.sh`, `packaging/docker/README.md#update-your-netdata-docker-container`, `packaging/installer/DEM-RUNTIME.md#docker-host-preparation` |
 | Shared service, IPC or log rotation | `system/systemd/`, `system/logrotate/`, `system/install-service.sh.in`, `docs/netdata-agent/start-stop-restart.md#unix` |
+| Windows MSI contents or service | `packaging/windows/package-windows.sh` (installs every CMake component into `/opt/netdata`), `packaging/windows/netdata.wxs.in` (harvests that tree; the service runs as LocalSystem), `windows-build` and `windows-test` in `.github/workflows/build.yml` |
 | DEB/RPM dependencies or package hooks | `.agents/skills/packaging-native-packages/SKILL.md`; this skill covers their shared installer/service callers |
 | Static build, ELF checks or makeself artifact production | `.agents/skills/packaging-static-installer/SKILL.md`; this skill covers installation/update callers |
 | Release identity, signing or public transport | `.agents/skills/packaging-component-releases/SKILL.md`; this skill covers installed lifecycle |
@@ -62,6 +63,10 @@ run the installation procedures in linked operator docs. Action boundaries remai
   removal/reinstallation. Check configuration/history and ordinary monitoring as well as the optional component.
   A successful installer exit or active service is not sufficient: run a fresh workload through the installed
   service account, and inspect errors during the observation window instead of waiting only for eventual success.
+- Windows MSI: a PR that touches build files uploads an unsigned `windows-x86_64-installer` artifact from
+  `windows-build`. Read its File table, or install it on a disposable Windows host with
+  `msiexec /qn /i netdata-x64.msi NDDRVINST=0`, then check the service account, the installed tree and the
+  `Netdata/Collectors` event channel. No CI job runs Go tests on Windows.
 - Preserve the target's security policy while diagnosing failures. Record actual process credentials, confinement
   and sandbox evidence when making those claims; evidence distinctions are owned by
   `.agents/skills/packaging-component-releases/sre-handoff.md#packaging-review-and-first-publication`.
