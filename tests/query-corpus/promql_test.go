@@ -175,6 +175,14 @@ func promLabels(c promChild, ch fixture.Chart, metricName string) map[string]any
 
 func checkPromRows(t testing.TB, doc map[string]any, kind string, wanted map[string]promExpected, identity bool) {
 	t.Helper()
+	checkPromRowsBy(t, doc, kind, wanted, identity, func(labels map[string]any) string {
+		host, _ := labels["netdata_host_name"].(string)
+		return host
+	})
+}
+
+func checkPromRowsBy(t testing.TB, doc map[string]any, kind string, wanted map[string]promExpected, identity bool, seriesID func(map[string]any) string) {
+	t.Helper()
 	data, ok := doc["data"].(map[string]any)
 	if doc["status"] != "success" || !ok || data["resultType"] != kind ||
 		doc["warnings"] != nil || doc["infos"] != nil {
@@ -191,15 +199,15 @@ func checkPromRows(t testing.TB, doc map[string]any, kind string, wanted map[str
 			t.Fatalf("invalid result row: %v", raw)
 		}
 		labels, ok := row["metric"].(map[string]any)
-		host, _ := labels["netdata_host_name"].(string)
-		want, exists := wanted[host]
-		if !ok || !exists || seen[host] || labels["__name__"] != want.labels["__name__"] {
-			t.Fatalf("unexpected or duplicate series %q with name %v", host, labels["__name__"])
+		id := seriesID(labels)
+		want, exists := wanted[id]
+		if !ok || !exists || seen[id] || labels["__name__"] != want.labels["__name__"] {
+			t.Fatalf("unexpected or duplicate series %q with name %v", id, labels["__name__"])
 		}
 		if identity && !reflect.DeepEqual(labels, want.labels) {
 			t.Fatalf("unexpected or duplicate series labels: got %v, want %v", labels, want.labels)
 		}
-		seen[host] = true
+		seen[id] = true
 		if identity {
 			continue
 		}
@@ -208,7 +216,7 @@ func checkPromRows(t testing.TB, doc map[string]any, kind string, wanted map[str
 			values, ok = []any{row["value"]}, row["value"] != nil
 		}
 		if !ok || len(values) != len(want.samples) {
-			t.Fatalf("%s: got %v, want %v", host, values, want.samples)
+			t.Fatalf("%s: got %v, want %v", id, values, want.samples)
 		}
 		for i, rawPoint := range values {
 			pair, ok := rawPoint.([]any)
@@ -220,7 +228,7 @@ func checkPromRows(t testing.TB, doc map[string]any, kind string, wanted map[str
 			value, err := strconv.ParseFloat(str, 64)
 			w := want.samples[i]
 			if !stampOK || !strOK || err != nil || stamp != float64(w.time) || math.Float64bits(value) != math.Float64bits(w.value) {
-				t.Fatalf("%s sample %d: got %v, want [%d, %v]", host, i, pair, w.time, w.value)
+				t.Fatalf("%s sample %d: got %v, want [%d, %v]", id, i, pair, w.time, w.value)
 			}
 		}
 	}

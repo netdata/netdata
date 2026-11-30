@@ -245,7 +245,7 @@ func restorePromHistory(runDir string) error {
 	root, _, _ := strings.Cut(flag.Lookup("test.bench").Value.String(), "/")
 	markerName := map[string]string{
 		"^BenchmarkPromQLStoredHistory$": storedHistoryMarker(),
-		"^BenchmarkPromQLWideCatalogue$": promWideMarker,
+		"^BenchmarkPromQLWideCatalogue$": promWideStorageMarker(),
 	}[root]
 	if markerName == "" || flag.Lookup("test.run").Value.String() != "^$" {
 		return fmt.Errorf("-promql.history-from requires one generated storage benchmark alone")
