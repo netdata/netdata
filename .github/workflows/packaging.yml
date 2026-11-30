@@ -62,6 +62,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.check-run.outputs.run }}
+      publication-tests: ${{ steps.check-run.outputs.publication_tests }}
       netflow-only: ${{ steps.netflow-scope.outputs.netflow_only }}
     steps:
       - name: Checkout
@@ -113,6 +114,20 @@ jobs:
             src/crates/**/*.md
             src/go/tools/topology-ip-intel-downloader/README.md
             src/go/tools/topology-ip-intel-downloader/stock/README.md
+          files_yaml: |
+            publication:
+              - .github/data/distros.yml
+              - .github/workflows/packaging.yml
+              - .github/scripts/gen-matrix-packaging.py
+              - .github/scripts/gen-package-repos.py
+              - .github/scripts/modules/release_versions.py
+              - .github/scripts/package-upload.sh
+              - .github/scripts/deb-sign.sh
+              - .github/scripts/publish-deb.py
+              - .github/scripts/reserve-deb-checksums.sh
+              - .github/scripts/test-gen-package-repos.py
+              - .github/scripts/tests/test_publish_deb.py
+              - .github/scripts/tests/test_package_upload.py
       - name: Check whether the PR changes only NetFlow source and documentation
         id: netflow-scope
         if: github.event_name == 'pull_request'
@@ -148,14 +163,16 @@ jobs:
           else
             echo 'run=false' >> "${GITHUB_OUTPUT}"
           fi
+          echo "publication_tests=${{ steps.check-files.outputs.publication_any_modified == 'true' || steps.check-files.outputs.publication_type_changed_files_count > 0 }}" >> "${GITHUB_OUTPUT}"
 
   matrix:
     name: Prepare Build Matrix
     needs: file-check
-    if: needs.file-check.outputs.run == 'true'
+    if: needs.file-check.outputs.run == 'true' || (github.event_name == 'pull_request' && needs.file-check.outputs.publication-tests == 'true')
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
+      deb-publication-matrix: ${{ steps.set-publication-matrix.outputs.matrix }}
     steps:
       - name: Checkout
         id: checkout
@@ -167,8 +184,18 @@ jobs:
         run: |
           sudo apt-get update || true
           sudo apt-get install -y python3-ruamel.yaml
+      - name: Test package publication
+        if: github.event_name == 'pull_request' && needs.file-check.outputs.publication-tests == 'true'
+        run: |
+          for tool in apt-get ar dpkg-deb gpg gpgconf; do
+            command -v "$tool"
+          done
+          /usr/bin/python3 .github/scripts/test-gen-package-repos.py -v
+          /usr/bin/python3 -m unittest discover -s .github/scripts/tests -p test_publish_deb.py -v
+          /usr/bin/python3 -m unittest discover -s .github/scripts/tests -p test_package_upload.py -v
       - name: Read build matrix
         id: set-matrix
+        if: needs.file-check.outputs.run == 'true'
         env:
           NETFLOW_ONLY: ${{ needs.file-check.outputs.netflow-only }}
         run: |
@@ -180,9 +207,25 @@ jobs:
               mode=netflow
             fi
           fi
-          matrix="$(.github/scripts/gen-matrix-packaging.py "${mode}")"
+          matrix="$(/usr/bin/python3 .github/scripts/gen-matrix-packaging.py "${mode}")"
           echo "Generated matrix: ${matrix}"
           echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
+      - name: Read DEB publication matrix
+        id: set-publication-matrix
+        if: >-
+          ${{ needs.file-check.outputs.run == 'true' && github.event_name == 'workflow_dispatch'
+              && github.repository == 'netdata/netdata' }}
+        env:
+          BUILD_MATRIX: ${{ steps.set-matrix.outputs.matrix }}
+        run: |
+          # Use the frozen source's actual build lanes. Their generator may predate DEB publication.
+          publication_matrix="$(jq -c '
+            {include: ([.include[] | select(.format == "deb")]
+              | group_by([.distro, .version])
+              | map((map(select(.arch == "amd64"))[0] // .[0])
+                | {distro, version, repo_distro, owner: .arch}))}
+          ' <<< "$BUILD_MATRIX")"
+          echo "matrix=${publication_matrix}" >> "${GITHUB_OUTPUT}"
       - name: Failure Notification
         uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
@@ -195,6 +238,7 @@ jobs:
               Checkout: ${{ steps.checkout.outcome }}
               Prepare Tools: ${{ steps.prepare.outcome }}
               Read Build Matrix: ${{ steps.set-matrix.outcome }}
+              Read DEB Publication Matrix: ${{ steps.set-publication-matrix.outcome }}
           SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
         if: >-
           ${{
@@ -519,6 +563,7 @@ jobs:
                      --platform=${{ matrix.platform }} -v "$PWD":/netdata netdata/package-builders:${{ matrix.distro }}${{ matrix.version }}-${{ matrix.builder_rev }}
       - name: Save Packages
         id: artifacts
+        if: matrix.format != 'deb' || github.event_name != 'workflow_dispatch' || github.repository != 'netdata/netdata'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -544,9 +589,51 @@ jobs:
         if: matrix.format == 'deb' && github.event_name != 'pull_request'
         shell: bash
         run: .github/scripts/deb-sign.sh artifacts ${{ steps.import-keys.outputs.fingerprint }}
+      - name: Record shared DEB checksums
+        id: shared-deb-digests
+        if: matrix.format == 'deb' && github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
+        working-directory: artifacts
+        run: sha256sum -- *_all.deb > shared.sha256
+      - name: Find original tested DEBs on rerun
+        id: original-debs
+        if: >-
+          ${{ github.run_attempt > 1 && matrix.format == 'deb' && github.event_name == 'workflow_dispatch'
+              && github.repository == 'netdata/netdata' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: tested-deb-${{ matrix.distro }}-${{ matrix.version }}-${{ matrix.arch }}
+        run: |
+          # Keep the first successful build for this run, including during a full workflow rerun.
+          count=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            -f name="$ARTIFACT_NAME" --jq '.total_count')
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+      - name: Save tested and signed DEBs
+        id: tested-debs
+        if: >-
+          ${{ matrix.format == 'deb' && github.event_name == 'workflow_dispatch'
+              && github.repository == 'netdata/netdata'
+              && (github.run_attempt == 1 || steps.original-debs.outputs.count == '0') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-deb-${{ matrix.distro }}-${{ matrix.version }}-${{ matrix.arch }}
+          path: |
+            ${{ github.workspace }}/artifacts/*.deb
+            ${{ github.workspace }}/artifacts/shared.sha256
+          compression-level: 0
+          if-no-files-found: error
+      - name: Save DEBs for debugging
+        if: >-
+          ${{ failure() && steps.build.outcome == 'success' && matrix.format == 'deb'
+              && github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debug-deb-${{ matrix.distro }}-${{ matrix.version }}-${{ matrix.arch }}-attempt-${{ github.run_attempt }}
+          path: ${{ github.workspace }}/artifacts/*.deb
+          compression-level: 0
       - name: SSH setup
         id: ssh-setup
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
+        if: matrix.format == 'rpm' && github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
         uses: shimataro/ssh-key-action@87a8f067114a8ce263df83e9ed5c849953548bc3 # v2.8.1
         with:
           key: ${{ secrets.NETDATABOT_PACKAGES_SSH_KEY }}
@@ -555,7 +642,7 @@ jobs:
       - name: Upload to packages.netdata.cloud
         id: package-upload
         continue-on-error: true
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
+        if: matrix.format == 'rpm' && github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
         env:
           PACKAGE_REPOS: ${{ needs.version-check.outputs.repos }}
         run: |
@@ -569,7 +656,7 @@ jobs:
           done
       - name: Upload to packages2.netdata.cloud
         id: package2-upload
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
+        if: matrix.format == 'rpm' && github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
         env:
           PACKAGE_REPOS: ${{ needs.version-check.outputs.repos }}
         run: |
@@ -597,8 +684,10 @@ jobs:
               Fetch topology stock payload: ${{ steps.fetch-topology-stock.outcome }}
               Build: ${{ steps.build.outcome }}
               Test: ${{ steps.test.outcome }}
+              Record shared DEB checksums: ${{ steps.shared-deb-digests.outcome }}
               Import GPG Keys: ${{ steps.import-keys.outcome }}
               Sign DEB Packages: ${{ steps.sign-deb.outcome }}
+              Save tested and signed DEBs: ${{ steps.tested-debs.outcome }}
               Import SSH Key: ${{ steps.ssh-setup.outcome }}
               Publish to packages.netdata.cloud: ${{ steps.package-upload.outcome }}
               Publish to packages2.netdata.cloud: ${{ steps.package2-upload.outcome }}
@@ -610,3 +699,69 @@ jobs:
             && startsWith(github.ref, 'refs/heads/master')
             && github.repository == 'netdata/netdata'
           }}
+
+  publish-debs:
+    name: Publish DEBs (${{ matrix.distro }} ${{ matrix.version }})
+    # A failed architecture or RPM lane must not suppress the other suites.
+    # The publisher requires the tested artifact of the selected shared-package owner.
+    if: >-
+      ${{ !cancelled()
+          && github.event_name == 'workflow_dispatch'
+          && github.repository == 'netdata/netdata'
+          && needs.matrix.result == 'success'
+          && needs.version-check.result == 'success'
+          && (needs.build.result == 'success' || needs.build.result == 'failure') }}
+    needs: [matrix, version-check, build]
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    strategy:
+      matrix: ${{ fromJSON(needs.matrix.outputs.deb-publication-matrix) }}
+      fail-fast: false
+    env:
+      ARTIFACT_PREFIX: tested-deb-${{ matrix.distro }}-${{ matrix.version }}-
+    steps:
+      - name: Checkout publication helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+      - name: Download tested DEBs for this suite
+        id: download-debs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A pattern keeps the artifact name as a directory even if only one lane completed.
+          gh run download "$GITHUB_RUN_ID" --pattern "${ARTIFACT_PREFIX}*" --dir "$RUNNER_TEMP/tested-debs"
+      - name: SSH setup
+        id: ssh-setup
+        uses: shimataro/ssh-key-action@87a8f067114a8ce263df83e9ed5c849953548bc3 # v2.8.1
+        with:
+          key: ${{ secrets.NETDATABOT_PACKAGES_SSH_KEY }}
+          name: id_ecdsa
+          known_hosts: ${{ secrets.PACKAGES_KNOWN_HOSTS }}
+      - name: Publish tested DEBs
+        id: publish
+        env:
+          PACKAGE_REPOS: ${{ needs.version-check.outputs.repos }}
+          REPO_DISTRO: ${{ matrix.repo_distro }}
+          SHARED_DEB_OWNER: ${{ matrix.owner }}
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          read -r -a repos <<< "$PACKAGE_REPOS"
+          python3 .github/scripts/publish-deb.py "$RUNNER_TEMP/tested-debs" \
+            "$ARTIFACT_PREFIX" "$REPO_DISTRO" "$SHARED_DEB_OWNER" "${repos[@]}"
+      - name: Failure Notification
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
+        env:
+          SLACK_COLOR: 'danger'
+          SLACK_ICON_EMOJI: ':github-actions:'
+          SLACK_TITLE: 'DEB publication failed:'
+          SLACK_USERNAME: 'GitHub Actions'
+          SLACK_MESSAGE: |-
+              ${{ github.repository }}: ${{ matrix.repo_distro }} ${{ matrix.version }} DEB publication failed.
+              Download tested DEBs: ${{ steps.download-debs.outcome }}
+              Import SSH Key: ${{ steps.ssh-setup.outcome }}
+              Publish tested DEBs: ${{ steps.publish.outcome }}
+          SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
+        if: failure() && startsWith(github.ref, 'refs/heads/master')
