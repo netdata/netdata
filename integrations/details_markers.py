@@ -22,7 +22,7 @@ _TAG_RE = re.compile(r'</?(?:details|summary)\b', re.IGNORECASE)
 _SUMMARY_MARKUP_RE = re.compile(r'[<>`]|\*\*|\]\(|&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);')
 
 _OPEN_MARKER_RE = re.compile(
-    r'(?P<indent>^[ \t]*)?\{% details (?P<open>open=true )?summary="(?P<summary>(?:[^"\\]|\\.)*)" %\}',
+    r'(?P<indent>^[ \t]+)?\{% details (?P<open>open=true )?summary="(?P<summary>(?:[^"\\]|\\.)*)" %\}',
     re.MULTILINE,
 )
 _CLOSE_MARKER = '{% /details %}'
@@ -39,8 +39,9 @@ def html_to_markers(text):
 
     Accepted form: ``<details>`` or ``<details open>`` starting a line, followed on the same line or on the next one by
     ``<summary>TEXT</summary>`` ending that line, and ``</details>`` alone on a later line with the same indentation as
-    its ``<details>``. TEXT is plain text. Blocks may nest; fenced code is left alone. One blank line after each tag is absorbed into the marker so that
-    ``markers_to_html``, which ends each tag with a newline, reproduces the original spacing.
+    its ``<details>``. TEXT is plain text. Blocks may nest; fenced code is left alone. One blank line after each tag is
+    absorbed into the marker so that ``markers_to_html``, which ends each tag with a newline, reproduces the original
+    spacing.
 
     Returns ``(text, problems)``. Any problem leaves the text unchanged; each problem names the offending line.
     """
@@ -92,7 +93,8 @@ def html_to_markers(text):
 
             summary = _SUMMARY_LINE_RE.fullmatch(summary_line)
             if not summary:
-                problems.append(f'<details> is not followed by <summary>TEXT</summary> ending its line: {line.strip()!r}')
+                problems.append('<details> is not followed by <summary>TEXT</summary> ending its line: '
+                                f'{line.strip()!r}')
                 i += 1
                 continue
 
@@ -120,8 +122,8 @@ def html_to_markers(text):
         if closing:
             problems.append('</details> without an open <details>')
         else:
-            problems.append(f'unsupported <details> markup (write <details> and <summary>TEXT</summary> at the start of '
-                            f'a line, </details> alone on its line): {line.strip()!r}')
+            problems.append('unsupported <details> markup (write <details> and <summary>TEXT</summary> at the start '
+                            f'of a line, </details> alone on its line): {line.strip()!r}')
         i += 1
 
     if open_indents:

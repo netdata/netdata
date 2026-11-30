@@ -40,11 +40,13 @@ class HtmlToMarkersTest(unittest.TestCase):
                 '{% details summary="Statuses" %}\nText:\n\n| a |\n|---|\n\n{% /details %}',
             ),
             'indented inside a list item': (
-                '- Item:\n\n  <details>\n    <summary>Cert</summary>\n\n    ```text\n    X\n    ```\n\n  </details>\n\n- Next',
+                '- Item:\n\n  <details>\n    <summary>Cert</summary>\n\n    ```text\n    X\n    ```\n\n'
+                '  </details>\n\n- Next',
                 '- Item:\n\n  {% details summary="Cert" %}\n    ```text\n    X\n    ```\n\n  {% /details %}\n- Next',
             ),
             'nested blocks': (
-                '<details>\n<summary>Outer</summary>\n\n<details>\n<summary>Inner</summary>\n\nX\n\n</details>\n\n</details>',
+                '<details>\n<summary>Outer</summary>\n\n<details>\n<summary>Inner</summary>\n\nX\n\n</details>\n\n'
+                '</details>',
                 '{% details summary="Outer" %}\n{% details summary="Inner" %}\nX\n\n{% /details %}\n{% /details %}',
             ),
             'summary whitespace collapsed, quotes and backslashes escaped': (
@@ -79,7 +81,9 @@ class HtmlToMarkersTest(unittest.TestCase):
             'bold in the summary': '<details><summary>**S**</summary>\nX\n</details>',
             'link in the summary': '<details><summary>[S](https://example.com)</summary>\nX\n</details>',
             'entity in the summary': '<details><summary>Q&amp;A</summary>\nX\n</details>',
-            'closing tag indented unlike its opener': '- Item\n\n  <details>\n  <summary>S</summary>\n\n  X\n\n</details>',
+            'closing tag indented unlike its opener': (
+                '- Item\n\n  <details>\n  <summary>S</summary>\n\n  X\n\n</details>'
+            ),
             'empty summary': '<details>\n<summary></summary>\nX\n</details>',
             'no summary': '<details>\nX\n</details>',
             'summary followed by text on its line': '<details><summary>S</summary> X\n</details>',
@@ -120,7 +124,10 @@ class MarkersToHtmlTest(unittest.TestCase):
         cases = {
             'blank lines around the content': '<details>\n<summary>More</summary>\n\nBody.\n\n</details>\n\nAfter.',
             'open, summary on the same line': '<details open><summary>Format</summary>\n\nBody.\n\n</details>\n',
-            'nested': '<details>\n<summary>A</summary>\n\n<details>\n<summary>B</summary>\n\nX\n\n</details>\n\n</details>\n',
+            'nested': (
+                '<details>\n<summary>A</summary>\n\n<details>\n<summary>B</summary>\n\nX\n\n</details>\n\n'
+                '</details>\n'
+            ),
         }
         for name, source in cases.items():
             with self.subTest(name):
