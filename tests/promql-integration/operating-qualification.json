@@ -597,5 +597,43 @@
         "medianPercent": -0.018885000000000002
       }
     }
+  },
+  "phaseMatchedFixedArrivalCalibration": {
+    "source": "444c61dd0c0d3057d891c48cd0c781f3cd4b5d6d",
+    "ordinaryAgentSha256": "05cb97537882d88fed652b999f58694fd23b24f3682f2174d51f718871e6b037",
+    "sealedHistorySha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+    "method": "Same executable on both sides. Four planned alternating fresh-restore pairs per profile with 1,000 scheduled cheap requests at 50 ms spacing per launch. The HTTP client and streaming generator each had four separate physical cores. The daemon had two or eight other cores. The driver verified the three masks. Each first timestamp was at UTC second 15, 120 seconds before the 52-second window. Both legs required steady referenced pages and RSS within 3% over the preceding eleven seconds and host CPU pressure some avg10 at most 3% at window entry. All subsequent pressure counted. One entire replacement pair was allowed solely for a failed admission. Every admitted same-build pair had to give a scheduled-to-complete cheap p95 difference within ±5%. The first admitted miss ended the study. No tested core was exclusively reserved on the host.",
+    "verdict": "failed",
+    "reason": "An admitted identical-build pair exceeded the registered 5% calibration limit",
+    "totals": {
+      "launches": 4,
+      "completedPairs": 2,
+      "admittedPairs": 2,
+      "cheap": 4000,
+      "heavy": 268,
+      "verifiedSentinels": 708,
+      "incorrectOrFailedQueries": 0,
+      "missingSentinels": 0
+    },
+    "launchColumns": ["profile", "pair", "side", "attempt", "legAdmitted", "secondsOfIngestion", "firstSentinelSendLateMs", "processAgeSecondsAtWindow", "pressureStart", "pressureEnd", "preWindowPinRangePercent", "preWindowRSSRangePercent", "cheap", "heavy", "correctConsecutiveSentinels", "cheapStartsDuringHeavy", "secondsWithHeavy", "schedulingDelayP95Ms", "cheapP95ScheduledToCompleteMs", "cheapP95StartToCompleteMs", "loadedRSSPeakBytes"],
+    "launches": [
+      ["agent", 1, "left", "initial", true, 120, 23.30761, 138.43725, 1.87, 2.57, 0.84419, 0.12942, 1000, 100, 177, 157, 6.47428, 0.2071, 3.56887, 3.18951, 118329344],
+      ["agent", 1, "right", "initial", true, 120, 99.32806, 178.84726, 1.12, 2.55, 0.15979, 0.11481, 1000, 100, 177, 158, 6.56559, 0.25522, 3.53881, 3.2925, 117825536],
+      ["parent", 1, "left", "initial", true, 120, 98.81079, 178.82726, 1.76, 1.26, 0.39255, 0.02693, 1000, 34, 177, 780, 39.66365, 0.17201, 3.41008, 3.21848, 141717504],
+      ["parent", 1, "right", "initial", true, 120, 99.17756, 178.81726, 0.71, 1.16, 0.34118, 0.0301, 1000, 34, 177, 761, 38.59249, 0.16228, 2.97238, 2.84587, 140554240]
+    ],
+    "pairColumns": ["profile", "pair", "attempt", "bothLegsAdmitted", "rightMinusLeftP95Percent"],
+    "pairs": [
+      ["agent", 1, "initial", true, -0.84224],
+      ["parent", 1, "initial", true, -12.83534]
+    ],
+    "methodSha256": {
+      "quiet_pairs.py": "31687e7b9a69090ab1d8f503f3b7d348130479edaa82e38fb94b579b8a000378",
+      "quiet_latency_lab.py": "13368f2b4dad16e00734680dc4717e1a3e675c2b06c63a9c0db0bd5ec130c501",
+      "quiet_latency_driver.go": "0d831294b97587abd84b309e8f04251a15f0667309185fd03561c396974e1f5c",
+      "workload_helpers.go": "b92ef58ad53bf42c9be44cb1279161d29db71da2bee70363d2ec21cfd6183bc9",
+      "latency_daemon_launcher": "aeb487c941123330bb631057d08e43b88c682a7d3c4f8d331c431339f7c674b3",
+      "quiet-latency-driver": "2dd5609d060716a3e830efe2b6816313611ded452c33550c35980fdb718c9673"
+    }
   }
 }
