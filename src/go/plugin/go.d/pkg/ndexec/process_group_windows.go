@@ -26,15 +26,27 @@ func startCommand(cmd *exec.Cmd) (func() error, error) {
 		return nil, fmt.Errorf("create job object: %w", err)
 	}
 
-	// Cancel can run as soon as cmd.Start returns, before the command is in the job.
+	// Cancel can run as soon as cmd.Start returns, before the command is in the job. The job handle is used only
+	// while open: a closed handle value can be reused for another object.
 	var mu sync.Mutex
-	inJob, canceled := false, false
+	inJob, canceled, closed := false, false, false
+	closeJob := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !closed {
+			closed = true
+			_ = windows.CloseHandle(job)
+		}
+	}
 	cmd.Cancel = func() error {
 		mu.Lock()
 		defer mu.Unlock()
 		canceled = true
-		if !inJob {
-			// startCommand ends the suspended command itself.
+		switch {
+		case closed:
+			return os.ErrProcessDone
+		case !inJob:
+			// startCommand ends the command itself.
 			return nil
 		}
 		return windows.TerminateJobObject(job, 1)
@@ -49,7 +61,7 @@ func startCommand(cmd *exec.Cmd) (func() error, error) {
 	cmd.SysProcAttr = &attr
 
 	if err := cmd.Start(); err != nil {
-		_ = windows.CloseHandle(job)
+		closeJob()
 		return nil, err
 	}
 
@@ -61,16 +73,18 @@ func startCommand(cmd *exec.Cmd) (func() error, error) {
 	mu.Unlock()
 
 	if !inJob {
-		// Still suspended, so it has started nothing that could outlive it.
+		// Canceled before it ran, or it failed to join the job or to resume. End anything a partly resumed command
+		// started in the job, and the command, which may not be in the job.
+		_ = windows.TerminateJobObject(job, 1)
 		_ = cmd.Process.Kill()
 	}
 	if err != nil {
 		_ = cmd.Wait()
-		_ = windows.CloseHandle(job)
+		closeJob()
 		return nil, err
 	}
 	return func() error {
-		defer func() { _ = windows.CloseHandle(job) }()
+		defer closeJob()
 		return cmd.Wait()
 	}, nil
 }

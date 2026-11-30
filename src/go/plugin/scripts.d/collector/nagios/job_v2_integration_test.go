@@ -84,7 +84,8 @@ func TestNagiosCollectorJobV2(t *testing.T) {
 				dir := t.TempDir()
 				startedFile := filepath.Join(dir, "started")
 				// The script starts a background child that holds the check's output, records its start only then, and
-				// waits. Stopping the job must also end the child.
+				// waits, so the stop lands while that child runs. The test checks that the stop returns promptly; that
+				// the child ends is checked by the ndexec tests.
 				scriptPath := filepath.Join(dir, "check_slow.sh")
 				script := "#!/bin/sh\nset -eu\nsleep 30 &\necho started > \"$1\"\nwait\n"
 				if runtime.GOOS == "windows" {

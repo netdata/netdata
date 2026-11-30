@@ -60,9 +60,10 @@ func UnprivilegedCommandContextWithPreservedEnv(ctx context.Context, binPath str
 }
 
 // StartCommand starts cmd, which must come from exec.CommandContext, so that canceling its context ends the command's
-// whole process tree, not only the command: its process group on Unix, its Job Object on Windows. It sets cmd.Cancel
-// and cmd.WaitDelay. Wait for the command with the returned function instead of cmd.Wait. Descendants of a command
-// that exits on its own keep running; the wait stops reading the output they hold open after a short delay.
+// whole process tree, not only the command: its process group on Unix, its Job Object on Windows. It sets cmd.Cancel,
+// cmd.WaitDelay and process-creation attributes in cmd.SysProcAttr. Wait for the command with the returned function
+// instead of cmd.Wait. Descendants of a command that exits on its own keep running; if they hold its output open, the
+// wait stops reading it after a short delay and reports exec.ErrWaitDelay unless the command failed.
 func StartCommand(cmd *exec.Cmd) (wait func() error, err error) {
 	return startCommand(cmd)
 }
