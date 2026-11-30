@@ -149,10 +149,39 @@ static void fixture_uuid(unsigned metric, nd_uuid_t *uuid) {
     fatal_assert(uuid_parse(value, *uuid) == 0);
 }
 
-// Legacy singletons have no stored interval; reopening must use the ordinary reader fallback.
-static int fixture_singletons_write(struct rrdengine_instance *ctx) {
+static int fixture_singleton_cadence(METRIC *metric, const RRDENG_READ_OPERATION *operation,
+                                    uint32_t expected, bool declared) {
+    RRDENG_READ_PROMISE promise = {0};
+    RRDENG_READ_ERROR error = {0};
+    bool matches = false;
+    int failed = !rrdeng_read_freeze_metric(metric, &promise, FIXTURE_START, FIXTURE_START);
+    promise.cadence = expected;
+    promise.check_cadence = true;
+    if(!failed) {
+        failed = !rrdeng_read_check_cadence(&promise, FIXTURE_START, FIXTURE_START, false, operation, &matches, &error)
+                 || matches != declared;
+        if(!failed)
+            failed = !rrdeng_read_check_cadence(&promise, FIXTURE_START, FIXTURE_START, true, operation, &matches, &error)
+                     || matches != declared;
+    }
+    if(!failed && matches) {
+        RRDENG_READER *reader = NULL;
+        RRDENG_DEMAND_PAGE page;
+        failed = !rrdeng_reader_open(metric, &promise, FIXTURE_START, FIXTURE_START, operation, &reader, &error) ||
+                 rrdeng_reader_acquire(reader, FIXTURE_START, operation, &page, &error) != RRDENG_DEMAND_READY ||
+                 page.entries != 1 || page.cadence != expected;
+        rrdeng_reader_close(reader, operation);
+    }
+    rrdeng_read_unfreeze_metric(&promise);
+    if(failed)
+        fprintf(stderr, "singleton interval %u: expected declared=%d, got %d, storage error %u\n",
+                expected, (int)declared, (int)matches, error.code);
+    return failed;
+}
+
+static int fixture_singletons_write(struct rrdengine_instance *ctx, const RRDENG_READ_OPERATION *operation) {
     int errors = 0;
-    for(unsigned metric = 100; metric < 102; metric++) {
+    for(unsigned metric = 100; metric <= 102; metric++) {
         nd_uuid_t uuid;
         fixture_uuid(metric, &uuid);
         bool added;
@@ -162,8 +191,11 @@ static int fixture_singletons_write(struct rrdengine_instance *ctx) {
         if(!handle) { errors++; continue; }
         STORAGE_COLLECT_HANDLE *collector = rrdeng_store_metric_init((STORAGE_METRIC_HANDLE *)handle, 7, NULL);
         if(collector) {
+            SN_FLAGS source = metric == 102 ? SP_FLAG_COUNTER_SOURCE : SP_FLAG_ORDINARY_SOURCE;
             rrdeng_store_metric_next(collector, (usec_t)FIXTURE_START * USEC_PER_SEC,
-                                    42, 42, 42, 1, 0, SN_FLAG_NOT_ANOMALOUS | SP_FLAG_ORDINARY_SOURCE);
+                                    42, 42, 42, 1, 0, SN_FLAG_NOT_ANOMALOUS | source);
+            errors += fixture_singleton_cadence(handle, operation, 7, true);
+            errors += fixture_singleton_cadence(handle, operation, 5, false);
             rrdeng_store_metric_finalize(collector);
         }
         else errors++;
@@ -255,11 +287,25 @@ static int fixture_singleton_geometry(void) {
 static int fixture_singletons_read(struct rrdengine_instance *ctx, unsigned tier, READ_TEST_ACCOUNT *account) {
     int errors = 0;
     RRDENG_READ_OPERATION operation = {.context = account, .poll = read_test_poll, .acquire = read_test_acquire};
-    for(unsigned metric = 100; metric < 102; metric++) {
+    for(unsigned metric = 100; metric <= 102; metric++) {
         nd_uuid_t uuid;
         fixture_uuid(metric, &uuid);
         METRIC *handle = mrg_metric_get_and_acquire_by_uuid(main_mrg, &uuid, (Word_t)ctx);
         if(!handle) { errors++; continue; }
+        if(metric == 102) {
+            // Counter extent headers preserve the collected interval across a cold open-cache or journal read.
+            errors += fixture_singleton_cadence(handle, &operation, 7, true);
+            errors += fixture_singleton_cadence(handle, &operation, 5, false);
+            if(tier == 0) {
+                Word_t id = mrg_metric_id(main_mrg, handle);
+                errors += fixture_evict_clean(main_cache, (Word_t)ctx, id, FIXTURE_START);
+                errors += fixture_evict_clean(open_cache, (Word_t)ctx, id, FIXTURE_START);
+                errors += fixture_singleton_cadence(handle, &operation, 7, true);
+            }
+            read_test_drain(account);
+            mrg_metric_release(main_mrg, handle);
+            continue;
+        }
         int setup_errors = mrg_metric_get_update_every_s(main_mrg, handle) != 0;
         PGC_PAGE *descriptor = pgc_page_get_and_acquire(open_cache, (Word_t)ctx,
                 mrg_metric_id(main_mrg, handle), FIXTURE_START, PGC_SEARCH_EXACT);
@@ -295,6 +341,7 @@ static int fixture_singletons_read(struct rrdengine_instance *ctx, unsigned tier
                                point.sum != 42 || point.count != 1;
             }
             rrdeng_reader_close(reader, &operation);
+            failed += fixture_singleton_cadence(handle, &operation, cadence, false);
             read_test_drain(account);
             printf("{\"storage_singleton\":\"%s-%s\",\"tier\":%u,\"source\":\"%s\","
                    "\"error_code\":%u,\"cadence\":%u,\"errors\":%d}\n",
@@ -1089,7 +1136,11 @@ int promql_dbengine_storage_fixture(void) {
     if(!errors && journal_order) errors += fixture_journal_pages(contexts[0], &account);
     if(!errors && census) errors += census_inputs(contexts);
     for(unsigned tier = 0; !errors && !journal_order && !census && tier < initialized; tier++) {
-        if(writing && !strcmp(phase, "write")) errors += fixture_singletons_write(contexts[tier]);
+        if(writing && !strcmp(phase, "write")) {
+            RRDENG_READ_OPERATION operation = {.context = &account, .poll = read_test_poll, .acquire = read_test_acquire};
+            errors += fixture_singletons_write(contexts[tier], &operation);
+            read_test_drain(&account);
+        }
         if(writing) errors += fixture_write(contexts[tier], tier, !strcmp(phase, "append") ? last : 1, last);
         for(unsigned metric = 0; !errors && metric < FIXTURE_METRICS; metric++)
             errors += fixture_read_metric(contexts[tier], tier, metric, last, &account);

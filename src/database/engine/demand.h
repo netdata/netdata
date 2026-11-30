@@ -55,7 +55,7 @@ bool rrdeng_read_freeze_tiers(METRIC *const *metrics, uint32_t tiers, RRDENG_REA
                             time_t first, time_t last, bool counter, const RRDENG_READ_RESOLUTION *resolution,
                             RRDENG_READ_TIER_SPAN *spans, uint32_t *count,
                             const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
-// Inspect the page descriptors without reading sample payloads. A handoff also needs a common endpoint.
+// Check overlapping descriptors and the original interval of single-record pages. A handoff also needs a common endpoint.
 bool rrdeng_read_check_cadence(RRDENG_READ_PROMISE *promise, time_t first, time_t last, bool need_endpoint,
                                const RRDENG_READ_OPERATION *operation, bool *matches, RRDENG_READ_ERROR *error);
 // Register the proposed spans under the registry locks. Descriptor checks run after those locks are released.

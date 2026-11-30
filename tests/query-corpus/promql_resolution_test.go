@@ -220,3 +220,61 @@ func checkPromHistoricalCadence(t *testing.T) {
 	check(finish-1800, finish+3600, 600, 3000, 0)
 	check(finish+7200, slowEnd-1200, 600, 3000, 1)
 }
+
+// Each stop seals a page with one minute record. Typed counters keep the
+// original collection interval on disk; legacy gauges do not.
+func checkPromStoredSingleton(t *testing.T) {
+	const host, metric = "promql-single-record", "corpus.singleton"
+	const first = promEpoch + 60
+	start := promEpoch + 1
+	var want []any
+	for _, end := range []int{first, first + 60} {
+		conn := connect(t, host, guid(8563), stream.CapsLive)
+		conn.DefineChart(stream.Chart{ID: metric, Context: metric, Title: "Single record", Family: "fixture", Units: "units", UpdateEvery: 1})
+		conn.Dimension("counter", "incremental", 1, 1)
+		conn.Dimension("gauge", "absolute", 1, 1)
+		for ts := start; ts <= end+1; ts++ {
+			conn.Begin2(metric, 1, int64(ts))
+			conn.Set2("counter", "2", stream.FlagNotAnomalous)
+			conn.Set2("gauge", strconv.Itoa(ts-promEpoch), stream.FlagNotAnomalous)
+			conn.End2()
+		}
+		if err := conn.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		ready := func() {
+			t.Helper()
+			if _, err := td.WaitStoredRetention(host, metric, promEpoch+1, int64(end+1), 30*time.Second); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ready()
+		if err := td.Restart(); err != nil {
+			t.Fatal(err)
+		}
+		ready()
+		start = end + 2
+		want = append(want, []any{float64(end), strconv.Itoa(end)})
+		for _, c := range []struct {
+			dimension string
+			tier      int
+		}{{"counter", 1}, {"gauge", 0}} {
+			params := url.Values{"query": {`timestamp(corpus_singleton{netdata_dimension_id="` + c.dimension + `"})`},
+				"start": {strconv.Itoa(first)}, "end": {strconv.Itoa(end)}, "step": {"60"}, "stats": {"all"}}
+			doc, err := td.PromQL(host, true, params)
+			if err != nil || doc["status"] != "success" {
+				t.Fatalf("%s: %v, %v", c.dimension, err, doc["error"])
+			}
+			rows := doc["data"].(map[string]any)["result"].([]any)
+			if len(rows) != 1 || !reflect.DeepEqual(rows[0].(map[string]any)["values"], want) {
+				t.Fatalf("%s: got %v, want timestamps %v", c.dimension, rows, want)
+			}
+			points := onlyPromTierPoints(t, doc, c.tier)
+			bounds := c4DimensionRetention(t, td, metric, host, c.dimension, int64(end+1), 2)[1]
+			if bounds.FirstEntry != int64(first) || bounds.LastEntry != int64(end) {
+				t.Fatalf("%s: expected minute records %d..%d, got %+v", c.dimension, first, end, bounds)
+			}
+			t.Logf("%s: %d minute record(s), tier %d delivered %.0f positions", c.dimension, len(want), c.tier, points)
+		}
+	}
+}

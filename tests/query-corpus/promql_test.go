@@ -291,6 +291,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 		if *promRequireAutoTiers {
 			t.Run("tier-automatic-roles", checkPromAutomaticRoles)
 			t.Run("tier-cadence-change", checkPromHistoricalCadence)
+			t.Run("tier-single-record", checkPromStoredSingleton)
 		}
 	}
 	children := []promChild{seedPromChild(t, 1, false), seedPromChild(t, 2, false)}
