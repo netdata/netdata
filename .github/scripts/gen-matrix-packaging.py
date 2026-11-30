@@ -9,7 +9,7 @@ ALWAYS_RUN_ARCHES = ["amd64", "x86_64", 'i386', 'armhf', 'aarch64', 'arm64']
 mode = sys.argv[1]
 yaml = YAML(typ='safe')
 entries = list()
-run_limited = mode not in ("netflow", "deb-publication") and bool(int(mode))
+run_limited = mode != "netflow" and bool(int(mode))
 
 with open('.github/data/distros.yml') as f:
     data = yaml.load(f)
@@ -38,21 +38,6 @@ if mode == "netflow":
     for entry in entries:
         representatives.setdefault((entry['format'], entry['arch']), entry)
     entries = list(representatives.values())
-elif mode == "deb-publication":
-    # The build order provides a stable fallback for suites without amd64.
-    suites = {}
-    for entry in entries:
-        if entry['format'] != 'deb':
-            continue
-        suite = (entry['distro'], entry['version'])
-        if entry['arch'] == 'amd64' or suite not in suites:
-            suites[suite] = {
-                'distro': entry['distro'],
-                'version': entry['version'],
-                'repo_distro': entry['repo_distro'],
-                'owner': entry['arch'],
-            }
-    entries = list(suites.values())
 
 matrix = json.dumps({'include': entries}, sort_keys=True)
 print(matrix)

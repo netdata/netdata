@@ -172,7 +172,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
-      deb-publication-matrix: ${{ steps.set-matrix.outputs.deb-publication-matrix }}
+      deb-publication-matrix: ${{ steps.set-publication-matrix.outputs.matrix }}
     steps:
       - name: Checkout
         id: checkout
@@ -210,10 +210,22 @@ jobs:
           matrix="$(/usr/bin/python3 .github/scripts/gen-matrix-packaging.py "${mode}")"
           echo "Generated matrix: ${matrix}"
           echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ github.repository }}" = "netdata/netdata" ]; then
-            publication_matrix="$(/usr/bin/python3 .github/scripts/gen-matrix-packaging.py deb-publication)"
-            echo "deb-publication-matrix=${publication_matrix}" >> "${GITHUB_OUTPUT}"
-          fi
+      - name: Read DEB publication matrix
+        id: set-publication-matrix
+        if: >-
+          ${{ needs.file-check.outputs.run == 'true' && github.event_name == 'workflow_dispatch'
+              && github.repository == 'netdata/netdata' }}
+        env:
+          BUILD_MATRIX: ${{ steps.set-matrix.outputs.matrix }}
+        run: |
+          # Use the frozen source's actual build lanes. Their generator may predate DEB publication.
+          publication_matrix="$(jq -c '
+            {include: ([.include[] | select(.format == "deb")]
+              | group_by([.distro, .version])
+              | map((map(select(.arch == "amd64"))[0] // .[0])
+                | {distro, version, repo_distro, owner: .arch}))}
+          ' <<< "$BUILD_MATRIX")"
+          echo "matrix=${publication_matrix}" >> "${GITHUB_OUTPUT}"
       - name: Failure Notification
         uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
@@ -226,6 +238,7 @@ jobs:
               Checkout: ${{ steps.checkout.outcome }}
               Prepare Tools: ${{ steps.prepare.outcome }}
               Read Build Matrix: ${{ steps.set-matrix.outcome }}
+              Read DEB Publication Matrix: ${{ steps.set-publication-matrix.outcome }}
           SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
         if: >-
           ${{
@@ -571,16 +584,6 @@ jobs:
         uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd # v7.0.0
         with:
           gpg_private_key: ${{ secrets.NETDATABOT_PACKAGE_SIGNING_KEY }}
-      - name: Save unsigned DEBs for debugging
-        if: >-
-          ${{ failure() && steps.build.outcome == 'success' && matrix.format == 'deb'
-              && github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.distro }}-${{ matrix.version }}-${{ matrix.arch }}-packages
-          path: ${{ github.workspace }}/artifacts/*.deb
-          compression-level: 0
       - name: Sign DEB Packages
         id: sign-deb
         if: matrix.format == 'deb' && github.event_name != 'pull_request'
@@ -618,6 +621,16 @@ jobs:
             ${{ github.workspace }}/artifacts/shared.sha256
           compression-level: 0
           if-no-files-found: error
+      - name: Save DEBs for debugging
+        if: >-
+          ${{ failure() && steps.build.outcome == 'success' && matrix.format == 'deb'
+              && github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debug-deb-${{ matrix.distro }}-${{ matrix.version }}-${{ matrix.arch }}-attempt-${{ github.run_attempt }}
+          path: ${{ github.workspace }}/artifacts/*.deb
+          compression-level: 0
       - name: SSH setup
         id: ssh-setup
         if: matrix.format == 'rpm' && github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
@@ -709,10 +722,10 @@ jobs:
     env:
       ARTIFACT_PREFIX: tested-deb-${{ matrix.distro }}-${{ matrix.version }}-
     steps:
-      - name: Checkout
+      - name: Checkout publication helpers
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.source_sha || github.sha }}
+          ref: ${{ github.sha }}
       - name: Download tested DEBs for this suite
         id: download-debs
         env:

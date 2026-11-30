@@ -121,6 +121,8 @@ class PackageReposTest(unittest.TestCase):
         download = step('publish-debs', 'Download tested DEBs for this suite')
         publish = step('publish-debs', 'Publish tested DEBs')
         publication = WORKFLOW['jobs']['publish-debs']
+        self.assertEqual(step('publish-debs', 'Checkout publication helpers')['with']['ref'], '${{ github.sha }}')
+        self.assertEqual(step('build', 'Checkout')['with']['ref'], '${{ inputs.source_sha || github.sha }}')
         self.assertEqual(publish['env']['PACKAGE_REPOS'], '${{ needs.version-check.outputs.repos }}')
         self.assertEqual(publication['env']['ARTIFACT_PREFIX'],
                          'tested-deb-${{ matrix.distro }}-${{ matrix.version }}-')
@@ -157,10 +159,31 @@ class PackageReposTest(unittest.TestCase):
                                     'ARTIFACT_NAME': 'tested-deb-debian-13-amd64'})
             self.assertEqual(output.read_text().splitlines(), ['count=0', 'count=1'])
 
+    def test_only_failed_deb_lanes_save_diagnostics_after_the_publication_artifact(self):
+        steps = WORKFLOW['jobs']['build']['steps']
+        debug = step('build', 'Save DEBs for debugging')
+        upload = step('build', 'Save tested and signed DEBs')
+        self.assertGreater(steps.index(debug), steps.index(upload))
+        self.assertIn('failure()', debug['if'])
+        self.assertIn("steps.build.outcome == 'success'", debug['if'])
+        self.assertIn("${{ github.run_attempt }}", debug['with']['name'])
+        self.assertTrue(debug['with']['name'].startswith('debug-deb-'))
+        self.assertTrue(debug['continue-on-error'])
+
+    def publication_matrix(self, builds):
+        matrix_step = step('matrix', 'Read DEB publication matrix')
+        self.assertEqual(matrix_step['env']['BUILD_MATRIX'], '${{ steps.set-matrix.outputs.matrix }}')
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'output'
+            subprocess.run(['bash', '-eu', '-c', matrix_step['run']], check=True,
+                           env={**os.environ, 'BUILD_MATRIX': builds, 'GITHUB_OUTPUT': str(output)})
+            return json.loads(output.read_text().removeprefix('matrix='))['include']
+
     def test_deb_publication_matrix_covers_every_active_suite_once(self):
         generator = [sys.executable, str(SCRIPTS / 'gen-matrix-packaging.py')]
-        builds = json.loads(subprocess.check_output([*generator, '0'], cwd=ROOT))['include']
-        publications = json.loads(subprocess.check_output([*generator, 'deb-publication'], cwd=ROOT))['include']
+        build_matrix = subprocess.check_output([*generator, '0'], cwd=ROOT, text=True)
+        builds = json.loads(build_matrix)['include']
+        publications = self.publication_matrix(build_matrix)
         expected = {}
         for entry in builds:
             if entry['format'] == 'deb':
@@ -183,8 +206,8 @@ class PackageReposTest(unittest.TestCase):
             data = Path(directory) / '.github/data'
             data.mkdir(parents=True)
             yaml.dump(distros, data / 'distros.yml')
-            publications = json.loads(subprocess.check_output(
-                [*generator, 'deb-publication'], cwd=directory))['include']
+            build_matrix = subprocess.check_output([*generator, '0'], cwd=directory, text=True)
+            publications = self.publication_matrix(build_matrix)
         self.assertEqual([entry['owner'] for entry in publications], ['armhf'])
 
 

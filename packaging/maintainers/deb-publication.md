@@ -6,8 +6,10 @@ build's tested artifact from the signing step before it can publish packages fro
 
 Before either host receives a new shared file, the publisher reserves its SHA-256 on `packages2.netdata.cloud`.
 This authority records one digest per distro, suite and filename across all release channels. The primary host
-keeps a copy of the approved receipt. If SSH to the authority is unavailable, first publication waits. An exact
-retry on the primary can proceed using its existing receipt. A checksum conflict from the authority stops publication.
+keeps a copy of the approved receipt. If SSH to the authority is unavailable, first publication fails. Rerun the
+affected suite's publisher job after SSH access returns, using the original run's tested artifacts. During the
+outage the primary can retry files covered by matching local receipts. A checksum conflict from the authority
+stops publication.
 
 For each repository and host, the publisher submits missing shared packages. It waits for APT to resolve each
 exact version from the signed index, downloads the advertised URL, and checks its size and SHA-256. The served file must match the exact bytes saved

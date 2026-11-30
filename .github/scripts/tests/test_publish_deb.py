@@ -64,6 +64,15 @@ class RepositoryHandler(SimpleHTTPRequestHandler):
                     self.server.served_stale_index = True
         super().do_GET()
 
+    def copyfile(self, source, outputfile):
+        if normpath(unquote(urlsplit(self.path).path)) == self.server.truncate_once:
+            # SimpleHTTPRequestHandler has already sent the real Content-Length.
+            self.server.truncate_once = None
+            outputfile.write(source.read(1))
+            self.close_connection = True
+            return
+        super().copyfile(source, outputfile)
+
     def send_response(self, code, message=None):
         path = normpath(unquote(urlsplit(self.path).path))
         if code == 200 and path.endswith('.deb'):
@@ -122,6 +131,7 @@ class PublishDebTests(unittest.TestCase):
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
         self.server.index_lock = threading.Lock()
         self.server.downloads = set()
+        self.server.truncate_once = None
         self.server.pending_index = None
         self.server.served_stale_index = False
         self.addCleanup(self.server.server_close)
@@ -254,6 +264,33 @@ class PublishDebTests(unittest.TestCase):
 
         self.publish(upload=upload)
         self.assertEqual(self.uploads, [(True, {missing}), (False, set(self.native))])
+
+    def test_retry_restores_only_the_indexed_file_returning_404(self):
+        existing, missing = self.shared
+        shutil.copyfile(existing, self.suite / existing.name)
+        self.publish_index(self.shared)
+        events = []
+
+        def upload(files, shared):
+            events.append('shared' if shared else 'native')
+            if not shared:
+                self.assert_downloaded_shared()
+            self.upload(files, shared)
+
+        PUBLISHER.publish_destination(self.inventory(), REPO, DISTRO, self.base_url, self.keyring,
+                                      upload, reserve=lambda: events.append('reserve'), timeout=2, interval=0.05)
+        self.assertEqual(events, ['reserve', 'shared', 'native'])
+        self.assertEqual(self.uploads, [(True, {missing}), (False, set(self.native))])
+
+    def test_transient_truncated_download_recovers_without_a_shared_upload(self):
+        for path in self.shared:
+            shutil.copyfile(path, self.suite / path.name)
+        self.publish_index(self.shared)
+        self.server.truncate_once = f'/{WEB_SUITE}/{self.shared[0].name}'
+
+        self.publish()
+        self.assertIsNone(self.server.truncate_once)
+        self.assertEqual(self.uploads, [(False, set(self.native))])
 
     def test_existing_conflicting_shared_bytes_prevent_any_upload(self):
         conflict = self.artifacts / f'{ARTIFACT_PREFIX}arm64' / self.shared[0].name

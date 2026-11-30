@@ -6,6 +6,7 @@ import argparse
 import concurrent.futures
 from dataclasses import dataclass
 import hashlib
+from http.client import IncompleteRead
 import os
 import re
 from pathlib import Path
@@ -176,10 +177,10 @@ def wait_for_shared(packages, repo, suite, base_url, keyring, submit, timeout, i
                         raise RuntimeError(f"{url}: served SHA256 {digest} conflicts with the build")
                     if not (record and data is not None and (len(data), digest) == record[1:]):
                         waiting.append(name)
-                        if not record and data is None and name not in submitted:
+                        if data is None and name not in submitted:
                             missing.append(package.file)
                 status = ", ".join(waiting)
-            except (OSError, subprocess.TimeoutExpired) as error:
+            except (OSError, IncompleteRead, subprocess.TimeoutExpired) as error:
                 # A failed read proves neither absence nor readiness.
                 missing = []
                 status = str(error)
