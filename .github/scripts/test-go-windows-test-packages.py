@@ -48,6 +48,9 @@ RUNTIME_WINDOWS = {
     'goosreversed': {'common.go': ('', 'goosreversed', [], f'{GOOS_IMPORT}var _ = "windows"==runtime.GOOS')},
     'goosswitch': {'common.go': ('', 'goosswitch', [], f'{GOOS_IMPORT}func f() {{\n\tswitch runtime.GOOS {{\n'
                                                        '\tcase "darwin", "windows":\n\t}\n}')},
+    # A case list that gofmt keeps on several lines.
+    'goosswitchlines': {'common.go': ('', 'goosswitchlines', [], f'{GOOS_IMPORT}func f() {{\n\tswitch runtime.GOOS {{\n'
+                                                                 '\tcase "darwin",\n\t\t"windows":\n\t}\n}')},
 }
 
 

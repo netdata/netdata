@@ -25,9 +25,10 @@ LINUX_ONLY = [
 
 # A run-time Windows branch: `runtime.GOOS == "windows"` or `!=`, in either operand order.
 GOOS_WINDOWS_COMPARISON = re.compile(r'runtime\.GOOS\s*[!=]=\s*"windows"|"windows"\s*[!=]=\s*runtime\.GOOS')
-# A `switch runtime.GOOS` with a `case "windows"` clause. Both are matched per file, which can only over-select.
+# A `switch runtime.GOOS` with a `case "windows"` clause; a case list may span lines up to its colon. Both are
+# matched per file, which can only over-select.
 GOOS_SWITCH = re.compile(r'\bswitch\s+runtime\.GOOS\b')
-WINDOWS_CASE = re.compile(r'\bcase\b[^:\n]*"windows"')
+WINDOWS_CASE = re.compile(r'\bcase\b[^:]*"windows"')
 
 
 def list_packages(module_dir, goos, tolerate_errors):
