@@ -400,6 +400,12 @@ Authored chart expiry preserves presence: omission uses five successful cycles, 
 positive value overrides the default. The compiler resolves this into the existing integer runtime policy. Retaining
 a chart does not retain or replay its measurements; metric-store retention remains independent.
 
+Chart and dimension expiry count successful collector-store commits since the last accepted plan that observed the
+chart or dimension. An empty successful collection counts. A failed collection and a retry of the same snapshot add
+no cycles. If planning is skipped or the host's output is rejected, the collection still counts, but its observations
+do not refresh last-seen state. For example, with expiry set to five, a chart seen only in four rejected frames
+after its last accepted observation is marked obsolete if the next accepted frame omits it.
+
 Metric collection can advance while output plans are aborted, leaving published definitions past their expiry.
 When an identity returns after it was eligible for expiry in an intervening cycle, the planner recreates its staged
 definition if its settings differ from the last committed emitted definition. Ordinary observations do not advance
