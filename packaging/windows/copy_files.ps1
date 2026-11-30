@@ -13,30 +13,30 @@ Function NetdataCopyConfig {
     }
 }
 
-Function NetdataDownloadNetdataConfig {
-    param ($path)
+Function NetdataCreateNetdataConfig {
+    param ($dst, $src)
 
     Write-Host "Creating netdata.conf if it does not exist!"
 
-    $netdataConfPATH = "$path\netdata.conf"
-    $netdataConfURL = "http://localhost:19999/netdata.conf"
-    if (Test-Path $netdataConfPATH) {
-        exit 0
+    $netdataConfPATH = "$dst\netdata.conf"
+    $netdataConfSTUB = "$src\netdata.conf"
+    if ((Test-Path $netdataConfPATH) -and ((Get-Item $netdataConfPATH).Length -gt 0)) {
+        return
     }
 
     try {
-        Invoke-WebRequest $netdataConfURL -OutFile $netdataConfPATH
+        Copy-Item -LiteralPath $netdataConfSTUB -Destination $netdataConfPATH -Force -ErrorAction Stop
     }
     catch {
-        New-Item -Path "$netdataConfPATH" -ItemType File
+        Write-Host "Cannot create $netdataConfPATH from ${netdataConfSTUB}: $_"
     }
 }
 
 $confPath = "C:\Program Files\Netdata\etc\netdata";
-$stockStreamPath = "C:\Program Files\Netdata\usr\lib\netdata\conf.d";
+$stockConfPath = "C:\Program Files\Netdata\usr\lib\netdata\conf.d";
 
-NetdataCopyConfig $confPath $stockStreamPath "stream.conf"
+NetdataCopyConfig $confPath $stockConfPath "stream.conf"
 
-NetdataDownloadNetdataConfig $confPath
+NetdataCreateNetdataConfig $confPath $stockConfPath
 
 exit 0;
