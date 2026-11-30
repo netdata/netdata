@@ -1,0 +1,30 @@
+---
+display_name: Azure File Shares
+resource_type: Microsoft.Storage/storageAccounts
+selection: explicit
+reader: azure_file_shares
+template:
+  family: Azure Storage Account
+  context_namespace: storage_file_shares
+  chart_defaults:
+    label_promotion:
+      - resource_name
+      - resource_group
+      - region
+      - resource_type
+      - profile
+      - subscription_id
+    instances:
+      by_labels:
+        - resource_uid
+        - file_share
+  charts:
+    - id: am_azure_storage_file_shares__free_capacity
+      title: Azure File Share Free Capacity
+      context: free_capacity
+      family: Capacity
+      type: line
+      units: bytes
+      dimensions:
+        - selector: free_capacity_bytes
+          name: free

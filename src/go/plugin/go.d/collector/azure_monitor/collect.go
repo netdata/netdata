@@ -4,6 +4,7 @@ package azure_monitor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -24,17 +25,28 @@ func (c *Collector) collect(ctx context.Context) error {
 	queryBatches := c.buildQueryBatches(now)
 
 	dueInstruments := dueInstrumentsForBatches(queryBatches)
-	samples, err := c.collectQuerySamples(ctx, queryBatches, now, recoveryDeadline)
-	if ctx.Err() != nil {
-		return ctx.Err()
+	queries, metricsErr := c.collectQuerySamples(ctx, queryBatches, now, recoveryDeadline)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var files fileShareCollectResult
+	if c.fileShares != nil {
+		files = c.collectFileShares(ctx, recoveryDeadline)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 	statesObserved := c.observeResourceStates(c.now())
 	cachedObserved := c.observations.reobserveCachedObservations(dueInstruments)
-	if err != nil && !statesObserved && !cachedObserved {
-		return err
+	// Current evidence from any source keeps the frame. A frame with none is
+	// aborted when a source failed, so the outage stays visible and charts wait.
+	if !queries.succeeded && !statesObserved && !cachedObserved && !files.useful {
+		if err := errors.Join(metricsErr, files.err); err != nil {
+			return err
+		}
 	}
 
-	c.observations.observeSamples(samples)
+	c.observations.observeSamples(queries.samples)
 
 	return nil
 }
@@ -54,7 +66,14 @@ func (c *Collector) refreshCollectResources(ctx context.Context) (bool, error) {
 		resources = c.discovery.Resources
 	}
 	if c.discovery.FetchCounter != prevFetchCounter || c.observations.resources == nil {
-		c.observations.reconcileResources(c.discovery.ByProfile)
+		c.reconcileObservations()
 	}
 	return len(resources) > 0, nil
+}
+
+func (c *Collector) reconcileObservations() {
+	c.observations.reconcileResources(c.discovery.ByProfile)
+	if c.fileShares != nil {
+		c.fileShares.reconcile(c)
+	}
 }

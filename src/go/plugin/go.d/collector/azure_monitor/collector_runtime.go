@@ -12,6 +12,7 @@ import (
 )
 
 type collectorRuntime struct {
+	DiscoveryScope         azureprofiles.DiscoveryScope
 	Profiles               []*profileRuntime
 	ChartTemplateYAML      string
 	WorkloadResourceTagKey string
@@ -20,6 +21,7 @@ type collectorRuntime struct {
 type profileRuntime struct {
 	Name            string
 	DisplayName     string
+	Reader          string
 	ResourceType    string
 	MetricNamespace string
 	namespaceKey    string

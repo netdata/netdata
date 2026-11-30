@@ -82,7 +82,6 @@ func TestServiceHoldsBackOffHeaderlessThrottlesAndMatchWireIdentity(t *testing.T
 		rediscovered.Resources[0].ID = strings.ToUpper(rediscovered.Resources[0].ID)
 		assert.EqualValues(t, 1, holds.metricMask(rediscovered, at.Add(delay-time.Second)))
 		assert.Zero(t, holds.metricMask(rediscovered, at.Add(delay)))
-		assert.False(t, holds.armHeld(batch.Resources[0].definitionKey(batch.Profile), batch.SubscriptionID, at))
 		at = at.Add(delay)
 	}
 	holds.recordMetrics(batch, throttleReceipt{at: at}, at)

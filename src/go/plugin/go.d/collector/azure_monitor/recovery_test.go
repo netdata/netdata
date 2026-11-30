@@ -196,18 +196,21 @@ func TestCollectKeepsWorkingMetricsWhileARMThrottles(t *testing.T) {
 	}
 	require.NoError(t, c.Init(t.Context()))
 	reads := 0
-	c.queryExecutor.lookupDefinitions = func(_ context.Context, k definitionKey) (metricDefinitions, error) {
+	useRecoveryDefinitionTransport(t, c, func(req *http.Request) (*http.Response, error) {
 		reads++
 		if reads == 1 {
 			now = start.Add(40 * time.Second)
-			return metricDefinitions{"originlatency": {}, "requestcount": {}, "originrequestcount": {}}, nil
+			return recoveryWireDefinitions(req, "OriginLatency", "RequestCount", "OriginRequestCount")
 		}
-		assert.Equal(t, strings.Replace(id, "/rg-a/", "/RG-A/", 1), k.resourceID)
+		wireID, _ := strings.CutSuffix(req.URL.Path, "/providers/Microsoft.Insights/metricDefinitions")
+		assert.Equal(t, strings.Replace(id, "/rg-a/", "/RG-A/", 1), wireID)
 		if reads == 2 {
-			return nil, &azcore.ResponseError{StatusCode: 429, RawResponse: &http.Response{Header: http.Header{"Retry-After": {"180"}}}}
+			resp, err := recoveryWireError(req, http.StatusTooManyRequests, "TooManyRequests")
+			resp.Header.Set("Retry-After", "180")
+			return resp, err
 		}
-		return metricDefinitions{"originlatency": {}, "requestcount": {}}, nil
-	}
+		return recoveryWireDefinitions(req, "OriginLatency", "RequestCount")
+	})
 	collect := func(offset time.Duration, wantReads int, wantTotal bool) {
 		t.Helper()
 		now = start.Add(offset)
@@ -381,12 +384,14 @@ func testFleetProbeBudget(t *testing.T, allChanged bool) {
 		}), nil
 	}
 	require.NoError(t, c.Init(t.Context()))
-	c.queryExecutor.lookupDefinitions = func(context.Context, definitionKey) (metricDefinitions, error) {
+	useRecoveryDefinitionTransport(t, c, func(req *http.Request) (*http.Response, error) {
 		if changed {
-			return nil, &azcore.ResponseError{StatusCode: 429, RawResponse: &http.Response{Header: http.Header{"Retry-After": {"900"}}}}
+			resp, err := recoveryWireError(req, http.StatusTooManyRequests, "TooManyRequests")
+			resp.Header.Set("Retry-After", "900")
+			return resp, err
 		}
-		return metricDefinitions{"requestcount": {}, "originrequestcount": {}}, nil
-	}
+		return recoveryWireDefinitions(req, "RequestCount", "OriginRequestCount")
+	})
 	totals := make(map[string]int)
 	for cycle := range 15 {
 		calls = 0
@@ -452,12 +457,15 @@ func TestCollectPreservesServerHoldsAcrossDiscovery(t *testing.T) {
 				}), nil
 			}
 			require.NoError(t, c.Init(t.Context()))
-			c.queryExecutor.lookupDefinitions = func(context.Context, definitionKey) (metricDefinitions, error) {
+			useRecoveryDefinitionTransport(t, c, func(req *http.Request) (*http.Response, error) {
 				if plane == "ARM" {
-					return nil, throttled()
+					attempts = append(attempts, now.Sub(start))
+					resp, err := recoveryWireError(req, http.StatusTooManyRequests, "TooManyRequests")
+					resp.Header.Set("Retry-After", "180")
+					return resp, err
 				}
-				return metricDefinitions{"requestcount": {}}, nil
-			}
+				return recoveryWireDefinitions(req, "RequestCount")
+			})
 			for minute := range 4 {
 				now = start.Add(time.Duration(minute) * time.Minute)
 				if minute == 1 {

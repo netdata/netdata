@@ -88,6 +88,28 @@ func TestLoadFromDefaultDirs_StockProfilesPromoteDocumentedResourceLabels(t *tes
 	}
 }
 
+func TestLoadFromDefaultDirs_StockFileSharesRequireExplicitSelection(t *testing.T) {
+	catalog, err := LoadFromDefaultDirs()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"storage_accounts"}, catalog.ProfilesForResourceTypes(map[string]struct{}{
+		"microsoft.storage/storageaccounts": {},
+	}))
+	profile, ok := catalog.Get("storage_file_shares")
+	require.True(t, ok)
+	assert.Equal(t, "explicit", profile.Selection)
+	assert.Equal(t, "azure_file_shares", profile.Reader)
+	assert.Empty(t, profile.Metrics)
+	assert.Equal(t, []string{"resource_uid", "file_share"}, profile.Template.ChartDefaults.Instances.ByLabels)
+	assert.Equal(t, "storage_file_shares", profile.Template.ContextNamespace)
+	require.Len(t, profile.Template.Charts, 1)
+	chart := profile.Template.Charts[0]
+	assert.Equal(t, "free_capacity", chart.Context)
+	assert.Equal(t, "bytes", chart.Units)
+	require.Len(t, chart.Dimensions, 1)
+	assert.Equal(t, "free", chart.Dimensions[0].Name)
+	assert.Equal(t, "storage_file_shares.free_capacity_bytes", chart.Dimensions[0].Selector)
+}
+
 // Catalog caching (load-once, retry-after-failure, disabled-under-test) is now
 // provided and tested by pkg/profilecatalog (Cached); it is not re-tested per
 // collector.

@@ -15,11 +15,11 @@ import (
 )
 
 type adviceRequest struct {
-	waiters      []*metricQuestion
-	key          definitionKey
-	wire         definitionKey
-	subscription string
-	done         bool
+	waiters []*metricQuestion
+	key     definitionKey
+	wire    definitionKey
+	turn    uint64
+	done    bool
 }
 
 // A dispatched ARM read or Metrics request. Its worker fills the outcome and
@@ -27,7 +27,7 @@ type adviceRequest struct {
 type queryOperation struct {
 	request     plannedRequest
 	read        *adviceRequest
-	started     time.Time // Dispatch time on the collector clock.
+	started     time.Time // Metrics dispatch time on the collector clock.
 	result      queryBatchResult
 	definitions metricDefinitions
 	err         error
@@ -35,7 +35,7 @@ type queryOperation struct {
 }
 
 type queryPoll struct {
-	startedReads                bool
+	firstRead                   *adviceRequest
 	hasDueRecovery              bool
 	sleepers                    map[definitionKey][]*metricQuestion
 	prepared                    []*metricQuestion
@@ -76,6 +76,13 @@ func (p *queryPoll) wantAdvice(q *metricQuestion, force bool) {
 			continue
 		}
 		a := p.state.advice[k]
+		if a != nil && (p.queryTime.Before(a.retry) || (!force && p.queryTime.Before(a.fetched.Add(p.c.definitionTTL())))) {
+			continue
+		}
+		wire := definitionKey{r.ID, b.Profile.MetricNamespace}
+		if p.c.management.definitionHeld(wire, p.c.now()) {
+			continue
+		}
 		if a == nil {
 			a = &definitionAdvice{}
 			if p.state.advice == nil {
@@ -83,15 +90,11 @@ func (p *queryPoll) wantAdvice(q *metricQuestion, force bool) {
 			}
 			p.state.advice[k] = a
 		}
-		if p.queryTime.Before(a.retry) || (!force && p.queryTime.Before(a.fetched.Add(p.c.definitionTTL()))) ||
-			p.state.holds.armHeld(k, b.SubscriptionID, p.queryTime) {
-			continue
-		}
 		if p.reads == nil {
 			p.reads = make(map[definitionKey]*adviceRequest)
 		}
 		p.preparedValid = false
-		read := &adviceRequest{waiters: []*metricQuestion{q}, key: k, wire: definitionKey{r.ID, b.Profile.MetricNamespace}, subscription: b.SubscriptionID}
+		read := &adviceRequest{waiters: []*metricQuestion{q}, key: k, wire: wire}
 		p.reads[k] = read
 		p.pending = append(p.pending, read)
 		p.sortReads = true
@@ -103,7 +106,7 @@ func (p *queryPoll) waitingForAdvice(q *metricQuestion) bool {
 		return false
 	}
 	for _, r := range q.batch.Resources {
-		if read := p.reads[r.definitionKey(q.batch.Profile)]; read != nil && !read.done && !p.state.holds.armHeld(read.key, read.subscription, p.c.now()) {
+		if read := p.reads[r.definitionKey(q.batch.Profile)]; read != nil && !read.done && !p.c.management.definitionHeld(read.wire, p.c.now()) {
 			return true
 		}
 	}
@@ -132,15 +135,15 @@ func (p *queryPoll) startRead() bool {
 	for len(p.pending) > 0 {
 		r := p.pending[0]
 		p.pending = p.pending[1:]
-		if p.state.holds.armHeld(r.key, r.subscription, p.c.now()) {
+		if p.c.management.definitionHeld(r.wire, p.c.now()) {
 			r.done = true
 			p.preparedValid = false
 			continue
 		}
 		p.active++
 		p.readsActive++
-		p.markReadAdmission(r)
-		op := &queryOperation{read: r, started: p.c.now()}
+		r.turn = p.state.ticket()
+		op := &queryOperation{read: r}
 		armCtx, cancel := context.WithDeadline(p.ctx, p.armUntil)
 		go func() {
 			defer cancel()
@@ -164,10 +167,22 @@ func (p *queryPoll) finishRead(op *queryOperation) {
 			break
 		}
 	}
+	var held *armReadHold
+	if errors.As(op.err, &held) {
+		p.preparedValid = false
+		return
+	}
 	a := p.state.advice[r.key]
-	throttled := p.recordServiceResponse(op, op.err)
+	a.turn = r.turn
+	// Workers can report in a different order from dispatch. Only an admitted
+	// read can take the opening turn, even if a prior candidate was held.
+	if p.firstRead == nil || r.turn < p.firstRead.turn {
+		p.firstRead = r
+	}
 	if op.err != nil {
-		if !throttled {
+		if armThrottled(op.err) {
+			p.preparedValid = false
+		} else {
 			a.backoff = min(5*time.Minute, max(time.Minute, 2*a.backoff))
 			a.retry = op.at.Add(a.backoff)
 		}
@@ -187,15 +202,6 @@ func (p *queryPoll) finishRead(op *queryOperation) {
 			q.recheckEarly = true
 			p.preparedValid = false
 		}
-	}
-}
-
-func (p *queryPoll) markReadAdmission(r *adviceRequest) {
-	a := p.state.advice[r.key]
-	a.turn = p.state.ticket()
-	if !p.startedReads {
-		a.openingTurn = a.turn
-		p.startedReads = true
 	}
 }
 
@@ -235,16 +241,12 @@ func (p *queryPoll) markMetricsAdmission(questions []*metricQuestion) {
 
 // A throttle starts or extends a hold. A success clears a headerless backoff
 // streak. Other failures say nothing about the service's quota.
-func (p *queryPoll) recordServiceResponse(op *queryOperation, err error) bool {
+func (p *queryPoll) recordMetricsResponse(op *queryOperation, err error) bool {
 	receipt := throttleFromError(err, op.at)
 	if err != nil && receipt.status == 0 {
 		return false
 	}
-	if r := op.read; r != nil {
-		p.state.holds.recordARM(r.key, r.subscription, receipt, op.started)
-	} else {
-		p.state.holds.recordMetrics(op.request.batch, receipt, op.started)
-	}
+	p.state.holds.recordMetrics(op.request.batch, receipt, op.started)
 	if receipt.status == 0 {
 		return false
 	}
@@ -382,7 +384,7 @@ func (p *queryPoll) finishMetrics(op *queryOperation) {
 	if len(req.questions) > 0 || res.Err != nil || len(res.incompatible) > 0 {
 		p.preparedValid = false
 	}
-	throttled := p.recordServiceResponse(op, res.Err)
+	throttled := p.recordMetricsResponse(op, res.Err)
 	if m := req.merge; m != nil {
 		if res.Err != nil {
 			// Counted like any failed request. Its members usually succeed in
@@ -569,9 +571,16 @@ func (p *queryPoll) finish(op *queryOperation) {
 	}
 }
 
-func (c *Collector) collectQuerySamples(ctx context.Context, batches []queryBatch, now, deadline time.Time) ([]metricSample, error) {
+// A request can succeed without returning a sample.
+type batchQueryAcquisition struct {
+	samples   []metricSample
+	succeeded bool
+}
+
+func (c *Collector) collectQuerySamples(ctx context.Context, batches []queryBatch, now, deadline time.Time) (batchQueryAcquisition, error) {
+	c.management.reads.expire(now)
 	if len(batches) == 0 {
-		return nil, nil
+		return batchQueryAcquisition{}, nil
 	}
 	s := &c.recovery
 	s.poll++
@@ -666,9 +675,13 @@ func (c *Collector) collectQuerySamples(ctx context.Context, batches []queryBatc
 		}
 		timer.Stop()
 	}
-	s.pruneAdvice()
-	if p.failed > 0 && p.succeeded == 0 {
-		return nil, errors.New("all Azure Monitor batch queries failed")
+	if r := p.firstRead; r != nil {
+		s.advice[r.key].openingTurn = r.turn
 	}
-	return p.samples, nil
+	s.pruneAdvice()
+	result := batchQueryAcquisition{samples: p.samples, succeeded: p.succeeded > 0}
+	if p.failed > 0 && p.succeeded == 0 {
+		return result, errors.New("all Azure Monitor batch queries failed")
+	}
+	return result, nil
 }

@@ -12,22 +12,22 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/azure_monitor/azureprofiles"
 )
 
-func buildCollectorRuntimeFromConfig(profileNames []string, profileEntries map[string]ProfileEntryConfig, catalog azureprofiles.Catalog, workloadResourceTagKey string, maxMetrics int) (*collectorRuntime, error) {
+func buildCollectorRuntimeFromConfig(profileNames []string, profileEntries map[string]ProfileEntryConfig, catalog azureprofiles.Catalog, cfg Config) (*collectorRuntime, error) {
 	profiles, err := catalog.Resolve(profileNames)
 	if err != nil {
 		return nil, err
 	}
 
 	runtime := &collectorRuntime{
+		DiscoveryScope:         azureprofiles.DiscoveryScopeFor(profiles),
 		Profiles:               make([]*profileRuntime, 0, len(profiles)),
-		WorkloadResourceTagKey: stringsLowerTrim(workloadResourceTagKey),
+		WorkloadResourceTagKey: cfg.workloadResourceTagKey(),
 	}
 
 	seenProfileNames := make(map[string]struct{}, len(profiles))
-	seenChartIDs := make(map[string]struct{})
 
 	for _, src := range profiles {
-		p, err := buildProfileRuntime(src, profileEntries[src.Name], maxMetrics)
+		p, err := buildProfileRuntime(src, profileEntries[src.Name], cfg.Limits.MaxMetricsPerQuery)
 		if err != nil {
 			return nil, err
 		}
@@ -35,16 +35,6 @@ func buildCollectorRuntimeFromConfig(profileNames []string, profileEntries map[s
 			return nil, fmt.Errorf("profile name collision for profile %q", src.Name)
 		}
 		seenProfileNames[p.Name] = struct{}{}
-
-		if err := walkCharts(p.Template, func(chart charttpl.Chart) error {
-			if _, ok := seenChartIDs[chart.ID]; ok {
-				return fmt.Errorf("chart id collision: %s", chart.ID)
-			}
-			seenChartIDs[chart.ID] = struct{}{}
-			return nil
-		}); err != nil {
-			return nil, err
-		}
 
 		runtime.Profiles = append(runtime.Profiles, p)
 	}
@@ -79,6 +69,7 @@ func buildProfileRuntime(resolved azureprofiles.ResolvedProfile, entry ProfileEn
 		Name:            profileName,
 		DisplayName:     displayName,
 		ResourceType:    resourceType,
+		Reader:          resolved.Config.Reader,
 		MetricNamespace: metricNamespace,
 		namespaceKey:    strings.ToLower(metricNamespace),
 		Filters:         cloneResourceFilters(entry.Filters),
@@ -134,7 +125,7 @@ func buildProfileRuntime(resolved azureprofiles.ResolvedProfile, entry ProfileEn
 	}
 
 	out.Template = resolved.Config.Template.Clone()
-	out.Template.Metrics = profileMetricsList(out)
+	out.Template.Metrics = resolved.Config.VisibleMetrics(profileName)
 	return out, nil
 }
 
@@ -149,21 +140,20 @@ func buildChartTemplate(runtime *collectorRuntime) (string, error) {
 		spec.Groups = append(spec.Groups, p.Template)
 	}
 
-	return spec.MarshalTemplate()
-}
-
-func profileMetricsList(p *profileRuntime) []string {
-	list := make([]string, 0)
-	for _, chunk := range p.chunks {
-		for _, series := range chunk.metrics {
-			list = append(list, series.Instrument)
+	seenChartIDs := make(map[string]bool)
+	for _, group := range spec.Groups {
+		if err := walkCharts(group, func(chart charttpl.Chart) error {
+			if seenChartIDs[chart.ID] {
+				return fmt.Errorf("chart id collision: %s", chart.ID)
+			}
+			seenChartIDs[chart.ID] = true
+			return nil
+		}); err != nil {
+			return "", err
 		}
 	}
-	for _, state := range p.ResourceStates {
-		list = append(list, state.Name)
-	}
-	sort.Strings(list)
-	return list
+
+	return spec.MarshalTemplate()
 }
 
 func walkCharts(group charttpl.Group, fn func(charttpl.Chart) error) error {

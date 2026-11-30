@@ -29,7 +29,6 @@ type heldMetric struct {
 // admission decisions do not affect their lifetime.
 type serviceHolds struct {
 	metrics map[heldMetric]serviceHold
-	arm     map[definitionKey]serviceHold
 }
 
 type serviceHold struct {
@@ -38,30 +37,25 @@ type serviceHold struct {
 }
 
 func (h *serviceHolds) expire(now time.Time) {
-	expireServiceHolds(h.metrics, now)
-	expireServiceHolds(h.arm, now)
-}
-
-func expireServiceHolds[K comparable](holds map[K]serviceHold, now time.Time) {
-	for k, hold := range holds {
+	for k, hold := range h.metrics {
 		retainUntil := hold.until
 		if hold.backoff != 0 {
 			retainUntil = retainUntil.Add(serviceBackoffRetention)
 		}
 		if !now.Before(retainUntil) {
-			delete(holds, k)
+			delete(h.metrics, k)
 		}
 	}
 }
 
-func recordServiceHold[K comparable](holds *map[K]serviceHold, key K, until, receivedAt, admittedAt time.Time) {
+func (h *serviceHolds) record(key heldMetric, until, receivedAt, admittedAt time.Time) {
 	if !until.IsZero() && !receivedAt.Before(until) {
 		return
 	}
-	if *holds == nil {
-		*holds = make(map[K]serviceHold)
+	if h.metrics == nil {
+		h.metrics = make(map[heldMetric]serviceHold)
 	}
-	hold := (*holds)[key]
+	hold := h.metrics[key]
 	if until.IsZero() {
 		// A request already in flight when a hold began cannot advance its backoff.
 		if admittedAt.Before(hold.until) {
@@ -73,15 +67,15 @@ func recordServiceHold[K comparable](holds *map[K]serviceHold, key K, until, rec
 	if until.After(hold.until) {
 		hold.until = until
 	}
-	(*holds)[key] = hold
+	h.metrics[key] = hold
 }
 
-func clearServiceBackoff[K comparable](holds map[K]serviceHold, key K, admittedAt time.Time) {
-	if hold := holds[key]; hold.backoff != 0 && !admittedAt.Before(hold.until) {
+func (h *serviceHolds) clearBackoff(key heldMetric, admittedAt time.Time) {
+	if hold := h.metrics[key]; hold.backoff != 0 && !admittedAt.Before(hold.until) {
 		// Keep the expired deadline until the next poll so responses from older
 		// in-flight attempts cannot recreate the streak after this success.
 		hold.backoff = 0
-		holds[key] = hold
+		h.metrics[key] = hold
 	}
 }
 
@@ -140,42 +134,11 @@ func (h *serviceHolds) recordMetrics(batch queryBatch, receipt throttleReceipt, 
 		for remaining := batch.mask; remaining != 0; remaining &= remaining - 1 {
 			key.name = stringsLowerTrim(batch.chunk.metrics[bits.TrailingZeros32(remaining)].AzureName)
 			if receipt.status != 0 {
-				recordServiceHold(&h.metrics, key, until, receipt.at, admittedAt)
+				h.record(key, until, receipt.at, admittedAt)
 			} else {
-				clearServiceBackoff(h.metrics, key, admittedAt)
+				h.clearBackoff(key, admittedAt)
 			}
 		}
-	}
-}
-
-func (h *serviceHolds) armHeld(wire definitionKey, subscription string, now time.Time) bool {
-	return now.Before(h.arm[wire.canonical()].until) ||
-		now.Before(h.arm[definitionKey{resourceID: stringsLowerTrim(subscription)}].until) ||
-		now.Before(h.arm[definitionKey{}].until)
-}
-
-func (h *serviceHolds) recordARM(wire definitionKey, subscription string, receipt throttleReceipt, admittedAt time.Time) {
-	resource := wire.canonical()
-	sub := definitionKey{resourceID: stringsLowerTrim(subscription)}
-	tenant := definitionKey{}
-	if receipt.status == 0 {
-		clearServiceBackoff(h.arm, resource, admittedAt)
-		clearServiceBackoff(h.arm, sub, admittedAt)
-		clearServiceBackoff(h.arm, tenant, admittedAt)
-		return
-	}
-
-	until := retryAfterTime(receipt.headers, receipt.at)
-	recordServiceHold(&h.arm, resource, until, receipt.at, admittedAt)
-	// These reads share the Microsoft.Insights metricDefinitions operation.
-	// ARM's resource-type quota headers can therefore apply to its other reads.
-	if receipt.headers.Get("x-ms-ratelimit-remaining-subscription-reads") == "0" ||
-		receipt.headers.Get("x-ms-ratelimit-remaining-subscription-resource-requests") == "0" {
-		recordServiceHold(&h.arm, sub, until, receipt.at, admittedAt)
-	}
-	if receipt.headers.Get("x-ms-ratelimit-remaining-tenant-reads") == "0" ||
-		receipt.headers.Get("x-ms-ratelimit-remaining-tenant-resource-requests") == "0" {
-		recordServiceHold(&h.arm, tenant, until, receipt.at, admittedAt)
 	}
 }
 
@@ -204,6 +167,7 @@ func throttleFromError(err error, at time.Time) throttleReceipt {
 }
 
 func retryAfterTime(headers http.Header, at time.Time) time.Time {
+	var latest time.Time
 	for _, name := range []string{"retry-after-ms", "x-ms-retry-after-ms", "Retry-After"} {
 		value := strings.TrimSpace(headers.Get(name))
 		if value == "" {
@@ -212,13 +176,19 @@ func retryAfterTime(headers http.Header, at time.Time) time.Time {
 		unit := time.Millisecond
 		if name == "Retry-After" {
 			if date, err := http.ParseTime(value); err == nil {
-				return date
+				if date.After(latest) {
+					latest = date
+				}
+				continue
 			}
 			unit = time.Second
 		}
 		if n, err := strconv.ParseInt(value, 10, 64); err == nil && n >= 0 {
-			return at.Add(time.Duration(min(n, int64((1<<63-1)/unit))) * unit)
+			until := at.Add(time.Duration(min(n, int64((1<<63-1)/unit))) * unit)
+			if until.After(latest) {
+				latest = until
+			}
 		}
 	}
-	return time.Time{}
+	return latest
 }
