@@ -103,7 +103,7 @@ func NewJob(cfg JobConfig) *Job {
 	j.Logger = log
 	if j.module != nil {
 		moduleLog := log
-		if sanitize := lifecycleLogMessageSanitizer(cfg.LifecycleErrorSanitizer); sanitize != nil {
+		if sanitize := LifecycleLogMessageSanitizer(cfg.LifecycleErrorSanitizer); sanitize != nil {
 			moduleLog = moduleLog.WithMessageSanitizer(sanitize)
 		}
 		j.module.GetBase().Logger = moduleLog
@@ -164,7 +164,6 @@ type Job struct {
 	vnodeLookup           VnodeLookup
 
 	retries atomic.Int64
-	prevRun time.Time
 
 	stopCtrl stopController
 
@@ -500,14 +499,14 @@ func (j *Job) postCheck() error {
 func (j *Job) runOnce() {
 	defer j.ResetAllOnce()
 	curTime := time.Now()
-	sinceLastRun := calcSinceLastRun(curTime, j.prevRun)
+	sample := netdataapi.NewSampleTime(curTime)
 	j.refreshVnodeSnapshot()
 	metrics := j.collect()
 	if j.panicked.Load() {
 		return
 	}
 	j.refreshGeneratedVnode()
-	tx, err := j.prepareEmission(curTime)
+	tx, err := j.prepareEmission(curTime, sample)
 	if err != nil {
 		j.retries.Add(1)
 		j.Warningf("prepare vnode host info failed: %v", err)
@@ -518,7 +517,7 @@ func (j *Job) runOnce() {
 		_ = tx.Abort()
 		j.buf.Reset()
 	}()
-	if tx.processMetrics(metrics, sinceLastRun) {
+	if tx.processMetrics(metrics) {
 		j.retries.Store(0)
 	} else {
 		j.retries.Add(1)
@@ -585,13 +584,6 @@ func getChartID(chart *collectorapi.Chart) string {
 		}
 	}
 	return chart.ID
-}
-
-func calcSinceLastRun(curTime, prevRun time.Time) int {
-	if prevRun.IsZero() {
-		return 0
-	}
-	return int((curTime.UnixNano() - prevRun.UnixNano()) / 1000)
 }
 
 func durationTo(duration time.Duration, to time.Duration) int {

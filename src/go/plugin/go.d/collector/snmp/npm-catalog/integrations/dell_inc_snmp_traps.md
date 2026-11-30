@@ -158,8 +158,7 @@ Netdata decodes **2452 trap definitions** from Dell Inc across **36 MIBs** into 
 
 ### Coverage by MIB
 
-<details>
-<summary>36 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>36 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

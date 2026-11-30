@@ -651,6 +651,25 @@ Monitor service latency, request rates, and availability across reliable product
             "Monitor service latency, request rates, and availability across reliable production systems.",
         )
 
+    def test_overview_markdoc_tag_lines_are_not_prose(self):
+        # A short first sentence makes the summarizer read on, into whatever the paragraph holds next.
+        short = "Monitor service latency."
+        long = "Monitor service latency, request rates, and availability across reliable production systems."
+        cases = {
+            "folding right after the first paragraph": (
+                short,
+                f"## Overview\n\n{short}\n{{% details summary=\"More\" %}}\nCollapsed detail.\n\n{{% /details %}}\n",
+            ),
+            "folding before the first paragraph": (
+                long,
+                f"## Overview\n\n{{% details open=true summary=\"More\" %}}\n{long}\n\n{{% /details %}}\n",
+            ),
+        }
+        for label, (expected, overview) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(extract_description_from_overview(f"# Example\n\n{overview}", for_meta=True), expected)
+                self.assertEqual(extract_description_from_overview(overview), expected)
+
     def test_overview_rejects_an_unterminated_fence_without_prose(self):
         overview = """# Example
 

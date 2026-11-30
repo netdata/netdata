@@ -158,8 +158,7 @@ Netdata decodes **733 trap definitions** from Lancom Systems across **38 MIBs** 
 
 ### Coverage by MIB
 
-<details>
-<summary>38 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>38 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

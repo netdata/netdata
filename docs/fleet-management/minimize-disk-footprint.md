@@ -265,6 +265,7 @@ Save the package manifest and checksum with the image release. Use the [image-co
 | `slabinfo` | Per-cache Linux kernel slab allocator statistics from `/proc/slabinfo` | You need detailed kernel-memory troubleshooting. Enable it explicitly and retain its privileged permissions |
 | `nfacct` | Netfilter connection-tracking statistics and packet/byte totals for configured accounting objects | The device uses the relevant kernel facilities and accounting rules |
 | `ipmi` | `ipmi.plugin` and `freeipmi.plugin`, with Go IPMI configuration, for hardware sensors and event-log metrics | The hardware exposes an IPMI management interface and the input package includes this plugin |
+| `wmi` | `wmi.plugin` and its configuration, for agentless monitoring of remote Windows hosts over WMI | The device polls Windows hosts. Configure their jobs in `wmi/windows.conf` |
 | `xen` | `xenstat.plugin`, for Xen host and domain resource statistics | The device is a Xen hypervisor host (dom0); this is not a guest-VM collector |
 | `cups` | CUPS printer and print-job metrics | The device operates a CUPS print service and the input package includes this plugin |
 | `ebpf` | The packaged C and Go eBPF plugins for kernel instrumentation | You need their kernel/network/process monitoring and have a supported package, kernel and required privileges |
@@ -272,7 +273,7 @@ Save the package manifest and checksum with the image release. Use the [image-co
 | `ioping` | The bundled `ioping` executable and its collector/configuration | You need active storage-latency probes against configured devices, files or directories |
 | `log2journal` | The `log2journal` utility and stock conversion configurations | Your log pipeline converts application output into structured journal records |
 
-Use `python3 ./prepare-fleet.py --list-capabilities` to see selection names and their paths. `--keep all` keeps all available bundles; `--keep none` keeps the Agent and shared helpers. Select capabilities available in your input package: the ARMv6 input used here lacks `journal`, `otel` and `netflow`; the ARMv7 input contains all three, which this example's `--keep apps,debugfs` selection removes. Neither input package includes `ipmi`, `xen`, `cups`, `ebpf` or `systemd-units`.
+Use `python3 ./prepare-fleet.py --list-capabilities` to see selection names and their paths. `--keep all` keeps all available bundles; `--keep none` keeps the Agent and shared helpers. Select capabilities available in your input package: the ARMv6 input used here lacks `journal`, `otel` and `netflow`; the ARMv7 input contains all three, which this example's `--keep apps,debugfs` selection removes. Neither input package includes `ipmi`, `wmi`, `xen`, `cups`, `ebpf` or `systemd-units`.
 
 Keep `go` when your devices need its collectors, then enable the jobs you use. Bundle selection controls disk space; collector configuration controls runtime work. Custom configuration in `etc/netdata` is retained. With customized source trees, use `--verbose` to inspect files inside bundles selected for removal.
 
@@ -312,6 +313,7 @@ These include the bundle's executables, configuration, profiles and data. The `n
 | `slabinfo` | 2.51 | 0.36 | 2.40 | 0.26 |
 | `nfacct` | 2.54 | 0.38 | 2.41 | 0.27 |
 | `ipmi` | Absent | Absent | Absent | Absent |
+| `wmi` | Absent | Absent | Absent | Absent |
 | `xen` | Absent | Absent | Absent | Absent |
 | `cups` | Absent | Absent | Absent | Absent |
 | `ebpf` | Absent | Absent | Absent | Absent |

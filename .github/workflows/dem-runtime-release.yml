@@ -76,7 +76,7 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
           CHANNEL: ${{ inputs.channel }}
         run: python3 packaging/release_info.py --channel "$CHANNEL" --source "$SOURCE_SHA"
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/go/go.mod
           cache-dependency-path: src/go/go.sum
@@ -98,6 +98,16 @@ jobs:
         run: |
           go test -count=1 -run 'Pair|Recovery|RuntimeFetchPrepareActivateAndRollback' \
             ./plugin/dem/synthetic/browserruntime ./cmd/demplugin
+      - name: Read the patchelf source pin
+        id: patchelf
+        run: |
+          jq -r '.sources.patchelf | "name=\(.name)", "sha256=\(.sha256)"' \
+            packaging/dem-runtime/inputs.json >> "$GITHUB_OUTPUT"
+      - name: Cache the pinned patchelf source archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sources/patchelf/${{ steps.patchelf.outputs.name }}
+          key: dem-patchelf-source-${{ steps.patchelf.outputs.sha256 }}
       - name: Build portable runtime and matching sources
         env:
           DEM_ARCH: ${{ matrix.arch }}
@@ -233,7 +243,7 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
           CHANNEL: ${{ inputs.channel }}
         run: python3 packaging/release_info.py --channel "$CHANNEL" --source "$SOURCE_SHA"
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/go/go.mod
           cache-dependency-path: src/go/go.sum

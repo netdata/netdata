@@ -59,15 +59,9 @@ static void set_nofile_limit(struct rlimit *rl) {
 }
 
 static void start_static_thread(struct netdata_static_thread *st) {
-    if(!st->enabled) {
-        netdata_log_debug(D_SYSTEM, "Not starting thread %s.", st->name);
-        return;
-    }
-
-    if(st->thread)
+    if(!st->enabled || st->thread)
         return;
 
-    netdata_log_debug(D_SYSTEM, "Starting thread %s.", st->name);
     st->thread = nd_thread_create(st->name, NETDATA_THREAD_OPTION_DEFAULT, st->start_routine, st);
 }
 
@@ -153,12 +147,12 @@ int help(int exitcode) {
 
     fprintf(stream, "\n Advanced options:\n\n"
             "  -W stacksize=N           Set the stacksize (in bytes).\n\n"
-            "  -W debug_flags=N         Set runtime tracing to debug.log.\n\n"
             "  -W unittest              Run internal unittests and exit.\n\n"
             "  -W sqlite-meta-recover   Run recovery on the metadata database and exit.\n\n"
             "  -W sqlite-compact        Reclaim metadata database unused space and exit.\n\n"
             "  -W sqlite-analyze        Run update statistics and exit.\n\n"
             "  -W sqlite-alert-cleanup  Perform maintenance on the alerts table.\n\n"
+#ifdef ENABLE_UNITTESTS
             "  -W sqlite-lease-test     Test that a slow SQLite connection does not block unrelated\n"
             "                           SQLite users and that teardown waits for running SQLite\n"
             "                           operations, and exit.\n\n"
@@ -172,6 +166,7 @@ int help(int exitcode) {
             "                           of F MiB, G libuv workers (default 16) and exit.\n\n"
 #endif
             "  -W prd-array-stress      Run PRD_ARRAY refcount stress test and exit.\n\n"
+#endif // ENABLE_UNITTESTS
             "  -W set section option value\n"
             "                           set netdata.conf option from the command line.\n\n"
             "  -W buildinfo             Print the version, the configure options,\n"
@@ -248,6 +243,7 @@ int mrg_unittest(void);
 int pagecache_flush_drop_unittest(void);
 int pluginsd_parser_unittest(void);
 int pluginsd_vnodes_unittest(void);
+int pluginsd_sample_times_unittest(void);
 int websocket_compression_unittest(void);
 int web_client_registry_cookie_unittest(void);
 int web_client_header_parsing_unittest(void);
@@ -283,6 +279,7 @@ int stream_path_json_unittest(void);
 #ifdef OS_WINDOWS
 int perflib_storage_unittest(void);
 int perflib_processor_unittest(void);
+int perflib_msmq_unittest(void);
 #endif
 int query_plan_unittest(void);
 int api_v1_allmetrics_json_unittest(void);
@@ -300,6 +297,7 @@ bool netdata_random_session_id_generate(void);
 int windows_perflib_dump(const char *key, const char *filename);
 #endif
 
+#ifdef ENABLE_UNITTESTS
 int unittest_prepare_rrd(const char **user) {
     netdata_conf_section_global_run_as_user(user);
     netdata_conf_section_global();
@@ -357,6 +355,7 @@ static int health_config_unittest_with_dyncfg(void) {
     dyncfg_shutdown();
     return rc;
 }
+#endif // ENABLE_UNITTESTS
 
 static void fatal_status_file_save(void) {
     daemon_status_file_update_status(DAEMON_STATUS_NONE);
@@ -428,7 +427,6 @@ int netdata_main(int argc, char **argv) {
                         return 1;
                     }
                     else {
-                        netdata_log_debug(D_OPTIONS, "Configuration loaded from %s.", optarg);
                         cloud_conf_load(1);
                         config_loaded = 1;
                     }
@@ -466,8 +464,7 @@ int netdata_main(int argc, char **argv) {
                 case 'W':
                     {
                         char* stacksize_string = "stacksize=";
-                        char* debug_flags_string = "debug_flags=";
-#ifdef ENABLE_DBENGINE
+#if defined(ENABLE_DBENGINE) && defined(ENABLE_UNITTESTS)
                         char* createdataset_string = "createdataset=";
                         char* stresstest_string = "stresstest=";
 
@@ -496,6 +493,7 @@ int netdata_main(int argc, char **argv) {
                             return 0;
                         }
 
+#ifdef ENABLE_UNITTESTS
                         if(strcmp(optarg, "jsonctest") == 0) {
                             unittest_running = true;
                             if (json_c_parser_unittest()) return 1;
@@ -585,6 +583,7 @@ int netdata_main(int argc, char **argv) {
                             if (unit_test_windows_container()) return 1;
                             if (perflib_storage_unittest()) return 1;
                             if (perflib_processor_unittest()) return 1;
+                            if (perflib_msmq_unittest()) return 1;
 #endif
 
                             // No call to load the config file on this code-path
@@ -616,6 +615,7 @@ int netdata_main(int argc, char **argv) {
                             if (nrpc_registry_unittest()) return 1;
                             if (pluginsd_functions_unittest()) return 1;
                             if (pluginsd_vnodes_unittest()) return 1;
+                            if (pluginsd_sample_times_unittest()) return 1;
                             if (pluginsd_ipmi_unittest()) return 1;
                             if (nrpc_catalog_unittest()) return 1;
                             if (mcp_execute_function_access_unittest()) return 1;
@@ -644,6 +644,8 @@ int netdata_main(int argc, char **argv) {
                             if (test_cmd_pool_fifo()) return 1;
 #ifdef OS_WINDOWS
                             if (perflibnamestest_main()) return 1;
+                            if (cached_sid_username_unittest()) return 1;
+                            if (netdata_registry_unittest()) return 1;
 #endif
                             // MUST stay last: it runs the real sqlite_close_databases() and
                             // sqlite_library_shutdown(), after which no SQLite work is admitted
@@ -805,6 +807,8 @@ int netdata_main(int argc, char **argv) {
                         }
                         else if(strcmp(optarg, "pluginsd-vnodes") == 0)
                             return unittest_run_with_rrd(pluginsd_vnodes_unittest);
+                        else if(strcmp(optarg, "pluginsd-sample-times") == 0)
+                            return unittest_run_with_rrd(pluginsd_sample_times_unittest);
                         else if(strcmp(optarg, "pluginsd-ipmi") == 0) {
                             unittest_running = true;
                             return pluginsd_ipmi_unittest();
@@ -826,27 +830,17 @@ int netdata_main(int argc, char **argv) {
                         }
 #endif
 #ifdef OS_WINDOWS
-                        else if(strcmp(optarg, "perflibdump") == 0) {
-                            // -W perflibdump [key] [-perflibfile FILENAME]
-                            // without -perflibfile the dump goes to stdout
-                            const char *key = NULL;
-                            const char *filename = NULL;
-                            for(int a = optind; a < argc; a++) {
-                                if(strcmp(argv[a], "-perflibfile") == 0) {
-                                    if(a + 1 >= argc) {
-                                        fprintf(stderr, "Option -perflibfile requires a filename argument.\n");
-                                        return 1;
-                                    }
-                                    filename = argv[++a];
-                                }
-                                else
-                                    key = argv[a];
-                            }
-                            return windows_perflib_dump(key, filename);
-                        }
                         else if(strcmp(optarg, "perflibnamestest") == 0) {
                             unittest_running = true;
                             return perflibnamestest_main();
+                        }
+                        else if(strcmp(optarg, "sidcachetest") == 0) {
+                            unittest_running = true;
+                            return cached_sid_username_unittest();
+                        }
+                        else if(strcmp(optarg, "registrytest") == 0) {
+                            unittest_running = true;
+                            return netdata_registry_unittest();
                         }
 #endif
                         else if(strcmp(optarg, "utf8sanitizertest") == 0) {
@@ -1002,7 +996,15 @@ int netdata_main(int argc, char **argv) {
 #endif
                         else if(strcmp(optarg, "mcpbatchtest") == 0)
                             return mcp_jsonrpc_batch_unittest();
-                        else if(strcmp(optarg, "simple-pattern") == 0) {
+                        else
+#else
+                        if(strcmp(optarg, "unittest") == 0) {
+                            fprintf(stderr, "The unit tests are not available, this agent was built with ENABLE_UNITTESTS turned off.\n");
+                            return 1;
+                        }
+                        else
+#endif // ENABLE_UNITTESTS
+                        if(strcmp(optarg, "simple-pattern") == 0) {
                             if(optind + 2 > argc) {
                                 fprintf(stderr, "%s", "\nUSAGE: -W simple-pattern 'pattern' 'string'\n\n"
                                         " Checks if 'pattern' matches the given 'string'.\n"
@@ -1049,14 +1051,29 @@ int netdata_main(int argc, char **argv) {
                                 return 1;
                             }
                         }
+#ifdef OS_WINDOWS
+                        else if(strcmp(optarg, "perflibdump") == 0) {
+                            // -W perflibdump [key] [-perflibfile FILENAME]
+                            // without -perflibfile the dump goes to stdout
+                            const char *key = NULL;
+                            const char *filename = NULL;
+                            for(int a = optind; a < argc; a++) {
+                                if(strcmp(argv[a], "-perflibfile") == 0) {
+                                    if(a + 1 >= argc) {
+                                        fprintf(stderr, "Option -perflibfile requires a filename argument.\n");
+                                        return 1;
+                                    }
+                                    filename = argv[++a];
+                                }
+                                else
+                                    key = argv[a];
+                            }
+                            return windows_perflib_dump(key, filename);
+                        }
+#endif
                         else if(strncmp(optarg, stacksize_string, strlen(stacksize_string)) == 0) {
                             optarg += strlen(stacksize_string);
                             inicfg_set(&netdata_config, CONFIG_SECTION_GLOBAL, "pthread stack size", optarg);
-                        }
-                        else if(strncmp(optarg, debug_flags_string, strlen(debug_flags_string)) == 0) {
-                            optarg += strlen(debug_flags_string);
-                            inicfg_set(&netdata_config, CONFIG_SECTION_LOGS, "debug flags",  optarg);
-                            debug_flags = strtoull(optarg, NULL, 0);
                         }
                         else if(strcmp(optarg, "set") == 0) {
                             if(optind + 3 > argc) {
@@ -1186,8 +1203,13 @@ int netdata_main(int argc, char **argv) {
                             return 0;
                         }
                         else if(strcmp(optarg, "cmakecache") == 0) {
+#ifdef RECORD_BUILD_ENVIRONMENT
                             print_build_info_cmake_cache();
                             return 0;
+#else
+                            fprintf(stderr, "The CMake cache is not available, this agent was built with RECORD_BUILD_ENVIRONMENT turned off.\n");
+                            return 1;
+#endif
                         }
                         else if(strcmp(optarg, "keepopenfds") == 0) {
                             // Internal dev option to skip closing inherited
@@ -1420,17 +1442,6 @@ int netdata_main(int argc, char **argv) {
     // ----------------------------------------------------------------------------------------------------------------
     delta_startup_time("resource limits");
 
-#ifdef NETDATA_INTERNAL_CHECKS
-    if(debug_flags != 0) {
-        struct rlimit rl = { RLIM_INFINITY, RLIM_INFINITY };
-        if(setrlimit(RLIMIT_CORE, &rl) != 0)
-            netdata_log_error("Cannot request unlimited core dumps for debugging... Proceeding anyway...");
-#ifdef HAVE_SYS_PRCTL_H
-        prctl(PR_SET_DUMPABLE, 1, 0, 0, 0);
-#endif
-    }
-#endif /* NETDATA_INTERNAL_CHECKS */
-
 #ifndef OS_WINDOWS
     set_nofile_limit(&rlimit_nofile);
 #endif
@@ -1625,7 +1636,6 @@ int netdata_main(int argc, char **argv) {
             if (!strncmp(static_threads[i].name, "ANALYTICS", 9)) {
                 struct netdata_static_thread *st = &static_threads[i];
                 st->enabled = 1;
-                netdata_log_debug(D_SYSTEM, "Starting thread %s.", st->name);
                 st->thread = nd_thread_create(st->name, NETDATA_THREAD_OPTION_DEFAULT, st->start_routine, st);
             }
         }

@@ -9,7 +9,6 @@
 #include "../stacktrace/stacktrace.h"
 
 const char *program_name = "";
-uint64_t debug_flags = 0;
 int aclklog_enabled = 0;
 
 // --------------------------------------------------------------------------------------------------------------------
@@ -418,7 +417,7 @@ void netdata_logger(ND_LOG_SOURCES source, ND_LOG_FIELD_PRIORITY priority, const
     bool limit;
     source = nd_log_resolve_source_with_flood_protection(source, &limit);
 
-    if (source != NDLS_DEBUG && priority > nd_log.sources[source].min_priority)
+    if (priority > nd_log.sources[source].min_priority)
         return;
 
     va_list args;
@@ -441,7 +440,7 @@ void netdata_logger_with_limit(ERROR_LIMIT *erl, ND_LOG_SOURCES source, ND_LOG_F
     bool limit;
     source = nd_log_resolve_source_with_flood_protection(source, &limit);
 
-    if (source != NDLS_DEBUG && priority > nd_log.sources[source].min_priority)
+    if (priority > nd_log.sources[source].min_priority)
         return;
 
     if(erl->sleep_ut)

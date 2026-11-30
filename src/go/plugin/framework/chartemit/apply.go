@@ -49,6 +49,9 @@ type dimensionEmission struct {
 type definitionVisitor interface {
 	visitChart(chartID string, meta chartengine.ChartMeta, labels map[string]string, emitLabels, obsolete bool)
 	visitDimension(chartID string, dim dimensionEmission)
+	// visitVariablePresets follows a created chart's dimensions; it defines the
+	// chart variables as unknown (nan) while CHART still scopes the commands.
+	visitVariablePresets(chartID string, names []string)
 }
 
 type emissionDefinitionVisitor struct {
@@ -74,6 +77,12 @@ func (v emissionDefinitionVisitor) visitDimension(_ string, dim dimensionEmissio
 	emitDimension(v.api, dim)
 }
 
+func (v emissionDefinitionVisitor) visitVariablePresets(_ string, names []string) {
+	for _, name := range names {
+		v.api.VARIABLE(name, math.NaN())
+	}
+}
+
 // ApplyPlan emits chartengine actions to the Netdata wire API.
 func ApplyPlan(api *netdataapi.API, plan Plan, env EmitEnv) error {
 	if api == nil {
@@ -88,6 +97,9 @@ func ApplyPlan(api *netdataapi.API, plan Plan, env EmitEnv) error {
 	normalized := normalizeActions(plan.Actions)
 	if err := validateTypeIDBudget(env.TypeID, normalized); err != nil {
 		return err
+	}
+	if len(normalized.updateCharts) > 0 && env.CollectedAt.IsZero() {
+		return fmt.Errorf("chartemit: emit env collection time is required for chart updates")
 	}
 	if !hasEmissions(normalized) {
 		return nil
@@ -190,6 +202,10 @@ func normalizeActions(actions []EngineAction) normalizedActions {
 		case UpdateChartLabelsAction:
 			out.updateLabels = append(out.updateLabels, v)
 		case UpdateChartAction:
+			if out.updateCharts == nil {
+				// Steady plans are mostly value updates; one block avoids append growth.
+				out.updateCharts = make([]UpdateChartAction, 0, len(actions))
+			}
 			out.updateCharts = append(out.updateCharts, v)
 		case RemoveDimensionAction:
 			out.removeDimensions = append(out.removeDimensions, v)
@@ -219,6 +235,9 @@ func visitCreatePhase[V definitionVisitor](visitor V, actions normalizedActions)
 				Multiplier: dim.Multiplier,
 				Divisor:    dim.Divisor,
 			})
+		}
+		if len(createChart.Variables) > 0 {
+			visitor.visitVariablePresets(chartID, createChart.Variables)
 		}
 		// Mark dimensions as emitted alongside explicit chart-create path.
 		delete(actions.createDimsByID, chartID)
@@ -264,7 +283,7 @@ func visitLabelUpdatePhase[V definitionVisitor](visitor V, updates []UpdateChart
 
 func emitUpdatePhase(api *netdataapi.API, env EmitEnv, updates []UpdateChartAction) {
 	for _, update := range updates {
-		api.BEGIN(sanitizeWireID(env.TypeID), sanitizeWireID(update.ChartID), env.MSSinceLast)
+		api.BEGIN(sanitizeWireID(env.TypeID), sanitizeWireID(update.ChartID))
 		for _, dim := range update.Values {
 			if dim.IsEmpty {
 				api.SETEMPTY(sanitizeWireID(dim.Name))
@@ -282,7 +301,11 @@ func emitUpdatePhase(api *netdataapi.API, env EmitEnv, updates []UpdateChartActi
 			}
 			api.SET(sanitizeWireID(dim.Name), dim.Int64)
 		}
-		api.END()
+		// Variable names are validated by the chart template; a non-finite value is sent as nan.
+		for _, variable := range update.Variables {
+			api.VARIABLE(variable.Name, variable.Value)
+		}
+		api.ENDTimed(env.CollectedAt)
 	}
 }
 

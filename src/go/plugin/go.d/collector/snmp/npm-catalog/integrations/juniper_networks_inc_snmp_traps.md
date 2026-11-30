@@ -158,8 +158,7 @@ Netdata decodes **229 trap definitions** from Juniper Networks Inc across **46 M
 
 ### Coverage by MIB
 
-<details>
-<summary>46 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>46 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

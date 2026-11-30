@@ -334,6 +334,99 @@ modules:
                 - name: dpc
   - meta:
       plugin_name: windows.plugin
+      module_name: GetSystemRAM
+      monitored_instance:
+        name: System Memory (Win)
+        link: "https://learn.microsoft.com/en-us/windows/win32/Memory/memory-management"
+        categories:
+          - data-collection.operating-systems
+        icon_filename: "windows.svg"
+      related_resources:
+        integrations:
+          list: []
+      info_provided_to_referring_integrations:
+        description: ""
+      keywords:
+        - windows
+        - memory
+        - ram
+        - commit charge
+        - commit limit
+    overview:
+      data_collection:
+        metrics_description: |
+          This collector monitors physical memory (RAM) and the commit charge on Windows systems.
+        method_description: |
+          It reads the memory status Windows reports through the `GlobalMemoryStatusEx` function.
+      supported_platforms:
+        include: ["windows"]
+        exclude: []
+      multi_instance: false
+      additional_permissions:
+        description: ""
+      default_behavior:
+        auto_detection:
+          description: |
+            The collector automatically detects all of the metrics, no further configuration is required.
+        limits:
+          description: ""
+        performance_impact:
+          description: ""
+    setup:
+      prerequisites:
+        list: []
+      configuration:
+        file:
+          name: "netdata.conf"
+          section_name: "[plugin:windows:GetSystemRAM]"
+          description: "The Netdata main configuration file."
+        options:
+          description: ""
+          folding:
+            title: "Config option"
+            enabled: false
+          list:
+            - name: update every
+              description: Data collection frequency.
+              default_value: 1
+              required: false
+        examples:
+          folding:
+            enabled: false
+            title: ""
+          list: []
+    troubleshooting:
+      problems:
+        list: []
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: |
+        - `system.ram`: `free` is the available memory (free and zeroed pages plus the standby cache), and `used` is the rest of the physical memory.
+        - `mem.swap`: the chart total is the commit limit (RAM plus the paging files). `used` is the commit charge, and `free` the commit still available.
+      availability: []
+      scopes:
+        - name: System
+          description: "These metrics refer to the entire system."
+          labels: []
+          metrics:
+            - name: system.ram
+              description: System RAM
+              unit: "MiB"
+              chart_type: stacked
+              dimensions:
+                - name: free
+                - name: used
+            - name: mem.swap
+              description: System Swap
+              unit: "MiB"
+              chart_type: stacked
+              dimensions:
+                - name: free
+                - name: used
+  - meta:
+      plugin_name: windows.plugin
       module_name: PerflibMemory
       monitored_instance:
         name: Memory Statistics (Win)
@@ -406,6 +499,12 @@ modules:
           description: "These metrics refer to the entire system."
           labels: []
           metrics:
+            - name: mem.available
+              description: Available RAM for applications
+              unit: "MiB"
+              chart_type: area
+              dimensions:
+                - name: avail
             - name: mem.swap_iops
               description: Swap Operations
               unit: "operations/s"
@@ -1001,7 +1100,7 @@ modules:
             - name: ipv4.packets
               description: IPv4 Packets
               unit: "packets/s"
-              chart_type: line
+              chart_type: area
               dimensions:
                 - name: received
                 - name: sent
@@ -1035,10 +1134,10 @@ modules:
               dimensions:
                 - name: InDiscards
                 - name: OutDiscards
-                - name: OutNoRoutes
-                - name: InAddrErrors
                 - name: InHdrErrors
+                - name: InAddrErrors
                 - name: InUnknownProtos
+                - name: OutNoRoutes
             - name: ipv4.icmpmsg
               description: IPv4 ICMP Packets
               unit: "packets/s"
@@ -1052,10 +1151,6 @@ modules:
                 - name: OutRedirects
                 - name: InEchos
                 - name: OutEchos
-                - name: InRouterAdvert
-                - name: OutRouterAdvert
-                - name: InRouterSelect
-                - name: OutRouterSelect
                 - name: InTimeExcds
                 - name: OutTimeExcds
                 - name: InParmProbs
@@ -1101,10 +1196,10 @@ modules:
               dimensions:
                 - name: InDiscards
                 - name: OutDiscards
-                - name: OutNoRoutes
-                - name: InAddrErrors
                 - name: InHdrErrors
+                - name: InAddrErrors
                 - name: InUnknownProtos
+                - name: OutNoRoutes
             - name: ipv6.icmpmsg
               description: IPv6 ICMP Packets
               unit: "packets/s"
@@ -1118,10 +1213,6 @@ modules:
                 - name: OutRedirects
                 - name: InEchos
                 - name: OutEchos
-                - name: InRouterAdvert
-                - name: OutRouterAdvert
-                - name: InRouterSelect
-                - name: OutRouterSelect
                 - name: InTimeExcds
                 - name: OutTimeExcds
                 - name: InParmProbs
@@ -5541,11 +5632,14 @@ modules:
             The collector detects queues automatically when Perflib reports them; newly created or idle queues may not
             appear until they become active, such as after a message is sent. It charts up to 100 matching queues
             individually by default and aggregates unmatched or over-limit queues into an `Other (aggregated)` series.
-            Configure the selector and cap in `[plugin:windows:PerflibMSMQ]`.
+            Queues matching `queues to ignore` are dropped before that. Configure the ignore list, selector and cap in
+            `[plugin:windows:PerflibMSMQ]`; the collector reads them when it starts, so restart the Agent after a
+            change.
         limits:
           description: |
             By default, at most 100 queues are charted individually. Remaining queues are aggregated; setting the
-            individual queue limit to 0 aggregates all queues.
+            individual queue limit to 0 aggregates all non-ignored queues. Ignored queues are neither charted nor
+            aggregated.
         performance_impact:
           description: ""
     setup:
@@ -5570,6 +5664,14 @@ modules:
               description: Data collection frequency.
               default_value: 1
               required: false
+            - name: queues to ignore
+              description: |
+                Queues to drop completely: they get no charts and are not added to the `Other (aggregated)` series. Uses
+                the same pattern syntax as `queues to chart individually` and is applied first, to raw Perflib instance
+                names. The first matching pattern wins, so `!*keep,*sync-*` ignores every queue containing `sync-`
+                except those ending in `keep`. Empty by default; a negative-only list ignores nothing.
+              default_value: ""
+              required: false
             - name: queues to chart individually
               description: |
                 Case-insensitive simple patterns separated by commas or pipes. Windows queue paths can be pasted
@@ -5577,14 +5679,14 @@ modules:
                 raw Perflib instance names; the `queue` chart label is sanitized for display. Matching queues are
                 chosen in case-insensitive alphabetical order before applying the individual chart limit. An empty
                 selector or a negative-only selector, such as `!*temp*`, selects no queues for individual charts, so
-                all queues are aggregated. Add a positive pattern, for example `!*temp*,*`, to select every queue
+                all non-ignored queues are aggregated. Add a positive pattern, for example `!*temp*,*`, to select every queue
                 except those matching `*temp*`.
               default_value: "*"
               required: false
             - name: max individually charted queues
               description: |
-                Maximum number of matching queues to chart individually. Other queues are summed into the `Other
-                (aggregated)` series; 0 aggregates all queues.
+                Maximum number of matching queues to chart individually. Other non-ignored queues are summed into the
+                `Other (aggregated)` series; 0 aggregates all non-ignored queues.
               default_value: 100
               required: false
         examples:
@@ -5607,7 +5709,7 @@ modules:
           description: "These metrics refer to one MSMQ queue or the aggregate of queues selected for the Other series."
           labels:
             - name: queue
-              description: The queue name, or `Other (aggregated)` for the sum of queues not charted individually.
+              description: The queue name, or `Other (aggregated)` for the sum of non-ignored queues not charted individually.
           metrics:
             - name: msmq.queue_messages
               description: MSMQ messages in queue

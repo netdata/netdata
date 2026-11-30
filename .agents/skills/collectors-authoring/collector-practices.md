@@ -65,10 +65,10 @@ Rotating V1 selections (a TOP-N set that changes between refreshes):
   joined string: `name + "_" + table` keys collide even where the chart IDs differ (`pk` + `order_items` versus
   `pk_order` + `items`), and evicting on a key mismatch turns that collision into chart loss or churn.
 - Retirement: keep chart references per selected entity, so retirement is identity-exact and linear in its charts.
-- Re-entry: verify runtime emission and stored Agent rates. `src/go/plugin/framework/jobruntime/job_v1_render.go`
-  emits a zero/omitted BEGIN interval for new or previously unmeasured charts, so the Agent measures elapsed time.
-  Clearing obsolete alone does not reset incremental counters (`src/database/rrdset.c`); collection-gap handling
-  lives in `src/database/rrdset-collection.c`.
+- Re-entry: verify runtime emission and stored Agent rates. Go jobs end every sample with its collection time
+  (`src/go/plugin/framework/jobruntime/README.md#chart-sample-times`), so the Agent measures the elapsed time across an
+  absence. Clearing obsolete alone does not reset incremental counters (`src/database/rrdset.c`); collection-gap
+  handling lives in `src/database/rrdset-collection.c`.
 - Derived ratios: seed collector-computed ratios from two complete observations.
 - Example: `src/go/plugin/go.d/collector/postgres/relations_emission_test.go` demonstrates retirement, pruning and
   stable-identity return; its captured frames can be replayed through an isolated Agent.
@@ -212,6 +212,10 @@ milestones, reserve error logs for actionable failures, and preserve contextual 
 runtime. A transient partial condition may warrant a limited warning. Do not suppress the failure signal merely to
 avoid logs, and never log raw credentials. The repeated per-PID logging failure class matters; a blanket ban on every
 per-cycle diagnostic does not express it correctly.
+
+Go jobs with secret references redact every collector log line and lifecycle error except text wrapped in
+`dyncfg.NewPublicError`; its content rules are in `src/go/plugin/go.d/docs/how-to-write-a-collector.md`
+(secret-reference redaction).
 
 #### File-content diagnostics
 

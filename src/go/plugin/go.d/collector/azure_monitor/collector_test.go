@@ -218,7 +218,10 @@ func TestDiscoveryState_WorkloadScopes(t *testing.T) {
 		},
 	}
 
-	state := buildDiscoveryState(resources, runtime, time.Unix(0, 0), 300, 7, discoveryFetchResult{})
+	c := New()
+	c.runtime = runtime
+	c.applyDiscovery(discoveryFetchResult{Resources: resources}, time.Unix(0, 0))
+	state := c.discovery
 	require.Len(t, state.Resources, 1)
 	scope := state.Resources[0].HostScope
 	require.False(t, scope.IsDefault())
@@ -226,9 +229,6 @@ func TestDiscoveryState_WorkloadScopes(t *testing.T) {
 	assert.Equal(t, scope.GUID, scope.ScopeKey)
 	assert.Equal(t, state.Resources, state.ByProfile["sql_database"])
 
-	changed := state.Resources[0]
-	changed.HostScope = metrix.HostScope{}
-	assert.False(t, equalResourceInfo(state.Resources[0], changed))
 }
 
 func TestParseStrictQueryDiscoveryRow_OptionalTags(t *testing.T) {
@@ -1304,7 +1304,7 @@ template:
 	assert.Equal(t, []string{"UsedCapacity"}, byInterval["PT5M"].MetricNames)
 }
 
-func TestSamplesFromQueryResponse_UsesResourceIdentity(t *testing.T) {
+func TestReduceQueryResponse_UsesResourceIdentity(t *testing.T) {
 	now := time.Date(2026, 3, 7, 12, 0, 0, 0, time.UTC)
 	scope, unsafeValue := workloadHostScope(resourceInfo{Tags: []resourceTag{{Key: "workload", Value: "api"}}}, "workload")
 	require.Empty(t, unsafeValue)
@@ -1321,7 +1321,7 @@ func TestSamplesFromQueryResponse_UsesResourceIdentity(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			resourceID := "/subscriptions/sub-1/resourceGroups/rg-a/providers/Microsoft.DBforPostgreSQL/flexibleServers/pg-a"
-			samples := samplesFromQueryResponse(
+			result := reduceQueryResponse(
 				[]azmetrics.MetricData{{
 					ResourceID: new(strings.ToLower(resourceID)),
 					Values: []azmetrics.Metric{
@@ -1329,13 +1329,14 @@ func TestSamplesFromQueryResponse_UsesResourceIdentity(t *testing.T) {
 					},
 				}},
 				&profileRuntime{Name: "postgres_flexible"},
-				map[string]*metricRuntime{
+				map[string]queryMetricMatch{
 					"cpu_percent": {
-						Series: []*seriesRuntime{{
+						series: &metricRuntime{
 							Aggregation: "average",
 							Kind:        azureprofiles.SeriesKindGauge,
 							Instrument:  "postgres_flexible.cpu_percent.average",
-						}},
+						},
+						bit: 1,
 					},
 				},
 				map[string]resourceInfo{
@@ -1352,8 +1353,8 @@ func TestSamplesFromQueryResponse_UsesResourceIdentity(t *testing.T) {
 				},
 			)
 
-			require.Len(t, samples, 1)
-			assert.Equal(t, resourceIdentity{ScopeKey: tc.scope.ScopeKey, Profile: "postgres_flexible", UID: "uid-a"}, samples[0].Resource)
+			require.Len(t, result.Samples, 1)
+			assert.Equal(t, resourceIdentity{ScopeKey: tc.scope.ScopeKey, Profile: "postgres_flexible", UID: "uid-a"}, result.Samples[0].Resource)
 		})
 	}
 }
@@ -1367,13 +1368,9 @@ func TestCollector_CheckBootstrapProfileScenarios(t *testing.T) {
 	}{
 		"auto discover": {
 			resources: []map[string]any{
-				{
-					"id":            "/subscriptions/sub-1/resourceGroups/rg-a/providers/Microsoft.DBforPostgreSQL/flexibleServers/pg-a",
-					"name":          "pg-a",
-					"type":          "Microsoft.DBforPostgreSQL/flexibleServers",
-					"resourceGroup": "rg-a",
-					"location":      "eastus",
-				},
+				testResource("Microsoft.DBforPostgreSQL/flexibleServers", "pg-a", nil),
+				testResource("Microsoft.Network/virtualNetworkGateways", "vnet", nil),
+				testResource("Microsoft.Network/vpnGateways", "wan", nil),
 			},
 			prepare: func(c *Collector) {
 				c.Config = testConfig()
@@ -1382,8 +1379,17 @@ func TestCollector_CheckBootstrapProfileScenarios(t *testing.T) {
 				c.Config.Profiles.ModeCombined = nil
 			},
 			check: func(t *testing.T, c *Collector, rg *mockResourceGraph) {
-				require.NotEmpty(t, c.runtime.Profiles)
-				assert.Equal(t, "postgres_flexible", c.runtime.Profiles[0].Name)
+				got := make(map[string][]string)
+				for profile, resources := range c.discovery.ByProfile {
+					for _, resource := range resources {
+						got[profile] = append(got[profile], resource.Name)
+					}
+				}
+				assert.Equal(t, map[string][]string{
+					"postgres_flexible":       {"pg-a"},
+					"vpn_gateway":             {"vnet"},
+					"virtual_wan_vpn_gateway": {"wan"},
+				}, got)
 			},
 		},
 		"combined with explicit profiles": {
@@ -1774,14 +1780,16 @@ func TestCollector_WorkloadMode_UnsafeValueReportResetsPerRefresh(t *testing.T) 
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			c := New()
+			c.runtime = runtime
 			for i, refresh := range tc.refreshes {
 				resource := base
 				resource.Tags = refresh.tags
 				fetchCounter := uint64(i + 1)
 
-				state := buildDiscoveryState([]resourceInfo{resource}, runtime, time.Unix(int64(fetchCounter), 0), 300, fetchCounter, discoveryFetchResult{})
+				c.applyDiscovery(discoveryFetchResult{Resources: []resourceInfo{resource}}, time.Unix(int64(fetchCounter), 0))
 
-				assert.Equal(t, refresh.wantUnsafe, state.UnsafeWorkloadValues)
+				assert.Equal(t, refresh.wantUnsafe, c.discovery.UnsafeWorkloadValues)
 			}
 		})
 	}
@@ -2353,7 +2361,7 @@ template:
 `,
 	})
 
-	_, err := buildCollectorRuntimeFromConfig(profileNames, nil, catalog, "")
+	_, err := buildCollectorRuntimeFromConfig(profileNames, nil, catalog, "", defaultMaxMetricsQuery)
 	require.Error(t, err)
 }
 

@@ -158,8 +158,7 @@ Netdata decodes **440 trap definitions** from Ruijie Networks Co Ltd Formerly St
 
 ### Coverage by MIB
 
-<details>
-<summary>74 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>74 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

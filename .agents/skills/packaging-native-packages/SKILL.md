@@ -142,17 +142,28 @@ For repository submission, managed archives or an SRE release handoff, use
    Verify missing-directory first start and restart with surviving IPC files under enforcing SELinux; do not remove
    endpoint lock files to avoid an ownership failure, because that can break lock exclusion.
 
-The focused IPMI regression suite provides examples for dependency, account-ordering metadata, component staging and
-privileges in `packaging/installer/tests/test_ipmi_delivery.py`. From the repository root, with Python 3, Bash and
-CMake supporting the RPM packaging configuration on `PATH`:
+The focused delivery suites provide examples for dependency, account-ordering metadata, component staging and
+privileges: `packaging/installer/tests/test_ipmi_delivery.py` (setuid) and `test_wmi_delivery.py` (a file capability
+without a setuid fallback). From the repository root, with Python 3, Bash and CMake supporting the RPM packaging
+configuration on `PATH`:
 
 ```bash
 python3 -m unittest discover packaging/installer/tests 'test_*ipmi*.py' -v
+python3 -m unittest discover packaging/installer/tests 'test_*wmi*.py' -v
 ```
 
-`.github/workflows/installer-tests.yml` (`ipmi-delivery`) owns the test-tool setup. Use its CMake requirement when
-reproducing CI; missing CMake skips the metadata test class. Check for skips before reporting coverage. These tests
-use temporary fixtures and do not prove a real DEB/RPM install transaction.
+`.github/workflows/installer-tests.yml` (`ipmi-delivery`, `wmi-delivery`) owns the test-tool setup. Use its CMake
+requirement when reproducing CI; missing CMake skips the metadata test class. Check for skips before reporting
+coverage. These tests use temporary fixtures and do not prove a real DEB/RPM install transaction.
+
+For a real transaction of one component without a full Agent build, configure the same fixture project with a prebuilt
+binary, limit `CPACK_COMPONENTS_ALL` in the generated `CPackConfig.cmake` and run `cpack`. Keep a second component in
+that list: with only one, CPack builds a monolithic package that carries the main `netdata` metadata. Install the
+result in a disposable container (`dpkg -i --force-depends`, `rpm -i --nodeps`) to run its scriptlets and check owner,
+mode and `getcap`. Those flags also skip the pre-dependencies the scriptlets use, so first create the `netdata` group
+(`groupadd --system netdata`, standing in for `netdata-user`) and, for DEB, install `setcap` (`libcap2-bin`); without
+the group the DEB `postinst` fails and RPM falls back to `root`. Dependency resolution and the main package still need
+a full build or CI.
 
 Capture reusable findings under `AGENTS.md#knowledge-capture`. Keep task logs and generated metadata under
 `<repo>/.local/audits/native-packages/`; do not copy incident history into this skill.

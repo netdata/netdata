@@ -69,10 +69,11 @@ write lease before revoking future admission.
 
 On requested stop, nil and cancellation-only returns are normal. Mixed or unrelated errors, recovered panics and
 already settled failures remain failures. Collector error text is sanitized separately from its phase, code and retry
-eligibility. Jobs with resolved secret references retain blanket lifecycle-error redaction, including endpoint
-details. A recovered collector `Run` panic permits explicit restart after successful cleanup; independent lifecycle,
-owner or cleanup failures retain the existing containment/quarantine behavior. V1 collectors and V2 collectors without
-`Run` keep their existing collection lifecycle.
+eligibility. For jobs with resolved secret references, only a collector's `dyncfg.PublicError` message survives; all
+other lifecycle-error text, including endpoint details, is redacted. Their module logger applies the same policy to
+every line through `LifecycleLogMessageSanitizer`. A recovered collector `Run` panic permits explicit restart after
+successful cleanup; independent lifecycle, owner or cleanup failures retain the existing containment/quarantine
+behavior. V1 collectors and V2 collectors without `Run` keep their existing collection lifecycle.
 
 ## V2 Template Capture And Publication
 
@@ -97,6 +98,35 @@ retain that inventory; the next nonempty admission on a different host replaces 
 
 Host changes stage materialized reset in the plan attempt. Rejected output preserves the old host's state, and old-host
 retirements are never sent to the new host. Function-only jobs do not require a chart provider.
+
+## Chart Sample Times
+
+Every chart sample a job writes (V1 and V2 collector charts, the job self charts) ends with the run's start time,
+`END <seconds> <microseconds> 1`, and its `BEGIN` carries no interval. With the pending flag the Agent places the sample
+at that time and computes the interval since the chart's previous sample from the two times
+(`pluginsd_end` and `rrdset_timed_done` in the Agent, the path of its internal collectors). Samples therefore land at
+their collection time whatever happened in between: failed runs, charts a run did not observe, rejected host scopes,
+scrapes slower than the update interval, chart redefinitions.
+
+- A chart's times increase while the wall clock does: a job's runs are sequential, and a recreated job's first run
+  comes at least one tick after the old job's last.
+- Times are never adjusted. The Agent ignores a sample whose time is not after the chart's last collection time: after
+  a wall-clock step back it drops the stale samples and, since its own clock is behind the chart too, restarts the
+  chart's counter rates at the next sample it accepts (one empty point, not one point carrying the growth of the step).
+- Known equal times, where the Agent keeps the first sample: two engine charts whose IDs sanitize to one wire chart
+  both send the run's time; a runtime component finalized right after a tick can get the tick's time on a coarse wall
+  clock (Windows).
+- The time is the run start, taken after the tick: a whole second plus scheduling delay, never truncated to whole
+  seconds (a time exactly on the update grid makes the Agent turn one missed sample into a gap). Each run renders its
+  `END` line once (`netdataapi.NewSampleTime`); `chartemit` rejects a plan with chart updates and no time.
+- Health: a chart's `$last_collected_t` is the run start of its last sample (on a chart's first sample, and after an
+  Agent reset, the `update_every` boundary it aligns to); per-dimension `_last_collected_t` stays the Agent's receipt
+  time. Streaming v1 children forward intervals (now derived from collection times), so a v1 parent still re-anchors to
+  its own receipt time on a chart's first sample, after redefinitions and after gaps over five update intervals.
+
+Regression coverage: `job_sample_time_test.go` (V2 failed cycle, unobserved chart, rejected scope, slow scrape with a
+dropped tick; V1 failed run, empty sample, `SkipGaps`, dropped vnode frame, rejected write) and
+`TestJobSelfMetricsSampleTimes`.
 
 ## First-sample storage
 
@@ -131,6 +161,7 @@ plugin/module identity, configured job labels, `_collect_job`, and the job's col
   scope fails the cycle.
 - Status reports complementary `success`/`failed` values on ordinary cycles. Duration is sampled only on success and
   measured before output I/O, so output backpressure is excluded. A panic does not publish self samples.
+- Each sample carries its run's start time (see "Chart Sample Times").
 - Autodetection and function-only jobs do not publish these charts.
 
 `jobSelfMetrics` shares definitions, rendering and committed publication state between versions. V1 includes self

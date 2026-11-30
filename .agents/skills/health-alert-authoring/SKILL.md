@@ -222,6 +222,11 @@ Important rules:
 - **Do not duplicate freshness ownership.** Use `$now - $last_collected_t` for an explicit collection/staleness alert only
   when no existing generic collection-failure alert already owns the incident. A data-state alert normally owns the
   measured condition, not the collector outage.
+- **`$last_collected_t` follows the sample time the producer reports.** A sample with a collection time
+  (`END <seconds> <microseconds> 1`, every Go plugin chart) sets it to that time. A `BEGIN` interval advances it
+  instead: `rrdset_timed_next` (`src/database/rrdset-collection.c`) trusts that interval up to five update intervals,
+  so a producer that reports less than the time since the chart's previous sample leaves it behind. Test a freshness
+  alert with an outage shorter than five intervals too; a longer one resyncs the clock and hides that drift.
 
 For a data-state alert that MUST become `UNDEFINED` when its lookup is non-finite, use and test this condition shape:
 
@@ -237,8 +242,7 @@ collection-failure alert or replace a known-obsolete chart's `REMOVED` lifecycle
 ### Current State
 
 Use `calc` when the source's current value is the full condition. Test start-up, missing input, normal recovery, and chart
-obsoletion separately. `delay:` controls notification hysteresis, not the evaluated alert state; it is not a substitute
-for a Prometheus `for:` duration.
+obsoletion separately.
 
 ### Event Counts
 
@@ -400,6 +404,12 @@ items below:
    `windowComplete` flag or label skipped NULLs as continuous evaluation. Cover startup, active transition, normal zero
    recovery, a true all-null query, partial-null behavior, stale non-runnable behavior, collection resumption, known
    disappearance/`REMOVED`, and label identity.
+   A scripted producer gives that runtime controlled inputs: an Agent with the private state of item 1, `db = ram`,
+   `stock health config` pointing at the changed `health.d`, and `enable running new plugins = no` plus one script
+   that speaks `src/plugins.d/README.md` (`HOST_DEFINE`/`HOST_LABEL` for host-label filters, real or job-prefixed
+   chart IDs, `BEGIN`/`SET`/`END` in timed phases). `/host/<node>/api/v1/alarm_log` records status changes only; a
+   hysteresis hold writes no entry. Confirm a hold by sampling `/host/<node>/api/v1/alarms?all` during its phase:
+   `value` in the hold band, the same `status` and `last_status_change`, and an advancing `last_updated`.
 4. For an expression that relies on `NaN`, test the evaluator result directly. Check both direct `NaN` propagation and any
    comparison/conditional branch; do not infer the result from ordinary floating-point intuition.
 5. Run collector/profile validation when the alert depends on a collector or profile change. Include source absence and

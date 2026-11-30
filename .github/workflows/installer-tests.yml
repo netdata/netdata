@@ -55,12 +55,15 @@ jobs:
             .github/ISSUE_TEMPLATE/BUG_REPORT.yml
             packaging/installer/netdata-support-bundle*
             packaging/installer/functions.sh
+            packaging/installer/kickstart.sh
+            packaging/installer/tests/test_kickstart_*.py
             packaging/installer/tests/test_support_bundle.py
             packaging/installer/tests/test_snmp_diagnostics.py
             packaging/installer/tests/test_install_state.py
             packaging/installer/tests/test_prepare_fleet.py
             packaging/installer/tests/test_topology_stock_delivery.py
             packaging/installer/tests/test_*ipmi*.py
+            packaging/installer/tests/test_*wmi*.py
             packaging/docker/**
             packaging/makeself/**
             packaging/cmake/**
@@ -164,6 +167,7 @@ jobs:
             fi
           }
           trap stop_fixture EXIT
+          # shellcheck disable=SC2016 # Expanded by the inner shell.
           "$fixture_root_bin" -c 'python3 "$1" "$2" & child=$!; echo "$child" > "$3"; wait' \
             fixture-root "$fixture_child_script" "$fixture_port_file" "$fixture_child_pid_file" &
           fixture_root_pid=$!
@@ -467,6 +471,10 @@ jobs:
       - name: Run install state tests
         run:
           python3 -m unittest discover packaging/installer/tests test_install_state.py -v
+      - name: Install BusyBox for the kickstart wget tests
+        run: sudo apt-get update && sudo apt-get install -y busybox
+      - name: Run kickstart fixtures
+        run: python3 -B -m unittest discover -s packaging/installer/tests -p 'test_kickstart_*.py' -v
 
   ipmi-delivery:
     needs: changes
@@ -486,6 +494,23 @@ jobs:
         run: python3 -m unittest discover packaging/installer/tests 'test_*ipmi*.py' -v
       - name: Run shared topology stock installation tests
         run: python3 packaging/installer/tests/test_topology_stock_delivery.py -v
+
+  wmi-delivery:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    name: WMI delivery
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install RPM packaging test tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/wmi-test-tools"
+          "$RUNNER_TEMP/wmi-test-tools/bin/pip" install 'cmake>=4.1,<5'
+          echo "$RUNNER_TEMP/wmi-test-tools/bin" >> "$GITHUB_PATH"
+      - name: Run WMI packaging, installer and Docker tests
+        run: python3 -m unittest discover packaging/installer/tests 'test_*wmi*.py' -v
 
   prepare-fleet:
     needs: changes
