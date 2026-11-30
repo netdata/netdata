@@ -38,7 +38,7 @@ You can use packaged [Nagios plugins](https://www.nagios-plugins.org/) or write 
 
 :::
 
-<details open><summary><strong>Nagios Plugin Output Format</strong></summary>
+<details open><summary>Nagios Plugin Output Format</summary>
 
 A Nagios-compatible plugin communicates through two channels: the **process exit code** and **standard output**. For the full specification, see the [Nagios Plugin Development Guidelines](https://nagios-plugins.org/doc/guidelines.html).
 

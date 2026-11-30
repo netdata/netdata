@@ -158,8 +158,7 @@ Netdata decodes **3024 trap definitions** from Hewlett Packard across **180 MIBs
 
 ### Coverage by MIB
 
-<details>
-<summary>180 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>180 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

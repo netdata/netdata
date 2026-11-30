@@ -158,8 +158,7 @@ Netdata decodes **817 trap definitions** from 3Com across **103 MIBs** into stru
 
 ### Coverage by MIB
 
-<details>
-<summary>103 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>103 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|
