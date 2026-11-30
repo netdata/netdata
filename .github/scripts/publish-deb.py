@@ -208,6 +208,21 @@ def publish_destination(packages, repo, distro, base_url, keyring, upload, *, ti
     upload(packages.native, False)
 
 
+def host_receipts(host, distro, shared, *, verify_only=False):
+    # Stable and preview may receive the same filename. Its identity is shared across channels.
+    directory = f"/home/netdatabot/package-receipts/{distro}"
+    args = ["sh", "-s", "--", directory]
+    if verify_only:
+        args.append("--verify")
+    for package in shared:
+        args.extend([package.sha256, package.file.name])
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", f"netdatabot@{host}", shlex.join(args)]
+    action = "Verifying" if verify_only else "Reserving"
+    print(f"{action} shared package checksums at {host}:{directory}", flush=True)
+    with (SCRIPTS / "reserve-deb-checksums.sh").open("rb") as script:
+        subprocess.run(cmd, stdin=script, check=True)
+
+
 def publish_host(packages, host, repo, distro, keyring):
     family, _ = distro.split("/")
     base = f"https://{host}/repos/{CHANNELS[repo]}/{family}/"
@@ -217,14 +232,17 @@ def publish_host(packages, host, repo, distro, keyring):
                         "--new-files" if shared else "--files", *files], check=True)
 
     def reserve():
-        directory = f"/home/netdatabot/package-receipts/{repo}/{distro}"
-        args = ["sh", "-s", "--", directory]
-        for package in packages.shared:
-            args.extend([package.sha256, package.file.name])
-        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", f"netdatabot@{host}", shlex.join(args)]
-        print(f"Reserving shared package checksums at {host}:{directory}", flush=True)
-        with (SCRIPTS / "reserve-deb-checksums.sh").open("rb") as script:
-            subprocess.run(cmd, stdin=script, check=True)
+        try:
+            host_receipts(SECONDARY, distro, packages.shared)
+        except subprocess.CalledProcessError as error:
+            if host != PRIMARY or error.returncode != 255:
+                raise
+            # A primary receipt is created only after the authority accepts these same bytes.
+            print(f"{SECONDARY} SSH unavailable. Checking previously approved receipts on {PRIMARY}.", flush=True)
+            host_receipts(PRIMARY, distro, packages.shared, verify_only=True)
+            return
+        if host == PRIMARY:
+            host_receipts(PRIMARY, distro, packages.shared)
 
     client = f"http://repository.netdata.cloud/repos/{CHANNELS[repo]}/{family}/"
     publish_destination(packages, repo, distro, base, keyring, upload, client_base=client, reserve=reserve)

@@ -9,7 +9,9 @@ from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 from posixpath import normpath
 from urllib.parse import unquote, urlsplit
+from unittest.mock import patch
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -335,6 +337,77 @@ class PublishDebTests(unittest.TestCase):
                                           self.upload, reserve=reserve, timeout=1, interval=0.05)
         self.assertEqual(self.uploads, [])
         self.assertEqual((receipts / (pending.name + '.sha256')).read_text().strip(), digest(pending))
+
+    def publish_to_fixture_host(self, packages, host, repo=REPO, *, offline=None, ingest=True):
+        # Map the real SSH command to this host's private directory. Keep the receipt shell,
+        # APT reads and public downloads real, and simulate the repository worker at upload.
+        real_run = subprocess.run
+        publish_destination = PUBLISHER.publish_destination
+
+        def run(cmd, **kwargs):
+            if cmd[0] == 'ssh':
+                remote_host = cmd[-2].removeprefix('netdatabot@')
+                if remote_host == offline:
+                    raise subprocess.CalledProcessError(255, cmd)
+                shell = shlex.split(cmd[-1])
+                directory = shell.index('--') + 1
+                relative = Path(shell[directory]).relative_to('/home/netdatabot/package-receipts')
+                shell[directory] = str(self.root / 'receipts' / remote_host / relative)
+                return real_run(shell, **kwargs)
+            if cmd[0] == PUBLISHER.SCRIPTS / 'package-upload.sh':
+                self.assertEqual(cmd[1], host)
+                self.assertEqual(cmd[5], repo)
+                self.uploads.append((host, cmd[6]))
+                if cmd[6] == '--new-files' and ingest:
+                    target = self.webroot / host / PUBLISHER.CHANNELS[repo] / SUITE
+                    target.mkdir(parents=True, exist_ok=True)
+                    for path in cmd[7:]:
+                        shutil.copyfile(path, target / path.name)
+                    write_index(target, self.build_index(cmd[7:]))
+                return subprocess.CompletedProcess(cmd, 0)
+            return real_run(cmd, **kwargs)
+
+        def local_destination(packages, repo, distro, base, keyring, upload, **kwargs):
+            local = f'http://127.0.0.1:{self.server.server_port}/{host}/{PUBLISHER.CHANNELS[repo]}/'
+            return publish_destination(packages, repo, distro, local, keyring, upload,
+                                       timeout=5 if ingest else 0, interval=0.05,
+                                       reserve=kwargs['reserve'], client_base=local)
+
+        with patch.object(subprocess, 'run', run), patch.object(PUBLISHER, 'publish_destination', local_destination):
+            PUBLISHER.publish_host(packages, host, repo, DISTRO, self.keyring)
+
+    def test_authority_binds_both_hosts_and_channels_before_indexing(self):
+        primary, authority = PUBLISHER.PRIMARY, PUBLISHER.SECONDARY
+        original = self.inventory()
+        rebuild = PUBLISHER.load_packages(self.artifacts, 'arm64', ARTIFACT_PREFIX)
+        with self.assertRaisesRegex(RuntimeError, 'Timed out waiting'):
+            self.publish_to_fixture_host(original, primary, 'netdata/netdata', ingest=False)
+        self.assertEqual(self.uploads, [(primary, '--new-files')])
+        self.uploads.clear()
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.publish_to_fixture_host(rebuild, authority, 'netdata/netdata-preview')
+        self.assertEqual(self.uploads, [])
+        self.publish_to_fixture_host(original, authority, 'netdata/netdata-preview')
+        self.assertEqual(self.uploads, [(authority, '--new-files'), (authority, '--files')])
+
+    def test_authority_outage_withholds_first_upload_and_allows_exact_primary_retry(self):
+        primary, authority = PUBLISHER.PRIMARY, PUBLISHER.SECONDARY
+        original = self.inventory()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.publish_to_fixture_host(original, primary, offline=authority)
+        self.assertEqual(self.uploads, [])
+        self.assertFalse((self.root / 'receipts').exists())
+
+        with self.assertRaisesRegex(RuntimeError, 'Timed out waiting'):
+            self.publish_to_fixture_host(original, primary, ingest=False)
+        self.uploads.clear()
+        rebuild = PUBLISHER.load_packages(self.artifacts, 'arm64', ARTIFACT_PREFIX)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.publish_to_fixture_host(rebuild, primary, offline=authority)
+        self.assertEqual(self.uploads, [])
+        self.publish_to_fixture_host(original, primary, offline=authority)
+        self.assertEqual(self.uploads, [(primary, '--new-files'), (primary, '--files')])
 
     def test_client_route_must_be_ready_after_the_host_is_ready(self):
         for path in self.shared:
