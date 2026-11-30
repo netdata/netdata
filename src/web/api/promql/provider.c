@@ -51,7 +51,7 @@ uint32_t promql_qualification_series(uint64_t site, const void *handle) {
         const RRDENG_READ_PROMISE *promise = &p->promises[span.tier];
         int n = snprintf(spans + used, sizeof(spans) - used,
             "%s[%u,%" PRId64 ",%" PRId64 ",%u]", i ? "," : "", span.tier,
-            (int64_t)span.first, (int64_t)span.last, promise->cadence);
+            (int64_t)span.first, (int64_t)span.last + span.counter_boundary_s, promise->cadence);
         if(n < 0 || (size_t)n >= sizeof(spans) - used) return 0;
         used += (size_t)n;
     }
@@ -70,7 +70,7 @@ typedef struct {
     netdata_promql_bounds_t bounds;
     RRDENG_READER *reader;
     RRDENG_DEMAND_PAGE page;
-    uint32_t reader_span;
+    uint32_t reader_span, checked_boundary;
     time_t next, wanted, last, recent_start;
     double counter;
     bool projection_started, ended;
@@ -225,12 +225,14 @@ static uint32_t cursor_restore(PROMQL_CURSOR *cursor, int64_t wanted, PROMQL_REA
     cursor->ended = false;
     if(found && (ended || !cursor->projection_started || cursor->wanted < cursor->next ||
                  checkpoint.next > cursor->next)) {
+        cursor->checked_boundary = 0;
         cursor->next = (time_t)checkpoint.next;
         cursor->counter = netdata_promql_double_from_bits(checkpoint.counter_bits);
         cursor->projection_started = true;
         cursor->recent_start = use_recent ? (time_t)checkpoint.next : 0;
     }
     else if(ended || !cursor->projection_started || cursor->wanted < cursor->next) {
+        cursor->checked_boundary = 0;
         cursor->recent_start = 0;
         if(physical->checkpoints) {
             cursor->next = (time_t)checkpoint.next;
@@ -398,6 +400,15 @@ static void forward_interval(PROMQL_CURSOR *cursor, time_t timestamp) {
     if(!cursor->physical->incremental) cursor->next = MAX(cursor->next, cursor->wanted);
 }
 
+// A valued coarse boundary owns its complete interval. Missing or empty slots leave the fine input intact.
+static bool counter_boundary_at(const PROMQL_CURSOR *cursor, uint32_t span, time_t *timestamp) {
+    if(!span || span == cursor->checked_boundary) return false;
+    const RRDENG_READ_TIER_SPAN *old = &cursor->physical->spans[span - 1];
+    if(!old->counter_boundary_s) return false;
+    *timestamp = old->last + old->counter_boundary_s;
+    return cursor->next <= *timestamp;
+}
+
 static uint32_t cursor_next(void *context __maybe_unused, void *handle,
                              const netdata_promql_callback_control_t *control, netdata_promql_page_t *out,
                              netdata_promql_resources_t *observations, netdata_promql_bytes_t *error) {
@@ -419,15 +430,25 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle,
         uint32_t span_index = 0;
         while(span_index < physical->span_count && physical->spans[span_index].last < cursor->next) span_index++;
         if(span_index == physical->span_count) break;
+        time_t read_at = cursor->next;
+        bool boundary = counter_boundary_at(cursor, span_index, &read_at);
+        if(boundary) {
+            cursor->checked_boundary = span_index;
+            span_index--;
+        }
         RRDENG_READ_TIER_SPAN span = physical->spans[span_index];
-        cursor->next = MAX(cursor->next, span.first);
-        if(cursor->next > cursor->last) break;
+        if(!boundary) {
+            cursor->next = MAX(cursor->next, span.first);
+            if(cursor->next > cursor->last) break;
+            read_at = cursor->next;
+        }
+        time_t reader_last = span.last + span.counter_boundary_s;
         RRDENG_READ_ERROR failure;
         if(cursor->reader_span != span_index) {
             close_reader(cursor, &operation);
             cursor->page = (RRDENG_DEMAND_PAGE){0};
-            time_t first = physical->query->forward_step_ms ? cursor->next : span.first;
-            if(!rrdeng_reader_open(physical->metrics[span.tier], &physical->promises[span.tier], first, span.last,
+            time_t first = physical->query->forward_step_ms ? read_at : span.first;
+            if(!rrdeng_reader_open(physical->metrics[span.tier], &physical->promises[span.tier], first, reader_last,
                                    &operation, &cursor->reader, &failure))
                 return reader_error(cursor, &frame, failure, error);
             cursor->reader_span = span_index;
@@ -438,35 +459,51 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle,
         RRDENG_DEMAND_STATUS status;
         if(physical->query->forward_step_ms > 0 &&
            physical->query->forward_step_ms <= physical->query->forward_window_ms) {
-            if(cursor->page.data && cursor->next >= cursor->page.first && cursor->next <= cursor->page.last) {
+            if(cursor->page.data && read_at >= cursor->page.first && read_at <= cursor->page.last) {
                 page = cursor->page;
                 status = RRDENG_DEMAND_READY;
             }
             else {
-                status = rrdeng_reader_window_next(cursor->reader, cursor->next, &operation, &page, &failure);
+                do {
+                    status = rrdeng_reader_window_next(cursor->reader, read_at, &operation, &page, &failure);
+                } while(boundary && (status == RRDENG_DEMAND_READY || status == RRDENG_DEMAND_GAP) && page.last < read_at);
             }
         }
-        else status = rrdeng_reader_acquire(cursor->reader, cursor->next, &operation, &page, &failure);
+        else status = rrdeng_reader_acquire(cursor->reader, read_at, &operation, &page, &failure);
         if(status == RRDENG_DEMAND_ERROR) return reader_error(cursor, &frame, failure, error);
+        if(boundary && status != RRDENG_DEMAND_READY) continue;
         if(status == RRDENG_DEMAND_END) { cursor_advance(cursor, span.last, 1); continue; }
         if(status == RRDENG_DEMAND_GAP) {
             // Emit the first missing endpoint on the next page's grid, as for a stored empty slot.
             time_t duration = page.last - page.first + 1;
             if(page.cadence && duration >= (time_t)page.cadence) {
                 time_t marker = MAX(page.first + duration % page.cadence, cursor->wanted);
-                if(marker <= MIN(page.last, cursor->last))
+                if(marker <= MIN(MIN(page.last, span.last), cursor->last))
                     cursor->samples[count++] = sample(marker, PROMQL_STALE_BITS);
             }
-            cursor_advance(cursor, page.last, 1);
+            cursor_advance(cursor, MIN(page.last, span.last), 1);
             continue;
         }
         bool new_page = cursor->page.data != page.data || cursor->page.first != page.first;
         cursor->page = page;
         if(new_page) promql_provider_count(owner, &owner->storage_pages[span.tier], 1);
-        uint32_t position = cursor->next > page.first ?
-            (uint32_t)(((uint64_t)(cursor->next - page.first) + page.cadence - 1) / page.cadence) : 0;
-        if(position >= page.entries) { cursor_advance(cursor, page.last, 1); continue; }
+        uint32_t position = read_at > page.first ?
+            (uint32_t)(((uint64_t)(read_at - page.first) + page.cadence - 1) / page.cadence) : 0;
+        STORAGE_POINT boundary_point = STORAGE_POINT_UNSET;
+        if(boundary) {
+            if(position >= page.entries || page.cadence != physical->promises[span.tier].cadence ||
+               page.first + (time_t)position * page.cadence != read_at) continue;
+            if(!rrdeng_reader_point(cursor->reader, position, &boundary_point, &operation, &failure))
+                return reader_error(cursor, &frame, failure, error);
+            promql_provider_count(owner, &owner->storage_points[span.tier], 1);
+            if(isnan(boundary_point.sum)) continue;
+            // A shortened logical cursor sees the same series as the full query, truncated to its own end.
+            if(read_at > cursor->last) { cursor->ended = true; break; }
+            span.last = read_at;
+        }
+        if(position >= page.entries) { cursor_advance(cursor, MIN(page.last, span.last), 1); continue; }
         cursor->next = page.first + (time_t)position * page.cadence;
+        if(cursor->next > span.last) { cursor_advance(cursor, span.last, 1); continue; }
         if(physical->incremental && !cursor->projection_started) {
             bool native_counter = rrdeng_page_type_is_counter(pgd_type(page.data));
 #ifdef NETDATA_PROMQL_QUALIFICATION
@@ -513,9 +550,12 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle,
             }
             STORAGE_POINT point = STORAGE_POINT_UNSET;
             // The batch loop polls before each page acquisition; this loop reads at most one page.
-            if(!rrdeng_reader_point(cursor->reader, position, &point, NULL, &failure))
-                return reader_error(cursor, &frame, failure, error);
-            promql_provider_count(owner, &owner->storage_points[span.tier], 1);
+            if(boundary) point = boundary_point;
+            else {
+                if(!rrdeng_reader_point(cursor->reader, position, &point, NULL, &failure))
+                    return reader_error(cursor, &frame, failure, error);
+                promql_provider_count(owner, &owner->storage_points[span.tier], 1);
+            }
             double value;
             if(physical->incremental) {
                 if(!physical->query->forward_step_ms && !remember && timestamp >= cursor->wanted) {

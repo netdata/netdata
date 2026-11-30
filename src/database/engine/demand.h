@@ -12,7 +12,12 @@ extern "C" {
 #define RRDENG_READ_MAX_SPANS (2 * RRD_STORAGE_TIERS - 1)
 
 typedef struct { time_t first, last; } RRDENG_READ_INTERVAL;
-typedef struct { time_t first, last; uint32_t tier; } RRDENG_READ_TIER_SPAN;
+typedef struct {
+    time_t first, last;
+    uint32_t tier;
+    // Extra promised seconds to the one coarse endpoint that can cover a counter handoff.
+    uint32_t counter_boundary_s;
+} RRDENG_READ_TIER_SPAN;
 typedef struct {
     uint32_t max_cadence;
     time_t last_evaluation;
@@ -47,12 +52,15 @@ RRDENG_READER_WORK rrdeng_reader_work(const RRDENG_READER *reader);
 
 bool rrdeng_read_freeze_metric(METRIC *metric, RRDENG_READ_PROMISE *promise, time_t first, time_t last);
 bool rrdeng_read_freeze_tiers(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
-                            time_t first, time_t last, const RRDENG_READ_RESOLUTION *resolution,
+                            time_t first, time_t last, bool counter, const RRDENG_READ_RESOLUTION *resolution,
                             RRDENG_READ_TIER_SPAN *spans, uint32_t *count,
                             const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
+// Inspect the page descriptors without reading sample payloads. A handoff also needs a common endpoint.
+bool rrdeng_read_check_cadence(RRDENG_READ_PROMISE *promise, time_t first, time_t last, bool need_endpoint,
+                               const RRDENG_READ_OPERATION *operation, bool *matches, RRDENG_READ_ERROR *error);
 // Register the proposed spans under the registry locks. Descriptor checks run after those locks are released.
 bool rrdeng_read_freeze_tier_spans(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
-                                  time_t first, time_t last, const RRDENG_READ_RESOLUTION *resolution,
+                                  time_t first, time_t last, bool counter, const RRDENG_READ_RESOLUTION *resolution,
                                   RRDENG_READ_TIER_SPAN *spans, uint32_t *count);
 bool rrdeng_read_plan_tiers(RRDENG_READ_PROMISE *promises, uint32_t tiers, time_t first, time_t last,
                           RRDENG_READ_TIER_SPAN *spans, uint32_t *count);

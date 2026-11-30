@@ -189,6 +189,9 @@ func TestLayer4ThreeTierJoin(t *testing.T) {
 		tiers[0].FirstEntry-fixture.T0, tiers[0].LastEntry-fixture.T0)
 	completeSetup()
 
+	if *promTierAudit {
+		t.Run("promql-counter-retention", func(t *testing.T) { checkPromRetainedCounter(t, dd, lastT) })
+	}
 	if *promRequireAutoTiers {
 		t.Run("promql-retained-prefix", func(t *testing.T) { checkPromRetainedPrefix(t, dd, lastT) })
 	}

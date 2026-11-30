@@ -287,6 +287,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 		t.Run("tier-count-restart", checkPromTierCountRestart)
 		t.Run("tier-horizon", checkPromTierHorizon)
 		t.Run("tier-page-gap", checkPromTierPageGap)
+		t.Run("tier-counter-boundary", checkPromCounterBoundaryStates)
 		if *promRequireAutoTiers {
 			t.Run("tier-automatic-roles", checkPromAutomaticRoles)
 			t.Run("tier-cadence-change", checkPromHistoricalCadence)

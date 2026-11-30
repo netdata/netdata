@@ -393,8 +393,37 @@ static void select_stored_resolution(RRDENG_READ_PROMISE *promises, uint32_t tie
     *count = n;
 }
 
+static void set_promised_end(RRDENG_READ_PROMISE *promise, time_t first, time_t end) {
+    for(uint32_t i = 0; i < promise->required_count; i++)
+        if(promise->required[i].first == first) {
+            promise->required[i].last = end;
+            return;
+        }
+    fatal("Missing promised interval for a counter retention boundary");
+}
+
+// The first fine increment may leave a hole after the last coarse endpoint.
+// Reserve the crossing bucket on the coarse tier and retain the original fine span for an empty bucket.
+static void reserve_counter_boundaries(RRDENG_READ_PROMISE *promises, RRDENG_READ_TIER_SPAN *spans, uint32_t count) {
+    for(uint32_t i = 1; i < count; i++) {
+        RRDENG_READ_TIER_SPAN *old = &spans[i - 1], *recent = &spans[i];
+        RRDENG_READ_PROMISE *coarse = &promises[old->tier], *fine = &promises[recent->tier];
+        if(old->tier <= recent->tier || recent->first != fine->first || !fine->cadence ||
+           coarse->cadence <= fine->cadence || coarse->cadence % fine->cadence ||
+           recent->first % fine->cadence)
+            continue;
+        time_t lower = recent->first - (time_t)fine->cadence;
+        if(lower <= 0 || lower % coarse->cadence == 0 || old->last < lower) continue;
+        time_t end = nd_time_t_add_saturating(lower, coarse->cadence - lower % coarse->cadence);
+        if(end < recent->first || end <= old->last || end > recent->last || end > coarse->last) continue;
+
+        old->counter_boundary_s = (uint32_t)(end - old->last);
+        set_promised_end(coarse, old->first, end);
+    }
+}
+
 bool rrdeng_read_freeze_tier_spans(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
-                            time_t first, time_t last, const RRDENG_READ_RESOLUTION *resolution,
+                            time_t first, time_t last, bool counter, const RRDENG_READ_RESOLUTION *resolution,
                             RRDENG_READ_TIER_SPAN *spans, uint32_t *count) {
     *count = 0;
     if(tiers > RRD_STORAGE_TIERS || first > last) return false;
@@ -427,6 +456,7 @@ bool rrdeng_read_freeze_tier_spans(METRIC *const *metrics, uint32_t tiers, RRDEN
     }
     (void)rrdeng_read_plan_tiers(promises, tiers, first, last, spans, count);
     select_stored_resolution(promises, tiers, resolution, spans, count);
+    if(counter) reserve_counter_boundaries(promises, spans, *count);
     for(uint32_t tier = 0; tier < tiers; tier++) {
         RRDENG_READ_PROMISE *promise = &promises[tier];
         if(!promise->metric || !promise->required_count) continue;
@@ -435,6 +465,51 @@ bool rrdeng_read_freeze_tier_spans(METRIC *const *metrics, uint32_t tiers, RRDEN
     }
     for(uint32_t i = context_count; i; i--) spinlock_unlock(&contexts[i - 1]->read_promises.lock);
     for(uint32_t i = context_count; i; i--) rw_spinlock_read_unlock(&contexts[i - 1]->njfv2idx.spinlock);
+    return true;
+}
+
+bool rrdeng_read_freeze_tiers(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
+                             time_t first, time_t last, bool counter, const RRDENG_READ_RESOLUTION *resolution,
+                             RRDENG_READ_TIER_SPAN *spans, uint32_t *count,
+                             const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
+    *error = (RRDENG_READ_ERROR){0};
+    if(!rrdeng_read_freeze_tier_spans(metrics, tiers, promises, first, last, counter, resolution, spans, count)) {
+        error->code = RRDENG_READ_DESCRIPTOR;
+        return false;
+    }
+    for(uint32_t t = 1; resolution && t < tiers; t++) {
+        RRDENG_READ_PROMISE *p = &promises[t];
+        if(!p->check_cadence) continue;
+        // The promoted span is distinct from any older retained prefix.
+        fatal_assert(p->required_count == 1);
+        RRDENG_READ_INTERVAL span = p->required[0];
+        bool matches;
+        if(!rrdeng_read_check_cadence(p, span.first, span.last, false, operation, &matches, error)) return false;
+        if(!matches) {
+            for(uint32_t i = 0; i < tiers; i++) rrdeng_read_unfreeze_metric(&promises[i]);
+            if(!rrdeng_read_freeze_tier_spans(metrics, tiers, promises, first, last, counter, NULL, spans, count)) {
+                error->code = RRDENG_READ_DESCRIPTOR;
+                return false;
+            }
+        }
+        break;
+    }
+    for(uint32_t i = 1; counter && i < *count; i++) {
+        RRDENG_READ_TIER_SPAN *old = &spans[i - 1], *recent = &spans[i];
+        if(!old->counter_boundary_s) continue;
+        time_t end = old->last + old->counter_boundary_s;
+        bool matches;
+        if(!rrdeng_read_check_cadence(&promises[recent->tier], recent->first, end, true, operation, &matches, error))
+            return false;
+        if(matches) continue;
+        // A change of fine cadence can put the proposed cut inside a fine increment.
+        RRDENG_READ_PROMISE *p = &promises[old->tier];
+        SPINLOCK *lock = metric_promise_lock(main_mrg, p->metric);
+        spinlock_lock(lock);
+        set_promised_end(p, old->first, old->last);
+        spinlock_unlock(lock);
+        old->counter_boundary_s = 0;
+    }
     return true;
 }
 

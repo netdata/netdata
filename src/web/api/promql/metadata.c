@@ -468,7 +468,7 @@ static PROMQL_PHYSICAL *physical_create(PROMQL_SELECTION *selection, PROMQL_READ
         RRDENG_READ_OPERATION operation = {.context = frame, .poll = promql_read_poll, .acquire = promql_read_acquire};
         RRDENG_READ_ERROR failure;
         if(!rrdeng_read_freeze_tiers(physical->metrics, tiers, physical->promises,
-                                   query->first, query->last, resolution, physical->spans, &physical->span_count,
+                                   query->first, query->last, physical->incremental, resolution, physical->spans, &physical->span_count,
                                    &operation, &failure)) {
             physical_destroy(physical);
             *status = promql_storage_error(query->context, frame, failure, error);

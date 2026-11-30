@@ -29,13 +29,18 @@ typedef struct {
 
 typedef struct {
     uint32_t expected;
-    bool seen, mismatch;
+    time_t endpoint;
+    bool seen, mismatch, covers_endpoint;
 } CADENCE_CHECK;
 
-static void check_page_cadence(CADENCE_CHECK *check, bool singleton, uint32_t cadence) {
+static void check_page_cadence(CADENCE_CHECK *check, time_t first, time_t last, uint32_t cadence) {
     // Disk singletons may inherit the metric's latest interval during recovery.
     check->seen = true;
-    check->mismatch = singleton || cadence != check->expected;
+    check->mismatch = first == last || cadence != check->expected;
+    if(check->endpoint && !check->mismatch) {
+        check->mismatch = (check->endpoint - first) % cadence != 0;
+        if(first <= check->endpoint && check->endpoint <= last) check->covers_endpoint = true;
+    }
 }
 
 bool rrdeng_read_promise_valid(const RRDENG_READ_PROMISE *promise) {
@@ -318,7 +323,7 @@ static bool cache_candidate(RRDENG_READER *reader, PGC *cache, bool main, time_t
             continue;
         }
         if(check) {
-            check_page_cadence(check, candidate.first == candidate.last, candidate.cadence);
+            check_page_cadence(check, candidate.first, candidate.last, candidate.cadence);
             rrdeng_release_observed_page(&reader->allocation, cache, page);
             if(check->mismatch) break;
             continue;
@@ -386,7 +391,7 @@ static bool journal_candidate(RRDENG_READER *reader, struct rrdengine_datafile *
         for(;;) {
             if((uint64_t)base + page.delta_start_s > (uint64_t)reader->last) break;
             if(page.delta_end_s < page.delta_start_s) return false;
-            check_page_cadence(check, page.delta_end_s == page.delta_start_s, page.update_every_s);
+            check_page_cadence(check, base + page.delta_start_s, base + page.delta_end_s, page.update_every_s);
             if(check->mismatch) break;
             if(++lo == metric.entries) break;
             if(!rrdeng_read_operation_poll(operation) ||
@@ -520,38 +525,18 @@ bool rrdeng_reader_open(METRIC *metric, const RRDENG_READ_PROMISE *promise,
     return true;
 }
 
-bool rrdeng_read_freeze_tiers(METRIC *const *metrics, uint32_t tiers, RRDENG_READ_PROMISE *promises,
-                             time_t first, time_t last, const RRDENG_READ_RESOLUTION *resolution,
-                             RRDENG_READ_TIER_SPAN *spans, uint32_t *count,
-                             const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
-    *error = (RRDENG_READ_ERROR){0};
-    if(!rrdeng_read_freeze_tier_spans(metrics, tiers, promises, first, last, resolution, spans, count)) {
-        error->code = RRDENG_READ_DESCRIPTOR;
-        return false;
-    }
-    if(!resolution) return true;
-    for(uint32_t t = 1; t < tiers; t++) {
-        RRDENG_READ_PROMISE *p = &promises[t];
-        if(!p->check_cadence) continue;
-        // Only the promoted span requires historical cadence evidence. Retention may mandate an older prefix.
-        fatal_assert(p->required_count == 1);
-        RRDENG_READ_INTERVAL span = p->required[0];
-        RRDENG_READER *reader;
-        if(!rrdeng_reader_open(p->metric, p, span.first, span.last, operation, &reader, error)) return false;
-        DEMAND_CANDIDATE candidate = {0};
-        CADENCE_CHECK check = {.expected = p->cadence};
-        bool ok = select_candidate(reader, span.first, &candidate, &check, operation, error);
-        candidate_release(reader, &candidate);
-        rrdeng_reader_close(reader, operation);
-        if(!ok) return false;
-        if(!rrdeng_read_promise_valid(p)) { error->code = RRDENG_READ_EXPIRED; return false; }
-        if(check.seen && !check.mismatch) return true;
-        for(uint32_t i = 0; i < tiers; i++) rrdeng_read_unfreeze_metric(&promises[i]);
-        if(rrdeng_read_freeze_tier_spans(metrics, tiers, promises, first, last, NULL, spans, count))
-            return true;
-        error->code = RRDENG_READ_DESCRIPTOR;
-        return false;
-    }
+bool rrdeng_read_check_cadence(RRDENG_READ_PROMISE *promise, time_t first, time_t last, bool need_endpoint,
+                               const RRDENG_READ_OPERATION *operation, bool *matches, RRDENG_READ_ERROR *error) {
+    RRDENG_READER *reader;
+    if(!rrdeng_reader_open(promise->metric, promise, first, last, operation, &reader, error)) return false;
+    DEMAND_CANDIDATE candidate = {0};
+    CADENCE_CHECK check = {.expected = promise->cadence, .endpoint = need_endpoint ? last : 0};
+    bool ok = select_candidate(reader, first, &candidate, &check, operation, error);
+    candidate_release(reader, &candidate);
+    rrdeng_reader_close(reader, operation);
+    if(!ok) return false;
+    if(!rrdeng_read_promise_valid(promise)) { error->code = RRDENG_READ_EXPIRED; return false; }
+    *matches = check.seen && !check.mismatch && (!need_endpoint || check.covers_endpoint);
     return true;
 }
 
