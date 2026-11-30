@@ -98,5 +98,148 @@
       "reference_pairs.py": "79b70c7441cbab7e35b61855da1e7b692f233d68ad4a6add9156666e8907df31",
       "build_reference.py": "0af148f01d2fb336476f082ddd239149f054678188e6cc13bdc5a7c4b7f2ed5a"
     }
+  },
+  "steadyIngestionAndMemory": {
+    "source": "444c61dd0c0d3057d891c48cd0c781f3cd4b5d6d",
+    "agentSha256": "a90c0f817577a2efe710f57cbbf3b32c138a2036d0b3133c7806a84095eabbf7",
+    "sealedHistorySha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+    "method": "Three admitted restores per CPU profile. Retain all refused observations. After the first minute boundary, allow 75 seconds for initial rollup pages to be published. Admit an 11-second pre-window with a range below or equal to 3% of the median on each of the main PGC pulse and RSS. In one process take a true ingestion-only 12-second window, prime both oracle-checked queries, then take 12-second windows at four and eight in flight in rotating order at the same second of successive minutes. An additional independently scheduled 10-second mix measures actual sender to receiver lag. Each numbered sentinel and each producer endpoint is checked. No fresh launch crosses the hour.",
+    "units": "Decimal bytes and milliseconds. Each event maximum has a separate active slot. Process peaks are the daemon's reset VmHWM. The numerator for whole-process pressure is loaded peak minus initial steady ingestion-only peak. The additional recent-pulse measure uses the median of 11 one-second samples before each load. RSS growth within the window excludes retained state from preceding queries. These two diagnostics show the effects of launch order. Receiver timing measures the sender just before writing BEGIN2 to the receiver parsing that timestamp on the same kernel. Ten samples make the nearest-rank p95 of each loaded receive window its largest sample.",
+    "methodSha256": {
+      "steady.py": "0110afa3564e475b925c1471e2fc751cd7c85c7c98552bab754fe6f15b0a20ec",
+      "steady_driver.go": "29e9cd88e3dbd30729cb5292df367e8701cec6610d69936fae5213affd73d61c",
+      "build_steady.py": "39428323463b1e6f66c138e788e63e2a417d0e2820a83103b54480efbd791aa6",
+      "build_phase.py": "9b352fdac94deb545e29531c3a674a01b314ab6e5c083d37c30c29633fd46fa4",
+      "steady_receipt.py": "0a0d0e860b885c4b20ae88f437bccde7683fd223132cc53bf196616fc681d2de",
+      "publish_steady.py": "ef082b5196e161fe89a1bce1e17c29142b45c324274a1a7a96613ad8300e92e1"
+    },
+    "summaries": {
+      "agent": {
+        "four": {
+          "globalPinOverIdleBytes": [175416, 320520, 139712],
+          "processPeakOverIdleBytes": [17788928, 11128832, 17813504],
+          "medianGlobalPinOverIdleBytes": 175416,
+          "medianProcessPeakOverIdleBytes": 17788928,
+          "referenceSpreadPinBytes": 180808,
+          "referenceSpreadRSSBytes": 6684672,
+          "globalPeakAboveRecentPulseBytes": [45176, 18208, 54256]
+        },
+        "eight": {
+          "globalPinOverIdleBytes": [359480, 291808, 324424],
+          "processPeakOverIdleBytes": [22163456, 9707520, 21782528],
+          "medianGlobalPinOverIdleBytes": 324424,
+          "medianProcessPeakOverIdleBytes": 21782528,
+          "referenceSpreadPinBytes": 67672,
+          "referenceSpreadRSSBytes": 12455936,
+          "globalPeakAboveRecentPulseBytes": [65888, 52040, 64864]
+        },
+        "receive": {
+          "loadedP95Ms": [3.2669, 1.8066, 1.2599],
+          "idleP95Ms": [1.4165, 6.484, 0.4722],
+          "loadedMinusIdleMs": [1.8504, -4.6774, 0.7877],
+          "probesInEachLoadedWindow": 10,
+          "fixedArrivalSamplesMsByRestore": [
+            [0.243, 0.4036, 0.0743, 0.0677, 0.1064, 0.1801, 3.2669, 0.2845, 0.2392, 0.1492],
+            [1.8066, 0.79, 0.3535, 0.446, 0.3344, 0.0735, 0.0872, 0.4061, 0.1209, 0.0888],
+            [0.0985, 0.1459, 0.2662, 0.0822, 0.1553, 0.9603, 0.0495, 1.2599, 0.7144, 1.07]
+          ],
+          "pooledFixedArrivalP95Ms": 1.8066,
+          "pooledIdleP95Ms": 2.531
+        }
+      },
+      "parent": {
+        "four": {
+          "globalPinOverIdleBytes": [947632, 305384, 981424],
+          "processPeakOverIdleBytes": [24752128, 19599360, 20926464],
+          "medianGlobalPinOverIdleBytes": 947632,
+          "medianProcessPeakOverIdleBytes": 20926464,
+          "referenceSpreadPinBytes": 676040,
+          "referenceSpreadRSSBytes": 5152768,
+          "globalPeakAboveRecentPulseBytes": [152352, 123640, 156448]
+        },
+        "eight": {
+          "globalPinOverIdleBytes": [288776, 974032, 322056],
+          "processPeakOverIdleBytes": [25337856, 24600576, 20860928],
+          "medianGlobalPinOverIdleBytes": 322056,
+          "medianProcessPeakOverIdleBytes": 24600576,
+          "referenceSpreadPinBytes": 685256,
+          "referenceSpreadRSSBytes": 4476928,
+          "globalPeakAboveRecentPulseBytes": [133208, 165952, 111512]
+        },
+        "receive": {
+          "loadedP95Ms": [3.0004, 0.8794, 1.672],
+          "idleP95Ms": [2.1171, 2.3169, 0.4965],
+          "loadedMinusIdleMs": [0.8833, -1.4375, 1.1755],
+          "probesInEachLoadedWindow": 10,
+          "fixedArrivalSamplesMsByRestore": [
+            [0.3419, 0.5342, 0.0506, 0.0646, 3.0004, 0.3444, 0.0485, 0.0561, 0.0841, 0.6286],
+            [0.2858, 0.8794, 0.291, 0.4263, 0.5222, 0.2269, 0.25, 0.0425, 0.4801, 0.7618],
+            [0.1822, 0.0392, 0.2305, 0.0703, 0.0436, 0.6972, 1.672, 1.0776, 0.0568, 0.5675]
+          ],
+          "pooledFixedArrivalP95Ms": 1.672,
+          "pooledIdleP95Ms": 2.1171
+        }
+      }
+    },
+    "completeRestores": 6,
+    "voidRestores": 1,
+    "verifiedSentinels": 1641,
+    "cheap": 1200,
+    "heavy": 2493,
+    "missingSentinels": 0,
+    "incorrectOrFailedRequests": 0,
+    "temporaryBackingReadsAndWritesBytes": 0,
+    "restores": [
+      ["agent", 1, false, "admitted", 78, 238, 64, 7436896, 7453120, 0.2181, 101642240, 102006784, 0.3579],
+      ["parent", 1, false, "admitted", 133, 293, 1280, 10947432, 10955288, 0.0717, 117780480, 117878784, 0.0835],
+      ["agent", 2, false, "admitted", 132, 292, 64, 7538392, 7550032, 0.1543, 112144384, 112316416, 0.1532],
+      ["parent", 2, false, "admitted", 133, 293, 1280, 11000680, 11008024, 0.0667, 121606144, 121860096, 0.2087],
+      ["parent", 3, false, "admitted", 128, 288, 1280, 11079672, 11080184, 0.0046, 124276736, 124641280, 0.2929],
+      ["agent", 3, true, "admitted", 77, 237, 64, 7445176, 7474776, 0.3972, 102260736, 102498304, 0.2321],
+      ["agent", 3, false, "diagnostic build overlapped measured window", 127, 287, 64, 7669888, 7669888, 0.0, 107667456, 107745280, 0.0723]
+    ],
+    "restoreColumns": ["profile", "repetition", "replacement", "admission", "secondsFromFirstSendToWindow", "verifiedSentinels", "verifiedFeedDimensions", "preWindowMinPinBytes", "preWindowMaxPinBytes", "preWindowPinRangePercent", "preWindowMinRSSBytes", "preWindowMaxRSSBytes", "preWindowRSSRangePercent"],
+    "windowColumns": ["restore", "window", "offsetFromIdleSeconds", "period", "heavy", "cheap", "concurrency", "heavyOverlapSeconds", "cheapDuringHeavy", "cheapP95Ms", "overlappedOnlyP95Ms", "cheapLaunchLateP95Ms", "globalPinPeakBytes", "pulseMaxBytes", "prior11PulseMedianBytes", "globalPeakMinusPriorPulseMedianBytes", "globalPeakMinusIdleBytes", "rssAtStartBytes", "rssAtEndBytes", "processPeakBytes", "localRSSIncreaseBytes", "processPeakMinusIdleBytes", "senderSamples", "receiverSamples", "sendDelayP95Ms", "sendToReceiverP95Ms", "sendToQueryableP95Ms", "cpuPressureStart", "cpuPressureEnd", "pulseExcessBytes"],
+    "windows": [
+      [1, "idle", 0, 12, 0, 0, 0, 0.0, 0, null, null, null, 7463536, 7463536, 7438632, 24904, 0, 102047744, 102670336, 102670336, 622592, 0, 12, 12, 4.0534, 1.4165, 1020.7622, 1.58, 1.6, null],
+      [1, "four", 60, 12, 377, 0, 4, 11.9999, 0, null, null, null, 7638952, 7632808, 7593776, 45176, 175416, 109989888, 120459264, 120459264, 10469376, 17788928, 12, 12, 4.871, 0.228, 1022.6009, 1.14, 6.95, null],
+      [1, "eight", 120, 12, 383, 0, 8, 11.9999, 0, null, null, null, 7823016, 7817696, 7757128, 65888, 359480, 120770560, 124833792, 124833792, 4063232, 22163456, 12, 12, 8.3727, 0.6976, 1026.74, 1.31, 9.83, null],
+      [1, "arrivals", 144, 12, 20, 200, 1, 1.3796, 31, 4.4954, 6.2168, 0.3073, 7818432, 7812400, 7802472, 15960, 354896, 124944384, 124956672, 124956672, 12288, 22286336, 10, 10, 6.8656, 3.2669, 1016.7566, 4.3, 2.04, null],
+      [2, "idle", 0, 12, 0, 0, 0, 0.0, 0, null, null, null, 10972152, 10971128, 10951704, 20448, 0, 117878784, 117948416, 117948416, 69632, 0, 12, 12, 1.2235, 2.1171, 1021.1252, 1.13, 0.9, null],
+      [2, "eight", 60, 12, 56, 0, 8, 11.9999, 0, null, null, null, 11260928, 11250600, 11127720, 133208, 288776, 136081408, 143286272, 143286272, 7204864, 25337856, 12, 12, 6.9904, 2.0716, 1022.4393, 1.1, 3.12, null],
+      [2, "four", 120, 12, 40, 0, 4, 11.9998, 0, null, null, null, 11919784, 11919272, 11767432, 152352, 947632, 142389248, 142700544, 142700544, 311296, 24752128, 12, 12, 5.044, 2.078, 1025.1135, 2.21, 2.38, null],
+      [2, "arrivals", 144, 12, 7, 200, 1, 8.539, 165, 3.3276, 3.3276, 0.1955, 11929624, 11926864, 11911304, 18320, 957472, 142553088, 143204352, 143204352, 651264, 25255936, 10, 10, 1.3236, 3.0004, 1020.7717, 2.02, 1.45, null],
+      [3, "idle", 0, 12, 0, 0, 0, 0.0, 0, null, null, null, 7565360, 7562288, 7544400, 20960, 0, 112246784, 112287744, 112287744, 40960, 0, 12, 12, 14.953, 6.484, 1023.1677, 53.22, 48.24, null],
+      [3, "eight", 60, 12, 302, 0, 8, 11.9999, 0, null, null, null, 7857168, 7850112, 7805128, 52040, 291808, 117919744, 121995264, 121995264, 4075520, 9707520, 12, 12, 19.6293, 8.0948, 1053.4527, 42.54, 45.77, null],
+      [3, "four", 120, 12, 306, 0, 4, 11.9999, 0, null, null, null, 7885880, 7884856, 7867672, 18208, 320520, 122077184, 123416576, 123416576, 1339392, 11128832, 12, 12, 4.8687, 0.5002, 1020.9592, 41.67, 44.92, null],
+      [3, "arrivals", 144, 12, 20, 200, 1, 1.9203, 35, 7.915, 9.7373, 0.4307, 7892136, 7888352, 7877912, 14224, 326776, 123424768, 123576320, 123576320, 151552, 11288576, 10, 10, 9.1431, 1.8066, 1026.0677, 46.13, 45.85, null],
+      [4, "idle", 0, 12, 0, 0, 0, 0.0, 0, null, null, null, 11028984, 11026936, 11005464, 23520, 0, 121864192, 121888768, 121888768, 24576, 0, 12, 12, 4.1748, 2.3169, 1022.2587, 33.32, 18.03, null],
+      [4, "four", 60, 12, 40, 0, 4, 11.9998, 0, null, null, null, 11334368, 11297376, 11210728, 123640, 305384, 139808768, 141488128, 141488128, 1679360, 19599360, 12, 12, 1.6075, 2.8507, 1020.5628, 2.66, 2.9, null],
+      [4, "eight", 120, 12, 58, 0, 8, 11.9998, 0, null, null, null, 12003016, 11998720, 11837064, 165952, 974032, 142090240, 146489344, 146489344, 4399104, 24600576, 12, 12, 2.7757, 1.8269, 1022.4224, 1.77, 2.65, null],
+      [4, "arrivals", 144, 12, 7, 200, 1, 8.4521, 164, 3.6258, 3.4299, 0.1828, 11998744, 11995472, 11981960, 16784, 969760, 146448384, 146784256, 146784256, 335872, 24895488, 10, 10, 1.9437, 0.8794, 1017.2706, 1.53, 2.2, null],
+      [5, "idle", 0, 12, 0, 0, 0, 0.0, 0, null, null, null, 11098760, 11097224, 11079672, 19088, 0, 124661760, 124702720, 124702720, 40960, 0, 12, 12, 1.2051, 0.4965, 1022.9798, 2.09, 1.31, null],
+      [5, "eight", 60, 12, 63, 0, 8, 11.9999, 0, null, null, null, 11420816, 11416520, 11309304, 111512, 322056, 141488128, 145563648, 145563648, 4075520, 20860928, 12, 12, 4.9161, 1.3251, 2748.5146, 1.62, 4.31, null],
+      [5, "four", 120, 12, 40, 0, 4, 11.9999, 0, null, null, null, 12080184, 12079160, 11923736, 156448, 981424, 146116608, 145629184, 145629184, -487424, 20926464, 12, 12, 4.9298, 2.3426, 1021.6911, 1.85, 1.47, null],
+      [5, "arrivals", 144, 12, 7, 200, 1, 8.0813, 155, 3.3344, 3.0029, 0.1549, 12086952, 12082144, 12069656, 17296, 988192, 145633280, 145944576, 145944576, 311296, 21241856, 10, 10, 1.884, 1.672, 1019.6263, 1.44, 1.35, null],
+      [6, "idle", 0, 12, 0, 0, 0, 0.0, 0, null, null, null, 7497856, 7497856, 7451808, 46048, 0, 102539264, 102617088, 102617088, 77824, 0, 12, 12, 1.1548, 0.4722, 1016.0624, 1.62, 1.43, null],
+      [6, "four", 60, 12, 383, 0, 4, 11.9999, 0, null, null, null, 7637568, 7635008, 7583312, 54256, 139712, 109473792, 120430592, 120430592, 10956800, 17813504, 12, 12, 3.7291, 1.4997, 1022.4612, 1.5, 10.06, null],
+      [6, "eight", 120, 12, 364, 0, 8, 11.9999, 0, null, null, null, 7822280, 7815424, 7757416, 64864, 324424, 120705024, 124399616, 124399616, 3694592, 21782528, 12, 12, 5.809, 3.0376, 1035.2738, 1.74, 9.9, null],
+      [6, "arrivals", 144, 12, 20, 200, 1, 1.3698, 27, 4.3342, 5.3963, 0.1821, 7818520, 7813200, 7801736, 16784, 320664, 124452864, 124833792, 124833792, 380928, 22216704, 10, 10, 9.1485, 1.2599, 1020.8437, 5.89, 3.38, null],
+      [7, "idle", 0, 12, 0, 0, 0, 0.0, 0, null, null, null, 7685392, 7684368, 7669888, 15504, 0, 107741184, 107913216, 107913216, 172032, 0, 12, 12, 1.2447, 0.3555, 1023.4823, 47.02, 48.2, null],
+      [7, "four", 60, 12, 264, 0, 4, 11.9998, 0, null, null, null, 7936480, 7935968, 7876984, 59496, 251088, 114774016, 120119296, 120119296, 5345280, 12206080, 12, 12, 14.8846, 0.2883, 1034.4502, 45.62, 47.45, null],
+      [7, "eight", 120, 12, 243, 0, 8, 11.9684, 0, null, null, null, 8026448, 8023176, 7990544, 35904, 341056, 120582144, 123707392, 123707392, 3125248, 15794176, 12, 12, 11.7911, 1.5939, 1036.8537, 46.79, 45.95, null],
+      [7, "arrivals", 144, 12, 20, 200, 1, 2.5173, 54, 9.4616, 87.527, 1.6518, 8023712, 8018704, 8003344, 20368, 338320, 123711488, 124387328, 124387328, 675840, 16474112, 10, 10, 9.8896, 57.2026, 1083.0252, 45.57, 43.94, null]
+    ],
+    "rowKey": "One-based index of a restore in the listed order. The void restore and every observed window are included.",
+    "ingestionOnlyParentControl": {
+      "shippedAgentSha256": "05cb97537882d88fed652b999f58694fd23b24f3682f2174d51f718871e6b037",
+      "sealedHistorySha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+      "firstSecondRelativeToFirstMinuteBoundary": -2,
+      "periodSeconds": 1,
+      "mainPGCReferencedBytes": [2449264, 3416336, 3451680, 3456192, 3483208, 3637688, 3803544, 4030328, 4187944, 4231344, 4684008, 4793168, 5171256, 5173704, 5723312, 5773544, 5874720, 5935480, 6091000, 6456368, 6916400, 6916400, 7054096, 7054096, 7248352, 7318592, 7318592, 7321600, 7737520, 7737520, 7737520, 7997360, 8286200, 8286200, 8384168, 8384168, 8495264, 8495264, 8495264, 8654624, 9146024, 9146024, 9300520, 9300520, 9691768, 9691768, 9962472, 10132752, 10132752, 10132752, 10132752, 10132752, 10132752, 10404824, 10404824, 10404824, 10404824, 10404824, 10404824, 10404824, 10574424, 10574424, 10574424, 10574424, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10706336, 10715016, 10721136, 10733288, 10733288, 10733288, 10733288, 10733288, 10745440, 10745440, 10745440, 10745440, 10745440, 10745440, 10745440, 10745440, 10745440, 10745440, 10745440, 10745440, 10745440, 10745440, 10745440, 10745440, 10745440, 10745440, 10745440, 10749936, 10758616, 10758616, 10758616, 10758616, 10758616, 10758616, 10758616, 10758616, 10758616, 10758616, 10758616, 10758616, 10758616, 10760152, 10764424, 10765448, 10765448, 10766984, 10767496, 10768520, 10769032, 10772104, 10773608, 10773608, 10775144, 10775656, 10776680, 10778216, 10781288, 10781800, 10783336, 10783336, 10784872, 10786408, 10787944, 10791528, 10791528, 10794088, 10806888, 10818664, 10819688, 10821736, 10822248, 10823272, 10823272, 10824296],
+      "verifiedSentinels": 160,
+      "verifiedFeedDimensions": 1280,
+      "methodSha256": "d9d2fe1193337edec397617730103af67e0c6e6c1281390a6ce73d18e9a25d54"
+    }
   }
 }
