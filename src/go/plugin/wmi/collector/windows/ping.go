@@ -22,6 +22,9 @@ const (
 	pingInterval   = 100 * time.Millisecond
 	minPingTimeout = time.Second
 	maxPingTimeout = 3 * time.Second
+
+	pingDisabledMessage = "ICMP ping disabled: the plugin may not open raw ICMP sockets, which requires " +
+		"the CAP_NET_RAW capability on Linux and an administrator account on Windows"
 )
 
 func (c *Collector) initPinger() error {
