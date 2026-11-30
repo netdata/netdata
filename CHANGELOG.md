@@ -150,6 +150,17 @@
 - Feat(go.d/ping): chart the round-trip time distribution as a heatmap ([#25037](https://github.com/netdata/netdata/issues/25037))
 - Feat(wmi): identify a host's node by its SMBIOS system UUID ([#25038](https://github.com/netdata/netdata/issues/25038))
 - Regenerate integrations docs ([#25036](https://github.com/netdata/netdata/issues/25036))
+- Refactor(wmi): organize the windows collector files by responsibility ([#25048](https://github.com/netdata/netdata/issues/25048))
+- Refactor(wmi): always collect every metric group ([#25049](https://github.com/netdata/netdata/issues/25049))
+- Feat(wmi): pause metric groups whose WMI class the host lacks ([#25050](https://github.com/netdata/netdata/issues/25050))
+- Refactor(wmi): share the job-path test setup ([#25051](https://github.com/netdata/netdata/issues/25051))
+- Refactor(wmi): simplify the windows collector's poll and helpers ([#25052](https://github.com/netdata/netdata/issues/25052))
+- Fix(wmi): report a timeout when the Kerberos session deadline expires ([#25047](https://github.com/netdata/netdata/issues/25047))
+- Fix flaky AWS and Vault SecretStore operational tests ([#25054](https://github.com/netdata/netdata/issues/25054))
+- Ci: skip optional Build and Docker runners on irrelevant PRs ([#25044](https://github.com/netdata/netdata/issues/25044))
+- Ci(go): preserve master coverage and reuse exact-tree PR results ([#25046](https://github.com/netdata/netdata/issues/25046))
+- Regenerate integrations docs ([#25055](https://github.com/netdata/netdata/issues/25055))
+- Feat(wmi): build wmi.plugin by default and ship it in native, static and Docker artifacts ([#25056](https://github.com/netdata/netdata/issues/25056))
 
 ## [2.13.0] - 2026-11-19
 
