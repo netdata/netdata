@@ -1660,6 +1660,93 @@
           ],
           "proof": "All returned rows, labels, timestamps and values matched the specified forced tier on the same stored history. The historical and crossing results were dense at every evaluation. Unknown or single-record page descriptors decline promotion."
         },
+        "sameSessionSevenDayRate": {
+          "question": "Does freezing and checking historical page intervals account for the separate 6.03x and 2.62x seven-day rate measurements?",
+          "method": "Twenty counters, automatic minute resolution, four fixed alternating build pairs in one session. Every request is first on a fresh restore, with the same sealed input, CPU set and output. Profiling used two additional restores with a monotonic-clock timer around the complete freeze call for each selected series. Other host work and OS cache were uncontrolled.",
+          "initialSource": "9082fd4300441a0ca2466886528b8d1cd9e11637",
+          "initialOriginalSha256": "6d456066c92ad818afeb5e2d6b65cbc6b51df7119310188c2b47f9080ec34c6d",
+          "initialRebuiltSha256": "f6223e736f0daef676f6412224c43e217952a147cc5cfea5f979376a646b33ad",
+          "checkedSource": "235a79d78930eeddd027941a7c6abd5b013fe8df",
+          "checkedOriginalSha256": "f478c1f249ee287cf8667bf92f66ac1832d1acf71e8a0f95cb7c2137c4237fa7",
+          "checkedWithTimerSha256": "2bea8e7f661b035bd0ccde43be49107f815b80de707e02a1c72b9786e04047c5",
+          "sealedCacheSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+          "workPerRequest": {
+            "series": 20,
+            "tier": 1,
+            "storedPoints": 202240,
+            "pageEncounters": 5518
+          },
+          "pairs": [
+            {
+              "first": "initial",
+              "initialSeconds": 1.206798472,
+              "checkedSeconds": 1.354362203,
+              "initialCpuPressureAvg10BeforeAfter": [
+                1.6,
+                1.6
+              ],
+              "checkedCpuPressureAvg10BeforeAfter": [
+                1.31,
+                1.98
+              ]
+            },
+            {
+              "first": "guarded",
+              "initialSeconds": 1.39445977,
+              "checkedSeconds": 1.319115603,
+              "initialCpuPressureAvg10BeforeAfter": [
+                1.87,
+                1.89
+              ],
+              "checkedCpuPressureAvg10BeforeAfter": [
+                1.62,
+                1.62
+              ]
+            },
+            {
+              "first": "initial",
+              "initialSeconds": 1.330043509,
+              "checkedSeconds": 1.096258569,
+              "initialCpuPressureAvg10BeforeAfter": [
+                1.55,
+                1.55
+              ],
+              "checkedCpuPressureAvg10BeforeAfter": [
+                1.99,
+                1.63
+              ]
+            },
+            {
+              "first": "guarded",
+              "initialSeconds": 1.433403591,
+              "checkedSeconds": 1.3680918850000001,
+              "initialCpuPressureAvg10BeforeAfter": [
+                1.82,
+                1.49
+              ],
+              "checkedCpuPressureAvg10BeforeAfter": [
+                1.33,
+                1.33
+              ]
+            }
+          ],
+          "medianCheckedOverInitial": 0.9502024235904559,
+          "separateFreezeTimer": [
+            {
+              "requestSeconds": 1.215676332,
+              "series": 20,
+              "totalFreezeMilliseconds": 0.812444,
+              "maxSeriesFreezeMilliseconds": 0.066069
+            },
+            {
+              "requestSeconds": 1.402806674,
+              "series": 20,
+              "totalFreezeMilliseconds": 0.825614,
+              "maxSeriesFreezeMilliseconds": 0.075229
+            }
+          ],
+          "interpretation": "The initial executable was reconstructed from its source revision and has a different hash from the first historical run. The checked executable is the original. The earlier slowdown did not recur, and the freeze consumed less than one millisecond in each timed request. This does not determine the cause of the earlier latency difference."
+        },
         "oneAndSevenDay": {
           "sealedCacheSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
           "method": "Four fixed alternating pairs per case (automatic/fine, fine/automatic, repeated), one query per restored Agent on six CPUs. Private Release build, observer disabled for timing. Combined peaks come from additional first-request restores with the observer enabled. Storage layout and store are identical on both sides. OS cache and system load were not controlled.",
