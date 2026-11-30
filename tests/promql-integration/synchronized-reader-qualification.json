@@ -1542,6 +1542,11 @@
             "minimumGroupsPerExtent": 1,
             "maximumGroupsPerExtent": 1
           },
+          "6": {
+            "extentGroupIntersections": 127,
+            "minimumGroupsPerExtent": 1,
+            "maximumGroupsPerExtent": 1
+          },
           "12": {
             "extentGroupIntersections": 127,
             "minimumGroupsPerExtent": 1,
@@ -1569,6 +1574,11 @@
             "minimumGroupsPerExtent": 1,
             "maximumGroupsPerExtent": 5
           },
+          "6": {
+            "extentGroupIntersections": 2566,
+            "minimumGroupsPerExtent": 1,
+            "maximumGroupsPerExtent": 4
+          },
           "12": {
             "extentGroupIntersections": 1308,
             "minimumGroupsPerExtent": 1,
@@ -1595,6 +1605,11 @@
             "extentGroupIntersections": 2632,
             "minimumGroupsPerExtent": 4,
             "maximumGroupsPerExtent": 28
+          },
+          "6": {
+            "extentGroupIntersections": 1789,
+            "minimumGroupsPerExtent": 3,
+            "maximumGroupsPerExtent": 20
           },
           "12": {
             "extentGroupIntersections": 941,
