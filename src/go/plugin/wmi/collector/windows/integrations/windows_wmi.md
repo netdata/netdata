@@ -71,6 +71,7 @@ With Kerberos, the poller also gets a ticket for the host from a domain controll
 This collector is only supported on the following platforms:
 
 - Linux
+- Windows
 
 This collector supports collecting metrics from multiple instances of this integration.
 
@@ -85,7 +86,10 @@ The Windows account needs remote read access to WMI on each monitored host. A do
 
 The plugin only reads: do not grant **Execute Methods**, write or full-control permissions. See [Securing a remote WMI connection](https://learn.microsoft.com/en-us/windows/win32/wmisdk/securing-a-remote-wmi-connection).
 
-On the poller, `wmi.plugin` needs the `CAP_NET_RAW` capability to send ICMP echo requests. Netdata packages and installers grant it that capability and no other privilege. In the Netdata Docker image the plugin is setuid root instead, and ping needs the container's `NET_RAW` capability, which Docker grants by default.
+On the poller, ping needs the privilege to send ICMP echo requests:
+
+- Linux: Netdata packages and installers give `wmi.plugin` the `CAP_NET_RAW` capability and no other privilege. In the Netdata Docker image the plugin is setuid root instead, and ping needs the container's `NET_RAW` capability, which Docker grants by default.
+- Windows: the Netdata service runs as LocalSystem, which has it; nothing needs granting.
 
 
 ### Default Behavior
@@ -118,13 +122,14 @@ The plugin does not discover Windows hosts. The stock configuration has no jobs,
 - A host back from a long outage can take up to 10 minutes beyond `update_every` to turn live, because the job retries less often after five failed collections in a row; `system_reboot_detection` can miss a reboot during the outage.
 - A host unreachable when its job starts gets no node, so nothing reports it as Stale, until the job connects; set `autodetection_retry` so the job keeps trying.
 - Stopping or removing a job leaves its charts on the host's node, which turns Stale.
+- On a Windows poller, do not add a job for the poller itself: its own Agent already monitors it, and the job would make a second node for the same machine.
 - Ping cannot be switched off in the configuration. A host that blocks ICMP echo requests, as Windows Firewall does by default, shows 100% packet loss and raises `ping_host_reachable`.
 - A host that is down leaves gaps in every chart, ping included, so the ping alerts stay quiet; its Stale node reports it.
 
 
 #### Performance Impact
 
-On the poller the cost is small: a few short-lived connections per job and collection. The plugin runs on every Agent that has it installed, even without jobs, using about 25 MB of memory and almost no CPU; set `wmi = no` in the `[plugins]` section of `netdata.conf` to stop it.
+On the poller the cost is small: a few short-lived connections per job and collection. The plugin runs on every Agent that has it installed, even without jobs, using about 25 MB of memory on Linux and 55 MB on Windows, and almost no CPU; set `wmi = no` in the `[plugins]` section of `netdata.conf` to stop it.
 
 On each Windows host:
 
@@ -155,6 +160,8 @@ sudo zypper install netdata-plugin-wmi # openSUSE
 ```
 
 Installation gives `wmi.plugin` the `CAP_NET_RAW` capability, which ping needs. When it cannot, for example because the `setcap` tool is missing, it prints a warning and the plugin collects without ping charts (see `ICMP ping disabled` under Troubleshooting).
+
+Netdata for Windows includes `wmi.plugin` in its installer (MSI), so a Windows poller needs nothing more.
 
 
 #### Allow the poller through the Windows firewall
@@ -215,13 +222,20 @@ Kerberos only (`auth: kerberos`, DCOM). The monitoring account must be a domain 
 
 - The host's DNS name as Active Directory knows it, such as `fileserver.ad.example.com`, resolvable on the poller. Kerberos cannot authenticate to an IP address.
 - TCP 88 to the domain controllers. Without `kdc`, the poller finds every domain controller of the domain in DNS, so its DNS server must answer for the domain.
-- A clock within five minutes of the domain controller's, for example synchronized with NTP to the domain controllers.
+- A clock within five minutes of the domain controller's, for example synchronized with NTP to the domain controllers. A Windows poller that is a member of the domain synchronizes with them by default.
 
-Check both on the poller, with your domain: the first command lists the domain controllers, the second shows whether the clock is synchronized.
+Check both on the poller, with your domain: the first command lists the domain controllers, the second shows whether the clock is synchronized. On Linux:
 
 ```bash
 dig +short SRV _kerberos._tcp.ad.example.com
 timedatectl
+```
+
+On Windows, in PowerShell:
+
+```powershell
+Resolve-DnsName -Type SRV _kerberos._tcp.ad.example.com
+w32tm /query /status
 ```
 
 
@@ -238,7 +252,7 @@ Each job monitors one Windows host. Set `update_every` or `autodetection_retry` 
 |:------|:-----|:------------|:--------|:---------:|
 | **Connection** | host | Hostname or IP address of the Windows host. Kerberos needs the host's DNS name. |  | yes |
 |  | transport | Protocol that carries the WMI queries. DCOM uses TCP 135 and a dynamic RPC port; WinRM uses HTTPS on TCP 5986. | dcom | no |
-|  | tls_ca | Path on the poller to the PEM file of the CA that issued the WinRM listener certificate. Leave empty to use the system trust store. |  | no |
+|  | [tls_ca](#option-connection-tls-ca) | Path on the poller to the PEM file of the CA that issued the WinRM listener certificate. Leave empty to use the system trust store. |  | no |
 |  | auth | Authentication protocol for the Windows account: NTLMv2, or Kerberos for a domain account over DCOM. |  | yes |
 |  | username | Windows account that reads WMI on the host, as `DOMAIN\user`, `user@domain` or a local account name. Kerberos needs `user@domain`, with the Active Directory DNS domain. |  | yes |
 |  | [password](#option-connection-password) | Password of the Windows account. |  | yes |
@@ -248,10 +262,31 @@ Each job monitors one Windows host. Set `update_every` or `autodetection_retry` 
 |  | timeout | Time limit for one collection, including the connection and every query, in seconds. | 15 | no |
 | **Virtual Node** | [vnode](#option-virtual-node-vnode) | Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes). |  | no |
 
+<a id="option-connection-tls-ca"></a>
+##### tls_ca
+
+On a Windows poller, write a Windows path such as `C:\Program Files\Netdata\etc\netdata\ssl\windows-ca.pem` (forward slashes work too). An MSYS-style path such as `/etc/netdata/ssl/windows-ca.pem` is not found.
+
+
 <a id="option-connection-password"></a>
 ##### password
 
 Keep the password out of the configuration file with a secret reference, for example `${env:WMI_PASSWORD}` with the variable set in the Netdata service environment. See [secrets management](https://github.com/netdata/netdata/blob/master/src/collectors/SECRETS.md).
+
+On a Windows poller, every local user can read the configuration file and the Netdata service's registry key, which holds its environment. Keep the password in a file that only SYSTEM and Administrators can read instead. In PowerShell as Administrator, create the file empty, restrict it, and only then write the password:
+
+```powershell
+$f = 'C:\Program Files\Netdata\etc\netdata\wmi-password.txt'
+Remove-Item -Path $f -ErrorAction SilentlyContinue
+New-Item -ItemType File -Path $f | Out-Null
+icacls $f /inheritance:r /grant:r '*S-1-5-18:R' '*S-1-5-32-544:F'
+if ($LASTEXITCODE -ne 0) { throw 'icacls failed: the file is still readable by other users' }
+[IO.File]::WriteAllText($f, '...')
+```
+
+`WriteAllText` stores the password as UTF-8 without a byte order mark, which the plugin expects; `Set-Content` in Windows PowerShell would change any non-ASCII character.
+
+Then reference it with `password: '${file:C:\Program Files\Netdata\etc\netdata\wmi-password.txt}'`.
 
 
 <a id="option-connection-kdc"></a>
@@ -312,7 +347,7 @@ sudo ./edit-config wmi/windows.conf
 
 ###### Basic
 
-Monitor one Windows host over DCOM. The password comes from the `WMI_PASSWORD` environment variable of the Netdata service.
+Monitor one Windows host over DCOM. The password comes from the `WMI_PASSWORD` environment variable of the Netdata service. On a Windows poller, local users can read the service environment; keep the password in a file instead, as the `password` option describes.
 
 ```yaml
 jobs:
@@ -779,11 +814,11 @@ Add `transport: winrm`, or remove `tls_ca` to keep DCOM.
 
 **Cause**
 
-The file does not exist, or the `netdata` user cannot read it.
+The file does not exist, the `netdata` user cannot read it, or on a Windows poller the path is MSYS-style, such as `/etc/netdata/...`.
 
 **Fix**
 
-Set `tls_ca` to the absolute path of the CA certificate on the poller, in a file the `netdata` user can read.
+Set `tls_ca` to the absolute path of the CA certificate on the poller, in a file the `netdata` user can read. On Windows, use a Windows path such as `C:\Program Files\Netdata\etc\netdata\ssl\windows-ca.pem`.
 
 #### could not load tls_ca: could not parse any PEM certificates `"/etc/netdata/ssl/windows-ca.pem"`
 
@@ -963,7 +998,7 @@ The poller's clock is further off the domain controller's than the domain allows
 
 **Fix**
 
-Synchronize the poller's clock with NTP, for example to the domain controllers, and check it with `timedatectl`.
+Synchronize the poller's clock with NTP, for example to the domain controllers, and check it with `timedatectl` on Linux or `w32tm /query /status` on Windows.
 
 #### failed to open WMI session: Kerberos login failed: the account does not exist in the realm (KDC_ERR_C_PRINCIPAL_UNKNOWN)
 
@@ -1199,19 +1234,20 @@ The poller cannot resolve the `host` name.
 
 Use a name the poller resolves and the listener certificate contains, such as the host's fully qualified domain name.
 
-#### ICMP ping disabled: the plugin may not open raw ICMP sockets, which on Linux requires the CAP_NET_RAW capability
+#### ICMP ping disabled: the plugin may not open raw ICMP sockets, which requires the CAP_NET_RAW capability on Linux and an administrator account on Windows
 
 **Cause**
 
-`wmi.plugin` lacks the `CAP_NET_RAW` capability on the poller: the installation could not set it (no `setcap` tool, or a source install inside a container), or the plugin's container drops `NET_RAW`. The job logs this once and collects without ping charts.
+`wmi.plugin` may not open raw ICMP sockets on the poller. On Linux it lacks the `CAP_NET_RAW` capability: the installation could not set it (no `setcap` tool, or a source install inside a container), or the plugin's container drops `NET_RAW`. On Windows, the Netdata service runs under an account that is not an administrator. The job logs this once and collects without ping charts.
 
 **Fix**
 
 It depends on where the plugin runs:
 
+- **Windows poller**: run the Netdata service as LocalSystem, its default, or as another administrator account, then restart it.
 - **Netdata Docker image**: the plugin is setuid root and needs no `setcap`. Keep the container's `NET_RAW` capability (`--cap-add NET_RAW` if your container runtime drops it) and recreate the container.
-- **Any other installation on a host**: run the command below (static installations keep the plugin in `/opt/netdata/usr/libexec/netdata/plugins.d/`), then restart the Netdata service. If `getcap` already shows `cap_net_raw=ep`, the plugin started before the grant, for example during an upgrade: only the restart is missing.
-- **Any other installation inside a container**: run it only when `capsh --print` lists `cap_net_raw` in the container's `Bounding set`; otherwise the plugin cannot start at all (see the next entry).
+- **Any other Linux installation on a host**: run the command below (static installations keep the plugin in `/opt/netdata/usr/libexec/netdata/plugins.d/`), then restart the Netdata service. If `getcap` already shows `cap_net_raw=ep`, the plugin started before the grant, for example during an upgrade: only the restart is missing.
+- **Any other Linux installation inside a container**: run it only when `capsh --print` lists `cap_net_raw` in the container's `Bounding set`; otherwise the plugin cannot start at all (see the next entry).
 
 ```bash
 sudo setcap cap_net_raw+ep /usr/libexec/netdata/plugins.d/wmi.plugin
