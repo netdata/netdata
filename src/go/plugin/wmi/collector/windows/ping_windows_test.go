@@ -5,7 +5,8 @@ package windows
 import "syscall"
 
 // rawSocketRefusals are the errors with which Windows refuses a raw ICMP socket
-// to an account that is not an administrator.
+// to an account that is not an administrator. Every platform has a "denied"
+// entry.
 var rawSocketRefusals = map[string]syscall.Errno{
-	"denied to a non-administrator": syscall.WSAEACCES,
+	"denied": syscall.WSAEACCES,
 }
