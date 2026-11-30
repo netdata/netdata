@@ -1643,6 +1643,223 @@
   },
   "higherTierAudit": {
     "requestedResolution": {
+      "implicitSelectorLookback": {
+        "sourceCommit": "ec75cbd911166aea00ae0545d43ae03268adc132",
+        "qualificationReleaseSha256": "a8c7cb3002672370e451342f8295e898184a833a06125c95cb6ecc54bf9c8fd1",
+        "sealedCacheSha256": "e04e8b7d2f08bd2955b99bebc147aa40c2b2b5a04b0a3617243b5aa139ee84df",
+        "scope": "One generated gauge over 180 days at 200 evaluation times. Tier 0 contains minute samples and tier 1 contains hourly records. Every response was compared with the values, source cadence, timestamps and gaps for its selected input.",
+        "method": "Each request was first on its own restore. Four alternating pairs measured HTTP latency without footprint observation. Four other restores measured request-lifetime owned and combined peaks with distinct page references. All cases used stats=all. OS cache state and other host work were uncontrolled.",
+        "modes": {
+          "gaugeFixed": "Automatic resolution with the configured five-minute age.",
+          "gaugeNative": "Automatic resolution with the age of the promoted record. A fine-tail sample keeps the configured age.",
+          "gaugeExplicit": "Automatic resolution with an explicit one-hour age.",
+          "gaugeForced": "Forced hourly data with the configured five-minute age."
+        },
+        "work": {
+          "gaugeFixed": {
+            "outputPoints": 199,
+            "tier": 0,
+            "storedPoints": 1000,
+            "pageEncounters": 202,
+            "ownedPeak": 175541,
+            "combinedPeak": 182801,
+            "ownedPeakPhase": 2,
+            "combinedPeakPhase": 2,
+            "maximumDistinctPages": 2
+          },
+          "gaugeNative": {
+            "outputPoints": 199,
+            "tier": 1,
+            "storedPoints": 200,
+            "pageEncounters": 63,
+            "ownedPeak": 175928,
+            "combinedPeak": 181006,
+            "ownedPeakPhase": 2,
+            "combinedPeakPhase": 2,
+            "maximumDistinctPages": 2
+          },
+          "gaugeExplicit": {
+            "outputPoints": 199,
+            "tier": 1,
+            "storedPoints": 200,
+            "pageEncounters": 63,
+            "ownedPeak": 175465,
+            "combinedPeak": 180831,
+            "ownedPeakPhase": 2,
+            "combinedPeakPhase": 2,
+            "maximumDistinctPages": 2
+          },
+          "gaugeForced": {
+            "outputPoints": 17,
+            "tier": 1,
+            "storedPoints": 17,
+            "pageEncounters": 63,
+            "ownedPeak": 175242,
+            "combinedPeak": 180608,
+            "ownedPeakPhase": 2,
+            "combinedPeakPhase": 2,
+            "maximumDistinctPages": 2
+          }
+        },
+        "timePairs": [
+          {
+            "gaugeFixed": {
+              "seconds": 0.037120533,
+              "cpuPressureAvg10Before": 14.46,
+              "cpuPressureAvg10After": 14.46
+            },
+            "gaugeNative": {
+              "seconds": 0.005796393,
+              "cpuPressureAvg10Before": 13.83,
+              "cpuPressureAvg10After": 13.83
+            },
+            "firstOverSecond": 6.404074568442822
+          },
+          {
+            "gaugeNative": {
+              "seconds": 0.006673597,
+              "cpuPressureAvg10Before": 12.59,
+              "cpuPressureAvg10After": 12.59
+            },
+            "gaugeFixed": {
+              "seconds": 0.020214418,
+              "cpuPressureAvg10Before": 11.03,
+              "cpuPressureAvg10After": 11.03
+            },
+            "firstOverSecond": 3.0290138886120936
+          },
+          {
+            "gaugeFixed": {
+              "seconds": 0.044556985,
+              "cpuPressureAvg10Before": 10.66,
+              "cpuPressureAvg10After": 10.66
+            },
+            "gaugeNative": {
+              "seconds": 0.014041388,
+              "cpuPressureAvg10Before": 14.4,
+              "cpuPressureAvg10After": 14.4
+            },
+            "firstOverSecond": 3.1732607203789254
+          },
+          {
+            "gaugeNative": {
+              "seconds": 0.01004367,
+              "cpuPressureAvg10Before": 14.32,
+              "cpuPressureAvg10After": 14.32
+            },
+            "gaugeFixed": {
+              "seconds": 0.045552517,
+              "cpuPressureAvg10Before": 13.18,
+              "cpuPressureAvg10After": 13.18
+            },
+            "firstOverSecond": 4.535445409894989
+          }
+        ],
+        "medianPairedSpeedup": 3.8543530651369573,
+        "generatedControls": {
+          "twoChild": "The root selector, timestamp and a grouping each preserved the missing hour. The two-minute-old fine sample on the fine tail and the fine-only child was present. After fourteen minutes both were absent. A positive five-minute override and a forced hourly tier followed their respective configured-age oracles. A zero override followed the implicit rule.",
+          "recordedPageInterval": "With a positive recovered interval the four-record gauge visited 11 minute positions. The earlier provenance requirement read 661 base positions on the same generated schedule. A zero interval still declines promotion. Its incidence on collected hosts is unknown."
+        },
+        "validation": {
+          "ordinaryRelease": {
+            "agentSha256": "d921377a59d89c2e3af61f18901bec6e3bc0f84f4455a135da4c4c733857301f",
+            "contractsEvaluated": 280,
+            "passed": 200,
+            "preExistingBroken": 80,
+            "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8",
+            "newBroken": 0,
+            "unevaluatedScopes": 0,
+            "promqlContractsPassed": [
+              "alias-match",
+              "average",
+              "count",
+              "counter-level",
+              "host-scope",
+              "identity",
+              "rate",
+              "selector"
+            ],
+            "tierAuditEnabled": true,
+            "fullRunsInOrder": [
+              {
+                "evaluated": 280,
+                "broken": 81,
+                "additionalId": "L1/reset-after-gap",
+                "brokenIdSha256": "098e71f9a77c9653e1acbc5041c540396c34ad2f6b7810178d6629e75d707043",
+                "observed": "Three steady rows; the paced collection fixture requires four."
+              },
+              {
+                "evaluated": 280,
+                "broken": 80,
+                "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8"
+              }
+            ],
+            "pacedResetControl": {
+              "order": [
+                "reference",
+                "candidate"
+              ],
+              "passedEach": true,
+              "referenceAgentSha256": "05cb97537882d88fed652b999f58694fd23b24f3682f2174d51f718871e6b037",
+              "note": "The two recorded full A3 reference runs had the same three steady rows. The exact failing scope passed in isolation on the reference and this candidate before the single predeclared full repetition."
+            }
+          },
+          "qualificationRelease": {
+            "promqlContractsPassed": [
+              "alias-match",
+              "average",
+              "count",
+              "counter-level",
+              "host-scope",
+              "identity",
+              "rate",
+              "selector"
+            ],
+            "tierAuditEnabled": true,
+            "requireForward": true,
+            "requireAutomaticTiers": true
+          },
+          "engine": {
+            "release": {
+              "passed": 1118,
+              "ignored": 2
+            },
+            "release-min": {
+              "passed": 1118,
+              "ignored": 2
+            },
+            "conformanceExecutableSha256": "268d155f23328ce2cf8ded226fbb0654241223a32e8be6ffff39669ea0ffd7df",
+            "pinnedComparisons": [
+              {
+                "pageSize": 1,
+                "comparisons": 21442,
+                "bitDifferences": 0,
+                "open": 0
+              },
+              {
+                "pageSize": 17,
+                "comparisons": 21442,
+                "bitDifferences": 0,
+                "open": 0
+              },
+              {
+                "pageSize": 1024,
+                "comparisons": 21442,
+                "bitDifferences": 0,
+                "open": 0
+              }
+            ]
+          },
+          "embedding": {
+            "native_embedding": "pass",
+            "structures": 58,
+            "callbacks": 17,
+            "shared_constants": 33
+          },
+          "readPromiseFailures": 0
+        },
+        "limits": "The hourly policy was exercised in qualification builds. The ordinary Release corpus verifies the existing shipping policy. This comparison covers one long selector and does not measure fleet impact, concurrent working set, or the fixed-fine seven-day average target."
+      },
       "historicalCadenceQualification": {
         "sourceCommit": "235a79d78930eeddd027941a7c6abd5b013fe8df",
         "agentSha256": "f478c1f249ee287cf8667bf92f66ac1832d1acf71e8a0f95cb7c2137c4237fa7",
