@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"syscall"
 	"time"
 
@@ -21,9 +22,6 @@ const (
 	pingInterval   = 100 * time.Millisecond
 	minPingTimeout = time.Second
 	maxPingTimeout = 3 * time.Second
-
-	pingDisabledMessage = "ICMP ping disabled: the plugin may not open raw ICMP sockets, " +
-		"which on Linux requires the CAP_NET_RAW capability"
 )
 
 func (c *Collector) initPinger() error {
@@ -105,7 +103,7 @@ func pingNotPermitted(err error) bool {
 	var opErr *net.OpError
 	var errno syscall.Errno
 	return errors.As(err, &opErr) && opErr.Op == "listen" &&
-		errors.As(err, &errno) && (errno == syscall.EPERM || errno == syscall.EACCES)
+		errors.As(err, &errno) && slices.Contains(rawSocketPermissionErrnos, errno)
 }
 
 // pingFailure keeps the operating system's error text, which is fixed; the

@@ -80,9 +80,9 @@ option(ENABLE_PLUGIN_GO "Enable metric collectors written in Go" ${DEFAULT_FEATU
 cmake_dependent_option(ENABLE_ND_MCP "Build nd-mcp stdio-to-websocket bridge for MCP integration" ${DEFAULT_FEATURE_STATE} "ENABLE_PLUGIN_GO" False)
 option(ENABLE_PLUGIN_SCRIPTS "Enable the experimental scripts plugin (Nagios compatibility module)" ON)
 option(ENABLE_PLUGIN_STATSD "Enable the experimental Go StatsD plugin (statsd.plugin)" OFF)
-# On by default only on Linux, the poller platform it ships for; other platforms
-# can still opt in, so this is not a cmake_dependent_option.
-if(OS_LINUX)
+# On by default only on Linux and Windows, the poller platforms it ships for;
+# other platforms can still opt in, so this is not a cmake_dependent_option.
+if(OS_LINUX OR OS_WINDOWS)
   set(_nd_wmi_default ${DEFAULT_FEATURE_STATE})
 else()
   set(_nd_wmi_default OFF)

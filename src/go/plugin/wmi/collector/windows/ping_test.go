@@ -84,13 +84,14 @@ func TestCollector_PingProbeSettings(t *testing.T) {
 
 func TestCollector_Ping(t *testing.T) {
 	const host = `{host="windows.example.com"}`
-	for name, tc := range map[string]struct {
+	type testCase struct {
 		sample pinger.Sample
 		err    error
 		// wantMetrics are the ping metrics of each of two collections.
 		wantMetrics map[string]metrix.SampleValue
 		wantProbes  int
-	}{
+	}
+	tests := map[string]testCase{
 		"all replies": {
 			sample: answeredPing(),
 			wantMetrics: map[string]metrix.SampleValue{
@@ -139,17 +140,15 @@ func TestCollector_Ping(t *testing.T) {
 			wantMetrics: map[string]metrix.SampleValue{},
 			wantProbes:  2,
 		},
-		"missing raw socket privilege stops probing": {
-			err:         notPermitted(syscall.EPERM),
+	}
+	for name, errno := range rawSocketRefusals {
+		tests["raw socket "+name+" stops probing"] = testCase{
+			err:         notPermitted(errno),
 			wantMetrics: map[string]metrix.SampleValue{},
 			wantProbes:  1,
-		},
-		"denied raw socket stops probing": {
-			err:         notPermitted(syscall.EACCES),
-			wantMetrics: map[string]metrix.SampleValue{},
-			wantProbes:  1,
-		},
-	} {
+		}
+	}
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			c := configuredCollector()
 			ping := &fakePinger{
@@ -219,44 +218,54 @@ func TestCollector_PingDuringFailedPoll(t *testing.T) {
 // The privilege failure ends a probe the failed poll abandoned, so ping stays
 // disabled after the WMI failure.
 func TestCollector_PingPrivilegeFailureDuringFailedPoll(t *testing.T) {
-	c := configuredCollector()
-	ping := &fakePinger{
-		err: notPermitted(syscall.EPERM),
-	}
-	c.newPinger = ping.factory
-	failing := true
-	c.newSession = func(context.Context) (querySession, error) {
-		if failing {
-			return nil, errors.New("connection refused")
-		}
-		return &fakeSession{
-			results: validQueryResults(),
-		}, nil
-	}
-	require.NoError(t, c.Init(t.Context()))
+	for name, errno := range rawSocketRefusals {
+		t.Run(name, func(t *testing.T) {
+			c := configuredCollector()
+			ping := &fakePinger{
+				err: notPermitted(errno),
+			}
+			c.newPinger = ping.factory
+			failing := true
+			c.newSession = func(context.Context) (querySession, error) {
+				if failing {
+					return nil, errors.New("connection refused")
+				}
+				return &fakeSession{
+					results: validQueryResults(),
+				}, nil
+			}
+			require.NoError(t, c.Init(t.Context()))
 
-	_, err := collecttest.CollectScalarSeries(c)
-	require.Error(t, err)
-	failing = false
-	metrics, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	for metric := range metrics {
-		assert.False(t, strings.HasPrefix(metric, "ping_"), metric)
+			_, err := collecttest.CollectScalarSeries(c)
+			require.Error(t, err)
+			failing = false
+			metrics, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			for metric := range metrics {
+				assert.False(t, strings.HasPrefix(metric, "ping_"), metric)
+			}
+			assert.Len(t, ping.hosts, 1)
+		})
 	}
-	assert.Len(t, ping.hosts, 1)
 }
 
 func TestPingNotPermitted(t *testing.T) {
-	for name, tc := range map[string]struct {
+	type testCase struct {
 		err  error
 		want bool
-	}{
-		"socket creation refused": {err: notPermitted(syscall.EPERM), want: true},
-		"socket creation denied":  {err: notPermitted(syscall.EACCES), want: true},
-		"send refused":            {err: refusedSend()},
-		"unresolved host":         {err: unresolved()},
-		"socket limit":            {err: notPermitted(syscall.EMFILE)},
-	} {
+	}
+	tests := map[string]testCase{
+		"send refused":    {err: refusedSend()},
+		"unresolved host": {err: unresolved()},
+		"socket limit":    {err: notPermitted(syscall.EMFILE)},
+	}
+	for name, errno := range rawSocketRefusals {
+		tests["raw socket "+name] = testCase{
+			err:  notPermitted(errno),
+			want: true,
+		}
+	}
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tc.want, pingNotPermitted(tc.err))
 		})

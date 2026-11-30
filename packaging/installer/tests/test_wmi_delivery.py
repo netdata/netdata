@@ -56,6 +56,10 @@ else()
   file(WRITE "${CMAKE_BINARY_DIR}/wmi-enabled" "OFF")
 endif()
 ''')
+        if platform == 'Windows':
+            # NetdataPlatform requires the MSI prefix and enables the RC language; any executable passes as the
+            # resource compiler because nothing is compiled.
+            options += ('-DCMAKE_INSTALL_PREFIX=/opt/netdata', '-DCMAKE_RC_COMPILER=' + shutil.which('true'))
         build = source / 'build'
         result = subprocess.run(['cmake', '-S', str(source), '-B', str(build),
                                  '-DCMAKE_SYSTEM_NAME=' + platform, *options],
@@ -69,6 +73,9 @@ endif()
                 ('Linux', ('-DDEFAULT_FEATURE_STATE=OFF',), 'OFF'),
                 ('Linux', ('-DENABLE_PLUGIN_WMI=OFF',), 'OFF'),
                 ('Linux', ('-DDEFAULT_FEATURE_STATE=OFF', '-DENABLE_PLUGIN_WMI=ON'), 'ON'),
+                ('Windows', (), 'ON'),
+                ('Windows', ('-DDEFAULT_FEATURE_STATE=OFF',), 'OFF'),
+                ('Windows', ('-DENABLE_PLUGIN_WMI=OFF',), 'OFF'),
                 ('Darwin', (), 'OFF'),
                 ('FreeBSD', (), 'OFF'),
                 ('Darwin', ('-DENABLE_PLUGIN_WMI=ON',), 'ON'),
