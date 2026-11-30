@@ -125,6 +125,12 @@ Field text travels through the generator into MDX. Check these common rendering 
 - Balance backticks. Use ASCII quotes in executable examples; prose typography is not a universal MDX error.
 - Tables need a header separator row and the same number of cells on every row; an admonition needs its closing
   `:::` on its own line.
+- A collapsible block is raw HTML: `<details>` (or `<details open>`) and `<summary>TEXT</summary>` each start a line,
+  together or on consecutive lines, the summary ending its line, and `</details>` alone on a later line; blank lines
+  around the content as in Markdown. TEXT is plain text (the dashboard shows it bold). The generator turns the block
+  into the dashboard's collapsible and keeps HTML on Learn; any other shape, markup in TEXT, or a missing summary fails
+  `gen_integrations.py`. Other HTML tags show as literal text in the dashboard
+  (`integrations-lifecycle/in-app-contract.md`).
 - `test_collector_metadata` checks selected prose keys for common Markdown patterns and missing service-discovery
   claims, with explicit exceptions. It does not compile MDX or verify editorial quality and factual truth. Learn-side
   parsing and ingest rules belong to `.agents/skills/docs-learn-site-structure/mdx-rules.md`.

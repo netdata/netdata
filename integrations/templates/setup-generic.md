@@ -55,7 +55,7 @@ No action required.
 
 [% if entry.setup.configuration.options.list %]
 [% if entry.setup.configuration.options.folding.enabled and not clean %]
-{% details open=true summary="[[ entry.setup.configuration.options.folding.title or 'Config options' ]]" %}
+{% details open=true summary="[[ (entry.setup.configuration.options.folding.title or 'Config options') | markdoc_attribute ]]" %}
 [% endif %]
 
 [% set has_groups = entry.setup.configuration.options.list | selectattr("group","defined") | list | length > 0 %]
@@ -161,7 +161,7 @@ There is no configuration file.
 [[ example.description ]]
 
 [% if example.folding.enabled and not clean %]
-{% details open=true summary="[[ entry.setup.configuration.examples.folding.title ]]" %}
+{% details open=true summary="[[ entry.setup.configuration.examples.folding.title | markdoc_attribute ]]" %}
 [% endif %]
 ```yaml
 [[ example.config ]]

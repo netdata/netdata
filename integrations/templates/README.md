@@ -16,6 +16,9 @@ differences from the defaults:
 - `trim_blocks` and `lstrip_blocks` are both enabled, meaning that
   the first newline after a block will be _removed_, as will any leading
   whitespace on the same line as a block.
+- A value placed inside a quoted attribute of a frontend marker goes
+  through the `markdoc_attribute` filter, which escapes `\` and `"`
+  (`{% details summary="[[ title | markdoc_attribute ]]" %}`).
 
 Most markdown templates correspond to the key of the same name in the
 integrations objects in that file. Those templates get passed the
