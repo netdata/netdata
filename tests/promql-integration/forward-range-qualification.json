@@ -1664,7 +1664,9 @@
             "expectedAndObservedUsingPageIntervals": 11119
           },
           "checks": "Raw selector, timestamp() and sum at shared evaluations. One child's last record on the previous page supplies the answer. The ten-minute record before a later hourly period expires after ten minutes. A positive explicit age follows its own bound.",
-          "oracle": "Values, source times and absent rows derived from the generated stream. A second read forced the archived tier with explicit lookback."
+          "oracle": "Values, source times and absent rows derived from the generated stream. A second read forced the archived tier with explicit lookback.",
+          "mixedHourlyGrid": "The hourly-grid sum on the same three-child fixture returned 11,119 and 11,127. The unchanged hourly history is eligible for promotion. Both series that had changed cadence also contributed their retained records.",
+          "certifiedSpans": "A promoted span with checked cadence skips the additional predecessor survey. An older wider page immediately before the checked history can therefore be invisible when the latest registered interval is shorter. The trial does not establish equal leading values for all possible promotion and decline cases."
         },
         "stableHistory": {
           "method": "One stored series, hourly tier only. One first request per fresh restore with stats=all. Four alternating pairs without the footprint observer for time, one separate restore per side for owned and combined peaks. Peak phase 2 is evaluation. No OS cache flush. The latency comparison includes the entire policy and does not isolate the predecessor lookup.",
@@ -1813,6 +1815,32 @@
               ],
               "medianDescriptorOverRegistry": 1.2665609961322488
             }
+          },
+          "surveyTiming": {
+            "instrumentedAgentSha256": "f42f07834bf10309aa4f1cec87a549c8a377ef61167cde58519059dcc8b95f8d",
+            "method": "Four independent first requests on the same stopped store and build configuration. The timer brackets a single width survey. All descriptors in these queries came from the page caches after the same native readiness probe. No journal directory or raw value was read by that survey.",
+            "fourHours": {
+              "callsPerRequest": 1,
+              "pageDescriptorsPerCall": 2,
+              "microsecondsInOrder": [
+                59,
+                77,
+                57,
+                67
+              ]
+            },
+            "sixMonths": {
+              "callsPerRequest": 1,
+              "pageDescriptorsPerCall": 64,
+              "microsecondsInOrder": [
+                64,
+                120,
+                68,
+                121
+              ]
+            },
+            "wholeRequestAttribution": "The two slowest descriptor builds' requests ran first in their pairs. The survey time does not account for the millisecond differences between the independent full-request runs. Their cause is unresolved.",
+            "journalHistory": "Zero journal opens on the timed stable history. With on-disk history, a survey visits each overlapping journal per series. Promoted spans already pay for the cadence check. The page-age survey adds that lookup on ordinary rollup spans."
           }
         },
         "sparseIndex": {
@@ -1880,7 +1908,15 @@
           "previousInstrumentedAgentSha256": "f8805021522a831a38b5b3265aebec2b82d7520b27d2b99ec1fc53782525542d",
           "scale": "The first trial walked all tier datafiles once per slice. The qualified trial checks file health once per width survey. The number of journal lookups still depends on files intersecting the slices, including any file that spans multiple slice boundaries. Incidence on production series and latency on tiers with more files are unmeasured.",
           "stops": "Stop at a predecessor slot, the first retained time or the maximum representable record interval. An expired predecessor ends the lookup without widening the plan. The born-after-start case needs no prior slice.",
-          "damagedJournal": "The long-gap lookup failed on a damaged middle journal. Two controls whose intervals excluded that journal returned the ten-minute width."
+          "damagedJournal": "A corrupt journal in the predecessor search can fail a query even when it is outside the time range the caller requested. On the sparse store the long-gap lookup failed, and two controls whose searched intervals excluded the damaged journal completed.",
+          "firstUseVerification": {
+            "fixtureDirectoryPayloadBytesAcrossAllFiles": 1356,
+            "journalFileByteRange": [
+              4220,
+              4404
+            ],
+            "scope": "Before reusing a journal directory the reader checks its extent and metric list CRCs. The first reader pays for the entire directory. These small synthetic files cannot predict the cost for a Parent with larger metric directories. The byte count is a property of the files, not a measurement of bytes read from disk by one request."
+          }
         },
         "validation": {
           "ordinaryReleaseSha256": "c87fa99cce89d807335bbebfd793d6518a4bd8dc4b1433f0df78a37e2a978d9c",

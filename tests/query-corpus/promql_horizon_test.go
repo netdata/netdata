@@ -513,6 +513,25 @@ func checkPromRetainedSelectorAge(t *testing.T) {
 			})
 		}
 	}
+	t.Run("hourly-grid-sum", func(t *testing.T) {
+		// The unchanged hourly child qualifies for promotion on this grid. The two changed children use the retained plan.
+		const start = first + 1800
+		params := url.Values{"query": {"sum(" + sel + ")"}, "start": {strconv.Itoa(start)}, "end": {strconv.Itoa(last)}, "step": {"3600"}, "stats": {"all"}}
+		doc, err := d.PromQL("", true, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sum promExpected
+		for tick := start; tick <= last; tick += 3600 {
+			value := 0
+			for _, ch := range children {
+				value += ch.base + (tick-origin)/(60*ch.step)
+			}
+			sum.samples = append(sum.samples, promSample{int64(tick), float64(value)})
+		}
+		checkPromRows(t, doc, "matrix", map[string]promExpected{"": sum}, false)
+		onlyPromTierPoints(t, doc, 1)
+	})
 	t.Run("narrow-record-before-hourly-history", func(t *testing.T) {
 		const host = "promql-ten-minute"
 		const endpoint = origin + 6*3600
