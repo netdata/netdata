@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from descriptions import DOCUMENTATION_TYPES, description_report, get_integration_meta_description
-from details_markers import markers_to_html
+from markdoc_dialect import markdoc_to_page
 
 # Registry used to decide which README.md should symlink to which generated file
 symlink_dict = {}
@@ -60,7 +60,7 @@ def clean_and_write(md: str, path: Path):
     relatedResource tags are left as-is here; they are resolved in a post-pass
     once id_to_path is fully populated.
     """
-    md = markers_to_html(md)
+    md = markdoc_to_page(md)
     path.write_text(with_single_final_newline(md), encoding="utf-8")
 
 

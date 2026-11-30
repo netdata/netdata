@@ -77,12 +77,22 @@ records are not in the export; the SNMP collector owns their `snmp.` contexts.
 
 The dashboard renders the rich strings with Markdoc (`src/components/markdown/useRenderableTree.js`, tags in
 `src/domains/integrations/markdoc/tags.js`), which renders no raw HTML: every HTML tag in a rich string shows as literal
-text. Collapsibles therefore reach it as `{% details [open=true ]summary="..." %}` / `{% /details %}` markers: the
-templates write them for their own folding, and `render_sections` converts field-text `<details>` blocks into them
-(`pipeline.md`, "Stage 1: rendering"; "Stage 1: outputs" for the three content variants). `summary` is a Markdoc
-string (`\"` and `\\` escaped) that the dashboard shows as bold plain text. Other raw HTML still shows literally, for
-example the templates' `<a id="option-...">` anchors, the `<code>` cells of Prometheus profile metric tables, and `<br>`
-in field text.
+text. The rich variant therefore carries Markdoc forms, and the page generator turns them back into the HTML of the
+pages (`pipeline.md`, "Stage 1: outputs"):
+
+- Collapsibles are `{% details [open=true ]summary="..." %}` / `{% /details %}` markers: the templates write them for
+  their own folding, and `render_sections` converts field-text `<details>` blocks into them (`pipeline.md`, "Stage 1:
+  rendering"). `summary` is a Markdoc string (`\"` and `\\` escaped) that the dashboard shows as bold plain text.
+- Option headings are `##### NAME {% #option-ID %}`, which gives the heading that id. In-app links to it still open a
+  new tab: the dashboard's link component always sets `target="_blank"`.
+- Code cells of Prometheus profile metric tables are backtick code spans.
+
+The integration view renders only `overview`, `metrics`, `alerts`, `setup` and `troubleshooting`
+(`src/domains/integrations/components/content/integration/tabs.js`, `alertNotifications.js`), plus the deploy
+entries' content. `functions`, `related_resources`, `services`, `verify` and `collector_configs` never reach Markdoc
+in-app, so the `<br/>` line breaks that Function aspect cells use in field text are not shown there; a dashboard
+surface that starts rendering one of these keys needs its raw HTML replaced first. `{% relatedResource %}` has no tag
+in the dashboard's schema, so it renders as its plain text.
 
 ## Rules
 
@@ -99,7 +109,8 @@ in field text.
 4. The frontend markers (`{% details %}`, `{% relatedResource %}`, `{% if %}`) are part of the contract. Test a new
    marker against both the dashboard and the tracked pages before relying on it: parse the produced `integrations.js`
    strings with cloud-frontend's `@markdoc/markdoc` and the attribute schema of its integrations tags, and regenerate
-   the affected pages.
+   the affected pages. A scan of the transformed tree for literal tags skips `pre` and `code` nodes, whose children
+   hold fenced text.
 5. `deploy` entries live only in `integrations.js` (no page), sorted by `quick_start`; a negative value hides the entry
    from the "Add Nodes" dialog.
 6. Never commit `integrations.js` or `integrations.json` here; the dashboard pulls fresh on each build.

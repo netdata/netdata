@@ -19,6 +19,16 @@ differences from the defaults:
 - A value placed inside a quoted attribute of a frontend marker goes
   through the `markdoc_attribute` filter, which escapes `\` and `"`
   (`{% details summary="[[ title | markdoc_attribute ]]" %}`).
+- Each section renders twice: with `clean` false for `integrations.js`,
+  which the dashboard renders with Markdoc (raw HTML shows as literal
+  text) and the integration pages are written from, and with `clean` true
+  for `integrations.json`. Write HTML in the clean branch only and the
+  Markdoc form in the rich branch; `markdoc_to_page` in
+  `integrations/markdoc_dialect.py` turns the Markdoc forms back into the
+  HTML of the pages: `{% details %}` folding markers, an anchored heading
+  `##### NAME {% #ID %}` (`<a id="ID"></a>` on the clean branch), and the
+  `table_code_cell(clean)` filter for a code cell of a Prometheus profile
+  metric table.
 
 Most markdown templates correspond to the key of the same name in the
 integrations objects in that file. Those templates get passed the
@@ -31,6 +41,7 @@ type in `gen_integrations.py`:
 - `setup-generic.md` for the generic integration path
 - `setup-logs.md` for logs integrations
 - `setup-secretstore.md` for secretstore integrations
+- `setup-service_discovery.md` for service discovery integrations
 
 The `integrations.js` template is used to compose the final file. It gets
 passed the JSON-formatted category, integration, stock alert and context owner

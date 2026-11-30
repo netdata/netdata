@@ -118,10 +118,10 @@ jobs:
           source ./venv/bin/activate
           cd netdata && python3 -m unittest integrations.tests.test_context_owners
 
-      - name: Test Collapsible Block Markers
+      - name: Test Markdoc Dialect Conversion
         run: |
           source ./venv/bin/activate
-          cd netdata && python3 -m unittest integrations.tests.test_details_markers
+          cd netdata && python3 -m unittest integrations.tests.test_markdoc_dialect
 
       - name: Generate Integrations Documentation
         run: |
