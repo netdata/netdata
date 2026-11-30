@@ -1116,11 +1116,9 @@ create_netdata_conf() {
     return 0
   fi
 
-  if [ -r "${stub}" ] && tmp="$(mktemp "${path}.XXXXXX")"; then
-    if cp "${stub}" "${tmp}" && chmod 0644 "${tmp}" && mv -f "${tmp}" "${path}"; then
-      return 0
-    fi
-    rm -f "${tmp}"
+  # every line of the stub is a comment, so even a partial copy configures nothing
+  if [ -r "${stub}" ] && cp "${stub}" "${path}" && chmod 0644 "${path}"; then
+    return 0
   fi
 
   warning "Cannot create ${path} from ${stub}. Netdata will use its built-in defaults."

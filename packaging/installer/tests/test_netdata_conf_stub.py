@@ -76,6 +76,21 @@ class NetdataConfStubTests(unittest.TestCase):
         self.assertEqual(self.conf.read_text(), '[global]\n    hostname = kept\n')
         self.assert_no_network()
 
+    def test_symlinked_empty_config_is_written_through(self):
+        managed = self.root / 'managed.conf'
+        managed.write_text('')
+        self.conf.symlink_to(managed)
+        result = self.create()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.conf.is_symlink())
+        self.assertEqual(managed.read_bytes(), STUB.read_bytes())
+        self.assert_no_network()
+
+    def test_stub_configures_nothing(self):
+        # A partial copy must stay harmless: every line is blank or a comment.
+        for line in STUB.read_text().splitlines():
+            self.assertTrue(line == '' or line.startswith('#'), line)
+
     def test_missing_stub_leaves_an_empty_config_and_warns(self):
         self.stub.unlink()
         result = self.create()
