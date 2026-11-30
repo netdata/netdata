@@ -96,6 +96,17 @@ The sealed Release store contained 172 distinct fine pages and 84 minute pages f
 
 ### Automatic tier selection on the same stored data
 
+The full leaf check traced 240 selector-site/series spans across 12 generated cases. Automatic planning selected minute data for 140 spans while their fine data was available. The other 100 used fine data. Every automatic response matched the full ordered response on its selected tier. The generator independently checked all 61,080 timestamps and values across the automatic cases, with a maximum difference of one binary64 unit in the last place.
+
+| History / step | Series on minute data out of 20, selector / rate / average | Page encounters avoided, selector / rate / average |
+|---|---:|---:|
+| 15 min / 30 s | 0 / 0 / 0 | 0 / 0 / 0 |
+| 6 h / 60 s | 20 / 0 / 0 | 313 / 0 / 0 |
+| 24 h / 300 s | 20 / 20 / 20 | 1,249 / 912 / 1,248 |
+| 7 d / 1,800 s | 20 / 20 / 20 | 5,636 / 6,374 / 8,788 |
+
+The weekly rate read 202,240 input points against 12,132,040 on fine storage. The weekly average read 202,220 against 12,132,020. The 31 requests in this check shared one restored process and qualify work and answers. The paired timing experiments below use independent restores. [Work per leaf, grid and resolution](forward-range-qualification.json)
+
 The qualification build ran ordinary range requests on the intact 20-series generated store. Its automatic minute results matched the forced-minute responses, including labels, times, values and annotations. All four cases also ran against forced base data on the same executable. Dense minute counter rates matched the generated minute arithmetic bit for bit. Minute averages differed from the independently calculated means by at most one binary64 unit in the last place.
 
 | Query | Stored points, forced base → automatic | Page encounters, forced base → automatic | Median paired speedup | Combined peak bytes, forced base → automatic |

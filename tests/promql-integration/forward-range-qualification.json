@@ -1643,6 +1643,328 @@
   },
   "higherTierAudit": {
     "requestedResolution": {
+      "designatedGridCoverage": {
+        "scope": "One selector site and 20 physical series per case. All 12 cases enter the denominator. Counted on sealed series-at-a-time storage with a fine source retained throughout, using the private automatic trial. Page encounters are measured reader work. Ordered automatic results must equal the complete forced stream, including labels, timestamps and annotations. Every value is also checked against the generated source at the chosen resolution. Requests ran in sequence and supply work counts only.",
+        "qualificationReleaseSha256": "e37ac6546138aaa43cbd41ca66bcc65ed8088bf62038980ace35b61142aefe93",
+        "sealedCacheSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+        "joinedRequests": 31,
+        "siteSeriesSpans": 240,
+        "coarseSpans": 140,
+        "cells": [
+          {
+            "leaf": "selector",
+            "historySeconds": 900,
+            "stepSeconds": 30,
+            "seriesSpans": 20,
+            "coarseSpans": 0,
+            "checkedValuesPerRequest": 620,
+            "automatic": {
+              "tier": 0,
+              "inputPoints": 24000,
+              "pageEncounters": 43,
+              "delivered": 24000,
+              "reconstruction": 0,
+              "oracleMaxUlps": 0.0
+            },
+            "forcedFine": {
+              "tier": 0,
+              "inputPoints": 24000,
+              "pageEncounters": 43,
+              "delivered": 24000,
+              "reconstruction": 0,
+              "oracleMaxUlps": 0.0
+            },
+            "pointsAvoided": 0,
+            "pageEncountersAvoided": 0
+          },
+          {
+            "leaf": "rate",
+            "historySeconds": 900,
+            "stepSeconds": 30,
+            "seriesSpans": 20,
+            "coarseSpans": 0,
+            "checkedValuesPerRequest": 620,
+            "automatic": {
+              "tier": 0,
+              "inputPoints": 18640,
+              "pageEncounters": 40,
+              "delivered": 18620,
+              "reconstruction": 18620,
+              "oracleMaxUlps": 0.0
+            },
+            "forcedFine": {
+              "tier": 0,
+              "inputPoints": 18640,
+              "pageEncounters": 40,
+              "delivered": 18620,
+              "reconstruction": 18620,
+              "oracleMaxUlps": 0.0
+            },
+            "pointsAvoided": 0,
+            "pageEncountersAvoided": 0
+          },
+          {
+            "leaf": "average",
+            "historySeconds": 900,
+            "stepSeconds": 30,
+            "seriesSpans": 20,
+            "coarseSpans": 0,
+            "checkedValuesPerRequest": 620,
+            "automatic": {
+              "tier": 0,
+              "inputPoints": 18620,
+              "pageEncounters": 37,
+              "delivered": 18620,
+              "reconstruction": 0,
+              "oracleMaxUlps": 0.0
+            },
+            "forcedFine": {
+              "tier": 0,
+              "inputPoints": 18620,
+              "pageEncounters": 37,
+              "delivered": 18620,
+              "reconstruction": 0,
+              "oracleMaxUlps": 0.0
+            },
+            "pointsAvoided": 0,
+            "pageEncountersAvoided": 0
+          },
+          {
+            "leaf": "selector",
+            "historySeconds": 21600,
+            "stepSeconds": 60,
+            "seriesSpans": 20,
+            "coarseSpans": 20,
+            "checkedValuesPerRequest": 7220,
+            "automatic": {
+              "tier": 1,
+              "inputPoints": 7300,
+              "pageEncounters": 134,
+              "delivered": 7300,
+              "reconstruction": 0,
+              "oracleMaxUlps": 0.0
+            },
+            "forcedFine": {
+              "tier": 0,
+              "inputPoints": 438000,
+              "pageEncounters": 447,
+              "delivered": 438000,
+              "reconstruction": 0,
+              "oracleMaxUlps": 0.0
+            },
+            "pointsAvoided": 430700,
+            "pageEncountersAvoided": 313
+          },
+          {
+            "leaf": "rate",
+            "historySeconds": 21600,
+            "stepSeconds": 60,
+            "seriesSpans": 20,
+            "coarseSpans": 0,
+            "checkedValuesPerRequest": 7220,
+            "automatic": {
+              "tier": 0,
+              "inputPoints": 433240,
+              "pageEncounters": 446,
+              "delivered": 433220,
+              "reconstruction": 433220,
+              "oracleMaxUlps": 0.0
+            },
+            "forcedFine": {
+              "tier": 0,
+              "inputPoints": 433240,
+              "pageEncounters": 446,
+              "delivered": 433220,
+              "reconstruction": 433220,
+              "oracleMaxUlps": 0.0
+            },
+            "pointsAvoided": 0,
+            "pageEncountersAvoided": 0
+          },
+          {
+            "leaf": "average",
+            "historySeconds": 21600,
+            "stepSeconds": 60,
+            "seriesSpans": 20,
+            "coarseSpans": 0,
+            "checkedValuesPerRequest": 7220,
+            "automatic": {
+              "tier": 0,
+              "inputPoints": 433220,
+              "pageEncounters": 442,
+              "delivered": 433220,
+              "reconstruction": 0,
+              "oracleMaxUlps": 0.0
+            },
+            "forcedFine": {
+              "tier": 0,
+              "inputPoints": 433220,
+              "pageEncounters": 442,
+              "delivered": 433220,
+              "reconstruction": 0,
+              "oracleMaxUlps": 0.0
+            },
+            "pointsAvoided": 0,
+            "pageEncountersAvoided": 0
+          },
+          {
+            "leaf": "selector",
+            "historySeconds": 86400,
+            "stepSeconds": 300,
+            "seriesSpans": 20,
+            "coarseSpans": 20,
+            "checkedValuesPerRequest": 5780,
+            "automatic": {
+              "tier": 1,
+              "inputPoints": 28900,
+              "pageEncounters": 462,
+              "delivered": 28900,
+              "reconstruction": 0,
+              "oracleMaxUlps": 0.0
+            },
+            "forcedFine": {
+              "tier": 0,
+              "inputPoints": 1734000,
+              "pageEncounters": 1711,
+              "delivered": 1734000,
+              "reconstruction": 0,
+              "oracleMaxUlps": 0.0
+            },
+            "pointsAvoided": 1705100,
+            "pageEncountersAvoided": 1249
+          },
+          {
+            "leaf": "rate",
+            "historySeconds": 86400,
+            "stepSeconds": 300,
+            "seriesSpans": 20,
+            "coarseSpans": 20,
+            "checkedValuesPerRequest": 5780,
+            "automatic": {
+              "tier": 1,
+              "inputPoints": 28940,
+              "pageEncounters": 806,
+              "delivered": 28920,
+              "reconstruction": 28920,
+              "oracleMaxUlps": 0.0
+            },
+            "forcedFine": {
+              "tier": 0,
+              "inputPoints": 1734040,
+              "pageEncounters": 1718,
+              "delivered": 1734020,
+              "reconstruction": 1734020,
+              "oracleMaxUlps": 0.0
+            },
+            "pointsAvoided": 1705100,
+            "pageEncountersAvoided": 912
+          },
+          {
+            "leaf": "average",
+            "historySeconds": 86400,
+            "stepSeconds": 300,
+            "seriesSpans": 20,
+            "coarseSpans": 20,
+            "checkedValuesPerRequest": 5780,
+            "automatic": {
+              "tier": 1,
+              "inputPoints": 28920,
+              "pageEncounters": 463,
+              "delivered": 28920,
+              "reconstruction": 0,
+              "oracleMaxUlps": 1.0
+            },
+            "forcedFine": {
+              "tier": 0,
+              "inputPoints": 1734020,
+              "pageEncounters": 1711,
+              "delivered": 1734020,
+              "reconstruction": 0,
+              "oracleMaxUlps": 0.0
+            },
+            "pointsAvoided": 1705100,
+            "pageEncountersAvoided": 1248
+          },
+          {
+            "leaf": "selector",
+            "historySeconds": 604800,
+            "stepSeconds": 1800,
+            "seriesSpans": 20,
+            "coarseSpans": 20,
+            "checkedValuesPerRequest": 6740,
+            "automatic": {
+              "tier": 1,
+              "inputPoints": 33700,
+              "pageEncounters": 3069,
+              "delivered": 33700,
+              "reconstruction": 0,
+              "oracleMaxUlps": 0.0
+            },
+            "forcedFine": {
+              "tier": 0,
+              "inputPoints": 2022000,
+              "pageEncounters": 8705,
+              "delivered": 2022000,
+              "reconstruction": 0,
+              "oracleMaxUlps": 0.0
+            },
+            "pointsAvoided": 1988300,
+            "pageEncountersAvoided": 5636
+          },
+          {
+            "leaf": "rate",
+            "historySeconds": 604800,
+            "stepSeconds": 1800,
+            "seriesSpans": 20,
+            "coarseSpans": 20,
+            "checkedValuesPerRequest": 6740,
+            "automatic": {
+              "tier": 1,
+              "inputPoints": 202240,
+              "pageEncounters": 5518,
+              "delivered": 202220,
+              "reconstruction": 202220,
+              "oracleMaxUlps": 0.0
+            },
+            "forcedFine": {
+              "tier": 0,
+              "inputPoints": 12132040,
+              "pageEncounters": 11892,
+              "delivered": 12132020,
+              "reconstruction": 12132020,
+              "oracleMaxUlps": 0.0
+            },
+            "pointsAvoided": 11929800,
+            "pageEncountersAvoided": 6374
+          },
+          {
+            "leaf": "average",
+            "historySeconds": 604800,
+            "stepSeconds": 1800,
+            "seriesSpans": 20,
+            "coarseSpans": 20,
+            "checkedValuesPerRequest": 6740,
+            "automatic": {
+              "tier": 1,
+              "inputPoints": 202220,
+              "pageEncounters": 3079,
+              "delivered": 202220,
+              "reconstruction": 0,
+              "oracleMaxUlps": 1.0
+            },
+            "forcedFine": {
+              "tier": 0,
+              "inputPoints": 12132020,
+              "pageEncounters": 11867,
+              "delivered": 12132020,
+              "reconstruction": 0,
+              "oracleMaxUlps": 0.0
+            },
+            "pointsAvoided": 11929800,
+            "pageEncountersAvoided": 8788
+          }
+        ]
+      },
       "retainedSelectorAge": {
         "sourceCommit": "076a7db2cb3167a4ef526f20fc06aa8bf06e7640",
         "scope": "Private automatic range-query trial for plain selectors on retained rollups. An explicit positive age, force and ordinary Release use the configured lookback.",
