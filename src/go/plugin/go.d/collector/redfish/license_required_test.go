@@ -4,8 +4,10 @@ package redfish
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -157,4 +159,105 @@ func TestCollectionMemberLicenseRequired(t *testing.T) {
 		assert.True(t, status.States["unavailable"])
 		assert.Equal(t, http.StatusServiceUnavailable, c.funcRouter.Handle(t.Context(), "hardware", nil).Status)
 	})
+}
+
+func TestLicenseRequiredOnDriveLink(t *testing.T) {
+	const root = "/redfish/v1/"
+	const storage = root + "Storage/1"
+	const driveLink = root + "Drives/Primary"
+	const drive = root + "Drives/1"
+	for name, tc := range map[string]struct {
+		property string
+		links    any
+		body     string
+		page     bool
+		denied   bool
+	}{
+		"direct drive member":         {"Drives", []any{testutil.Link(driveLink)}, licenseErrorBody, false, true},
+		"ordinary permission failure": {"Drives", []any{testutil.Link(driveLink)}, "Forbidden", false, false},
+		"linked collection":           {"Volumes", testutil.Link(driveLink), licenseErrorBody, false, false},
+		"next page of an array entry": {"Drives", []any{testutil.Link(driveLink)}, licenseErrorBody, true, false},
+		"enrichment input":            {"Metrics", []any{testutil.Link(driveLink)}, licenseErrorBody, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case root:
+					testutil.WriteJSON(w, testutil.Resource(root, "ServiceRoot", "Service", map[string]any{
+						"RedfishVersion": "1.20.0", "Storage": testutil.Link(root + "Storage"),
+					}))
+				case root + "Storage":
+					testutil.WriteJSON(w, testutil.Collection(root+"Storage", "Storage", storage))
+				case storage:
+					testutil.WriteJSON(w, testutil.Resource(storage, "Storage", "Storage", map[string]any{tc.property: tc.links}))
+				case driveLink:
+					if tc.page {
+						list := testutil.Collection(driveLink, "Drive")
+						list["Members@odata.nextLink"] = drive
+						testutil.WriteJSON(w, list)
+					} else {
+						http.Redirect(w, r, drive, http.StatusPermanentRedirect)
+					}
+				case drive:
+					http.Error(w, tc.body, http.StatusForbidden)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+			c := newFunctionCollector(t, server.URL)
+			collectFunctionCycle(t, c)
+			reader := c.MetricStore().Read()
+			labels := metrix.Labels{"endpoint_key": c.endpointKey}
+			status, ok := reader.StateSet("collection_status", labels)
+			require.True(t, ok)
+			assert.Equal(t, map[string]bool{"success": tc.denied, "partial": !tc.denied, "unavailable": false}, status.States)
+			value, ok := reader.Value("collection_resources_license_required", labels)
+			require.True(t, ok)
+			rows := functionRows(t, c.funcRouter.Handle(t.Context(), "hardware", nil))
+			if tc.denied {
+				assert.EqualValues(t, 1, value)
+				assert.Equal(t, "License required", functionRowByURI(t, rows, drive)["Data availability"])
+			} else {
+				assert.Zero(t, value)
+				assert.Len(t, rows, 1)
+			}
+		})
+	}
+}
+
+func TestLicenseWarningWithFullDiagnostics(t *testing.T) {
+	const root = "/redfish/v1/"
+	const storage = root + "Storage"
+	const denied = storage + "/Licensed"
+	// Each storage resource advertises its own failing Metrics link, producing
+	// a distinct graph diagnostic before the complete member count is known.
+	members := []string{denied}
+	docs := map[string]map[string]any{
+		root: testutil.Resource(root, "ServiceRoot", "Service", map[string]any{"RedfishVersion": "1.20.0", "Storage": testutil.Link(storage)}),
+	}
+	for i := range maxLoggedDiagnostics + 1 {
+		uri := fmt.Sprintf("%s/%d", storage, i)
+		members = append(members, uri)
+		docs[uri] = testutil.Resource(uri, "Storage", "Storage", map[string]any{"Metrics": testutil.Link(uri + "/Metrics")})
+	}
+	docs[storage] = testutil.Collection(storage, "Storage", members...)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if doc := docs[r.URL.Path]; doc != nil {
+			testutil.WriteJSON(w, doc)
+		} else if r.URL.Path == denied {
+			http.Error(w, licenseErrorBody, http.StatusForbidden)
+		} else {
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	c := newFunctionCollector(t, server.URL)
+	var logs bytes.Buffer
+	c.Logger = logger.NewWithWriter(&logs)
+	for range 2 {
+		collectFunctionCycle(t, c)
+	}
+	assert.Equal(t, 1, strings.Count(logs.String(), "additional distinct diagnostics are suppressed"))
+	assert.Equal(t, 1, strings.Count(logs.String(), "Redfish collection members requiring a license: 1"))
 }

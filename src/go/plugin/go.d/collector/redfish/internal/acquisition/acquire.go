@@ -5,7 +5,6 @@ package acquisition
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/redfish/internal/identity"
@@ -87,9 +86,6 @@ func (c *Client) Acquire(ctx context.Context) (result Result, err error) {
 		}
 	}
 	result.Statistics.Resources["discovered"] = len(result.Resources)
-	if n := result.Statistics.Resources[licenseRequired]; n > 0 {
-		result.Diagnostics.Add(fmt.Sprintf("Redfish collection members requiring a license: %d", n))
-	}
 	return result, err
 }
 
