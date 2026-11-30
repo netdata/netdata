@@ -274,8 +274,10 @@ modules:
                 New-Item -ItemType File -Path $f | Out-Null
                 icacls $f /inheritance:r /grant:r '*S-1-5-18:R' '*S-1-5-32-544:F'
                 if ($LASTEXITCODE -ne 0) { throw 'icacls failed: the file is still readable by other users' }
-                Set-Content -Path $f -Value '...' -NoNewline
+                [IO.File]::WriteAllText($f, '...')
                 ```
+
+                `WriteAllText` stores the password as UTF-8 without a byte order mark, which the plugin expects; `Set-Content` in Windows PowerShell would change any non-ASCII character.
 
                 Then reference it with `password: '${file:C:\Program Files\Netdata\etc\netdata\wmi-password.txt}'`.
             - name: kdc
@@ -339,7 +341,7 @@ modules:
             enabled: false
           list:
             - name: Basic
-              description: Monitor one Windows host over DCOM. The password comes from the `WMI_PASSWORD` environment variable of the Netdata service.
+              description: Monitor one Windows host over DCOM. The password comes from the `WMI_PASSWORD` environment variable of the Netdata service. On a Windows poller, local users can read the service environment; keep the password in a file instead, as the `password` option describes.
               config: |
                 jobs:
                   - name: fileserver
