@@ -301,6 +301,10 @@ func mergeEquivalentGraphNode(existing, candidate *graphNode) bool {
 		existing.SourceModel = candidate.SourceModel
 		existing.SourcePath = candidate.SourcePath
 		existing.Response = candidate.Response
+	} else if existing.AcquisitionState == "unknown" &&
+		(candidate.AcquisitionState == licenseRequired || candidate.AcquisitionState == "unreadable") {
+		// Another collection actually attempted this member in the current poll.
+		existing.AcquisitionState = candidate.AcquisitionState
 	}
 
 	existing.SensorExcerpts = mergeSensorExcerptSources(

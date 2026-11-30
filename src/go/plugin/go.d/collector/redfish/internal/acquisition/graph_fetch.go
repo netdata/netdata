@@ -240,12 +240,14 @@ dispatch:
 				err = context.Canceled
 			}
 		}
-		// Enrichment and legacy documents are inputs to other resources. Only
-		// inventory members have their own availability and retained descendants.
-		rel := request.relationship
-		if err != nil && isLicenseRequired(err) && rel.Mode != relationshipEnrichment && rel.Mode != relationshipLegacy {
-			node = c.unavailableGraphNode(rel.ChildKind, member.Ref.ODataID, licenseRequired)
-		} else if err != nil {
+		if err != nil {
+			// Enrichment and legacy documents are inputs to other resources.
+			// Inventory members retain their final URI, including after redirects.
+			rel := request.relationship
+			if uri, denied := licenseRequiredURI(err); denied && rel.Mode != relationshipEnrichment && rel.Mode != relationshipLegacy {
+				result = append(result, c.unavailableGraphNode(rel.ChildKind, uri, licenseRequired))
+				continue
+			}
 			memberFailures++
 			if firstMemberFailure == nil {
 				firstMemberFailure = err

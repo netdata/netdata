@@ -170,8 +170,8 @@ func (c *Client) fetchBaseResource(
 	}
 	response, err := c.get(ctx, target, stats)
 	if err != nil {
-		if isLicenseRequired(err) {
-			return c.unavailableBaseResource(kind, ref.ODataID, licenseRequired), nil
+		if uri, denied := licenseRequiredURI(err); denied {
+			return c.unavailableBaseResource(kind, uri, licenseRequired), nil
 		}
 		return baseResource{}, err
 	}

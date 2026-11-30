@@ -23,35 +23,49 @@ func TestCollectionMemberLicenseRequired(t *testing.T) {
 	const root = "/redfish/v1/"
 	const systems = root + "Systems"
 	const system = systems + "/1"
+	const systemLink = systems + "/Primary"
 	const storage = system + "/Storage"
 	const gated = storage + "/NVMe"
+	const gatedLink = storage + "/Primary"
+	const serviceStorage = root + "Storage"
 	const sibling = storage + "/Other"
 	const volumes = gated + "/Volumes"
 	const volume = volumes + "/1"
 
 	docs := map[string]map[string]any{
-		root:    testutil.Resource(root, "ServiceRoot", "Service", map[string]any{"RedfishVersion": "1.20.0", "Systems": testutil.Link(systems)}),
-		systems: testutil.Collection(systems, "ComputerSystem", system),
+		root:    testutil.Resource(root, "ServiceRoot", "Service", map[string]any{"RedfishVersion": "1.20.0", "Systems": testutil.Link(systems), "Storage": testutil.Link(serviceStorage)}),
+		systems: testutil.Collection(systems, "ComputerSystem", systemLink),
 		system:  testutil.Resource(system, "ComputerSystem", "System", map[string]any{"Storage": testutil.Link(storage)}),
-		storage: testutil.Collection(storage, "Storage", gated, sibling),
+		storage: testutil.Collection(storage, "Storage", gatedLink, sibling),
 		gated:   testutil.Resource(gated, "Storage", "Licensed storage", map[string]any{"Volumes": testutil.Link(volumes)}),
 		sibling: testutil.Resource(sibling, "Storage", "Other storage", nil),
 		volumes: testutil.Collection(volumes, "Volume", volume),
 		volume:  testutil.Resource(volume, "Volume", "Volume", map[string]any{"RemainingCapacityPercent": 37}),
 	}
 	type refusals struct {
-		licensed string
-		broken   string
+		licensed      string
+		broken        string
+		sharedStorage bool
 	}
 	var active atomic.Value
 	active.Store(refusals{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		failed := active.Load().(refusals)
 		switch r.URL.Path {
+		case systemLink:
+			http.Redirect(w, r, system, http.StatusPermanentRedirect)
+		case gatedLink:
+			http.Redirect(w, r, gated, http.StatusPermanentRedirect)
 		case failed.licensed:
 			http.Error(w, licenseErrorBody, http.StatusForbidden)
 		case failed.broken:
 			http.Error(w, `{"error":{"@Message.ExtendedInfo":[{"MessageId":"Base.1.0.InsufficientPrivilege"}]}}`, http.StatusForbidden)
+		case serviceStorage:
+			var members []string
+			if failed.sharedStorage {
+				members = append(members, gatedLink)
+			}
+			testutil.WriteJSON(w, testutil.Collection(serviceStorage, "Storage", members...))
 		default:
 			if doc := docs[r.URL.Path]; doc != nil {
 				testutil.WriteJSON(w, doc)
@@ -77,7 +91,8 @@ func TestCollectionMemberLicenseRequired(t *testing.T) {
 		{"mixed member failures", refusals{licensed: gated, broken: sibling}, "partial", "License required", "Unknown", 1, 1},
 		{"base member", refusals{licensed: system}, "success", "Unknown", "Unknown", 1, 0},
 		{"collection page", refusals{licensed: storage}, "partial", "Unknown", "Unknown", 0, 0},
-		{"license restored", refusals{}, "success", "Available", "Available", 0, 0},
+		{"license restored", refusals{sharedStorage: true}, "success", "Available", "Available", 0, 0},
+		{"one listing fails for a shared member", refusals{licensed: gated, broken: serviceStorage}, "partial", "License required", "Unknown", 1, 0},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			active.Store(step.refusals)
@@ -107,13 +122,16 @@ func TestCollectionMemberLicenseRequired(t *testing.T) {
 				licenseFailures, ok := reader.Value("collection_failures_license_required", labels)
 				require.True(t, ok)
 				assert.EqualValues(t, 1, licenseFailures)
-				point, ok := reader.StateSet("storage_acquisition_state", metrix.Labels{
-					"endpoint_key":  c.endpointKey,
-					"resource_key":  functionRowByURI(t, rows, gated)["Key"].(string),
-					"resource_kind": "storage",
+				key := functionRowByURI(t, rows, gated)["Key"]
+				var enabled []string
+				flat := c.MetricStore().Read(metrix.ReadFlatten())
+				flat.ForEachByName("storage_acquisition_state", func(labels metrix.LabelView, value metrix.SampleValue) {
+					if id, _ := labels.Get("resource_key"); id == key && value != 0 {
+						state, _ := labels.Get("storage_acquisition_state")
+						enabled = append(enabled, state)
+					}
 				})
-				require.True(t, ok)
-				assert.True(t, point.States["license_required"])
+				assert.Equal(t, []string{"license_required"}, enabled)
 			}
 			if step.licensed == system {
 				assert.Equal(t, "License required", functionRowByURI(t, rows, system)["Data availability"])

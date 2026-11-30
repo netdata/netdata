@@ -26,9 +26,12 @@ func (e statusError) Error() string {
 	return fmt.Sprintf("Redfish request to %s returned HTTP %d", e.path, e.status)
 }
 
-func isLicenseRequired(err error) bool {
+func licenseRequiredURI(err error) (string, bool) {
 	status, ok := errors.AsType[statusError](err)
-	return ok && status.class == licenseRequired
+	if ok && status.class == licenseRequired {
+		return status.path, true
+	}
+	return "", false
 }
 
 type transportError struct{ timeout bool }

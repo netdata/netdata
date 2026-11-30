@@ -90,7 +90,7 @@ func sdkError(err error, trace *requestTrace) error {
 		return statusError{
 			status: last.status,
 			class:  classifyHTTPStatus(last.status, err),
-			path:   last.url.EscapedPath(),
+			path:   canonicalResourceURI(last.url),
 		}
 	}
 	if errors.As(err, &network) {
