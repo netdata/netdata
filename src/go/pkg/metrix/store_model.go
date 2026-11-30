@@ -21,8 +21,6 @@ type committedSeries struct {
 	labelsKey string
 	desc      *instrumentDescriptor
 	value     SampleValue // last committed sample value
-	// Internal successful-cycle clock used only for retention aging.
-	lastSeenSuccessCycle uint64
 	// Internal runtime clock (unix nanos) used only by runtime retention.
 	runtimeLastSeenUnixNano int64
 
@@ -178,7 +176,6 @@ type storeCore struct {
 	mu sync.RWMutex
 
 	sequence    uint64
-	successSeq  uint64
 	active      *cycleFrame
 	instruments map[string]*instrumentDescriptor // metric name => descriptor (mode/kind locked)
 	// instrumentZeroSince records, per name, the successful-commit seq at which the name

@@ -27,17 +27,15 @@ func (c *storeCore) descriptorRetentionWindow() uint64 {
 	return window
 }
 
-// successfulCommits reads the success clock advanced under c.mu at commit.
+// successfulCommits reads the latest published collector snapshot.
 func (c *storeCore) successfulCommits() uint64 {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.successSeq
+	return c.snapshot.Load().collectMeta.LastSuccessSeq
 }
 
 func applyCollectorRetention(series map[string]*committedSeries, policy collectorRetentionPolicy, successSeq uint64) {
 	if policy.expireAfterSuccessCycles > 0 {
 		for key, s := range series {
-			seen := s.lastSeenSuccessCycle
+			seen := s.meta.LastSeenSuccessSeq
 			if seen == 0 || successSeq < seen {
 				continue
 			}
@@ -48,7 +46,7 @@ func applyCollectorRetention(series map[string]*committedSeries, policy collecto
 	}
 
 	evictOldestSeries(series, policy.maxSeries, func(s *committedSeries) uint64 {
-		return s.lastSeenSuccessCycle
+		return s.meta.LastSeenSuccessSeq
 	}, nil)
 }
 
