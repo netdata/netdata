@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Print the packages of a Go module whose Windows build has files the Linux build lacks.
+"""Print the packages of a Go module with Windows-specific code that the Linux tests never run.
 
-The native Linux tests never compile or run those files (`_windows.go`, `//go:build windows`, `!unix` fallbacks
-and their tests), so CI runs these packages' tests on Windows.
+A package is selected when its Windows build has files the Linux build lacks (`_windows.go`, `//go:build windows`,
+`!unix` fallbacks and their tests), or when a non-test file of its Windows build compares `runtime.GOOS` with
+"windows" and so picks a Windows code path at run time. CI runs these packages' tests on Windows.
 
 Usage: go-windows-test-packages.py [module-dir]
 """
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -20,6 +22,12 @@ LINUX_ONLY = [
     'cmd/demplugin',  # ENABLE_PLUGIN_DEM requires OS_LINUX.
     'plugin/dem',
 ]
+
+# A run-time Windows branch: `runtime.GOOS == "windows"` or `!=`, in either operand order.
+GOOS_WINDOWS_COMPARISON = re.compile(r'runtime\.GOOS\s*[!=]=\s*"windows"|"windows"\s*[!=]=\s*runtime\.GOOS')
+# A `switch runtime.GOOS` with a `case "windows"` clause. Both are matched per file, which can only over-select.
+GOOS_SWITCH = re.compile(r'\bswitch\s+runtime\.GOOS\b')
+WINDOWS_CASE = re.compile(r'\bcase\b[^:\n]*"windows"')
 
 
 def list_packages(module_dir, goos, tolerate_errors):
@@ -52,6 +60,18 @@ def linux_only(directory):
     return any(directory == entry or directory.startswith(f'{entry}/') for entry in LINUX_ONLY)
 
 
+def checks_goos_windows(package):
+    """Report whether a non-test file of the package's Windows build picks a Windows code path at run time.
+
+    Test files are not read: their GOOS checks skip Unix-only fixtures, and the Linux run covers the other side.
+    """
+    for name in package.get('GoFiles') or []:
+        source = (Path(package['Dir']) / name).read_text(encoding='utf-8')
+        if GOOS_WINDOWS_COMPARISON.search(source) or (GOOS_SWITCH.search(source) and WINDOWS_CASE.search(source)):
+            return True
+    return False
+
+
 def windows_packages(module_dir):
     root = Path(module_dir).resolve()
     # Windows is listed strictly: a load error there must fail the selection, not shrink it.
@@ -62,7 +82,9 @@ def windows_packages(module_dir):
     selected = []
     for package in windows:
         directory = Path(package['Dir']).resolve().relative_to(root).as_posix()
-        if go_files(package) - linux.get(package['ImportPath'], set()) and not linux_only(directory):
+        if linux_only(directory):
+            continue
+        if go_files(package) - linux.get(package['ImportPath'], set()) or checks_goos_windows(package):
             selected.append(package['ImportPath'])
     return sorted(selected)
 
@@ -77,7 +99,7 @@ def main():
 
     # An empty selection would let the Windows job pass without testing anything.
     if not packages:
-        raise SystemExit(f'{module_dir}: no package has Windows-specific Go files')
+        raise SystemExit(f'{module_dir}: no package has Windows-specific Go code')
 
     # LF on every platform: Windows text-mode stdout would write CRLF, and bash `mapfile -t` keeps the CR.
     sys.stdout.reconfigure(newline='\n')
