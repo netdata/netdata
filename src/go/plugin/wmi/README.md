@@ -60,12 +60,21 @@ Get-CimInstance Win32_ComputerSystemProduct | Select-Object UUID
 Kerberos jobs (`auth: kerberos`, DCOM only) read no `krb5.conf`: the realm comes from the `username` domain and the
 domain controllers from `kdc` or the domain's DNS SRV records. Each job requests a service ticket for `host/<host>` with
 AES encryption over TCP 88, keeps it in memory and reuses it until it nears expiry or a session fails after reaching the
-host (`internal/wmiquery/kerberos.go`). The poller does not follow referrals to other realms, because gokrb5 would look
-their KDCs up in DNS without the collection deadline. go-msrpc still loads a credentials cache named by the
-`KRB5_CCACHE` environment variable, when the Netdata service has one; leave that variable unset for the plugin, because
-a cache it cannot parse makes every Kerberos session fail. The unit tests run these exchanges against an in-process KDC
-and authenticate the ticket with go-msrpc's own Kerberos acceptor, so they need no domain; a live check needs an Active
-Directory domain with the host as a member.
+host (`internal/wmiquery/kerberos.go`). gokrb5 tries the configured or DNS-listed KDCs in random order and moves on from
+one that does not accept the connection within `kdcDialTimeout` (2 seconds). The poller does not follow referrals to
+other realms, because gokrb5 would look their KDCs up in DNS without the collection deadline. go-msrpc still loads a
+credentials cache named by the `KRB5_CCACHE` environment variable, when the Netdata service has one; leave that variable
+unset for the plugin, because a cache it cannot parse makes every Kerberos session fail. The unit tests run these
+exchanges against an in-process KDC and authenticate the ticket with go-msrpc's own Kerberos acceptor, so they need no
+domain; a live check needs an Active Directory domain with the host as a member.
+
+## Clock offset
+
+`wmi.clock_offset` compares the host's clock, which the System query reads as `Timestamp_Object` in FILETIME units,
+with the poller's clock at the middle of that query (`clockOffsetAt` in `collector/windows/system.go`). The host read
+its clock while the query ran, so the result is off by at most half the query's duration. A System query that takes
+longer than `maxClockQueryTime` (one second), such as the first one after the host unloaded its performance counter
+provider, gives no offset.
 
 ## Find a counter set's WMI class
 
