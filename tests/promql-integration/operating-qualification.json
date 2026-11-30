@@ -1,0 +1,102 @@
+{
+  "scope": "Unchanged-build calibration on generated storage and streaming input. These observations do not measure a candidate.",
+  "startupAndFixedArrival": {
+    "source": "444c61dd0c0d3057d891c48cd0c781f3cd4b5d6d",
+    "sealedHistorySha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+    "shippingTimingAgentSha256": "05cb97537882d88fed652b999f58694fd23b24f3682f2174d51f718871e6b037",
+    "globalPeakAgentSha256": "71721ab69e272f8f997ccd77dccd0a21e50e2e35def36d137685083028f52548",
+    "method": "Forty fresh unchanged-build restores. Two and eight allowed CPUs, one or twenty active generated children with 64 dimensions each. Both profiles have a separate numbered 1 Hz sentinel. Query a one-day average at 300 s steps with a 301 s window against the same one or twenty archived series. Measure at four and eight closed-loop queries for 12 s, with matched ingestion-only restores. In separate ordinary Release launches submit 200 cheap stored-value requests every 50 ms plus a heavy average every 0.5 s or 1.5 s over ten seconds. Compare the nearest-rank p95 of scheduled arrival to the complete body, with 4 left/right pairs per profile. Live endpoints, full heavy responses and all cheap values are verified from the generators.",
+    "units": "Decimal bytes and milliseconds. Process fields are Linux VmHWM after a reset immediately before sampling in the disposable child. Global main-cache bytes count distinct referenced pages across all producers and readers at each reference transition, resize and normal statistics pulse. Sampled values come from the separate 1 Hz native pulse. A null global event maximum identifies ordinary Release timing. Each launch resolved all 20 numbered samples, and verified each feed dimension at its last numbered timestamp; send-to-first-queryable includes the collection tick and polling. Both sender and receiver run on the same kernel. Per-query temporary backing reads and writes were zero throughout.",
+    "limitations": "These generated workloads cover the stated CPU, ingestion and query pressure. RAM was shared with the host. Startup includes unrelated collector page references. A 12-second window beginning at different phases of the UTC minute can compare different background working sets. The two per-request memory gates and the seven-day fine latency gate have distinct protocols.",
+    "summary": {
+      "freshRestores": 40,
+      "cheapResponses": 3200,
+      "heavyResponses": 3568,
+      "sentinels": 800,
+      "missingSentinels": 0,
+      "incorrectOrFailedQueries": 0,
+      "profiles": {
+        "agent": {
+          "cheapP95MsRange": [4.231, 5.624],
+          "cheapP95PairedDifferencesPct": [-3.129, 17.33, -12.869, -6.825],
+          "medianCheapP95PairedDifferencePct": -4.977,
+          "memoryIncrements": {
+            "four": {
+              "globalPinBytesOverMatchedIdleRange": [52192, 78480],
+              "processHWMBytesOverMatchedIdleRange": [11149312, 22286336]
+            },
+            "eight": {
+              "globalPinBytesOverMatchedIdleRange": [-645408, 2216408],
+              "processHWMBytesOverMatchedIdleRange": [7970816, 23089152]
+            }
+          }
+        },
+        "parent": {
+          "cheapP95MsRange": [3.22, 4.264],
+          "cheapP95PairedDifferencesPct": [32.425, 9.403, 1.023, -3.191],
+          "medianCheapP95PairedDifferencePct": 5.213,
+          "memoryIncrements": {
+            "four": {
+              "globalPinBytesOverMatchedIdleRange": [-1426464, 1478792],
+              "processHWMBytesOverMatchedIdleRange": [19484672, 21655552]
+            },
+            "eight": {
+              "globalPinBytesOverMatchedIdleRange": [-1407360, 72048],
+              "processHWMBytesOverMatchedIdleRange": [21762048, 26284032]
+            }
+          }
+        }
+      }
+    },
+    "columns": ["pair", "side", "profile", "load", "windowStartSecondWithinMinute", "processHWMAtStartBytes", "processHWMAtEndBytes", "globalEventPeakBytes", "sampledPulsePeakBytes", "heavyCompleted", "maxHeavyInFlight", "secondsWithHeavyQueries", "cheapCompleted", "cheapStartedDuringHeavy", "cheapP95ScheduledToBodyMs", "p95LateCheapStartMs", "p95SendToQueryableMs", "cpuPressureAvg10Start", "cpuPressureAvg10End"],
+    "launches": [
+      [1, "left", "agent", "idle", 35, 83963904, 94490624, 2411664, 2411664, 0, 0, 0.0, 0, 0, null, null, 1021.388, 0.93, 0.84],
+      [1, "right", "agent", "idle", 2, 94162944, 104812544, 3126864, 2958984, 0, 0, 0.0, 0, 0, null, null, 1021.405, 1.11, 1.2],
+      [1, "left", "parent", "idle", 29, 99131392, 110125056, 3471984, 3471984, 0, 0, 0.0, 0, 0, null, null, 1021.202, 0.97, 2.09],
+      [1, "right", "parent", "idle", 57, 97087488, 109854720, 4951392, 4817960, 0, 0, 0.0, 0, 0, null, null, 1022.251, 1.57, 1.31],
+      [1, "left", "agent", "four", 24, 81989632, 114003968, 2463856, 2463856, 367, 4, 11.999, 0, 0, null, null, 1034.904, 2.35, 5.07],
+      [1, "right", "agent", "four", 52, 83611648, 115961856, 3205344, 2846856, 366, 4, 12.0, 0, 0, null, null, 1023.142, 2.56, 6.74],
+      [1, "left", "parent", "four", 20, 98131968, 129609728, 3532448, 3532448, 40, 4, 12.0, 0, 0, null, null, 1021.903, 2.27, 1.81],
+      [1, "right", "parent", "four", 48, 97812480, 129937408, 3524928, 3524928, 35, 4, 12.0, 0, 0, null, null, 1017.666, 1.46, 2.0],
+      [1, "left", "agent", "eight", 15, 83984384, 115818496, 2479952, 2479952, 370, 8, 12.0, 0, 0, null, null, 1029.524, 1.5, 6.74],
+      [1, "right", "agent", "eight", 43, 83615744, 112783360, 2481456, 2481456, 372, 8, 12.0, 0, 0, null, null, 1029.884, 2.88, 7.63],
+      [1, "left", "parent", "eight", 10, 97538048, 132685824, 3544032, 3537488, 63, 8, 12.0, 0, 0, null, null, 1021.685, 3.35, 4.28],
+      [1, "right", "parent", "eight", 37, 97878016, 131616768, 3544032, 3544032, 56, 8, 12.0, 0, 0, null, null, 1020.753, 2.3, 3.65],
+      [1, "left", "agent", "arrivals", 4, 84099072, 104804352, null, 2452272, 20, 1, 1.315, 200, 28, 4.367639, 0.194826, 1019.853, 2.01, 1.74],
+      [1, "right", "agent", "arrivals", 31, 83787776, 104914944, null, 2451520, 20, 1, 1.336, 200, 32, 4.230983, 0.307824, 1018.841, 1.88, 1.5],
+      [1, "left", "parent", "arrivals", 58, 98643968, 131203072, null, 5862344, 7, 2, 8.359, 200, 162, 3.219844, 0.152258, 1022.279, 2.09, 1.82],
+      [1, "right", "parent", "arrivals", 25, 99213312, 129572864, null, 3515112, 7, 2, 8.808, 200, 173, 4.263878, 0.21951, 1024.18, 0.99, 1.18],
+      [2, "right", "parent", "arrivals", 52, 97566720, 129122304, null, 4022248, 7, 2, 8.538, 200, 167, 4.022595, 0.172339, 1020.963, 1.15, 1.2],
+      [2, "left", "parent", "arrivals", 19, 99176448, 129548288, null, 3519624, 7, 2, 8.413, 200, 163, 3.676843, 0.187687, 1021.754, 0.92, 1.21],
+      [2, "right", "agent", "arrivals", 46, 83480576, 104816640, null, 2447760, 20, 1, 1.37, 200, 31, 5.393437, 0.244264, 1018.03, 1.4, 1.25],
+      [2, "left", "agent", "arrivals", 13, 83079168, 104370176, null, 2454040, 20, 1, 1.453, 200, 31, 4.596799, 0.267476, 1021.441, 1.6, 1.78],
+      [2, "right", "parent", "eight", 40, 98856960, 135995392, 3538016, 3534744, 63, 8, 12.0, 0, 0, null, null, 1017.889, 1.21, 3.96],
+      [2, "left", "parent", "eight", 7, 98951168, 134881280, 3547040, 3547040, 59, 8, 12.0, 0, 0, null, null, 1022.046, 2.34, 3.43],
+      [2, "right", "agent", "eight", 34, 84029440, 115245056, 2479952, 2473408, 368, 8, 12.0, 0, 0, null, null, 1043.993, 2.75, 8.27],
+      [2, "left", "agent", "eight", 1, 82919424, 116539392, 4621304, 4611488, 372, 8, 12.0, 0, 0, null, null, 1039.82, 3.15, 10.39],
+      [2, "right", "parent", "four", 28, 98672640, 130256896, 3530944, 3530944, 40, 4, 12.0, 0, 0, null, null, 1021.134, 4.1, 2.23],
+      [2, "left", "parent", "four", 55, 98914304, 132112384, 4958296, 4697096, 40, 4, 12.0, 0, 0, null, null, 1021.159, 1.42, 1.63],
+      [2, "right", "agent", "four", 22, 83034112, 115617792, 2470624, 2470624, 372, 4, 12.0, 0, 0, null, null, 1025.905, 1.75, 8.54],
+      [2, "left", "agent", "four", 49, 82477056, 114855936, 2465360, 2465360, 369, 4, 12.0, 0, 0, null, null, 1026.159, 4.13, 8.29],
+      [2, "right", "parent", "idle", 16, 98770944, 109711360, 3473488, 3473488, 0, 0, 0.0, 0, 0, null, null, 1022.106, 2.85, 2.3],
+      [2, "left", "parent", "idle", 43, 99254272, 110456832, 3479504, 3479504, 0, 0, 0.0, 0, 0, null, null, 1019.953, 1.93, 2.01],
+      [2, "right", "agent", "idle", 10, 83304448, 93331456, 2413920, 2413920, 0, 0, 0.0, 0, 0, null, null, 1020.963, 2.36, 1.83],
+      [2, "left", "agent", "idle", 37, 84017152, 93450240, 2404896, 2404896, 0, 0, 0.0, 0, 0, null, null, 1021.523, 1.27, 1.28],
+      [3, "left", "agent", "arrivals", 4, 83111936, 104730624, null, 2447760, 20, 1, 1.376, 200, 35, 5.10886, 0.30764, 1017.384, 1.57, 1.37],
+      [3, "right", "agent", "arrivals", 31, 86355968, 107184128, null, 2446256, 20, 1, 1.349, 200, 31, 4.451385, 0.283877, 1019.818, 0.7, 1.37],
+      [3, "left", "parent", "arrivals", 58, 99065856, 131805184, null, 5834320, 7, 2, 8.445, 200, 164, 3.736981, 0.175178, 1018.468, 2.2, 1.41],
+      [3, "right", "parent", "arrivals", 25, 98119680, 129089536, null, 3522632, 7, 2, 8.42, 200, 166, 3.775215, 0.184749, 1021.257, 1.79, 1.46],
+      [4, "right", "parent", "arrivals", 52, 100306944, 130891776, null, 3719664, 7, 2, 8.462, 200, 166, 3.617362, 0.189376, 1020.711, 1.48, 3.72],
+      [4, "left", "parent", "arrivals", 19, 99131392, 129536000, null, 3515112, 7, 2, 8.58, 200, 169, 3.736586, 0.229352, 1021.441, 1.91, 1.07],
+      [4, "right", "agent", "arrivals", 46, 82808832, 104267776, null, 2455544, 20, 1, 1.379, 200, 29, 5.240551, 0.255479, 1019.673, 1.63, 1.42],
+      [4, "left", "agent", "arrivals", 13, 84271104, 103669760, null, 2446256, 20, 1, 1.392, 200, 30, 5.62444, 0.253187, 1021.281, 0.93, 1.16]
+    ],
+    "methodSha256": {
+      "driver.go": "ae0a2bf2e50e3e43b6babc309c405349adcaa722a9043e9d202d26acfb49fbfe",
+      "workload_helpers.go": "b92ef58ad53bf42c9be44cb1279161d29db71da2bee70363d2ec21cfd6183bc9",
+      "calibrate.py": "192c48123109c113f9fc376357eb2a256e3764def6b32f0ddd6d7001a033ad84",
+      "reference_pairs.py": "79b70c7441cbab7e35b61855da1e7b692f233d68ad4a6add9156666e8907df31",
+      "build_reference.py": "0af148f01d2fb336476f082ddd239149f054678188e6cc13bdc5a7c4b7f2ed5a"
+    }
+  }
+}
