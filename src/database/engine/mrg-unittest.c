@@ -2456,6 +2456,15 @@ int mrg_read_promises_unittest(void) {
         }
         for(unsigned i = 0; i < 3; i++) rrdeng_read_unfreeze_metric(&promises[i]);
     }
+    for(time_t first_fine = 900; first_fine <= 901; first_fine++) {
+        mrg_metric_set_first_time_s(mrg, metrics[0], first_fine);
+        bool ok = rrdeng_read_freeze_tier_spans(metrics, 3, promises, 300, 1200, true, NULL, spans, &count);
+        READ_CHECK(ok && count == 3 && spans[0].counter_boundary_s == 0 && spans[1].last == first_fine - 1 &&
+                   spans[1].counter_boundary_s == (first_fine == 900) && spans[2].first == first_fine &&
+                   promises[1].required[0].last == 900,
+                   "only a crossing minute endpoint extends the counter promise; fine input remains available");
+        for(unsigned i = 0; i < 3; i++) rrdeng_read_unfreeze_metric(&promises[i]);
+    }
     mrg_metric_set_first_time_s(mrg, metrics[0], 300);
     RRDENG_READ_RESOLUTION recent = {.max_cadence = 60, .last_evaluation = 1200};
     bool ok = rrdeng_read_freeze_tier_spans(metrics, 3, promises, 300, 1200, false, &recent, spans, &count);

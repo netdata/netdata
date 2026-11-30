@@ -146,7 +146,7 @@ statistics and reset/gap flags. Counter levels are reconstructed page by page, w
 the flagged contribution. Coarse buckets do not retain exact reset order, missing-point positions or original
 collection times, so reconstructed counters and expressions can differ from the original observations.
 
-At a counter retention boundary, a coarse record represents an interval ending at its stored timestamp. When the finer history starts inside that interval, PromQL finishes the coarse interval if it has a numeric record and the fine grid has the same endpoint. The next fine increment starts there. A partial coarse record contributes its mean over its recorded duration. If the coarse record is empty, missing, or ends past the requested history, or the grids fail to line up, all retained fine records stay available. An increment before the first fine record can then be unrecoverable.
+At a counter retention boundary, a coarse record represents an interval ending at its stored timestamp. When finer history starts inside that interval, PromQL finishes the coarse interval if it has a numeric record and the fine grid has the same endpoint. The next fine increment starts there. A partly collected record contributes its mean over the whole coarse interval. If the coarse record is empty, missing, or ends after the query, or the grids fail to line up, all retained fine records stay available. An increment before the first fine record can then be unrecoverable.
 
 Older incremental data uses approximate cumulative reconstruction. A physical series keeps its starting basis
 throughout the query: a legacy start remains legacy, and an anchored start carries its accumulator through later

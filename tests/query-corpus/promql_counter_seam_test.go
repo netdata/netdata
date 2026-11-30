@@ -17,29 +17,37 @@ import (
 
 func counterGrid(t *testing.T, dd *daemon.Daemon, host, expr string, first, end int64) []float64 {
 	t.Helper()
-	p := url.Values{"query": {expr}, "start": {strconv.FormatInt(first, 10)}, "end": {strconv.FormatInt(end, 10)}, "step": {"1"}}
+	values, _ := counterGridAtStep(t, dd, host, expr, first, end, 1)
+	return values
+}
+
+func counterGridAtStep(t *testing.T, dd *daemon.Daemon, host, expr string, first, end, step int64) ([]float64, []any) {
+	t.Helper()
+	p := url.Values{"query": {expr}, "start": {strconv.FormatInt(first, 10)}, "end": {strconv.FormatInt(end, 10)},
+		"step": {strconv.FormatInt(step, 10)}, "stats": {"all"}}
 	doc, err := dd.PromQL(host, true, p)
 	if err != nil || doc["status"] != "success" {
 		t.Fatalf("%s: %v, %v", expr, err, doc["error"])
 	}
-	rows := doc["data"].(map[string]any)["result"].([]any)
+	data := doc["data"].(map[string]any)
+	rows := data["result"].([]any)
 	if len(rows) != 1 {
 		t.Fatalf("%s: got %d series", expr, len(rows))
 	}
 	points := rows[0].(map[string]any)["values"].([]any)
-	if int64(len(points)) != end-first+1 {
-		t.Fatalf("%s: %d evaluations, want %d", expr, len(points), end-first+1)
+	if want := (end-first)/step + 1; int64(len(points)) != want {
+		t.Fatalf("%s: %d evaluations, want %d", expr, len(points), want)
 	}
 	values := make([]float64, len(points))
 	for i, raw := range points {
 		pt := raw.([]any)
 		value, err := strconv.ParseFloat(pt[1].(string), 64)
-		if err != nil || pt[0].(float64) != float64(first+int64(i)) {
+		if err != nil || pt[0].(float64) != float64(first+int64(i)*step) {
 			t.Fatalf("%s: invalid point %v", expr, pt)
 		}
 		values[i] = value
 	}
-	return values
+	return values, data["stats"].(map[string]any)["netdata"].(map[string]any)["storage"].(map[string]any)["tiers"].([]any)
 }
 
 // The submitted counter grows by exactly 20 units per second. Its level must
@@ -80,35 +88,52 @@ func checkPromRetainedCounter(t *testing.T, dd *daemon.Daemon, last int64) {
 		// Class B edge extrapolation on the independently generated record times.
 		// This branch @ 3b5fb9e5a00a20f1a3763798ac1cb7c6247863aa, src/crates/promql-engine/src/range_float.rs:132-160.
 		const width = int64(90)
-		increases := counterGrid(t, dd, host, "increase("+selector+"[90s])", start, end)
-		for i, got := range increases {
-			tick := start + int64(i)
-			var first, last, count int64
-			for ts := tick - width + 1; ts <= tick; ts++ {
-				step := cadence
-				if ts >= firstFineOwned {
-					step = fineCadence
+		checkIncrease := func(stop, step int64) []any {
+			t.Helper()
+			increases, read := counterGridAtStep(t, dd, host, "increase("+selector+"[90s])", start, stop, step)
+			for i, got := range increases {
+				tick := start + int64(i)*step
+				var first, last, count int64
+				for ts := tick - width + 1; ts <= tick; ts++ {
+					step := cadence
+					if ts >= firstFineOwned {
+						step = fineCadence
+					}
+					if ts%step != 0 {
+						continue
+					}
+					if count == 0 {
+						first = ts
+					}
+					last = ts
+					count++
 				}
-				if ts%step != 0 {
-					continue
+				spacing := float64(last-first) / float64(count-1)
+				edge := func(gap int64) float64 {
+					if float64(gap) >= 1.1*spacing {
+						return spacing / 2
+					}
+					return float64(gap)
 				}
-				if count == 0 {
-					first = ts
+				want := float64(c4dOldRate) * (float64(last-first) + edge(first-(tick-width)) + edge(tick-last))
+				if math.Abs(got-want) > 1e-10 {
+					t.Fatalf("tier %d handoff %d at %d: increase %g, want %g from %d endpoints", idx, firstFine, tick, got, want, count)
 				}
-				last = ts
-				count++
 			}
-			spacing := float64(last-first) / float64(count-1)
-			edge := func(gap int64) float64 {
-				if float64(gap) >= 1.1*spacing {
-					return spacing / 2
+			return read
+		}
+		checkIncrease(end, 1)
+		if idx == 1 && *promRequireAutoTiers {
+			// Continue into fully retained base history to distinguish automatic choice from retention fallback.
+			stop := (tiers[0].FirstEntry + width) / fineCadence * fineCadence
+			read := checkIncrease(stop, fineCadence)
+			for i, tier := range read {
+				points := tier.(map[string]any)["points"].(float64)
+				if (points > 0) != (i == 1 || i == 2) {
+					t.Fatalf("automatic counter prefix: tier %d delivered %.0f positions", i, points)
 				}
-				return float64(gap)
 			}
-			want := float64(c4dOldRate) * (float64(last-first) + edge(first-(tick-width)) + edge(tick-last))
-			if math.Abs(got-want) > 1e-10 {
-				t.Fatalf("tier %d handoff %d at %d: increase %g, want %g from %d endpoints", idx, firstFine, tick, got, want, count)
-			}
+			t.Logf("automatic counter prefix: checked %d increases at step %d", (stop-start)/fineCadence+1, fineCadence)
 		}
 		ownedEnd := lastOld + cadence
 		if firstFine < ownedEnd {
