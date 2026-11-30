@@ -32,6 +32,10 @@ UNSUPPORTED_PLATFORMS = {
     'src/go/tools/topology-ip-intel-downloader': ['linux/386', 'linux/arm', 'windows/amd64'],
 }
 
+# The native tests run on this OS only. Cross-build entries for any other OS also compile the module's test packages,
+# so test files that build only there (`_darwin_test.go`, `//go:build !linux`) cannot break unnoticed.
+NATIVE_TEST_GOOS = 'linux'
+
 # Standalone Go modules outside src/go that CMake builds on every platform: tested natively and cross-compiled.
 CROSS_BUILD_MODULES = [
     REPO_ROOT / 'src' / 'web' / 'mcp' / 'bridges' / 'stdio-golang',
@@ -84,6 +88,7 @@ def add_module(moddir, version, targets):
             'module': modpath,
             'version': version,
             'targets': ' '.join(supported),
+            'compile_tests': goos != NATIVE_TEST_GOOS,
         })
 
 

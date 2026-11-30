@@ -2,9 +2,11 @@
 
 import copy
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -15,6 +17,26 @@ SPEC.loader.exec_module(reuse)
 
 
 class GoResultTest(unittest.TestCase):
+    def test_expected_steps_follow_matrix_and_workflow(self):
+        expected = reuse.expected_steps()
+        workflow = Path(__file__).resolve().parents[1] / "workflows" / "go-tests.yml"
+        names = {line.split("- name: ", 1)[1].strip() for line in workflow.read_text(encoding="utf-8").splitlines()
+                 if line.lstrip().startswith("- name: ")}
+        # A step name missing from the workflow would make every reuse attempt fail.
+        for job, steps in expected.items():
+            with self.subTest(job=job):
+                self.assertLessEqual(steps, names)
+
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "matrix"
+            subprocess.run([sys.executable, str(reuse.SCRIPTS / "get-go-version.py")], check=True,
+                           env=dict(os.environ, GITHUB_OUTPUT=str(output)))
+            matrices = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        for entry in json.loads(matrices["build_matrix"]):
+            with self.subTest(module=entry["module"], platform=entry["platform"]):
+                steps = expected[f"Go build tests ({entry['module']}, {entry['platform']})"]
+                self.assertEqual("Compile tests" in steps, entry["compile_tests"])
+
     def test_landed_tree_and_complete_pr_evidence(self):
         with tempfile.TemporaryDirectory() as temp:
             previous = Path.cwd()
