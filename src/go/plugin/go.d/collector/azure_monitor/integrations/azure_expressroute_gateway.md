@@ -44,12 +44,15 @@ This collector is supported on all platforms.
 
 This collector supports collecting metrics from multiple instances of this integration.
 
-The service principal or managed identity requires these Azure RBAC roles:
+The service principal or managed identity requires the following Azure RBAC access.
 
-| Role | Purpose | Scope |
+| Role or action | Purpose | Scope |
 |:-----|:--------|:------|
 | **Monitoring Reader** | Read Azure Monitor metrics through the batch API | Each queried subscription |
 | **Reader** | Query Azure Resource Graph for resource discovery | Subscription or resource group |
+| `Microsoft.Storage/storageAccounts/fileServices/shares/read` | List file shares and read their statistics when a file share profile is selected | Each selected storage account or a parent scope |
+
+The built-in Reader role includes the share read permission when its scope covers the selected storage accounts. See [Azure permissions for Storage](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/storage#microsoftstorage).
 
 
 ### Default Behavior
@@ -61,7 +64,7 @@ The collector has two discovery phases:
 **Bootstrap (first run)**
 
 - With the default `profiles.mode: auto`, the collector queries Azure Resource Graph within the configured `subscription_ids` to find candidate resources.
-- It matches discovered resource types against [built-in profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) and automatically enables the relevant ones.
+- It matches discovered resource types against [built-in profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) and enables those eligible for automatic selection. Profiles such as `storage_file_shares` require an explicit entry in `combined` or `exact` mode.
 - Discovery scope can be narrowed using `discovery.mode: filters` (resource groups, regions, tags) or replaced entirely with `discovery.mode: query` for a custom KQL query.
 - A single job can monitor multiple subscriptions.
 
@@ -78,7 +81,8 @@ The collector has two discovery phases:
 - **Minimum collection interval:** 60 seconds (enforced). Azure Monitor metrics granularity is typically 1 minute.
 - **Metrics reporting delay:** Azure Monitor metrics have a 1-3 minute reporting delay. The collector uses `query_offset` (default: 180s) as a minimum offset and automatically uses a larger effective offset for slower time-grain batches when needed.
 - For time grains longer than the collection interval, Netdata carries a value forward only when the last scheduled query returned a sample.
-- A 429 or 529 response from the regional Metrics API pauses requests for the affected resources and metrics. When Azure Resource Manager (ARM) throttles a metric-definition lookup and reports an exhausted subscription or tenant quota, the collector pauses definition lookups in that scope. It honors the server’s retry interval and backs off when the response omits it. A scheduled query paused this way is sent again in the same poll when the pause ends early enough, at most once. That repeat is a metered query and is not one of the eight additional queries described under the cost notes.
+- A 429 or 529 response from the regional Metrics API pauses requests for the affected resources and metrics. The collector honors the server’s retry interval and backs off when the response omits it. A scheduled query paused this way is sent again in the same poll when the pause ends early enough, at most once. That repeat is a metered query and is not one of the eight additional queries described under the cost notes.
+- Azure Resource Manager (ARM) reads for metric definitions and file shares share the job's subscription and tenant quota pauses. A Storage collection quota can pause share lists while individual share statistics remain eligible. When discovery omits an account's region, a matching Storage quota pause in any region of that subscription can delay the read. When a 429 response gives no quota scope, the job pauses only the affected operation and target. It uses a local backoff when the response gives no future retry time.
 
 
 #### Performance Impact
@@ -94,6 +98,8 @@ After a metric incompatibility, the collector can read resource-specific metric 
 When more batches need recovery than a poll can handle, work that had fewer chances to run gets priority in later eligible polls. If the Metrics API keeps rejecting a name and its definition stays unchanged, the default wait between rechecks increases from 5 to 10, 20, 40, and then 60 minutes. Resources whose definitions all omit the rejected name are rechecked together in one query. Resource batches that recovery split are combined again after the discovery refresh interval when Azure accepts them together; a rejected attempt counts as one of the eight additional queries and is retried with the same increasing wait. If refreshed definitions start listing the metric as supported, the collector can recheck it sooner within the same eight-query limit. A recheck can be later if Azure requests a longer wait, the time grain is slower, or the job reaches a collection limit.
 
 **Estimate before enabling.** Multiply the expected requests per poll by the number of polls in a month. Count each slower time grain only when it is due. For example, the stock Stream Analytics profile uses four aggregations every minute. Six regions in one subscription, each fitting in one resource batch, use 24 requests per minute. At continuous collection that is 1,036,800 scheduled requests in 30 days, before recovery or SDK retries.
+
+When `storage_file_shares` is selected, the collector reads share inventory and statistics from Azure Resource Manager. This profile adds no Azure Monitor Metrics queries. See [Azure File Shares](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_file_shares.md) for the refresh cadence and read limits.
 
 **Check actual usage.** To see billed usage, select the subscription in Azure Cost Management cost analysis and group Azure Monitor costs by meter. The collector's debug logs show Metrics batches, requested names and aggregations when you need to explain the volume. See [Azure Cost Management cost analysis](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/quick-acm-cost-analysis).
 
@@ -121,7 +127,7 @@ UI configuration requires paid Netdata Cloud plan.
 
 #### Create an Azure monitoring principal
 
-The collector requires a service principal or managed identity with two Azure RBAC roles:
+Give the service principal or managed identity **Reader** access for discovery. Jobs that collect Azure Monitor platform metrics also need **Monitoring Reader** access.
 
 | Role | Purpose |
 |:-----|:--------|
@@ -171,6 +177,10 @@ The following options can be defined globally: `update_every`, `autodetection_re
 User profile files with the same basename as a [stock profile](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) override it.
 Custom profiles extend the collector's catalog -- they do not replace the discovery mechanism.
 
+**Explicit selection**
+
+Set `selection: explicit` in a profile file to require an entry in `combined` or `exact` job mode. With `selection: auto` or the key omitted, the profile is eligible for automatic selection by resource type.
+
 **Resource properties in profiles:**
 
 Besides Azure Monitor metrics, a profile can read [Azure Resource Graph](https://learn.microsoft.com/en-us/azure/governance/resource-graph/overview) properties of each resource during discovery:
@@ -196,7 +206,7 @@ Resource-state charts refresh with discovery (every 300 seconds by default). The
 |  | subscription_ids | Azure subscription IDs to monitor. They scope resource discovery. |  | yes |
 |  | cloud | Azure cloud environment: `public`, `government`, or `china`. | public | no |
 |  | [query_offset](#option-collection-query-offset) | Minimum offset subtracted from metric query windows, in seconds. Increase it if metrics appear incomplete. | 180 | no |
-|  | timeout | Timeout for Azure Resource Graph and Azure Monitor API requests, in seconds. | 30 | no |
+|  | timeout | Request timeout for Azure Resource Graph, Azure Monitor and Resource Manager, in seconds. File share reads also share a per-poll budget of one quarter of the collection interval. | 30 | no |
 | **Authentication** | [auth.mode](#option-authentication-auth-mode) | How Netdata authenticates to Azure: `service_principal`, `managed_identity`, or `default`. |  | yes |
 |  | auth.mode_service_principal.tenant_id | Entra ID tenant ID. Required for `service_principal` mode. |  | no |
 |  | auth.mode_service_principal.client_id | Entra ID application (client) ID. Required for `service_principal` mode. |  | no |
@@ -296,11 +306,13 @@ Controls how the collector decides which metric profiles to activate.
 
 | Mode | Behavior |
 |:-----|:---------|
-| `auto` | Discovers resource types in your subscriptions and enables matching [built-in profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) automatically. This is the default. |
-| `exact` | Uses only the profile entries listed under `profiles.mode_exact.entries`. No auto-discovery. |
+| `auto` | Discovers resource types in your subscriptions and enables matching profiles eligible for automatic selection. This is the default. |
+| `exact` | Discovers resources for the profiles listed under `profiles.mode_exact.entries`. |
 | `combined` | Merges auto-discovered profiles with the explicit entries listed under `profiles.mode_combined.entries`. |
 
 Each profile entry uses `name` as the canonical profile basename. The basename is the profile filename without the `.yaml` / `.yml` suffix and must be lowercase.
+
+Add `storage_file_shares` in `combined` mode to collect file share capacity alongside automatic profiles. List it alone in `exact` mode for share monitoring only.
 
 Filter layering:
 
@@ -586,6 +598,31 @@ jobs:
     # 3. The sql_database profile is narrowed further to resources tagged env=prod.
     # 4. The sql_database profile cannot see resources outside production-rg/eastus,
     #    because per-profile filters only narrow the globally discovered set.
+    auth:
+      mode: managed_identity
+
+```
+</details>
+
+###### Azure file shares with automatic profiles
+
+Add the `storage_file_shares` profile to monitor file shares in storage accounts in `files-rg`. Automatically selected profiles continue to use the job's discovery scope.
+
+<details open><summary>Config</summary>
+
+```yaml
+jobs:
+  - name: azure-files
+    subscription_ids:
+      - "<subscription-id>"
+    profiles:
+      mode: combined
+      mode_combined:
+        entries:
+          - name: storage_file_shares
+            filters:
+              resource_groups:
+                - files-rg
     auth:
       mode: managed_identity
 
