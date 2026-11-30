@@ -101,6 +101,8 @@ The evaluation times and steps were on minute boundaries. The submitted windows 
 
 All dense outputs kept their labels, timestamps, presence and zero status. Each fine result matched the generator bit for bit. The minute counter rates matched the independently calculated rounded bucket sums. The minute averages agreed within one binary64 unit in the last place with the generator's mean of rounded minute records. The generated gauge was near 2.1 million units. Its largest 24-hour average difference was 1,609 units. These errors describe this dense positive population.
 
+For a one-second gauge that jumps from 0 to 1 at the first fine sample in the window, the fine average is 1 on both grids. The earliest minute also includes 59 zeros, so the minute averages are 301/360 and 1,801/1,860. Those differences are 16.39% and 3.17% of the jump on the day and week grids respectively.
+
 The small-increment control exposes a different outcome. At two timestamps the fine result was zero and the minute result was approximately `4.00000014e-8`. Ordinary range PromQL returned no series for `rate(x) > 0` on the fine copy and one series with both timestamps on the minute copy. A caller applying the same threshold to the returned rates sees the same difference. [Detailed qualification and reproduction inputs](forward-range-qualification.json)
 
 | Generated layout and case | Median seconds, fine / minute | Median paired speedup | Pages encountered, fine / minute | Combined peak bytes, fine / minute |
