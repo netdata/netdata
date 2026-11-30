@@ -129,8 +129,9 @@ Field text travels through the generator into MDX. Check these common rendering 
   together or on consecutive lines, the summary ending its line, and `</details>` alone on a later line indented like
   its `<details>`; blank lines around the content as in Markdown. TEXT is plain text: no HTML, code spans, bold, links
   or entities (the dashboard shows it verbatim, in bold). The generator turns the block into the dashboard's
-  collapsible and keeps HTML on Learn; any other shape fails `gen_integrations.py`. Other HTML tags show as literal
-  text in the dashboard (`integrations-lifecycle/in-app-contract.md`).
+  collapsible and keeps HTML on Learn; any other shape fails `gen_integrations.py`. Fold only detail a reader can skip,
+  such as an audit table, and keep the field readable without it. Other HTML tags show as literal text in the dashboard
+  (`integrations-lifecycle/in-app-contract.md`).
 - `test_collector_metadata` checks selected prose keys for common Markdown patterns and missing service-discovery
   claims, with explicit exceptions. It does not compile MDX or verify editorial quality and factual truth. Learn-side
   parsing and ingest rules belong to `.agents/skills/docs-learn-site-structure/mdx-rules.md`.
