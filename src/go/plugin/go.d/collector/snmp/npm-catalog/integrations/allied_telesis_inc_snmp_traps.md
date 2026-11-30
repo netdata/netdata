@@ -158,8 +158,7 @@ Netdata decodes **318 trap definitions** from Allied Telesis Inc across **47 MIB
 
 ### Coverage by MIB
 
-<details>
-<summary>47 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>47 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

@@ -43,13 +43,16 @@ This collector supports collecting metrics from multiple instances of this integ
 The collector detects queues automatically when Perflib reports them; newly created or idle queues may not
 appear until they become active, such as after a message is sent. It charts up to 100 matching queues
 individually by default and aggregates unmatched or over-limit queues into an `Other (aggregated)` series.
-Configure the selector and cap in `[plugin:windows:PerflibMSMQ]`.
+Queues matching `queues to ignore` are dropped before that. Configure the ignore list, selector and cap in
+`[plugin:windows:PerflibMSMQ]`; the collector reads them when it starts, so restart the Agent after a
+change.
 
 
 #### Limits
 
 By default, at most 100 queues are charted individually. Remaining queues are aggregated; setting the
-individual queue limit to 0 aggregates all queues.
+individual queue limit to 0 aggregates all non-ignored queues. Ignored queues are neither charted nor
+aggregated.
 
 
 #### Performance Impact
@@ -79,8 +82,9 @@ if the MSMQ Queue performance object is not present in the registry.
 | Option | Description | Default | Required |
 |:-----|:------------|:--------|:---------:|
 | update every | Data collection frequency. | 1 | no |
-| queues to chart individually | Case-insensitive simple patterns separated by commas or pipes. Windows queue paths can be pasted verbatim; escape a comma or pipe with a backslash to match that character literally. Selectors match raw Perflib instance names; the `queue` chart label is sanitized for display. Matching queues are chosen in case-insensitive alphabetical order before applying the individual chart limit. An empty selector or a negative-only selector, such as `!*temp*`, selects no queues for individual charts, so all queues are aggregated. Add a positive pattern, for example `!*temp*,*`, to select every queue except those matching `*temp*`. | * | no |
-| max individually charted queues | Maximum number of matching queues to chart individually. Other queues are summed into the `Other (aggregated)` series; 0 aggregates all queues. | 100 | no |
+| queues to ignore | Queues to drop completely: they get no charts and are not added to the `Other (aggregated)` series. Uses the same pattern syntax as `queues to chart individually` and is applied first, to raw Perflib instance names. The first matching pattern wins, so `!*keep,*sync-*` ignores every queue containing `sync-` except those ending in `keep`. Empty by default; a negative-only list ignores nothing. |  | no |
+| queues to chart individually | Case-insensitive simple patterns separated by commas or pipes. Windows queue paths can be pasted verbatim; escape a comma or pipe with a backslash to match that character literally. Selectors match raw Perflib instance names; the `queue` chart label is sanitized for display. Matching queues are chosen in case-insensitive alphabetical order before applying the individual chart limit. An empty selector or a negative-only selector, such as `!*temp*`, selects no queues for individual charts, so all non-ignored queues are aggregated. Add a positive pattern, for example `!*temp*,*`, to select every queue except those matching `*temp*`. | * | no |
+| max individually charted queues | Maximum number of matching queues to chart individually. Other non-ignored queues are summed into the `Other (aggregated)` series; 0 aggregates all non-ignored queues. | 100 | no |
 
 
 
@@ -136,7 +140,7 @@ Labels:
 
 | Label      | Description     |
 |:-----------|:----------------|
-| queue | The queue name, or `Other (aggregated)` for the sum of queues not charted individually. |
+| queue | The queue name, or `Other (aggregated)` for the sum of non-ignored queues not charted individually. |
 
 Metrics:
 

@@ -24,44 +24,34 @@ Module: windows
 
 Monitor Windows hosts remotely over WMI without installing anything on them: CPU, memory, processes, RDP sessions, network, disks, SMB, time sync and ping.
 
-A Netdata Agent on another machine reads each host's built-in Windows Management Instrumentation (WMI) data. Use it where the Netdata Agent cannot be installed on the Windows hosts themselves. For each host you get:
+A Netdata Agent on another machine, the *poller*, reads each host's built-in Windows Management Instrumentation (WMI) data. Use it where the Netdata Agent cannot be installed on the Windows hosts themselves.
 
-- CPU utilization by mode (user, privileged, interrupts and DPCs), in total and per logical processor;
-- physical and available memory, commit charge, paging activity, page faults, kernel memory pools, the system cache and page lists, the usage of each paging file, and the free and standby memory of each NUMA node;
-- the number of processes and threads, context switches, processor queue length and uptime;
-- active and inactive Remote Desktop (Terminal Services) sessions;
-- how far the host's clock is ahead of or behind the poller's;
-- how the Windows Time service keeps the host's clock synchronized: its offset from the host's time source, the round trip of its latest NTP request and the number of time sources that answer it;
-- traffic, packets, errors, drops, speed and output queue length per network interface, and the total traffic of the host;
-- TCP and UDP packets per IP version, TCP connections, connection opens, failures and resets, TCP retransmissions, and UDP errors;
-- available and used space per fixed drive;
-- bandwidth, operations, latency, utilization and queue per physical disk, and the total disk I/O of the host;
-- the SMB file server's traffic, sessions, logons, open files, logon and access errors and resource shortages, and the open files, requests, connections and traffic of each share;
-- round-trip time and packet loss of ICMP ping from the poller;
-- a node of its own in Netdata that follows the machine through address changes, named after the Windows computer name and labeled with its Windows version, hardware and default network address;
-- host status: when the poller can no longer collect from the host, its node turns Stale and an alert on the poller notifies you.
+| Area | What you get for each host |
+|---|---|
+| CPU | Utilization by mode, in total and per logical processor |
+| Memory | Physical, available and committed memory, paging, page faults, kernel pools, system cache, paging files, NUMA nodes |
+| System | Processes, threads, context switches, processor queue, uptime, Remote Desktop sessions |
+| Network | Traffic, packets, errors, drops, speed and queue per interface; TCP and UDP packets, connections, failures, resets, retransmissions and errors |
+| Disks | Space per fixed drive; bandwidth, operations, latency, utilization and queue per physical disk |
+| SMB file server | Traffic, sessions, logons, open files, requests and errors, server-wide and per share |
+| Time | Clock offset from the poller; the Windows Time service's offset from its source, NTP round trip and time sources |
+| Ping | Round-trip time and packet loss from the poller |
 
-The charts use the same contexts as the Netdata Agent running on Windows, so the dashboard and the stock Windows alerts treat these hosts like Windows hosts that run the Agent. The ping charts use the contexts of Netdata's Ping collector, so its stock ping alerts apply too. TCP connections, connection opens, failures and resets, retransmissions, UDP errors and the Windows Time service's offset from the time source, which the Netdata Agent on Windows does not chart, use the contexts of the Netdata Agent on Linux; the Linux TCP and UDP alerts do not apply to them. The clock offset from the poller, the NTP round trip and time sources, and the SMB server's server-wide counters, which no other collector charts this way, have contexts of their own.
+Each host becomes a node of its own in Netdata, named after its Windows computer name, labeled with its Windows version and hardware, and kept through address changes. When the poller can no longer collect from a host, its node turns Stale, which Netdata Cloud's node notifications report when the poller is connected to Cloud.
+
+The charts use the contexts of the Netdata Agent running on Windows, so the Windows dashboards and stock alerts treat these hosts like Windows hosts that run the Agent. The ping charts use the contexts and stock alerts of Netdata's Ping collector.
 
 
-`wmi.plugin` runs on a Netdata Agent, the poller. Every `update_every` seconds (30 by default) it connects to each configured Windows host, runs read-only WQL queries in the `root\cimv2` namespace, one for the host's system UUID (none when the job sets `vnode`) and the metric queries (one each for CPU and time synchronization, two each for system, disk and SMB, four for memory and six for network, and one more when a physical disk appears, until it has read the disk's model), and disconnects. Every five minutes the same connection also reads the host's system information for its node labels. The plugin only reads: it changes nothing on the host and opens no shell.
+Every `update_every` seconds (30 by default), `wmi.plugin` on the poller connects to each configured Windows host, runs read-only WQL queries in the `root\cimv2` namespace, pings the host with three ICMP echo requests, and disconnects. It changes nothing on the host and opens no shell.
 
-While the queries run, the plugin also pings the host: it sends three ICMP echo requests, 100 ms apart, and charts the replies.
+| Transport | Ports on the Windows host | Authentication | Protection |
+|---|---|---|---|
+| DCOM (default) | TCP 135 and the WMI service's dynamic RPC port | NTLMv2 or Kerberos | RPC packet privacy (encrypted) |
+| WinRM | TCP 5986 (HTTPS listener) | NTLMv2 | TLS; the poller verifies the listener certificate |
 
-For the clock offset, the plugin compares the time the host reports in the System query with the poller's clock at the middle of that query. The result is accurate to half the query's duration, usually a few tens of milliseconds; a collection whose System query takes longer than one second charts no offset.
+With Kerberos, the poller also gets a ticket for the host from a domain controller on TCP 88, which proves the host's identity too.
 
-A collection that fails publishes nothing for the host. When no collection has succeeded for `3 × update_every + timeout` seconds (105 by default, about three missed collections), the Agent marks the host's node Stale, as it does for a child Agent that stops streaming. The Agent checks for stale nodes at that same interval, so marking can take up to about twice as long. The next successful collection makes the node live again. On the poller, the `wmi_host_last_collected_secs` alert ([wmi.plugin.conf](https://github.com/netdata/netdata/blob/master/src/health/health.d/wmi.plugin.conf)) counts the seconds since each job's last successful collection, turns critical after two to three missed collections (more when collections themselves are slow), and notifies the `sysadmin` role. It starts evaluating after the job's second successful collection. Its value is on the job's Data Collection Duration chart of the poller, so the alert table below, which covers the host's own charts, does not list it.
-
-It authenticates as the configured Windows account with NTLMv2, or over DCOM with Kerberos, and uses one of two transports:
-
-| Transport | Ports on the Windows host | Protection |
-|---|---|---|
-| DCOM (default) | TCP 135 (RPC endpoint mapper) and the dynamic RPC port of the WMI service | NTLMv2 or Kerberos with RPC packet privacy (encrypted) |
-| WinRM | TCP 5986 (HTTPS listener) | TLS; the poller verifies the listener certificate |
-
-With Kerberos, the poller also connects to a domain controller on TCP 88 to get a ticket for the host, which proves the host's identity too, and uses that ticket until it nears expiry.
-
-These are the WMI classes it reads, for audit and access reviews:
+<details><summary>WMI classes it reads, for audits and access reviews</summary>
 
 | Data | WMI classes |
 |---|---|
@@ -75,6 +65,8 @@ These are the WMI classes it reads, for audit and access reviews:
 | Node identity | `Win32_ComputerSystemProduct` |
 | Node labels | `Win32_OperatingSystem`, `Win32_ComputerSystem`, `Win32_Processor`, `Win32_PhysicalMemory`, `Win32_LogicalDiskToPartition`, `Win32_IP4RouteTable`, `Win32_NetworkAdapter`, `Win32_NetworkAdapterConfiguration` |
 
+</details>
+
 
 This collector is only supported on the following platforms:
 
@@ -82,18 +74,18 @@ This collector is only supported on the following platforms:
 
 This collector supports collecting metrics from multiple instances of this integration.
 
-The Windows account needs remote read access to WMI on each monitored host. Members of the host's local Administrators group have it. For a dedicated non-administrator account, grant:
+The Windows account needs remote read access to WMI on each monitored host. A domain account in the host's local Administrators group has it, and so does the built-in Administrator account. For any other account, grant:
 
 | Permission | Needed when |
 |---|---|
 | **Enable Account** and **Remote Enable** on the `root\cimv2` WMI namespace | Always |
+| Membership in the local **Performance Monitor Users** group | Always |
 | Membership in the local **Distributed COM Users** group | `transport: dcom` |
 | Membership in the local **Remote Management Users** group | `transport: winrm` |
-| Membership in the local **Performance Monitor Users** group | Always |
 
 The plugin only reads: do not grant **Execute Methods**, write or full-control permissions. See [Securing a remote WMI connection](https://learn.microsoft.com/en-us/windows/win32/wmisdk/securing-a-remote-wmi-connection).
 
-On the poller, `wmi.plugin` needs the `CAP_NET_RAW` capability to send ICMP echo requests. Netdata packages and installers grant it that capability and no other privilege. In the Netdata Docker image it is setuid root instead, so ping works whenever the container keeps the `NET_RAW` capability, as Docker containers do by default.
+On the poller, `wmi.plugin` needs the `CAP_NET_RAW` capability to send ICMP echo requests. Netdata packages and installers grant it that capability and no other privilege. In the Netdata Docker image the plugin is setuid root instead, and ping needs the container's `NET_RAW` capability, which Docker grants by default.
 
 
 ### Default Behavior
@@ -104,37 +96,47 @@ The plugin does not discover Windows hosts. The stock configuration has no jobs,
 
 #### Limits
 
-- WinRM authenticates with NTLMv2 only. For a host or domain that refuses NTLM, use DCOM with `auth: kerberos`.
-- With NTLMv2, every collection logs in again; with Kerberos, the job logs in when it needs a new ticket, which is every collection while the login fails. With a wrong or expired password, each collection then adds one failed logon (and each `autodetection_retry` attempt while the job is starting), which can lock the account under an account lockout policy.
-- A Kerberos job keeps using its ticket until the ticket expires (after 10 hours by default in Active Directory), the job restarts, or a collection reaches the host but cannot open its WMI session. Disabling the account, changing its password or changing its group memberships takes effect on the host only then.
-- Kerberos needs an account of the host's own domain: the poller does not follow referrals to other domains of the forest.
-- Two jobs that monitor the same host, for example one by IP address and one by DNS name, share its node, so each of its charts appears twice. Define one job per host.
-- Machines that report the same system UUID, such as virtual machines copied together with their UUID, share one node. Give each virtual machine its own UUID in the hypervisor, or set `vnode` on their jobs.
-- A job whose address moves between machines, such as a failover cluster's name, stops collecting after a move when the machines report system UUIDs, because the address then reaches another machine. Set `vnode` to monitor such an address.
-- A WinRM listener with `CbtHardeningLevel` set to `Strict` rejects the plugin, because it sends no TLS channel binding token.
-- Rates, such as traffic, packets and errors, appear from the second collection after a job starts, because a rate needs two readings.
-- When a host restarts, counters that Windows keeps in 32 bits, such as context switches, start again from zero. If such a counter was close to its 32-bit maximum before the restart, the Agent reads the drop as a counter wrap and its chart shows one spike.
-- Disk space covers fixed drives that have a drive letter. Volumes mounted only into a folder, removable drives and network drives are not charted.
-- Every share of the host gets seven charts, as on the Netdata Agent running on Windows, including the hidden administrative shares that every Windows host has (`C$` and one for each other drive, `ADMIN$`, `IPC$`). A file server with 200 shares gets 1,400 share charts.
-- Some stock packet alerts expect the one-second collection of the Netdata Agent running on Windows. At the default `update_every` of 30, `10s_received_packets_storm` cannot reach its thresholds; `net_interface_inbound_packets` and `net_interface_outbound_packets` add up per-second rates, so they show the packets divided by `update_every`; and the drop-ratio alerts evaluate only interfaces that average more than about 500 received or 50 sent packets per second, and report 0 below that.
-- In a container that drops the `NET_RAW` capability, the `wmi.plugin` of a native package or the static installer cannot start, because its `CAP_NET_RAW` file capability is not allowed there. Remove the capability (`sudo setcap -r` on the plugin) to collect without ping, or run the Netdata Docker image, where the plugin is setuid root and starts without `NET_RAW`.
-- Every job pings its host; ping cannot be switched off. A host that does not answer ICMP echo requests, for example because Windows Firewall blocks them, shows 100% packet loss in every collection and raises the `ping_host_reachable` alert.
-- Ping charts update only in collections whose WMI queries succeed. A host that is down leaves a gap in the ping charts instead of 100% packet loss, so the ping alerts do not report it; its node turns Stale and the `wmi_host_last_collected_secs` alert reports it instead.
-- A host that cannot be reached when its job starts gets no node and no host status alert until the job collects from it, twice for the alert. Set `autodetection_retry` so the job keeps trying.
-- Stopping or removing a job leaves its charts on the generated node, which then turns Stale.
-- With `update_every` shorter than `timeout`, one unusually slow collection can raise `wmi_host_last_collected_secs` for a moment. Keep `update_every` at least as long as `timeout`, as the defaults (30 and 15 seconds) are.
-- After five failed collections in a row, the plugin waits longer between attempts, up to 10 minutes more than `update_every`. A host that comes back after a long outage can take that long to turn live again.
-- `system_reboot_detection` sees a reboot only when a collection succeeds within the host's first 10 minutes of uptime. After a long outage, the longer wait between attempts can miss that window; the `wmi_host_last_collected_secs` alert reports the outage instead.
-- A collection must finish within `timeout` (15 seconds by default); a collection that does not is discarded and leaves a gap in every chart of the host.
-- The clock offset is measured against the poller's clock, so it includes the poller's own error with the opposite sign: a poller whose clock is 2 seconds behind shows every host 2 seconds ahead. Keep the poller's clock synchronized. When every host of one poller shows a similar offset, check the poller's clock first.
-- Time synchronization needs Windows Server 2016 or later, which added the Windows Time service's counters. On an older host the job logs a warning and looks for the counters again only once an hour. The charts show the Windows Time service's own synchronization, not that of another NTP client installed on the host.
+**Authentication**
+
+- WinRM supports NTLMv2 only. For a host or domain that refuses NTLM, use DCOM with `auth: kerberos` and an account of the host's own domain; the poller does not follow referrals to other domains.
+- A wrong password, for example after the account's password changed, adds a failed logon on every collection and every `autodetection_retry` attempt, which can lock the account under an account lockout policy.
+- A Kerberos job reuses its ticket for up to 10 hours (the Active Directory default) or until it restarts, so disabling the account or changing its password or groups can take that long to affect it.
+- A WinRM listener with `CbtHardeningLevel` set to `Strict` rejects the plugin, which sends no channel binding token.
+
+**What is charted**
+
+- Disk space covers fixed drives with a drive letter; folder-mounted volumes, removable and network drives are left out.
+- Every SMB share gets seven charts, including the hidden administrative shares (`C$` and one per other drive, `ADMIN$`, `IPC$`): 200 shares make 1,400 charts.
+- Time synchronization needs Windows Server 2016 or later, and charts the Windows Time service only, not another NTP client on the host.
+- After a host restarts, a 32-bit counter such as context switches can show one spike if it was close to its maximum.
+- Some stock packet alerts assume one-second collection. At the default `update_every` of 30, `10s_received_packets_storm` cannot reach its thresholds, `net_interface_inbound_packets` and `net_interface_outbound_packets` show packets divided by `update_every`, and the drop-ratio alerts report 0 below about 500 received or 50 sent packets per second.
+
+**Availability and ping**
+
+- Define one job per host: two jobs that reach the same machine, for example by IP address and by DNS name, share its node and show each chart twice.
+- A node turns Stale when no collection succeeds for `3 × update_every + timeout` seconds (105 by default); the Agent can take up to twice that to notice. On the poller, the job's `plugin_data_collection_status` alert, which notifies nobody, is raised while its collections fail.
+- A host back from a long outage can take up to 10 minutes beyond `update_every` to turn live, because the job retries less often after five failed collections in a row; `system_reboot_detection` can miss a reboot during the outage.
+- A host unreachable when its job starts gets no node, so nothing reports it as Stale, until the job connects; set `autodetection_retry` so the job keeps trying.
+- Stopping or removing a job leaves its charts on the host's node, which turns Stale.
+- Ping cannot be switched off in the configuration. A host that blocks ICMP echo requests, as Windows Firewall does by default, shows 100% packet loss and raises `ping_host_reachable`.
+- A host that is down leaves gaps in every chart, ping included, so the ping alerts stay quiet; its Stale node reports it.
 
 
 #### Performance Impact
 
-The poller's own cost is small: a few short-lived connections per job per collection. The plugin runs on every Agent that has it installed, even without jobs, using about 25 MB of memory and almost no CPU; set `wmi = no` in the `[plugins]` section of `netdata.conf` to stop it.
+On the poller the cost is small: a few short-lived connections per job and collection. The plugin runs on every Agent that has it installed, even without jobs, using about 25 MB of memory and almost no CPU; set `wmi = no` in the `[plugins]` section of `netdata.conf` to stop it.
 
-On each Windows host, every collection costs up to nineteen WMI queries, one more while it reads the model of a physical disk that appeared, run by the WMI provider host process (`WmiPrvSE.exe`), and three ICMP echo requests. DCOM opens two authenticated TCP connections per collection (the RPC endpoint mapper and the WMI service); WinRM opens one authenticated HTTPS connection. With Kerberos, each job also sends three requests to a domain controller whenever it needs a new ticket: about every ten hours with Active Directory's default ticket lifetime, after a collection that reached the host could not open its WMI session, and in every collection while the login fails. Every five minutes the node labels add up to eight small queries. To reduce the load, raise `update_every`.
+On each Windows host:
+
+| Load | Amount |
+|---|---|
+| WMI queries, run by the WMI provider host process (`WmiPrvSE.exe`) | Up to 19 per collection, one more when a new physical disk appears |
+| Connections | Per collection: two authenticated TCP connections with DCOM, one authenticated HTTPS connection with WinRM |
+| ICMP | Three echo requests per collection |
+| Node labels | Up to eight small queries every five minutes |
+| Kerberos (domain controller) | Three requests per new ticket: about every 10 hours, and in every collection while the login fails or the host refuses the session |
+
+To reduce the load, raise `update_every`.
 
 
 ## Setup
@@ -144,7 +146,7 @@ On each Windows host, every collection costs up to nineteen WMI queries, one mor
 
 #### Install the plugin
 
-Netdata on Linux includes the plugin: static installations, Docker images and source builds contain it, and the `netdata` DEB and RPM packages recommend the `netdata-plugin-wmi` package, so package managers install it with Netdata. If your package manager skips recommended packages, or Netdata was installed before the plugin shipped, install it on the poller:
+Netdata on Linux includes `wmi.plugin`: static installations, Docker images and source builds contain it, and the `netdata` DEB and RPM packages recommend the `netdata-plugin-wmi` package. Install that package on the poller if your package manager skips recommended packages, or if Netdata was installed before the plugin shipped:
 
 ```bash
 sudo apt install netdata-plugin-wmi    # Debian, Ubuntu
@@ -152,40 +154,53 @@ sudo dnf install netdata-plugin-wmi    # Fedora, RHEL and derivatives
 sudo zypper install netdata-plugin-wmi # openSUSE
 ```
 
-Installation gives `wmi.plugin` the `CAP_NET_RAW` capability, which ping needs. When that fails, for example because the `setcap` tool is missing or a source install runs inside a container, it prints a warning, and the plugin collects without ping charts until you grant the capability (see the `ICMP ping disabled` error under Troubleshooting).
+Installation gives `wmi.plugin` the `CAP_NET_RAW` capability, which ping needs. When it cannot, for example because the `setcap` tool is missing, it prints a warning and the plugin collects without ping charts (see `ICMP ping disabled` under Troubleshooting).
 
 
 #### Allow the poller through the Windows firewall
 
-On each Windows host, allow inbound connections from the poller for the transport you use. In PowerShell as Administrator, replace `192.0.2.10` with the poller's address.
+On each Windows host, allow inbound connections from the poller for the transport you use. Run these in PowerShell as Administrator, with the poller's address instead of `192.0.2.10`.
 
-For DCOM, enable the built-in WMI rules and limit them to the poller:
+DCOM: enable the built-in WMI rules and limit them to the poller.
 
 ```powershell
 Enable-NetFirewallRule -DisplayGroup "Windows Management Instrumentation (WMI)"
 Set-NetFirewallRule -DisplayGroup "Windows Management Instrumentation (WMI)" -RemoteAddress 192.0.2.10
 ```
 
-For WinRM, allow the HTTPS listener port:
+WinRM: allow the HTTPS listener port.
 
 ```powershell
 New-NetFirewallRule -DisplayName "WinRM HTTPS from Netdata" -Direction Inbound -Protocol TCP -LocalPort 5986 -RemoteAddress 192.0.2.10 -Action Allow
 ```
 
-For the ping charts, allow ICMP echo requests from the poller:
+Ping: allow ICMP echo requests. For a host monitored over IPv6, use `-Protocol ICMPv6 -IcmpType 128`.
 
 ```powershell
 New-NetFirewallRule -DisplayName "ICMP echo from Netdata" -Direction Inbound -Protocol ICMPv4 -IcmpType 8 -RemoteAddress 192.0.2.10 -Action Allow
 ```
 
-For a host monitored over IPv6, use `-Protocol ICMPv6 -IcmpType 128`.
-
 Network firewalls between the poller and the host need the same ports and ICMP echo. DCOM's WMI port is dynamic, by default in the TCP range 49152-65535.
+
+
+#### Grant the monitoring account access to WMI
+
+Skip this step for a domain account in the host's local Administrators group and for the built-in Administrator account. Other local accounts get a filtered token for remote connections even when they are administrators (remote UAC), so grant them the permissions listed under Overview, as for any non-administrator account:
+
+1. Add the account to the local groups, for example for DCOM:
+
+   ```powershell
+   Add-LocalGroupMember -Group "Distributed COM Users" -Member 'EXAMPLE\monitor'
+   Add-LocalGroupMember -Group "Performance Monitor Users" -Member 'EXAMPLE\monitor'
+   ```
+
+   For WinRM, use the group `Remote Management Users` instead of `Distributed COM Users`.
+2. Run `wmimgmt.msc`, open the properties of **WMI Control**, and on the **Security** tab select `Root\CIMV2`. Click **Security**, add the account, and allow **Enable Account** and **Remote Enable**.
 
 
 #### Create a WinRM HTTPS listener
 
-WinRM only. The host needs a server authentication certificate whose subject or subject alternative name matches the `host` you configure, in the computer's Personal certificate store. Then create the listener in PowerShell as Administrator:
+WinRM only. The host needs a server authentication certificate in the computer's Personal certificate store, whose subject or subject alternative name matches the `host` you configure. Then create the listener in PowerShell as Administrator:
 
 ```powershell
 winrm quickconfig -transport:https
@@ -199,34 +214,15 @@ If a private CA issued the certificate, copy the CA certificate in PEM format to
 Kerberos only (`auth: kerberos`, DCOM). The monitoring account must be a domain account, and the poller needs:
 
 - The host's DNS name as Active Directory knows it, such as `fileserver.ad.example.com`, resolvable on the poller. Kerberos cannot authenticate to an IP address.
-- TCP 88 to the domain controllers. Without `kdc`, the poller finds them in DNS, which lists every domain controller of the domain, so its DNS server must answer for the domain, and a firewall must let the poller reach them all, or list the reachable ones in `kdc`.
-- A clock within five minutes of the domain controller's. On Linux, keep it synchronized with NTP, for example to the domain controllers.
+- TCP 88 to the domain controllers. Without `kdc`, the poller finds every domain controller of the domain in DNS, so its DNS server must answer for the domain.
+- A clock within five minutes of the domain controller's, for example synchronized with NTP to the domain controllers.
 
-Check on the poller, with your domain:
+Check both on the poller, with your domain: the first command lists the domain controllers, the second shows whether the clock is synchronized.
 
 ```bash
 dig +short SRV _kerberos._tcp.ad.example.com
 timedatectl
 ```
-
-The first command lists the domain controllers; the second shows whether the clock is synchronized.
-
-
-#### Grant the monitoring account access to WMI
-
-Skip this step for an account in the host's local Administrators group. Otherwise, grant the permissions listed under Overview:
-
-1. Add the account to the local groups, for example for DCOM:
-
-   ```powershell
-   Add-LocalGroupMember -Group "Distributed COM Users" -Member 'EXAMPLE\monitor'
-   Add-LocalGroupMember -Group "Performance Monitor Users" -Member 'EXAMPLE\monitor'
-   ```
-
-   For WinRM, use the group `Remote Management Users` instead of `Distributed COM Users`.
-2. Run `wmimgmt.msc`, open the properties of **WMI Control**, and on the **Security** tab select `Root\CIMV2`. Click **Security**, add the account, and allow **Enable Account** and **Remote Enable**.
-
-A local account other than the built-in Administrator gets a filtered token for remote connections even when it is an administrator (remote UAC), so treat it as a non-administrator account and grant the permissions above.
 
 
 
@@ -261,13 +257,21 @@ Keep the password out of the configuration file with a secret reference, for exa
 <a id="option-connection-kdc"></a>
 ##### kdc
 
-Kerberos only. List the domain controllers of the account's domain, such as `[dc1.ad.example.com, dc2.ad.example.com:88]`; the port defaults to 88. When the list is empty, the poller reads the domain's `_kerberos._tcp` DNS SRV records, which Active Directory publishes and which name every domain controller of the domain. The poller tries them in random order and moves on from one that does not accept the connection within 2 seconds.
+Kerberos only. List the domain controllers of the account's domain, such as `[dc1.ad.example.com, dc2.ad.example.com:88]`; the port defaults to 88. When the list is empty, the poller uses every domain controller the domain's `_kerberos._tcp` DNS SRV records name. Each one it cannot reach delays a login by seconds, and several can make collections exceed `timeout`, so list the reachable ones when a firewall blocks some.
 
 
 <a id="option-virtual-node-vnode"></a>
 ##### vnode
 
-Leave `vnode` empty and the job creates a node for the Windows host. Its identity is the host's SMBIOS system UUID, read when the job starts, so the node keeps its history when the host's address changes, when `host` changes from an IP address to a DNS name, and when the Windows computer is renamed. A host that reports no usable UUID (empty, all zeros, all F's or a firmware placeholder) is identified by `host` instead, and changing `host` then creates a new node. The node is named after the Windows computer name, carries `host` in the `address` label, and gets these labels from WMI, refreshed every five minutes. A label is left out when Windows does not report its value unambiguously.
+Leave `vnode` empty and the job creates a node for the Windows host:
+
+- It is identified by the host's SMBIOS system UUID, so it keeps its history when the address, `host` or the computer name changes. A host without a usable UUID is identified by `host`, and changing `host` then creates a new node.
+- It is named after the Windows computer name, has `host` in its `address` label, and carries Windows version, hardware and network labels, refreshed every five minutes.
+- It turns Stale after about three missed collections, or when `host` reaches a machine with another system UUID (see Troubleshooting), unless both report no usable UUID.
+
+<details><summary>Labels of the generated node</summary>
+
+A label is left out when Windows does not report its value unambiguously.
 
 | Labels | Meaning |
 |---|---|
@@ -278,9 +282,14 @@ Leave `vnode` empty and the job creates a node for the Windows host. Its identit
 | `_system_disk_space` | Total partition size of the fixed drives, in bytes |
 | `_net_default_iface`, `_net_default_iface_ip`, `_net_default_iface_detection` | Interface and IPv4 address of the default route |
 
-The generated node turns Stale after about three missed collections, as the Overview describes. It turns Stale too when the address reaches a machine with a different system UUID: the job then stops collecting until the original machine answers again, and restarting the job gives that machine a node of its own (see Troubleshooting). A host identified by `host`, or machines that share a UUID, get no such protection.
+</details>
 
-Set `vnode` to the name of a virtual node defined in `vnodes.conf` to use its name and labels instead; the job then reads neither the host's system UUID nor its system information, and collects from whichever machine answers at `host`. Use it for an address that moves between machines, such as a failover cluster's name, and for machines that share a system UUID. Give that node the label `_os: windows`, which the generated node has, so the stock Windows alerts apply to it. Such a node turns Stale only after its own `stale_after` time (or `_node_stale_after_seconds` label); without one it stays live, with gaps in its charts, while the host is down.
+Set `vnode` to a virtual node defined in `vnodes.conf` to use its name and labels instead, and collect from whichever machine answers at `host`. Use it for:
+
+- an address that moves between machines, such as a failover cluster's name;
+- machines that report the same system UUID, such as copied virtual machines, which otherwise share one node.
+
+Give that node the label `_os: windows` so the stock Windows alerts apply. It turns Stale only after its own `stale_after` time (or `_node_stale_after_seconds` label); without one it stays live, with gaps, while the host is down.
 
 
 
@@ -403,20 +412,30 @@ Metrics grouped by *scope*.
 The scope defines the instance that the metric belongs to. An instance is uniquely identified by a set of labels.
 
 - Charts belong to the Windows host's node, not to the poller.
-- CPU utilization and the per-second rates, such as traffic, packets, errors, paging and page faults, are averages over each collection interval, computed from Windows' raw performance counters, so a short spike counts toward the interval it happens in.
-- As on the Netdata Agent running on Windows, each `system.cpu` and `cpu.cpu` mode is its share of the time all modes accumulated in the interval. The privileged time Windows reports (`system`) already includes the interrupt (`irq`) and DPC (`dpc`) time, so those two also count within `system`.
-- Memory sizes, processes, threads, TCP connections (`ip.tcpsock`), the processor queue length and the disk queue (`disk.qops`) are the values at the moment of the collection. As on the Netdata Agent running on Windows, `system.processes` counts every process on the host as `running`.
-- As on the Netdata Agent running on Windows, `mem.swap` and `mem.committed` show the commit charge against the commit limit, which counts physical memory and all paging files; `mem.pagefile_usage` shows how full each paging file is.
-- As on the Netdata Agent running on Windows, `mem.system_pool_allocs` shows how fast the number of outstanding pool allocations grows, and 0 while it shrinks.
-- As on the Netdata Agent running on Windows, disk utilization, operation times (`disk.await`, `disk.svctm`) and sizes (`disk.avgsz`) are averages over each collection interval, and an interval in which no operation completed shows a time and size of 0. `disk.busy` shows Windows' % Disk Time, which adds up the time of concurrent operations, so it can exceed 1000 ms per second.
-- The `ip.*` TCP charts add up IPv4 and IPv6, as the Netdata Agent on Linux counts TCP and as the Netdata Agent on Windows charts `ip.tcppackets`; `ipv4.*` and `ipv6.*` charts show one version. The charts that use Linux contexts have only the dimensions Windows counts: `ip.tcphandshake` has no `OutRsts` or `SynRetrans`, `ip.tcperrors` only `RetransSegs`, and the `udperrors` charts only `InErrors` and `NoPorts`.
-- A metric group whose query fails leaves a gap in its charts for that collection, while the other groups continue; a group whose WMI class the host does not have is queried again only once an hour; the `ip.*` TCP charts need both the IPv4 and the IPv6 query. A zero is always a reported value.
-- Ping packet loss is the share of the three echo requests of a collection that got no reply. Round-trip times come from the replies, so a collection without any reply has packet loss but no round-trip time.
-- `terminal_services.sessions` counts the host's Remote Desktop sessions at the moment of the collection, as Windows does: `active` sessions have a connected user, `inactive` ones do not, such as disconnected sessions, the services session and the console's logon screen. Even a host nobody is logged on to has inactive sessions.
-- `wmi.clock_offset` is the host's clock minus the poller's: a positive value means the host's clock is ahead.
-- `system.clock_sync_offset` is how far the host's clock is from its own time source, as the Windows Time service computes it from each NTP answer; it falls while the service corrects the clock. Windows reports only its size, so unlike on the Netdata Agent on Linux it is never negative. Between answers it only falls, so it does not show the drift of a host whose time source stopped answering; `wmi.clock_offset` does.
-- `wmi.clock_sync_roundtrip_delay` is the round trip of the Windows Time service's latest NTP request and changes only with its next request. `wmi.clock_sync_sources` counts the time servers that answer the host's NTP client; it is 0 on a host that keeps time without NTP.
-- The `wmi.smb_server_*` charts cover the host's whole SMB file service, as Windows' Server counters count it; the `smb.server_shares_*` charts show it per share, as on the Netdata Agent running on Windows. `wmi.smb_server_logons` counts every logon attempt, failed ones included. In `wmi.smb_server_access_errors`, `logon` counts failed logons, `access_permissions` file opens refused with access denied, and `granted_access` denied accesses to files already open. In `wmi.smb_server_resource_errors`, `system` counts internal server errors, `work_item_shortages` and `blocking_requests_rejected` requests the server had no free work item for, and the pool failures failed kernel memory allocations.
+- CPU utilization and rates, such as traffic, packets, errors and page faults, are averages over each collection interval, so a short spike counts toward its interval. Memory sizes, counts and queue lengths are values at the moment of the collection.
+- A metric group whose query fails leaves a gap for that collection while the others continue; a zero is always a reported value. A WMI class the host does not have is queried again only once an hour.
+- Exceptions to the Windows Agent contexts: TCP connection, open, failure, reset and retransmission charts, UDP errors and the time service's offset from its source use the contexts of the Netdata Agent on Linux, because the Agent on Windows does not chart them, and the Linux TCP and UDP alerts do not apply to them. `wmi.*` charts are specific to this plugin.
+
+<details><summary>How to read specific charts</summary>
+
+| Chart | How to read it |
+|---|---|
+| `system.cpu`, `cpu.cpu` | Each mode's share of all mode time in the interval. Privileged time (`system`) already includes `irq` and `dpc`. |
+| `system.processes` | Counts every process as `running`, as on the Agent on Windows. |
+| `mem.swap`, `mem.committed` | Commit charge against the commit limit, which counts physical memory and all paging files. `mem.pagefile_usage` shows how full each paging file is. |
+| `mem.system_pool_allocs` | How fast outstanding pool allocations grow; 0 while they shrink. |
+| `disk.util` | The share of the interval the disk was not idle. |
+| `disk.await`, `disk.svctm`, `disk.avgsz` | Averages of the operations completed in the interval; 0 when none completed. |
+| `disk.busy` | Windows' % Disk Time, which adds up concurrent operations, so it can exceed 1000 ms per second. |
+| `ip.*`, `ipv4.*`, `ipv6.*` | `ip.*` TCP charts add up IPv4 and IPv6 and need both queries; `ipv4.*` and `ipv6.*` show one version. Charts with Linux contexts have only the dimensions Windows counts: no `OutRsts` or `SynRetrans` in `ip.tcphandshake`, only `RetransSegs` in `ip.tcperrors`, only `InErrors` and `NoPorts` in the `udperrors` charts. |
+| `ping.host_packet_loss`, `ping.host_rtt` | Loss is the share of the three echo requests without a reply; a collection without replies has no round-trip time. |
+| `terminal_services.sessions` | `active` sessions have a connected user; `inactive` ones do not (disconnected sessions, the services session, the console's logon screen), so even an idle host has some. |
+| `wmi.clock_offset` | The host's clock minus the poller's: positive means the host is ahead. It includes the poller's own clock error with the opposite sign, so keep the poller synchronized. Accurate to about half the query time, usually tens of milliseconds; missing when the query takes over a second. |
+| `system.clock_sync_offset` | How far the host's clock is from its own time source, per the Windows Time service. Never negative, because Windows reports only its size. It only falls between NTP answers, so it misses the drift of a host whose source stopped answering; `wmi.clock_offset` shows it. |
+| `wmi.clock_sync_roundtrip_delay`, `wmi.clock_sync_sources` | Round trip of the latest NTP request, which changes only with the next one; number of time servers that answer, 0 on a host that keeps time without NTP. |
+| `wmi.smb_server_*`, `smb.server_shares_*` | The whole SMB file service and each share. `wmi.smb_server_logons` counts failed attempts too. Access errors: `logon` failed logons, `access_permissions` file opens denied, `granted_access` denied access to open files. Resource errors: `system` internal errors, `work_item_shortages` and `blocking_requests_rejected` requests without a free work item, `paged_pool_failures` and `nonpaged_pool_failures` failed kernel memory allocations. |
+
+</details>
 
 
 
@@ -662,31 +681,31 @@ Metrics:
 
 **When**
 
-The job's password, or another option, is a secret reference such as `${env:WMI_PASSWORD}`.
+An option, usually `password`, is a secret reference such as `${env:WMI_PASSWORD}`.
 
 **Cause**
 
-The Agent could not resolve the reference, for example because the variable is not set in the Netdata service environment. The Agent hides the details because they can contain resolved values. The plugin's own messages, listed below, still appear for jobs that use secret references.
+The Agent could not resolve the reference, for example an environment variable the Netdata service does not have. It hides the details, which can contain resolved values; the plugin's own messages below still appear.
 
 **Fix**
 
-Set the variable in the environment of the Netdata service, or correct the reference, as described in [secrets management](https://github.com/netdata/netdata/blob/master/src/collectors/SECRETS.md#troubleshooting).
+Set the variable in the Netdata service environment, or correct the reference; see [secrets management](https://github.com/netdata/netdata/blob/master/src/collectors/SECRETS.md#troubleshooting).
 
 #### auth must be ntlm or kerberos
 
 **Cause**
 
-The job omits `auth` or sets another value. The option has no default.
+The job omits `auth`, which has no default, or sets another value.
 
 **Fix**
 
-Add `auth: ntlm`, or `auth: kerberos` for a domain account over DCOM, to the job.
+Add `auth: ntlm`, or `auth: kerberos` for a domain account over DCOM.
 
 #### auth kerberos requires the dcom transport
 
 **Cause**
 
-The job sets `auth: kerberos` with `transport: winrm`. WinRM authenticates with NTLMv2 only.
+The job sets `auth: kerberos` with `transport: winrm`; WinRM supports NTLMv2 only.
 
 **Fix**
 
@@ -696,11 +715,11 @@ Remove `transport` to use DCOM, or set `auth: ntlm` to keep WinRM.
 
 **Cause**
 
-`host` is an IP address. Active Directory issues Kerberos tickets for host names, not addresses.
+`host` is an IP address, and Active Directory issues Kerberos tickets for host names only.
 
 **Fix**
 
-Set `host` to the host's DNS name, such as `fileserver.ad.example.com`. The job keeps its node when the host reports a system UUID, which then identifies the node.
+Set `host` to the host's DNS name, such as `fileserver.ad.example.com`. A host that reports a system UUID keeps its node.
 
 #### auth kerberos requires username as user@domain, with the Active Directory DNS domain
 
@@ -716,7 +735,7 @@ Write the account as its logon name and the domain's DNS name, such as `monitor@
 
 **Cause**
 
-The job sets `kdc` without `auth: kerberos`. NTLMv2 does not use domain controllers from the poller.
+The job sets `kdc` without `auth: kerberos`.
 
 **Fix**
 
@@ -726,7 +745,7 @@ Set `auth: kerberos`, or remove `kdc`.
 
 **Cause**
 
-An entry of `kdc` is empty, is a URL, or has a port that is not a number from 1 to 65535.
+An entry of `kdc` is empty, is a URL, or has a port outside 1-65535.
 
 **Fix**
 
@@ -746,7 +765,7 @@ Set `transport: winrm` for the WinRM HTTPS listener, or remove `transport` to us
 
 **Cause**
 
-The job sets `tls_ca` without `transport: winrm`. DCOM does not use TLS.
+The job sets `tls_ca` without `transport: winrm`; DCOM does not use TLS.
 
 **Fix**
 
@@ -760,11 +779,11 @@ Add `transport: winrm`, or remove `tls_ca` to keep DCOM.
 
 **Cause**
 
-The file does not exist, or the `netdata` user cannot read it. The plugin reads it without its elevated privileges.
+The file does not exist, or the `netdata` user cannot read it.
 
 **Fix**
 
-Set `tls_ca` to the absolute path of the CA certificate on the poller, and make the file readable by the `netdata` user.
+Set `tls_ca` to the absolute path of the CA certificate on the poller, in a file the `netdata` user can read.
 
 #### could not load tls_ca: could not parse any PEM certificates `"/etc/netdata/ssl/windows-ca.pem"`
 
@@ -774,11 +793,11 @@ Set `tls_ca` to the absolute path of the CA certificate on the poller, and make 
 
 **Cause**
 
-The file holds no certificate in PEM format, for example a certificate exported in DER format.
+The file holds no certificate in PEM format, for example one exported in DER format.
 
 **Fix**
 
-Convert the certificate to PEM, for example with `openssl x509 -inform der -in ca.cer -out ca.pem`, and point `tls_ca` at the result.
+Convert it, for example with `openssl x509 -inform der -in ca.cer -out ca.pem`, and point `tls_ca` at the result.
 
 #### host must be a Windows hostname or IP address without a URL or port
 
@@ -788,7 +807,7 @@ Convert the certificate to PEM, for example with `openssl x509 -inform der -in c
 
 **Fix**
 
-Set `host` to the bare name or address, for example `fileserver.example.com` instead of `https://fileserver.example.com:5986`.
+Set the bare name or address, such as `fileserver.example.com` instead of `https://fileserver.example.com:5986`.
 
 #### username is required
 
@@ -828,11 +847,11 @@ Remove `timeout` to use the default of 15 seconds, or set a positive number of s
 
 **Cause**
 
-Nothing accepts connections on TCP 135 at the configured `host`, or a firewall rejects them.
+Nothing accepts connections on TCP 135 at `host`, or a firewall rejects them.
 
 **Fix**
 
-Enable the Windows Management Instrumentation (WMI) firewall rules for the poller, as described under Prerequisites, and check that `host` points at the Windows host.
+Enable the WMI firewall rules for the poller (see Prerequisites), and check that `host` points at the Windows host.
 
 #### failed to open WMI session: open DCOM object resolver interface: could not resolve the WMI host
 
@@ -842,7 +861,7 @@ Enable the Windows Management Instrumentation (WMI) firewall rules for the polle
 
 **Cause**
 
-The poller cannot resolve the configured `host` name.
+The poller cannot resolve the `host` name.
 
 **Fix**
 
@@ -856,7 +875,7 @@ Use a name the poller resolves, such as the host's fully qualified domain name, 
 
 **Cause**
 
-The poller's DNS server has no `_kerberos._tcp` SRV records for the domain in `username`, usually because it is not one of the domain's DNS servers, or the domain part of `username` is not the Active Directory DNS domain.
+The poller's DNS server has no `_kerberos._tcp` SRV records for the domain in `username`, because it does not serve that domain or the domain part is not the Active Directory DNS domain.
 
 **Fix**
 
@@ -884,7 +903,7 @@ Allow TCP 88 from the poller to the domain controllers, and check the names in `
 
 **Cause**
 
-The connection to the domain controller broke during its reply, or a service other than a domain controller answered on the port.
+The connection to the domain controller broke during its reply, or something other than a domain controller answered on the port.
 
 **Fix**
 
@@ -898,11 +917,11 @@ Check that `kdc`, or the domain's SRV records, name domain controllers and their
 
 **Cause**
 
-What answered as the domain controller asked the poller to derive the password key with a non-AES encryption type, with no encryption type, or with an excessive number of iterations. Active Directory does none of these when, as here, the poller asks for AES only.
+What answered as the domain controller proposed a key that is not AES, or an excessive number of key derivation iterations. Active Directory never does, because the poller asks for AES only.
 
 **Fix**
 
-Check that `kdc`, or the domain's `_kerberos._tcp` SRV records, name your domain controllers and nothing else.
+Check that `kdc`, or the domain's SRV records, name your domain controllers and nothing else.
 
 #### failed to open WMI session: Kerberos login failed: wrong password (KDC_ERR_PREAUTH_FAILED)
 
@@ -912,11 +931,11 @@ Check that `kdc`, or the domain's `_kerberos._tcp` SRV records, name your domain
 
 **Cause**
 
-The domain controller rejected the password of the account in `username`.
+The domain controller rejected the password of the account in `username`, and logged event 4771 in its Security log.
 
 **Fix**
 
-Correct `password`. The domain controller records each rejection as event 4771 in its Security log, and every collection retries the login and counts toward account lockout, so fix it promptly or disable the job.
+Correct `password` promptly, or disable the job, because every collection retries the login and counts toward account lockout.
 
 #### failed to open WMI session: Kerberos login failed: the KDC's reply could not be verified (wrong password, or the clocks differ by over five minutes)
 
@@ -926,7 +945,7 @@ Correct `password`. The domain controller records each rejection as event 4771 i
 
 **Cause**
 
-The password is wrong, or the poller's clock differs from the domain controller's by more than five minutes.
+The password is wrong, or the poller's clock is more than five minutes off the domain controller's.
 
 **Fix**
 
@@ -940,7 +959,7 @@ Correct `password`, and synchronize the poller's clock with NTP.
 
 **Cause**
 
-The poller's clock differs from the domain controller's by more than the domain's maximum, five minutes by default.
+The poller's clock is further off the domain controller's than the domain allows, five minutes by default.
 
 **Fix**
 
@@ -954,7 +973,7 @@ Synchronize the poller's clock with NTP, for example to the domain controllers, 
 
 **Cause**
 
-The domain has no account with the logon name in `username`. The part before `@` must be the account's logon name (its pre-Windows 2000 name), which can differ from the name in its user principal name.
+No account of the domain has the logon name in `username`. The part before `@` must be the logon (pre-Windows 2000) name, which can differ from the user principal name.
 
 **Fix**
 
@@ -986,7 +1005,7 @@ The password of the account in `username` has expired.
 
 **Fix**
 
-Set a new password for the account, update `password`, and consider a password policy that does not expire monitoring accounts.
+Set a new password and update `password`. Consider a password policy that does not expire monitoring accounts.
 
 #### failed to open WMI session: Kerberos login failed: no AES encryption type in common (KDC_ERR_ETYPE_NOSUPP)
 
@@ -996,7 +1015,7 @@ Set a new password for the account, update `password`, and consider a password p
 
 **Cause**
 
-The account has no AES Kerberos keys, which happens to accounts whose password was last set before the domain supported AES. The poller uses AES only.
+The account has no AES Kerberos keys, because its password was last set before the domain supported AES. The poller uses AES only.
 
 **Fix**
 
@@ -1014,7 +1033,7 @@ The domain controller that accepted the login stopped accepting connections befo
 
 **Fix**
 
-Check the domain controller and the network path to it; the next collection logs in again.
+Check that domain controller and the network path to it; the next collection logs in again.
 
 #### failed to open WMI session: Kerberos service ticket request failed: the KDC's reply was incomplete or too large
 
@@ -1028,7 +1047,7 @@ The connection to the domain controller broke while it sent the ticket for the h
 
 **Fix**
 
-Check the domain controller and the network path to it; the next collection requests the ticket again.
+Check that domain controller and the network path to it; the next collection requests the ticket again.
 
 #### failed to open WMI session: Kerberos service ticket request failed: the KDC's reply could not be verified, or its referral to another domain could not be followed
 
@@ -1080,11 +1099,11 @@ Set `host` to the computer's own DNS name, the name `setspn -L` lists for the co
 
 **Cause**
 
-The host rejected the login. The username or password is wrong, or the host does not accept NTLMv2.
+The host rejected the login, because the username or password is wrong or the host does not accept NTLMv2. Its Security log records each rejection as event 4625 from the poller's address.
 
 **Fix**
 
-Check `username` and `password`, including the domain part of the username, and that the host's network security policy allows NTLMv2. The host's Security event log records each rejected login as event 4625 from the poller's address. Fix it promptly or disable the job, because every collection retries the login and counts toward account lockout.
+Correct `username`, including its domain part, or `password` promptly, because every collection retries the login and counts toward account lockout. Check that the host's network security policy allows NTLMv2.
 
 #### failed to open WMI session: activate WMI: E_ACCESSDENIED (0x80070005)
 
@@ -1112,17 +1131,17 @@ The account lacks the **Enable Account** or **Remote Enable** permission on the 
 
 **Fix**
 
-Grant both permissions in `wmimgmt.msc`, as described under Prerequisites.
+Grant both permissions in `wmimgmt.msc` (see Prerequisites).
 
 #### WMI collection did not finish within the timeout of `duration`
 
 **Cause**
 
-The host did not answer in time. With DCOM, the usual cause is a firewall that allows TCP 135 but blocks the WMI service's dynamic RPC port, or a `host` that is not reachable at all.
+The host did not answer within `timeout`, so the collection left a gap in every chart of the host. With DCOM, a firewall often allows TCP 135 but blocks the WMI service's dynamic RPC port, or `host` is not reachable at all.
 
 **Fix**
 
-Allow the poller through to the WMI service, as described under Prerequisites. If the host is reachable but slow, raise `timeout`.
+Allow the poller through to the WMI service (see Prerequisites). For a host that is reachable but slow, raise `timeout`.
 
 #### failed to open WMI session: WinRM returned HTTP 401
 
@@ -1132,11 +1151,11 @@ Allow the poller through to the WMI service, as described under Prerequisites. I
 
 **Cause**
 
-The listener rejected the login. The username or password is wrong, or the account may not use WinRM.
+The listener rejected the login, because the username or password is wrong or the account may not use WinRM. The host's Security log records each rejection as event 4625 from the poller's address.
 
 **Fix**
 
-Check `username` and `password`; the host's Security event log records each rejected login as event 4625 from the poller's address. Every collection retries the login and counts toward account lockout. For a non-administrator account, add it to the host's local **Remote Management Users** group.
+Correct `username` or `password` promptly, because every collection retries the login and counts toward account lockout. Add a non-administrator account to the host's local **Remote Management Users** group.
 
 #### failed to open WMI session: WinRM server certificate verification failed
 
@@ -1146,11 +1165,11 @@ Check `username` and `password`; the host's Security event log records each reje
 
 **Cause**
 
-The poller does not trust the listener certificate, or the certificate does not match the configured `host`.
+The poller does not trust the listener certificate, or the certificate does not match `host`.
 
 **Fix**
 
-Set `tls_ca` to the PEM file of the CA that issued the listener certificate, and set `host` to a name in the certificate.
+Set `tls_ca` to the PEM file of the CA that issued the listener certificate, and `host` to a name in the certificate.
 
 #### failed to open WMI session: WinRM request failed: connection refused
 
@@ -1160,11 +1179,11 @@ Set `tls_ca` to the PEM file of the CA that issued the listener certificate, and
 
 **Cause**
 
-Nothing accepts connections on TCP 5986 at the configured `host`, or a firewall rejects them.
+Nothing accepts connections on TCP 5986 at `host`, or a firewall rejects them.
 
 **Fix**
 
-Create the HTTPS listener and allow TCP 5986 from the poller, as described under Prerequisites.
+Create the HTTPS listener and allow TCP 5986 from the poller (see Prerequisites).
 
 #### failed to open WMI session: WinRM request failed: could not resolve the WMI host
 
@@ -1174,40 +1193,50 @@ Create the HTTPS listener and allow TCP 5986 from the poller, as described under
 
 **Cause**
 
-The poller cannot resolve the configured `host` name.
+The poller cannot resolve the `host` name.
 
 **Fix**
 
-Use a name the poller resolves and that matches the listener certificate, such as the host's fully qualified domain name.
+Use a name the poller resolves and the listener certificate contains, such as the host's fully qualified domain name.
 
 #### ICMP ping disabled: the plugin may not open raw ICMP sockets, which on Linux requires the CAP_NET_RAW capability
 
 **Cause**
 
-`wmi.plugin` lacks the `CAP_NET_RAW` capability on the poller, for example because the installation could not set it (no `setcap` tool, or a source install inside a container), or because the container it runs in drops `NET_RAW`. The job logs this once and keeps collecting WMI metrics without ping charts.
+`wmi.plugin` lacks the `CAP_NET_RAW` capability on the poller: the installation could not set it (no `setcap` tool, or a source install inside a container), or the plugin's container drops `NET_RAW`. The job logs this once and collects without ping charts.
 
 **Fix**
 
-The fix depends on where the plugin runs.
+It depends on where the plugin runs:
 
-In the Netdata Docker image, do not run `setcap`: the plugin is setuid root and needs only the container's `NET_RAW` capability. If your container runtime drops it, add it back, for example with `--cap-add NET_RAW`, and recreate the container.
-
-On a host with a native package or a static installation, grant the capability, then restart the Netdata service:
+- **Netdata Docker image**: the plugin is setuid root and needs no `setcap`. Keep the container's `NET_RAW` capability (`--cap-add NET_RAW` if your container runtime drops it) and recreate the container.
+- **Any other installation on a host**: run the command below (static installations keep the plugin in `/opt/netdata/usr/libexec/netdata/plugins.d/`), then restart the Netdata service. If `getcap` already shows `cap_net_raw=ep`, the plugin started before the grant, for example during an upgrade: only the restart is missing.
+- **Any other installation inside a container**: run it only when `capsh --print` lists `cap_net_raw` in the container's `Bounding set`; otherwise the plugin cannot start at all (see the next entry).
 
 ```bash
 sudo setcap cap_net_raw+ep /usr/libexec/netdata/plugins.d/wmi.plugin
 ```
 
-Static installations keep the plugin in `/opt/netdata/usr/libexec/netdata/plugins.d/`. If `getcap` already shows `cap_net_raw=ep` on the plugin, the Agent started it before the capability was granted, for example during a package installation or upgrade: restart the Netdata service.
 
-For a native package or static installation inside another container, run the `setcap` command there only when the container keeps `cap_net_raw` in its capability bounding set (`capsh --print` lists it under `Bounding set`). A binary whose file capability the container does not allow fails to start, which would stop all WMI collection.
+#### `wmi.plugin` does not start in a container, and no WMI job collects
 
+**When**
+
+Netdata from a native package or static installation runs in a container that drops the `NET_RAW` capability.
+
+**Cause**
+
+The plugin carries the `CAP_NET_RAW` file capability, which such a container does not allow, so the plugin cannot run.
+
+**Fix**
+
+Remove the capability with `sudo setcap -r` on the plugin and restart the Netdata service to collect without ping, or run the Netdata Docker image, whose plugin starts without `NET_RAW`.
 
 #### ICMP ping failed: could not resolve the host
 
 **Cause**
 
-The poller could not resolve the configured `host` name when it pinged the host, while the WMI queries of that collection succeeded. The usual cause is an intermittent DNS failure, or a DNS server that does not answer within the ping time limit of up to 3 seconds.
+The poller could not resolve `host` for the ping, while the WMI queries of that collection succeeded. DNS failed briefly, or did not answer within the ping's limit of up to 3 seconds.
 
 **Fix**
 
@@ -1217,21 +1246,21 @@ Use a name the poller resolves reliably, such as the host's fully qualified doma
 
 **Cause**
 
-The poller could not send the echo requests, for example because a firewall on the poller rejects outgoing ICMP (`operation not permitted`) or has no route to the host (`no route to host`).
+The poller could not send the echo requests, for example because its firewall rejects outgoing ICMP (`operation not permitted`) or it has no route to the host (`no route to host`).
 
 **Fix**
 
-Allow outgoing ICMP echo requests from the poller to the host, and check the poller's routing to the host's address.
+Allow outgoing ICMP echo requests from the poller to the host, and check the poller's route to the host's address.
 
 #### Ping packet loss stays at 100% while the other charts update
 
 **Cause**
 
-The host, or a firewall between it and the poller, drops ICMP echo requests or their replies. Windows Firewall blocks inbound echo requests unless a rule allows them.
+The host, or a firewall on the way, drops ICMP echo requests or their replies. Windows Firewall blocks inbound echo requests unless a rule allows them.
 
 **Fix**
 
-Allow ICMP echo requests from the poller, as described under Prerequisites. If ICMP must stay blocked, exclude the host from the `ping_host_reachable` alert with a [`chart labels`](https://github.com/netdata/netdata/blob/master/src/health/REFERENCE.md#alert-line-chart-labels) line in your copy of `health.d/ping.conf`, for example:
+Allow ICMP echo requests from the poller (see Prerequisites). If ICMP must stay blocked, exclude the host from the `ping_host_reachable` alert with a [`chart labels`](https://github.com/netdata/netdata/blob/master/src/health/REFERENCE.md#alert-line-chart-labels) line in your copy of `health.d/ping.conf`:
 
 ```text
 chart labels: host=!fileserver.example.com *
@@ -1250,77 +1279,77 @@ The host refused or failed the query of `Win32_ComputerSystemProduct`, whose UUI
 
 **Fix**
 
-Grant the account the WMI permissions described under Prerequisites, and check that the class answers on the host with `Get-CimInstance Win32_ComputerSystemProduct | Select-Object UUID`. Set `autodetection_retry` so that a job whose host fails the query only briefly starts later.
+Grant the WMI permissions (see Prerequisites), and check the class on the host with `Get-CimInstance Win32_ComputerSystemProduct | Select-Object UUID`. Set `autodetection_retry` so that a job whose host fails the query only briefly starts later.
 
 #### system UUID WMI query did not return one instance
 
 **Cause**
 
-The host's WMI returned no `Win32_ComputerSystemProduct` instance, or more than one, so the job cannot tell which machine it reached and does not start.
+WMI returned no `Win32_ComputerSystemProduct` instance, or more than one, so the job cannot tell which machine it reached and does not start.
 
 **Fix**
 
-Check the class on the host with `Get-CimInstance Win32_ComputerSystemProduct`. When it returns nothing, check the WMI repository with `winmgmt /verifyrepository`.
+Check the class with `Get-CimInstance Win32_ComputerSystemProduct`; when it returns nothing, check the WMI repository with `winmgmt /verifyrepository`.
 
 #### host system UUID differs from the one read when the job started
 
 **Cause**
 
-The address reaches another machine than when the job started: it was reassigned, a failover cluster's name moved to another node, or the host's firmware or motherboard was replaced. The job publishes nothing, so the node turns Stale.
+The address now reaches another machine: it was reassigned, a failover cluster's name moved to another node, or the firmware or motherboard was replaced. The job publishes nothing, so the node turns Stale.
 
 **Fix**
 
-To monitor the machine now at the address, restart the job or the Agent: that machine gets a node of its own, and the old node keeps its history. Collection resumes by itself when the original machine answers at the address again. For an address that moves between machines on purpose, set `vnode`.
+Restart the job or the Agent to monitor the machine now at the address on a node of its own; the old node keeps its history. Without a restart, collection resumes when the original machine answers again. For an address that moves between machines on purpose, set `vnode`.
 
 #### host reports no usable system UUID: its node is identified by the configured host
 
 **Cause**
 
-A warning when the job starts: the host's firmware reports no UUID that identifies it (empty, all zeros, all F's or a known placeholder). The job collects normally, but its node follows `host` instead of the machine.
+A warning when the job starts: the firmware reports no UUID that identifies the host (empty, all zeros, all F's or a known placeholder). The job collects normally, but its node follows `host` instead of the machine.
 
 **Fix**
 
-For a virtual machine, give it a unique UUID in the hypervisor's settings and restart the job; the host then gets a new node. Otherwise keep `host` unchanged, because changing it creates a new node.
+For a virtual machine, give it a unique UUID in the hypervisor and restart the job; the host then gets a new node. Otherwise keep `host` unchanged, because changing it creates a new node.
 
 #### conflicting vnode metadata for guid `"guid"`
 
 **Cause**
 
-Two jobs publish the same node with different addresses or names. They monitor the same machine, for example one by IP address and one by DNS name, or two machines report the same system UUID, such as copies of one virtual machine.
+Two jobs publish the same node with different addresses or names: they reach the same machine, for example by IP address and by DNS name, or two machines report the same system UUID, such as copies of one virtual machine.
 
 **Fix**
 
-Keep one job per machine. For different machines that share a system UUID, give each virtual machine its own UUID in the hypervisor, or set `vnode` on their jobs.
+Keep one job per machine. Give copied virtual machines their own UUIDs in the hypervisor, or set `vnode` on their jobs.
 
-#### The host's node is Stale and the `wmi_host_last_collected_secs` alert is critical
+#### The host's node is Stale
 
 **Cause**
 
-The poller has missed two to three collections in a row from the host. The host is down or unreachable, or it rejects the login. The job logs the reason with every failed collection, as one of the errors above.
+No collection from the host succeeded for about three collection intervals. The host is down or unreachable, or it rejects the login; the job logs the reason with every failed collection.
 
 **Fix**
 
-Fix the cause the job logs. With the next successful collection the node turns live again and the alert clears; the alert's recovery notification is delayed by at least 5 minutes.
+Fix the cause the job logs, one of the errors above. The next successful collection makes the node live again.
 
 #### The `wmi_host_clock_offset` alert is raised
 
 **Cause**
 
-Over the last 5 minutes, the host's clock was on average more than 60 seconds ahead of or behind the poller's. The Windows Time service on the host is stopped or cannot reach its time source, or, when every host of the poller shows a similar offset, the poller's own clock is wrong.
+Over the last 5 minutes the host's clock was on average more than 60 seconds off the poller's. Its Windows Time service is stopped or cannot reach its time source, or, when every host of the poller shows a similar offset, the poller's clock is wrong.
 
 **Fix**
 
-On the host, check the time source and the last successful synchronization with `w32tm /query /status`, and synchronize with `w32tm /resync`; `wmi.clock_sync_sources` at 0 shows that no time source answers the Windows Time service. When every host of the poller shows a similar offset, fix the time synchronization of the poller instead.
+On the host, check `w32tm /query /status` and resynchronize with `w32tm /resync`; `wmi.clock_sync_sources` at 0 means no time source answers. When every host of the poller shows a similar offset, fix the poller's clock instead.
 
 #### The `wmi_host_time_sources` alert is raised
 
 **Cause**
 
-No collection in the last hour counted a time server that answers the host's Windows Time service, so the host keeps time on its own clock, which drifts. Its time source cannot be resolved or reached, or the host keeps time without NTP, such as through Hyper-V time synchronization alone or as a forest-root domain controller on its own clock. The alert notifies nobody; `wmi_host_clock_offset` notifies when the drift grows.
+No time server answered the host's Windows Time service in the last hour, so its clock drifts on its own. The time source cannot be resolved or reached, or the host keeps time without NTP, such as through Hyper-V time synchronization or as a forest-root domain controller. The alert notifies nobody; `wmi_host_clock_offset` does when the drift grows.
 
 **Fix**
 
-On the host, check the configured time source with `w32tm /query /peers` and `w32tm /query /status`, and the Windows Time service's events in the System log, such as event 47 (no answer from the time source) and event 134 (its name cannot be resolved). A host that keeps time without NTP needs no fix.
+On the host, check `w32tm /query /peers`, `w32tm /query /status`, and System log events 47 (no answer from the time source) and 134 (its name cannot be resolved). A host that keeps time without NTP needs no fix.
 
 #### time service WMI query failed: read WMI query results: StatusInvalidClass (0x80041010)
 
@@ -1330,11 +1359,11 @@ On the host, check the configured time source with `w32tm /query /peers` and `w3
 
 **Cause**
 
-The host has no Windows Time service counters, because it runs a Windows version older than Windows Server 2016. The other metric groups keep collecting.
+The host has no Windows Time service counters, because it runs a Windows version older than Windows Server 2016. The other charts keep updating.
 
 **Fix**
 
-Nothing to change: the other charts keep updating, and the job looks for these counters again once an hour, logging this warning each time they are still missing. Time synchronization charts need Windows Server 2016 or later on the host.
+Nothing to change; time synchronization charts need Windows Server 2016 or later. The job looks for the counters again once an hour and logs this warning while they are missing.
 
 #### `group` WMI query failed: WinRM returned a WS-Management fault
 
@@ -1348,4 +1377,4 @@ The listener accepted the login but refused the query, most often because the ac
 
 **Fix**
 
-Grant **Enable Account** and **Remote Enable** on `root\cimv2` in `wmimgmt.msc`, as described under Prerequisites.
+Grant **Enable Account** and **Remote Enable** on `root\cimv2` in `wmimgmt.msc` (see Prerequisites).

@@ -158,8 +158,7 @@ Netdata decodes **229 trap definitions** from Ciena Corporation across **34 MIBs
 
 ### Coverage by MIB
 
-<details>
-<summary>34 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>34 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|
