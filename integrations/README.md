@@ -38,7 +38,7 @@ python3 integrations/gen_docs_integrations.py --check         # validation: page
 # what CI runs; test_collector_page_navigation is manual
 python3 -m unittest integrations.tests.test_descriptions integrations.tests.test_prometheus_profile_docs \
     integrations.tests.test_collector_metadata integrations.tests.test_health_alerts \
-    integrations.tests.test_context_owners integrations.tests.test_details_markers
+    integrations.tests.test_context_owners integrations.tests.test_markdoc_dialect
 ```
 
 For a selected collector page, use the isolated recipe in

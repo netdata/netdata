@@ -83,8 +83,13 @@ No action required.
 [% for item in entry.setup.configuration.options.list %]
 [% if 'detailed_description' in item %]
 [% set anchor_source = (item.group ~ "-" ~ item.name) if (item.group is defined and item.group) else item.name %]
-<a id="[[ "option-" ~ anchorfy(anchor_source) ]]"></a>
+[% set item_anchor = "option-" ~ anchorfy(anchor_source) %]
+[% if clean %]
+<a id="[[ item_anchor ]]"></a>
 ##### [[ item.name ]]
+[% else %]
+##### [[ item.name ]] {% #[[ item_anchor ]] %}
+[% endif %]
 
 [[ item.detailed_description ]]
 

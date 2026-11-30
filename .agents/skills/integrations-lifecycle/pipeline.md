@@ -87,7 +87,7 @@ For collectors (`render_collectors`; the other types follow the same shape):
    `get_section_template_name`: `clean=False` (the rich variant kept under the key) and `clean=True` (the clean variant
    kept on a parallel object). When `meta.monitored_instance.variables` exists (collectors) or `meta.variables` (other
    types) the rendered string is rendered a second time as a template with `variables=` in context. The trigger is that
-   key test, not any inspection of the output. Last, `html_to_markers` (`details_markers.py`) turns raw `<details>`
+   key test, not any inspection of the output. Last, `html_to_markers` (`markdoc_dialect.py`) turns raw `<details>`
    blocks in the rich variant into `{% details %}` markers; a shape it cannot convert is a fatal warning naming the
    source file (the accepted shape is in the metadata skill, "Safety Of The Markdown").
 7. `_src_path`, `_repo`, `_index` are stripped before serialization.
@@ -122,11 +122,13 @@ none. An invalid or duplicate description prints `Error: ...` and exits 1 before
 - `contexts` is the same in both files: context owners from `context_owners` in `context_owners.py`, computed in
   `main()` from the collector and flow records before rendering (`in-app-contract.md`).
 
-Three content variants therefore exist: rich markers in `.js` (field-text `<details>` converted to markers), markers
-stripped in `.json` (field-text HTML kept as written), and, in the tracked pages, markers converted to HTML `<details>`
-by `markers_to_html` (`details_markers.py`, called from `clean_and_write` in `gen_docs_integrations.py`), which reads
-the rich keys. An indented marker comes out as `<details>` and `<summary>` on separate, equally indented lines: Learn
-ingest moves the `<summary>` of a one-line `<details><summary>` to column 0, which would end an enclosing list item.
+Three content variants therefore exist: Markdoc forms in `.js` (listed in `in-app-contract.md`), HTML in `.json`
+(markers stripped, field-text HTML kept as written), and, in the tracked pages, the rich keys converted back to that
+HTML by `markdoc_to_page` (`markdoc_dialect.py`, called from `clean_and_write` in `gen_docs_integrations.py`); the
+template side is in `integrations/templates/README.md`. An indented marker comes out as `<details>` and `<summary>` on
+separate, equally indented lines: Learn ingest moves the `<summary>` of a one-line `<details><summary>` to column 0,
+which would end an enclosing list item. Profile-table code cells are found by the table's header row
+(`PROFILE_TABLE_HEADER`): a header change in `metrics.md` needs the same change there.
 
 ## Stage 2: pages
 
@@ -227,7 +229,7 @@ including `src/health/health.d/**`, schemas, templates, generators, and tests ab
 the "Verify generated runtime outputs" gate (`git diff --exit-code` on ibm.d `config_schema.json` and
 `zz_generated_contexts.go`, plus a check that both are tracked for every module), stage 1, the unit test modules
 `test_descriptions`, `test_prometheus_profile_docs`, `test_collector_metadata`, `test_health_alerts`,
-`test_context_owners`, `test_details_markers`, stages 2 to 5,
+`test_context_owners`, `test_markdoc_dialect`, stages 2 to 5,
 `rm` of the gitignored catalogs and the NPM side report, then `peter-evans/create-pull-request` on branch
 `integrations-regen` (label `integrations-update`, title "Regenerate integrations docs", token
 `NETDATABOT_GITHUB_TOKEN`), and a Slack notification on failure.

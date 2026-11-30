@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 
-import html
 import json
 import re
 import sys
@@ -24,7 +23,7 @@ from _common import (
 )
 from context_owners import context_owners, context_subject
 from descriptions import build_description_index
-from details_markers import escape_attribute, html_to_markers
+from markdoc_dialect import escape_attribute, html_to_markers, markdown_table_cell, table_code_cell
 from health_alerts import alert_owners, alert_ownership, alert_subject, build_alert_index, load_stock_rules
 from prometheus_profile_docs import project_prometheus_profile_coverage
 
@@ -184,6 +183,7 @@ def get_jinja_env():
 
         _jinja_env.globals.update(strfy=strfy, anchorfy=anchorfy)
         _jinja_env.filters['markdown_table_cell'] = markdown_table_cell
+        _jinja_env.filters['table_code_cell'] = table_code_cell
         _jinja_env.filters['markdoc_attribute'] = escape_attribute
 
     return _jinja_env
@@ -195,15 +195,6 @@ def strfy(value):
     if isinstance(value, str):
         return ' '.join([v.strip() for v in value.strip().split("\n") if v]).replace('|', '/')
     return value
-
-
-def markdown_table_cell(value):
-    escaped = html.escape(str(value), quote=False)
-    return (escaped
-            .replace('\\', '&#92;')
-            .replace('|', '\\|')
-            .replace('{', '&#123;')
-            .replace('}', '&#125;'))
 
 
 def anchorfy(value):
