@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/tests/query-corpus/daemon"
 	"github.com/netdata/netdata/tests/query-corpus/fixture"
 	"github.com/netdata/netdata/tests/query-corpus/stream"
 )
@@ -93,4 +94,61 @@ func checkPromAutomaticRoles(t *testing.T) {
 		t.Fatal("unsupported range consumer changed the fine result")
 	}
 	onlyPromTierPoints(t, control, 0)
+}
+
+// The existing quota-driven 1/5/15-second store has genuinely rotated the
+// two finer tiers. A five-second plan must retain the older 15-second prefix.
+func checkPromRetainedPrefix(t *testing.T, dd *daemon.Daemon, last int64) {
+	const host, step, width = "l4d-child", int64(c4dTier1Grouping), int64(25)
+	const selector = `fixture_l4d{netdata_dimension_id="counter"}`
+	tiers := c4DimensionRetention(t, dd, c4dContext, host, c4dCounterDim, last, 3)
+	seam := tiers[1].FirstEntry
+	first := (seam - 60) / step * step
+	end := (tiers[0].FirstEntry + 90) / step * step
+	if first-width <= tiers[2].FirstEntry || end <= seam || end > min(tiers[0].LastEntry, tiers[1].LastEntry) {
+		t.Fatalf("no old, middle and fully retained regions on this grid: %+v", tiers)
+	}
+	params := url.Values{"query": {"avg_over_time(" + selector + "[25s])"}, "stats": {"all"},
+		"start": {strconv.FormatInt(first, 10)}, "end": {strconv.FormatInt(end, 10)}, "step": {strconv.FormatInt(step, 10)}}
+	doc, err := dd.PromQL(host, true, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want promExpected
+	for tick := first; tick <= end; tick += step {
+		var sum, records int64
+		for ts := tick - width + 1; ts <= tick; ts++ {
+			cadence := step
+			if ts < seam {
+				cadence = c4dTier2Granularity
+			}
+			if ts%cadence != 0 {
+				continue
+			}
+			var bucket int64
+			for i := ts - cadence + 1; i <= ts; i++ {
+				bucket += c4CounterValue(i, c4dConditionEpoch, c4dCounterPeriod)
+			}
+			// The sawtooth's bucket means are integers at both cadences.
+			sum += bucket / cadence
+			records++
+		}
+		if records > 0 {
+			want.samples = append(want.samples, promSample{tick, float64(sum) / float64(records)})
+		}
+	}
+	checkPromRows(t, doc, "matrix", map[string]promExpected{host: want}, false)
+	stats := doc["data"].(map[string]any)["stats"].(map[string]any)["netdata"].(map[string]any)
+	read := stats["storage"].(map[string]any)["tiers"].([]any)
+	if len(read) < 3 {
+		t.Fatalf("missing tier counters for the three-tier store: %v", read)
+	}
+	for i, tier := range read {
+		points := tier.(map[string]any)["points"].(float64)
+		if (points > 0) != (i == 1 || i == 2) {
+			t.Fatalf("expected only five- and fifteen-second records, got %g points on tier %d", points, i)
+		}
+		t.Logf("tier %d delivered %.0f points", i, points)
+	}
+	t.Logf("checked %d generated averages across both retention boundaries", len(want.samples))
 }

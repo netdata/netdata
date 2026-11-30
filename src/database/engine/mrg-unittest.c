@@ -2419,6 +2419,43 @@ int mrg_read_promises_unittest(void) {
     for(uint32_t tier = 0; tier < 3; tier++)
         READ_CHECK(!promises[tier].required_count && !contexts[tier].read_promises.head,
                    "empty coverage registers no promise");
+    const time_t starts[] = {900, 660, 60}, ends[] = {1201, 1080, 1200};
+    const uint32_t cadences[] = {1, 60, 3600};
+    for(unsigned i = 0; i < 3; i++) {
+        mrg_metric_set_first_time_s(mrg, metrics[i], starts[i]);
+        mrg_metric_set_clean_latest_time_s(mrg, metrics[i], ends[i]);
+        mrg_metric_set_update_every(mrg, metrics[i], cadences[i]);
+    }
+    const struct {
+        const char *description;
+        time_t first, last;
+        uint32_t ceiling;
+        bool fine_tail;
+        uint32_t span_count;
+        RRDENG_READ_TIER_SPAN spans[3];
+    } cases[] = {
+        {"birth on a minute boundary", 600, 1080, 60, false, 1, {{660, 1080, 1}}},
+        {"publication can still occur at the next collection", 900, 1200, 60, false, 1, {{900, 1080, 1}}},
+        {"coarse coverage ended too early", 900, 1201, 60, false, 1, {{900, 1201, 0}}},
+        {"finer ceiling", 900, 1200, 1, false, 1, {{900, 1200, 0}}},
+        {"older retention and a published window", 300, 1200, 60, false, 2, {{300, 600, 2}, {660, 1080, 1}}},
+        {"older retention and fresh selector tail", 300, 1200, 60, true, 3, {{300, 600, 2}, {660, 1080, 1}, {1081, 1200, 0}}},
+    };
+    for(size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        RRDENG_READ_RESOLUTION rule = { .max_cadence = cases[c].ceiling, .last_evaluation = cases[c].last,
+                                        .fine_tail = cases[c].fine_tail };
+        bool ok = rrdeng_read_freeze_tiers(metrics, 3, promises, cases[c].first, cases[c].last, &rule, spans, &count);
+        READ_CHECK(ok && count == cases[c].span_count, cases[c].description);
+        for(uint32_t i = 0; i < count && i < cases[c].span_count; i++) {
+            const RRDENG_READ_TIER_SPAN expected_span = cases[c].spans[i];
+            READ_CHECK(spans[i].first == expected_span.first && spans[i].last == expected_span.last &&
+                       spans[i].tier == expected_span.tier, cases[c].description);
+            const RRDENG_READ_PROMISE *p = &promises[expected_span.tier];
+            READ_CHECK(p->required_count == 1 && p->required[0].first == expected_span.first &&
+                       p->required[0].last == expected_span.last, cases[c].description);
+        }
+        for(unsigned i = 0; i < 3; i++) rrdeng_read_unfreeze_metric(&promises[i]);
+    }
 cleanup:
     for(uint32_t tier = 0; tier < RRD_STORAGE_TIERS; tier++) rrdeng_read_unfreeze_metric(&promises[tier]);
     for(uint32_t tier = 0; tier < 3; tier++) {

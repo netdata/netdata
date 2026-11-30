@@ -347,8 +347,10 @@ static void select_stored_resolution(RRDENG_READ_PROMISE *promises, uint32_t tie
            p->cadence <= cadence || p->cadence > resolution->max_cadence)
             continue;
         int64_t interval = p->cadence;
-        // One closed bucket may still be pending publication at the current edge.
-        if((int64_t)p->first - interval >= first || p->last < (int64_t)last - last % interval - interval)
+        // A completed bucket can wait until the first collection after the next bucket's end.
+        int64_t source_step = MIN(interval, (int64_t)MAX(promises[0].cadence, 1u));
+        int64_t collected = MAX(INT64_C(0), (int64_t)last - source_step);
+        if(p->last < collected - collected % interval - interval)
             continue;
         best = tier;
         cadence = p->cadence;
@@ -356,9 +358,19 @@ static void select_stored_resolution(RRDENG_READ_PROMISE *promises, uint32_t tie
     if(best == tiers || best == 0) return;
 
     RRDENG_READ_TIER_SPAN selected[RRDENG_READ_MAX_SPANS];
+    uint32_t n = 0;
+    // The first record represents (lower, first record]. Preserve older retained inputs once.
+    int64_t lower = (int64_t)promises[best].first - cadence;
+    if(lower > first) {
+        for(uint32_t i = 0; i < *count && spans[i].first <= lower; i++) {
+            RRDENG_READ_TIER_SPAN span = spans[i];
+            span.last = MIN(span.last, lower);
+            selected[n++] = span;
+        }
+    }
     time_t end = MIN(last, promises[best].last);
-    uint32_t n = 1;
-    selected[0] = (RRDENG_READ_TIER_SPAN){ .first = first, .last = end, .tier = best };
+    fatal_assert(n < RRDENG_READ_MAX_SPANS);
+    selected[n++] = (RRDENG_READ_TIER_SPAN){ .first = MAX(first, promises[best].first), .last = end, .tier = best };
     if(resolution->fine_tail && end < last) {
         for(uint32_t i = 0; i < *count; i++) {
             RRDENG_READ_TIER_SPAN span = spans[i];

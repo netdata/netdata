@@ -189,6 +189,10 @@ func TestLayer4ThreeTierJoin(t *testing.T) {
 		tiers[0].FirstEntry-fixture.T0, tiers[0].LastEntry-fixture.T0)
 	completeSetup()
 
+	if *promRequireAutoTiers {
+		t.Run("promql-retained-prefix", func(t *testing.T) { checkPromRetainedPrefix(t, dd, lastT) })
+	}
+
 	t.Run("grid", func(t *testing.T) {
 		const contract = "L4/three-tier-join-grid"
 		trackContract(t, contract)

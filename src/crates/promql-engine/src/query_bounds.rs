@@ -5,7 +5,7 @@ use crate::{
     evaluator::EvaluationOptions,
     frontend::ast::{Expr, MatchType, NodeId, ParsedExpression},
     query_preparation::{Prepared, SelectorReference},
-    storage::{Control, Interrupted, QueryProvider, SelectionHints, TimeBounds},
+    storage::{Control, Interrupted, SelectionHints, TimeBounds},
 };
 
 #[derive(Clone, Copy, Default)]
@@ -69,18 +69,25 @@ pub(crate) struct SelectionSite<'a> {
     pub(crate) hints: SelectionHints<'a>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TierResolution {
+    pub(crate) ceiling_ms: i64,
+    pub(crate) last_ms: i64,
+    pub(crate) counter: bool,
+    pub(crate) average: bool,
+}
+
 /// The native provider shares a series across selector sites, so settle its constraints before expansion.
-pub(crate) fn configure_tiers<Q: QueryProvider>(
-    query: &Q,
+pub(crate) fn tier_resolution(
     expression: &ParsedExpression,
     sites: &[SelectionSite<'_>],
     options: EvaluationOptions,
     control: &Control,
     account: &QueryAccounting,
-) -> Result<(), Interrupted> {
+) -> Result<Option<TierResolution>, Interrupted> {
     let mut ceiling = options.step_ms;
     if ceiling < 1000 || sites.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     for node in &expression.arena.nodes {
         control.check()?;
@@ -90,10 +97,10 @@ pub(crate) fn configure_tiers<Q: QueryProvider>(
             | Expr::Matrix {
                 range_expression: Some(_),
                 ..
-            } => return Ok(()),
+            } => return Ok(None),
             Expr::Call {
                 function: Some(f), ..
-            } if f.name == "info" => return Ok(()),
+            } if f.name == "info" => return Ok(None),
             _ => (),
         }
     }
@@ -103,7 +110,7 @@ pub(crate) fn configure_tiers<Q: QueryProvider>(
         control.check()?;
         account.work(1);
         let Expr::Selector(s) = &expression.arena[site.node].expression else {
-            return Ok(());
+            return Ok(None);
         };
         if s.anchored
             || s.smoothed
@@ -112,7 +119,7 @@ pub(crate) fn configure_tiers<Q: QueryProvider>(
             || s.modifiers.timestamp.is_some()
             || s.modifiers.start_or_end.is_some()
         {
-            return Ok(());
+            return Ok(None);
         }
         let mut named = false;
         for matcher in s.matchers.iter().flatten() {
@@ -127,7 +134,7 @@ pub(crate) fn configure_tiers<Q: QueryProvider>(
             }
         }
         if !named {
-            return Ok(());
+            return Ok(None);
         }
         let width = site.hints.range_ms;
         if width == 0 {
@@ -136,7 +143,7 @@ pub(crate) fn configure_tiers<Q: QueryProvider>(
             match site.hints.function {
                 "rate" | "increase" => counter = true,
                 "avg_over_time" => average = true,
-                _ => return Ok(()),
+                _ => return Ok(None),
             }
             ceiling = ceiling.min(width / 5);
         }
@@ -148,10 +155,15 @@ pub(crate) fn configure_tiers<Q: QueryProvider>(
             .filter(|span| *span >= 0)
         {
             let last = options.end_ms - span % options.step_ms;
-            query.set_tier_plan(ceiling, last, counter, average);
+            return Ok(Some(TierResolution {
+                ceiling_ms: ceiling,
+                last_ms: last,
+                counter,
+                average,
+            }));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Syntax traversal precedes evaluation; identical selectors remain distinct sites.
@@ -380,6 +392,94 @@ mod tests {
         accounting::EngineAccounting,
         frontend::{ast::ParserOptions, parser, regex::Selector},
     };
+
+    #[test]
+    fn native_resolution_uses_all_selector_roles_and_the_last_evaluated_time() {
+        let options = EvaluationOptions {
+            time_ms: 1_200_000,
+            start_ms: 1_200_000,
+            end_ms: 1_850_000,
+            step_ms: 300_000,
+            lookback_ms: 240_000,
+            start_timestamps: false,
+            delayed_name_removal: false,
+        };
+        for (query, expected) in [
+            ("sum(m)", Some((240_000, false, false))),
+            ("sum(rate(m[5m])) / 2", Some((60_000, true, false))),
+            ("increase(m[1h])", Some((300_000, true, false))),
+            ("m - avg_over_time(m[1h])", Some((240_000, false, true))),
+            ("rate(a[10m]) / rate(b[5m])", Some((60_000, true, false))),
+            ("rate(a[5m]) / b", Some((60_000, true, false))),
+            ("rate(a[5m]) / avg_over_time(b[5m])", None),
+            ("rate(m[4s])", None),
+            ("count_over_time(m[1h])", None),
+            ("{__name__=~\"m.+\"}", None),
+            ("m offset 1m", None),
+            ("m @ end()", None),
+            ("m @ 123", None),
+            ("avg_over_time(m[1h:1m])", None),
+            ("info(m)", None),
+            ("rate(m[5m] anchored)", None),
+            ("rate(m[5m] smoothed)", None),
+            ("rate(m[step()])", None),
+            ("42", None),
+        ] {
+            let parsed = parser::parse(
+                query.as_bytes(),
+                ParserOptions {
+                    experimental_functions: true,
+                    extended_range_selectors: true,
+                    ..ParserOptions::default()
+                },
+                |p| Selector::compile_in(p, None),
+            );
+            assert!(parsed.errors.is_empty(), "{query}: {:?}", parsed.errors);
+            let expression = ParsedExpression {
+                source: query.as_bytes().to_vec().into(),
+                arena: parsed.arena,
+                root: parsed.root.unwrap(),
+            };
+            let account = EngineAccounting::default().query();
+            let control = Control::default();
+            let prep = crate::evaluator_order::preprocess(
+                &expression,
+                MemoryKind::Workspace,
+                &control,
+                &account,
+            )
+            .unwrap();
+            let prepared = Prepared::new(
+                &expression,
+                &prep,
+                crate::result::OutputHeader {
+                    value_type: crate::frontend::ast::ValueType::Matrix,
+                    start_ms: options.start_ms,
+                    end_ms: options.end_ms,
+                    step_ms: options.step_ms,
+                },
+                60_000,
+                &control,
+                &account,
+            )
+            .unwrap();
+            let sites =
+                selection_sites(&expression, options, &prepared, 60_000, &control, &account)
+                    .unwrap();
+            let observed =
+                tier_resolution(&expression, &sites, options, &control, &account).unwrap();
+            assert_eq!(
+                observed,
+                expected.map(|(ceiling_ms, counter, average)| TierResolution {
+                    ceiling_ms,
+                    last_ms: 1_800_000,
+                    counter,
+                    average,
+                }),
+                "{query}"
+            );
+        }
+    }
 
     #[test]
     fn info_read_bounds_include_implicit_selection_in_original_scopes() {
