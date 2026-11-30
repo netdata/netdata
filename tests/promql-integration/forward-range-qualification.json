@@ -1642,6 +1642,148 @@
     }
   },
   "higherTierAudit": {
+    "existingMinuteTierPolicy": {
+      "source": "a9e46487fd86ac9d857b672898190b3390ede925",
+      "ordinaryAgentSHA256": "cf1ffb6dde2d94c29f8996a5542668a87e408b5afb4b590199a10df90dc7921d",
+      "footprintAgentSHA256": "f5e535feab7bf3942e3898144daf9126887ea6f0ac6e5b615b1827bbee1b97c8",
+      "sealedSeriesAtATimeCacheSHA256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+      "sealedInterleavedCacheSHA256": "f5fd69e6117cf6d823ace1d91b1b09ae57a094f5429772ae72c0ac401578adf6",
+      "protocol": "Identical Agent and catalogue. Fine restores copied the complete corpus cache. Minute restores copied the same catalogue and tier 1 and 2 files into an otherwise fresh private corpus instance. Timestamps, labels and submitted query strings were identical. HTTP stats verified the only tier that delivered input. This is observed retention fallback with the fine tier absent, not a test of selecting the minute tier while fine history exists.",
+      "generator": "BenchmarkPromQLStoredHistory: 20 selected series on each input, positive per-second integers. Original dashboard grids use a 301-second or 1,801-second window. Interleaved collection writes another 100 series along with the selected 20.",
+      "oracle": "Fine values are computed directly from generated seconds. On the minute tier, round each 60-second sum to float32. Gauge samples are those sums divided by 60, equally weighted over six or 31 timestamps. Dense counter endpoint differences use the interval sums and the existing rate factor. Maximum oracle difference is reported in binary64 units in the last place at each expected result. Each tier produced the same labels and values across its four restores and the separate observed restore.",
+      "measures": "Points and encounters are per-tier HTTP counters. Distinct pages and extents were enumerated from the sealed datafile descriptors for the selected 20 dimensions. Compressed bytes are the sum of unique intersecting whole-extent payloads. The simultaneous combined peak includes owned bytes and distinct query-pinned pages. The footprint build ran once per case and resolution, separately from the elapsed-time observations.",
+      "timing": "One timed request per fresh private process after last-slot catalogue and tier checks, stock database cache on ext4. Four pairs alternate fine/minute and minute/fine. Durations include body delivery. CPU pressure and the OS page cache were uncontrolled. These ratios price the resolution change and are separate from the fixed-fine performance gate.",
+      "observedCPUPressureSomeAvg10Range": [1.03, 22.83],
+      "seriesAtATime": [
+        {
+          "function": "rate", "historySeconds": 86400, "stepSeconds": 300, "pairedOutputs": 5780,
+          "differentFloatValues": 5356, "presenceDifferences": 0, "zeroStateDifferences": 0,
+          "absoluteError": {"p50": 0.01333333319, "p95": 0.03333333367, "max": 0.05333333369},
+          "relativeError": {"p50": 6.254499177e-9, "p95": 1.564960491e-8, "max": 2.504405181e-8},
+          "signedDifferenceRange": [-0.05333333369, 0.05000000028],
+          "fine": {
+            "points": 1734040, "deliveredPositions": 1734020, "pageEncounters": 1718, "distinctStoredPages": 1718,
+            "distinctStoredExtents": 39, "compressedBytesInDistinctExtents": 11310579, "maximumOracleDifferenceULPs": 0,
+            "secondsByPair": [0.548104, 0.528172, 0.547952, 0.530659], "medianSeconds": 0.539306,
+            "observedOwnedPeakBytes": 761726, "observedCombinedPeakBytes": 761726, "observedMaximumDistinctPinnedPages": 2
+          },
+          "minute": {
+            "points": 28940, "deliveredPositions": 29706, "pageEncounters": 806, "distinctStoredPages": 806,
+            "distinctStoredExtents": 25, "compressedBytesInDistinctExtents": 813214, "maximumOracleDifferenceULPs": 0,
+            "secondsByPair": [0.341981, 0.186969, 0.122701, 0.162018], "medianSeconds": 0.174493,
+            "observedOwnedPeakBytes": 262922, "observedCombinedPeakBytes": 323479, "observedMaximumDistinctPinnedPages": 2
+          },
+          "pairedSpeedups": [1.602731, 2.824915, 4.46574, 3.275315], "medianPairedSpeedup": 3.050115
+        },
+        {
+          "function": "avg_over_time", "historySeconds": 86400, "stepSeconds": 300, "pairedOutputs": 5780,
+          "differentFloatValues": 5780, "presenceDifferences": 0, "zeroStateDifferences": 0,
+          "absoluteError": {"p50": 301.3251384, "p95": 868.6254707, "max": 1609.46962},
+          "relativeError": {"p50": 0.0001414440457, "p95": 0.0004076610653, "max": 0.0007555749216},
+          "signedDifferenceRange": [-1609.46962, 1527.554817],
+          "fine": {
+            "points": 1734020, "deliveredPositions": 1734020, "pageEncounters": 1711, "distinctStoredPages": 1711,
+            "distinctStoredExtents": 35, "compressedBytesInDistinctExtents": 10189240, "maximumOracleDifferenceULPs": 0,
+            "secondsByPair": [0.615978, 0.708995, 0.477747, 0.478897], "medianSeconds": 0.547438,
+            "observedOwnedPeakBytes": 761481, "observedCombinedPeakBytes": 761481, "observedMaximumDistinctPinnedPages": 2
+          },
+          "minute": {
+            "points": 28920, "deliveredPositions": 29363, "pageEncounters": 463, "distinctStoredPages": 463,
+            "distinctStoredExtents": 28, "compressedBytesInDistinctExtents": 1185866, "maximumOracleDifferenceULPs": 1,
+            "secondsByPair": [0.233146, 0.10178, 0.113018, 0.11674], "medianSeconds": 0.114879,
+            "observedOwnedPeakBytes": 320524, "observedCombinedPeakBytes": 337901, "observedMaximumDistinctPinnedPages": 2
+          },
+          "pairedSpeedups": [2.642026, 6.965977, 4.227165, 4.102269], "medianPairedSpeedup": 4.164717
+        },
+        {
+          "function": "rate", "historySeconds": 604800, "stepSeconds": 1800, "pairedOutputs": 6740,
+          "differentFloatValues": 6535, "presenceDifferences": 0, "zeroStateDifferences": 0,
+          "absoluteError": {"p50": 0.004999999888, "p95": 0.01444444433, "max": 0.02666666685},
+          "relativeError": {"p50": 2.345752611e-9, "p95": 6.775223303e-9, "max": 1.250973167e-8},
+          "signedDifferenceRange": [-0.02444444457, 0.02666666685],
+          "fine": {
+            "points": 12132040, "deliveredPositions": 12132020, "pageEncounters": 11892, "distinctStoredPages": 11892,
+            "distinctStoredExtents": 131, "compressedBytesInDistinctExtents": 38140738, "maximumOracleDifferenceULPs": 0,
+            "secondsByPair": [5.091952, 3.606445, 4.739442, 4.461569], "medianSeconds": 4.600506,
+            "observedOwnedPeakBytes": 762017, "observedCombinedPeakBytes": 762017, "observedMaximumDistinctPinnedPages": 2
+          },
+          "minute": {
+            "points": 202240, "deliveredPositions": 207718, "pageEncounters": 5518, "distinctStoredPages": 5518,
+            "distinctStoredExtents": 67, "compressedBytesInDistinctExtents": 2031220, "maximumOracleDifferenceULPs": 0,
+            "secondsByPair": [1.066258, 0.709498, 1.275636, 0.800793], "medianSeconds": 0.933525,
+            "observedOwnedPeakBytes": 320605, "observedCombinedPeakBytes": 336180, "observedMaximumDistinctPinnedPages": 2
+          },
+          "pairedSpeedups": [4.775537, 5.083097, 3.715357, 5.571442], "medianPairedSpeedup": 4.929317
+        },
+        {
+          "function": "avg_over_time", "historySeconds": 604800, "stepSeconds": 1800, "pairedOutputs": 6740,
+          "differentFloatValues": 6740, "presenceDifferences": 0, "zeroStateDifferences": 0,
+          "absoluteError": {"p50": 54.56043178, "p95": 156.174178, "max": 342.0343704},
+          "relativeError": {"p50": 0.00002561684356, "p95": 0.00007336816782, "max": 0.0001605850369},
+          "signedDifferenceRange": [-342.0343704, 292.1551301],
+          "fine": {
+            "points": 12132020, "deliveredPositions": 12132020, "pageEncounters": 11867, "distinctStoredPages": 11867,
+            "distinctStoredExtents": 127, "compressedBytesInDistinctExtents": 37010000, "maximumOracleDifferenceULPs": 0,
+            "secondsByPair": [3.673649, 3.353789, 3.791485, 3.950267], "medianSeconds": 3.732567,
+            "observedOwnedPeakBytes": 761800, "observedCombinedPeakBytes": 761800, "observedMaximumDistinctPinnedPages": 2
+          },
+          "minute": {
+            "points": 202220, "deliveredPositions": 205279, "pageEncounters": 3079, "distinctStoredPages": 3079,
+            "distinctStoredExtents": 50, "compressedBytesInDistinctExtents": 2084837, "maximumOracleDifferenceULPs": 1,
+            "secondsByPair": [0.884103, 0.592323, 1.071328, 1.07452], "medianSeconds": 0.977716,
+            "observedOwnedPeakBytes": 320815, "observedCombinedPeakBytes": 337904, "observedMaximumDistinctPinnedPages": 2
+          },
+          "pairedSpeedups": [4.155227, 5.662096, 3.539052, 3.676307], "medianPairedSpeedup": 3.915767
+        }
+      ],
+      "interleaved": [
+        {
+          "function": "rate", "historySeconds": 604800, "stepSeconds": 1800, "pairedOutputs": 6740,
+          "differentFloatValues": 6535, "presenceDifferences": 0, "zeroStateDifferences": 0,
+          "absoluteError": {"p50": 0.004999999888, "p95": 0.01444444433, "max": 0.02666666685},
+          "relativeError": {"p50": 2.345752611e-9, "p95": 6.775223303e-9, "max": 1.250973167e-8},
+          "signedDifferenceRange": [-0.02444444457, 0.02666666685],
+          "fine": {
+            "points": 12132040, "deliveredPositions": 12132020, "pageEncounters": 11890, "distinctStoredPages": 11890,
+            "distinctStoredExtents": 657, "compressedBytesInDistinctExtents": 191784035, "maximumOracleDifferenceULPs": 0,
+            "secondsByPair": [10.958622, 11.372435, 9.84141, 11.886388], "medianSeconds": 11.165529,
+            "observedOwnedPeakBytes": 762152, "observedCombinedPeakBytes": 762152, "observedMaximumDistinctPinnedPages": 2
+          },
+          "minute": {
+            "points": 202239, "deliveredPositions": 207647, "pageEncounters": 5447, "distinctStoredPages": 5447,
+            "distinctStoredExtents": 190, "compressedBytesInDistinctExtents": 9220103, "maximumOracleDifferenceULPs": 0,
+            "secondsByPair": [1.479267, 2.042102, 1.707184, 1.472262], "medianSeconds": 1.593226,
+            "observedOwnedPeakBytes": 296317, "observedCombinedPeakBytes": 325110, "observedMaximumDistinctPinnedPages": 2
+          },
+          "pairedSpeedups": [7.408144, 5.568986, 5.764703, 8.073554], "medianPairedSpeedup": 6.586423
+        },
+        {
+          "function": "avg_over_time", "historySeconds": 604800, "stepSeconds": 1800, "pairedOutputs": 6740,
+          "differentFloatValues": 6740, "presenceDifferences": 0, "zeroStateDifferences": 0,
+          "absoluteError": {"p50": 54.56043178, "p95": 156.174178, "max": 342.0343704},
+          "relativeError": {"p50": 0.00002561684356, "p95": 0.00007336816782, "max": 0.0001605850369},
+          "signedDifferenceRange": [-342.0343704, 292.1551301],
+          "fine": {
+            "points": 12132020, "deliveredPositions": 12132020, "pageEncounters": 11868, "distinctStoredPages": 11868,
+            "distinctStoredExtents": 657, "compressedBytesInDistinctExtents": 191784035, "maximumOracleDifferenceULPs": 0,
+            "secondsByPair": [11.224248, 12.001296, 10.32001, 10.307419], "medianSeconds": 10.772129,
+            "observedOwnedPeakBytes": 762195, "observedCombinedPeakBytes": 762195, "observedMaximumDistinctPinnedPages": 2
+          },
+          "minute": {
+            "points": 202220, "deliveredPositions": 205256, "pageEncounters": 3056, "distinctStoredPages": 3056,
+            "distinctStoredExtents": 192, "compressedBytesInDistinctExtents": 9293347, "maximumOracleDifferenceULPs": 1,
+            "secondsByPair": [0.8503, 0.918112, 0.900275, 1.083013], "medianSeconds": 0.909193,
+            "observedOwnedPeakBytes": 296239, "observedCombinedPeakBytes": 325032, "observedMaximumDistinctPinnedPages": 2
+          },
+          "pairedSpeedups": [13.20034, 13.071709, 11.463179, 9.517352], "medianPairedSpeedup": 12.267444
+        }
+      ],
+      "lowPositiveIncrement": {
+        "submittedPerSecond": 4e-8, "windowSeconds": 301, "stepSeconds": 300, "endpoints": 2, "fineRates": [0, 0],
+        "minuteRates": [4.000000141483421e-8, 4.000000141483421e-8], "positiveFilterFineSeries": 0,
+        "positiveFilterMinuteSeries": 1, "positiveFilterMinuteOutputs": 2
+      }
+    },
     "generatedCountAndRateBoundaries": {
       "corpusSource": "dae9dbe17d351b72663e1e89e99458b2a15072f4",
       "agentSource": "a9e46487fd86ac9d857b672898190b3390ede925",
@@ -1704,7 +1846,7 @@
         "ordinaryFineTierPoints": 1204
       },
       "physicalComparison": "On each sealed store, match the series through the metadata catalogue, verify the containing extent checksums, decompress each selected counter page and compare its minute records byte for byte at matching end times. Check the fractional fixture's page-start counter anchors at their own timestamps.",
-      "scope": "The fine PromQL request and the forced native minute requests use different entry points. The observed request counters and page-layout projections do not qualify an automatic plan or establish its latency."
+      "scope": "The general evaluator served the count query. Release recorded 1,230,358 fine storage points for 173,400 distinct one-second slots, about 7.10 visits per slot. The forward range path admits a selector, rate and average only. Preserve both counts when attributing any later improvement to iteration or tier selection. The forced native minute requests use a different entry point, and their counters and the page-layout projections do not establish automatic-plan latency."
     },
     "mode": "Ordinary fine-tier PromQL verified against the independent generator. Separate native forced-tier sums audit the stored counter records on the dense aligned windows. Automatic coarse PromQL coverage and speed remain unqualified.",
     "denseResetFreeCounterRates": [

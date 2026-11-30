@@ -74,7 +74,7 @@ The stored-tier audit compared native forced sums against the fine PromQL answer
 
 ### Can the minute records certify the fine answer?
 
-The generated 24-hour count used two children, a five-minute window and 289 evaluation times per child. The generator, ordinary fine-tier PromQL and forced minute-tier database counts agreed on all 578 answers, including counts of 75, 150, 225 and 300. Both tiers retained the entire measured interval.
+The generated 24-hour count used two children, a five-minute window and 289 evaluation times per child. The generator, ordinary fine-tier PromQL and forced minute-tier database counts agreed on all 578 answers, including counts of 75, 150, 225 and 300. Both tiers retained the entire measured interval. The general evaluator recorded 1,230,358 fine storage points for 173,400 distinct one-second slots on Release. The ratio of 7.10 measures repeated visits. A future forward implementation of `count_over_time` needs its own comparison to establish its elapsed-time benefit.
 
 | Generated input | Ordinary fine PromQL on the two series | Evidence in the minute records |
 |---|---|---|
@@ -82,9 +82,37 @@ The generated 24-hour count used two children, a five-minute window and 289 eval
 | One sample used the previous timestamp, leaving the following second empty | Five-minute counts of 300 and 299 | Both counts were 300. The affected minute had a nominal count of 60 and clear gap and reset flags. |
 | Two different sequences of small, positive increments | Rates of approximately 5.0 × 10⁻⁸ and 7.5 × 10⁻⁸ | All 29 corresponding persisted minute payloads were byte-identical, including the sum, extrema, counts and flags. The page anchors also agreed with the same minute-level counter history. |
 
-The restart and repeated-timestamp cases produced identical minute payloads across the paired histories, including the affected records. On the repeated-timestamp case the fine rates also differed, about 9.0300 and 9.0067, even though every submitted increment was a positive integer. Alignment, full retention and the existing count flags therefore cannot certify exact fine counts or rates from these records alone.
+The restart and repeated-timestamp cases produced identical minute payloads across the paired histories, including the affected records. On the repeated-timestamp case the fine rates also differed, about 9.0300 and 9.0067, even though every submitted increment was a positive integer. Both fractional generators submitted a mean increment of 14 × 2⁻²⁸ per second, about 5.2154 × 10⁻⁸. Their fine rates were 4.13% below and 43.80% above the submitted mean because each increment had already been rounded in fine storage. Alignment, full retention and the existing count flags therefore cannot certify exact fine counts or rates from these records alone.
 
 The sealed Release store contained 172 distinct fine pages and 84 minute pages for the day-count query. Only 144 of the 578 five-minute windows contained all 300 samples. On this page layout, reading just those windows from the minute tier would still touch all 172 fine pages for the other windows and add 83 minute pages. Accounting for the deliberately empty slots as well would make more windows eligible if the writer could attest to their contents. These figures come from the stored page ranges. Automatic coverage and avoided reads must be measured through ordinary PromQL. [Qualification results](forward-range-qualification.json)
+
+### What changes at minute resolution?
+
+The same Release Agent served ordinary PromQL against two private copies of each generated history. One copy held all tiers. The other held the same catalogue and higher-tier files, with an empty fine tier. Every request reported positive storage work only on its intended tier. This exercises the existing retention fallback. Selecting a minute tier while fine data exists would require a planner policy.
+
+The evaluation times and steps were on minute boundaries. The submitted windows were 301 and 1,801 seconds. At one-second resolution they contain 301 and 1,801 gauge samples. At minute resolution they contain six and 31 timestamped means. The provider divides each stored gauge sum by its stored count. PromQL then gives each resulting minute sample equal weight, including the earliest one. A retention count on a legacy gauge page cannot establish the exact number of surviving fine samples. Counters use the minute records to reconstruct levels before the ordinary `rate` kernel evaluates the endpoints. [Provider and retention semantics](../../src/web/api/promql/README.md#retained-data-behavior)
+
+| Query over 20 generated series | Different values / compared | Median relative difference | 95th percentile | Maximum |
+|---|---:|---:|---:|---:|
+| 24-hour rate | 5,356 / 5,780 | 0.000000625% | 0.00000156% | 0.00000250% |
+| 24-hour average | 5,780 / 5,780 | 0.0141% | 0.0408% | 0.0756% |
+| Seven-day rate | 6,535 / 6,740 | 0.000000235% | 0.000000678% | 0.00000125% |
+| Seven-day average | 6,740 / 6,740 | 0.00256% | 0.00734% | 0.0161% |
+
+All dense outputs kept their labels, timestamps, presence and zero status. Each fine result matched the generator bit for bit. The minute counter rates matched the independently calculated rounded bucket sums. The minute averages agreed within one binary64 unit in the last place with the generator's mean of rounded minute records. The generated gauge was near 2.1 million units. Its largest 24-hour average difference was 1,609 units. These errors describe this dense positive population.
+
+The small-increment control exposes a different outcome. At two timestamps the fine result was zero and the minute result was approximately `4.00000014e-8`. Ordinary range PromQL returned no series for `rate(x) > 0` on the fine copy and one series with both timestamps on the minute copy. A caller applying the same threshold to the returned rates sees the same difference. [Detailed qualification and reproduction inputs](forward-range-qualification.json)
+
+| Generated layout and case | Median seconds, fine / minute | Median paired speedup | Pages encountered, fine / minute | Combined peak bytes, fine / minute |
+|---|---:|---:|---:|---:|
+| Series at a time, 24-hour rate | 0.539 / 0.174 | 3.05× | 1,718 / 806 | 761,726 / 323,479 |
+| Series at a time, 24-hour average | 0.547 / 0.115 | 4.16× | 1,711 / 463 | 761,481 / 337,901 |
+| Series at a time, seven-day rate | 4.601 / 0.934 | 4.93× | 11,892 / 5,518 | 762,017 / 336,180 |
+| Series at a time, seven-day average | 3.733 / 0.978 | 3.92× | 11,867 / 3,079 | 761,800 / 337,904 |
+| Interleaved collection, seven-day rate | 11.166 / 1.593 | 6.59× | 11,890 / 5,447 | 762,152 / 325,110 |
+| Interleaved collection, seven-day average | 10.772 / 0.909 | 12.27× | 11,868 / 3,056 | 762,195 / 325,032 |
+
+Each case used four alternating fine/minute pairs, with one timed HTTP query per fresh private restore on ext4 at stock cache settings. Both layouts returned identical answers at a given resolution. The interleaved workload selected 20 of 120 series. The combined peak comes from a separate observed request and includes query-owned memory and distinct query-pinned page bytes. Operating-system cache and host load were uncontrolled. The fixed-fine seven-day average performance target remains open. [Generated corpus reproduction](../query-corpus/README.md#native-promql)
 
 The runners use private directories under the repository's ignored `.tmp/` and preserve storage files, process
 identities and logs. They install nothing and change no existing service. Use an existing Agent with DBengine,
