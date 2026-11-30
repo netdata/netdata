@@ -1,0 +1,32 @@
+# Publishing Agent DEBs
+
+The native packaging workflow chooses one build per distribution and version to supply every `*_all.deb`.
+It prefers amd64 and otherwise uses the first architecture in the build matrix order. A suite requires that
+build's tested, signed artifact before it can publish packages from any architecture.
+
+For each selected repository and package host, the publisher reserves the signed files' SHA-256 digests and
+submits missing shared packages. It waits for APT to resolve each exact version from the signed index,
+downloads the advertised URL, and checks its size and SHA-256. The served file must match the owner's exact
+artifact, either before or after DEB signing. The publisher checks both the destination hostname and the
+ordinary client URL at `repository.netdata.cloud` before submitting the architecture-specific packages.
+A failed check withholds the Agent at that destination. The workflow reports a primary-host failure as a
+warning and a secondary-host failure as an error.
+
+## Package host setup
+
+Before the first release, confirm that the workflow's existing SSH identity for `netdatabot` can execute
+the receipt helper via `sh -s` on both package hosts. Provision persistent storage writable by that account
+at `/home/netdatabot/package-receipts`, alongside the incoming directory. The helper creates private
+subdirectories and atomically claims each filename using a hard link on that filesystem. It requires GNU
+coreutils. Retain the receipts across inbox cleanup and host replacement.
+
+For example, the receipt for a Debian Trixie nightly lives at
+`/home/netdatabot/package-receipts/netdata/netdata-edge/debian/trixie/<filename>.sha256`.
+It records the submitted artifact digest even during the interval between upload and indexing.
+
+## Retrying a release
+
+Start this publication procedure with a new package version. After an interrupted upload or an indexing timeout,
+rerun the failed publisher job using the original run's tested artifacts. An identical receipt permits the retry.
+If the receipt, signed index or downloaded bytes conflict with the build, inspect the reported filename and digests.
+Recover with the original artifacts or publish a new version. Keep the receipt and historical package in place.
