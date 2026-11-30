@@ -29,7 +29,7 @@ No action required.
 
 [% if entry.setup.configuration.options.list %]
 [% if entry.setup.configuration.options.folding.enabled and not clean %]
-{% details open=true summary="[[ entry.setup.configuration.options.folding.title or 'Config options' ]]" %}
+{% details open=true summary="[[ (entry.setup.configuration.options.folding.title or 'Config options') | markdoc_attribute ]]" %}
 [% endif %]
 
 [% set has_groups = entry.setup.configuration.options.list | selectattr("group","defined") | list | length > 0 %]
@@ -98,7 +98,7 @@ After editing the file, restart the Netdata Agent to load the updated secretstor
 [[ example.description ]]
 
 [% if example.folding is defined and example.folding.enabled and not clean %]
-{% details open=true summary="[[ entry.setup.configuration.examples.folding.title or 'Example configuration' ]]" %}
+{% details open=true summary="[[ (entry.setup.configuration.examples.folding.title or 'Example configuration') | markdoc_attribute ]]" %}
 [% endif %]
 ```yaml
 [[ example.config ]]

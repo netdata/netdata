@@ -118,6 +118,11 @@ jobs:
           source ./venv/bin/activate
           cd netdata && python3 -m unittest integrations.tests.test_context_owners
 
+      - name: Test Collapsible Block Markers
+        run: |
+          source ./venv/bin/activate
+          cd netdata && python3 -m unittest integrations.tests.test_details_markers
+
       - name: Generate Integrations Documentation
         run: |
           source ./venv/bin/activate

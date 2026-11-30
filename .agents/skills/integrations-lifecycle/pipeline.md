@@ -83,16 +83,19 @@ For collectors (`render_collectors`; the other types follow the same shape):
    list is empty falls back to every category flagged `collector_default: true` in `categories.yaml` (today only
    `data-collection.applications`).
 5. A `metrics.scopes[].name` of `global` is rewritten to `<monitored_instance.name> instance`.
-6. Each key in `*_RENDER_KEYS` is rendered twice through the section template chosen by `get_section_template_name`:
-   `clean=False` (the rich variant kept under the key) and `clean=True` (the clean variant kept on a parallel object).
-   When `meta.monitored_instance.variables` exists (collectors) or `meta.variables` (other types) the rendered string is
-   rendered a second time as a template with `variables=` in context. The trigger is that key test, not any inspection
-   of the output.
+6. `render_sections` renders each key in `*_RENDER_KEYS` twice through the section template chosen by
+   `get_section_template_name`: `clean=False` (the rich variant kept under the key) and `clean=True` (the clean variant
+   kept on a parallel object). When `meta.monitored_instance.variables` exists (collectors) or `meta.variables` (other
+   types) the rendered string is rendered a second time as a template with `variables=` in context. The trigger is that
+   key test, not any inspection of the output. Last, `html_to_markers` (`details_markers.py`) turns raw `<details>`
+   blocks in the rich variant into `{% details %}` markers; a shape it cannot convert is a fatal warning naming the
+   source file (the accepted shape is in the metadata skill, "Safety Of The Markdown").
 7. `_src_path`, `_repo`, `_index` are stripped before serialization.
 
 Custom Jinja delimiters (`get_jinja_env`): `[[ ]]` for variables, `[% %]` for statements, `[# #]` for comments, so the
 templates can emit the frontend's own `{% details %}`, `{% relatedResource %}`, `{% if $showClaimingOptions %}` and `{{
-}}` markers verbatim (`integrations/templates/README.md`). `templates/overview.md` is a dispatcher: one `[% elif
+}}` markers verbatim (`integrations/templates/README.md`); a marker's `summary` goes through the `markdoc_attribute`
+filter, which escapes it as a Markdoc string. `templates/overview.md` is a dispatcher: one `[% elif
 entry.integration_type == '<type>' %][% include 'overview/<type>.md' %]` branch per type that renders an `overview` key
 (`cloud_notification` has neither). A type with an `overview` render key but no branch renders an empty overview, and
 its pages then fail the description preflight with "Missing description source" unless every entry carries an explicit
@@ -119,8 +122,11 @@ none. An invalid or duplicate description prints `Error: ...` and exits 1 before
 - `contexts` is the same in both files: context owners from `context_owners` in `context_owners.py`, computed in
   `main()` from the collector and flow records before rendering (`in-app-contract.md`).
 
-Three content variants therefore exist: rich markers in `.js`, markers stripped in `.json`, and, in the tracked pages,
-markers converted to HTML `<details>` by `clean_and_write` in `gen_docs_integrations.py`, which reads the rich keys.
+Three content variants therefore exist: rich markers in `.js` (field-text `<details>` converted to markers), markers
+stripped in `.json` (field-text HTML kept as written), and, in the tracked pages, markers converted to HTML `<details>`
+by `markers_to_html` (`details_markers.py`, called from `clean_and_write` in `gen_docs_integrations.py`), which reads
+the rich keys. An indented marker comes out as `<details>` and `<summary>` on separate, equally indented lines: Learn
+ingest moves the `<summary>` of a one-line `<details><summary>` to column 0, which would end an enclosing list item.
 
 ## Stage 2: pages
 
@@ -220,7 +226,8 @@ including `src/health/health.d/**`, schemas, templates, generators, and tests ab
 `integrations/logs/metadata.yaml` is missing from the list): stage 0 (`gen_npm_catalog.py`, `go generate` for ibm.d),
 the "Verify generated runtime outputs" gate (`git diff --exit-code` on ibm.d `config_schema.json` and
 `zz_generated_contexts.go`, plus a check that both are tracked for every module), stage 1, the unit test modules
-`test_descriptions`, `test_prometheus_profile_docs`, `test_collector_metadata`, `test_health_alerts`, stages 2 to 5,
+`test_descriptions`, `test_prometheus_profile_docs`, `test_collector_metadata`, `test_health_alerts`,
+`test_context_owners`, `test_details_markers`, stages 2 to 5,
 `rm` of the gitignored catalogs and the NPM side report, then `peter-evans/create-pull-request` on branch
 `integrations-regen` (label `integrations-update`, title "Regenerate integrations docs", token
 `NETDATABOT_GITHUB_TOKEN`), and a Slack notification on failure.
@@ -228,7 +235,7 @@ the "Verify generated runtime outputs" gate (`git diff --exit-code` on ibm.d `co
 `.github/workflows/check-markdown.yml` (pull requests, path-filtered on Markdown, docs, metadata, `integrations/**`,
 `src/health/health.d/**`, the profile and ibm.d producer inputs): checks out the PR (with full history) and
 `netdata/learn`, installs Learn's hash-pinned ingest requirements plus `pip.sh`, then runs stage 0, the same
-runtime-output gate, stage 1, the same four test modules (`test_descriptions` with `LEARN_INGEST_PATH` set to Learn's
+runtime-output gate, stage 1, the same six test modules (`test_descriptions` with `LEARN_INGEST_PATH` set to Learn's
 ingest script), stages 2 to 5, and finally `learn/ingest/ingest.py --local-repo netdata:... --ignore-on-prem-repo
 --fail-links-netdata`. It fails a PR on generation errors, test failures, or unresolved links; it does NOT compare the
 regenerated pages with the committed ones. `integrations/tests/test_collector_page_navigation.py` and `test_taxonomy.py`

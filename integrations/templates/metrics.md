@@ -35,7 +35,7 @@ every metric that the collector can render.
 ## Metrics
 
 [% if entry.metrics.folding.enabled and not clean %]
-{% details open=true summary="[[ entry.metrics.folding.title ]]" %}
+{% details open=true summary="[[ entry.metrics.folding.title | markdoc_attribute ]]" %}
 [% endif %]
 Metrics grouped by *scope*.
 

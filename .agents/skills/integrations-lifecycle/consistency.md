@@ -98,6 +98,9 @@ the redesign touches them; `metrics.dynamic_collect_plugins` in `metadata.yaml` 
 - `integrations/tests/test_context_owners.py` (both workflows): the `contexts` export rules (`in-app-contract.md`);
   every declared `dynamic_context_prefixes` entry is exported, and no exported prefix covers a context another module
   documents outside that module's longer prefixes.
+- `integrations/tests/test_details_markers.py` (both workflows): the collapsible-block conversion in both directions
+  (`in-app-contract.md`): which field-text `<details>` shapes convert or fail, and that Learn gets the original spacing
+  back.
 - `collecttest.AssertConfigSchemaMatchesMetadata` (opt-in, per collector test): option descriptions and tabs agree
   between `config_schema.json` and `metadata.yaml`.
 - `collecttest` artifact checks (opt-in, per collector test;
