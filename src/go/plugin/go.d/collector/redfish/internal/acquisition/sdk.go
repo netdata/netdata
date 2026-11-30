@@ -89,7 +89,7 @@ func sdkError(err error, trace *requestTrace) error {
 	if last := trace.last; last != nil && last.status >= 300 {
 		return statusError{
 			status: last.status,
-			class:  classifyHTTPStatus(last.status),
+			class:  classifyHTTPStatus(last.status, err),
 			path:   last.url.EscapedPath(),
 		}
 	}

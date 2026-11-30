@@ -5,6 +5,7 @@ package acquisition
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/redfish/internal/identity"
@@ -74,21 +75,21 @@ func (c *Client) Acquire(ctx context.Context) (result Result, err error) {
 		return result, err
 	}
 	result.Available = true
-	result.GraphComplete = graph.Complete
+	result.GraphComplete = graph.coverage == coverageComplete
 	result.Resources = graph.measurementResources()
 	result.Diagnostics = graph.diagnostics
 	for _, resource := range result.Resources {
 		switch resource.AcquisitionState {
-		case "readable":
-			result.Statistics.Resources["readable"]++
-		case "unreadable":
-			result.Statistics.Resources["unreadable"]++
+		case "readable", "unreadable", licenseRequired:
+			result.Statistics.Resources[resource.AcquisitionState]++
 		default:
 			result.Statistics.Resources["unknown"]++
 		}
 	}
-	result.Statistics.Resources["discovered"] = result.Statistics.Resources["readable"] +
-		result.Statistics.Resources["unreadable"] + result.Statistics.Resources["unknown"]
+	result.Statistics.Resources["discovered"] = len(result.Resources)
+	if n := result.Statistics.Resources[licenseRequired]; n > 0 {
+		result.Diagnostics.Add(fmt.Sprintf("Redfish collection members requiring a license: %d", n))
+	}
 	return result, err
 }
 
@@ -103,5 +104,5 @@ func (c *Client) acquireResourceGraph(ctx context.Context, stats *wireStats) (*r
 	resources, baseComplete, baseErr := c.fetchBaseResources(ctx, root, stats)
 	graph, graphErr := c.collectResourceGraph(ctx, root, resources, stats)
 	err = errors.Join(baseErr, graphErr)
-	return graph, baseComplete && graph.Complete && err == nil, err
+	return graph, baseComplete && graph.coverage != coveragePartial && err == nil, err
 }
