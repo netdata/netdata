@@ -72,8 +72,9 @@ static inline void log_forwarder_waker_enter_unsafe(LOG_FORWARDER *lf) {
     lf->wakers++;
 }
 
-// Called without the lock. The write end is non-blocking: EAGAIN means the pipe already holds unread bytes,
-// so the worker will wake anyway. Retries EINTR only.
+// Called without the lock. The write end is non-blocking, so a full pipe (or, on Cygwin, contention on the pipe's
+// write mutex) returns EAGAIN instead of waiting; the wake-up is then best effort: a full pipe wakes the worker
+// anyway, and its 200ms poll timeout picks up the change otherwise. Retries EINTR only.
 static void log_forwarder_waker_write_and_exit(LOG_FORWARDER *lf) {
     char ch = 0;
     ssize_t bytes_written;
@@ -111,8 +112,15 @@ LOG_FORWARDER *log_forwarder_start(void) {
     }
 
     // neither end may block: the worker drains until EAGAIN, and wakers must never wait on a full pipe
-    if(sock_setnonblock(lf->pipe_fds[PIPE_READ], true) != 1 || sock_setnonblock(lf->pipe_fds[PIPE_WRITE], true) != 1)
-        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Log forwarder: Failed to set non-blocking mode");
+    bool rd_nonblock = sock_setnonblock(lf->pipe_fds[PIPE_READ], true) == 1;
+    bool wr_nonblock = sock_setnonblock(lf->pipe_fds[PIPE_WRITE], true) == 1;
+    if(!rd_nonblock || !wr_nonblock) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Log forwarder: Failed to set non-blocking mode on the notification pipe");
+        close(lf->pipe_fds[PIPE_READ]);
+        close(lf->pipe_fds[PIPE_WRITE]);
+        freez(lf);
+        return NULL;
+    }
 
     lf->running = true;
     lf->next_token = LOG_FORWARDER_TOKEN_NONE + 1;
@@ -190,8 +198,10 @@ LOG_FORWARDER_TOKEN log_forwarder_add_fd(LOG_FORWARDER *lf, int fd, const char *
     if(!lf || fd < 0) return LOG_FORWARDER_TOKEN_NONE;
 
     // the worker must never block on it
-    if(sock_setnonblock(fd, true) != 1)
+    if(sock_setnonblock(fd, true) != 1) {
         nd_log(NDLS_COLLECTORS, NDLP_ERR, "Log forwarder: Failed to set non-blocking mode on fd %d", fd);
+        return LOG_FORWARDER_TOKEN_NONE;
+    }
 
     LOG_FORWARDER_ENTRY *entry = callocz(1, sizeof(LOG_FORWARDER_ENTRY));
     entry->fd = fd;
@@ -268,10 +278,18 @@ static inline void log_forwarder_log(LOG_FORWARDER_ENTRY *entry, const char *msg
     nd_log(NDLS_COLLECTORS, NDLP_WARNING, "STDERR: %s", msg);
 }
 
-// Worker only, without the lock: log what is left in the buffer, close the fd, free the entry.
+static ssize_t log_forwarder_read_entry(LOG_FORWARDER_ENTRY *entry);
+
+// Worker only, without the lock: log what the child left in the pipe and in the buffer, close the fd, free the entry.
 static void log_forwarder_retire_entries(LOG_FORWARDER_ENTRY *gone) {
     while(gone) {
         LOG_FORWARDER_ENTRY *next = gone->next;
+
+        // the fd is non-blocking: read what is queued (a dying child's last lines), bounded
+        ssize_t r;
+        size_t drained = 0;
+        while(drained < 64 * 1024 && (r = log_forwarder_read_entry(gone)) > 0)
+            drained += (size_t)r;
 
         if (gone->wb && buffer_strlen(gone->wb))
             // there is something not logged in it - log it
@@ -310,18 +328,20 @@ static size_t log_forwarder_detach_deleted_unsafe(LOG_FORWARDER *lf, LOG_FORWARD
     return entries;
 }
 
-// Read what is available on one entry, log the complete lines. Returns false on EOF or a hard error.
-static bool log_forwarder_read_entry(LOG_FORWARDER_ENTRY *entry) {
+// Read what is available on one entry, log the complete lines.
+// Returns the bytes read, 0 on EOF or a hard error, -1 when nothing is available now (EAGAIN/EINTR).
+static ssize_t log_forwarder_read_entry(LOG_FORWARDER_ENTRY *entry) {
     BUFFER *wb = entry->wb;
     buffer_need_bytes(wb, 1024);
 
-    bool alive = true;
-    ssize_t bytes_read = read(entry->fd, &wb->buffer[wb->len], wb->size - wb->len - 1);
-    if(bytes_read > 0)
-        wb->len += bytes_read;
-    else if(bytes_read == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK))
+    ssize_t ret = read(entry->fd, &wb->buffer[wb->len], wb->size - wb->len - 1);
+    if(ret > 0)
+        wb->len += ret;
+    else if(ret == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK))
         // EOF or error
-        alive = false;
+        ret = 0;
+    else
+        ret = -1;
 
     // log as many lines are they have been received
     char *start = (char *)buffer_tostring(wb);
@@ -340,7 +360,7 @@ static bool log_forwarder_read_entry(LOG_FORWARDER_ENTRY *entry) {
             memmove(wb->buffer, start, wb->len);
     }
 
-    return alive;
+    return ret;
 }
 
 static void log_forwarder_thread_func(void *arg) {
@@ -455,7 +475,7 @@ static void log_forwarder_thread_func(void *arg) {
                 bool alive = true;
 
                 if (revents & POLLIN)
-                    alive = log_forwarder_read_entry(entry);
+                    alive = log_forwarder_read_entry(entry) != 0;
                 else if (revents & (POLLERR | POLLHUP | POLLNVAL))
                     alive = false;
 
@@ -521,11 +541,13 @@ static void logfw_ut_capture_thread(void *arg) {
     }
 }
 
-static bool logfw_ut_captured(struct logfw_ut_capture *c, const char *needle) {
+static size_t logfw_ut_count(struct logfw_ut_capture *c, const char *needle) {
+    size_t n = 0;
     spinlock_lock(&c->spinlock);
-    bool found = strstr(buffer_tostring(c->wb), needle) != NULL;
+    for(const char *s = strstr(buffer_tostring(c->wb), needle); s ; s = strstr(s + 1, needle))
+        n++;
     spinlock_unlock(&c->spinlock);
-    return found;
+    return n;
 }
 
 struct logfw_ut_caller {
@@ -550,27 +572,48 @@ static bool logfw_ut_wait(bool *flag, usec_t timeout_ut) {
     return __atomic_load_n(flag, __ATOMIC_ACQUIRE);
 }
 
+// wait until the worker has read everything written to fd (so it is past poll() and into logging)
+static bool logfw_ut_wait_consumed(int fd, usec_t timeout_ut) {
+    usec_t until = now_monotonic_usec() + timeout_ut;
+    int pending = 1;
+    while(ioctl(fd, FIONREAD, &pending) == 0 && pending > 0 && now_monotonic_usec() < until)
+        sleep_usec(10 * USEC_PER_MS);
+    return pending == 0;
+}
+
+static void logfw_ut_check(int out, int *errors, const char *what, bool ok) {
+    dprintf(out, "logfw unittest: %s: %s\n", what, ok ? "OK" : "FAILED");
+    if(!ok) (*errors)++;
+}
+
 int log_forwarder_unittest(void) {
     int errors = 0;
     int out = dup(STDERR_FILENO);      // the test reports here
-    int sink[2], c1[2], c2[2];
+    int fds[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+    int *sink = &fds[0], *c1 = &fds[2], *c2 = &fds[4], *c3 = &fds[6];
 
-    if(out == -1 || pipe(sink) == -1 || pipe(c1) == -1 || pipe(c2) == -1) {
+    if(out == -1 || pipe(sink) == -1 || pipe(c1) == -1 || pipe(c2) == -1 || pipe(c3) == -1) {
         fprintf(stderr, "logfw unittest: cannot create pipes\n");
+        for(size_t i = 0; i < 8 ; i++) if(fds[i] != -1) close(fds[i]);
+        if(out != -1) close(out);
         return 1;
     }
 
-    // 1. a stalled log sink must not stall the callers
-
     // fill the sink pipe, then make it the (blocking) stderr
-    sock_setnonblock(sink[PIPE_WRITE], true);
+    if(sock_setnonblock(sink[PIPE_WRITE], true) != 1 || sock_setnonblock(sink[PIPE_READ], true) != 1) {
+        fprintf(stderr, "logfw unittest: cannot set non-blocking mode\n");
+        for(size_t i = 0; i < 8 ; i++) close(fds[i]);
+        close(out);
+        return 1;
+    }
     char junk[4096];
     memset(junk, 'x', sizeof(junk));
     while(write(sink[PIPE_WRITE], junk, sizeof(junk)) > 0) ;
     while(write(sink[PIPE_WRITE], junk, 1) > 0) ;
     sock_setnonblock(sink[PIPE_WRITE], false);
-    sock_setnonblock(sink[PIPE_READ], true);
     dup2(sink[PIPE_WRITE], STDERR_FILENO);
+
+    // 1. a stalled log sink must not stall the callers
 
     LOG_FORWARDER *lf = log_forwarder_start();
     LOG_FORWARDER_TOKEN t1 = LOGFW_UT_ADD(lf, c1[PIPE_READ], "logfw-ut-1", 4242);
@@ -578,68 +621,65 @@ int log_forwarder_unittest(void) {
     // the worker reads this line and blocks writing it to the full sink
     if(write(c1[PIPE_WRITE], "logfw-ut-stall\n", 15) != 15)
         dprintf(out, "logfw unittest: write failed\n");
-    sleep_usec(500 * USEC_PER_MS);
+    bool consumed = logfw_ut_wait_consumed(c1[PIPE_READ], 2 * USEC_PER_SEC);
+    logfw_ut_check(out, &errors, "worker read the line that stalls it", consumed);
+    sleep_usec(200 * USEC_PER_MS);
+
+    // queued while the worker is stalled, deleted before it gets to read it: must still be logged
+    if(write(c1[PIPE_WRITE], "logfw-ut-last-words\n", 20) != 20)
+        dprintf(out, "logfw unittest: write failed\n");
 
     struct logfw_ut_caller caller = { .lf = lf, .del_token = t1, .add_fd = c2[PIPE_READ] };
     ND_THREAD *caller_thread = nd_thread_create("logfw-ut-call", NETDATA_THREAD_OPTION_MANUAL_JOIN, logfw_ut_caller_thread, &caller);
 
-    bool returned = logfw_ut_wait(&caller.done, 3 * USEC_PER_SEC);
-    dprintf(out, "logfw unittest: add + del while the log sink is stalled: %s\n",
-            returned ? "returned (OK)" : "BLOCKED for 3s (FAILED)");
-    if(!returned) errors++;
+    logfw_ut_check(out, &errors, "add + del return while the log sink is stalled",
+                   logfw_ut_wait(&caller.done, 3 * USEC_PER_SEC));
 
     // release the sink and capture everything from now on
     struct logfw_ut_capture cap = { .fd = sink[PIPE_READ], .wb = buffer_create(0, NULL) };
     spinlock_init(&cap.spinlock);
     ND_THREAD *cap_thread = nd_thread_create("logfw-ut-cap", NETDATA_THREAD_OPTION_MANUAL_JOIN, logfw_ut_capture_thread, &cap);
+    if(!cap_thread) {
+        dprintf(out, "logfw unittest: cannot create the capture thread\n");
+        return 1;
+    }
 
     logfw_ut_wait(&caller.done, 10 * USEC_PER_SEC);
     nd_thread_join(caller_thread);
 
-    // 2. lines are forwarded, the partial line is flushed on delete, the fd is closed
+    // 2. lines are forwarded once, the partial line is flushed on delete, the fd is closed
     if(write(c2[PIPE_WRITE], "logfw-ut-line\nlogfw-ut-partial", 30) != 30)
         dprintf(out, "logfw unittest: write failed\n");
-    sleep_usec(500 * USEC_PER_MS);
+    logfw_ut_wait_consumed(c2[PIPE_READ], 2 * USEC_PER_SEC);
     log_forwarder_del_and_close_token(lf, caller.added);
     sleep_usec(500 * USEC_PER_MS);
 
-    bool ok_stall = logfw_ut_captured(&cap, "logfw-ut-stall");
-    bool ok_line = logfw_ut_captured(&cap, "logfw-ut-line");
-    bool ok_partial = logfw_ut_captured(&cap, "logfw-ut-partial");
-    bool ok_closed = fcntl(c2[PIPE_READ], F_GETFD) == -1 && errno == EBADF;
-    dprintf(out, "logfw unittest: stalled line logged: %s, line logged: %s, partial flushed on delete: %s, fd closed: %s\n",
-            ok_stall ? "OK" : "FAILED", ok_line ? "OK" : "FAILED", ok_partial ? "OK" : "FAILED", ok_closed ? "OK" : "FAILED");
-    errors += !ok_stall + !ok_line + !ok_partial + !ok_closed;
+    logfw_ut_check(out, &errors, "stalled line logged once", logfw_ut_count(&cap, "logfw-ut-stall") == 1);
+    logfw_ut_check(out, &errors, "queued line drained on delete", logfw_ut_count(&cap, "logfw-ut-last-words") == 1);
+    logfw_ut_check(out, &errors, "line logged once", logfw_ut_count(&cap, "logfw-ut-line") == 1);
+    logfw_ut_check(out, &errors, "partial line flushed on delete", logfw_ut_count(&cap, "logfw-ut-partial") == 1);
+    logfw_ut_check(out, &errors, "fd closed after delete", fcntl(c2[PIPE_READ], F_GETFD) == -1 && errno == EBADF);
 
     // 3. stop() flushes the partial line of an entry still registered
-    int c3[2];
-    if(pipe(c3) == 0) {
-        LOGFW_UT_ADD(lf, c3[PIPE_READ], "logfw-ut-3", 4444);
-        if(write(c3[PIPE_WRITE], "logfw-ut-tail-on-stop", 21) != 21)
-            dprintf(out, "logfw unittest: write failed\n");
-        sleep_usec(500 * USEC_PER_MS);
-        log_forwarder_stop(lf);
-        sleep_usec(200 * USEC_PER_MS);
-
-        bool ok_tail = logfw_ut_captured(&cap, "logfw-ut-tail-on-stop");
-        dprintf(out, "logfw unittest: partial flushed on stop: %s\n", ok_tail ? "OK" : "FAILED");
-        errors += !ok_tail;
-        close(c3[PIPE_WRITE]);
-    }
-    else {
-        log_forwarder_stop(lf);
-        errors++;
-    }
+    LOGFW_UT_ADD(lf, c3[PIPE_READ], "logfw-ut-3", 4444);
+    if(write(c3[PIPE_WRITE], "logfw-ut-tail-on-stop", 21) != 21)
+        dprintf(out, "logfw unittest: write failed\n");
+    logfw_ut_wait_consumed(c3[PIPE_READ], 2 * USEC_PER_SEC);
+    log_forwarder_stop(lf);
+    sleep_usec(200 * USEC_PER_MS);
+    logfw_ut_check(out, &errors, "partial line flushed on stop", logfw_ut_count(&cap, "logfw-ut-tail-on-stop") == 1);
 
     __atomic_store_n(&cap.stop, true, __ATOMIC_RELEASE);
     nd_thread_join(cap_thread);
 
     dup2(out, STDERR_FILENO);
     close(out);
+    // the read ends of c1..c3 were adopted and closed by the forwarder
     close(sink[PIPE_READ]);
     close(sink[PIPE_WRITE]);
     close(c1[PIPE_WRITE]);
     close(c2[PIPE_WRITE]);
+    close(c3[PIPE_WRITE]);
     buffer_free(cap.wb);
 
     fprintf(stderr, "logfw unittest: %s (%d errors)\n", errors ? "FAILED" : "OK", errors);

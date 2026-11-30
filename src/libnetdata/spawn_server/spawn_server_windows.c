@@ -419,6 +419,11 @@ SPAWN_INSTANCE* spawn_server_exec(SPAWN_SERVER *server, int stderr_fd __maybe_un
     // Add stderr_fd to the log forwarder
     instance->stderr_log_token = log_forwarder_add_fd(server->log_forwarder, instance->stderr_fd,
                                                       command, spawn_server_instance_pid(instance));
+    if(instance->stderr_log_token == LOG_FORWARDER_TOKEN_NONE) {
+        // nobody would drain it: close it, so the child's stderr writes fail instead of blocking on a full pipe
+        close(instance->stderr_fd);
+        instance->stderr_fd = -1;
+    }
 
     errno_clear();
     nd_log(NDLS_COLLECTORS, NDLP_INFO,
