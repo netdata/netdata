@@ -3,8 +3,8 @@
 """Print the packages of a Go module with Windows-specific code that the Linux tests never run.
 
 A package is selected when its Windows build has files the Linux build lacks (`_windows.go`, `//go:build windows`,
-`!unix` fallbacks and their tests), or when a non-test file of its Windows build compares `runtime.GOOS` with
-"windows" and so picks a Windows code path at run time. CI runs these packages' tests on Windows.
+`!unix` fallbacks and their tests), or when a non-test file of its Windows build reads `runtime.GOOS` and names
+"windows", which marks a Windows code path picked at run time. CI runs these packages' tests on Windows.
 
 Usage: go-windows-test-packages.py [module-dir]
 """
@@ -23,12 +23,11 @@ LINUX_ONLY = [
     'plugin/dem',
 ]
 
-# A run-time Windows branch: `runtime.GOOS == "windows"` or `!=`, in either operand order.
-GOOS_WINDOWS_COMPARISON = re.compile(r'runtime\.GOOS\s*[!=]=\s*"windows"|"windows"\s*[!=]=\s*runtime\.GOOS')
-# A `switch runtime.GOOS` with a `case "windows"` clause; a case list may span lines up to its colon. Both are
-# matched per file, which can only over-select.
-GOOS_SWITCH = re.compile(r'\bswitch\s+runtime\.GOOS\b')
-WINDOWS_CASE = re.compile(r'\bcase\b[^:]*"windows"')
+# A run-time Windows branch is recognized by text, not by parsing Go: the file reads `runtime.GOOS` and names
+# "windows" anywhere. Every way to write the check (`==`, `!=`, a `switch` case list across lines or comments, a
+# local copy of GOOS) matches; a file that names both for another reason only adds a package to the Windows tests.
+GOOS_READ = re.compile(r'\bruntime\.GOOS\b')
+WINDOWS_LITERAL = '"windows"'
 
 
 def list_packages(module_dir, goos, tolerate_errors):
@@ -68,7 +67,7 @@ def checks_goos_windows(package):
     """
     for name in package.get('GoFiles') or []:
         source = (Path(package['Dir']) / name).read_text(encoding='utf-8')
-        if GOOS_WINDOWS_COMPARISON.search(source) or (GOOS_SWITCH.search(source) and WINDOWS_CASE.search(source)):
+        if GOOS_READ.search(source) and WINDOWS_LITERAL in source:
             return True
     return False
 

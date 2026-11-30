@@ -15,6 +15,11 @@ MODULE = 'example.invalid/winsel'
 GOOS_IMPORT = 'import "runtime"\n\n'
 WINDOWS_EQUAL = f'{GOOS_IMPORT}var _ = runtime.GOOS == "windows"'
 
+
+def goos_switch(case_list):
+    return f'{GOOS_IMPORT}func f() {{\n\tswitch runtime.GOOS {{\n\tcase {case_list}:\n\t}}\n}}'
+
+
 # Package directory -> file name -> (build constraint, package clause, imports[, source after the imports]).
 SHARED = {
     'shared': {'shared.go': ('', 'shared', []), 'shared_test.go': ('', 'shared', [])},
@@ -23,11 +28,11 @@ SHARED = {
     # CMake builds these only on Linux (LINUX_ONLY): their `!linux` fallbacks never ship on Windows.
     'cmd/demplugin': {'main_linux.go': ('', 'main', []), 'main_other.go': ('!linux', 'main', [])},
     'plugin/dem/runner': {'root_linux.go': ('', 'runner', []), 'root_other.go': ('!linux', 'runner', [])},
-    # Not run-time Windows branches: a test-only check, other OS names, a check outside the Windows build, and a
-    # Linux-only directory.
+    # Not run-time Windows branches: a test-only check, other OS names, "windows" without runtime.GOOS, a check
+    # outside the Windows build, and a Linux-only directory.
     'goostest': {'common.go': ('', 'goostest', []), 'common_test.go': ('', 'goostest', [], WINDOWS_EQUAL)},
-    'goosother': {'common.go': ('', 'goosother', [], f'{GOOS_IMPORT}var _ = runtime.GOOS == "linux"\n'
-                                                     'func f() {\n\tswitch runtime.GOOS {\n\tcase "aix":\n\t}\n}')},
+    'goosother': {'common.go': ('', 'goosother', [], goos_switch('"aix"') + '\nvar _ = runtime.GOOS == "linux"')},
+    'windowsname': {'common.go': ('', 'windowsname', [], 'var _ = "windows"')},
     'gooslinux': {'common.go': ('', 'gooslinux', []), 'common_linux.go': ('', 'gooslinux', [], WINDOWS_EQUAL)},
     'plugin/dem/check': {'check.go': ('', 'check', [], WINDOWS_EQUAL)},
 }
@@ -46,11 +51,12 @@ RUNTIME_WINDOWS = {
     'goosequal': {'common.go': ('', 'goosequal', [], WINDOWS_EQUAL)},
     'goosnotequal': {'common.go': ('', 'goosnotequal', [], f'{GOOS_IMPORT}var _ = runtime.GOOS != "windows"')},
     'goosreversed': {'common.go': ('', 'goosreversed', [], f'{GOOS_IMPORT}var _ = "windows"==runtime.GOOS')},
-    'goosswitch': {'common.go': ('', 'goosswitch', [], f'{GOOS_IMPORT}func f() {{\n\tswitch runtime.GOOS {{\n'
-                                                       '\tcase "darwin", "windows":\n\t}\n}')},
-    # A case list that gofmt keeps on several lines.
-    'goosswitchlines': {'common.go': ('', 'goosswitchlines', [], f'{GOOS_IMPORT}func f() {{\n\tswitch runtime.GOOS {{\n'
-                                                                 '\tcase "darwin",\n\t\t"windows":\n\t}\n}')},
+    'goosswitch': {'common.go': ('', 'goosswitch', [], goos_switch('"darwin", "windows"'))},
+    'goosswitchlines': {'common.go': ('', 'goosswitchlines', [], goos_switch('"darwin",\n\t\t"windows"'))},
+    'goosswitchcomment': {'common.go': ('', 'goosswitchcomment', [],
+                                        goos_switch('"darwin", // Desktop OS: Apple\n\t\t"windows"'))},
+    'goosvariable': {'common.go': ('', 'goosvariable', [],
+                                   f'{GOOS_IMPORT}var goos = runtime.GOOS\n\nvar _ = goos == "windows"')},
 }
 
 
