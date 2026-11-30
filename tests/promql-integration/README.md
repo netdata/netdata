@@ -90,6 +90,8 @@ The sealed Release store contained 172 distinct fine pages and 84 minute pages f
 
 The same Release Agent served ordinary PromQL against two private copies of each generated history. One copy held all tiers. The other held the same catalogue and higher-tier files, with an empty fine tier. Every request reported positive storage work only on its intended tier. This exercises the existing retention fallback. Selecting a minute tier while fine data exists would require a planner policy.
 
+These timings cover a bare `rate` or `avg_over_time` over a selector. Of the 136 frozen dashboard targets, 32 contain `rate` and one contains `avg_over_time`. All 33 wrap the function in a larger expression. A planner limited to these two direct query shapes would select minute data for zero of the 136 complete targets while fine history is available. [Frozen dashboard workload](grafana/workload-catalogue.json)
+
 The evaluation times and steps were on minute boundaries. The submitted windows were 301 and 1,801 seconds. At one-second resolution they contain 301 and 1,801 gauge samples. At minute resolution they contain six and 31 timestamped means. The provider divides each stored gauge sum by its stored count. PromQL then gives each resulting minute sample equal weight, including the earliest one. A retention count on a legacy gauge page cannot establish the exact number of surviving fine samples. Counters use the minute records to reconstruct levels before the ordinary `rate` kernel evaluates the endpoints. [Provider and retention semantics](../../src/web/api/promql/README.md#retained-data-behavior)
 
 | Query over 20 generated series | Different values / compared | Median relative difference | 95th percentile | Maximum |
