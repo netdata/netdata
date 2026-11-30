@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"syscall"
 	"testing"
 
@@ -49,6 +50,48 @@ func TestSafeMessageRedactsRawErrors(t *testing.T) {
 		"WMI collection timed out",
 		SafeMessage(fmt.Errorf("untrusted detail: %w", context.DeadlineExceeded)),
 	)
+}
+
+// TestNetworkFailure checks that connection failures are named the same way
+// on every platform, whether Go or the Windows error code reports them.
+func TestNetworkFailure(t *testing.T) {
+	// connectFailure is the error net.Dial returns when connect fails.
+	connectFailure := func(errno syscall.Errno) error {
+		return &net.OpError{
+			Op:  "dial",
+			Net: "tcp",
+			Err: os.NewSyscallError("connectex", errno),
+		}
+	}
+	deadline := &net.OpError{
+		Op:  "dial",
+		Net: "tcp",
+		Err: os.ErrDeadlineExceeded,
+	}
+	unresolved := &net.DNSError{
+		Err:  "no such host",
+		Name: "host.example.com",
+	}
+	tests := map[string]struct {
+		err  error
+		want string
+	}{
+		"deadline":                    {err: deadline, want: "network request timed out"},
+		"Windows connect timeout":     {err: connectFailure(10060), want: "network request timed out"},
+		"unresolved name":             {err: unresolved, want: "could not resolve the WMI host"},
+		"refused":                     {err: connectFailure(syscall.ECONNREFUSED), want: "connection refused"},
+		"Windows refused":             {err: connectFailure(10061), want: "connection refused"},
+		"host unreachable":            {err: connectFailure(syscall.EHOSTUNREACH), want: "host or network unreachable"},
+		"network unreachable":         {err: connectFailure(syscall.ENETUNREACH), want: "host or network unreachable"},
+		"Windows host unreachable":    {err: connectFailure(10065), want: "host or network unreachable"},
+		"Windows network unreachable": {err: connectFailure(10051), want: "host or network unreachable"},
+		"other":                       {err: errors.New("synthetic failure")},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, networkFailure(fmt.Errorf("untrusted detail: %w", tc.err)))
+		})
+	}
 }
 
 // TestMissingClass checks that only WBEM_E_INVALID_CLASS marks a missing
