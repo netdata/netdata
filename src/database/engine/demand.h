@@ -30,6 +30,7 @@ typedef enum { RRDENG_DEMAND_READY, RRDENG_DEMAND_GAP, RRDENG_DEMAND_END, RRDENG
 typedef struct {
     PGD *data;
     time_t first, last;
+    // On GAP, first..last has no endpoints and cadence belongs to the following page.
     uint32_t cadence, entries;
 } RRDENG_DEMAND_PAGE;
 

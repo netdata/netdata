@@ -516,8 +516,14 @@ static RRDENG_DEMAND_STATUS acquire_page(RRDENG_READER *reader, time_t minimum,
         goto failed;
     }
     if(!candidate.first) return RRDENG_DEMAND_END;
+    // Legacy singletons do not encode an interval. Match the ordinary cache reader fallback.
+    if(!candidate.cadence && candidate.first == candidate.last) {
+        candidate.cadence = mrg_metric_get_update_every_s(main_mrg, reader->pdc->metric);
+        if(!candidate.cadence) candidate.cadence = nd_profile.update_every;
+    }
     if(candidate.first > minimum) {
         out->first = minimum; out->last = candidate.first - 1;
+        out->cadence = candidate.cadence;
         candidate_release(reader, &candidate);
         return RRDENG_DEMAND_GAP;
     }
@@ -527,11 +533,6 @@ static RRDENG_DEMAND_STATUS acquire_page(RRDENG_READER *reader, time_t minimum,
         goto failed;
     }
     struct page_details *pd = reader->pdc->demand_page;
-    // Legacy singletons do not encode an interval. Match the ordinary cache reader fallback.
-    if(!candidate.cadence && candidate.first == candidate.last) {
-        candidate.cadence = mrg_metric_get_update_every_s(main_mrg, reader->pdc->metric);
-        if(!candidate.cadence) candidate.cadence = nd_profile.update_every;
-    }
     pd->metric_id = mrg_metric_id(main_mrg, reader->pdc->metric);
     pd->first_time_s = candidate.first; pd->last_time_s = candidate.last;
     pd->update_every_s = candidate.cadence;

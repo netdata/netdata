@@ -438,7 +438,9 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle,
         if(status == RRDENG_DEMAND_END) { cursor_advance(cursor, span.last, 1); continue; }
         if(status == RRDENG_DEMAND_GAP) {
             time_t marker = MAX(page.first, cursor->wanted);
-            if(marker <= MIN(page.last, cursor->last)) cursor->samples[count++] = sample(marker, PROMQL_STALE_BITS);
+            // Adjacent coarse pages have no endpoint between their consecutive samples.
+            if(page.last - page.first + 1 >= (time_t)page.cadence && marker <= MIN(page.last, cursor->last))
+                cursor->samples[count++] = sample(marker, PROMQL_STALE_BITS);
             cursor_advance(cursor, page.last, 1);
             continue;
         }
