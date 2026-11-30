@@ -39,8 +39,6 @@ using signing credentials, publishing and contacting SRE each require scope for 
   Repoconfig is for repository configuration packages. A new repository needs a plan for client configuration and
   backend support. This fan-out applies only to genuinely channel-independent components, not paired DEM releases.
   `.github/workflows/packaging.yml` owns the Agent's destinations.
-- For Agent DEBs, verify the shared-package owner, signed APT index and public package bytes before native submission.
-  Host receipt storage and recovery are documented in `packaging/maintainers/deb-publication.md`.
 - Inspect the shared uploader's file selection and staging. A reused temporary tree can send a previous target's
   package to the next destination. Exercise the real uploader with the network transport intercepted. Assert the
   package identity per host/channel/distro/architecture and propagation of a failed submission. See
