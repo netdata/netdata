@@ -3,6 +3,7 @@
 package cachestat
 
 import (
+	"context"
 	"errors"
 	"math"
 	"strings"
@@ -11,7 +12,17 @@ import (
 	"github.com/stretchr/testify/require"
 
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/cachestat"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidshm"
 )
+
+func (p *pidTracker) collectRows(ctx context.Context, samples []native.PIDSnapshot, stamp uint64, discard func(uint32) error) ([]pidshm.CachestatRow, error) {
+	var rows []pidshm.CachestatRow
+	err := p.collect(ctx, samples, stamp, discard, func(snapshot []pidshm.CachestatRow) error {
+		rows = snapshot
+		return nil
+	})
+	return rows, err
+}
 
 func TestPIDRowsUseFreshDeltasAcrossStableMapEntries(t *testing.T) {
 	p := newPIDTracker()
@@ -21,7 +32,7 @@ func TestPIDRowsUseFreshDeltasAcrossStableMapEntries(t *testing.T) {
 		{TID: 8, TGID: 8, Created: 1, Comm: "leader", Counters: native.Snapshot{MarkPageAccessed: 100}},
 		{TID: 9, TGID: 8, Created: 2, Comm: "worker", Counters: native.Snapshot{MarkPageAccessed: 200}},
 	}
-	rows, err := p.update(t.Context(), samples, 1000, neverDelete)
+	rows, err := p.collectRows(t.Context(), samples, 1000, neverDelete)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Zero(t, rows[0].Hit)
@@ -30,7 +41,7 @@ func TestPIDRowsUseFreshDeltasAcrossStableMapEntries(t *testing.T) {
 	samples[1].Counters.MarkPageAccessed += 10
 	samples[1].Counters.AddToPageCacheLru += 3
 	samples[1].Counters.MarkBufferDirty++
-	rows, err = p.update(t.Context(), samples, 2000, neverDelete)
+	rows, err = p.collectRows(t.Context(), samples, 2000, neverDelete)
 	require.NoError(t, err)
 	require.EqualValues(t, 8, rows[0].PID)
 	require.Equal(t, "leader", rows[0].Comm)
@@ -43,7 +54,7 @@ func TestPIDRowsUseFreshDeltasAcrossStableMapEntries(t *testing.T) {
 
 	// A member exits. Its recorded activity remains in the group's totals.
 	samples[0].Counters.MarkPageAccessed += 2
-	rows, err = p.update(t.Context(), samples[:1], 3000, neverDelete)
+	rows, err = p.collectRows(t.Context(), samples[:1], 3000, neverDelete)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, rows[0].Hit)
 	require.EqualValues(t, 15, rows[0].Previous.MarkPageAccessed)
@@ -59,10 +70,10 @@ func TestPIDRowsHandleKernelCounterWrap(t *testing.T) {
 	// Two CPU slots each contain events. The first wraps while the second
 	// stays at 100. The aggregate decreases even though five events occurred.
 	samples[0].Counters.MarkPageAccessed = math.MaxUint32 - 2 + 100
-	_, err := p.update(t.Context(), samples, 1000, neverDelete)
+	_, err := p.collectRows(t.Context(), samples, 1000, neverDelete)
 	require.NoError(t, err)
 	samples[0].Counters.MarkPageAccessed = 2 + 100
-	rows, err := p.update(t.Context(), samples, 2000, neverDelete)
+	rows, err := p.collectRows(t.Context(), samples, 2000, neverDelete)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.EqualValues(t, 5, rows[0].Hit)
@@ -84,21 +95,21 @@ func TestPIDRowsDropReusedTIDAndRetryFailedRemoval(t *testing.T) {
 		}
 		return nil
 	}
-	_, err := p.update(t.Context(), samples, 1000, remove)
+	_, err := p.collectRows(t.Context(), samples, 1000, remove)
 	require.NoError(t, err)
 	start++ // PID reused before the collector observed an empty task directory.
 	samples[0].Counters.MarkPageAccessed += 700
-	rows, err := p.update(t.Context(), samples, 2000, remove)
+	rows, err := p.collectRows(t.Context(), samples, 2000, remove)
 	require.ErrorContains(t, err, "delete failed")
 	require.Empty(t, rows)
-	rows, err = p.update(t.Context(), samples, 3000, remove)
+	rows, err = p.collectRows(t.Context(), samples, 3000, remove)
 	require.NoError(t, err)
 	require.Empty(t, rows)
 	require.Equal(t, 2, deletes)
 
 	samples[0].Created++
 	samples[0].Counters.MarkPageAccessed = 4
-	rows, err = p.update(t.Context(), samples, 4000, remove)
+	rows, err = p.collectRows(t.Context(), samples, 4000, remove)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Zero(t, rows[0].Hit)
@@ -118,7 +129,7 @@ func TestPIDRowsExcludeUnverifiableTasks(t *testing.T) {
 		}
 	}
 	var removed []uint32
-	rows, err := p.update(t.Context(), []native.PIDSnapshot{
+	rows, err := p.collectRows(t.Context(), []native.PIDSnapshot{
 		{TID: 3, TGID: 3}, {TID: 5, TGID: 5}, {TID: 8, TGID: 8}, {TID: 7, TGID: 7},
 	}, 1000, func(tid uint32) error { removed = append(removed, tid); return nil })
 	require.ErrorContains(t, err, "procfs access denied")
@@ -137,4 +148,72 @@ func TestProcStatIdentity(t *testing.T) {
 	require.False(t, stat.gone)
 	require.True(t, parseTaskStat([]byte(strings.Replace(line, ") S ", ") Z ", 1))).gone)
 	require.Error(t, parseTaskStat([]byte("31 (truncated) R 1")).err)
+}
+
+func TestPIDRowsRetryUnpublishedActivityForLiveProcess(t *testing.T) {
+	p := newPIDTracker()
+	start := uint64(17)
+	p.task = func(uint32, uint32) taskStat { return taskStat{present: true, start: start} }
+	discard := func(uint32) error { return nil }
+	samples := []native.PIDSnapshot{{TID: 8, TGID: 8, Created: 1}, {TID: 9, TGID: 8, Created: 2}}
+	busy := errors.New("publication timed out")
+	fail := func([]pidshm.CachestatRow) error { return busy }
+	var published pidshm.CachestatRow
+	accept := func(rows []pidshm.CachestatRow) error {
+		require.Len(t, rows, 1)
+		published = rows[0]
+		return nil
+	}
+	require.NoError(t, p.collect(t.Context(), samples, 10, discard, accept))
+	samples[1].Counters.MarkPageAccessed += 5
+	require.ErrorIs(t, p.collect(t.Context(), samples, 20, discard, fail), busy)
+	// The worker exits between scans. Its pending activity belongs to the
+	// same live process even though its thread baseline is no longer present.
+	samples = samples[:1]
+	samples[0].Counters.MarkPageAccessed += 2
+	require.ErrorIs(t, p.collect(t.Context(), samples, 30, discard, fail), busy)
+	require.NoError(t, p.collect(t.Context(), samples, 40, discard, accept))
+	require.EqualValues(t, 7, published.Hit)
+	require.EqualValues(t, 0, published.Previous.MarkPageAccessed)
+	require.EqualValues(t, 7, published.Current.MarkPageAccessed)
+	require.NoError(t, p.collect(t.Context(), samples, 50, discard, accept))
+	require.Zero(t, published.Hit)
+
+	samples[0].Counters.MarkPageAccessed += 3
+	require.ErrorIs(t, p.collect(t.Context(), samples, 60, discard, fail), busy)
+	start++
+	samples[0].Created++
+	require.NoError(t, p.collect(t.Context(), samples, 70, discard, accept))
+	require.Zero(t, published.Hit)
+	require.Zero(t, published.Current.MarkPageAccessed)
+}
+
+func TestPIDRowsResumeAfterTemporaryProcfsError(t *testing.T) {
+	p := newPIDTracker()
+	denied := errors.New("procfs access denied")
+	var inaccessible bool
+	p.task = func(uint32, uint32) taskStat {
+		if inaccessible {
+			return taskStat{err: denied}
+		}
+		return taskStat{start: 71, present: true}
+	}
+	samples := []native.PIDSnapshot{{TID: 8, TGID: 8, Created: 1}}
+	discard := func(uint32) error { t.Fatal("deleted an unverified task"); return nil }
+	var rows []pidshm.CachestatRow
+	accept := func(snapshot []pidshm.CachestatRow) error { rows = snapshot; return nil }
+	require.NoError(t, p.collect(t.Context(), samples, 10, discard, accept))
+	samples[0].Counters.MarkPageAccessed += 5
+	require.NoError(t, p.collect(t.Context(), samples, 20, discard, accept))
+	inaccessible = true
+	samples[0].Counters.MarkPageAccessed += 6
+	require.ErrorIs(t, p.collect(t.Context(), samples, 30, discard, accept), denied)
+	require.Empty(t, rows)
+	inaccessible = false
+	samples[0].Counters.MarkPageAccessed += 2
+	require.NoError(t, p.collect(t.Context(), samples, 40, discard, accept))
+	require.Len(t, rows, 1)
+	require.EqualValues(t, 8, rows[0].Hit)
+	require.EqualValues(t, 5, rows[0].Previous.MarkPageAccessed)
+	require.EqualValues(t, 13, rows[0].Current.MarkPageAccessed)
 }

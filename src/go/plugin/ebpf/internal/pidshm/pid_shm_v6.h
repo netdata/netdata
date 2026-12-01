@@ -239,10 +239,8 @@ static inline bool ebpfgo_shm_sem_wait(sem_t *sem)
         }
 
         struct timespec slp = { .tv_sec = 0, .tv_nsec = 1000000L };  /* 1 ms */
-        int r;
-        while ((r = clock_nanosleep(CLOCK_MONOTONIC, 0, &slp, &slp)) == EINTR)
-            ;  /* interrupted: slp holds remaining; retry before next probe */
-        if (r != 0) {
+        int r = clock_nanosleep(CLOCK_MONOTONIC, 0, &slp, NULL);
+        if (r != 0 && r != EINTR) {
             errno = r;
             return false;
         }

@@ -65,9 +65,15 @@ Disabling PID collection withdraws the snapshot. The host charts continue with
 the job enabled. Newly observed and replaced tasks start with a fresh counter
 baseline. Both v6 readers use a numeric PID to look up a row. If the PID is
 reused after the producer checks the task in procfs and before the reader
-looks it up, the old row can be attributed to the replacement process. The
+looks it up, the old row can be attributed to the replacement process. Activity
+from a worker that exits between scans cannot be reliably attributed. The
 current cgroups reader can also count a published delta again if the process
 leaves its cgroup and returns before the next publication.
+
+If the writer is killed before cleanup, readers stop using its last snapshot
+when it expires. A restarted writer can replace a complete generation owned
+by a confirmed dead process. An interrupted initialization can leave ambiguous
+objects that require a clean IPC namespace.
 
 ### Verify the installation
 

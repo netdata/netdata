@@ -96,9 +96,8 @@ static void invalidate(struct ebpfgo_shm_header *header)
 {
     // Even a reader that opens the old inode and the next semaphore sees a dead snapshot.
     // Atomic access is required because a dead semaphore holder cannot release the lock.
+    // A reader that already saw the old commit stamp can finish copying its rows.
     __atomic_store_n(&header->last_publish_ut, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&header->flags, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&header->live_count, 0, __ATOMIC_RELEASE);
 }
 
 static void release_generation(struct pid_shm *ctx)

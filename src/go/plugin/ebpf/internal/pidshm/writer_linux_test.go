@@ -168,11 +168,17 @@ func TestV6CachestatSnapshotAndCleanReopen(t *testing.T) {
 		t.Fatal("rejecting unsorted rows modified the live header")
 	}
 
+	// A reader that already saw the old commit stamp can finish copying this
+	// same snapshot while the writer withdraws it, including its nonzero count.
+	publish(t, writer, CachestatRow{PID: 400, CT: 4})
+	committed := readPrefix(t, first, headerSize+rowSize64)
 	writer.Close()
 	checkNameGone(t, names.shmPath())
 	checkNameGone(t, names.semPath())
-	if read64(readPrefix(t, first, headerSize)[8:]) != 0 {
-		t.Fatal("old reader still sees a live snapshot after close")
+	retired := readPrefix(t, first, len(committed))
+	binary.NativeEndian.PutUint64(committed[8:], 0)
+	if !bytes.Equal(committed, retired) {
+		t.Fatal("withdrawal must invalidate the stamp and preserve the committed row and its header")
 	}
 	reopened := openFixture(t, names, 8)
 	publish(t, reopened, CachestatRow{PID: 11, CT: 2})

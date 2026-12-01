@@ -20,7 +20,8 @@ type threadBaseline struct {
 
 type processSample struct {
 	row   pidshm.CachestatRow
-	delta native.Snapshot
+	delta native.Snapshot // verified activity since the last successful publication
+	start uint64          // last verified leader start time
 	// A process may have many TIDs. Read the leader identity just once per scan.
 	leader taskStat
 }
@@ -54,17 +55,29 @@ func (c *Collector) collectPIDs(ctx context.Context) error {
 		c.contribution.Invalidate()
 		return err
 	}
-	rows, scanErr := c.pids.update(ctx, samples, stamp, c.reader.DeleteTID)
+	return c.pids.collect(ctx, samples, stamp, c.reader.DeleteTID, c.contribution.Publish)
+}
+
+func (p *pidTracker) collect(ctx context.Context, samples []native.PIDSnapshot, stamp uint64, discard func(uint32) error, publish func([]pidshm.CachestatRow) error) error {
+	rows, scanErr := p.scan(ctx, samples, stamp, discard)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := c.contribution.Publish(rows); err != nil {
+	if err := publish(rows); err != nil {
 		return fmt.Errorf("publish PID snapshot: %w", err)
+	}
+	// Commit only the rows consumers can see. Keep withheld groups and
+	// failed publications pending while their process identity still matches.
+	for _, row := range rows {
+		g := p.groups[row.PID]
+		g.row.Previous = row.Current
+		g.delta = native.Snapshot{}
+		p.groups[row.PID] = g
 	}
 	return scanErr
 }
 
-func (p *pidTracker) update(ctx context.Context, samples []native.PIDSnapshot, stamp uint64, discard func(uint32) error) ([]pidshm.CachestatRow, error) {
+func (p *pidTracker) scan(ctx context.Context, samples []native.PIDSnapshot, stamp uint64, discard func(uint32) error) ([]pidshm.CachestatRow, error) {
 	clear(p.nextThreads)
 	clear(p.nextGroups)
 	p.rows = p.rows[:0]
@@ -76,8 +89,15 @@ func (p *pidTracker) update(ctx context.Context, samples []native.PIDSnapshot, s
 		g, seen := p.nextGroups[s.TGID]
 		if !seen {
 			g.leader = p.task(s.TGID, s.TGID)
-			if prev, ok := p.groups[s.TGID]; ok && prev.leader.start == g.leader.start {
-				g.row.Previous = prev.row.Current
+			g.start = g.leader.start
+			if prev, ok := p.groups[s.TGID]; ok {
+				if g.leader.err != nil {
+					g.start = prev.start // hold the identity until it can be checked
+				}
+				if prev.start == g.start {
+					g.row.Previous = prev.row.Previous
+					g.delta = prev.delta
+				}
 			}
 			p.nextGroups[s.TGID] = g
 		}
@@ -85,13 +105,16 @@ func (p *pidTracker) update(ctx context.Context, samples []native.PIDSnapshot, s
 		if s.TID != s.TGID {
 			task = p.task(s.TGID, s.TID)
 		}
+		prev, hadPrevious := p.threads[s.TID]
 		if err := cmp.Or(task.err, g.leader.err); !task.gone && err != nil {
+			if hadPrevious {
+				p.nextThreads[s.TID] = prev
+			}
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
-		prev, hadPrevious := p.threads[s.TID]
 		replaced := hadPrevious && (prev.tgid != s.TGID || prev.start != task.start)
 		if task.gone || (replaced && prev.entry == s.Created) {
 			// A base map slot retains its original TGID and creation timestamp.
