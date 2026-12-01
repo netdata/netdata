@@ -25,6 +25,8 @@ The fd job counts successful and failed calls. Opens are measured at the kernel'
 common open helper. An `openat2` request rejected before reaching that helper,
 such as one with an undersized `open_how`, contributes to neither open counter.
 Closes include native and, when available, 32-bit compatibility syscalls.
+The kernel can miss returns when many calls are in flight at once, for example
+when many opens block on FIFOs. Both call and error rates can then be too low.
 Set `report_errors: true` in the fd job to chart failed opens and closes
 separately. The option defaults to false. Both settings use the same probes.
 
