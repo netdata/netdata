@@ -4780,7 +4780,7 @@
           "pageLifetimes": {
             "scope": "Page lifetime on the registered eight-second disjoint storage arm. The instrumented restores use the same generated interleaved store, two schedules, order, warmup and value oracle as the original spaced comparison. This result measures accepted cache deliveries and index removal through the pre-shutdown cutoff.",
             "definition": "Each successful lookahead insert starts a generation at publication. The first consumer to accept that cached payload is the inserting group, another demand reader or a native DBengine reader. The observer counts insertion collisions separately. A delivery can precede eviction. Unused pages still resident at the cutoff can be used later. Origin denotes the query that inserted the page.",
-            "scopeOfInference": "The counters identify the fate of inserted pages. Determining which other pages an insertion displaced or why request time changed requires separate evidence. The reserved cheap-query workload uses a different, repeated selection.",
+            "scopeOfInference": "The originating query consumed every scheduled prefetch. Any datafile rereads during the measured windows are included in the totals. Grouping reduced calls per query on the spaced and completion-driven workloads. This closes the displacement investigation for these selections. The cause of the throughput difference remains unattributed. The reserved fixed-arrival test measures small-query p95 on its own workload.",
             "observerSha256": "bd5eb46d0762fd9cfef4c2954e0744c1543c7168ddfdf671259313649c36885c",
             "baseStorageObserverSha256": "443b5b9ea5bde1d1716fb9d86e0b70b578e72edb2e5a9c1886d8106eef0b896c",
             "observerHooksSha256": {
