@@ -94,9 +94,10 @@ The first successful PID sample creates the shared v6 segment. It holds up to
 32,768 distinct processes across all three jobs. If a combined snapshot exceeds
 that limit, the publisher reports the error and keeps the previous snapshot.
 After a failed publication, the next successful fd sample can include calls
-from more than one interval. Apps keep those calls in their totals. Cgroups
-and services divide the recovered delta by the configured interval, so their
-reported rate can briefly spike.
+from more than one interval. A reader must see that sample before the next fd
+publication replaces it. Apps add the recovered calls to their totals. Cgroups
+and services divide the delta by the configured interval, so their reported
+rate can briefly spike.
 
 Run the developer plugin as the only PID publisher in the test VM. The shipped
 Go eBPF plugin uses the same shared-memory and semaphore names. Disable its PID

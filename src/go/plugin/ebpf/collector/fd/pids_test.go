@@ -138,6 +138,8 @@ type testPIDOutput struct {
 	closed atomic.Int32
 }
 
+func (o *testPIDOutput) BeginScan() func() { return func() {} }
+
 func (o *testPIDOutput) Publish(rows []pidshm.FDRow) error {
 	o.rows <- slices.Clone(rows)
 	return nil

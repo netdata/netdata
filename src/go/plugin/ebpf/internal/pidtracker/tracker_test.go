@@ -3,6 +3,7 @@
 package pidtracker
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -71,6 +72,7 @@ func TestTrackerInvalidatesOnClockFailure(t *testing.T) {
 			}
 			tracker.Consume([]pidring.Event{{TGID: 17, Time: 11}, {TGID: 23, Time: 11}})
 			require.ErrorIs(t, tracker.Collect(t.Context()), clockErr)
+			assert.False(t, output.scanning)
 			assert.Equal(t, 1, output.invalidations)
 			assert.Empty(t, output.rows)
 			assert.False(t, tracker.processes[23].known)
@@ -87,6 +89,34 @@ func TestTrackerInvalidatesOnClockFailure(t *testing.T) {
 	}
 }
 
+func TestTrackerFinishesScanAfterCancellationAndPublishFailure(t *testing.T) {
+	output := &testOutput{}
+	tracker := newTestTracker(output)
+	tracker.Consume([]pidring.Event{{TGID: 17, Time: 9}})
+	tracker.sources.PublicationTime = func() (uint64, error) { return 100, nil }
+	tracker.sources.EventTime = func() (uint64, error) { return 10, nil }
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	task := tracker.sources.Task
+	tracker.sources.Task = func(pid uint32) taskidentity.Stat {
+		require.True(t, output.scanning)
+		cancel()
+		return task(pid)
+	}
+	require.ErrorIs(t, tracker.Collect(ctx), context.Canceled)
+	require.False(t, output.scanning)
+	require.Empty(t, output.rows)
+
+	tracker.sources.Task = task
+	output.publishErr = errors.New("publication busy")
+	require.ErrorIs(t, tracker.Collect(t.Context()), output.publishErr)
+	require.False(t, output.scanning)
+	output.publishErr = nil
+	require.NoError(t, tracker.Collect(t.Context()))
+	require.False(t, output.scanning)
+	require.Len(t, output.rows, 1)
+}
+
 func newTestTracker(output *testOutput) *Tracker[uint64, Row[uint64]] {
 	return New(output, Sources{
 		Task: func(pid uint32) taskidentity.Stat { return taskidentity.Stat{Start: uint64(pid), Present: true} },
@@ -99,9 +129,19 @@ func newTestTracker(output *testOutput) *Tracker[uint64, Row[uint64]] {
 type testOutput struct {
 	rows          []Row[uint64]
 	invalidations int
+	scanning      bool
+	publishErr    error
+}
+
+func (o *testOutput) BeginScan() func() {
+	o.scanning = true
+	return func() { o.scanning = false }
 }
 
 func (o *testOutput) Publish(rows []Row[uint64]) error {
+	if o.publishErr != nil {
+		return o.publishErr
+	}
 	o.rows = slices.Clone(rows)
 	return nil
 }

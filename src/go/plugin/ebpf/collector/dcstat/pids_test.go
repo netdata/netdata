@@ -194,6 +194,7 @@ type testPIDOutput struct {
 	invalidated atomic.Int32
 }
 
+func (o *testPIDOutput) BeginScan() func()                     { return func() {} }
 func (o *testPIDOutput) Publish(rows []pidshm.DCStatRow) error { return o.publish(rows) }
 func (o *testPIDOutput) Invalidate()                           { o.invalidated.Add(1) }
 func (o *testPIDOutput) Close() {

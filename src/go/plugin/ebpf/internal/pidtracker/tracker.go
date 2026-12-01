@@ -17,6 +17,7 @@ import (
 )
 
 type Output[R any] interface {
+	BeginScan() func()
 	Publish([]R) error
 	Invalidate()
 	Close()
@@ -129,6 +130,8 @@ func (p *Tracker[C, R]) Collect(ctx context.Context) error {
 	if p.closed.Load() {
 		return nil
 	}
+	finishScan := p.output.BeginScan()
+	defer finishScan()
 	p.snapshot()
 	var scanErr error
 	var baselines []*pidObservation[C]

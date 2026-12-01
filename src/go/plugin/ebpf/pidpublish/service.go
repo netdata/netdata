@@ -44,6 +44,11 @@ func (s *Service) Run(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stopped = true
+	for _, g := range s.active {
+		if g != nil {
+			g.scan = scanObservations{}
+		}
+	}
 	clear(s.active[:])
 	s.samples = samples{}
 	s.closeWriter()
@@ -161,16 +166,19 @@ func (c *sampleCursor) next() (pid uint32, start uint64, row pidshm.Row) {
 
 // publish commits the candidate samples and only then retains their rows.
 // Each input must be ordered by ascending PID.
-func (s *Service) publish(data samples) error {
+func (s *Service) publish(data samples, observed map[uint32]uint64) error {
 	defer func() {
 		clear(s.rows)
 		s.rows = s.rows[:0]
 	}()
 	for cursor := data.cursor(); !cursor.empty(); {
+		pid, start, row := cursor.next()
+		if observed != nil && observed[pid] > start {
+			continue
+		}
 		if len(s.rows) == pidshm.MaxRows {
 			return fmt.Errorf("combined v6 PID SHM snapshot exceeds %d rows", pidshm.MaxRows)
 		}
-		_, _, row := cursor.next()
 		s.rows = append(s.rows, row)
 	}
 
@@ -269,11 +277,11 @@ func (s *Service) withdraw(m module) {
 		s.closeWriter()
 		return
 	}
-	if err := s.publish(remaining); err != nil {
+	if err := s.publish(remaining, nil); err != nil {
 		// A failed withdrawal must retire the old flag. Restore the peers on
 		// a fresh generation if possible, otherwise the next publish retries.
 		s.closeWriter()
-		_ = s.publish(remaining)
+		_ = s.publish(remaining, nil)
 	}
 }
 
@@ -281,6 +289,49 @@ type generation struct {
 	service     *Service
 	module      module
 	updateEvery uint32
+	scan        scanObservations
+}
+
+// Keep peer start identities only while this contributor may still submit
+// rows verified before those peers observed the replacement.
+type scanObservations struct {
+	active   bool
+	overflow bool
+	starts   map[uint32]uint64
+}
+
+func (s *scanObservations) record(pid uint32, start uint64) {
+	previous, known := s.starts[pid]
+	if s.overflow || start <= previous {
+		return
+	}
+	if !known && len(s.starts) == pidshm.MaxRows {
+		// The outstanding scan can retry without losing its retained deltas.
+		s.overflow = true
+		s.starts = nil
+		return
+	}
+	if s.starts == nil {
+		s.starts = make(map[uint32]uint64)
+	}
+	s.starts[pid] = start
+}
+
+func (s *Service) recordPeerObservations(source *generation, candidate samples) {
+	var peers [moduleCount - 1]*scanObservations
+	n := 0
+	for _, g := range s.active {
+		if g != nil && g != source && g.scan.active && !g.scan.overflow {
+			peers[n] = &g.scan
+			n++
+		}
+	}
+	for cursor := candidate.cursor(); n > 0 && !cursor.empty(); {
+		pid, start, _ := cursor.next()
+		for _, scan := range peers[:n] {
+			scan.record(pid, start)
+		}
+	}
 }
 
 func (s *Service) start(g *generation, updateEvery int) error {
@@ -292,12 +343,33 @@ func (s *Service) start(g *generation, updateEvery int) error {
 	if updateEvery <= 0 || uint64(updateEvery) > math.MaxUint32 {
 		return fmt.Errorf("invalid v6 PID SHM collection interval %d", updateEvery)
 	}
-	if s.active[g.module] != nil {
+	if previous := s.active[g.module]; previous != nil {
+		previous.scan = scanObservations{}
 		s.withdraw(g.module)
 	}
 	g.updateEvery = uint32(updateEvery)
 	s.active[g.module] = g
 	return nil
+}
+
+// BeginScan tracks one scan from before its first task identity read through
+// its Publish call. The contributor scans serially and defers the returned
+// function to release tracking if the scan exits early.
+func (g *generation) BeginScan() func() {
+	s := g.service
+	s.mu.Lock()
+	if s.active[g.module] == g {
+		g.scan.active = true
+	}
+	s.mu.Unlock()
+	return g.endScan
+}
+
+func (g *generation) endScan() {
+	s := g.service
+	s.mu.Lock()
+	g.scan = scanObservations{}
+	s.mu.Unlock()
 }
 
 func (g *generation) publish(candidate samples) error {
@@ -307,7 +379,15 @@ func (g *generation) publish(candidate samples) error {
 	if s.active[g.module] != g {
 		return context.Canceled
 	}
-	err := s.publish(s.samples.withCandidate(candidate, s.now()))
+	scan := g.scan
+	g.scan = scanObservations{}
+	// A verified peer observation is useful even if the snapshot fails to write.
+	s.recordPeerObservations(g, candidate)
+	if scan.overflow && !candidate.cursor().empty() {
+		s.invalidateOlderRows(candidate)
+		return fmt.Errorf("v6 PID SHM scan overlapped more than %d peer task identities", pidshm.MaxRows)
+	}
+	err := s.publish(s.samples.withCandidate(candidate, s.now()), scan.starts)
 	if err != nil {
 		s.invalidateOlderRows(candidate)
 	}
@@ -330,6 +410,7 @@ func (g *generation) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.active[g.module] == g {
+		g.scan = scanObservations{}
 		s.active[g.module] = nil
 		s.withdraw(g.module)
 	}

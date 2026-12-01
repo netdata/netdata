@@ -44,6 +44,8 @@ func newPIDTracker() *pidTracker {
 }
 
 func (c *Collector) collectPIDs(ctx context.Context) error {
+	finishScan := c.contribution.BeginScan()
+	defer finishScan()
 	samples, err := c.reader.ReadPIDs()
 	if err != nil {
 		// Incomplete scans cannot establish a delta or expose a live snapshot.

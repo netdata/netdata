@@ -550,3 +550,174 @@ func TestFDCapacityFailureDiscardsReusedPID(t *testing.T) {
 	require.Equal(t, uint32(10), w.snapshot.FDInterval)
 	require.True(t, w.snapshot.FDReportErrors)
 }
+
+func TestLateFDPublicationCannotResurrectAnObservedPID(t *testing.T) {
+	for _, loss := range []string{"write failure", "idle", "withdrawal", "replacement", "expiry", "expiry with candidate"} {
+		t.Run(loss, func(t *testing.T) {
+			s, writers, now := testService()
+			cache, err := s.StartCachestat(10)
+			require.NoError(t, err)
+			dc, err := s.StartDCStat(1)
+			require.NoError(t, err)
+			fd, err := s.StartFD(10, true)
+			require.NoError(t, err)
+
+			old := pidshm.CachestatRow{PID: 20, Start: 5, CT: 10}
+			previous := pidshm.CachestatRow{PID: 22, Start: 8, CT: 10}
+			newer := pidshm.DCStatRow{PID: 20, Start: 6, CT: 11}
+			require.NoError(t, cache.Publish([]pidshm.CachestatRow{old, previous}))
+			w := (*writers)[0]
+			finishScan := fd.BeginScan()
+			defer finishScan()
+			// FD verified the old task but paused before publishing it.
+			late := []pidshm.FDRow{
+				{PID: 20, Start: 5, CT: 12, Open: 1},
+				{PID: 21, Start: 7, CT: 12, Open: 2},
+				{PID: 22, Start: 9, CT: 12, Open: 3},
+			}
+			if loss == "write failure" {
+				busy := errors.New("publication busy")
+				w.err = busy
+				require.ErrorIs(t, dc.Publish([]pidshm.DCStatRow{newer}), busy)
+				w.err = nil
+			} else {
+				require.NoError(t, dc.Publish([]pidshm.DCStatRow{newer}))
+				switch loss {
+				case "idle":
+					require.NoError(t, dc.Publish(nil))
+				case "withdrawal":
+					dc.Close()
+				case "replacement":
+					_, err = s.StartDCStat(2)
+					require.NoError(t, err)
+				case "expiry":
+					*now = now.Add(8 * time.Second)
+					require.NoError(t, cache.Publish([]pidshm.CachestatRow{previous}))
+				case "expiry with candidate":
+					*now = now.Add(8 * time.Second)
+				}
+			}
+
+			require.NoError(t, fd.Publish(late))
+			require.Equal(t, []pidshm.Row{{FD: &late[1]}, {FD: &late[2]}}, w.snapshot.Rows)
+		})
+	}
+}
+
+func TestOverlappingScansKeepTheNewestPeerObservation(t *testing.T) {
+	s, writers, _ := testService()
+	cache, err := s.StartCachestat(2)
+	require.NoError(t, err)
+	dc, err := s.StartDCStat(5)
+	require.NoError(t, err)
+	fd, err := s.StartFD(3, false)
+	require.NoError(t, err)
+
+	require.NoError(t, fd.Publish(nil))
+	w := (*writers)[0]
+	finishCache := cache.BeginScan()
+	defer finishCache()
+	finishFD := fd.BeginScan()
+	defer finishFD()
+	oldCache := pidshm.CachestatRow{PID: 20, Start: 6, CT: 12}
+	oldFD := pidshm.FDRow{PID: 20, Start: 7, CT: 11}
+	newDC := pidshm.DCStatRow{PID: 20, Start: 8, CT: 13}
+
+	busy := errors.New("publication busy")
+	w.err = busy
+	require.ErrorIs(t, dc.Publish([]pidshm.DCStatRow{newDC}), busy)
+	w.err = nil
+	// This intermediate observation must not overwrite start 8 on FD's ticket.
+	require.NoError(t, cache.Publish([]pidshm.CachestatRow{oldCache}))
+	require.NoError(t, fd.Publish([]pidshm.FDRow{oldFD}))
+	require.Empty(t, w.snapshot.Rows)
+}
+
+func TestPIDScanObservationsFollowTheContributorGeneration(t *testing.T) {
+	s, writers, _ := testService()
+	dc, err := s.StartDCStat(5)
+	require.NoError(t, err)
+	old, err := s.StartFD(3, false)
+	require.NoError(t, err)
+
+	finishOld := old.BeginScan()
+	first := pidshm.DCStatRow{PID: 20, Start: 6, CT: 13}
+	require.NoError(t, dc.Publish([]pidshm.DCStatRow{first}))
+	require.NotEmpty(t, old.scan.starts)
+
+	next, err := s.StartFD(3, false)
+	require.NoError(t, err)
+	require.Empty(t, old.scan)
+	finishNext := next.BeginScan()
+	finishOld()
+	require.ErrorIs(t, old.Publish(nil), context.Canceled)
+	second := pidshm.DCStatRow{PID: 20, Start: 9, CT: 14}
+	require.NoError(t, dc.Publish([]pidshm.DCStatRow{second}))
+	require.NoError(t, dc.Publish(nil))
+	require.NoError(t, next.Publish([]pidshm.FDRow{{PID: 20, Start: 7, CT: 15}}))
+	require.Empty(t, (*writers)[0].snapshot.Rows)
+	next.Close()
+	require.Empty(t, next.scan)
+	finishNext()
+}
+
+func TestNonoverlappingScansDoNotRetainPeerObservations(t *testing.T) {
+	s, writers, now := testService()
+	dc, err := s.StartDCStat(5)
+	require.NoError(t, err)
+	fd, err := s.StartFD(3, false)
+	require.NoError(t, err)
+
+	for i := uint64(0); i < 6; i++ {
+		finishFD := fd.BeginScan()
+		require.NoError(t, fd.Publish([]pidshm.FDRow{{PID: 20, Start: 8, CT: 10 + i}}))
+		require.Nil(t, fd.scan.starts)
+		finishFD()
+		*now = now.Add(time.Second)
+
+		finishDC := dc.BeginScan()
+		require.NoError(t, dc.Publish([]pidshm.DCStatRow{{PID: 21, Start: 9, CT: 10 + i}}))
+		require.Nil(t, dc.scan.starts)
+		finishDC()
+		*now = now.Add(time.Second)
+	}
+	require.Equal(t, uint32(3), (*writers)[0].snapshot.FDInterval)
+	require.Equal(t, uint32(5), (*writers)[0].snapshot.DCStatInterval)
+	require.Len(t, (*writers)[0].snapshot.Rows, 2)
+}
+
+func TestOverflowingAnOutstandingScanAllowsTheNextScanToRetry(t *testing.T) {
+	s, writers, _ := testService()
+	cache, err := s.StartCachestat(2)
+	require.NoError(t, err)
+	fd, err := s.StartFD(3, false)
+	require.NoError(t, err)
+
+	finishScan := fd.BeginScan()
+	pages := make([]pidshm.CachestatRow, pidshm.MaxRows)
+	for i := range pages {
+		pages[i] = pidshm.CachestatRow{PID: uint32(i + 1), Start: 5, CT: 10}
+	}
+	require.NoError(t, cache.Publish(pages))
+	require.Len(t, fd.scan.starts, pidshm.MaxRows)
+	pages[0].Start = 6
+	require.NoError(t, cache.Publish(pages[:1]))
+	require.False(t, fd.scan.overflow)
+	require.Equal(t, uint64(6), fd.scan.starts[1])
+
+	extra := pidshm.CachestatRow{PID: pidshm.MaxRows + 1, Start: 7, CT: 11}
+	require.NoError(t, cache.Publish([]pidshm.CachestatRow{extra}))
+	require.True(t, fd.scan.overflow)
+	require.Nil(t, fd.scan.starts)
+	w := (*writers)[0]
+	require.ErrorContains(t, fd.Publish([]pidshm.FDRow{{PID: 1, Start: 4, CT: 12, Open: 1}}), "scan overlapped more")
+	require.Equal(t, []pidshm.Row{{Cachestat: &extra}}, w.snapshot.Rows)
+	require.Zero(t, w.snapshot.FDInterval)
+	finishScan()
+
+	finishRetry := fd.BeginScan()
+	defer finishRetry()
+	fresh := pidshm.FDRow{PID: 2, Start: 8, CT: 13, Open: 2}
+	require.NoError(t, fd.Publish([]pidshm.FDRow{fresh}))
+	require.Equal(t, []pidshm.Row{{FD: &fresh}, {Cachestat: &extra}}, w.snapshot.Rows)
+}
