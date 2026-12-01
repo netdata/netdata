@@ -1670,6 +1670,103 @@
         }
       },
       "totalValuesChecked": 720896
+    },
+    "overlappingAverageWindows": {
+      "agentSha256": "d0c5bad32152b878bab330b6338f531df6e20b455f7c59d4180b3c6bc3670566",
+      "inputSha256": "a8539d9ded937c6295926c52184bf49cc7cc5121a2b904fb3c239bb8e5785e53",
+      "oracleIntegerSumsSha256": "d941745b30d1c0d4a697466cef998bcecdba0ec3c83a17093c252d36c1e00ae5",
+      "method": "Four separate cold restores on the same one-hour store. Each request evaluates 2,048 gauges at 201 timestamps fifteen seconds apart, from second 600 through 3,600. The oracle takes differences of integer prefix sums over the generator's individual values. Both readers return the same number of results in both shapes. The request-wide memory peaks include output and common allocations. Per-class peaks can occur at different instants.",
+      "cells": [
+        {
+          "windowSeconds": 30,
+          "stepSeconds": 15,
+          "reader": "single",
+          "maxOpenWindowsPerMetric": 2,
+          "answerSha256": "9ee39ec37afe6492008fbfb32bee22bd2a74a1136785ddbd131e59f2bde25771",
+          "ownedPeakBytes": 5256974,
+          "combinedPeakBytes": 5256974,
+          "requestPinnedPeakBytes": 208301,
+          "individualMemoryClassPeaksBytes": {
+            "workspace": 1556789,
+            "result": 304450,
+            "providerHeld": 3016911,
+            "accounting": 445800
+          },
+          "tempBackingExtentPeakBytes": 0,
+          "resultValues": 411648,
+          "tierZeroPageEncounters": 8192
+        },
+        {
+          "windowSeconds": 30,
+          "stepSeconds": 15,
+          "reader": "grouped",
+          "maxOpenWindowsPerMetric": 2,
+          "answerSha256": "9ee39ec37afe6492008fbfb32bee22bd2a74a1136785ddbd131e59f2bde25771",
+          "ownedPeakBytes": 8856629,
+          "combinedPeakBytes": 8897573,
+          "requestPinnedPeakBytes": 451085,
+          "individualMemoryClassPeaksBytes": {
+            "workspace": 4357988,
+            "result": 304450,
+            "providerHeld": 3426471,
+            "accounting": 903576
+          },
+          "tempBackingExtentPeakBytes": 0,
+          "resultValues": 411648,
+          "tierZeroPageEncounters": 8192,
+          "extentExpansions": 78
+        },
+        {
+          "windowSeconds": 300,
+          "stepSeconds": 15,
+          "reader": "grouped",
+          "maxOpenWindowsPerMetric": 20,
+          "answerSha256": "bd715eb8b6a82e5f0a1d8c68d3f4f117c69dcab7ae7652f2f4b80a659f67a0fa",
+          "ownedPeakBytes": 11510839,
+          "combinedPeakBytes": 11551783,
+          "requestPinnedPeakBytes": 451085,
+          "individualMemoryClassPeaksBytes": {
+            "workspace": 7012196,
+            "result": 304450,
+            "providerHeld": 3426471,
+            "accounting": 903576
+          },
+          "tempBackingExtentPeakBytes": 0,
+          "resultValues": 411648,
+          "tierZeroPageEncounters": 10240,
+          "extentExpansions": 96
+        },
+        {
+          "windowSeconds": 300,
+          "stepSeconds": 15,
+          "reader": "single",
+          "maxOpenWindowsPerMetric": 20,
+          "answerSha256": "bd715eb8b6a82e5f0a1d8c68d3f4f117c69dcab7ae7652f2f4b80a659f67a0fa",
+          "ownedPeakBytes": 5258272,
+          "combinedPeakBytes": 5258272,
+          "requestPinnedPeakBytes": 208301,
+          "individualMemoryClassPeaksBytes": {
+            "workspace": 1558085,
+            "result": 304450,
+            "providerHeld": 3016911,
+            "accounting": 445872
+          },
+          "tempBackingExtentPeakBytes": 0,
+          "resultValues": 411648,
+          "tierZeroPageEncounters": 10240
+        }
+      ],
+      "groupedMinusSingleByWindowSeconds": {
+        "30": {
+          "combinedPeakBytes": 3640599,
+          "ownedPeakBytes": 3599655
+        },
+        "300": {
+          "combinedPeakBytes": 6293511,
+          "ownedPeakBytes": 6252567
+        }
+      },
+      "observedBytesPerAdditionalAverageWindowPerAdditionalMetric": 72
     }
   },
   "consecutiveRosterGroups": {
@@ -2151,6 +2248,153 @@
         "allowedPeakIncreasePercent": 5,
         "withinFivePercent": false
       }
-    ]
+    ],
+    "liveDisjointDayReceiverLag": {
+      "method": "Diagnostic reanalysis of the four live Parent restores already identified in liveDisjointDay. Join each numbered sender write to the receiver BEGIN2 parse marker for the matching timestamp on the same host clock. Include all twelve slots in each recorded idle and loaded window. The pooled p95 is the nearest rank over 24 per mode and phase. A registered Agent/Parent operations and cheap-query comparison remains separate.",
+      "windows": [
+        {
+          "pair": 1,
+          "reader": "single",
+          "storedSentinels": 168,
+          "idleSendToReceiverMs": [
+            0.1576,
+            0.3274,
+            0.1282,
+            0.7556,
+            0.1627,
+            0.2612,
+            0.5538,
+            1.3503,
+            0.3459,
+            1.4082,
+            2.5786,
+            0.7232
+          ],
+          "loadedSendToReceiverMs": [
+            0.0814,
+            0.0611,
+            0.0426,
+            0.8604,
+            0.0878,
+            0.0499,
+            0.0622,
+            0.0979,
+            0.5949,
+            0.951,
+            0.0433,
+            0.2504
+          ]
+        },
+        {
+          "pair": 1,
+          "reader": "grouped",
+          "storedSentinels": 168,
+          "idleSendToReceiverMs": [
+            0.1129,
+            0.0518,
+            1.2277,
+            1.1206,
+            0.3657,
+            0.054,
+            0.9156,
+            0.6953,
+            0.0749,
+            0.3549,
+            0.104,
+            0.6216
+          ],
+          "loadedSendToReceiverMs": [
+            0.5723,
+            0.0516,
+            0.1131,
+            0.7759,
+            0.0402,
+            0.108,
+            0.1979,
+            0.0974,
+            0.0575,
+            0.0386,
+            0.5663,
+            0.4038
+          ]
+        },
+        {
+          "pair": 2,
+          "reader": "grouped",
+          "storedSentinels": 168,
+          "idleSendToReceiverMs": [
+            0.1458,
+            1.6732,
+            0.2606,
+            0.1023,
+            0.0538,
+            0.3806,
+            0.0483,
+            0.7671,
+            0.0416,
+            1.3268,
+            1.0941,
+            0.0719
+          ],
+          "loadedSendToReceiverMs": [
+            1.6055,
+            0.0572,
+            0.0574,
+            0.381,
+            0.0693,
+            0.2615,
+            0.5083,
+            0.1124,
+            0.7976,
+            0.0553,
+            3.7786,
+            0.0845
+          ]
+        },
+        {
+          "pair": 2,
+          "reader": "single",
+          "storedSentinels": 168,
+          "idleSendToReceiverMs": [
+            0.1664,
+            0.2407,
+            0.3226,
+            0.0691,
+            0.1387,
+            0.0577,
+            0.0694,
+            0.1113,
+            2.5369,
+            0.5005,
+            0.0481,
+            0.7845
+          ],
+          "loadedSendToReceiverMs": [
+            0.2106,
+            0.2085,
+            0.0887,
+            0.0316,
+            0.0575,
+            0.0339,
+            0.0284,
+            0.0538,
+            0.2476,
+            0.0498,
+            0.0401,
+            0.113
+          ]
+        }
+      ],
+      "pooledP95Ms": {
+        "single": {
+          "idle": 2.5369,
+          "loaded": 0.8604
+        },
+        "grouped": {
+          "idle": 1.3268,
+          "loaded": 1.6055
+        }
+      }
+    }
   }
 }
