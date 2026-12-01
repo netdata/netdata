@@ -45,6 +45,30 @@ The configuration test checks job settings. Kernel attachment is checked when th
 For comparisons with the shipped eBPF plugin, use separate test Agents or select one
 cachestat producer at a time so context queries have a single source.
 
+### Per-process activity
+
+Set `collect_pids: true` in the cachestat **job** to make its PID snapshots
+available to the installed apps and cgroups collectors. The default is false.
+Enabling it allocates a per-CPU map with up to 32,768 thread entries and creates
+the v6 shared-memory segment on the first successful PID sample. Collection
+checks live task identities in `/proc` at each job interval and folds thread
+activity into process totals.
+
+Run the developer plugin as the only PID publisher in the test VM. The shipped
+Go eBPF plugin uses the same shared-memory and semaphore names. Disable its PID
+publisher before starting a development run. If it leaves a semaphore behind,
+the developer plugin reports the conflict and continues collecting host data.
+A fresh VM provides clean shared-memory objects and isolates the reader charts
+when comparing implementations.
+
+Disabling PID collection withdraws the snapshot. The host charts continue with
+the job enabled. Newly observed and replaced tasks start with a fresh counter
+baseline. Both v6 readers use a numeric PID to look up a row. If that PID is
+reused between publication and lookup, the old row can be attributed to the
+replacement process until the next sample.
+
+### Verify the installation
+
 To inspect the installed binary at the default prefix, run
 
 ```sh

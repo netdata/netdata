@@ -42,26 +42,33 @@ type cacheActivity struct {
 }
 
 func (s *cacheActivity) update(current native.Snapshot) (int, cacheTotals) {
-	accessed := nonNegativeDiff(current.MarkPageAccessed, s.previous.MarkPageAccessed)
-	dirty := nonNegativeDiff(current.MarkBufferDirty, s.previous.MarkBufferDirty)
-	added := nonNegativeDiff(current.AddToPageCacheLru, s.previous.AddToPageCacheLru)
-	dirtied := nonNegativeDiff(current.AccountPageDirtied, s.previous.AccountPageDirtied)
-
-	// Match the shipped cachestat calculation. Subtract write-side activity
-	// from accesses and additions, then bound misses by total accesses.
-	total := nonNegativeDiff(accessed, dirty)
-	misses := min(nonNegativeDiff(added, dirtied), total)
-	hits := total - misses
-
-	ratio := 100
-	if total > 0 {
-		ratio = int((float64(hits) / float64(total)) * 100)
-	}
-	s.totals.dirty += dirty
-	s.totals.hits += hits
-	s.totals.misses += misses
+	var delta native.Snapshot
+	addDeltas(&delta, current, s.previous)
+	ratio, interval := pageCacheActivity(delta)
+	s.totals.dirty += interval.dirty
+	s.totals.hits += interval.hits
+	s.totals.misses += interval.misses
 	s.previous = current
 	return ratio, s.totals
+}
+
+func addDeltas(sum *native.Snapshot, current, previous native.Snapshot) {
+	sum.MarkPageAccessed += nonNegativeDiff(current.MarkPageAccessed, previous.MarkPageAccessed)
+	sum.MarkBufferDirty += nonNegativeDiff(current.MarkBufferDirty, previous.MarkBufferDirty)
+	sum.AddToPageCacheLru += nonNegativeDiff(current.AddToPageCacheLru, previous.AddToPageCacheLru)
+	sum.AccountPageDirtied += nonNegativeDiff(current.AccountPageDirtied, previous.AccountPageDirtied)
+}
+
+func pageCacheActivity(delta native.Snapshot) (int, cacheTotals) {
+	// Subtract write-side activity, then bound misses by total accesses.
+	total := nonNegativeDiff(delta.MarkPageAccessed, delta.MarkBufferDirty)
+	misses := min(nonNegativeDiff(delta.AddToPageCacheLru, delta.AccountPageDirtied), total)
+	hits := total - misses
+	ratio := 100
+	if total > 0 {
+		ratio = int(float64(hits) / float64(total) * 100)
+	}
+	return ratio, cacheTotals{dirty: delta.MarkBufferDirty, hits: hits, misses: misses}
 }
 
 func nonNegativeDiff(current, previous uint64) uint64 {

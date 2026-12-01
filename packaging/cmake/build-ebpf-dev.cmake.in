@@ -7,7 +7,7 @@ execute_process(
         COMMAND "@CMAKE_COMMAND@" -E env
                 "GOROOT=@GO_ROOT@" "CC=@CMAKE_C_COMPILER@" CGO_ENABLED=1
                 "CGO_CFLAGS=@EBPF_DEV_INCLUDE_FLAGS@ -DNETDATA_EBPF_INPUTS=h${skeleton_hash}${archive_hash}"
-                "CGO_LDFLAGS='@EBPF_DEV_LIBBPF@' @EBPF_DEV_ELF_FLAGS@ @EBPF_DEV_ZLIB_FLAGS@"
+                "CGO_LDFLAGS='@EBPF_DEV_LIBBPF@' @EBPF_DEV_ELF_FLAGS@ @EBPF_DEV_ZLIB_FLAGS@ @EBPF_DEV_RT_FLAGS@"
                 "@GO_EXECUTABLE@" build -buildvcs=false -tags netdata_ebpf_libbpf
                 -ldflags "@GO_LDFLAGS@" -o "@CMAKE_BINARY_DIR@/ebpf-dev.plugin" ./cmd/ebpfplugin
         RESULT_VARIABLE build_status)

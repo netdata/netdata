@@ -10,19 +10,24 @@ package cachestat
 import "C"
 
 import (
+	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"syscall"
 	"unsafe"
 )
 
 type reader struct {
 	handle *C.struct_nd_cachestat_reader
+	pids   []PIDSnapshot
 }
 
-// Open attaches the base CO-RE page-cache probes.
-func Open() (Reader, error) {
+// Open attaches the base CO-RE page-cache probes and optionally enables
+// collection by TID.
+func Open(collectPIDs bool) (Reader, error) {
 	symbols, err := os.Open("/proc/kallsyms")
 	if err != nil {
 		return nil, fmt.Errorf("open kernel symbols: %w", err)
@@ -44,7 +49,7 @@ func Open() (Reader, error) {
 
 	var handle *C.struct_nd_cachestat_reader
 	var failure C.struct_nd_cachestat_open_error
-	if status := C.nd_cachestat_open(&handle, &probes[0], &failure); status != 0 {
+	if status := C.nd_cachestat_open(&handle, &probes[0], C.bool(collectPIDs), &failure); status != 0 {
 		operation := C.GoString(failure.operation)
 		err := syscall.Errno(-status)
 		if failure.probe_index >= 0 {
@@ -67,15 +72,70 @@ func (r *reader) Read() (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("cachestat: read cstat_global key %d: %w", key, syscall.Errno(-status))
 	}
 
+	return snapshotFromC(snapshot), nil
+}
+
+func snapshotFromC(snapshot C.struct_nd_cachestat_snapshot) Snapshot {
 	return Snapshot{
 		MarkPageAccessed:   uint64(snapshot.counters[C.ND_CACHESTAT_ACCESSED]),
 		MarkBufferDirty:    uint64(snapshot.counters[C.ND_CACHESTAT_BUFFER_DIRTY]),
 		AddToPageCacheLru:  uint64(snapshot.counters[C.ND_CACHESTAT_ADDED]),
 		AccountPageDirtied: uint64(snapshot.counters[C.ND_CACHESTAT_ACCOUNT_DIRTIED]),
-	}, nil
+	}
+}
+
+func (r *reader) ReadPIDs() ([]PIDSnapshot, error) {
+	if r.handle == nil {
+		return nil, errors.New("cachestat reader is closed")
+	}
+
+	var result C.struct_nd_cachestat_pid_read
+	if status := C.nd_cachestat_read_pids(r.handle, &result); status != 0 {
+		return nil, fmt.Errorf("cachestat: %s %d: %w", C.GoString(result.operation), result.key, syscall.Errno(-status))
+	}
+
+	items := unsafe.Slice(result.items, int(result.count))
+	slices.SortFunc(items, func(a, b C.struct_nd_cachestat_pid_snapshot) int {
+		return cmp.Compare(a.tid, b.tid)
+	})
+	if len(items) < len(r.pids) {
+		clear(r.pids[len(items):])
+	}
+	r.pids = slices.Grow(r.pids[:0], len(items))[:len(items)]
+	for i := range items {
+		item := &items[i]
+		comm := unsafe.Slice((*byte)(unsafe.Pointer(&item.comm[0])), len(item.comm))
+		if end := bytes.IndexByte(comm, 0); end >= 0 {
+			comm = comm[:end]
+		}
+		name := r.pids[i].Comm
+		if name != string(comm) {
+			name = string(comm)
+		}
+		r.pids[i] = PIDSnapshot{
+			TID:      uint32(item.tid),
+			TGID:     uint32(item.tgid),
+			Comm:     name,
+			Created:  uint64(item.created),
+			Counters: snapshotFromC(item.snapshot),
+		}
+	}
+	return r.pids, nil
+}
+
+func (r *reader) DeleteTID(tid uint32) error {
+	if r.handle == nil {
+		return errors.New("cachestat reader is closed")
+	}
+
+	if status := C.nd_cachestat_delete_tid(r.handle, C.uint32_t(tid)); status != 0 {
+		return fmt.Errorf("cachestat: delete cstat_pid key %d: %w", tid, syscall.Errno(-status))
+	}
+	return nil
 }
 
 func (r *reader) Close() {
 	C.nd_cachestat_close(r.handle)
 	r.handle = nil
+	r.pids = nil
 }

@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package cachestat
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/cachestat"
+)
+
+func TestPIDRowsUseFreshDeltasAcrossStableMapEntries(t *testing.T) {
+	p := newPIDTracker()
+	p.task = func(tgid, tid uint32) taskStat { return taskStat{present: true, start: uint64(tid)} }
+	neverDelete := func(uint32) error { t.Fatal("deleted live task"); return nil }
+	samples := []native.PIDSnapshot{
+		{TID: 8, TGID: 8, Created: 1, Comm: "leader", Counters: native.Snapshot{MarkPageAccessed: 100}},
+		{TID: 9, TGID: 8, Created: 2, Comm: "worker", Counters: native.Snapshot{MarkPageAccessed: 200}},
+	}
+	rows, err := p.update(t.Context(), samples, 1000, neverDelete)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Zero(t, rows[0].Hit)
+
+	samples[0].Counters.MarkPageAccessed += 5
+	samples[1].Counters.MarkPageAccessed += 10
+	samples[1].Counters.AddToPageCacheLru += 3
+	samples[1].Counters.MarkBufferDirty++
+	rows, err = p.update(t.Context(), samples, 2000, neverDelete)
+	require.NoError(t, err)
+	require.EqualValues(t, 8, rows[0].PID)
+	require.Equal(t, "leader", rows[0].Comm)
+	require.EqualValues(t, 2000, rows[0].CT)
+	require.EqualValues(t, 11, rows[0].Hit)
+	require.EqualValues(t, 3, rows[0].Miss)
+	require.EqualValues(t, 1, rows[0].Dirty)
+	require.EqualValues(t, 78, rows[0].Ratio)
+	require.EqualValues(t, 15, rows[0].Current.MarkPageAccessed)
+
+	// A member exits. Its recorded activity remains in the group's totals.
+	samples[0].Counters.MarkPageAccessed += 2
+	rows, err = p.update(t.Context(), samples[:1], 3000, neverDelete)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, rows[0].Hit)
+	require.EqualValues(t, 15, rows[0].Previous.MarkPageAccessed)
+	require.EqualValues(t, 17, rows[0].Current.MarkPageAccessed)
+	require.EqualValues(t, 3000, rows[0].CT)
+}
+
+func TestPIDRowsDropReusedTIDAndRetryFailedRemoval(t *testing.T) {
+	p := newPIDTracker()
+	start := uint64(40)
+	p.task = func(tgid, tid uint32) taskStat { return taskStat{present: true, start: start} }
+	samples := []native.PIDSnapshot{{
+		TID: 30, TGID: 30, Created: 2, Counters: native.Snapshot{MarkPageAccessed: 1000},
+	}}
+	var deletes int
+	remove := func(tid uint32) error {
+		require.EqualValues(t, 30, tid)
+		deletes++
+		if deletes == 1 {
+			return errors.New("delete failed")
+		}
+		return nil
+	}
+	_, err := p.update(t.Context(), samples, 1000, remove)
+	require.NoError(t, err)
+	start++ // PID reused before the collector observed an empty task directory.
+	samples[0].Counters.MarkPageAccessed += 700
+	rows, err := p.update(t.Context(), samples, 2000, remove)
+	require.ErrorContains(t, err, "delete failed")
+	require.Empty(t, rows)
+	rows, err = p.update(t.Context(), samples, 3000, remove)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	require.Equal(t, 2, deletes)
+
+	samples[0].Created++
+	samples[0].Counters.MarkPageAccessed = 4
+	rows, err = p.update(t.Context(), samples, 4000, remove)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Zero(t, rows[0].Hit)
+	require.Zero(t, rows[0].Previous.MarkPageAccessed)
+}
+
+func TestPIDRowsExcludeUnverifiableTasks(t *testing.T) {
+	p := newPIDTracker()
+	p.task = func(tgid, tid uint32) taskStat {
+		switch tid {
+		case 3:
+			return taskStat{gone: true}
+		case 5:
+			return taskStat{err: errors.New("procfs access denied")}
+		default:
+			return taskStat{present: true, start: 17}
+		}
+	}
+	var removed []uint32
+	rows, err := p.update(t.Context(), []native.PIDSnapshot{
+		{TID: 3, TGID: 3}, {TID: 5, TGID: 5}, {TID: 8, TGID: 8}, {TID: 7, TGID: 7},
+	}, 1000, func(tid uint32) error { removed = append(removed, tid); return nil })
+	require.ErrorContains(t, err, "procfs access denied")
+	require.Equal(t, []uint32{3}, removed)
+	require.Len(t, rows, 2)
+	require.EqualValues(t, 7, rows[0].PID)
+	require.EqualValues(t, 8, rows[1].PID)
+	require.Equal(t, rows[0].CT, rows[1].CT)
+}
+
+func TestProcStatIdentity(t *testing.T) {
+	line := "31 (handler ) (worker)) S " + strings.Repeat("0 ", 18) + "1345 0\n"
+	stat := parseTaskStat([]byte(line))
+	require.NoError(t, stat.err)
+	require.EqualValues(t, 1345, stat.start)
+	require.False(t, stat.gone)
+	require.True(t, parseTaskStat([]byte(strings.Replace(line, ") S ", ") Z ", 1))).gone)
+	require.Error(t, parseTaskStat([]byte("31 (truncated) R 1")).err)
+}

@@ -20,8 +20,10 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/terminal"
 	"github.com/netdata/netdata/go/plugins/plugin/agent"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/composition"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/policy"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/cachestat"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -58,11 +60,13 @@ func main() {
 	}
 
 	registry := collectorapi.Registry{}
-	cachestat.Register(registry)
+	publisher := pidpublish.New()
+	cachestat.Register(registry, publisher)
 
 	a := agent.New(agent.Config{
 		Name:                      executable.Name,
 		ModuleRegistry:            registry,
+		Services:                  []composition.ProcessService{publisher},
 		PluginConfigDir:           pluginconfig.ConfigDir(),
 		CollectorsConfigDir:       pluginconfig.CollectorsDir(),
 		CollectorsConfigWatchPath: pluginconfig.CollectorsConfigWatchPaths(),
