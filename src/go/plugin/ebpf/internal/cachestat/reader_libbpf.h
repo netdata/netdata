@@ -7,13 +7,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Keys in cstat_global in the pinned base CO-RE object.
-enum nd_cachestat_counter {
-    ND_CACHESTAT_ADDED = 0,
-    ND_CACHESTAT_ACCESSED,
-    ND_CACHESTAT_ACCOUNT_DIRTIED,
-    ND_CACHESTAT_BUFFER_DIRTY,
-    ND_CACHESTAT_COUNTERS,
+#include "counters.h"
+
+#if defined(__x86_64__) || defined(__aarch64__)
+#define ND_CACHESTAT_HAS_HOST_OBJECT 1
+#else
+#define ND_CACHESTAT_HAS_HOST_OBJECT 0
+#endif
+
+enum nd_cachestat_mode {
+    ND_CACHESTAT_BASE_HOST,
+    ND_CACHESTAT_BASE_PID,
+    ND_CACHESTAT_HOST_COUNTERS,
 };
 
 struct nd_cachestat_reader;
@@ -49,7 +54,7 @@ struct nd_cachestat_pid_read {
 
 int nd_cachestat_open(struct nd_cachestat_reader **out,
                      const struct nd_cachestat_probe probes[ND_CACHESTAT_COUNTERS],
-                     bool collect_pids,
+                     enum nd_cachestat_mode mode,
                      struct nd_cachestat_open_error *failure);
 int nd_cachestat_read(struct nd_cachestat_reader *reader, struct nd_cachestat_snapshot *out, uint32_t *failed_key);
 int nd_cachestat_read_pids(struct nd_cachestat_reader *reader, struct nd_cachestat_pid_read *result);

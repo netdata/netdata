@@ -25,8 +25,7 @@ type reader struct {
 	pids   []PIDSnapshot
 }
 
-// Open attaches the base CO-RE page-cache probes and optionally enables
-// collection by TID.
+// Open attaches the page-cache probes and optionally collects counters by TID.
 func Open(collectPIDs bool) (Reader, error) {
 	symbols, err := os.Open("/proc/kallsyms")
 	if err != nil {
@@ -39,6 +38,13 @@ func Open(collectPIDs bool) (Reader, error) {
 		return nil, err
 	}
 
+	mode := C.enum_nd_cachestat_mode(C.ND_CACHESTAT_BASE_HOST)
+	if collectPIDs {
+		mode = C.ND_CACHESTAT_BASE_PID
+	} else if C.ND_CACHESTAT_HAS_HOST_OBJECT != 0 && selectHostPrograms(&targets) {
+		mode = C.ND_CACHESTAT_HOST_COUNTERS
+	}
+
 	var probes [C.ND_CACHESTAT_COUNTERS]C.struct_nd_cachestat_probe
 	for i, target := range targets {
 		probes[i].target = C.CString(target.symbol)
@@ -49,7 +55,7 @@ func Open(collectPIDs bool) (Reader, error) {
 
 	var handle *C.struct_nd_cachestat_reader
 	var failure C.struct_nd_cachestat_open_error
-	if status := C.nd_cachestat_open(&handle, &probes[0], C.bool(collectPIDs), &failure); status != 0 {
+	if status := C.nd_cachestat_open(&handle, &probes[0], mode, &failure); status != 0 {
 		operation := C.GoString(failure.operation)
 		err := syscall.Errno(-status)
 		if failure.probe_index >= 0 {

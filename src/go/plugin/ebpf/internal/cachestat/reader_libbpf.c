@@ -20,6 +20,10 @@
 #include "../percpu_array.h"
 #include "reader_libbpf.h"
 
+#if ND_CACHESTAT_HAS_HOST_OBJECT
+#include "netdata_cachestat_host.skel.h"
+#endif
+
 static const char kernel_btf_path[] = "/sys/kernel/btf/vmlinux";
 
 // cstat_ctrl keys and the per-TID apps level in the pinned base CO-RE object.
@@ -47,7 +51,11 @@ struct nd_cachestat_pid_value {
 };
 
 struct nd_cachestat_reader {
-    struct cachestat_bpf *object;
+    struct cachestat_bpf *base;
+#if ND_CACHESTAT_HAS_HOST_OBJECT
+    struct netdata_cachestat_host *host;
+#endif
+    struct bpf_map *global;
     struct bpf_link *links[ND_CACHESTAT_COUNTERS];
     struct nd_percpu_u64_array global_scratch;
     struct nd_cachestat_pid_value *pid_cpu_values;
@@ -62,47 +70,68 @@ void nd_cachestat_close(struct nd_cachestat_reader *reader)
     for (int i = 0; i < ND_CACHESTAT_COUNTERS; i++)
         bpf_link__destroy(reader->links[i]);
 
-    cachestat_bpf__destroy(reader->object);
+    cachestat_bpf__destroy(reader->base);
+#if ND_CACHESTAT_HAS_HOST_OBJECT
+    netdata_cachestat_host__destroy(reader->host);
+#endif
     free(reader->global_scratch.cpu_values);
     free(reader->pid_cpu_values);
     free(reader->pid_items);
     free(reader);
 }
 
-int nd_cachestat_open(struct nd_cachestat_reader **out,
-                     const struct nd_cachestat_probe probes[ND_CACHESTAT_COUNTERS],
-                     bool collect_pids,
-                     struct nd_cachestat_open_error *failure)
+static int open_object(struct nd_cachestat_reader *reader, enum nd_cachestat_mode mode,
+                       struct bpf_object_skeleton **skeleton, const char **operation)
 {
-    *failure = (struct nd_cachestat_open_error){
-        .operation = "open /sys/kernel/btf/vmlinux",
-        .probe_index = -1,
+    struct bpf_object_open_opts options = {
+        .sz = sizeof(options),
+        .bpf_token_path = "",
     };
+
+#if ND_CACHESTAT_HAS_HOST_OBJECT
+    if (mode == ND_CACHESTAT_HOST_COUNTERS) {
+        *operation = "open embedded host counters";
+        reader->host = netdata_cachestat_host__open_opts(&options);
+        if (!reader->host)
+            return -errno;
+        *skeleton = reader->host->skeleton;
+        reader->global = reader->host->maps.cstat_global;
+        return 0;
+    }
+#endif
+
+    *operation = "open /sys/kernel/btf/vmlinux";
     int btf_fd = open(kernel_btf_path, O_RDONLY | O_CLOEXEC);
     if (btf_fd < 0)
         return -errno;
     close(btf_fd);
 
-    failure->operation = "allocate reader";
+    *operation = "open embedded CO-RE object";
+    options.btf_custom_path = kernel_btf_path;
+    reader->base = cachestat_bpf__open_opts(&options);
+    if (!reader->base)
+        return -errno;
+    *skeleton = reader->base->skeleton;
+    reader->global = reader->base->maps.cstat_global;
+    return 0;
+}
+
+int nd_cachestat_open(struct nd_cachestat_reader **out,
+                     const struct nd_cachestat_probe probes[ND_CACHESTAT_COUNTERS],
+                     enum nd_cachestat_mode mode,
+                     struct nd_cachestat_open_error *failure)
+{
+    *failure = (struct nd_cachestat_open_error){.operation = "allocate reader", .probe_index = -1};
     struct nd_cachestat_reader *reader = calloc(1, sizeof(*reader));
     if (!reader)
         return -ENOMEM;
 
-    // The pinned libbpf treats an empty token path as disabling token resolution.
-    const struct bpf_object_open_opts options = {
-        .sz = sizeof(options),
-        .btf_custom_path = kernel_btf_path,
-        .bpf_token_path = "",
-    };
-    failure->operation = "open embedded CO-RE object";
-    reader->object = cachestat_bpf__open_opts(&options);
-    int status;
-    if (!reader->object) {
-        status = -errno;
+    struct bpf_object_skeleton *skeleton;
+    int status = open_object(reader, mode, &skeleton, &failure->operation);
+    if (status)
         goto fail;
-    }
 
-    struct bpf_object *object = reader->object->obj;
+    struct bpf_object *object = *skeleton->obj;
     struct bpf_program *program;
     failure->operation = "disable autoload of unselected programs";
     bpf_object__for_each_program(program, object) {
@@ -127,15 +156,14 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
 
     failure->probe_index = -1;
     failure->operation = "validate cstat_global map";
-    struct bpf_map *global = reader->object->maps.cstat_global;
-    if (!nd_percpu_u64_array_matches(global, ND_CACHESTAT_COUNTERS)) {
+    if (!nd_percpu_u64_array_matches(reader->global, ND_CACHESTAT_COUNTERS)) {
         status = -EINVAL;
         goto fail;
     }
 
-    struct bpf_map *pid = reader->object->maps.cstat_pid;
-    struct bpf_map *controller = reader->object->maps.cstat_ctrl;
-    if (collect_pids) {
+    struct bpf_map *pid = reader->base ? reader->base->maps.cstat_pid : NULL;
+    struct bpf_map *controller = reader->base ? reader->base->maps.cstat_ctrl : NULL;
+    if (mode == ND_CACHESTAT_BASE_PID) {
         failure->operation = "validate cstat_pid map";
         if (bpf_map__type(pid) != BPF_MAP_TYPE_PERCPU_HASH ||
             bpf_map__key_size(pid) != sizeof(uint32_t) ||
@@ -153,7 +181,7 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
             status = -EINVAL;
             goto fail;
         }
-    } else {
+    } else if (mode == ND_CACHESTAT_BASE_HOST) {
         // The verifier still needs a map when the controller keeps PID collection disabled.
         failure->operation = "size inactive cstat_pid map";
         status = bpf_map__set_max_entries(pid, 1);
@@ -165,7 +193,7 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
     if (status)
         goto fail;
 
-    if (collect_pids) {
+    if (mode == ND_CACHESTAT_BASE_PID) {
         failure->operation = "allocate cstat_pid read buffers";
         reader->pid_cpu_values = calloc(reader->global_scratch.cpu_count, sizeof(*reader->pid_cpu_values));
         reader->pid_items = calloc(bpf_map__max_entries(pid), sizeof(*reader->pid_items));
@@ -175,12 +203,12 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
         }
     }
 
-    failure->operation = "load embedded CO-RE object";
-    status = cachestat_bpf__load(reader->object);
+    failure->operation = "load page-cache probes";
+    status = bpf_object__load_skeleton(skeleton);
     if (status)
         goto fail;
 
-    if (collect_pids) {
+    if (mode == ND_CACHESTAT_BASE_PID) {
         failure->operation = "set cstat_ctrl apps level";
         uint32_t key = ND_CACHESTAT_APPS_LEVEL;
         status = bpf_map__update_elem(controller, &key, sizeof(key), &apps_level_all, sizeof(apps_level_all), BPF_ANY);
@@ -216,7 +244,7 @@ fail:
 int nd_cachestat_read(struct nd_cachestat_reader *reader, struct nd_cachestat_snapshot *out, uint32_t *failed_key)
 {
     struct nd_cachestat_snapshot snapshot;
-    int status = nd_percpu_u64_array_read(&reader->global_scratch, reader->object->maps.cstat_global,
+    int status = nd_percpu_u64_array_read(&reader->global_scratch, reader->global,
                                         snapshot.counters, ND_CACHESTAT_COUNTERS, failed_key);
     if (status)
         return status;
@@ -264,7 +292,7 @@ int nd_cachestat_read_pids(struct nd_cachestat_reader *reader, struct nd_cachest
     if (!reader->pid_items)
         return -EOPNOTSUPP;
 
-    struct bpf_map *map = reader->object->maps.cstat_pid;
+    struct bpf_map *map = reader->base->maps.cstat_pid;
     const uint32_t max_entries = bpf_map__max_entries(map);
     const size_t values_size = (size_t)reader->global_scratch.cpu_count * sizeof(*reader->pid_cpu_values);
     uint32_t current, next;
@@ -308,6 +336,6 @@ int nd_cachestat_delete_tid(struct nd_cachestat_reader *reader, uint32_t tid)
     if (!reader->pid_items)
         return -EOPNOTSUPP;
 
-    int status = bpf_map__delete_elem(reader->object->maps.cstat_pid, &tid, sizeof(tid), 0);
+    int status = bpf_map__delete_elem(reader->base->maps.cstat_pid, &tid, sizeof(tid), 0);
     return status == -ENOENT ? 0 : status;
 }
