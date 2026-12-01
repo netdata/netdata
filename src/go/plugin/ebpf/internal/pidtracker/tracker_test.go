@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidring"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/taskidentity"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,12 +17,12 @@ func TestTrackerKeepsEventsAfterBaselineCutoffAcrossClockDomains(t *testing.T) {
 	const pid, cutoff, publication = 17, 10, 10_000
 	output := &testOutput{}
 	tracker := newTestTracker(output)
-	tracker.Consume([]testEvent{{pid: pid, stamp: cutoff - 1}})
+	tracker.Consume([]pidring.Event{{TGID: pid, Time: cutoff - 1}})
 	drained := make(chan struct{})
 	tracker.sources.PublicationTime = func() (uint64, error) { return publication, nil }
 	tracker.sources.EventTime = func() (uint64, error) {
 		consume := func() {
-			tracker.Consume([]testEvent{{pid: pid, stamp: cutoff + 1}})
+			tracker.Consume([]pidring.Event{{TGID: pid, Time: cutoff + 1}})
 			close(drained)
 		}
 		// If ingestion can run before the clock returns, force that order.
@@ -38,7 +39,7 @@ func TestTrackerKeepsEventsAfterBaselineCutoffAcrossClockDomains(t *testing.T) {
 	<-drained
 	assert.Equal(t, []Row[uint64]{{PID: pid, Start: pid, CT: publication}}, output.rows)
 
-	tracker.Consume([]testEvent{{pid: pid, stamp: cutoff}})
+	tracker.Consume([]pidring.Event{{TGID: pid, Time: cutoff}})
 	tracker.sources.PublicationTime = func() (uint64, error) { return publication + 10, nil }
 	tracker.sources.EventTime = func() (uint64, error) {
 		t.Fatal("an existing process must keep its cutoff")
@@ -53,7 +54,7 @@ func TestTrackerInvalidatesOnClockFailure(t *testing.T) {
 		t.Run(failingClock, func(t *testing.T) {
 			output := &testOutput{}
 			tracker := newTestTracker(output)
-			tracker.Consume([]testEvent{{pid: 17, stamp: 9}})
+			tracker.Consume([]pidring.Event{{TGID: 17, Time: 9}})
 			tracker.sources.PublicationTime = func() (uint64, error) { return 100, nil }
 			tracker.sources.EventTime = func() (uint64, error) { return 10, nil }
 			require.NoError(t, tracker.Collect(t.Context()))
@@ -68,13 +69,13 @@ func TestTrackerInvalidatesOnClockFailure(t *testing.T) {
 			} else {
 				tracker.sources.EventTime = fail
 			}
-			tracker.Consume([]testEvent{{pid: 17, stamp: 11}, {pid: 23, stamp: 11}})
+			tracker.Consume([]pidring.Event{{TGID: 17, Time: 11}, {TGID: 23, Time: 11}})
 			require.ErrorIs(t, tracker.Collect(t.Context()), clockErr)
 			assert.Equal(t, 1, output.invalidations)
 			assert.Empty(t, output.rows)
 			assert.False(t, tracker.processes[23].known)
 
-			tracker.Consume([]testEvent{{pid: 17, stamp: 21}, {pid: 23, stamp: 21}})
+			tracker.Consume([]pidring.Event{{TGID: 17, Time: 21}, {TGID: 23, Time: 21}})
 			tracker.sources.PublicationTime = func() (uint64, error) { return 130, nil }
 			tracker.sources.EventTime = func() (uint64, error) { return 30, nil }
 			require.NoError(t, tracker.Collect(t.Context()))
@@ -86,16 +87,11 @@ func TestTrackerInvalidatesOnClockFailure(t *testing.T) {
 	}
 }
 
-type testEvent struct {
-	pid   uint32
-	stamp uint64
-}
-
-func newTestTracker(output *testOutput) *Tracker[testEvent, uint64, Row[uint64]] {
+func newTestTracker(output *testOutput) *Tracker[uint64, Row[uint64]] {
 	return New(output, Sources{
 		Task: func(pid uint32) taskidentity.Stat { return taskidentity.Stat{Start: uint64(pid), Present: true} },
-	}, func(event testEvent) (uint32, uint64) { return event.pid, event.stamp },
-		func(count *uint64, _ testEvent) { *count += 1 },
+	}, 0,
+		func(count *uint64, _ pidring.Event) { *count += 1 },
 		func(row Row[uint64]) Row[uint64] { return row },
 	)
 }

@@ -9,17 +9,10 @@ import (
 )
 
 type pidOutput = pidtracker.Output[pidshm.DCStatRow]
-type pidTracker = pidtracker.Tracker[native.PIDEvent, pidshm.DCStatCounters, pidshm.DCStatRow]
+type pidTracker = pidtracker.Tracker[pidshm.DCStatCounters, pidshm.DCStatRow]
 
 func newPIDTracker(output pidOutput, sources pidtracker.Sources) *pidTracker {
-	return pidtracker.New(output, sources, pidEventKey, countPIDEvent, dcstatRow)
-}
-
-func pidEventKey(event native.PIDEvent) (uint32, uint64) {
-	if event.Action > native.PIDSlowMiss {
-		return 0, 0
-	}
-	return event.TGID, event.Time
+	return pidtracker.New(output, sources, native.PIDSlowMiss, countPIDEvent, dcstatRow)
 }
 
 func countPIDEvent(counts *pidshm.DCStatCounters, event native.PIDEvent) {

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidring"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidshm"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/taskidentity"
 )
@@ -63,27 +64,26 @@ type Row[C comparable] struct {
 
 // Tracker allows one event reader to call Consume concurrently with the collector's
 // Collect calls. Close can revoke its output while a collection is still in flight.
-type Tracker[E any, C comparable, R any] struct {
+type Tracker[C comparable, R any] struct {
 	mu        sync.Mutex
 	processes map[uint32]*pidProcess[C]
 
-	observed []pidObservation[C]
-	included []*pidObservation[C]
-	rows     []R
-	sources  Sources
-	key      func(E) (uint32, uint64)
-	count    func(*C, E)
-	row      func(Row[C]) R
+	observed  []pidObservation[C]
+	included  []*pidObservation[C]
+	rows      []R
+	sources   Sources
+	maxAction pidring.Action
+	count     func(*C, pidring.Event)
+	row       func(Row[C]) R
 
 	output Output[R]
 	closed atomic.Bool
 }
 
-// New uses key to identify the process and monotonic time of each event. A
-// zero process ID or time skips the event. count updates that process's totals.
-func New[E any, C comparable, R any](
-	output Output[R], sources Sources, key func(E) (uint32, uint64), count func(*C, E), row func(Row[C]) R,
-) *Tracker[E, C, R] {
+// New tracks events through maxAction. count updates the process totals.
+func New[C comparable, R any](
+	output Output[R], sources Sources, maxAction pidring.Action, count func(*C, pidring.Event), row func(Row[C]) R,
+) *Tracker[C, R] {
 	if sources.Task == nil {
 		sources.Task = func(pid uint32) taskidentity.Stat { return taskidentity.Read(pid, pid) }
 	}
@@ -93,22 +93,22 @@ func New[E any, C comparable, R any](
 	if sources.EventTime == nil {
 		sources.EventTime = taskidentity.EventTime
 	}
-	return &Tracker[E, C, R]{
+	return &Tracker[C, R]{
 		processes: make(map[uint32]*pidProcess[C]),
 		sources:   sources,
-		key:       key,
+		maxAction: maxAction,
 		count:     count,
 		row:       row,
 		output:    output,
 	}
 }
 
-func (p *Tracker[E, C, R]) Consume(events []E) {
+func (p *Tracker[C, R]) Consume(events []pidring.Event) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, event := range events {
-		pid, stamp := p.key(event)
-		if pid == 0 || stamp == 0 {
+		pid := event.TGID
+		if pid == 0 || event.Time == 0 || event.Action > p.maxAction {
 			continue
 		}
 		process := p.processes[pid]
@@ -119,13 +119,13 @@ func (p *Tracker[E, C, R]) Consume(events []E) {
 			process = &pidProcess[C]{}
 			p.processes[pid] = process
 		}
-		if stamp > process.cutoff {
+		if event.Time > process.cutoff {
 			p.count(&process.events, event)
 		}
 	}
 }
 
-func (p *Tracker[E, C, R]) Collect(ctx context.Context) error {
+func (p *Tracker[C, R]) Collect(ctx context.Context) error {
 	if p.closed.Load() {
 		return nil
 	}
@@ -186,7 +186,7 @@ func (p *Tracker[E, C, R]) Collect(ctx context.Context) error {
 	return scanErr
 }
 
-func (p *Tracker[E, C, R]) snapshot() {
+func (p *Tracker[C, R]) snapshot() {
 	clear(p.observed)
 	p.observed = p.observed[:0]
 	p.mu.Lock()
@@ -196,7 +196,7 @@ func (p *Tracker[E, C, R]) snapshot() {
 	}
 }
 
-func (p *Tracker[E, C, R]) stampBaselines(baselines []*pidObservation[C]) (uint64, error) {
+func (p *Tracker[C, R]) stampBaselines(baselines []*pidObservation[C]) (uint64, error) {
 	stamp, err := p.sources.PublicationTime()
 	if err != nil {
 		return 0, fmt.Errorf("read publication clock: %w", err)
@@ -221,7 +221,7 @@ func (p *Tracker[E, C, R]) stampBaselines(baselines []*pidObservation[C]) (uint6
 	return stamp, nil
 }
 
-func (p *Tracker[E, C, R]) prepareRows(stamp uint64) {
+func (p *Tracker[C, R]) prepareRows(stamp uint64) {
 	clear(p.rows)
 	p.rows = p.rows[:0]
 	clear(p.included)
@@ -250,7 +250,7 @@ func (p *Tracker[E, C, R]) prepareRows(stamp uint64) {
 	}
 }
 
-func (p *Tracker[E, C, R]) Close() {
+func (p *Tracker[C, R]) Close() {
 	if !p.closed.Swap(true) {
 		// Revoking this generation also fences any in-flight publication.
 		p.output.Close()

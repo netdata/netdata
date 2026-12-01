@@ -15,7 +15,7 @@ type pidCounters struct {
 }
 
 type pidOutput = pidtracker.Output[pidshm.FDRow]
-type pidTracker = pidtracker.Tracker[native.PIDEvent, pidCounters, pidshm.FDRow]
+type pidTracker = pidtracker.Tracker[pidCounters, pidshm.FDRow]
 
 func newPIDTracker(output pidOutput, sources pidtracker.Sources, reportErrors bool) *pidTracker {
 	count := func(counts *pidCounters, event native.PIDEvent) {
@@ -32,16 +32,7 @@ func newPIDTracker(output pidOutput, sources pidtracker.Sources, reportErrors bo
 			}
 		}
 	}
-	return pidtracker.New(output, sources, pidEventKey, count, fdRow)
-}
-
-func pidEventKey(event native.PIDEvent) (uint32, uint64) {
-	switch event.Action {
-	case native.PIDOpen, native.PIDClose:
-		return event.TGID, event.Time
-	default:
-		return 0, 0
-	}
+	return pidtracker.New(output, sources, native.PIDClose, count, fdRow)
 }
 
 func fdRow(row pidtracker.Row[pidCounters]) pidshm.FDRow {
