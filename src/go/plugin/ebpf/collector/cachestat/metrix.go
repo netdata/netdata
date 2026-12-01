@@ -43,7 +43,7 @@ type cacheActivity struct {
 
 func (s *cacheActivity) update(current native.Snapshot) (int, cacheTotals) {
 	var delta native.Snapshot
-	addDeltas(&delta, current, s.previous)
+	addDeltas(&delta, current, s.previous, nonNegativeDiff)
 	ratio, interval := pageCacheActivity(delta)
 	s.totals.dirty += interval.dirty
 	s.totals.hits += interval.hits
@@ -52,11 +52,11 @@ func (s *cacheActivity) update(current native.Snapshot) (int, cacheTotals) {
 	return ratio, s.totals
 }
 
-func addDeltas(sum *native.Snapshot, current, previous native.Snapshot) {
-	sum.MarkPageAccessed += nonNegativeDiff(current.MarkPageAccessed, previous.MarkPageAccessed)
-	sum.MarkBufferDirty += nonNegativeDiff(current.MarkBufferDirty, previous.MarkBufferDirty)
-	sum.AddToPageCacheLru += nonNegativeDiff(current.AddToPageCacheLru, previous.AddToPageCacheLru)
-	sum.AccountPageDirtied += nonNegativeDiff(current.AccountPageDirtied, previous.AccountPageDirtied)
+func addDeltas(sum *native.Snapshot, current, previous native.Snapshot, diff func(uint64, uint64) uint64) {
+	sum.MarkPageAccessed += diff(current.MarkPageAccessed, previous.MarkPageAccessed)
+	sum.MarkBufferDirty += diff(current.MarkBufferDirty, previous.MarkBufferDirty)
+	sum.AddToPageCacheLru += diff(current.AddToPageCacheLru, previous.AddToPageCacheLru)
+	sum.AccountPageDirtied += diff(current.AccountPageDirtied, previous.AccountPageDirtied)
 }
 
 func pageCacheActivity(delta native.Snapshot) (int, cacheTotals) {

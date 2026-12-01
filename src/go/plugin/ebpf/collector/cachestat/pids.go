@@ -110,7 +110,7 @@ func (p *pidTracker) update(ctx context.Context, samples []native.PIDSnapshot, s
 			continue
 		}
 		if hadPrevious && !replaced && prev.entry == s.Created {
-			addDeltas(&g.delta, s.Counters, prev.counters)
+			addDeltas(&g.delta, s.Counters, prev.counters, pidCounterDiff)
 		}
 		p.nextThreads[s.TID] = threadBaseline{s.TGID, task.start, s.Created, s.Counters}
 		g.row.PID = s.TGID
@@ -143,4 +143,13 @@ func (p *pidTracker) update(ctx context.Context, samples []native.PIDSnapshot, s
 	p.threads, p.nextThreads = p.nextThreads, p.threads
 	p.groups, p.nextGroups = p.nextGroups, p.groups
 	return p.rows, firstErr
+}
+
+// The kernel increments uint32 counters per CPU. A decrease in their sum
+// within one verified TID and map generation means a CPU counter wrapped.
+func pidCounterDiff(current, previous uint64) uint64 {
+	if current >= previous {
+		return current - previous
+	}
+	return uint64(uint32(current - previous))
 }

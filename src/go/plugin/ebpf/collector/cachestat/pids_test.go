@@ -4,6 +4,7 @@ package cachestat
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 
@@ -48,6 +49,23 @@ func TestPIDRowsUseFreshDeltasAcrossStableMapEntries(t *testing.T) {
 	require.EqualValues(t, 15, rows[0].Previous.MarkPageAccessed)
 	require.EqualValues(t, 17, rows[0].Current.MarkPageAccessed)
 	require.EqualValues(t, 3000, rows[0].CT)
+}
+
+func TestPIDRowsHandleKernelCounterWrap(t *testing.T) {
+	p := newPIDTracker()
+	p.task = func(uint32, uint32) taskStat { return taskStat{present: true, start: 17} }
+	neverDelete := func(uint32) error { t.Fatal("deleted live task"); return nil }
+	samples := []native.PIDSnapshot{{TID: 8, TGID: 8, Created: 1}}
+	// Two CPU slots each contain events. The first wraps while the second
+	// stays at 100. The aggregate decreases even though five events occurred.
+	samples[0].Counters.MarkPageAccessed = math.MaxUint32 - 2 + 100
+	_, err := p.update(t.Context(), samples, 1000, neverDelete)
+	require.NoError(t, err)
+	samples[0].Counters.MarkPageAccessed = 2 + 100
+	rows, err := p.update(t.Context(), samples, 2000, neverDelete)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.EqualValues(t, 5, rows[0].Hit)
 }
 
 func TestPIDRowsDropReusedTIDAndRetryFailedRemoval(t *testing.T) {
