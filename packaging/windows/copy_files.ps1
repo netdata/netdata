@@ -20,8 +20,18 @@ Function NetdataCreateNetdataConfig {
 
     $netdataConfPATH = "$dst\netdata.conf"
     $netdataConfSTUB = "$src\netdata.conf"
-    if ((Test-Path $netdataConfPATH) -and ((Get-Item $netdataConfPATH).Length -gt 0)) {
-        return
+    if (Test-Path -LiteralPath $netdataConfPATH) {
+        # -Force: without it Get-Item does not see a Hidden file and the user's settings would be replaced
+        try {
+            $netdataConfLength = (Get-Item -LiteralPath $netdataConfPATH -Force -ErrorAction Stop).Length
+        }
+        catch {
+            Write-Host "Cannot inspect ${netdataConfPATH}, leaving it unchanged: $_"
+            return
+        }
+        if ($netdataConfLength -gt 0) {
+            return
+        }
     }
 
     try {
