@@ -1,6 +1,6 @@
 ---
 name: packaging-static-installer
-description: Build, test, review or troubleshoot Netdata static makeself installers and packaging/makeself changes. Covers x86_64, aarch64, armv6l and armv7l builds, cache/image issues, artifact inspection and explicitly requested target deployment.
+description: Build, test, review or troubleshoot Netdata static makeself installers, static builder images, and packaging/makeself changes. Covers x86_64, aarch64, armv6l and armv7l builds, cache issues, artifact inspection and explicitly requested target deployment.
 ---
 
 # Building a static Netdata binary
@@ -15,6 +15,7 @@ requiring a native build toolchain on the target. Native DEB/RPM dependency and 
 | Build an artifact | Pre-flight, orchestration, output and cache sections; cross-architecture/debug sections when applicable |
 | Review or explain packaging | Affected source owners and matching sections; assess existing build evidence without executing operational examples |
 | Diagnose a build failure | Common failures plus the failing job and its current dependencies |
+| Change the static builder image or revision | `./SKILL.md#static-builder-image` |
 | Change kickstart/updater callers or shared install lifecycle | `.agents/skills/packaging-installers/SKILL.md`; makeself build and artifact contracts stay here |
 | Change static artifact checks or add a shipped executable | `./SKILL.md#artifact-validation-ownership` |
 | Inspect or extract an archive | Output artifacts and extraction guidance; extraction writes files and requires root |
@@ -26,6 +27,22 @@ requirements and apply existing authorization. Preserve unrelated submodule work
 operation that would replace them. Building an artifact alone does not authorize deploying it.
 
 Timing, size and slowdown figures below are historical observations, not build or compatibility guarantees.
+
+## Static Builder Image
+
+For the Dockerfile, image platforms, and publication, use the
+[helper-images maintainer instructions](https://github.com/netdata/helper-images/blob/master/AGENTS.md) and its
+[`static-builder/` recipes](https://github.com/netdata/helper-images/tree/master/static-builder). Check
+`packaging/makeself/build-static.sh` and `.github/scripts/get-static-cache-key.sh` together when the image revision
+or package inventory changes.
+
+To validate an unpublished candidate, load it under a distinct local tag for the platform reported by
+`packaging/makeself/uname2platform.sh <arch>`. In a disposable Agent checkout, set `DOCKER_IMAGE_NAME` in
+`packaging/makeself/build-static.sh` to that tag. Verify the image ID and platform with the container engine
+used by the launcher, then build and check the makeself archive. For toolchain or package inventory changes,
+start with an empty [local build cache](./SKILL.md#build-cache) so bundled dependencies rebuild.
+The CI cache-key script pulls its configured tag. Record the image ID or digest, Agent revision, checkout
+override, and cache state for the candidate run.
 
 ## TL;DR — x86_64 native
 
@@ -202,20 +219,22 @@ Each `.gz.run` is a `makeself` archive: a shell prefix that extracts the gzipped
 
 ## Build cache
 
-`artifacts/cache/<arch>/` holds the compiled third-party deps (openssl, curl, bash, libunwind, libnetfilter_acct,
-ioping) keyed by their pinned source versions in `packaging/makeself/bundled-packages.version`. The fetch logic is in
-`packaging/makeself/functions.sh` (`cache_path()`, `fetch()`, `fetch_git()`, `store_cache()`).
+`artifacts/cache/<arch>/<tuning-flags-hash>/<job-key>/` holds compiled third-party build trees. Jobs use the
+versions pinned in `packaging/makeself/bundled-packages.version` for their build directory names.
+`packaging/makeself/functions.sh` owns the path and reuse logic in `cache_path()`, `fetch()`, `fetch_git()`,
+and `store_cache()`.
 
 Implications:
 
 - First build: ~22-25 min on a 24-core host (most time = third-party compile + Rust crate compile + LTO link of the C plugins).
 - Cache hit: ~10-15 min (skips the third-party deps; only the netdata sources rebuild).
 - The cache survives `git checkout` and `git clean -fd` (it's under the gitignored `artifacts/`).
-- Bumping a version in `bundled-packages.version` invalidates that one entry — the rest still reuse.
-- Cache entries are version-derived directories under `<arch>/<package>/`; image contents and compiler flags are not
-  part of that key. For a cold rebuild, preserve the exact cache being invalidated outside the active cache path, or
-  build in an isolated checkout. Do not delete all of `artifacts/`: it also holds installers and other architectures.
-  Any deletion still needs the existing task authorization.
+- A version bump changes that dependency's build directory. Other dependencies can reuse their cached trees.
+- A builder image with different packages or compiler versions can reuse the same entry when the architecture,
+  tuning flags, job key, and versioned build directory match. For a cold rebuild, build in an isolated checkout
+  with no restored cache, or preserve the exact cache entry outside the active cache path. Keep the rest of
+  `artifacts/` to preserve installers and caches for other architectures. Any deletion still needs the existing
+  task authorization.
 
 ## Cross-architecture builds (aarch64, armv7l, armv6l)
 
@@ -360,6 +379,5 @@ Keep `SKILL.md` focused on the workflow and route detailed recipes through the c
 - `packaging/makeself/functions.sh` — `cache_path()`, `fetch()`, `fetch_git()`, `store_cache()`, `progress()`, `run()` helpers.
 - `packaging/makeself/jobs/*.sh` — the ordered build steps.
 - `packaging/makeself/bundled-packages.version` — pinned versions of openssl, curl, bash, libunwind, libnetfilter_acct, ioping.
-- `packaging/makeself/install-alpine-packages.sh` — the package list the static-builder docker image is built from (used when refreshing the image, not on every build).
 - `packaging/makeself/uname2platform.sh` — arch → docker `--platform` translation.
 - `packaging/makeself/makeself.sh`, `makeself-header.sh` — vendored makeself archive builder.

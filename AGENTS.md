@@ -790,11 +790,11 @@ and the rule for adding one; each skill's frontmatter description is the authori
   - `packaging-component-releases`: component and paired Agent/runtime release workflows, native coverage, managed
     archive signing and promotion, platform qualification and SRE review handoff
   - `packaging-installers`: kickstart, source installer, updater, Docker deployment, the Windows MSI and shared service
-    lifecycle; caller contracts, state preservation and installation/update validation
-  - `packaging-native-packages`: native DEB/RPM component dependencies, account creation, transaction ordering and
-    installed ownership; CPack metadata and native packaging validation
+    lifecycle; installation/update validation and routing for the Agent image's Docker base and builder inputs
+  - `packaging-native-packages`: native DEB/RPM distro support, package-builder images, CPack component dependencies,
+    account creation, transaction ordering, and installed ownership
   - `packaging-static-installer`: building, testing, reviewing or troubleshooting the static self-extracting installer
-    (`netdata-<arch>-latest.gz.run`) under `packaging/makeself/`
+    (`netdata-<arch>-latest.gz.run`) under `packaging/makeself/`, including the static builder image and build cache
 - Docs.
   - `docs-learn-site-structure`: changing, reviewing or troubleshooting docs publication on `learn.netdata.cloud`;
     `docs/.map/map.yaml`, its schema and `validate_map_schema.py`; why a Learn page is missing or wrong; ingest exit
