@@ -95,8 +95,9 @@ The first successful PID sample creates the shared v6 segment. It holds up to
 that limit, the publisher reports the error and keeps the previous snapshot.
 When jobs scan at the same time, a scan can remember up to 32,768 distinct
 process IDs for which peers reported a new task identity. If it needs more,
-the job skips that publication and retries at its next interval. This can
-happen even when the final snapshot would fit. Host collection continues.
+the job skips publishing its metrics and retries at its next interval, even
+when the final snapshot would fit. A cachestat scan with only PID replacements
+can still remove stale rows. Host collection continues.
 After a failed publication, the next successful fd sample can include calls
 from more than one interval. A reader must see that sample before the next fd
 publication replaces it. Apps add the recovered calls to their totals. Cgroups
