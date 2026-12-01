@@ -1522,7 +1522,65 @@
         "5": 2048
       }
     },
-    "method": "Six fresh copies of the same generated store. Each has a fully checked generated average at eleven ticks for every dimension. Metadata-only readiness preserves a cold page cache. The two observed requests collect plan, footprint and process read offsets. Two separate ordinary pairs alternate the single-series and grouped modes of the same build with observers disabled on six pinned logical CPUs. These exploratory times carry no quiet-host admission or registered speed verdict."
+    "method": "Six fresh copies of the same generated store. Each has a fully checked generated average at eleven ticks for every dimension. Metadata-only readiness preserves a cold page cache. The two observed requests collect plan, footprint and process read offsets. Two separate ordinary pairs alternate the single-series and grouped modes of the same build with observers disabled on six pinned logical CPUs. These exploratory times carry no quiet-host admission or registered speed verdict.",
+    "mainPageCacheReplay": {
+      "method": "One cold restore per reader using the executable, sealed store and generated oracle identified above. The Agent published its extended DBengine pulse counters once per second. These observations measure the accounted size of the whole main page cache and its clean queue. The request footprint separately counts owned allocations and the cache entries it pins. The first observation after the response includes reusable clean pages and the rest of the cache also includes background collection.",
+      "selectedGorillaPagesByStoredPayloadBytes": {
+        "1024": 4096,
+        "2048": 6144
+      },
+      "selectedPayloadBytes": 16777216,
+      "answerSha256": "47ac5fb85fd739ef828451531387402e99b90984bd8f22ac8a82aa7dd7b63173",
+      "readers": {
+        "single": {
+          "beforeStart": {
+            "mainCacheBytes": 1878928,
+            "cleanBytes": 0,
+            "cleanPages": 0,
+            "evictionsSinceLaunch": 0
+          },
+          "lastSampleDuringRequest": {
+            "mainCacheBytes": 10545224,
+            "cleanBytes": 8480744,
+            "cleanPages": 4613,
+            "evictionsSinceLaunch": 0
+          },
+          "firstSampleAfterResponse": {
+            "millisecondsAfterResponse": 322,
+            "mainCacheBytes": 21024416,
+            "cleanBytes": 18825216,
+            "cleanPages": 10240,
+            "evictionsSinceLaunch": 0
+          },
+          "requestPinnedPeakBytes": 208301,
+          "requestCombinedPeakBytes": 5256986
+        },
+        "grouped": {
+          "beforeStart": {
+            "mainCacheBytes": 829712,
+            "cleanBytes": 0,
+            "cleanPages": 0,
+            "evictionsSinceLaunch": 0
+          },
+          "lastSampleDuringRequest": {
+            "mainCacheBytes": 12181200,
+            "cleanBytes": 10154448,
+            "cleanPages": 5450,
+            "evictionsSinceLaunch": 0
+          },
+          "firstSampleAfterResponse": {
+            "millisecondsAfterResponse": 1310,
+            "mainCacheBytes": 21013032,
+            "cleanBytes": 18825216,
+            "cleanPages": 10240,
+            "evictionsSinceLaunch": 0
+          },
+          "requestPinnedPeakBytes": 451085,
+          "requestCombinedPeakBytes": 8897588,
+          "largestDemandedPageBatch": 109
+        }
+      }
+    }
   },
   "consecutiveRosterGroups": {
     "method": "Read the saved grouped request trace in cursor release order, which is the original member order. Join each member UUID and its delivered bounds to tier-0 page descriptors. Partition this same roster into consecutive groups of each size. Count each touched datafile and extent offset once per group. These are stored layout counts; the hypothetical reader assumes no prefetched decoded pages carry over between groups and one expansion of each touched extent per group. No restricted-width reader was timed or memory-qualified.",
