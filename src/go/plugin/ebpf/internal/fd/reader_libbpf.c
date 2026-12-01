@@ -9,6 +9,7 @@
 #include "netdata_fd.skel.h"
 
 #include "../percpu_array.h"
+#include "../pidmap/maps.h"
 #include "../pidring/maps.h"
 #include "reader_libbpf.h"
 
@@ -37,8 +38,10 @@ void nd_fd_close(struct nd_fd_reader *reader)
 
 int nd_fd_open(struct nd_fd_reader **out, const char *open_target, const char *close_target,
                const char *compat_close, bool collect_pids,
-               int *events_fd, const char **operation)
+               int *events_fd, int *counts_fd, const char **operation)
 {
+    *events_fd = -1;
+    *counts_fd = -1;
     *operation = "open /sys/kernel/btf/vmlinux";
     int btf_fd = open(kernel_btf_path, O_RDONLY | O_CLOEXEC);
     if (btf_fd < 0)
@@ -70,15 +73,35 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, const char *c
         goto fail;
     }
 
-    struct bpf_map *events = object->maps.fd_events;
-    struct bpf_program *open_program = collect_pids ? object->progs.netdata_sys_open_buffer : object->progs.fd_host_open;
-    struct bpf_program *close_program = collect_pids ? object->progs.netdata_close_buffer : object->progs.fd_host_close;
+    struct bpf_program *open_program = object->progs.fd_host_open;
+    struct bpf_program *close_program = object->progs.fd_host_close;
+    *operation = "probe support for fd PID ring buffers";
+    int mode = nd_pid_select_mode(collect_pids);
+    if (mode < 0) {
+        status = mode;
+        goto fail;
+    }
+    if (mode == ND_PID_RING) {
+        open_program = object->progs.netdata_sys_open_buffer;
+        close_program = object->progs.netdata_close_buffer;
+    } else if (mode == ND_PID_MAP) {
+        open_program = object->progs.fd_map_open;
+        close_program = object->progs.fd_map_close;
+    }
+
     *operation = "select fd programs";
     status = nd_pid_ring_select_programs(object->obj, open_program, close_program);
     if (status)
         goto fail;
 
-    status = nd_pid_ring_prepare_map(events, collect_pids, operation);
+    struct bpf_map *events = object->maps.fd_events;
+    status = nd_pid_ring_prepare_map(events, mode == ND_PID_RING, operation);
+    if (status)
+        goto fail;
+
+    struct bpf_map *pid = object->maps.fd_pid_counts;
+    *operation = mode == ND_PID_MAP ? "validate fd_pid_counts map" : "exclude unused fd_pid_counts map";
+    status = nd_pid_map_prepare(pid, mode == ND_PID_MAP, ND_FD_PID_COUNTERS);
     if (status)
         goto fail;
 
@@ -86,17 +109,28 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, const char *c
     if (status)
         goto fail;
 
-    *operation = collect_pids ? "load fd PID ring-buffer probes" : "load fd host counters";
+    if (mode == ND_PID_RING)
+        *operation = "load fd PID ring-buffer probes";
+    else if (mode == ND_PID_MAP)
+        *operation = "load fd PID map probes";
+    else
+        *operation = "load fd host counters";
     status = netdata_fd__load(object);
     if (status)
         goto fail;
 
-    if (collect_pids) {
+    if (mode == ND_PID_RING) {
         *operation = "get PID ring map fd";
         status = bpf_map__fd(events);
         if (status < 0)
             goto fail;
         *events_fd = status;
+    } else if (mode == ND_PID_MAP) {
+        *operation = "get fd_pid_counts map fd";
+        status = bpf_map__fd(pid);
+        if (status < 0)
+            goto fail;
+        *counts_fd = status;
     }
 
     *operation = "attach open kretprobe";

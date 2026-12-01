@@ -10,42 +10,52 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidtracker"
 )
 
-type pidCounters struct {
-	open, close, openErrors, closeErrors uint64
-}
-
 type pidOutput = pidtracker.Output[pidshm.FDRow]
-type pidTracker = pidtracker.Tracker[pidCounters, pidshm.FDRow]
+type pidTracker = pidtracker.Tracker[native.Snapshot, pidshm.FDRow]
 
 func newPIDTracker(output pidOutput, sources pidtracker.Sources, reportErrors bool) *pidTracker {
-	count := func(counts *pidCounters, event native.PIDEvent) {
-		switch event.Action {
-		case native.PIDOpen:
-			counts.open++
-			if reportErrors && event.Error {
-				counts.openErrors++
-			}
-		case native.PIDClose:
-			counts.close++
-			if reportErrors && event.Error {
-				counts.closeErrors++
-			}
-		}
-	}
-	return pidtracker.New(output, sources, native.PIDClose, count, fdRow)
+	return pidtracker.New(output, sources, native.PIDClose, countPIDEvent, func(row pidtracker.Row[native.Snapshot]) pidshm.FDRow {
+		return fdRow(row, reportErrors)
+	})
 }
 
-func fdRow(row pidtracker.Row[pidCounters]) pidshm.FDRow {
-	return pidshm.FDRow{
-		PID:         row.PID,
-		Start:       row.Start,
-		Comm:        row.Comm,
-		CT:          row.CT,
-		Open:        pidIntervalCount(row.Current.open, row.Previous.open),
-		Close:       pidIntervalCount(row.Current.close, row.Previous.close),
-		OpenErrors:  pidIntervalCount(row.Current.openErrors, row.Previous.openErrors),
-		CloseErrors: pidIntervalCount(row.Current.closeErrors, row.Previous.closeErrors),
+func countPIDEvent(counts *native.Snapshot, event native.PIDEvent) {
+	switch event.Action {
+	case native.PIDOpen:
+		counts.Open++
+		if event.Error {
+			counts.OpenErrors++
+		}
+	case native.PIDClose:
+		counts.Close++
+		if event.Error {
+			counts.CloseErrors++
+		}
 	}
+}
+
+func newPIDMapTracker(reader native.PIDMapReader, output pidOutput, sources pidtracker.Sources, reportErrors bool) pidtracker.Collection {
+	// FD rows carry interval deltas. The per-process origin is only needed by
+	// modules whose v6 rows carry cumulative counters.
+	return pidtracker.NewMap(reader, output, sources, func(sample pidtracker.Row[native.Snapshot], _ native.Snapshot) pidshm.FDRow {
+		return fdRow(sample, reportErrors)
+	})
+}
+
+func fdRow(row pidtracker.Row[native.Snapshot], reportErrors bool) pidshm.FDRow {
+	result := pidshm.FDRow{
+		PID:   row.PID,
+		Start: row.Start,
+		Comm:  row.Comm,
+		CT:    row.CT,
+		Open:  pidIntervalCount(row.Current.Open, row.Previous.Open),
+		Close: pidIntervalCount(row.Current.Close, row.Previous.Close),
+	}
+	if reportErrors {
+		result.OpenErrors = pidIntervalCount(row.Current.OpenErrors, row.Previous.OpenErrors)
+		result.CloseErrors = pidIntervalCount(row.Current.CloseErrors, row.Previous.CloseErrors)
+	}
+	return result
 }
 
 // The v6 wire row carries uint32 interval deltas. Clamp excess activity so

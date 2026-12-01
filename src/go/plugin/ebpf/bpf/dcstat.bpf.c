@@ -17,18 +17,6 @@ enum dcstat_action {
     DCSTAT_EVENT_SLOW_MISS,
 };
 
-enum {
-    BPF_MAP_TYPE_HASH = 1,
-    BPF_NOEXIST = 1,
-    DCSTAT_PID_MAX_ROWS = 32768,
-};
-
-struct dcstat_pid_counters {
-    __u64 reference;
-    __u64 slow_hit;
-    __u64 miss;
-};
-
 struct {
     __uint(type, BPF_MAP_TYPE_RINGBUF);
     __uint(max_entries, RING_SIZE);
@@ -43,34 +31,17 @@ struct {
 
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
-    __uint(max_entries, DCSTAT_PID_MAX_ROWS);
+    __uint(max_entries, ND_PID_MAP_MAX_ROWS);
     __type(key, __u32);
-    __type(value, struct dcstat_pid_counters);
+    __type(value, __u64[ND_DCSTAT_PID_COUNTERS]);
 } dc_pid_counts SEC(".maps");
 
-static __always_inline void count_pid_lookup(enum dcstat_action action)
+static __always_inline void count_pid_lookup(__u32 outcome)
 {
-    __u32 tgid = (__u32)(bpf_get_current_pid_tgid() >> 32);
-    if (!tgid)
-        return;
-
-    struct dcstat_pid_counters *counts = bpf_map_lookup_elem(&dc_pid_counts, &tgid);
-    if (!counts) {
-        struct dcstat_pid_counters empty = {};
-        bpf_map_update_elem(&dc_pid_counts, &tgid, &empty, BPF_NOEXIST);
-        // A concurrent thread may have created the slot first.
-        counts = bpf_map_lookup_elem(&dc_pid_counts, &tgid);
-        if (!counts)
-            return;
-    }
-
-    // Keep slow hits and misses disjoint so a snapshot reads each lookup once.
-    if (action == DCSTAT_EVENT_REFERENCE)
-        __sync_fetch_and_add(&counts->reference, 1);
-    else if (action == DCSTAT_EVENT_SLOW_MISS)
-        __sync_fetch_and_add(&counts->miss, 1);
-    else
-        __sync_fetch_and_add(&counts->slow_hit, 1);
+    const __u64 empty[ND_DCSTAT_PID_COUNTERS] = {};
+    __u64 *counts = pid_counters(&dc_pid_counts, empty);
+    if (counts)
+        __sync_fetch_and_add(&counts[outcome], 1);
 }
 
 static __always_inline int count_slow_lookup(const struct pt_regs *ctx)
@@ -118,7 +89,7 @@ SEC("kprobe")
 int dc_map_fast(struct pt_regs *ctx)
 {
     count_event(&dcstat_global, DCSTAT_REFERENCE);
-    count_pid_lookup(DCSTAT_EVENT_REFERENCE);
+    count_pid_lookup(ND_DCSTAT_PID_REFERENCE);
     return 0;
 }
 
@@ -126,7 +97,7 @@ SEC("kretprobe")
 int dc_map_slow(struct pt_regs *ctx)
 {
     int miss = count_slow_lookup(ctx);
-    count_pid_lookup(miss ? DCSTAT_EVENT_SLOW_MISS : DCSTAT_EVENT_SLOW);
+    count_pid_lookup(miss ? ND_DCSTAT_PID_MISS : ND_DCSTAT_PID_SLOW_HIT);
     return 0;
 }
 

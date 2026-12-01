@@ -75,7 +75,7 @@ type Collector struct {
 	open       func(bool) (native.Reader, error)
 	startPIDs  func(int, bool) (pidOutput, error)
 	pidSources pidtracker.Sources
-	pids       *pidTracker
+	pids       pidtracker.Collection
 	reader     native.Reader
 }
 
@@ -109,11 +109,11 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		return err
 	}
 
-	var pidReader native.PIDReader
+	var runPIDs func(context.Context) error
 	if c.CollectPIDs {
-		var ok bool
-		pidReader, ok = reader.(native.PIDReader)
-		if !ok {
+		events, _ := reader.(native.PIDReader)
+		counts, _ := reader.(native.PIDMapReader)
+		if events == nil && counts == nil {
 			reader.Close()
 			return errors.New("file descriptor reader does not support PID collection")
 		}
@@ -127,15 +127,21 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 			reader.Close()
 			return err
 		}
-		c.pids = newPIDTracker(output, c.pidSources, c.ReportErrors)
+		if events != nil {
+			tracker := newPIDTracker(output, c.pidSources, c.ReportErrors)
+			c.pids = tracker
+			runPIDs = func(ctx context.Context) error { return events.RunPIDs(ctx, tracker.Consume) }
+		} else {
+			c.pids = newPIDMapTracker(counts, output, c.pidSources, c.ReportErrors)
+		}
 	}
 
 	// Readiness hands the reader to Collect. Cleanup closes it after the
 	// managed runner and any in-flight collection have exited.
 	c.reader = reader
 	ready()
-	if pidReader != nil {
-		err := pidReader.RunPIDs(ctx, c.pids.Consume)
+	if runPIDs != nil {
+		err := runPIDs(ctx)
 		if ctx.Err() == nil {
 			c.pids.Close()
 			if err == nil {

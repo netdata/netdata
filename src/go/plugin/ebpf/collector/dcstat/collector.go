@@ -62,11 +62,6 @@ func New(publisher *pidpublish.Service) *Collector {
 	}
 }
 
-type pidCollection interface {
-	Collect(context.Context) error
-	Close()
-}
-
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
@@ -80,7 +75,7 @@ type Collector struct {
 	open       func(bool) (native.Reader, error)
 	startPIDs  func(int) (pidOutput, error)
 	pidSources pidtracker.Sources
-	pids       pidCollection
+	pids       pidtracker.Collection
 	reader     native.Reader
 	previous   native.Snapshot
 }

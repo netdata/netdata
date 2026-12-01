@@ -12,6 +12,7 @@
 #include "netdata_dcstat.skel.h"
 
 #include "../percpu_array.h"
+#include "../pidmap/maps.h"
 #include "../pidring/maps.h"
 #include "reader_libbpf.h"
 
@@ -36,26 +37,11 @@ void nd_dcstat_close(struct nd_dcstat_reader *reader)
     free(reader);
 }
 
-static int probe_pid_ring(void)
-{
-    long page_size = sysconf(_SC_PAGESIZE);
-    if (page_size <= 0)
-        return -EINVAL;
-
-    // A valid ring-map request returns EINVAL when the kernel lacks the map type.
-    // Unlike libbpf_probe_bpf_map_type(), this preserves permission and allocation errors.
-    int fd = bpf_map_create(BPF_MAP_TYPE_RINGBUF, NULL, 0, 0, (uint32_t)page_size, NULL);
-    if (fd < 0)
-        return fd == -EINVAL ? 0 : fd;
-
-    close(fd);
-    return 1;
-}
-
 int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool collect_pids,
-               int *events_fd, const char **operation)
+                   int *events_fd, int *counts_fd, const char **operation)
 {
     *events_fd = -1;
+    *counts_fd = -1;
     *operation = "open /sys/kernel/btf/vmlinux";
     int btf_fd = open(kernel_btf_path, O_RDONLY | O_CLOEXEC);
     if (btf_fd < 0)
@@ -90,22 +76,18 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
 
     struct bpf_program *fast = object->progs.dc_host_fast;
     struct bpf_program *slow = object->progs.dc_host_slow;
-    bool use_ring = false;
-    bool use_map = false;
-    if (collect_pids) {
-        *operation = "probe support for dcstat PID ring buffers";
-        status = probe_pid_ring();
-        if (status < 0)
-            goto fail;
-        use_ring = status > 0;
-        use_map = !use_ring;
-        if (use_ring) {
-            fast = object->progs.netdata_lookup_fast;
-            slow = object->progs.netdata_d_lookup;
-        } else {
-            fast = object->progs.dc_map_fast;
-            slow = object->progs.dc_map_slow;
-        }
+    *operation = "probe support for dcstat PID ring buffers";
+    int mode = nd_pid_select_mode(collect_pids);
+    if (mode < 0) {
+        status = mode;
+        goto fail;
+    }
+    if (mode == ND_PID_RING) {
+        fast = object->progs.netdata_lookup_fast;
+        slow = object->progs.netdata_d_lookup;
+    } else if (mode == ND_PID_MAP) {
+        fast = object->progs.dc_map_fast;
+        slow = object->progs.dc_map_slow;
     }
 
     *operation = "select dcstat programs";
@@ -114,34 +96,23 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
         goto fail;
 
     struct bpf_map *events = object->maps.dc_events;
-    status = nd_pid_ring_prepare_map(events, use_ring, operation);
+    status = nd_pid_ring_prepare_map(events, mode == ND_PID_RING, operation);
     if (status)
         goto fail;
 
     struct bpf_map *pid = object->maps.dc_pid_counts;
-    if (use_map) {
-        *operation = "validate dc_pid_counts map";
-        if (bpf_map__type(pid) != BPF_MAP_TYPE_HASH ||
-            bpf_map__key_size(pid) != sizeof(uint32_t) ||
-            bpf_map__value_size(pid) != sizeof(struct nd_dcstat_pid_counters) ||
-            bpf_map__max_entries(pid) != ND_DCSTAT_PID_MAX_ROWS) {
-            status = -EINVAL;
-            goto fail;
-        }
-    } else {
-        *operation = "exclude unused dc_pid_counts map";
-        status = bpf_map__set_autocreate(pid, false);
-        if (status)
-            goto fail;
-    }
+    *operation = mode == ND_PID_MAP ? "validate dc_pid_counts map" : "exclude unused dc_pid_counts map";
+    status = nd_pid_map_prepare(pid, mode == ND_PID_MAP, ND_DCSTAT_PID_COUNTERS);
+    if (status)
+        goto fail;
 
     status = nd_percpu_u64_array_init(&reader->global_scratch, operation);
     if (status)
         goto fail;
 
-    if (use_ring)
+    if (mode == ND_PID_RING)
         *operation = "load dcstat PID ring-buffer probes";
-    else if (use_map)
+    else if (mode == ND_PID_MAP)
         *operation = "load dcstat PID map probes";
     else
         *operation = "load dcstat host counters";
@@ -149,12 +120,18 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
     if (status)
         goto fail;
 
-    if (use_ring) {
+    if (mode == ND_PID_RING) {
         *operation = "get PID ring map fd";
         status = bpf_map__fd(events);
         if (status < 0)
             goto fail;
         *events_fd = status;
+    } else if (mode == ND_PID_MAP) {
+        *operation = "get dc_pid_counts map fd";
+        status = bpf_map__fd(pid);
+        if (status < 0)
+            goto fail;
+        *counts_fd = status;
     }
 
     *operation = "attach lookup_fast kprobe";
@@ -189,44 +166,4 @@ int nd_dcstat_read(struct nd_dcstat_reader *reader, struct nd_dcstat_snapshot *o
 
     *out = snapshot;
     return 0;
-}
-
-int nd_dcstat_read_pid_batch(struct nd_dcstat_reader *reader, uint32_t cursor, struct nd_dcstat_pid_batch *batch)
-{
-    struct bpf_map *map = reader->object->maps.dc_pid_counts;
-    batch->count = 0;
-    batch->done = false;
-    for (size_t i = 0; i < ND_DCSTAT_PID_BATCH_SIZE; i++) {
-        struct nd_dcstat_pid_entry *item = &batch->items[i];
-        batch->operation = "get next dc_pid_counts key after";
-        batch->key = cursor;
-        int status = bpf_map__get_next_key(map, cursor ? &cursor : NULL, &item->pid, sizeof(item->pid));
-        if (status == -ENOENT) {
-            batch->done = true;
-            break;
-        }
-        if (status)
-            return status;
-
-        cursor = item->pid;
-        batch->operation = "read dc_pid_counts key";
-        batch->key = cursor;
-        status = nd_dcstat_read_pid(reader, cursor, &item->counters);
-        // A missing value is an incomplete scan. Only get-next can signal completion.
-        if (status)
-            return status;
-        batch->count++;
-    }
-    return 0;
-}
-
-int nd_dcstat_read_pid(struct nd_dcstat_reader *reader, uint32_t pid, struct nd_dcstat_pid_counters *out)
-{
-    return bpf_map__lookup_elem(reader->object->maps.dc_pid_counts, &pid, sizeof(pid), out, sizeof(*out), 0);
-}
-
-int nd_dcstat_delete_pid(struct nd_dcstat_reader *reader, uint32_t pid)
-{
-    int status = bpf_map__delete_elem(reader->object->maps.dc_pid_counts, &pid, sizeof(pid), 0);
-    return status == -ENOENT ? 0 : status;
 }

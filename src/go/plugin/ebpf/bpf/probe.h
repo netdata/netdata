@@ -15,6 +15,7 @@ typedef __u32 __be32;
 typedef __u32 __wsum;
 
 #include <bpf/bpf_helpers.h>
+#include "../internal/pidmap/layout.h"
 #include "../internal/pidring/wire.h"
 
 #if defined(__TARGET_ARCH_x86) == defined(__TARGET_ARCH_arm64)
@@ -46,11 +47,13 @@ static __always_inline __u64 probe_return_value(const struct pt_regs *ctx)
 
 // Map types from the Linux BPF UAPI.
 enum {
+    BPF_MAP_TYPE_HASH = 1,
     BPF_MAP_TYPE_PERCPU_ARRAY = 6,
     BPF_MAP_TYPE_RINGBUF = 27,
 };
 
 enum {
+    BPF_NOEXIST = 1,
     RING_SIZE = 1 << 20,
 };
 
@@ -59,6 +62,21 @@ static __always_inline void count_event(void *global, __u32 key)
     __u64 *count = bpf_map_lookup_elem(global, &key);
     if (count)
         __sync_fetch_and_add(count, 1);
+}
+
+static __always_inline __u64 *pid_counters(void *map, const __u64 *empty)
+{
+    __u32 tgid = (__u32)(bpf_get_current_pid_tgid() >> 32);
+    if (!tgid)
+        return 0;
+
+    __u64 *counts = bpf_map_lookup_elem(map, &tgid);
+    if (!counts) {
+        bpf_map_update_elem(map, &tgid, empty, BPF_NOEXIST);
+        // A concurrent thread may have created the slot first.
+        counts = bpf_map_lookup_elem(map, &tgid);
+    }
+    return counts;
 }
 
 static __always_inline void emit_pid_event(void *events, unsigned char action, unsigned char error)
