@@ -35,7 +35,7 @@ type pidMapReader struct {
 	*reader
 }
 
-// Open attaches the CO-RE directory-cache probes with optional PID attribution.
+// Open attaches the directory-cache probes with optional PID attribution.
 func Open(collectPIDs bool) (Reader, error) {
 	symbols, err := os.Open("/proc/kallsyms")
 	if err != nil {

@@ -21,7 +21,8 @@ The development build compiles the dcstat and fd probes for Linux amd64 or arm64
 Host-only dcstat and fd jobs each use a per-CPU array of counters. With
 `collect_pids` enabled, each job uses a kernel ring buffer where supported
 or a hash map of process counters otherwise.
-The page-cache job uses the base CO-RE probes and has its own kernel requirements.
+The dcstat and fd probes read the return register for their target architecture
+and can run without kernel BTF. Cachestat requires kernel BTF at `/sys/kernel/btf/vmlinux`.
 
 The fd job counts successful and failed calls. Opens are measured at the kernel's
 common open helper. An `openat2` request rejected before reaching that helper,
@@ -34,10 +35,10 @@ separately. The option defaults to false. Both settings use the same probes.
 
 ## Install and enable on a development Agent
 
-Use a 64-bit Linux development host with kernel BTF at `/sys/kernel/btf/vmlinux`,
-kprobe support, the libelf development files and `setcap`. On amd64 and arm64,
-install a BPF-capable `clang` and `bpftool` to build the dcstat and fd probes. These
-tools are needed only at build time for the opt-in plugin. From the source checkout, run
+Use a 64-bit Linux development host with kprobe support, the libelf development
+files and `setcap`. On amd64 and arm64, install a BPF-capable `clang` and
+`bpftool` to build the dcstat and fd probes. These tools are needed only at
+build time for the opt-in plugin. From the source checkout, run
 
 ```sh
 sudo ./netdata-installer.sh --enable-plugin-ebpf-dev

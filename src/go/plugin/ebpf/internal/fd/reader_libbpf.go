@@ -36,7 +36,7 @@ type pidMapReader struct {
 	*reader
 }
 
-// Open attaches the CO-RE file descriptor probes.
+// Open attaches the file descriptor probes.
 func Open(collectPIDs bool) (Reader, error) {
 	symbols, err := os.Open("/proc/kallsyms")
 	if err != nil {

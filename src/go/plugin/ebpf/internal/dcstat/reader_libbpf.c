@@ -2,10 +2,8 @@
 //go:build linux && (amd64 || arm64) && cgo && netdata_ebpf_libbpf
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdbool.h>
 #include <stdlib.h>
-#include <unistd.h>
 
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
@@ -15,8 +13,6 @@
 #include "../pidmap/maps.h"
 #include "../pidring/maps.h"
 #include "reader_libbpf.h"
-
-static const char kernel_btf_path[] = "/sys/kernel/btf/vmlinux";
 
 struct nd_dcstat_reader {
     struct netdata_dcstat *object;
@@ -42,11 +38,6 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
 {
     *events_fd = -1;
     *counts_fd = -1;
-    *operation = "open /sys/kernel/btf/vmlinux";
-    int btf_fd = open(kernel_btf_path, O_RDONLY | O_CLOEXEC);
-    if (btf_fd < 0)
-        return -errno;
-    close(btf_fd);
 
     *operation = "allocate reader";
     struct nd_dcstat_reader *reader = calloc(1, sizeof(*reader));
@@ -55,10 +46,9 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
 
     const struct bpf_object_open_opts options = {
         .sz = sizeof(options),
-        .btf_custom_path = kernel_btf_path,
         .bpf_token_path = "",
     };
-    *operation = "open embedded dcstat CO-RE object";
+    *operation = "open embedded dcstat object";
     reader->object = netdata_dcstat__open_opts(&options);
     int status;
     if (!reader->object) {

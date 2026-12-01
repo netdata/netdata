@@ -9,11 +9,11 @@ import (
 	"runtime"
 )
 
-// Open attaches the CO-RE file descriptor probes.
+// Open attaches the file descriptor probes.
 func Open(bool) (Reader, error) {
 	if runtime.GOOS != "linux" || (runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") {
 		return nil, fmt.Errorf(
-			"fd requires Linux amd64 or arm64 for the CO-RE probes (built for %s/%s)",
+			"fd requires Linux amd64 or arm64 (built for %s/%s)",
 			runtime.GOOS,
 			runtime.GOARCH,
 		)

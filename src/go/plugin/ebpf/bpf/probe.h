@@ -24,26 +24,18 @@ typedef __u32 __wsum;
 
 struct pt_regs;
 
+// The kretprobe context starts with the target's register frame. Linux x86
+// ptrace-abi.h defines RAX at byte 80. On arm64, user_pt_regs is the prefix
+// of pt_regs and its first register (x0) holds the return value.
+static __always_inline __u64 probe_return_value(const struct pt_regs *ctx)
+{
+    const __u64 *regs = (const __u64 *)ctx;
 #if defined(__TARGET_ARCH_x86)
-struct pt_regs {
-    unsigned long ax;
-} __attribute__((preserve_access_index));
-
-static __always_inline __u64 probe_return_value(const struct pt_regs *ctx)
-{
-    return ctx->ax;
-}
+    return regs[80 / sizeof(*regs)];
 #else
-// The arm64 kprobe context starts with its user register frame.
-struct user_pt_regs {
-    __u64 regs[31];
-} __attribute__((preserve_access_index));
-
-static __always_inline __u64 probe_return_value(const struct pt_regs *ctx)
-{
-    return ((const struct user_pt_regs *)ctx)->regs[0];
-}
+    return regs[0];
 #endif
+}
 
 // Map types from the Linux BPF UAPI.
 enum {
