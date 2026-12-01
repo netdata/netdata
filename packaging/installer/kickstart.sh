@@ -160,6 +160,7 @@ main() {
       exit 0
       ;;
     prepare-offline)
+      resolve_major_version
       prepare_offline_install_source "${OFFLINE_TARGET}"
       deferred_warnings
       trap - EXIT
@@ -168,6 +169,7 @@ main() {
   esac
 
   handle_existing_install
+  resolve_major_version
   set_tmpdir
 
   case "${SYSTYPE}" in
@@ -1295,11 +1297,11 @@ confirm() {
 update() {
   updater="${ndprefix}/usr/libexec/netdata/netdata-updater.sh"
 
-  if run_as_root test -x "${updater}"; then
-    if [ -n "${INSTALL_VERSION}" ] || [ -n "${INSTALL_MAJOR_VERSION}" ]; then
-      fatal "Version pins (--install-version and --install-major-version) are not supported when updating an existing installation. No update was performed." F0535
-    fi
+  if [ -n "${INSTALL_VERSION}" ] || [ -n "${INSTALL_MAJOR_VERSION}" ]; then
+    fatal "Version pins (--install-version and --install-major-version) are not supported when updating an existing installation. No update was performed." F0535
+  fi
 
+  if run_as_root test -x "${updater}"; then
     if [ "${DRY_RUN}" -eq 1 ]; then
       progress "Would attempt to update existing installation by running the updater script located at: ${updater}"
       return 0
@@ -3150,9 +3152,7 @@ install_on_freebsd() {
 # ======================================================================
 # Argument parsing code
 
-handle_major_version() {
-  CONTINUE_INSTALL_PROMPT="Attempting to install will use the latest version available overall. Do you wish to continue the install?"
-
+validate_major_version() {
   if [ -z "${INSTALL_MAJOR_VERSION}" ]; then
     return
   fi
@@ -3166,6 +3166,16 @@ handle_major_version() {
       fatal "Invalid major version '${INSTALL_MAJOR_VERSION}'. It must be a number, for example '2' or 'v2'." F0533
       ;;
   esac
+}
+
+handle_major_version() {
+  CONTINUE_INSTALL_PROMPT="Attempting to install will use the latest version available overall. Do you wish to continue the install?"
+
+  if [ -z "${INSTALL_MAJOR_VERSION}" ]; then
+    return
+  fi
+
+  validate_major_version
 
   actual_version="$(get_actual_version "${major_version}" "${SELECTED_RELEASE_CHANNEL}")"
 
@@ -3192,6 +3202,33 @@ handle_major_version() {
     fi
   else
     INSTALL_VERSION="${actual_version}"
+  fi
+}
+
+validate_version_pin_conflicts() {
+  if [ -n "${NETDATA_OFFLINE_INSTALL_SOURCE}" ] && [ -n "${INSTALL_VERSION}" ]; then
+    fatal "Specifying an install version alongside an offline install source is not supported." F050A
+  fi
+}
+
+set_default_auto_update() {
+  if [ -n "${NETDATA_OFFLINE_INSTALL_SOURCE}" ] || [ -n "${INSTALL_VERSION}" ]; then
+    AUTO_UPDATE=0
+  else
+    AUTO_UPDATE=1
+  fi
+}
+
+resolve_major_version() {
+  if [ -z "${INSTALL_MAJOR_VERSION}" ]; then
+    return
+  fi
+
+  handle_major_version
+  validate_version_pin_conflicts
+
+  if [ "${NETDATA_AUTO_UPDATES}" = "default" ]; then
+    set_default_auto_update
   fi
 }
 
@@ -3262,18 +3299,11 @@ validate_args() {
     fatal "Only one of --install-version or --install-major-version may be specified." F0515
   fi
 
-  handle_major_version # Appropriately updates INSTALL_VERSION if INSTALL_MAJOR_VERSION is set.
-
-  if [ -n "${NETDATA_OFFLINE_INSTALL_SOURCE}" ] && [ -n "${INSTALL_VERSION}" ]; then
-      fatal "Specifying an install version alongside an offline install source is not supported." F050A
-  fi
+  validate_major_version
+  validate_version_pin_conflicts
 
   if [ "${NETDATA_AUTO_UPDATES}" = "default" ]; then
-    if [ -n "${NETDATA_OFFLINE_INSTALL_SOURCE}" ] || [ -n "${INSTALL_VERSION}" ]; then
-      AUTO_UPDATE=0
-    else
-      AUTO_UPDATE=1
-    fi
+    set_default_auto_update
   elif [ "${NETDATA_INSTALL_MAJOR_VERSION}" ]; then
     warning "Forcibly disabling auto updates as a specific major version was requested."
     AUTO_UPDATE=0

@@ -11,10 +11,15 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'kickstart.sh'
 SOURCE = SCRIPT.read_text()
-FUNCTION_NAMES = ('get_actual_version', 'handle_major_version', 'handle_http_status', 'handle_curl_result',
-                  'warning', 'deferred_warnings', 'update')
+FUNCTION_NAMES = ('get_actual_version', 'validate_major_version', 'handle_major_version', 'handle_http_status',
+                  'handle_curl_result', 'warning', 'deferred_warnings', 'update')
 FUNCTIONS = '\n'.join(re.search(r'^' + name + r'\(\) \{\n.*?^}', SOURCE, re.M | re.S).group()
                       for name in FUNCTION_NAMES)
+FLOW_FUNCTION_NAMES = ('release_channel_for_version', 'main', 'update', 'validate_major_version',
+                       'validate_version_pin_conflicts', 'set_default_auto_update', 'resolve_major_version',
+                       'validate_args')
+FLOW_FUNCTIONS = '\n'.join(re.search(r'^' + name + r'\(\) \{\n.*?^}', SOURCE, re.M | re.S).group()
+                           for name in FLOW_FUNCTION_NAMES)
 CONSTANTS = '\n'.join(re.findall(r'^RELEASE_ARTIFACT_URL_PREFIX=.*$', SOURCE, re.M))
 
 
@@ -122,8 +127,8 @@ printf 'INSTALL_VERSION=%s\\n' "$INSTALL_VERSION"
         urls = urls_file.read_text().splitlines() if urls_file.exists() else []
         return result, urls
 
-    def run_update(self, install_version='', install_major_version=''):
-        """Run update() with a stubbed usable updater; returns the process result and privileged calls."""
+    def run_update(self, install_version='', install_major_version='', updater_status=0):
+        """Run update() with a stubbed updater; returns the process result and privileged calls."""
         self.runs += 1
         work = self.root / f'run{self.runs}'
         work.mkdir(parents=True)
@@ -132,7 +137,7 @@ printf 'INSTALL_VERSION=%s\\n' "$INSTALL_VERSION"
 fatal() {{ echo "FATAL $*" >&2; exit 1; }}
 warning() {{ echo "WARNING $*" >&2; }}
 progress() {{ :; }}
-run_as_root() {{ echo "run_as_root $*" >> calls; return 0; }}
+run_as_root() {{ echo "run_as_root $*" >> calls; return {updater_status}; }}
 run_script() {{ echo "run_script $*" >> calls; return 0; }}
 ndprefix=/fixture
 DRY_RUN=0
@@ -158,11 +163,124 @@ update
                 self.assertIn('not supported when updating an existing installation', result.stderr)
                 self.assertFalse(any(call.startswith('run_script ') for call in calls), calls)
 
+    def test_version_pin_is_rejected_before_updater_availability(self):
+        result, calls = self.run_update(install_version='2.12.3', updater_status=1)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('not supported when updating an existing installation', result.stderr)
+        self.assertFalse(any(call.startswith('run_as_root test -x ') for call in calls), calls)
+
     def test_unpinned_existing_install_update_invokes_updater(self):
         result, calls = self.run_update()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('run_script /fixture/usr/libexec/netdata/netdata-updater.sh '
                       '--non-interactive --not-running-from-cron', calls)
+
+    def run_install_flow(self, existing_install):
+        """Run validate_args+main with install state stubs and return the result and operation order."""
+        self.runs += 1
+        work = self.root / f'run{self.runs}'
+        work.mkdir(parents=True)
+        if existing_install:
+            existing_handler = 'update\n  echo after-update >> order\n  exit 0'
+        else:
+            existing_handler = 'return 0'
+        setup = f'''
+{FLOW_FUNCTIONS}
+fatal() {{ echo "FATAL $*" >&2; exit 1; }}
+warning() {{ echo "WARNING $*" >&2; }}
+progress() {{ :; }}
+confirm() {{ return 1; }}
+check_claim_opts() {{ :; }}
+set_tmpdir() {{ :; }}
+run_as_root() {{ echo "run_as_root $*" >> order; return 0; }}
+run_script() {{ echo "run_script $*" >> order; return 0; }}
+handle_major_version() {{ echo resolve-major >> order; INSTALL_VERSION=2.12.3; }}
+handle_existing_install() {{
+  echo existing-install >> order
+  {existing_handler}
+}}
+install_on_linux() {{ echo install >> order; }}
+claim() {{ :; }}
+save_release_channel() {{ :; }}
+set_auto_updates() {{ :; }}
+install_dem_runtime() {{ :; }}
+deferred_warnings() {{ :; }}
+success_banner() {{ :; }}
+telemetry_event() {{ :; }}
+cleanup() {{ :; }}
+ACTION=
+INSTALL_VERSION=
+INSTALL_MAJOR_VERSION=2
+NETDATA_INSTALL_DEM_RUNTIME=0
+NETDATA_REQUESTED_INSTALL_TYPE=
+NETDATA_OFFLINE_INSTALL_SOURCE=
+LOCAL_BUILD_OPTIONS=
+STATIC_INSTALL_OPTIONS=
+RELEASE_CHANNEL=default
+DEFAULT_RELEASE_CHANNEL=nightly
+NETDATA_AUTO_UPDATES=default
+INTERACTIVE=0
+DRY_RUN=0
+ndprefix=/fixture
+SYSTYPE=Linux
+NETDATA_CLAIM_TOKEN=
+validate_args
+main
+'''
+        result = subprocess.run(['/bin/sh', '-c', setup], cwd=work, text=True, capture_output=True)
+        order_file = work / 'order'
+        order = order_file.read_text().splitlines() if order_file.exists() else []
+        return result, order
+
+    def test_existing_install_rejects_major_pin_before_remote_resolution(self):
+        result, order = self.run_install_flow(existing_install=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('not supported when updating an existing installation', result.stderr)
+        self.assertEqual(order, ['existing-install'])
+
+    def test_fresh_install_resolves_major_pin_after_existing_install_check(self):
+        result, order = self.run_install_flow(existing_install=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(order, ['existing-install', 'resolve-major', 'install'])
+
+    def run_resolve(self, auto_updates='default', offline_source=False):
+        """Run resolve_major_version with resolution stubbed; returns the process result."""
+        self.runs += 1
+        work = self.root / f'run{self.runs}'
+        work.mkdir(parents=True)
+        offline = str(self.root) if offline_source else ''
+        setup = f'''
+{FLOW_FUNCTIONS}
+fatal() {{ echo "FATAL $*" >&2; exit 1; }}
+handle_major_version() {{ INSTALL_VERSION=2.12.3; }}
+INSTALL_MAJOR_VERSION=2
+INSTALL_VERSION=
+NETDATA_OFFLINE_INSTALL_SOURCE={shlex.quote(offline)}
+NETDATA_AUTO_UPDATES={shlex.quote(auto_updates)}
+case "$NETDATA_AUTO_UPDATES" in
+  1) AUTO_UPDATE=1 ;;
+  0) AUTO_UPDATE=0 ;;
+esac
+resolve_major_version
+printf 'AUTO_UPDATE=%s\\n' "$AUTO_UPDATE"
+'''
+        return subprocess.run(['/bin/sh', '-c', setup], cwd=work, text=True, capture_output=True)
+
+    def test_resolved_major_pin_keeps_default_auto_updates_disabled(self):
+        result = self.run_resolve()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, 'AUTO_UPDATE=0\n')
+
+    def test_resolved_major_pin_preserves_explicit_auto_update_choice(self):
+        result = self.run_resolve(auto_updates='1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, 'AUTO_UPDATE=1\n')
+
+    def test_resolved_major_pin_still_conflicts_with_offline_source(self):
+        result = self.run_resolve(offline_source=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Specifying an install version alongside an offline install source is not supported.',
+                      result.stderr)
 
     def test_stable_uses_major_version_file(self):
         url = version_url('stable', '2')
