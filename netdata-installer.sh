@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Next unused error code: I0018
+# Next unused error code: I0019
 
 export PATH="${PATH}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 uniquepath() {
@@ -1124,6 +1124,17 @@ if [ "$(id -u)" -eq 0 ]; then
     run chmod 4750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-go.plugin"
   fi
 
+  if [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
+    # The generic plugin pass above installed root:netdata 0750. Keep the
+    # framework running with the service user's normal filesystem access.
+    ebpf_dev_plugin="${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-dev.plugin"
+    if ! run chown "root:${NETDATA_GROUP}" "${ebpf_dev_plugin}" ||
+       ! run chmod 0750 "${ebpf_dev_plugin}" ||
+       ! run setcap cap_bpf,cap_perfmon=ep "${ebpf_dev_plugin}"; then
+      fatal "The development eBPF plugin requires setcap and a filesystem supporting CAP_BPF and CAP_PERFMON." I0018
+    fi
+  fi
+
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/cgroup-network" ]; then
     run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/cgroup-network"
     run chmod 4750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/cgroup-network"
@@ -1202,6 +1213,9 @@ if [ "$(id -u)" -eq 0 ]; then
 
 else
   # non-privileged user installation
+  if [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
+    warning "A non-root install cannot grant ebpf-dev.plugin its kernel tracing capabilities. Run the developer installer as root to collect page cache metrics."
+  fi
   run chown "${NETDATA_USER}:${NETDATA_GROUP}" "${NETDATA_LOG_DIR}"
   run chown -R "${NETDATA_USER}:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata"
   run find "${NETDATA_PREFIX}/usr/libexec/netdata" -type f -exec chmod 0755 {} \;

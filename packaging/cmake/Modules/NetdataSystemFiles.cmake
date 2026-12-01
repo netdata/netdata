@@ -271,6 +271,10 @@ if(NETDATA_STAGE_SERVICE_TOOLBOX)
           COMPONENT netdata
           DESTINATION ${SYSTEM_DEST}/dinit)
 
+  set(EBPF_DEV_BOUNDING_CAP "")
+  if(ENABLE_PLUGIN_EBPF_DEV)
+    set(EBPF_DEV_BOUNDING_CAP " CAP_BPF")
+  endif()
   configure_file(system/systemd/netdata.service.in system/systemd/netdata.service @ONLY)
   install(FILES
           ${CMAKE_BINARY_DIR}/system/systemd/netdata.service

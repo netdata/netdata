@@ -60,18 +60,33 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
         with tempfile.TemporaryDirectory() as temp:
             src = Path(temp)
             (src / 'src').symlink_to(ROOT / 'src', target_is_directory=True)
-            # Only replace compilation. The platform gating, target selection and install rules are production code.
+            (src / 'packaging').symlink_to(ROOT / 'packaging', target_is_directory=True)
+            # Replace only the native inputs and the compiler. Exercise the real dev build command.
+            go = src / 'go'
+            go.write_text("""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+assert os.environ['CGO_ENABLED'] == '1'
+assert 'netdata_ebpf_libbpf' in sys.argv and sys.argv[-1] == './cmd/ebpfplugin'
+assert Path('cmd/ebpfplugin/main.go').is_file()
+Path(sys.argv[sys.argv.index('-o') + 1]).write_text(os.environ['CGO_CFLAGS'])
+""")
+            go.chmod(0o755)
             (src / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.16...3.30)
 project(EbpfDevDelivery NONE)
 include(NetdataOptions)
 include(NetdataInstallLayout)
-function(add_go_target target output build_src build_dir)
-    if(NOT EXISTS "${CMAKE_SOURCE_DIR}/${build_src}/${build_dir}/main.go")
-        message(FATAL_ERROR "missing Go command: ${build_src}/${build_dir}")
-    endif()
-    add_custom_target(${target})
-    file(WRITE "${CMAKE_BINARY_DIR}/${output}" "fixture")
-endfunction()
+if(ENABLE_PLUGIN_EBPF_DEV)
+    set(GO_EXECUTABLE "${CMAKE_SOURCE_DIR}/go")
+    set(ebpf-co-re_SOURCE_DIR "${CMAKE_BINARY_DIR}/core")
+    file(MAKE_DIRECTORY "${ebpf-co-re_SOURCE_DIR}")
+    file(WRITE "${ebpf-co-re_SOURCE_DIR}/cachestat.skel.h" "test skeleton")
+    file(WRITE "${CMAKE_BINARY_DIR}/libbpf.a" "test archive")
+    add_custom_target(ebpf-co-re)
+    add_custom_target(libbpf)
+    add_library(libbpf_library STATIC IMPORTED)
+    set_property(TARGET libbpf_library PROPERTY IMPORTED_LOCATION "${CMAKE_BINARY_DIR}/libbpf.a")
+endif()
 include(NetdataPluginEBPF)
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXISTS:ebpf-dev-plugin>")
 ''')
@@ -84,6 +99,15 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
                                     f'-DCMAKE_SIZEOF_VOID_P={pointer_bytes}', '-DENABLE_PLUGIN_EBPF=OFF',
                                     *options], check=True, stdout=subprocess.DEVNULL)
                     self.assertEqual((build / 'target-present').read_text(), '1' if enabled else '0')
+                    if enabled:
+                        def compile_dev():
+                            subprocess.run(['cmake', '--build', str(build), '--target', 'ebpf-dev-plugin'],
+                                           check=True, stdout=subprocess.DEVNULL)
+                            return (build / 'ebpf-dev.plugin').read_text()
+
+                        first_flags = compile_dev()
+                        (build / 'core/cachestat.skel.h').write_text('updated skeleton')
+                        self.assertNotEqual(first_flags, compile_dev())
                     subprocess.run(['cmake', '--install', str(build), '--prefix', str(stage)],
                                    check=True, stdout=subprocess.DEVNULL)
                     binary = Path('usr/libexec/netdata/plugins.d/ebpf-dev.plugin')

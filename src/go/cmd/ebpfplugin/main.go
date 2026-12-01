@@ -21,6 +21,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/policy"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/cachestat"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -38,6 +39,13 @@ func main() {
 		return
 	}
 
+	// The installer grants kernel tracing capabilities while preserving the caller's
+	// filesystem identity for the framework's config, vnode and state paths.
+	if os.Geteuid() != os.Getuid() || os.Getegid() != os.Getgid() {
+		fmt.Fprintln(os.Stderr, "ebpf-dev.plugin requires matching real and effective IDs")
+		os.Exit(1)
+	}
+
 	pluginconfig.MustInit(pluginconfig.InitInput{
 		ConfDir:   opts.ConfDir,
 		WatchPath: opts.WatchPath,
@@ -49,9 +57,12 @@ func main() {
 		logger.Level.Set(slog.LevelDebug)
 	}
 
+	registry := collectorapi.Registry{}
+	cachestat.Register(registry)
+
 	a := agent.New(agent.Config{
 		Name:                      executable.Name,
-		ModuleRegistry:            collectorapi.Registry{},
+		ModuleRegistry:            registry,
 		PluginConfigDir:           pluginconfig.ConfigDir(),
 		CollectorsConfigDir:       pluginconfig.CollectorsDir(),
 		CollectorsConfigWatchPath: pluginconfig.CollectorsConfigWatchPaths(),

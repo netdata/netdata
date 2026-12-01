@@ -51,7 +51,7 @@ CapabilityBoundingSet=CAP_SYS_ADMIN CAP_PERFMON
 # is required for apps plugin
 CapabilityBoundingSet=CAP_SYS_PTRACE
 # is required for ebpf plugin
-CapabilityBoundingSet=CAP_SYS_RESOURCE
+CapabilityBoundingSet=CAP_SYS_RESOURCE@EBPF_DEV_BOUNDING_CAP@
 # is required for go.d/ping app
 CapabilityBoundingSet=CAP_NET_RAW
 # is required for go.d/snmp_traps to bind the standard SNMP trap port

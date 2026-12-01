@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package cachestat
+
+import (
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/cachestat"
+)
+
+type collectorMetrics struct {
+	ratio metrix.SnapshotGauge
+	dirty metrix.SnapshotCounter
+	hits  metrix.SnapshotCounter
+	miss  metrix.SnapshotCounter
+}
+
+func newCollectorMetrics(meter metrix.SnapshotMeter) collectorMetrics {
+	return collectorMetrics{
+		ratio: meter.Gauge("page_cache_hit_ratio"),
+		dirty: meter.Counter("page_cache_dirty"),
+		hits:  meter.Counter("page_cache_hits"),
+		miss:  meter.Counter("page_cache_misses"),
+	}
+}
+
+func (m collectorMetrics) observe(ratio int, totals cacheTotals) {
+	m.ratio.Observe(metrix.SampleValue(ratio))
+	m.dirty.ObserveTotal(metrix.SampleValue(totals.dirty))
+	m.hits.ObserveTotal(metrix.SampleValue(totals.hits))
+	m.miss.ObserveTotal(metrix.SampleValue(totals.misses))
+}
+
+type cacheTotals struct {
+	dirty  uint64
+	hits   uint64
+	misses uint64
+}
+
+type cacheActivity struct {
+	previous native.Snapshot
+	totals   cacheTotals
+}
+
+func (s *cacheActivity) update(current native.Snapshot) (int, cacheTotals) {
+	accessed := nonNegativeDiff(current.MarkPageAccessed, s.previous.MarkPageAccessed)
+	dirty := nonNegativeDiff(current.MarkBufferDirty, s.previous.MarkBufferDirty)
+	added := nonNegativeDiff(current.AddToPageCacheLru, s.previous.AddToPageCacheLru)
+	dirtied := nonNegativeDiff(current.AccountPageDirtied, s.previous.AccountPageDirtied)
+
+	// Match the shipped cachestat calculation. Subtract write-side activity
+	// from accesses and additions, then bound misses by total accesses.
+	total := nonNegativeDiff(accessed, dirty)
+	misses := min(nonNegativeDiff(added, dirtied), total)
+	hits := total - misses
+
+	ratio := 100
+	if total > 0 {
+		ratio = int((float64(hits) / float64(total)) * 100)
+	}
+	s.totals.dirty += dirty
+	s.totals.hits += hits
+	s.totals.misses += misses
+	s.previous = current
+	return ratio, s.totals
+}
+
+func nonNegativeDiff(current, previous uint64) uint64 {
+	if current < previous {
+		return 0
+	}
+	return current - previous
+}

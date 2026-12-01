@@ -171,8 +171,8 @@ if(ENABLE_LIBUNWIND AND NOT TARGET PkgConfig::LIBUNWIND)
   message(FATAL_ERROR "Could not find libunwind for logging of stack traces")
 endif()
 
-if(ENABLE_PLUGIN_EBPF AND NOT ELF_FOUND)
-  message(FATAL_ERROR "The eBPF plugin needs libelf, but it could not be found. Pass -DENABLE_PLUGIN_EBPF=Off to build without it.")
+if((ENABLE_PLUGIN_EBPF OR ENABLE_PLUGIN_EBPF_DEV) AND NOT ELF_FOUND)
+  message(FATAL_ERROR "Building an eBPF plugin requires the libelf development files.")
 endif()
 
 if(ENABLE_PLUGIN_FREEIPMI AND NOT IPMI_FOUND)
