@@ -4310,6 +4310,473 @@
               ]
             }
           ]
+        },
+        "warmStorageComparison": {
+          "scope": "Eight day queries on separate sets of twelve physical metrics during live ingestion. Each response contains 3,468 generator-checked averages. The historical windows immediately renewed completed requests. The two fixed-offer studies replayed 960 or 120 requests per reader and pair. These are storage-work diagnostics on the existing private reader.",
+          "matchedInputs": {
+            "interleavedStoreSha256": "f5fd69e6117cf6d823ace1d91b1b09ae57a094f5429772ae72c0ac401578adf6",
+            "generatedOracleIntegerSumsSha256": "1876f0841d59bea018aa6bb3723cad9ad98dd83dd6580751870513f79a6b5d86",
+            "selectionAndResponseCheckerSha256": "eabe895c91e7aac7e987ee35619cfe20e1e270618d908a9de4ff0ad2cfde35c7",
+            "streamDriverSha256": "db585d844b1ea3f3b9c867e3ef7b0eccb54d03d118f166a7cbcb0850e6365fe3",
+            "observerExecutableSha256": "443b5b9ea5bde1d1716fb9d86e0b70b578e72edb2e5a9c1886d8106eef0b896c",
+            "baseObserverExecutableSha256": "7eaa5461ef1c044b030666822db94e3128df3a89e3ce6a28e77f67bbdd3c3efc",
+            "observerSourcesSha256": {
+              "src/database/engine/demand.c": "f105c8d9d7d5bb01286a72d79db9ab651939c11cfcbfd42ff75ded746e5ff8dc",
+              "src/web/api/promql/provider.c": "9b742fc9e4d7dce445658c4b0c9354a347bc60167c0c77918b5b2a4b742a22cc",
+              "src/daemon/pulse/pulse-db-dbengine.c": "5c7a814c8ec15b3278b163a5ec8ecb9a55af46e84384b4b04ba5901ca770b95f"
+            },
+            "workloadScriptSha256": "72458b227bf8e3a087fdc1a045fde365d968d3d556c1b7226e914e1a93ae785a",
+            "protocolSha256": "e61b591148cef0b10218dfb5214f5138c0a08c5604bf076dcc85d82451dce44a",
+            "archivedCounterAnalysisSha256": "794e86b0c94dbef76a3eaa5c458ac6fd2e13fcf34cd660b4a628b0c3a928241c",
+            "resultAnalysisSha256": "7f7d717cb743f851f98482357749905598ba02df53270df3b41d5df3657f98bb",
+            "pairedSchedulesSha256": [
+              "f34b56daa9b46dc440d12706be1d379960172f1f574e450795fed746dc219c54",
+              "8b7fa4b765b95769d9a8f43b55c20b57d5ac73ae6c1a107727838c6535942ed0"
+            ],
+            "pairedScheduleSeeds": [
+              734505,
+              734506
+            ],
+            "dedicatedClientWorkloadSha256": "40b4dac7dc8f28d9a4a1d19190af9f189d4e5497cbc0f399e3c9895212407b31",
+            "dedicatedClientProtocolSha256": "ace93e30002a9507736514dc432ee1db141415a88ac66b44b22f1f667ac858c7",
+            "dedicatedClientSchedulesSha256": [
+              "dce0db8555ce82ca3dd0f8d55f1119116ae2798d30013b22afd61d25933dc612",
+              "8906202c7d07bc15a787b017b0ed9e5db7a9359eec3be15aa752ef19e430122e"
+            ],
+            "dedicatedClientSeeds": [
+              734507,
+              734508
+            ]
+          },
+          "method": {
+            "fixedArrivals": "One isolated Parent per restore, twenty children streaming 1,280 dimensions. After one warmup of each selection, offer a burst of all eight disjoint queries once per second for 120 seconds, at a seeded subsecond offset in the range 180 to 550 ms and in a seeded roster order. Each leg receives the same scheduled offers. The driver queues work when all eight workers are busy. Actual HTTP start and completion times can therefore differ. Pair one ran single then grouped, pair two the reverse. All arms started the stream at the same second within the minute and offered load after 150 seconds of ingestion.",
+            "readerCounters": "Join each response transaction to the grouped extent-command counters or to one demand reader close per selected series on the single path. A submitted extent command may reuse compressed data in memory. A successful datafile read counts one aligned 299,008-byte call on this store. Main-cache hits issue no extent command. All measured requests succeeded.",
+            "dedicatedClientControl": "Use an independent HTTP worker for each disjoint twelve-metric selection. Send all eight together every eight seconds for fifteen waves. The second schedule was specified after the first one-second pair showed overlap between requests for the same selection in the single-reader arm. Retain the same store, binary, warmup, pair orders and data validation. Report any remaining overlap between waves. This control also changes the offered rate.",
+            "processCounters": "The DBengine pulse snapshots recorded integer read calls, aligned read bytes, clean-queue removals and actual page deletions for the entire daemon. They bracket load and drain. The predicate for page deletion counts the cache entry after its payload is freed. The two quiet control windows had zero DBengine datafile calls in every restore. Linux process read_bytes was sampled separately around the same workload and depends on the filesystem and its cache.",
+            "historicalCounters": "Sum the stored one-second DBengine reads and throughput from the preceding stopped restores, with a quiet interval between priming and arrivals and enough time after the last arrival for the pending queries to drain. Validate extent checksums, compare read totals with bytes and round the stored read rate sum to the nearest whole call. The grouped transaction log confirms the datafile totals on every old grouped restore. Only the new single-reader observer identifies individual single-reader requests with a read.",
+            "timingScope": "Shared host and heavy day queries. The p95 values describe these inputs and the observer. The reserved cheap-query comparison has its own offered load, matching and calibration."
+          },
+          "validated": {
+            "restores": 8,
+            "scheduledRequests": 4320,
+            "warmupRequests": 64,
+            "numericValuesInScheduledResponses": 14981760,
+            "numberedStreamSamples": 2272
+          },
+          "fixedArrivalRestores": [
+            {
+              "pair": 1,
+              "reader": "single",
+              "requestTraceSha256": "40d1283cd6d8c5dfbdf63b1dc2775d118631c3c2b45cd939f41a8af687dd4397",
+              "warmupDatafileReads": 4473,
+              "validatedScheduledRequests": 960,
+              "requestsWithExtentCommand": 494,
+              "requestsWithDatafileRead": 490,
+              "extentCommands": 296854,
+              "datafileReads": 177756,
+              "datafileReadBytes": 53150466048,
+              "lookaheadInsertions": 0,
+              "peakActiveHttp": 8,
+              "startsWhileSameSelectionInFlight": 353,
+              "wavesStillActiveAtNextOffer": 118,
+              "clientStartLatenessP95Ms": 2685.415,
+              "clientStartLatenessMaxMs": 3684.949,
+              "scheduledToCompleteBodyP95Ms": 4420.585,
+              "firstOfferSecond": 150.318,
+              "lastBodyCompleteSecond": 272.191,
+              "processAttributedReadBytes": 53150466048,
+              "dbengineTotalsOverLoadAndDrain": {
+                "startPulse": 148.001,
+                "endPulse": 277.001,
+                "dbengineReadCalls": 177756,
+                "dbengineReadBytes": 53150466048,
+                "mainCleanQueueRemovals": 205142,
+                "extentCleanQueueRemovals": 71066,
+                "mainCachePagesDeleted": 205142,
+                "extentCachePagesDeleted": 71066,
+                "mainCleanQueueRemovedBytes": 671224624,
+                "extentCleanQueueRemovedBytes": 21040119647
+              }
+            },
+            {
+              "pair": 1,
+              "reader": "grouped",
+              "requestTraceSha256": "139a8e967fb1ea24a9cb17574bf4492f18a96cb8a4bcdaa923da152ba1d818ef",
+              "warmupDatafileReads": 687,
+              "validatedScheduledRequests": 960,
+              "requestsWithExtentCommand": 956,
+              "requestsWithDatafileRead": 948,
+              "extentCommands": 88299,
+              "datafileReads": 23124,
+              "datafileReadBytes": 6914260992,
+              "lookaheadInsertions": 409769,
+              "peakActiveHttp": 8,
+              "startsWhileSameSelectionInFlight": 0,
+              "wavesStillActiveAtNextOffer": 0,
+              "clientStartLatenessP95Ms": 7.494,
+              "clientStartLatenessMaxMs": 51.128,
+              "scheduledToCompleteBodyP95Ms": 615.052,
+              "firstOfferSecond": 150.318,
+              "lastBodyCompleteSecond": 269.983,
+              "processAttributedReadBytes": 6914260992,
+              "dbengineTotalsOverLoadAndDrain": {
+                "startPulse": 148.002,
+                "endPulse": 277.004,
+                "dbengineReadCalls": 23124,
+                "dbengineReadBytes": 6914260992,
+                "mainCleanQueueRemovals": 877680,
+                "extentCleanQueueRemovals": 12188,
+                "mainCachePagesDeleted": 877680,
+                "extentCachePagesDeleted": 12188,
+                "mainCleanQueueRemovedBytes": 2871768960,
+                "extentCleanQueueRemovedBytes": 3608412283
+              }
+            },
+            {
+              "pair": 2,
+              "reader": "grouped",
+              "requestTraceSha256": "38af8200d83f520ae7a5e9d38b3cae3adbc7c00cfcb2a92ba7d5b12cbd49a5f8",
+              "warmupDatafileReads": 688,
+              "validatedScheduledRequests": 960,
+              "requestsWithExtentCommand": 950,
+              "requestsWithDatafileRead": 935,
+              "extentCommands": 86283,
+              "datafileReads": 21204,
+              "datafileReadBytes": 6340165632,
+              "lookaheadInsertions": 396381,
+              "peakActiveHttp": 8,
+              "startsWhileSameSelectionInFlight": 18,
+              "wavesStillActiveAtNextOffer": 4,
+              "clientStartLatenessP95Ms": 35.204,
+              "clientStartLatenessMaxMs": 350.443,
+              "scheduledToCompleteBodyP95Ms": 771.758,
+              "firstOfferSecond": 150.219,
+              "lastBodyCompleteSecond": 269.933,
+              "processAttributedReadBytes": 6340165632,
+              "dbengineTotalsOverLoadAndDrain": {
+                "startPulse": 148.001,
+                "endPulse": 277.003,
+                "dbengineReadCalls": 21204,
+                "dbengineReadBytes": 6340165632,
+                "mainCleanQueueRemovals": 853404,
+                "extentCleanQueueRemovals": 12051,
+                "mainCachePagesDeleted": 853404,
+                "extentCachePagesDeleted": 12051,
+                "mainCleanQueueRemovedBytes": 2792337888,
+                "extentCleanQueueRemovedBytes": 3567853897
+              }
+            },
+            {
+              "pair": 2,
+              "reader": "single",
+              "requestTraceSha256": "b0d15609d00c7f7297370232eabe88f3c37d8f0f92acafff36978c8ec23d8647",
+              "warmupDatafileReads": 4510,
+              "validatedScheduledRequests": 960,
+              "requestsWithExtentCommand": 487,
+              "requestsWithDatafileRead": 485,
+              "extentCommands": 268358,
+              "datafileReads": 157248,
+              "datafileReadBytes": 47018409984,
+              "lookaheadInsertions": 0,
+              "peakActiveHttp": 8,
+              "startsWhileSameSelectionInFlight": 371,
+              "wavesStillActiveAtNextOffer": 119,
+              "clientStartLatenessP95Ms": 2721.876,
+              "clientStartLatenessMaxMs": 3682.081,
+              "scheduledToCompleteBodyP95Ms": 4408.45,
+              "firstOfferSecond": 150.219,
+              "lastBodyCompleteSecond": 272.051,
+              "processAttributedReadBytes": 47018999808,
+              "dbengineTotalsOverLoadAndDrain": {
+                "startPulse": 148.004,
+                "endPulse": 277.001,
+                "dbengineReadCalls": 157248,
+                "dbengineReadBytes": 47018409984,
+                "mainCleanQueueRemovals": 175316,
+                "extentCleanQueueRemovals": 61812,
+                "mainCachePagesDeleted": 175316,
+                "extentCachePagesDeleted": 61812,
+                "mainCleanQueueRemovedBytes": 573633952,
+                "extentCleanQueueRemovedBytes": 18300328104
+              }
+            }
+          ],
+          "dedicatedClientRestores": [
+            {
+              "pair": 1,
+              "reader": "single",
+              "requestTraceSha256": "c86a5b45c555e28250c95b02be7ff7172e2f3d7588dfe65cb99a88108764026c",
+              "warmupDatafileReads": 4502,
+              "validatedScheduledRequests": 120,
+              "requestsWithExtentCommand": 114,
+              "requestsWithDatafileRead": 114,
+              "extentCommands": 89728,
+              "datafileReads": 44119,
+              "datafileReadBytes": 13191933952,
+              "lookaheadInsertions": 0,
+              "peakActiveHttp": 8,
+              "startsWhileSameSelectionInFlight": 0,
+              "wavesStillActiveAtNextOffer": 0,
+              "clientStartLatenessP95Ms": 5.462,
+              "clientStartLatenessMaxMs": 9.666,
+              "scheduledToCompleteBodyP95Ms": 2357.203,
+              "firstOfferSecond": 150.471,
+              "lastBodyCompleteSecond": 264.293,
+              "processAttributedReadBytes": 13191933952,
+              "dbengineTotalsOverLoadAndDrain": {
+                "startPulse": 148.001,
+                "endPulse": 277.002,
+                "dbengineReadCalls": 44119,
+                "dbengineReadBytes": 13191933952,
+                "mainCleanQueueRemovals": 89734,
+                "extentCleanQueueRemovals": 17310,
+                "mainCachePagesDeleted": 89734,
+                "extentCachePagesDeleted": 17310,
+                "mainCleanQueueRemovedBytes": 293609648,
+                "extentCleanQueueRemovedBytes": 5124867487
+              }
+            },
+            {
+              "pair": 1,
+              "reader": "grouped",
+              "requestTraceSha256": "8afb5296e0b0b2babff4fdf719ccddf4fed274620d2c6100013b034626bef6bc",
+              "warmupDatafileReads": 685,
+              "validatedScheduledRequests": 120,
+              "requestsWithExtentCommand": 116,
+              "requestsWithDatafileRead": 114,
+              "extentCommands": 10392,
+              "datafileReads": 2908,
+              "datafileReadBytes": 869515264,
+              "lookaheadInsertions": 47529,
+              "peakActiveHttp": 8,
+              "startsWhileSameSelectionInFlight": 0,
+              "wavesStillActiveAtNextOffer": 0,
+              "clientStartLatenessP95Ms": 18.143,
+              "clientStartLatenessMaxMs": 19.595,
+              "scheduledToCompleteBodyP95Ms": 603.41,
+              "firstOfferSecond": 150.471,
+              "lastBodyCompleteSecond": 262.66,
+              "processAttributedReadBytes": 869818368,
+              "dbengineTotalsOverLoadAndDrain": {
+                "startPulse": 148.002,
+                "endPulse": 277.001,
+                "dbengineReadCalls": 2908,
+                "dbengineReadBytes": 869515264,
+                "mainCleanQueueRemovals": 102393,
+                "extentCleanQueueRemovals": 1501,
+                "mainCachePagesDeleted": 102393,
+                "extentCachePagesDeleted": 1501,
+                "mainCleanQueueRemovedBytes": 335029896,
+                "extentCleanQueueRemovedBytes": 444390472
+              }
+            },
+            {
+              "pair": 2,
+              "reader": "grouped",
+              "requestTraceSha256": "72e107a23490bdfa7d61da3a6c6026a6d602625804264edcded5a2c78ec20e70",
+              "warmupDatafileReads": 684,
+              "validatedScheduledRequests": 120,
+              "requestsWithExtentCommand": 118,
+              "requestsWithDatafileRead": 118,
+              "extentCommands": 10548,
+              "datafileReads": 3507,
+              "datafileReadBytes": 1048621056,
+              "lookaheadInsertions": 48425,
+              "peakActiveHttp": 8,
+              "startsWhileSameSelectionInFlight": 0,
+              "wavesStillActiveAtNextOffer": 0,
+              "clientStartLatenessP95Ms": 2.314,
+              "clientStartLatenessMaxMs": 3.888,
+              "scheduledToCompleteBodyP95Ms": 345.175,
+              "firstOfferSecond": 150.271,
+              "lastBodyCompleteSecond": 262.692,
+              "processAttributedReadBytes": 1048621056,
+              "dbengineTotalsOverLoadAndDrain": {
+                "startPulse": 148.001,
+                "endPulse": 277.001,
+                "dbengineReadCalls": 3507,
+                "dbengineReadBytes": 1048621056,
+                "mainCleanQueueRemovals": 103819,
+                "extentCleanQueueRemovals": 1506,
+                "mainCachePagesDeleted": 103819,
+                "extentCachePagesDeleted": 1506,
+                "mainCleanQueueRemovedBytes": 339695768,
+                "extentCleanQueueRemovedBytes": 445870686
+              }
+            },
+            {
+              "pair": 2,
+              "reader": "single",
+              "requestTraceSha256": "300fac5f700d8d0e8402e06c1cc235e42d8d6c7592acd5c77249e6fd56f35320",
+              "warmupDatafileReads": 4501,
+              "validatedScheduledRequests": 120,
+              "requestsWithExtentCommand": 114,
+              "requestsWithDatafileRead": 114,
+              "extentCommands": 69827,
+              "datafileReads": 35559,
+              "datafileReadBytes": 10632425472,
+              "lookaheadInsertions": 0,
+              "peakActiveHttp": 8,
+              "startsWhileSameSelectionInFlight": 0,
+              "wavesStillActiveAtNextOffer": 0,
+              "clientStartLatenessP95Ms": 11.115,
+              "clientStartLatenessMaxMs": 14.093,
+              "scheduledToCompleteBodyP95Ms": 2140.162,
+              "firstOfferSecond": 150.271,
+              "lastBodyCompleteSecond": 264.239,
+              "processAttributedReadBytes": 10632425472,
+              "dbengineTotalsOverLoadAndDrain": {
+                "startPulse": 148.0,
+                "endPulse": 277.001,
+                "dbengineReadCalls": 35559,
+                "dbengineReadBytes": 10632425472,
+                "mainCleanQueueRemovals": 69833,
+                "extentCleanQueueRemovals": 17219,
+                "mainCachePagesDeleted": 69833,
+                "extentCachePagesDeleted": 17219,
+                "mainCleanQueueRemovedBytes": 228493576,
+                "extentCleanQueueRemovedBytes": 5097927140
+              }
+            }
+          ],
+          "completionDrivenRestores": {
+            "original": [
+              {
+                "pair": 1,
+                "reader": "single",
+                "completedRequests": 5140,
+                "tierZeroFileSha256": "2b869c60d0dab21441d8f5c7bf4acd34335bcc3d9326e27a66b05fc390640da4",
+                "warmupDatafileCalls": 4510,
+                "loadedDatafileCalls": 204493,
+                "loadedDatafileBytes": 61145042944,
+                "mainCleanQueueRemovals": 328169,
+                "extentCleanQueueRemovals": 131932
+              },
+              {
+                "pair": 1,
+                "reader": "grouped",
+                "completedRequests": 5061,
+                "tierZeroFileSha256": "bbcc282505d62a0b89790476abc795dafb45c93fd41792f9dd1b762db9dee761",
+                "warmupDatafileCalls": 689,
+                "loadedDatafileCalls": 86041,
+                "loadedDatafileBytes": 25726947328,
+                "mainCleanQueueRemovals": 2397573,
+                "extentCleanQueueRemovals": 46790,
+                "requestsWithDatafileRead": 2490
+              },
+              {
+                "pair": 2,
+                "reader": "grouped",
+                "completedRequests": 4862,
+                "tierZeroFileSha256": "1d9eba795f1c513fd33cc79451a602214165fdb95d3db4a9edc4345db0032bab",
+                "warmupDatafileCalls": 687,
+                "loadedDatafileCalls": 78563,
+                "loadedDatafileBytes": 23490965504,
+                "mainCleanQueueRemovals": 2158361,
+                "extentCleanQueueRemovals": 44370,
+                "requestsWithDatafileRead": 2238
+              },
+              {
+                "pair": 2,
+                "reader": "single",
+                "completedRequests": 5870,
+                "tierZeroFileSha256": "d5f6f337149b65aa7f5209a15a4d7cbed94dd54c208ea19881138e1c4688fa8d",
+                "warmupDatafileCalls": 4528,
+                "loadedDatafileCalls": 190174,
+                "loadedDatafileBytes": 56863547392,
+                "mainCleanQueueRemovals": 279562,
+                "extentCleanQueueRemovals": 135469
+              }
+            ],
+            "instrumentedMemoryRepeat": [
+              {
+                "pair": 1,
+                "reader": "single",
+                "completedRequests": 6005,
+                "tierZeroFileSha256": "3c758a79e66ea80d56f2124223a3dc05c7d709e0f5f15c7f4a47bb481286c71c",
+                "warmupDatafileCalls": 4513,
+                "loadedDatafileCalls": 170032,
+                "loadedDatafileBytes": 50840928256,
+                "mainCleanQueueRemovals": 243521,
+                "extentCleanQueueRemovals": 129731,
+                "loadedRss30sMedianBytes": [
+                  164294656,
+                  171395072,
+                  176340992,
+                  178808832
+                ]
+              },
+              {
+                "pair": 1,
+                "reader": "grouped",
+                "completedRequests": 5576,
+                "tierZeroFileSha256": "7a9a0e37f7b0aa71fa553f3bad58b7f58527c7342a38a9d5be3a6f28778f65f2",
+                "warmupDatafileCalls": 684,
+                "loadedDatafileCalls": 99834,
+                "loadedDatafileBytes": 29851164672,
+                "mainCleanQueueRemovals": 2451377,
+                "extentCleanQueueRemovals": 51319,
+                "requestsWithDatafileRead": 2537,
+                "loadedRss30sMedianBytes": [
+                  174344192,
+                  189024256,
+                  193351680,
+                  195420160
+                ]
+              },
+              {
+                "pair": 2,
+                "reader": "grouped",
+                "completedRequests": 5794,
+                "tierZeroFileSha256": "b6d5b52d980c6bb2bef9ea5939f2da88307233abab884d2d4627aa24b613f654",
+                "warmupDatafileCalls": 688,
+                "loadedDatafileCalls": 97447,
+                "loadedDatafileBytes": 29137432576,
+                "mainCleanQueueRemovals": 2359100,
+                "extentCleanQueueRemovals": 50106,
+                "requestsWithDatafileRead": 2438,
+                "loadedRss30sMedianBytes": [
+                  174977024,
+                  187056128,
+                  190201856,
+                  192952320
+                ]
+              },
+              {
+                "pair": 2,
+                "reader": "single",
+                "completedRequests": 6142,
+                "tierZeroFileSha256": "13ba80367b508e686122540cf41d31b7819dd185c797a3f017b7c9138064b4aa",
+                "warmupDatafileCalls": 4499,
+                "loadedDatafileCalls": 170346,
+                "loadedDatafileBytes": 50934816768,
+                "mainCleanQueueRemovals": 244550,
+                "extentCleanQueueRemovals": 130066,
+                "loadedRss30sMedianBytes": [
+                  164657152,
+                  170903552,
+                  175513600,
+                  178722816
+                ]
+              }
+            ]
+          },
+          "processMemory": {
+            "proposedLoadedRssIncreaseBytes": 5242880,
+            "sampledPeakIncreaseEightSmallLiveBytesByPair": [
+              19533824,
+              17551360
+            ],
+            "sameElapsedTimeIncreaseEightSmallLiveBytesByPair": [
+              16887808,
+              14938112
+            ],
+            "sampledPeakIncreaseEightWideColdBytesByPair": [
+              27086848,
+              24129536
+            ],
+            "interpretation": "Both eight-client diagnostics exceeded the proposed absolute loaded RSS increase. The four short instrumented runs measured 30-second medians from process memory maps. Each reader still grew in its last block. The registered Agent and Parent comparisons require the reference build and three matched pairs at four and eight clients. Long-run stabilization requires sustained observations on the rollout candidate."
+          }
         }
       }
     }
