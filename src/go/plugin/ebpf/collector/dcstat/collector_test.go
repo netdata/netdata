@@ -97,6 +97,9 @@ func TestManagedDCStat(t *testing.T) {
 	wire = job.Collect(reader, readResult{})
 	assertChartSamples(t, wire, ratioID, referenceID, 0, 0, 0, 0)
 
+	wire = job.Collect(reader, readResult{Snapshot: native.Snapshot{Reference: 100, Slow: 71, Miss: 71}})
+	assertChartSamples(t, wire, ratioID, referenceID, 29, 100, 71, 71)
+
 	job.BeginCollection(reader)
 	job.Run.Stop(nil)
 	assert.Zero(t, reader.CloseCount(), "the in-flight map read still owns the reader")

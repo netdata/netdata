@@ -156,8 +156,8 @@ func TestManagedCachestat(t *testing.T) {
 	next.Start()
 	ebpftest.Receive(t, next.Run.StartupDone())
 	require.NoError(t, next.Run.StartupErr())
-	wire = next.Collect(nextReader.Reader, readResult{Snapshot: initial})
-	assertChartSamples(t, wire, assertChartDefinitions(t, wire), map[string]int{"ratio": 12, "dirty": 20, "hit": 10, "miss": 70})
+	wire = next.Collect(nextReader.Reader, readResult{Snapshot: native.Snapshot{MarkPageAccessed: 100, AddToPageCacheLru: 71}})
+	assertChartSamples(t, wire, assertChartDefinitions(t, wire), map[string]int{"ratio": 29, "dirty": 0, "hit": 29, "miss": 71})
 }
 
 func TestManagedCachestatPIDReadFailureKeepsHostMetrics(t *testing.T) {

@@ -4,6 +4,7 @@ package cachestat
 
 import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/cachemetrics"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/cachestat"
 )
 
@@ -64,10 +65,7 @@ func pageCacheActivity(delta native.Snapshot) (int, cacheTotals) {
 	total := nonNegativeDiff(delta.MarkPageAccessed, delta.MarkBufferDirty)
 	misses := min(nonNegativeDiff(delta.AddToPageCacheLru, delta.AccountPageDirtied), total)
 	hits := total - misses
-	ratio := 100
-	if total > 0 {
-		ratio = int(float64(hits) / float64(total) * 100)
-	}
+	ratio := cachemetrics.HitRatio(total, misses, 100)
 	return ratio, cacheTotals{dirty: delta.MarkBufferDirty, hits: hits, misses: misses}
 }
 

@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/cachemetrics"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dcstat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/jobconfig"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -125,7 +126,7 @@ func (c *Collector) Collect(ctx context.Context) error {
 
 	// The ratio follows the attachment lifetime. Count charts show deltas
 	// from the last successful snapshot, starting from zero after attachment.
-	c.ratio.Observe(hitRatio(current.Reference, current.Miss))
+	c.ratio.Observe(metrix.SampleValue(cachemetrics.HitRatio(current.Reference, current.Miss, 0)))
 	c.reference.Observe(intervalCount(current.Reference, c.previous.Reference))
 	c.slow.Observe(intervalCount(current.Slow, c.previous.Slow))
 	c.miss.Observe(intervalCount(current.Miss, c.previous.Miss))
@@ -138,14 +139,6 @@ func (c *Collector) Cleanup(context.Context) {
 		c.reader.Close()
 		c.reader = nil
 	}
-}
-
-func hitRatio(reference, miss uint64) metrix.SampleValue {
-	if reference == 0 {
-		return 0
-	}
-	hits := reference - min(miss, reference)
-	return metrix.SampleValue(int64(float64(hits) / float64(reference) * 100))
 }
 
 func intervalCount(current, previous uint64) metrix.SampleValue {
