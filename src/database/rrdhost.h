@@ -339,6 +339,11 @@ struct rrdhost {
 
     struct aclk_sync_cfg_t *aclk_host_config;
 
+    // atomic: set when the receiver commits host labels streamed by the child, cleared when node
+    // info is claimed for sending. While set, the ACLK scan may publish node info after the child
+    // has disconnected: those labels came from the child in this process, not from SQLite.
+    bool aclk_streamed_labels_unpublished;
+
     // ------------------------------------------------------------------------
     // health monitoring options
 

@@ -453,10 +453,18 @@ void aclk_check_node_info_collectors_and_manifest(void)
         // Like the manifest above, an ineligible request stays armed and is not counted as pending;
         // it goes out when the child connects again (the receiver also queues an immediate one).
         //
+        // One exception, for node info only: labels the child streamed on its last connection and
+        // that were never published. A short-lived child (a pod, a CI runner) can disconnect for good
+        // before its first node info goes out; without this, the cloud would never get its labels,
+        // including _is_ephemeral. Collectors stay online-only: they carry no labels and may be built
+        // from an incomplete chart set.
+        //
         // The manifest is NOT gated: the cloud keeps it per agent, and archiving a host arms an
         // empty one on purpose, so the cloud learns this agent no longer serves its functions.
         bool node_publisher = rrdhost_is_online(host);
-        bool node_pending = node_publisher && (node_info_send_time || node_collectors_send);
+        bool node_info_publisher =
+            node_publisher || __atomic_load_n(&host->aclk_streamed_labels_unpublished, __ATOMIC_ACQUIRE);
+        bool node_pending = (node_info_publisher && node_info_send_time) || (node_publisher && node_collectors_send);
 
         if (!node_pending && !manifest_pending)
             continue;
@@ -494,9 +502,12 @@ void aclk_check_node_info_collectors_and_manifest(void)
         }
 
         node_info_send_time = aclk_send_timestamp_get(&aclk_host_config->node_info_send_time);
-        if (node_publisher && pp_queue_empty && node_info_send_time &&
+        if (node_info_publisher && pp_queue_empty && node_info_send_time &&
             nd_time_t_add_compare(node_info_send_time, 30, now) < 0 &&
             aclk_send_timestamp_claim(&aclk_host_config->node_info_send_time, node_info_send_time)) {
+            // cleared before the build: labels committed after this point set it again and get
+            // their own send, at worst a duplicate of what this build copies
+            __atomic_store_n(&host->aclk_streamed_labels_unpublished, false, __ATOMIC_RELEASE);
             build_node_info(host, NULL);
             schedule_node_state_update(host, 10000);
             internal_error(true, "ACLK SYNC: Sending node info for %s", rrdhost_hostname(host));
