@@ -1,6 +1,6 @@
 ---
 name: packaging-installers
-description: Change, review or troubleshoot Netdata kickstart, source installer, updater, Docker deployment helpers, the Windows MSI, or shared service and logrotate integration. Covers install/update/removal, persistent state and real lifecycle validation. Native package metadata and scriptlets use packaging-native-packages; static builds use packaging-static-installer; publication uses packaging-component-releases.
+description: Change, review or troubleshoot Netdata kickstart, source installer, updater, Docker deployment or Docker base and builder inputs, Windows MSI, or shared service and logrotate integration. Covers install/update/removal and persistent state. Native packages use packaging-native-packages. Static builds use packaging-static-installer. Publication uses packaging-component-releases.
 ---
 
 # Installer and deployment lifecycle
@@ -17,6 +17,7 @@ run the installation procedures in linked operator docs. Action boundaries remai
 | Scheduled/manual Agent updates | `packaging/installer/netdata-updater.sh` and the installer or package manager it invokes |
 | Optional DEM pairing, offline inputs or repair | `packaging/installer/netdata-dem-pair.sh`, `packaging/installer/DEM-RUNTIME.md#paired-agent-updates` |
 | Docker entrypoint, host setup or image replacement | `packaging/docker/run.sh`, `packaging/docker/README.md#update-your-netdata-docker-container`, `packaging/installer/DEM-RUNTIME.md#docker-host-preparation` |
+| Agent Docker base or builder image | `packaging/docker/Dockerfile` selects the stages and `.github/workflows/docker.yml` owns Agent builds and smoke checks. For the input images, use the [helper-images maintainer instructions](https://github.com/netdata/helper-images/blob/master/AGENTS.md). |
 | Shared service, IPC or log rotation | `system/systemd/`, `system/logrotate/`, `system/install-service.sh.in`, `docs/netdata-agent/start-stop-restart.md#unix` |
 | Windows MSI contents or service | `packaging/windows/package-windows.sh` (installs every CMake component into `/opt/netdata`), `packaging/windows/netdata.wxs.in` (harvests that tree; the service runs as LocalSystem), `windows-build` and `windows-test` in `.github/workflows/build.yml` |
 | DEB/RPM dependencies or package hooks | `.agents/skills/packaging-native-packages/SKILL.md`; this skill covers their shared installer/service callers |

@@ -1,6 +1,6 @@
 ---
 name: packaging-static-installer
-description: Build, test, review or troubleshoot Netdata static makeself installers and packaging/makeself changes. Covers x86_64, aarch64, armv6l and armv7l builds, cache/image issues, artifact inspection and explicitly requested target deployment.
+description: Build, test, review or troubleshoot Netdata static makeself installers, static builder images, and packaging/makeself changes. Covers x86_64, aarch64, armv6l and armv7l builds, cache issues, artifact inspection and explicitly requested target deployment.
 ---
 
 # Building a static Netdata binary
@@ -15,6 +15,7 @@ requiring a native build toolchain on the target. Native DEB/RPM dependency and 
 | Build an artifact | Pre-flight, orchestration, output and cache sections; cross-architecture/debug sections when applicable |
 | Review or explain packaging | Affected source owners and matching sections; assess existing build evidence without executing operational examples |
 | Diagnose a build failure | Common failures plus the failing job and its current dependencies |
+| Change the static builder image or revision | `./SKILL.md#static-builder-image` |
 | Change kickstart/updater callers or shared install lifecycle | `.agents/skills/packaging-installers/SKILL.md`; makeself build and artifact contracts stay here |
 | Change static artifact checks or add a shipped executable | `./SKILL.md#artifact-validation-ownership` |
 | Inspect or extract an archive | Output artifacts and extraction guidance; extraction writes files and requires root |
@@ -26,6 +27,15 @@ requirements and apply existing authorization. Preserve unrelated submodule work
 operation that would replace them. Building an artifact alone does not authorize deploying it.
 
 Timing, size and slowdown figures below are historical observations, not build or compatibility guarantees.
+
+## Static Builder Image
+
+For the Dockerfile, image platforms, and publication, use the
+[helper-images maintainer instructions](https://github.com/netdata/helper-images/blob/master/AGENTS.md) and its
+[`static-builder/` recipes](https://github.com/netdata/helper-images/tree/master/static-builder). Check
+`packaging/makeself/build-static.sh` and `.github/scripts/get-static-cache-key.sh` together when the image revision
+or package inventory changes. Validate the makeself output with the candidate image on affected platforms and
+record the image digest, Agent revision, and cache state.
 
 ## TL;DR — x86_64 native
 
@@ -360,6 +370,5 @@ Keep `SKILL.md` focused on the workflow and route detailed recipes through the c
 - `packaging/makeself/functions.sh` — `cache_path()`, `fetch()`, `fetch_git()`, `store_cache()`, `progress()`, `run()` helpers.
 - `packaging/makeself/jobs/*.sh` — the ordered build steps.
 - `packaging/makeself/bundled-packages.version` — pinned versions of openssl, curl, bash, libunwind, libnetfilter_acct, ioping.
-- `packaging/makeself/install-alpine-packages.sh` — the package list the static-builder docker image is built from (used when refreshing the image, not on every build).
 - `packaging/makeself/uname2platform.sh` — arch → docker `--platform` translation.
 - `packaging/makeself/makeself.sh`, `makeself-header.sh` — vendored makeself archive builder.
