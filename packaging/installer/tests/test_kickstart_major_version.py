@@ -175,11 +175,14 @@ update
         self.assertIn('run_script /fixture/usr/libexec/netdata/netdata-updater.sh '
                       '--non-interactive --not-running-from-cron', calls)
 
-    def run_install_flow(self, existing_install):
+    def run_install_flow(self, existing_install, action='', offline_source=False):
         """Run validate_args+main with install state stubs and return the result and operation order."""
         self.runs += 1
         work = self.root / f'run{self.runs}'
         work.mkdir(parents=True)
+        offline = str(work) if offline_source else ''
+        if offline_source:
+            (work / 'channel').write_text('nightly\n')
         if existing_install:
             existing_handler = 'update\n  echo after-update >> order\n  exit 0'
         else:
@@ -200,6 +203,7 @@ handle_existing_install() {{
   {existing_handler}
 }}
 install_on_linux() {{ echo install >> order; }}
+uninstall() {{ echo uninstall >> order; }}
 claim() {{ :; }}
 save_release_channel() {{ :; }}
 set_auto_updates() {{ :; }}
@@ -208,12 +212,12 @@ deferred_warnings() {{ :; }}
 success_banner() {{ :; }}
 telemetry_event() {{ :; }}
 cleanup() {{ :; }}
-ACTION=
+ACTION={shlex.quote(action)}
 INSTALL_VERSION=
 INSTALL_MAJOR_VERSION=2
 NETDATA_INSTALL_DEM_RUNTIME=0
 NETDATA_REQUESTED_INSTALL_TYPE=
-NETDATA_OFFLINE_INSTALL_SOURCE=
+NETDATA_OFFLINE_INSTALL_SOURCE={shlex.quote(offline)}
 LOCAL_BUILD_OPTIONS=
 STATIC_INSTALL_OPTIONS=
 RELEASE_CHANNEL=default
@@ -242,6 +246,18 @@ main
         result, order = self.run_install_flow(existing_install=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(order, ['existing-install', 'resolve-major', 'install'])
+
+    def test_reinstall_clean_resolves_major_pin_once_before_uninstall(self):
+        result, order = self.run_install_flow(existing_install=False, action='reinstall-clean')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(order, ['resolve-major', 'uninstall', 'existing-install', 'install'])
+
+    def test_reinstall_clean_checks_resolved_pin_conflict_before_uninstall(self):
+        result, order = self.run_install_flow(existing_install=False, action='reinstall-clean', offline_source=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Specifying an install version alongside an offline install source is not supported.',
+                      result.stderr)
+        self.assertEqual(order, ['resolve-major'])
 
     def run_resolve(self, auto_updates='default', offline_source=False):
         """Run resolve_major_version with resolution stubbed; returns the process result."""

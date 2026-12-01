@@ -73,6 +73,7 @@ NETDATA_COMMAND="default"
 NETDATA_INSTALLER_OPTIONS=""
 NETDATA_REQUESTED_INSTALL_TYPE="auto"
 NETDATA_OFFLINE_INSTALL_SOURCE=""
+INSTALL_MAJOR_VERSION_RESOLVED=0
 NETDATA_WARNINGS=""
 RELEASE_CHANNEL="default"
 
@@ -147,6 +148,7 @@ main() {
       exit 0
       ;;
     reinstall-clean)
+      resolve_major_version
       NEW_INSTALL_PREFIX="${INSTALL_PREFIX}"
       uninstall
       cleanup
@@ -3220,11 +3222,12 @@ set_default_auto_update() {
 }
 
 resolve_major_version() {
-  if [ -z "${INSTALL_MAJOR_VERSION}" ]; then
+  if [ -z "${INSTALL_MAJOR_VERSION}" ] || [ "${INSTALL_MAJOR_VERSION_RESOLVED}" -eq 1 ]; then
     return
   fi
 
   handle_major_version
+  INSTALL_MAJOR_VERSION_RESOLVED=1
   validate_version_pin_conflicts
 
   if [ "${NETDATA_AUTO_UPDATES}" = "default" ]; then
