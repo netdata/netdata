@@ -54,19 +54,17 @@ cache_path() {
   local key="${1}"
   # A dependency built with other compiler flags or another recipe must not be reused, so both are part of the cache
   # identity. Every dependency recipe counts, not only the key's own: a cached build can embed an earlier dependency
-  # (the curl executable links OpenSSL), and this file's helpers shape the links. The CI cache key
-  # (.github/scripts/get-static-cache-key.sh) also hashes all of build-static.sh (here only TUNING_FLAGS) and the
-  # builder image's packages.
+  # (the curl executable links OpenSSL), and this file's helpers shape the links. The recipes are the jobs that run
+  # before the netdata job (70); the packaging jobs after it cannot change a dependency. The CI cache key
+  # (.github/scripts/get-static-cache-key.sh) hashes every job except netdata's, all of build-static.sh (here only
+  # TUNING_FLAGS) and the builder image's packages.
   local makeself="${NETDATA_SOURCE_PATH}/packaging/makeself"
   local id f
   id="$(
     (
       printf '%s\n' "${TUNING_FLAGS:-}"
-      for f in "${makeself}"/jobs/*.sh "${makeself}/bundled-packages.version" "${makeself}/functions.sh"; do
-        case "${f##*/}" in
-          *netdata*|*-makeself*) ;;
-          *) cat "${f}" || exit 1 ;;
-        esac
+      for f in "${makeself}"/jobs/[0-6][0-9]-*.sh "${makeself}/bundled-packages.version" "${makeself}/functions.sh"; do
+        cat "${f}" || exit 1
       done
     ) | sha256sum | cut -c 1-12
   )" || return 1
