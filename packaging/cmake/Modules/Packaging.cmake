@@ -52,6 +52,12 @@ set(CPACK_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS
 #
 # Debian options
 #
+# Every DEB is built for the native architecture of its build lane, including
+# packages without binaries. All lanes of a distribution upload into one
+# repository directory, so an "Architecture: all" package would arrive from
+# each lane under the same filename with different bytes, and APT could
+# download a copy that does not match the signed index.
+#
 
 set(CPACK_DEB_COMPONENT_INSTALL YES)
 set(CPACK_DEBIAN_ENABLE_COMPONENT_DEPENDS YES)
@@ -533,7 +539,6 @@ set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_SECTION "net")
 set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_CONFLICTS "netdata (<< 1.40)")
 set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_PREDEPENDS "netdata-user")
 set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_DEPENDS "bash")
-set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_ARCHITECTURE "all")
 set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_SUGGESTS "apcupsd, iw, sudo")
 
 set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_CONTROL_EXTRA
@@ -1201,7 +1206,6 @@ set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_CONFLICTS "netdata (<< 1.40)")
 set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_PREDEPENDS "netdata-user")
 set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_SUGGESTS "sudo")
 set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_DEPENDS "python3")
-set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_ARCHITECTURE "all")
 
 set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_CONTROL_EXTRA
 	  "${PKG_FILES_PATH}/deb/plugin-pythond/postinst")
