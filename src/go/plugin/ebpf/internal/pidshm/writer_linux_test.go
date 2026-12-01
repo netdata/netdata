@@ -45,9 +45,9 @@ func newTestObjects(t *testing.T) testObjects {
 func (n testObjects) shmPath() string { return "/dev/shm" + n.shm }
 func (n testObjects) semPath() string { return "/dev/shm/sem." + strings.TrimPrefix(n.sem, "/") }
 
-func openFixture(t *testing.T, names testObjects, updateEvery int) Writer {
+func openFixture(t *testing.T, names testObjects) Writer {
 	t.Helper()
-	writer, err := openNamed(names.shm, names.sem, updateEvery)
+	writer, err := openNamed(names.shm, names.sem)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,9 +55,17 @@ func openFixture(t *testing.T, names testObjects, updateEvery int) Writer {
 	return writer
 }
 
-func publish(t *testing.T, writer Writer, rows ...CachestatRow) {
+func cachestatSnapshot(interval uint32, rows ...CachestatRow) Snapshot {
+	snapshot := Snapshot{CachestatInterval: interval}
+	for i := range rows {
+		snapshot.Rows = append(snapshot.Rows, Row{Cachestat: &rows[i]})
+	}
+	return snapshot
+}
+
+func publish(t *testing.T, writer Writer, snapshot Snapshot) {
 	t.Helper()
-	if err := writer.Publish(rows); err != nil {
+	if err := writer.Publish(snapshot); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -102,14 +110,14 @@ func TestV6CachestatSnapshotAndCleanReopen(t *testing.T) {
 		t.Skip("v6 offset assertions below describe the 64-bit C ABI")
 	}
 	names := newTestObjects(t)
-	writer := openFixture(t, names, 7)
+	writer := openFixture(t, names)
 	shmStat := namedFile(t, names.shmPath())
 	if size := shmStat.Size(); size != headerSize+32768*rowSize64 {
 		t.Fatalf("mapping size = %d", size)
 	}
 	semStat := namedFile(t, names.semPath())
 	first := openSnapshot(t, names)
-	publish(t, writer,
+	publish(t, writer, cachestatSnapshot(7,
 		CachestatRow{
 			PID:      11,
 			Comm:     "cache\x00discarded",
@@ -122,7 +130,7 @@ func TestV6CachestatSnapshotAndCleanReopen(t *testing.T) {
 			Previous: Counters{121, 132, 143, 154},
 		},
 		CachestatRow{PID: 200, Comm: strings.Repeat("x", 100), CT: 1},
-	)
+	))
 
 	snapshot := readPrefix(t, first, headerSize+2*rowSize64)
 	read32 := binary.NativeEndian.Uint32
@@ -150,18 +158,18 @@ func TestV6CachestatSnapshotAndCleanReopen(t *testing.T) {
 		t.Fatalf("unexpected PID or long comm in second row %x", second[:100])
 	}
 
-	publish(t, writer, CachestatRow{PID: 300, Comm: "new", CT: 3})
+	publish(t, writer, cachestatSnapshot(7, CachestatRow{PID: 300, Comm: "new", CT: 3}))
 	snapshot = readPrefix(t, first, headerSize+2*rowSize64)
 	if read32(snapshot[16:]) != 1 || read32(snapshot[headerSize:]) != 300 ||
 		!bytes.Equal(snapshot[headerSize+rowSize64:], make([]byte, rowSize64)) {
 		t.Fatal("snapshot did not replace rows and clear the vacated slot")
 	}
-	publish(t, writer)
+	publish(t, writer, cachestatSnapshot(7))
 	snapshot = readPrefix(t, first, headerSize)
 	if read32(snapshot) != 1 || read32(snapshot[16:]) != 0 || read64(snapshot[8:]) == 0 {
 		t.Fatal("empty snapshot must retain the live cachestat flag")
 	}
-	if err := writer.Publish([]CachestatRow{{PID: 2}, {PID: 1}}); err == nil {
+	if err := writer.Publish(cachestatSnapshot(7, CachestatRow{PID: 2}, CachestatRow{PID: 1})); err == nil {
 		t.Fatal("unsorted rows must be rejected")
 	}
 	if !bytes.Equal(snapshot, readPrefix(t, first, headerSize)) {
@@ -170,7 +178,7 @@ func TestV6CachestatSnapshotAndCleanReopen(t *testing.T) {
 
 	// A reader that already saw the old commit stamp can finish copying this
 	// same snapshot while the writer withdraws it, including its nonzero count.
-	publish(t, writer, CachestatRow{PID: 400, CT: 4})
+	publish(t, writer, cachestatSnapshot(7, CachestatRow{PID: 400, CT: 4}))
 	committed := readPrefix(t, first, headerSize+rowSize64)
 	writer.Close()
 	checkNameGone(t, names.shmPath())
@@ -180,24 +188,79 @@ func TestV6CachestatSnapshotAndCleanReopen(t *testing.T) {
 	if !bytes.Equal(committed, retired) {
 		t.Fatal("withdrawal must invalidate the stamp and preserve the committed row and its header")
 	}
-	reopened := openFixture(t, names, 8)
-	publish(t, reopened, CachestatRow{PID: 11, CT: 2})
+	reopened := openFixture(t, names)
+	publish(t, reopened, cachestatSnapshot(8, CachestatRow{PID: 11, CT: 2}))
 	if os.SameFile(shmStat, namedFile(t, names.shmPath())) ||
 		os.SameFile(semStat, namedFile(t, names.semPath())) {
 		t.Fatal("reopen reused the original mapping or semaphore")
 	}
 }
 
+func TestV6MixedSnapshotAndDCStatWithdrawal(t *testing.T) {
+	if strconv.IntSize != 64 {
+		t.Skip("v6 offset assertions below describe the 64-bit C ABI")
+	}
+	names := newTestObjects(t)
+	writer := openFixture(t, names)
+	shmStat := namedFile(t, names.shmPath())
+	cache := CachestatRow{PID: 20, Start: 100, Comm: "old-name", CT: 31, Hit: 50}
+	dc := DCStatRow{
+		PID:      20,
+		Start:    100,
+		Comm:     "new-name",
+		CT:       41,
+		Current:  DCStatCounters{1<<34 + 1100, 1<<34 + 260, 1<<34 + 60},
+		Previous: DCStatCounters{1<<34 + 1000, 1<<34 + 200, 1<<34 + 50},
+	}
+	snapshot := Snapshot{CachestatInterval: 2, DCStatInterval: 7, Rows: []Row{{Cachestat: &cache, DCStat: &dc}}}
+	file := openSnapshot(t, names)
+	publish(t, writer, snapshot)
+	data := readPrefix(t, file, headerSize+rowSize64)
+	read32, read64 := binary.NativeEndian.Uint32, binary.NativeEndian.Uint64
+	if read32(data) != 0x05 || read32(data[4:]) != 7 || read64(data[8:]) == 0 || read32(data[16:]) != 1 {
+		t.Fatalf("unexpected mixed v6 header %x", data[:headerSize])
+	}
+	row := data[headerSize:]
+	want := make([]byte, rowSize64)
+	binary.NativeEndian.PutUint32(want, 20)
+	copy(want[4:100], "new-name")
+	binary.NativeEndian.PutUint64(want[104:], 31) // cachestat CT
+	binary.NativeEndian.PutUint64(want[128:], 50) // cachestat hit
+	for i, value := range []uint64{41, 90, 100, 1<<34 + 1100, 1<<34 + 260, 1<<34 + 60, 1<<34 + 1000, 1<<34 + 200, 1<<34 + 50} {
+		binary.NativeEndian.PutUint64(want[176+i*8:], value)
+	}
+	binary.NativeEndian.PutUint32(want[248:], 7)
+	if !bytes.Equal(row, want) {
+		t.Fatalf("unexpected v6 mixed row %x", row[:256])
+	}
+
+	publish(t, writer, Snapshot{DCStatInterval: 7})
+	data = readPrefix(t, file, len(data))
+	if read32(data) != 0x04 || read32(data[4:]) != 7 || read64(data[8:]) == 0 || read32(data[16:]) != 0 ||
+		!bytes.Equal(data[headerSize:], make([]byte, rowSize64)) {
+		t.Fatal("empty dcstat sample should stay live and clear the previous combined row")
+	}
+	publish(t, writer, cachestatSnapshot(2, cache))
+	data = readPrefix(t, file, len(data))
+	if read32(data) != 0x01 || read32(data[4:]) != 2 || read32(data[16:]) != 1 ||
+		read64(data[headerSize+104:]) != cache.CT || !bytes.Equal(data[headerSize+176:], make([]byte, rowSize64-176)) {
+		t.Fatal("dcstat withdrawal should leave cachestat live with its original CT")
+	}
+	if !os.SameFile(shmStat, namedFile(t, names.shmPath())) {
+		t.Fatal("updating the active contributions replaced the shared mapping")
+	}
+}
+
 func TestLivePublisherIsUntouched(t *testing.T) {
 	names := newTestObjects(t)
-	writer := openFixture(t, names, 2)
-	publish(t, writer, CachestatRow{PID: 16, CT: 23})
+	writer := openFixture(t, names)
+	publish(t, writer, cachestatSnapshot(2, CachestatRow{PID: 16, CT: 23}))
 	shmStat := namedFile(t, names.shmPath())
 	semStat := namedFile(t, names.semPath())
 	first := openSnapshot(t, names)
 	header := readPrefix(t, first, headerSize)
 
-	other, err := openNamed(names.shm, names.sem, 9)
+	other, err := openNamed(names.shm, names.sem)
 	if other != nil {
 		other.Close()
 		t.Fatal("opened while a publisher was alive")
@@ -210,7 +273,7 @@ func TestLivePublisherIsUntouched(t *testing.T) {
 		!bytes.Equal(header, readPrefix(t, first, headerSize)) {
 		t.Fatal("second open changed a live generation")
 	}
-	publish(t, writer)
+	publish(t, writer, cachestatSnapshot(2))
 }
 
 func TestAmbiguousObjectsAreUntouched(t *testing.T) {
@@ -219,7 +282,7 @@ func TestAmbiguousObjectsAreUntouched(t *testing.T) {
 	if err := os.WriteFile(names.semPath(), staleSem, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	other, err := openNamed(names.shm, names.sem, 1)
+	other, err := openNamed(names.shm, names.sem)
 	if other != nil {
 		other.Close()
 		t.Fatal("opened despite an unidentified semaphore")
@@ -235,7 +298,7 @@ func TestAmbiguousObjectsAreUntouched(t *testing.T) {
 	if err := os.WriteFile(names.shmPath(), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	other, err = openNamed(names.shm, names.sem, 1)
+	other, err = openNamed(names.shm, names.sem)
 	if other != nil {
 		other.Close()
 		t.Fatal("opened despite a zero-length segment")
@@ -247,7 +310,7 @@ func TestAmbiguousObjectsAreUntouched(t *testing.T) {
 
 func TestIncompletePublisherCannotClaimExistingSemaphore(t *testing.T) {
 	names, unrelated := newTestObjects(t), newTestObjects(t)
-	openFixture(t, unrelated, 1)
+	openFixture(t, unrelated)
 	if err := os.Link(unrelated.semPath(), names.semPath()); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +327,7 @@ func TestIncompletePublisherCannotClaimExistingSemaphore(t *testing.T) {
 	}
 	shm := namedFile(t, names.shmPath())
 	sem := namedFile(t, names.semPath())
-	writer, err := openNamed(names.shm, names.sem, 2)
+	writer, err := openNamed(names.shm, names.sem)
 	if writer != nil {
 		writer.Close()
 		t.Fatal("replaced a semaphore without evidence of publisher ownership")
@@ -298,7 +361,7 @@ func TestDeadPublisherHasOneReplacement(t *testing.T) {
 	for range 2 {
 		go func() {
 			<-start
-			writer, err := openNamed(names.shm, names.sem, 4)
+			writer, err := openNamed(names.shm, names.sem)
 			results <- result{writer, err}
 		}()
 	}
@@ -320,7 +383,7 @@ func TestDeadPublisherHasOneReplacement(t *testing.T) {
 	if replacement == nil {
 		t.Fatal("no writer recovered the dead publisher")
 	}
-	publish(t, replacement, CachestatRow{PID: 40, CT: 52})
+	publish(t, replacement, cachestatSnapshot(4, CachestatRow{PID: 40, CT: 52}))
 	if os.SameFile(shmStat, namedFile(t, names.shmPath())) ||
 		os.SameFile(semStat, namedFile(t, names.semPath())) {
 		t.Fatal("dead publisher recovery failed to rotate both names")
@@ -335,11 +398,11 @@ func TestAbandonGenerationFixture(t *testing.T) {
 	if !strings.HasPrefix(names.shm, fixturePrefix) || !strings.HasPrefix(names.sem, fixturePrefix) {
 		return
 	}
-	writer, err := openNamed(names.shm, names.sem, 4)
+	writer, err := openNamed(names.shm, names.sem)
 	if err != nil {
 		t.Fatal(err)
 	}
-	publish(t, writer, CachestatRow{PID: 12, CT: 25})
+	publish(t, writer, cachestatSnapshot(4, CachestatRow{PID: 12, CT: 25}))
 	// Process exit deliberately leaves both names and the committed snapshot behind.
 }
 
@@ -355,29 +418,39 @@ func TestRecoverDeadSemaphoreHolder(t *testing.T) {
 	}
 
 	names := newTestObjects(t)
-	writer := openFixture(t, names, 2)
-	publish(t, writer, CachestatRow{PID: 10, CT: 11})
+	writer := openFixture(t, names)
+	cache := CachestatRow{PID: 10, CT: 11}
+	dc := DCStatRow{PID: 20, CT: 21}
+	before := Snapshot{CachestatInterval: 2, DCStatInterval: 7, Rows: []Row{{Cachestat: &cache}, {DCStat: &dc}}}
+	publish(t, writer, before)
 	first := openSnapshot(t, names)
+	committed := readPrefix(t, first, headerSize)
 	shmStat := namedFile(t, names.shmPath())
 	semStat := namedFile(t, names.semPath())
 	if output, err := exec.Command(helper, names.sem).CombinedOutput(); err != nil {
 		t.Fatalf("abandon semaphore: %v\n%s", err, output)
 	}
+	candidate := Snapshot{DCStatInterval: 7, Rows: []Row{{DCStat: &dc}}}
 	for range 2 {
-		if err := writer.Publish(nil); !errors.Is(err, syscall.ETIMEDOUT) {
+		if err := writer.Publish(candidate); !errors.Is(err, syscall.ETIMEDOUT) {
 			t.Fatalf("expected semaphore timeout, got %v", err)
 		}
 		if !os.SameFile(shmStat, namedFile(t, names.shmPath())) ||
-			!os.SameFile(semStat, namedFile(t, names.semPath())) {
-			t.Fatal("timeout immediately retired the generation")
+			!os.SameFile(semStat, namedFile(t, names.semPath())) ||
+			!bytes.Equal(committed, readPrefix(t, first, headerSize)) {
+			t.Fatal("timeout changed the published generation")
 		}
 	}
-	publish(t, writer, CachestatRow{PID: 20, CT: 21})
+	publish(t, writer, candidate)
 	if os.SameFile(shmStat, namedFile(t, names.shmPath())) ||
 		os.SameFile(semStat, namedFile(t, names.semPath())) {
 		t.Fatal("semaphore recovery must rotate both names")
 	}
 	if binary.NativeEndian.Uint64(readPrefix(t, first, headerSize)[8:]) != 0 {
 		t.Fatal("old mapping still claims liveness after semaphore recovery")
+	}
+	header := readPrefix(t, openSnapshot(t, names), headerSize)
+	if binary.NativeEndian.Uint32(header) != 0x04 || binary.NativeEndian.Uint32(header[16:]) != 1 {
+		t.Fatal("replacement generation did not publish the peer-only snapshot")
 	}
 }

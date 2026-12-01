@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sync/atomic"
 	"testing"
 
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dcstat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/ebpftest"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidshm"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
@@ -20,7 +23,7 @@ import (
 
 func TestConfiguration(t *testing.T) {
 	reg := collectorapi.Registry{}
-	Register(reg)
+	Register(reg, pidpublish.New())
 	creator, ok := reg.Lookup("dcstat")
 	require.True(t, ok)
 	assert.Equal(t, collectorapi.InstancePolicySingle, creator.InstancePolicy)
@@ -36,21 +39,24 @@ func TestConfiguration(t *testing.T) {
 		"collects only from the local host")
 	require.NoError(t, yaml.Unmarshal([]byte("vnode: ''\n"), c))
 	assert.Equal(t, Config{UpdateEvery: 3}, c.Configuration())
+	collecttest.TestConfigurationSerialize(t, c,
+		[]byte(`{"update_every":3,"collect_pids":true}`), []byte("update_every: 3\ncollect_pids: true\n"))
 
 	c.UpdateEvery = 0
 	assert.ErrorContains(t, c.Init(t.Context()), "update_every must be positive")
 }
 
 func TestManagedDCStat(t *testing.T) {
-	c := New()
-	c.open = func() (native.Reader, error) {
+	c := New(pidpublish.New())
+	c.open = func(bool) (native.Reader, error) {
 		t.Fatal("preflight attached directory cache probes")
 		return nil, nil
 	}
 	job := ebpftest.NewJob[native.Snapshot](t, "dcstat", c, c.UpdateEvery)
 	reader := ebpftest.NewReader[native.Snapshot](t.Context())
 	acquiring, acquired := make(chan struct{}), make(chan struct{})
-	c.open = func() (native.Reader, error) {
+	c.open = func(collectPIDs bool) (native.Reader, error) {
+		assert.False(t, collectPIDs)
 		return ebpftest.WaitForAttach(t.Context(), reader, acquiring, acquired)
 	}
 	job.Start()
@@ -116,9 +122,9 @@ func TestManagedDCStat(t *testing.T) {
 }
 
 func TestManagedDCStatStartupFailure(t *testing.T) {
-	c := New()
+	c := New(pidpublish.New())
 	attachErr := errors.New("attach failed after opening BPF object")
-	c.open = func() (native.Reader, error) { return nil, attachErr }
+	c.open = func(bool) (native.Reader, error) { return nil, attachErr }
 	job := ebpftest.NewJob[native.Snapshot](t, "dcstat", c, c.UpdateEvery)
 	job.Start()
 	ebpftest.Receive(t, job.Done)
@@ -131,10 +137,10 @@ func TestManagedDCStatStartupFailure(t *testing.T) {
 }
 
 func TestManagedDCStatCanceledDuringAttach(t *testing.T) {
-	c := New()
+	c := New(pidpublish.New())
 	reader := ebpftest.NewReader[native.Snapshot](t.Context())
 	acquiring, acquired := make(chan struct{}), make(chan struct{})
-	c.open = func() (native.Reader, error) {
+	c.open = func(bool) (native.Reader, error) {
 		return ebpftest.WaitForAttach(t.Context(), reader, acquiring, acquired)
 	}
 	job := ebpftest.NewJob[native.Snapshot](t, "dcstat", c, c.UpdateEvery)
@@ -148,6 +154,127 @@ func TestManagedDCStatCanceledDuringAttach(t *testing.T) {
 	assert.Nil(t, job.Run.Failure())
 	assert.EqualValues(t, 1, reader.CloseCount())
 	assert.Empty(t, job.Output)
+}
+
+func TestManagedDCStatCollectsHostWithBusyPIDReader(t *testing.T) {
+	busy, stopped := make(chan struct{}), make(chan struct{})
+	var publishes, closes atomic.Int32
+	output := &testPIDOutput{
+		publish: func([]pidshm.DCStatRow) error {
+			publishes.Add(1)
+			return errors.New("publication rejected")
+		},
+		close: func() { closes.Add(1) },
+	}
+	job, reader := newPIDJob(t, output, func(ctx context.Context, consume func([]native.PIDEvent)) error {
+		defer close(stopped)
+		close(busy)
+		batch := []native.PIDEvent{{Action: native.PIDSlowMiss}}
+		for ctx.Err() == nil {
+			consume(batch)
+		}
+		return ctx.Err()
+	})
+	ebpftest.Receive(t, busy)
+	wire := job.Collect(reader, readResult{Snapshot: native.Snapshot{Reference: 20, Slow: 4, Miss: 2}})
+	ratioID, referenceID := assertChartDefinitions(t, wire)
+	assertChartSamples(t, wire, ratioID, referenceID, 90, 20, 4, 2)
+	assert.EqualValues(t, 1, publishes.Load())
+
+	wire = job.Collect(reader, readResult{Err: errors.New("global map read failed")})
+	assert.NotContains(t, wire, fmt.Sprintf("BEGIN '%s'", ratioID))
+	assert.EqualValues(t, 2, publishes.Load(), "PID publication continues after a failed host read")
+
+	job.Run.Stop(nil)
+	ebpftest.Receive(t, job.Done)
+	ebpftest.Receive(t, stopped)
+	assert.Zero(t, reader.CloseCount())
+	job.Cleanup()
+	assert.EqualValues(t, 1, reader.CloseCount())
+	assert.EqualValues(t, 1, closes.Load())
+	assert.Nil(t, job.Run.Failure())
+}
+
+func TestManagedDCStatWithdrawsFailedPIDGenerationAndKeepsHost(t *testing.T) {
+	breakRing, closed := make(chan struct{}), make(chan struct{})
+	var publishes, closes atomic.Int32
+	output := &testPIDOutput{
+		publish: func([]pidshm.DCStatRow) error {
+			publishes.Add(1)
+			return nil
+		},
+		close: func() {
+			if closes.Add(1) == 1 {
+				close(closed)
+			}
+		},
+	}
+	job, reader := newPIDJob(t, output, func(ctx context.Context, _ func([]native.PIDEvent)) error {
+		select {
+		case <-breakRing:
+			return errors.New("ring reader failed")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	wire := job.Collect(reader, readResult{Snapshot: native.Snapshot{Reference: 20, Miss: 2}})
+	ratioID, referenceID := assertChartDefinitions(t, wire)
+	assert.EqualValues(t, 1, publishes.Load())
+
+	close(breakRing)
+	ebpftest.Receive(t, closed)
+	wire = job.Collect(reader, readResult{Snapshot: native.Snapshot{Reference: 25, Miss: 2}})
+	assertChartSamples(t, wire, ratioID, referenceID, 92, 5, 0, 0)
+	assert.EqualValues(t, 1, publishes.Load())
+	assert.Zero(t, reader.CloseCount())
+	assert.Nil(t, job.Run.Failure())
+	job.Cleanup()
+	assert.EqualValues(t, 1, closes.Load())
+	assert.EqualValues(t, 1, reader.CloseCount())
+
+	replacement := &testPIDOutput{publish: func([]pidshm.DCStatRow) error {
+		publishes.Add(1)
+		return nil
+	}}
+	next, nextReader := newPIDJob(t, replacement, func(ctx context.Context, _ func([]native.PIDEvent)) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	wire = next.Collect(nextReader, readResult{Snapshot: native.Snapshot{Reference: 25, Miss: 2}})
+	ratioID, referenceID = assertChartDefinitions(t, wire)
+	assertChartSamples(t, wire, ratioID, referenceID, 92, 25, 0, 2)
+	assert.EqualValues(t, 2, publishes.Load(), "the new job acquired a fresh PID publication generation")
+}
+
+type controlledPIDReader struct {
+	*ebpftest.Reader[native.Snapshot]
+	drain func(context.Context, func([]native.PIDEvent)) error
+}
+
+func (r *controlledPIDReader) RunPIDs(ctx context.Context, consume func([]native.PIDEvent)) error {
+	return r.drain(ctx, consume)
+}
+
+func newPIDJob(t *testing.T, output pidOutput, drain func(context.Context, func([]native.PIDEvent)) error) (
+	*ebpftest.Job[native.Snapshot], *ebpftest.Reader[native.Snapshot],
+) {
+	t.Helper()
+	c := New(pidpublish.New())
+	c.CollectPIDs = true
+	reader := &controlledPIDReader{Reader: ebpftest.NewReader[native.Snapshot](t.Context()), drain: drain}
+	c.open = func(pids bool) (native.Reader, error) {
+		assert.True(t, pids)
+		return reader, nil
+	}
+	c.startPIDs = func(updateEvery int) (pidOutput, error) {
+		assert.Equal(t, c.UpdateEvery, updateEvery)
+		return output, nil
+	}
+	job := ebpftest.NewJob[native.Snapshot](t, "dcstat", c, c.UpdateEvery)
+	job.Start()
+	ebpftest.Receive(t, job.Run.StartupDone())
+	require.NoError(t, job.Run.StartupErr())
+	return job, reader.Reader
 }
 
 func assertChartDefinitions(t *testing.T, wire string) (ratioID, referenceID string) {

@@ -10,6 +10,7 @@ import (
 
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/cachestat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidshm"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/taskidentity"
 )
 
 type threadBaseline struct {
@@ -23,14 +24,14 @@ type processSample struct {
 	delta native.Snapshot // verified activity since the last successful publication
 	start uint64          // last verified leader start time
 	// A process may have many TIDs. Read the leader identity just once per scan.
-	leader taskStat
+	leader taskidentity.Stat
 }
 
 type pidTracker struct {
 	threads, nextThreads map[uint32]threadBaseline
 	groups, nextGroups   map[uint32]processSample
 	rows                 []pidshm.CachestatRow
-	task                 func(tgid, tid uint32) taskStat
+	task                 func(tgid, tid uint32) taskidentity.Stat
 	maxGroups            int
 }
 
@@ -38,7 +39,7 @@ func newPIDTracker() *pidTracker {
 	return &pidTracker{
 		threads: make(map[uint32]threadBaseline), nextThreads: make(map[uint32]threadBaseline),
 		groups: make(map[uint32]processSample), nextGroups: make(map[uint32]processSample),
-		task: readTaskStat, maxGroups: pidshm.MaxRows,
+		task: taskidentity.Read, maxGroups: pidshm.MaxRows,
 	}
 }
 
@@ -51,7 +52,7 @@ func (c *Collector) collectPIDs(ctx context.Context) error {
 		clear(c.pids.groups)
 		return fmt.Errorf("read PID map: %w", err)
 	}
-	stamp, err := publicationTime()
+	stamp, err := taskidentity.PublicationTime()
 	if err != nil {
 		c.contribution.Invalidate()
 		return err
@@ -80,8 +81,8 @@ func (p *pidTracker) collect(ctx context.Context, samples []native.PIDSnapshot, 
 
 func (p *pidTracker) observeProcess(pid uint32) processSample {
 	g := processSample{leader: p.task(pid, pid)}
-	g.start = g.leader.start
-	if prev, ok := p.groups[pid]; ok && (g.leader.err != nil || prev.start == g.start) {
+	g.start = g.leader.Start
+	if prev, ok := p.groups[pid]; ok && (g.leader.Err != nil || prev.start == g.start) {
 		g.start = prev.start
 		g.row.Previous = prev.row.Previous
 		g.row.Comm = prev.row.Comm
@@ -105,14 +106,14 @@ func (p *pidTracker) scan(ctx context.Context, samples []native.PIDSnapshot, sta
 			return nil, err
 		}
 		g := p.observeProcess(pid)
-		if g.delta == (native.Snapshot{}) || g.leader.gone {
+		if g.delta == (native.Snapshot{}) || g.leader.Gone {
 			continue
 		}
-		if g.leader.present {
+		if g.leader.Present {
 			g.row.PID = pid
 		}
 		if firstErr == nil {
-			firstErr = g.leader.err
+			firstErr = g.leader.Err
 		}
 		p.nextGroups[pid] = g
 	}
@@ -129,7 +130,7 @@ func (p *pidTracker) scan(ctx context.Context, samples []native.PIDSnapshot, sta
 			task = p.task(s.TGID, s.TID)
 		}
 		prev, hadPrevious := p.threads[s.TID]
-		if err := cmp.Or(task.err, g.leader.err); !task.gone && err != nil {
+		if err := cmp.Or(task.Err, g.leader.Err); !task.Gone && err != nil {
 			if !seen && len(p.nextGroups) < p.maxGroups {
 				p.nextGroups[s.TGID] = g
 			}
@@ -141,8 +142,8 @@ func (p *pidTracker) scan(ctx context.Context, samples []native.PIDSnapshot, sta
 			}
 			continue
 		}
-		replaced := hadPrevious && (prev.tgid != s.TGID || prev.start != task.start)
-		if task.gone || (replaced && prev.entry == s.Created) {
+		replaced := hadPrevious && (prev.tgid != s.TGID || prev.start != task.Start)
+		if task.Gone || (replaced && prev.entry == s.Created) {
 			// A base map slot retains its original TGID and creation timestamp.
 			// Let the next event initialize a clean slot for the new task.
 			if err := discard(s.TID); err != nil {
@@ -155,7 +156,7 @@ func (p *pidTracker) scan(ctx context.Context, samples []native.PIDSnapshot, sta
 			}
 			continue
 		}
-		if !g.leader.present {
+		if !g.leader.Present {
 			continue
 		}
 		if !seen && len(p.nextGroups) == p.maxGroups {
@@ -167,7 +168,7 @@ func (p *pidTracker) scan(ctx context.Context, samples []native.PIDSnapshot, sta
 		if hadPrevious && !replaced && prev.entry == s.Created {
 			addDeltas(&g.delta, s.Counters, prev.counters, pidCounterDiff)
 		}
-		p.nextThreads[s.TID] = threadBaseline{s.TGID, task.start, s.Created, s.Counters}
+		p.nextThreads[s.TID] = threadBaseline{s.TGID, task.Start, s.Created, s.Counters}
 		g.row.PID = s.TGID
 		if s.TID == s.TGID || g.row.Comm == "" {
 			g.row.Comm = s.Comm
@@ -191,6 +192,7 @@ func (p *pidTracker) scan(ctx context.Context, samples []native.PIDSnapshot, sta
 		g.row.Hit, g.row.Miss, g.row.Dirty = int64(totals.hits), int64(totals.misses), int64(totals.dirty)
 		// The cgroup reader holds one watermark across all member PIDs.
 		g.row.CT = stamp
+		g.row.Start = g.start
 		p.nextGroups[pid] = g
 		p.rows = append(p.rows, g.row)
 	}

@@ -12,12 +12,13 @@ import "C"
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/cachemetrics"
 )
 
 // MaxRows is the fixed capacity accepted by the v6 consumers.
@@ -29,16 +30,12 @@ type linuxWriter struct {
 	rows   []C.struct_ebpf_pid_stat
 }
 
-// Open creates the cachestat publisher using the fixed names of the v6 consumers.
-func Open(updateEvery int) (Writer, error) {
-	return openNamed("", "", updateEvery)
+// Open creates the publisher using the fixed names of the v6 consumers.
+func Open() (Writer, error) {
+	return openNamed("", "")
 }
 
-func openNamed(shm, sem string, updateEvery int) (Writer, error) {
-	if updateEvery <= 0 || uint64(updateEvery) > math.MaxUint32 {
-		return nil, fmt.Errorf("invalid v6 PID SHM collection interval %d", updateEvery)
-	}
-
+func openNamed(shm, sem string) (Writer, error) {
 	var shmName, semName *C.char
 	if shm != "" || sem != "" {
 		if shm == "" || sem == "" || strings.ContainsRune(shm, 0) || strings.ContainsRune(sem, 0) {
@@ -52,52 +49,98 @@ func openNamed(shm, sem string, updateEvery int) (Writer, error) {
 
 	var native *C.struct_pid_shm
 	var operation *C.char
-	if result := C.pid_shm_open(&native, shmName, semName, C.uint32_t(updateEvery), &operation); result != 0 {
+	if result := C.pid_shm_open(&native, shmName, semName, &operation); result != 0 {
 		return nil, fmt.Errorf("%s: %w", C.GoString(operation), syscall.Errno(result))
 	}
 	return &linuxWriter{native: native}, nil
 }
 
-func (w *linuxWriter) Publish(rows []CachestatRow) error {
+func (w *linuxWriter) Publish(snapshot Snapshot) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.native == nil {
 		return fmt.Errorf("v6 PID SHM publisher is closed")
 	}
 
+	var flags C.uint32_t
+	if snapshot.CachestatInterval > 0 {
+		flags |= C.EBPFGO_SHM_FLAG_CACHESTAT
+	}
+	if snapshot.DCStatInterval > 0 {
+		flags |= C.EBPFGO_SHM_FLAG_DCSTAT
+	}
+	if flags == 0 {
+		return fmt.Errorf("v6 PID SHM snapshot has no live contributors")
+	}
+
+	rows := snapshot.Rows
 	if len(rows) > MaxRows {
 		return fmt.Errorf("v6 PID SHM holds %d rows, got %d", MaxRows, len(rows))
 	}
 	w.rows = slices.Grow(w.rows[:0], len(rows))[:len(rows)]
 	var previousPID uint32
-	for i, row := range rows {
-		if row.PID <= previousPID {
+	for i, sample := range rows {
+		var pid uint32
+		var comm string
+		var row C.struct_ebpf_pid_stat
+		if cache := sample.Cachestat; cache != nil {
+			pid, comm = cache.PID, cache.Comm
+			row.cachestat = C.struct_ebpf_publish_cachestat{
+				ct:      C.uint64_t(cache.CT),
+				ratio:   C.int64_t(cache.Ratio),
+				dirty:   C.int64_t(cache.Dirty),
+				hit:     C.int64_t(cache.Hit),
+				miss:    C.int64_t(cache.Miss),
+				current: nativeCounters(cache.Current),
+				prev:    nativeCounters(cache.Previous),
+			}
+		}
+		if dc := sample.DCStat; dc != nil {
+			pid = dc.PID
+			if sample.Cachestat == nil || comm == "" || (dc.Comm != "" && dc.CT >= sample.Cachestat.CT) {
+				comm = dc.Comm
+			}
+			row.dc = nativeDCStat(dc, snapshot.DCStatInterval)
+		}
+		if pid <= previousPID {
 			return fmt.Errorf("v6 PID SHM rows must have positive, strictly ascending PIDs")
 		}
-		previousPID = row.PID
-
-		w.rows[i] = C.struct_ebpf_pid_stat{
-			pid: C.uint32_t(row.PID),
-			cachestat: C.struct_ebpf_publish_cachestat{
-				ct:      C.uint64_t(row.CT),
-				ratio:   C.int64_t(row.Ratio),
-				dirty:   C.int64_t(row.Dirty),
-				hit:     C.int64_t(row.Hit),
-				miss:    C.int64_t(row.Miss),
-				current: nativeCounters(row.Current),
-				prev:    nativeCounters(row.Previous),
-			},
-		}
-		comm, _, _ := strings.Cut(row.Comm, "\x00")
-		commField := &w.rows[i].comm
-		copy(unsafe.Slice((*byte)(unsafe.Pointer(&commField[0])), len(commField)-1), comm)
+		previousPID = pid
+		row.pid = C.uint32_t(pid)
+		comm, _, _ = strings.Cut(comm, "\x00")
+		copy(unsafe.Slice((*byte)(unsafe.Pointer(&row.comm[0])), len(row.comm)-1), comm)
+		w.rows[i] = row
 	}
 
+	// Give a slower live contributor its full stale window if the faster job stalls.
+	interval := C.uint32_t(max(snapshot.CachestatInterval, snapshot.DCStatInterval))
 	var operation *C.char
-	if result := C.pid_shm_publish(w.native, unsafe.SliceData(w.rows), C.size_t(len(w.rows)), &operation); result != 0 {
+	if result := C.pid_shm_publish(w.native, unsafe.SliceData(w.rows), C.size_t(len(w.rows)), flags, interval, &operation); result != 0 {
 		return fmt.Errorf("%s: %w", C.GoString(operation), syscall.Errno(result))
 	}
 	return nil
+}
+
+func nativeDCStat(row *DCStatRow, interval uint32) C.struct_ebpf_publish_dcstat {
+	current, previous := row.Current, row.Previous
+	reference := max(current.Reference, previous.Reference) - previous.Reference
+	miss := max(current.Miss, previous.Miss) - previous.Miss
+	return C.struct_ebpf_publish_dcstat{
+		ct:                    C.uint64_t(row.CT),
+		ratio:                 C.int64_t(cachemetrics.HitRatio(reference, miss, 0)),
+		cache_access:          C.int64_t(reference),
+		curr:                  nativeDCStatCounters(current),
+		prev:                  nativeDCStatCounters(previous),
+		dcstat_update_every_s: C.uint32_t(interval),
+	}
+}
+
+func nativeDCStatCounters(c DCStatCounters) C.struct_ebpf_publish_dcstat_pid {
+	return C.struct_ebpf_publish_dcstat_pid{
+		cache_access: C.uint64_t(c.Reference),
+		file_system:  C.uint64_t(c.Slow),
+		not_found:    C.uint64_t(c.Miss),
+	}
 }
 
 func nativeCounters(c Counters) C.struct_ebpf_cachestat {

@@ -20,7 +20,6 @@ struct pid_shm {
     char *shm_name;
     char *sem_name;
     char *sem_path;
-    uint32_t update_every_s;
     int fd;
     struct ebpfgo_shm_header *header;
     sem_t *sem;
@@ -327,14 +326,13 @@ static bool valid_name(const char *name)
     return name[0] == '/' && name[1] && !strchr(name + 1, '/');
 }
 
-int pid_shm_open(struct pid_shm **out, const char *shm_name, const char *sem_name, uint32_t update_every_s,
-                 const char **operation)
+int pid_shm_open(struct pid_shm **out, const char *shm_name, const char *sem_name, const char **operation)
 {
     if (!shm_name)
         shm_name = NETDATA_EBPFGO_INTEGRATION_NAME;
     if (!sem_name)
         sem_name = NETDATA_EBPFGO_SHM_INTEGRATION_NAME;
-    if (!valid_name(shm_name) || !valid_name(sem_name) || !update_every_s)
+    if (!valid_name(shm_name) || !valid_name(sem_name))
         return failure(operation, "validate v6 PID SHM options", EINVAL);
 
     struct pid_shm *ctx = calloc(1, sizeof(*ctx));
@@ -344,7 +342,6 @@ int pid_shm_open(struct pid_shm **out, const char *shm_name, const char *sem_nam
     ctx->sem = SEM_FAILED;
     ctx->shm_name = strdup(shm_name);
     ctx->sem_name = strdup(sem_name);
-    ctx->update_every_s = update_every_s;
 
     const size_t sem_path_size = sizeof("/dev/shm/sem.") + strlen(sem_name + 1);
     ctx->sem_path = malloc(sem_path_size);
@@ -378,7 +375,8 @@ static int replace_generation(struct pid_shm *ctx, const char **operation)
     return create_generation(ctx, operation);
 }
 
-static int publish_locked(struct pid_shm *ctx, const struct ebpf_pid_stat *rows, size_t count, const char **operation)
+static int publish_locked(struct pid_shm *ctx, const struct ebpf_pid_stat *rows, size_t count, uint32_t flags,
+                          uint32_t update_every_s, const char **operation)
 {
     if (count > ctx->reserved_count) {
         // The mapping is sparse. Reserve space before touching new pages so a full
@@ -396,8 +394,8 @@ static int publish_locked(struct pid_shm *ctx, const struct ebpf_pid_stat *rows,
         return failure(operation, "read v6 PID SHM monotonic clock", EIO);
 
     struct ebpf_pid_stat *entries = (struct ebpf_pid_stat *)((char *)ctx->header + sizeof(*ctx->header));
-    __atomic_store_n(&ctx->header->update_every_s, ctx->update_every_s, __ATOMIC_RELEASE);
-    __atomic_store_n(&ctx->header->flags, EBPFGO_SHM_FLAG_CACHESTAT, __ATOMIC_RELEASE);
+    __atomic_store_n(&ctx->header->update_every_s, update_every_s, __ATOMIC_RELEASE);
+    __atomic_store_n(&ctx->header->flags, flags, __ATOMIC_RELEASE);
     if (count)
         memcpy(entries, rows, count * sizeof(*rows));
     if (ctx->previous_count > count)
@@ -408,7 +406,8 @@ static int publish_locked(struct pid_shm *ctx, const struct ebpf_pid_stat *rows,
     return 0;
 }
 
-int pid_shm_publish(struct pid_shm *ctx, const struct ebpf_pid_stat *rows, size_t count, const char **operation)
+int pid_shm_publish(struct pid_shm *ctx, const struct ebpf_pid_stat *rows, size_t count, uint32_t flags,
+                   uint32_t update_every_s, const char **operation)
 {
     if (count > PID_SHM_MAX_ROWS)
         return failure(operation, "validate v6 PID SHM row count", EINVAL);
@@ -444,9 +443,15 @@ int pid_shm_publish(struct pid_shm *ctx, const struct ebpf_pid_stat *rows, size_
     }
     ctx->wait_timeouts = 0;
 
-    error = publish_locked(ctx, rows, count, operation);
-    if (sem_post(ctx->sem) != 0 && !error)
-        return failure(operation, "release v6 PID semaphore", errno);
+    error = publish_locked(ctx, rows, count, flags, update_every_s, operation);
+    if (sem_post(ctx->sem) != 0) {
+        int post_error = errno;
+        // The producer cannot acknowledge a snapshot it failed to release.
+        invalidate(ctx->header);
+        ctx->retiring = true;
+        if (!error)
+            return failure(operation, "release v6 PID semaphore", post_error);
+    }
     return error;
 }
 

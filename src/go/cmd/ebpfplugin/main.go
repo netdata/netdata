@@ -63,7 +63,7 @@ func main() {
 	registry := collectorapi.Registry{}
 	publisher := pidpublish.New()
 	cachestat.Register(registry, publisher)
-	dcstat.Register(registry)
+	dcstat.Register(registry, publisher)
 
 	a := agent.New(agent.Config{
 		Name:                      executable.Name,

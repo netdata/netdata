@@ -18,6 +18,7 @@ static netdata_ebpfgo_shared_pid_memory_t apps_ebpf_shared_memory_ctx = {
 static bool apps_ebpf_cachestat_available = false;
 static bool apps_ebpf_dcstat_available = false;
 static bool apps_ebpf_fd_available = false;
+// Modules supplying data this cycle. A failed refresh clears every bit.
 static uint32_t apps_ebpf_shm_flags = 0;
 
 /* Whether fd is publishing with `ebpf load mode = return`, i.e. whether its
@@ -25,12 +26,6 @@ static uint32_t apps_ebpf_shm_flags = 0;
  * the charts exist they must keep receiving values, and pluginsd logs an error
  * for every SET to a chart that was never declared. */
 static bool apps_ebpf_fd_errors_available = false;
-
-/* Per-cycle flag: set each cycle to the refresh() return value.  Prevents
- * stale data emission when the producer dies after its first successful
- * publish — the sticky flag above keeps charts alive, but SET calls must
- * be gated on a current-cycle refresh succeeding. */
-static bool apps_ebpf_last_refresh_ok = false;
 
 static inline int64_t apps_ebpf_diff_counters(uint64_t current, uint64_t previous)
 {
@@ -121,31 +116,24 @@ bool apps_ebpf_shared_memory_refresh(void)
         &apps_ebpf_shared_memory_ctx,
         NETDATA_EBPFGO_INTEGRATION_NAME,
         NETDATA_EBPFGO_SHM_INTEGRATION_NAME);
-    /* Publish the per-cycle result before the sticky availability flags: a reader
-     * that sampled between the two writes would otherwise see available = true
-     * with last_refresh_ok still false and skip a cycle.  Today every caller is
-     * on the same thread, so this is ordering hygiene rather than a live race. */
-    apps_ebpf_last_refresh_ok = ok;
+    uint32_t flags = ok ? netdata_ebpfgo_shared_pid_memory_flags(&apps_ebpf_shared_memory_ctx) : 0;
+    apps_ebpf_shm_flags = flags;
 
-    if (ok) {
-        uint32_t flags = netdata_ebpfgo_shared_pid_memory_flags(&apps_ebpf_shared_memory_ctx);
-        apps_ebpf_shm_flags = flags;
-        if (flags & EBPFGO_SHM_FLAG_CACHESTAT)
-            apps_ebpf_cachestat_available = true;
-        if (flags & EBPFGO_SHM_FLAG_DCSTAT)
-            apps_ebpf_dcstat_available = true;
-        if (flags & EBPFGO_SHM_FLAG_FD) {
-            apps_ebpf_fd_available = true;
-            if (flags & EBPFGO_SHM_FLAG_FD_ERRORS)
-                apps_ebpf_fd_errors_available = true;
-        }
+    if (flags & EBPFGO_SHM_FLAG_CACHESTAT)
+        apps_ebpf_cachestat_available = true;
+    if (flags & EBPFGO_SHM_FLAG_DCSTAT)
+        apps_ebpf_dcstat_available = true;
+    if (flags & EBPFGO_SHM_FLAG_FD) {
+        apps_ebpf_fd_available = true;
+        if (flags & EBPFGO_SHM_FLAG_FD_ERRORS)
+            apps_ebpf_fd_errors_available = true;
     }
     return ok;
 }
 
 bool apps_ebpf_cachestat_data_ready(void)
 {
-    return apps_ebpf_cachestat_available && apps_ebpf_last_refresh_ok;
+    return apps_ebpf_shm_flags & EBPFGO_SHM_FLAG_CACHESTAT;
 }
 
 bool apps_ebpf_cachestat_is_available(void)
@@ -208,7 +196,7 @@ void apps_ebpf_accumulate_dcstat(void)
 
 bool apps_ebpf_dcstat_data_ready(void)
 {
-    return apps_ebpf_dcstat_available && apps_ebpf_last_refresh_ok;
+    return apps_ebpf_shm_flags & EBPFGO_SHM_FLAG_DCSTAT;
 }
 
 bool apps_ebpf_dcstat_is_available(void)
@@ -268,8 +256,7 @@ void apps_ebpf_accumulate_fd(void)
 
 bool apps_ebpf_fd_data_ready(void)
 {
-    return apps_ebpf_fd_available && apps_ebpf_last_refresh_ok &&
-           (apps_ebpf_shm_flags & EBPFGO_SHM_FLAG_FD);
+    return apps_ebpf_shm_flags & EBPFGO_SHM_FLAG_FD;
 }
 
 bool apps_ebpf_fd_is_available(void)

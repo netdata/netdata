@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package cachestat
+package taskidentity
 
 import (
 	"bytes"
@@ -12,7 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func readTaskStat(tgid, tid uint32) taskStat {
+func Read(tgid, tid uint32) Stat {
 	pid := strconv.FormatUint(uint64(tgid), 10)
 	thread := strconv.FormatUint(uint64(tid), 10)
 	path := "/proc/" + pid
@@ -24,13 +24,13 @@ func readTaskStat(tgid, tid uint32) taskStat {
 		return parseTaskStat(data)
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return taskStat{err: err}
+		return Stat{Err: err}
 	}
 
 	// hidepid can make a live task invisible. Only evict when the TID is
 	// dead or belongs to a different process than the kernel slot records.
 	if errors.Is(unix.Kill(int(tid), 0), unix.ESRCH) {
-		return taskStat{gone: true}
+		return Stat{Gone: true}
 	}
 	status, err := os.ReadFile("/proc/" + thread + "/status")
 	if err == nil {
@@ -38,19 +38,19 @@ func readTaskStat(tgid, tid uint32) taskStat {
 			if value, ok := bytes.CutPrefix(line, []byte("Tgid:")); ok {
 				actual, parseErr := strconv.ParseUint(string(bytes.TrimSpace(value)), 10, 32)
 				if parseErr != nil {
-					return taskStat{err: parseErr}
+					return Stat{Err: parseErr}
 				}
 				if uint32(actual) != tgid {
-					return taskStat{gone: true}
+					return Stat{Gone: true}
 				}
 				break
 			}
 		}
 	}
-	return taskStat{err: fmt.Errorf("cannot verify task %d in process %d", tid, tgid)}
+	return Stat{Err: fmt.Errorf("cannot verify task %d in process %d", tid, tgid)}
 }
 
-func publicationTime() (uint64, error) {
+func PublicationTime() (uint64, error) {
 	var ts unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
 		return 0, err

@@ -15,7 +15,7 @@ job with its own update interval.
 
 The directory-cache hit ratio covers all lookups since the job attached its probes.
 The three lookup counts cover activity since the previous successful sample.
-This job collects host counts on Linux amd64 with kernel BPF ring-buffer support.
+The directory-cache job requires Linux amd64 and kernel BPF ring-buffer support.
 The released return probe reads the x86-64 return register. The page-cache job
 uses the base CO-RE probes and has its own kernel requirements.
 
@@ -57,14 +57,22 @@ producer per context so queries have a single source.
 
 ### Per-process activity
 
-Set `collect_pids: true` in the cachestat **job** to make its PID snapshots
-available to the installed apps and cgroups collectors. The default is false.
-Enabling it allocates a per-CPU map with up to 32,768 thread entries and creates
-the v6 shared-memory segment on the first successful PID sample. Collection
-checks live task identities in `/proc` at each job interval and folds thread
-activity into process totals. If a failed publication leaves pending activity,
-the next sample reserves space for those still-live processes first. The writer
-reports when the 32,768-process snapshot is full.
+Set `collect_pids: true` in either **job** to make its PID snapshots available
+to the installed apps and cgroups collectors. Both jobs default to false.
+Each job publishes at its own `update_every` interval. Disabling PID collection
+in one job withdraws its data while the other job continues publishing.
+
+- **cachestat** allocates a per-CPU map with up to 32,768 thread entries. Each
+  sample checks task identities in `/proc` and folds thread activity into process totals.
+- **dcstat** continuously drains lookup events from the kernel ring and checks
+  process identities at each publication. A full ring drops per-process events
+  silently. At the 32,768-process limit, events for additional processes are
+  also skipped. Apps and cgroups can show too few lookups, and their hit ratios
+  can be biased in either direction. Host counters include these lookups.
+
+The first successful PID sample creates the shared v6 segment. It holds up to
+32,768 distinct processes across both jobs. If a combined snapshot exceeds
+that limit, the publisher reports the error and keeps the previous snapshot.
 
 Run the developer plugin as the only PID publisher in the test VM. The shipped
 Go eBPF plugin uses the same shared-memory and semaphore names. Disable its PID
@@ -73,11 +81,10 @@ the developer plugin reports the conflict and continues collecting host data.
 A fresh VM provides clean shared-memory objects and isolates the reader charts
 when comparing implementations.
 
-Disabling PID collection withdraws the snapshot. The host charts continue with
-the job enabled. Newly observed and replaced tasks start with a fresh counter
-baseline. Both v6 readers use a numeric PID to look up a row. If the PID is
-reused after the producer checks the task in procfs and before the reader
-looks it up, the old row can be attributed to the replacement process. Activity
+Host charts continue while a job is enabled, regardless of `collect_pids`.
+Newly observed and replaced tasks start with a fresh counter baseline. Both v6
+readers look up rows by numeric PID. If the PID is reused after the producer
+checks the task in procfs and before the reader looks it up, the old row can be attributed to the replacement process. Activity
 from a worker that exits between scans cannot be reliably attributed. The
 current cgroups reader can also count a published delta again if the process
 leaves its cgroup and returns before the next publication.
