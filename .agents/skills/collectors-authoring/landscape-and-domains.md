@@ -56,6 +56,8 @@ Path conventions: internal C plugins → `src/collectors/<name>.plugin/`; Go orc
   running until the timeout stops it.
 - Rust: `cargo test -p <crate>`
 - Whole-project install: `./netdata-installer.sh`
+- For the developer-only eBPF host in the shared Go framework, use
+  `src/go/plugin/ebpf/README.md` for its source-installer option and startup check.
 - ebpfgo (`src/collectors/ebpf.plugin/ebpfgo.plugin`) compiles in **two** configurations and you must
   validate both; a passing run in one proves nothing about the other:
   - The CO-RE code is gated on `__has_include("<name>.skel.h")` inside an outer
