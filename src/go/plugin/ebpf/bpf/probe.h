@@ -64,7 +64,7 @@ static __always_inline void count_event(void *global, __u32 key)
         __sync_fetch_and_add(count, 1);
 }
 
-static __always_inline __u64 *pid_counters(void *map, const __u64 *empty)
+static __always_inline __u64 *pid_counters(void *map, __u64 *empty, __u32 value_size)
 {
     __u32 tgid = (__u32)(bpf_get_current_pid_tgid() >> 32);
     if (!tgid)
@@ -72,6 +72,7 @@ static __always_inline __u64 *pid_counters(void *map, const __u64 *empty)
 
     __u64 *counts = bpf_map_lookup_elem(map, &tgid);
     if (!counts) {
+        __builtin_memset(empty, 0, value_size);
         bpf_map_update_elem(map, &tgid, empty, BPF_NOEXIST);
         // A concurrent thread may have created the slot first.
         counts = bpf_map_lookup_elem(map, &tgid);

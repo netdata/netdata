@@ -80,8 +80,8 @@ int netdata_close_buffer(struct pt_regs *ctx)
 
 static __always_inline void count_pid_return(__u32 outcome)
 {
-    const __u64 empty[ND_FD_PID_COUNTERS] = {};
-    __u64 *counts = pid_counters(&fd_pid_counts, empty);
+    __u64 empty[ND_FD_PID_COUNTERS];
+    __u64 *counts = pid_counters(&fd_pid_counts, empty, sizeof(empty));
     if (counts)
         __sync_fetch_and_add(&counts[outcome], 1);
 }

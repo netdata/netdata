@@ -38,8 +38,8 @@ struct {
 
 static __always_inline void count_pid_lookup(__u32 outcome)
 {
-    const __u64 empty[ND_DCSTAT_PID_COUNTERS] = {};
-    __u64 *counts = pid_counters(&dc_pid_counts, empty);
+    __u64 empty[ND_DCSTAT_PID_COUNTERS];
+    __u64 *counts = pid_counters(&dc_pid_counts, empty, sizeof(empty));
     if (counts)
         __sync_fetch_and_add(&counts[outcome], 1);
 }
