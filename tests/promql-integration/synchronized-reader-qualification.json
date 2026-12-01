@@ -2394,6 +2394,286 @@
           "idle": 1.3268,
           "loaded": 1.6055
         }
+      },
+      "longerWindowFollowup": {
+        "scope": "Four new private Parent restores using the same instrumented executable, stored history, generated query answers and stream driver as the twelve-second comparison. The receiver mark is entry to BEGIN2 parsing. It uses the same host clock as the sender. This diagnostic uses eight continually refilled requests. Query rate varies with completion time. The registered rollout profiles and cheap-query arrival test use a separate workload.",
+        "observerExecutableSha256": "7eaa5461ef1c044b030666822db94e3128df3a89e3ce6a28e77f67bbdd3c3efc",
+        "streamDriverSha256": "db585d844b1ea3f3b9c867e3ef7b0eccb54d03d118f166a7cbcb0850e6365fe3",
+        "interleavedStoreSha256": "f5fd69e6117cf6d823ace1d91b1b09ae57a094f5429772ae72c0ac401578adf6",
+        "queryOracleSha256": "1876f0841d59bea018aa6bb3723cad9ad98dd83dd6580751870513f79a6b5d86",
+        "measurementScriptSha256": "2b8aec4cea45ff0bac3a9f9864da7f13f85f9176f9cc226cab83ee94073a76c7",
+        "registeredParametersSha256": "d07f9ca51553826627647174c13668cc4d36d39cd852906c641b9bab452f8b59",
+        "protocol": {
+          "pairOrder": [
+            "single,grouped",
+            "grouped,single"
+          ],
+          "children": 20,
+          "streamingDimensions": 1280,
+          "clients": 8,
+          "disjointSeriesPerClient": 12,
+          "oneDayAnswersPerRequest": 3468,
+          "warmupRequestsPerRestore": 8,
+          "firstSendSecondOfMinute": 45,
+          "idleSecondsAfterFirstSend": [
+            90,
+            102
+          ],
+          "loadedSecondsAfterFirstSend": [
+            150,
+            270
+          ],
+          "intervalConvention": "Start included, end excluded.",
+          "percentile": "Nearest rank. Per restore, loaded p95 is rank 114 of 120. Pooled by reader, it is rank 228 of 240. The thirteen largest observations from each restore reproduce both p95s. The digest covers all loaded samples in send order, in compact JSON, in milliseconds rounded to five decimal places.",
+          "memory": "Process RSS was sampled approximately every 50 ms during each window. Main-cache pinned bytes are event-level peaks over the same windows.",
+          "inclusion": "Include every completed restore and every numbered sample in each window. Report pre-window stability. There is no host-pressure admission or fixed query arrival rate in this diagnostic."
+        },
+        "loadedHttpResponsesValidated": 20933,
+        "loadedHttpResponsesByReader": {
+          "single": 11010,
+          "grouped": 9923
+        },
+        "numberedSamplesValidated": 1104,
+        "loadedNumberedSamplesPerReader": 240,
+        "windows": [
+          {
+            "pair": 1,
+            "reader": "single",
+            "storedNumberedSamples": 276,
+            "loadedHttpResponses": 5140,
+            "peakConcurrentQueries": 8,
+            "processAgeAtFirstSendSeconds": 11.347,
+            "prewindowRssAndPinSpreadWithinThreePercent": true,
+            "sampledPeakIdleRssBytes": 114667520,
+            "sampledPeakLoadedRssBytes": 179003392,
+            "peakIdleMainCachePinnedBytes": 10789768,
+            "peakLoadedMainCachePinnedBytes": 11831032,
+            "idleSendToReceiverMs": [
+              0.56587,
+              0.11943,
+              1.04193,
+              0.57098,
+              0.60624,
+              0.50986,
+              0.44711,
+              0.08564,
+              0.29911,
+              0.45309,
+              0.46913,
+              0.46225
+            ],
+            "loadedSendToReceiverMs": {
+              "samples": 120,
+              "median": 0.14421,
+              "p95": 2.22318,
+              "max": 3.48164
+            },
+            "largestThirteenLoadedMsAscending": [
+              1.11409,
+              1.13421,
+              1.14944,
+              1.24243,
+              1.30157,
+              1.71631,
+              2.22318,
+              2.56963,
+              2.58269,
+              2.69452,
+              2.92749,
+              3.40124,
+              3.48164
+            ],
+            "loadedSamplesInSendOrderSha256": "4f9815a0f06684a0ea9c04e35f71c667ec3e6a875b49ca7a5a5f32ce54bbd8e0"
+          },
+          {
+            "pair": 1,
+            "reader": "grouped",
+            "storedNumberedSamples": 276,
+            "loadedHttpResponses": 5061,
+            "peakConcurrentQueries": 8,
+            "processAgeAtFirstSendSeconds": 11.417,
+            "prewindowRssAndPinSpreadWithinThreePercent": true,
+            "sampledPeakIdleRssBytes": 114032640,
+            "sampledPeakLoadedRssBytes": 198537216,
+            "peakIdleMainCachePinnedBytes": 10865088,
+            "peakLoadedMainCachePinnedBytes": 12054984,
+            "idleSendToReceiverMs": [
+              0.08244,
+              0.50637,
+              0.05187,
+              0.03275,
+              0.36455,
+              0.14291,
+              0.05537,
+              0.42849,
+              0.12625,
+              0.52445,
+              0.22458,
+              0.19005
+            ],
+            "loadedSendToReceiverMs": {
+              "samples": 120,
+              "median": 0.14332,
+              "p95": 1.47728,
+              "max": 5.69307
+            },
+            "largestThirteenLoadedMsAscending": [
+              0.90564,
+              0.92765,
+              0.96579,
+              1.017,
+              1.02414,
+              1.16288,
+              1.47728,
+              1.48244,
+              1.94013,
+              1.94143,
+              4.1077,
+              5.35276,
+              5.69307
+            ],
+            "loadedSamplesInSendOrderSha256": "e577bc5e3f70b465e1b7b5e7a3d224ce16a03cc797fd53ea81586a20369e6c43"
+          },
+          {
+            "pair": 2,
+            "reader": "grouped",
+            "storedNumberedSamples": 276,
+            "loadedHttpResponses": 4862,
+            "peakConcurrentQueries": 8,
+            "processAgeAtFirstSendSeconds": 11.397,
+            "prewindowRssAndPinSpreadWithinThreePercent": true,
+            "sampledPeakIdleRssBytes": 114565120,
+            "sampledPeakLoadedRssBytes": 197046272,
+            "peakIdleMainCachePinnedBytes": 11098984,
+            "peakLoadedMainCachePinnedBytes": 12288592,
+            "idleSendToReceiverMs": [
+              0.08793,
+              0.63882,
+              0.29247,
+              0.34147,
+              0.3432,
+              0.09988,
+              0.04434,
+              0.22228,
+              0.35335,
+              1.49289,
+              0.39213,
+              0.14172
+            ],
+            "loadedSendToReceiverMs": {
+              "samples": 120,
+              "median": 0.12218,
+              "p95": 1.01784,
+              "max": 2.83637
+            },
+            "largestThirteenLoadedMsAscending": [
+              0.80457,
+              0.84615,
+              0.90242,
+              0.93812,
+              0.99758,
+              1.00529,
+              1.01784,
+              1.03417,
+              1.2793,
+              1.45097,
+              1.54257,
+              1.97618,
+              2.83637
+            ],
+            "loadedSamplesInSendOrderSha256": "15233629112715f8af48f2438cd1e5e236a3e94af525ac3425a72eb904dc20fc"
+          },
+          {
+            "pair": 2,
+            "reader": "single",
+            "storedNumberedSamples": 276,
+            "loadedHttpResponses": 5870,
+            "peakConcurrentQueries": 8,
+            "processAgeAtFirstSendSeconds": 11.467,
+            "prewindowRssAndPinSpreadWithinThreePercent": true,
+            "sampledPeakIdleRssBytes": 115056640,
+            "sampledPeakLoadedRssBytes": 179494912,
+            "peakIdleMainCachePinnedBytes": 10662536,
+            "peakLoadedMainCachePinnedBytes": 11699528,
+            "idleSendToReceiverMs": [
+              0.05471,
+              0.10323,
+              0.62486,
+              0.2499,
+              0.44308,
+              0.80876,
+              0.41515,
+              0.04974,
+              0.66658,
+              0.03315,
+              0.36144,
+              0.89819
+            ],
+            "loadedSendToReceiverMs": {
+              "samples": 120,
+              "median": 0.15149,
+              "p95": 1.72222,
+              "max": 3.41357
+            },
+            "largestThirteenLoadedMsAscending": [
+              0.86567,
+              0.87575,
+              0.97966,
+              1.00505,
+              1.20264,
+              1.30627,
+              1.72222,
+              1.94622,
+              2.03234,
+              2.14588,
+              2.49903,
+              2.62588,
+              3.41357
+            ],
+            "loadedSamplesInSendOrderSha256": "d9da8d154335989a934407337fbaddb3b2a21095c0299095a518e89ae2689cc4"
+          }
+        ],
+        "pooledSendToReceiverMs": {
+          "single": {
+            "idle": {
+              "samples": 24,
+              "median": 0.4501,
+              "p95": 0.89819,
+              "max": 1.04193
+            },
+            "loaded": {
+              "samples": 240,
+              "median": 0.15149,
+              "p95": 1.94622,
+              "max": 3.48164
+            }
+          },
+          "grouped": {
+            "idle": {
+              "samples": 24,
+              "median": 0.22343,
+              "p95": 0.63882,
+              "max": 1.49289
+            },
+            "loaded": {
+              "samples": 240,
+              "median": 0.13066,
+              "p95": 1.16288,
+              "max": 5.69307
+            }
+          }
+        },
+        "pairedLoadedP95DifferencesMs": [
+          {
+            "pair": 1,
+            "groupedMinusSingleMs": -0.7459
+          },
+          {
+            "pair": 2,
+            "groupedMinusSingleMs": -0.70438
+          }
+        ],
+        "pooledLoadedP95GroupedMinusSingleMs": -0.78334
       }
     }
   }
