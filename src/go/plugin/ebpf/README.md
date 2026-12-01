@@ -18,8 +18,9 @@ Each collector runs as a singleton job with its own update interval.
 The directory-cache hit ratio covers all lookups since the job attached its probes.
 The three lookup counts cover activity since the previous successful sample.
 The development build compiles the dcstat and fd probes for Linux amd64 or arm64.
-Host-only dcstat and fd jobs each use a per-CPU array of counters. Enabling
-`collect_pids` for either job also requires kernel BPF ring-buffer support.
+Host-only dcstat and fd jobs each use a per-CPU array of counters. With
+`collect_pids` enabled, fd requires kernel BPF ring-buffer support. On kernels
+without ring buffers, dcstat uses a hash map of per-process counters.
 The page-cache job uses the base CO-RE probes and has its own kernel requirements.
 
 The fd job counts successful and failed calls. Opens are measured at the kernel's
@@ -83,8 +84,10 @@ the other jobs continue publishing.
 
 - **cachestat** allocates a per-CPU map with up to 32,768 thread entries. Each
   sample checks task identities in `/proc` and folds thread activity into process totals.
-- **dcstat** continuously drains lookup events from the kernel ring and checks
-  process identities at each publication.
+- **dcstat** continuously drains lookup events when the kernel supports ring
+  buffers. On older kernels, the job samples cumulative counters for up to
+  32,768 processes and reclaims entries for confirmed exits at each scan. Both
+  modes check process identities before publishing.
 - **fd** uses the same process checks for open and close events. Set
   `report_errors: true` to show separate error charts for apps, cgroups and
   systemd services. Switching it off retires those charts when the readers see
@@ -94,7 +97,7 @@ the other jobs continue publishing.
 The dcstat and fd rings silently drop per-process events when full. Each job
 also skips new processes while it is tracking 32,768. Scoped counts can be too
 low, and directory-cache hit ratios can be biased in either direction. A ring
-drop does not change the host counters.
+drop or a full PID map leaves host counters unaffected.
 
 The first successful PID sample creates the shared v6 segment. It holds up to
 32,768 distinct processes across all three jobs. If a combined snapshot exceeds
