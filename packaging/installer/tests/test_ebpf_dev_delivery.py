@@ -96,8 +96,10 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
             for probe in probes:
                 shutil.copyfile(ROOT / probe, src / probe)
             shared_headers = [
-                ebpf_dir / header for header in ('internal/percpu_array.h', 'internal/pidmap/layout.h',
-                                                'internal/pidmap/maps.h', 'internal/pidring/maps.h')
+                ebpf_dir / 'internal/percpu_array.h',
+                ebpf_dir / 'internal/pidmap/layout.h',
+                ebpf_dir / 'internal/pidmap/maps.h',
+                ebpf_dir / 'internal/pidring/maps.h',
             ]
             for header in shared_headers:
                 (src / header).parent.mkdir(parents=True, exist_ok=True)

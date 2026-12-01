@@ -10,7 +10,9 @@ type Sample[C any] struct {
 	Counters C
 }
 
-// Source reads one attachment's TGID map. The collector serializes these operations.
+// Source reads one attachment's TGID map. Probes insert keys and update counters.
+// The collector serializes these operations and is the sole deleter. It removes
+// confirmed exits after ReadPIDs finishes so traversal can rely on stable keys.
 type Source[C any] interface {
 	// ReadPIDs returns a complete scan or an error. The slice is valid until the
 	// next ReadPIDs call.
