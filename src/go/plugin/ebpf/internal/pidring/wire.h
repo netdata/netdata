@@ -3,7 +3,7 @@
 #ifndef NETDATA_GO_EBPF_PID_RING_WIRE_H
 #define NETDATA_GO_EBPF_PID_RING_WIRE_H
 
-// The released fd probe and the development dcstat probe use this record.
+// The fd and dcstat probes use this record.
 // The BPF compiler and userspace both include it without target system headers.
 struct nd_wire_event {
     unsigned long long time;

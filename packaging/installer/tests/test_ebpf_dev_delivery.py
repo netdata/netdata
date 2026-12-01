@@ -91,9 +91,10 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
         with tempfile.TemporaryDirectory() as temp:
             src = Path(temp)
             ebpf_dir = Path('src/go/plugin/ebpf')
-            probe = src / ebpf_dir / 'bpf/dcstat.bpf.c'
-            probe.parent.mkdir(parents=True)
-            shutil.copyfile(ROOT / ebpf_dir / 'bpf/dcstat.bpf.c', probe)
+            probes = [ebpf_dir / 'bpf' / f'{name}.bpf.c' for name in ('dcstat', 'fd')]
+            (src / ebpf_dir / 'bpf').mkdir(parents=True)
+            for probe in probes:
+                shutil.copyfile(ROOT / probe, src / probe)
             shared_headers = [ebpf_dir / 'internal/percpu_array.h', ebpf_dir / 'internal/pidring/maps.h']
             for header in shared_headers:
                 (src / header).parent.mkdir(parents=True, exist_ok=True)
@@ -115,7 +116,8 @@ Path(sys.argv[sys.argv.index('-o') + 1]).write_text(arch + '\\n' + source)
             clang.chmod(0o755)
             bpftool = src / 'bpftool'
             bpftool.write_text('''#!/bin/sh
-[ "$1 $2 $4 $5" = "gen skeleton name netdata_dcstat" ] || exit 1
+object=${3##*/}
+[ "$1 $2 $4 $5" = "gen skeleton name netdata_${object%.bpf.o}" ] || exit 1
 cat "$3"
 ''')
             bpftool.chmod(0o755)
@@ -141,7 +143,6 @@ if(ENABLE_PLUGIN_EBPF_DEV)
     set(NETDATA_LIBBPF_INCLUDE_DIRECTORIES "${CMAKE_BINARY_DIR}/libbpf include;;${CMAKE_BINARY_DIR}/libelf;")
     file(MAKE_DIRECTORY "${ebpf-co-re_SOURCE_DIR}")
     file(WRITE "${ebpf-co-re_SOURCE_DIR}/cachestat.skel.h" "test skeleton")
-    file(WRITE "${ebpf-co-re_SOURCE_DIR}/fd_buffer.skel.h" "test fd skeleton")
     file(WRITE "${CMAKE_BINARY_DIR}/libbpf.a" "test archive")
     add_custom_target(ebpf-co-re)
     add_custom_target(libbpf)
@@ -170,18 +171,20 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
 
                         first_flags = compile_dev()
                         self.assertEqual('-lrt' in first_flags.split(), '-DHAVE_LIBRT=ON' in options)
-                        skeleton = build / 'ebpf-dev-probes/netdata_dcstat.skel.h'
-                        builds_probe = '-DCMAKE_SYSTEM_PROCESSOR=riscv64' not in options
-                        self.assertEqual(skeleton.exists(), builds_probe)
-                        if builds_probe:
-                            arch = 'arm64' if '-DCMAKE_SYSTEM_PROCESSOR=aarch64' in options else 'x86'
-                            self.assertEqual(skeleton.read_text().splitlines()[0], f'-D__TARGET_ARCH_{arch}')
-                            self.assertEqual(compile_dev(), first_flags)
+                        builds_probes = '-DCMAKE_SYSTEM_PROCESSOR=riscv64' not in options
+                        arch = 'arm64' if '-DCMAKE_SYSTEM_PROCESSOR=aarch64' in options else 'x86'
+                        for probe in probes:
+                            name = probe.name.removesuffix('.bpf.c')
+                            skeleton = build / 'ebpf-dev-probes' / f'netdata_{name}.skel.h'
+                            self.assertEqual(skeleton.exists(), builds_probes)
+                            if builds_probes:
+                                self.assertEqual(skeleton.read_text().splitlines()[0], f'-D__TARGET_ARCH_{arch}')
+                        self.assertEqual(compile_dev(), first_flags)
                         previous_flags = first_flags
-                        native_inputs = [build / 'core/cachestat.skel.h', build / 'core/fd_buffer.skel.h',
-                                         build / 'libbpf.a', *(src / h for h in shared_headers)]
-                        if builds_probe:
-                            native_inputs.append(probe)
+                        native_inputs = [build / 'core/cachestat.skel.h', build / 'libbpf.a',
+                                         *(src / h for h in shared_headers)]
+                        if builds_probes:
+                            native_inputs.extend(src / probe for probe in probes)
                         for native_input in native_inputs:
                             native_input.write_text(native_input.read_text() + '\n/* updated input */')
                             flags = compile_dev()

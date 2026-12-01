@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//go:build linux && amd64 && cgo && netdata_ebpf_libbpf
+//go:build linux && (amd64 || arm64) && cgo && netdata_ebpf_libbpf
 
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <unistd.h>
 
-#include "fd_buffer.skel.h"
+#include "netdata_fd.skel.h"
 
 #include "../pidring/maps.h"
 #include "reader_libbpf.h"
@@ -14,7 +14,7 @@
 static const char kernel_btf_path[] = "/sys/kernel/btf/vmlinux";
 
 struct nd_fd_reader {
-    struct fd_buffer_bpf *object;
+    struct netdata_fd *object;
     struct nd_percpu_u64_array global_scratch;
     struct bpf_link *compat_close;
 };
@@ -25,12 +25,13 @@ void nd_fd_close(struct nd_fd_reader *reader)
         return;
 
     bpf_link__destroy(reader->compat_close);
-    fd_buffer_bpf__destroy(reader->object);
+    netdata_fd__destroy(reader->object);
     free(reader->global_scratch.cpu_values);
     free(reader);
 }
 
-int nd_fd_open(struct nd_fd_reader **out, const char *open_target, bool compat_close, bool collect_pids,
+int nd_fd_open(struct nd_fd_reader **out, const char *open_target, const char *close_target,
+               const char *compat_close, bool collect_pids,
                int *events_fd, const char **operation)
 {
     *operation = "open /sys/kernel/btf/vmlinux";
@@ -50,14 +51,14 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, bool compat_c
         .bpf_token_path = "",
     };
     *operation = "open embedded ring-buffer CO-RE object";
-    reader->object = fd_buffer_bpf__open_opts(&options);
+    reader->object = netdata_fd__open_opts(&options);
     int status;
     if (!reader->object) {
         status = -errno;
         goto fail;
     }
 
-    struct fd_buffer_bpf *object = reader->object;
+    struct netdata_fd *object = reader->object;
     *operation = "validate tbl_fd_global map";
     if (!nd_percpu_u64_array_matches(object->maps.tbl_fd_global, ND_FD_COUNTERS)) {
         status = -EINVAL;
@@ -75,7 +76,7 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, bool compat_c
         goto fail;
 
     *operation = "load embedded ring-buffer CO-RE object";
-    status = fd_buffer_bpf__load(object);
+    status = netdata_fd__load(object);
     if (status)
         goto fail;
 
@@ -93,8 +94,8 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, bool compat_c
     object->links.netdata_sys_open_buffer = link;
 
     struct bpf_program *close_program = object->progs.netdata_close_buffer;
-    *operation = "attach __x64_sys_close kretprobe";
-    link = bpf_program__attach_kprobe(close_program, true, "__x64_sys_close");
+    *operation = "attach native close kretprobe";
+    link = bpf_program__attach_kprobe(close_program, true, close_target);
     status = libbpf_get_error(link);
     if (status)
         goto fail;
@@ -102,7 +103,7 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, bool compat_c
 
     if (compat_close) {
         *operation = "attach __ia32_sys_close kretprobe";
-        link = bpf_program__attach_kprobe(close_program, true, "__ia32_sys_close");
+        link = bpf_program__attach_kprobe(close_program, true, compat_close);
         status = libbpf_get_error(link);
         if (status)
             goto fail;
