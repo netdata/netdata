@@ -18,6 +18,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v2"
 )
 
 func TestConfiguration(t *testing.T) {
@@ -37,6 +38,16 @@ func TestConfiguration(t *testing.T) {
 
 	c.UpdateEvery = -1
 	require.ErrorContains(t, c.Init(t.Context()), "update_every must be positive")
+}
+
+func TestCachestatRejectsConfiguredVnode(t *testing.T) {
+	c := New()
+	// File discovery and DynCfg both apply the job YAML before calling Init.
+	require.ErrorContains(t, yaml.Unmarshal([]byte("name: cachestat\nvnode: remote-node\n"), c), "collects only from the local host")
+	require.NoError(t, yaml.Unmarshal([]byte("name: cachestat\n"), c))
+	require.Equal(t, 10, c.UpdateEvery)
+	require.NoError(t, yaml.Unmarshal([]byte("vnode: ''\nupdate_every: 2\n"), c))
+	require.Equal(t, 2, c.UpdateEvery)
 }
 
 func TestManagedCachestat(t *testing.T) {

@@ -65,6 +65,23 @@ func (c *Collector) Configuration() any                 { return c.Config }
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 func (c *Collector) ChartTemplateYAML() string          { return chartTemplate }
 
+// The framework accepts vnode on any job. Reject it during decoding so even
+// a disabled job cannot persist a remote binding for local kernel samples.
+func (c *Collector) UnmarshalYAML(decode func(any) error) error {
+	job := struct {
+		Config `yaml:",inline"`
+		Vnode  string `yaml:"vnode"`
+	}{Config: c.Config}
+	if err := decode(&job); err != nil {
+		return err
+	}
+	if job.Vnode != "" {
+		return errors.New("cachestat collects only from the local host. Remove vnode from the job configuration")
+	}
+	c.Config = job.Config
+	return nil
+}
+
 func (c *Collector) Init(ctx context.Context) error {
 	if c.UpdateEvery <= 0 {
 		return errors.New("update_every must be positive")
