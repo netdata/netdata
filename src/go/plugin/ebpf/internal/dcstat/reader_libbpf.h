@@ -6,7 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// Keys in dcstat_global in the pinned ring-buffer CO-RE object.
+// Keys in dcstat_global in the ring-buffer CO-RE object.
 enum nd_dcstat_counter {
     ND_DCSTAT_REFERENCE = 0,
     ND_DCSTAT_SLOW,

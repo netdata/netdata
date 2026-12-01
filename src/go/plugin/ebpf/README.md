@@ -17,8 +17,8 @@ Each collector runs as a singleton job with its own update interval.
 
 The directory-cache hit ratio covers all lookups since the job attached its probes.
 The three lookup counts cover activity since the previous successful sample.
-The `dcstat` and `fd` jobs require Linux amd64 and kernel BPF ring-buffer support.
-Their released return probes read the x86-64 return register. The page-cache job
+The `dcstat` job uses a ring-buffer probe compiled for Linux amd64 or arm64.
+The `fd` job uses the released Linux amd64 ring-buffer probe. The page-cache job
 uses the base CO-RE probes and has its own kernel requirements.
 
 The fd job counts successful and failed calls. Opens are measured at the kernel's
@@ -33,7 +33,9 @@ separately. The option defaults to false. Both settings use the same probes.
 ## Install and enable on a development Agent
 
 Use a 64-bit Linux development host with kernel BTF at `/sys/kernel/btf/vmlinux`,
-kprobe support, the libelf development files and `setcap`. From the source checkout, run
+kprobe support, the libelf development files and `setcap`. On amd64 and arm64,
+install a BPF-capable `clang` and `bpftool` to build the dcstat probe. These
+tools are needed only at build time for the opt-in plugin. From the source checkout, run
 
 ```sh
 sudo ./netdata-installer.sh --enable-plugin-ebpf-dev

@@ -80,7 +80,8 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
             # platform, pointer bytes, CMake options, expected target and installed payload
             ('Linux', 8, [], False),
             ('Linux', 8, ['-DENABLE_PLUGIN_EBPF_DEV=ON'], True),
-            ('Linux', 8, ['-DENABLE_PLUGIN_EBPF_DEV=ON', '-DHAVE_LIBRT=ON'], True),
+            ('Linux', 8, ['-DENABLE_PLUGIN_EBPF_DEV=ON', '-DCMAKE_SYSTEM_PROCESSOR=aarch64', '-DHAVE_LIBRT=ON'], True),
+            ('Linux', 8, ['-DENABLE_PLUGIN_EBPF_DEV=ON', '-DCMAKE_SYSTEM_PROCESSOR=riscv64'], True),
             ('Linux', 4, ['-DENABLE_PLUGIN_EBPF_DEV=ON'], False),
             ('Darwin', 8, ['-DENABLE_PLUGIN_EBPF_DEV=ON'], False),
             ('Linux', 8, ['-DENABLE_PLUGIN_EBPF_DEV=ON', '-DSTATIC_BUILD=ON'], False),
@@ -90,6 +91,9 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
         with tempfile.TemporaryDirectory() as temp:
             src = Path(temp)
             ebpf_dir = Path('src/go/plugin/ebpf')
+            probe = src / ebpf_dir / 'bpf/dcstat.bpf.c'
+            probe.parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / ebpf_dir / 'bpf/dcstat.bpf.c', probe)
             shared_headers = [ebpf_dir / 'internal/percpu_array.h', ebpf_dir / 'internal/pidring/maps.h']
             for header in shared_headers:
                 (src / header).parent.mkdir(parents=True, exist_ok=True)
@@ -97,7 +101,20 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
             (src / ebpf_dir / 'config').symlink_to(ROOT / ebpf_dir / 'config', target_is_directory=True)
             (src / 'src/go/cmd').symlink_to(ROOT / 'src/go/cmd', target_is_directory=True)
             (src / 'packaging').symlink_to(ROOT / 'packaging', target_is_directory=True)
-            # Replace only the native inputs and the compiler. Exercise the real dev build command.
+            # Stub compilers to make the chosen architecture and rebuild inputs observable.
+            clang = src / 'clang'
+            clang.write_text("""#!/usr/bin/env python3
+import sys
+from pathlib import Path
+assert sys.argv[sys.argv.index('-target') + 1] == 'bpfel'
+arch = next(arg for arg in sys.argv if arg.startswith('-D__TARGET_ARCH_'))
+source = Path(sys.argv[sys.argv.index('-c') + 1]).read_text()
+Path(sys.argv[sys.argv.index('-o') + 1]).write_text(arch + '\\n' + source)
+""")
+            clang.chmod(0o755)
+            bpftool = src / 'bpftool'
+            bpftool.write_text('#!/bin/sh\n[ "$1 $2 $4 $5" = "gen skeleton name netdata_dcstat" ] || exit 1\ncat "$3"\n')
+            bpftool.chmod(0o755)
             go = src / 'go'
             go.write_text("""#!/usr/bin/env python3
 import os, sys
@@ -110,6 +127,7 @@ Path(sys.argv[sys.argv.index('-o') + 1]).write_text(os.environ['CGO_CFLAGS'] + '
             go.chmod(0o755)
             (src / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.16...3.30)
 project(EbpfDevDelivery NONE)
+include(NetdataPlatform)
 include(NetdataOptions)
 include(NetdataInstallLayout)
 if(ENABLE_PLUGIN_EBPF_DEV)
@@ -117,7 +135,6 @@ if(ENABLE_PLUGIN_EBPF_DEV)
     set(ebpf-co-re_SOURCE_DIR "${CMAKE_BINARY_DIR}/core")
     file(MAKE_DIRECTORY "${ebpf-co-re_SOURCE_DIR}")
     file(WRITE "${ebpf-co-re_SOURCE_DIR}/cachestat.skel.h" "test skeleton")
-    file(WRITE "${ebpf-co-re_SOURCE_DIR}/dc_buffer.skel.h" "test dcstat skeleton")
     file(WRITE "${ebpf-co-re_SOURCE_DIR}/fd_buffer.skel.h" "test fd skeleton")
     file(WRITE "${CMAKE_BINARY_DIR}/libbpf.a" "test archive")
     add_custom_target(ebpf-co-re)
@@ -135,6 +152,8 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
                     subprocess.run(['cmake', '-S', str(src), '-B', str(build),
                                     f'-DCMAKE_MODULE_PATH={MODULES}', f'-DCMAKE_SYSTEM_NAME={platform}',
                                     f'-DCMAKE_SIZEOF_VOID_P={pointer_bytes}', '-DENABLE_PLUGIN_EBPF=OFF',
+                                    '-DCMAKE_SYSTEM_PROCESSOR=x86_64', f'-DEBPF_DEV_CLANG={clang}',
+                                    f'-DEBPF_DEV_BPFTOOL={bpftool}',
                                     *options], check=True, stdout=subprocess.DEVNULL)
                     self.assertEqual((build / 'target-present').read_text(), '1' if enabled else '0')
                     if enabled:
@@ -145,10 +164,19 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
 
                         first_flags = compile_dev()
                         self.assertEqual('-lrt' in first_flags.split(), '-DHAVE_LIBRT=ON' in options)
+                        skeleton = build / 'ebpf-dev-probes/netdata_dcstat.skel.h'
+                        builds_probe = '-DCMAKE_SYSTEM_PROCESSOR=riscv64' not in options
+                        self.assertEqual(skeleton.exists(), builds_probe)
+                        if builds_probe:
+                            arch = 'arm64' if '-DCMAKE_SYSTEM_PROCESSOR=aarch64' in options else 'x86'
+                            self.assertEqual(skeleton.read_text().splitlines()[0], f'-D__TARGET_ARCH_{arch}')
+                            self.assertEqual(compile_dev(), first_flags)
                         previous_flags = first_flags
-                        for native_input in (build / 'core/cachestat.skel.h', build / 'core/dc_buffer.skel.h',
-                                             build / 'core/fd_buffer.skel.h', build / 'libbpf.a',
-                                             *(src / h for h in shared_headers)):
+                        native_inputs = [build / 'core/cachestat.skel.h', build / 'core/fd_buffer.skel.h',
+                                         build / 'libbpf.a', *(src / h for h in shared_headers)]
+                        if builds_probe:
+                            native_inputs.append(probe)
+                        for native_input in native_inputs:
                             native_input.write_text(native_input.read_text() + '\n/* updated input */')
                             flags = compile_dev()
                             self.assertNotEqual(previous_flags, flags, native_input)

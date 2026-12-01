@@ -192,6 +192,23 @@ endif()
 if(ENABLE_PLUGIN_EBPF_DEV)
     get_target_property(EBPF_DEV_LIBBPF libbpf_library IMPORTED_LOCATION)
     set(EBPF_DEV_INCLUDE_FLAGS "")
+    if(CPU_X86_64 OR CPU_ARM64)
+        if(CPU_X86_64)
+            set(EBPF_DEV_BPF_ARCH x86)
+            set(EBPF_DEV_GO_ARCH amd64)
+        else()
+            set(EBPF_DEV_BPF_ARCH arm64)
+            set(EBPF_DEV_GO_ARCH arm64)
+        endif()
+        find_program(EBPF_DEV_CLANG clang)
+        find_program(EBPF_DEV_BPFTOOL bpftool)
+        if(NOT EBPF_DEV_CLANG OR NOT EBPF_DEV_BPFTOOL)
+            message(FATAL_ERROR "The development eBPF plugin requires a BPF-capable clang and bpftool to build its dcstat probe.")
+        endif()
+        set(EBPF_DEV_PROBE_DIR "${CMAKE_BINARY_DIR}/ebpf-dev-probes")
+        set(EBPF_DEV_PROBE_OUTPUTS "${EBPF_DEV_PROBE_DIR}/dcstat.bpf.o" "${EBPF_DEV_PROBE_DIR}/netdata_dcstat.skel.h")
+        string(APPEND EBPF_DEV_INCLUDE_FLAGS " '-I${EBPF_DEV_PROBE_DIR}'")
+    endif()
     foreach(dir IN LISTS NETDATA_LIBBPF_INCLUDE_DIRECTORIES ebpf-co-re_SOURCE_DIR)
         string(APPEND EBPF_DEV_INCLUDE_FLAGS " '-I${dir}'")
     endforeach()
@@ -205,7 +222,7 @@ if(ENABLE_PLUGIN_EBPF_DEV)
     # Go tracks the command's actual Go, C, header and embedded inputs.
     add_custom_target(ebpf-dev-plugin ALL
             COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/build-ebpf-dev.cmake"
-            BYPRODUCTS "${CMAKE_BINARY_DIR}/ebpf-dev.plugin"
+            BYPRODUCTS "${CMAKE_BINARY_DIR}/ebpf-dev.plugin" ${EBPF_DEV_PROBE_OUTPUTS}
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/src/go"
             VERBATIM)
     add_dependencies(ebpf-dev-plugin libbpf ebpf-co-re)
