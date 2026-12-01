@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Next unused error code: F0535
+# Next unused error code: F0536
 
 # ======================================================================
 # Constants
@@ -1296,6 +1296,10 @@ update() {
   updater="${ndprefix}/usr/libexec/netdata/netdata-updater.sh"
 
   if run_as_root test -x "${updater}"; then
+    if [ -n "${INSTALL_VERSION}" ] || [ -n "${INSTALL_MAJOR_VERSION}" ]; then
+      fatal "Version pins (--install-version and --install-major-version) are not supported when updating an existing installation. No update was performed." F0535
+    fi
+
     if [ "${DRY_RUN}" -eq 1 ]; then
       progress "Would attempt to update existing installation by running the updater script located at: ${updater}"
       return 0
