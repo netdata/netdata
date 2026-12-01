@@ -39,6 +39,10 @@ Function NetdataCreateNetdataConfig {
     }
     catch {
         Write-Host "Cannot create $netdataConfPATH from ${netdataConfSTUB}: $_"
+        # leave an empty file, as the Linux installers do; Netdata then uses its defaults
+        if (-Not (Test-Path -LiteralPath $netdataConfPATH)) {
+            New-Item -Path $netdataConfPATH -ItemType File | Out-Null
+        }
     }
 }
 
