@@ -8,19 +8,31 @@ To build native packages locally, you will need the following:
 
 * A working Docker or Podman host.
 * A local copy of the source tree you want to build from.
+* A Go toolchain that meets the version in `src/go/go.mod`.
 
 ## Building the packages
 
-Start from the root of a clean Agent source tree. This example uses the Ubuntu 24.04 builder.
+Start from the root of a clean Agent source tree. Generate the synthetic topology IP intelligence stock data
+required by the default native package build.
 
 ```bash
-docker run -it --rm -e VERSION=0.1 -v "$PWD:/netdata" netdata/package-builders:ubuntu24.04-v2
+.github/scripts/prepare-topology-ip-intel-stock.sh --mode synthetic --output-dir build-topology-ip-intel-stock
+```
+
+The Ubuntu 24.04 example passes the staged directory's path inside the container.
+
+```bash
+docker run -it --rm -e VERSION=0.1 \
+  -e NETDATA_TOPOLOGY_IP_INTEL_STOCK_DIR=/netdata/build-topology-ip-intel-stock \
+  -v "$PWD:/netdata" netdata/package-builders:ubuntu24.04-v2
 ```
 
 or
 
 ```bash
-podman run -it --rm -e VERSION=0.1 -v "$PWD:/netdata" netdata/package-builders:ubuntu24.04-v2
+podman run -it --rm -e VERSION=0.1 \
+  -e NETDATA_TOPOLOGY_IP_INTEL_STOCK_DIR=/netdata/build-topology-ip-intel-stock \
+  -v "$PWD:/netdata" netdata/package-builders:ubuntu24.04-v2
 ```
 
 To choose another builder, combine its distro, version, and builder revision as `<distro><version>-<builder_rev>`.

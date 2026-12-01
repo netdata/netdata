@@ -34,8 +34,14 @@ For the Dockerfile, image platforms, and publication, use the
 [helper-images maintainer instructions](https://github.com/netdata/helper-images/blob/master/AGENTS.md) and its
 [`static-builder/` recipes](https://github.com/netdata/helper-images/tree/master/static-builder). Check
 `packaging/makeself/build-static.sh` and `.github/scripts/get-static-cache-key.sh` together when the image revision
-or package inventory changes. Validate the makeself output with the candidate image on affected platforms and
-record the image digest, Agent revision, and cache state.
+or package inventory changes.
+
+To validate an unpublished candidate, load it under a distinct local tag for the platform reported by
+`packaging/makeself/uname2platform.sh <arch>`. In a disposable Agent checkout, set `DOCKER_IMAGE_NAME` in
+`packaging/makeself/build-static.sh` to that tag. Verify the image ID and platform with the container engine
+used by the launcher, then build and check the makeself archive. Use a cold cache for toolchain changes.
+The CI cache-key script pulls its configured tag. Record the image ID or digest, Agent revision, checkout
+override, and cache state for the candidate run.
 
 ## TL;DR — x86_64 native
 
