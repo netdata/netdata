@@ -66,6 +66,15 @@ acl_tests() {
   return $rc
 }
 
+ndsudo_tests() {
+  echo "Running ndsudo template binding tests"
+  # Needs root: it installs argv-printing stubs in /usr/local/bin for the tools the runner lacks.
+  # Runs last so no other suite sees the stubs.
+  sudo env ASAN_OPTIONS=detect_leaks=0 \
+    bash "$(dirname "$0")/ndsudo-linux.sh" --install-stubs \
+    "$HOME/netdata/usr/libexec/netdata/plugins.d/ndsudo"
+}
+
 install_netdata || exit 1
 
 c_unit_tests || exit 1
@@ -79,3 +88,5 @@ kickstart_path_unit_test || exit 1
 spawn_server_unit_tests || exit 1
 
 acl_tests || exit 1
+
+ndsudo_tests || exit 1
