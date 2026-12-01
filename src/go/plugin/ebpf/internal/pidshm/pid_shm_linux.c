@@ -118,7 +118,7 @@ static void release_generation(struct pid_shm *ctx)
     ctx->retiring = false;
 }
 
-static int existing_publisher(int fd, const char **operation)
+static int existing_publisher(int fd, bool *has_rows, const char **operation)
 {
     struct stat st;
     if (fstat(fd, &st) != 0)
@@ -147,6 +147,7 @@ static int existing_publisher(int fd, const char **operation)
     if (header.live_count > (uint32_t)((st.st_size - header_size) / row_size) ||
         (st.st_size == header_size && (header.flags || header.last_publish_ut || header.update_every_s)))
         return failure(operation, "existing v6 PID SHM has an inconsistent header", EINVAL);
+    *has_rows = st.st_size > header_size;
     return 0;
 }
 
@@ -156,7 +157,8 @@ static int retire_dead_publisher(const struct pid_shm *ctx, const char **operati
     if (fd < 0)
         return failure(operation, "open existing v6 PID SHM for inspection", errno);
 
-    int error = existing_publisher(fd, operation);
+    bool has_rows;
+    int error = existing_publisher(fd, &has_rows, operation);
     if (error)
         goto done;
     // Re-check the inode and the owner after excluding competing recovery attempts.
@@ -169,13 +171,19 @@ static int retire_dead_publisher(const struct pid_shm *ctx, const char **operati
         error = failure(operation, "verify v6 PID SHM name during recovery", error);
         goto done;
     }
-    error = existing_publisher(fd, operation);
+    error = existing_publisher(fd, &has_rows, operation);
     if (error)
         goto done;
 
     struct stat sem_stat;
     struct stat *sem = NULL;
     if (lstat(ctx->sem_path, &sem_stat) == 0) {
+        // The creator sizes its mapping only after exclusive semaphore creation.
+        // A PID-only header cannot establish ownership of an existing semaphore.
+        if (!has_rows) {
+            error = failure(operation, "incomplete v6 PID SHM beside an unverified semaphore; use a clean IPC namespace", EEXIST);
+            goto done;
+        }
         if (!S_ISREG(sem_stat.st_mode) || sem_stat.st_uid != getuid()) {
             error = failure(operation, "existing v6 PID semaphore is not owned by the real UID", EACCES);
             goto done;

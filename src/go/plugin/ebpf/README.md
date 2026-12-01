@@ -63,11 +63,11 @@ when comparing implementations.
 
 Disabling PID collection withdraws the snapshot. The host charts continue with
 the job enabled. Newly observed and replaced tasks start with a fresh counter
-baseline. Both v6 readers use a numeric PID to look up a row. If that PID is
-reused between publication and lookup, the old row can be attributed to the
-replacement process until the next sample. The current cgroups reader can also
-count a published delta again if the process leaves its cgroup and returns
-before the next publication.
+baseline. Both v6 readers use a numeric PID to look up a row. If the PID is
+reused after the producer checks the task in procfs and before the reader
+looks it up, the old row can be attributed to the replacement process. The
+current cgroups reader can also count a published delta again if the process
+leaves its cgroup and returns before the next publication.
 
 ### Verify the installation
 

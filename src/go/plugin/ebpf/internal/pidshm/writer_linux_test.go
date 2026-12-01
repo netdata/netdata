@@ -239,6 +239,36 @@ func TestAmbiguousObjectsAreUntouched(t *testing.T) {
 	}
 }
 
+func TestIncompletePublisherCannotClaimExistingSemaphore(t *testing.T) {
+	names, unrelated := newTestObjects(t), newTestObjects(t)
+	openFixture(t, unrelated, 1)
+	if err := os.Link(unrelated.semPath(), names.semPath()); err != nil {
+		t.Fatal(err)
+	}
+	// A crash can leave only the publisher PID, before sem_open established
+	// whether this process owned the semaphore already present at the name.
+	child := exec.Command("true")
+	if err := child.Run(); err != nil {
+		t.Fatal(err)
+	}
+	header := make([]byte, headerSize)
+	binary.NativeEndian.PutUint32(header[20:], uint32(child.Process.Pid))
+	if err := os.WriteFile(names.shmPath(), header, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shm := namedFile(t, names.shmPath())
+	sem := namedFile(t, names.semPath())
+	writer, err := openNamed(names.shm, names.sem, 2)
+	if writer != nil {
+		writer.Close()
+		t.Fatal("replaced a semaphore without evidence of publisher ownership")
+	}
+	if !errors.Is(err, syscall.EEXIST) ||
+		!os.SameFile(shm, namedFile(t, names.shmPath())) || !os.SameFile(sem, namedFile(t, names.semPath())) {
+		t.Fatalf("ambiguous IPC objects changed or unexpected error: %v", err)
+	}
+}
+
 func TestDeadPublisherHasOneReplacement(t *testing.T) {
 	names := newTestObjects(t)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestAbandonGenerationFixture$")
