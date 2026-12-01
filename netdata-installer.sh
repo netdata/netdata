@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Next unused error code: I0017
+# Next unused error code: I0018
 
 export PATH="${PATH}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 uniquepath() {
@@ -621,12 +621,18 @@ if [ "${ENABLE_GO}" -eq 1 ] || [ "${ENABLE_IBM}" -eq 1 ] || [ "${ENABLE_SCRIPTS}
 fi
 
 if [ "${NEED_GO_TOOLCHAIN}" -eq 1 ]; then
-  progress "Checking for a usable Go toolchain and attempting to install one to /usr/local/go if needed."
   # shellcheck source=/dev/null
   . "${NETDATA_SOURCE_DIR}/packaging/check-for-go-toolchain.sh"
 
+  if [ "${ENABLE_EBPF_DEV}" -eq 1 ] && { [ "$(uname -s)" != Linux ] || [ "$(linux_userland_bits)" != 64 ]; }; then
+    trap - EXIT
+    fatal "--enable-plugin-ebpf-dev requires a 64-bit Linux userland." I0017
+  fi
+
+  progress "Checking for a usable Go toolchain and attempting to install one to /usr/local/go if needed."
   if ! ensure_go_toolchain; then
     if [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
+      trap - EXIT
       fatal "The explicitly enabled ebpf-dev.plugin requires Go ${GOLANG_MIN_VERSION}: ${GOLANG_FAILURE_REASON}." I0016
     fi
     warning "Go ${GOLANG_MIN_VERSION} needed to build Go-based plugins (go.d, scripts.d, Go StatsD, Go IPMI, WMI, DEM, IBM), but could not find or install a usable toolchain: ${GOLANG_FAILURE_REASON}. Disabling those components."

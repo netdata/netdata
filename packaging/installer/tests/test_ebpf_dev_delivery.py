@@ -12,6 +12,40 @@ MODULES = ROOT / 'packaging/cmake/Modules'
 
 @unittest.skipUnless(shutil.which('cmake'), 'CMake is required')
 class EbpfDevDeliveryTest(unittest.TestCase):
+    def test_dev_host_alone_requires_go(self):
+        result = subprocess.run(['cmake', f'-DCMAKE_MODULE_PATH={MODULES}', '-DENABLE_PLUGIN_EBPF_DEV=ON',
+                                 '-DCMAKE_DISABLE_FIND_PACKAGE_Go=ON', '-P', str(MODULES / 'NetdataGo.cmake')],
+                                cwd=ROOT, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('CMAKE_DISABLE_FIND_PACKAGE_Go', result.stderr)
+
+    def test_installer_checks_platform_before_provisioning_go(self):
+        installer = ROOT / 'netdata-installer.sh'
+        toolchain = Path('packaging/check-for-go-toolchain.sh')
+        with tempfile.TemporaryDirectory() as temp:
+            src = Path(temp)
+            (src / toolchain).parent.mkdir()
+            # Keep the real installer's failure path while preventing any toolchain download.
+            (src / toolchain).write_text((ROOT / toolchain).read_text() + '''
+ensure_go_toolchain() { GOLANG_FAILURE_REASON='test toolchain unavailable'; return 1; }
+''')
+            platform_error = '--enable-plugin-ebpf-dev requires a 64-bit Linux userland'
+            for system, bits, expected_error in [('Darwin', '64', platform_error), ('Linux', '32', platform_error),
+                                                 ('Linux', '64', 'test toolchain unavailable')]:
+                with self.subTest(system=system, bits=bits):
+                    script = f'''
+uname() {{ case "$1" in -s) echo {system} ;; -m) echo x86_64 ;; *) command uname "$@" ;; esac; }}
+getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; esac; }}
+. "$0"
+'''
+                    result = subprocess.run(['sh', '-c', script, str(installer), '--disable-go',
+                                             '--enable-plugin-ebpf-dev', '--install-prefix', temp, '--dont-wait',
+                                             '--disable-telemetry', '--skip-available-ram-check'],
+                                            cwd=src, text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(expected_error, result.stderr)
+                    self.assertNotIn('Netdata failed to build for an unknown reason', result.stderr)
+
     def test_build_and_install_selection(self):
         cases = (
             # platform, pointer bytes, CMake options, expected target and installed payload
@@ -30,8 +64,7 @@ class EbpfDevDeliveryTest(unittest.TestCase):
             (src / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.16...3.30)
 project(EbpfDevDelivery NONE)
 include(NetdataOptions)
-set(PLUGINS_DEST usr/libexec/netdata/plugins.d)
-set(LIBCONFIG_DEST usr/lib/netdata/conf.d)
+include(NetdataInstallLayout)
 function(add_go_target target output build_src build_dir)
     if(NOT EXISTS "${CMAKE_SOURCE_DIR}/${build_src}/${build_dir}/main.go")
         message(FATAL_ERROR "missing Go command: ${build_src}/${build_dir}")

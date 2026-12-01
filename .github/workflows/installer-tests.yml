@@ -12,6 +12,7 @@ on:
       - 'packaging/docker/**'
       - 'packaging/makeself/**'
       - 'packaging/cmake/**'
+      - 'packaging/check-for-go-toolchain.sh'
       - 'netdata-installer.sh'
       - 'packaging/runtime-check.sh'
       - 'system/systemd/tmpfiles.conf.in'
@@ -26,6 +27,7 @@ on:
       - 'packaging/docker/**'
       - 'packaging/makeself/**'
       - 'packaging/cmake/**'
+      - 'packaging/check-for-go-toolchain.sh'
       - 'netdata-installer.sh'
       - 'packaging/runtime-check.sh'
       - 'system/systemd/tmpfiles.conf.in'
@@ -72,6 +74,7 @@ jobs:
             packaging/docker/**
             packaging/makeself/**
             packaging/cmake/**
+            packaging/check-for-go-toolchain.sh
             packaging/runtime-check.sh
             netdata-installer.sh
             src/go/cmd/ebpfplugin/**
