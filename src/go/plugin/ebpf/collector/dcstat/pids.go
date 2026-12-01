@@ -41,6 +41,10 @@ type pidObservation struct {
 	included bool
 }
 
+func (o *pidObservation) live() bool {
+	return o.task.Present && o.task.Err == nil && !o.task.ProcessGone()
+}
+
 type pidTracker struct {
 	mu        sync.Mutex
 	processes map[uint32]*pidProcess
@@ -99,6 +103,7 @@ func (p *pidTracker) collect(ctx context.Context) error {
 	}
 	p.snapshot()
 	var scanErr error
+	var baselines []*pidObservation
 	for i := range p.observed {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -109,12 +114,16 @@ func (p *pidTracker) collect(ctx context.Context) error {
 			p.mu.Lock()
 			delete(p.processes, observed.pid)
 			p.mu.Unlock()
-		} else if observed.task.Present && observed.task.Err == nil &&
-			observed.process.known && observed.process.start != observed.task.Start {
-			// Retire an observed replaced identity even if the clock fails.
-			p.mu.Lock()
-			*observed.process = pidProcess{}
-			p.mu.Unlock()
+		} else if observed.live() {
+			if observed.process.known && observed.process.start != observed.task.Start {
+				// Retire an observed replaced identity even if the clock fails.
+				p.mu.Lock()
+				*observed.process = pidProcess{}
+				p.mu.Unlock()
+			}
+			if !observed.process.known {
+				baselines = append(baselines, observed)
+			}
 		}
 		if scanErr == nil {
 			scanErr = observed.task.Err
@@ -123,7 +132,7 @@ func (p *pidTracker) collect(ctx context.Context) error {
 	var stamp uint64
 	if len(p.observed) > 0 {
 		var err error
-		stamp, err = p.now()
+		stamp, err = p.stampBaselines(baselines)
 		if err != nil {
 			p.output.Invalidate()
 			return fmt.Errorf("stamp directory cache PID snapshot: %w", err)
@@ -162,22 +171,34 @@ func (p *pidTracker) snapshot() {
 	}
 }
 
+func (p *pidTracker) stampBaselines(baselines []*pidObservation) (uint64, error) {
+	if len(baselines) == 0 {
+		return p.now()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	stamp, err := p.now()
+	if err != nil {
+		return 0, err
+	}
+	// The clock and resets share the ingestion lock so post-cutoff events
+	// are counted toward the next snapshot, even during baseline creation.
+	for _, observed := range baselines {
+		*observed.process = pidProcess{known: true, start: observed.task.Start, cutoff: stamp}
+		observed.events = pidshm.DCStatCounters{}
+	}
+	return stamp, nil
+}
+
 func (p *pidTracker) prepareRows(stamp uint64) {
 	clear(p.rows)
 	p.rows = p.rows[:0]
 	for i := range p.observed {
 		observed := &p.observed[i]
 		process, task := observed.process, observed.task
-		if task.ProcessGone() || !task.Present || task.Err != nil {
+		if !observed.live() {
 			continue
-		}
-		if !process.known {
-			// First observation establishes a baseline. Buffered events older
-			// than this observation may belong to a prior owner of the PID.
-			p.mu.Lock()
-			*process = pidProcess{known: true, start: task.Start, cutoff: stamp}
-			p.mu.Unlock()
-			observed.events = pidshm.DCStatCounters{}
 		}
 		if process.published && observed.events == process.previous {
 			continue

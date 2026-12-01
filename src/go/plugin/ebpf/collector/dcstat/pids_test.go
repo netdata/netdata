@@ -54,6 +54,38 @@ func TestPIDTrackerPublishesEventActions(t *testing.T) {
 	}}, f.rows)
 }
 
+func TestPIDTrackerKeepsEventsAfterBaselineStamp(t *testing.T) {
+	f := newPIDFixture()
+	f.tasks[17] = taskidentity.Stat{Start: 1, Comm: "test-a", Present: true}
+	f.consume(17, 9, native.PIDSlowMiss)
+	drained := make(chan struct{})
+	f.tracker.now = func() (uint64, error) {
+		const stamp = 10
+		consume := func() {
+			f.consume(17, stamp+1, native.PIDReference)
+			close(drained)
+		}
+		// If ingestion can run before the clock returns, force that order.
+		// Otherwise let the event wait on the same lock as a ring drain.
+		if f.tracker.mu.TryLock() {
+			f.tracker.mu.Unlock()
+			consume()
+		} else {
+			go consume()
+		}
+		return stamp, nil
+	}
+	require.NoError(t, f.tracker.collect(t.Context()))
+	<-drained
+	assert.Equal(t, []pidshm.DCStatRow{{PID: 17, Start: 1, Comm: "test-a", CT: 10}}, f.rows)
+
+	require.NoError(t, f.collect(t.Context(), 20))
+	assert.Equal(t, []pidshm.DCStatRow{{
+		PID: 17, Start: 1, Comm: "test-a", CT: 20,
+		Current: pidshm.DCStatCounters{Reference: 1},
+	}}, f.rows)
+}
+
 func TestPIDTrackerRetriesPublicationAndKeepsEventsDuringWrite(t *testing.T) {
 	f := newPIDFixture()
 	f.tasks[17] = taskidentity.Stat{Start: 1, Comm: "test-a", Present: true}
