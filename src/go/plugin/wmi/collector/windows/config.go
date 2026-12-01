@@ -34,11 +34,12 @@ type Config struct {
 	Host               string                      `yaml:"host"                          json:"host"`
 	Transport          confopt.Enum[transportSpec] `yaml:"transport,omitempty"           json:"transport,omitempty"`
 	TLSCA              string                      `yaml:"tls_ca,omitempty"              json:"tls_ca,omitempty"`
-	Auth               string                      `yaml:"auth"                          json:"auth"`
+	Auth               confopt.Enum[authSpec]      `yaml:"auth"                          json:"auth"`
 	Username           string                      `yaml:"username"                      json:"username"`
 	Password           string                      `yaml:"password"                      json:"password"`
 	KDC                []string                    `yaml:"kdc,omitempty"                 json:"kdc,omitempty"`
 	Timeout            confopt.Duration            `yaml:"timeout,omitempty"             json:"timeout,omitempty"`
+	Ping               bool                        `yaml:"ping"                          json:"ping"`
 }
 
 type transportSpec struct{}
@@ -46,15 +47,21 @@ type transportSpec struct{}
 func (transportSpec) Values() []string { return []string{transportDCOM, transportWinRM} }
 func (transportSpec) Default() string  { return transportDCOM }
 
+type authSpec struct{}
+
+func (authSpec) Values() []string { return []string{authNTLM, authKerberos} }
+func (authSpec) Default() string  { return authNTLM }
+
 func defaultConfig() Config {
 	return Config{
 		UpdateEvery: defaultUpdateEvery,
 		Transport:   transportDCOM,
+		Auth:        authNTLM,
 		Timeout:     confopt.Duration(defaultTimeout),
 	}
 }
 
-// validate normalizes host and transport and reports the first invalid option.
+// validate normalizes host, transport and auth and reports the first invalid option.
 // The query transports rely on it and do not validate their inputs again. Its
 // messages never quote a configured value, so they are all public.
 func (c *Config) validate() error {
@@ -70,9 +77,10 @@ func (c *Config) validate() error {
 	if c.TLSCA != "" && c.Transport != transportWinRM {
 		return publicError("tls_ca requires the winrm transport")
 	}
-	if c.Auth != authNTLM && c.Auth != authKerberos {
+	if err := c.Auth.Validate(); err != nil {
 		return publicError("auth must be ntlm or kerberos")
 	}
+	c.Auth = c.Auth.Normalized()
 	if logonAccount(c.Username) == "" {
 		return publicError("username is required")
 	}

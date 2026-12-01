@@ -129,9 +129,9 @@ func configuredCollector() *Collector {
 	c := New()
 	c.queryClock = func() time.Time { return fixturePollerTime }
 	c.Host = "windows.example.com"
-	c.Auth = "ntlm"
 	c.Username = "fixture-account"
 	c.Password = "fixture-secret"
+	c.Ping = true
 	ping := &fakePinger{
 		sample: answeredPing(),
 	}

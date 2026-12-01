@@ -2,8 +2,9 @@
 
 `wmi.plugin` monitors Windows hosts without installing anything on them. It runs on a Netdata Agent (the poller) and
 reads CPU, memory, process, uptime, Remote Desktop session, clock offset, time synchronization, network, TCP, UDP, disk
-and SMB file server metrics from each configured host over WMI, using DCOM or WinRM HTTPS, and pings each host. Each
-host appears in Netdata as its own virtual node. It authenticates with NTLMv2, or over DCOM with Kerberos.
+and SMB file server metrics from each configured host over WMI, using DCOM or WinRM HTTPS. Each host appears in Netdata
+as its own virtual node. Authentication defaults to NTLMv2. DCOM jobs can use Kerberos. Set `ping: true` on a job to
+collect ICMP round-trip time and packet loss.
 
 What it collects, how to prepare the Windows hosts, every option and the known errors are on the Windows (WMI)
 integration page, generated from [`collector/windows/metadata.yaml`](collector/windows/metadata.yaml).
@@ -29,9 +30,9 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o wmi.plugin.exe ./cmd/wmiplug
 ```
 
 A standalone Linux or macOS build cannot read `tls_ca` until it finds the `nd-run` helper; see "Configured credential
-and TLS files" in [helper-packages.md](../go.d/docs/helper-packages.md). A Windows build reads it directly. It pings the
-hosts only with the privilege to open raw ICMP sockets: on Linux, `sudo setcap cap_net_raw+ep wmi.plugin`; on macOS,
-run it as root; on Windows, run it as an administrator.
+and TLS files" in [helper-packages.md](../go.d/docs/helper-packages.md). A Windows build reads it directly.
+Jobs with `ping: true` need permission to open raw ICMP sockets. On Linux, run `sudo setcap cap_net_raw+ep wmi.plugin`.
+On macOS, run the plugin as root. On Windows, run it as an administrator.
 
 ## Run one job in the foreground
 
