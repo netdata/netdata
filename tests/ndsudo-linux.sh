@@ -8,8 +8,9 @@
 #
 # Every case runs `ndsudo --test`, which prints the argv it would execute without running it, so no
 # privileges are needed. `--test` still resolves the executable in ndsudo's fixed PATH, so every listed
-# tool must be installed. In a disposable environment, `--install-stubs` (root) writes argv-printing
-# stubs to /usr/local/bin for the tools that are missing. `--exec` additionally runs the accepted cases
+# tool must be installed. `--install-stubs` (root) writes argv-printing stubs to /usr/local/bin for the
+# tools that are missing and removes them when the script exits; while it runs they are visible host-wide,
+# so do not run two copies at once. `--exec` additionally runs the accepted cases
 # for real (requires root or a setuid-root ndsudo, and the stubs) and compares the argv the stub received.
 
 set -euo pipefail
@@ -59,16 +60,28 @@ resolve_tool() {
     return 1
 }
 
+# Remove exactly the stubs this run created, never a file that was there before.
+created_stubs=()
+remove_stubs() {
+    [[ ${#created_stubs[@]} -eq 0 ]] && return
+    rm -f -- "${created_stubs[@]}" || echo "${RED}[ERROR]${NC} could not remove stubs: ${created_stubs[*]}" >&2
+}
+trap remove_stubs EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 if [[ "${install_stubs}" -eq 1 ]]; then
     for t in "${tools[@]}"; do
         resolve_tool "${t}" >/dev/null && continue
         stub="/usr/local/bin/${t%%|*}"
-        if [[ -e "${stub}" ]]; then
-            echo "${RED}[ERROR]${NC} '${stub}' exists but is not executable; not overwriting it" >&2
+        # noclobber: never replace an existing file, including one that appears after resolve_tool
+        # shellcheck disable=SC2016 # the stub's own "$@" and "$a", expanded when the stub runs
+        if ! (set -C; printf '#!/bin/sh\n%s\nfor a in "$@"; do printf "[%%s]" "$a"; done\necho\n' \
+                "${stub_marker}" > "${stub}") 2>/dev/null; then
+            echo "${RED}[ERROR]${NC} '${stub}' exists and is not an executable tool; not overwriting it" >&2
             exit 1
         fi
-        # shellcheck disable=SC2016 # the stub's own "$@" and "$a", expanded when the stub runs
-        printf '#!/bin/sh\n%s\nfor a in "$@"; do printf "[%%s]" "$a"; done\necho\n' "${stub_marker}" > "${stub}"
+        created_stubs+=("${stub}")
         chmod 0755 "${stub}"
     done
 fi

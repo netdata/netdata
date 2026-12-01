@@ -74,8 +74,8 @@ ndsudo_tests() {
   ndsudo_dir="$(mktemp -d)" || return 1
   gcc -O1 -g -fsanitize=address -Wall -Wno-unused-result -I "$ndsudo_src" \
     -o "$ndsudo_dir/ndsudo" "$ndsudo_src/ndsudo.c" "$ndsudo_src/ndsudo-supervisor.c" || return 1
-  # Needs root: it installs argv-printing stubs in /usr/local/bin for the tools the runner lacks.
-  # Runs last so no other suite sees the stubs.
+  # Needs root: while it runs it puts argv-printing stubs in /usr/local/bin for the tools the
+  # runner lacks, and removes them on exit.
   sudo env ASAN_OPTIONS=detect_leaks=0 \
     bash "$(dirname "$0")/ndsudo-linux.sh" --install-stubs "$ndsudo_dir/ndsudo"
   rc=$?
