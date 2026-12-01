@@ -12,3 +12,7 @@ func Read(uint32, uint32) Stat {
 func PublicationTime() (uint64, error) {
 	return 0, errors.New("per-PID activity requires Linux")
 }
+
+func EventTime() (uint64, error) {
+	return 0, errors.New("per-PID activity requires Linux")
+}

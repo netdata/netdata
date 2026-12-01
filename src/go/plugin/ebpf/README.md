@@ -93,6 +93,10 @@ drop does not change the host counters.
 The first successful PID sample creates the shared v6 segment. It holds up to
 32,768 distinct processes across all three jobs. If a combined snapshot exceeds
 that limit, the publisher reports the error and keeps the previous snapshot.
+After a failed publication, the next successful fd sample can include calls
+from more than one interval. Apps keep those calls in their totals. Cgroups
+and services divide the recovered delta by the configured interval, so their
+reported rate can briefly spike.
 
 Run the developer plugin as the only PID publisher in the test VM. The shipped
 Go eBPF plugin uses the same shared-memory and semaphore names. Disable its PID
@@ -103,8 +107,11 @@ when comparing implementations.
 
 Host charts continue while a job is enabled, regardless of `collect_pids`.
 Newly observed and replaced tasks start with a fresh counter baseline. Both v6
-readers look up rows by numeric PID. If the PID is reused after the producer
-checks the task in procfs and before the reader looks it up, the old row can be attributed to the replacement process. Activity
+readers look up rows by numeric PID. A job checks each process in procfs before
+publishing. If the PID is reused after that check, a reader can attribute the
+old row to the replacement. Jobs verify identities at their own intervals. When
+one observes an exit, another job's last sample can still be visible until its
+next scan or expiry. Activity
 from a worker that exits between scans cannot be reliably attributed. The
 current cgroups reader can also count a published delta again if the process
 leaves its cgroup and returns before the next publication.

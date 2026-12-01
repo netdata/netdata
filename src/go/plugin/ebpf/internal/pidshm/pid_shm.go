@@ -14,7 +14,7 @@ type CachestatRow struct {
 	PID      uint32
 	Start    uint64 // /proc leader start ticks, used only to merge task identities.
 	Comm     string
-	CT       uint64
+	CT       uint64 // CLOCK_BOOTTIME nanoseconds for the reader freshness token.
 	Ratio    int64
 	Dirty    int64
 	Hit      int64
@@ -33,7 +33,7 @@ type DCStatRow struct {
 	PID      uint32
 	Start    uint64 // /proc leader start ticks, used only to merge task identities.
 	Comm     string
-	CT       uint64
+	CT       uint64 // CLOCK_BOOTTIME nanoseconds for the reader freshness token.
 	Current  DCStatCounters
 	Previous DCStatCounters
 }
@@ -43,7 +43,7 @@ type FDRow struct {
 	PID         uint32
 	Start       uint64 // /proc leader start ticks, used only to merge task identities.
 	Comm        string
-	CT          uint64 // Monotonic nanoseconds, used by readers to consume each interval once.
+	CT          uint64 // CLOCK_BOOTTIME nanoseconds for the reader freshness token.
 	Open        uint32
 	Close       uint32
 	OpenErrors  uint32

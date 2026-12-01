@@ -33,7 +33,8 @@ func TestManagedFDPIDIntervals(t *testing.T) {
 					assert.EqualValues(t, 7, pid)
 					return taskidentity.Stat{Start: 1, Comm: "worker", Present: true}
 				},
-				Now: func() (uint64, error) { return stamp.Load(), nil },
+				PublicationTime: func() (uint64, error) { return stamp.Load(), nil },
+				EventTime:       func() (uint64, error) { return stamp.Load(), nil },
 			}
 			reader := &controlledPIDReader{
 				Reader:  ebpftest.NewReader[native.Snapshot](t.Context()),

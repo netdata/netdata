@@ -228,7 +228,8 @@ func newPIDFixture() *pidFixture {
 			f.taskReads++
 			return f.tasks[pid]
 		},
-		Now: func() (uint64, error) { return f.now() },
+		PublicationTime: func() (uint64, error) { return f.now() },
+		EventTime:       func() (uint64, error) { return f.now() },
 	})
 	return f
 }

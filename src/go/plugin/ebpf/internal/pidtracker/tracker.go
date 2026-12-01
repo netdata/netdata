@@ -46,8 +46,9 @@ func (o *pidObservation[C]) live() bool {
 
 // Sources optionally overrides the live process identity and clock sources.
 type Sources struct {
-	Task func(uint32) taskidentity.Stat
-	Now  func() (uint64, error)
+	Task            func(uint32) taskidentity.Stat
+	PublicationTime func() (uint64, error)
+	EventTime       func() (uint64, error)
 }
 
 // Row is a verified process observation with a baseline from the last successful publication.
@@ -86,8 +87,11 @@ func New[E any, C comparable, R any](
 	if sources.Task == nil {
 		sources.Task = func(pid uint32) taskidentity.Stat { return taskidentity.Read(pid, pid) }
 	}
-	if sources.Now == nil {
-		sources.Now = taskidentity.PublicationTime
+	if sources.PublicationTime == nil {
+		sources.PublicationTime = taskidentity.PublicationTime
+	}
+	if sources.EventTime == nil {
+		sources.EventTime = taskidentity.EventTime
 	}
 	return &Tracker[E, C, R]{
 		processes: make(map[uint32]*pidProcess[C]),
@@ -193,21 +197,25 @@ func (p *Tracker[E, C, R]) snapshot() {
 }
 
 func (p *Tracker[E, C, R]) stampBaselines(baselines []*pidObservation[C]) (uint64, error) {
-	if len(baselines) == 0 {
-		return p.sources.Now()
+	stamp, err := p.sources.PublicationTime()
+	if err != nil {
+		return 0, fmt.Errorf("read publication clock: %w", err)
 	}
+	if len(baselines) == 0 {
+		return stamp, nil
+	}
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
-
-	stamp, err := p.sources.Now()
+	// The event clock and resets share the ingestion lock so post-cutoff
+	// events are counted toward the next snapshot.
+	cutoff, err := p.sources.EventTime()
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("read event clock: %w", err)
 	}
-	// The clock and resets share the ingestion lock so post-cutoff events
-	// are counted toward the next snapshot, even during baseline creation.
 	var zero C
 	for _, observed := range baselines {
-		*observed.process = pidProcess[C]{known: true, start: observed.task.Start, cutoff: stamp}
+		*observed.process = pidProcess[C]{known: true, start: observed.task.Start, cutoff: cutoff}
 		observed.events = zero
 	}
 	return stamp, nil

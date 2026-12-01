@@ -277,8 +277,9 @@ func newPIDJob(t *testing.T, output pidOutput, drain func(context.Context, func(
 		return output, nil
 	}
 	c.pidSources = pidtracker.Sources{
-		Task: func(uint32) taskidentity.Stat { return taskidentity.Stat{Start: 1, Present: true} },
-		Now:  func() (uint64, error) { return 100, nil },
+		Task:            func(uint32) taskidentity.Stat { return taskidentity.Stat{Start: 1, Present: true} },
+		PublicationTime: func() (uint64, error) { return 100, nil },
+		EventTime:       func() (uint64, error) { return 100, nil },
 	}
 	job := ebpftest.NewJob[native.Snapshot](t, "dcstat", c, c.UpdateEvery)
 	job.Start()
