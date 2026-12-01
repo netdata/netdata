@@ -37,21 +37,22 @@ func init() {
 	})
 }
 
-// querySession is one collection cycle's WMI session, over either transport.
-type querySession interface {
-	Query(ctx context.Context, wql string) ([]map[string]any, error)
-	Close()
-}
-
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	store         metrix.CollectorStore
-	metrics       collectorMetrics
+	store   metrix.CollectorStore
+	metrics collectorMetrics
+	// vnode is the generated node, created by a successful startup check from
+	// systemUUID, the host's SMBIOS system UUID it read ("" when the host reports
+	// none usable). Both stay unset for a job with a configured vnode.
 	vnode         *vnodes.VirtualNode
+	systemUUID    string
 	nextInventory time.Time
-	lastCPU       cpuSample
+	// pausedUntil holds, by metric group name, when to query a group again
+	// whose WMI class the host does not have.
+	pausedUntil map[string]time.Time
+	lastCPU     cpuSample
 	// lastDisks holds each physical disk's sample of the previous poll, by
 	// device, when that poll read the disks.
 	lastDisks map[string]physicalDisk
@@ -59,11 +60,14 @@ type Collector struct {
 	// by device; an empty entry stands for a disk Windows does not list there.
 	diskDrives map[string]diskDrive
 
-	winrmTLS   *tls.Config
+	winrmTLS *tls.Config
+	// dcomAuth authenticates the DCOM sessions; a Kerberos one keeps the
+	// job's service ticket between polls.
+	dcomAuth   wmiquery.DCOMAuth
 	newSession func(context.Context) (querySession, error)
-	// now reads the poller's clock around each query, so the host's clock can
-	// be compared with it.
-	now func() time.Time
+	// queryClock reads the poller's clock around each query, so the host's
+	// clock can be compared with it.
+	queryClock func() time.Time
 
 	// pingClient is nil once the poller turned out to lack the privilege to ping.
 	pingClient pinger.Client
@@ -73,25 +77,14 @@ type Collector struct {
 func New() *Collector {
 	store := metrix.NewCollectorStore()
 	c := &Collector{
-		Config:    defaultConfig(),
-		store:     store,
-		metrics:   newCollectorMetrics(store),
-		now:       time.Now,
-		newPinger: pinger.New,
+		Config:     defaultConfig(),
+		store:      store,
+		metrics:    newCollectorMetrics(store),
+		queryClock: time.Now,
+		newPinger:  pinger.New,
 	}
 	c.newSession = c.openSession
 	return c
-}
-
-func (c *Collector) openSession(ctx context.Context) (querySession, error) {
-	if c.Transport == transportWinRM {
-		return wmiquery.OpenWinRM(c.Host, c.Username, c.Password, c.winrmTLS), nil
-	}
-	session, err := wmiquery.OpenDCOM(ctx, c.Host, c.Username, c.Password)
-	if err != nil {
-		return nil, err
-	}
-	return session, nil
 }
 
 func (c *Collector) Configuration() any { return c.Config }
@@ -99,6 +92,14 @@ func (c *Collector) Configuration() any { return c.Config }
 func (c *Collector) Init(ctx context.Context) error {
 	if err := c.Config.validate(); err != nil {
 		return err
+	}
+	switch c.Auth {
+	case authKerberos:
+		account, realm, _ := kerberosPrincipal(c.Username)
+		kdcs, _ := kdcAddresses(c.KDC)
+		c.dcomAuth = wmiquery.NewKerberosAuth(account, realm, c.Password, kdcs)
+	default:
+		c.dcomAuth = wmiquery.NewNTLMAuth(c.Username, c.Password)
 	}
 	if c.Transport == transportWinRM {
 		cfg, err := tlscfg.NewTLSConfig(ctx, tlscfg.TLSConfig{
@@ -110,23 +111,32 @@ func (c *Collector) Init(ctx context.Context) error {
 		}
 		c.winrmTLS = cfg
 	}
-	if err := c.initPinger(); err != nil {
-		return err
-	}
-	c.vnode = newVirtualNode(c.Host, nodeStaleAfter(c.UpdateEvery, c.Timeout.Duration()))
-	return nil
+	return c.initPinger()
 }
 
+// Check polls the metric groups, without the inventory, and reads the
+// host's system UUID, which fixes the generated node's identity for the life of
+// the job.
 func (c *Collector) Check(ctx context.Context) error {
-	// Readiness depends only on the enabled metric groups.
-	_, err := c.poll(ctx, false)
-	return err
+	if _, err := c.poll(ctx, false); err != nil {
+		return err
+	}
+	if c.Vnode != "" {
+		return nil
+	}
+	if c.systemUUID == "" {
+		// Logged as public text, which the Agent keeps for jobs with secret references.
+		c.Warning(publicError("host reports no usable system UUID: its node is identified by the configured host"))
+	}
+	c.vnode = newVirtualNode(c.systemUUID, c.Host, nodeStaleAfter(c.UpdateEvery, c.Timeout.Duration()))
+	return nil
 }
 
 // Collect pings the host alongside the WMI poll. A failed poll fails the
 // collection, so the job never publishes ping alone.
 func (c *Collector) Collect(ctx context.Context) error {
-	inventoryDue := c.Vnode == "" && !time.Now().Before(c.nextInventory)
+	// Only a generated node carries the host's inventory.
+	inventoryDue := c.vnode != nil && !time.Now().Before(c.nextInventory)
 	waitPing := c.startPing(ctx)
 	snapshot, err := c.poll(ctx, inventoryDue)
 	ping, pinged := waitPing(err != nil)
@@ -140,8 +150,12 @@ func (c *Collector) Collect(ctx context.Context) error {
 	return nil
 }
 
-// Cleanup has nothing to release: every poll closes its own session.
-func (c *Collector) Cleanup(context.Context) {}
+// Cleanup forgets the job's Kerberos ticket. Every poll closes its own session.
+func (c *Collector) Cleanup(context.Context) {
+	if c.dcomAuth != nil {
+		c.dcomAuth.Close()
+	}
+}
 
 func (c *Collector) VirtualNode() *vnodes.VirtualNode { return c.vnode }
 

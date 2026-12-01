@@ -3,10 +3,11 @@
 package windows
 
 import (
-	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestReadSMBServer(t *testing.T) {
@@ -88,18 +89,91 @@ func TestReadSMBShares(t *testing.T) {
 
 // smbServerValues places samples, by property, where readSMBServer stores them.
 func smbServerValues(values map[string]sample) [len(smbServerCounters)]sample {
-	var samples [len(smbServerCounters)]sample
-	for property, value := range values {
-		samples[slices.IndexFunc(smbServerCounters[:], func(c rawCounter) bool { return c.property == property })] = value
-	}
-	return samples
+	return [len(smbServerCounters)]sample(counterValues(smbServerCounters[:], values))
 }
 
 // smbShareValues places samples, by property, where readSMBShares stores them.
 func smbShareValues(values map[string]sample) [len(smbShareCounters)]sample {
-	var samples [len(smbShareCounters)]sample
-	for property, value := range values {
-		samples[slices.IndexFunc(smbShareCounters[:], func(c rawCounter) bool { return c.property == property })] = value
+	return [len(smbShareCounters)]sample(counterValues(smbShareCounters[:], values))
+}
+
+// TestCollector_SMBShareCountersFeedNativeDimensions checks that each SMB
+// Server Shares counter reaches the native chart dimension that reads it, per
+// share (src/collectors/windows.plugin/perflib-smb.c, smb_share_charts and
+// smb_share_traffic_chart).
+func TestCollector_SMBShareCountersFeedNativeDimensions(t *testing.T) {
+	native := map[string]nativeDimension{
+		"CurrentOpenFileCount":   {"smb.server_shares_current_open_file_count", "open"},
+		"WriteRequestsPersec":    {"smb.server_shares_write_requests", "writes"},
+		"ReadRequestsPersec":     {"smb.server_shares_read_requests", "reads"},
+		"MetadataRequestsPersec": {"smb.server_shares_metadata_requests", "metadata"},
+		"FilesOpenedPersec":      {"smb.server_shares_files_opened", "opened"},
+		"TreeConnectCount":       {"smb.server_shares_tree_connects", "connects"},
+		"ReceivedBytesPersec":    {"smb.server_shares_traffic", "received"},
+		"SentBytesPersec":        {"smb.server_shares_traffic", "sent"},
 	}
-	return samples
+	want := make(map[string]map[nativeDimension]float64)
+	for _, row := range validQueryResults()[querySMBShares].rows {
+		name := row["name"].(string)
+		if name == "_Total" {
+			continue
+		}
+		// The plugin protocol sends backslashes in label values as slashes.
+		share := strings.ReplaceAll(name, `\`, "/")
+		want[share] = make(map[nativeDimension]float64)
+		for property, dimension := range native {
+			want[share][dimension] = fixtureNumber(t, row[strings.ToLower(property)])
+		}
+	}
+
+	charts, samples := collectFixture(t, timedQueryResults, 1)
+
+	shares := func(context string) bool { return strings.HasPrefix(context, "smb.") }
+	assert.Equal(t, want, dimensionValues(charts, samples, shares, "share"))
+}
+
+// TestCollector_SMBServerCountersReachCharts checks that each Server counter
+// reaches exactly one SMB server chart dimension, unscaled: as a rate for the
+// counts since the Server service started, and as is for the two point values,
+// which Microsoft describes as the number of sessions currently active and of
+// files currently open (Win32_PerfRawData_PerfNet_Server).
+func TestCollector_SMBServerCountersReachCharts(t *testing.T) {
+	pointValues := map[string]bool{
+		"ServerSessions": true,
+		"FilesOpen":      true,
+	}
+	// Every value of smbServerRow is distinct, so a value names its counter.
+	row := smbServerRow()
+	properties := make(map[float64]string, len(row))
+	for property, value := range row {
+		properties[fixtureNumber(t, value)] = property
+	}
+
+	charts, samples := collectFixture(t, timedQueryResults, 1)
+
+	reached := make(map[string][]string)
+	for id, chart := range charts {
+		if !strings.HasPrefix(chart.context, "wmi.smb_server_") {
+			continue
+		}
+		for _, dimension := range chart.dimensions {
+			where := chart.context + " " + dimension.name
+			value, ok := samples[id][dimension.name]
+			require.True(t, ok, "%s has no value", where)
+			property, ok := properties[value]
+			require.True(t, ok, "%s shows %v, no Server counter's value", where, value)
+			reached[property] = append(reached[property], where)
+
+			algorithm := "incremental"
+			if pointValues[property] {
+				algorithm = "absolute"
+			}
+			assert.Equal(t, algorithm, dimension.algorithm, where)
+			assert.Equal(t, 1, max(dimension.multiplier, -dimension.multiplier), where)
+			assert.Equal(t, 1, dimension.divisor, where)
+		}
+	}
+	for property := range row {
+		assert.Len(t, reached[property], 1, "%s reaches %v", property, reached[property])
+	}
 }

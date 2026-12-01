@@ -118,6 +118,11 @@ jobs:
           source ./venv/bin/activate
           cd netdata && python3 -m unittest integrations.tests.test_context_owners
 
+      - name: Test Markdoc Dialect Conversion
+        run: |
+          source ./venv/bin/activate
+          cd netdata && python3 -m unittest integrations.tests.test_markdoc_dialect
+
       - name: Generate Integrations Documentation
         run: |
           source ./venv/bin/activate

@@ -4,6 +4,7 @@ package wmiquery
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	level1login "github.com/oiweiwei/go-msrpc/msrpc/dcom/wmi/iwbemlevel1login/v0"
 	services "github.com/oiweiwei/go-msrpc/msrpc/dcom/wmi/iwbemservices/v0"
 	"github.com/oiweiwei/go-msrpc/msrpc/dcom/wmio"
+	wmistatus "github.com/oiweiwei/go-msrpc/msrpc/erref/wmi"
 	"github.com/oiweiwei/go-msrpc/ndr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,7 +34,7 @@ func TestReadPagesPreservesRowsOnTimeoutAndFinalPage(t *testing.T) {
 	}
 	calls := 0
 	deadline := time.Now().Add(time.Second)
-	rows, err := readPages(t.Context(), &dcom.ORPCThis{}, deadline, func(
+	rows, err := readPages(t.Context(), "NTLM", &dcom.ORPCThis{}, deadline, func(
 		_ context.Context, request *enumerator.NextRequest, _ ...dcerpc.CallOption,
 	) (*enumerator.NextResponse, error) {
 		assert.Positive(t, request.Timeout)
@@ -52,7 +54,7 @@ func TestReadPagesPreservesRowsOnTimeoutAndFinalPage(t *testing.T) {
 }
 
 func TestReadPagesEmptyResult(t *testing.T) {
-	rows, err := readPages(t.Context(), &dcom.ORPCThis{}, time.Now().Add(time.Second), func(
+	rows, err := readPages(t.Context(), "NTLM", &dcom.ORPCThis{}, time.Now().Add(time.Second), func(
 		_ context.Context, _ *enumerator.NextRequest, _ ...dcerpc.CallOption,
 	) (*enumerator.NextResponse, error) {
 		return &enumerator.NextResponse{
@@ -68,7 +70,7 @@ func TestReadPagesDiscardsPartialRowsOnCancellation(t *testing.T) {
 	defer cancel()
 	object := testClassObject(t, "adapter 1", 1)
 	calls := 0
-	rows, err := readPages(ctx, &dcom.ORPCThis{}, time.Now().Add(time.Second), func(
+	rows, err := readPages(ctx, "NTLM", &dcom.ORPCThis{}, time.Now().Add(time.Second), func(
 		_ context.Context, _ *enumerator.NextRequest, _ ...dcerpc.CallOption,
 	) (*enumerator.NextResponse, error) {
 		calls++
@@ -87,7 +89,7 @@ func TestReadPagesDiscardsPartialRowsOnCancellation(t *testing.T) {
 }
 
 func TestReadPagesRejectsMalformedPage(t *testing.T) {
-	rows, err := readPages(t.Context(), &dcom.ORPCThis{}, time.Now().Add(time.Second), func(
+	rows, err := readPages(t.Context(), "NTLM", &dcom.ORPCThis{}, time.Now().Add(time.Second), func(
 		_ context.Context, _ *enumerator.NextRequest, _ ...dcerpc.CallOption,
 	) (*enumerator.NextResponse, error) {
 		return &enumerator.NextResponse{
@@ -323,4 +325,22 @@ func (p *coldEnumPresentation) Invoke(ctx context.Context, op dcerpc.Operation, 
 	wire, err := ndr.Marshal(response)
 	require.NoError(p.t, err)
 	return op.UnmarshalNDRResponse(ctx, ndr.NDR20(wire))
+}
+
+// TestReadPagesMarksMissingClass checks a query of a class the host does not
+// have: Windows ends the enumeration with WBEM_E_INVALID_CLASS, which the
+// generated client returns as an error, as it does for every negative status.
+func TestReadPagesMarksMissingClass(t *testing.T) {
+	rows, err := readPages(t.Context(), "NTLM", &dcom.ORPCThis{}, time.Now().Add(time.Second), func(
+		_ context.Context, _ *enumerator.NextRequest, _ ...dcerpc.CallOption,
+	) (*enumerator.NextResponse, error) {
+		status := wmi.StatusInvalidClass
+		return &enumerator.NextResponse{
+			Return: int32(status),
+		}, fmt.Errorf("Next: %w", wmistatus.FromCode(int32(status)))
+	})
+	assert.Nil(t, rows)
+	assert.Equal(t, "read WMI query results: StatusInvalidClass (0x80041010)", SafeMessage(err))
+	assert.True(t, MissingClass(err))
+	assert.False(t, SessionFailed(err))
 }

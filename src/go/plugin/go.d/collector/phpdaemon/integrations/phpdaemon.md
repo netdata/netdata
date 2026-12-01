@@ -66,8 +66,7 @@ UI configuration requires paid Netdata Cloud plan.
 
 Statistics expected to be in JSON format.
 
-<details>
-<summary>phpDaemon configuration</summary>
+<details><summary>phpDaemon configuration</summary>
 
 Instruction from [@METAJIJI](https://github.com/METAJIJI).
 

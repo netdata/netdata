@@ -11,6 +11,7 @@ import (
 
 	"github.com/oiweiwei/go-msrpc/dcerpc"
 	rpcerrors "github.com/oiweiwei/go-msrpc/dcerpc/errors"
+	"github.com/oiweiwei/go-msrpc/msrpc/dcom/wmi"
 	"github.com/oiweiwei/go-msrpc/msrpc/erref/hresult"
 	"github.com/oiweiwei/go-msrpc/msrpc/erref/win32"
 	wmistatus "github.com/oiweiwei/go-msrpc/msrpc/erref/wmi"
@@ -37,6 +38,21 @@ func SessionFailed(err error) bool {
 	return errors.As(err, &failed) && failed.SessionFailed()
 }
 
+// missingClassError marks a query for a class that the host's namespace does
+// not have.
+type missingClassError struct{ error }
+
+func (e missingClassError) Unwrap() error { return e.error }
+
+func (missingClassError) MissingClass() bool { return true }
+
+// MissingClass reports whether err answers a query for a class the host does
+// not have, such as a performance counter set its Windows version lacks.
+func MissingClass(err error) bool {
+	var missing interface{ MissingClass() bool }
+	return errors.As(err, &missing) && missing.MissingClass()
+}
+
 // SafeMessage returns a diagnostic containing only fixed text and protocol status
 // codes. It returns an empty string for errors outside this package.
 func SafeMessage(err error) string {
@@ -54,12 +70,17 @@ func SafeMessage(err error) string {
 	}
 }
 
-// statusError names a WMI, HRESULT, RPC or Win32 status code, in that order of precedence.
+// statusError names a WMI, HRESULT, RPC or Win32 status code, in that order of
+// precedence, and marks WBEM_E_INVALID_CLASS as a missing class.
 func statusError(operation string, code uint32) error {
+	var err error = diagnostic(fmt.Sprintf("%s: status 0x%08x", operation, code))
 	if name := statusName(code); name != "" {
-		return diagnostic(fmt.Sprintf("%s: %s (0x%08x)", operation, name, code))
+		err = diagnostic(fmt.Sprintf("%s: %s (0x%08x)", operation, name, code))
 	}
-	return diagnostic(fmt.Sprintf("%s: status 0x%08x", operation, code))
+	if code == uint32(wmi.StatusInvalidClass) {
+		return missingClassError{err}
+	}
+	return err
 }
 
 func statusName(code uint32) string {
@@ -78,8 +99,10 @@ func statusName(code uint32) string {
 	return ""
 }
 
-// RPC/SSP error chains can contain principal names and server-supplied text.
-func rpcFailure(ctx context.Context, operation string, err error) error {
+// rpcFailure classifies an RPC failure of a session authenticated with the
+// named protocol. RPC/SSP error chains can contain principal names and
+// server-supplied text, so only the classification is kept.
+func rpcFailure(ctx context.Context, auth, operation string, err error) error {
 	if ctx.Err() != nil {
 		return fmt.Errorf("%s: %w", operation, ctx.Err())
 	}
@@ -118,8 +141,10 @@ func rpcFailure(ctx context.Context, operation string, err error) error {
 		return diagnostic(operation + ": " + networkFailure(err))
 	case errors.Is(err, ntlm.ErrConfidentialityNotAvailable), errors.Is(err, ntlm.Err128BitEncryptionNotSupported):
 		return diagnostic(operation + ": server did not negotiate NTLM packet privacy")
-	case errors.Is(err, ntlm.ErrLogonFailure), errors.As(err, &authErr):
+	case errors.Is(err, ntlm.ErrLogonFailure):
 		return diagnostic(operation + ": NTLM authentication failed")
+	case errors.As(err, &authErr):
+		return diagnostic(operation + ": " + auth + " authentication failed")
 	}
 	return diagnostic(operation + ": RPC failed")
 }
@@ -132,7 +157,9 @@ func networkFailure(err error) string {
 		netErr net.Error
 	)
 	switch {
-	case errors.As(err, &netErr) && netErr.Timeout():
+	// Windows reports a TCP connect that got no answer as WSAETIMEDOUT, which
+	// Go does not classify as a timeout.
+	case errors.As(err, &netErr) && netErr.Timeout(), errors.Is(err, syscall.Errno(10060)): // WSAETIMEDOUT
 		return "network request timed out"
 	case errors.As(err, &dnsErr):
 		return "could not resolve the WMI host"

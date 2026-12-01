@@ -188,6 +188,25 @@ caches also distinguish toolchain, module and build purpose/target. This does no
 `-count=1` remain enabled. Inspect the cache actions' hit/miss and save messages separately from the Go test timings
 when diagnosing cold compilation.
 
+The Linux tests never compile Windows-only files or run Windows branches. The `Go Windows tests (src/go)` job runs
+`go test -count=1` on `windows-latest` (no race detector, timing artifacts or Go caches) for the packages whose
+Windows build has files the Linux build lacks (`_windows.go` files, `//go:build windows` or `!unix` files, and their
+tests), or whose non-test Windows files read `runtime.GOOS` and name `"windows"` (a text match, not a Go parse).
+Code that CMake builds only on Linux is excluded (the script's `LINUX_ONLY` list). A Windows behavior difference in a
+package with neither is not covered; tests of selected packages MUST pass on Windows. To list the selection, run from
+the repository root `python3 .github/scripts/go-windows-test-packages.py src/go`.
+
+Apart from that job, the tests run on Linux only. For each cross-build target whose OS is not Linux, the
+`Go build tests` job also compiles all of the module's test packages (`go list -export -test ./...`: type-check and
+compile, no linking or running), so a test file that builds only there (`_darwin_test.go`, `//go:build freebsd`,
+`!linux`) fails CI when it stops compiling. The matrix generator `.github/scripts/get-go-version.py` sets
+`compile_tests` for these entries. The step does not catch runtime failures on those targets. It runs after the build
+cache is saved, so test outputs are not cached. To check a target locally, run from `src/go`:
+
+```bash
+GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go list -export -test ./... > /dev/null
+```
+
 ## Go Review And Reachability
 
 - Start review at the declared interface and the shipped production adapter. Inspect implementation internals
@@ -196,6 +215,10 @@ when diagnosing cold compilation.
 - Before deleting Go code as unused, check every reference form: selector reads and writes, struct literals,
   constructor arguments, method values, interface satisfaction, reflection, build-tagged and platform files,
   generated code, and test-only injection. A call-site-only search is not proof of unreachability.
+- A move-only refactor (files split or renamed, declarations moved between files) is proven by comparing a hash of
+  every top-level declaration's exact source text, doc comment included, before and after, and by running one scenario
+  test against the base and the moved package with `go test -c -overlay` (each changed file mapped to its base copy,
+  each added file to `""`). `git diff --color-moved` alone does not show a doc comment moved away from its declaration.
 
 ## Batching
 

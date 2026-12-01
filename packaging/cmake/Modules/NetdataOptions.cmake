@@ -80,7 +80,15 @@ option(ENABLE_PLUGIN_GO "Enable metric collectors written in Go" ${DEFAULT_FEATU
 cmake_dependent_option(ENABLE_ND_MCP "Build nd-mcp stdio-to-websocket bridge for MCP integration" ${DEFAULT_FEATURE_STATE} "ENABLE_PLUGIN_GO" False)
 option(ENABLE_PLUGIN_SCRIPTS "Enable the experimental scripts plugin (Nagios compatibility module)" ON)
 option(ENABLE_PLUGIN_STATSD "Enable the experimental Go StatsD plugin (statsd.plugin)" OFF)
-option(ENABLE_PLUGIN_WMI "Enable the experimental remote Windows WMI plugin (wmi.plugin)" OFF)
+# On by default only on Linux and Windows, the poller platforms it ships for;
+# other platforms can still opt in, so this is not a cmake_dependent_option.
+if(OS_LINUX OR OS_WINDOWS)
+  set(_nd_wmi_default ${DEFAULT_FEATURE_STATE})
+else()
+  set(_nd_wmi_default OFF)
+endif()
+option(ENABLE_PLUGIN_WMI "Enable the remote Windows WMI plugin (wmi.plugin)" ${_nd_wmi_default})
+unset(_nd_wmi_default)
 if(ENABLE_PLUGIN_IPMI AND NOT OS_LINUX)
   message(FATAL_ERROR "The Go IPMI plugin requires Linux")
 endif()
@@ -133,6 +141,16 @@ option(ENABLE_EXPORTER_MONGODB "Enable exporting to MongoDB" ${DEFAULT_FEATURE_S
 option(ENABLE_BUNDLED_JSONC "Force use of a vendored copy of JSON-C" False)
 option(ENABLE_BUNDLED_YAML "Force use of a vendored copy of libyaml" False)
 option(ENABLE_BUNDLED_PROTOBUF "Use a vendored copy of protobuf" False)
+
+# Optional system libraries. Each one is used when pkg-config finds it, which
+# makes the result depend on what the build host has installed. A distribution
+# that builds all its packages in one shared sysroot cannot control that, so
+# these let it decline a library, or the one tool that needs it, explicitly.
+option(USE_ZSTD "Use zstd for compression if it is found" True)
+option(USE_BROTLI "Use brotli for compression if it is found" True)
+option(USE_LIBMNL "Use libmnl if it is found" True)
+option(USE_LIBCAP "Use libcap for capabilities if it is found" True)
+option(ENABLE_LOG2JOURNAL "Build log2journal if PCRE2 is found" True)
 
 # Experimental features
 option(ENABLE_WEBRTC "Enable WebRTC dashboard communications (experimental)" False)
@@ -196,6 +214,9 @@ if(NETDATA_PACKAGE_KIND STREQUAL "bundle")
 else()
         set(NETDATA_NATIVE_PACKAGE TRUE)
 endif()
+
+cmake_dependent_option(ENABLE_PLUGIN_EBPF_DEV "Build the developer-only Go framework eBPF plugin" OFF
+        "OS_LINUX;CMAKE_SIZEOF_VOID_P EQUAL 8;NOT NETDATA_NATIVE_PACKAGE;NOT STATIC_BUILD" OFF)
 
 # CPack only emits Recommends: from CMake 4.1 on; older versions ignore the
 # variables silently, which would strip the weak dependencies from the RPMs

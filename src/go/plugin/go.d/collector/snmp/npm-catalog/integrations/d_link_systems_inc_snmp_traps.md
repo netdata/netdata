@@ -158,8 +158,7 @@ Netdata decodes **1105 trap definitions** from D Link Systems Inc across **180 M
 
 ### Coverage by MIB
 
-<details>
-<summary>180 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>180 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

@@ -13,6 +13,8 @@ profiles:
   mode_exact:
     entries:
       - name: sql_managed_instance
+      - name: storage_accounts
+      - name: storage_file_shares
 query_offset: 180
 timeout: 30
 limits:

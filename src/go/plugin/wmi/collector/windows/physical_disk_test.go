@@ -5,9 +5,12 @@ package windows
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -197,17 +200,12 @@ func TestCollector_DiskIntervalsSpanConsecutivePolls(t *testing.T) {
 	}
 	polls := []queryResult{results(first), results(), results(afterGap), results(next)}
 	c := configuredCollector()
-	c.Collectors = Collectors{
-		CPU:     new(false),
-		Memory:  new(false),
-		System:  new(false),
-		Network: new(false),
-		SMB:     new(false),
-		Time:    new(false),
-	}
+	// Only the disk group's queries are answered; the other groups fail and add
+	// no samples.
 	c.newSession = func(context.Context) (querySession, error) {
 		session := &fakeSession{
 			results: map[string]queryResult{
+				querySystemUUID:    systemUUIDResult(),
 				queryDisk:          fixtureRows(),
 				queryPhysicalDisks: polls[0],
 				queryDiskDrives:    fixtureRows(),
@@ -656,20 +654,15 @@ func TestCollector_DiskDriveLookup(t *testing.T) {
 		},
 	}
 	c := configuredCollector()
-	c.Collectors = Collectors{
-		CPU:     new(false),
-		Memory:  new(false),
-		System:  new(false),
-		Network: new(false),
-		SMB:     new(false),
-		Time:    new(false),
-	}
+	// Only the disk group's queries are answered; the other groups fail and add
+	// no samples.
 	var current *fakeSession
 	c.newSession = func(context.Context) (querySession, error) { return current, nil }
 	require.NoError(t, c.Init(t.Context()))
 	for i, poll := range polls {
 		current = &fakeSession{
 			results: map[string]queryResult{
+				querySystemUUID:    systemUUIDResult(),
 				queryDisk:          fixtureRows(),
 				queryPhysicalDisks: poll.disks,
 				queryDiskDrives:    poll.drives,
@@ -688,6 +681,98 @@ func TestCollector_DiskDriveLookup(t *testing.T) {
 		if poll.wantLookup {
 			wantQueries = append(wantQueries, queryDiskDrives)
 		}
-		assert.Equal(t, wantQueries, metricQueries(current.queries), "poll %d", i)
+		disk := []string{queryDisk, queryPhysicalDisks, queryDiskDrives}
+		sent := slices.DeleteFunc(metricQueries(current.queries), func(query string) bool {
+			return !slices.Contains(disk, query)
+		})
+		assert.Equal(t, wantQueries, sent, "poll %d", i)
 	}
+}
+
+// TestCollector_DiskCountersFeedNativeDimensions checks that each PhysicalDisk
+// counter reaches the native chart dimension that reads it
+// (src/collectors/windows.plugin/perflib-storage.c, do_physical_disk), and that
+// the interval values follow the native formulas for the rates of
+// timedDiskRow, whose read time wraps its 32 bits more than once per interval.
+func TestCollector_DiskCountersFeedNativeDimensions(t *testing.T) {
+	native := map[string]nativeDimension{
+		"DiskReadBytesPersec":    {"disk.io", "reads"},
+		"DiskWriteBytesPersec":   {"disk.io", "writes"},
+		"DiskReadsPersec":        {"disk.ops", "reads"},
+		"DiskWritesPersec":       {"disk.ops", "writes"},
+		"SplitIOPerSec":          {"disk.split", "discards"},
+		"CurrentDiskQueueLength": {"disk.qops", "operations"},
+	}
+	// Native times in whole milliseconds: 100 ns units / 10000.
+	nativeTimes := map[string]nativeDimension{
+		"PercentDiskTime":      {"disk.busy", "busy"},
+		"PercentDiskReadTime":  {"disk.iotime", "reads"},
+		"PercentDiskWriteTime": {"disk.iotime", "writes"},
+	}
+	synctest.Test(t, func(t *testing.T) {
+		c := configuredCollector()
+		c.newSession = func(context.Context) (querySession, error) {
+			return &fakeSession{
+				results: timedQueryResults(),
+			}, nil
+		}
+		collect := startFixtureJob(t, c)
+		charts := parseCharts(t, collect(c.UpdateEvery))
+		time.Sleep(time.Duration(c.UpdateEvery) * time.Second)
+		output := collect(2 * c.UpdateEvery)
+		samples := parseSamples(t, output)
+		maps.Copy(charts, parseCharts(t, output))
+
+		want := make(map[string]map[nativeDimension]float64)
+		var totalRead, totalWritten float64
+		for device, scale := range map[string]uint64{"Disk 0": 1, "Disk 1": 2} {
+			row := timedDiskRow("", scale)
+			want[device] = make(map[nativeDimension]float64)
+			for property, dimension := range native {
+				switch value := row[property].(type) {
+				case uint32:
+					want[device][dimension] = float64(value)
+				case uint64:
+					want[device][dimension] = float64(value)
+				}
+			}
+			for property, dimension := range nativeTimes {
+				want[device][dimension] = float64(row[property].(uint64) / 10000)
+			}
+			totalRead += float64(row["DiskReadBytesPersec"].(uint64))
+			totalWritten += float64(row["DiskWriteBytesPersec"].(uint64))
+		}
+		// Utilization: 100 less the idle share. Times: reads take scale ms,
+		// writes 4 * scale ms, and a transfer (20000 * scale + 2000 * 4 * scale) /
+		// 22000 ms on average, all sent in whole microseconds. Sizes in bytes.
+		for device, values := range map[string]map[nativeDimension]float64{
+			"Disk 0": {
+				{"disk.util", "utilization"}: 40,
+				{"disk.await", "reads"}:      1000,
+				{"disk.await", "writes"}:     4000,
+				{"disk.svctm", "svctm"}:      1272,
+				{"disk.avgsz", "reads"}:      4096,
+				{"disk.avgsz", "writes"}:     65536,
+			},
+			"Disk 1": {
+				{"disk.util", "utilization"}: 80,
+				{"disk.await", "reads"}:      2000,
+				{"disk.await", "writes"}:     8000,
+				{"disk.svctm", "svctm"}:      2545,
+				{"disk.avgsz", "reads"}:      8192,
+				{"disk.avgsz", "writes"}:     131072,
+			},
+		} {
+			maps.Copy(want[device], values)
+		}
+		want[""] = map[nativeDimension]float64{
+			{"system.io", "reads"}:  totalRead,
+			{"system.io", "writes"}: totalWritten,
+		}
+
+		disks := func(context string) bool {
+			return strings.HasPrefix(context, "disk.") && context != "disk.space" || context == "system.io"
+		}
+		assert.Equal(t, want, dimensionValues(charts, samples, disks, "device"))
+	})
 }

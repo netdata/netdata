@@ -132,6 +132,7 @@ scanit() {
   ENABLE_IBM=0
   ENABLE_SCRIPTS=0
   ENABLE_STATSD=0
+  ENABLE_WMI=0
   ENABLE_IPMI=0
   ENABLE_DEM=0
   prepare_cmake_options

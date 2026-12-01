@@ -252,7 +252,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [vm.swap_info](https://github.com/netdata/netdata/blob/master/src/collectors/freebsd.plugin/integrations/vm.swap_info.md) | Collect information about SWAP memory. |
 | [vm.swap_reserved](https://github.com/netdata/netdata/blob/master/src/collectors/freebsd.plugin/integrations/vm.swap_reserved.md) | Read how much anonymous memory the kernel has reserved for running processes. |
 | [vm.vmtotal](https://github.com/netdata/netdata/blob/master/src/collectors/freebsd.plugin/integrations/vm.vmtotal.md) | Collect Virtual Memory information from host. |
-| [Windows (WMI)](https://github.com/netdata/netdata/blob/master/src/go/plugin/wmi/collector/windows/integrations/windows_wmi.md) | Monitor CPU, memory, processes, network, TCP, UDP, disks and SMB shares on Windows hosts remotely over WMI, and ping them, without installing anything on them. |
+| [Windows (WMI)](https://github.com/netdata/netdata/blob/master/src/go/plugin/wmi/collector/windows/integrations/windows_wmi.md) | Monitor Windows hosts remotely over WMI without installing anything on them: CPU, memory, processes, RDP sessions, network, disks, SMB, time sync and ping. |
 | [Windows printers](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/windows_printers.md) | This collector monitors Windows print queues: queued jobs, printer status, and jobs by status. |
 | [Windows Services](https://github.com/netdata/netdata/blob/master/src/collectors/apps.plugin/integrations/windows_services.md) | This integration monitors resource utilization grouped by Windows Service. |
 | [Windows Services](https://github.com/netdata/netdata/blob/master/src/collectors/windows.plugin/integrations/windows_services.md) | This collector monitors Windows Services Status and States. |
@@ -351,6 +351,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [Azure Event Hubs Namespace](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_event_hubs_namespace.md) | :::info |
 | [Azure ExpressRoute Circuit](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_expressroute_circuit.md) | :::info |
 | [Azure ExpressRoute Gateway](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_expressroute_gateway.md) | :::info |
+| [Azure File Shares](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_file_shares.md) | Monitor remaining quota for each active Azure file share in selected storage accounts. |
 | [Azure Firewall](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_firewall.md) | :::info |
 | [Azure Front Door](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_front_door.md) | :::info |
 | [Azure Functions](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_functions.md) | :::info |
@@ -374,6 +375,7 @@ Need a dedicated integration? [Submit a feature request](https://github.com/netd
 | [Azure Synapse Analytics Workspace](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_synapse_analytics_workspace.md) | :::info |
 | [Azure Virtual Machine](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_virtual_machine.md) | :::info |
 | [Azure Virtual Machine Scale Set](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_virtual_machine_scale_set.md) | :::info |
+| [Azure Virtual WAN Site-to-Site VPN Gateway](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_virtual_wan_site-to-site_vpn_gateway.md) | Monitor gateway bandwidth, peak inbound and outbound flows, tunnel traffic, packet drops, and BGP peer status for each Azure Virtual WAN site-to-site VPN gateway. |
 | [Azure VPN Gateway](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_vpn_gateway.md) | :::info |
 | [BOSH](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/bosh.md) | Keep an eye on BOSH deployment metrics for improved cloud orchestration and resource management. |
 | [Cloud Foundry](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/prometheus/integrations/cloud_foundry.md) | Track Cloud Foundry platform metrics for optimized application deployment and management. |

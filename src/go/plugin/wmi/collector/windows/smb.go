@@ -59,10 +59,7 @@ type smbShare struct {
 }
 
 func (o *observations) readSMBServer(rows []map[string]any) bool {
-	if len(rows) != 1 {
-		return false
-	}
-	return readCounters(rows[0], smbServerCounters[:], o.smbServer[:])
+	return readOneInstance(rows, smbServerCounters[:], o.smbServer[:])
 }
 
 // readSMBShares keeps the shares that report a value. Like the native Windows

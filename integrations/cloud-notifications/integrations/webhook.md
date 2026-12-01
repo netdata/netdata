@@ -127,7 +127,7 @@ The steps to perform this validation are as follows:
 - Store Netdata CA certificate on a file in your disk. The content of this file should be:
 
   <details>
-    <summary>Netdata CA certificate</summary>
+  <summary>Netdata CA certificate</summary>
 
     ```text
     -----BEGIN CERTIFICATE-----

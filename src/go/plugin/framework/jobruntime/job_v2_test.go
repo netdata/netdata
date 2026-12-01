@@ -177,7 +177,7 @@ func (m *mockRunnerModuleV2) Run(ctx context.Context, ready func()) error {
 	return m.runFunc(ctx)
 }
 
-func newTestJobV2(mod collectorapi.CollectorV2, out *bytes.Buffer) *JobV2 {
+func newTestJobV2(mod collectorapi.CollectorV2, out io.Writer) *JobV2 {
 	return NewJobV2(JobV2Config{
 		PluginName:  pluginName,
 		Name:        jobName,

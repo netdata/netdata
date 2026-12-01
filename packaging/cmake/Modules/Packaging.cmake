@@ -52,6 +52,12 @@ set(CPACK_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS
 #
 # Debian options
 #
+# Every DEB is built for the native architecture of its build lane, including
+# packages without binaries. All lanes of a distribution upload into one
+# repository directory, so an "Architecture: all" package would arrive from
+# each lane under the same filename with different bytes, and APT could
+# download a copy that does not match the signed index.
+#
 
 set(CPACK_DEB_COMPONENT_INSTALL YES)
 set(CPACK_DEBIAN_ENABLE_COMPONENT_DEPENDS YES)
@@ -264,6 +270,10 @@ if(ENABLE_PLUGIN_DEM)
   string(APPEND CPACK_DEBIAN_NETDATA_PACKAGE_RECOMMENDS ", netdata-plugin-dem")
 endif()
 
+if(ENABLE_PLUGIN_WMI)
+  string(APPEND CPACK_DEBIAN_NETDATA_PACKAGE_RECOMMENDS ", netdata-plugin-wmi")
+endif()
+
 if(ENABLE_PLUGIN_DEBUGFS)
         list(APPEND _main_deps "netdata-plugin-debugfs")
 endif()
@@ -344,6 +354,9 @@ endif()
 if(NETDATA_RPM_HAVE_WEAK_DEPS)
   if(ENABLE_PLUGIN_DEM)
     list(APPEND _rpm_main_recommends "netdata-plugin-dem = ${CPACK_PACKAGE_VERSION}")
+  endif()
+  if(ENABLE_PLUGIN_WMI)
+    list(APPEND _rpm_main_recommends "netdata-plugin-wmi = ${CPACK_PACKAGE_VERSION}")
   endif()
   if(ENABLE_PLUGIN_IBM)
     list(APPEND _rpm_main_suggests "netdata-plugin-ibm = ${CPACK_PACKAGE_VERSION}")
@@ -526,7 +539,6 @@ set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_SECTION "net")
 set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_CONFLICTS "netdata (<< 1.40)")
 set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_PREDEPENDS "netdata-user")
 set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_DEPENDS "bash")
-set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_ARCHITECTURE "all")
 set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_SUGGESTS "apcupsd, iw, sudo")
 
 set(CPACK_DEBIAN_PLUGIN-CHARTSD_PACKAGE_CONTROL_EXTRA
@@ -750,6 +762,35 @@ set(CPACK_RPM_PLUGIN-IPMI_DEFAULT_USER "root")
 set(CPACK_RPM_PLUGIN-IPMI_DEFAULT_GROUP "netdata")
 set(CPACK_RPM_PLUGIN-IPMI_USER_FILELIST
     "%attr(4750,root,netdata) /usr/libexec/netdata/plugins.d/ipmi.plugin")
+
+#
+# wmi.plugin
+#
+
+set(CPACK_COMPONENT_PLUGIN-WMI_DEPENDS "netdata")
+set(CPACK_COMPONENT_PLUGIN-WMI_DESCRIPTION
+    "The remote Windows WMI metrics collection plugin for the Netdata Agent
+ This plugin monitors Windows hosts without installing anything on them: it
+ reads their metrics over WMI, using DCOM or WinRM, and pings each host.")
+
+set(CPACK_DEBIAN_PLUGIN-WMI_PACKAGE_NAME "netdata-plugin-wmi")
+set(CPACK_DEBIAN_PLUGIN-WMI_PACKAGE_SECTION "net")
+set(CPACK_DEBIAN_PLUGIN-WMI_PACKAGE_PREDEPENDS "netdata-user, libcap2-bin")
+set(CPACK_DEBIAN_PLUGIN-WMI_PACKAGE_CONTROL_EXTRA
+    "${PKG_FILES_PATH}/deb/plugin-wmi/postinst")
+set(CPACK_DEBIAN_PLUGIN-WMI_DEBUGINFO_PACKAGE Off)
+
+set(CPACK_RPM_PLUGIN-WMI_PACKAGE_NAME "netdata-plugin-wmi")
+set(CPACK_RPM_PLUGIN-WMI_PACKAGE_SUMMARY "The remote Windows WMI metrics collection plugin for the Netdata Agent")
+set(CPACK_RPM_PLUGIN-WMI_PACKAGE_REQUIRES "netdata = ${CPACK_PACKAGE_VERSION}")
+if(NETDATA_RPM_USER_PREDEP)
+  set(CPACK_RPM_PLUGIN-WMI_PACKAGE_REQUIRES_PRE "${NETDATA_RPM_USER_PREDEP}")
+endif()
+set(CPACK_RPM_PLUGIN-WMI_DEFAULT_USER "root")
+set(CPACK_RPM_PLUGIN-WMI_DEFAULT_GROUP "netdata")
+# CAP_NET_RAW lets the plugin ping the monitored hosts; there is no setuid fallback.
+set(CPACK_RPM_PLUGIN-WMI_USER_FILELIST
+    "%attr(0750,root,netdata) %caps(cap_net_raw=ep) /usr/libexec/netdata/plugins.d/wmi.plugin")
 
 #
 # go.plugin
@@ -1165,7 +1206,6 @@ set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_CONFLICTS "netdata (<< 1.40)")
 set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_PREDEPENDS "netdata-user")
 set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_SUGGESTS "sudo")
 set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_DEPENDS "python3")
-set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_ARCHITECTURE "all")
 
 set(CPACK_DEBIAN_PLUGIN-PYTHOND_PACKAGE_CONTROL_EXTRA
 	  "${PKG_FILES_PATH}/deb/plugin-pythond/postinst")
@@ -1385,6 +1425,9 @@ if(ENABLE_PLUGIN_FREEIPMI)
 endif()
 if(ENABLE_PLUGIN_IPMI)
   list(APPEND CPACK_COMPONENTS_ALL "plugin-ipmi")
+endif()
+if(ENABLE_PLUGIN_WMI)
+  list(APPEND CPACK_COMPONENTS_ALL "plugin-wmi")
 endif()
 if(ENABLE_PLUGIN_GO)
         list(APPEND CPACK_COMPONENTS_ALL "plugin-go")

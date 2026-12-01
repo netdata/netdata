@@ -3,22 +3,21 @@
 package windows
 
 import (
+	"context"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
-)
 
-const queryDisk = "SELECT DeviceID, Size, FreeSpace, FileSystem, VolumeSerialNumber, Access FROM Win32_LogicalDisk " +
-	"WHERE DriveType = 3"
+	"github.com/netdata/netdata/go/plugins/plugin/wmi/collector/windows/internal/wmiquery"
+)
 
 // queryDiskDrives reads each physical disk's model and device ID, the labels
 // the native Windows Agent adds to its disk charts.
 const queryDiskDrives = "SELECT Index, Model, DeviceID FROM Win32_DiskDrive"
 
-// diskDriveBudget caps the disk drive lookup within a poll; it also takes at
-// most half of the remaining poll time, leaving room for the inventory and for
-// closing the session.
+// diskDriveBudget caps the disk drive lookup within a poll (withOptionalBudget).
 const diskDriveBudget = 5 * time.Second
 
 // diskCounter is a raw counter of the PhysicalDisk counter set that feeds one
@@ -58,13 +57,27 @@ var diskCounters = [...]diskCounter{
 // ticks and their number, both 32-bit, and the queue-length integral of the
 // same operations in 100 ns units, which does not wrap.
 var (
-	readLatency     = averageTimerProperties{"avgdisksecperread", "avgdisksecperread_base", "avgdiskreadqueuelength"}
-	writeLatency    = averageTimerProperties{"avgdisksecperwrite", "avgdisksecperwrite_base", "avgdiskwritequeuelength"}
+	readLatency     = averageTimerProperties{"AvgDisksecPerRead", "AvgDisksecPerRead_Base", "AvgDiskReadQueueLength"}
+	writeLatency    = averageTimerProperties{"AvgDisksecPerWrite", "AvgDisksecPerWrite_Base", "AvgDiskWriteQueueLength"}
 	transferLatency = averageTimerProperties{
-		"avgdisksecpertransfer",
-		"avgdisksecpertransfer_base",
-		"avgdiskqueuelength",
+		"AvgDisksecPerTransfer",
+		"AvgDisksecPerTransfer_Base",
+		"AvgDiskQueueLength",
 	}
+)
+
+// Average sizes: the bytes of the completed operations and their number.
+var (
+	readSize  = averageBulkProperties{"AvgDiskBytesPerRead", "AvgDiskBytesPerRead_Base"}
+	writeSize = averageBulkProperties{"AvgDiskBytesPerWrite", "AvgDiskBytesPerWrite_Base"}
+)
+
+// The idle time and its timestamp give the utilization; the performance counter
+// frequency converts the average timers' ticks.
+const (
+	idleTimeProperty      = "PercentIdleTime"
+	idleTimeStampProperty = "PercentIdleTime_Base"
+	frequencyProperty     = "Frequency_PerfTime"
 )
 
 var queryPhysicalDisks = func() string {
@@ -72,25 +85,16 @@ var queryPhysicalDisks = func() string {
 	for _, counter := range diskCounters {
 		properties = append(properties, counter.property)
 	}
-	properties = append(properties,
-		"PercentIdleTime", "PercentIdleTime_Base",
-		"AvgDisksecPerRead", "AvgDisksecPerRead_Base", "AvgDiskReadQueueLength",
-		"AvgDisksecPerWrite", "AvgDisksecPerWrite_Base", "AvgDiskWriteQueueLength",
-		"AvgDisksecPerTransfer", "AvgDisksecPerTransfer_Base", "AvgDiskQueueLength",
-		"AvgDiskBytesPerRead", "AvgDiskBytesPerRead_Base",
-		"AvgDiskBytesPerWrite", "AvgDiskBytesPerWrite_Base",
-		"Frequency_PerfTime",
-	)
+	properties = append(properties, idleTimeProperty, idleTimeStampProperty)
+	for _, timer := range [...]averageTimerProperties{readLatency, writeLatency, transferLatency} {
+		properties = append(properties, timer.ticks, timer.operations, timer.queueTime)
+	}
+	for _, size := range [...]averageBulkProperties{readSize, writeSize} {
+		properties = append(properties, size.total, size.operations)
+	}
+	properties = append(properties, frequencyProperty)
 	return "SELECT " + strings.Join(properties, ", ") + " FROM Win32_PerfRawData_PerfDisk_PhysicalDisk"
 }()
-
-type diskSpace struct {
-	mountPoint   string
-	fileSystem   string
-	serialNumber string
-	avail        sample
-	used         sample
-}
 
 // physicalDisk is one physical disk's raw counters, named as the native
 // Windows Agent names it: the instance "0 C: D:" is the device "Disk 0" with
@@ -122,6 +126,10 @@ type averageTimerProperties struct {
 	ticks, operations, queueTime string
 }
 
+type averageBulkProperties struct {
+	total, operations string
+}
+
 type averageTimer struct {
 	ticks, operations, queueTime sample
 }
@@ -149,55 +157,6 @@ type diskInterval struct {
 	writeSize   sample
 }
 
-// Win32_LogicalDisk Access value of media that can only be read.
-const accessReadOnly = 1
-
-// readDisks leaves out read-only drives, as the native Windows Agent does, so
-// a full read-only volume does not hold a disk space alert forever.
-func (o *observations) readDisks(rows []map[string]any) bool {
-	var usable bool
-	for _, row := range rows {
-		drive, _ := row["deviceid"].(string)
-		if strings.TrimSpace(drive) == "" {
-			continue
-		}
-		size := readUnsigned(row["size"])
-		free := readUnsigned(row["freespace"])
-		if !free.valid {
-			continue
-		}
-		usable = true
-		if access := readUnsigned(row["access"]); access.valid && access.value == accessReadOnly {
-			continue
-		}
-		o.drives = append(o.drives, diskSpace{
-			mountPoint:   drive,
-			fileSystem:   fileSystem(row),
-			serialNumber: volumeSerialNumber(row),
-			avail:        free,
-			used:         used(size, free),
-		})
-	}
-	return len(rows) == 0 || usable
-}
-
-// fileSystem names an unformatted volume's file system "unknown", as the
-// native Windows Agent does.
-func fileSystem(row map[string]any) string {
-	if name := textProperty(row, "filesystem"); name != "" {
-		return name
-	}
-	return "unknown"
-}
-
-// volumeSerialNumber formats WMI's hexadecimal serial as the native Windows
-// Agent does: 0x and uppercase digits without leading zeros, and 0x0 when the
-// serial is unknown.
-func volumeSerialNumber(row map[string]any) string {
-	n, _ := strconv.ParseUint(textProperty(row, "volumeserialnumber"), 16, 32)
-	return "0x" + strings.ToUpper(strconv.FormatUint(n, 16))
-}
-
 // readPhysicalDisks keeps each disk's first instance. The counter set's _Total
 // feeds the host's disk I/O.
 func (o *observations) readPhysicalDisks(rows []map[string]any) bool {
@@ -205,13 +164,13 @@ func (o *observations) readPhysicalDisks(rows []map[string]any) bool {
 	for _, row := range rows {
 		name, _ := row["name"].(string)
 		if strings.EqualFold(name, "_Total") {
-			o.diskTotalRead = readUnsigned(row[strings.ToLower(diskCounters[diskReadBytes].property)])
-			o.diskTotalWritten = readUnsigned(row[strings.ToLower(diskCounters[diskWrittenBytes].property)])
+			o.diskTotalRead = readProperty(row, diskCounters[diskReadBytes].property)
+			o.diskTotalWritten = readProperty(row, diskCounters[diskWrittenBytes].property)
 			usable = usable || o.diskTotalRead.valid || o.diskTotalWritten.valid
 			continue
 		}
 		disk, ok := readPhysicalDisk(name, row)
-		if !ok || o.hasPhysicalDisk(disk.device) {
+		if !ok || slices.ContainsFunc(o.physicalDisks, func(d physicalDisk) bool { return d.device == disk.device }) {
 			continue
 		}
 		usable = true
@@ -230,19 +189,13 @@ func readPhysicalDisk(name string, row map[string]any) (physicalDisk, bool) {
 	disk := physicalDisk{
 		device:          first,
 		mountPoint:      strings.TrimSpace(rest),
-		idleTime:        [2]sample{readUnsigned(row["percentidletime"]), readUnsigned(row["percentidletime_base"])},
+		idleTime:        [2]sample{readProperty(row, idleTimeProperty), readProperty(row, idleTimeStampProperty)},
 		readLatency:     readLatency.read(row),
 		writeLatency:    writeLatency.read(row),
 		transferLatency: transferLatency.read(row),
-		readSize: averageBulk{
-			total:      readUnsigned(row["avgdiskbytesperread"]),
-			operations: readUnsigned(row["avgdiskbytesperread_base"]),
-		},
-		writeSize: averageBulk{
-			total:      readUnsigned(row["avgdiskbytesperwrite"]),
-			operations: readUnsigned(row["avgdiskbytesperwrite_base"]),
-		},
-		frequency: readUnsigned(row["frequency_perftime"]),
+		readSize:        readSize.read(row),
+		writeSize:       writeSize.read(row),
+		frequency:       readProperty(row, frequencyProperty),
 	}
 	if index, err := strconv.ParseUint(first, 10, 32); err == nil {
 		disk.device = "Disk " + strconv.FormatUint(index, 10)
@@ -251,7 +204,7 @@ func readPhysicalDisk(name string, row map[string]any) (physicalDisk, bool) {
 	reported := disk.idleTime[0].valid || disk.readLatency.ticks.valid || disk.writeLatency.ticks.valid ||
 		disk.transferLatency.ticks.valid || disk.readSize.total.valid || disk.writeSize.total.valid
 	for i, counter := range diskCounters {
-		disk.values[i] = readUnsigned(row[strings.ToLower(counter.property)])
+		disk.values[i] = readProperty(row, counter.property)
 		if counter.milliseconds && disk.values[i].valid {
 			disk.values[i].value /= 10000
 		}
@@ -262,30 +215,26 @@ func readPhysicalDisk(name string, row map[string]any) (physicalDisk, bool) {
 
 func (p averageTimerProperties) read(row map[string]any) averageTimer {
 	return averageTimer{
-		ticks:      readUnsigned(row[p.ticks]),
-		operations: readUnsigned(row[p.operations]),
-		queueTime:  readUnsigned(row[p.queueTime]),
+		ticks:      readProperty(row, p.ticks),
+		operations: readProperty(row, p.operations),
+		queueTime:  readProperty(row, p.queueTime),
 	}
 }
 
-func (o *observations) hasPhysicalDisk(device string) bool {
-	for _, disk := range o.physicalDisks {
-		if disk.device == device {
-			return true
-		}
+func (p averageBulkProperties) read(row map[string]any) averageBulk {
+	return averageBulk{
+		total:      readProperty(row, p.total),
+		operations: readProperty(row, p.operations),
 	}
-	return false
 }
 
 // unknownDiskDrive reports whether a numbered disk of this poll has no cached
 // Win32_DiskDrive entry yet.
 func (o *observations) unknownDiskDrive(drives map[string]diskDrive) bool {
-	for _, disk := range o.physicalDisks {
-		if _, known := drives[disk.device]; disk.hasIndex && !known {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(o.physicalDisks, func(disk physicalDisk) bool {
+		_, known := drives[disk.device]
+		return disk.hasIndex && !known
+	})
 }
 
 // diskDrivesOf matches the Win32_DiskDrive rows to this poll's numbered disks
@@ -408,4 +357,41 @@ func (d physicalDisk) intervalSince(previous physicalDisk) diskInterval {
 		readSize:    averagePerOperation(previous.readSize, d.readSize),
 		writeSize:   averagePerOperation(previous.writeSize, d.writeSize),
 	}
+}
+
+// lookupDiskDrives reads the model and device ID of this poll's disks. The
+// labels are optional, so the lookup has a budget of its own, as the inventory
+// has, and a lookup that fails or runs out of it only leaves them out until a
+// later poll reads them. It reports whether the session failed.
+func (c *Collector) lookupDiskDrives(ctx context.Context, session querySession, snapshot *observations) bool {
+	ctx, cancel := withOptionalBudget(ctx, diskDriveBudget)
+	defer cancel()
+	rows, err := session.Query(ctx, queryDiskDrives)
+	if err != nil {
+		c.Limit("wmi:disk drive", 1, time.Minute).Warning(safeTransportError("disk drive WMI query failed", err))
+		return wmiquery.SessionFailed(err)
+	}
+	c.diskDrives = snapshot.diskDrivesOf(rows)
+	return false
+}
+
+// updatePhysicalDisks completes this poll's disks with their cached model and
+// device ID and the values of the interval since the previous poll's sample,
+// and keeps the samples for the next poll. Disks that disappeared are
+// forgotten.
+func (c *Collector) updatePhysicalDisks(previous map[string]physicalDisk, disks []physicalDisk) {
+	c.lastDisks = make(map[string]physicalDisk, len(disks))
+	drives := make(map[string]diskDrive, len(disks))
+	for i := range disks {
+		disk := &disks[i]
+		if drive, ok := c.diskDrives[disk.device]; ok {
+			disk.drive = drive
+			drives[disk.device] = drive
+		}
+		if last, ok := previous[disk.device]; ok {
+			disk.interval = disk.intervalSince(last)
+		}
+		c.lastDisks[disk.device] = *disk
+	}
+	c.diskDrives = drives
 }

@@ -6,15 +6,21 @@ on:
     branches:
       - master
   pull_request: null # PR checks only validate the build and generate artifacts for testing.
-concurrency: # This keeps multiple instances of the job from running concurrently for the same ref and event type.
-  group: go-test-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+concurrency:
+  # Pushes enter the group before file selection. Isolate each push attempt so
+  # a push that skips testing cannot cancel an earlier push's Go tests.
+  group: go-test-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'push' && format('-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   file-check: # Check what files changed if we’re being run in a PR or on a push.
     name: Check Modified Files
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
-      run: ${{ steps.check-run.outputs.run }}
+      run: ${{ steps.check-run.outputs.run == 'true' && (steps.reuse.outcome != 'success' || steps.reuse.outputs.run_id == '') }}
     steps:
       - name: Checkout
         id: checkout
@@ -22,8 +28,24 @@ jobs:
         with:
           fetch-depth: 0
           submodules: recursive
+      - name: Check push range
+        id: push-range
+        if: github.event_name == 'push'
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_HEAD: ${{ github.sha }}
+          PUSH_FORCED: ${{ toJSON(github.event.forced) }}
+        run: |
+          # changed-files can fall back to HEAD^ when the event range is unavailable.
+          if [ "${PUSH_FORCED}" = 'false' ] && [ "${PUSH_BEFORE}" != "${PUSH_HEAD}" ] &&
+             git merge-base --is-ancestor -- "${PUSH_BEFORE}" "${PUSH_HEAD}" 2>/dev/null; then
+            echo 'known=true' >> "${GITHUB_OUTPUT}"
+          else
+            echo 'The push range is unknown or non-fast-forward. Running Go tests.'
+          fi
       - name: Check files
         id: check-files
+        if: github.event_name != 'push' || steps.push-range.outputs.known == 'true'
         uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
         with:
           since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
@@ -33,10 +55,14 @@ jobs:
             **/CMakeLists.txt
             .github/workflows/go-tests.yml
             .github/scripts/get-go-version.py
+            .github/scripts/go-pr-result.py
+            .github/scripts/test-go-pr-result.py
             .github/scripts/normalize-go-test-json.py
             .github/scripts/summarize-go-test-json.py
             .github/scripts/test-go-test-timings.py
             .github/scripts/test-go-build-matrix.py
+            .github/scripts/go-windows-test-packages.py
+            .github/scripts/test-go-windows-test-packages.py
             packaging/cmake/
             src/go/**
             src/health/notifications/alarm-notify/**
@@ -58,12 +84,25 @@ jobs:
           done
       - name: Check Run
         id: check-run
+        env:
+          UNKNOWN_PUSH_RANGE: ${{ github.event_name == 'push' && steps.push-range.outputs.known != 'true' }}
         run: |
-          if [ "${{ steps.check-files.outputs.any_modified }}" == "true" ] || [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+          if [ "${UNKNOWN_PUSH_RANGE}" == "true" ] ||
+             [ "${{ steps.check-files.outputs.any_modified }}" == "true" ] ||
+             [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
             echo 'run=true' >> "${GITHUB_OUTPUT}"
           else
             echo 'run=false' >> "${GITHUB_OUTPUT}"
           fi
+
+      - name: Check for completed Go validation on the landed tree
+        id: reuse
+        continue-on-error: true
+        if: github.event_name == 'push' && steps.push-range.outputs.known == 'true' && steps.check-run.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: python3 .github/scripts/go-pr-result.py
 
   matrix:
     name: Generate Build Matrix
@@ -72,10 +111,13 @@ jobs:
       matrix: ${{ steps.get-version.outputs.matrix }}
       build_matrix: ${{ steps.get-version.outputs.build_matrix }}
     steps:
-      - name: Checkout
+      - name: >-
+          ${{ github.event_name == 'pull_request' && format('Checkout PR #{0} merge {1}', github.event.number, github.sha) || 'Checkout' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Test Go build matrix
         run: python3 .github/scripts/test-go-build-matrix.py
+      - name: Test Go validation reuse
+        run: python3 .github/scripts/test-go-pr-result.py
       - name: Test Go test timing reports
         run: python3 .github/scripts/test-go-test-timings.py
       - name: Get Go version and modules
@@ -276,6 +318,41 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The native Linux tests never compile Windows-only files. Run the tests of the packages that have them on Windows.
+  windows-tests:
+    name: Go Windows tests (src/go)
+    if: needs.file-check.outputs.run == 'true'
+    runs-on: windows-latest
+    needs:
+      - file-check
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The CMake Go build disables CGO (packaging/cmake/Modules/NetdataGoTools.cmake).
+      CGO_ENABLED: '0'
+    steps:
+      # Tests compare testdata and embedded files byte for byte: check out the LF bytes the Linux tests see.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/go/go.mod
+          # No Go caches: the selected packages build from scratch in a short time.
+          cache: false
+      - name: Test Windows package selection
+        run: python3 .github/scripts/test-go-windows-test-packages.py
+      - name: Select packages
+        run: python3 .github/scripts/go-windows-test-packages.py src/go | tee "${RUNNER_TEMP}/go-windows-test-packages.txt"
+      - name: Go test
+        run: |
+          mapfile -t packages < "${RUNNER_TEMP}/go-windows-test-packages.txt"
+          go test -count=1 "${packages[@]}"
+        working-directory: src/go
+
   build-tests:
     name: Go build tests (${{ matrix.module }}, ${{ matrix.platform }})
     if: needs.file-check.outputs.run == 'true'
@@ -306,8 +383,10 @@ jobs:
           key: go-mod-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.module }}-${{ hashFiles(format('{0}/go.mod', matrix.module), format('{0}/go.sum', matrix.module)) }}
           restore-keys: |
             go-mod-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.module }}-
-      - name: Cache Go build outputs
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restored and saved in separate steps: the save follows Compile, so the test compile does not grow the cache.
+      - name: Restore Go build outputs
+        id: build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/go-build
@@ -328,4 +407,22 @@ jobs:
           read -ra targets <<< "${TARGETS}"
           mkdir -p "${RUNNER_TEMP}/go-test-build"
           CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/go-test-build/" "${targets[@]}"
+        working-directory: ${{ matrix.module }}
+      - name: Save Go build outputs
+        if: steps.build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+          key: ${{ steps.build-cache.outputs.cache-primary-key }}
+      # The native tests run on Linux only. Type-check and compile every test package for this platform (no linking),
+      # so test files that build only here fail CI when they break. get-go-version.py sets compile_tests.
+      - name: Compile tests
+        if: matrix.compile_tests
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          : "${GOOS:?}" "${GOARCH:?}"
+          CGO_ENABLED=0 go list -export -test ./... > /dev/null
         working-directory: ${{ matrix.module }}

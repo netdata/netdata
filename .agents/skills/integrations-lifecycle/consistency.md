@@ -98,6 +98,10 @@ the redesign touches them; `metrics.dynamic_collect_plugins` in `metadata.yaml` 
 - `integrations/tests/test_context_owners.py` (both workflows): the `contexts` export rules (`in-app-contract.md`);
   every declared `dynamic_context_prefixes` entry is exported, and no exported prefix covers a context another module
   documents outside that module's longer prefixes.
+- `integrations/tests/test_markdoc_dialect.py` (both workflows): the rich-to-page conversions (`in-app-contract.md`):
+  which field-text `<details>` shapes convert or fail and that Learn gets the original spacing back, option-heading
+  anchors and profile-table code cells round-trip to the clean form; `test_prometheus_profile_docs` checks the latter
+  over every stock profile catalogue.
 - `collecttest.AssertConfigSchemaMatchesMetadata` (opt-in, per collector test): option descriptions and tabs agree
   between `config_schema.json` and `metadata.yaml`.
 - `collecttest` artifact checks (opt-in, per collector test;

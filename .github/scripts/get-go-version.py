@@ -25,12 +25,18 @@ PLATFORMS = [
 
 # Programs (repository-relative directories) skipped on some platforms, mirroring where CMake builds them.
 UNSUPPORTED_PLATFORMS = {
+    # The eBPF development host is built on 64-bit Linux only.
+    'src/go/cmd/ebpfplugin': [p for p in PLATFORMS if not p.startswith('linux/') or p in ('linux/386', 'linux/arm')],
     # Linux only: ENABLE_PLUGIN_IPMI requires OS_LINUX (packaging/cmake/Modules/NetdataOptions.cmake).
     'src/go/cmd/ipmiplugin': [platform for platform in PLATFORMS if not platform.startswith('linux/')],
     # Not built on 32-bit targets (packaging/cmake/Modules/NetdataPluginNetflow.cmake), or on Windows where
     # ENABLE_PLUGIN_NETFLOW is disabled (packaging/cmake/Modules/NetdataOptions.cmake).
     'src/go/tools/topology-ip-intel-downloader': ['linux/386', 'linux/arm', 'windows/amd64'],
 }
+
+# The native tests run on this OS only. Cross-build entries for any other OS also compile the module's test packages,
+# so test files that build only there (`_darwin_test.go`, `//go:build !linux`) cannot break unnoticed.
+NATIVE_TEST_GOOS = 'linux'
 
 # Standalone Go modules outside src/go that CMake builds on every platform: tested natively and cross-compiled.
 CROSS_BUILD_MODULES = [
@@ -84,6 +90,7 @@ def add_module(moddir, version, targets):
             'module': modpath,
             'version': version,
             'targets': ' '.join(supported),
+            'compile_tests': goos != NATIVE_TEST_GOOS,
         })
 
 

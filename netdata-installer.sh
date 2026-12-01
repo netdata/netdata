@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Next unused error code: I0016
+# Next unused error code: I0018
 
 export PATH="${PATH}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 uniquepath() {
@@ -204,6 +204,7 @@ USAGE: ${PROGRAM} [options]
   --nightly-channel          Use most recent nightly updates instead of GitHub releases.
                              This results in more frequent updates.
   --disable-ebpf             Disable eBPF Kernel plugin. Default: enabled.
+  --enable-plugin-ebpf-dev   Install the experimental Go framework eBPF host (64-bit Linux). Default: disabled.
   --force-legacy-cxx         Force usage of an older C++ standard to allow building on older systems. This will usually be autodetected.
   --enable-plugin-freeipmi   Enable the FreeIPMI plugin. Default: enable it when libipmimonitoring is available.
   --disable-plugin-freeipmi  Explicitly disable the FreeIPMI plugin.
@@ -230,7 +231,7 @@ USAGE: ${PROGRAM} [options]
   --disable-plugin-dem       Explicitly disable the DEM plugin.
   --enable-plugin-statsd     Enable the experimental Go StatsD plugin. Default: disabled.
   --disable-plugin-statsd    Explicitly disable the Go StatsD plugin.
-  --enable-plugin-wmi        Enable the experimental remote Windows WMI plugin. Default: disabled.
+  --enable-plugin-wmi        Enable the remote Windows WMI plugin. Default: enabled on Linux.
   --disable-plugin-wmi       Explicitly disable the remote Windows WMI plugin.
   --enable-plugin-ipmi       Enable the Go IPMI plugin (Linux). Default: enabled on Linux.
   --disable-plugin-ipmi      Explicitly disable the Go IPMI plugin.
@@ -274,6 +275,7 @@ LIBS_ARE_HERE=0
 NETDATA_ENABLE_ML=""
 ENABLE_DBENGINE=1
 ENABLE_GO=1
+ENABLE_EBPF_DEV=0
 ENABLE_PYTHON=1
 ENABLE_CHARTS=1
 ENABLE_NETFLOW=0
@@ -282,6 +284,7 @@ ENABLE_IBM=0
 ENABLE_SCRIPTS=1
 ENABLE_STATSD=0
 ENABLE_WMI=0
+[ "$(uname -s)" = "Linux" ] && ENABLE_WMI=1
 ENABLE_IPMI=0
 [ "$(uname -s)" = "Linux" ] && ENABLE_IPMI=1
 ENABLE_DEM=0
@@ -318,6 +321,7 @@ while [ -n "${1}" ]; do
     "--disable-plugin-go") ENABLE_GO=0 ;;
     "--disable-go")
       ENABLE_GO=0
+      ENABLE_EBPF_DEV=0
       ENABLE_IBM=0
       ENABLE_SCRIPTS=0
       ENABLE_STATSD=0
@@ -377,6 +381,7 @@ while [ -n "${1}" ]; do
       ;;
     "--disable-telemetry") NETDATA_DISABLE_TELEMETRY=1 ;;
     "--enable-ebpf") ENABLE_EBPF=1 ;;
+    "--enable-plugin-ebpf-dev") ENABLE_EBPF_DEV=1 ;;
     "--disable-ebpf") ENABLE_EBPF=0 ;;
     "--skip-available-ram-check") SKIP_RAM_CHECK=1 ;;
     "--one-time-build")
@@ -611,17 +616,26 @@ trap build_error EXIT
 # -----------------------------------------------------------------------------
 # If we’re building any Go-based component, ensure a working Go toolchain exists.
 NEED_GO_TOOLCHAIN=0
-if [ "${ENABLE_GO}" -eq 1 ] || [ "${ENABLE_IBM}" -eq 1 ] || [ "${ENABLE_SCRIPTS}" -eq 1 ] || [ "${ENABLE_STATSD}" -eq 1 ] || [ "${ENABLE_WMI}" -eq 1 ] || [ "${ENABLE_IPMI}" -eq 1 ] || [ "${ENABLE_DEM}" -eq 1 ]; then
+if [ "${ENABLE_GO}" -eq 1 ] || [ "${ENABLE_IBM}" -eq 1 ] || [ "${ENABLE_SCRIPTS}" -eq 1 ] || [ "${ENABLE_STATSD}" -eq 1 ] || [ "${ENABLE_WMI}" -eq 1 ] || [ "${ENABLE_IPMI}" -eq 1 ] || [ "${ENABLE_DEM}" -eq 1 ] || [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
   NEED_GO_TOOLCHAIN=1
 fi
 
 if [ "${NEED_GO_TOOLCHAIN}" -eq 1 ]; then
-  progress "Checking for a usable Go toolchain and attempting to install one to /usr/local/go if needed."
   # shellcheck source=/dev/null
   . "${NETDATA_SOURCE_DIR}/packaging/check-for-go-toolchain.sh"
 
+  if [ "${ENABLE_EBPF_DEV}" -eq 1 ] && { [ "$(uname -s)" != Linux ] || [ "$(linux_userland_bits)" != 64 ]; }; then
+    trap - EXIT
+    fatal "--enable-plugin-ebpf-dev requires a 64-bit Linux userland." I0017
+  fi
+
+  progress "Checking for a usable Go toolchain and attempting to install one to /usr/local/go if needed."
   if ! ensure_go_toolchain; then
-    warning "Go ${GOLANG_MIN_VERSION} needed to build Go-based plugins (go.d, scripts.d, Go StatsD, Go IPMI, DEM, IBM), but could not find or install a usable toolchain: ${GOLANG_FAILURE_REASON}. Disabling those components."
+    if [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
+      trap - EXIT
+      fatal "The explicitly enabled ebpf-dev.plugin requires Go ${GOLANG_MIN_VERSION}: ${GOLANG_FAILURE_REASON}." I0016
+    fi
+    warning "Go ${GOLANG_MIN_VERSION} needed to build Go-based plugins (go.d, scripts.d, Go StatsD, Go IPMI, WMI, DEM, IBM), but could not find or install a usable toolchain: ${GOLANG_FAILURE_REASON}. Disabling those components."
     ENABLE_GO=0
     ENABLE_IBM=0
     ENABLE_SCRIPTS=0
@@ -1157,11 +1171,15 @@ if [ "$(id -u)" -eq 0 ]; then
   fi
 
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/wmi.plugin" ]; then
-    # Pinging the monitored hosts needs raw ICMP sockets. There is deliberately
-    # no setuid-root fallback: without the capability the plugin skips ping.
-    if iscontainer || ! command -v setcap 1> /dev/null 2>&1 ||
-      ! run setcap cap_net_raw+ep "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/wmi.plugin"; then
-      warning "wmi.plugin did not get the CAP_NET_RAW capability, so it cannot ping the Windows hosts it monitors. See the 'ICMP ping disabled' error in the Windows (WMI) integration's troubleshooting to grant it."
+    # Pinging the monitored hosts needs raw ICMP sockets, which on Linux take
+    # CAP_NET_RAW. There is deliberately no setuid-root fallback: without the
+    # capability the plugin skips ping. The generic *plugin step above already
+    # made it root:netdata 0750.
+    if [ "$(uname -s)" = "Linux" ]; then
+      if iscontainer || ! command -v setcap 1> /dev/null 2>&1 ||
+        ! run setcap cap_net_raw+ep "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/wmi.plugin"; then
+        warning "wmi.plugin did not get the CAP_NET_RAW capability, so it cannot ping the Windows hosts it monitors. See the 'ICMP ping disabled' error in the Windows (WMI) integration's troubleshooting to grant it."
+      fi
     fi
   fi
 

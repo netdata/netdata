@@ -9,6 +9,11 @@ import (
 	"strings"
 )
 
+// queryCPU reads each processor's raw time per mode (rawCounter says why the
+// plugin reads raw counters).
+const queryCPU = "SELECT Name, PercentInterruptTime, PercentUserTime, PercentPrivilegedTime, PercentDPCTime, " +
+	"PercentIdleTime FROM Win32_PerfRawData_Counters_ProcessorInformation"
+
 // cpuModes are the native Windows Agent's CPU chart dimensions, in its order,
 // and cpuCounters the raw Processor Information properties behind them. Each
 // counter is the time spent in its mode, in 100 ns units.

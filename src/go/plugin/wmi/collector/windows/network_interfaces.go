@@ -115,10 +115,3 @@ func readInterface(row map[string]any) (networkInterface, bool) {
 func (nic networkInterface) carriedTraffic() bool {
 	return nic.values[bytesReceived].value != 0 || nic.values[bytesSent].value != 0
 }
-
-func accumulate(total *sample, s sample) {
-	if s.valid {
-		total.value += s.value
-		total.valid = true
-	}
-}

@@ -59,6 +59,6 @@ func (c *Collector) collect(ctx context.Context) (result collectionResult, err e
 	if result.Complete {
 		result.Metrics.Status = "success"
 	}
-	result.Snapshot.Complete = result.Complete
+	result.Snapshot.Complete = result.Complete && acquired.GraphComplete
 	return result, err
 }

@@ -5,8 +5,6 @@ package windows
 import (
 	"context"
 	"errors"
-	"math"
-	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -46,17 +44,19 @@ func TestInventoryRefresh(t *testing.T) {
 		)
 		c.newSession = func(context.Context) (querySession, error) { return session, nil }
 		require.NoError(t, c.Init(t.Context()))
-		initial := c.VirtualNode()
 		require.NoError(t, c.Check(t.Context()))
+		initial := c.VirtualNode()
 		require.Equal(
 			t,
 			[]string{
+				querySystemUUID,
 				queryCPU,
 				queryMemory,
 				queryMemoryCounters,
 				queryPagingFiles,
 				queryNUMANodes,
 				querySystem,
+				queryTerminalServices,
 				queryTimeService,
 				queryNetworkInterfaces,
 				queryNetworkAdapters,
@@ -71,7 +71,7 @@ func TestInventoryRefresh(t *testing.T) {
 				queryDiskDrives,
 			},
 			session.queries,
-			"readiness must only wait for metrics",
+			"readiness waits for the identity and metric queries, not the inventory",
 		)
 		_, err := collecttest.CollectScalarSeries(c)
 		require.NoError(t, err)
@@ -106,12 +106,14 @@ func TestInventoryRefresh(t *testing.T) {
 		assert.Equal(
 			t,
 			[]string{
+				querySystemUUID,
 				queryCPU,
 				queryMemory,
 				queryMemoryCounters,
 				queryPagingFiles,
 				queryNUMANodes,
 				querySystem,
+				queryTerminalServices,
 				queryTimeService,
 				queryNetworkInterfaces,
 				queryNetworkAdapters,
@@ -169,6 +171,7 @@ func TestInventoryTimeoutPreservesMetrics(t *testing.T) {
 		}}
 		c.newSession = func(context.Context) (querySession, error) { return session, nil }
 		require.NoError(t, c.Init(t.Context()))
+		require.NoError(t, c.Check(t.Context()))
 		start := time.Now()
 		metrics, err := collecttest.CollectScalarSeries(c)
 		require.NoError(t, err)
@@ -178,23 +181,30 @@ func TestInventoryTimeoutPreservesMetrics(t *testing.T) {
 	})
 }
 
-func TestInventoryDisabledQueries(t *testing.T) {
+func TestInventorySkippedQueries(t *testing.T) {
 	for name, vnode := range map[string]string{
-		"generated vnode skips the disk capacity query": "",
-		"named vnode skips the inventory":               "manual",
+		"a disk query without an answer skips the disk capacity query": "",
+		"named vnode skips the inventory":                              "manual",
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := configuredCollector()
 			c.Vnode = vnode
-			c.Collectors.Disk = new(false)
+			results := validQueryResults()
+			results[queryDisk] = queryResult{
+				err: errors.New("fixture failure"),
+			}
 			session := &fakeSession{
-				results: validQueryResults(),
+				results: results,
 			}
 			c.newSession = func(context.Context) (querySession, error) { return session, nil }
 			require.NoError(t, c.Init(t.Context()))
+			require.NoError(t, c.Check(t.Context()))
+			session.queries = nil
 			_, err := collecttest.CollectScalarSeries(c)
 			require.NoError(t, err)
 			if vnode != "" {
+				// A configured vnode owns the node's identity too.
+				assert.Nil(t, c.VirtualNode())
 				assert.Equal(
 					t,
 					[]string{
@@ -204,6 +214,7 @@ func TestInventoryDisabledQueries(t *testing.T) {
 						queryPagingFiles,
 						queryNUMANodes,
 						querySystem,
+						queryTerminalServices,
 						queryTimeService,
 						queryNetworkInterfaces,
 						queryNetworkAdapters,
@@ -211,6 +222,8 @@ func TestInventoryDisabledQueries(t *testing.T) {
 						queryTCPv6,
 						queryUDPv4,
 						queryUDPv6,
+						queryDisk,
+						queryPhysicalDisks,
 						querySMBServer,
 						querySMBShares,
 					},
@@ -218,14 +231,11 @@ func TestInventoryDisabledQueries(t *testing.T) {
 				)
 				return
 			}
+			assert.Equal(t, querySystemUUID, session.queries[0])
 			assert.Contains(t, session.queries, queryOSInfo)
-			assert.NotContains(t, strings.Join(session.queries, " "), "Win32_LogicalDisk")
+			assert.NotContains(t, session.queries, queryDiskExtents)
 		})
 	}
-}
-
-func TestInstalledMemoryRejectsOverflow(t *testing.T) {
-	assert.Empty(t, installedMemory([]map[string]any{{"capacity": uint64(math.MaxUint64)}, {"capacity": uint64(1)}}))
 }
 
 func TestInventoryStopsWhenSessionIsLost(t *testing.T) {
@@ -239,18 +249,22 @@ func TestInventoryStopsWhenSessionIsLost(t *testing.T) {
 	}
 	c.newSession = func(context.Context) (querySession, error) { return session, nil }
 	require.NoError(t, c.Init(t.Context()))
+	require.NoError(t, c.Check(t.Context()))
+	session.queries = nil
 
 	_, err := collecttest.CollectScalarSeries(c)
 	require.NoError(t, err)
 	assert.Equal(
 		t,
 		[]string{
+			querySystemUUID,
 			queryCPU,
 			queryMemory,
 			queryMemoryCounters,
 			queryPagingFiles,
 			queryNUMANodes,
 			querySystem,
+			queryTerminalServices,
 			queryTimeService,
 			queryNetworkInterfaces,
 			queryNetworkAdapters,
@@ -262,11 +276,63 @@ func TestInventoryStopsWhenSessionIsLost(t *testing.T) {
 			queryPhysicalDisks,
 			querySMBServer,
 			querySMBShares,
-			queryDiskDrives,
 			queryOSInfo,
 			querySystemInfo,
 		},
 		session.queries,
 	)
 	assert.Equal(t, "FILE01", c.VirtualNode().Hostname, "providers read before the failure are published")
+}
+
+// TestInventoryDiskCapacityFollowsTheDiskQuery checks that the disk capacity
+// label follows the poll's fixed-drive rows: a disk query without an answer
+// keeps the label's previous value, and an answer without drives removes it.
+func TestInventoryDiskCapacityFollowsTheDiskQuery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := configuredCollector()
+		results := validQueryResults()
+		results[queryDiskExtents] = fixtureRows(
+			map[string]any{
+				"Dependent":       `Win32_LogicalDisk.DeviceID="C:"`,
+				"StartingAddress": uint64(0),
+				"EndingAddress":   uint64(1023),
+			},
+			map[string]any{
+				"Dependent":       `Win32_LogicalDisk.DeviceID="D:"`,
+				"StartingAddress": uint64(0),
+				"EndingAddress":   uint64(1023),
+			},
+		)
+		c.newSession = func(context.Context) (querySession, error) {
+			return &fakeSession{
+				results: results,
+			}, nil
+		}
+		require.NoError(t, c.Init(t.Context()))
+		require.NoError(t, c.Check(t.Context()))
+		capacity := func() (string, bool) {
+			t.Helper()
+			_, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			value, ok := c.VirtualNode().Labels["_system_disk_space"]
+			return value, ok
+		}
+
+		value, ok := capacity()
+		assert.True(t, ok)
+		assert.Equal(t, "2048", value)
+
+		time.Sleep(inventoryInterval)
+		results[queryDisk] = queryResult{
+			err: errors.New("fixture failure"),
+		}
+		value, ok = capacity()
+		assert.True(t, ok, "an unanswered disk query keeps the label")
+		assert.Equal(t, "2048", value)
+
+		time.Sleep(inventoryInterval)
+		results[queryDisk] = fixtureRows()
+		_, ok = capacity()
+		assert.False(t, ok, "an answer without fixed drives removes the label")
+	})
 }

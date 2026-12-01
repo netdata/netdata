@@ -3,16 +3,11 @@
 package windows
 
 import (
-	"context"
-	"slices"
 	"strings"
 	"testing"
-	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 )
 
 func TestReadTimeService(t *testing.T) {
@@ -81,58 +76,38 @@ func TestCollector_TimeServiceCountersReachCharts(t *testing.T) {
 		properties[fixtureNumber(t, value)] = property
 	}
 
-	synctest.Test(t, func(t *testing.T) {
-		c := configuredCollector()
-		c.Vnode = "fixture"
-		c.newSession = func(context.Context) (querySession, error) {
-			return &fakeSession{
-				results: timedQueryResults(),
-			}, nil
-		}
-		collect := startJob(t, c, vnodes.VirtualNode{
-			Name:     "fixture",
-			Hostname: "fixture",
-			GUID:     "245dea48-ae2a-4697-a22e-050e7e358afb",
-		})
-		output := collect(c.UpdateEvery)
-		samples := parseSamples(t, output)
+	charts, samples := collectFixture(t, timedQueryResults, 1)
 
-		reached := make(map[string][]string)
-		for id, chart := range parseCharts(t, output) {
-			if !strings.Contains(chart.context, ".clock_sync_") {
-				continue
+	reached := make(map[string][]string)
+	for id, chart := range charts {
+		if !strings.Contains(chart.context, ".clock_sync_") {
+			continue
+		}
+		for _, dimension := range chart.dimensions {
+			where := chart.context + " " + dimension.name
+			value, ok := samples[id][dimension.name]
+			require.True(t, ok, "%s has no value", where)
+			property, ok := properties[value]
+			require.True(t, ok, "%s sends %v, no Windows Time Service counter's value", where, value)
+			reached[property] = append(reached[property], where)
+			if shared, ok := sharedDimensions[property]; ok {
+				assert.Equal(t, shared, nativeDimension{chart.context, dimension.name}, property)
 			}
-			for _, dimension := range chart.dimensions {
-				where := chart.context + " " + dimension.name
-				value, ok := samples[id][dimension.name]
-				require.True(t, ok, "%s has no value", where)
-				property, ok := properties[value]
-				require.True(t, ok, "%s sends %v, no Windows Time Service counter's value", where, value)
-				reached[property] = append(reached[property], where)
-				if shared, ok := sharedDimensions[property]; ok {
-					assert.Equal(t, shared, nativeDimension{chart.context, dimension.name}, property)
-				}
 
-				scale, ok := chartPerCounterUnit[[2]string{counterUnits[property], chart.units}]
-				require.True(t, ok, "%s: %s in %s", where, counterUnits[property], chart.units)
-				shown := value * float64(dimension.multiplier) / float64(dimension.divisor)
-				assert.InDelta(t, value*scale, shown, 1e-9, where)
-				assert.Equal(t, "absolute", dimension.algorithm, where)
-			}
+			scale, ok := chartPerCounterUnit[[2]string{counterUnits[property], chart.units}]
+			require.True(t, ok, "%s: %s in %s", where, counterUnits[property], chart.units)
+			shown := value * float64(dimension.multiplier) / float64(dimension.divisor)
+			assert.InDelta(t, value*scale, shown, 1e-9, where)
+			assert.Equal(t, "absolute", dimension.algorithm, where)
 		}
-		for property := range row {
-			assert.Len(t, reached[property], 1, "%s reaches %v", property, reached[property])
-		}
-	})
+	}
+	for property := range row {
+		assert.Len(t, reached[property], 1, "%s reaches %v", property, reached[property])
+	}
 }
 
 // timeServiceValues places samples, by property, where readTimeService stores
 // them.
 func timeServiceValues(values map[string]sample) [len(timeServiceCounters)]sample {
-	var samples [len(timeServiceCounters)]sample
-	for property, value := range values {
-		index := slices.IndexFunc(timeServiceCounters[:], func(c rawCounter) bool { return c.property == property })
-		samples[index] = value
-	}
-	return samples
+	return [len(timeServiceCounters)]sample(counterValues(timeServiceCounters[:], values))
 }

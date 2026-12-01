@@ -25,6 +25,7 @@ PLATFORMS = {
     'windows/amd64', 'darwin/amd64', 'darwin/arm64', 'freebsd/amd64',
 }
 GO_TARGETS = {
+    './cmd/ebpfplugin',
     './cmd/godplugin', './cmd/ipmiplugin', './tools/topology-ip-intel-downloader', './tools/synthetic',
 }
 
@@ -87,6 +88,8 @@ class GoBuildMatrixTest(unittest.TestCase):
                     'goarch': goarch,
                     'version': MODULE_VERSIONS[entry['module']],
                     'targets': entry['targets'],
+                    # Native tests run on Linux only: every other OS compiles the test packages in its build entry.
+                    'compile_tests': goos != 'linux',
                 })
                 self.assertTrue(entry['targets'])
 
@@ -99,6 +102,8 @@ class GoBuildMatrixTest(unittest.TestCase):
                     expected = {'./cmd/godplugin', './tools/synthetic'}
                     if entry['goos'] == 'linux':
                         expected.add('./cmd/ipmiplugin')
+                        if entry['goarch'] not in {'386', 'arm'}:
+                            expected.add('./cmd/ebpfplugin')
                     if entry['platform'] not in {'linux/386', 'linux/arm', 'windows/amd64'}:
                         expected.add('./tools/topology-ip-intel-downloader')
 

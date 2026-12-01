@@ -52,6 +52,7 @@ CAPS = {
     'nfacct': ([PLUGIN + 'nfacct.plugin'], []),
     'ipmi': ([PLUGIN + 'freeipmi.plugin', PLUGIN + 'ipmi.plugin',
               CONF + 'ipmi.conf', CONF + 'ipmi'], []),
+    'wmi': ([PLUGIN + 'wmi.plugin', CONF + 'wmi.conf', CONF + 'wmi'], []),
     'xen': ([PLUGIN + 'xenstat.plugin'], []),
     'cups': ([PLUGIN + 'cups.plugin'], []),
     'ebpf': ([PLUGIN + 'ebpf.plugin', PLUGIN + 'ebpf-go.plugin', PLUGIN + 'ebpf.d',

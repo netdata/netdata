@@ -218,8 +218,8 @@ The scope defines the instance that the metric belongs to. An instance is unique
 ### Per vCenter Server Appliance instance
 
 These metrics refer to the entire monitored application.
-<details>
-<summary>See health statuses</summary>
+<details><summary>See health statuses</summary>
+
 Overall System Health:
 
 | Status  | Description                                                                                                              |
