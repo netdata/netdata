@@ -2673,7 +2673,1644 @@
             "groupedMinusSingleMs": -0.70438
           }
         ],
-        "pooledLoadedP95GroupedMinusSingleMs": -0.78334
+        "pooledLoadedP95GroupedMinusSingleMs": -0.78334,
+        "memoryAttribution": {
+          "scope": "Eight continually refilled disjoint twelve-series day queries on a Parent ingesting 1,280 metrics. Archived counters come from the original four 120-second restores. Physical memory ownership and buffer checkouts come from four fresh restores. This diagnostic can assign RSS to allocator mappings, but glibc shares its backing pages among callers.",
+          "archivedData": {
+            "timedColumnOrder": [
+              "mainClean",
+              "mainTotal",
+              "extentClean",
+              "pgdUnusedMmapCapacity",
+              "pgdUsedMmapCapacity",
+              "extentPoolCapacity",
+              "glibcArenaUsed",
+              "glibcUnusedFragments",
+              "glibcDirectCapacity"
+            ],
+            "columns": {
+              "mainClean": "netdata.dbengine_main_cache_memory / clean",
+              "mainTotal": "netdata.dbengine_memory / main cache",
+              "extentClean": "netdata.dbengine_extent_cache_memory / clean",
+              "pgdUnusedMmapCapacity": "netdata.aral_pgd_memory / mmap free",
+              "pgdUsedMmapCapacity": "netdata.aral_pgd_memory / mmap used",
+              "extentPoolCapacity": "netdata.dbengine_buffers / extent buffers",
+              "glibcArenaUsed": "netdata.glibc_mallinfo2 / used arena",
+              "glibcUnusedFragments": "netdata.glibc_mallinfo2 / unused fragments",
+              "glibcDirectCapacity": "netdata.glibc_mallinfo2 / used mmap"
+            },
+            "method": "Read the archived chart dimensions through immutable metadata and checksummed tier-0 extents. Time is seconds from the first send. Fields are stored byte counts subject to the DBengine storage-number precision. The first six columns have one-second resolution. The final three are glibc's 30-second pulse. At 135 and 255 seconds all columns exist. Loaded maxima can occur at different instants. The last-tier-zero-file digests are for the private test stores.",
+            "loadedPeakAnd275sColumnOrder": [
+              "mainClean",
+              "mainTotal",
+              "extentClean",
+              "pgdUnusedMmapCapacity",
+              "pgdUsedMmapCapacity",
+              "extentPoolCapacity"
+            ],
+            "restores": [
+              {
+                "pair": 1,
+                "reader": "single",
+                "lastTierZeroDatafileSha256": "2b869c60d0dab21441d8f5c7bf4acd34335bcc3d9326e27a66b05fc390640da4",
+                "verifiedExtentCrcs": 44,
+                "pinReadingsMatchedToDriver": 276,
+                "loadedResponses": 5140,
+                "idlePeakRss": 114667520,
+                "loadedPeakRss": 179003392,
+                "loadedPulsePeaks": [
+                  23139580,
+                  35513900,
+                  11843253,
+                  6899680,
+                  31671070,
+                  1683549
+                ],
+                "at135s": [
+                  22789480,
+                  34227090,
+                  10361525,
+                  6963552,
+                  30421860,
+                  561183,
+                  33002800,
+                  986416,
+                  11821056
+                ],
+                "at255s": [
+                  23047970,
+                  35422820,
+                  10657482,
+                  5803424,
+                  31581980,
+                  1683549,
+                  45474930,
+                  1925760,
+                  14471168
+                ],
+                "at275s": [
+                  22769850,
+                  35165010,
+                  10953254,
+                  6042016,
+                  31343390,
+                  561183
+                ]
+              },
+              {
+                "pair": 1,
+                "reader": "grouped",
+                "lastTierZeroDatafileSha256": "bbcc282505d62a0b89790476abc795dafb45c93fd41792f9dd1b762db9dee761",
+                "verifiedExtentCrcs": 44,
+                "pinReadingsMatchedToDriver": 276,
+                "loadedResponses": 5061,
+                "idlePeakRss": 114032640,
+                "loadedPeakRss": 198537216,
+                "loadedPulsePeaks": [
+                  23280280,
+                  35598580,
+                  11251459,
+                  17750620,
+                  31767260,
+                  3928281
+                ],
+                "at135s": [
+                  22786210,
+                  34291410,
+                  10657191,
+                  6878816,
+                  30504030,
+                  561183,
+                  32517250,
+                  798112,
+                  12120064
+                ],
+                "at255s": [
+                  22769850,
+                  35193200,
+                  10659139,
+                  17092580,
+                  31426270,
+                  2805915,
+                  50891680,
+                  1995408,
+                  14680064
+                ],
+                "at275s": [
+                  22766580,
+                  35241050,
+                  11249291,
+                  17080290,
+                  31438560,
+                  561183
+                ],
+                "loadedRequestsWithExtentCommands": 2503,
+                "loadedExtentCommands": 235392
+              },
+              {
+                "pair": 2,
+                "reader": "grouped",
+                "lastTierZeroDatafileSha256": "1d9eba795f1c513fd33cc79451a602214165fdb95d3db4a9edc4345db0032bab",
+                "verifiedExtentCrcs": 44,
+                "pinReadingsMatchedToDriver": 276,
+                "loadedResponses": 4862,
+                "idlePeakRss": 114565120,
+                "loadedPeakRss": 197046272,
+                "loadedPulsePeaks": [
+                  23254100,
+                  35800260,
+                  11547471,
+                  14674656,
+                  32008290,
+                  3367098
+                ],
+                "at135s": [
+                  22782940,
+                  34529220,
+                  10657191,
+                  6648352,
+                  30741660,
+                  561183,
+                  32561120,
+                  799968,
+                  12120064
+                ],
+                "at255s": [
+                  22818930,
+                  35521420,
+                  10657453,
+                  13617760,
+                  31710300,
+                  2805915,
+                  50395870,
+                  1930880,
+                  15851520
+                ],
+                "at275s": [
+                  22763300,
+                  35460550,
+                  10953383,
+                  13652576,
+                  31675490,
+                  561183
+                ],
+                "loadedRequestsWithExtentCommands": 2256,
+                "loadedExtentCommands": 209982
+              },
+              {
+                "pair": 2,
+                "reader": "single",
+                "lastTierZeroDatafileSha256": "d5f6f337149b65aa7f5209a15a4d7cbed94dd54c208ea19881138e1c4688fa8d",
+                "verifiedExtentCrcs": 44,
+                "pinReadingsMatchedToDriver": 276,
+                "loadedResponses": 5870,
+                "idlePeakRss": 115056640,
+                "loadedPeakRss": 179494912,
+                "loadedPulsePeaks": [
+                  23129770,
+                  35389080,
+                  11251130,
+                  4931872,
+                  31545180,
+                  1683549
+                ],
+                "at135s": [
+                  22789480,
+                  34102860,
+                  10361525,
+                  5001824,
+                  30296670,
+                  561183,
+                  33107900,
+                  766512,
+                  11821056
+                ],
+                "at255s": [
+                  23087230,
+                  35337180,
+                  10658269,
+                  3800544,
+                  31497950,
+                  1122366,
+                  45752530,
+                  1491680,
+                  13856768
+                ],
+                "at275s": [
+                  22769850,
+                  35038820,
+                  10657486,
+                  4080992,
+                  31217500,
+                  561183
+                ]
+              }
+            ]
+          },
+          "instrumentedComparison": {
+            "observerExecutableSha256": "e4b74aa87d1987f700696fa22b509c844b580885dc522a5abc3ff6b461a81a2e",
+            "parentObserverExecutableSha256": "7eaa5461ef1c044b030666822db94e3128df3a89e3ce6a28e77f67bbdd3c3efc",
+            "observerSourceSha256": {
+              "src/database/engine/pdc.c": "d9e740fca5e7eb15ff0e84f9b4338b1f09d4fe85432091d89fe26f1c4b579980",
+              "src/daemon/pulse/pulse-db-dbengine.c": "0057af6d2d7211055b24e612650b9fd729a0907674fc8c5d8a1f91171e5e8d90",
+              "src/libnetdata/aral/aral.c": "0f431cdc95c87012ea082e516031d0be6e8e5e3fdcb6aa7405bddb1899eaf9fa"
+            },
+            "registeredProtocolSha256": "02353951d6650808ca47115dc46e2accae246513f0026d9e5b318d8ae0cba79e",
+            "workloadScriptSha256": "87c1234af48aea21d933d4ec9d6490984c838d468fb862a0c78eabdc60c021db",
+            "mapSamplerSha256": "f182cf891da62cd5465b969e7762eaf0bb19f12ad046f632b36c18e74bd652e2",
+            "archivedCounterDecoderSha256": "ce78465ba8e1ed303a49e54a6425733308b48672a85868b73e76df14c4d168ab",
+            "streamDriverSha256": "db585d844b1ea3f3b9c867e3ef7b0eccb54d03d118f166a7cbcb0850e6365fe3",
+            "interleavedStoreSha256": "f5fd69e6117cf6d823ace1d91b1b09ae57a094f5429772ae72c0ac401578adf6",
+            "queryOracleSha256": "1876f0841d59bea018aa6bb3723cad9ad98dd83dd6580751870513f79a6b5d86",
+            "method": "Same generated store, driver, corpus oracle and one warmup per client as the longer receiver run. Both arms use the same local diagnostic executable. Name the page allocator's existing anonymous mappings and enable glibc mapping names. Read /proc/smaps about once per second. Kernel RSS categories partition one snapshot and sum to the total. The peak snapshot is the maximum total sampled in that arm. Its components are taken together. Take a second comparison around 255 seconds. Record main and extent cache sizes, malloc allocator counters and the nearest one-second pool sample on the same timeline; their capacities can overlap each other and the physical mappings. Count every checkout and return from the DBengine extent-buffer pool, including simultaneous high-water marks. One pooled buffer holds 561,183 bytes. All queries have drained before a single diagnostic malloc_trim(0). For drained and post-trim windows select the actual snapshot nearest median total RSS. Keep ingestion running. This instrumentation was used for memory attribution only.",
+            "pairOrder": [
+              "single,grouped",
+              "grouped,single"
+            ],
+            "windowSecondsAfterFirstSend": {
+              "idle": [
+                90,
+                102
+              ],
+              "warmedBeforeLoad": [
+                139,
+                150
+              ],
+              "loaded": [
+                150,
+                270
+              ],
+              "drained": [
+                272,
+                280
+              ],
+              "afterTrim": [
+                283,
+                296
+              ]
+            },
+            "rssColumnOrder": [
+              "total",
+              "pgdAnon",
+              "glibcArena",
+              "glibcDirect",
+              "otherAralAnon",
+              "threadStacks",
+              "databaseFiles",
+              "otherFiles",
+              "otherMaps"
+            ],
+            "pulseColumnOrder": [
+              "poolInUse",
+              "bufferSize",
+              "poolCapacity",
+              "mainTotal",
+              "mainClean",
+              "mainPins",
+              "extentTotal",
+              "extentClean",
+              "openTotal",
+              "arenaCapacity",
+              "arenaUsed",
+              "arenaFree",
+              "directMallocCapacity",
+              "topFree",
+              "mallinfoMicros"
+            ],
+            "rssSources": {
+              "pgdAnon": "anonymous ARAL pgd mappings (DBengine page data)",
+              "otherAralAnon": "other named Netdata ARAL mappings",
+              "glibcArena": "main heap and explicitly named portions of glibc malloc arenas",
+              "glibcDirect": "named direct malloc mappings",
+              "threadStacks": "main and named thread stacks",
+              "databaseFiles": "named .ndf, .njf and .db mappings",
+              "otherFiles": "other pathname-backed mappings",
+              "otherMaps": "remaining mappings including unnamed extensions of glibc's secondary arenas"
+            },
+            "secondaryArenaMethod": "The kernel names the beginning of a glibc secondary malloc arena. On this glibc build its growth can occupy an adjacent unnamed read/write mapping in the same 64 MiB reservation. An additional diagnostic counts that mapping only when the named arena starts on the 64 MiB boundary, the extension begins at its end, and the following inaccessible range ends at the far boundary. Compare the resulting kernel mappings with libc's own allocator capacity in the nearest pulse. The extra snapshots started after the first single-reader run. The second pair includes both readers. Per-caller allocation sites are unavailable.",
+            "secondaryArenaSamplerSha256": "7325062b2d44229ae6739c3fcfc49554c6add37c136511d241cac2449bf6e759",
+            "restores": [
+              {
+                "pair": 1,
+                "reader": "single",
+                "loadedResponses": 6005,
+                "generatorValuesPerAnswer": 3468,
+                "verifiedStreamSamples": 300,
+                "concurrentClients": 8,
+                "prewindowStable": true,
+                "loadedMapSamples": 120,
+                "loadedPoolPulseSamples": 120,
+                "statusRssPeakIdle": 114556928,
+                "statusRssPeakLoaded": 180940800,
+                "pinPeakIdle": 10783224,
+                "pinPeakLoaded": 11813224,
+                "poolMaxSimultaneousIdleLoadedDrained": [
+                  0,
+                  2,
+                  0
+                ],
+                "poolAcquisitionsDuringLoad": 241992,
+                "balancedLifetimePoolAcquisitionsAndReleases": 251825,
+                "loadedMaxPoolCapacity": 1122366,
+                "loadedPeakMainClean": 23142856,
+                "loadedPeakExtentClean": 11546982,
+                "smapsDurationMedianMs": 72.018,
+                "smapsDurationMaxMs": 148.348,
+                "loadedMallinfoCostMedianUs": 107.5,
+                "loadedMallinfoCostMaxUs": 6085,
+                "idlePeak": {
+                  "mapSecond": 96.049,
+                  "rss": [
+                    114556928,
+                    9478144,
+                    7327744,
+                    2433024,
+                    9224192,
+                    29102080,
+                    212992,
+                    33787904,
+                    22990848
+                  ],
+                  "pulseSecond": 96.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    561183,
+                    11521872,
+                    327200,
+                    10783224,
+                    2072515,
+                    2072347,
+                    318112,
+                    33607680,
+                    32605712,
+                    1001968,
+                    3448832,
+                    131424,
+                    18
+                  ]
+                },
+                "at145sBeforeLoad": {
+                  "mapSecond": 145.001,
+                  "rss": [
+                    154353664,
+                    31768576,
+                    7663616,
+                    10805248,
+                    9998336,
+                    31686656,
+                    573440,
+                    37588992,
+                    24268800
+                  ],
+                  "pulseSecond": 145.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    561183,
+                    34246352,
+                    22786208,
+                    10874912,
+                    10362253,
+                    10361525,
+                    318112,
+                    35217408,
+                    34215264,
+                    1002144,
+                    11821056,
+                    133664,
+                    32
+                  ],
+                  "pgdSizeClassRssBytes": {
+                    "32": 380928,
+                    "512": 2469888,
+                    "1024": 2584576,
+                    "1536": 1478656,
+                    "2048": 2342912,
+                    "3072": 22511616
+                  }
+                },
+                "loadedPeak": {
+                  "mapSecond": 266.014,
+                  "rss": [
+                    180875264,
+                    32673792,
+                    11005952,
+                    12943360,
+                    10203136,
+                    41017344,
+                    573440,
+                    37588992,
+                    34869248
+                  ],
+                  "pulseSecond": 266.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    1122366,
+                    35475168,
+                    23103592,
+                    11798800,
+                    10659919,
+                    10659191,
+                    318112,
+                    48840704,
+                    47472880,
+                    1367824,
+                    13598720,
+                    133280,
+                    190
+                  ],
+                  "pgdSizeClassRssBytes": {
+                    "32": 385024,
+                    "512": 3284992,
+                    "1024": 2637824,
+                    "1536": 1503232,
+                    "2048": 2351104,
+                    "3072": 22511616
+                  }
+                },
+                "at255s": {
+                  "mapSecond": 255.025,
+                  "rss": [
+                    178335744,
+                    32665600,
+                    10944512,
+                    11440128,
+                    10190848,
+                    40685568,
+                    573440,
+                    37588992,
+                    34246656
+                  ],
+                  "pulseSecond": 255.003,
+                  "pulse": [
+                    0,
+                    561183,
+                    1122366,
+                    35184928,
+                    22822200,
+                    11783552,
+                    11547886,
+                    11546982,
+                    318112,
+                    48222208,
+                    46518752,
+                    1703456,
+                    13582336,
+                    132208,
+                    235
+                  ],
+                  "pgdSizeClassRssBytes": {
+                    "32": 385024,
+                    "512": 3276800,
+                    "1024": 2637824,
+                    "1536": 1503232,
+                    "2048": 2351104,
+                    "3072": 22511616
+                  }
+                },
+                "drained": {
+                  "mapSecond": 275.0,
+                  "rss": [
+                    178970624,
+                    32686080,
+                    10899456,
+                    11403264,
+                    10203136,
+                    41168896,
+                    573440,
+                    37588992,
+                    34447360
+                  ],
+                  "pulseSecond": 275.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    561183,
+                    35149056,
+                    22769848,
+                    11792168,
+                    10954820,
+                    10953972,
+                    318112,
+                    49033216,
+                    46356096,
+                    2677120,
+                    12419072,
+                    133488,
+                    336
+                  ]
+                },
+                "afterTrim": {
+                  "mapSecond": 286.0,
+                  "rss": [
+                    178741248,
+                    32698368,
+                    10842112,
+                    11403264,
+                    10203136,
+                    41168896,
+                    573440,
+                    37588992,
+                    34263040
+                  ],
+                  "pulseSecond": 286.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    561183,
+                    35159808,
+                    22769848,
+                    11802920,
+                    10954820,
+                    10953972,
+                    318112,
+                    49033216,
+                    46351616,
+                    2681600,
+                    12419072,
+                    133488,
+                    412
+                  ]
+                },
+                "trim": {
+                  "second": 281.0,
+                  "glibcReportedRelease": 1,
+                  "elapsedUs": 844
+                },
+                "mapsSha256": "1192727689728eaff30f3b9b5a13d5985b8b99ef7d2cd1699f85d524b4d94b2b"
+              },
+              {
+                "pair": 1,
+                "reader": "grouped",
+                "loadedResponses": 5576,
+                "generatorValuesPerAnswer": 3468,
+                "verifiedStreamSamples": 300,
+                "concurrentClients": 8,
+                "prewindowStable": true,
+                "loadedMapSamples": 120,
+                "loadedPoolPulseSamples": 120,
+                "statusRssPeakIdle": 114880512,
+                "statusRssPeakLoaded": 197685248,
+                "pinPeakIdle": 11179000,
+                "pinPeakLoaded": 12404392,
+                "poolMaxSimultaneousIdleLoadedDrained": [
+                  0,
+                  7,
+                  0
+                ],
+                "poolAcquisitionsDuringLoad": 237281,
+                "balancedLifetimePoolAcquisitionsAndReleases": 238350,
+                "loadedMaxPoolCapacity": 3367098,
+                "loadedPeakMainClean": 23227928,
+                "loadedPeakExtentClean": 11546751,
+                "smapsDurationMedianMs": 67.95,
+                "smapsDurationMaxMs": 163.319,
+                "loadedMallinfoCostMedianUs": 164.0,
+                "loadedMallinfoCostMaxUs": 1973,
+                "idlePeak": {
+                  "mapSecond": 97.046,
+                  "rss": [
+                    114884608,
+                    9875456,
+                    9654272,
+                    2433024,
+                    9162752,
+                    29036544,
+                    212992,
+                    33427456,
+                    21082112
+                  ],
+                  "pulseSecond": 97.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    561183,
+                    11917512,
+                    327200,
+                    11179000,
+                    2072515,
+                    2072347,
+                    317736,
+                    33746944,
+                    32493792,
+                    1253152,
+                    3448832,
+                    135072,
+                    6
+                  ]
+                },
+                "at145sBeforeLoad": {
+                  "mapSecond": 145.0,
+                  "rss": [
+                    154058752,
+                    32202752,
+                    10199040,
+                    11104256,
+                    9932800,
+                    31129600,
+                    638976,
+                    37294080,
+                    21557248
+                  ],
+                  "pulseSecond": 145.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    561183,
+                    34667248,
+                    22779664,
+                    11310032,
+                    10657975,
+                    10657191,
+                    317736,
+                    34803712,
+                    33687216,
+                    1116496,
+                    12120064,
+                    134720,
+                    20
+                  ],
+                  "pgdSizeClassRssBytes": {
+                    "32": 380928,
+                    "512": 2482176,
+                    "1024": 2019328,
+                    "1536": 1974272,
+                    "2048": 2834432,
+                    "3072": 22511616
+                  }
+                },
+                "loadedPeak": {
+                  "mapSecond": 269.01,
+                  "rss": [
+                    196395008,
+                    42475520,
+                    13692928,
+                    13320192,
+                    11886592,
+                    39116800,
+                    638976,
+                    37294080,
+                    37969920
+                  ],
+                  "pulseSecond": 269.002,
+                  "pulse": [
+                    0,
+                    561183,
+                    2244732,
+                    35686808,
+                    22890912,
+                    12264208,
+                    11251911,
+                    11251127,
+                    317736,
+                    54788096,
+                    52777472,
+                    2010624,
+                    14721024,
+                    133632,
+                    234
+                  ],
+                  "pgdSizeClassRssBytes": {
+                    "32": 385024,
+                    "512": 3293184,
+                    "1024": 2023424,
+                    "1536": 2023424,
+                    "2048": 2899968,
+                    "3072": 31850496
+                  }
+                },
+                "at255s": {
+                  "mapSecond": 255.032,
+                  "rss": [
+                    195223552,
+                    42467328,
+                    13762560,
+                    12414976,
+                    12005376,
+                    38998016,
+                    638976,
+                    37294080,
+                    37642240
+                  ],
+                  "pulseSecond": 255.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    1683549,
+                    35922448,
+                    23123224,
+                    12244664,
+                    10955810,
+                    10955018,
+                    317736,
+                    54628352,
+                    51949376,
+                    2678976,
+                    14155776,
+                    133632,
+                    255
+                  ],
+                  "pgdSizeClassRssBytes": {
+                    "32": 385024,
+                    "512": 3284992,
+                    "1024": 2023424,
+                    "1536": 2023424,
+                    "2048": 2899968,
+                    "3072": 31850496
+                  }
+                },
+                "drained": {
+                  "mapSecond": 274.0,
+                  "rss": [
+                    194502656,
+                    42483712,
+                    13754368,
+                    11403264,
+                    11857920,
+                    39124992,
+                    638976,
+                    37294080,
+                    37945344
+                  ],
+                  "pulseSecond": 274.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    561183,
+                    35560680,
+                    22760032,
+                    12248984,
+                    10953877,
+                    10953157,
+                    317736,
+                    54788096,
+                    51818144,
+                    2969952,
+                    12419072,
+                    133632,
+                    588
+                  ]
+                },
+                "afterTrim": {
+                  "mapSecond": 285.0,
+                  "rss": [
+                    193728512,
+                    42491904,
+                    13561856,
+                    11403264,
+                    11857920,
+                    39124992,
+                    638976,
+                    37294080,
+                    37355520
+                  ],
+                  "pulseSecond": 285.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    561183,
+                    35567336,
+                    22760032,
+                    12255640,
+                    10953877,
+                    10953157,
+                    317736,
+                    54788096,
+                    51612144,
+                    3175952,
+                    12419072,
+                    133632,
+                    722
+                  ]
+                },
+                "trim": {
+                  "second": 281.0,
+                  "glibcReportedRelease": 1,
+                  "elapsedUs": 487
+                },
+                "mapsSha256": "3439bfc00c09a466a3f9061511bd349e4dbdcba9bb757cc96419a72615729ca9",
+                "secondaryArenaMappingChecks": [
+                  {
+                    "second": 254.5001,
+                    "wholeProcessRss": 194822144,
+                    "namedAndContiguousArenaRss": 50257920,
+                    "brkRss": 13172736,
+                    "explicitlyNamedSecondaryArenaRss": 397312,
+                    "contiguousSecondaryArenaGrowthRss": 36687872,
+                    "matchedSecondaryArenas": 3,
+                    "virtualBytesAcrossThoseMappings": 55070720,
+                    "pulseSecond": 254.001,
+                    "libcArenaCapacity": 54628352
+                  },
+                  {
+                    "second": 275.5001,
+                    "wholeProcessRss": 194502656,
+                    "namedAndContiguousArenaRss": 50905088,
+                    "brkRss": 13357056,
+                    "explicitlyNamedSecondaryArenaRss": 397312,
+                    "contiguousSecondaryArenaGrowthRss": 37150720,
+                    "matchedSecondaryArenas": 3,
+                    "virtualBytesAcrossThoseMappings": 55533568,
+                    "pulseSecond": 275.0,
+                    "libcArenaCapacity": 54788096
+                  },
+                  {
+                    "second": 290.5001,
+                    "wholeProcessRss": 193732608,
+                    "namedAndContiguousArenaRss": 50122752,
+                    "brkRss": 13164544,
+                    "explicitlyNamedSecondaryArenaRss": 397312,
+                    "contiguousSecondaryArenaGrowthRss": 36560896,
+                    "matchedSecondaryArenas": 3,
+                    "virtualBytesAcrossThoseMappings": 55533568,
+                    "pulseSecond": 290.0,
+                    "libcArenaCapacity": 54788096
+                  }
+                ]
+              },
+              {
+                "pair": 2,
+                "reader": "grouped",
+                "loadedResponses": 5794,
+                "generatorValuesPerAnswer": 3468,
+                "verifiedStreamSamples": 300,
+                "concurrentClients": 8,
+                "prewindowStable": true,
+                "loadedMapSamples": 120,
+                "loadedPoolPulseSamples": 120,
+                "statusRssPeakIdle": 114503680,
+                "statusRssPeakLoaded": 196431872,
+                "pinPeakIdle": 10705688,
+                "pinPeakLoaded": 11892056,
+                "poolMaxSimultaneousIdleLoadedDrained": [
+                  0,
+                  6,
+                  0
+                ],
+                "poolAcquisitionsDuringLoad": 227018,
+                "balancedLifetimePoolAcquisitionsAndReleases": 227959,
+                "loadedMaxPoolCapacity": 3367098,
+                "loadedPeakMainClean": 23221384,
+                "loadedPeakExtentClean": 11251281,
+                "smapsDurationMedianMs": 70.136,
+                "smapsDurationMaxMs": 143.739,
+                "loadedMallinfoCostMedianUs": 186.0,
+                "loadedMallinfoCostMaxUs": 1860,
+                "idlePeak": {
+                  "mapSecond": 93.002,
+                  "rss": [
+                    114425856,
+                    9396224,
+                    9519104,
+                    2433024,
+                    9183232,
+                    28954624,
+                    208896,
+                    33415168,
+                    21315584
+                  ],
+                  "pulseSecond": 93.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    561183,
+                    11443064,
+                    327200,
+                    10705688,
+                    2072515,
+                    2072347,
+                    317760,
+                    33693696,
+                    32554032,
+                    1139664,
+                    3448832,
+                    131776,
+                    13
+                  ]
+                },
+                "at145sBeforeLoad": {
+                  "mapSecond": 145.001,
+                  "rss": [
+                    153624576,
+                    31748096,
+                    9785344,
+                    11104256,
+                    9940992,
+                    31092736,
+                    573440,
+                    37216256,
+                    22163456
+                  ],
+                  "pulseSecond": 145.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    561183,
+                    34225600,
+                    22789480,
+                    10859664,
+                    10657975,
+                    10657191,
+                    317760,
+                    34750464,
+                    33710960,
+                    1039504,
+                    12120064,
+                    132480,
+                    16
+                  ],
+                  "pgdSizeClassRssBytes": {
+                    "32": 380928,
+                    "512": 2478080,
+                    "1024": 2789376,
+                    "1536": 1105920,
+                    "2048": 2482176,
+                    "3072": 22511616
+                  }
+                },
+                "loadedPeak": {
+                  "mapSecond": 265.039,
+                  "rss": [
+                    195055616,
+                    41000960,
+                    14065664,
+                    13348864,
+                    11972608,
+                    39129088,
+                    573440,
+                    37281792,
+                    37683200
+                  ],
+                  "pulseSecond": 265.001,
+                  "pulse": [
+                    0,
+                    561183,
+                    2805915,
+                    35127896,
+                    22874552,
+                    11739496,
+                    10659791,
+                    10659063,
+                    317760,
+                    54714368,
+                    52730992,
+                    1983376,
+                    14381056,
+                    133792,
+                    200
+                  ],
+                  "pgdSizeClassRssBytes": {
+                    "32": 385024,
+                    "512": 3284992,
+                    "1024": 2838528,
+                    "1536": 1105920,
+                    "2048": 2486272,
+                    "3072": 30900224
+                  }
+                },
+                "at255s": {
+                  "mapSecond": 255.045,
+                  "rss": [
+                    193806336,
+                    40992768,
+                    13877248,
+                    13348864,
+                    11968512,
+                    38961152,
+                    573440,
+                    37281792,
+                    36802560
+                  ],
+                  "pulseSecond": 255.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    2805915,
+                    35294144,
+                    23047968,
+                    11748688,
+                    10659879,
+                    10659095,
+                    317760,
+                    53628928,
+                    51857568,
+                    1771360,
+                    14680064,
+                    133792,
+                    183
+                  ],
+                  "pgdSizeClassRssBytes": {
+                    "32": 385024,
+                    "512": 3276800,
+                    "1024": 2838528,
+                    "1536": 1105920,
+                    "2048": 2486272,
+                    "3072": 30900224
+                  }
+                },
+                "drained": {
+                  "mapSecond": 274.0,
+                  "rss": [
+                    193327104,
+                    41005056,
+                    14131200,
+                    11403264,
+                    11931648,
+                    39186432,
+                    573440,
+                    37281792,
+                    37814272
+                  ],
+                  "pulseSecond": 274.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    561183,
+                    35063808,
+                    22769848,
+                    11719464,
+                    10953887,
+                    10953167,
+                    317760,
+                    54738944,
+                    51827200,
+                    2911744,
+                    12419072,
+                    133792,
+                    586
+                  ]
+                },
+                "afterTrim": {
+                  "mapSecond": 289.0,
+                  "rss": [
+                    192479232,
+                    41017344,
+                    13840384,
+                    11403264,
+                    11931648,
+                    39186432,
+                    573440,
+                    37281792,
+                    37244928
+                  ],
+                  "pulseSecond": 289.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    561183,
+                    35075584,
+                    22769848,
+                    11731240,
+                    10953887,
+                    10953167,
+                    317760,
+                    54738944,
+                    51626768,
+                    3112176,
+                    12419072,
+                    133792,
+                    703
+                  ]
+                },
+                "trim": {
+                  "second": 281.0,
+                  "glibcReportedRelease": 1,
+                  "elapsedUs": 940
+                },
+                "mapsSha256": "721d486495fab753402130f7321b3a8f069509b2268e3ceab9026d54dd1ecdfd",
+                "secondaryArenaMappingChecks": [
+                  {
+                    "second": 254.5001,
+                    "wholeProcessRss": 193265664,
+                    "namedAndContiguousArenaRss": 49606656,
+                    "brkRss": 13475840,
+                    "explicitlyNamedSecondaryArenaRss": 385024,
+                    "contiguousSecondaryArenaGrowthRss": 35745792,
+                    "matchedSecondaryArenas": 3,
+                    "virtualBytesAcrossThoseMappings": 54398976,
+                    "pulseSecond": 254.0,
+                    "libcArenaCapacity": 53661696
+                  },
+                  {
+                    "second": 275.5001,
+                    "wholeProcessRss": 193327104,
+                    "namedAndContiguousArenaRss": 51146752,
+                    "brkRss": 13746176,
+                    "explicitlyNamedSecondaryArenaRss": 385024,
+                    "contiguousSecondaryArenaGrowthRss": 37015552,
+                    "matchedSecondaryArenas": 3,
+                    "virtualBytesAcrossThoseMappings": 55767040,
+                    "pulseSecond": 275.0,
+                    "libcArenaCapacity": 54738944
+                  },
+                  {
+                    "second": 290.5001,
+                    "wholeProcessRss": 192479232,
+                    "namedAndContiguousArenaRss": 50290688,
+                    "brkRss": 13455360,
+                    "explicitlyNamedSecondaryArenaRss": 385024,
+                    "contiguousSecondaryArenaGrowthRss": 36450304,
+                    "matchedSecondaryArenas": 3,
+                    "virtualBytesAcrossThoseMappings": 55767040,
+                    "pulseSecond": 290.0,
+                    "libcArenaCapacity": 54738944
+                  }
+                ]
+              },
+              {
+                "pair": 2,
+                "reader": "single",
+                "loadedResponses": 6142,
+                "generatorValuesPerAnswer": 3468,
+                "verifiedStreamSamples": 300,
+                "concurrentClients": 8,
+                "prewindowStable": true,
+                "loadedMapSamples": 120,
+                "loadedPoolPulseSamples": 120,
+                "statusRssPeakIdle": 114941952,
+                "statusRssPeakLoaded": 180113408,
+                "pinPeakIdle": 10892792,
+                "pinPeakLoaded": 11948248,
+                "poolMaxSimultaneousIdleLoadedDrained": [
+                  0,
+                  2,
+                  0
+                ],
+                "poolAcquisitionsDuringLoad": 244230,
+                "balancedLifetimePoolAcquisitionsAndReleases": 252856,
+                "loadedMaxPoolCapacity": 1122366,
+                "loadedPeakMainClean": 23129768,
+                "loadedPeakExtentClean": 11546850,
+                "smapsDurationMedianMs": 74.012,
+                "smapsDurationMaxMs": 134.214,
+                "loadedMallinfoCostMedianUs": 97.0,
+                "loadedMallinfoCostMaxUs": 4308,
+                "idlePeak": {
+                  "mapSecond": 93.02,
+                  "rss": [
+                    114872320,
+                    9588736,
+                    9400320,
+                    2433024,
+                    9211904,
+                    29077504,
+                    176128,
+                    33439744,
+                    21544960
+                  ],
+                  "pulseSecond": 93.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    561183,
+                    11632456,
+                    327200,
+                    10892792,
+                    2072515,
+                    2072347,
+                    317752,
+                    33816576,
+                    32592320,
+                    1224256,
+                    3448832,
+                    134016,
+                    11
+                  ]
+                },
+                "at145sBeforeLoad": {
+                  "mapSecond": 145.001,
+                  "rss": [
+                    154312704,
+                    31899648,
+                    9674752,
+                    10805248,
+                    9965568,
+                    31551488,
+                    573440,
+                    37371904,
+                    22470656
+                  ],
+                  "pulseSecond": 145.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    561183,
+                    34377416,
+                    22786208,
+                    11005224,
+                    10362253,
+                    10361525,
+                    317752,
+                    35053568,
+                    34172896,
+                    880672,
+                    11821056,
+                    134560,
+                    31
+                  ],
+                  "pgdSizeClassRssBytes": {
+                    "32": 380928,
+                    "512": 2478080,
+                    "1024": 2285568,
+                    "1536": 2076672,
+                    "2048": 2166784,
+                    "3072": 22511616
+                  }
+                },
+                "loadedPeak": {
+                  "mapSecond": 268.05,
+                  "rss": [
+                    180068352,
+                    32821248,
+                    12734464,
+                    12640256,
+                    10207232,
+                    40689664,
+                    573440,
+                    37371904,
+                    33030144
+                  ],
+                  "pulseSecond": 268.002,
+                  "pulse": [
+                    0,
+                    561183,
+                    1122366,
+                    35396288,
+                    22887640,
+                    11939144,
+                    10955720,
+                    10954936,
+                    317752,
+                    48496640,
+                    47312608,
+                    1184032,
+                    13897728,
+                    133360,
+                    234
+                  ],
+                  "pgdSizeClassRssBytes": {
+                    "32": 385024,
+                    "512": 3293184,
+                    "1024": 2310144,
+                    "1536": 2113536,
+                    "2048": 2207744,
+                    "3072": 22511616
+                  }
+                },
+                "at255s": {
+                  "mapSecond": 255.031,
+                  "rss": [
+                    178868224,
+                    32808960,
+                    12668928,
+                    12038144,
+                    10207232,
+                    40427520,
+                    573440,
+                    37371904,
+                    32772096
+                  ],
+                  "pulseSecond": 255.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    1122366,
+                    35601784,
+                    23103592,
+                    11927880,
+                    10955934,
+                    10955086,
+                    317752,
+                    48398336,
+                    46873408,
+                    1524928,
+                    13590528,
+                    132496,
+                    114
+                  ],
+                  "pgdSizeClassRssBytes": {
+                    "32": 385024,
+                    "512": 3280896,
+                    "1024": 2310144,
+                    "1536": 2113536,
+                    "2048": 2207744,
+                    "3072": 22511616
+                  }
+                },
+                "drained": {
+                  "mapSecond": 273.0,
+                  "rss": [
+                    178540544,
+                    32829440,
+                    12660736,
+                    11104256,
+                    10207232,
+                    40759296,
+                    573440,
+                    37371904,
+                    33034240
+                  ],
+                  "pulseSecond": 273.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    561183,
+                    35282912,
+                    22766576,
+                    11928216,
+                    10658184,
+                    10657400,
+                    317752,
+                    48492544,
+                    46145664,
+                    2346880,
+                    12120064,
+                    133360,
+                    850
+                  ]
+                },
+                "afterTrim": {
+                  "mapSecond": 291.0,
+                  "rss": [
+                    177901568,
+                    32845824,
+                    12525568,
+                    11104256,
+                    10207232,
+                    40759296,
+                    573440,
+                    37371904,
+                    32514048
+                  ],
+                  "pulseSecond": 291.0,
+                  "pulse": [
+                    0,
+                    561183,
+                    561183,
+                    35296736,
+                    22766576,
+                    11942040,
+                    10658184,
+                    10657400,
+                    317752,
+                    48492544,
+                    46095872,
+                    2396672,
+                    12120064,
+                    133360,
+                    416
+                  ]
+                },
+                "trim": {
+                  "second": 281.0,
+                  "glibcReportedRelease": 1,
+                  "elapsedUs": 418
+                },
+                "mapsSha256": "5adfc7ca06ae110fc17361140586b59eca41f65d6757a65f764c4ca102e46c50",
+                "secondaryArenaMappingChecks": [
+                  {
+                    "second": 254.5001,
+                    "wholeProcessRss": 178618368,
+                    "namedAndContiguousArenaRss": 44384256,
+                    "brkRss": 12128256,
+                    "explicitlyNamedSecondaryArenaRss": 397312,
+                    "contiguousSecondaryArenaGrowthRss": 31858688,
+                    "matchedSecondaryArenas": 3,
+                    "virtualBytesAcrossThoseMappings": 48791552,
+                    "pulseSecond": 254.0,
+                    "libcArenaCapacity": 47988736
+                  },
+                  {
+                    "second": 275.5001,
+                    "wholeProcessRss": 178503680,
+                    "namedAndContiguousArenaRss": 44859392,
+                    "brkRss": 12263424,
+                    "explicitlyNamedSecondaryArenaRss": 397312,
+                    "contiguousSecondaryArenaGrowthRss": 32198656,
+                    "matchedSecondaryArenas": 3,
+                    "virtualBytesAcrossThoseMappings": 49274880,
+                    "pulseSecond": 275.001,
+                    "libcArenaCapacity": 48492544
+                  },
+                  {
+                    "second": 290.5001,
+                    "wholeProcessRss": 177897472,
+                    "namedAndContiguousArenaRss": 44244992,
+                    "brkRss": 12128256,
+                    "explicitlyNamedSecondaryArenaRss": 397312,
+                    "contiguousSecondaryArenaGrowthRss": 31719424,
+                    "matchedSecondaryArenas": 3,
+                    "virtualBytesAcrossThoseMappings": 49274880,
+                    "pulseSecond": 290.0,
+                    "libcArenaCapacity": 48492544
+                  }
+                ]
+              }
+            ],
+            "loadedHttpAnswersValidated": 23517,
+            "numberedStreamSamplesValidated": 1200
+          },
+          "groupedMinusSingleBytesByPair": [
+            {
+              "pair": 1,
+              "originalLoadedCompletionChangePercent": -1.537,
+              "originalStatusLoadedPeakIncrease": 19533824,
+              "originalStatusLoadedMinusOwnIdleDifference": 20168704,
+              "statusLoadedPeakIncrease": 16744448,
+              "eventMaxPoolInUseBytesIncrease": 2805915,
+              "rssDifferences": {
+                "idlePeak": [
+                  327680,
+                  397312,
+                  2326528,
+                  0,
+                  -61440,
+                  -65536,
+                  0,
+                  -360448,
+                  -1908736
+                ],
+                "at145sBeforeLoad": [
+                  -294912,
+                  434176,
+                  2535424,
+                  299008,
+                  -65536,
+                  -557056,
+                  65536,
+                  -294912,
+                  -2711552
+                ],
+                "loadedPeak": [
+                  15519744,
+                  9801728,
+                  2686976,
+                  376832,
+                  1683456,
+                  -1900544,
+                  65536,
+                  -294912,
+                  3100672
+                ],
+                "at255s": [
+                  16887808,
+                  9801728,
+                  2818048,
+                  974848,
+                  1814528,
+                  -1687552,
+                  65536,
+                  -294912,
+                  3395584
+                ],
+                "drained": [
+                  15532032,
+                  9797632,
+                  2854912,
+                  0,
+                  1654784,
+                  -2043904,
+                  65536,
+                  -294912,
+                  3497984
+                ],
+                "afterTrim": [
+                  14987264,
+                  9793536,
+                  2719744,
+                  0,
+                  1654784,
+                  -2043904,
+                  65536,
+                  -294912,
+                  3092480
+                ]
+              },
+              "originalAt255s": [
+                -278120,
+                -229620,
+                1657,
+                11289156,
+                -155710,
+                1122366,
+                5416750,
+                69648,
+                208896
+              ],
+              "loadedMinusOwnIdleMapRssDifference": [
+                15192064,
+                9404416,
+                360448,
+                376832,
+                1744896,
+                -1835008,
+                65536,
+                65536,
+                5009408
+              ]
+            },
+            {
+              "pair": 2,
+              "originalLoadedCompletionChangePercent": -17.172,
+              "originalStatusLoadedPeakIncrease": 17551360,
+              "originalStatusLoadedMinusOwnIdleDifference": 18042880,
+              "statusLoadedPeakIncrease": 16318464,
+              "eventMaxPoolInUseBytesIncrease": 2244732,
+              "rssDifferences": {
+                "idlePeak": [
+                  -446464,
+                  -192512,
+                  118784,
+                  0,
+                  -28672,
+                  -122880,
+                  32768,
+                  -24576,
+                  -229376
+                ],
+                "at145sBeforeLoad": [
+                  -688128,
+                  -151552,
+                  110592,
+                  299008,
+                  -24576,
+                  -458752,
+                  0,
+                  -155648,
+                  -307200
+                ],
+                "loadedPeak": [
+                  14987264,
+                  8179712,
+                  1331200,
+                  708608,
+                  1765376,
+                  -1560576,
+                  0,
+                  -90112,
+                  4653056
+                ],
+                "at255s": [
+                  14938112,
+                  8183808,
+                  1208320,
+                  1310720,
+                  1761280,
+                  -1466368,
+                  0,
+                  -90112,
+                  4030464
+                ],
+                "drained": [
+                  14786560,
+                  8175616,
+                  1470464,
+                  299008,
+                  1724416,
+                  -1572864,
+                  0,
+                  -90112,
+                  4780032
+                ],
+                "afterTrim": [
+                  14577664,
+                  8171520,
+                  1314816,
+                  299008,
+                  1724416,
+                  -1572864,
+                  0,
+                  -90112,
+                  4730880
+                ]
+              },
+              "originalAt255s": [
+                -268300,
+                184240,
+                -816,
+                9817216,
+                212350,
+                1683549,
+                4643340,
+                439200,
+                1994752
+              ],
+              "loadedMinusOwnIdleMapRssDifference": [
+                15433728,
+                8372224,
+                1212416,
+                708608,
+                1794048,
+                -1437696,
+                -32768,
+                -65536,
+                4882432
+              ]
+            }
+          ]
+        }
       }
     }
   }
