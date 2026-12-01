@@ -4,7 +4,7 @@ if(NOT "@EBPF_DEV_BPF_ARCH@" STREQUAL "")
     # headers are picked up by both clang and cgo.
     set(probe_dir "@EBPF_DEV_PROBE_DIR@")
     file(MAKE_DIRECTORY "${probe_dir}")
-    set(probe_includes "@NETDATA_LIBBPF_INCLUDE_DIRECTORIES@")
+    set(probe_includes "@EBPF_DEV_NATIVE_INCLUDE_DIRS@")
     list(TRANSFORM probe_includes PREPEND "-I")
     set(probe_object "${probe_dir}/dcstat.bpf.o")
     set(probe_skeleton "${probe_dir}/netdata_dcstat.skel.h")

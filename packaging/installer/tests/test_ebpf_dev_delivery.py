@@ -107,21 +107,26 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
 import sys
 from pathlib import Path
 assert sys.argv[sys.argv.index('-target') + 1] == 'bpfel'
+assert '-I' not in sys.argv
 arch = next(arg for arg in sys.argv if arg.startswith('-D__TARGET_ARCH_'))
 source = Path(sys.argv[sys.argv.index('-c') + 1]).read_text()
 Path(sys.argv[sys.argv.index('-o') + 1]).write_text(arch + '\\n' + source)
 """)
             clang.chmod(0o755)
             bpftool = src / 'bpftool'
-            bpftool.write_text('#!/bin/sh\n[ "$1 $2 $4 $5" = "gen skeleton name netdata_dcstat" ] || exit 1\ncat "$3"\n')
+            bpftool.write_text('''#!/bin/sh
+[ "$1 $2 $4 $5" = "gen skeleton name netdata_dcstat" ] || exit 1
+cat "$3"
+''')
             bpftool.chmod(0o755)
             go = src / 'go'
             go.write_text("""#!/usr/bin/env python3
-import os, sys
+import os, shlex, sys
 from pathlib import Path
 assert os.environ['CGO_ENABLED'] == '1'
 assert 'netdata_ebpf_libbpf' in sys.argv and sys.argv[-1] == './cmd/ebpfplugin'
 assert Path('cmd/ebpfplugin/main.go').is_file()
+assert '-I' not in shlex.split(os.environ['CGO_CFLAGS'])
 Path(sys.argv[sys.argv.index('-o') + 1]).write_text(os.environ['CGO_CFLAGS'] + ' ' + os.environ['CGO_LDFLAGS'])
 """)
             go.chmod(0o755)
@@ -133,6 +138,7 @@ include(NetdataInstallLayout)
 if(ENABLE_PLUGIN_EBPF_DEV)
     set(GO_EXECUTABLE "${CMAKE_SOURCE_DIR}/go")
     set(ebpf-co-re_SOURCE_DIR "${CMAKE_BINARY_DIR}/core")
+    set(NETDATA_LIBBPF_INCLUDE_DIRECTORIES "${CMAKE_BINARY_DIR}/libbpf include;;${CMAKE_BINARY_DIR}/libelf;")
     file(MAKE_DIRECTORY "${ebpf-co-re_SOURCE_DIR}")
     file(WRITE "${ebpf-co-re_SOURCE_DIR}/cachestat.skel.h" "test skeleton")
     file(WRITE "${ebpf-co-re_SOURCE_DIR}/fd_buffer.skel.h" "test fd skeleton")
