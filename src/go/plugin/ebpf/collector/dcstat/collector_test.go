@@ -13,6 +13,7 @@ import (
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dcstat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/ebpftest"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidshm"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/taskidentity"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
@@ -160,7 +161,10 @@ func TestManagedDCStatCollectsHostWithBusyPIDReader(t *testing.T) {
 	busy, stopped := make(chan struct{}), make(chan struct{})
 	var publishes, closes atomic.Int32
 	output := &testPIDOutput{
-		publish: func([]pidshm.DCStatRow) error {
+		publish: func(rows []pidshm.DCStatRow) error {
+			if assert.Len(t, rows, 1) {
+				assert.EqualValues(t, 7, rows[0].PID)
+			}
 			publishes.Add(1)
 			return errors.New("publication rejected")
 		},
@@ -168,8 +172,9 @@ func TestManagedDCStatCollectsHostWithBusyPIDReader(t *testing.T) {
 	}
 	job, reader := newPIDJob(t, output, func(ctx context.Context, consume func([]native.PIDEvent)) error {
 		defer close(stopped)
+		batch := []native.PIDEvent{{TGID: 7, Time: 101, Action: native.PIDSlowMiss}}
+		consume(batch)
 		close(busy)
-		batch := []native.PIDEvent{{Action: native.PIDSlowMiss}}
 		for ctx.Err() == nil {
 			consume(batch)
 		}
@@ -274,6 +279,10 @@ func newPIDJob(t *testing.T, output pidOutput, drain func(context.Context, func(
 	job.Start()
 	ebpftest.Receive(t, job.Run.StartupDone())
 	require.NoError(t, job.Run.StartupErr())
+	c.pids.task = func(uint32, uint32) taskidentity.Stat {
+		return taskidentity.Stat{Start: 1, Present: true}
+	}
+	c.pids.now = func() (uint64, error) { return 100, nil }
 	return job, reader.Reader
 }
 
