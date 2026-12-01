@@ -20,6 +20,9 @@ import (
 	"unsafe"
 )
 
+// MaxRows is the fixed capacity accepted by the v6 consumers.
+const MaxRows = C.PID_SHM_MAX_ROWS
+
 type linuxWriter struct {
 	mu     sync.Mutex
 	native *C.struct_pid_shm
@@ -62,8 +65,8 @@ func (w *linuxWriter) Publish(rows []CachestatRow) error {
 		return fmt.Errorf("v6 PID SHM publisher is closed")
 	}
 
-	if len(rows) > C.PID_SHM_MAX_ROWS {
-		return fmt.Errorf("v6 PID SHM holds %d rows, got %d", C.PID_SHM_MAX_ROWS, len(rows))
+	if len(rows) > MaxRows {
+		return fmt.Errorf("v6 PID SHM holds %d rows, got %d", MaxRows, len(rows))
 	}
 	w.rows = slices.Grow(w.rows[:0], len(rows))[:len(rows)]
 	var previousPID uint32

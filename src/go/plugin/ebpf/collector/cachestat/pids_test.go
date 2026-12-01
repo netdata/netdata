@@ -188,6 +188,43 @@ func TestPIDRowsRetryUnpublishedActivityForLiveProcess(t *testing.T) {
 	require.Zero(t, published.Current.MarkPageAccessed)
 }
 
+func TestPIDRowsRetryAfterTheOnlyWorkerExits(t *testing.T) {
+	p := newPIDTracker()
+	p.maxGroups = 1
+	exited := false
+	p.task = func(tgid, tid uint32) taskStat {
+		if tid != tgid && exited {
+			return taskStat{gone: true}
+		}
+		return taskStat{start: uint64(tid), present: true}
+	}
+	var discarded []uint32
+	discard := func(tid uint32) error { discarded = append(discarded, tid); return nil }
+	samples := []native.PIDSnapshot{{TID: 9, TGID: 8, Comm: "worker", Created: 1}}
+	_, err := p.collectRows(t.Context(), samples, 10, discard)
+	require.NoError(t, err)
+	busy := errors.New("publication timed out")
+	fail := func([]pidshm.CachestatRow) error { return busy }
+	samples[0].Counters.MarkPageAccessed += 5
+	require.ErrorIs(t, p.collect(t.Context(), samples, 20, discard, fail), busy)
+	exited = true
+	require.ErrorIs(t, p.collect(t.Context(), samples, 30, discard, fail), busy)
+	require.Equal(t, []uint32{9}, discarded)
+	// The only slot is reserved for the pending process. A fresh key can be
+	// observed once the pending delta has been delivered.
+	newProcess := []native.PIDSnapshot{{TID: 16, TGID: 16, Created: 2}}
+	rows, err := p.collectRows(t.Context(), newProcess, 40, discard)
+	require.ErrorContains(t, err, "capacity of 1 processes reached")
+	require.Len(t, rows, 1)
+	require.EqualValues(t, 8, rows[0].PID)
+	require.EqualValues(t, 5, rows[0].Hit)
+	rows, err = p.collectRows(t.Context(), newProcess, 50, discard)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.EqualValues(t, 16, rows[0].PID)
+	require.Zero(t, rows[0].Hit)
+}
+
 func TestPIDRowsResumeAfterTemporaryProcfsError(t *testing.T) {
 	p := newPIDTracker()
 	denied := errors.New("procfs access denied")

@@ -31,13 +31,14 @@ type pidTracker struct {
 	groups, nextGroups   map[uint32]processSample
 	rows                 []pidshm.CachestatRow
 	task                 func(tgid, tid uint32) taskStat
+	maxGroups            int
 }
 
 func newPIDTracker() *pidTracker {
 	return &pidTracker{
 		threads: make(map[uint32]threadBaseline), nextThreads: make(map[uint32]threadBaseline),
 		groups: make(map[uint32]processSample), nextGroups: make(map[uint32]processSample),
-		task: readTaskStat,
+		task: readTaskStat, maxGroups: pidshm.MaxRows,
 	}
 }
 
@@ -77,29 +78,51 @@ func (p *pidTracker) collect(ctx context.Context, samples []native.PIDSnapshot, 
 	return scanErr
 }
 
+func (p *pidTracker) observeProcess(pid uint32) processSample {
+	g := processSample{leader: p.task(pid, pid)}
+	g.start = g.leader.start
+	if prev, ok := p.groups[pid]; ok && (g.leader.err != nil || prev.start == g.start) {
+		g.start = prev.start
+		g.row.Previous = prev.row.Previous
+		g.row.Comm = prev.row.Comm
+		g.delta = prev.delta
+	}
+	return g
+}
+
 func (p *pidTracker) scan(ctx context.Context, samples []native.PIDSnapshot, stamp uint64, discard func(uint32) error) ([]pidshm.CachestatRow, error) {
 	clear(p.nextThreads)
 	clear(p.nextGroups)
 	p.rows = p.rows[:0]
 	var firstErr error
+	// A live leader may have no BPF key of its own. Reserve pending rows
+	// first so an exiting worker or a full map cannot displace verified work.
+	for pid, prev := range p.groups {
+		if prev.delta == (native.Snapshot{}) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		g := p.observeProcess(pid)
+		if g.delta == (native.Snapshot{}) || g.leader.gone {
+			continue
+		}
+		if g.leader.present {
+			g.row.PID = pid
+		}
+		if firstErr == nil {
+			firstErr = g.leader.err
+		}
+		p.nextGroups[pid] = g
+	}
 	for _, s := range samples {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		g, seen := p.nextGroups[s.TGID]
 		if !seen {
-			g.leader = p.task(s.TGID, s.TGID)
-			g.start = g.leader.start
-			if prev, ok := p.groups[s.TGID]; ok {
-				if g.leader.err != nil {
-					g.start = prev.start // hold the identity until it can be checked
-				}
-				if prev.start == g.start {
-					g.row.Previous = prev.row.Previous
-					g.delta = prev.delta
-				}
-			}
-			p.nextGroups[s.TGID] = g
+			g = p.observeProcess(s.TGID)
 		}
 		task := g.leader
 		if s.TID != s.TGID {
@@ -107,6 +130,9 @@ func (p *pidTracker) scan(ctx context.Context, samples []native.PIDSnapshot, sta
 		}
 		prev, hadPrevious := p.threads[s.TID]
 		if err := cmp.Or(task.err, g.leader.err); !task.gone && err != nil {
+			if !seen && len(p.nextGroups) < p.maxGroups {
+				p.nextGroups[s.TGID] = g
+			}
 			if hadPrevious {
 				p.nextThreads[s.TID] = prev
 			}
@@ -130,6 +156,12 @@ func (p *pidTracker) scan(ctx context.Context, samples []native.PIDSnapshot, sta
 			continue
 		}
 		if !g.leader.present {
+			continue
+		}
+		if !seen && len(p.nextGroups) == p.maxGroups {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("PID snapshot capacity of %d processes reached", p.maxGroups)
+			}
 			continue
 		}
 		if hadPrevious && !replaced && prev.entry == s.Created {

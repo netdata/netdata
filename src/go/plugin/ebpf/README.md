@@ -52,7 +52,9 @@ available to the installed apps and cgroups collectors. The default is false.
 Enabling it allocates a per-CPU map with up to 32,768 thread entries and creates
 the v6 shared-memory segment on the first successful PID sample. Collection
 checks live task identities in `/proc` at each job interval and folds thread
-activity into process totals.
+activity into process totals. If a failed publication leaves pending activity,
+the next sample reserves space for those still-live processes first. The writer
+reports when the 32,768-process snapshot is full.
 
 Run the developer plugin as the only PID publisher in the test VM. The shipped
 Go eBPF plugin uses the same shared-memory and semaphore names. Disable its PID
