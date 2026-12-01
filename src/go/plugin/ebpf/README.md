@@ -10,7 +10,7 @@ From a 64-bit Linux source checkout, run the source installer with the developme
 sudo ./netdata-installer.sh --enable-plugin-ebpf-dev
 ```
 
-For the default installation, run the installed host as the service user.
+With the default installation prefix, run the installed host as the service user.
 
 ```sh
 sudo -u netdata /usr/libexec/netdata/plugins.d/ebpf-dev.plugin --version
@@ -19,5 +19,8 @@ sudo -u netdata /usr/libexec/netdata/plugins.d/ebpf-dev.plugin -d
 
 The stock configuration is installed at `/usr/lib/netdata/conf.d/ebpf-dev.conf`.
 A custom installation prefix relocates both paths. The executable runs with the
-caller's privileges. Standard installations continue to use `ebpf.plugin` and
-`ebpf-go.plugin`.
+caller's privileges.
+
+Reinstalling into the same prefix without the option leaves the previously
+installed binary and config in place. To keep the Agent from starting that host,
+set `ebpf-dev = no` in the `[plugins]` section of `netdata.conf` and restart the Agent.
