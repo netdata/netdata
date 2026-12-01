@@ -109,6 +109,18 @@ func (s samples) intervals() [moduleCount]uint32 {
 	return [moduleCount]uint32{s.cache.interval, s.dc.interval, s.fd.interval}
 }
 
+func (s samples) hasMetrics() bool {
+	if len(s.dc.rows) > 0 || len(s.fd.rows) > 0 {
+		return true
+	}
+	for i := range s.cache.rows {
+		if s.cache.rows[i].CT != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (s samples) cursor() sampleCursor {
 	return sampleCursor{s.cache.rows, s.dc.rows, s.fd.rows}
 }
@@ -422,7 +434,7 @@ func (g *generation) publish(candidate samples) error {
 	g.scan = scanObservations{}
 	// A verified peer observation is useful even if the snapshot fails to write.
 	s.recordPeerObservations(g, candidate)
-	if scan.overflow && !candidate.cursor().empty() {
+	if scan.overflow && candidate.hasMetrics() {
 		s.invalidateOlderRows(candidate)
 		return fmt.Errorf("v6 PID SHM scan overlapped more than %d peer task identities", pidshm.MaxRows)
 	}

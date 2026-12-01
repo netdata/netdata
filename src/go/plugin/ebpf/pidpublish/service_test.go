@@ -815,3 +815,46 @@ func TestCachestatIdentityWitnessDoesNotUseSnapshotCapacity(t *testing.T) {
 	require.Len(t, w.snapshot.Rows, pidshm.MaxRows)
 	require.Equal(t, pidshm.Row{DCStat: &dirs[len(dirs)-1]}, w.snapshot.Rows[len(dirs)-1])
 }
+
+func TestOverflowedScanPublishesOnlyIdentityWitnesses(t *testing.T) {
+	for _, withMetrics := range []bool{false, true} {
+		name := "witness only"
+		if withMetrics {
+			name = "witness and metric"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, writers, _ := testService()
+			cache, err := s.StartCachestat(2)
+			require.NoError(t, err)
+			dc, err := s.StartDCStat(5)
+			require.NoError(t, err)
+			page := pidshm.CachestatRow{PID: 1, Start: 5, CT: 10}
+			require.NoError(t, cache.Publish([]pidshm.CachestatRow{page}))
+
+			finishScan := cache.BeginScan()
+			defer finishScan()
+			dirs := make([]pidshm.DCStatRow, pidshm.MaxRows)
+			for i := range dirs {
+				dirs[i] = pidshm.DCStatRow{PID: uint32(i + 1), Start: 5, CT: 11}
+			}
+			require.NoError(t, dc.Publish(dirs))
+			keep := pidshm.DCStatRow{PID: pidshm.MaxRows + 1, Start: 7, CT: 12}
+			require.NoError(t, dc.Publish([]pidshm.DCStatRow{dirs[0], keep}))
+			w := (*writers)[0]
+			rows := []pidshm.CachestatRow{{PID: 1, Start: 6}}
+			if withMetrics {
+				rows = append(rows, pidshm.CachestatRow{PID: 2, Start: 4, CT: 13})
+				require.ErrorContains(t, cache.Publish(rows), "scan overlapped more")
+				require.Equal(t, []pidshm.Row{{Cachestat: &page, DCStat: &dirs[0]}, {DCStat: &keep}}, w.snapshot.Rows)
+				return
+			}
+
+			require.NoError(t, cache.Publish(rows))
+			require.Equal(t, pidshm.Snapshot{
+				CachestatInterval: 2,
+				DCStatInterval:    5,
+				Rows:              []pidshm.Row{{DCStat: &keep}},
+			}, w.snapshot)
+		})
+	}
+}
