@@ -747,3 +747,71 @@ func TestOverflowingAnOutstandingScanAllowsTheNextScanToRetry(t *testing.T) {
 	require.NoError(t, fd.Publish([]pidshm.FDRow{fresh}))
 	require.Equal(t, []pidshm.Row{{FD: &fresh}, {Cachestat: &extra}}, w.snapshot.Rows)
 }
+
+func TestCachestatIdentityWitnessRetiresOnlyOlderPeerRows(t *testing.T) {
+	s, writers, _ := testService()
+	cache, err := s.StartCachestat(2)
+	require.NoError(t, err)
+	dc, err := s.StartDCStat(5)
+	require.NoError(t, err)
+	fd, err := s.StartFD(3, false)
+	require.NoError(t, err)
+	dirs := []pidshm.DCStatRow{
+		{PID: 20, Start: 5, CT: 10}, {PID: 21, Start: 8, CT: 10},
+		{PID: 22, Start: 10, CT: 10}, {PID: 25, Start: 11, CT: 10},
+	}
+	files := []pidshm.FDRow{{PID: 20, Start: 5, CT: 11}, {PID: 21, Start: 8, CT: 11}}
+	require.NoError(t, dc.Publish(dirs))
+	require.NoError(t, fd.Publish(files))
+	require.NoError(t, cache.Publish([]pidshm.CachestatRow{
+		{PID: 20, Start: 6}, {PID: 21, Start: 8}, {PID: 22, Start: 9}, {PID: 23, Start: 11},
+	}))
+	w := (*writers)[0]
+	want := []pidshm.Row{{DCStat: &dirs[1], FD: &files[1]}, {DCStat: &dirs[2]}, {DCStat: &dirs[3]}}
+	require.Equal(t, want, w.snapshot.Rows)
+	require.NoError(t, cache.Publish(nil))
+	require.Equal(t, want, w.snapshot.Rows)
+}
+
+func TestFailedCachestatIdentityWitnessFencesLateFDPublication(t *testing.T) {
+	s, writers, _ := testService()
+	cache, err := s.StartCachestat(2)
+	require.NoError(t, err)
+	dc, err := s.StartDCStat(5)
+	require.NoError(t, err)
+	fd, err := s.StartFD(3, false)
+	require.NoError(t, err)
+	page := pidshm.CachestatRow{PID: 20, Start: 5, CT: 10}
+	dir := pidshm.DCStatRow{PID: 20, Start: 5, CT: 11}
+	require.NoError(t, cache.Publish([]pidshm.CachestatRow{page}))
+	require.NoError(t, dc.Publish([]pidshm.DCStatRow{dir}))
+
+	finishFD := fd.BeginScan()
+	defer finishFD()
+	candidate := []pidshm.FDRow{{PID: 20, Start: 5, CT: 12, Open: 1}, {PID: 21, Start: 10, CT: 12, Open: 2}}
+	w := (*writers)[0]
+	busy := errors.New("publication busy")
+	w.err = busy
+	require.ErrorIs(t, cache.Publish([]pidshm.CachestatRow{{PID: 20, Start: 6}}), busy)
+	w.err = nil
+	require.Equal(t, []pidshm.Row{{Cachestat: &page, DCStat: &dir}}, w.snapshot.Rows)
+	require.NoError(t, fd.Publish(candidate))
+	require.Equal(t, []pidshm.Row{{FD: &candidate[1]}}, w.snapshot.Rows)
+}
+
+func TestCachestatIdentityWitnessDoesNotUseSnapshotCapacity(t *testing.T) {
+	s, writers, _ := testService()
+	cache, err := s.StartCachestat(2)
+	require.NoError(t, err)
+	dc, err := s.StartDCStat(5)
+	require.NoError(t, err)
+	dirs := make([]pidshm.DCStatRow, pidshm.MaxRows)
+	for i := range dirs {
+		dirs[i] = pidshm.DCStatRow{PID: uint32(i + 1), Start: 5, CT: 10}
+	}
+	require.NoError(t, dc.Publish(dirs))
+	require.NoError(t, cache.Publish([]pidshm.CachestatRow{{PID: pidshm.MaxRows + 1, Start: 6}}))
+	w := (*writers)[0]
+	require.Len(t, w.snapshot.Rows, pidshm.MaxRows)
+	require.Equal(t, pidshm.Row{DCStat: &dirs[len(dirs)-1]}, w.snapshot.Rows[len(dirs)-1])
+}

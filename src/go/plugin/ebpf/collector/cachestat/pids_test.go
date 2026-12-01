@@ -102,10 +102,10 @@ func TestPIDRowsDropReusedTIDAndRetryFailedRemoval(t *testing.T) {
 	samples[0].Counters.MarkPageAccessed += 700
 	rows, err := p.collectRows(t.Context(), samples, 2000, remove)
 	require.ErrorContains(t, err, "delete failed")
-	require.Empty(t, rows)
+	require.Equal(t, []pidshm.CachestatRow{{PID: 30, Start: start}}, rows)
 	rows, err = p.collectRows(t.Context(), samples, 3000, remove)
 	require.NoError(t, err)
-	require.Empty(t, rows)
+	require.Equal(t, []pidshm.CachestatRow{{PID: 30, Start: start}}, rows)
 	require.Equal(t, 2, deletes)
 
 	samples[0].Created++
@@ -175,6 +175,8 @@ func TestPIDRowsRetryUnpublishedActivityForLiveProcess(t *testing.T) {
 	start++
 	samples[0].Created++
 	require.NoError(t, p.collect(t.Context(), samples, 70, discard, accept))
+	require.EqualValues(t, start, published.Start)
+	require.EqualValues(t, 70, published.CT)
 	require.Zero(t, published.Hit)
 	require.Zero(t, published.Current.MarkPageAccessed)
 }
@@ -244,4 +246,97 @@ func TestPIDRowsResumeAfterTemporaryProcfsError(t *testing.T) {
 	require.EqualValues(t, 8, rows[0].Hit)
 	require.EqualValues(t, 5, rows[0].Previous.MarkPageAccessed)
 	require.EqualValues(t, 13, rows[0].Current.MarkPageAccessed)
+}
+
+func TestPIDRowsWitnessNewLeaderWhenDisposingAStaleWorker(t *testing.T) {
+	for _, reused := range []bool{false, true} {
+		name := "same leader"
+		if reused {
+			name = "new leader"
+		}
+		t.Run(name, func(t *testing.T) {
+			p := newPIDTracker()
+			p.maxGroups = 1
+			leaderStart, workerStart := uint64(40), uint64(41)
+			p.task = func(tgid, tid uint32) taskidentity.Stat {
+				switch tid {
+				case 8:
+					return taskidentity.Stat{Present: true, Start: leaderStart}
+				case 9:
+					return taskidentity.Stat{Present: true, Start: workerStart}
+				default:
+					return taskidentity.Stat{Present: true, Start: 20}
+				}
+			}
+			old := native.PIDSnapshot{TID: 9, TGID: 8, Created: 1}
+			var removed []uint32
+			discard := func(tid uint32) error { removed = append(removed, tid); return nil }
+			_, err := p.collectRows(t.Context(), []native.PIDSnapshot{old}, 100, discard)
+			require.NoError(t, err)
+
+			if reused {
+				leaderStart = 50
+			}
+			workerStart = 51
+			unrelated := native.PIDSnapshot{TID: 12, TGID: 12, Created: 2}
+			rows, err := p.collectRows(t.Context(), []native.PIDSnapshot{old, unrelated}, 200, discard)
+			require.NoError(t, err)
+			require.Equal(t, []uint32{9}, removed)
+			if reused {
+				require.Len(t, rows, 2)
+				require.Equal(t, pidshm.CachestatRow{PID: 8, Start: leaderStart}, rows[0])
+				rows = rows[1:]
+			}
+			require.Len(t, rows, 1)
+			require.EqualValues(t, 12, rows[0].PID)
+			require.EqualValues(t, 200, rows[0].CT)
+			require.Len(t, p.groups, 1)
+		})
+	}
+}
+
+func TestPIDRowsWitnessReplacementOfAPendingProcess(t *testing.T) {
+	p := newPIDTracker()
+	start := uint64(40)
+	p.task = func(uint32, uint32) taskidentity.Stat { return taskidentity.Stat{Present: true, Start: start} }
+	samples := []native.PIDSnapshot{{TID: 9, TGID: 8, Created: 1}}
+	discard := func(uint32) error { return nil }
+	_, err := p.collectRows(t.Context(), samples, 100, discard)
+	require.NoError(t, err)
+	samples[0].Counters.MarkPageAccessed += 5
+	busy := errors.New("publication busy")
+	require.ErrorIs(t, p.collect(t.Context(), samples, 200, discard, func([]pidshm.CachestatRow) error { return busy }), busy)
+
+	// The only worker's key left the map, but the pending scan can still
+	// prove its group has since been replaced.
+	start++
+	rows, err := p.collectRows(t.Context(), nil, 300, discard)
+	require.NoError(t, err)
+	require.Equal(t, []pidshm.CachestatRow{{PID: 8, Start: start}}, rows)
+	require.Empty(t, p.groups)
+	require.Empty(t, p.threads)
+}
+
+func TestPIDRowsWitnessNewLeaderWhenTheWorkerCannotBeVerified(t *testing.T) {
+	p := newPIDTracker()
+	leaderStart := uint64(40)
+	denied := errors.New("worker stat unavailable")
+	p.task = func(tgid, tid uint32) taskidentity.Stat {
+		if tid == tgid {
+			return taskidentity.Stat{Present: true, Start: leaderStart}
+		}
+		if leaderStart > 40 {
+			return taskidentity.Stat{Err: denied}
+		}
+		return taskidentity.Stat{Present: true, Start: 41}
+	}
+	samples := []native.PIDSnapshot{{TID: 9, TGID: 8, Created: 1}}
+	discard := func(uint32) error { t.Fatal("deleted an unverified worker"); return nil }
+	_, err := p.collectRows(t.Context(), samples, 100, discard)
+	require.NoError(t, err)
+
+	leaderStart = 50
+	rows, err := p.collectRows(t.Context(), samples, 200, discard)
+	require.ErrorIs(t, err, denied)
+	require.Equal(t, []pidshm.CachestatRow{{PID: 8, Start: 50}}, rows)
 }

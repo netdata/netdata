@@ -176,6 +176,13 @@ func (s *Service) publish(data samples, observed map[uint32]uint64) error {
 		if observed != nil && observed[pid] > start {
 			continue
 		}
+		// A zero-CT cachestat row participates in identity arbitration only.
+		if row.Cachestat != nil && row.Cachestat.CT == 0 {
+			row.Cachestat = nil
+			if row == (pidshm.Row{}) {
+				continue
+			}
+		}
 		if len(s.rows) == pidshm.MaxRows {
 			return fmt.Errorf("combined v6 PID SHM snapshot exceeds %d rows", pidshm.MaxRows)
 		}
