@@ -1580,6 +1580,96 @@
           "largestDemandedPageBatch": 109
         }
       }
+    },
+    "eightConcurrentRequests": {
+      "method": "Two order-reversed pairs. Eight simultaneous identical cold one-hour queries per restore using six logical CPUs and twenty-millisecond polling of the private Agent's VmRSS. Two seconds of idle sampling followed metadata-only readiness. Shared selection permits clean pages to serve all eight clients. The loads use generated storage without live child ingestion and no host-speed admission. Descriptive RSS and completion observations only.",
+      "agentSha256": "d0c5bad32152b878bab330b6338f531df6e20b455f7c59d4180b3c6bc3670566",
+      "inputSha256": "a8539d9ded937c6295926c52184bf49cc7cc5121a2b904fb3c239bb8e5785e53",
+      "runs": [
+        {
+          "pair": 1,
+          "reader": "single",
+          "clients": 8,
+          "metricsPerQuery": 2048,
+          "valuesPerQuery": 22528,
+          "answerSha256": "47ac5fb85fd739ef828451531387402e99b90984bd8f22ac8a82aa7dd7b63173",
+          "peakRssDuringRequestsBytes": 150155264,
+          "peakRssDuringIdleBytes": 64327680,
+          "aboveIdleBytes": 85827584,
+          "initialLifetimeHighWaterBytes": 64327680,
+          "lastObservedLifetimeHighWaterInRequestsBytes": 150155264,
+          "idleSamples": 99,
+          "loadSamples": 210,
+          "maximumLoadSampleGapMs": 21.37,
+          "secondsForAllResponses": 4.264,
+          "startSpreadMs": 0.51
+        },
+        {
+          "pair": 1,
+          "reader": "grouped",
+          "clients": 8,
+          "metricsPerQuery": 2048,
+          "valuesPerQuery": 22528,
+          "answerSha256": "47ac5fb85fd739ef828451531387402e99b90984bd8f22ac8a82aa7dd7b63173",
+          "peakRssDuringRequestsBytes": 177242112,
+          "peakRssDuringIdleBytes": 64643072,
+          "aboveIdleBytes": 112599040,
+          "initialLifetimeHighWaterBytes": 64643072,
+          "lastObservedLifetimeHighWaterInRequestsBytes": 177242112,
+          "idleSamples": 98,
+          "loadSamples": 130,
+          "maximumLoadSampleGapMs": 20.73,
+          "secondsForAllResponses": 2.628,
+          "startSpreadMs": 0.3
+        },
+        {
+          "pair": 2,
+          "reader": "grouped",
+          "clients": 8,
+          "metricsPerQuery": 2048,
+          "valuesPerQuery": 22528,
+          "answerSha256": "47ac5fb85fd739ef828451531387402e99b90984bd8f22ac8a82aa7dd7b63173",
+          "peakRssDuringRequestsBytes": 175951872,
+          "peakRssDuringIdleBytes": 64282624,
+          "aboveIdleBytes": 111669248,
+          "initialLifetimeHighWaterBytes": 64282624,
+          "lastObservedLifetimeHighWaterInRequestsBytes": 175951872,
+          "idleSamples": 99,
+          "loadSamples": 131,
+          "maximumLoadSampleGapMs": 20.87,
+          "secondsForAllResponses": 2.652,
+          "startSpreadMs": 1.7
+        },
+        {
+          "pair": 2,
+          "reader": "single",
+          "clients": 8,
+          "metricsPerQuery": 2048,
+          "valuesPerQuery": 22528,
+          "answerSha256": "47ac5fb85fd739ef828451531387402e99b90984bd8f22ac8a82aa7dd7b63173",
+          "peakRssDuringRequestsBytes": 151822336,
+          "peakRssDuringIdleBytes": 64245760,
+          "aboveIdleBytes": 87576576,
+          "initialLifetimeHighWaterBytes": 64245760,
+          "lastObservedLifetimeHighWaterInRequestsBytes": 151822336,
+          "idleSamples": 99,
+          "loadSamples": 222,
+          "maximumLoadSampleGapMs": 22.21,
+          "secondsForAllResponses": 4.515,
+          "startSpreadMs": 0.59
+        }
+      ],
+      "pairs": {
+        "1": {
+          "additionalProcessPeakRssBytes": 27086848,
+          "allResponsesSpeedup": 1.623
+        },
+        "2": {
+          "additionalProcessPeakRssBytes": 24129536,
+          "allResponsesSpeedup": 1.702
+        }
+      },
+      "totalValuesChecked": 720896
     }
   },
   "consecutiveRosterGroups": {
