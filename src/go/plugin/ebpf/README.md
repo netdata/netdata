@@ -1,14 +1,22 @@
 # eBPF development plugin
 
-`ebpf-dev.plugin` collects host-wide Linux page-cache activity through the shared Go Agent.
-Its singleton `cachestat` job uses the base CO-RE probes and publishes four contexts.
+`ebpf-dev.plugin` collects Linux page-cache activity (`cachestat`) and directory-cache
+activity (`dcstat`) through the shared Go Agent. Each collector runs as a singleton
+job with its own update interval.
 
-| Context | Dimension | Unit |
+| Context | Dimensions | Unit |
 | --- | --- | --- |
 | `mem.cachestat_ratio` | `ratio` | `%` |
 | `mem.cachestat_dirties` | `dirty` | `page/s` |
 | `mem.cachestat_hits` | `hit` | `hits/s` |
 | `mem.cachestat_misses` | `miss` | `misses/s` |
+| `filesystem.dc_hit_ratio` | `ratio` | `%` |
+| `filesystem.dc_reference` | `reference`, `slow`, `miss` | `files` |
+
+The directory-cache hit ratio covers all lookups since the job attached its probes.
+The three lookup counts cover the most recent collection interval. This job uses
+the released CO-RE ring-buffer probes and requires kernel BPF ring-buffer support.
+It collects host counts only. The page-cache job uses the base CO-RE probes.
 
 ## Install and enable on a development Agent
 
@@ -31,19 +39,20 @@ bounding set. A custom unit or container must also permit it. With a custom
 installation prefix, prepend that prefix to the paths below.
 
 The stock `/usr/lib/netdata/conf.d/ebpf-dev.conf` keeps probes disabled. On the test Agent,
-enable the collector in `/etc/netdata/ebpf-dev.conf` and restart the Agent.
+enable the desired collectors in `/etc/netdata/ebpf-dev.conf` and restart the Agent.
 
 ```yaml
 default_run: no
 modules:
   cachestat: yes
+  dcstat: yes
 ```
 
-The default job collects every 10 seconds. Use Dynamic Configuration to change
-`update_every`, disable the job to detach its probes, or enable it to attach a fresh set.
+Both jobs default to 10 seconds. Use Dynamic Configuration to change a job's
+`update_every`, disable it to detach its probes, or enable it to attach a fresh set.
 The configuration test checks job settings. Kernel attachment is checked when the job starts.
 For comparisons with the shipped eBPF plugin, use separate test Agents or select one
-cachestat producer at a time so context queries have a single source.
+producer per context so queries have a single source.
 
 ### Per-process activity
 

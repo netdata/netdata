@@ -23,6 +23,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/composition"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/policy"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/cachestat"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/dcstat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
@@ -62,6 +63,7 @@ func main() {
 	registry := collectorapi.Registry{}
 	publisher := pidpublish.New()
 	cachestat.Register(registry, publisher)
+	dcstat.Register(registry)
 
 	a := agent.New(agent.Config{
 		Name:                      executable.Name,

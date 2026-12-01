@@ -1,0 +1,28 @@
+version: v1
+context_namespace: filesystem
+groups:
+  - family: directory_cache
+    metrics:
+      - directory_cache_hit_ratio
+      - directory_cache_references
+      - directory_cache_slow_lookups
+      - directory_cache_misses
+    charts:
+      - title: Percentage of directory lookups resolved by the cache
+        context: dc_hit_ratio
+        units: '%'
+        priority: 21200
+        dimensions:
+          - selector: directory_cache_hit_ratio
+            name: ratio
+      - title: Variables used to calculate hit ratio.
+        context: dc_reference
+        units: files
+        priority: 21201
+        dimensions:
+          - selector: directory_cache_references
+            name: reference
+          - selector: directory_cache_slow_lookups
+            name: slow
+          - selector: directory_cache_misses
+            name: miss

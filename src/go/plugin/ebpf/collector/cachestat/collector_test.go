@@ -7,15 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/cachestat"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/ebpftest"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -59,6 +57,11 @@ func TestManagedCachestat(t *testing.T) {
 	acquiring, acquired := make(chan struct{}), make(chan struct{})
 	c := New(pidpublish.New())
 	c.open = func(bool) (native.Reader, error) {
+		t.Fatal("preflight attached page-cache probes")
+		return nil, nil
+	}
+	job := ebpftest.NewJob[native.Snapshot](t, "cachestat", c, c.UpdateEvery)
+	c.open = func(bool) (native.Reader, error) {
 		close(acquiring)
 		select {
 		case <-acquired:
@@ -67,23 +70,17 @@ func TestManagedCachestat(t *testing.T) {
 			return nil, t.Context().Err()
 		}
 	}
-	job := newTestJob(t, c)
+	job.Start()
+	ebpftest.Receive(t, acquiring)
 	select {
-	case <-acquiring:
-		t.Fatal("preflight attached page-cache probes")
-	default:
-	}
-	job.start()
-	receive(t, acquiring)
-	select {
-	case <-job.run.StartupDone():
+	case <-job.Run.StartupDone():
 		t.Fatal("job became ready before it acquired page-cache probes")
 	default:
 	}
-	assert.Empty(t, job.output)
+	assert.Empty(t, job.Output)
 	close(acquired)
-	receive(t, job.run.StartupDone())
-	require.NoError(t, job.run.StartupErr())
+	ebpftest.Receive(t, job.Run.StartupDone())
+	require.NoError(t, job.Run.StartupErr())
 
 	// The shipped Go producer uses deltas from zero on its first sample,
 	// then publishes ratios and cumulative totals over successful snapshots.
@@ -93,25 +90,25 @@ func TestManagedCachestat(t *testing.T) {
 		AddToPageCacheLru:  80,
 		AccountPageDirtied: 10,
 	}
-	wire := job.collect(reader, readResult{snapshot: initial})
+	wire := job.Collect(reader.Reader, readResult{Snapshot: initial})
 	chartIDs := assertChartDefinitions(t, wire)
 	assertChartSamples(t, wire, chartIDs, map[string]int{"ratio": 12, "dirty": 20, "hit": 10, "miss": 70})
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 
-	wire = job.collect(reader, readResult{snapshot: initial})
+	wire = job.Collect(reader.Reader, readResult{Snapshot: initial})
 	assertChartSamples(t, wire, chartIDs, map[string]int{"ratio": 100, "dirty": 20, "hit": 10, "miss": 70})
 
-	wire = job.collect(reader, readResult{
-		snapshot: native.Snapshot{MarkPageAccessed: 10000},
-		err:      errors.New("page-cache map read failed"),
+	wire = job.Collect(reader.Reader, readResult{
+		Snapshot: native.Snapshot{MarkPageAccessed: 10000},
+		Err:      errors.New("page-cache map read failed"),
 	})
 	for _, id := range chartIDs {
 		assert.NotContains(t, wire, fmt.Sprintf("BEGIN '%s'", id))
 	}
 	assert.Contains(t, wire, "SET 'failed' = 1")
-	assert.Zero(t, reader.closes.Load())
+	assert.Zero(t, reader.CloseCount())
 
-	wire = job.collect(reader, readResult{snapshot: native.Snapshot{
+	wire = job.Collect(reader.Reader, readResult{Snapshot: native.Snapshot{
 		MarkPageAccessed:   130,
 		MarkBufferDirty:    30,
 		AddToPageCacheLru:  95,
@@ -119,7 +116,7 @@ func TestManagedCachestat(t *testing.T) {
 	}})
 	assertChartSamples(t, wire, chartIDs, map[string]int{"ratio": 75, "dirty": 30, "hit": 25, "miss": 75})
 
-	wire = job.collect(reader, readResult{snapshot: native.Snapshot{
+	wire = job.Collect(reader.Reader, readResult{Snapshot: native.Snapshot{
 		MarkPageAccessed:   140,
 		MarkBufferDirty:    5,
 		AddToPageCacheLru:  205,
@@ -127,7 +124,7 @@ func TestManagedCachestat(t *testing.T) {
 	}})
 	assertChartSamples(t, wire, chartIDs, map[string]int{"ratio": 0, "dirty": 30, "hit": 25, "miss": 85})
 
-	wire = job.collect(reader, readResult{snapshot: native.Snapshot{
+	wire = job.Collect(reader.Reader, readResult{Snapshot: native.Snapshot{
 		MarkPageAccessed:   160,
 		MarkBufferDirty:    8,
 		AddToPageCacheLru:  207,
@@ -135,7 +132,7 @@ func TestManagedCachestat(t *testing.T) {
 	}})
 	assertChartSamples(t, wire, chartIDs, map[string]int{"ratio": 100, "dirty": 33, "hit": 42, "miss": 85})
 
-	wire = job.collect(reader, readResult{snapshot: native.Snapshot{
+	wire = job.Collect(reader.Reader, readResult{Snapshot: native.Snapshot{
 		MarkPageAccessed:   5,
 		MarkBufferDirty:    13,
 		AddToPageCacheLru:  210,
@@ -143,29 +140,29 @@ func TestManagedCachestat(t *testing.T) {
 	}})
 	assertChartSamples(t, wire, chartIDs, map[string]int{"ratio": 100, "dirty": 38, "hit": 42, "miss": 85})
 
-	job.beginCollection(reader)
-	job.run.Stop(nil)
+	job.BeginCollection(reader.Reader)
+	job.Run.Stop(nil)
 	// Run can exit on cancellation while the outstanding native read still
 	// owns its map. The managed job joins that collection before Cleanup.
-	assert.Zero(t, reader.closes.Load())
-	reader.results <- readResult{snapshot: native.Snapshot{MarkPageAccessed: 500}}
-	receive(t, job.done)
-	assert.Nil(t, job.run.Failure())
-	canceledOutput := receive(t, job.output)
+	assert.Zero(t, reader.CloseCount())
+	reader.Respond(readResult{Snapshot: native.Snapshot{MarkPageAccessed: 500}})
+	ebpftest.Receive(t, job.Done)
+	assert.Nil(t, job.Run.Failure())
+	canceledOutput := ebpftest.Receive(t, job.Output)
 	for _, id := range chartIDs {
 		assert.NotContains(t, canceledOutput, fmt.Sprintf("BEGIN '%s'", id))
 	}
-	job.cleanup()
-	assert.EqualValues(t, 1, reader.closes.Load())
+	job.Cleanup()
+	assert.EqualValues(t, 1, reader.CloseCount())
 
 	replacement := New(pidpublish.New())
 	nextReader := newControlledReader(t.Context())
 	replacement.open = func(bool) (native.Reader, error) { return nextReader, nil }
-	next := newTestJob(t, replacement)
-	next.start()
-	receive(t, next.run.StartupDone())
-	require.NoError(t, next.run.StartupErr())
-	wire = next.collect(nextReader, readResult{snapshot: initial})
+	next := ebpftest.NewJob[native.Snapshot](t, "cachestat", replacement, replacement.UpdateEvery)
+	next.Start()
+	ebpftest.Receive(t, next.Run.StartupDone())
+	require.NoError(t, next.Run.StartupErr())
+	wire = next.Collect(nextReader.Reader, readResult{Snapshot: initial})
 	assertChartSamples(t, wire, assertChartDefinitions(t, wire), map[string]int{"ratio": 12, "dirty": 20, "hit": 10, "miss": 70})
 }
 
@@ -179,12 +176,12 @@ func TestManagedCachestatPIDReadFailureKeepsHostMetrics(t *testing.T) {
 		}
 		return reader, nil
 	}
-	job := newTestJob(t, c)
-	job.start()
-	receive(t, job.run.StartupDone())
-	require.NoError(t, job.run.StartupErr())
+	job := ebpftest.NewJob[native.Snapshot](t, "cachestat", c, c.UpdateEvery)
+	job.Start()
+	ebpftest.Receive(t, job.Run.StartupDone())
+	require.NoError(t, job.Run.StartupErr())
 
-	wire := job.collect(reader.controlledReader, readResult{snapshot: native.Snapshot{MarkPageAccessed: 20}})
+	wire := job.Collect(reader.Reader, readResult{Snapshot: native.Snapshot{MarkPageAccessed: 20}})
 	assertChartSamples(t, wire, assertChartDefinitions(t, wire), map[string]int{"ratio": 100, "dirty": 0, "hit": 20, "miss": 0})
 	assert.EqualValues(t, 1, reader.pidReads.Load())
 }
@@ -203,15 +200,15 @@ func TestManagedCachestatStartupFailure(t *testing.T) {
 	c := New(pidpublish.New())
 	attachErr := errors.New("attach failed after opening BPF object")
 	c.open = func(bool) (native.Reader, error) { return nil, attachErr }
-	job := newTestJob(t, c)
-	job.start()
-	receive(t, job.done)
+	job := ebpftest.NewJob[native.Snapshot](t, "cachestat", c, c.UpdateEvery)
+	job.Start()
+	ebpftest.Receive(t, job.Done)
 
-	require.ErrorIs(t, job.run.StartupErr(), attachErr)
-	require.ErrorContains(t, job.run.StartupErr(), "attach page cache probes")
-	require.NotNil(t, job.run.Failure())
-	assert.False(t, job.run.Failure().AfterReady())
-	assert.Empty(t, job.output)
+	require.ErrorIs(t, job.Run.StartupErr(), attachErr)
+	require.ErrorContains(t, job.Run.StartupErr(), "attach page cache probes")
+	require.NotNil(t, job.Run.Failure())
+	assert.False(t, job.Run.Failure().AfterReady())
+	assert.Empty(t, job.Output)
 }
 
 func TestManagedCachestatCanceledDuringAttach(t *testing.T) {
@@ -227,18 +224,18 @@ func TestManagedCachestatCanceledDuringAttach(t *testing.T) {
 			return nil, t.Context().Err()
 		}
 	}
-	job := newTestJob(t, c)
-	job.start()
-	receive(t, acquiring)
-	job.run.Stop(nil)
+	job := ebpftest.NewJob[native.Snapshot](t, "cachestat", c, c.UpdateEvery)
+	job.Start()
+	ebpftest.Receive(t, acquiring)
+	job.Run.Stop(nil)
 	close(acquired)
-	receive(t, job.done)
+	ebpftest.Receive(t, job.Done)
 
-	require.ErrorIs(t, job.run.StartupErr(), context.Canceled)
-	assert.Nil(t, job.run.Failure())
-	job.cleanup()
-	assert.EqualValues(t, 1, reader.closes.Load())
-	assert.Empty(t, job.output)
+	require.ErrorIs(t, job.Run.StartupErr(), context.Canceled)
+	assert.Nil(t, job.Run.Failure())
+	job.Cleanup()
+	assert.EqualValues(t, 1, reader.CloseCount())
+	assert.Empty(t, job.Output)
 }
 
 // These wire expectations come from the shipped Go cachestat charts. Find IDs
@@ -276,145 +273,17 @@ func assertChartSamples(t *testing.T, wire string, ids map[string]string, want m
 	}
 }
 
-type readResult struct {
-	snapshot native.Snapshot
-	err      error
-}
+type readResult = ebpftest.ReadResult[native.Snapshot]
 
 type controlledReader struct {
-	ctx     context.Context
-	reading chan struct{}
-	results chan readResult
-	closes  atomic.Int32
+	*ebpftest.Reader[native.Snapshot]
 }
 
 func newControlledReader(ctx context.Context) *controlledReader {
-	return &controlledReader{
-		ctx:     ctx,
-		reading: make(chan struct{}),
-		results: make(chan readResult, 1),
-	}
-}
-
-func (r *controlledReader) Read() (native.Snapshot, error) {
-	select {
-	case r.reading <- struct{}{}:
-	case <-r.ctx.Done():
-		return native.Snapshot{}, r.ctx.Err()
-	}
-	select {
-	case result := <-r.results:
-		return result.snapshot, result.err
-	case <-r.ctx.Done():
-		return native.Snapshot{}, r.ctx.Err()
-	}
+	return &controlledReader{Reader: ebpftest.NewReader[native.Snapshot](ctx)}
 }
 
 func (r *controlledReader) ReadPIDs() ([]native.PIDSnapshot, error) {
 	panic("PID read on host-only job")
 }
 func (r *controlledReader) DeleteTID(uint32) error { panic("PID delete on host-only job") }
-func (r *controlledReader) Close()                 { r.closes.Add(1) }
-
-type jobOutput chan string
-
-func (out jobOutput) Write(p []byte) (int, error) {
-	out <- string(p)
-	return len(p), nil
-}
-
-type testJob struct {
-	t       *testing.T
-	job     *jobruntime.JobV2
-	run     *jobruntime.ManagedRun
-	done    chan struct{}
-	output  jobOutput
-	tick    int
-	started bool
-	cleaned bool
-}
-
-func newTestJob(t *testing.T, c *Collector) *testJob {
-	t.Helper()
-	out := make(jobOutput, 8)
-	job := jobruntime.NewJobV2(jobruntime.JobV2Config{
-		PluginName:  "ebpf-dev",
-		Name:        "cachestat",
-		ModuleName:  "cachestat",
-		FullName:    "cachestat",
-		Module:      c,
-		Out:         out,
-		UpdateEvery: c.UpdateEvery,
-	})
-	require.NoError(t, job.AutoDetectionManaged(t.Context()))
-	j := &testJob{
-		t:      t,
-		job:    job,
-		run:    jobruntime.NewManagedRun(t.Context(), nil),
-		done:   make(chan struct{}),
-		output: out,
-		tick:   c.UpdateEvery,
-	}
-	t.Cleanup(j.cleanup)
-	return j
-}
-
-func (j *testJob) start() {
-	j.started = true
-	go func() {
-		defer close(j.done)
-		j.job.StartManaged(j.run)
-	}()
-}
-
-func (j *testJob) cleanup() {
-	j.t.Helper()
-	if j.cleaned {
-		return
-	}
-	j.cleaned = true
-	if j.started {
-		j.run.Stop(nil)
-		receive(j.t, j.done)
-	}
-	j.job.Cleanup()
-}
-
-func (j *testJob) beginCollection(reader *controlledReader) {
-	j.t.Helper()
-	require.Eventually(j.t, func() bool {
-		select {
-		case <-reader.reading:
-			return true
-		default:
-			j.job.Tick(j.tick)
-			return false
-		}
-	}, 5*time.Second, time.Millisecond)
-}
-
-func (j *testJob) collect(reader *controlledReader, result readResult) string {
-	j.t.Helper()
-	j.beginCollection(reader)
-	reader.results <- result
-	var wire strings.Builder
-	for {
-		chunk := receive(j.t, j.output)
-		wire.WriteString(chunk)
-		if strings.Contains(chunk, "_data_collection_status'\nSET") {
-			return wire.String()
-		}
-	}
-}
-
-func receive[T any](t *testing.T, ch <-chan T) T {
-	t.Helper()
-	select {
-	case v := <-ch:
-		return v
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for managed job")
-		var zero T
-		return zero
-	}
-}
