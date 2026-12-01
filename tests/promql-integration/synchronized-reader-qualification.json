@@ -1671,6 +1671,56 @@
       },
       "totalValuesChecked": 720896
     },
+    "sixtyFourWindowControl": {
+      "agentSha256": "d0c5bad32152b878bab330b6338f531df6e20b455f7c59d4180b3c6bc3670566",
+      "inputSha256": "a8539d9ded937c6295926c52184bf49cc7cc5121a2b904fb3c239bb8e5785e53",
+      "oracleIntegerSumsSha256": "d3aab71d246ca68d9d4375cb09bd9c7d02c1f58cb522743cc642327f5511c22e",
+      "method": "Two separate private restores of the same sealed one-hour store. Each request evaluates a 960-second average for 2,048 gauges at 65 timestamps fifteen seconds apart, from second 1,200 through 2,160. Both readers used the existing trial executable. This is a functional control for a future fallback. The oracle takes differences of integer prefix sums over the generator's individual values. Each returned timestamp and value was checked against the generated samples. The request-wide memory peaks include output and common allocations. Per-class peaks can occur at different instants.",
+      "cells": [
+        {
+          "windowSeconds": 960,
+          "stepSeconds": 15,
+          "reader": "single",
+          "maxOpenWindowsPerMetric": 64,
+          "answerSha256": "56af287c5c3a61f8df4a79e731add03d56c0ab5bc8951474c29ebdbc5f62a5c4",
+          "ownedPeakBytes": 5261605,
+          "combinedPeakBytes": 5261605,
+          "requestPinnedPeakBytes": 208288,
+          "individualMemoryClassPeaksBytes": {
+            "workspace": 1561412,
+            "result": 304454,
+            "providerHeld": 3016911,
+            "accounting": 445872
+          },
+          "tempBackingExtentPeakBytes": 0,
+          "resultValues": 133120,
+          "tierZeroPageEncounters": 6144
+        },
+        {
+          "windowSeconds": 960,
+          "stepSeconds": 15,
+          "reader": "grouped",
+          "maxOpenWindowsPerMetric": 64,
+          "answerSha256": "56af287c5c3a61f8df4a79e731add03d56c0ab5bc8951474c29ebdbc5f62a5c4",
+          "ownedPeakBytes": 17998909,
+          "combinedPeakBytes": 18039853,
+          "requestPinnedPeakBytes": 451072,
+          "individualMemoryClassPeaksBytes": {
+            "workspace": 13500260,
+            "result": 304454,
+            "providerHeld": 3426471,
+            "accounting": 903288
+          },
+          "tempBackingExtentPeakBytes": 0,
+          "resultValues": 133120,
+          "tierZeroPageEncounters": 6144,
+          "extentExpansions": 57
+        }
+      ],
+      "windowSlotsBytesAtFullCapacity": 9437184,
+      "combinedPeakIncreaseBytes": 12778248,
+      "ownedPeakIncreaseBytes": 12737304
+    },
     "overlappingAverageWindows": {
       "agentSha256": "d0c5bad32152b878bab330b6338f531df6e20b455f7c59d4180b3c6bc3670566",
       "inputSha256": "a8539d9ded937c6295926c52184bf49cc7cc5121a2b904fb3c239bb8e5785e53",
