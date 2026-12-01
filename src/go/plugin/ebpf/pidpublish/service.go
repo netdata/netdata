@@ -137,6 +137,37 @@ func (s *Service) publish(cache sample[pidshm.CachestatRow], dc sample[pidshm.DC
 	return nil
 }
 
+// invalidateOlderRows records verified PID reuse even when the new sample
+// could not be committed. Other publications must stop carrying the old task.
+func (s *Service) invalidateOlderRows(cache []pidshm.CachestatRow, dc []pidshm.DCStatRow) {
+	s.cachestatData.rows = discardSuperseded(s.cachestatData.rows, cache, dc, func(row pidshm.CachestatRow) (uint32, uint64) {
+		return row.PID, row.Start
+	})
+	s.dcstatData.rows = discardSuperseded(s.dcstatData.rows, cache, dc, func(row pidshm.DCStatRow) (uint32, uint64) {
+		return row.PID, row.Start
+	})
+}
+
+func discardSuperseded[T any](rows []T, cache []pidshm.CachestatRow, dc []pidshm.DCStatRow, identity func(T) (uint32, uint64)) []T {
+	kept := rows[:0]
+	for _, row := range rows {
+		pid, start := identity(row)
+		for len(cache) > 0 && cache[0].PID < pid {
+			cache = cache[1:]
+		}
+		for len(dc) > 0 && dc[0].PID < pid {
+			dc = dc[1:]
+		}
+		newerCache := len(cache) > 0 && cache[0].PID == pid && cache[0].Start > start
+		newerDC := len(dc) > 0 && dc[0].PID == pid && dc[0].Start > start
+		if !newerCache && !newerDC {
+			kept = append(kept, row)
+		}
+	}
+	clear(rows[len(kept):])
+	return kept
+}
+
 func (s *Service) withdraw(cache sample[pidshm.CachestatRow], dc sample[pidshm.DCStatRow]) {
 	if cache.interval == s.cachestatData.interval && dc.interval == s.dcstatData.interval {
 		if cache.interval == 0 && dc.interval == 0 {
@@ -189,7 +220,11 @@ func (c *Cachestat) Publish(rows []pidshm.CachestatRow) error {
 		return context.Canceled
 	}
 	now := s.now()
-	return s.publish(sample[pidshm.CachestatRow]{rows, c.updateEvery, now}, s.dcstatData.fresh(now))
+	err := s.publish(sample[pidshm.CachestatRow]{rows, c.updateEvery, now}, s.dcstatData.fresh(now))
+	if err != nil {
+		s.invalidateOlderRows(rows, nil)
+	}
+	return err
 }
 
 // Invalidate withdraws the snapshot after an incomplete PID read. The job
@@ -243,7 +278,11 @@ func (d *DCStat) Publish(rows []pidshm.DCStatRow) error {
 		return context.Canceled
 	}
 	now := s.now()
-	return s.publish(s.cachestatData.fresh(now), sample[pidshm.DCStatRow]{rows, d.updateEvery, now})
+	err := s.publish(s.cachestatData.fresh(now), sample[pidshm.DCStatRow]{rows, d.updateEvery, now})
+	if err != nil {
+		s.invalidateOlderRows(nil, rows)
+	}
+	return err
 }
 
 // Invalidate withdraws an incomplete snapshot without stopping the contributor.

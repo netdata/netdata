@@ -217,7 +217,7 @@ func TestFailedPublicationPreservesCommittedPeerAndAllowsRetry(t *testing.T) {
 	w := (*writers)[0]
 	busy := errors.New("publication busy")
 	w.err = busy
-	pending := pidshm.DCStatRow{PID: 1, Start: 6, CT: 12, Current: pidshm.DCStatCounters{Reference: 7}}
+	pending := pidshm.DCStatRow{PID: 1, Start: 5, CT: 12, Current: pidshm.DCStatCounters{Reference: 7}}
 	require.ErrorIs(t, dc.Publish([]pidshm.DCStatRow{pending}), busy)
 	require.Equal(t, []pidshm.Row{{Cachestat: &page, DCStat: &dir}}, w.snapshot.Rows)
 
@@ -226,7 +226,55 @@ func TestFailedPublicationPreservesCommittedPeerAndAllowsRetry(t *testing.T) {
 	require.NoError(t, cache.Publish([]pidshm.CachestatRow{page}))
 	require.Equal(t, []pidshm.Row{{Cachestat: &page, DCStat: &dir}}, w.snapshot.Rows)
 	require.NoError(t, dc.Publish([]pidshm.DCStatRow{pending}))
-	require.Equal(t, []pidshm.Row{{DCStat: &pending}}, w.snapshot.Rows)
+	require.Equal(t, []pidshm.Row{{Cachestat: &page, DCStat: &pending}}, w.snapshot.Rows)
+}
+
+func TestFailedPublicationCannotRepublishOldPID(t *testing.T) {
+	for _, module := range []string{"cachestat", "dcstat"} {
+		t.Run(module, func(t *testing.T) {
+			s, writers, _ := testService()
+			cache, err := s.StartCachestat(2)
+			require.NoError(t, err)
+			dc, err := s.StartDCStat(7)
+			require.NoError(t, err)
+			page := pidshm.CachestatRow{PID: 1, Start: 5, CT: 10}
+			dir := pidshm.DCStatRow{PID: 1, Start: 5, CT: 11}
+			keep := pidshm.DCStatRow{PID: 2, Start: 7, CT: 11}
+			require.NoError(t, cache.Publish([]pidshm.CachestatRow{page}))
+			require.NoError(t, dc.Publish([]pidshm.DCStatRow{dir, keep}))
+			w := (*writers)[0]
+			busy := errors.New("publication busy")
+			w.err = busy
+			var publishNew func() error
+			var publishPeer func() error
+			if module == "cachestat" {
+				publishNew = func() error {
+					return cache.Publish([]pidshm.CachestatRow{{PID: 1, Start: 6, CT: 12}})
+				}
+				publishPeer = func() error { return dc.Publish([]pidshm.DCStatRow{keep}) }
+			} else {
+				publishNew = func() error {
+					return dc.Publish([]pidshm.DCStatRow{{PID: 1, Start: 6, CT: 12}, keep})
+				}
+				publishPeer = func() error { return cache.Publish(nil) }
+			}
+			require.ErrorIs(t, publishNew(), busy)
+			require.Equal(t, []pidshm.Row{{Cachestat: &page, DCStat: &dir}, {DCStat: &keep}}, w.snapshot.Rows)
+
+			w.err = nil
+			require.NoError(t, publishPeer())
+			require.Equal(t, []pidshm.Row{{DCStat: &keep}}, w.snapshot.Rows)
+			require.NoError(t, publishNew())
+			require.Len(t, w.snapshot.Rows, 2)
+			if module == "cachestat" {
+				require.Equal(t, uint64(6), w.snapshot.Rows[0].Cachestat.Start)
+				require.Nil(t, w.snapshot.Rows[0].DCStat)
+			} else {
+				require.Equal(t, uint64(6), w.snapshot.Rows[0].DCStat.Start)
+				require.Nil(t, w.snapshot.Rows[0].Cachestat)
+			}
+		})
+	}
 }
 
 func TestCombinedCapacityRejectsOnlyTheCandidate(t *testing.T) {
@@ -255,6 +303,34 @@ func TestCombinedCapacityRejectsOnlyTheCandidate(t *testing.T) {
 	require.NoError(t, dc.Publish([]pidshm.DCStatRow{disjoint}))
 	require.Len(t, w.snapshot.Rows, pidshm.MaxRows)
 	require.Equal(t, disjoint, *w.snapshot.Rows[pidshm.MaxRows-1].DCStat)
+}
+
+func TestCapacityFailureCannotRepublishOldPID(t *testing.T) {
+	s, writers, _ := testService()
+	cache, err := s.StartCachestat(2)
+	require.NoError(t, err)
+	dc, err := s.StartDCStat(7)
+	require.NoError(t, err)
+	const reused = pidshm.MaxRows + 2
+	rows := make([]pidshm.CachestatRow, pidshm.MaxRows)
+	for i := range rows {
+		rows[i] = pidshm.CachestatRow{PID: uint32(i + 1), Start: 5, CT: 10}
+	}
+	rows[len(rows)-1].PID = reused
+	old := pidshm.DCStatRow{PID: reused, Start: 5, CT: 11}
+	require.NoError(t, cache.Publish(rows))
+	require.NoError(t, dc.Publish([]pidshm.DCStatRow{old}))
+	w := (*writers)[0]
+
+	// The union exceeds capacity before the merge reaches the reused PID.
+	require.ErrorContains(t, dc.Publish([]pidshm.DCStatRow{
+		{PID: pidshm.MaxRows, Start: 8, CT: 12},
+		{PID: reused, Start: 6, CT: 12},
+	}), "snapshot exceeds 32768 rows")
+	require.Equal(t, old, *w.snapshot.Rows[len(rows)-1].DCStat)
+	require.NoError(t, cache.Publish(nil))
+	require.Empty(t, w.snapshot.Rows)
+	require.Equal(t, uint32(7), w.snapshot.DCStatInterval)
 }
 
 func TestWithdrawalFailureRestoresPeerOnNewGeneration(t *testing.T) {

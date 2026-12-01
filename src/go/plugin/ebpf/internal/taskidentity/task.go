@@ -12,9 +12,15 @@ type Stat struct {
 	Start   uint64 // Boot-relative procfs ticks. Compare only with another procfs observation.
 	Comm    string
 	Present bool
-	Gone    bool
+	Gone    bool // The individual thread is dead or has exited.
 	Err     error
+
+	otherThreads bool
 }
+
+// ProcessGone reports whether a group leader's stat represents an exited process.
+// A zombie leader can remain in procfs while the other threads are still running.
+func (s Stat) ProcessGone() bool { return s.Gone && !s.otherThreads }
 
 func parseTaskStat(data []byte) Stat {
 	// comm is parenthesized and can contain whitespace and closing parentheses.
@@ -23,9 +29,9 @@ func parseTaskStat(data []byte) Stat {
 	if begin < 0 || end <= begin {
 		return Stat{Err: errors.New("invalid procfs task stat")}
 	}
-	// State and starttime are fields 3 and 22. Stop there without allocating a
-	// slice for every field of every task on each scan.
+	// State, num_threads and starttime are fields 3, 20 and 22.
 	var state byte
+	var otherThreads bool
 	field := 3
 	for value := range bytes.FieldsSeq(data[end+1:]) {
 		switch field {
@@ -34,12 +40,26 @@ func parseTaskStat(data []byte) Stat {
 				return Stat{Err: errors.New("invalid procfs task state")}
 			}
 			state = value[0]
+		case 20:
+			if state == 'Z' {
+				count, err := strconv.ParseUint(string(value), 10, 64)
+				if err != nil {
+					return Stat{Err: err}
+				}
+				otherThreads = count > 1
+			}
 		case 22:
 			start, err := strconv.ParseUint(string(value), 10, 64)
 			if err != nil {
 				return Stat{Err: err}
 			}
-			return Stat{Start: start, Comm: string(data[begin+1 : end]), Present: true, Gone: state == 'Z' || state == 'X' || state == 'x'}
+			return Stat{
+				Start:        start,
+				Comm:         string(data[begin+1 : end]),
+				Present:      true,
+				Gone:         state == 'Z' || state == 'X' || state == 'x',
+				otherThreads: otherThreads,
+			}
 		}
 		field++
 	}

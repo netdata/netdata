@@ -35,6 +35,16 @@ static inline int64_t apps_ebpf_diff_counters(uint64_t current, uint64_t previou
     return (int64_t)(current - previous);
 }
 
+// A zero timestamp means this row has no sample for the module. Keep the
+// last consumed timestamp across missing rows and shared-memory reconnects.
+static inline bool apps_ebpf_take_cache_sample(uint64_t ct, uint64_t *last_ct)
+{
+    if (!ct || ct == *last_ct)
+        return false;
+    *last_ct = ct;
+    return true;
+}
+
 static inline void apps_ebpf_add_fd_totals(struct target *w, const struct ebpf_publish_fd_stat *fd)
 {
     if (!w)
@@ -74,19 +84,10 @@ void apps_ebpf_accumulate_cachestat(void)
         if (p->ebpf.cachestat.ct > w->cachestat.ct)
             w->cachestat.ct = p->ebpf.cachestat.ct;
 
-        // Reset the ct gate on regression (Go plugin restart, map reset, SHM
-        // inode swap, PID reuse) so deltas are not permanently suppressed.
-        if (p->ebpf.cachestat.ct < p->ebpf_cachestat_ct)
-            p->ebpf_cachestat_ct = 0;
-
-        // Only add this PID's Go-computed delta when the Go plugin has published
-        // fresh data (ct advanced).  This keeps dirty/hit/miss strictly
-        // monotonic even when PIDs exit or are reclassified between cycles.
-        if (p->ebpf.cachestat.ct > p->ebpf_cachestat_ct) {
+        if (apps_ebpf_take_cache_sample(p->ebpf.cachestat.ct, &p->ebpf_cachestat_ct)) {
             w->cachestat.dirty += p->ebpf.cachestat.dirty;
             w->cachestat.hit   += p->ebpf.cachestat.hit;
             w->cachestat.miss  += p->ebpf.cachestat.miss;
-            p->ebpf_cachestat_ct = p->ebpf.cachestat.ct;
         }
     }
 
@@ -161,15 +162,7 @@ void apps_ebpf_accumulate_dcstat(void)
         if (!w)
             continue;
 
-        // Reset the ct gate on regression (Go plugin restart, map reset, SHM
-        // inode swap, PID reuse) so deltas are not permanently suppressed.
-        if (p->ebpf.dc.ct < p->ebpf_dcstat_ct)
-            p->ebpf_dcstat_ct = 0;
-
-        // Only consume this PID's counters when the Go plugin published fresh
-        // data (ct advanced).  Per-PID deltas keep the target totals monotonic
-        // even when PIDs exit or are reclassified between cycles.
-        if (p->ebpf.dc.ct <= p->ebpf_dcstat_ct)
+        if (!apps_ebpf_take_cache_sample(p->ebpf.dc.ct, &p->ebpf_dcstat_ct))
             continue;
 
         int64_t reference = apps_ebpf_diff_counters(p->ebpf.dc.curr.cache_access, p->ebpf.dc.prev.cache_access);
@@ -179,8 +172,6 @@ void apps_ebpf_accumulate_dcstat(void)
         w->dcstat_totals.reference += (uint64_t)reference;
         w->dcstat_totals.slow += (uint64_t)slow;
         w->dcstat_totals.not_found += (uint64_t)not_found;
-
-        p->ebpf_dcstat_ct = p->ebpf.dc.ct;
     }
 
     for (struct target *w = apps_groups_root_target; w; w = w->next) {
@@ -279,8 +270,6 @@ bool apps_ebpf_sync_pid_stat(struct pid_stat *p)
     if (!item) {
         p->has_ebpf = false;
         memset(&p->ebpf, 0, sizeof(p->ebpf));
-        p->ebpf_cachestat_ct = 0;
-        p->ebpf_dcstat_ct = 0;
         p->ebpf_fd_ct = 0;
         return false;
     }

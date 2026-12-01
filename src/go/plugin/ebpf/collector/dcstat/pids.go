@@ -105,7 +105,7 @@ func (p *pidTracker) collect(ctx context.Context) error {
 		}
 		observed := &p.observed[i]
 		observed.task = p.task(observed.pid, observed.pid)
-		if observed.task.Gone {
+		if observed.task.ProcessGone() {
 			p.mu.Lock()
 			delete(p.processes, observed.pid)
 			p.mu.Unlock()
@@ -168,7 +168,7 @@ func (p *pidTracker) prepareRows(stamp uint64) {
 	for i := range p.observed {
 		observed := &p.observed[i]
 		process, task := observed.process, observed.task
-		if task.Gone || !task.Present || task.Err != nil {
+		if task.ProcessGone() || !task.Present || task.Err != nil {
 			continue
 		}
 		if !process.known {
