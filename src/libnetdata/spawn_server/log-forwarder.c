@@ -584,6 +584,18 @@ static void logfw_ut_caller_thread(void *arg) {
     __atomic_store_n(&c->done, true, __ATOMIC_RELEASE);
 }
 
+struct logfw_ut_stopper {
+    LOG_FORWARDER *lf;
+    bool done;
+};
+
+// stop() joins the worker: run it here, so that a worker that never finishes fails the test instead of hanging it
+static void logfw_ut_stopper_thread(void *arg) {
+    struct logfw_ut_stopper *s = arg;
+    log_forwarder_stop(s->lf);
+    __atomic_store_n(&s->done, true, __ATOMIC_RELEASE);
+}
+
 static bool logfw_ut_wait(bool *flag, usec_t timeout_ut) {
     usec_t until = now_monotonic_usec() + timeout_ut;
     while(!__atomic_load_n(flag, __ATOMIC_ACQUIRE) && now_monotonic_usec() < until)
@@ -695,7 +707,13 @@ int log_forwarder_unittest(void) {
     if(write(c3[PIPE_WRITE], "logfw-ut-tail-on-stop", 21) != 21)
         dprintf(out, "logfw unittest: write failed\n");
     logfw_ut_wait_consumed(c3[PIPE_READ], 2 * USEC_PER_SEC);
-    log_forwarder_stop(lf);
+    struct logfw_ut_stopper stopper = { .lf = lf };
+    ND_THREAD *stop_thread = nd_thread_create("logfw-ut-stop", NETDATA_THREAD_OPTION_MANUAL_JOIN, logfw_ut_stopper_thread, &stopper);
+    if(!stop_thread)
+        logfw_ut_abort(out, "cannot start the stop thread");
+    if(!logfw_ut_wait(&stopper.done, 10 * USEC_PER_SEC))
+        logfw_ut_abort(out, "log_forwarder_stop() did not return");
+    nd_thread_join(stop_thread);
 
     // the forwarder is gone: close every writer of the sink and capture up to EOF, so that nothing logged is missed
     if(dup2(out, STDERR_FILENO) == -1)
