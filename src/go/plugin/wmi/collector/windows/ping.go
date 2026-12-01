@@ -15,7 +15,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/pinger"
 )
 
-// Every job pings its host with the SNMP collector's probe: three raw ICMP echo
+// When enabled, ping uses the SNMP collector's probe: three raw ICMP echo
 // requests 100 ms apart.
 const (
 	pingPackets    = 3

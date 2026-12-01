@@ -22,12 +22,13 @@
       },
       "auth": {
         "title": "Authentication",
-        "description": "Authentication protocol for the Windows account: NTLMv2, or Kerberos for a domain account over DCOM.",
+        "description": "Uses NTLMv2 by default. Choose Kerberos for a domain account over DCOM.",
         "type": "string",
         "enum": [
           "ntlm",
           "kerberos"
-        ]
+        ],
+        "default": "ntlm"
       },
       "username": {
         "title": "Username",
@@ -62,6 +63,12 @@
         "exclusiveMinimum": 0,
         "default": 15
       },
+      "ping": {
+        "title": "Enable ICMP ping",
+        "description": "Measures round-trip time and packet loss from the poller to the Windows host. Disabled by default.",
+        "type": "boolean",
+        "default": false
+      },
       "vnode": {
         "title": "Virtual node",
         "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
@@ -70,7 +77,6 @@
     },
     "required": [
       "host",
-      "auth",
       "username",
       "password"
     ],
@@ -164,6 +170,7 @@
       "update_every",
       "autodetection_retry",
       "timeout",
+      "ping",
       "vnode"
     ],
     "ui:options": {
@@ -185,7 +192,8 @@
           "fields": [
             "update_every",
             "autodetection_retry",
-            "timeout"
+            "timeout",
+            "ping"
           ]
         },
         {

@@ -207,11 +207,13 @@ func TestCollector_SecretReferenceJobKeepsPublicMessages(t *testing.T) {
 			},
 		},
 		"missing ping privilege is logged": {
+			options: map[string]any{"ping": true},
 			pingErr: fmt.Errorf("%w: %s", notPermitted(rawSocketRefusals["denied"]), resolvedMarker),
 			collect: true,
 			wantLog: []string{pingDisabledMessage},
 		},
 		"failed ping is logged": {
+			options: map[string]any{"ping": true},
 			pingErr: &pinger.ProbeError{
 				Host:  resolvedMarker,
 				Stage: "resolve",

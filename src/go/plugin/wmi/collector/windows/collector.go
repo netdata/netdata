@@ -69,7 +69,7 @@ type Collector struct {
 	// clock can be compared with it.
 	queryClock func() time.Time
 
-	// pingClient is nil once the poller turned out to lack the privilege to ping.
+	// pingClient is nil when ping is disabled or the poller lacks permission.
 	pingClient pinger.Client
 	newPinger  func(pinger.Config, *logger.Logger) (pinger.Client, error)
 }
@@ -111,7 +111,10 @@ func (c *Collector) Init(ctx context.Context) error {
 		}
 		c.winrmTLS = cfg
 	}
-	return c.initPinger()
+	if c.Ping {
+		return c.initPinger()
+	}
+	return nil
 }
 
 // Check polls the metric groups, without the inventory, and reads the
@@ -132,7 +135,7 @@ func (c *Collector) Check(ctx context.Context) error {
 	return nil
 }
 
-// Collect pings the host alongside the WMI poll. A failed poll fails the
+// Collect optionally pings the host alongside the WMI poll. A failed poll fails the
 // collection, so the job never publishes ping alone.
 func (c *Collector) Collect(ctx context.Context) error {
 	// Only a generated node carries the host's inventory.

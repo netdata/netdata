@@ -46,16 +46,26 @@ func TestCollector_ConfigQueriesEveryGroup(t *testing.T) {
 	for name, tc := range map[string]struct {
 		yamlExtra string
 		jsonExtra string
+		ping      bool
 	}{
-		"plain": {},
+		"defaults": {},
+		"explicitly disabled ping and empty auth": {
+			yamlExtra: "ping: false\nauth: ''\n",
+			jsonExtra: `,"ping":false,"auth":""`,
+		},
+		"enabled ping": {
+			yamlExtra: "ping: true\n",
+			jsonExtra: `,"ping":true`,
+			ping:      true,
+		},
 		"leftover group switches": {
 			yamlExtra: "collectors: {cpu: false, memory: false, system: false, network: false, disk: false, smb: false, time: false}\n",
 			jsonExtra: `,"collectors":{"cpu":false,"memory":false,"system":false,"network":false,"disk":false,"smb":false,"time":false}`,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			const yamlBase = "host: windows.example.com\nauth: ntlm\nusername: fixture-account\npassword: fixture-secret\n"
-			const jsonBase = `{"host":"windows.example.com","auth":"ntlm","username":"fixture-account","password":"fixture-secret"`
+			const yamlBase = "host: windows.example.com\nusername: fixture-account\npassword: fixture-secret\n"
+			const jsonBase = `{"host":"windows.example.com","username":"fixture-account","password":"fixture-secret"`
 			for format, data := range map[string][]byte{
 				"yaml": []byte(yamlBase + tc.yamlExtra),
 				"json": []byte(jsonBase + tc.jsonExtra + "}"),
@@ -77,15 +87,21 @@ func TestCollector_ConfigQueriesEveryGroup(t *testing.T) {
 					for _, payload := range [][]byte{[]byte(yamlBase + tc.yamlExtra), rendered} {
 						c := creator.CreateV2().(*Collector)
 						require.NoError(t, yaml.Unmarshal(payload, c))
+						assert.EqualValues(t, "ntlm", c.Auth)
 						session := &fakeSession{
 							results: validQueryResults(),
 						}
 						c.newSession = func(context.Context) (querySession, error) {
 							return session, nil
 						}
+						ping := &fakePinger{sample: answeredPing()}
+						c.newPinger = ping.factory
 						require.NoError(t, c.Init(t.Context()))
-						_, err = collecttest.CollectScalarSeries(c)
+						assert.Equal(t, tc.ping, ping.config.Probe.Packets > 0)
+						metrics, err := collecttest.CollectScalarSeries(c)
 						require.NoError(t, err)
+						_, pinged := metrics[`ping_packet_loss{host="windows.example.com"}`]
+						assert.Equal(t, tc.ping, pinged)
 						assert.Equal(t, everyGroup, metricQueries(session.queries))
 						assert.Equal(t, 1, session.closed)
 					}
@@ -114,7 +130,7 @@ func TestCollector_ValidateConfig(t *testing.T) {
 		},
 		"IPv6":             {change: func(c *Collector) { c.Host = "2001:db8::1" }},
 		"scoped IPv6":      {change: func(c *Collector) { c.Host = "fe80::1%test0" }},
-		"missing auth":     {change: func(c *Collector) { c.Auth = "" }, wantError: "auth must"},
+		"empty auth":       {change: func(c *Collector) { c.Auth = "" }},
 		"unknown auth":     {change: func(c *Collector) { c.Auth = "negotiate" }, wantError: "auth must"},
 		"missing username": {change: func(c *Collector) { c.Username = "" }, wantError: "username is required"},
 		"domain only": {
