@@ -76,6 +76,7 @@ Our [static builds](#static-builds) are expected to work on these platforms if a
 | Fedora                   | 44             | x86\_64, AArch64              |                                                                                                                |
 | Fedora                   | 43             | x86\_64, AArch64              |                                                                                                                |
 | openSUSE                 | Tumbleweed     | x86\_64, AArch64              |                                                                                                                |
+| openSUSE                 | Leap 16.1      | x86\_64, AArch64              |                                                                                                                |
 | openSUSE                 | Leap 16.0      | x86\_64, AArch64              |                                                                                                                |
 | Oracle Linux             | 10.x           | x86\_64, AArch64              |                                                                                                                |
 | Oracle Linux             | 9.x            | x86\_64, AArch64              |                                                                                                                |
