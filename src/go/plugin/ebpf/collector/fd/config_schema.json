@@ -19,7 +19,7 @@
       },
       "report_errors": {
         "title": "Show call errors",
-        "description": "Show separate charts for failed open and close calls on the host and, with per-process collection enabled, in apps and cgroups. By default the collector shows all calls together.",
+        "description": "Show separate charts for failed open and close calls on the host and, with per-process collection enabled, for apps, cgroups and systemd services. By default the collector shows all calls together.",
         "type": "boolean",
         "default": false
       }
