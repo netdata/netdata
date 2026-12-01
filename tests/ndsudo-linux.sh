@@ -116,9 +116,20 @@ rendered_args() {
     printf '[%s]\n' "${rest//\' \'/][}"
 }
 
+# The tools entry (see `tools`) a command runs, so the executable ndsudo selected can be checked too.
+command_tool() {
+    case "$1" in
+        igt-*) echo intel_gpu_top ;;
+        megacli-*) echo 'megacli|MegaCli|MegaCli64' ;;
+        nsd-control-*) echo nsd-control ;;
+        fail2ban-client-*) echo fail2ban-client ;;
+        *) echo "${1%%-*}" ;;
+    esac
+}
+
 # expect_args "<[arg1][arg2]...>" command --var value ...
 expect_args() {
-    local expected="$1" output rc got
+    local expected="$1" output rc got exe want
     shift
     show "$@"
     set +e
@@ -134,12 +145,16 @@ expect_args() {
         fail "argv mismatch: expected ${expected} got ${got}"
         return
     fi
+    exe=$(printf '%s\n' "${output}" | sed -n "/^Command to run:/{n;s/^'\\([^']*\\)'.*/\\1/p;}")
+    want=$(resolve_tool "$(command_tool "$1")") || want="(none for '$(command_tool "$1")')"
+    if [[ "${exe}" != "${want}" ]]; then
+        fail "executable mismatch: expected ${want} got ${exe}"
+        return
+    fi
     ok
 
     if [[ "${exec_cases}" -eq 1 ]]; then
-        # check the executable ndsudo itself selected (it searches as root), never run a real tool
-        local exe
-        exe=$(printf '%s\n' "${output}" | sed -n "/^Command to run:/{n;s/^'\\([^']*\\)'.*/\\1/p;}")
+        # never run a real tool: the executable ndsudo selected (it searches as root) must be a stub
         if ! grep -qF "${stub_marker}" "${exe}" 2>/dev/null; then
             fail "--exec: ndsudo selected '${exe}', which is not a stub; not running it"
             return
