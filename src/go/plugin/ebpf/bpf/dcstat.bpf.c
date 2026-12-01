@@ -29,13 +29,6 @@ struct {
     __type(value, __u64);
 } dcstat_global SEC(".maps");
 
-struct {
-    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-    __uint(max_entries, CONTROLLER_ENTRIES);
-    __type(key, __u32);
-    __type(value, __u64);
-} dcstat_ctrl SEC(".maps");
-
 static __always_inline int count_slow_lookup(const struct pt_regs *ctx)
 {
     // A non-null dentry can have a zero low word on a 64-bit kernel.
@@ -65,7 +58,7 @@ SEC("kprobe/lookup_fast")
 int netdata_lookup_fast(struct pt_regs *ctx)
 {
     count_event(&dcstat_global, DCSTAT_REFERENCE);
-    emit_pid_event(&dcstat_ctrl, &dc_events, DCSTAT_EVENT_REFERENCE, 0);
+    emit_pid_event(&dc_events, DCSTAT_EVENT_REFERENCE, 0);
     return 0;
 }
 
@@ -73,7 +66,7 @@ SEC("kretprobe/d_lookup")
 int netdata_d_lookup(struct pt_regs *ctx)
 {
     int miss = count_slow_lookup(ctx);
-    emit_pid_event(&dcstat_ctrl, &dc_events, miss ? DCSTAT_EVENT_SLOW_MISS : DCSTAT_EVENT_SLOW, 0);
+    emit_pid_event(&dc_events, miss ? DCSTAT_EVENT_SLOW_MISS : DCSTAT_EVENT_SLOW, 0);
     return 0;
 }
 

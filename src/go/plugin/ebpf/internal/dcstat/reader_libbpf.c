@@ -10,6 +10,7 @@
 #include <bpf/libbpf.h>
 #include "netdata_dcstat.skel.h"
 
+#include "../percpu_array.h"
 #include "../pidring/maps.h"
 #include "reader_libbpf.h"
 
@@ -70,7 +71,6 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
     }
 
     struct bpf_map *events = object->maps.dc_events;
-    struct bpf_map *ctrl = object->maps.dcstat_ctrl;
     struct bpf_program *fast = collect_pids ? object->progs.netdata_lookup_fast : object->progs.dc_host_fast;
     struct bpf_program *slow = collect_pids ? object->progs.netdata_d_lookup : object->progs.dc_host_slow;
     *operation = "select dcstat programs";
@@ -78,7 +78,7 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
     if (status)
         goto fail;
 
-    status = nd_pid_ring_prepare_maps(events, ctrl, BPF_MAP_TYPE_PERCPU_ARRAY, collect_pids, operation);
+    status = nd_pid_ring_prepare_map(events, collect_pids, operation);
     if (status)
         goto fail;
 
@@ -92,9 +92,11 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
         goto fail;
 
     if (collect_pids) {
-        status = nd_pid_ring_enable(ctrl, events, &reader->global_scratch, events_fd, operation);
-        if (status)
+        *operation = "get PID ring map fd";
+        status = bpf_map__fd(events);
+        if (status < 0)
             goto fail;
+        *events_fd = status;
     }
 
     *operation = "attach lookup_fast kprobe";

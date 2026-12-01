@@ -29,13 +29,6 @@ struct {
     __type(value, __u64);
 } tbl_fd_global SEC(".maps");
 
-struct {
-    __uint(type, BPF_MAP_TYPE_ARRAY);
-    __uint(max_entries, CONTROLLER_ENTRIES);
-    __type(key, __u32);
-    __type(value, __u64);
-} fd_ctrl SEC(".maps");
-
 static __always_inline int count_return(const struct pt_regs *ctx, __u32 calls, __u32 errors)
 {
     // Open returns a file descriptor or -errno, and close returns zero or -errno.
@@ -47,7 +40,7 @@ static __always_inline int count_return(const struct pt_regs *ctx, __u32 calls, 
     return failed;
 }
 
-// Only the PID programs reference the controller and ring.
+// Only the PID programs reference the ring.
 SEC("kretprobe")
 int fd_host_open(struct pt_regs *ctx)
 {
@@ -66,7 +59,7 @@ SEC("kretprobe")
 int netdata_sys_open_buffer(struct pt_regs *ctx)
 {
     int failed = count_return(ctx, FD_OPEN, FD_OPEN_ERRORS);
-    emit_pid_event(&fd_ctrl, &fd_events, FD_EVENT_OPEN, failed);
+    emit_pid_event(&fd_events, FD_EVENT_OPEN, failed);
     return 0;
 }
 
@@ -74,7 +67,7 @@ SEC("kretprobe")
 int netdata_close_buffer(struct pt_regs *ctx)
 {
     int failed = count_return(ctx, FD_CLOSE, FD_CLOSE_ERRORS);
-    emit_pid_event(&fd_ctrl, &fd_events, FD_EVENT_CLOSE, failed);
+    emit_pid_event(&fd_events, FD_EVENT_CLOSE, failed);
     return 0;
 }
 
