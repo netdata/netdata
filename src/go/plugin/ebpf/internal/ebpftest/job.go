@@ -54,6 +54,18 @@ func (r *Reader[S]) Close()                       { r.closes.Add(1) }
 func (r *Reader[S]) CloseCount() int32            { return r.closes.Load() }
 func (r *Reader[S]) Respond(result ReadResult[S]) { r.results <- result }
 
+// WaitForAttach lets a test pause native acquisition until it is ready or the test ends.
+func WaitForAttach[R any](ctx context.Context, reader R, started chan<- struct{}, release <-chan struct{}) (R, error) {
+	close(started)
+	select {
+	case <-release:
+		return reader, nil
+	case <-ctx.Done():
+		var zero R
+		return zero, ctx.Err()
+	}
+}
+
 type jobOutput chan string
 
 func (out jobOutput) Write(p []byte) (int, error) {

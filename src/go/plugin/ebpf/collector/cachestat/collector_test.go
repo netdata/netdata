@@ -62,13 +62,7 @@ func TestManagedCachestat(t *testing.T) {
 	}
 	job := ebpftest.NewJob[native.Snapshot](t, "cachestat", c, c.UpdateEvery)
 	c.open = func(bool) (native.Reader, error) {
-		close(acquiring)
-		select {
-		case <-acquired:
-			return reader, nil
-		case <-t.Context().Done():
-			return nil, t.Context().Err()
-		}
+		return ebpftest.WaitForAttach(t.Context(), reader, acquiring, acquired)
 	}
 	job.Start()
 	ebpftest.Receive(t, acquiring)
@@ -216,13 +210,7 @@ func TestManagedCachestatCanceledDuringAttach(t *testing.T) {
 	acquiring, acquired := make(chan struct{}), make(chan struct{})
 	c := New(pidpublish.New())
 	c.open = func(bool) (native.Reader, error) {
-		close(acquiring)
-		select {
-		case <-acquired:
-			return reader, nil
-		case <-t.Context().Done():
-			return nil, t.Context().Err()
-		}
+		return ebpftest.WaitForAttach(t.Context(), reader, acquiring, acquired)
 	}
 	job := ebpftest.NewJob[native.Snapshot](t, "cachestat", c, c.UpdateEvery)
 	job.Start()

@@ -51,13 +51,7 @@ func TestManagedDCStat(t *testing.T) {
 	reader := ebpftest.NewReader[native.Snapshot](t.Context())
 	acquiring, acquired := make(chan struct{}), make(chan struct{})
 	c.open = func() (native.Reader, error) {
-		close(acquiring)
-		select {
-		case <-acquired:
-			return reader, nil
-		case <-t.Context().Done():
-			return nil, t.Context().Err()
-		}
+		return ebpftest.WaitForAttach(t.Context(), reader, acquiring, acquired)
 	}
 	job.Start()
 	ebpftest.Receive(t, acquiring)
@@ -138,13 +132,7 @@ func TestManagedDCStatCanceledDuringAttach(t *testing.T) {
 	reader := ebpftest.NewReader[native.Snapshot](t.Context())
 	acquiring, acquired := make(chan struct{}), make(chan struct{})
 	c.open = func() (native.Reader, error) {
-		close(acquiring)
-		select {
-		case <-acquired:
-			return reader, nil
-		case <-t.Context().Done():
-			return nil, t.Context().Err()
-		}
+		return ebpftest.WaitForAttach(t.Context(), reader, acquiring, acquired)
 	}
 	job := ebpftest.NewJob[native.Snapshot](t, "dcstat", c, c.UpdateEvery)
 	job.Start()
