@@ -1,8 +1,8 @@
 # eBPF development plugin
 
-`ebpf-dev.plugin` collects Linux page-cache activity (`cachestat`) and directory-cache
-activity (`dcstat`) through the shared Go Agent. Each collector runs as a singleton
-job with its own update interval.
+`ebpf-dev.plugin` collects Linux page-cache activity (`cachestat`), directory-cache
+activity (`dcstat`) and file opens and closes (`fd`) through the shared Go Agent.
+Each collector runs as a singleton job with its own update interval.
 
 | Context | Dimensions | Unit |
 | --- | --- | --- |
@@ -12,12 +12,21 @@ job with its own update interval.
 | `mem.cachestat_misses` | `miss` | `misses/s` |
 | `filesystem.dc_hit_ratio` | `ratio` | `%` |
 | `filesystem.dc_reference` | `reference`, `slow`, `miss` | `files` |
+| `filesystem.file_descriptor` | `open`, `close` | `calls/s` |
+| `filesystem.file_error` (when `report_errors: true`) | `open`, `close` | `calls/s` |
 
 The directory-cache hit ratio covers all lookups since the job attached its probes.
 The three lookup counts cover activity since the previous successful sample.
-The directory-cache job requires Linux amd64 and kernel BPF ring-buffer support.
-The released return probe reads the x86-64 return register. The page-cache job
+The `dcstat` and `fd` jobs require Linux amd64 and kernel BPF ring-buffer support.
+Their released return probes read the x86-64 return register. The page-cache job
 uses the base CO-RE probes and has its own kernel requirements.
+
+The fd job counts successful and failed calls. Opens are measured at the kernel's
+common open helper. An `openat2` request rejected before reaching that helper,
+such as one with an undersized `open_how`, contributes to neither open counter.
+Closes include native and, when available, 32-bit compatibility syscalls.
+Set `report_errors: true` in the fd job to chart failed opens and closes
+separately. The option defaults to false. Both settings use the same probes.
 
 ## Install and enable on a development Agent
 
@@ -47,9 +56,10 @@ default_run: no
 modules:
   cachestat: yes
   dcstat: yes
+  fd: yes
 ```
 
-Both jobs default to 10 seconds. Use Dynamic Configuration to change a job's
+All three jobs default to 10 seconds. Use Dynamic Configuration to change a job's
 `update_every`, disable it to detach its probes, or enable it to attach a fresh set.
 The configuration test checks job settings. Kernel attachment is checked when the job starts.
 For comparisons with the shipped eBPF plugin, use separate test Agents or select one
@@ -57,7 +67,7 @@ producer per context so queries have a single source.
 
 ### Per-process activity
 
-Set `collect_pids: true` in either **job** to make its PID snapshots available
+Set `collect_pids: true` in the `cachestat` or `dcstat` job to make its PID snapshots available
 to the installed apps and cgroups collectors. Both jobs default to false.
 Each job publishes at its own `update_every` interval. Disabling PID collection
 in one job withdraws its data while the other job continues publishing.

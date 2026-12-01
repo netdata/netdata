@@ -117,6 +117,7 @@ if(ENABLE_PLUGIN_EBPF_DEV)
     file(MAKE_DIRECTORY "${ebpf-co-re_SOURCE_DIR}")
     file(WRITE "${ebpf-co-re_SOURCE_DIR}/cachestat.skel.h" "test skeleton")
     file(WRITE "${ebpf-co-re_SOURCE_DIR}/dc_buffer.skel.h" "test dcstat skeleton")
+    file(WRITE "${ebpf-co-re_SOURCE_DIR}/fd_buffer.skel.h" "test fd skeleton")
     file(WRITE "${CMAKE_BINARY_DIR}/libbpf.a" "test archive")
     add_custom_target(ebpf-co-re)
     add_custom_target(libbpf)
@@ -145,7 +146,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
                         self.assertEqual('-lrt' in first_flags.split(), '-DHAVE_LIBRT=ON' in options)
                         previous_flags = first_flags
                         for native_input in (build / 'core/cachestat.skel.h', build / 'core/dc_buffer.skel.h',
-                                             build / 'libbpf.a', src / common_header):
+                                             build / 'core/fd_buffer.skel.h', build / 'libbpf.a', src / common_header):
                             native_input.write_text(native_input.read_text() + '\n/* updated input */')
                             flags = compile_dev()
                             self.assertNotEqual(previous_flags, flags, native_input)
