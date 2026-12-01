@@ -211,36 +211,38 @@ static inline bool ebpfgo_shm_sem_wait(sem_t *sem)
         return false;
     }
 
-    struct timespec deadline;
-    if (clock_gettime(CLOCK_MONOTONIC, &deadline) == -1)
+    uint64_t now = ebpfgo_shm_now_monotonic_usec();
+    if (!now)
         return false;
-
-    deadline.tv_nsec += 200 * 1000 * 1000;  /* +200 ms */
-    if (deadline.tv_nsec >= 1000000000L) {
-        deadline.tv_sec  += deadline.tv_nsec / 1000000000L;
-        deadline.tv_nsec %= 1000000000L;
-    }
+    const uint64_t deadline = now + 200000;
 
     while (1) {
         if (sem_trywait(sem) == 0)
             return true;
-
         if (errno != EAGAIN)
             return false;
 
-        struct timespec now;
-        if (clock_gettime(CLOCK_MONOTONIC, &now) == -1)
+        now = ebpfgo_shm_now_monotonic_usec();
+        if (!now)
             return false;
-
-        if (now.tv_sec > deadline.tv_sec ||
-            (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec)) {
+        if (now >= deadline) {
             errno = ETIMEDOUT;
             return false;
         }
 
-        struct timespec slp = { .tv_sec = 0, .tv_nsec = 1000000L };  /* 1 ms */
-        int r = clock_nanosleep(CLOCK_MONOTONIC, 0, &slp, NULL);
-        if (r != 0 && r != EINTR) {
+        // Signals do not move the next probe or the overall deadline.
+        uint64_t wake = now + 1000;
+        if (wake > deadline)
+            wake = deadline;
+        const struct timespec next_probe = {
+            .tv_sec = (time_t)(wake / 1000000),
+            .tv_nsec = (long)((wake % 1000000) * 1000),
+        };
+        int r;
+        do {
+            r = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next_probe, NULL);
+        } while (r == EINTR);
+        if (r != 0) {
             errno = r;
             return false;
         }
