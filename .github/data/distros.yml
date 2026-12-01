@@ -229,6 +229,13 @@ include:
       ebpf-core: true
       skip-local-build: true
   - <<: *opensuse
+    version: "16.1"
+    base_image: opensuse/leap:16.1
+    eol_check: true
+    packages:
+      <<: *opensuse_packages
+      repo_distro: opensuse/16.1
+  - <<: *opensuse
     version: "16.0"
     base_image: opensuse/leap:16.0
     eol_check: true
