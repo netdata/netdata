@@ -129,14 +129,20 @@ release_channel_for_version() {
   fi
 }
 
-main() {
-  if [ -n "${INSTALL_VERSION}" ]; then
-    NEW_SELECTED_RELEASE_CHANNEL="$(release_channel_for_version "${INSTALL_VERSION}" "${SELECTED_RELEASE_CHANNEL}")"
-    if [ "${NEW_SELECTED_RELEASE_CHANNEL}" != "${SELECTED_RELEASE_CHANNEL}" ]; then
-      warning "Selected release channel does not match this version and it will be changed automatically."
-      SELECTED_RELEASE_CHANNEL="${NEW_SELECTED_RELEASE_CHANNEL}"
-    fi
+adjust_release_channel_for_version() {
+  if [ -z "${INSTALL_VERSION}" ]; then
+    return
   fi
+
+  NEW_SELECTED_RELEASE_CHANNEL="$(release_channel_for_version "${INSTALL_VERSION}" "${SELECTED_RELEASE_CHANNEL}")"
+  if [ "${NEW_SELECTED_RELEASE_CHANNEL}" != "${SELECTED_RELEASE_CHANNEL}" ]; then
+    warning "Selected release channel does not match this version and it will be changed automatically."
+    SELECTED_RELEASE_CHANNEL="${NEW_SELECTED_RELEASE_CHANNEL}"
+  fi
+}
+
+main() {
+  adjust_release_channel_for_version
 
   case "${ACTION}" in
     uninstall)
@@ -3228,6 +3234,7 @@ resolve_major_version() {
 
   handle_major_version
   INSTALL_MAJOR_VERSION_RESOLVED=1
+  adjust_release_channel_for_version
   validate_version_pin_conflicts
 
   if [ "${NETDATA_AUTO_UPDATES}" = "default" ]; then

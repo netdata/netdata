@@ -15,9 +15,9 @@ FUNCTION_NAMES = ('get_actual_version', 'validate_major_version', 'handle_major_
                   'handle_curl_result', 'warning', 'deferred_warnings', 'update')
 FUNCTIONS = '\n'.join(re.search(r'^' + name + r'\(\) \{\n.*?^}', SOURCE, re.M | re.S).group()
                       for name in FUNCTION_NAMES)
-FLOW_FUNCTION_NAMES = ('release_channel_for_version', 'main', 'update', 'validate_major_version',
-                       'validate_version_pin_conflicts', 'set_default_auto_update', 'resolve_major_version',
-                       'validate_args')
+FLOW_FUNCTION_NAMES = ('release_channel_for_version', 'adjust_release_channel_for_version', 'main', 'update',
+                       'validate_major_version', 'validate_version_pin_conflicts', 'set_default_auto_update',
+                       'resolve_major_version', 'validate_args')
 FLOW_FUNCTIONS = '\n'.join(re.search(r'^' + name + r'\(\) \{\n.*?^}', SOURCE, re.M | re.S).group()
                            for name in FLOW_FUNCTION_NAMES)
 CONSTANTS = '\n'.join(re.findall(r'^RELEASE_ARTIFACT_URL_PREFIX=.*$', SOURCE, re.M))
