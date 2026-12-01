@@ -13,7 +13,7 @@ import (
 func Open(bool) (Reader, error) {
 	if runtime.GOOS != "linux" || (runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") {
 		return nil, fmt.Errorf(
-			"fd requires Linux amd64 or arm64 for the ring-buffer probes (built for %s/%s)",
+			"fd requires Linux amd64 or arm64 for the CO-RE probes (built for %s/%s)",
 			runtime.GOOS,
 			runtime.GOARCH,
 		)

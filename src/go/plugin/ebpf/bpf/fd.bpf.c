@@ -36,7 +36,7 @@ struct {
     __type(value, __u64);
 } fd_ctrl SEC(".maps");
 
-static __always_inline int record_return(const struct pt_regs *ctx, __u32 calls, __u32 errors, unsigned char action)
+static __always_inline int count_return(const struct pt_regs *ctx, __u32 calls, __u32 errors)
 {
     // Open returns a file descriptor or -errno, and close returns zero or -errno.
     // Both fit in a signed int, including on kernels declaring the helper as long.
@@ -44,20 +44,38 @@ static __always_inline int record_return(const struct pt_regs *ctx, __u32 calls,
     count_event(&tbl_fd_global, calls);
     if (failed)
         count_event(&tbl_fd_global, errors);
-    emit_pid_event(&fd_ctrl, &fd_events, action, failed);
+    return failed;
+}
+
+// Only the PID programs reference the controller and ring.
+SEC("kretprobe")
+int fd_host_open(struct pt_regs *ctx)
+{
+    count_return(ctx, FD_OPEN, FD_OPEN_ERRORS);
+    return 0;
+}
+
+SEC("kretprobe")
+int fd_host_close(struct pt_regs *ctx)
+{
+    count_return(ctx, FD_CLOSE, FD_CLOSE_ERRORS);
     return 0;
 }
 
 SEC("kretprobe")
 int netdata_sys_open_buffer(struct pt_regs *ctx)
 {
-    return record_return(ctx, FD_OPEN, FD_OPEN_ERRORS, FD_EVENT_OPEN);
+    int failed = count_return(ctx, FD_OPEN, FD_OPEN_ERRORS);
+    emit_pid_event(&fd_ctrl, &fd_events, FD_EVENT_OPEN, failed);
+    return 0;
 }
 
 SEC("kretprobe")
 int netdata_close_buffer(struct pt_regs *ctx)
 {
-    return record_return(ctx, FD_CLOSE, FD_CLOSE_ERRORS, FD_EVENT_CLOSE);
+    int failed = count_return(ctx, FD_CLOSE, FD_CLOSE_ERRORS);
+    emit_pid_event(&fd_ctrl, &fd_events, FD_EVENT_CLOSE, failed);
+    return 0;
 }
 
 char LICENSE[] SEC("license") = "GPL";

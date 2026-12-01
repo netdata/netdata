@@ -73,22 +73,12 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
     struct bpf_map *ctrl = object->maps.dcstat_ctrl;
     struct bpf_program *fast = collect_pids ? object->progs.netdata_lookup_fast : object->progs.dc_host_fast;
     struct bpf_program *slow = collect_pids ? object->progs.netdata_d_lookup : object->progs.dc_host_slow;
-    struct bpf_program *prog;
     *operation = "select dcstat programs";
-    bpf_object__for_each_program(prog, object->obj) {
-        status = bpf_program__set_autoload(prog, prog == fast || prog == slow);
-        if (status)
-            goto fail;
-    }
+    status = nd_pid_ring_select_programs(object->obj, fast, slow);
+    if (status)
+        goto fail;
 
-    if (collect_pids) {
-        status = nd_pid_ring_prepare_maps(events, ctrl, BPF_MAP_TYPE_PERCPU_ARRAY, true, operation);
-    } else {
-        *operation = "exclude PID maps from host-only collection";
-        status = bpf_map__set_autocreate(events, false);
-        if (!status)
-            status = bpf_map__set_autocreate(ctrl, false);
-    }
+    status = nd_pid_ring_prepare_maps(events, ctrl, BPF_MAP_TYPE_PERCPU_ARRAY, collect_pids, operation);
     if (status)
         goto fail;
 
