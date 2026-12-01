@@ -15,7 +15,7 @@ groups:
         dimensions:
           - selector: directory_cache_hit_ratio
             name: ratio
-      - title: Variables used to calculate hit ratio.
+      - title: Directory cache lookups
         context: dc_reference
         units: files
         priority: 21201

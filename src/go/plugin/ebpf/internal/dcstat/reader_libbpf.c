@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//go:build linux && cgo && netdata_ebpf_libbpf
+//go:build linux && amd64 && cgo && netdata_ebpf_libbpf
 
 #include <errno.h>
 #include <fcntl.h>

@@ -14,9 +14,10 @@ job with its own update interval.
 | `filesystem.dc_reference` | `reference`, `slow`, `miss` | `files` |
 
 The directory-cache hit ratio covers all lookups since the job attached its probes.
-The three lookup counts cover the most recent collection interval. This job uses
-the released CO-RE ring-buffer probes and requires kernel BPF ring-buffer support.
-It collects host counts only. The page-cache job uses the base CO-RE probes.
+The three lookup counts cover activity since the previous successful sample.
+This job collects host counts on Linux amd64 with kernel BPF ring-buffer support.
+The released return probe reads the x86-64 return register. The page-cache job
+uses the base CO-RE probes and has its own kernel requirements.
 
 ## Install and enable on a development Agent
 
