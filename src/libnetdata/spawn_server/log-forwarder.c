@@ -276,6 +276,8 @@ static inline void log_forwarder_log(LOG_FORWARDER_ENTRY *entry, const char *msg
     };
     ND_LOG_STACK_PUSH(lgs);
 
+    // the line is the child's: an errno left by our own reads (EAGAIN on the non-blocking fd) does not belong to it
+    errno_clear();
     nd_log(NDLS_COLLECTORS, NDLP_WARNING, "STDERR: %s", msg);
 }
 
