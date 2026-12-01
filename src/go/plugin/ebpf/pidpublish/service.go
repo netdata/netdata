@@ -326,9 +326,41 @@ func (s *Service) recordPeerObservations(source *generation, candidate samples) 
 			n++
 		}
 	}
-	for cursor := candidate.cursor(); n > 0 && !cursor.empty(); {
-		pid, start, _ := cursor.next()
-		for _, scan := range peers[:n] {
+	if n == 0 {
+		return
+	}
+	switch source.module {
+	case cachestatModule:
+		recordNewIdentities(peers[:n], s.samples.cache.rows, candidate.cache.rows, func(row *pidshm.CachestatRow) (uint32, uint64) {
+			return row.PID, row.Start
+		})
+	case dcstatModule:
+		recordNewIdentities(peers[:n], s.samples.dc.rows, candidate.dc.rows, func(row *pidshm.DCStatRow) (uint32, uint64) {
+			return row.PID, row.Start
+		})
+	case fdModule:
+		recordNewIdentities(peers[:n], s.samples.fd.rows, candidate.fd.rows, func(row *pidshm.FDRow) (uint32, uint64) {
+			return row.PID, row.Start
+		})
+	}
+}
+
+func recordNewIdentities[T any](peers []*scanObservations, previous, rows []T, identity func(*T) (uint32, uint64)) {
+	var previousPID uint32
+	var previousStart uint64
+	for j := range rows {
+		pid, start := identity(&rows[j])
+		for previousPID < pid && len(previous) > 0 {
+			previousPID, previousStart = identity(&previous[0])
+			previous = previous[1:]
+		}
+		// If we saw this task before a peer scan started, that scan could
+		// only see this task or a newer one. Otherwise, we recorded the
+		// previous observation on that scan already.
+		if previousPID == pid && previousStart >= start {
+			continue
+		}
+		for _, scan := range peers {
 			scan.record(pid, start)
 		}
 	}

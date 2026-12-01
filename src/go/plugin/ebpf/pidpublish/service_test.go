@@ -633,6 +633,32 @@ func TestOverlappingScansKeepTheNewestPeerObservation(t *testing.T) {
 	require.Empty(t, w.snapshot.Rows)
 }
 
+func TestOverlappingScansTrackNewPeerIdentitiesOnly(t *testing.T) {
+	s, writers, _ := testService()
+	dc, err := s.StartDCStat(5)
+	require.NoError(t, err)
+	fd, err := s.StartFD(3, false)
+	require.NoError(t, err)
+	dir := pidshm.DCStatRow{PID: 20, Start: 6, CT: 10}
+	require.NoError(t, dc.Publish([]pidshm.DCStatRow{dir}))
+	w := (*writers)[0]
+
+	finishScan := fd.BeginScan()
+	defer finishScan()
+	dir.CT = 11
+	require.NoError(t, dc.Publish([]pidshm.DCStatRow{dir}))
+	require.Nil(t, fd.scan.starts)
+
+	dir.Start, dir.CT = 8, 13
+	busy := errors.New("publication busy")
+	w.err = busy
+	require.ErrorIs(t, dc.Publish([]pidshm.DCStatRow{dir}), busy)
+	w.err = nil
+	keep := pidshm.FDRow{PID: 21, Start: 9, CT: 12, Open: 1}
+	require.NoError(t, fd.Publish([]pidshm.FDRow{{PID: 20, Start: 6, CT: 12, Open: 1}, keep}))
+	require.Equal(t, []pidshm.Row{{FD: &keep}}, w.snapshot.Rows)
+}
+
 func TestPIDScanObservationsFollowTheContributorGeneration(t *testing.T) {
 	s, writers, _ := testService()
 	dc, err := s.StartDCStat(5)
