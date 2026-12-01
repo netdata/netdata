@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/ebpftest"
@@ -190,8 +191,8 @@ func assertSnapshot(t *testing.T, wire, callsID, errorsID string, snapshot nativ
 		callsID, snapshot.Open, snapshot.Close))
 	if errorsID == "" {
 		assert.NotContains(t, wire, errorsContext)
-		assert.NotContains(t, wire, "file_descriptor_open_errors")
-		assert.NotContains(t, wire, "file_descriptor_close_errors")
+		assert.Equal(t, 1, strings.Count(wire, "\nSET 'open' = "))
+		assert.Equal(t, 1, strings.Count(wire, "\nSET 'close' = "))
 		return
 	}
 	assert.Contains(t, wire, fmt.Sprintf("BEGIN '%s'\nSET 'open' = %d\nSET 'close' = %d\nEND ",
