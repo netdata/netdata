@@ -24,6 +24,8 @@ import (
 // MaxRows is the fixed capacity accepted by the v6 consumers.
 const MaxRows = C.PID_SHM_MAX_ROWS
 
+const semaphorePathPrefix = C.PID_SHM_SEM_PATH_PREFIX
+
 type linuxWriter struct {
 	mu     sync.Mutex
 	native *C.struct_pid_shm
