@@ -25,6 +25,13 @@ The unit generated for this development build includes `CAP_BPF` in the service'
 bounding set. A custom unit or container must also permit both capabilities. With a custom
 installation prefix, prepend that prefix to the paths below.
 
+If startup reports `attach kprobe ... permission denied`, check
+`sysctl kernel.perf_event_paranoid` on the host. On Debian 6.12 kernels with the
+distribution's perf restriction, a value above 2 requires `CAP_SYS_ADMIN` for the
+perf event used to attach each probe. Use a development kernel whose policy permits
+those events with the two installed capabilities.
+[Debian kernel patch](https://sources.debian.org/patches/linux/6.12.111-1/features/all/security-perf-allow-further-restriction-of-perf_event_open.patch/)
+
 The stock `/usr/lib/netdata/conf.d/ebpf-dev.conf` keeps probes disabled. On the test Agent,
 enable the collector in `/etc/netdata/ebpf-dev.conf` and restart the Agent.
 
