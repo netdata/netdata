@@ -8,6 +8,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -104,6 +105,21 @@ func TestCollector_Cleanup(t *testing.T) {
 
 func TestCollector_Charts(t *testing.T) {
 	assert.NotNil(t, New().Charts())
+}
+
+func TestPhysDriveCounterChartsAreIncremental(t *testing.T) {
+	tests := map[string]collectorapi.Chart{
+		"media errors":        physDriveMediaErrorsRateChartTmpl,
+		"predictive failures": physDrivePredictiveFailuresRateChartTmpl,
+	}
+
+	for name, chart := range tests {
+		t.Run(name, func(t *testing.T) {
+			for _, dim := range chart.Dims {
+				assert.Equal(t, collectorapi.Incremental, dim.Algo, dim.ID)
+			}
+		})
+	}
 }
 
 func TestCollector_Check(t *testing.T) {
