@@ -204,7 +204,8 @@ USAGE: ${PROGRAM} [options]
   --nightly-channel          Use most recent nightly updates instead of GitHub releases.
                              This results in more frequent updates.
   --disable-ebpf             Disable eBPF Kernel plugin. Default: enabled.
-  --enable-plugin-ebpf-dev   Install the experimental eBPF plugin with CAP_SYS_ADMIN (64-bit Linux). Default: disabled.
+  --enable-plugin-ebpf-dev   Install the experimental eBPF plugin (64-bit Linux). Default: disabled.
+                             Root installs grant the plugin CAP_SYS_ADMIN.
   --force-legacy-cxx         Force usage of an older C++ standard to allow building on older systems. This will usually be autodetected.
   --enable-plugin-freeipmi   Enable the FreeIPMI plugin. Default: enable it when libipmimonitoring is available.
   --disable-plugin-freeipmi  Explicitly disable the FreeIPMI plugin.

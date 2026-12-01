@@ -172,7 +172,8 @@ if(ENABLE_LIBUNWIND AND NOT TARGET PkgConfig::LIBUNWIND)
 endif()
 
 if((ENABLE_PLUGIN_EBPF OR ENABLE_PLUGIN_EBPF_DEV) AND NOT ELF_FOUND)
-  message(FATAL_ERROR "Building an eBPF plugin requires the libelf development files.")
+  message(FATAL_ERROR "Building an eBPF plugin requires the libelf development files. "
+          "To build without eBPF, pass -DENABLE_PLUGIN_EBPF=OFF -DENABLE_PLUGIN_EBPF_DEV=OFF.")
 endif()
 
 if(ENABLE_PLUGIN_FREEIPMI AND NOT IPMI_FOUND)
