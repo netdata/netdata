@@ -264,18 +264,24 @@ static bool spawn_server_job_attributes(HANDLE *job, LPPROC_THREAD_ATTRIBUTE_LIS
     return true;
 }
 
-// For a process created suspended: put it in its job, then let it run. On failure the process is terminated.
+// For a process created suspended: put it in its job, then let it run. On failure the process is terminated,
+// before anything is logged, so that it does not stay outside the job longer than needed.
 static bool spawn_server_job_join(HANDLE job, PROCESS_INFORMATION *pi, size_t request_id, const char *command) {
     if(!AssignProcessToJobObject(job, pi->hProcess)) {
         DWORD err = GetLastError();
+        DWORD terminate_err = TerminateProcess(pi->hProcess, 1) ? 0 : GetLastError();
+
+        SetLastError(err);
         nd_log(NDLS_COLLECTORS, NDLP_ERR,
                "SPAWN PARENT: cannot assign the process to its job (err %lu) for request No %zu, command: %s",
                (unsigned long)err, request_id, command);
 
-        if(!TerminateProcess(pi->hProcess, 1))
+        if(terminate_err) {
+            SetLastError(terminate_err);
             nd_log(NDLS_COLLECTORS, NDLP_WARNING,
                    "SPAWN PARENT: cannot terminate the suspended process (err %lu) of request No %zu",
-                   (unsigned long)GetLastError(), request_id);
+                   (unsigned long)terminate_err, request_id);
+        }
         return false;
     }
 
@@ -283,14 +289,19 @@ static bool spawn_server_job_join(HANDLE job, PROCESS_INFORMATION *pi, size_t re
     DWORD count = ResumeThread(pi->hThread);
     if(count != 1) {
         DWORD err = (count == (DWORD)-1) ? GetLastError() : 0;
+        DWORD terminate_err = TerminateJobObject(job, 1) ? 0 : GetLastError();
+
+        SetLastError(err);
         nd_log(NDLS_COLLECTORS, NDLP_ERR,
                "SPAWN PARENT: cannot resume the process (suspend count %ld, err %lu) for request No %zu, command: %s",
                (long)(int32_t)count, (unsigned long)err, request_id, command);
 
-        if(!TerminateJobObject(job, 1))
+        if(terminate_err) {
+            SetLastError(terminate_err);
             nd_log(NDLS_COLLECTORS, NDLP_WARNING,
                    "SPAWN PARENT: cannot terminate the job (err %lu) of request No %zu",
-                   (unsigned long)GetLastError(), request_id);
+                   (unsigned long)terminate_err, request_id);
+        }
         return false;
     }
 
