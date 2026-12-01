@@ -3,6 +3,7 @@
 package maxscale
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -197,7 +198,54 @@ func TestCollector_Collect(t *testing.T) {
 	}
 }
 
+func TestCollector_Collect_ServerState(t *testing.T) {
+	tests := map[string]struct {
+		state      string
+		wantStates map[string]int64
+	}{
+		"single state": {
+			state:      "Down",
+			wantStates: map[string]int64{"Down": 1},
+		},
+		"master": {
+			state:      "Master, Running",
+			wantStates: map[string]int64{"Master": 1, "Running": 1},
+		},
+		"multi-word states": {
+			state:      "Relay Master, Slave, Binlog Relay, Running",
+			wantStates: map[string]int64{"Relay Master": 1, "Slave": 1, "Binlog Relay": 1, "Running": 1},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			servers := bytes.Replace(dataVer24Servers, []byte(`"state": "Down"`), []byte(`"state": "`+test.state+`"`), 1)
+			collr, cleanup := prepareCaseOkWithServers(t, servers)
+			defer cleanup()
+
+			require.NoError(t, collr.Check(context.Background()))
+			mx := collr.Collect(context.Background())
+
+			want := make(map[string]int64)
+			for _, v := range serverStates {
+				want["server_kek_state_"+v] = test.wantStates[v]
+			}
+			got := make(map[string]int64)
+			for _, v := range serverStates {
+				got["server_kek_state_"+v] = mx["server_kek_state_"+v]
+			}
+
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
 func caseOk(t *testing.T) (*Collector, func()) {
+	t.Helper()
+	return prepareCaseOkWithServers(t, dataVer24Servers)
+}
+
+func prepareCaseOkWithServers(t *testing.T, servers []byte) (*Collector, func()) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
@@ -207,7 +255,7 @@ func caseOk(t *testing.T) (*Collector, func()) {
 			case urlPathMaxscaleThreads:
 				_, _ = w.Write(dataVer24MaxScaleThreads)
 			case urlPathServers:
-				_, _ = w.Write(dataVer24Servers)
+				_, _ = w.Write(servers)
 			default:
 				w.WriteHeader(http.StatusNotFound)
 			}
