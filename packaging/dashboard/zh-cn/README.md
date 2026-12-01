@@ -10,7 +10,7 @@ Reloading the page clears the snippet's effects. Running it again picks up the l
 
 ## Run the browser test
 
-With Node.js and Google Chrome installed, run these commands from this directory:
+With Node.js 20 or later and Google Chrome installed, run these commands from this directory:
 
 ```sh
 npm install --no-save --package-lock=false playwright-core@1.64.1

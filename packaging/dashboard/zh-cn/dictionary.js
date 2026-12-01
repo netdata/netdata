@@ -683,7 +683,6 @@ Start time|开始时间
 End time|结束时间
 Absolute|绝对时间
 Relative|相对时间
-last|最近
 Last|最近
 Now|现在
 Today|今天
@@ -1104,7 +1103,6 @@ Memory inventory comparison unavailable|无法比较内存硬件清单
 Alerts & Notifications|告警与通知
 View raised and configured alerts across your infrastructure.|查看基础设施中的活动告警和已配置规则。
 Live nodes|在线节点
-Live nodes |在线节点
 Activity Feed|活动记录
 Alert transitions and notifications, node connections and disconnections, administrative events.|记录告警状态变更与通知、节点连接与断开，以及管理操作事件。
 Not connected|尚未连接
@@ -1170,7 +1168,6 @@ When aggregating multiple source time-series metrics to one visible dimension on
 Single-node anomaly|单节点异常
 Analyzing…|正在分析…
 Analyzing...|正在分析…
-Waiting analysis…|等待分析结果…
 Time aggregation|时间聚合方式
 Sort dimensions by name or value|按名称或数值排列维度
 Blast Radius Analysis|影响范围分析
@@ -1220,7 +1217,6 @@ Preferences|偏好设置
   Object.assign(exact, parse(`
 Systems|系统
 systems|系统
-system|系统
 node|节点
 instance|实例
 label|标签
@@ -1500,7 +1496,6 @@ Timeframe analysis progress|时段分析进度
 Waiting for the timeframe analysis to finish|正在等待时段分析完成
 Loading selected-window trends|正在加载所选时段的趋势
 Trend refresh is paused while this tab is hidden.|当前标签页在后台，趋势刷新已暂停。
-Manage Space|管理空间
 Space Settings|空间设置
 User Settings|用户设置
 Choose Your Theme|选择主题
@@ -1562,9 +1557,6 @@ All the other visible charts will also show and highlight their values for the s
 All the charts will follow soon after you let the chart alone (this little delay is by design: it speeds up your browser and lets you focus on what you are exploring).|停止操作当前图表后，其他图表会稍后同步。这一短暂延迟有助于保持浏览器流畅，便于专注查看当前图表。
 Touch and Drag the contents of a chart to pan it horizontally.|触摸并拖动图表内容，可水平平移图表。
 With two fingers, zoom in or out.|使用双指放大或缩小。
-Zoom in|放大
-Zoom out|缩小
-Zoom reset|重置缩放
 Zoom to fit|缩放至合适大小
 Highlight Timeframe|高亮时段
 Clear chart selection|清除图表选择
@@ -1693,7 +1685,7 @@ Filter by Groups, Node status, Node version...|按分组、节点状态、节点
 Filter by Status, Name, Context...|按状态、名称、指标上下文等筛选…
 Typography|文字样式
 Infrastructure|基础设施
-Room Overview|空间概览
+Room Overview|房间概览
 Templates|模板
 Untitled Dashboard|未命名仪表盘
 Ranking candidate timeframes|正在对候选时段排序
@@ -1737,10 +1729,9 @@ Celsius|摄氏度
 Fahrenheit|华氏度
 Convert seconds to time?|将秒数转换为时间？
 Always load home page statistics|始终加载首页统计
-By default, some additional statistics (data replication, alerts, available metrics etc) are not loaded in home page when the room contains a big number of nodes.|默认情况下，空间中的节点较多时，首页不会自动加载数据复制、告警、可用指标等附加统计。
+By default, some additional statistics (data replication, alerts, available metrics etc) are not loaded in home page when the room contains a big number of nodes.|默认情况下，房间中的节点较多时，首页不会自动加载数据复制、告警、可用指标等附加统计。
 Load statistics on demand|按需加载统计
 Always load statistics|始终加载统计
-seconds|秒
 minutes|分钟
 hours|小时
 days|天

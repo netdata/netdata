@@ -25,9 +25,10 @@ const { chromium } = require('playwright-core');
       const live = document.querySelector('#live');
       const misses = [];
       for (let i = 0; i < 12; i++) {
+        const expected = i % 2 ? '磁盘总写入速率' : '磁盘总读取速率';
         live.textContent = i % 2 ? 'Total Disk Writes' : 'Total Disk Reads';
         await new Promise(requestAnimationFrame);
-        if (/Total Disk/.test(live.textContent)) misses.push(live.textContent);
+        if (live.textContent !== expected) misses.push({ iteration: i, expected, actual: live.textContent });
       }
       return misses;
     });
@@ -78,13 +79,23 @@ const { chromium } = require('playwright-core');
       ['1mo 1d 23h 44min 44s', '1个月 1天 23小时 44分钟 44秒'],
       ['Fleet map with 12 filtered nodes and 4 displayed items', '节点分布图：筛选出 12 个节点，显示 4 项'],
       ['Search for "system.cpu"', '搜索“system.cpu”'],
+      ['Search for "web  prod"', '搜索“web  prod”'],
       ['10 results available.', '有 10 个可用选项。'],
       ['0 matches', '0 个匹配项'],
       ['App group alarm-notify file descriptors utilization', '应用组 alarm-notify 文件描述符使用率'],
       ['2 Cores', '2 个核心'],
       ['No node on the map matches “example-host”.', '分布图中没有匹配“example-host”的节点。'],
+      ['No node on the map matches “web  prod”.', '分布图中没有匹配“web  prod”的节点。'],
       ['3 more on the map. Keep typing to narrow it down.', '分布图中还有 3 个匹配节点，继续输入以缩小范围。'],
       ['Located example-host, 2 of 3', '已定位 example-host，第 2 个，共 3 个'],
+      ['3 STATES', '3 个状态'],
+      ['1 State', '1 个状态'],
+      ['3 CONTEXTS', '3 个指标上下文'],
+      ['system', '内核态'],
+      ['System', '系统'],
+      ['SYSTEM', '系统'],
+      ['Room Overview', '房间概览'],
+      ['By default, some additional statistics (data replication, alerts, available metrics etc) are not loaded in home page when the room contains a big number of nodes.', '默认情况下，房间中的节点较多时，首页不会自动加载数据复制、告警、可用指标等附加统计。'],
     ]) assert.equal(await page.evaluate(s => window.NetdataZh.translate(s), source), expected, source);
     for (const technicalName of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
       assert.equal(await page.evaluate(name => window.NetdataZh.translate(name), technicalName), technicalName, 'unknown technical names stay intact');
@@ -109,6 +120,30 @@ const { chromium } = require('playwright-core');
     assert.equal(await page.locator('#info-prose').textContent(), 'and');
     await page.locator('#netdata-zh-language').selectOption('zh');
     await page.evaluate(() => {
+      const dynamic = document.createElement('div');
+      dynamic.id = 'dynamic-prose'; dynamic.textContent = 'and';
+      document.body.append(dynamic);
+    });
+    assert.equal(await page.locator('#dynamic-prose').textContent(), 'and', 'prose stays untranslated outside dashboard-context-info');
+    const flushesBeforeClass = await page.evaluate(() => window.NetdataZh.stats.flushes);
+    await page.evaluate(() => { document.querySelector('#dynamic-prose').classList.add('unrelated-class'); });
+    await page.waitForTimeout(50);
+    assert.equal(await page.evaluate(() => window.NetdataZh.stats.flushes), flushesBeforeClass, 'unrelated class changes must not trigger flushes');
+    await page.evaluate(() => { document.querySelector('#dynamic-prose').classList.add('dashboard-context-info'); });
+    await page.waitForFunction(() => document.querySelector('#dynamic-prose').textContent === '和', undefined, { timeout: 1000 });
+    await page.evaluate(() => { document.querySelector('#dynamic-prose').classList.remove('dashboard-context-info'); });
+    await page.waitForFunction(() => document.querySelector('#dynamic-prose').textContent === 'and', undefined, { timeout: 1000 });
+    await page.evaluate(() => {
+      const select = document.createElement('select');
+      select.id = 'native-select';
+      select.innerHTML = '<option id="opt-implicit">All</option><option id="opt-explicit" value="all">All</option>';
+      document.body.append(select);
+    });
+    await page.waitForFunction(() => document.querySelector('#opt-explicit').textContent === '全部', undefined, { timeout: 1000 });
+    assert.equal(await page.locator('#opt-implicit').textContent(), 'All', 'option without explicit value stays untranslated');
+    assert.equal(await page.evaluate(() => document.querySelector('#opt-implicit').value), 'All', 'option without explicit value keeps its submitted value');
+    assert.equal(await page.evaluate(() => document.querySelector('#opt-explicit').value), 'all', 'option with explicit value keeps its submitted value');
+    await page.evaluate(() => {
       const textarea = document.createElement('textarea');
       textarea.id = 'help-input'; textarea.placeholder = 'Ask anything about Netdata...'; textarea.value = 'system.cpu: Search';
       document.body.appendChild(textarea);
@@ -127,16 +162,43 @@ const { chromium } = require('playwright-core');
     const early = await browser.newPage();
     early.on('pageerror', error => console.error('Early bootstrap:', error.message));
     const fs = require('node:fs');
+    let releaseSlowScript;
+    const slowScriptGate = new Promise(resolve => { releaseSlowScript = resolve; });
     await early.route('http://netdata.test/slow.js', async route => {
-      await new Promise(resolve => setTimeout(resolve, 350));
+      await slowScriptGate;
       await route.fulfill({ body: '', contentType: 'application/javascript' });
     });
     const bootstrap = ['dictionary.js', 'overlay.js'].map(name => fs.readFileSync(path.join(__dirname, name), 'utf8')).join('\n');
-    await early.route('http://netdata.test/early', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<html><head><meta charset="utf-8"><script>' + bootstrap + '</script><script defer src="/slow.js"></script></head><body><h1>Metrics</h1><script>requestAnimationFrame(() => { window.firstFrame = { text: document.querySelector("h1").textContent, ready: document.readyState }; });</script></body></html>' }));
-    await early.goto('http://netdata.test/early');
-    assert.equal(await early.evaluate(() => window.firstFrame.text), '指标', 'parser-time text must be Chinese before DOMContentLoaded: ' + JSON.stringify(await early.evaluate(() => ({ frame: window.firstFrame, stats: window.NetdataZh?.stats }))));
-    assert.equal(await early.locator('#netdata-zh-tools').count(), 1, 'early bootstrap mounts tools once');
-    await early.close();
+    await early.route('http://netdata.test/early', route => route.fulfill({
+      contentType: 'text/html; charset=utf-8',
+      body: '<html><head><meta charset="utf-8"><script>window.domLoaded = false; document.addEventListener("DOMContentLoaded", () => { window.domLoaded = true; });</script><script>' + bootstrap + '</script><script defer src="/slow.js"></script></head><body><h1>Metrics</h1><script>requestAnimationFrame(() => { window.firstFrame = { text: document.querySelector("h1").textContent, ready: document.readyState, domLoaded: window.domLoaded }; });</script></body></html>',
+    }));
+    try {
+      await early.goto('http://netdata.test/early', { waitUntil: 'commit' });
+      await early.waitForFunction(() => Boolean(window.firstFrame));
+      const frame = await early.evaluate(() => window.firstFrame);
+      assert.equal(frame.text, '指标', 'parser-time text must be Chinese before DOMContentLoaded: ' + JSON.stringify(frame));
+      assert.equal(frame.domLoaded, false, 'first frame must run before DOMContentLoaded: ' + JSON.stringify(frame));
+      releaseSlowScript();
+      await early.waitForFunction(() => window.domLoaded && document.querySelectorAll('#netdata-zh-tools').length === 1);
+      assert.equal(await early.locator('#netdata-zh-tools').count(), 1, 'early bootstrap mounts tools once');
+    } finally {
+      releaseSlowScript();
+      await early.close();
+    }
+    const preMount = await browser.newPage();
+    const preMountErrors = [];
+    preMount.on('pageerror', error => preMountErrors.push(error.message));
+    await preMount.route('http://netdata.test/pre-mount', route => route.fulfill({
+      contentType: 'text/html; charset=utf-8',
+      body: '<html><head><meta charset="utf-8"><script>' + bootstrap + '\nwindow.NetdataZh.setLanguage("en");</script></head><body><h1>Metrics</h1></body></html>',
+    }));
+    await preMount.goto('http://netdata.test/pre-mount');
+    assert.deepEqual(preMountErrors, [], 'setLanguage before mount must not throw');
+    assert.equal(await preMount.locator('h1').textContent(), 'Metrics', 'pre-mount setLanguage("en") keeps text in English');
+    assert.equal(await preMount.locator('#netdata-zh-language').inputValue(), 'en', 'mount syncs selector to pre-mount language');
+    assert.equal(await preMount.evaluate(() => document.documentElement.lang), 'en');
+    await preMount.close();
     console.log('PASS: Chinese, dynamic updates, English restoration, input/ID protection, glossary, observer convergence');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

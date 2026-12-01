@@ -3,11 +3,15 @@
   'use strict';
   if (window.NetdataZh || !window.NetdataZhDictionary) return;
   const { exact, phrases, prose = Object.create(null), glossary, version } = window.NetdataZhDictionary;
-  const folded = new Map(Object.entries(exact).map(([en, zh]) => [en.toLowerCase(), zh]));
+  const folded = new Map();
+  for (const [en, zh] of Object.entries(exact)) {
+    const key = en.toLowerCase();
+    if (!folded.has(key) || (en !== key && en !== en.toUpperCase())) folded.set(key, zh);
+  }
   const textRecords = new WeakMap();
   const attributeRecords = new WeakMap();
   const stats = { flushes: 0, translated: 0, version };
-  const skip = 'script,style,noscript,code,pre,kbd,textarea,[contenteditable]:not([contenteditable="false"]),[data-netdata-zh-ui]';
+  const skip = 'script,style,noscript,code,pre,kbd,textarea,option:not([value]),[contenteditable]:not([contenteditable="false"]),[data-netdata-zh-ui]';
   const attributes = ['title', 'aria-label', 'placeholder', 'alt'];
   const units = { s: '秒', sec: '秒', secs: '秒', second: '秒', seconds: '秒', m: '分钟', min: '分钟', mins: '分钟', minute: '分钟', minutes: '分钟', h: '小时', hr: '小时', hour: '小时', hours: '小时', d: '天', day: '天', days: '天', w: '周', week: '周', weeks: '周' };
   Object.assign(units, { month: '个月', months: '个月', year: '年', years: '年' });
@@ -31,9 +35,9 @@
       else if ((match = source.match(/^(\d+) results available\.$/))) result = `有 ${match[1]} 个可用选项。`;
       else if ((match = source.match(/^(\d+) matches?$/))) result = `${match[1]} 个匹配项`;
       else if ((match = source.match(/^App group (.+) file descriptors utilization$/))) result = `应用组 ${match[1]} 文件描述符使用率`;
-      else if ((match = source.match(/^Search for "(.+)"$/))) result = `搜索“${match[1]}”`;
+      else if ((match = raw.match(/^Search for "([\s\S]+)"$/))) result = `搜索“${match[1]}”`;
       else if ((match = source.match(/^(\d+) Cores$/))) result = `${match[1]} 个核心`;
-      else if ((match = source.match(/^No node on the map matches “(.+)”\.$/))) result = `分布图中没有匹配“${match[1]}”的节点。`;
+      else if ((match = raw.match(/^No node on the map matches “([\s\S]+)”\.$/))) result = `分布图中没有匹配“${match[1]}”的节点。`;
       else if ((match = source.match(/^(\d+) more on the map\. Keep typing to narrow it down\.$/))) result = `分布图中还有 ${match[1]} 个匹配节点，继续输入以缩小范围。`;
       else if ((match = source.match(/^Located (.+), (\d+) of (\d+)$/))) result = `已定位 ${match[1]}，第 ${match[2]} 个，共 ${match[3]} 个`;
       else if ((match = source.match(/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat), (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2}), (\d{4})$/))) result = `${match[4]}年${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'].indexOf(match[2]) + 1}月${match[3]}日${{ Sun: '周日', Mon: '周一', Tue: '周二', Wed: '周三', Thu: '周四', Fri: '周五', Sat: '周六' }[match[1]]}`;
@@ -63,7 +67,7 @@
       else if ((match = source.match(/^(Min|Max|Avg|Range) (.+)$/))) result = translate(match[1]) + ' ' + match[2];
       else if ((match = source.match(/^\((\d+) results?\)$/))) result = `（${match[1]} 条结果）`;
       else if ((match = source.match(/^(\d+) results?\)?$/))) result = `${match[1]} 条结果${source.endsWith(')') ? ')' : ''}`;
-      else if ((match = source.match(/^(\d+) (states?|contexts?)$/i))) result = `${match[1]} 个${match[2].startsWith('state') ? '状态' : '指标上下文'}`;
+      else if ((match = source.match(/^(\d+) (states?|contexts?)$/i))) result = `${match[1]} 个${match[2].toLowerCase().startsWith('state') ? '状态' : '指标上下文'}`;
       else if ((match = source.match(/^(\d+)\s*(nodes?|systems?|instances?|dimensions?|labels?|charts?|metrics?|alerts?|events?)$/i))) {
         const nouns = { node: '节点', system: '系统', instance: '实例', dimension: '维度', label: '标签', chart: '图表', metric: '指标', alert: '告警', event: '事件' };
         result = `${match[1]} 个${nouns[match[2].toLowerCase().replace(/s$/, '')]}`;
@@ -139,19 +143,30 @@
   }
 
   const pending = new Set();
-  const observe = () => observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: attributes });
+  const pendingAttributes = new Set();
+  const observedAttributes = [...attributes, 'class'];
+  const hasProseClass = value => typeof value === 'string' && /(?:^|\s)dashboard-context-info(?:\s|$)/.test(value);
+  const observe = () => observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true, attributeFilter: observedAttributes });
   function flush() {
     // Disconnect only during synchronous writes, preventing feedback on our own translations.
     observer.disconnect();
     try {
       stats.flushes++;
       const roots = [...pending];
+      const attrElements = [...pendingAttributes];
       pending.clear();
+      pendingAttributes.clear();
       const rootSet = new Set(roots);
       for (const root of roots) {
         let parent = root.parentElement;
         while (parent && !rootSet.has(parent)) parent = parent.parentElement;
         if (!parent) walk(root);
+      }
+      for (const element of attrElements) {
+        if (!element.isConnected) continue;
+        let current = element;
+        while (current && !rootSet.has(current)) current = current.parentElement;
+        if (!current) elementAttributes(element);
       }
     } finally { observe(); }
   }
@@ -163,11 +178,17 @@
         for (const node of mutation.addedNodes) {
           if (node.nodeType === Node.TEXT_NODE || node.nodeType === Node.ELEMENT_NODE) pending.add(node);
         }
+      } else if (mutation.type === 'attributes') {
+        if (mutation.attributeName === 'class') {
+          if (hasProseClass(mutation.oldValue) !== element.classList.contains('dashboard-context-info')) pending.add(element);
+        } else {
+          pendingAttributes.add(element);
+        }
       } else pending.add(mutation.target);
     }
     // MutationObserver runs at the microtask checkpoint, before rendering. A timer
     // lets React's English text reach several frames on every live update.
-    if (pending.size) flush();
+    if (pending.size || pendingAttributes.size) flush();
   });
 
   function setLanguage(value) {
@@ -177,9 +198,11 @@
     pending.add(document.documentElement);
     flush();
     const button = document.getElementById('netdata-zh-language');
-    button.value = language;
-    button.setAttribute('aria-label', language === 'zh' ? '显示语言' : 'Display language');
-    button.title = language === 'zh' ? '选择显示语言' : 'Choose display language';
+    if (button) {
+      button.value = language;
+      button.setAttribute('aria-label', language === 'zh' ? '显示语言' : 'Display language');
+      button.title = language === 'zh' ? '选择显示语言' : 'Choose display language';
+    }
   }
 
   function mount() {
