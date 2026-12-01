@@ -4776,6 +4776,307 @@
               24129536
             ],
             "interpretation": "Both eight-client diagnostics exceeded the proposed absolute loaded RSS increase. The four short instrumented runs measured 30-second medians from process memory maps. Each reader still grew in its last block. The registered Agent and Parent comparisons require the reference build and three matched pairs at four and eight clients. Long-run stabilization requires sustained observations on the rollout candidate."
+          },
+          "pageLifetimes": {
+            "scope": "Page lifetime on the registered eight-second disjoint storage arm. The instrumented restores use the same generated interleaved store, two schedules, order, warmup and value oracle as the original spaced comparison. This result measures accepted cache deliveries and index removal through the pre-shutdown cutoff.",
+            "definition": "Each successful lookahead insert starts a generation at publication. The first consumer to accept that cached payload is the inserting group, another demand reader or a native DBengine reader. The observer counts insertion collisions separately. A delivery can precede eviction. Unused pages still resident at the cutoff can be used later. Origin denotes the query that inserted the page.",
+            "scopeOfInference": "The counters identify the fate of inserted pages. Determining which other pages an insertion displaced or why request time changed requires separate evidence. The reserved cheap-query workload uses a different, repeated selection.",
+            "observerSha256": "bd5eb46d0762fd9cfef4c2954e0744c1543c7168ddfdf671259313649c36885c",
+            "baseStorageObserverSha256": "443b5b9ea5bde1d1716fb9d86e0b70b578e72edb2e5a9c1886d8106eef0b896c",
+            "observerHooksSha256": {
+              "src/database/engine/cache.c": "fe03d21faa0bcce27e71d466ce57eb6ebe14c2944bc25320e4dbab7ebf87cd53",
+              "src/database/engine/pdc.c": "502b3427020999b5a4c8fb0009d621b6d38ca0acc450b61e287c56c062cf431a",
+              "src/database/engine/rrdengineapi.c": "52854be04d99ac0da5378f5d57e8b063b523ad8218f20b10aa5f65b3a4136392",
+              "src/database/engine/demand.c": "00ad69adbd0c3f2995a2cdd00b9984fc8010930ff266764a94697806802366ea",
+              "src/web/api/promql/provider.c": "f29d85e2aba9b1a8b1b4099cfa641c9b646fb796f0a0fe5515d467e08c7b1e04",
+              "src/daemon/pulse/pulse-db-dbengine.c": "bae88e94fd6e4a314f2fb671479c5fe94c96de8e71a138c7fb3442e14fa97769"
+            },
+            "observedScheduleDriverSha256": "247cc3eaf12134899384c951b471c5a37042b0e6d5795df7912e0cce82ce6095",
+            "receiptReducerSha256": "c4def698f6a15a9a43be93cd14b1512b4d57f3603d6c87c2c54f83fe2dae604c",
+            "calibratedLatencyPackageAddonSha256": "070e2d4bbb5a50d92ef6ad1f36bff14c5e52852cda5a354984a65a1a36f59381",
+            "generatedParentAndFeedCpuMask": "12-19",
+            "clientCpuMask": "8-11",
+            "restores": [
+              {
+                "pair": 1,
+                "reader": "single",
+                "warmup": {
+                  "requests": 8,
+                  "queriesWithADatafileRead": 8,
+                  "datafileCalls": 4507,
+                  "alignedBytes": 1347629056,
+                  "inserted": 0,
+                  "collisions": 0,
+                  "resident": {
+                    "unused": 0,
+                    "originDemand": 0,
+                    "otherDemand": 0,
+                    "native": 0
+                  },
+                  "removed": {
+                    "unused": 0,
+                    "originDemand": 0,
+                    "otherDemand": 0,
+                    "native": 0
+                  },
+                  "usedBeforeCutoff": 0,
+                  "originDeliveryPercentage": null
+                },
+                "offered": {
+                  "requests": 120,
+                  "queriesWithADatafileRead": 114,
+                  "datafileCalls": 48417,
+                  "alignedBytes": 14477070336,
+                  "inserted": 0,
+                  "collisions": 0,
+                  "resident": {
+                    "unused": 0,
+                    "originDemand": 0,
+                    "otherDemand": 0,
+                    "native": 0
+                  },
+                  "removed": {
+                    "unused": 0,
+                    "originDemand": 0,
+                    "otherDemand": 0,
+                    "native": 0
+                  },
+                  "usedBeforeCutoff": 0,
+                  "originDeliveryPercentage": null
+                },
+                "pendingEarlierWaveAtNextOffer": 0,
+                "sameSelectionOverlap": 0,
+                "numberedSamples": 284,
+                "processCounterWindow": {
+                  "datafileCalls": 48417,
+                  "datafileBytes": 14477070336,
+                  "mainCleanQueueRemovals": 90954,
+                  "extentCleanQueueRemovals": 17616,
+                  "mainIndexDeletions": 90954,
+                  "extentIndexDeletions": 17616,
+                  "mainCleanRemovedBytes": 297601488,
+                  "extentCleanRemovedBytes": 5215463290
+                },
+                "unattributedProcessCallsAndBytes": [
+                  0,
+                  0
+                ],
+                "scheduleSha256": "dce0db8555ce82ca3dd0f8d55f1119116ae2798d30013b22afd61d25933dc612",
+                "transactionsSha256": "839336e7995efb48a9e096aa706d62321afc03f7d395b9e81da5e5c32cadab4d",
+                "pageCensusSha256": "6a700db0b35ec776acdee09503642fae0b40a3db363e1a7dba8f18175a1a9ca1"
+              },
+              {
+                "pair": 1,
+                "reader": "grouped",
+                "warmup": {
+                  "requests": 8,
+                  "queriesWithADatafileRead": 8,
+                  "datafileCalls": 686,
+                  "alignedBytes": 205119488,
+                  "inserted": 3946,
+                  "collisions": 0,
+                  "resident": {
+                    "unused": 0,
+                    "originDemand": 0,
+                    "otherDemand": 0,
+                    "native": 0
+                  },
+                  "removed": {
+                    "unused": 0,
+                    "originDemand": 3946,
+                    "otherDemand": 0,
+                    "native": 0
+                  },
+                  "usedBeforeCutoff": 3946,
+                  "originDeliveryPercentage": 100.0
+                },
+                "offered": {
+                  "requests": 120,
+                  "queriesWithADatafileRead": 113,
+                  "datafileCalls": 3437,
+                  "alignedBytes": 1027690496,
+                  "inserted": 47427,
+                  "collisions": 0,
+                  "resident": {
+                    "unused": 0,
+                    "originDemand": 3492,
+                    "otherDemand": 0,
+                    "native": 0
+                  },
+                  "removed": {
+                    "unused": 0,
+                    "originDemand": 43935,
+                    "otherDemand": 0,
+                    "native": 0
+                  },
+                  "usedBeforeCutoff": 47427,
+                  "originDeliveryPercentage": 100.0
+                },
+                "pendingEarlierWaveAtNextOffer": 0,
+                "sameSelectionOverlap": 0,
+                "numberedSamples": 284,
+                "processCounterWindow": {
+                  "datafileCalls": 3437,
+                  "datafileBytes": 1027690496,
+                  "mainCleanQueueRemovals": 102237,
+                  "extentCleanQueueRemovals": 1496,
+                  "mainIndexDeletions": 102237,
+                  "extentIndexDeletions": 1496,
+                  "mainCleanRemovedBytes": 334519464,
+                  "extentCleanRemovedBytes": 442910036
+                },
+                "unattributedProcessCallsAndBytes": [
+                  0,
+                  0
+                ],
+                "scheduleSha256": "dce0db8555ce82ca3dd0f8d55f1119116ae2798d30013b22afd61d25933dc612",
+                "transactionsSha256": "4f977d56f9faaf34aba43afc57fa2db0d22b98823d6d409fca1991e8a5d694ae",
+                "pageCensusSha256": "69633a5cd2c89936a544e7d8fb4632a1da574c097b8efb8f5433a07deabde47c"
+              },
+              {
+                "pair": 2,
+                "reader": "grouped",
+                "warmup": {
+                  "requests": 8,
+                  "queriesWithADatafileRead": 8,
+                  "datafileCalls": 690,
+                  "alignedBytes": 206315520,
+                  "inserted": 3946,
+                  "collisions": 0,
+                  "resident": {
+                    "unused": 0,
+                    "originDemand": 0,
+                    "otherDemand": 0,
+                    "native": 0
+                  },
+                  "removed": {
+                    "unused": 0,
+                    "originDemand": 3946,
+                    "otherDemand": 0,
+                    "native": 0
+                  },
+                  "usedBeforeCutoff": 3946,
+                  "originDeliveryPercentage": 100.0
+                },
+                "offered": {
+                  "requests": 120,
+                  "queriesWithADatafileRead": 118,
+                  "datafileCalls": 3405,
+                  "alignedBytes": 1018122240,
+                  "inserted": 45240,
+                  "collisions": 0,
+                  "resident": {
+                    "unused": 0,
+                    "originDemand": 3511,
+                    "otherDemand": 0,
+                    "native": 0
+                  },
+                  "removed": {
+                    "unused": 0,
+                    "originDemand": 41729,
+                    "otherDemand": 0,
+                    "native": 0
+                  },
+                  "usedBeforeCutoff": 45240,
+                  "originDeliveryPercentage": 100.0
+                },
+                "pendingEarlierWaveAtNextOffer": 0,
+                "sameSelectionOverlap": 0,
+                "numberedSamples": 284,
+                "processCounterWindow": {
+                  "datafileCalls": 3405,
+                  "datafileBytes": 1018122240,
+                  "mainCleanQueueRemovals": 98626,
+                  "extentCleanQueueRemovals": 1506,
+                  "mainIndexDeletions": 98626,
+                  "extentIndexDeletions": 1506,
+                  "mainCleanRemovedBytes": 322704272,
+                  "extentCleanRemovedBytes": 445870656
+                },
+                "unattributedProcessCallsAndBytes": [
+                  0,
+                  0
+                ],
+                "scheduleSha256": "8906202c7d07bc15a787b017b0ed9e5db7a9359eec3be15aa752ef19e430122e",
+                "transactionsSha256": "a92b15969dc018ad381c3e72ce106a9c567bf6a99fb23369310d04a3367173f4",
+                "pageCensusSha256": "3d55a633684cfdf2027a3d7af3b260b39bc58f1663149d28a6757049c5153451"
+              },
+              {
+                "pair": 2,
+                "reader": "single",
+                "warmup": {
+                  "requests": 8,
+                  "queriesWithADatafileRead": 8,
+                  "datafileCalls": 4518,
+                  "alignedBytes": 1350918144,
+                  "inserted": 0,
+                  "collisions": 0,
+                  "resident": {
+                    "unused": 0,
+                    "originDemand": 0,
+                    "otherDemand": 0,
+                    "native": 0
+                  },
+                  "removed": {
+                    "unused": 0,
+                    "originDemand": 0,
+                    "otherDemand": 0,
+                    "native": 0
+                  },
+                  "usedBeforeCutoff": 0,
+                  "originDeliveryPercentage": null
+                },
+                "offered": {
+                  "requests": 120,
+                  "queriesWithADatafileRead": 114,
+                  "datafileCalls": 49794,
+                  "alignedBytes": 14888804352,
+                  "inserted": 0,
+                  "collisions": 0,
+                  "resident": {
+                    "unused": 0,
+                    "originDemand": 0,
+                    "otherDemand": 0,
+                    "native": 0
+                  },
+                  "removed": {
+                    "unused": 0,
+                    "originDemand": 0,
+                    "otherDemand": 0,
+                    "native": 0
+                  },
+                  "usedBeforeCutoff": 0,
+                  "originDeliveryPercentage": null
+                },
+                "pendingEarlierWaveAtNextOffer": 0,
+                "sameSelectionOverlap": 0,
+                "numberedSamples": 284,
+                "processCounterWindow": {
+                  "datafileCalls": 49794,
+                  "datafileBytes": 14888804352,
+                  "mainCleanQueueRemovals": 88566,
+                  "extentCleanQueueRemovals": 17309,
+                  "mainIndexDeletions": 88566,
+                  "extentIndexDeletions": 17309,
+                  "mainCleanRemovedBytes": 289787952,
+                  "extentCleanRemovedBytes": 5124572611
+                },
+                "unattributedProcessCallsAndBytes": [
+                  0,
+                  0
+                ],
+                "scheduleSha256": "8906202c7d07bc15a787b017b0ed9e5db7a9359eec3be15aa752ef19e430122e",
+                "transactionsSha256": "340fa1f919203b8948f81d08abb728ff8e90ca59da3993d3218a2bed66b19d5d",
+                "pageCensusSha256": "fb5644876a34aaafc8aabf12901061728a61ef2db06ea0f2878505f8db12d60a"
+              }
+            ],
+            "validated": {
+              "scheduledRequests": 480,
+              "warmupRequests": 32,
+              "scheduledValues": 1664640,
+              "numberedSamples": 1136
+            },
+            "comparisonReducerSha256": "ff1fc07dfb14a483c00b18d6d8070b7d73f9678ecaa6f2e29ed4e2428893cf9f"
           }
         }
       }
