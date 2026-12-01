@@ -12,9 +12,12 @@ on:
       - 'packaging/docker/**'
       - 'packaging/makeself/**'
       - 'packaging/cmake/**'
+      - 'packaging/check-for-go-toolchain.sh'
       - 'netdata-installer.sh'
       - 'packaging/runtime-check.sh'
       - 'system/systemd/tmpfiles.conf.in'
+      - 'src/go/cmd/ebpfplugin/**'
+      - 'src/go/plugin/ebpf/config/**'
       - 'src/go/plugin/go.d/collector/snmp_topology/testdata/*.zst'
   pull_request:
     paths:
@@ -24,9 +27,12 @@ on:
       - 'packaging/docker/**'
       - 'packaging/makeself/**'
       - 'packaging/cmake/**'
+      - 'packaging/check-for-go-toolchain.sh'
       - 'netdata-installer.sh'
       - 'packaging/runtime-check.sh'
       - 'system/systemd/tmpfiles.conf.in'
+      - 'src/go/cmd/ebpfplugin/**'
+      - 'src/go/plugin/ebpf/config/**'
       - 'src/go/plugin/go.d/collector/snmp_topology/testdata/*.zst'
 
 permissions:
@@ -62,13 +68,17 @@ jobs:
             packaging/installer/tests/test_install_state.py
             packaging/installer/tests/test_prepare_fleet.py
             packaging/installer/tests/test_topology_stock_delivery.py
+            packaging/installer/tests/test_ebpf_dev_delivery.py
             packaging/installer/tests/test_*ipmi*.py
             packaging/installer/tests/test_*wmi*.py
             packaging/docker/**
             packaging/makeself/**
             packaging/cmake/**
+            packaging/check-for-go-toolchain.sh
             packaging/runtime-check.sh
             netdata-installer.sh
+            src/go/cmd/ebpfplugin/**
+            src/go/plugin/ebpf/config/**
             src/go/plugin/go.d/collector/snmp_topology/testdata/*.zst
             system/systemd/tmpfiles.conf.in
           files_ignore: |
@@ -494,6 +504,8 @@ jobs:
         run: python3 -m unittest discover packaging/installer/tests 'test_*ipmi*.py' -v
       - name: Run shared topology stock installation tests
         run: python3 packaging/installer/tests/test_topology_stock_delivery.py -v
+      - name: Check eBPF developer install selection
+        run: python3 packaging/installer/tests/test_ebpf_dev_delivery.py -v
 
   wmi-delivery:
     needs: changes

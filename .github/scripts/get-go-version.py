@@ -25,6 +25,8 @@ PLATFORMS = [
 
 # Programs (repository-relative directories) skipped on some platforms, mirroring where CMake builds them.
 UNSUPPORTED_PLATFORMS = {
+    # The eBPF development host is built on 64-bit Linux only.
+    'src/go/cmd/ebpfplugin': [p for p in PLATFORMS if not p.startswith('linux/') or p in ('linux/386', 'linux/arm')],
     # Linux only: ENABLE_PLUGIN_IPMI requires OS_LINUX (packaging/cmake/Modules/NetdataOptions.cmake).
     'src/go/cmd/ipmiplugin': [platform for platform in PLATFORMS if not platform.startswith('linux/')],
     # Not built on 32-bit targets (packaging/cmake/Modules/NetdataPluginNetflow.cmake), or on Windows where

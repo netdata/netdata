@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Next unused error code: I0016
+# Next unused error code: I0018
 
 export PATH="${PATH}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 uniquepath() {
@@ -204,6 +204,7 @@ USAGE: ${PROGRAM} [options]
   --nightly-channel          Use most recent nightly updates instead of GitHub releases.
                              This results in more frequent updates.
   --disable-ebpf             Disable eBPF Kernel plugin. Default: enabled.
+  --enable-plugin-ebpf-dev   Install the experimental Go framework eBPF host (64-bit Linux). Default: disabled.
   --force-legacy-cxx         Force usage of an older C++ standard to allow building on older systems. This will usually be autodetected.
   --enable-plugin-freeipmi   Enable the FreeIPMI plugin. Default: enable it when libipmimonitoring is available.
   --disable-plugin-freeipmi  Explicitly disable the FreeIPMI plugin.
@@ -274,6 +275,7 @@ LIBS_ARE_HERE=0
 NETDATA_ENABLE_ML=""
 ENABLE_DBENGINE=1
 ENABLE_GO=1
+ENABLE_EBPF_DEV=0
 ENABLE_PYTHON=1
 ENABLE_CHARTS=1
 ENABLE_NETFLOW=0
@@ -319,6 +321,7 @@ while [ -n "${1}" ]; do
     "--disable-plugin-go") ENABLE_GO=0 ;;
     "--disable-go")
       ENABLE_GO=0
+      ENABLE_EBPF_DEV=0
       ENABLE_IBM=0
       ENABLE_SCRIPTS=0
       ENABLE_STATSD=0
@@ -378,6 +381,7 @@ while [ -n "${1}" ]; do
       ;;
     "--disable-telemetry") NETDATA_DISABLE_TELEMETRY=1 ;;
     "--enable-ebpf") ENABLE_EBPF=1 ;;
+    "--enable-plugin-ebpf-dev") ENABLE_EBPF_DEV=1 ;;
     "--disable-ebpf") ENABLE_EBPF=0 ;;
     "--skip-available-ram-check") SKIP_RAM_CHECK=1 ;;
     "--one-time-build")
@@ -612,16 +616,25 @@ trap build_error EXIT
 # -----------------------------------------------------------------------------
 # If we’re building any Go-based component, ensure a working Go toolchain exists.
 NEED_GO_TOOLCHAIN=0
-if [ "${ENABLE_GO}" -eq 1 ] || [ "${ENABLE_IBM}" -eq 1 ] || [ "${ENABLE_SCRIPTS}" -eq 1 ] || [ "${ENABLE_STATSD}" -eq 1 ] || [ "${ENABLE_WMI}" -eq 1 ] || [ "${ENABLE_IPMI}" -eq 1 ] || [ "${ENABLE_DEM}" -eq 1 ]; then
+if [ "${ENABLE_GO}" -eq 1 ] || [ "${ENABLE_IBM}" -eq 1 ] || [ "${ENABLE_SCRIPTS}" -eq 1 ] || [ "${ENABLE_STATSD}" -eq 1 ] || [ "${ENABLE_WMI}" -eq 1 ] || [ "${ENABLE_IPMI}" -eq 1 ] || [ "${ENABLE_DEM}" -eq 1 ] || [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
   NEED_GO_TOOLCHAIN=1
 fi
 
 if [ "${NEED_GO_TOOLCHAIN}" -eq 1 ]; then
-  progress "Checking for a usable Go toolchain and attempting to install one to /usr/local/go if needed."
   # shellcheck source=/dev/null
   . "${NETDATA_SOURCE_DIR}/packaging/check-for-go-toolchain.sh"
 
+  if [ "${ENABLE_EBPF_DEV}" -eq 1 ] && { [ "$(uname -s)" != Linux ] || [ "$(linux_userland_bits)" != 64 ]; }; then
+    trap - EXIT
+    fatal "--enable-plugin-ebpf-dev requires a 64-bit Linux userland." I0017
+  fi
+
+  progress "Checking for a usable Go toolchain and attempting to install one to /usr/local/go if needed."
   if ! ensure_go_toolchain; then
+    if [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
+      trap - EXIT
+      fatal "The explicitly enabled ebpf-dev.plugin requires Go ${GOLANG_MIN_VERSION}: ${GOLANG_FAILURE_REASON}." I0016
+    fi
     warning "Go ${GOLANG_MIN_VERSION} needed to build Go-based plugins (go.d, scripts.d, Go StatsD, Go IPMI, WMI, DEM, IBM), but could not find or install a usable toolchain: ${GOLANG_FAILURE_REASON}. Disabling those components."
     ENABLE_GO=0
     ENABLE_IBM=0

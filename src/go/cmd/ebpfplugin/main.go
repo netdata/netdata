@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//go:build linux
+
+package main
+
+import (
+	"fmt"
+	"log/slog"
+	"os"
+
+	"github.com/netdata/netdata/go/plugins/cmd/internal/agenthost"
+	"github.com/netdata/netdata/go/plugins/cmd/internal/discoveryproviders"
+	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
+	"github.com/netdata/netdata/go/plugins/pkg/cli"
+	"github.com/netdata/netdata/go/plugins/pkg/executable"
+	"github.com/netdata/netdata/go/plugins/pkg/hostinfo"
+	"github.com/netdata/netdata/go/plugins/pkg/pluginconfig"
+	"github.com/netdata/netdata/go/plugins/pkg/terminal"
+	"github.com/netdata/netdata/go/plugins/plugin/agent"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/policy"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+)
+
+func main() {
+	executable.Name = "ebpf-dev"
+	opts, err := cli.Parse(os.Args)
+	if err != nil {
+		if cli.IsHelp(err) {
+			return
+		}
+		os.Exit(1)
+	}
+	if opts.Version {
+		fmt.Printf("%s.plugin, version: %s\n", executable.Name, buildinfo.Version)
+		return
+	}
+
+	pluginconfig.MustInit(pluginconfig.InitInput{
+		ConfDir:   opts.ConfDir,
+		WatchPath: opts.WatchPath,
+	})
+	if level := pluginconfig.EnvLogLevel(); level != "" {
+		logger.Level.SetByName(level)
+	}
+	if opts.Debug {
+		logger.Level.Set(slog.LevelDebug)
+	}
+
+	a := agent.New(agent.Config{
+		Name:                      executable.Name,
+		ModuleRegistry:            collectorapi.Registry{},
+		PluginConfigDir:           pluginconfig.ConfigDir(),
+		CollectorsConfigDir:       pluginconfig.CollectorsDir(),
+		CollectorsConfigWatchPath: pluginconfig.CollectorsConfigWatchPaths(),
+		VarLibDir:                 pluginconfig.VarLibDir(),
+		IsInsideK8s:               hostinfo.IsInsideK8sCluster(),
+		RunModePolicy:             policy.Agent(terminal.IsTerminal()),
+		DiscoveryProviders: []discovery.ProviderFactory{
+			discoveryproviders.File(),
+			discoveryproviders.Dummy(),
+		},
+		DisableServiceDiscovery: true,
+		RunModule:               opts.Module,
+		RunJob:                  opts.Job,
+		MinUpdateEvery:          opts.UpdateEvery,
+	})
+	result := agenthost.Run(a)
+	if result.Err != nil {
+		a.Errorf("plugin exiting after Agent failure: %v", result.Err)
+		os.Exit(1)
+	}
+	if result.ExitRequired {
+		os.Exit(0)
+	}
+}

@@ -215,6 +215,9 @@ else()
         set(NETDATA_NATIVE_PACKAGE TRUE)
 endif()
 
+cmake_dependent_option(ENABLE_PLUGIN_EBPF_DEV "Build the developer-only Go framework eBPF plugin" OFF
+        "OS_LINUX;CMAKE_SIZEOF_VOID_P EQUAL 8;NOT NETDATA_NATIVE_PACKAGE;NOT STATIC_BUILD" OFF)
+
 # CPack only emits Recommends: from CMake 4.1 on; older versions ignore the
 # variables silently, which would strip the weak dependencies from the RPMs
 # without any build failure. Checked here rather than in Packaging.cmake so

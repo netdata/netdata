@@ -188,3 +188,11 @@ if(ENABLE_PLUGIN_EBPF)
         netdata_install_legacy_ebpf_code()
     endif()
 endif()
+
+if(ENABLE_PLUGIN_EBPF_DEV)
+    add_go_target(ebpf-dev-plugin ebpf-dev.plugin src/go cmd/ebpfplugin)
+    install(PROGRAMS "${CMAKE_BINARY_DIR}/ebpf-dev.plugin"
+            COMPONENT plugin-ebpf-dev DESTINATION ${PLUGINS_DEST})
+    install(FILES src/go/plugin/ebpf/config/ebpf-dev.conf
+            COMPONENT plugin-ebpf-dev DESTINATION ${LIBCONFIG_DEST})
+endif()
