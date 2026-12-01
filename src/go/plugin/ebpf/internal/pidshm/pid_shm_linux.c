@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//go:build linux && cgo && netdata_ebpf_libbpf
 
 #include "pid_shm_linux.h"
 

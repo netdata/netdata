@@ -1,4 +1,4 @@
-//go:build !linux || !cgo
+//go:build !linux || !cgo || !netdata_ebpf_libbpf
 
 // SPDX-License-Identifier: GPL-3.0-or-later
 
