@@ -19,18 +19,16 @@ kprobe support, the libelf development files and `setcap`. From the source check
 sudo ./netdata-installer.sh --enable-plugin-ebpf-dev
 ```
 
-The installer grants `CAP_BPF` and `CAP_PERFMON` to the root-owned, service-group-executable
-`ebpf-dev.plugin`. The process reads configuration and writes state as the service user.
-The unit generated for this development build includes `CAP_BPF` in the service's capability
-bounding set. A custom unit or container must also permit both capabilities. With a custom
-installation prefix, prepend that prefix to the paths below.
-
-If startup reports `attach kprobe ... permission denied`, check
-`sysctl kernel.perf_event_paranoid` on the host. On Debian 6.12 kernels with the
-distribution's perf restriction, a value above 2 requires `CAP_SYS_ADMIN` for the
-perf event used to attach each probe. Use a development kernel whose policy permits
-those events with the two installed capabilities.
+The root installer sets `ebpf-dev.plugin` to mode `0750`, owned by root and the
+Netdata service group, with the file capability `cap_sys_admin=ep`. The plugin
+runs as the service user. The whole eBPF Go process, including its configuration
+handlers, holds this broad capability. Stock Debian 13 requires it to attach
+these kprobes at its default `kernel.perf_event_paranoid=3`.
 [Debian kernel patch](https://sources.debian.org/patches/linux/6.12.111-1/features/all/security-perf-allow-further-restriction-of-perf_event_open.patch/)
+
+The stock Netdata systemd unit already permits `CAP_SYS_ADMIN` in its capability
+bounding set. A custom unit or container must also permit it. With a custom
+installation prefix, prepend that prefix to the paths below.
 
 The stock `/usr/lib/netdata/conf.d/ebpf-dev.conf` keeps probes disabled. On the test Agent,
 enable the collector in `/etc/netdata/ebpf-dev.conf` and restart the Agent.

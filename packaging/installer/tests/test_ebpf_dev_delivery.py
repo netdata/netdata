@@ -10,6 +10,35 @@ ROOT = Path(__file__).resolve().parents[3]
 MODULES = ROOT / 'packaging/cmake/Modules'
 
 
+class EbpfDevPermissionsTest(unittest.TestCase):
+    def test_only_explicit_root_install_grants_sys_admin(self):
+        installer = (ROOT / 'netdata-installer.sh').read_text()
+        start = installer.index('# --- plugins ----')
+        end = installer.index('[ -n "${GITHUB_ACTIONS}" ]', start)
+        # Exercise the installer's permission pass without changing machine privileges.
+        script = """
+test_uid=$3
+id() { echo "$test_uid"; }
+get_group() { return 0; }
+warning() { :; }
+run() { printf '%s\\n' "$*"; }
+NETDATA_PREFIX=$1
+NETDATA_GROUP=collector
+ENABLE_EBPF_DEV=$2
+""" + installer[start:end]
+        with tempfile.TemporaryDirectory() as prefix:
+            plugin = Path(prefix) / 'usr/libexec/netdata/plugins.d/ebpf-dev.plugin'
+            plugin.parent.mkdir(parents=True)
+            plugin.touch()  # A previous opt-in can leave the binary in a reused prefix.
+            for uid, enabled in [('0', '1'), ('0', '0'), ('1000', '1')]:
+                with self.subTest(uid=uid, enabled=enabled):
+                    result = subprocess.run(['sh', '-ec', script, 'test', prefix, enabled, uid],
+                                            capture_output=True, text=True, check=True)
+                    grants = [line for line in result.stdout.splitlines() if line.startswith('setcap ')]
+                    expected = [f'setcap cap_sys_admin=ep {plugin}'] if (uid, enabled) == ('0', '1') else []
+                    self.assertEqual(grants, expected)
+
+
 @unittest.skipUnless(shutil.which('cmake'), 'CMake is required')
 class EbpfDevDeliveryTest(unittest.TestCase):
     def test_dev_host_alone_requires_go(self):
