@@ -11,6 +11,7 @@ import (
 
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dcstat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidshm"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidtracker"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/taskidentity"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -51,38 +52,6 @@ func TestPIDTrackerPublishesEventActions(t *testing.T) {
 		PID: 17, Start: 1, Comm: "test-a", CT: 40,
 		Current:  pidshm.DCStatCounters{Reference: 3, Slow: 2, Miss: 1},
 		Previous: pidshm.DCStatCounters{Reference: 2, Slow: 2, Miss: 1},
-	}}, f.rows)
-}
-
-func TestPIDTrackerKeepsEventsAfterBaselineStamp(t *testing.T) {
-	f := newPIDFixture()
-	f.tasks[17] = taskidentity.Stat{Start: 1, Comm: "test-a", Present: true}
-	f.consume(17, 9, native.PIDSlowMiss)
-	drained := make(chan struct{})
-	f.tracker.now = func() (uint64, error) {
-		const stamp = 10
-		consume := func() {
-			f.consume(17, stamp+1, native.PIDReference)
-			close(drained)
-		}
-		// If ingestion can run before the clock returns, force that order.
-		// Otherwise let the event wait on the same lock as a ring drain.
-		if f.tracker.mu.TryLock() {
-			f.tracker.mu.Unlock()
-			consume()
-		} else {
-			go consume()
-		}
-		return stamp, nil
-	}
-	require.NoError(t, f.tracker.collect(t.Context()))
-	<-drained
-	assert.Equal(t, []pidshm.DCStatRow{{PID: 17, Start: 1, Comm: "test-a", CT: 10}}, f.rows)
-
-	require.NoError(t, f.collect(t.Context(), 20))
-	assert.Equal(t, []pidshm.DCStatRow{{
-		PID: 17, Start: 1, Comm: "test-a", CT: 20,
-		Current: pidshm.DCStatCounters{Reference: 1},
 	}}, f.rows)
 }
 
@@ -186,9 +155,9 @@ func TestPIDTrackerClockFailureWithdrawsRowsAndRetiresObservedExit(t *testing.T)
 	f.consume(23, 12, native.PIDReference)
 	f.tasks[23] = taskidentity.Stat{Gone: true}
 	clockErr := errors.New("monotonic clock unavailable")
-	f.tracker.now = func() (uint64, error) { return 0, clockErr }
-	require.ErrorIs(t, f.tracker.collect(t.Context()), clockErr)
-	assert.EqualValues(t, 1, f.tracker.output.(*testPIDOutput).invalidated.Load())
+	f.now = func() (uint64, error) { return 0, clockErr }
+	require.ErrorIs(t, f.tracker.Collect(t.Context()), clockErr)
+	assert.EqualValues(t, 1, f.output.invalidated.Load())
 
 	// A PID reused within one procfs tick can share the previous start value.
 	// An observed exit still retires its previous counters.
@@ -235,6 +204,8 @@ func (o *testPIDOutput) Close() {
 
 type pidFixture struct {
 	tracker   *pidTracker
+	output    *testPIDOutput
+	now       func() (uint64, error)
 	tasks     map[uint32]taskidentity.Stat
 	taskReads int
 	rows      []pidshm.DCStatRow
@@ -243,7 +214,7 @@ type pidFixture struct {
 
 func newPIDFixture() *pidFixture {
 	f := &pidFixture{tasks: make(map[uint32]taskidentity.Stat)}
-	f.tracker = newPIDTracker(&testPIDOutput{
+	f.output = &testPIDOutput{
 		publish: func(rows []pidshm.DCStatRow) error {
 			if f.publish != nil {
 				return f.publish(rows)
@@ -251,19 +222,22 @@ func newPIDFixture() *pidFixture {
 			f.rows = slices.Clone(rows)
 			return nil
 		},
-	})
-	f.tracker.task = func(pid, _ uint32) taskidentity.Stat {
-		f.taskReads++
-		return f.tasks[pid]
 	}
+	f.tracker = newPIDTracker(f.output, pidtracker.Sources{
+		Task: func(pid uint32) taskidentity.Stat {
+			f.taskReads++
+			return f.tasks[pid]
+		},
+		Now: func() (uint64, error) { return f.now() },
+	})
 	return f
 }
 
 func (f *pidFixture) consume(pid uint32, time uint64, action native.PIDAction) {
-	f.tracker.consume([]native.PIDEvent{{TGID: pid, Time: time, Action: action}})
+	f.tracker.Consume([]native.PIDEvent{{TGID: pid, Time: time, Action: action}})
 }
 
 func (f *pidFixture) collect(ctx context.Context, stamp uint64) error {
-	f.tracker.now = func() (uint64, error) { return stamp, nil }
-	return f.tracker.collect(ctx)
+	f.now = func() (uint64, error) { return stamp, nil }
+	return f.tracker.Collect(ctx)
 }

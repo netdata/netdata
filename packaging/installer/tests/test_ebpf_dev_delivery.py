@@ -90,9 +90,10 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
         with tempfile.TemporaryDirectory() as temp:
             src = Path(temp)
             ebpf_dir = Path('src/go/plugin/ebpf')
-            common_header = ebpf_dir / 'internal/percpu_array.h'
-            (src / common_header).parent.mkdir(parents=True)
-            shutil.copyfile(ROOT / common_header, src / common_header)
+            shared_headers = [ebpf_dir / 'internal/percpu_array.h', ebpf_dir / 'internal/pidring/maps.h']
+            for header in shared_headers:
+                (src / header).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / header, src / header)
             (src / ebpf_dir / 'config').symlink_to(ROOT / ebpf_dir / 'config', target_is_directory=True)
             (src / 'src/go/cmd').symlink_to(ROOT / 'src/go/cmd', target_is_directory=True)
             (src / 'packaging').symlink_to(ROOT / 'packaging', target_is_directory=True)
@@ -146,7 +147,8 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
                         self.assertEqual('-lrt' in first_flags.split(), '-DHAVE_LIBRT=ON' in options)
                         previous_flags = first_flags
                         for native_input in (build / 'core/cachestat.skel.h', build / 'core/dc_buffer.skel.h',
-                                             build / 'core/fd_buffer.skel.h', build / 'libbpf.a', src / common_header):
+                                             build / 'core/fd_buffer.skel.h', build / 'libbpf.a',
+                                             *(src / h for h in shared_headers)):
                             native_input.write_text(native_input.read_text() + '\n/* updated input */')
                             flags = compile_dev()
                             self.assertNotEqual(previous_flags, flags, native_input)

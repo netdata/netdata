@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package fd reports host-wide Linux file descriptor calls and errors.
+// Package fd reports host-wide and optional per-process Linux file descriptor calls and errors.
 package fd
 
 import (
@@ -8,10 +8,13 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/fd"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/jobconfig"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidtracker"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -25,23 +28,24 @@ const defaultUpdateEvery = 10
 
 type Config struct {
 	UpdateEvery  int  `yaml:"update_every,omitempty" json:"update_every"`
+	CollectPIDs  bool `yaml:"collect_pids,omitempty" json:"collect_pids,omitempty"`
 	ReportErrors bool `yaml:"report_errors,omitempty" json:"report_errors,omitempty"`
 }
 
-func Register(reg collectorapi.Registry) {
+func Register(reg collectorapi.Registry, publisher *pidpublish.Service) {
 	reg.Register("fd", collectorapi.Creator{
 		Defaults: collectorapi.Defaults{
 			UpdateEvery: defaultUpdateEvery,
 			Disabled:    true,
 		},
 		InstancePolicy:  collectorapi.InstancePolicySingle,
-		CreateV2:        func() collectorapi.CollectorV2 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New(publisher) },
 		Config:          func() any { return &Config{} },
 		JobConfigSchema: configSchema,
 	})
 }
 
-func New() *Collector {
+func New(publisher *pidpublish.Service) *Collector {
 	store := metrix.NewCollectorStore()
 	meter := store.Write().SnapshotMeter("")
 	return &Collector{
@@ -52,6 +56,9 @@ func New() *Collector {
 		openErrors:  meter.Counter("file_descriptor_open_errors"),
 		closeErrors: meter.Counter("file_descriptor_close_errors"),
 		open:        native.Open,
+		startPIDs: func(updateEvery int, reportErrors bool) (pidOutput, error) {
+			return publisher.StartFD(updateEvery, reportErrors)
+		},
 	}
 }
 
@@ -65,8 +72,11 @@ type Collector struct {
 	openErrors  metrix.SnapshotCounter
 	closeErrors metrix.SnapshotCounter
 
-	open   func() (native.Reader, error)
-	reader native.Reader
+	open       func(bool) (native.Reader, error)
+	startPIDs  func(int, bool) (pidOutput, error)
+	pidSources pidtracker.Sources
+	pids       *pidTracker
+	reader     native.Reader
 }
 
 func (c *Collector) Configuration() any                 { return c.Config }
@@ -90,7 +100,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	reader, err := c.open()
+	reader, err := c.open(c.CollectPIDs)
 	if err != nil {
 		return fmt.Errorf("attach file descriptor probes: %w", err)
 	}
@@ -99,10 +109,41 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		return err
 	}
 
-	// Readiness hands the reader to Collect. Cleanup closes it after any
-	// in-flight native read has returned.
+	var pidReader native.PIDReader
+	if c.CollectPIDs {
+		var ok bool
+		pidReader, ok = reader.(native.PIDReader)
+		if !ok {
+			reader.Close()
+			return errors.New("file descriptor reader does not support PID collection")
+		}
+		output, err := c.startPIDs(c.UpdateEvery, c.ReportErrors)
+		if err != nil {
+			reader.Close()
+			return fmt.Errorf("start file descriptor PID publication: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			output.Close()
+			reader.Close()
+			return err
+		}
+		c.pids = newPIDTracker(output, c.pidSources, c.ReportErrors)
+	}
+
+	// Readiness hands the reader to Collect. Cleanup closes it after the
+	// managed runner and any in-flight collection have exited.
 	c.reader = reader
 	ready()
+	if pidReader != nil {
+		err := pidReader.RunPIDs(ctx, c.pids.Consume)
+		if ctx.Err() == nil {
+			c.pids.Close()
+			if err == nil {
+				err = errors.New("PID event reader stopped")
+			}
+			c.Warningf("collect file descriptor PID events: %v", err)
+		}
+	}
 	<-ctx.Done()
 	return ctx.Err()
 }
@@ -118,6 +159,15 @@ func (c *Collector) Collect(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if c.pids != nil {
+		pidErr := c.pids.Collect(ctx)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if pidErr != nil {
+			c.Limit("fd-pids", 1, time.Minute).Warningf("collect file descriptor PID data: %v", pidErr)
+		}
+	}
 	if readErr != nil {
 		return fmt.Errorf("read file descriptor counters: %w", readErr)
 	}
@@ -132,6 +182,10 @@ func (c *Collector) Collect(ctx context.Context) error {
 }
 
 func (c *Collector) Cleanup(context.Context) {
+	if c.pids != nil {
+		c.pids.Close()
+		c.pids = nil
+	}
 	if c.reader != nil {
 		c.reader.Close()
 		c.reader = nil

@@ -15,14 +15,21 @@ import (
 	"os"
 	"syscall"
 	"unsafe"
+
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidring"
 )
 
 type reader struct {
 	handle *C.struct_nd_fd_reader
 }
 
+type pidReader struct {
+	*pidring.Reader
+	*reader
+}
+
 // Open attaches the CO-RE file descriptor probes.
-func Open() (Reader, error) {
+func Open(collectPIDs bool) (Reader, error) {
 	symbols, err := os.Open("/proc/kallsyms")
 	if err != nil {
 		return nil, fmt.Errorf("fd: open kernel symbols: %w", err)
@@ -38,7 +45,8 @@ func Open() (Reader, error) {
 	defer C.free(unsafe.Pointer(target))
 	var handle *C.struct_nd_fd_reader
 	var operation *C.char
-	if status := C.nd_fd_open(&handle, target, C.bool(targets.compatClose), &operation); status != 0 {
+	var eventsFD C.int
+	if status := C.nd_fd_open(&handle, target, C.bool(targets.compatClose), C.bool(collectPIDs), &eventsFD, &operation); status != 0 {
 		return nil, fmt.Errorf(
 			"fd: %s (open target %s): %w",
 			C.GoString(operation),
@@ -46,9 +54,16 @@ func Open() (Reader, error) {
 			syscall.Errno(-status),
 		)
 	}
-	return &reader{
-		handle: handle,
-	}, nil
+	r := &reader{handle: handle}
+	if collectPIDs {
+		events, err := pidring.Open(int(eventsFD), PIDClose)
+		if err != nil {
+			r.Close()
+			return nil, fmt.Errorf("fd: %w", err)
+		}
+		return &pidReader{Reader: events, reader: r}, nil
+	}
+	return r, nil
 }
 
 func (r *reader) Read() (Snapshot, error) {
@@ -73,4 +88,9 @@ func (r *reader) Read() (Snapshot, error) {
 func (r *reader) Close() {
 	C.nd_fd_close(r.handle)
 	r.handle = nil
+}
+
+func (r *pidReader) Close() {
+	r.Reader.Close()
+	r.reader.Close()
 }

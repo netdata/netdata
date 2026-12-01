@@ -13,6 +13,15 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidshm"
 )
 
+type module int
+
+const (
+	cachestatModule module = iota
+	dcstatModule
+	fdModule
+	moduleCount
+)
+
 // Service owns the single v6 segment across collector job replacements.
 type Service struct {
 	mu     sync.Mutex
@@ -21,11 +30,9 @@ type Service struct {
 	writer pidshm.Writer
 	rows   []pidshm.Row
 
-	cachestat     *Cachestat
-	dcstat        *DCStat
-	cachestatData sample[pidshm.CachestatRow]
-	dcstatData    sample[pidshm.DCStatRow]
-	stopped       bool
+	active  [moduleCount]*generation
+	samples samples
+	stopped bool
 }
 
 func New() *Service {
@@ -37,9 +44,9 @@ func (s *Service) Run(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stopped = true
-	s.cachestat = nil
-	s.dcstat = nil
-	s.withdraw(sample[pidshm.CachestatRow]{}, sample[pidshm.DCStatRow]{})
+	clear(s.active[:])
+	s.samples = samples{}
+	s.closeWriter()
 }
 
 func (s *Service) closeWriter() {
@@ -51,12 +58,17 @@ func (s *Service) closeWriter() {
 }
 
 type sample[T any] struct {
-	rows        []T
-	interval    uint32
-	publishedAt time.Time
+	rows         []T
+	interval     uint32
+	reportErrors bool
+	publishedAt  time.Time
 }
 
-func (s sample[T]) fresh(now time.Time) sample[T] {
+func (s sample[T]) withCandidate(candidate sample[T], now time.Time) sample[T] {
+	if candidate.interval > 0 {
+		candidate.publishedAt = now
+		return candidate
+	}
 	// Match the Agent readers' stale window independently for each contributor.
 	if now.Sub(s.publishedAt) > (2*time.Duration(s.interval)+5)*time.Second {
 		return sample[T]{}
@@ -64,37 +76,101 @@ func (s sample[T]) fresh(now time.Time) sample[T] {
 	return s
 }
 
+func (s sample[T]) retain(rows, previous []T) sample[T] {
+	if s.interval == 0 {
+		s.rows = nil
+		return s
+	}
+	clear(previous[min(len(rows), len(previous)):])
+	s.rows = rows
+	return s
+}
+
+type samples struct {
+	cache sample[pidshm.CachestatRow]
+	dc    sample[pidshm.DCStatRow]
+	fd    sample[pidshm.FDRow]
+}
+
+func (s samples) withCandidate(candidate samples, now time.Time) samples {
+	return samples{
+		cache: s.cache.withCandidate(candidate.cache, now),
+		dc:    s.dc.withCandidate(candidate.dc, now),
+		fd:    s.fd.withCandidate(candidate.fd, now),
+	}
+}
+
+func (s samples) intervals() [moduleCount]uint32 {
+	return [moduleCount]uint32{s.cache.interval, s.dc.interval, s.fd.interval}
+}
+
+func (s samples) cursor() sampleCursor {
+	return sampleCursor{s.cache.rows, s.dc.rows, s.fd.rows}
+}
+
+type sampleCursor struct {
+	cache []pidshm.CachestatRow
+	dc    []pidshm.DCStatRow
+	fd    []pidshm.FDRow
+}
+
+func (c sampleCursor) empty() bool {
+	return len(c.cache) == 0 && len(c.dc) == 0 && len(c.fd) == 0
+}
+
+// next consumes the lowest PID and returns only contributions for its newest observed task.
+func (c *sampleCursor) next() (pid uint32, start uint64, row pidshm.Row) {
+	pid = math.MaxUint32
+	if len(c.cache) > 0 {
+		pid = c.cache[0].PID
+	}
+	if len(c.dc) > 0 {
+		pid = min(pid, c.dc[0].PID)
+	}
+	if len(c.fd) > 0 {
+		pid = min(pid, c.fd[0].PID)
+	}
+
+	if len(c.cache) > 0 && c.cache[0].PID == pid {
+		row.Cachestat = &c.cache[0]
+		start = row.Cachestat.Start
+		c.cache = c.cache[1:]
+	}
+	if len(c.dc) > 0 && c.dc[0].PID == pid {
+		row.DCStat = &c.dc[0]
+		start = max(start, row.DCStat.Start)
+		c.dc = c.dc[1:]
+	}
+	if len(c.fd) > 0 && c.fd[0].PID == pid {
+		row.FD = &c.fd[0]
+		start = max(start, row.FD.Start)
+		c.fd = c.fd[1:]
+	}
+
+	if row.Cachestat != nil && row.Cachestat.Start < start {
+		row.Cachestat = nil
+	}
+	if row.DCStat != nil && row.DCStat.Start < start {
+		row.DCStat = nil
+	}
+	if row.FD != nil && row.FD.Start < start {
+		row.FD = nil
+	}
+	return pid, start, row
+}
+
 // publish commits the candidate samples and only then retains their rows.
-// Both inputs must be ordered by ascending PID.
-func (s *Service) publish(cache sample[pidshm.CachestatRow], dc sample[pidshm.DCStatRow]) error {
+// Each input must be ordered by ascending PID.
+func (s *Service) publish(data samples) error {
 	defer func() {
 		clear(s.rows)
 		s.rows = s.rows[:0]
 	}()
-	for i, j := 0, 0; i < len(cache.rows) || j < len(dc.rows); {
+	for cursor := data.cursor(); !cursor.empty(); {
 		if len(s.rows) == pidshm.MaxRows {
 			return fmt.Errorf("combined v6 PID SHM snapshot exceeds %d rows", pidshm.MaxRows)
 		}
-		var row pidshm.Row
-		switch {
-		case j == len(dc.rows) || (i < len(cache.rows) && cache.rows[i].PID < dc.rows[j].PID):
-			row.Cachestat = &cache.rows[i]
-			i++
-		case i == len(cache.rows) || dc.rows[j].PID < cache.rows[i].PID:
-			row.DCStat = &dc.rows[j]
-			j++
-		default:
-			// A later start means this PID was reused. Preserve only rows
-			// belonging to the newest observed task.
-			if cache.rows[i].Start >= dc.rows[j].Start {
-				row.Cachestat = &cache.rows[i]
-			}
-			if dc.rows[j].Start >= cache.rows[i].Start {
-				row.DCStat = &dc.rows[j]
-			}
-			i++
-			j++
-		}
+		_, _, row := cursor.next()
 		s.rows = append(s.rows, row)
 	}
 
@@ -106,8 +182,10 @@ func (s *Service) publish(cache sample[pidshm.CachestatRow], dc sample[pidshm.DC
 		s.writer = w
 	}
 	if err := s.writer.Publish(pidshm.Snapshot{
-		CachestatInterval: cache.interval,
-		DCStatInterval:    dc.interval,
+		CachestatInterval: data.cache.interval,
+		DCStatInterval:    data.dc.interval,
+		FDInterval:        data.fd.interval,
+		FDReportErrors:    data.fd.reportErrors,
 		Rows:              s.rows,
 	}); err != nil {
 		return err
@@ -115,52 +193,52 @@ func (s *Service) publish(cache sample[pidshm.CachestatRow], dc sample[pidshm.DC
 
 	// Own the successful rows across collector scans. Compacting a retained
 	// slice in PID order also removes old generations permanently.
-	cache.rows = s.cachestatData.rows[:0]
-	dc.rows = s.dcstatData.rows[:0]
+	cache := s.samples.cache.rows[:0]
+	dc := s.samples.dc.rows[:0]
+	fd := s.samples.fd.rows[:0]
 	for _, row := range s.rows {
 		if row.Cachestat != nil {
-			cache.rows = append(cache.rows, *row.Cachestat)
+			cache = append(cache, *row.Cachestat)
 		}
 		if row.DCStat != nil {
-			dc.rows = append(dc.rows, *row.DCStat)
+			dc = append(dc, *row.DCStat)
+		}
+		if row.FD != nil {
+			fd = append(fd, *row.FD)
 		}
 	}
-	clear(s.cachestatData.rows[min(len(cache.rows), len(s.cachestatData.rows)):])
-	clear(s.dcstatData.rows[min(len(dc.rows), len(s.dcstatData.rows)):])
-	if cache.interval == 0 {
-		cache.rows = nil
-	}
-	if dc.interval == 0 {
-		dc.rows = nil
-	}
-	s.cachestatData, s.dcstatData = cache, dc
+	data.cache = data.cache.retain(cache, s.samples.cache.rows)
+	data.dc = data.dc.retain(dc, s.samples.dc.rows)
+	data.fd = data.fd.retain(fd, s.samples.fd.rows)
+	s.samples = data
 	return nil
 }
 
 // invalidateOlderRows records verified PID reuse even when the new sample
 // could not be committed. Other publications must stop carrying the old task.
-func (s *Service) invalidateOlderRows(cache []pidshm.CachestatRow, dc []pidshm.DCStatRow) {
-	s.cachestatData.rows = discardSuperseded(s.cachestatData.rows, cache, dc, func(row pidshm.CachestatRow) (uint32, uint64) {
+func (s *Service) invalidateOlderRows(candidate samples) {
+	cursor := candidate.cursor()
+	s.samples.cache.rows = discardSuperseded(s.samples.cache.rows, cursor, func(row pidshm.CachestatRow) (uint32, uint64) {
 		return row.PID, row.Start
 	})
-	s.dcstatData.rows = discardSuperseded(s.dcstatData.rows, cache, dc, func(row pidshm.DCStatRow) (uint32, uint64) {
+	s.samples.dc.rows = discardSuperseded(s.samples.dc.rows, cursor, func(row pidshm.DCStatRow) (uint32, uint64) {
+		return row.PID, row.Start
+	})
+	s.samples.fd.rows = discardSuperseded(s.samples.fd.rows, cursor, func(row pidshm.FDRow) (uint32, uint64) {
 		return row.PID, row.Start
 	})
 }
 
-func discardSuperseded[T any](rows []T, cache []pidshm.CachestatRow, dc []pidshm.DCStatRow, identity func(T) (uint32, uint64)) []T {
+func discardSuperseded[T any](rows []T, candidate sampleCursor, identity func(T) (uint32, uint64)) []T {
 	kept := rows[:0]
+	var candidatePID uint32
+	var candidateStart uint64
 	for _, row := range rows {
 		pid, start := identity(row)
-		for len(cache) > 0 && cache[0].PID < pid {
-			cache = cache[1:]
+		for candidatePID < pid && !candidate.empty() {
+			candidatePID, candidateStart, _ = candidate.next()
 		}
-		for len(dc) > 0 && dc[0].PID < pid {
-			dc = dc[1:]
-		}
-		newerCache := len(cache) > 0 && cache[0].PID == pid && cache[0].Start > start
-		newerDC := len(dc) > 0 && dc[0].PID == pid && dc[0].Start > start
-		if !newerCache && !newerDC {
+		if candidatePID != pid || candidateStart <= start {
 			kept = append(kept, row)
 		}
 	}
@@ -168,139 +246,142 @@ func discardSuperseded[T any](rows []T, cache []pidshm.CachestatRow, dc []pidshm
 	return kept
 }
 
-func (s *Service) withdraw(cache sample[pidshm.CachestatRow], dc sample[pidshm.DCStatRow]) {
-	if cache.interval == s.cachestatData.interval && dc.interval == s.dcstatData.interval {
-		if cache.interval == 0 && dc.interval == 0 {
+func (s *Service) withdraw(m module) {
+	remaining := s.samples
+	switch m {
+	case cachestatModule:
+		remaining.cache = sample[pidshm.CachestatRow]{}
+	case dcstatModule:
+		remaining.dc = sample[pidshm.DCStatRow]{}
+	case fdModule:
+		remaining.fd = sample[pidshm.FDRow]{}
+	}
+
+	if remaining.intervals() == s.samples.intervals() {
+		if remaining.intervals() == ([moduleCount]uint32{}) {
 			s.closeWriter()
 		}
 		return
 	}
-	now := s.now()
-	cache, dc = cache.fresh(now), dc.fresh(now)
-	s.cachestatData, s.dcstatData = cache, dc
-	if cache.interval == 0 && dc.interval == 0 {
+	remaining = remaining.withCandidate(samples{}, s.now())
+	s.samples = remaining
+	if remaining.intervals() == ([moduleCount]uint32{}) {
 		s.closeWriter()
 		return
 	}
-	if err := s.publish(cache, dc); err != nil {
-		// A failed withdrawal must retire the old flag. Restore the peer on
-		// a fresh generation if possible, otherwise its next publish retries.
+	if err := s.publish(remaining); err != nil {
+		// A failed withdrawal must retire the old flag. Restore the peers on
+		// a fresh generation if possible, otherwise the next publish retries.
 		s.closeWriter()
-		_ = s.publish(cache, dc)
+		_ = s.publish(remaining)
 	}
 }
 
-// Cachestat identifies one generation of the singleton contributor.
-type Cachestat struct {
+type generation struct {
 	service     *Service
+	module      module
 	updateEvery uint32
 }
 
-func (s *Service) StartCachestat(updateEvery int) (*Cachestat, error) {
+func (s *Service) start(g *generation, updateEvery int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
-		return nil, context.Canceled
-	}
-	if updateEvery <= 0 || uint64(updateEvery) > math.MaxUint32 {
-		return nil, fmt.Errorf("invalid v6 PID SHM collection interval %d", updateEvery)
-	}
-	if s.cachestat != nil {
-		s.withdraw(sample[pidshm.CachestatRow]{}, s.dcstatData)
-	}
-	s.cachestat = &Cachestat{service: s, updateEvery: uint32(updateEvery)}
-	return s.cachestat, nil
-}
-
-func (c *Cachestat) Publish(rows []pidshm.CachestatRow) error {
-	s := c.service
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cachestat != c {
 		return context.Canceled
 	}
-	now := s.now()
-	err := s.publish(sample[pidshm.CachestatRow]{rows, c.updateEvery, now}, s.dcstatData.fresh(now))
-	if err != nil {
-		s.invalidateOlderRows(rows, nil)
-	}
-	return err
-}
-
-// Invalidate withdraws the snapshot after an incomplete PID read. The job
-// keeps its probes and can publish a fresh generation on the next sample.
-func (c *Cachestat) Invalidate() {
-	s := c.service
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cachestat == c {
-		s.withdraw(sample[pidshm.CachestatRow]{}, s.dcstatData)
-	}
-}
-
-func (c *Cachestat) Close() {
-	s := c.service
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cachestat == c {
-		s.cachestat = nil
-		s.withdraw(sample[pidshm.CachestatRow]{}, s.dcstatData)
-	}
-}
-
-// DCStat identifies one generation of the singleton contributor.
-type DCStat struct {
-	service     *Service
-	updateEvery uint32
-}
-
-func (s *Service) StartDCStat(updateEvery int) (*DCStat, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stopped {
-		return nil, context.Canceled
-	}
 	if updateEvery <= 0 || uint64(updateEvery) > math.MaxUint32 {
-		return nil, fmt.Errorf("invalid v6 PID SHM collection interval %d", updateEvery)
+		return fmt.Errorf("invalid v6 PID SHM collection interval %d", updateEvery)
 	}
-	if s.dcstat != nil {
-		s.withdraw(s.cachestatData, sample[pidshm.DCStatRow]{})
+	if s.active[g.module] != nil {
+		s.withdraw(g.module)
 	}
-	s.dcstat = &DCStat{service: s, updateEvery: uint32(updateEvery)}
-	return s.dcstat, nil
+	g.updateEvery = uint32(updateEvery)
+	s.active[g.module] = g
+	return nil
 }
 
-func (d *DCStat) Publish(rows []pidshm.DCStatRow) error {
-	s := d.service
+func (g *generation) publish(candidate samples) error {
+	s := g.service
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.dcstat != d {
+	if s.active[g.module] != g {
 		return context.Canceled
 	}
-	now := s.now()
-	err := s.publish(s.cachestatData.fresh(now), sample[pidshm.DCStatRow]{rows, d.updateEvery, now})
+	err := s.publish(s.samples.withCandidate(candidate, s.now()))
 	if err != nil {
-		s.invalidateOlderRows(nil, rows)
+		s.invalidateOlderRows(candidate)
 	}
 	return err
 }
 
 // Invalidate withdraws an incomplete snapshot without stopping the contributor.
-func (d *DCStat) Invalidate() {
-	s := d.service
+func (g *generation) Invalidate() {
+	s := g.service
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.dcstat == d {
-		s.withdraw(s.cachestatData, sample[pidshm.DCStatRow]{})
+	if s.active[g.module] == g {
+		s.withdraw(g.module)
 	}
 }
 
-func (d *DCStat) Close() {
-	s := d.service
+// Close withdraws a contributor and prevents it from publishing again.
+func (g *generation) Close() {
+	s := g.service
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.dcstat == d {
-		s.dcstat = nil
-		s.withdraw(s.cachestatData, sample[pidshm.DCStatRow]{})
+	if s.active[g.module] == g {
+		s.active[g.module] = nil
+		s.withdraw(g.module)
 	}
+}
+
+// Cachestat identifies one generation of the singleton contributor.
+type Cachestat struct{ generation }
+
+func (s *Service) StartCachestat(updateEvery int) (*Cachestat, error) {
+	c := &Cachestat{generation: generation{service: s, module: cachestatModule}}
+	if err := s.start(&c.generation, updateEvery); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *Cachestat) Publish(rows []pidshm.CachestatRow) error {
+	return c.publish(samples{cache: sample[pidshm.CachestatRow]{rows: rows, interval: c.updateEvery}})
+}
+
+// DCStat identifies one generation of the singleton contributor.
+type DCStat struct{ generation }
+
+func (s *Service) StartDCStat(updateEvery int) (*DCStat, error) {
+	d := &DCStat{generation: generation{service: s, module: dcstatModule}}
+	if err := s.start(&d.generation, updateEvery); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+func (d *DCStat) Publish(rows []pidshm.DCStatRow) error {
+	return d.publish(samples{dc: sample[pidshm.DCStatRow]{rows: rows, interval: d.updateEvery}})
+}
+
+// FD identifies one generation of the singleton contributor.
+type FD struct {
+	generation
+	reportErrors bool
+}
+
+func (s *Service) StartFD(updateEvery int, reportErrors bool) (*FD, error) {
+	f := &FD{
+		generation:   generation{service: s, module: fdModule},
+		reportErrors: reportErrors,
+	}
+	if err := s.start(&f.generation, updateEvery); err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
+func (f *FD) Publish(rows []pidshm.FDRow) error {
+	return f.publish(samples{fd: sample[pidshm.FDRow]{rows: rows, interval: f.updateEvery, reportErrors: f.reportErrors}})
 }

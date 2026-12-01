@@ -21,12 +21,6 @@ static bool apps_ebpf_fd_available = false;
 // Modules supplying data this cycle. A failed refresh clears every bit.
 static uint32_t apps_ebpf_shm_flags = 0;
 
-/* Whether fd is publishing with `ebpf load mode = return`, i.e. whether its
- * error charts may be created.  Sticky like the availability flags above: once
- * the charts exist they must keep receiving values, and pluginsd logs an error
- * for every SET to a chart that was never declared. */
-static bool apps_ebpf_fd_errors_available = false;
-
 static inline int64_t apps_ebpf_diff_counters(uint64_t current, uint64_t previous)
 {
     if (current < previous)
@@ -54,15 +48,17 @@ static inline bool apps_ebpf_take_cachestat_sample(struct pid_stat *p)
     return true;
 }
 
-static inline void apps_ebpf_add_fd_totals(struct target *w, const struct ebpf_publish_fd_stat *fd)
+static inline void apps_ebpf_add_fd_totals(struct target *w, const struct ebpf_publish_fd_stat *fd, bool errors)
 {
     if (!w)
         return;
 
     w->fd_totals.open_call += fd->open_call;
     w->fd_totals.close_call += fd->close_call;
-    w->fd_totals.open_err += fd->open_err;
-    w->fd_totals.close_err += fd->close_err;
+    if (errors) {
+        w->fd_totals.open_err += fd->open_err;
+        w->fd_totals.close_err += fd->close_err;
+    }
 }
 
 void apps_ebpf_accumulate_cachestat(void)
@@ -134,11 +130,8 @@ bool apps_ebpf_shared_memory_refresh(void)
         apps_ebpf_cachestat_available = true;
     if (flags & EBPFGO_SHM_FLAG_DCSTAT)
         apps_ebpf_dcstat_available = true;
-    if (flags & EBPFGO_SHM_FLAG_FD) {
+    if (flags & EBPFGO_SHM_FLAG_FD)
         apps_ebpf_fd_available = true;
-        if (flags & EBPFGO_SHM_FLAG_FD_ERRORS)
-            apps_ebpf_fd_errors_available = true;
-    }
     return ok;
 }
 
@@ -215,6 +208,7 @@ bool apps_ebpf_dcstat_is_available(void)
  * apps_ebpf_accumulate_dcstat()'s absolute one. */
 void apps_ebpf_accumulate_fd(void)
 {
+    const bool errors = apps_ebpf_fd_errors_are_available();
     for (struct pid_stat *p = root_of_pids(); p; p = p->next) {
         if (unlikely(!p->has_ebpf || !p->updated))
             continue;
@@ -223,33 +217,27 @@ void apps_ebpf_accumulate_fd(void)
         if (!w)
             continue;
 
-        // Reset the ct gate on regression (Go plugin restart, map reset, SHM
-        // inode swap, PID reuse) so deltas are not permanently suppressed.
-        if (p->ebpf.fd.ct < p->ebpf_fd_ct)
-            p->ebpf_fd_ct = 0;
-
-        // Only consume this PID's counters when the Go plugin published fresh
-        // data (ct advanced).  Per-PID deltas keep the target totals monotonic
-        // even when PIDs exit or are reclassified between cycles.
+        // A missing FD sample has ct == 0. Keep the consumed token across
+        // row gaps and reconnects. Both publishers issue boot-relative tokens.
         if (p->ebpf.fd.ct <= p->ebpf_fd_ct)
             continue;
 
-        apps_ebpf_add_fd_totals(w, &p->ebpf.fd);
+        apps_ebpf_add_fd_totals(w, &p->ebpf.fd, errors);
 #if (PROCESSES_HAVE_UID == 1)
         if (enable_users_charts)
-            apps_ebpf_add_fd_totals(p->uid_target, &p->ebpf.fd);
+            apps_ebpf_add_fd_totals(p->uid_target, &p->ebpf.fd, errors);
 #endif
 #if (PROCESSES_HAVE_GID == 1)
         if (enable_groups_charts)
-            apps_ebpf_add_fd_totals(p->gid_target, &p->ebpf.fd);
+            apps_ebpf_add_fd_totals(p->gid_target, &p->ebpf.fd, errors);
 #endif
 #if (PROCESSES_HAVE_SID == 1)
         if (enable_users_charts)
-            apps_ebpf_add_fd_totals(p->sid_target, &p->ebpf.fd);
+            apps_ebpf_add_fd_totals(p->sid_target, &p->ebpf.fd, errors);
 #endif
 #if (PROCESSES_HAVE_SERVICE == 1)
         if (enable_services_charts)
-            apps_ebpf_add_fd_totals(p->service_target, &p->ebpf.fd);
+            apps_ebpf_add_fd_totals(p->service_target, &p->ebpf.fd, errors);
 #endif
 
         p->ebpf_fd_ct = p->ebpf.fd.ct;
@@ -268,7 +256,8 @@ bool apps_ebpf_fd_is_available(void)
 
 bool apps_ebpf_fd_errors_are_available(void)
 {
-    return apps_ebpf_fd_errors_available;
+    const uint32_t errors = EBPFGO_SHM_FLAG_FD | EBPFGO_SHM_FLAG_FD_ERRORS;
+    return (apps_ebpf_shm_flags & errors) == errors;
 }
 
 bool apps_ebpf_sync_pid_stat(struct pid_stat *p)
@@ -281,7 +270,6 @@ bool apps_ebpf_sync_pid_stat(struct pid_stat *p)
     if (!item) {
         p->has_ebpf = false;
         memset(&p->ebpf, 0, sizeof(p->ebpf));
-        p->ebpf_fd_ct = 0;
         return false;
     }
 

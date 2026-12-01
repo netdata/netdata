@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package fd reads Linux host file descriptor call and error counters.
+// Package fd reads Linux file descriptor counters and optional PID events.
 package fd
+
+import (
+	"context"
+
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidring"
+)
 
 // Snapshot holds cumulative counters from one attachment generation.
 // The open and close totals include their respective errors.
@@ -13,8 +19,28 @@ type Snapshot struct {
 }
 
 // Reader owns the probes and maps for one attachment generation. Its owner
-// serializes Read and Close calls. Close may be called more than once.
+// serializes host reads and calls Close after the PID runner has exited, if
+// started. Close may be called more than once.
 type Reader interface {
 	Read() (Snapshot, error)
 	Close()
 }
+
+// PIDReader is returned by Open when PID collection is enabled.
+type PIDReader interface {
+	Reader
+	// RunPIDs continuously drains bounded batches. One caller owns it and may
+	// run it alongside Read. consume must finish before the next drain, and
+	// must copy any events it needs after returning. Cancel and join before Close.
+	RunPIDs(ctx context.Context, consume func([]PIDEvent)) error
+}
+
+// PIDAction identifies one file descriptor event in the released wire protocol.
+type PIDAction = pidring.Action
+
+const (
+	PIDOpen PIDAction = iota
+	PIDClose
+)
+
+type PIDEvent = pidring.Event

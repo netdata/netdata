@@ -69,21 +69,29 @@ producer per context so queries have a single source.
 
 ### Per-process activity
 
-Set `collect_pids: true` in the `cachestat` or `dcstat` job to make its PID snapshots available
-to the installed apps and cgroups collectors. Both jobs default to false.
-Each job publishes at its own `update_every` interval. Disabling PID collection
-in one job withdraws its data while the other job continues publishing.
+Set `collect_pids: true` in a `cachestat`, `dcstat` or `fd` job to make its PID
+snapshots available to the installed apps and cgroups collectors. All three jobs
+default to host-only collection. Each publishes at its own `update_every`
+interval. Disabling PID collection in one job withdraws its contribution while
+the other jobs continue publishing.
 
 - **cachestat** allocates a per-CPU map with up to 32,768 thread entries. Each
   sample checks task identities in `/proc` and folds thread activity into process totals.
 - **dcstat** continuously drains lookup events from the kernel ring and checks
-  process identities at each publication. A full ring drops per-process events
-  silently. At the 32,768-process limit, events for additional processes are
-  also skipped. Apps and cgroups can show too few lookups, and their hit ratios
-  can be biased in either direction. Host counters include these lookups.
+  process identities at each publication.
+- **fd** uses the same process checks for open and close events. Set
+  `report_errors: true` to show separate error charts for apps, cgroups and
+  systemd services. Switching it off retires those charts when the readers see
+  the new mode. Call charts continue collecting. Re-enabling error reporting
+  resumes the same charts with their retained history.
+
+The dcstat and fd rings silently drop per-process events when full. Each job
+also skips new processes while it is tracking 32,768. Scoped counts can be too
+low, and directory-cache hit ratios can be biased in either direction. A ring
+drop does not change the host counters.
 
 The first successful PID sample creates the shared v6 segment. It holds up to
-32,768 distinct processes across both jobs. If a combined snapshot exceeds
+32,768 distinct processes across all three jobs. If a combined snapshot exceeds
 that limit, the publisher reports the error and keeps the previous snapshot.
 
 Run the developer plugin as the only PID publisher in the test VM. The shipped

@@ -8,7 +8,7 @@
 
 #include "fd_buffer.skel.h"
 
-#include "../percpu_array.h"
+#include "../pidring/maps.h"
 #include "reader_libbpf.h"
 
 static const char kernel_btf_path[] = "/sys/kernel/btf/vmlinux";
@@ -30,7 +30,8 @@ void nd_fd_close(struct nd_fd_reader *reader)
     free(reader);
 }
 
-int nd_fd_open(struct nd_fd_reader **out, const char *open_target, bool compat_close, const char **operation)
+int nd_fd_open(struct nd_fd_reader **out, const char *open_target, bool compat_close, bool collect_pids,
+               int *events_fd, const char **operation)
 {
     *operation = "open /sys/kernel/btf/vmlinux";
     int btf_fd = open(kernel_btf_path, O_RDONLY | O_CLOEXEC);
@@ -64,22 +65,8 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, bool compat_c
     }
 
     struct bpf_map *events = object->maps.fd_events;
-    *operation = "validate fd_events ring map";
-    if (!events || bpf_map__type(events) != BPF_MAP_TYPE_RINGBUF) {
-        status = -EINVAL;
-        goto fail;
-    }
-
-    *operation = "size inactive fd_events ring buffer";
-    long page_size = sysconf(_SC_PAGESIZE);
-    if (page_size <= 0 || page_size > UINT32_MAX) {
-        status = -EINVAL;
-        goto fail;
-    }
-
-    // The verifier requires the ring even with events disabled by the
-    // zero-initialized controller. The kernel requires at least one page.
-    status = bpf_map__set_max_entries(events, (uint32_t)page_size);
+    struct bpf_map *ctrl = object->maps.fd_ctrl;
+    status = nd_pid_ring_prepare_maps(events, ctrl, BPF_MAP_TYPE_ARRAY, collect_pids, operation);
     if (status)
         goto fail;
 
@@ -91,6 +78,12 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, bool compat_c
     status = fd_buffer_bpf__load(object);
     if (status)
         goto fail;
+
+    if (collect_pids) {
+        status = nd_pid_ring_enable(ctrl, events, &reader->global_scratch, events_fd, operation);
+        if (status)
+            goto fail;
+    }
 
     *operation = "attach open kretprobe";
     struct bpf_link *link = bpf_program__attach_kprobe(object->progs.netdata_sys_open_buffer, true, open_target);

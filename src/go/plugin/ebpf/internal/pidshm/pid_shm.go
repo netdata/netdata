@@ -38,15 +38,30 @@ type DCStatRow struct {
 	Previous DCStatCounters
 }
 
+// FDRow carries the file descriptor deltas for a single collection interval.
+type FDRow struct {
+	PID         uint32
+	Start       uint64 // /proc leader start ticks, used only to merge task identities.
+	Comm        string
+	CT          uint64 // Monotonic nanoseconds, used by readers to consume each interval once.
+	Open        uint32
+	Close       uint32
+	OpenErrors  uint32
+	CloseErrors uint32
+}
+
 // Row contains the contributions for one PID and process generation.
 type Row struct {
 	Cachestat *CachestatRow
 	DCStat    *DCStatRow
+	FD        *FDRow
 }
 
 type Snapshot struct {
 	CachestatInterval uint32
 	DCStatInterval    uint32
+	FDInterval        uint32
+	FDReportErrors    bool
 	Rows              []Row
 }
 

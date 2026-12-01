@@ -10,12 +10,13 @@ package dcstat
 import "C"
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
 	"syscall"
 	"unsafe"
+
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidring"
 )
 
 type reader struct {
@@ -23,6 +24,7 @@ type reader struct {
 }
 
 type pidReader struct {
+	*pidring.Reader
 	*reader
 }
 
@@ -43,12 +45,18 @@ func Open(collectPIDs bool) (Reader, error) {
 	defer C.free(unsafe.Pointer(target))
 	var handle *C.struct_nd_dcstat_reader
 	var operation *C.char
-	if status := C.nd_dcstat_open(&handle, target, C.bool(collectPIDs), &operation); status != 0 {
+	var eventsFD C.int
+	if status := C.nd_dcstat_open(&handle, target, C.bool(collectPIDs), &eventsFD, &operation); status != 0 {
 		return nil, fmt.Errorf("dcstat: %s (%s, d_lookup): %w", C.GoString(operation), lookupFast, syscall.Errno(-status))
 	}
 	r := &reader{handle: handle}
 	if collectPIDs {
-		return &pidReader{reader: r}, nil
+		events, err := pidring.Open(int(eventsFD), PIDSlowMiss)
+		if err != nil {
+			r.Close()
+			return nil, fmt.Errorf("dcstat: %w", err)
+		}
+		return &pidReader{Reader: events, reader: r}, nil
 	}
 	return r, nil
 }
@@ -71,35 +79,12 @@ func (r *reader) Read() (Snapshot, error) {
 	}, nil
 }
 
-func (r *pidReader) RunPIDs(ctx context.Context, consume func([]PIDEvent)) error {
-	if r.handle == nil {
-		return errors.New("dcstat reader is closed")
-	}
-
-	batch := make([]PIDEvent, C.ND_DCSTAT_PID_BATCH_SIZE)
-	var events *C.struct_nd_dcstat_pid_event
-	for ctx.Err() == nil {
-		count := C.nd_dcstat_read_pids(r.handle, &events)
-		if count < 0 {
-			return fmt.Errorf("dcstat: drain PID events: %w", syscall.Errno(-count))
-		}
-		if count == 0 || ctx.Err() != nil {
-			continue
-		}
-
-		for i, event := range unsafe.Slice(events, int(count)) {
-			batch[i] = PIDEvent{
-				TGID:   uint32(event.tgid),
-				Time:   uint64(event.time),
-				Action: PIDAction(event.action),
-			}
-		}
-		consume(batch[:count])
-	}
-	return ctx.Err()
-}
-
 func (r *reader) Close() {
 	C.nd_dcstat_close(r.handle)
 	r.handle = nil
+}
+
+func (r *pidReader) Close() {
+	r.Reader.Close()
+	r.reader.Close()
 }

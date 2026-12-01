@@ -33,6 +33,10 @@ func (w *memoryWriter) Publish(snapshot pidshm.Snapshot) error {
 			dc := *row.DCStat
 			snapshot.Rows[i].DCStat = &dc
 		}
+		if row.FD != nil {
+			fd := *row.FD
+			snapshot.Rows[i].FD = &fd
+		}
 	}
 	w.snapshot = snapshot
 	return nil
@@ -353,4 +357,196 @@ func TestWithdrawalFailureRestoresPeerOnNewGeneration(t *testing.T) {
 	require.Equal(t, pidshm.Snapshot{CachestatInterval: 2, Rows: []pidshm.Row{{Cachestat: &page}}}, reopened.snapshot)
 	cache.Close()
 	require.True(t, reopened.closed)
+}
+
+func TestFDGenerationCadenceAndErrorMode(t *testing.T) {
+	s, writers, now := testService()
+	cache, err := s.StartCachestat(10)
+	require.NoError(t, err)
+	dc, err := s.StartDCStat(12)
+	require.NoError(t, err)
+	fd, err := s.StartFD(1, false)
+	require.NoError(t, err)
+	page := pidshm.CachestatRow{PID: 1, Start: 5, CT: 10}
+	dir := pidshm.DCStatRow{PID: 1, Start: 5, CT: 11}
+	delta := []pidshm.FDRow{{PID: 1, Start: 5, CT: 12, Open: 18, Close: 20, OpenErrors: 6}}
+	require.NoError(t, cache.Publish([]pidshm.CachestatRow{page}))
+	require.NoError(t, dc.Publish([]pidshm.DCStatRow{dir}))
+	require.NoError(t, fd.Publish(delta))
+	w := (*writers)[0]
+	require.Equal(t, uint32(1), w.snapshot.FDInterval)
+	require.False(t, w.snapshot.FDReportErrors)
+	require.Equal(t, []pidshm.Row{{Cachestat: &page, DCStat: &dir, FD: &delta[0]}}, w.snapshot.Rows)
+
+	// A repeated peer publication must preserve the FD token, deltas and mode.
+	before := delta[0]
+	delta[0].Open = 0
+	*now = now.Add(7 * time.Second)
+	require.NoError(t, dc.Publish([]pidshm.DCStatRow{dir}))
+	require.Equal(t, []pidshm.Row{{Cachestat: &page, DCStat: &dir, FD: &before}}, w.snapshot.Rows)
+	*now = now.Add(time.Second)
+	require.NoError(t, dc.Publish([]pidshm.DCStatRow{dir}))
+	require.Equal(t, uint32(0), w.snapshot.FDInterval)
+	require.Equal(t, []pidshm.Row{{Cachestat: &page, DCStat: &dir}}, w.snapshot.Rows)
+
+	// Switching on after another false-mode sample withdraws its error deltas
+	// before the new mode can become visible.
+	require.NoError(t, fd.Publish(delta))
+	enabled, err := s.StartFD(5, true)
+	require.NoError(t, err)
+	require.ErrorIs(t, fd.Publish(delta), context.Canceled)
+	fd.Invalidate()
+	fd.Close()
+	require.Equal(t, uint32(0), w.snapshot.FDInterval)
+	require.False(t, w.snapshot.FDReportErrors)
+	require.Equal(t, []pidshm.Row{{Cachestat: &page, DCStat: &dir}}, w.snapshot.Rows)
+	busy := errors.New("publication busy")
+	w.err = busy
+	require.ErrorIs(t, enabled.Publish(delta), busy)
+	w.err = nil
+	require.NoError(t, cache.Publish([]pidshm.CachestatRow{page}))
+	require.Equal(t, uint32(0), w.snapshot.FDInterval)
+	require.False(t, w.snapshot.FDReportErrors)
+	require.Equal(t, []pidshm.Row{{Cachestat: &page, DCStat: &dir}}, w.snapshot.Rows)
+
+	delta[0].CT++
+	require.NoError(t, enabled.Publish(delta))
+	require.Equal(t, uint32(5), w.snapshot.FDInterval)
+	require.True(t, w.snapshot.FDReportErrors)
+	require.Equal(t, []pidshm.Row{{Cachestat: &page, DCStat: &dir, FD: &delta[0]}}, w.snapshot.Rows)
+
+	// A failed withdrawal must retire the original generation, including its
+	// error flag, and restore both peers on the new writer at their own cadence.
+	w.err = busy
+	disabled, err := s.StartFD(3, false)
+	require.NoError(t, err)
+	require.True(t, w.closed)
+	require.Len(t, *writers, 2)
+	w = (*writers)[1]
+	peers := pidshm.Snapshot{CachestatInterval: 10, DCStatInterval: 12, Rows: []pidshm.Row{{Cachestat: &page, DCStat: &dir}}}
+	require.Equal(t, peers, w.snapshot)
+	require.NoError(t, disabled.Publish(nil))
+	require.Equal(t, uint32(3), w.snapshot.FDInterval)
+	require.False(t, w.snapshot.FDReportErrors)
+	require.Equal(t, peers.Rows, w.snapshot.Rows)
+	disabled.Invalidate()
+	require.Equal(t, peers, w.snapshot)
+	require.NoError(t, disabled.Publish(delta))
+
+	cache.Close()
+	require.Equal(t, uint32(0), w.snapshot.CachestatInterval)
+	require.Equal(t, []pidshm.Row{{DCStat: &dir, FD: &delta[0]}}, w.snapshot.Rows)
+	dc.Close()
+	require.Equal(t, uint32(0), w.snapshot.DCStatInterval)
+	require.Equal(t, []pidshm.Row{{FD: &delta[0]}}, w.snapshot.Rows)
+	require.False(t, w.closed)
+	disabled.Close()
+	require.True(t, w.closed)
+}
+
+func TestThreeContributorsKeepOnlyNewestPID(t *testing.T) {
+	s, writers, _ := testService()
+	cache, err := s.StartCachestat(2)
+	require.NoError(t, err)
+	dc, err := s.StartDCStat(7)
+	require.NoError(t, err)
+	fd, err := s.StartFD(10, true)
+	require.NoError(t, err)
+
+	pages := []pidshm.CachestatRow{{PID: 1, Start: 6, CT: 10}, {PID: 5, Start: 8, CT: 10}, {PID: 7, Start: 9, CT: 10}}
+	dirs := []pidshm.DCStatRow{{PID: 1, Start: 6, CT: 11}, {PID: 5, Start: 6, CT: 11}, {PID: 7, Start: 10, CT: 11}}
+	files := []pidshm.FDRow{{PID: 1, Start: 7, CT: 12}, {PID: 5, Start: 6, CT: 12}, {PID: 7, Start: 10, CT: 12}}
+	require.NoError(t, cache.Publish(pages))
+	require.NoError(t, dc.Publish(dirs))
+	require.NoError(t, fd.Publish(files))
+	w := (*writers)[0]
+	require.Equal(t, []pidshm.Row{{FD: &files[0]}, {Cachestat: &pages[1]}, {DCStat: &dirs[2], FD: &files[2]}}, w.snapshot.Rows)
+	fd.Close()
+	require.Equal(t, []pidshm.Row{{Cachestat: &pages[1]}, {DCStat: &dirs[2]}}, w.snapshot.Rows)
+}
+
+func TestFailedThreeContributorPublicationDiscardsReusedPID(t *testing.T) {
+	for _, module := range []string{"cachestat", "dcstat", "fd"} {
+		t.Run(module, func(t *testing.T) {
+			s, writers, _ := testService()
+			cache, err := s.StartCachestat(2)
+			require.NoError(t, err)
+			dc, err := s.StartDCStat(7)
+			require.NoError(t, err)
+			fd, err := s.StartFD(10, true)
+			require.NoError(t, err)
+			page := pidshm.CachestatRow{PID: 2, Start: 5, CT: 10}
+			dir := pidshm.DCStatRow{PID: 2, Start: 5, CT: 11}
+			file := pidshm.FDRow{PID: 2, Start: 5, CT: 12}
+			keep := pidshm.FDRow{PID: 3, Start: 7, CT: 12}
+			require.NoError(t, cache.Publish([]pidshm.CachestatRow{page}))
+			require.NoError(t, dc.Publish([]pidshm.DCStatRow{dir}))
+			require.NoError(t, fd.Publish([]pidshm.FDRow{file, keep}))
+			w := (*writers)[0]
+
+			busy := errors.New("publication busy")
+			w.err = busy
+			var publishNew func() error
+			var publishPeer func() error
+			var combined pidshm.Row
+			switch module {
+			case "cachestat":
+				reused := pidshm.CachestatRow{PID: 2, Start: 6, CT: 13}
+				publishNew = func() error { return cache.Publish([]pidshm.CachestatRow{reused}) }
+				publishPeer = func() error { return dc.Publish(nil) }
+				combined.Cachestat = &reused
+			case "dcstat":
+				reused := pidshm.DCStatRow{PID: 2, Start: 6, CT: 13}
+				publishNew = func() error { return dc.Publish([]pidshm.DCStatRow{reused}) }
+				publishPeer = func() error { return cache.Publish(nil) }
+				combined.DCStat = &reused
+			case "fd":
+				reused := pidshm.FDRow{PID: 2, Start: 6, CT: 13}
+				publishNew = func() error { return fd.Publish([]pidshm.FDRow{reused, keep}) }
+				publishPeer = func() error { return cache.Publish(nil) }
+				combined.FD = &reused
+			}
+			require.ErrorIs(t, publishNew(), busy)
+			require.Equal(t, []pidshm.Row{{Cachestat: &page, DCStat: &dir, FD: &file}, {FD: &keep}}, w.snapshot.Rows)
+
+			w.err = nil
+			require.NoError(t, publishPeer())
+			require.Equal(t, []pidshm.Row{{FD: &keep}}, w.snapshot.Rows)
+			require.NoError(t, publishNew())
+			require.Equal(t, []pidshm.Row{combined, {FD: &keep}}, w.snapshot.Rows)
+		})
+	}
+}
+
+func TestFDCapacityFailureDiscardsReusedPID(t *testing.T) {
+	s, writers, _ := testService()
+	cache, err := s.StartCachestat(2)
+	require.NoError(t, err)
+	dc, err := s.StartDCStat(7)
+	require.NoError(t, err)
+	fd, err := s.StartFD(10, true)
+	require.NoError(t, err)
+	const reused = pidshm.MaxRows + 2
+	pages := make([]pidshm.CachestatRow, pidshm.MaxRows-1)
+	for i := range pages {
+		pages[i] = pidshm.CachestatRow{PID: uint32(i + 1), Start: 5, CT: 10}
+	}
+	pages[len(pages)-1].PID = reused
+	dirs := []pidshm.DCStatRow{{PID: pidshm.MaxRows - 1, Start: 5, CT: 11}, {PID: reused, Start: 5, CT: 11}}
+	file := pidshm.FDRow{PID: reused, Start: 5, CT: 12}
+	require.NoError(t, cache.Publish(pages))
+	require.NoError(t, dc.Publish(dirs))
+	require.NoError(t, fd.Publish([]pidshm.FDRow{file}))
+	w := (*writers)[0]
+
+	// The merge overflows before it reaches the reused PID.
+	require.ErrorContains(t, fd.Publish([]pidshm.FDRow{
+		{PID: pidshm.MaxRows, Start: 8, CT: 13},
+		{PID: reused, Start: 6, CT: 13},
+	}), "snapshot exceeds 32768 rows")
+	require.Equal(t, pidshm.Row{Cachestat: &pages[len(pages)-1], DCStat: &dirs[1], FD: &file}, w.snapshot.Rows[pidshm.MaxRows-1])
+	require.NoError(t, cache.Publish(nil))
+	require.Equal(t, []pidshm.Row{{DCStat: &dirs[0]}}, w.snapshot.Rows)
+	require.Equal(t, uint32(10), w.snapshot.FDInterval)
+	require.True(t, w.snapshot.FDReportErrors)
 }

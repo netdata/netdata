@@ -65,7 +65,7 @@ func main() {
 	publisher := pidpublish.New()
 	cachestat.Register(registry, publisher)
 	dcstat.Register(registry, publisher)
-	fd.Register(registry)
+	fd.Register(registry, publisher)
 
 	a := agent.New(agent.Config{
 		Name:                      executable.Name,

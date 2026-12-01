@@ -3,7 +3,11 @@
 // Package dcstat reads Linux directory-cache counters and optional PID events.
 package dcstat
 
-import "context"
+import (
+	"context"
+
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidring"
+)
 
 // Snapshot holds cumulative counters from one attachment generation.
 type Snapshot struct {
@@ -30,7 +34,7 @@ type PIDReader interface {
 }
 
 // PIDAction identifies one lookup event in the released wire protocol.
-type PIDAction uint8
+type PIDAction = pidring.Action
 
 const (
 	PIDReference PIDAction = iota
@@ -38,10 +42,4 @@ const (
 	PIDSlowMiss
 )
 
-// PIDEvent represents a lookup by one process. Time is the kernel monotonic
-// timestamp in nanoseconds.
-type PIDEvent struct {
-	TGID   uint32
-	Time   uint64
-	Action PIDAction
-}
+type PIDEvent = pidring.Event

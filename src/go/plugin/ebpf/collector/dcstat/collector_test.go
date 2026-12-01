@@ -13,6 +13,7 @@ import (
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dcstat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/ebpftest"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidshm"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidtracker"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/taskidentity"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -275,14 +276,14 @@ func newPIDJob(t *testing.T, output pidOutput, drain func(context.Context, func(
 		assert.Equal(t, c.UpdateEvery, updateEvery)
 		return output, nil
 	}
+	c.pidSources = pidtracker.Sources{
+		Task: func(uint32) taskidentity.Stat { return taskidentity.Stat{Start: 1, Present: true} },
+		Now:  func() (uint64, error) { return 100, nil },
+	}
 	job := ebpftest.NewJob[native.Snapshot](t, "dcstat", c, c.UpdateEvery)
 	job.Start()
 	ebpftest.Receive(t, job.Run.StartupDone())
 	require.NoError(t, job.Run.StartupErr())
-	c.pids.task = func(uint32, uint32) taskidentity.Stat {
-		return taskidentity.Stat{Start: 1, Present: true}
-	}
-	c.pids.now = func() (uint64, error) { return 100, nil }
 	return job, reader.Reader
 }
 
