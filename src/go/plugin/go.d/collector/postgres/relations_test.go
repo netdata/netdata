@@ -432,6 +432,49 @@ func TestTableIdentityAcrossDatabases(t *testing.T) {
 	assert.NoError(t, sm.ExpectationsWereMet())
 }
 
+func TestBloatChartsAcrossSchemas(t *testing.T) {
+	type relation struct {
+		schema                 string
+		tableOID, indexOID     int
+		tableBytes, indexBytes int
+	}
+	render := func(relations ...relation) []manifestChart {
+		t.Helper()
+		c := New()
+		c.MaxDBTables, c.MaxDBIndexes = 0, 0
+		require.NoError(t, c.Init(context.Background()))
+		t.Cleanup(func() { c.Cleanup(context.Background()) })
+		db, mock := newRelationsMock(t)
+
+		tables := sqlmock.NewRows([]string{"relid", "datname", "schemaname", "relname", "total_relation_size"})
+		indexes := sqlmock.NewRows([]string{"indexrelid", "datname", "schemaname", "relname", "indexrelname", "size"})
+		bloat := sqlmock.NewRows([]string{"db", "schemaname", "tablename", "wastedbytes", "iname", "wastedibytes"})
+		for _, r := range relations {
+			tables.AddRow(r.tableOID, "perc", r.schema, "orders", r.tableBytes)
+			indexes.AddRow(r.indexOID, "perc", r.schema, "orders", "orders_idx", r.indexBytes)
+			bloat.AddRow("perc", r.schema, "orders", 120, "orders_idx", 30)
+		}
+		mock.ExpectQuery(queryStatUserTables(false)).WillReturnRows(tables)
+		mock.ExpectQuery(queryStatUserIndexes(false)).WillReturnRows(indexes)
+		mock.ExpectQuery(queryBloat(false)).WillReturnRows(bloat)
+		require.NoError(t, c.doDBQueryStatUserTables(db))
+		require.NoError(t, c.doDBQueryStatUserIndexes(db))
+		require.NoError(t, c.doDBQueryBloat(db))
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		publishCycle(t, c)
+		charts := slices.DeleteFunc(newChartRenderer().plan(t, c), func(ch manifestChart) bool { return ch.Family != "bloat" })
+		require.NotEmpty(t, charts)
+		return charts
+	}
+
+	// With context-derived IDs, the "perc" in a percentage chart's ID could also come from the database name.
+	public := relation{schema: "public", tableOID: 1, indexOID: 11, tableBytes: 1200, indexBytes: 300}
+	other := relation{schema: "perc_public", tableOID: 2, indexOID: 12, tableBytes: 2400, indexBytes: 600}
+	want := append(render(public), render(other)...)
+	assert.ElementsMatch(t, want, render(public, other))
+}
+
 func TestSlowRelationMetricsDatabaseOwnership(t *testing.T) {
 	c := New()
 	require.NoError(t, c.Init(context.Background()))

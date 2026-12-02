@@ -738,6 +738,7 @@ groups:
           - name: table_size
             selector: table_total_size
       - title: Table bloat size
+        id: postgres_table_bloat_bytes
         family: bloat
         context: table_bloat_size
         units: B
@@ -833,6 +834,7 @@ groups:
           - name: index_size
             selector: index_size
       - title: Index bloat size
+        id: postgres_index_bloat_bytes
         family: bloat
         context: index_bloat_size
         units: B
