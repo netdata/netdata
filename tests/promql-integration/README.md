@@ -76,6 +76,14 @@ For one hour of the same gauges, native `time_group=median` and PromQL `quantile
 | 1 | 1.20 → 62.31 ms | 2.41 → 65.42 ms | 0.08 → 4.53 MiB | 3,600 → 775,477 |
 | 20 | 7.60 → 1,200.76 ms | 9.17 → 1,227.76 ms | 4.11 → 6.24 MiB | 72,000 → 14,768,259 |
 
+The twenty-gauge timing was repeated with three literal quantiles on the same one-hour grid. Each native and PromQL pair returned the same 1,200 values. All 86,400 values across the 72 timed requests matched the submitted gauges. The median had the largest paired excess on this grid. Its lead over the minimum quantile was 7.5 ms, and their four paired observations overlapped. These results cover positive finite inputs. [Per-restore quantile measurements](native-median-baseline.json)
+
+| PromQL quantile | Native equivalent on these gauges | Native repeat | PromQL repeat | Median paired excess |
+|---|---|---:|---:|---:|
+| 0.5 | median | 7.70 ms | 1,185.58 ms | 1,177.96 ms |
+| 0 | min | 4.41 ms | 1,174.84 ms | 1,170.48 ms |
+| 1 | max | 4.43 ms | 1,128.90 ms | 1,124.56 ms |
+
 ### Retained-page median trial
 
 On the one-gauge workload above, the private PromQL reader kept each required DBengine page until the last window that needed it. All three paths returned the exact 60 generated medians. Four sets of fresh restores measured ordinary HTTP requests in alternating order. Four further sets measured process memory on the same grid. [Per-restore measurements and validation](retained-median-qualification.json)
