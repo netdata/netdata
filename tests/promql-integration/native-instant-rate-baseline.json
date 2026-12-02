@@ -1,0 +1,728 @@
+{
+  "sourceCommit": "d5404088eb003de3ceff7b2d17297cd8a1c8dae1",
+  "binarySha256": "fe0118277484030355ff4c784a57106bd232ef8f23bbc1cee24e2c96be785234",
+  "residentObserverSha256": "57a4a5c8156ab94274f9d46d03b356ed96ba3f401d8f586b8afcc7c46a8c4767",
+  "populationSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+  "workload": {
+    "series": 20,
+    "rangeSeconds": 3600,
+    "stepSeconds": 60,
+    "windowSeconds": 60,
+    "sourceCadenceSeconds": 1,
+    "tier": 0,
+    "distinctResultsPerSeries": [
+      60,
+      60,
+      60,
+      60,
+      60,
+      60,
+      60,
+      60,
+      60,
+      60,
+      60,
+      60,
+      60,
+      60,
+      60,
+      60,
+      60,
+      60,
+      60,
+      60
+    ]
+  },
+  "equivalence": "On this dense reset-free one-second counter, the difference between the last two reconstructed levels divided by one second equals the last submitted increment. Native latest reads that stored per-second value. The final evaluation is one second before the generator’s forced thirtieth slot. Every timestamp and value was checked against the generated increments. Other cadences, resets and extrapolated rate are outside this comparison.",
+  "protocol": "Four alternating pairs on restored generated storage. Each timing launch ran three ordinary HTTP requests. Within each set, repeats were averaged before taking the median across sets. Four separate resource pairs used an identical-process page-cache observer and two work pairs used detailed query stats. RSS is the process high-water increase above the pre-request reading. Pinned cache is the whole-process peak during the request. Cross-endpoint answer hashes encode the same numeric values in different JSON number formats.",
+  "checkedRequests": 48,
+  "checkedValues": 57600,
+  "hostCpuPressureAvg10Range": [
+    2.07,
+    4.82
+  ],
+  "answerDigests": {
+    "native": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35",
+    "promql": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00"
+  },
+  "summary": {
+    "first": {
+      "native": {
+        "httpMs": 8.7356145,
+        "cpuMs": 15.114167,
+        "bodyBytes": 30949.5,
+        "rssRiseBytes": 5824512.0,
+        "mainCacheReferencedPeakBytes": 274848.0,
+        "storedPositions": 72000.0
+      },
+      "promql": {
+        "httpMs": 235.763203,
+        "cpuMs": 245.397936,
+        "bodyBytes": 35513.0,
+        "rssRiseBytes": 5550080.0,
+        "mainCacheReferencedPeakBytes": 3272.0,
+        "storedPositions": 1403706.0,
+        "logicalSamples": 72000.0,
+        "cursorsOpened": 2400.0,
+        "readersOpened": 2400.0,
+        "acquiredPages": 2544.0,
+        "pinnedReplayPoints": 0.0,
+        "codecPrefixPoints": 1106248.0,
+        "counterPrefixPoints": 1106248.0,
+        "combinedPeak": 761745.0,
+        "pinnedPeak": 299360.0
+      }
+    },
+    "repeat": {
+      "native": {
+        "httpMs": 6.35295525,
+        "cpuMs": 7.87969775,
+        "bodyBytes": 30949.75,
+        "rssRiseBytes": 18432.0,
+        "mainCacheReferencedPeakBytes": 299388.0,
+        "storedPositions": 72000.0
+      },
+      "promql": {
+        "httpMs": 212.483837,
+        "cpuMs": 218.993264,
+        "bodyBytes": 35513.0,
+        "rssRiseBytes": 6144.0,
+        "mainCacheReferencedPeakBytes": 3272.0,
+        "storedPositions": 1403706.0,
+        "logicalSamples": 72000.0,
+        "cursorsOpened": 2400.0,
+        "readersOpened": 2400.0,
+        "acquiredPages": 2544.0,
+        "pinnedReplayPoints": 0.0,
+        "codecPrefixPoints": 1106248.0,
+        "counterPrefixPoints": 1106248.0,
+        "combinedPeak": 221465.0,
+        "pinnedPeak": 3272.0
+      }
+    },
+    "pairedRatios": [
+      33.579695154353146,
+      34.120471611255994,
+      33.36863166604252,
+      31.75326405704434
+    ],
+    "pairedRatioMedian": 33.47416341019783,
+    "pairedExcessMs": 206.2062115
+  },
+  "restores": {
+    "time": [
+      {
+        "pair": 1,
+        "api": "native",
+        "requests": [
+          {
+            "ns": 9969936,
+            "cpuNs": 15002451,
+            "bodyBytes": 30949,
+            "pressureBefore": 4.82,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35"
+          },
+          {
+            "ns": 6541171,
+            "cpuNs": 7988040,
+            "bodyBytes": 30948,
+            "pressureBefore": 4.82,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35"
+          },
+          {
+            "ns": 6119925,
+            "cpuNs": 7437945,
+            "bodyBytes": 30949,
+            "pressureBefore": 4.82,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35"
+          }
+        ]
+      },
+      {
+        "pair": 1,
+        "api": "promql",
+        "requests": [
+          {
+            "ns": 238052911,
+            "cpuNs": 244505270,
+            "bodyBytes": 35513,
+            "pressureBefore": 3.95,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00"
+          },
+          {
+            "ns": 213019499,
+            "cpuNs": 217669671,
+            "bodyBytes": 35513,
+            "pressureBefore": 3.95,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00"
+          },
+          {
+            "ns": 212136245,
+            "cpuNs": 221603317,
+            "bodyBytes": 35513,
+            "pressureBefore": 4.32,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00"
+          }
+        ]
+      },
+      {
+        "pair": 2,
+        "api": "promql",
+        "requests": [
+          {
+            "ns": 233473495,
+            "cpuNs": 246290602,
+            "bodyBytes": 35513,
+            "pressureBefore": 3.53,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00"
+          },
+          {
+            "ns": 213148456,
+            "cpuNs": 218444762,
+            "bodyBytes": 35513,
+            "pressureBefore": 3.53,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00"
+          },
+          {
+            "ns": 211631148,
+            "cpuNs": 218255306,
+            "bodyBytes": 35513,
+            "pressureBefore": 3.53,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00"
+          }
+        ]
+      },
+      {
+        "pair": 2,
+        "api": "native",
+        "requests": [
+          {
+            "ns": 8405887,
+            "cpuNs": 15225883,
+            "bodyBytes": 30950,
+            "pressureBefore": 2.89,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35"
+          },
+          {
+            "ns": 6355322,
+            "cpuNs": 7629004,
+            "bodyBytes": 30951,
+            "pressureBefore": 2.89,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35"
+          },
+          {
+            "ns": 6094084,
+            "cpuNs": 7274244,
+            "bodyBytes": 30949,
+            "pressureBefore": 2.89,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35"
+          }
+        ]
+      },
+      {
+        "pair": 3,
+        "api": "native",
+        "requests": [
+          {
+            "ns": 8435477,
+            "cpuNs": 14519192,
+            "bodyBytes": 30951,
+            "pressureBefore": 3.09,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35"
+          },
+          {
+            "ns": 6513071,
+            "cpuNs": 8275728,
+            "bodyBytes": 30950,
+            "pressureBefore": 3.09,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35"
+          },
+          {
+            "ns": 6237654,
+            "cpuNs": 7817078,
+            "bodyBytes": 30950,
+            "pressureBefore": 3.09,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35"
+          }
+        ]
+      },
+      {
+        "pair": 3,
+        "api": "promql",
+        "requests": [
+          {
+            "ns": 232600310,
+            "cpuNs": 239718328,
+            "bodyBytes": 35513,
+            "pressureBefore": 2.53,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00"
+          },
+          {
+            "ns": 212191162,
+            "cpuNs": 217345974,
+            "bodyBytes": 35513,
+            "pressureBefore": 2.53,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00"
+          },
+          {
+            "ns": 213283084,
+            "cpuNs": 223733684,
+            "bodyBytes": 35513,
+            "pressureBefore": 2.53,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00"
+          }
+        ]
+      },
+      {
+        "pair": 4,
+        "api": "promql",
+        "requests": [
+          {
+            "ns": 242573664,
+            "cpuNs": 253921021,
+            "bodyBytes": 35513,
+            "pressureBefore": 2.07,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00"
+          },
+          {
+            "ns": 210918021,
+            "cpuNs": 216219247,
+            "bodyBytes": 35513,
+            "pressureBefore": 2.07,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00"
+          },
+          {
+            "ns": 211595356,
+            "cpuNs": 217351893,
+            "bodyBytes": 35513,
+            "pressureBefore": 2.07,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00"
+          }
+        ]
+      },
+      {
+        "pair": 4,
+        "api": "native",
+        "requests": [
+          {
+            "ns": 9035752,
+            "cpuNs": 16857223,
+            "bodyBytes": 30946,
+            "pressureBefore": 2.6,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35"
+          },
+          {
+            "ns": 6711620,
+            "cpuNs": 8284169,
+            "bodyBytes": 30949,
+            "pressureBefore": 2.6,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35"
+          },
+          {
+            "ns": 6594520,
+            "cpuNs": 8169036,
+            "bodyBytes": 30950,
+            "pressureBefore": 2.6,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35"
+          }
+        ]
+      }
+    ],
+    "memory": [
+      {
+        "pair": 1,
+        "api": "native",
+        "requests": [
+          {
+            "ns": 8863271,
+            "cpuNs": 13490426,
+            "bodyBytes": 30950,
+            "pressureBefore": 45.11,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35",
+            "openRssBytes": 80703488,
+            "peakRssBytes": 83251200,
+            "globalPinnedPeakBytes": 278120
+          },
+          {
+            "ns": 6361030,
+            "cpuNs": 8345918,
+            "bodyBytes": 30948,
+            "pressureBefore": 45.11,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35",
+            "openRssBytes": 83251200,
+            "peakRssBytes": 83275776,
+            "globalPinnedPeakBytes": 297752
+          }
+        ]
+      },
+      {
+        "pair": 1,
+        "api": "promql",
+        "requests": [
+          {
+            "ns": 233259218,
+            "cpuNs": 244092957,
+            "bodyBytes": 35513,
+            "pressureBefore": 45.27,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00",
+            "openRssBytes": 80187392,
+            "peakRssBytes": 86630400,
+            "globalPinnedPeakBytes": 3272
+          },
+          {
+            "ns": 215162459,
+            "cpuNs": 221791720,
+            "bodyBytes": 35513,
+            "pressureBefore": 45.27,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00",
+            "openRssBytes": 86630400,
+            "peakRssBytes": 86630400,
+            "globalPinnedPeakBytes": 3272
+          }
+        ]
+      },
+      {
+        "pair": 2,
+        "api": "promql",
+        "requests": [
+          {
+            "ns": 241696842,
+            "cpuNs": 248055788,
+            "bodyBytes": 35513,
+            "pressureBefore": 44.86,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00",
+            "openRssBytes": 80646144,
+            "peakRssBytes": 86261760,
+            "globalPinnedPeakBytes": 3272
+          },
+          {
+            "ns": 247875904,
+            "cpuNs": 252213112,
+            "bodyBytes": 35513,
+            "pressureBefore": 44.86,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00",
+            "openRssBytes": 86261760,
+            "peakRssBytes": 86282240,
+            "globalPinnedPeakBytes": 3272
+          }
+        ]
+      },
+      {
+        "pair": 2,
+        "api": "native",
+        "requests": [
+          {
+            "ns": 8327775,
+            "cpuNs": 16058325,
+            "bodyBytes": 30948,
+            "pressureBefore": 45.06,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35",
+            "openRssBytes": 80179200,
+            "peakRssBytes": 86093824,
+            "globalPinnedPeakBytes": 265032
+          },
+          {
+            "ns": 6587238,
+            "cpuNs": 8246431,
+            "bodyBytes": 30950,
+            "pressureBefore": 45.06,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35",
+            "openRssBytes": 86093824,
+            "peakRssBytes": 86114304,
+            "globalPinnedPeakBytes": 301024
+          }
+        ]
+      },
+      {
+        "pair": 3,
+        "api": "native",
+        "requests": [
+          {
+            "ns": 8585723,
+            "cpuNs": 16022403,
+            "bodyBytes": 30949,
+            "pressureBefore": 46.68,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35",
+            "openRssBytes": 79974400,
+            "peakRssBytes": 85794816,
+            "globalPinnedPeakBytes": 271576
+          },
+          {
+            "ns": 6561359,
+            "cpuNs": 8392131,
+            "bodyBytes": 30948,
+            "pressureBefore": 46.68,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35",
+            "openRssBytes": 85794816,
+            "peakRssBytes": 85811200,
+            "globalPinnedPeakBytes": 301024
+          }
+        ]
+      },
+      {
+        "pair": 3,
+        "api": "promql",
+        "requests": [
+          {
+            "ns": 242550735,
+            "cpuNs": 248989867,
+            "bodyBytes": 35513,
+            "pressureBefore": 47.65,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00",
+            "openRssBytes": 79880192,
+            "peakRssBytes": 85331968,
+            "globalPinnedPeakBytes": 3272
+          },
+          {
+            "ns": 249742908,
+            "cpuNs": 253011044,
+            "bodyBytes": 35513,
+            "pressureBefore": 47.65,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00",
+            "openRssBytes": 85331968,
+            "peakRssBytes": 85344256,
+            "globalPinnedPeakBytes": 3272
+          }
+        ]
+      },
+      {
+        "pair": 4,
+        "api": "promql",
+        "requests": [
+          {
+            "ns": 257284119,
+            "cpuNs": 266712568,
+            "bodyBytes": 35513,
+            "pressureBefore": 47.89,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00",
+            "openRssBytes": 80642048,
+            "peakRssBytes": 86126592,
+            "globalPinnedPeakBytes": 3272
+          },
+          {
+            "ns": 211265607,
+            "cpuNs": 216908338,
+            "bodyBytes": 35513,
+            "pressureBefore": 47.89,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00",
+            "openRssBytes": 86126592,
+            "peakRssBytes": 86126592,
+            "globalPinnedPeakBytes": 3272
+          }
+        ]
+      },
+      {
+        "pair": 4,
+        "api": "native",
+        "requests": [
+          {
+            "ns": 9645795,
+            "cpuNs": 17002107,
+            "bodyBytes": 30947,
+            "pressureBefore": 50.45,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35",
+            "openRssBytes": 80351232,
+            "peakRssBytes": 86179840,
+            "globalPinnedPeakBytes": 301024
+          },
+          {
+            "ns": 6364411,
+            "cpuNs": 7908243,
+            "bodyBytes": 30951,
+            "pressureBefore": 50.45,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35",
+            "openRssBytes": 86179840,
+            "peakRssBytes": 86192128,
+            "globalPinnedPeakBytes": 297752
+          }
+        ]
+      }
+    ],
+    "work": [
+      {
+        "pair": 1,
+        "api": "native",
+        "requests": [
+          {
+            "ns": 9071064,
+            "cpuNs": 12941019,
+            "bodyBytes": 30948,
+            "pressureBefore": 43.38,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35",
+            "positions": 72000
+          },
+          {
+            "ns": 6236125,
+            "cpuNs": 7948404,
+            "bodyBytes": 30950,
+            "pressureBefore": 43.38,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35",
+            "positions": 72000
+          }
+        ]
+      },
+      {
+        "pair": 1,
+        "api": "promql",
+        "requests": [
+          {
+            "ns": 234486520,
+            "cpuNs": 244371421,
+            "bodyBytes": 37558,
+            "pressureBefore": 46.76,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00",
+            "positions": 1403706,
+            "logicalSamples": 72000,
+            "cursorsOpened": 2400,
+            "readersOpened": 2400,
+            "acquiredPages": 2544,
+            "pinnedReplayPoints": 0,
+            "codecPrefixPoints": 1106248,
+            "counterPrefixPoints": 1106248,
+            "combinedPeak": 761745,
+            "ownedPeak": 761745,
+            "pinnedPeak": 299360,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          },
+          {
+            "ns": 221344195,
+            "cpuNs": 227853955,
+            "bodyBytes": 37552,
+            "pressureBefore": 46.76,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00",
+            "positions": 1403706,
+            "logicalSamples": 72000,
+            "cursorsOpened": 2400,
+            "readersOpened": 2400,
+            "acquiredPages": 2544,
+            "pinnedReplayPoints": 0,
+            "codecPrefixPoints": 1106248,
+            "counterPrefixPoints": 1106248,
+            "combinedPeak": 221465,
+            "ownedPeak": 218193,
+            "pinnedPeak": 3272,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          }
+        ]
+      },
+      {
+        "pair": 2,
+        "api": "promql",
+        "requests": [
+          {
+            "ns": 238755798,
+            "cpuNs": 246173259,
+            "bodyBytes": 37559,
+            "pressureBefore": 49.15,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00",
+            "positions": 1403706,
+            "logicalSamples": 72000,
+            "cursorsOpened": 2400,
+            "readersOpened": 2400,
+            "acquiredPages": 2544,
+            "pinnedReplayPoints": 0,
+            "codecPrefixPoints": 1106248,
+            "counterPrefixPoints": 1106248,
+            "combinedPeak": 761745,
+            "ownedPeak": 761745,
+            "pinnedPeak": 299360,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          },
+          {
+            "ns": 218892412,
+            "cpuNs": 224251673,
+            "bodyBytes": 37554,
+            "pressureBefore": 49.15,
+            "values": 1200,
+            "digest": "172f7412caad870cedb9abfce782c5c5b8d6f72425aaf29df78064735bc9ab00",
+            "positions": 1403706,
+            "logicalSamples": 72000,
+            "cursorsOpened": 2400,
+            "readersOpened": 2400,
+            "acquiredPages": 2544,
+            "pinnedReplayPoints": 0,
+            "codecPrefixPoints": 1106248,
+            "counterPrefixPoints": 1106248,
+            "combinedPeak": 221465,
+            "ownedPeak": 218193,
+            "pinnedPeak": 3272,
+            "ownedFinal": 0,
+            "pinnedFinal": 0
+          }
+        ]
+      },
+      {
+        "pair": 2,
+        "api": "native",
+        "requests": [
+          {
+            "ns": 9449272,
+            "cpuNs": 18202919,
+            "bodyBytes": 30948,
+            "pressureBefore": 47.68,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35",
+            "positions": 72000
+          },
+          {
+            "ns": 6600212,
+            "cpuNs": 8036443,
+            "bodyBytes": 30950,
+            "pressureBefore": 47.68,
+            "values": 1200,
+            "digest": "8cdc6d2ca42c31410cfe84fd067fa19c2842dd06632750cba4e3c32673a22c35",
+            "positions": 72000
+          }
+        ]
+      }
+    ]
+  }
+}

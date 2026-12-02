@@ -67,6 +67,17 @@ For twenty gauges, the paired median speedup over previous PromQL was 15.01×. F
 
 The simultaneous PromQL query-owned and pinned peak fell from 797,908 to 787,037 bytes on first use and from 212,967 to 195,080 bytes on repeat. Both PromQL paths released all query-owned bytes and page references in every detailed run. The RSS and referenced-cache columns measure the whole process. First-use RSS includes mapped executable code. Four alternating timing sets used the single-series reader for one gauge and synchronized reading for twenty. CPU pressure at request start ranged from 1.14% to 2.23% (`some avg10`).
 
+### Instant rate on dense one-second counters
+
+For twenty reset-free counters collected every second, native `latest` and PromQL `irate` both return the last submitted increment per second. The one-hour query used sixty adjacent one-minute windows and a varying final increment. All 57,600 values in 48 measured responses matched the generator. [Generated population and paired restores](native-instant-rate-baseline.json)
+
+| Twenty counters | Repeat HTTP | Repeat process CPU | First-request RSS increase | First-request peak referenced main-cache pages |
+|---|---:|---:|---:|---:|
+| Native Netdata | 6.35 ms | 7.88 ms | 5.55 MiB | 268.41 KiB |
+| General PromQL | 212.48 ms | 218.99 ms | 5.29 MiB | 3.20 KiB |
+
+The median paired latency ratio was 33.47×. Native processed 72,000 stored positions. PromQL counted the same 72,000 logical samples, with 1,403,706 position deliveries and 2,400 storage cursors per request. The RSS and referenced-cache columns cover the whole process. This equivalence depends on one-second sampling and an uninterrupted counter.
+
 ### Median before retained-page optimization
 
 For one hour of the same gauges, native `time_group=median` and PromQL `quantile_over_time(0.5, metric[60s])` returned the exact generated midpoint in each of 60 buckets per series. The general PromQL evaluator opened 27,920 cursors per 20-metric request. Four alternating pairs measured the cost. The ordinary first-request memory figures use separate matched restores. [Native median measurements](native-median-baseline.json)
