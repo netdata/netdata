@@ -50,7 +50,7 @@ typedef struct {
 typedef struct {
     uint32_t (*open)(void *, const PROMQL_GROUP_MEMBER *, size_t, const netdata_promql_callback_control_t *,
                      netdata_promql_cursor_open_t *, netdata_promql_bytes_t *);
-    uint32_t (*next)(void *, const netdata_promql_callback_control_t *, size_t *, uint32_t *,
+    uint32_t (*next)(void *, const netdata_promql_callback_control_t *, size_t *, uint32_t *, int64_t *,
                      netdata_promql_page_t *, netdata_promql_bytes_t *);
     void (*close)(void *, void *, const netdata_promql_accounting_context_t *);
 } PROMQL_GROUP_CALLBACKS;
@@ -72,6 +72,11 @@ typedef struct {
 uint32_t netdata_promql_execute_native_range(const netdata_promql_query_t *, const netdata_promql_provider_t *,
     const netdata_promql_precise_request_t *, PROMQL_NATIVE_RANGE, const netdata_promql_control_t *,
     const netdata_promql_output_t *, netdata_promql_report_t **);
+#ifdef NETDATA_PROMQL_QUALIFICATION
+uint32_t netdata_promql_execute_streaming_range(const netdata_promql_query_t *, const netdata_promql_provider_t *,
+    const netdata_promql_precise_request_t *, PROMQL_NATIVE_RANGE, const netdata_promql_control_t *,
+    const netdata_promql_output_t *, netdata_promql_report_t **);
+#endif
 extern const PROMQL_NATIVE_RANGE promql_native_range;
 netdata_promql_provider_t promql_provider(PROMQL_PROVIDER_CONTEXT *context);
 

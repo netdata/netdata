@@ -375,6 +375,7 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
     request->request.kind = range ? NETDATA_PROMQL_REQUEST_RANGE : NETDATA_PROMQL_REQUEST_INSTANT;
     report = NULL;
     request->execution_started = true;
+    __typeof__(&netdata_promql_execute_native_range) execute_range = netdata_promql_execute_native_range;
     PROMQL_NATIVE_RANGE hooks = promql_native_range;
     hooks.window = NULL;
     hooks.group = NULL;
@@ -382,6 +383,8 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
     hooks.selector_span = NULL;
     hooks.page_interval = NULL;
 #ifdef NETDATA_PROMQL_QUALIFICATION
+    const char *streaming = getenv("PROMQL_QUALIFICATION_STREAMING");
+    if(streaming && !strcmp(streaming, "1")) execute_range = netdata_promql_execute_streaming_range;
     const char *grouped = getenv("PROMQL_QUALIFICATION_GROUP_READ");
     if(grouped && !strcmp(grouped, "1")) hooks.group = promql_native_range.group;
     const char *window = getenv("PROMQL_QUALIFICATION_MEDIAN_WINDOW");
@@ -395,7 +398,7 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
         }
     }
 #endif
-    status = range ? netdata_promql_execute_native_range(request->query, &provider, &request->request,
+    status = range ? execute_range(request->query, &provider, &request->request,
                         hooks, request->operation.control, &output, &report) :
                      netdata_promql_execute_precise(request->query, &provider, &request->request,
                         request->operation.control, &output, &report);

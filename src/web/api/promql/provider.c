@@ -763,7 +763,7 @@ typedef struct {
     RRDENG_READ_GROUP *readers;
     RRDENG_GROUP_PAGE current;
     bool have_page;
-    size_t count;
+    size_t count, initial_member;
     PROMQL_CURSOR cursors[];
 } PROMQL_GROUP;
 
@@ -850,36 +850,58 @@ static uint32_t group_open(void *handle, const PROMQL_GROUP_MEMBER *members, siz
 }
 
 static uint32_t group_next(void *handle, const netdata_promql_callback_control_t *control, size_t *member,
-                           uint32_t *interval, netdata_promql_page_t *out, netdata_promql_bytes_t *error) {
+                           uint32_t *interval, int64_t *through_ms, netdata_promql_page_t *out, netdata_promql_bytes_t *error) {
     PROMQL_GROUP *group = handle;
     PROMQL_PROVIDER_CONTEXT *owner = group->query->context;
     PROMQL_READ_FRAME frame;
     RRDENG_READ_OPERATION op = promql_read_operation(&frame, control);
-    for(;;) {
-        if(!group->have_page) {
-            RRDENG_READ_ERROR failure;
-            RRDENG_DEMAND_STATUS status = rrdeng_read_group_next(group->readers, &op, &group->current, &failure);
-            if(status == RRDENG_DEMAND_END) return NETDATA_PROMQL_END;
-            if(status == RRDENG_DEMAND_ERROR) return promql_storage_error(owner, &frame, failure, error);
-            group->have_page = true;
+    // Announce a late series' empty prefix before its first page reaches the storage time front.
+    while(group->initial_member < group->count) {
+        if(!promql_read_poll(&frame)) return frame.interrupted;
+        size_t i = group->initial_member++;
+        PROMQL_CURSOR *cursor = &group->cursors[i];
+        const RRDENG_READ_TIER_SPAN *span = &cursor->physical->spans[0];
+        time_t first = MAX(span->first, cursor->physical->promises[span->tier].first);
+        if(first > promql_floor_seconds(group->query->forward_first_ms)) {
+            *member = i;
+            *interval = 0;
+            *out = (netdata_promql_page_t){0};
+            *through_ms = first > promql_floor_seconds(cursor->bounds.end_ms) ? cursor->bounds.end_ms : (int64_t)first * 1000 - 1;
+            return NETDATA_PROMQL_OK;
         }
-        RRDENG_GROUP_PAGE *page = &group->current;
-        PROMQL_CURSOR *cursor = &group->cursors[page->member];
-        cursor->next = MAX(cursor->next, page->first);
-        cursor->reader = page->reader;
-        netdata_promql_resources_t observed;
-        uint32_t status = cursor_batch(owner, cursor, control, out, &observed, error, page);
-        // Borrow the reader from the group only for this batch.
-        cursor->reader = NULL;
-        *interval = selector_page_interval(cursor);
-        if(cursor->ended || cursor->next > page->last || status == NETDATA_PROMQL_END) {
-            group->have_page = false;
-            cursor->page = (RRDENG_DEMAND_PAGE){0};
-        }
-        if(status == NETDATA_PROMQL_END) continue;
-        *member = page->member;
-        return status;
     }
+    if(!group->have_page) {
+        RRDENG_READ_ERROR failure;
+        RRDENG_DEMAND_STATUS status = rrdeng_read_group_next(group->readers, &op, &group->current, &failure);
+        if(status == RRDENG_DEMAND_END) return NETDATA_PROMQL_END;
+        if(status == RRDENG_DEMAND_ERROR) return promql_storage_error(owner, &frame, failure, error);
+        group->have_page = true;
+    }
+    RRDENG_GROUP_PAGE *page = &group->current;
+    PROMQL_CURSOR *cursor = &group->cursors[page->member];
+    *member = page->member;
+    if(page->member_end && !page->page.data && !page->page.cadence) {
+        *out = (netdata_promql_page_t){0};
+        *interval = 0;
+        *through_ms = INT64_MAX;
+        group->have_page = false;
+        return NETDATA_PROMQL_OK;
+    }
+    cursor->next = MAX(cursor->next, page->first);
+    cursor->reader = page->reader;
+    netdata_promql_resources_t observed;
+    uint32_t status = cursor_batch(owner, cursor, control, out, &observed, error, page);
+    // Borrow the reader from the group only for this batch.
+    cursor->reader = NULL;
+    *interval = selector_page_interval(cursor);
+    if(cursor->ended || cursor->next > page->last || status == NETDATA_PROMQL_END) {
+        group->have_page = false;
+        cursor->page = (RRDENG_DEMAND_PAGE){0};
+    }
+    // Stored samples have whole-second timestamps. An empty delivery can close group ticks too.
+    *through_ms = !group->have_page && page->member_end ? INT64_MAX :
+        (int64_t)(group->have_page ? cursor->next - 1 : page->last) * 1000;
+    return status == NETDATA_PROMQL_END ? NETDATA_PROMQL_OK : status;
 }
 
 static const PROMQL_GROUP_CALLBACKS group_callbacks = {group_open, group_next, group_close};

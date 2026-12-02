@@ -475,7 +475,8 @@ static int fixture_metric_group(struct rrdengine_instance *ctx, bool write, READ
             RRDENG_DEMAND_STATUS status = rrdeng_read_group_next(group, &op, &item, &err);
             if(status == RRDENG_DEMAND_END) break;
             if(status != RRDENG_DEMAND_READY || item.member >= GROUP_FIXTURE_METRICS ||
-               item.first != next[item.member] || item.last > ranges[item.member].last) { errors++; break; }
+               item.first != next[item.member] || item.last > ranges[item.member].last ||
+               item.member_end != (item.last == ranges[item.member].last)) { errors++; break; }
             for(time_t t = item.first; t <= item.last; t++) {
                 STORAGE_POINT point = STORAGE_POINT_UNSET;
                 double expected = GROUP_FIXTURE_BASE + 32 * item.member + (t - FIXTURE_START);
@@ -513,6 +514,17 @@ static int fixture_metric_group(struct rrdengine_instance *ctx, bool write, READ
                       err.code != RRDENG_READ_CANCELLED;
             rrdeng_read_group_close(group, &op);
             __atomic_store_n(&account->cancelled, false, __ATOMIC_RELEASE);
+        }
+        else errors++;
+        read_test_drain(account);
+        // A retired member outside the requested range completes without inventing a gap or sample.
+        RRDENG_GROUP_RANGE empty = {.metric = ranges[0].metric, .first = FIXTURE_START + 20, .last = FIXTURE_START + 30};
+        if(rrdeng_read_group_open(&empty, 1, &op, &group, &err)) {
+            RRDENG_GROUP_PAGE item;
+            errors += rrdeng_read_group_next(group, &op, &item, &err) != RRDENG_DEMAND_GAP ||
+                      !item.member_end || item.page.data || item.first || item.last;
+            errors += rrdeng_read_group_next(group, &op, &item, &err) != RRDENG_DEMAND_END;
+            rrdeng_read_group_close(group, &op);
         }
         else errors++;
         read_test_drain(account);

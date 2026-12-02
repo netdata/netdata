@@ -50,7 +50,7 @@ mod scheduled_output;
 mod streaming_query;
 
 #[derive(Clone, Copy)]
-enum Driver {
+pub(crate) enum Driver {
     Current,
     #[cfg(any(test, feature = "qualification"))]
     Streaming,
@@ -478,7 +478,7 @@ impl CompiledQuery {
             Driver::Streaming,
         )
     }
-    fn execute_request_reported_in<P: Provider, S: OutputSink>(
+    pub(crate) fn execute_request_reported_in<P: Provider, S: OutputSink>(
         &self,
         provider: &P,
         request: TimedRequest,

@@ -1,0 +1,428 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A group becomes ready when each member has examined its tick, including empty input.
+use super::*;
+use crate::{
+    aggregation::Group,
+    evaluator_roster::{GroupDescriptor, group_hash_refs},
+    result::{OwnedLabels, OwnedValue},
+    storage::{LabelRef, ResourceOwner},
+};
+
+struct Member<'a> {
+    group: usize,
+    name: &'a [u8],
+    first_label: Option<&'a [u8]>,
+    through: Option<i64>,
+    windows: Windows,
+    captures: OwnedSamples,
+    pending: AccountedVec<(i64, f64)>,
+    head: usize,
+    pending_samples: OwnedSamples,
+}
+
+impl Member<'_> {
+    fn finish_before(&mut self, time: i64, run: &mut FoldRun<'_>) -> Result<(), ExecutionError> {
+        let plan = run.plan;
+        self.windows.finish_before(
+            time,
+            plan.schedule,
+            plan.operator,
+            run.control,
+            &mut self.captures,
+            &mut |t, v, units| {
+                let Some(value) = run.value(t, v, units, self.name, self.first_label)? else {
+                    return Ok(());
+                };
+                self.pending.push((t, value));
+                self.pending_samples
+                    .resize((self.pending.len() - self.head) as u64);
+                Ok(())
+            },
+        )
+    }
+
+    fn receive(
+        &mut self,
+        sample: SampleRef<'_>,
+        run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError> {
+        self.finish_before(sample.time_ms, run)?;
+        run.plan.receive(
+            &mut self.windows,
+            sample,
+            run.control,
+            &mut self.captures,
+            &mut run.work,
+        )
+    }
+
+    fn examined(&mut self, through: i64, run: &mut FoldRun<'_>) -> Result<(), ExecutionError> {
+        if self.through.is_some_and(|old| through < old) {
+            return Err(StorageError::Invalid("group member moved backwards").into());
+        }
+        self.finish_before(through + 1, run)?;
+        self.through = Some(through);
+        Ok(())
+    }
+
+    fn take(&mut self, time: i64) -> Option<f64> {
+        let &(t, v) = self.pending.get(self.head)?;
+        debug_assert!(t >= time);
+        if t != time {
+            return None;
+        }
+        self.head += 1;
+        self.pending_samples
+            .resize((self.pending.len() - self.head) as u64);
+        if self.head >= self.pending.len() - self.head {
+            // Reuse the page's worth of completed results without retaining drained prefixes.
+            self.pending.drain(..self.head);
+            self.head = 0;
+        }
+        Some(v)
+    }
+}
+
+struct Reduction<'a> {
+    descriptors: &'a [GroupDescriptor],
+    groups: AccountedVec<Group<'a>>,
+    operator: TokenKind,
+    next_tick: Option<i64>,
+    waiting: usize,
+}
+
+impl Reduction<'_> {
+    fn ready<S: OutputSink>(
+        &mut self,
+        members: &mut [Member<'_>],
+        run: &FoldRun<'_>,
+        sink: &mut S,
+    ) -> Result<(), ExecutionError> {
+        while let Some(time) = self.next_tick {
+            while let Some(member) = members.get(self.waiting) {
+                if member.through.is_none_or(|t| t < time) {
+                    return Ok(());
+                }
+                self.waiting += 1;
+            }
+            // Storage can return pages in extent order. Floating addition uses provider roster order.
+            for member in members.iter_mut() {
+                run.control.check()?;
+                if let Some(value) = member.take(time) {
+                    self.groups[member.group].add(
+                        self.operator,
+                        &OwnedValue::Float(value),
+                        true,
+                        run.control,
+                        run.account,
+                    )?;
+                }
+            }
+            for (i, group) in self.groups.iter_mut().enumerate() {
+                if !group.seen {
+                    continue;
+                }
+                let done = std::mem::replace(group, Group::new(&self.descriptors[i], i));
+                let (sample, _) = done.finish(self.operator, time, run.control, run.account)?;
+                let sample = sample.expect("occupied float group");
+                let labels = sample
+                    .labels
+                    .as_ref()
+                    .views_checked(run.account, run.control)?;
+                scheduled_output::emit_point(
+                    sink,
+                    i,
+                    &labels,
+                    SampleRef {
+                        time_ms: time,
+                        start_time_ms: 0,
+                        value: sample.value.as_ref(),
+                    },
+                    run.control,
+                    run.account,
+                )?;
+                run.account.output(1);
+            }
+            self.waiting = 0;
+            self.next_tick = time
+                .checked_add(run.plan.schedule.step_ms)
+                .filter(|t| *t <= run.plan.last);
+        }
+        Ok(())
+    }
+}
+
+impl Plan {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_group<Q: QueryProvider, S: OutputSink>(
+        &self,
+        root: NodeId,
+        compiled: &CompiledQuery,
+        catalog: &Catalog<'_, Q>,
+        scope: EvaluationScope<'_>,
+        bounds: TimeBounds,
+        control: &Control,
+        account: &QueryAccounting,
+        sink: &mut S,
+        progress: &PrimaryProgress<'_>,
+        notes: &mut AnnotationBuilder,
+    ) -> Result<(), ExecutionError> {
+        let Expr::Aggregate {
+            operator, grouping, ..
+        } = &compiled.expression.arena[root].expression
+        else {
+            unreachable!()
+        };
+        let mut run = FoldRun {
+            plan: self,
+            compiled,
+            scope,
+            control,
+            account,
+            progress,
+            notes,
+            work: WindowWork::default(),
+        };
+        catalog.with_roster(self.selector, |roster| {
+            if roster.is_empty() {
+                return Ok(());
+            }
+            let workspace = AllocationContext::new(account, MemoryKind::Workspace);
+            let mut members = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+            let mut descriptors =
+                AccountedVec::<GroupDescriptor>::new(account, MemoryKind::Workspace);
+            let mut projected = AccountedVec::<LabelRef<'_>>::new(account, MemoryKind::Workspace);
+            for row in roster {
+                control.check()?;
+                let series = &row.value;
+                let (name, labels) = projected_labels(series, control, account)?;
+                let hash = group_hash_refs(&labels, grouping.as_deref(), false, control, account)?;
+                projected.clear();
+                for label in &*labels {
+                    if crate::binary_labels::keep_name(
+                        label.name,
+                        grouping.as_deref(),
+                        false,
+                        control,
+                        account,
+                    )? {
+                        projected.push(*label);
+                    }
+                }
+                let index = crate::evaluator_roster::group_position(
+                    &descriptors,
+                    hash,
+                    |g| g.hash,
+                    control,
+                    account,
+                )?;
+                let group = match index {
+                    Some(i) => {
+                        let group = &descriptors[i];
+                        if group.labels.0.len() != projected.len()
+                            || !group
+                                .labels
+                                .0
+                                .iter()
+                                .zip(projected.iter())
+                                .all(|(a, b)| &*a.name == b.name && &*a.value == b.value)
+                        {
+                            return Err(EvaluationError::Unsupported(
+                                "streaming group has colliding raw label keys",
+                            )
+                            .into());
+                        }
+                        i
+                    }
+                    None => {
+                        // Empty label values normalize at output. Defer ambiguous identities until their diagnostic timing is migrated.
+                        for existing in descriptors.iter() {
+                            control.check()?;
+                            let mut a = existing.labels.0.iter().filter(|l| !l.value.is_empty());
+                            let mut b = projected.iter().filter(|l| !l.value.is_empty());
+                            if a.by_ref()
+                                .map(|l| (&*l.name, &*l.value))
+                                .eq(b.by_ref().map(|l| (l.name, l.value)))
+                            {
+                                return Err(EvaluationError::Unsupported(
+                                    "streaming groups have overlapping output labels",
+                                )
+                                .into());
+                            }
+                        }
+                        let i = descriptors.len();
+                        descriptors.push(GroupDescriptor {
+                            hash,
+                            labels: OwnedLabels::copy_from_checked(
+                                &projected,
+                                account,
+                                MemoryKind::Workspace,
+                                control,
+                            )?,
+                            whole_drop_name: None,
+                        });
+                        i
+                    }
+                };
+                members.push(Member {
+                    group,
+                    name,
+                    first_label: (series.label_count() > 0).then(|| series.label(0).name),
+                    through: None,
+                    windows: Windows::new(self.first, account),
+                    captures: OwnedSamples::new(account, 0),
+                    pending: AccountedVec::new(account, MemoryKind::Workspace),
+                    head: 0,
+                    pending_samples: OwnedSamples::new(account, 0),
+                });
+            }
+            let mut groups = AccountedVec::with_capacity_in(descriptors.len(), Some(&workspace));
+            for (i, d) in descriptors.iter().enumerate() {
+                groups.push(Group::new(d, i));
+            }
+            let mut reduction = Reduction {
+                descriptors: &descriptors,
+                groups,
+                operator: *operator,
+                next_tick: Some(self.first),
+                waiting: 0,
+            };
+            let result = (|| {
+                #[cfg(feature = "qualification")]
+                if self.walk_native(
+                    catalog.query(),
+                    roster,
+                    bounds,
+                    &mut members,
+                    &mut reduction,
+                    &mut run,
+                    sink,
+                )? {
+                    return Ok(());
+                }
+                let mut readers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+                for row in roster {
+                    control.check()?;
+                    readers.push(crate::streaming::open_cursor(
+                        &row.value, bounds, control, account,
+                    )?);
+                }
+                while let Some(time) = reduction.next_tick {
+                    for (member, reader) in members.iter_mut().zip(readers.iter_mut()) {
+                        while member.through.is_none_or(|t| t < time) {
+                            let through =
+                                reader.advance_page(control, |s, _| member.receive(s, &mut run))?;
+                            reader.release_through(through, control)?;
+                            member.examined(
+                                if through == bounds.end_ms {
+                                    self.last
+                                } else {
+                                    through
+                                },
+                                &mut run,
+                            )?;
+                        }
+                    }
+                    reduction.ready(&mut members, &run, sink)?;
+                }
+                Ok(())
+            })();
+            for member in members.iter() {
+                account.samples_read(member.windows.seen);
+            }
+            catalog.query().forward_range_work(
+                run.work.folds,
+                run.work.max_windows,
+                run.work.max_resets,
+            );
+            result
+        })
+    }
+
+    #[cfg(feature = "qualification")]
+    #[allow(clippy::too_many_arguments)]
+    fn walk_native<Q: QueryProvider, S: Series, O: OutputSink>(
+        &self,
+        query: &Q,
+        roster: &[ResourceOwner<S>],
+        bounds: TimeBounds,
+        members: &mut [Member<'_>],
+        reduction: &mut Reduction<'_>,
+        run: &mut FoldRun<'_>,
+        sink: &mut O,
+    ) -> Result<bool, ExecutionError> {
+        if roster.len() < 2 || !query.has_forward_group() {
+            return Ok(false);
+        }
+        let mut requests = AccountedVec::new(run.account, MemoryKind::Workspace);
+        let mut previous = AccountedVec::new(run.account, MemoryKind::Workspace);
+        for row in roster {
+            run.control.check()?;
+            let series = row.value.qualification_handle();
+            if series.is_null() {
+                return Ok(false);
+            }
+            requests.push_with_capacity_hint(
+                crate::storage::NativeReadMember {
+                    series,
+                    start_ms: bounds.start_ms,
+                    end_ms: bounds.end_ms,
+                },
+                roster.len(),
+            );
+            previous.push_with_capacity_hint(None, roster.len());
+        }
+        if !query.set_forward_range(self.first, self.schedule.step_ms, self.schedule.width) {
+            return Ok(false);
+        }
+        let walked = query.walk_forward_group(
+            &requests,
+            run.control,
+            |index, page, through| -> Result<(), ExecutionError> {
+                let member = &mut members[index];
+                if let Some(page) = page {
+                    let mut stride = crate::storage::ControlStride::new(run.control);
+                    for slot in 0..page.len() {
+                        let sample = page.sample(slot);
+                        crate::storage::validate_walk_sample::<ExecutionError>(
+                            sample,
+                            bounds,
+                            bounds.start_ms,
+                            None,
+                            &mut previous[index],
+                            &mut stride,
+                            run.account,
+                        )?;
+                        if sample.time_ms > through
+                            || member.through.is_some_and(|last| sample.time_ms <= last)
+                        {
+                            return Err(StorageError::Invalid(
+                                "sample outside group member progress",
+                            )
+                            .into());
+                        }
+                        member.receive(sample, run)?;
+                    }
+                }
+                member.examined(
+                    if through == bounds.end_ms {
+                        self.last
+                    } else {
+                        through
+                    },
+                    run,
+                )?;
+                if index == reduction.waiting {
+                    reduction.ready(members, run, sink)?;
+                }
+                Ok(())
+            },
+        );
+        query.set_forward_range(0, 0, 0);
+        let walked = walked?;
+        if walked && reduction.next_tick.is_some() {
+            return Err(StorageError::Invalid("group ended before all members").into());
+        }
+        Ok(walked)
+    }
+}

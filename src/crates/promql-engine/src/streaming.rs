@@ -108,11 +108,38 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
                 Read::Forward,
                 TimeBounds { start_ms, end_ms },
                 control,
+                false,
                 visit,
             )?;
             self.scanned_to = Some(end_ms);
         }
         Ok(())
+    }
+
+    /// Yield after one full stored page so other consumers can advance on the same clock.
+    /// A final read through the opening end also observes terminal provider errors.
+    pub(crate) fn advance_page(
+        &mut self,
+        control: &Control,
+        visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
+    ) -> Result<i64, ExecutionError> {
+        self.check(control)?;
+        if self.scanned_to == Some(self.bounds.end_ms) {
+            return Ok(self.bounds.end_ms);
+        }
+        let start_ms = self.scanned_to.map_or(self.bounds.start_ms, |t| t + 1);
+        let through = self.visit(
+            Read::Forward,
+            TimeBounds {
+                start_ms,
+                end_ms: self.bounds.end_ms,
+            },
+            control,
+            true,
+            visit,
+        )?;
+        self.scanned_to = Some(through);
+        Ok(through)
     }
 
     pub fn replay(
@@ -128,7 +155,8 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         {
             return Err(StorageError::Invalid("replay outside retained stream interval").into());
         }
-        self.visit(Read::Replay, bounds, control, visit)
+        self.visit(Read::Replay, bounds, control, false, visit)
+            .map(|_| ())
     }
 
     pub fn release_through(
@@ -158,8 +186,9 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         read: Read,
         bounds: TimeBounds,
         control: &Control,
+        one_page: bool,
         mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
-    ) -> Result<(), ExecutionError> {
+    ) -> Result<i64, ExecutionError> {
         let source = self.source.as_mut().expect("checked stream");
         let maximum = source.value.max_page_samples();
         let account = self.account;
@@ -205,19 +234,30 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
             }
             Ok(())
         };
+        let mut yielded = None;
         let mut consumer_error = None;
         let result = source.value.visit(read, bounds, control, |batch| {
-            if consumer_error.is_none() {
+            if consumer_error.is_none() && yielded.is_none() {
+                let last = match &batch {
+                    Batch::Page(p)
+                        if one_page && !p.samples.is_empty() && p.samples.len() <= maximum =>
+                    {
+                        Some(p.samples.sample(p.samples.len() - 1).time_ms)
+                    }
+                    _ => None,
+                };
                 consumer_error = receive(batch).err();
+                yielded = last.filter(|t| *t < bounds.end_ms);
             }
-            if consumer_error.is_some() {
+            if consumer_error.is_some() || yielded.is_some() {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())
             }
         });
         source.lease.update(source.value.resources());
-        self.finish(consumer_error.map_or(result, Err), control)
+        self.finish(consumer_error.map_or(result, Err), control)?;
+        Ok(yielded.unwrap_or(bounds.end_ms))
     }
 
     fn check(&mut self, control: &Control) -> Result<(), ExecutionError> {

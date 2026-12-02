@@ -316,6 +316,7 @@ struct Transaction {
     commits: usize,
     aborts: usize,
     require_closed: Option<std::sync::Arc<crate::test_storage::CursorCounts>>,
+    cancel_on_chunk: Option<crate::storage::Cancellation>,
 }
 impl OutputSink for Transaction {
     fn begin(&mut self, _: OutputHeader) -> Result<(), AccountedVec<u8>> {
@@ -331,6 +332,9 @@ impl OutputSink for Transaction {
                 assert_eq!(point.start_time_ms, 0);
             }
             self.points += points.len();
+            if let Some(token) = self.cancel_on_chunk.take() {
+                token.cancel();
+            }
         }
         Ok(())
     }
@@ -341,6 +345,62 @@ impl OutputSink for Transaction {
     fn abort(&mut self) {
         self.aborts += 1;
     }
+}
+
+#[test]
+fn grouped_rate_uses_one_cursor_per_member_and_releases_a_short_member() {
+    let q = Engine::default()
+        .compile(
+            b"sum by(job)(rate(counter_total[5m]))",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    let request = range(600_000, 1_200_000, 15_000);
+    for page in [1, 17, 1024] {
+        let p = || {
+            let mut p = FixtureProvider::new(1_210, page, 3);
+            p.series[1].source.count = 650;
+            p.series[2].source.count = 0;
+            p
+        };
+        let (want, reference) = collect(&q, &p(), request, false);
+        let source = p();
+        let (got, observed) = collect(&q, &source, request, true);
+        assert_eq!(got.series.len(), 1);
+        assert_eq!(floats(&got.series[0]), floats(&want.series[0]));
+        assert_eq!(
+            observed.statistics.samples.total_queryable_samples,
+            reference.statistics.samples.total_queryable_samples
+        );
+        let counts = &source.series[0].source.counters;
+        assert_eq!(counts.opened.load(Ordering::Relaxed), 3);
+        assert_eq!(counts.samples_returned.load(Ordering::Relaxed), 900 + 350);
+        observed.assert_memory_released();
+    }
+}
+
+#[test]
+fn cancellation_after_provisional_group_output_closes_the_whole_roster() {
+    let q = Engine::default()
+        .compile(
+            b"avg by(job)(avg_over_time(counter_total[4s]))",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    let s = FixtureProvider::new(24, 2, 3);
+    let control = Control::default();
+    let mut sink = Transaction {
+        cancel_on_chunk: Some(control.cancellation.clone()),
+        ..Default::default()
+    };
+    let request = range(4_000, 20_000, 1_000);
+    let report = q.execute_streaming_reported(&s, request, &control, &mut sink);
+    assert!(report.result.is_err());
+    assert_eq!((sink.points, sink.commits, sink.aborts), (1, 0, 1));
+    s.assert_closed();
+    assert_eq!(collect(&q, &s, request, true).0.series[0].points.len(), 17);
 }
 
 #[test]

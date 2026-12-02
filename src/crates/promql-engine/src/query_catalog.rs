@@ -420,6 +420,23 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         series.get(ordinal).map(|series| visit(&series.value))
     }
 
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn with_roster<R>(
+        &self,
+        node: NodeId,
+        visit: impl for<'s> FnOnce(&'s [ResourceOwner<SelectedSeries<'q, Q>>]) -> R,
+    ) -> R {
+        let sites = self.sites.borrow();
+        visit(
+            sites[node.0]
+                .as_ref()
+                .expect("selector site")
+                .series
+                .as_deref()
+                .expect("expanded roster"),
+        )
+    }
+
     pub(crate) fn info_len(&self, site: InfoSite) -> usize {
         self.info_sites.borrow()[site.0]
             .series

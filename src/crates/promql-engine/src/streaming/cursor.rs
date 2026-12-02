@@ -231,6 +231,7 @@ impl<C: SampleCursor> SeriesSource for CursorSource<'_, C> {
             }
             let last = samples.sample(samples.len() - 1).time_ms;
             if visit(Batch::Page(page)).is_break() {
+                self.next_at = last.checked_add(1);
                 return Ok(());
             }
             // At the end of the opening bounds, observe terminal provider errors as well as EOF.

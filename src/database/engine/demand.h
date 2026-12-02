@@ -95,6 +95,8 @@ typedef struct {
     RRDENG_DEMAND_PAGE page;
     // Inclusive part of this page or gap inside the member's range, beyond its previous delivery.
     time_t first, last;
+    // A terminal notification without a page has zero times and no samples.
+    bool member_end;
 } RRDENG_GROUP_PAGE;
 
 typedef struct rrdeng_group_work {

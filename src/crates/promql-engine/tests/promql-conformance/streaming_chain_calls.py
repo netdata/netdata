@@ -2,6 +2,7 @@
 """Compare the explicitly selected streaming evaluator with the pinned Prometheus query oracle."""
 import argparse
 import json
+import struct
 import subprocess
 import sys
 import tempfile
@@ -17,7 +18,8 @@ from query import checked_candidate_packets, dataset_hex, request_hex
 HERE = Path(__file__).resolve().parent
 CRATE = HERE.parents[1]
 SOURCES = ("src/streaming.rs", "src/streaming/cursor.rs", "src/streaming/computed.rs",
-           "src/streaming/query.rs", "src/range_rolling.rs", "src/execution.rs",
+           "src/streaming/query.rs", "src/streaming/group.rs", "src/aggregation.rs",
+           "src/range_rolling.rs", "src/execution.rs",
            "src/bin/query_fixture.rs")
 
 
@@ -47,6 +49,19 @@ def cases():
     rows.append(series({"__name__": "m", "instance": "a"},
                        [(time, value, "float") for time, value in sparse]))
     rows.append(series({"__name__": "single", "instance": "a"}, [(8500, 17, "float")]))
+    # Reordering these providers by instance changes the low bit of each aggregate.
+    rates = ("3ed8000000000000", "4190000000000001", "3e3fffffffffffff")
+    extremes = (sys.float_info.max, sys.float_info.max / 2, -sys.float_info.max)
+    for i, instance in enumerate(("m", "z", "a")):
+        rate, = struct.unpack(">d", bytes.fromhex(rates[i]))
+        labels = {"instance": instance, "job": b"\xff\0"}
+        extra = [(2000, rate, "float"), (2500, 0, "float"), (3000, 1, "float")] if i == 0 else []
+        rows.append(series(labels | {"__name__": "order_total"},
+                           [(500, rate / 2, "float"), (1000, rate, "float"), *extra]))
+        rows.append(series(labels | {"__name__": "order_value"},
+                           [(1000, extremes[i], "float")]))
+    rows.append(series({"__name__": "order_total", "instance": "b", "job": "second"},
+                       [(1500, 1, "float"), (2000, 2, "float")]))
     requests = []
     for expression, first, last, step in [
         ("rate(counter_total[5m])", 600_000, 1_200_000, 15_000),
@@ -56,6 +71,11 @@ def cases():
         ("abs(rate(m[4s]))", 4000, 12_000, 2000),
         ("abs(rate(missing_total[4s]))", 4000, 12_000, 2000),
         ("abs(rate(single[4s]))", 4000, 12_000, 2000),
+        ("sum by (job) (rate(counter_total[5m]))", 600_000, 1_200_000, 15_000),
+        ("avg by (job) (avg_over_time(gauge[5m]))", 600_000, 1_200_000, 15_000),
+        ("sum by (job) (rate(order_total[1s]))", 1000, 3000, 1000),
+        ("avg by (job) (avg_over_time(order_value[1s]))", 1000, 3000, 1000),
+        ("sum by (job) (rate(m[4s]))", 4000, 12_000, 2000),
     ]:
         requests.append({"id": f"stream-{len(requests)}", "query": expression,
                          "profile": "server-default", "mode": "range", "start_ms": first,
@@ -80,10 +100,15 @@ def qualify(oracle, binaries, output):
     checked_original(expected, group["requests"])
     point_counts = [sum(len(row["points"]) for row in result["rows"])
                     for result in expected["results"]]
-    if point_counts != [82, 82, 82, 82, 2, 0, 0]:
+    if point_counts != [82, 82, 82, 82, 2, 0, 0, 41, 41, 3, 1, 2]:
         raise ValueError(f"reference output counts changed: {point_counts}")
-    if expected["results"][-1]["infos"]:
+    if expected["results"][6]["infos"]:
         raise ValueError("the reference reported a counter-name note for a one-sample window")
+    for index, expected_bits in [(9, "4190000000000181"), (10, "7fc5555555555553")]:
+        values = [p["float"] for row in expected["results"][index]["rows"]
+                  for p in row["points"] if p["time_ms"] == 1000]
+        if values != [expected_bits]:
+            raise ValueError(f"group contributor order at tick 1000 changed: {values}")
     contracts = [{"id": req["id"], "ordered": True, "exact_numeric": True} for req in group["requests"]]
     summary = {
         "oracle": ORACLE_SHA256,
@@ -106,7 +131,7 @@ def qualify(oracle, binaries, output):
             actual = checked_candidate_packets(responses, [group])
             fetched = [response["observations"]["samples_fetched"] for response in responses[1:]]
             # Two dense series each cover 900 seconds. The sparse interval excludes its point at zero.
-            if fetched != [1800, 1800, 1800, 1800, 6, 0, 1]:
+            if fetched != [1800, 1800, 1800, 1800, 6, 0, 1, 1800, 1800, 11, 3, 6]:
                 raise ValueError(f"source positions per query changed: {fetched}; evidence in {task}")
             report = compare(expected, actual, contracts)
             if not report["bitwise_pass"]:

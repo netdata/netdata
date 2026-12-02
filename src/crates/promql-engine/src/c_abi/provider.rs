@@ -87,6 +87,7 @@ pub struct GroupCallbacks {
         *const types::CallbackControl,
         *mut usize,
         *mut u32,
+        *mut i64,
         *mut types::Page,
         *mut types::Bytes,
     ) -> u32,
@@ -556,7 +557,7 @@ impl storage::QueryProvider for Query<'_> {
         &self,
         members: &[storage::NativeReadMember],
         control: &Control,
-        mut visit: impl FnMut(usize, PageSamples<'_>) -> Result<(), E>,
+        mut visit: impl FnMut(usize, Option<PageSamples<'_>>, i64) -> Result<(), E>,
     ) -> Result<bool, E> {
         let provider = self.owner.provider;
         let Some(group) = provider.forward_range.and_then(|hooks| hooks.group) else {
@@ -604,12 +605,14 @@ impl storage::QueryProvider for Query<'_> {
             let mut page = types::Page::default();
             let mut member = 0;
             let mut interval = 0;
+            let mut through_ms = 0;
             let status = unsafe {
                 (group.next)(
                     cursor.owner.handle,
                     callback.as_ptr(),
                     &mut member,
                     &mut interval,
+                    &mut through_ms,
                     &mut page,
                     &mut error,
                 )
@@ -621,9 +624,16 @@ impl storage::QueryProvider for Query<'_> {
             if member >= members.len() {
                 return Err(StorageError::Invalid("unknown group member").into());
             }
-            let page =
-                cursor.validated_page(page, interval, control, ProviderResources::default())?;
-            visit(member, page.samples)?;
+            let page = if page.samples.len == 0 {
+                None
+            } else {
+                Some(
+                    cursor
+                        .validated_page(page, interval, control, ProviderResources::default())?
+                        .samples,
+                )
+            };
+            visit(member, page, through_ms.min(members[member].end_ms))?;
         }
     }
 

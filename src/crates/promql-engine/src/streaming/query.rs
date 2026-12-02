@@ -12,6 +12,9 @@ use crate::{
     value::SampleValueRef,
 };
 
+#[path = "group.rs"]
+mod group;
+
 #[cfg(test)]
 #[path = "query_tests.rs"]
 mod tests;
@@ -22,9 +25,61 @@ pub(super) struct Plan {
     fold: NodeId,
     operator: RollingOperator,
     maps: AccountedVec<FloatFunction>,
+    aggregate: Option<NodeId>,
     schedule: WindowSchedule,
     first: i64,
     last: i64,
+}
+
+struct FoldRun<'a> {
+    plan: &'a Plan,
+    compiled: &'a CompiledQuery,
+    scope: EvaluationScope<'a>,
+    progress: &'a PrimaryProgress<'a>,
+    notes: &'a mut AnnotationBuilder,
+    control: &'a Control,
+    account: &'a QueryAccounting,
+    work: WindowWork,
+}
+
+impl FoldRun<'_> {
+    fn value(
+        &mut self,
+        time: i64,
+        value: Option<f64>,
+        units: u64,
+        name: &[u8],
+        first_label: Option<&[u8]>,
+    ) -> Result<Option<f64>, ExecutionError> {
+        self.progress.add(units);
+        self.scope.prepared.sample_statistics_time(
+            self.plan.fold,
+            time,
+            self.control,
+            self.account,
+        )?;
+        let Some(mut value) = value else {
+            return Ok(None);
+        };
+        crate::evaluator::check_reserved_name(first_label, self.account, self.control)?;
+        if self.plan.operator == RollingOperator::Rate
+            && crate::range_rates::possible_non_counter_name(name)
+        {
+            self.notes.add(
+                AnnotationKind::PossibleNonCounter,
+                name,
+                self.compiled.expression.arena[self.plan.argument].span,
+                &self.compiled.expression.source,
+                self.control,
+                self.account,
+            )?;
+        }
+        for function in self.plan.maps.iter().rev() {
+            self.control.check()?;
+            value = function.apply(value, [0.; 2]).expect("unary float map");
+        }
+        Ok(Some(value))
+    }
 }
 
 impl Plan {
@@ -47,6 +102,20 @@ impl Plan {
         }
         let arena = &query.expression.arena;
         let mut node = arena.unparenthesized(query.expression.root, control, account)?;
+        let aggregate = match &arena[node].expression {
+            Expr::Aggregate {
+                operator: TokenKind::SUM | TokenKind::AVG,
+                expression: Some(child),
+                parameter: None,
+                without: false,
+                ..
+            } => {
+                let root = node;
+                node = arena.unparenthesized(*child, control, account)?;
+                Some(root)
+            }
+            _ => None,
+        };
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
         let (operator, argument) = loop {
             let Expr::Call {
@@ -114,6 +183,7 @@ impl Plan {
             fold: node,
             operator,
             maps,
+            aggregate,
             schedule,
             first: grid.start_ms,
             last,
@@ -151,6 +221,12 @@ impl Plan {
             if bounds.start_ms > bounds.end_ms {
                 return Ok(());
             }
+            if let Some(root) = self.aggregate {
+                return self.run_group(
+                    root, compiled, catalog, scope, bounds, control, account, sink, &progress,
+                    &mut notes,
+                );
+            }
             for ordinal in 0..rows {
                 control.check()?;
                 catalog
@@ -161,38 +237,23 @@ impl Plan {
                             let (name, labels) = projected_labels(series, control, account)?;
                             let first_label =
                                 (series.label_count() != 0).then(|| series.label(0).name);
+                            let mut run = FoldRun {
+                                plan: self,
+                                compiled,
+                                scope,
+                                progress: &progress,
+                                notes: &mut notes,
+                                control,
+                                account,
+                                work: WindowWork::default(),
+                            };
                             let mut output =
                                 |time, value: Option<f64>, units| -> Result<(), ExecutionError> {
-                                    progress.add(units);
-                                    scope.prepared.sample_statistics_time(
-                                        self.fold, time, control, account,
-                                    )?;
-                                    let Some(mut value) = value else {
+                                    let Some(value) =
+                                        run.value(time, value, units, name, first_label)?
+                                    else {
                                         return Ok(());
                                     };
-                                    crate::evaluator::check_reserved_name(
-                                        first_label,
-                                        account,
-                                        control,
-                                    )?;
-                                    if self.operator == RollingOperator::Rate
-                                        && crate::range_rates::possible_non_counter_name(name)
-                                    {
-                                        notes.add(
-                                            AnnotationKind::PossibleNonCounter,
-                                            name,
-                                            compiled.expression.arena[self.argument].span,
-                                            &compiled.expression.source,
-                                            control,
-                                            account,
-                                        )?;
-                                    }
-                                    for function in self.maps.iter().rev() {
-                                        control.check()?;
-                                        value = function
-                                            .apply(value, [0.; 2])
-                                            .expect("unary float map");
-                                    }
                                     let _sample = OwnedSamples::new(account, 1);
                                     scheduled_output::emit_point(
                                         sink,
@@ -281,6 +342,34 @@ impl Plan {
         Ok(())
     }
 
+    fn receive(
+        &self,
+        windows: &mut Windows,
+        sample: SampleRef<'_>,
+        control: &Control,
+        captures: &mut OwnedSamples,
+        work: &mut WindowWork,
+    ) -> Result<(), ExecutionError> {
+        if sample.value.is_stale() {
+            return Ok(());
+        }
+        let SampleValueRef::Float(value) = sample.value else {
+            return Err(
+                EvaluationError::Unsupported("streaming range needs a float series").into(),
+            );
+        };
+        windows.receive(
+            sample.time_ms,
+            value,
+            self.last,
+            self.schedule,
+            self.operator,
+            control,
+            captures,
+            work,
+        )
+    }
+
     fn scan_series(
         &self,
         series: &impl Series,
@@ -303,24 +392,7 @@ impl Plan {
                 &mut captures,
                 output,
             )?;
-            if s.value.is_stale() {
-                return Ok(());
-            }
-            let SampleValueRef::Float(value) = s.value else {
-                return Err(
-                    EvaluationError::Unsupported("streaming range needs a float series").into(),
-                );
-            };
-            windows.receive(
-                s.time_ms,
-                value,
-                self.last,
-                self.schedule,
-                self.operator,
-                control,
-                &mut captures,
-                work,
-            )
+            self.receive(&mut windows, s, control, &mut captures, work)
         });
         account.samples_read(windows.seen);
         scanned?;

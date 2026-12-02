@@ -895,7 +895,10 @@ fn scan_group<Q: QueryProvider>(
     }
     let walked = catalog
         .query()
-        .walk_forward_group(&members, control, |index, page| {
+        .walk_forward_group(&members, control, |index, page, _| {
+            let Some(page) = page else {
+                return Ok(());
+            };
             let (state, captures, bounds, previous) = &mut states[index];
             catalog
                 .with_series(plan.selector, index, |series| {

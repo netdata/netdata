@@ -779,7 +779,10 @@ static bool group_prepare_round(RRDENG_READ_GROUP *group, const RRDENG_READ_OPER
         if(m->done || m->next > group->horizon) continue;
         time_t last;
         if(!group_prepare_member(group, m, op, &last)) return false;
-        if(m->done) continue;
+        if(m->done) {
+            *ready = m;
+            return true;
+        }
         if(group->scanned == 1) group->horizon = last;
         if(!m->disk) {
             // A cache hit needs no shared disk work. Release its pin before selecting the next member.
@@ -947,11 +950,17 @@ RRDENG_DEMAND_STATUS rrdeng_read_group_next(RRDENG_READ_GROUP *group, const RRDE
             group->at++;
         }
         if(!rrdeng_read_promise_valid(m->reader->promise)) { group->error.code = RRDENG_READ_EXPIRED; continue; }
+        if(m->status == RRDENG_DEMAND_END) {
+            // An empty tail also advances this member's consumer clock.
+            *out = (RRDENG_GROUP_PAGE){.member = (size_t)(m - group->members), .reader = m->reader,
+                .member_end = true};
+            return RRDENG_DEMAND_GAP;
+        }
         RRDENG_DEMAND_PAGE page = m->reader->page;
         if(m->status == RRDENG_DEMAND_READY &&
            publish_page(m->reader, operation, &page, &group->error) == RRDENG_DEMAND_ERROR) continue;
-        *out = (RRDENG_GROUP_PAGE){(size_t)(m - group->members), m->reader, page, m->next, MIN(m->reader->last, page.last)};
-        m->done = out->last == m->reader->last;
+        *out = (RRDENG_GROUP_PAGE){(size_t)(m - group->members), m->reader, page, m->next, MIN(m->reader->last, page.last), false};
+        m->done = out->member_end = out->last == m->reader->last;
         if(!m->done) m->next = out->last + 1;
         group->delivered = m;
         return m->status;

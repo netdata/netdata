@@ -265,9 +265,17 @@ source positions and the ordinary evaluator fetched 74,046. [Qualification recor
 Requiring an exact metric name fixes the first benchmark's input roster. Stage 2 broadens selector matching
 and checks when dropping the metric name makes two actual output label sets identical.
 
-This scan uses the ABI4 provider's current borrowed page. The DBengine checkpoint must also show that a
-fold releases consumed pages as it advances on a retaining provider. Grouped reductions and subquery clocks
-are the remaining parts of the first working chain.
+The private evaluator also accepts an outer `sum by (...)` or `avg by (...)` on these chains. It freezes the
+input roster once and finishes each group tick when every contributor has supplied its values or reported
+an empty interval. It adds the present contributors in provider order, which preserves the reference's
+floating-point reduction order even when DBengine delivers another metric's page first. A series that starts
+late or ends early reports the corresponding empty prefix or tail. A group with no values emits no point.
+
+The fixture's ABI4 provider opens one cursor per input and advances through complete borrowed pages. The
+private Netdata range endpoint can submit the same roster to the synchronized DBengine reader on a dense,
+single-span schedule. It releases each page on the next delivery and reports the time each member has
+examined. Both routes use the same rolling fold and group reduction. The next witness consumes these group
+outputs on a subquery's independent clock. [Grouped reduction](../../src/streaming/group.rs)
 
 DBengine already supports retained-window reads. Connecting that facility to the new evaluator and exposing
 the two anchors to external providers through a compatible extension or a versioned interface are subsequent

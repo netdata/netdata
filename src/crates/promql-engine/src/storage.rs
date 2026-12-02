@@ -415,7 +415,7 @@ pub trait QueryProvider {
         &self,
         _members: &[NativeReadMember],
         _control: &Control,
-        _visit: impl FnMut(usize, PageSamples<'_>) -> Result<(), E>,
+        _visit: impl FnMut(usize, Option<PageSamples<'_>>, i64) -> Result<(), E>,
     ) -> Result<bool, E> {
         Ok(false)
     }
