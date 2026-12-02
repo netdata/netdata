@@ -46,6 +46,8 @@ INVALID_CLAIM_URLS = {
     'invalid port': 'https://app.netdata.cloud:123456',
     'query string': 'https://app.netdata.cloud/?a=b',
     'fragment': 'https://app.netdata.cloud/#a',
+    'malformed percent escape in path': 'https://app.netdata.cloud/a%zzb',
+    'truncated percent escape in path': 'https://app.netdata.cloud/a%2',
 }
 
 # Values are later written to files that root-owned shell code sources, so shell syntax must never validate.
@@ -86,6 +88,10 @@ INVALID_CLAIM_PROXIES = {
     'space in password': 'http://user:pa ss@proxy.example.com:3128',
     # The ACLK proxy parser decodes '+' as a space and libcurl does not, so it must be sent as %2B.
     'plus in password': 'http://user:pa+ss@proxy.example.com:3128',
+    # The ACLK proxy parser drops credentials with malformed escapes and connects without authentication.
+    'malformed percent escape in password': 'http://user:pa%ZZss@proxy.example.com:3128',
+    'truncated percent escape in password': 'http://user:pass%4@proxy.example.com:3128',
+    'bare percent in user': 'http://us%er:pass@proxy.example.com:3128',
 }
 
 
