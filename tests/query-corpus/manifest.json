@@ -48,6 +48,10 @@
     "proves": "max_over_time returns the largest present generated value in each window and omits empty windows"
   },
   {
+    "name": "PromQL/last",
+    "proves": "last_over_time preserves the selected metric name and returns the latest present value at each evaluation across gaps and overlapping windows"
+  },
+  {
     "name": "PromQL/rate",
     "proves": "rate on the dense generated counters returns the mean of the intervening increments across slope changes and a reset"
   },

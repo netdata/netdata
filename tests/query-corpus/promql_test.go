@@ -135,6 +135,13 @@ func promExpectedValue(op string, dim fixture.Dimension, i, window int) (float64
 		}
 		factor := (float64(window) / float64(window-1)) / float64(window)
 		return delta * factor, true
+	case "last":
+		for j := i; j > i-window; j-- {
+			if x, present := read(j); present {
+				return x, true
+			}
+		}
+		return 0, false
 	case "min", "max":
 		var best float64
 		found := false
@@ -319,6 +326,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 		{"stddev", "stddev_over_time(" + gauge + "[%ds])", 4},
 		{"min", "min_over_time(" + gauge + "[%ds])", 4},
 		{"max", "max_over_time(" + gauge + "[%ds])", 4},
+		{"last", "last_over_time(" + gauge + "[%ds])", 4},
 		{"rate", "rate(" + counter + "[%ds])", 5}, {"counter-level", counter, 0},
 		{"host-scope", gauge, 0},
 		{"identity", gauge, 0},
@@ -409,7 +417,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 						ch = c.counter
 					}
 					name := ""
-					if tc.window == 0 {
+					if tc.window == 0 || tc.op == "last" {
 						name = ch.Context
 					}
 					if tc.op == "alias-match" {
@@ -434,8 +442,29 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 					t.Fatal(err)
 				}
 				checkPromRows(t, doc, kind, want, tc.op == "identity")
+				if tc.op == "last" && start == 1018 {
+					params.Set("query", `last_over_time(corpus_pressure{netdata_dimension_id="load"}[4s])`)
+					alias, err := promFineQuery(scope, true, params)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, row := range want {
+						row.labels["__name__"] = "corpus_pressure"
+					}
+					checkPromRows(t, alias, kind, want, true)
+					checkPromRows(t, alias, kind, want, false)
+				}
 				if compare {
 					checkShiftedRange(t, scope, expr, start, end, step, doc)
+					if tc.op == "last" && start == 1018 {
+						stats := doc["data"].(map[string]any)["stats"].(map[string]any)
+						total := stats["samples"].(map[string]any)["totalQueryableSamples"]
+						read := stats["netdata"].(map[string]any)["samplesRead"]
+						// Per child, 17 four-slot windows span 20 input slots with a four-slot gap.
+						if total != float64(104) || read != float64(32) {
+							t.Fatalf("last counted %v window members and %v distinct inputs, want 104 and 32", total, read)
+						}
+					}
 					if start == fixedStart && end == fixedEnd {
 						window := g.window
 						if tc.op == "selector" {
@@ -446,7 +475,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 						if stats["samplesFetched"] != float64(wantPositions) {
 							t.Fatalf("%s with step %d fetched %v positions in the same input interval, want %d", tc.op, step, stats["samplesFetched"], wantPositions)
 						}
-						if tc.op == "min" || tc.op == "max" {
+						if tc.op == "min" || tc.op == "max" || tc.op == "last" {
 							selection := stats["selection"].(map[string]any)
 							pages := selection["acquiredPages"].(float64)
 							if pages == 0 || (firstGridPages != 0 && pages != firstGridPages) || selection["pinnedReplayPoints"] != float64(0) {

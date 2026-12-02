@@ -139,11 +139,14 @@ fn collect(operator: Operator, samples: &[(i64, f64)]) -> (Vec<(i64, f64, u64)>,
                 &mut emit,
             )
             .unwrap();
+        if operator == Operator::Last {
+            assert!(captured.units() <= 1);
+        }
     }
     state
         .finish_before(11, plan, 10, &control, &account, &mut captured, &mut emit)
         .unwrap();
-    if matches!(operator, Operator::Extremum(_)) {
+    if matches!(operator, Operator::Extremum(_) | Operator::Last) {
         assert_eq!(captured.units(), 0);
     }
     state.report_reads(&account);
@@ -152,6 +155,35 @@ fn collect(operator: Operator, samples: &[(i64, f64)]) -> (Vec<(i64, f64, u64)>,
         work,
         account.snapshot().statistics.samples.samples_read,
     )
+}
+
+#[test]
+fn last_keeps_the_latest_present_float_and_counts_every_window_member() {
+    let nan = f64::from_bits(0xfff8_0000_0000_00a1);
+    let stale = f64::from_bits(crate::value::STALE_NAN_BITS);
+    let samples = [
+        (0, 0.0),
+        (2, -0.0),
+        (3, stale),
+        (5, nan),
+        (7, stale),
+        (10, 5.0),
+    ];
+    let (rows, work, read) = collect(Operator::Last, &samples);
+    assert_eq!(
+        rows.iter()
+            .map(|(t, v, n)| (*t, v.to_bits(), *n))
+            .collect::<Vec<_>>(),
+        [
+            (2, (-0.0f64).to_bits(), 2),
+            (4, (-0.0f64).to_bits(), 1),
+            (6, nan.to_bits(), 1),
+            (10, 5.0f64.to_bits(), 1)
+        ]
+    );
+    assert_eq!((read, work.folds, work.max_windows), (4, 0, 2));
+    let (plain, _, _) = collect(Operator::Selector, &samples);
+    assert_eq!(plain.iter().map(|r| r.0).collect::<Vec<_>>(), [2, 6, 10]);
 }
 
 #[test]

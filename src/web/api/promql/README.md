@@ -228,7 +228,9 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
 - On range queries, `selection.forwardSelectors` counts direct selector sites using the forward float reader.
   `foldUpdates` counts chronological updates to sums, averages, extrema, population variance and
   standard deviation across open windows. Counts and presence use the number of present samples seen since
-  each window opened. `maxOpenWindows` and
+  each window opened. `last_over_time` uses that same count for sample statistics and retains
+  one latest present value per series across overlapping windows. It preserves the metric name and labels.
+  `maxOpenWindows` and
   `maxResetEvents` give the largest number held at once for one physical series. A plain lookup holds its
   most recent sample. The two window counters for that case are zero.
   `mainCacheReferences` counts successful main-cache lookups and `acquiredPages` counts pages delivered
