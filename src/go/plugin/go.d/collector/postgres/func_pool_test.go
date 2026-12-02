@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -121,22 +122,67 @@ func TestPostgresFunctions_ShareMetricsConnectionWhenRefused(t *testing.T) {
 	runningQueries()
 	runningQueries()
 	assert.EqualValues(t, 1, attempts.Load(), "a refused Function connection is not attempted again at once")
-	sharedUntil := time.Unix(0, c.functionsShareMetricsUntil.Load())
-	assert.WithinDuration(t, time.Now().Add(ownPoolRetryInterval), sharedUntil, time.Minute, "sharing ends")
+	assert.WithinDuration(t, time.Now().Add(ownPoolRetryInterval), c.functionsShareMetricsUntil, time.Minute,
+		"sharing ends")
 
 	// The retry interval passes: Functions try their own pool again, and share again when it is still refused.
-	c.functionsShareMetricsUntil.Store(time.Now().Add(-time.Second).UnixNano())
+	c.functionsShareMetricsUntil = time.Now().Add(-time.Second)
 	runningQueries()
 	assert.EqualValues(t, 2, attempts.Load(), "Functions try their own pool again after the retry interval")
-	assert.Greater(t, c.functionsShareMetricsUntil.Load(), time.Now().UnixNano())
+	assert.True(t, c.functionsShareMetricsUntil.After(time.Now()))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-// refusedConnector is a server that refuses every connection because the role reached its connection limit.
-type refusedConnector struct{ attempts *atomic.Int32 }
+func TestPostgresFunctions_ConcurrentRequestsShareAfterOneRefusal(t *testing.T) {
+	ctx := context.Background()
+	c := New()
+	c.DSN = "postgres://netdata@127.0.0.1:0/postgres"
+	require.NoError(t, c.Init(ctx))
+	defer c.Cleanup(ctx)
 
-func (c refusedConnector) Connect(context.Context) (driver.Conn, error) {
+	// Refusing takes a while, as on a real server, so the requests arrive while the first connection is refused.
+	var attempts atomic.Int32
+	require.NoError(t, c.functionDB.Close())
+	c.functionDB = sql.OpenDB(refusedConnector{attempts: &attempts, delay: 50 * time.Millisecond})
+	c.functionDB.SetMaxOpenConns(1) // as Init configures the Function pool
+	c.functionDB.SetMaxIdleConns(0)
+	metrics, _, err := sqlmock.New()
+	require.NoError(t, err)
+	c.db = metrics
+	c.metricsDB.Store(metrics)
+
+	const requests = 4
+	errs := make(chan error, requests)
+	var wg sync.WaitGroup
+	for range requests {
+		wg.Go(func() {
+			conn, err := functionDeps{collector: c}.Conn(ctx)
+			if err == nil {
+				err = conn.Close()
+			}
+			errs <- err
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		assert.NoError(t, err)
+	}
+	assert.EqualValues(t, 1, attempts.Load(), "requests waiting for the refused connection share the metrics one")
+}
+
+// refusedConnector is a server that refuses every connection because the role reached its connection limit.
+type refusedConnector struct {
+	attempts *atomic.Int32
+	delay    time.Duration
+}
+
+func (c refusedConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	c.attempts.Add(1)
+	select {
+	case <-time.After(c.delay):
+	case <-ctx.Done():
+	}
 	return nil, &pgconn.PgError{Severity: "FATAL", Code: "53300", Message: `too many connections for role "netdata"`}
 }
 

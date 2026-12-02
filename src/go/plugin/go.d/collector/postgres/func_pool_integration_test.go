@@ -59,7 +59,7 @@ func TestFunctionsShareTheOnlyConnectionPostgreSQL(t *testing.T) {
 		}
 		assert.NotNil(t, c.Collect(context.Background()), "metrics keep working")
 	}
-	assert.Greater(t, c.functionsShareMetricsUntil.Load(), time.Now().UnixNano(), "Functions share after a refusal")
+	assert.True(t, c.functionsShareMetricsUntil.After(time.Now()), "Functions share after a refusal")
 }
 
 func TestMetricsKeepTheOnlyConnectionPostgreSQL(t *testing.T) {

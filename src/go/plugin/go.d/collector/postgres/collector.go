@@ -52,8 +52,9 @@ func New() *Collector {
 				},
 			},
 		},
-		charts:  baseCharts.Copy(),
-		dbConns: make(map[string]*dbConn),
+		charts:           baseCharts.Copy(),
+		functionConnTurn: make(chan struct{}, 1),
+		dbConns:          make(map[string]*dbConn),
 		mx: &pgMetrics{
 			dbs:       make(map[string]*dbMetrics),
 			indexes:   make(map[indexKey]*indexMetrics),
@@ -95,12 +96,14 @@ type (
 		// db serves metrics and is reopened by collect after a failure. functionDB serves Functions: it is
 		// created in Init, never replaced by a request, keeps no idle connection, and is closed (handle kept)
 		// in Cleanup, so one side holding its single connection cannot stall the other. metricsDB publishes db
-		// to Function requests, which share it until functionsShareMetricsUntil (Unix nanoseconds) after the
-		// server refuses functionDB a connection (functionDeps.Conn).
+		// to Function requests, which share it until functionsShareMetricsUntil after the server refuses
+		// functionDB a connection. functionConnTurn admits one Function request at a time to take a connection
+		// and guards functionsShareMetricsUntil (functionDeps.Conn).
 		db                         *sql.DB
 		functionDB                 *sql.DB
 		metricsDB                  atomic.Pointer[sql.DB]
-		functionsShareMetricsUntil atomic.Int64
+		functionConnTurn           chan struct{}
+		functionsShareMetricsUntil time.Time
 		dbConns                    map[string]*dbConn
 		relations                  map[*sql.DB]*databaseRelations
 

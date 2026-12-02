@@ -32,24 +32,48 @@ func (d functionDeps) Conn(ctx context.Context) (*sql.Conn, error) {
 	if c.functionDB == nil {
 		return nil, pgfunc.ErrNotReady
 	}
-	if now := time.Now(); now.UnixNano() >= c.functionsShareMetricsUntil.Load() {
-		conn, err := c.functionDB.Conn(ctx)
-		if !connectionLimitReached(err) {
-			return conn, err
-		}
-		if previous := c.functionsShareMetricsUntil.Swap(now.Add(ownPoolRetryInterval).UnixNano()); previous == 0 {
-			c.Warningf("Functions share the metrics connection: the server refused them their own (%v); "+
-				"they try their own again every %s", err, ownPoolRetryInterval)
-		} else {
-			c.Debugf("Functions share the metrics connection for %s: the server refused them their own (%v)",
-				ownPoolRetryInterval, err)
-		}
+	conn, err := d.ownConn(ctx)
+	if !errors.Is(err, errShareMetricsConn) {
+		return conn, err
 	}
 	db := c.metricsDB.Load()
 	if db == nil {
 		return nil, pgfunc.ErrNotReady
 	}
 	return db.Conn(ctx)
+}
+
+var errShareMetricsConn = errors.New("functions share the metrics connection")
+
+// ownConn returns a connection from the Function pool, or errShareMetricsConn while the server refuses the pool one.
+// Requests take their turn one at a time, as the pool's single connection makes them wait anyway, so the requests
+// that waited for a refused connection share the metrics one instead of each being refused again.
+func (d functionDeps) ownConn(ctx context.Context) (*sql.Conn, error) {
+	c := d.collector
+	select {
+	case c.functionConnTurn <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-c.functionConnTurn }()
+
+	now := time.Now()
+	if now.Before(c.functionsShareMetricsUntil) {
+		return nil, errShareMetricsConn
+	}
+	conn, err := c.functionDB.Conn(ctx)
+	if !connectionLimitReached(err) {
+		return conn, err
+	}
+	if c.functionsShareMetricsUntil.IsZero() {
+		c.Warningf("Functions share the metrics connection: the server refused them their own (%v); "+
+			"they try their own again every %s", err, ownPoolRetryInterval)
+	} else {
+		c.Debugf("Functions share the metrics connection for %s: the server refused them their own (%v)",
+			ownPoolRetryInterval, err)
+	}
+	c.functionsShareMetricsUntil = now.Add(ownPoolRetryInterval)
+	return nil, errShareMetricsConn
 }
 
 // sqlStateTooManyConnections is the SQLSTATE of a connection refused because the role, the database or the server
