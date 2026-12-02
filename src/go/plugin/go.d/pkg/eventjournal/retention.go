@@ -56,142 +56,57 @@ type Policy struct {
 // Policy parses and validates the block. defaultMaxSize is the consumer's max_size default in bytes and MUST be
 // positive; it also applies when max_size is "null" or empty, so size-based eviction stays on.
 func (c RetentionConfig) Policy(defaultMaxSize uint64) (Policy, error) {
-	rc, err := c.parse(defaultMaxSize)
-	if err != nil {
-		return Policy{}, err
+	p := Policy{MaxSize: defaultMaxSize}
+	var err error
+	maxSize, maxSizeSet := retentionValue(c.MaxSize)
+	if maxSizeSet {
+		p.MaxSize, err = parseSize(maxSize)
+		if err != nil {
+			return Policy{}, fmt.Errorf("retention.max_size: %w", err)
+		}
 	}
-	return rc.policy(), nil
-}
-
-// retention holds parsed settings before defaults: nil means unset.
-type retention struct {
-	defaultMaxSize uint64
-	maxSize        *uint64
-	maxDuration    *time.Duration
-	rotateSize     *uint64
-	rotateDur      *time.Duration
-}
-
-func (c RetentionConfig) parse(defaultMaxSize uint64) (retention, error) {
-	rc := retention{
-		defaultMaxSize: defaultMaxSize,
+	if input, set := retentionValue(c.MaxDuration); set {
+		p.MaxDuration, err = parseDuration(input)
+		if err != nil {
+			return Policy{}, fmt.Errorf("retention.max_duration: %w", err)
+		}
+	}
+	rotationSize, rotationSizeSet := retentionValue(c.RotationSize)
+	if rotationSizeSet {
+		p.RotationSize, err = parseSize(rotationSize)
+		if err != nil {
+			return Policy{}, fmt.Errorf("retention.rotation_size: %w", err)
+		}
+	}
+	if input, set := retentionValue(c.RotationDuration); set {
+		p.RotationDuration, err = parseDuration(input)
+		if err != nil {
+			return Policy{}, fmt.Errorf("retention.rotation_duration: %w", err)
+		}
 	}
 
-	if c.MaxSize != nil {
-		if *c.MaxSize != "" && *c.MaxSize != "null" {
-			v, err := parseSize(*c.MaxSize)
-			if err != nil {
-				return rc, fmt.Errorf("retention.max_size: %w", err)
-			}
-			rc.maxSize = &v
+	// Report parsing errors before rejecting parsed values, in field order.
+	if p.MaxSize == 0 && (c.MaxSize == nil || maxSizeSet) {
+		return Policy{}, errors.New("retention.max_size must be null or positive")
+	}
+	if p.MaxDuration > 0 && p.MaxDuration < time.Second {
+		return Policy{}, errors.New("retention.max_duration must be at least 1s")
+	}
+	if rotationSizeSet {
+		if p.RotationSize == 0 {
+			return Policy{}, errors.New("retention.rotation_size must be null or positive")
 		}
 	} else {
-		rc.maxSize = &defaultMaxSize
+		p.RotationSize = min(max(p.MaxSize/rotationSizeDiv, minRotationSize), maxRotationSize)
 	}
-
-	if c.MaxDuration != nil {
-		if *c.MaxDuration != "" && *c.MaxDuration != "null" {
-			d, err := parseDuration(*c.MaxDuration)
-			if err != nil {
-				return rc, fmt.Errorf("retention.max_duration: %w", err)
-			}
-			rc.maxDuration = &d
-		}
-	}
-
-	if c.RotationSize != nil {
-		if *c.RotationSize != "" && *c.RotationSize != "null" {
-			v, err := parseSize(*c.RotationSize)
-			if err != nil {
-				return rc, fmt.Errorf("retention.rotation_size: %w", err)
-			}
-			rc.rotateSize = &v
-		}
-	}
-
-	if c.RotationDuration != nil {
-		if *c.RotationDuration == "" || *c.RotationDuration == "null" {
-			d := time.Duration(0)
-			rc.rotateDur = &d
-		} else {
-			d, err := parseDuration(*c.RotationDuration)
-			if err != nil {
-				return rc, fmt.Errorf("retention.rotation_duration: %w", err)
-			}
-			if d < 0 {
-				return rc, fmt.Errorf("retention.rotation_duration: must be zero or positive")
-			}
-			rc.rotateDur = &d
-		}
-	}
-
-	return rc, rc.validate()
+	return p, nil
 }
 
-func (rc retention) effectiveMaxSize() uint64 {
-	if rc.maxSize == nil {
-		return rc.defaultMaxSize
+func retentionValue(input *string) (string, bool) {
+	if input == nil || *input == "" || *input == "null" {
+		return "", false
 	}
-	return *rc.maxSize
-}
-
-func (rc retention) effectiveMaxDuration() time.Duration {
-	if rc.maxDuration == nil {
-		return 0
-	}
-	return *rc.maxDuration
-}
-
-func (rc retention) effectiveRotateSize() uint64 {
-	if rc.rotateSize != nil {
-		return *rc.rotateSize
-	}
-	maxSize := rc.effectiveMaxSize()
-	return min(max(maxSize/rotationSizeDiv, minRotationSize), maxRotationSize)
-}
-
-func (rc retention) effectiveRotateDur() time.Duration {
-	if rc.rotateDur != nil {
-		return *rc.rotateDur
-	}
-	return 0
-}
-
-func (rc retention) validate() error {
-	if rc.maxSize != nil && *rc.maxSize == 0 {
-		return errors.New("retention.max_size must be null or positive")
-	}
-	if rc.maxDuration != nil {
-		d := *rc.maxDuration
-		if d < 0 {
-			return errors.New("retention.max_duration must be null or positive")
-		}
-		if d > 0 && d < time.Second {
-			return errors.New("retention.max_duration must be at least 1s")
-		}
-	}
-	if rc.rotateSize != nil && *rc.rotateSize == 0 {
-		return errors.New("retention.rotation_size must be null or positive")
-	}
-	if rc.rotateDur != nil {
-		d := *rc.rotateDur
-		if d < 0 {
-			return errors.New("retention.rotation_duration must be zero or positive")
-		}
-	}
-	return nil
-}
-
-func (rc retention) policy() Policy {
-	p := Policy{
-		MaxSize:          rc.effectiveMaxSize(),
-		RotationSize:     rc.effectiveRotateSize(),
-		RotationDuration: rc.effectiveRotateDur(),
-	}
-	if d := rc.effectiveMaxDuration(); d > 0 {
-		p.MaxDuration = d
-	}
-	return p
+	return *input, true
 }
 
 func parseSize(s string) (uint64, error) {

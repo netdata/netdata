@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"sync"
 	"sync/atomic"
 
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
@@ -17,9 +16,9 @@ import (
 
 const streamLockName = "eventjournal"
 
-// sdkSink writes one stream through the journal SDK: eager open, strict identity, compact, uncompressed, unsealed.
+// sdkSink writes one stream through the journal SDK. The worker owns append,
+// sync and retention. Writer.Close joins the worker before closing the sink.
 type sdkSink struct {
-	mu                  sync.Mutex
 	log                 *sdkjournal.Log
 	lease               *filelock.Locker
 	checkRetention      bool // set synchronously by the SDK lifecycle observer
@@ -178,12 +177,6 @@ func (s *sdkSink) writeRaw(payloads [][]byte, binaryFields int, realtimeUsec, mo
 		return errNegativeTimestamp
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.log == nil {
-		return sdkjournal.ErrWriterClosed
-	}
 	err := s.log.AppendRaw(payloads, sdkjournal.EntryOptions{
 		RealtimeUsec:     uint64(realtimeUsec),
 		RealtimeUsecSet:  true,
@@ -205,34 +198,16 @@ func (s *sdkSink) binaryFieldCount() uint64 {
 }
 
 func (s *sdkSink) sweepRetention() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.log == nil {
-		return sdkjournal.ErrWriterClosed
-	}
 	err := s.log.EnforceRetention()
 	s.checkRetention = false // Explicit retention already returns its result.
 	return err
 }
 
 func (s *sdkSink) sync() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.log == nil {
-		return sdkjournal.ErrWriterClosed
-	}
 	return s.log.Sync()
 }
 
 func (s *sdkSink) close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.log == nil {
-		return nil
-	}
 	err := s.log.Close()
 	if retentionErr := s.implicitRetentionError(); retentionErr != nil {
 		err = errors.Join(err, retentionErr)

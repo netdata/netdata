@@ -104,10 +104,6 @@ func (tw *Writer) Write(entry *model.TrapEntry) error {
 	return writerError(tw.w.Write(entry))
 }
 
-func (tw *Writer) Flush() error {
-	return writerError(tw.w.Flush())
-}
-
 func (tw *Writer) Close() error {
 	return writerError(tw.w.Close())
 }

@@ -11,7 +11,6 @@ import (
 type discardWriter struct{}
 
 func (discardWriter) Write(*model.TrapEntry) error { return nil }
-func (discardWriter) Flush() error                 { return nil }
 func (discardWriter) Close() error                 { return nil }
 
 func BenchmarkCoordinatorWrite(b *testing.B) {

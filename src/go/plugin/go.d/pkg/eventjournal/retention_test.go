@@ -100,125 +100,27 @@ func TestParseDuration(t *testing.T) {
 	}
 }
 
-func TestRetentionValidate(t *testing.T) {
+func TestRetentionDefaultRotationSize(t *testing.T) {
 	tests := map[string]struct {
-		rc      retention
-		wantErr string
+		config RetentionConfig
+		want   uint64
 	}{
-		"defaults": {
-			rc: retention{
-				maxSize: new(testDefaultMaxSize),
-			},
-		},
-		"all unset": {
-			rc: retention{},
-		},
-		"zero max size": {
-			rc: retention{
-				maxSize: new(uint64(0)),
-			},
-			wantErr: "retention.max_size must be null or positive",
-		},
-		"negative max duration": {
-			rc: retention{
-				maxSize:     new(testDefaultMaxSize),
-				maxDuration: new(-1 * time.Second),
-			},
-			wantErr: "retention.max_duration must be null or positive",
-		},
-		"max duration below one second": {
-			rc: retention{
-				maxSize:     new(testDefaultMaxSize),
-				maxDuration: new(500 * time.Millisecond),
-			},
-			wantErr: "retention.max_duration must be at least 1s",
-		},
-		"zero rotation size": {
-			rc: retention{
-				rotateSize: new(uint64(0)),
-			},
-			wantErr: "retention.rotation_size must be null or positive",
-		},
-		"zero rotation duration": {
-			rc: retention{
-				maxSize:   new(testDefaultMaxSize),
-				rotateDur: new(time.Duration(0)),
-			},
-		},
-		"negative rotation duration": {
-			rc: retention{
-				maxSize:   new(testDefaultMaxSize),
-				rotateDur: new(-1 * time.Hour),
-			},
-			wantErr: "retention.rotation_duration must be zero or positive",
-		},
-	}
-
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			err := tc.rc.validate()
-			if tc.wantErr != "" {
-				assert.EqualError(t, err, tc.wantErr)
-				return
-			}
-			assert.NoError(t, err)
-		})
-	}
-}
-
-func TestRetentionEffectiveRotateSize(t *testing.T) {
-	tests := map[string]struct {
-		rc   retention
-		want uint64
-	}{
-		"10GB is capped at 200MB": {
-			rc: retention{
-				maxSize: new(uint64(10 * bytesPerGB)),
-			},
-			want: 200 * bytesPerMB,
-		},
-		"1GB is a twentieth": {
-			rc: retention{
-				maxSize: new(uint64(bytesPerGB)),
-			},
-			want: bytesPerGB / 20,
-		},
-		"100GB is capped at 200MB": {
-			rc: retention{
-				maxSize: new(uint64(100 * bytesPerGB)),
-			},
-			want: 200 * bytesPerMB,
-		},
-		"unset max size uses the default": {
-			rc: retention{
-				defaultMaxSize: testDefaultMaxSize,
-			},
-			want: 200 * bytesPerMB,
-		},
+		"10GB is capped at 200MB":         {config: RetentionConfig{MaxSize: new("10GB")}, want: 200 * bytesPerMB},
+		"1GB is a twentieth":              {config: RetentionConfig{MaxSize: new("1GB")}, want: bytesPerGB / 20},
+		"100GB is capped at 200MB":        {config: RetentionConfig{MaxSize: new("100GB")}, want: 200 * bytesPerMB},
+		"unset max size uses the default": {want: 200 * bytesPerMB},
 		"explicit rotation size wins": {
-			rc: retention{
-				maxSize:    new(uint64(10 * bytesPerGB)),
-				rotateSize: new(uint64(100 * bytesPerMB)),
-			},
-			want: 100 * bytesPerMB,
+			config: RetentionConfig{MaxSize: new("10GB"), RotationSize: new("100MB")},
+			want:   100 * bytesPerMB,
 		},
-		"200MB is a twentieth": {
-			rc: retention{
-				maxSize: new(uint64(200 * bytesPerMB)),
-			},
-			want: 200 * bytesPerMB / 20,
-		},
-		"small sizes are raised to 5MB": {
-			rc: retention{
-				maxSize: new(uint64(50 * bytesPerMB)),
-			},
-			want: 5 * bytesPerMB,
-		},
+		"200MB is a twentieth":   {config: RetentionConfig{MaxSize: new("200MB")}, want: 200 * bytesPerMB / 20},
+		"small sizes are raised": {config: RetentionConfig{MaxSize: new("50MB")}, want: 5 * bytesPerMB},
 	}
-
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, tc.rc.effectiveRotateSize())
+			policy, err := tc.config.Policy(testDefaultMaxSize)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, policy.RotationSize)
 		})
 	}
 }
@@ -395,6 +297,20 @@ func TestRetentionConfigPolicy(t *testing.T) {
 				RotationDuration: new("xyz"),
 			},
 			wantErr: `retention.rotation_duration: invalid duration "xyz": expected number at "xyz"`,
+		},
+		"parse error takes precedence over an invalid parsed size": {
+			cfg: RetentionConfig{
+				MaxSize:          new("0"),
+				RotationDuration: new("xyz"),
+			},
+			wantErr: `retention.rotation_duration: invalid duration "xyz": expected number at "xyz"`,
+		},
+		"parsed values are validated in field order": {
+			cfg: RetentionConfig{
+				MaxDuration:  new("500ms"),
+				RotationSize: new("0B"),
+			},
+			wantErr: "retention.max_duration must be at least 1s",
 		},
 		"negative rotation duration": {
 			cfg: RetentionConfig{

@@ -363,13 +363,13 @@ func TestOTLPDecodeErrorSerialization(t *testing.T) {
 	assert.Equal(t, packetHash, details["packet_sha256"].GetStringValue())
 }
 
-func TestOTLPTrapWriterPreflightHeadersAndFlush(t *testing.T) {
+func TestOTLPTrapWriterPreflightHeadersAndPeriodicExport(t *testing.T) {
 	srv := startOTLPFixture(t, nil)
 	policy, err := Normalize(Config{
 		Endpoint:       srv.endpoint,
 		Headers:        map[string]string{"authorization": "Bearer test-token"},
 		RequestTimeout: "2s",
-		FlushInterval:  "1h",
+		FlushInterval:  "10ms",
 		BatchSize:      10,
 		QueueCapacity:  10,
 	})
@@ -396,7 +396,9 @@ func TestOTLPTrapWriterPreflightHeadersAndFlush(t *testing.T) {
 		SnmpVersion:          model.SnmpVersionV2c,
 		PduType:              model.PduTypeTrap,
 	}))
-	require.NoError(t, writer.Flush())
+	require.Eventually(t, func() bool {
+		return len(srv.requests()) == 2
+	}, time.Second, time.Millisecond)
 
 	reqs := srv.requests()
 	require.Len(t, reqs, 2)
@@ -407,12 +409,14 @@ func TestOTLPTrapWriterPreflightHeadersAndFlush(t *testing.T) {
 func TestOTLPTrapWriterReportsNonAuthoritativeExportFailure(t *testing.T) {
 	srv := startOTLPFixture(t, nil)
 	recorder := &outcomeRecorder{}
-	writer := newTestOTLPTrapWriter(t, srv, false, recorder.report)
+	writer := newTestOTLPTrapWriter(t, srv, false, recorder.report, "10ms")
 	entry := testTrapEntry()
 
 	srv.setExportErr(errors.New("export failed"))
 	require.NoError(t, writer.Write(entry))
-	require.Error(t, writer.Flush())
+	require.Eventually(t, func() bool {
+		return recorder.failedEntries() == 1
+	}, time.Second, time.Millisecond)
 
 	outcomes := recorder.snapshot()
 	require.Len(t, outcomes, 1)
@@ -429,12 +433,14 @@ func TestOTLPTrapWriterReportsNonAuthoritativeExportFailure(t *testing.T) {
 func TestOTLPTrapWriterAuthoritativeAsyncExportFailureRecordsTerminalWriteFailure(t *testing.T) {
 	srv := startOTLPFixture(t, nil)
 	recorder := &outcomeRecorder{}
-	writer := newTestOTLPTrapWriter(t, srv, true, recorder.report)
+	writer := newTestOTLPTrapWriter(t, srv, true, recorder.report, "10ms")
 	entry := testTrapEntry()
 
 	srv.setExportErr(errors.New("export failed"))
 	require.NoError(t, writer.Write(entry))
-	require.Error(t, writer.Flush())
+	require.Eventually(t, func() bool {
+		return recorder.failedEntries() == 1
+	}, time.Second, time.Millisecond)
 
 	outcomes := recorder.snapshot()
 	require.Len(t, outcomes, 1)
@@ -517,24 +523,6 @@ func TestOTLPTrapWriterPreflightFailure(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestOTLPTrapWriterFlushAfterCloseReturns(t *testing.T) {
-	srv := startOTLPFixture(t, nil)
-	writer := newTestOTLPTrapWriter(t, srv, true, nil)
-	require.NoError(t, writer.Close())
-
-	done := make(chan error, 1)
-	go func() {
-		done <- writer.Flush()
-	}()
-
-	select {
-	case err := <-done:
-		require.ErrorIs(t, err, output.ErrClosed)
-	case <-time.After(time.Second):
-		t.Fatal("Flush blocked after Close")
-	}
-}
-
 func TestOTLPTrapWriterPreparedLifecycle(t *testing.T) {
 	srv := startOTLPFixture(t, nil)
 	policy, err := Normalize(Config{
@@ -549,7 +537,6 @@ func TestOTLPTrapWriterPreparedLifecycle(t *testing.T) {
 	require.NoError(t, err)
 
 	require.ErrorIs(t, writer.Write(testTrapEntry()), output.ErrNotStarted)
-	require.ErrorIs(t, writer.Flush(), output.ErrNotStarted)
 	require.NoError(t, writer.Close())
 	require.ErrorIs(t, writer.Start(), output.ErrClosed)
 }
@@ -568,7 +555,6 @@ func TestOTLPTrapWriterWorkerPanicFailsClosed(t *testing.T) {
 	recorder := &outcomeRecorder{}
 	writer := &Writer{
 		queue:          make(chan *model.TrapEntry, 1),
-		flushCh:        make(chan chan error),
 		shutdownCh:     make(chan struct{}),
 		doneCh:         make(chan struct{}),
 		flushInterval:  time.Hour,
@@ -595,11 +581,10 @@ func TestOTLPTrapWriterWorkerPanicFailsClosed(t *testing.T) {
 	assert.Contains(t, err.Error(), "SNMP trap OTLP writer panic")
 }
 
-func TestOTLPTrapWriterWorkerPanicUnblocksFlushAndAccountsQueuedEntries(t *testing.T) {
+func TestOTLPTrapWriterShutdownPanicAccountsQueuedEntries(t *testing.T) {
 	recorder := &outcomeRecorder{}
 	writer := &Writer{
 		queue:          make(chan *model.TrapEntry, 10),
-		flushCh:        make(chan chan error),
 		shutdownCh:     make(chan struct{}),
 		doneCh:         make(chan struct{}),
 		flushInterval:  time.Hour,
@@ -616,7 +601,7 @@ func TestOTLPTrapWriterWorkerPanicUnblocksFlushAndAccountsQueuedEntries(t *testi
 
 	done := make(chan error, 1)
 	go func() {
-		done <- writer.Flush()
+		done <- writer.Close()
 	}()
 
 	select {
@@ -624,16 +609,10 @@ func TestOTLPTrapWriterWorkerPanicUnblocksFlushAndAccountsQueuedEntries(t *testi
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "SNMP trap OTLP writer panic")
 	case <-time.After(time.Second):
-		t.Fatal("Flush blocked after OTLP worker panic")
-	}
-	select {
-	case <-writer.doneCh:
-	case <-time.After(time.Second):
-		t.Fatal("OTLP worker did not exit after panic")
+		t.Fatal("Close blocked after OTLP worker panic")
 	}
 
 	assert.Equal(t, uint64(2), recorder.failedEntries())
-
 }
 
 func TestOTLPTrapWriterExternalReceiver(t *testing.T) {
@@ -669,7 +648,7 @@ func TestOTLPTrapWriterExternalReceiver(t *testing.T) {
 		SnmpVersion:          model.SnmpVersionV2c,
 		PduType:              model.PduTypeTrap,
 	}))
-	require.NoError(t, writer.Flush())
+	require.NoError(t, writer.Close())
 }
 
 func TestOTLPLargeBatchLimitAllocatesOnDemand(t *testing.T) {
@@ -724,8 +703,6 @@ func TestOTLPShutdownCancelsInflightAndAccountsSealedQueue(t *testing.T) {
 			for range 3 {
 				require.NoError(t, writer.Write(testTrapEntry()))
 			}
-			flushed := make(chan error, 1)
-			go func() { flushed <- writer.Flush() }()
 			writer.beginShutdown(50 * time.Millisecond)
 			require.ErrorIs(t, writer.Write(testTrapEntry()), output.ErrClosed)
 
@@ -747,12 +724,6 @@ func TestOTLPShutdownCancelsInflightAndAccountsSealedQueue(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Fatal("server did not observe cancellation")
 			}
-			select {
-			case err := <-flushed:
-				require.Error(t, err)
-			case <-time.After(time.Second):
-				t.Fatal("flush did not return across concurrent close")
-			}
 			require.Len(t, summaries, 1)
 			assert.Equal(t, ShutdownSummary{Unsent: 3, Unconfirmed: 1}, <-summaries)
 			assert.Len(t, server.requests(), 2, "preflight and one data RPC")
@@ -769,8 +740,7 @@ func TestOTLPPartialSuccessAcknowledgesBatch(t *testing.T) {
 		t.Run(fmt.Sprintf("rejected=%d", rejected), func(t *testing.T) {
 			server := startOTLPFixture(t, nil)
 			recorder := &outcomeRecorder{}
-			writer := newTestOTLPTrapWriter(t, server, false, recorder.report)
-			t.Cleanup(func() { _ = writer.Close() })
+			writer := newTestOTLPTrapWriter(t, server, false, recorder.report, "1h")
 			server.setExportHandler(func(context.Context) (*collogpb.ExportLogsServiceResponse, error) {
 				return &collogpb.ExportLogsServiceResponse{
 					PartialSuccess: &collogpb.ExportLogsPartialSuccess{
@@ -781,12 +751,12 @@ func TestOTLPPartialSuccessAcknowledgesBatch(t *testing.T) {
 			for range 3 {
 				require.NoError(t, writer.Write(testTrapEntry()))
 			}
+			err := writer.Close()
 			if rejected > 0 {
-				require.ErrorContains(t, writer.Flush(), "rejected 1 log records")
+				require.ErrorContains(t, err, "rejected 1 log records")
 			} else {
-				require.NoError(t, writer.Flush())
+				require.NoError(t, err)
 			}
-			require.NoError(t, writer.Close())
 			assert.Equal(t, uint64(rejected), recorder.failedEntries())
 			assert.Len(t, server.requests(), 2, "an acknowledged request must not be replayed")
 		})
@@ -829,18 +799,19 @@ func startOTLPFixture(t *testing.T, exportErr error) *otlpFixture {
 	return f
 }
 
-func newTestOTLPTrapWriter(t *testing.T, srv *otlpFixture, authoritative bool, report output.OutcomeReporter) *Writer {
+func newTestOTLPTrapWriter(t *testing.T, srv *otlpFixture, authoritative bool, report output.OutcomeReporter, flushInterval string) *Writer {
 	t.Helper()
 	policy, err := Normalize(Config{
 		Endpoint:       srv.endpoint,
 		RequestTimeout: "2s",
-		FlushInterval:  "1h",
+		FlushInterval:  flushInterval,
 		BatchSize:      10,
 		QueueCapacity:  10,
 	})
 	require.NoError(t, err)
 	writer, err := Prepare(t.Context(), "local", policy, Options{Authoritative: authoritative, Report: report})
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = writer.Close() })
 	require.NoError(t, writer.Start())
 	return writer
 }

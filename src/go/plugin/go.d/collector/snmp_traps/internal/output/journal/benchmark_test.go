@@ -48,14 +48,11 @@ func BenchmarkJournalTrapWriterDrain(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		writeWithBackpressure(b, writer, entry)
 	}
-	if err := writer.Flush(); err != nil {
-		b.Fatalf("flush: %v", err)
-	}
-	b.StopTimer()
-	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "entries/s")
 	if err := writer.Close(); err != nil {
 		b.Fatalf("close: %v", err)
 	}
+	b.StopTimer()
+	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "entries/s")
 }
 
 func writeWithBackpressure(b *testing.B, writer *Writer, entry *model.TrapEntry) {

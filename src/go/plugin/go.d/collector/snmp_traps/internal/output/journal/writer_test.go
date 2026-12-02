@@ -109,11 +109,9 @@ func TestPrepareRequiresHost(t *testing.T) {
 func TestWriterPreparedLifecycle(t *testing.T) {
 	writer := prepareTestWriter(t, t.TempDir(), nil)
 	require.ErrorIs(t, writer.Write(&model.TrapEntry{}), output.ErrNotStarted)
-	require.ErrorIs(t, writer.Flush(), output.ErrNotStarted)
 	require.NoError(t, writer.Close())
 	require.ErrorIs(t, writer.Start(), output.ErrClosed)
 	require.ErrorIs(t, writer.Write(&model.TrapEntry{}), output.ErrClosed)
-	require.ErrorIs(t, writer.Flush(), output.ErrClosed)
 }
 
 func TestWriterCloseReturnsWorkerFailure(t *testing.T) {
@@ -143,12 +141,11 @@ func TestWriterWritesTrapEntries(t *testing.T) {
 		{Name: "ifDescr", OID: "1.3.6.1.2.1.2.2.1.2.1", Type: "OctetString", Value: "a\nb"},
 	}
 	require.NoError(t, writer.Write(entry))
-	require.NoError(t, writer.Flush())
+	require.NoError(t, writer.Close())
 
 	out := journaltest.RunJournalctl(t, dir, "TRAP_CATEGORY=security")
 	assert.Contains(t, out, `"TRAP_OID":"1.3.6.1.6.3.1.1.5.1"`)
 	assert.Positive(t, writer.BinaryEncodedFields())
-	require.NoError(t, writer.Close())
 }
 
 func TestWriterError(t *testing.T) {

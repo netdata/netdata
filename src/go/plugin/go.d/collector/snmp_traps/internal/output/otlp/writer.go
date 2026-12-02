@@ -85,7 +85,6 @@ type Writer struct {
 	conn   *grpc.ClientConn
 
 	queue      chan *model.TrapEntry
-	flushCh    chan chan error
 	shutdownCh chan struct{}
 	doneCh     chan struct{}
 
@@ -118,7 +117,6 @@ func Prepare(ctx context.Context, jobName string, policy Policy, opts Options) (
 		client:         client,
 		conn:           conn,
 		queue:          make(chan *model.TrapEntry, policy.queueCapacity),
-		flushCh:        make(chan chan error),
 		shutdownCh:     make(chan struct{}),
 		doneCh:         make(chan struct{}),
 		headers:        policy.headers,
@@ -398,7 +396,6 @@ func (w *Writer) worker(ctx context.Context) {
 	var batch pendingBatch
 	var summary ShutdownSummary
 	var closeErr error
-	var activeReplyCh chan error
 
 	defer func() {
 		if v := recover(); v != nil {
@@ -407,9 +404,6 @@ func (w *Writer) worker(ctx context.Context) {
 			w.closed = true
 			w.mu.Unlock()
 			w.abandonPending(&batch, &summary, output.StageWorker, closeErr)
-			if activeReplyCh != nil {
-				activeReplyCh <- closeErr
-			}
 		}
 		w.finish(closeErr, summary)
 	}()
@@ -433,10 +427,6 @@ func (w *Writer) worker(ctx context.Context) {
 			}
 		case <-ticker.C:
 			_ = w.exportPending(ctx, &batch, &summary, false)
-		case replyCh := <-w.flushCh:
-			activeReplyCh = replyCh
-			replyCh <- w.drainQueue(ctx, &batch, &summary)
-			activeReplyCh = nil
 		case <-w.shutdownCh:
 		}
 	}
@@ -464,28 +454,6 @@ func (w *Writer) Write(entry *model.TrapEntry) error {
 		return nil
 	default:
 		return output.ErrQueueFull
-	}
-}
-
-func (w *Writer) Flush() error {
-	w.mu.Lock()
-	closed, started := w.closed, w.started
-	w.mu.Unlock()
-	if closed {
-		return output.ErrClosed
-	}
-	if !started {
-		return output.ErrNotStarted
-	}
-
-	replyCh := make(chan error, 1)
-	select {
-	case w.flushCh <- replyCh:
-		return <-replyCh
-	case <-w.shutdownCh:
-		return output.ErrClosed
-	case <-w.doneCh:
-		return output.ErrClosed
 	}
 }
 
@@ -564,7 +532,7 @@ func (w *Writer) drainQueue(ctx context.Context, batch *pendingBatch, summary *S
 		case entry := <-w.queue:
 			batch.entries = append(batch.entries, entry)
 		default:
-			err := w.exportPending(ctx, batch, summary, w.shuttingDown())
+			err := w.exportPending(ctx, batch, summary, true)
 			if firstErr == nil {
 				firstErr = err
 			}
