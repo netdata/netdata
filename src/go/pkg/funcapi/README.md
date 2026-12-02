@@ -154,14 +154,6 @@ an error fails the metadata request. This exposes the handler's existing discove
 or a guarantee that the source is ready to return data. Data requests continue to discover and validate parameters
 normally.
 
-On a data request, a `MethodParams` error fails the request with 503 before `Handle` runs, and the time `MethodParams`
-spends waiting on the source adds to the time `Handle` spends. When `Handle` discovers the source anyway,
-`MethodParams` SHOULD answer from what an earlier discovery cached (nil before one), and `Handle` SHOULD return the
-detected parameters in its response. One request then has one timeout, and `Handle` reports a discovery failure with
-its own status (499 for a cancellation, 504 for a timeout). The PostgreSQL top-queries method does this. A method
-that queries the source in `MethodParams` SHOULD return nil on a discovery failure rather than an error, as MSSQL
-top-queries does.
-
 A handler whose `MethodParams` queries the source MAY implement `MethodTimeoutHandler`. The controller then runs
 `MethodParams`, parameter validation and `Handle` (`HandleRaw` for raw-request methods) under one deadline: the
 method's timeout or the request's own deadline, whichever ends first. A request is validated against the parameters

@@ -145,6 +145,34 @@ func TestTopQueriesUnprivilegedPostgreSQL(t *testing.T) {
 	assert.Positive(t, hidden, "rows of another role are listed, merged per database, user and toplevel")
 }
 
+func TestTopQueriesFirstParamsFollowTheViewPostgreSQL(t *testing.T) {
+	c := newPoolTestCollector(t) // a new job: no Top Queries request has detected the view yet
+	admin := openTestDB(t, os.Getenv("NETDATA_POSTGRES_TEST_DSN"), "")
+	var monitor bool
+	require.NoError(t, admin.QueryRowContext(context.Background(),
+		`SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'pg_stat_monitor')`).Scan(&monitor))
+	if monitor {
+		t.Skip("the DSN database has pg_stat_monitor, which has CPU time columns")
+	}
+
+	// The first scoped info request asks for the parameters, as a data request validates against them.
+	ctx, cancel := funcapi.WithMethodTimeout(context.Background(), c.funcRouter, "top-queries")
+	defer cancel()
+	params, err := c.funcRouter.MethodParams(ctx, "top-queries")
+	require.NoError(t, err)
+
+	var sorts []string
+	for _, param := range params {
+		if param.ID == "__sort" {
+			for _, option := range param.Options {
+				sorts = append(sorts, option.ID)
+			}
+		}
+	}
+	assert.Contains(t, sorts, "totalTime")
+	assert.NotContains(t, sorts, "cpuUserTime", "pg_stat_statements has no CPU time columns")
+}
+
 func TestTopQueriesExtensionSchemaPostgreSQL(t *testing.T) {
 	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
 	if dsn == "" {
@@ -305,11 +333,11 @@ WHERE query LIKE '%pgplans_pgsm_marker%' AND query NOT LIKE '%pg_stat_monitor%' 
 
 func callTopQueries(t *testing.T, c *Collector, sort string) *funcapi.FunctionResponse {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// As the Functions controller: one deadline for the request, and the returned params merged into the declared ones.
+	ctx, cancel := funcapi.WithMethodTimeout(context.Background(), c.funcRouter, "top-queries")
 	defer cancel()
 	params, err := c.funcRouter.MethodParams(ctx, "top-queries")
 	require.NoError(t, err)
-	// The Functions controller merges the returned params into the declared ones.
 	params = funcapi.MergeParamConfigs(methodRequiredParams("top-queries"), params)
 	return c.funcRouter.Handle(ctx, "top-queries", funcapi.ResolveParams(params, map[string][]string{"__sort": {sort}}))
 }

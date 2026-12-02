@@ -180,7 +180,7 @@ WHERE e.extname = 'pg_stat_statements'`).Scan(&view))
 
 	functionStatus := make(chan int, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		ctx, cancel := funcapi.WithMethodTimeout(ctx, c.funcRouter, "top-queries")
 		defer cancel()
 		params, err := c.funcRouter.MethodParams(ctx, "top-queries")
 		if err != nil {
@@ -265,7 +265,7 @@ func newRoleCollector(t *testing.T, role string, connLimit int, dbSelector strin
 // callFunction calls a Function in the controller's order and returns the response status.
 func callFunction(t *testing.T, c *Collector, method string) int {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := funcapi.WithMethodTimeout(context.Background(), c.funcRouter, method)
 	defer cancel()
 	params, err := c.funcRouter.MethodParams(ctx, method)
 	require.NoError(t, err, method)

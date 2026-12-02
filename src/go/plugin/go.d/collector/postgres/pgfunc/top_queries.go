@@ -360,18 +360,47 @@ func newFuncTopQueries(r *router) *funcTopQueries {
 	return &funcTopQueries{router: r}
 }
 
-// MethodParams returns the sort options of the source an earlier request detected, and nil before one has, so the
-// declared options apply. It never waits on the server: Handle detects the source within the request's one timeout
-// and returns the detected options with its data.
-func (f *funcTopQueries) MethodParams(context.Context, string) ([]funcapi.ParamConfig, error) {
+// MethodParams returns the sort options of the installed statistics view, detecting the view on first use within
+// the request's deadline (router.MethodTimeout). When detection fails it returns nil, so the declared options apply:
+// Handle detects again and reports why, at once when the deadline has passed.
+func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.ParamConfig, error) {
 	if f.router.cfg.Functions.TopQueries.Disabled {
 		return nil, fmt.Errorf("top-queries function disabled in configuration")
 	}
-	if cols, err := availableTopQueriesColumns(f.router.detectedQueryStats()); err == nil {
-		sortParam, _ := f.topQueriesSortParam(cols)
-		return []funcapi.ParamConfig{sortParam}, nil
+	cols, err := availableTopQueriesColumns(f.router.detectedQueryStats())
+	if err != nil {
+		if cols, err = f.detectColumns(ctx); err != nil {
+			return nil, nil
+		}
 	}
-	return nil, nil
+	sortParam, _ := f.topQueriesSortParam(cols)
+	return []funcapi.ParamConfig{sortParam}, nil
+}
+
+// detectColumns detects the statistics view and returns its Top Queries columns, caching what it detects.
+func (f *funcTopQueries) detectColumns(ctx context.Context) ([]pgColumn, error) {
+	conn, resp := f.router.conn(ctx, f.router.cfg.topQueriesTimeout())
+	if resp != nil {
+		return nil, errors.New(resp.Message)
+	}
+	defer func() { _ = conn.Close() }()
+	src, err := f.router.queryStatsSource(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	if !src.found() {
+		return nil, errors.New("no query statistics extension is installed")
+	}
+	view, err := f.router.queryStatsColumns(ctx, conn, src)
+	if err != nil {
+		return nil, err
+	}
+	cols, err := availableTopQueriesColumns(src, view)
+	if err != nil {
+		// As in Handle: detect the view again next time, so that granting SELECT on it takes effect at once.
+		f.router.forgetQueryStats()
+	}
+	return cols, err
 }
 
 // Handle implements funcapi.MethodHandler.
@@ -380,8 +409,6 @@ func (f *funcTopQueries) Handle(ctx context.Context, method string, params funca
 		return funcapi.UnavailableResponse("top-queries function has been disabled in configuration")
 	}
 	timeout := f.router.cfg.topQueriesTimeout()
-	ctx, cancel := context.WithTimeout(ctx, timeout.value)
-	defer cancel()
 	conn, resp := f.router.conn(ctx, timeout)
 	if resp != nil {
 		return resp
@@ -440,6 +467,10 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, time
 	}
 
 	sortCol := resolveSortColumn(sortColumn, cols)
+	if sortColumn != "" && sortCol != sortColumn {
+		// The request was validated against the declared options because MethodParams could not detect the view.
+		return funcapi.ErrorResponse(400, "parameter %q option %q is not supported by %s", paramSort, sortColumn, src.name)
+	}
 	query := buildTopQueriesSQL(src, view, cols, sortCol, f.router.cfg.topQueriesLimit())
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
@@ -45,7 +46,19 @@ func newRouter(deps Deps, cfg Config) *router {
 }
 
 // Compile-time interface check.
-var _ funcapi.MethodHandler = (*router)(nil)
+var _ funcapi.MethodTimeoutHandler = (*router)(nil)
+
+// MethodTimeout gives each request one budget: the Functions controller runs MethodParams and Handle under one
+// deadline, so the detection in Top Queries MethodParams and the query in Handle share the configured timeout.
+func (r *router) MethodTimeout(method string) time.Duration {
+	switch method {
+	case topQueriesMethodID:
+		return r.cfg.topQueriesTimeout().value
+	case runningQueriesMethodID:
+		return r.cfg.runningQueriesTimeout().value
+	}
+	return 0
+}
 
 func (r *router) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
 	if h, ok := r.handlers[method]; ok {

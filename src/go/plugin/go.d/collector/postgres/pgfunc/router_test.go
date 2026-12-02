@@ -59,8 +59,11 @@ func TestFunctions_QueryErrors(t *testing.T) {
 				defer func() { _ = db.Close() }()
 				db.SetMaxOpenConns(1)
 				if tc.queryErr != nil {
-					// Only Handle queries the server: MethodParams answers from the detection cache.
 					mock.ExpectQuery(".").WillReturnError(tc.queryErr)
+					if method == topQueriesMethodID {
+						// MethodParams fails to detect the view, then Handle detects again and reports why.
+						mock.ExpectQuery(".").WillReturnError(tc.queryErr)
+					}
 				}
 				if tc.holdConn {
 					conn, err := db.Conn(context.Background())
@@ -106,7 +109,8 @@ func TestFunctions_TopQueriesTimeoutOption(t *testing.T) {
 
 func TestFunctions_TopQueriesNoExtension(t *testing.T) {
 	r, mock := newMockRouter(t)
-	expectStatsSource(mock)
+	expectStatsSource(mock) // MethodParams finds no view; declared options apply
+	expectStatsSource(mock) // Handle looks again and says what to install
 
 	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
 
@@ -115,7 +119,7 @@ func TestFunctions_TopQueriesNoExtension(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestFunctions_TopQueriesParamsAfterDetection(t *testing.T) {
+func TestFunctions_TopQueriesParamsDetectedFirst(t *testing.T) {
 	sortOptions := func(params []funcapi.ParamConfig) []string {
 		var options []string
 		for _, param := range params {
@@ -134,29 +138,69 @@ func TestFunctions_TopQueriesParamsAfterDetection(t *testing.T) {
 		names[i] = col.Name
 	}
 
+	// The first request, an info request for example, detects the view: its options are those of the view.
 	r, mock := newMockRouter(t)
-	params, err := r.MethodParams(context.Background(), topQueriesMethodID)
-	require.NoError(t, err)
-	assert.Nil(t, params, "before detection the declared sort options apply")
-
 	expectStatsSource(mock, pgssSource)
 	expectViewColumns(mock, pgssSource, pgssColumns111)
+	params, err := r.MethodParams(context.Background(), topQueriesMethodID)
+	require.NoError(t, err)
+
 	mock.ExpectQuery(`GROUP BY`).WillReturnRows(sqlmock.NewRows(names))
 	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
 	require.Equal(t, 200, resp.Status, resp.Message)
 
-	params, err = r.MethodParams(context.Background(), topQueriesMethodID)
-	require.NoError(t, err)
-	for name, options := range map[string][]string{"data response": sortOptions(resp.RequiredParams), "MethodParams": sortOptions(params)} {
+	for name, options := range map[string][]string{"MethodParams": sortOptions(params), "data response": sortOptions(resp.RequiredParams)} {
 		assert.Contains(t, options, "totalTime", name)
 		assert.NotContains(t, options, "cpuUserTime", "%s: pg_stat_monitor-only sort options are not offered", name)
 	}
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-// callInFrameworkOrder calls a method the way the jobmgr Functions controller does: a MethodParams error becomes a
-// 503, the declared required params are merged with the returned ones, then Handle runs.
+func TestFunctions_TopQueriesInfoDoesNotKeepAnUnreadableView(t *testing.T) {
+	cols, err := availableTopQueriesColumns(pgssSource, pgssColumns111)
+	require.NoError(t, err)
+	names := make([]string, len(cols))
+	for i, col := range cols {
+		names[i] = col.Name
+	}
+
+	// An info request finds the view unreadable: the declared options apply.
+	r, mock := newMockRouter(t)
+	expectStatsSource(mock, pgssSource)
+	expectViewColumns(mock, pgssSource, nil)
+	params, err := r.MethodParams(context.Background(), topQueriesMethodID)
+	require.NoError(t, err)
+	assert.Nil(t, params)
+
+	// SELECT is granted on the view: the next data request detects it again and returns rows.
+	expectStatsSource(mock, pgssSource)
+	expectViewColumns(mock, pgssSource, pgssColumns111)
+	mock.ExpectQuery(`GROUP BY`).WillReturnRows(sqlmock.NewRows(names))
+	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
+	assert.Equal(t, 200, resp.Status, resp.Message)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestFunctions_TopQueriesUnsupportedSort(t *testing.T) {
+	// MethodParams could not detect the view, so the request was validated against the declared options.
+	r, mock := newMockRouter(t)
+	expectStatsSource(mock, pgssSource)
+	expectViewColumns(mock, pgssSource, pgssColumns111)
+
+	params := funcapi.ResolveParams(Methods()[0].RequiredParams, map[string][]string{paramSort: {"cpuUserTime"}})
+	resp := r.Handle(context.Background(), topQueriesMethodID, params)
+
+	assert.Equal(t, 400, resp.Status, resp.Message)
+	assert.Contains(t, resp.Message, `"cpuUserTime" is not supported by pg_stat_statements`)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// callInFrameworkOrder calls a method the way the jobmgr Functions controller does: under one deadline from
+// MethodTimeout, a MethodParams error becomes a 503, the declared required params are merged with the returned ones,
+// then Handle runs.
 func callInFrameworkOrder(ctx context.Context, r *router, method string) *funcapi.FunctionResponse {
+	ctx, cancel := funcapi.WithMethodTimeout(ctx, r, method)
+	defer cancel()
 	params, err := r.MethodParams(ctx, method)
 	if err != nil {
 		return funcapi.ErrorResponse(503, "method %q cannot provide parameters: %v", method, err)
