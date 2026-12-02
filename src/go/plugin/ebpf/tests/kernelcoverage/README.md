@@ -19,7 +19,7 @@ a different missing name and attempted an invalid close for each file.
 | Debian `4.9.0-19-amd64` (4.9.320-2) | Cachestat and dcstat passed in both modes. Both fd modes failed to find the native close wrapper. | Below the shipped generic 4.11 minimum. |
 | Ubuntu `4.15.0-20-generic` (4.15.0-20.21) | Cachestat and dcstat passed in both modes. Both fd modes failed to find the native close wrapper. | All three loaded their `4.16` base objects. Cachestat and fd measured host and worker activity. The fd worker recorded 389 opens, 389 closes and 128 of each error. Dcstat had the base-object defects described below. |
 | Debian `4.19.0-27-amd64` (4.19.316-1) | All six checks passed. PID readers used TGID maps. | All three loaded `5.4` base objects. Cachestat and fd measured host and worker activity. Dcstat had the same base-object defects. |
-| Debian `6.1.0-57-amd64` (6.1.192-3) | All six checks passed. Cachestat used a TGID map. Dcstat and fd used rings. | All three measured host and worker activity with the default embedded CO-RE buffer probes and with explicitly selected `5.16` buffer files. Explicit base selection loaded cachestat `5.16`, dcstat `5.4` and fd `5.11`. |
+| Debian `6.1.0-57-amd64` (6.1.192-3) | All six checks passed. Cachestat used a TGID map. Dcstat and fd used rings. | All three measured host and worker activity with the default embedded CO-RE buffer probes and with explicitly selected `5.16` buffer files. Explicit base selection loaded cachestat `5.16`, dcstat `5.4` and fd `5.11`. The dcstat base showed both defects below. |
 
 On the shipped dcstat `4.16` and `5.4` base objects, host references and slow
 lookups increased, but host misses stayed at zero with PID collection disabled.
@@ -107,11 +107,14 @@ TGID. Each worker counter must reach its minimum and fit within the host delta.
 Ring tests stop reading once they have observed enough events. Use the separate
 [ring loss check](../../dcstat-ring-loss.md) to measure delivery loss.
 
-To repeat the Ubuntu fd comparison, start the shipped `ebpf-go.plugin --fd --return`
-on a separate test Agent or standalone guest. Run the same workload in a second
-shell and watch the `open` and `close` dimensions of `filesystem.file_descriptor`
-and `filesystem.file_error` across a collection interval. The worker also runs
-standalone for cachestat and dcstat comparisons.
+To repeat the Ubuntu **host-chart** check in a standalone guest, run the shipped
+`ebpf-go.plugin --fd --return` in the foreground with probe privileges. Keep
+stdin open and wait for its first chart update. Run the workload below in a
+second shell and compare the next updates of `filesystem.file_descriptor` and
+`filesystem.file_error`. Enter `QUIT` on the plugin's stdin when finished.
+The worker counts in the Ubuntu row came from the shipped loader's per-PID
+snapshot with apps collection enabled and the workload's TGID selected.
+The same workload can drive a running cachestat or dcstat collector.
 
 ```sh
 env TMPDIR=/mnt/ext4 NETDATA_EBPF_TEST_FILE_WORKER=1 \
