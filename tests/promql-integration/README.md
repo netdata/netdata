@@ -27,6 +27,8 @@ Each timing row used four alternating pairs. The first request followed identica
 
 RSS and pin figures are medians from four further matched pairs of ordinary requests. RSS increase is relative to each process at request start. The page-cache observer records referenced bytes across the process, including background activity. A separate run with detailed PromQL statistics confirmed that both APIs visited exactly 21,600 stored positions per metric. The Agent’s CPU clock includes its workers.
 
+On two further fresh restores, the first one-metric PromQL average brought 3.19 and 3.31 MiB of the Agent’s executable code into RAM. These file-backed pages are shareable and reclaimable. Their private-dirty byte count stayed constant, and a repeat added zero executable RSS. The controls leave roughly 1.2–1.3 MiB of the measured first-use peak unattributed.
+
 Before the B1 sum change, PromQL visited 8,140,374 stored positions for 20 metrics. It now visits the same 432,000 as native Netdata. In a separate alternating comparison of the two PromQL builds, median repeat latency for that sum fell from 839 to 54 ms. The two-child gapped count audit fell from 1,230,358 fine positions to 173,402 and reproduced all 578 answers. These measurements cover direct range expressions. Native incremental dimensions store per-second rates, while PromQL `rate` reconstructs and extrapolates a counter. The average and sum comparison uses gauges.
 
 ## Native forward reader on generated storage

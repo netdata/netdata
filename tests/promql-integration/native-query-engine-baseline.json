@@ -2409,5 +2409,247 @@
     "sum/20/native": "40319b6a19662c45664c549fe6547e72ec3357e35341391f46449b29e16d7edb",
     "sum/20/promql": "a504996f4cc40e3792e7f0eb9d1d7e4d7676819b94f5601d9dff10d02ff06164"
   },
-  "answerDigestMethod": "SHA-256 of sorted generated child-index rows with the parsed timestamps and values for that API. The independent integer-sum oracle checks each arm and accounts for native average formatting."
+  "answerDigestMethod": "SHA-256 of sorted generated child-index rows with the parsed timestamps and values for that API. The independent integer-sum oracle checks each arm and accounts for native average formatting.",
+  "firstUseResidency": {
+    "basis": "Two additional dedicated Agent restores ran uncompressed one-metric averages. Linux smaps was sampled before the first request and immediately after each response. These deltas are whole-process post-response residency, distinct from the ordinary per-request RSS high water. The main executable instruction mappings are file-backed and shareable. Their private-dirty byte change was zero. Roughly 1.2–1.3 MiB of the first-request RSS rise is not attributed by comparing these controls with the primary measurements. The mapped-file observations were taken at request completion.",
+    "rows": [
+      {
+        "requestOrder": [
+          "native",
+          "native",
+          "promql",
+          "promql"
+        ],
+        "values": 1440,
+        "postResponseChangesBytes": [
+          {
+            "rssBytes": {
+              "agent executable mappings": 65536,
+              "anonymous mappings": 77824,
+              "kernel mappings": 0,
+              "named stack": 0,
+              "other files": 0,
+              "other main executable mappings": 0,
+              "process heap": 0
+            },
+            "privateDirtyBytes": {
+              "agent executable mappings": 0,
+              "anonymous mappings": 77824,
+              "kernel mappings": 0,
+              "named stack": 0,
+              "other files": 0,
+              "other main executable mappings": 0,
+              "process heap": 0
+            }
+          },
+          {
+            "rssBytes": {
+              "agent executable mappings": 0,
+              "anonymous mappings": 4096,
+              "kernel mappings": 0,
+              "named stack": 0,
+              "other files": 0,
+              "other main executable mappings": 0,
+              "process heap": 0
+            },
+            "privateDirtyBytes": {
+              "agent executable mappings": 0,
+              "anonymous mappings": 4096,
+              "kernel mappings": 0,
+              "named stack": 0,
+              "other files": 0,
+              "other main executable mappings": 0,
+              "process heap": 0
+            }
+          },
+          {
+            "rssBytes": {
+              "agent executable mappings": 3342336,
+              "anonymous mappings": 0,
+              "kernel mappings": 0,
+              "named stack": 0,
+              "other files": 0,
+              "other main executable mappings": 131072,
+              "process heap": 0
+            },
+            "privateDirtyBytes": {
+              "agent executable mappings": 0,
+              "anonymous mappings": 0,
+              "kernel mappings": 0,
+              "named stack": 0,
+              "other files": 0,
+              "other main executable mappings": 0,
+              "process heap": 0
+            }
+          },
+          {
+            "rssBytes": {
+              "agent executable mappings": 0,
+              "anonymous mappings": 0,
+              "kernel mappings": 0,
+              "named stack": 0,
+              "other files": 0,
+              "other main executable mappings": 0,
+              "process heap": 0
+            },
+            "privateDirtyBytes": {
+              "agent executable mappings": 0,
+              "anonymous mappings": 0,
+              "kernel mappings": 0,
+              "named stack": 0,
+              "other files": 0,
+              "other main executable mappings": 0,
+              "process heap": 0
+            }
+          }
+        ]
+      },
+      {
+        "requestOrder": [
+          "promql",
+          "promql",
+          "native",
+          "native"
+        ],
+        "values": 1440,
+        "postResponseChangesBytes": [
+          {
+            "rssBytes": {
+              "agent executable mappings": 3473408,
+              "anonymous mappings": 151552,
+              "kernel mappings": 0,
+              "named stack": 0,
+              "other files": 163840,
+              "other main executable mappings": 196608,
+              "process heap": 12288
+            },
+            "privateDirtyBytes": {
+              "agent executable mappings": 0,
+              "anonymous mappings": 151552,
+              "kernel mappings": 0,
+              "named stack": 0,
+              "other files": 28672,
+              "other main executable mappings": 0,
+              "process heap": 12288
+            }
+          },
+          {
+            "rssBytes": {
+              "agent executable mappings": 0,
+              "anonymous mappings": 0,
+              "kernel mappings": 0,
+              "named stack": 0,
+              "other files": 0,
+              "other main executable mappings": 0,
+              "process heap": 0
+            },
+            "privateDirtyBytes": {
+              "agent executable mappings": 0,
+              "anonymous mappings": 0,
+              "kernel mappings": 0,
+              "named stack": 0,
+              "other files": 0,
+              "other main executable mappings": 0,
+              "process heap": 0
+            }
+          },
+          {
+            "rssBytes": {
+              "agent executable mappings": 131072,
+              "anonymous mappings": 0,
+              "kernel mappings": 0,
+              "named stack": 0,
+              "other files": 0,
+              "other main executable mappings": 0,
+              "process heap": 0
+            },
+            "privateDirtyBytes": {
+              "agent executable mappings": 0,
+              "anonymous mappings": 0,
+              "kernel mappings": 0,
+              "named stack": 0,
+              "other files": 0,
+              "other main executable mappings": 0,
+              "process heap": 0
+            }
+          },
+          {
+            "rssBytes": {
+              "agent executable mappings": 0,
+              "anonymous mappings": 12288,
+              "kernel mappings": 0,
+              "named stack": 0,
+              "other files": 0,
+              "other main executable mappings": 0,
+              "process heap": 0
+            },
+            "privateDirtyBytes": {
+              "agent executable mappings": 0,
+              "anonymous mappings": 12288,
+              "kernel mappings": 0,
+              "named stack": 0,
+              "other files": 0,
+              "other main executable mappings": 0,
+              "process heap": 0
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "operatorQualification": {
+    "sourceCommit": "98d02680790012d4b1d4444733e5fd49825ba979",
+    "reference": {
+      "brokenIds": 80,
+      "notRunScopes": 0,
+      "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8"
+    },
+    "candidate": {
+      "brokenIds": 80,
+      "notRunScopes": 0,
+      "brokenIdSha256": "4a9a7c6ad76f546a35d0f1b6d5a9ad8f84157065b87667a6395b6d02c863d8a8"
+    },
+    "registeredContracts": 282,
+    "productionPolicy": "Automatic promotion off. Grouped reading enabled. Both matched full runs evaluated all contracts.",
+    "initialCandidateRun": {
+      "brokenIds": 86,
+      "notRunScopes": 6,
+      "brokenIdSha256": "fbbe496dcdfd52e6ca866542298f7c8dbdf50f51dcd1c5d5d74fdb96519b7dab"
+    },
+    "initialRunLimits": "Private automatic-tier promotion was enabled without enabling the corpus fine-tier oracle option. The same five PromQL IDs failed on the previous executable under that setting. One additional paced-ingestion ID and six unevaluated scopes cleared on both matched runs.",
+    "wrongPolicyPromQLIds": [
+      "PromQL/alias-match",
+      "PromQL/average",
+      "PromQL/counter-level",
+      "PromQL/host-scope",
+      "PromQL/selector"
+    ],
+    "additionalPacedIngestionId": "L1/incremental-rates",
+    "directSumCountOldForwardSelectorCounts": [
+      0,
+      0
+    ],
+    "directSumCountNewForwardSelectorCounts": [
+      1,
+      1
+    ],
+    "fineTwoChildCount": {
+      "answersChecked": 578,
+      "previousInputPositions": 1230358,
+      "b1InputPositions": 173402
+    },
+    "strictDifferential": {
+      "comparisonsPerRun": 21442,
+      "pageSizes": [
+        1,
+        17,
+        1024
+      ],
+      "profiles": [
+        "release",
+        "release-min"
+      ],
+      "bitDifferences": 0
+    }
+  }
 }
