@@ -35,14 +35,14 @@ A Netdata Agent on another machine, the *poller*, reads each host's built-in Win
 | Disks | Space per fixed drive; bandwidth, operations, latency, utilization and queue per physical disk |
 | SMB file server | Traffic, sessions, logons, open files, requests and errors, server-wide and per share |
 | Time | Clock offset from the poller; the Windows Time service's offset from its source, NTP round trip and time sources |
-| Ping | Round-trip time and packet loss from the poller |
+| Ping (optional) | Round-trip time and packet loss from the poller |
 
 Each host becomes a node of its own in Netdata, named after its Windows computer name, labeled with its Windows version and hardware, and kept through address changes. When the poller can no longer collect from a host, its node turns Stale, which Netdata Cloud's node notifications report when the poller is connected to Cloud.
 
 The charts use the contexts of the Netdata Agent running on Windows, so the Windows dashboards and stock alerts treat these hosts like Windows hosts that run the Agent. The ping charts use the contexts and stock alerts of Netdata's Ping collector.
 
 
-Every `update_every` seconds (30 by default), `wmi.plugin` on the poller connects to each configured Windows host, runs read-only WQL queries in the `root\cimv2` namespace, pings the host with three ICMP echo requests, and disconnects. It changes nothing on the host and opens no shell.
+Every `update_every` seconds (30 by default), `wmi.plugin` on the poller connects to each configured Windows host, runs read-only WQL queries in the `root\cimv2` namespace, and disconnects. With `ping: true`, it also sends three ICMP echo requests per collection. It changes nothing on the host and opens no shell.
 
 | Transport | Ports on the Windows host | Authentication | Protection |
 |---|---|---|---|
@@ -86,7 +86,7 @@ The Windows account needs remote read access to WMI on each monitored host. A do
 
 The plugin only reads: do not grant **Execute Methods**, write or full-control permissions. See [Securing a remote WMI connection](https://learn.microsoft.com/en-us/windows/win32/wmisdk/securing-a-remote-wmi-connection).
 
-On the poller, ping needs the privilege to send ICMP echo requests:
+Jobs with `ping: true` need the privilege to send ICMP echo requests from the poller:
 
 - Linux: Netdata packages and installers give `wmi.plugin` the `CAP_NET_RAW` capability and no other privilege. In the Netdata Docker image the plugin is setuid root instead, and ping needs the container's `NET_RAW` capability, which Docker grants by default.
 - Windows: the Netdata service runs as LocalSystem, which has it; nothing needs granting.
@@ -123,7 +123,7 @@ The plugin does not discover Windows hosts. The stock configuration has no jobs,
 - A host unreachable when its job starts gets no node, so nothing reports it as Stale, until the job connects; set `autodetection_retry` so the job keeps trying.
 - Stopping or removing a job leaves its charts on the host's node, which turns Stale.
 - On a Windows poller, do not add a job for the poller itself: its own Agent already monitors it, and the job would make a second node for the same machine.
-- Ping cannot be switched off in the configuration. A host that blocks ICMP echo requests, as Windows Firewall does by default, shows 100% packet loss and raises `ping_host_reachable`.
+- Ping is disabled by default. Set `ping: true` on existing jobs to keep their ping charts and alerts. With ping enabled, a host that blocks ICMP echo requests shows 100% packet loss and raises `ping_host_reachable`.
 - A host that is down leaves gaps in every chart, ping included, so the ping alerts stay quiet; its Stale node reports it.
 
 
@@ -137,7 +137,7 @@ On each Windows host:
 |---|---|
 | WMI queries, run by the WMI provider host process (`WmiPrvSE.exe`) | Up to 19 per collection, one more when a new physical disk appears |
 | Connections | Per collection: two authenticated TCP connections with DCOM, one authenticated HTTPS connection with WinRM |
-| ICMP | Three echo requests per collection |
+| ICMP | Three echo requests per collection with `ping: true` |
 | Node labels | Up to eight small queries every five minutes |
 | Kerberos (domain controller) | Three requests per new ticket: about every 10 hours, and in every collection while the login fails or the host refuses the session |
 
@@ -181,13 +181,13 @@ WinRM: allow the HTTPS listener port.
 New-NetFirewallRule -DisplayName "WinRM HTTPS from Netdata" -Direction Inbound -Protocol TCP -LocalPort 5986 -RemoteAddress 192.0.2.10 -Action Allow
 ```
 
-Ping: allow ICMP echo requests. For a host monitored over IPv6, use `-Protocol ICMPv6 -IcmpType 128`.
+For jobs with `ping: true`, allow ICMP echo requests. For a host monitored over IPv6, use `-Protocol ICMPv6 -IcmpType 128`.
 
 ```powershell
 New-NetFirewallRule -DisplayName "ICMP echo from Netdata" -Direction Inbound -Protocol ICMPv4 -IcmpType 8 -RemoteAddress 192.0.2.10 -Action Allow
 ```
 
-Network firewalls between the poller and the host need the same ports and ICMP echo. DCOM's WMI port is dynamic, by default in the TCP range 49152-65535.
+Network firewalls between the poller and the host must allow the same ports and, for jobs with ping enabled, ICMP echo. DCOM's WMI port is dynamic, by default in the TCP range 49152-65535.
 
 
 #### Grant the monitoring account access to WMI
@@ -253,13 +253,14 @@ Each job monitors one Windows host. Set `update_every` or `autodetection_retry` 
 | **Connection** | host | Hostname or IP address of the Windows host. Kerberos needs the host's DNS name. |  | yes |
 |  | transport | Protocol that carries the WMI queries. DCOM uses TCP 135 and a dynamic RPC port; WinRM uses HTTPS on TCP 5986. | dcom | no |
 |  | [tls_ca](#option-connection-tls-ca) | Path on the poller to the PEM file of the CA that issued the WinRM listener certificate. Leave empty to use the system trust store. |  | no |
-|  | auth | Authentication protocol for the Windows account: NTLMv2, or Kerberos for a domain account over DCOM. |  | yes |
+|  | auth | Uses NTLMv2 by default. Choose Kerberos for a domain account over DCOM. | ntlm | no |
 |  | username | Windows account that reads WMI on the host, as `DOMAIN\user`, `user@domain` or a local account name. Kerberos needs `user@domain`, with the Active Directory DNS domain. |  | yes |
 |  | [password](#option-connection-password) | Password of the Windows account. |  | yes |
 |  | [kdc](#option-connection-kdc) | Domain controllers that issue the Kerberos tickets, as host names or IP addresses with an optional port. Leave empty to find them in DNS. |  | no |
 | **Collection** | update_every | Data collection interval, in seconds. | 30 | no |
 |  | autodetection_retry | How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries. | 0 | no |
 |  | timeout | Time limit for one collection, including the connection and every query, in seconds. | 15 | no |
+|  | ping | Measures round-trip time and packet loss from the poller to the Windows host. Disabled by default. | no | no |
 | **Virtual Node** | [vnode](#option-virtual-node-vnode) | Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes). |  | no |
 
 <a id="option-connection-tls-ca"></a>
@@ -347,13 +348,12 @@ sudo ./edit-config wmi/windows.conf
 
 ###### Basic
 
-Monitor one Windows host over DCOM. The password comes from the `WMI_PASSWORD` environment variable of the Netdata service. On a Windows poller, local users can read the service environment; keep the password in a file instead, as the `password` option describes.
+Monitor one Windows host over DCOM with default NTLMv2 authentication. The password comes from the `WMI_PASSWORD` environment variable of the Netdata service. On a Windows poller, local users can read the service environment, so keep the password in a file as the `password` option describes.
 
 ```yaml
 jobs:
   - name: fileserver
     host: fileserver.example.com
-    auth: ntlm
     username: 'EXAMPLE\monitor'
     password: '${env:WMI_PASSWORD}'
 
@@ -730,11 +730,11 @@ Set the variable in the Netdata service environment, or correct the reference; s
 
 **Cause**
 
-The job omits `auth`, which has no default, or sets another value.
+The job sets an unsupported authentication method.
 
 **Fix**
 
-Add `auth: ntlm`, or `auth: kerberos` for a domain account over DCOM.
+Omit `auth` to use NTLMv2, or set `auth: kerberos` for a domain account over DCOM.
 
 #### auth kerberos requires the dcom transport
 
@@ -1296,12 +1296,7 @@ The host, or a firewall on the way, drops ICMP echo requests or their replies. W
 
 **Fix**
 
-Allow ICMP echo requests from the poller (see Prerequisites). If ICMP must stay blocked, exclude the host from the `ping_host_reachable` alert with a [`chart labels`](https://github.com/netdata/netdata/blob/master/src/health/REFERENCE.md#alert-line-chart-labels) line in your copy of `health.d/ping.conf`:
-
-```text
-chart labels: host=!fileserver.example.com *
-```
-
+Allow ICMP echo requests from the poller (see Prerequisites). If ICMP must stay blocked, set `ping: false` on the job.
 
 #### system UUID WMI query failed: `reason`
 
