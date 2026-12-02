@@ -30,7 +30,11 @@ and `__folio_mark_dirty` hooks can run without kernel BTF. The
 `__set_page_dirty` hook requires BTF at `/sys/kernel/btf/vmlinux` to locate
 `page->mapping`. It counts a dirty page only when the page has a mapping at
 function entry. On other architectures, cachestat uses the released probe
-and requires kernel BTF for every dirty-page hook.
+and requires kernel BTF for every dirty-page hook. On RISC-V, some kernels
+reject kprobes at function entries used by ftrace. If a kprobe attachment
+returns `EINVAL`, cachestat releases the first set of probes and tries the
+released object's `fentry` programs on the same four functions. Both attachment methods
+use the same host counters and optional per-thread map.
 
 The fd job counts successful and failed calls. Opens are measured at the kernel's
 common open helper. An `openat2` request rejected before reaching that helper,
@@ -214,17 +218,17 @@ The test writes known values to every CPU slot in a private dcstat counter map
 and checks the shared reader's totals. It exits with status 77 when all possible
 CPUs are online.
 
-### Test released cachestat thread counters with an offline CPU
+### Test released cachestat host and thread counters
 
-Use a disposable VM on a released-probe architecture such as ppc64le, with
-kernel BTF, CPU hotplug and support for attaching all four cachestat entry
-probes. Debian's `6.12.118+deb13-riscv64` kernel rejects those probes with
-`EINVAL`.
+Use a disposable RISC-V or POWER VM with kernel BTF and an ext4 scratch
+directory. The host test writes new pages, reads the host counter and checks
+that closing the reader restores its descriptor count. Debian's
+`6.12.118+deb13-riscv64` kernel exercises the fentry fallback.
 
-Start with the highest possible CPU offline. The test brings it online and
-pins a worker there for a file write. After moving the worker and taking that
-CPU offline again, it checks that the idle worker's row is identical and a
-second write increments the page-cache count. Use an ext4 scratch directory.
+For the thread test, start with the highest possible CPU offline. The test
+brings it online and pins a worker there for a file write. After moving the
+worker and taking that CPU offline again, it checks that the idle worker's row is identical and a
+second write increments the page-cache count.
 
 From `src/go`, set `build` to the absolute path of a completed development
 build. This example uses a four-CPU guest with CPU 3 offline and ext4 at
@@ -235,6 +239,8 @@ CGO_ENABLED=1 CGO_CFLAGS="'-I$build/ebpf-co-re' '-I$build/libbpf/usr/include' '-
 CGO_LDFLAGS="'$build/libbpf/usr/lib/libbpf.a' -lelf -lz" \
 go test -c -tags netdata_ebpf_libbpf -o "$build/cachestat.test" ./plugin/ebpf/internal/cachestat
 
+sudo env NETDATA_EBPF_TEST_CACHESTAT_ATTACH=1 TMPDIR=/var/tmp \
+    "$build/cachestat.test" -test.run '^TestReleasedHostAttachment$' -test.v
 sudo env NETDATA_EBPF_TEST_OFFLINE_CPU=3 TMPDIR=/var/tmp \
     "$build/cachestat.test" -test.run '^TestReleasedThreadCountersWithOfflineCPU$' -test.v
 ```

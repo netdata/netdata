@@ -11,6 +11,11 @@
 
 struct nd_cachestat_reader;
 
+enum nd_cachestat_attach {
+    ND_CACHESTAT_KPROBE,
+    ND_CACHESTAT_FENTRY,
+};
+
 struct nd_cachestat_probe {
     const char *target;
     const char *program;
@@ -19,6 +24,7 @@ struct nd_cachestat_probe {
 struct nd_cachestat_open_error {
     const char *operation;
     int probe_index;
+    bool kprobe_rejected;
 };
 
 struct nd_cachestat_snapshot {
@@ -42,7 +48,7 @@ struct nd_cachestat_pid_read {
 
 int nd_cachestat_open(struct nd_cachestat_reader **out,
                      const struct nd_cachestat_probe probes[ND_CACHESTAT_COUNTERS],
-                     bool collect_pids,
+                     bool collect_pids, enum nd_cachestat_attach attach,
                      int *counts_fd,
                      struct nd_cachestat_open_error *failure);
 int nd_cachestat_read(struct nd_cachestat_reader *reader, struct nd_cachestat_snapshot *out, uint32_t *failed_key);

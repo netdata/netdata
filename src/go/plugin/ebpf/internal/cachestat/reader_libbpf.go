@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -38,6 +40,25 @@ func Open(collectPIDs bool) (Reader, error) {
 }
 
 func openReader(targets [4]probe, collectPIDs bool) (*reader, int, error) {
+	var failure C.struct_nd_cachestat_open_error
+	r, fd, err := openReaderOnce(targets, collectPIDs, C.ND_CACHESTAT_KPROBE, &failure)
+	if runtime.GOARCH != "riscv64" || !bool(failure.kprobe_rejected) {
+		return r, fd, err
+	}
+
+	// Some RISC-V kernels only support ftrace at the selected function entries.
+	// The first attempt has released all its links and maps.
+	for i := range targets {
+		targets[i].program = strings.TrimSuffix(targets[i].program, "_kprobe") + "_fentry"
+	}
+	r, fd, fallbackErr := openReaderOnce(targets, collectPIDs, C.ND_CACHESTAT_FENTRY, &failure)
+	if fallbackErr != nil {
+		return nil, -1, fmt.Errorf("%w (fentry fallback: %w)", err, fallbackErr)
+	}
+	return r, fd, nil
+}
+
+func openReaderOnce(targets [4]probe, collectPIDs bool, attach C.enum_nd_cachestat_attach, failure *C.struct_nd_cachestat_open_error) (*reader, int, error) {
 	var probes [C.ND_CACHESTAT_COUNTERS]C.struct_nd_cachestat_probe
 	for i, target := range targets {
 		probes[i].target = C.CString(target.symbol)
@@ -48,8 +69,7 @@ func openReader(targets [4]probe, collectPIDs bool) (*reader, int, error) {
 
 	var handle *C.struct_nd_cachestat_reader
 	var countsFD C.int
-	var failure C.struct_nd_cachestat_open_error
-	if status := C.nd_cachestat_open(&handle, &probes[0], C.bool(collectPIDs), &countsFD, &failure); status != 0 {
+	if status := C.nd_cachestat_open(&handle, &probes[0], C.bool(collectPIDs), attach, &countsFD, failure); status != 0 {
 		operation := C.GoString(failure.operation)
 		err := syscall.Errno(-status)
 		if failure.probe_index >= 0 {
