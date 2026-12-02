@@ -12,7 +12,7 @@ import (
 func TestPreparedFunctionFrameTransfersExactlyOnce(t *testing.T) {
 	result, err := NewSealedResult(200, "application/json", []byte(`{"ok":true}`))
 	require.NoError(t, err)
-	frame, err := PrepareFrame("u-linear", result, 1)
+	frame, err := PrepareFrame("u-linear", result.WithExpiry(1_800_000_005), 1)
 	require.NoError(t, err)
 	alias := frame
 	var output bytes.Buffer
@@ -23,8 +23,8 @@ func TestPreparedFunctionFrameTransfersExactlyOnce(t *testing.T) {
 
 	require.ErrorIs(t, owner.Commit(alias), ErrPreparedFrameConsumed)
 
-	got := bytes.Count(output.Bytes(), []byte("FUNCTION_RESULT_BEGIN"))
-	require.EqualValues(t, 1, got)
+	require.Equal(t, "FUNCTION_RESULT_BEGIN u-linear 200 application/json 1800000005\n"+
+		"{\"ok\":true}\nFUNCTION_RESULT_END\n\n", output.String())
 }
 
 func TestPreparedProtocolFrameCommitOrAbortIsLinear(t *testing.T) {

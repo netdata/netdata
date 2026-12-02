@@ -14,11 +14,13 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	functionwire "github.com/netdata/netdata/go/plugins/plugin/framework/functions"
 )
 
 type Controller struct {
@@ -989,6 +991,9 @@ func validateConfiguredMethods(module string, methods []funcapi.FunctionConfig) 
 			return nil, errors.New("jobmgr Function controller: duplicate method ID")
 		}
 		seen[method.ID] = struct{}{}
+		if method.TimeoutSeconds < 0 || method.TimeoutSeconds > int(functionwire.MaximumFunctionTimeout/time.Second) {
+			return nil, fmt.Errorf("jobmgr Function controller: method %q timeout %d seconds is outside the supported range", method.ID, method.TimeoutSeconds)
+		}
 		if method.DynamicInfo && method.RawRequest {
 			return nil, fmt.Errorf("jobmgr Function controller: method %q DynamicInfo requires structured request handling", method.ID)
 		}
@@ -1041,6 +1046,9 @@ func controllerGroupSignature(
 		writeDigestString(digest, method.Help)
 		writeDigestBool(digest, method.RequireCloud)
 		writeDigestBool(digest, method.RequireCommercial)
+		writeDigestBool(digest, method.RequireSameSpace)
+		writeDigestUint64(digest, uint64(method.TimeoutSeconds))
+		writeDigestUint64(digest, uint64(method.Version))
 		writeDigestString(digest, method.Tags)
 		writeDigestString(digest, method.ResponseType)
 		writeDigestBool(digest, method.RawRequest)
@@ -1110,24 +1118,25 @@ func methodPublicationRecord(
 	return PublicationRecord{
 		Name:       name,
 		Generation: generation,
-		Timeout:    60,
+		Timeout:    cmp.Or(method.TimeoutSeconds, 60),
 		Help:       help,
 		Tags:       tags,
 		Access:     access,
 		Priority:   100,
-		Version:    3,
+		Version:    cmp.Or(method.Version, 3),
 	}
 }
 
-// methodAccess returns the HTTP_ACCESS mask published for a method:
-// signed-in (0x01), same Space (0x02) and sensitive data (0x10), plus
-// commercial Space (0x04) for Functions that require a paid plan.
+// Check the strongest access requirement first so adding a membership
+// requirement to an existing method cannot relax its permissions.
 func methodAccess(method funcapi.FunctionConfig) string {
 	switch {
 	case method.RequireCommercial:
 		return "0x0017"
 	case method.RequireCloud:
 		return "0x0013"
+	case method.RequireSameSpace:
+		return "0x0003"
 	default:
 		return "0x0000"
 	}

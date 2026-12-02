@@ -59,7 +59,7 @@ type TaskAction struct {
 	Sequence uint8          // phase-action sequence number
 	Kind     TaskActionKind // action kind (encode / resource lifecycle / cleanup / terminate)
 	UID      string         // operation UID for correlation
-	Expiry   int64          // result expiry stamp
+	Expiry   int64          // default result expiry stamp
 }
 
 type TaskAcknowledgement struct {
@@ -723,7 +723,7 @@ func (ts *TaskSupervisor) ClearRetainedTimeout(ref TaskRef) (bool, error) {
 	return true, nil
 }
 
-func (ts *TaskSupervisor) PreflightResult(ref TaskRef, uid string, expiry int64) error {
+func (ts *TaskSupervisor) PreflightResult(ref TaskRef, uid string, defaultExpiry int64) error {
 	slot, err := ts.slot(ref)
 	if err != nil {
 		return err
@@ -731,16 +731,7 @@ func (ts *TaskSupervisor) PreflightResult(ref TaskRef, uid string, expiry int64)
 	if slot.outcome.kind != TaskOutcomeFrame {
 		return errors.New("jobmgr task supervisor: result is unavailable for preflight")
 	}
-	if err := slot.outcome.frame.validate(); err != nil {
-		return err
-	}
-	_, _, err = functionFrameSize(
-		uid,
-		slot.outcome.frame.status,
-		slot.outcome.frame.contentType,
-		expiry,
-		len(slot.outcome.frame.payload),
-	)
+	_, _, err = slot.outcome.frame.frameSize(uid, defaultExpiry)
 	return err
 }
 
@@ -1176,5 +1167,5 @@ func classForTaskIndex(index int) TaskClass {
 }
 
 func emptySealedResult(result SealedResult) bool {
-	return result.status == 0 && result.contentType == "" && len(result.payload) == 0
+	return result.status == 0 && result.contentType == "" && len(result.payload) == 0 && result.expiry == 0
 }

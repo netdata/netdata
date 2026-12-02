@@ -4,6 +4,25 @@
 Job Manager owns publication, job routing, execution and response framing. The
 [process boundary](../../plugin/framework/functions/README.md) owns protocol input.
 
+## Function registration and cacheability
+
+`RequireSameSpace` requires a signed-in caller in the Agent's Space. Use it for
+Functions that Space members can view without the sensitive-data permission.
+`RequireCloud` also requires sensitive-data access, and `RequireCommercial`
+additionally requires a commercial Space. When combined, the strongest requirement
+applies. A method with all three unset advertises an unrestricted access mask.
+
+A Function advertises a 60-second timeout and version 3 by default. Set
+`TimeoutSeconds` (1–120) or `Version` to match a public Function contract. Zero
+selects the default for either field. The caller's timeout still governs the
+individual invocation.
+
+Set `FunctionResponse.Expiry` to an absolute Unix timestamp in seconds when
+a successful result may be cached. The Agent uses the result frame's expiry
+for HTTP cacheability. Errors and responses without a positive expiry use
+the framework's default timestamp. If the JSON schema also includes an
+`expires` field, use the same timestamp for both.
+
 ## Accepted selector forms
 
 `ParamOption.Aliases` and `ParamConfig.ValueSeparator` serialize optional discovery metadata for alternate input

@@ -12,13 +12,13 @@ type PublicationRecord struct {
 	Tags       string // advertised tags
 	Access     string // access mask
 	Priority   int    // advertised priority
-	Version    int    // advertised version
+	Version    uint32 // advertised version
 }
 
 // validCore reports whether a record's generation and numeric fields are
 // well-formed. Callers layer their own name/access/field checks on top.
 func (r PublicationRecord) validCore() bool {
-	return r.Generation != 0 && r.Timeout >= 0 && r.Priority >= 0 && r.Version >= 0
+	return r.Generation != 0 && r.Timeout >= 0 && r.Priority >= 0
 }
 
 // PublicationPort is the external Function registry boundary. Calls may block

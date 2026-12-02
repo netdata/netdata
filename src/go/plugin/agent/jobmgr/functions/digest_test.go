@@ -21,7 +21,7 @@ func TestControllerGroupSignatureLayoutGolden(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	require.EqualValues(t, "102664680e1aca7d56af4733129a78fbbc9b01ec05479f30e784c668153cb385", controller)
+	require.EqualValues(t, "b14956a90e3ea61a209fefdfc07dbbcd26bf49184d31f478ae5457ff3485603e", controller)
 }
 
 func TestControllerGroupSignatureManagedMetadata(t *testing.T) {
@@ -36,6 +36,9 @@ func TestControllerGroupSignatureManagedMetadata(t *testing.T) {
 		"history":         func(method *funcapi.FunctionConfig) { method.HasHistory = true },
 		"accepted inputs": func(method *funcapi.FunctionConfig) { method.AcceptedParams = []string{"after"} },
 		"commercial":      func(method *funcapi.FunctionConfig) { method.RequireCommercial = true },
+		"same Space":      func(method *funcapi.FunctionConfig) { method.RequireSameSpace = true },
+		"timeout":         func(method *funcapi.FunctionConfig) { method.TimeoutSeconds = 10 },
+		"version":         func(method *funcapi.FunctionConfig) { method.Version = 1 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			method := base

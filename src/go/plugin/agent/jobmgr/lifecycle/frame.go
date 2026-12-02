@@ -203,11 +203,8 @@ func (fo *FrameOwner) ArmRunIdleNotification(generation uint64) (idle bool, err 
 	return false, nil
 }
 
-func PrepareFrame(uid string, result SealedResult, expiry int64) (PreparedFrame, error) {
-	if err := result.validate(); err != nil {
-		return PreparedFrame{}, err
-	}
-	encodedBytes, _, err := functionFrameSize(uid, result.status, result.contentType, expiry, len(result.payload))
+func PrepareFrame(uid string, result SealedResult, defaultExpiry int64) (PreparedFrame, error) {
+	encodedBytes, expiry, err := result.frameSize(uid, defaultExpiry)
 	if err != nil {
 		return PreparedFrame{}, err
 	}
@@ -219,6 +216,17 @@ func PrepareFrame(uid string, result SealedResult, expiry int64) (PreparedFrame,
 			encodedBytes: encodedBytes,
 		},
 	}, nil
+}
+
+func (sr SealedResult) frameSize(uid string, expiry int64) (int, int64, error) {
+	if err := sr.validate(); err != nil {
+		return 0, 0, err
+	}
+	if sr.expiry > 0 {
+		expiry = sr.expiry
+	}
+	size, _, err := functionFrameSize(uid, sr.status, sr.contentType, expiry, len(sr.payload))
+	return size, expiry, err
 }
 
 func NewControlResult(status ControlStatus) (SealedResult, error) {

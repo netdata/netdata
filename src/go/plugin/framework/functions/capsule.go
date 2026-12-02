@@ -18,7 +18,7 @@ const (
 	maximumInputLineBytes   = 64 * 1024
 	MaximumCommandLineBytes = 15_487
 	MaximumInputBodyBytes   = 20 * 1024 * 1024
-	maximumFunctionTimeout  = 2 * time.Minute
+	MaximumFunctionTimeout  = 2 * time.Minute
 	initialBodyCapacity     = 64 * 1024
 )
 
@@ -278,7 +278,7 @@ func parseCapsuleCall(fields []string) (Call, bool, error) {
 	}
 	// Callers may send an unset (0) or wrong-unit (e.g. milliseconds) timeout;
 	// clamp to the maximum and proceed rather than failing the whole call.
-	if maxSeconds := int64(maximumFunctionTimeout / time.Second); timeoutSeconds == 0 || timeoutSeconds > maxSeconds {
+	if maxSeconds := int64(MaximumFunctionTimeout / time.Second); timeoutSeconds == 0 || timeoutSeconds > maxSeconds {
 		timeoutSeconds = maxSeconds
 	}
 	// Match the daemon's ASCII word separators; Unicode whitespace is part of

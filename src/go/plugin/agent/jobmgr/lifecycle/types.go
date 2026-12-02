@@ -33,6 +33,7 @@ type SealedResult struct {
 	status      int    // HTTP-ish status (100-599)
 	contentType string // payload MIME type
 	payload     []byte // owned encoded payload
+	expiry      int64  // optional Unix expiry for successful results
 }
 
 func NewSealedResult(status int, contentType string, payload []byte) (SealedResult, error) {
@@ -46,6 +47,16 @@ func NewSealedResult(status int, contentType string, payload []byte) (SealedResu
 	}
 	result.payload = slices.Clone(payload)
 	return result, nil
+}
+
+// WithExpiry returns a copy with the given absolute Unix expiry for a 2xx
+// result. A nonpositive expiry restores the default.
+func (sr SealedResult) WithExpiry(expiry int64) SealedResult {
+	if expiry <= 0 || sr.status < 200 || sr.status >= 300 {
+		expiry = 0
+	}
+	sr.expiry = expiry
+	return sr
 }
 
 func validateFunctionPayloadSize(size int) error {

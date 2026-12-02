@@ -355,7 +355,7 @@ func (mg *methodGeneration) responseResult(
 		return functionErrorResult(500, "module returned nil response")
 	}
 	if response.RawResponse != nil {
-		return functionJSONResult(responseStatus(response.RawResponse, 200), response.RawResponse)
+		return functionJSONResult(responseStatus(response.RawResponse, 200), response.RawResponse, response.Expiry)
 	}
 	status := response.Status
 	if status == 0 {
@@ -392,7 +392,7 @@ func (mg *methodGeneration) responseResult(
 		if presentation := method.Presentation(); presentation != nil {
 			payload["presentation"] = presentation
 		}
-		return functionJSONResult(status, payload)
+		return functionJSONResult(status, payload, response.Expiry)
 	}
 	if response.Columns != nil {
 		payload["columns"] = response.Columns
@@ -412,21 +412,22 @@ func (mg *methodGeneration) responseResult(
 	if len(response.GroupBy) != 0 {
 		payload["group_by"] = response.GroupBy
 	}
-	return functionJSONResult(status, payload)
+	return functionJSONResult(status, payload, response.Expiry)
 }
 
 func functionErrorResult(status int, format string, arguments ...any) (lifecycle.SealedResult, error) {
 	return functionJSONResult(status, map[string]any{
 		"status": status, "errorMessage": fmt.Sprintf(format, arguments...),
-	})
+	}, 0)
 }
 
-func functionJSONResult(status int, payload any) (lifecycle.SealedResult, error) {
+func functionJSONResult(status int, payload any, expiry int64) (lifecycle.SealedResult, error) {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return lifecycle.SealedResult{}, err
 	}
-	return lifecycle.NewSealedResult(status, "application/json", encoded)
+	result, err := lifecycle.NewSealedResult(status, "application/json", encoded)
+	return result.WithExpiry(expiry), err
 }
 
 func responseStatus(payload map[string]any, fallback int) int {

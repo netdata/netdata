@@ -112,11 +112,11 @@ func TestInputCapsuleCommandLineAndTimeoutBoundaries(t *testing.T) {
 		timeout time.Duration
 	}{
 		{uid: "line-exact", timeout: 30 * time.Second},
-		{uid: "timeout-zero", timeout: maximumFunctionTimeout},
+		{uid: "timeout-zero", timeout: MaximumFunctionTimeout},
 		{uid: "timeout-one", timeout: time.Second},
-		{uid: "timeout-at-max", timeout: maximumFunctionTimeout},
-		{uid: "timeout-over", timeout: maximumFunctionTimeout},
-		{uid: "timeout-millis", timeout: maximumFunctionTimeout},
+		{uid: "timeout-at-max", timeout: MaximumFunctionTimeout},
+		{uid: "timeout-over", timeout: MaximumFunctionTimeout},
+		{uid: "timeout-millis", timeout: MaximumFunctionTimeout},
 	}
 	if len(consumer.calls) != len(wantAccepted) {
 		t.Fatalf("accepted count differs: got=%d want=%d calls=%#v", len(consumer.calls), len(wantAccepted), consumer.calls)

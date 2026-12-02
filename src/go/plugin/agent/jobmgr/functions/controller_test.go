@@ -519,6 +519,8 @@ func TestFunctionControllerRejectsInvalidDeclarations(t *testing.T) {
 		methods []funcapi.FunctionConfig
 	}{
 		"empty method ID":       {methods: []funcapi.FunctionConfig{{}}},
+		"negative timeout":      {methods: []funcapi.FunctionConfig{{ID: "method", TimeoutSeconds: -1}}},
+		"above ingress timeout": {methods: []funcapi.FunctionConfig{{ID: "method", TimeoutSeconds: 121}}},
 		"duplicate method ID":   {methods: []funcapi.FunctionConfig{{ID: "same"}, {ID: "same"}}},
 		"empty alias":           {methods: []funcapi.FunctionConfig{{ID: "method", Aliases: []string{""}}}},
 		"quote in help":         {methods: []funcapi.FunctionConfig{{ID: "method", Help: `invalid "help"`}}},

@@ -586,10 +586,12 @@ func TestTaskSupervisorChecksPhaseSequenceAndPublishesOwnedResult(t *testing.T) 
 func TestTaskSupervisorPreflightResultValidation(t *testing.T) {
 	_, baseEnvelope, err := functionFrameSize("u", 200, "application/json", 1, len(`{}`))
 	require.NoError(t, err)
-	oversizedContentType := strings.Repeat("a", len("application/json")+FunctionEnvelopeBytes-baseEnvelope+1)
+	boundaryContentType := strings.Repeat("a", len("application/json")+FunctionEnvelopeBytes-baseEnvelope)
 	tests := map[string]struct {
 		uid         string
 		contentType string
+		status      int
+		expiry      int64
 		wantErr     bool
 		wantErrorIs error
 	}{
@@ -604,9 +606,33 @@ func TestTaskSupervisorPreflightResultValidation(t *testing.T) {
 		},
 		"oversized envelope": {
 			uid:         "u",
-			contentType: oversizedContentType,
+			contentType: boundaryContentType + "a",
 			wantErr:     true,
 			wantErrorIs: ErrFunctionResultTooLarge,
+		},
+		"expiry fits at envelope limit": {
+			uid:         "u",
+			contentType: boundaryContentType[:len(boundaryContentType)-1],
+			expiry:      10,
+		},
+		"expiry exceeds envelope limit": {
+			uid:         "u",
+			contentType: boundaryContentType,
+			expiry:      10,
+			wantErr:     true,
+			wantErrorIs: ErrFunctionResultTooLarge,
+		},
+		"informational result ignores expiry": {
+			uid:         "u",
+			contentType: boundaryContentType,
+			status:      199,
+			expiry:      10,
+		},
+		"redirect ignores expiry": {
+			uid:         "u",
+			contentType: boundaryContentType,
+			status:      300,
+			expiry:      10,
 		},
 	}
 	for name, test := range tests {
@@ -615,12 +641,16 @@ func TestTaskSupervisorPreflightResultValidation(t *testing.T) {
 			require.NoError(t, err)
 			supervisor, err := NewTaskSupervisor(frame)
 			require.NoError(t, err)
-			result, err := NewSealedResult(200, test.contentType, []byte(`{}`))
+			status := test.status
+			if status == 0 {
+				status = 200
+			}
+			result, err := NewSealedResult(status, test.contentType, []byte(`{}`))
 			require.NoError(t, err)
 			_, ref := enqueueAndDispatchTask(t, supervisor, TaskPlan{
 				Source: SourceFunction,
 				Work: frameTaskWork(func(context.Context) (SealedResult, error) {
-					return result, nil
+					return result.WithExpiry(test.expiry), nil
 				}),
 			})
 			completion := <-supervisor.CompletionCh()
@@ -631,6 +661,8 @@ func TestTaskSupervisorPreflightResultValidation(t *testing.T) {
 			if test.wantErrorIs != nil {
 				require.ErrorIs(t, err, test.wantErrorIs)
 			}
+			_, prepareErr := PrepareFrame(test.uid, result.WithExpiry(test.expiry), 1)
+			require.Equal(t, err == nil, prepareErr == nil)
 
 			require.NoError(t, supervisor.SendAction(TaskAction{
 				Ref:      ref,

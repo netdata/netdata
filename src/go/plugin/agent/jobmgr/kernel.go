@@ -155,7 +155,7 @@ type commandOperation struct {
 	transactionApplied             bool                               // the transaction's ownership-changing apply has started
 	transactionRestored            bool                               // a failed transaction's predecessor was restored
 	deadline                       deadlineEntry                      // deadline heap entry
-	resultExpiry                   int64                              // expiry stamped into the result frame
+	resultExpiry                   int64                              // default expiry for the result frame
 	taskRequest                    lifecycle.TaskRequestRef           // off-loop task request ref
 	terminalResult                 chan error                         // channel that delivers the terminal disposition
 	terminalErr                    error                              // terminal error, if any

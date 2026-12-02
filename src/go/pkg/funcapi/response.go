@@ -14,12 +14,19 @@ type FunctionConfig struct {
 	Name         string   // Display name (e.g., "Top Queries")
 	UpdateEvery  int      // Default UI refresh interval
 	Help         string   // Description for UI
-	RequireCloud bool     // Indicates whether the method requires cloud connection
+	RequireCloud bool     // Requires a signed-in member of this Space with sensitive-data access.
 	Tags         string   // Function tags for registration; empty defaults to "top"
 	ResponseType string   // Response schema type; empty defaults to "table" when dispatched
 	// RequireCommercial restricts viewing to members of a paid Netdata Cloud Space.
 	// It implies RequireCloud.
 	RequireCommercial bool
+	// RequireSameSpace admits signed-in members of this Space. RequireCloud
+	// and RequireCommercial continue to impose their stronger requirements.
+	RequireSameSpace bool
+	// TimeoutSeconds is the advertised call timeout. Zero uses 60 seconds.
+	TimeoutSeconds int
+	// Version is the advertised Function version. Zero uses version 3.
+	Version uint32
 	// Available gates publication of agent/process-backed Functions. Nil means available.
 	// Process providers are rechecked on the process tick even without jobs;
 	// collector AgentFunctions are rechecked while their module has scheduled jobs.
@@ -70,6 +77,11 @@ type FunctionResponse struct {
 	Columns           map[string]any // Column definitions for the table
 	Data              any            // Row data: [][]any (array of arrays, ordered by column index)
 	DefaultSortColumn string         // Default sort column ID
+
+	// Expiry sets the result frame's absolute Unix timestamp in seconds for a
+	// successful (2xx) response. Nonpositive values keep the default expiry.
+	// Set any JSON expires field separately using the same timestamp.
+	Expiry int64
 
 	// RawResponse is a complete Function response envelope sent unchanged.
 	// When set, Status/Message/Columns/Data and framework response wrapping are ignored.

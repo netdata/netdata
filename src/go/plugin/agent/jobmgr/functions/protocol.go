@@ -77,7 +77,7 @@ func encodeFunctionRegistration(record PublicationRecord) ([]byte, error) {
 	payload = append(payload, ' ')
 	payload = strconv.AppendInt(payload, int64(record.Priority), 10)
 	payload = append(payload, ' ')
-	payload = strconv.AppendInt(payload, int64(record.Version), 10)
+	payload = strconv.AppendUint(payload, uint64(record.Version), 10)
 	if len(payload) > maximumDeclarationMetadataBytes {
 		return nil, errors.New("jobmgr Function protocol: registration exceeds line limit")
 	}
