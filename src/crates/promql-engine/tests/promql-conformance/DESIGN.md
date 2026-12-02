@@ -257,6 +257,11 @@ scans the source continuously, finishing evaluation times within each borrowed p
 error aborts the transaction. Concurrent requests can select their own evaluator on the same compiled query.
 [Parsed execution](../../src/streaming/query.rs) · [Pinned Prometheus comparison](streaming_chain_calls.py)
 
+Across two release profiles and three page sizes, seven queries matched the pinned Prometheus reference in
+all 42 comparisons (1,980 output values). On the same release binary with one-sample fixture pages,
+`abs(rate(counter_total[5m]))` returned 82 values for two series. The streaming evaluator fetched 1,800
+source positions and the ordinary evaluator fetched 74,046. [Qualification record](streaming-chain-qualification.json)
+
 Requiring an exact metric name fixes the first benchmark's input roster. Stage 2 broadens selector matching
 and checks when dropping the metric name makes two actual output label sets identical.
 
