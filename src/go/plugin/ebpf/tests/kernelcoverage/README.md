@@ -1,10 +1,10 @@
 # Kernel coverage for cachestat, dcstat and fd
 
-On Ubuntu 4.15, the shipped `ebpf-go.plugin` measured file opens and closes
-through `do_sys_open` and `sys_close`. At the tested revision the development fd reader required
-`__x64_sys_close` on amd64, so it could not start on that kernel. Cachestat and
-dcstat measured both host and worker activity on every kernel in this comparison.
-[Tested Agent revision](https://github.com/netdata/netdata/tree/0ed369b70e3090199460454700eea5dc1f5cbb11)
+The shipped fd collector on Ubuntu 4.15 counts opens at `do_sys_open` and
+closes at `sys_close`. The development reader now uses the same close entry on
+kernels that predate architecture-specific syscall wrappers. The shipped
+loader results below were collected with its pinned `v1.8.0.3` objects.
+[Tested shipped loader revision](https://github.com/netdata/netdata/tree/0ed369b70e3090199460454700eea5dc1f5cbb11)
 
 ## Measured on amd64
 
@@ -15,9 +15,9 @@ a different missing name and attempted an invalid close for each file.
 
 | Guest kernel | Development reader results | Shipped Go loader results |
 | --- | --- | --- |
-| CentOS 7.9, `3.10.0-1160.119.1.el7.x86_64` | Cachestat and dcstat passed with host counters and TGID maps. Both fd modes failed to find the native close wrapper. | libbpf rejected the legacy map definitions in all three `3.10.rhf` base objects. The archive had no unsuffixed fallback. |
-| Debian `4.9.0-19-amd64` (4.9.320-2) | Cachestat and dcstat passed in both modes. Both fd modes failed to find the native close wrapper. | Below the shipped generic 4.11 minimum. |
-| Ubuntu `4.15.0-20-generic` (4.15.0-20.21) | Cachestat and dcstat passed in both modes. Both fd modes failed to find the native close wrapper. | All three loaded their `4.16` base objects. Cachestat and fd measured host and worker activity. The fd worker recorded 389 opens, 389 closes and 128 of each error. Dcstat had the base-object defects described below. |
+| CentOS 7.9, `3.10.0-1160.119.1.el7.x86_64` | All six checks passed. PID readers used TGID maps. fd used `sys_close`. | libbpf rejected the legacy map definitions in all three `3.10.rhf` base objects. The archive had no unsuffixed fallback. |
+| Debian `4.9.0-19-amd64` (4.9.320-2) | All six checks passed. PID readers used TGID maps. fd used `sys_close`. | Below the shipped generic 4.11 minimum. |
+| Ubuntu `4.15.0-20-generic` (4.15.0-20.21) | All six checks passed. PID readers used TGID maps. fd used `sys_close`. | All three loaded their `4.16` base objects. Cachestat and fd measured host and worker activity. The fd worker recorded 389 opens, 389 closes and 128 of each error. Dcstat had the base-object defects described below. |
 | Debian `4.19.0-27-amd64` (4.19.316-1) | All six checks passed. PID readers used TGID maps. | All three loaded `5.4` base objects. Cachestat and fd measured host and worker activity. Dcstat had the same base-object defects. |
 | Debian `6.1.0-57-amd64` (6.1.192-3) | All six checks passed. Cachestat used a TGID map. Dcstat and fd used rings. | All three measured host and worker activity with the default embedded CO-RE buffer probes and with explicitly selected `5.16` buffer files. Explicit base selection loaded cachestat `5.16`, dcstat `5.4` and fd `5.11`. The dcstat base showed both defects below. |
 
@@ -30,6 +30,19 @@ it reported 1,224,065,679,649 references and zero slow lookups and misses for
 the worker. The low and high halves of that reference value were the object's
 289 slow lookups and 285 misses.
 [Shipped dcstat reader](../../../../../collectors/ebpf.plugin/ebpfgo.plugin/libbpfloader/dcstat_libbpf.c)
+
+## Native and 32-bit close counts
+
+On Ubuntu 4.15 amd64, a 32-bit worker made 256 successful closes and 256
+invalid closes. The development fd reader counted each call once in both
+the host counters and the worker's TGID map through the shared `sys_close`.
+The same workload on Debian 6.1 produced identical counts with separate
+native and 32-bit close wrappers and a PID ring.
+
+On Ubuntu `4.15.0-213-generic` arm64 without kernel BTF, all six kernel
+coverage checks passed. AArch64 and AArch32 workers each made 64 successful
+closes and 64 invalid closes. Each worker's PID row recorded exactly those
+counts through the single `sys_close` attachment.
 
 ## Shipped file selection
 

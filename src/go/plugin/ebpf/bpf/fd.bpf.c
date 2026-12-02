@@ -78,19 +78,25 @@ int netdata_close_buffer(struct pt_regs *ctx)
     return 0;
 }
 
-static __always_inline void count_pid_return(__u32 outcome)
+static __always_inline void count_pid_return(int failed, __u32 success_key, __u32 error_key)
 {
     __u64 empty[ND_FD_PID_COUNTERS];
     __u64 *counts = pid_counters(&fd_pid_counts, empty, sizeof(empty));
-    if (counts)
-        __sync_fetch_and_add(&counts[outcome], 1);
+    if (!counts)
+        return;
+
+    // Use fixed offsets for each outcome on kernels with limited map-value range tracking.
+    if (failed)
+        __sync_fetch_and_add(&counts[error_key], 1);
+    else
+        __sync_fetch_and_add(&counts[success_key], 1);
 }
 
 SEC("kretprobe")
 int fd_map_open(struct pt_regs *ctx)
 {
     int failed = count_return(ctx, FD_OPEN, FD_OPEN_ERRORS);
-    count_pid_return(failed ? ND_FD_PID_OPEN_ERR : ND_FD_PID_OPEN_OK);
+    count_pid_return(failed, ND_FD_PID_OPEN_OK, ND_FD_PID_OPEN_ERR);
     return 0;
 }
 
@@ -98,7 +104,7 @@ SEC("kretprobe")
 int fd_map_close(struct pt_regs *ctx)
 {
     int failed = count_return(ctx, FD_CLOSE, FD_CLOSE_ERRORS);
-    count_pid_return(failed ? ND_FD_PID_CLOSE_ERR : ND_FD_PID_CLOSE_OK);
+    count_pid_return(failed, ND_FD_PID_CLOSE_OK, ND_FD_PID_CLOSE_ERR);
     return 0;
 }
 
