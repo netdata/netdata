@@ -114,6 +114,31 @@ static __always_inline void emit_lookup(unsigned char action)
     bpf_ringbuf_submit(event, 0);
 }
 
+static __always_inline int count_slow_lookup(const struct pt_regs *ctx)
+{
+    // A non-null dentry can have a zero low word on a 64-bit kernel.
+    int miss = lookup_return(ctx) == 0;
+    count_lookup(DCSTAT_SLOW);
+    if (miss)
+        count_lookup(DCSTAT_MISS);
+    return miss;
+}
+
+// The host-only programs reference only dcstat_global.
+SEC("kprobe")
+int dc_host_fast(struct pt_regs *ctx)
+{
+    count_lookup(DCSTAT_REFERENCE);
+    return 0;
+}
+
+SEC("kretprobe")
+int dc_host_slow(struct pt_regs *ctx)
+{
+    count_slow_lookup(ctx);
+    return 0;
+}
+
 SEC("kprobe/lookup_fast")
 int netdata_lookup_fast(struct pt_regs *ctx)
 {
@@ -125,11 +150,7 @@ int netdata_lookup_fast(struct pt_regs *ctx)
 SEC("kretprobe/d_lookup")
 int netdata_d_lookup(struct pt_regs *ctx)
 {
-    // A non-null dentry can have a zero low word on a 64-bit kernel.
-    int miss = lookup_return(ctx) == 0;
-    count_lookup(DCSTAT_SLOW);
-    if (miss)
-        count_lookup(DCSTAT_MISS);
+    int miss = count_slow_lookup(ctx);
     emit_lookup(miss ? DCSTAT_EVENT_SLOW_MISS : DCSTAT_EVENT_SLOW);
     return 0;
 }

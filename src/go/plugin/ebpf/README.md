@@ -17,10 +17,12 @@ Each collector runs as a singleton job with its own update interval.
 
 The directory-cache hit ratio covers all lookups since the job attached its probes.
 The three lookup counts cover activity since the previous successful sample.
-Both `dcstat` and `fd` require kernel BPF ring-buffer support. The development
-build compiles the dcstat probe for Linux amd64 or arm64. The fd job uses the
-released Linux amd64 probe. The page-cache job
-uses the base CO-RE probes and has its own kernel requirements.
+The development build compiles the dcstat probes for Linux amd64 or arm64.
+A host-only dcstat job uses a per-CPU array of counters. Enabling
+`collect_pids` also requires kernel BPF ring-buffer support. The fd job
+requires ring-buffer support in both modes and uses the released Linux amd64
+probe. The page-cache job uses the base CO-RE probes and has its own kernel
+requirements.
 
 The fd job counts successful and failed calls. Opens are measured at the kernel's
 common open helper. An `openat2` request rejected before reaching that helper,

@@ -17,6 +17,8 @@ static const char kernel_btf_path[] = "/sys/kernel/btf/vmlinux";
 
 struct nd_dcstat_reader {
     struct netdata_dcstat *object;
+    struct bpf_link *fast_link;
+    struct bpf_link *slow_link;
     struct nd_percpu_u64_array global_scratch;
 };
 
@@ -25,6 +27,8 @@ void nd_dcstat_close(struct nd_dcstat_reader *reader)
     if (!reader)
         return;
 
+    bpf_link__destroy(reader->slow_link);
+    bpf_link__destroy(reader->fast_link);
     netdata_dcstat__destroy(reader->object);
     free(reader->global_scratch.cpu_values);
     free(reader);
@@ -49,7 +53,7 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
         .btf_custom_path = kernel_btf_path,
         .bpf_token_path = "",
     };
-    *operation = "open embedded ring-buffer CO-RE object";
+    *operation = "open embedded dcstat CO-RE object";
     reader->object = netdata_dcstat__open_opts(&options);
     int status;
     if (!reader->object) {
@@ -67,7 +71,24 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
 
     struct bpf_map *events = object->maps.dc_events;
     struct bpf_map *ctrl = object->maps.dcstat_ctrl;
-    status = nd_pid_ring_prepare_maps(events, ctrl, BPF_MAP_TYPE_PERCPU_ARRAY, collect_pids, operation);
+    struct bpf_program *fast = collect_pids ? object->progs.netdata_lookup_fast : object->progs.dc_host_fast;
+    struct bpf_program *slow = collect_pids ? object->progs.netdata_d_lookup : object->progs.dc_host_slow;
+    struct bpf_program *prog;
+    *operation = "select dcstat programs";
+    bpf_object__for_each_program(prog, object->obj) {
+        status = bpf_program__set_autoload(prog, prog == fast || prog == slow);
+        if (status)
+            goto fail;
+    }
+
+    if (collect_pids) {
+        status = nd_pid_ring_prepare_maps(events, ctrl, BPF_MAP_TYPE_PERCPU_ARRAY, true, operation);
+    } else {
+        *operation = "exclude PID maps from host-only collection";
+        status = bpf_map__set_autocreate(events, false);
+        if (!status)
+            status = bpf_map__set_autocreate(ctrl, false);
+    }
     if (status)
         goto fail;
 
@@ -75,7 +96,7 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
     if (status)
         goto fail;
 
-    *operation = "load embedded ring-buffer CO-RE object";
+    *operation = collect_pids ? "load dcstat PID ring-buffer probes" : "load dcstat host counters";
     status = netdata_dcstat__load(object);
     if (status)
         goto fail;
@@ -87,18 +108,18 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
     }
 
     *operation = "attach lookup_fast kprobe";
-    struct bpf_link *link = bpf_program__attach_kprobe(object->progs.netdata_lookup_fast, false, lookup_fast);
+    struct bpf_link *link = bpf_program__attach_kprobe(fast, false, lookup_fast);
     status = libbpf_get_error(link);
     if (status)
         goto fail;
-    object->links.netdata_lookup_fast = link;
+    reader->fast_link = link;
 
     *operation = "attach d_lookup kretprobe";
-    link = bpf_program__attach_kprobe(object->progs.netdata_d_lookup, true, "d_lookup");
+    link = bpf_program__attach_kprobe(slow, true, "d_lookup");
     status = libbpf_get_error(link);
     if (status)
         goto fail;
-    object->links.netdata_d_lookup = link;
+    reader->slow_link = link;
 
     *out = reader;
     return 0;
