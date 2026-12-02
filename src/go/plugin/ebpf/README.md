@@ -1,7 +1,8 @@
 # eBPF development plugin
 
 `ebpf-dev.plugin` collects Linux page-cache activity (`cachestat`), directory-cache
-activity (`dcstat`) and file opens and closes (`fd`) through the shared Go Agent.
+activity (`dcstat`), file opens and closes (`fd`), and host TCP and UDP activity
+(`socket`) through the shared Go Agent.
 Each collector runs as a singleton job with its own update interval. All jobs
 require the running kernel to expose readable BTF at `/sys/kernel/btf/vmlinux`.
 An enabled job reports a startup error if it cannot use kernel BTF. The shipped
@@ -44,9 +45,19 @@ when many opens block on FIFOs. Both call and error rates can then be too low.
 Set `report_errors: true` in the fd job to chart failed opens and closes
 separately. The option defaults to false. Both settings use the same probes.
 
+## Host network protocols
+
+On Linux amd64 and arm64, enable the `socket` job to publish the `network-protocols`
+Function. Signed-in members of the Agent’s Space can read two rows with host TCP
+and UDP rates. The UDP row includes native IPv6 traffic. Sending to an
+IPv4-mapped destination counts once. The job samples one per-CPU array and
+the Function serves the latest sample. It returns HTTP 503 until the first successful read. That read
+establishes a zero baseline. Subsequent responses are cacheable for one job
+interval. Run a single Linux `network-protocols` provider on the test Agent.
+
 ## Arena drop charts
 
-The shipped `ebpf-go.plugin` defaults to `buffer` for cachestat, dcstat and fd.
+The shipped `ebpf-go.plugin` defaults to `buffer` for cachestat, dcstat, fd and socket.
 When a job loads an arena object, its `dropped` dimension reports failed
 reservations in that job's PID event queue, in `events/s`. The development
 plugin uses maps and ring buffers, so these optional contexts are absent.
@@ -56,6 +67,7 @@ plugin uses maps and ring buffers, so these optional contexts are absent.
 | cachestat | `ebpf.cachestat_arena_drops` |
 | dcstat | `ebpf.dcstat_arena_drops` |
 | fd | `ebpf.filedescriptor_arena_drops` |
+| socket | `ebpf.socket_arena_drops` |
 
 Before production, compare arena and native PID collection on the same hooks
 under a representative workload. Set acceptable limits for PID event loss and
@@ -96,9 +108,10 @@ modules:
   cachestat: yes
   dcstat: yes
   fd: yes
+  socket: yes
 ```
 
-All three jobs default to 10 seconds. Use Dynamic Configuration to change a job's
+All four jobs default to 10 seconds. Use Dynamic Configuration to change a job's
 `update_every`, disable it to detach its probes, or enable it to attach a fresh set.
 The configuration test checks job settings. Kernel attachment is checked when the job starts.
 For comparisons with the shipped eBPF plugin, use separate test Agents or select one
@@ -203,7 +216,8 @@ under `[plugins]` in `netdata.conf` to prevent the Agent from starting it.
 ### Test host and per-process collection
 
 The [kernel workload checks](tests/kernelcoverage/README.md) exercise cachestat,
-dcstat and fd on a BTF-enabled host. A separate check verifies the startup
+dcstat and fd on a BTF-enabled host. The socket test checks exact UDP counts
+for IPv4, IPv6 and mapped destinations. A separate check verifies the startup
 diagnostic on hosts without kernel BTF.
 
 ### Test host counters with an offline CPU
