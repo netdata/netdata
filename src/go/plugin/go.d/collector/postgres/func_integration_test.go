@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -311,7 +310,7 @@ func callTopQueries(t *testing.T, c *Collector, sort string) *funcapi.FunctionRe
 	params, err := c.funcRouter.MethodParams(ctx, "top-queries")
 	require.NoError(t, err)
 	// The Functions controller merges the returned params into the declared ones.
-	params = funcapi.MergeParamConfigs(pgfunc.Methods()[0].RequiredParams, params)
+	params = funcapi.MergeParamConfigs(methodRequiredParams("top-queries"), params)
 	return c.funcRouter.Handle(ctx, "top-queries", funcapi.ResolveParams(params, map[string][]string{"__sort": {sort}}))
 }
 
