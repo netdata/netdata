@@ -4,6 +4,7 @@ foreach(input IN ITEMS
         "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/percpu_array.h"
         "@ebpf-co-re_SOURCE_DIR@/cachestat.skel.h"
         "@ebpf-co-re_SOURCE_DIR@/dc_buffer.skel.h"
+        "@ebpf-co-re_SOURCE_DIR@/fd_buffer.skel.h"
         "@EBPF_DEV_LIBBPF@")
     file(SHA256 "${input}" digest)
     string(APPEND native_digests "${digest}")
