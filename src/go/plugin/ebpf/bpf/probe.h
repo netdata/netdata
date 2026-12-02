@@ -46,14 +46,11 @@ static __always_inline __u64 probe_return_value(const struct pt_regs *ctx)
 
 // Map types from the Linux BPF UAPI.
 enum {
-    BPF_MAP_TYPE_ARRAY = 2,
     BPF_MAP_TYPE_PERCPU_ARRAY = 6,
     BPF_MAP_TYPE_RINGBUF = 27,
 };
 
 enum {
-    APPS_ENABLED = 0,
-    CONTROLLER_ENTRIES = 6,
     RING_SIZE = 1 << 20,
 };
 
@@ -64,13 +61,8 @@ static __always_inline void count_event(void *global, __u32 key)
         __sync_fetch_and_add(count, 1);
 }
 
-static __always_inline void emit_pid_event(void *ctrl, void *events, unsigned char action, unsigned char error)
+static __always_inline void emit_pid_event(void *events, unsigned char action, unsigned char error)
 {
-    __u32 key = APPS_ENABLED;
-    const __u64 *enabled = bpf_map_lookup_elem(ctrl, &key);
-    if (!enabled || !*enabled)
-        return;
-
     struct nd_wire_event *event = bpf_ringbuf_reserve(events, sizeof(*event), 0);
     if (!event)
         return;

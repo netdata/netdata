@@ -8,6 +8,7 @@
 
 #include "netdata_fd.skel.h"
 
+#include "../percpu_array.h"
 #include "../pidring/maps.h"
 #include "reader_libbpf.h"
 
@@ -70,7 +71,6 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, const char *c
     }
 
     struct bpf_map *events = object->maps.fd_events;
-    struct bpf_map *ctrl = object->maps.fd_ctrl;
     struct bpf_program *open_program = collect_pids ? object->progs.netdata_sys_open_buffer : object->progs.fd_host_open;
     struct bpf_program *close_program = collect_pids ? object->progs.netdata_close_buffer : object->progs.fd_host_close;
     *operation = "select fd programs";
@@ -78,7 +78,7 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, const char *c
     if (status)
         goto fail;
 
-    status = nd_pid_ring_prepare_maps(events, ctrl, BPF_MAP_TYPE_ARRAY, collect_pids, operation);
+    status = nd_pid_ring_prepare_map(events, collect_pids, operation);
     if (status)
         goto fail;
 
@@ -92,9 +92,11 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, const char *c
         goto fail;
 
     if (collect_pids) {
-        status = nd_pid_ring_enable(ctrl, events, &reader->global_scratch, events_fd, operation);
-        if (status)
+        *operation = "get PID ring map fd";
+        status = bpf_map__fd(events);
+        if (status < 0)
             goto fail;
+        *events_fd = status;
     }
 
     *operation = "attach open kretprobe";
