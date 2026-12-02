@@ -52,7 +52,8 @@ var errShareMetricsConn = errors.New("functions share the metrics connection")
 // connection or the metrics pool holds no session. A Function session is only ever a second one, opened beside the
 // metrics session: on a server or role that allows one session, a Function must not take it while metrics reconnect.
 // Requests take their turn one at a time, as the pool's single connection makes them wait anyway, so the requests
-// that waited for a refused connection share the metrics one instead of each being refused again.
+// that waited for a refused connection share the metrics one instead of each being refused again. A request that
+// waited for the session another request held checks again: sharing may have started meanwhile.
 func (d functionDeps) ownConn(ctx context.Context) (*sql.Conn, error) {
 	c := d.collector
 	select {
@@ -62,17 +63,28 @@ func (d functionDeps) ownConn(ctx context.Context) (*sql.Conn, error) {
 	}
 	defer func() { <-c.functionConnTurn }()
 
-	if time.Now().UnixNano() < c.functionsShareMetricsUntil.Load() {
-		return nil, errShareMetricsConn
-	}
-	if metrics := c.metricsDB.Load(); metrics != nil && metrics.Stats().OpenConnections == 0 {
+	if c.functionsShareMetricsConn() {
 		return nil, errShareMetricsConn
 	}
 	conn, err := c.functionDB.Conn(ctx)
 	if connectionLimitReached(err) {
 		return nil, errShareMetricsConn // the pool's connector started the shared period
 	}
+	if err == nil && c.functionsShareMetricsConn() {
+		_ = conn.Close() // the pool keeps no idle session, so this frees the slot for metrics
+		return nil, errShareMetricsConn
+	}
 	return conn, err
+}
+
+// functionsShareMetricsConn reports whether a Function must use the metrics connection: during the shared period
+// after a refusal, or while the metrics pool holds no session.
+func (c *Collector) functionsShareMetricsConn() bool {
+	if time.Now().UnixNano() < c.functionsShareMetricsUntil.Load() {
+		return true
+	}
+	metrics := c.metricsDB.Load()
+	return metrics != nil && metrics.Stats().OpenConnections == 0
 }
 
 // shareMetricsConnAfterRefusal makes Functions share the metrics connection for refusedConnRetryInterval after the

@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"sync"
@@ -224,6 +225,47 @@ func TestPostgresFunctions_ShareAfterMetricsRefused(t *testing.T) {
 	require.NoError(t, conn.Close())
 	assert.Zero(t, functionAttempts.Load(), "Functions do not open their own session while sharing")
 	assert.EqualValues(t, 1, metricsSessions.Load(), "the Function uses the metrics session")
+}
+
+func TestPostgresFunctions_QueuedRequestSharesAfterRefusal(t *testing.T) {
+	ctx := context.Background()
+	c := New()
+	c.DSN = "postgres://netdata@127.0.0.1:0/postgres"
+	require.NoError(t, c.Init(ctx))
+	defer c.Cleanup(ctx)
+
+	var functionSessions, metricsSessions atomic.Int32
+	require.NoError(t, c.functionDB.Close())
+	c.functionDB = c.newDSNPool(acceptingConnector{sessions: &functionSessions})
+	c.functionDB.SetMaxIdleConns(0) // as Init configures the Function pool
+	metrics := c.newDSNPool(acceptingConnector{sessions: &metricsSessions})
+	c.db = metrics
+	c.metricsDB.Store(metrics)
+	require.NoError(t, metrics.PingContext(ctx)) // metrics hold their session
+
+	// One request holds the Function session; the next one waits for it.
+	held, err := functionDeps{collector: c}.Conn(ctx)
+	require.NoError(t, err)
+	queued := make(chan *sql.Conn, 1)
+	go func() {
+		conn, err := functionDeps{collector: c}.Conn(ctx)
+		assert.NoError(t, err)
+		queued <- conn
+	}()
+	require.Eventually(t, func() bool { return c.functionDB.Stats().WaitCount > 0 },
+		5*time.Second, time.Millisecond, "the second request waits for the Function session")
+
+	// Meanwhile the server refuses metrics a connection, and the first request ends.
+	c.shareMetricsConnAfterRefusal(&pgconn.PgError{Code: sqlStateTooManyConnections})
+	require.NoError(t, held.Close())
+
+	conn := <-queued
+	require.NotNil(t, conn)
+	defer func() { _ = conn.Close() }()
+	assert.Zero(t, c.functionDB.Stats().OpenConnections, "the queued request frees the Function session for metrics")
+	assert.Equal(t, 1, metrics.Stats().InUse, "the queued request uses the metrics session")
+	assert.EqualValues(t, 1, functionSessions.Load())
+	assert.EqualValues(t, 1, metricsSessions.Load())
 }
 
 // acceptingConnector is a server that accepts every connection.
