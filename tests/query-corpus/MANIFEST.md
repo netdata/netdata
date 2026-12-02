@@ -16,6 +16,7 @@ set at the end.
 | PromQL/selector | a plain PromQL selector returns the generated gauge at each evaluation time and omits an explicit stale slot | n/a |  |
 | PromQL/average | avg_over_time averages the present generated values in each left-open right-closed window and omits an empty window | n/a |  |
 | PromQL/count | count_over_time returns the number of present generated samples in each left-open right-closed window and omits an empty window | n/a |  |
+| PromQL/forced-tier | instant and range requests with an explicit tier count only that tier’s stored records and return no series before its first record, even when finer data exists | n/a |  |
 | PromQL/rate | rate on the dense generated counters returns the mean of the intervening increments across slope changes and a reset | n/a |  |
 | PromQL/counter-level | a plain counter selector reconstructs the generated cumulative level and starts a new level on the flagged reset | n/a |  |
 | PromQL/host-scope | the host-scoped PromQL endpoint returns only the specified generated child with its complete series identity | n/a |  |

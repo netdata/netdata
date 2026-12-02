@@ -45,6 +45,46 @@ func fiveMinuteDBStats(t *testing.T, child promChild, metric, dim string, end in
 	return stats[dim], points[1]
 }
 
+func checkPromForcedTier(t *testing.T, children []promChild) {
+	const first, last = promEpoch + 600, promEpoch + 900
+	const expr = `count_over_time(corpus_pressure{netdata_host_name=~"promql-child-[12]",netdata_dimension_id="load"}[5m])`
+	for _, tc := range []struct {
+		kind  string
+		times url.Values
+		ticks []int64
+	}{
+		{"vector", url.Values{"time": {strconv.Itoa(last)}}, []int64{last}},
+		{"matrix", url.Values{"start": {strconv.Itoa(first)}, "end": {strconv.Itoa(last)}, "step": {"300"}}, []int64{first, last}},
+	} {
+		// Both windows are dense and end before the first hourly record.
+		for tier, count := range []float64{300, 5, 0} {
+			t.Run(tc.kind+"-"+strconv.Itoa(tier), func(t *testing.T) {
+				params := url.Values{"query": {expr}, "stats": {"all"}, "tier": {strconv.Itoa(tier)}}
+				maps.Copy(params, tc.times)
+				doc, err := td.PromQL("", tc.kind == "matrix", params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tier == 2 {
+					checkPromRows(t, doc, tc.kind, nil, false)
+					onlyPromTierPoints(t, doc, -1)
+					return
+				}
+				var row promExpected
+				for _, tick := range tc.ticks {
+					row.samples = append(row.samples, promSample{tick, count})
+				}
+				want := make(map[string]promExpected, len(children))
+				for _, child := range children {
+					want[child.name] = row
+				}
+				checkPromRows(t, doc, tc.kind, want, false)
+				onlyPromTierPoints(t, doc, tier)
+			})
+		}
+	}
+}
+
 func checkPromTierCounts(t *testing.T) {
 	const metric, dim = "system.net", "InOctets"
 	const step, first = 300, promEpoch + 600

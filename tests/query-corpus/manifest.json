@@ -20,6 +20,10 @@
     "proves": "count_over_time returns the number of present generated samples in each left-open right-closed window and omits an empty window"
   },
   {
+    "name": "PromQL/forced-tier",
+    "proves": "instant and range requests with an explicit tier count only that tier’s stored records and return no series before its first record, even when finer data exists"
+  },
+  {
     "name": "PromQL/rate",
     "proves": "rate on the dense generated counters returns the mean of the intervening increments across slope changes and a reset"
   },

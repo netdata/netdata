@@ -296,6 +296,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 	for _, tc := range cases {
 		registerContract(t, "PromQL/"+tc.op)
 	}
+	registerContract(t, "PromQL/forced-tier")
 	if *promTierAudit {
 		t.Run("tier-input-precision", checkPromTierInputPrecision)
 		t.Run("tier-count", checkPromTierCounts)
@@ -313,6 +314,10 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 		}
 	}
 	children := []promChild{seedPromChild(t, 1, false), seedPromChild(t, 2, false)}
+	t.Run("forced-tier", func(t *testing.T) {
+		trackContract(t, "PromQL/forced-tier")
+		checkPromForcedTier(t, children)
+	})
 	for _, tc := range cases {
 		t.Run(tc.op, func(t *testing.T) {
 			trackContract(t, "PromQL/"+tc.op)
