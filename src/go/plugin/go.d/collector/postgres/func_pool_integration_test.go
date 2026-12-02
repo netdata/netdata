@@ -5,14 +5,14 @@ package postgres
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"os"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 	"github.com/stretchr/testify/assert"
@@ -51,7 +51,7 @@ func TestMetricsDoNotWaitForFunctionsPostgreSQL(t *testing.T) {
 }
 
 func TestFunctionsShareTheOnlyConnectionPostgreSQL(t *testing.T) {
-	c := newOneConnectionCollector(t)
+	c := newOneConnectionCollector(t, "")
 
 	for range 2 {
 		for _, method := range functionMethods {
@@ -59,12 +59,11 @@ func TestFunctionsShareTheOnlyConnectionPostgreSQL(t *testing.T) {
 		}
 		assert.NotNil(t, c.Collect(context.Background()), "metrics keep working")
 	}
-	assert.True(t, c.functionsShareMetricsUntil.After(time.Now()), "Functions share after a refusal")
+	assert.Greater(t, c.functionsShareMetricsUntil.Load(), time.Now().UnixNano(), "Functions share after a refusal")
 }
 
 func TestMetricsKeepTheOnlyConnectionPostgreSQL(t *testing.T) {
-	c := newOneConnectionCollector(t)
-	ctx := context.Background()
+	c := newOneConnectionCollector(t, "")
 	admin := openTestDB(t, os.Getenv("NETDATA_POSTGRES_TEST_DSN"), "")
 
 	// The metrics session closes, as when its lifetime ends.
@@ -72,7 +71,70 @@ func TestMetricsKeepTheOnlyConnectionPostgreSQL(t *testing.T) {
 	c.db.SetMaxIdleConns(1)
 	require.Zero(t, c.db.Stats().OpenConnections)
 
-	// A Top Queries request blocks on a lock held on the statistics view.
+	status, mx := overlapTopQueriesAndCollection(t, c, admin)
+	assert.Equal(t, 200, status)
+	assert.NotNil(t, mx, "metrics wait for the Function and collect")
+	assert.Zero(t, c.functionDB.Stats().OpenConnections, "Functions keep no idle session")
+}
+
+func TestMetricsRefusedAtMostOncePerIntervalPostgreSQL(t *testing.T) {
+	c := newOneConnectionCollector(t, "")
+	ctx := context.Background()
+	admin := openTestDB(t, os.Getenv("NETDATA_POSTGRES_TEST_DSN"), "")
+
+	// Each round kills the metrics session, as a server restart or an idle session timeout does. The pool still
+	// counts it, so a Function can open its own session and take the only slot while metrics reconnect.
+	var failed int
+	for round := range 3 {
+		_, err := admin.ExecContext(ctx,
+			`SELECT pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE usename = 'pgplans_one_conn'`)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool { return oneConnSessions(t, admin, "") == 0 },
+			5*time.Second, 10*time.Millisecond, "round %d: sessions terminated", round)
+		time.Sleep(1100 * time.Millisecond) // pgx checks a pooled session that was idle for more than a second
+
+		status, mx := overlapTopQueriesAndCollection(t, c, admin)
+		assert.Equal(t, 200, status, "round %d", round)
+		if mx == nil {
+			failed++
+		}
+		require.NotNil(t, c.Collect(ctx), "round %d: metrics recover after the Function", round)
+	}
+	assert.LessOrEqual(t, failed, 1, "at most one overlapping collection fails per retry interval")
+}
+
+func TestRefusedDatabaseIsCollectedLaterPostgreSQL(t *testing.T) {
+	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
+	if dsn == "" {
+		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
+	}
+	ctx := context.Background()
+	admin := openTestDB(t, dsn, "")
+	for _, stmt := range []string{
+		`DROP DATABASE IF EXISTS pgplans_one_conn_db`,
+		`CREATE DATABASE pgplans_one_conn_db`,
+	} {
+		_, err := admin.ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
+	// The metrics session uses the only slot, so the server refuses the database's own pool on every collection.
+	c := newOneConnectionCollector(t, "pgplans_one_conn_db")
+	for range 3 {
+		require.NotNil(t, c.Collect(ctx))
+	}
+
+	_, err := admin.ExecContext(ctx, `ALTER ROLE pgplans_one_conn CONNECTION LIMIT 2`)
+	require.NoError(t, err)
+	require.NotNil(t, c.Collect(ctx))
+	require.Contains(t, c.dbConns, "pgplans_one_conn_db")
+	assert.NotNil(t, c.dbConns["pgplans_one_conn_db"].db, "a database refused for a connection limit is not given up")
+}
+
+// overlapTopQueriesAndCollection starts Top Queries, blocks it on a lock held on the statistics view, starts a metrics
+// collection meanwhile, then releases the lock. It returns the Function status and the collected metrics.
+func overlapTopQueriesAndCollection(t *testing.T, c *Collector, admin *sql.DB) (int, map[string]int64) {
+	t.Helper()
+	ctx := context.Background()
 	var view string
 	require.NoError(t, admin.QueryRowContext(ctx, `
 SELECT quote_ident(n.nspname) || '.pg_stat_statements'
@@ -96,28 +158,36 @@ WHERE e.extname = 'pg_stat_statements'`).Scan(&view))
 		params = funcapi.MergeParamConfigs(methodRequiredParams("top-queries"), params)
 		functionStatus <- c.funcRouter.Handle(ctx, "top-queries", funcapi.ResolveParams(params, nil)).Status
 	}()
-	require.Eventually(t, func() bool {
-		var waiting int
-		err := admin.QueryRowContext(ctx, `
-SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE usename = 'pgplans_one_conn' AND wait_event_type = 'Lock'`,
-		).Scan(&waiting)
-		return err == nil && waiting == 1
-	}, 5*time.Second, 10*time.Millisecond, "the Function waits for the lock")
+	require.Eventually(t, func() bool { return oneConnSessions(t, admin, "Lock") == 1 },
+		5*time.Second, 10*time.Millisecond, "the Function waits for the lock")
 
 	// Metrics collection starts meanwhile: it waits for the session, or fails at once when it cannot get one.
+	waits := c.db.Stats().WaitCount
 	collected := make(chan map[string]int64, 1)
 	go func() { collected <- c.Collect(ctx) }()
-	require.Eventually(t, func() bool { return c.db.Stats().WaitCount > 0 || len(collected) > 0 },
+	require.Eventually(t, func() bool { return c.db.Stats().WaitCount > waits || len(collected) > 0 },
 		5*time.Second, 10*time.Millisecond)
 	require.NoError(t, lock.Rollback())
 
-	assert.Equal(t, 200, <-functionStatus)
-	assert.NotNil(t, <-collected, "metrics wait for the Function and collect")
-	assert.Zero(t, c.functionDB.Stats().OpenConnections, "Functions keep no idle session")
+	return <-functionStatus, <-collected
 }
 
-// newOneConnectionCollector returns a collector that has collected once as a role allowed one connection.
-func newOneConnectionCollector(t *testing.T) *Collector {
+// oneConnSessions counts the sessions of the one-connection role, only those waiting on waitEventType when it is set.
+func oneConnSessions(t *testing.T, admin *sql.DB, waitEventType string) int {
+	t.Helper()
+	var n int
+	err := admin.QueryRowContext(context.Background(), `
+SELECT count(*) FROM pg_catalog.pg_stat_activity
+WHERE usename = 'pgplans_one_conn' AND ($1 = '' OR wait_event_type = $1)`, waitEventType).Scan(&n)
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+// newOneConnectionCollector returns a collector that has collected once as a role allowed one connection, with
+// dbSelector as collect_databases_matching.
+func newOneConnectionCollector(t *testing.T, dbSelector string) *Collector {
 	t.Helper()
 	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
 	if dsn == "" {
@@ -138,15 +208,15 @@ func newOneConnectionCollector(t *testing.T) *Collector {
 		_, err := admin.ExecContext(ctx, stmt)
 		require.NoError(t, err, "role setup")
 	}
-	cfg, err := pgx.ParseConfig(dsn)
+	// A DSN, not a registered connection config: the collector parses it again for each database it connects to.
+	u, err := url.Parse(dsn)
 	require.NoError(t, err)
-	cfg.User, cfg.Password = "pgplans_one_conn", password
-	connStr := stdlib.RegisterConnConfig(cfg)
-	t.Cleanup(func() { stdlib.UnregisterConnConfig(connStr) })
+	require.Contains(t, []string{"postgres", "postgresql"}, u.Scheme, "NETDATA_POSTGRES_TEST_DSN must be a URL")
+	u.User = url.UserPassword("pgplans_one_conn", password)
 
 	c := New()
-	c.DSN = connStr
-	c.DBSelector = "" // no connections to other databases
+	c.DSN = u.String()
+	c.DBSelector = dbSelector
 	require.NoError(t, c.Init(ctx))
 	t.Cleanup(func() { c.Cleanup(ctx) })
 	require.NotNil(t, c.Collect(ctx))

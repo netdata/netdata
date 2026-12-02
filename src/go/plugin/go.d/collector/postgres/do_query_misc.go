@@ -118,6 +118,11 @@ func (c *Collector) doQueryQueryableDatabases() error {
 
 		db, connStr, err := c.openSecondaryConnection(dbname)
 		if err != nil {
+			if connectionLimitReached(err) {
+				// Temporary: other sessions hold the slots. Keep trying the database, warning once in a while.
+				c.Limit("postgres:connect:"+dbname, 1, queryWarningEvery).Warning(err)
+				continue
+			}
 			c.Warning(err)
 			conn.connErrors++
 			continue

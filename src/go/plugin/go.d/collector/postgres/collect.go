@@ -5,6 +5,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -160,12 +161,20 @@ func (c *Collector) newConnectionPool() (*sql.DB, error) {
 		return c.newAzureADPool(cfg, "Postgres database")
 	}
 
-	db, err := sql.Open("pgx", c.DSN)
+	db, err := c.openPool(c.DSN)
 	if err != nil {
 		return nil, fmt.Errorf("error on opening a connection with the Postgres database: %v", err)
 	}
-	setConnectionLimits(db)
 	return db, nil
+}
+
+// openPool configures a single-connection pool for a DSN or a registered connection config, without dialing.
+func (c *Collector) openPool(dsn string) (*sql.DB, error) {
+	connector, err := stdlib.GetDefaultDriver().(driver.DriverContext).OpenConnector(dsn)
+	if err != nil {
+		return nil, err
+	}
+	return c.newPool(connector), nil
 }
 
 func (c *Collector) openSecondaryConnection(dbname string) (*sql.DB, string, error) {
@@ -184,24 +193,23 @@ func (c *Collector) openSecondaryConnection(dbname string) (*sql.DB, string, err
 		}
 		if err := c.ping(db); err != nil {
 			_ = db.Close()
-			return nil, "", fmt.Errorf("error on pinging the %s: %v", target, err)
+			return nil, "", fmt.Errorf("error on pinging the %s: %w", target, err)
 		}
 		return db, "", nil
 	}
 
 	connStr := stdlib.RegisterConnConfig(cfg)
 
-	db, err := sql.Open("pgx", connStr)
+	db, err := c.openPool(connStr)
 	if err != nil {
 		stdlib.UnregisterConnConfig(connStr)
 		return nil, "", fmt.Errorf("error on opening a secondary connection with the Postgres database [%s]: %v", dbname, err)
 	}
-	setConnectionLimits(db)
 
 	if err := c.ping(db); err != nil {
 		stdlib.UnregisterConnConfig(connStr)
 		_ = db.Close()
-		return nil, "", fmt.Errorf("error on pinging the secondary Postgres database [%s]: %v", dbname, err)
+		return nil, "", fmt.Errorf("error on pinging the secondary Postgres database [%s]: %w", dbname, err)
 	}
 
 	return db, connStr, nil
@@ -212,9 +220,7 @@ func (c *Collector) newAzureADPool(cfg *pgx.ConnConfig, target string) (*sql.DB,
 	if c.azureTokenProvider == nil {
 		return nil, fmt.Errorf("cloud auth token provider is not initialized for %s", target)
 	}
-	db := stdlib.OpenDB(*cfg, stdlib.OptionBeforeConnect(c.azureADBeforeConnect))
-	setConnectionLimits(db)
-	return db, nil
+	return c.newPool(stdlib.GetConnector(*cfg, stdlib.OptionBeforeConnect(c.azureADBeforeConnect))), nil
 }
 
 func (c *Collector) ping(db *sql.DB) error {
@@ -226,10 +232,14 @@ func (c *Collector) ping(db *sql.DB) error {
 // connMaxLifetime is the age at which a pool closes a connection and opens a new one on next use.
 const connMaxLifetime = 10 * time.Minute
 
-func setConnectionLimits(db *sql.DB) {
+// newPool opens a single-connection pool over connector, without dialing. Every pool of the job reports the
+// connections the server refuses because of a connection limit (shareMetricsConnAfterRefusal).
+func (c *Collector) newPool(connector driver.Connector) *sql.DB {
+	db := sql.OpenDB(refusalObserver{Connector: connector, refused: c.shareMetricsConnAfterRefusal})
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(connMaxLifetime)
+	return db
 }
 
 func (c *Collector) azureADBeforeConnect(ctx context.Context, cfg *pgx.ConnConfig) error {
