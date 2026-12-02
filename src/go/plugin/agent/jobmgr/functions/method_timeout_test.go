@@ -4,7 +4,10 @@ package functions
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,6 +58,53 @@ func TestMethodTimeoutBoundsStructuredRequests(t *testing.T) {
 			require.Equal(t, []string{"params", "handle"}, data.names, "data request")
 			data.assertBudget(t, test.wantBudget)
 			assert.Equal(t, data.deadlines[0], data.deadlines[1], "MethodParams and Handle share one deadline")
+		})
+	}
+}
+
+func TestMethodTimeoutPassedDuringParameterDiscovery(t *testing.T) {
+	for name, test := range map[string]struct {
+		paramsErr   error
+		wantMessage string
+	}{
+		"discovery returns nil": {
+			wantMessage: "timed out while providing parameters",
+		},
+		"discovery returns an error": {
+			paramsErr:   errors.New("the source did not answer; raise the events timeout"),
+			wantMessage: "timed out while providing parameters: the source did not answer; raise the events timeout",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var handled atomic.Bool
+			h := newFunctionInfoHarness(t, funcapi.FunctionConfig{ID: "events"}, "shared",
+				func(collectorapi.RuntimeJob) funcapi.MethodHandler {
+					return &methodTimeoutHandler{
+						MethodHandler: &structuredInfoHandler{
+							t: t,
+							params: func(ctx context.Context, _ string) ([]funcapi.ParamConfig, error) {
+								<-ctx.Done() // the source does not answer within the method's timeout
+								return nil, test.paramsErr
+							},
+							handle: func(context.Context, string, funcapi.ResolvedParams) *funcapi.FunctionResponse {
+								handled.Store(true)
+								return &funcapi.FunctionResponse{Status: 200}
+							},
+						},
+						timeout: 10 * time.Millisecond,
+					}
+				})
+
+			// Neither the declared parameters nor validation against them may hide the timeout.
+			for _, args := range [][]string{{"info", "__job:alpha"}, {"__job:alpha"}} {
+				payload := h.call(t, args, nil, 504)
+				var response struct {
+					ErrorMessage string `json:"errorMessage"`
+				}
+				require.NoError(t, json.Unmarshal(payload, &response))
+				assert.Contains(t, response.ErrorMessage, test.wantMessage, args)
+			}
+			assert.False(t, handled.Load(), "Handle does not run after the method's timeout passed")
 		})
 	}
 }
