@@ -410,6 +410,12 @@ func (f *funcQueryPlan) explain(
 ) *funcapi.FunctionResponse {
 	conn, err := f.router.deps.ConnectDatabase(ctx, stmt.database)
 	if err != nil {
+		if connectionLimitReached(err) {
+			// Plans never share the metrics connection: the plan session changes settings and may plan in another
+			// database.
+			return funcapi.ErrorResponse(503, "the server refused a connection to database %q because of a "+
+				"connection limit; a query plan needs one connection besides the metrics connection", stmt.database)
+		}
 		return timeout.queryError(ctx, err, "failed to connect to database %q", stmt.database)
 	}
 	defer func() { _ = conn.Close(ctx) }()
@@ -556,9 +562,10 @@ func replaceUserInSearchPath(path, role string) string {
 
 // SQLSTATE codes a plan request maps to its own statuses.
 const (
-	sqlStateLockNotAvailable = "55P03"
-	sqlStateQueryCanceled    = "57014"
-	sqlStateUnknownDatabase  = "3D000"
+	sqlStateTooManyConnections = "53300"
+	sqlStateLockNotAvailable   = "55P03"
+	sqlStateQueryCanceled      = "57014"
+	sqlStateUnknownDatabase    = "3D000"
 )
 
 // planError maps a failed PREPARE or EXPLAIN of the statement: statement and privilege errors are the statement's
@@ -585,6 +592,13 @@ func planError(
 		return funcapi.ErrorResponse(400, "PostgreSQL cannot plan the statement from its text: %s", pgErr.Message)
 	}
 	return timeout.queryError(ctx, err, format, args...)
+}
+
+// connectionLimitReached reports a connection refused because the role, the database or the server reached its
+// connection limit.
+func connectionLimitReached(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == sqlStateTooManyConnections
 }
 
 // planHelp describes the plan: what it is, the statement, and what it was planned with.

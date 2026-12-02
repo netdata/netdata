@@ -354,6 +354,15 @@ func TestFuncQueryPlan_Errors(t *testing.T) {
 			wantStatus: 500,
 			wantMsg:    `failed to connect to database "shop": FATAL: permission denied for database "shop"`,
 		},
+		"connection limit": {
+			connectErr: &pgconn.PgError{
+				Severity: "FATAL",
+				Code:     "53300",
+				Message:  `too many connections for role "netdata"`,
+			},
+			wantStatus: 503,
+			wantMsg:    `refused a connection to database "shop" because of a connection limit`,
+		},
 		"several statements": {
 			fail: map[string]error{"PREPARE": &pgconn.PgError{
 				Code:    "42601",

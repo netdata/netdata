@@ -39,6 +39,8 @@ modules:
           To collect metrics for database tables and indexes, it establishes an additional connection for each discovered database; when the server refuses one because of a connection limit, it tries that database again every 10 minutes.
           The Top Queries and Running Queries Functions open one more connection to the DSN database for each request and close it when the request ends, so they do not wait for metric collection and metric collection does not wait for them. They use the metrics connection instead, and the two wait for each other, in two cases: for 10 minutes after the server refuses a metrics or Function connection because of a connection limit (for example, a monitoring role created with `CONNECTION LIMIT 1`), and for a request that arrives while the metrics connection is closed between its 10-minute reconnects. On a server or role that allows one connection, a collection can still fail at most once in 10 minutes, when metrics reconnect during a Function request.
 
+          The Query Plan Function opens a connection to the statement's database for each request and closes it when the request ends; it never uses the metrics connection.
+
           Database load (PostgreSQL 10 and later) is one `pg_stat_activity` sample per update interval: the client sessions, and the parallel workers of their queries, that are running a statement at that moment, by `wait_event_type`:
 
           - `cpu` counts active sessions with no reported wait event. Use it as an estimate of sessions running or ready to run on CPU.
@@ -325,6 +327,17 @@ modules:
               ```sql
               GRANT CONNECT ON DATABASE shop TO netdata;
               ```
+          - error: "the server refused a connection to database `database` because of a connection limit; a query plan needs one connection besides the metrics connection"
+            when: Query Plan explains a statement.
+            cause: The monitoring role, the database or the server reached its connection limit, for example a monitoring role created with `CONNECTION LIMIT 1`. Query Plan opens its own connection for each request and never shares the metrics connection.
+            fix: |
+              Raise the monitoring role's connection limit by one. For a role limited to one connection:
+
+              ```sql
+              ALTER ROLE netdata CONNECTION LIMIT 2;
+              ```
+
+              When the server is at `max_connections`, plans work again once other sessions end.
           - error: "not explained: the monitoring user cannot see its text (grant it pg_read_all_stats)"
             when: The Query Plan statement selector lists statements of other users as unavailable.
             cause: Without `pg_read_all_stats`, the statistics view hides the text of other users' statements.
@@ -961,7 +974,7 @@ modules:
 
                   :::
           availability: |
-            Available when:<br/>• The server runs PostgreSQL 12 or later (HTTP 503 otherwise)<br/>• `pg_stat_statements` or `pg_stat_monitor` is installed in the DSN database (HTTP 503 otherwise)<br/>• Returns HTTP 400 if Netdata does not explain the selected statement, or PostgreSQL cannot plan it from its text (for example, a missing privilege)<br/>• Returns HTTP 404 if the statement is no longer in the statistics view<br/>• Returns HTTP 503 if a table the statement reads is locked<br/>• Returns HTTP 504 if planning times out<br/>• Returns HTTP 500 if a query fails, including the connection to the statement's database<br/>• Returns HTTP 499 if the request is canceled
+            Available when:<br/>• The server runs PostgreSQL 12 or later (HTTP 503 otherwise)<br/>• `pg_stat_statements` or `pg_stat_monitor` is installed in the DSN database (HTTP 503 otherwise)<br/>• Returns HTTP 400 if Netdata does not explain the selected statement, or PostgreSQL cannot plan it from its text (for example, a missing privilege)<br/>• Returns HTTP 404 if the statement is no longer in the statistics view<br/>• Returns HTTP 503 if a table the statement reads is locked, or the server refuses the plan connection because of a connection limit<br/>• Returns HTTP 504 if planning times out<br/>• Returns HTTP 500 if a query fails, including the connection to the statement's database<br/>• Returns HTTP 499 if the request is canceled
           require_cloud: true
     metrics:
       folding:
