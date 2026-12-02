@@ -16,6 +16,7 @@ import (
 )
 
 func TestFunctions_QueryErrors(t *testing.T) {
+	// The request reaches a handler only as a cancellation: the only deadline a handler sees is the Function timeout.
 	const timeout = 50 * time.Millisecond
 	type testCase struct {
 		cfg        Config
@@ -24,9 +25,6 @@ func TestFunctions_QueryErrors(t *testing.T) {
 		queryErr   error // the first query fails with this error
 		wantStatus int
 		wantInMsg  string
-	}
-	expired := func() (context.Context, context.CancelFunc) {
-		return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	}
 	canceled := func() (context.Context, context.CancelFunc) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -39,11 +37,9 @@ func TestFunctions_QueryErrors(t *testing.T) {
 		"request canceled": {
 			cfg: Config{Timeout: time.Second}, ctx: canceled, wantStatus: 499, wantInMsg: "canceled",
 		},
-		"request deadline passed": {
-			cfg: Config{Timeout: time.Second}, ctx: expired, wantStatus: 504, wantInMsg: "request deadline",
-		},
 		"job timeout while the connection is held": {
-			cfg: Config{Timeout: timeout}, ctx: background, holdConn: true, wantStatus: 504, wantInMsg: "(timeout)",
+			cfg: Config{Timeout: timeout}, ctx: background, holdConn: true, wantStatus: 504,
+			wantInMsg: "the Function timeout is 50ms (timeout)",
 		},
 		"query error": {
 			cfg: Config{Timeout: time.Second}, ctx: background, queryErr: errors.New("permission denied"),
@@ -196,12 +192,18 @@ func TestFunctions_TopQueriesUnsupportedSort(t *testing.T) {
 }
 
 // callInFrameworkOrder calls a method the way the jobmgr Functions controller does: under one deadline from
-// MethodTimeout, a MethodParams error becomes a 503, the declared required params are merged with the returned ones,
-// then Handle runs.
+// MethodTimeout, a deadline that passed during MethodParams becomes a 504 and a MethodParams error a 503, the declared
+// required params are merged with the returned ones, then Handle runs.
 func callInFrameworkOrder(ctx context.Context, r *router, method string) *funcapi.FunctionResponse {
 	ctx, cancel := funcapi.WithMethodTimeout(ctx, r, method)
 	defer cancel()
 	params, err := r.MethodParams(ctx, method)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if err != nil {
+			return funcapi.ErrorResponse(504, "method %q timed out while providing parameters: %v", method, err)
+		}
+		return funcapi.ErrorResponse(504, "method %q timed out while providing parameters", method)
+	}
 	if err != nil {
 		return funcapi.ErrorResponse(503, "method %q cannot provide parameters: %v", method, err)
 	}

@@ -134,14 +134,12 @@ func (r *router) version(ctx context.Context, db Queryer) (int, error) {
 	return v, nil
 }
 
-// queryError maps a failed query to 504 when the Function timeout or the request deadline expired, to 499 when
-// the request was canceled, and to 500 otherwise. Drivers report an interrupted query in their own words, so the
-// request context decides.
+// queryError maps a failed query to 504 when the Function timeout passed, to 499 when the request was canceled, and
+// to 500 otherwise. Drivers report an interrupted query in their own words, so the request context decides. The
+// request reaches a handler only as a cancellation, so a deadline comes from the Function timeout.
 func (t functionTimeout) queryError(ctx context.Context, err error, format string, args ...any) *funcapi.FunctionResponse {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return funcapi.ErrorResponse(504,
-			"query timed out: the Function timeout is %s (%s), but the request deadline may be shorter",
-			t.value, t.option)
+		return funcapi.ErrorResponse(504, "query timed out: %s", t)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 		return funcapi.ErrorResponse(499, "query canceled")

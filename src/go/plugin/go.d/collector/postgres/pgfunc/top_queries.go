@@ -370,6 +370,11 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.
 	cols, err := availableTopQueriesColumns(f.router.detectedQueryStats())
 	if err != nil {
 		if cols, err = f.detectColumns(ctx); err != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				// The controller answers 504 with this error: name the option that sets the timeout.
+				return nil, errors.New(f.router.cfg.topQueriesTimeout().String())
+			}
+			// The declared options apply; Handle detects the view again and reports why it cannot be used.
 			return nil, nil
 		}
 	}
