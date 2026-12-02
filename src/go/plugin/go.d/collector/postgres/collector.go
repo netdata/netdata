@@ -91,9 +91,13 @@ type (
 		addXactQueryRunningTimeChartsOnce *sync.Once
 		addWALFilesChartsOnce             *sync.Once
 
-		db        *sql.DB
-		dbConns   map[string]*dbConn
-		relations map[*sql.DB]*databaseRelations
+		// db serves metrics and is reopened by collect after a failure. functionDB serves Functions: it is
+		// created in Init, never replaced by a request, and closed (handle kept) in Cleanup, so one side
+		// holding its single connection cannot stall the other.
+		db         *sql.DB
+		functionDB *sql.DB
+		dbConns    map[string]*dbConn
+		relations  map[*sql.DB]*databaseRelations
 
 		superUser            *bool
 		canExecutePgLsDir    *bool
@@ -155,6 +159,12 @@ func (c *Collector) Init(context.Context) error {
 	c.mx.xactTimeHist = oldmetrix.NewHistogramWithRangeBuckets(c.XactTimeHistogram)
 	c.mx.queryTimeHist = oldmetrix.NewHistogramWithRangeBuckets(c.QueryTimeHistogram)
 
+	functionDB, err := c.newConnectionPool()
+	if err != nil {
+		return err
+	}
+	c.functionDB = functionDB
+
 	c.funcRouter = pgfunc.NewRouter(functionDeps{collector: c}, pgfunc.Config{
 		Functions: c.Functions,
 		Timeout:   c.Timeout.Duration(),
@@ -193,6 +203,13 @@ func (c *Collector) Collect(context.Context) map[string]int64 {
 func (c *Collector) Cleanup(ctx context.Context) {
 	if c.funcRouter != nil {
 		c.funcRouter.Cleanup(ctx)
+	}
+	// functionDB stays set after Close so an in-flight request fails with a closed-database error
+	// instead of a nil dereference; sql.DB.Close tolerates a repeated Cleanup.
+	if c.functionDB != nil {
+		if err := c.functionDB.Close(); err != nil {
+			c.Warningf("cleanup: error closing the PostgreSQL Function connection: %v", err)
+		}
 	}
 	if c.db == nil {
 		return

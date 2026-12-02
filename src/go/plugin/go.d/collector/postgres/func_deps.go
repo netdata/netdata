@@ -13,10 +13,10 @@ type functionDeps struct{ collector *Collector }
 var _ pgfunc.Deps = functionDeps{}
 
 func (d functionDeps) DB() pgfunc.Queryer {
-	if d.collector.db == nil {
+	if d.collector.functionDB == nil {
 		return nil
 	}
-	return d.collector.db
+	return d.collector.functionDB
 }
 
 func pgFunctionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
