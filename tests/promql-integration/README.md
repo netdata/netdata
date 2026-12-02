@@ -42,7 +42,11 @@ Direct `min_over_time` and `max_over_time` now read each input sample once. Each
 | Minimum | 20 | 19.94 / 844.64 / 54.69 ms | 22.02 / 57.34 ms | 8.29 / 6.35 MiB |
 | Maximum | 20 | 20.12 / 815.85 / 55.65 ms | 22.52 / 58.08 ms | 7.70 / 6.36 MiB |
 
+First-request RSS includes executable pages brought into memory. In the earlier one-gauge average control, 3.19–3.31 MiB of shareable, reclaimable executable code became resident on first use. The extrema runs measured total process RSS.
+
 Across four alternating sets of restores, the twenty-metric forward queries were 15.20× and 14.65× faster than previous PromQL on repeat. They took 2.75× and 2.78× the native latency. Both APIs visited 432,000 stored positions. Previous PromQL visited 8,140,374. PromQL page acquisitions fell from 15,240 to 440. The uncompressed twenty-metric responses were about 107 kB for native and 173 kB for PromQL. Host CPU pressure (`some avg10`) was 1.17–2.94% at request start.
+
+The forward reader replayed zero window positions. To reach the requested samples within compressed pages it decoded 807 prefix positions for one gauge and 9,201 for twenty.
 
 On twenty metrics, the simultaneous query-owned and pinned peak fell from 797,515 to 787,171 bytes on a first request and from 212,505 to 195,182 bytes on repeat. Separate process-wide page-cache measurements gave first-request referenced peaks of 1,278–1,302 KiB for native and 6.39 KiB for forward PromQL across the two operators. These figures apply to the generated layout and cache history used here.
 
