@@ -10,6 +10,36 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/snmputils"
 )
 
+// ValidateV3Credentials checks whether the SDK can derive every configured
+// credential before the job replaces a running receiver. LearnUsers validates
+// keys without a persistent local engine ID.
+func (p Policy) ValidateV3Credentials() error {
+	if !p.V3Enabled() {
+		return nil
+	}
+	users := make([]gosnmp.User, 0, len(p.users))
+	seen := make(map[gosnmp.User]bool, len(p.users))
+	for _, configured := range p.users {
+		user := sdkUser(configured)
+		if !seen[user] {
+			users = append(users, user)
+			seen[user] = true
+		}
+	}
+	_, err := gosnmp.NewReceiver(gosnmp.ReceiverConfig{LearnUsers: users, MaxLearned: 1})
+	return err
+}
+
+func sdkUser(u USMUser) gosnmp.User {
+	return gosnmp.User{
+		Name:           u.Username,
+		AuthProtocol:   snmputils.ParseSNMPv3AuthProtocol(strings.ToLower(u.AuthProto)),
+		AuthPassphrase: u.AuthKey,
+		PrivProtocol:   snmputils.ParseSNMPv3PrivProtocol(strings.ToLower(u.PrivProto)),
+		PrivPassphrase: u.PrivKey,
+	}
+}
+
 // receiverUsers registers the configured USM users with the engines whose
 // messages they may decode, as RFC 3414's user table does: a message is
 // decoded only by the users registered for its user name and engine ID, tried
@@ -50,13 +80,7 @@ func receiverUsers(users []USMUser, whitelist [][]byte, localEngineID []byte, dy
 				return nil, nil, err
 			}
 		}
-		user := gosnmp.User{
-			Name:           u.Username,
-			AuthProtocol:   snmputils.ParseSNMPv3AuthProtocol(strings.ToLower(u.AuthProto)),
-			AuthPassphrase: u.AuthKey,
-			PrivProtocol:   snmputils.ParseSNMPv3PrivProtocol(strings.ToLower(u.PrivProto)),
-			PrivPassphrase: u.PrivKey,
-		}
+		user := sdkUser(u)
 		if _, ok := byName[u.Username]; !ok {
 			names = append(names, u.Username)
 		}

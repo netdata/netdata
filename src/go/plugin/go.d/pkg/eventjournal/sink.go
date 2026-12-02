@@ -22,6 +22,7 @@ type sdkSink struct {
 	mu                  sync.Mutex
 	log                 *sdkjournal.Log
 	lease               *filelock.Locker
+	checkRetention      bool // set synchronously by the SDK lifecycle observer
 	host                Host
 	binaryEncodedFields atomic.Uint64
 }
@@ -90,14 +91,20 @@ func openSDKSink(
 		IdentityMode:    sdkjournal.LogIdentityStrict,
 	}
 
+	sink := &sdkSink{lease: lease, host: host}
+	if ownerRetention {
+		logCfg.Lifecycle = sdkjournal.LogLifecycleObserverFunc(sink.observeLifecycle)
+	}
 	log, err := sdkjournal.NewLog(dir, logCfg)
 	if err != nil {
 		return nil, fmt.Errorf("open journal log %s: %w", dir, err)
 	}
 
+	sink.log = log
 	if ownerRetention {
-		if result, ok := log.LastRootRetentionResult(); ok && result.Err != nil {
-			return nil, errors.Join(fmt.Errorf("enforce journal retention: %w", result.Err), log.CloseWithoutRetention())
+		sink.checkRetention = true
+		if err := sink.implicitRetentionError(); err != nil {
+			return nil, errors.Join(err, log.CloseWithoutRetention())
 		}
 	}
 
@@ -106,11 +113,27 @@ func openSDKSink(
 	}
 
 	opened = true
-	return &sdkSink{
-		log:   log,
-		lease: lease,
-		host:  host,
-	}, nil
+	return sink, nil
+}
+
+// The SDK runs implicit owner retention after these transitions. Polling its
+// result on every append would copy the previous inventory, even between sweeps.
+func (s *sdkSink) observeLifecycle(event sdkjournal.LogLifecycleEvent) {
+	switch event.Type {
+	case sdkjournal.LogLifecycleCreated, sdkjournal.LogLifecycleRotated, sdkjournal.LogLifecycleArchived:
+		s.checkRetention = true
+	}
+}
+
+func (s *sdkSink) implicitRetentionError() error {
+	if !s.checkRetention {
+		return nil
+	}
+	s.checkRetention = false
+	if result, ok := s.log.LastRootRetentionResult(); ok && result.Err != nil {
+		return fmt.Errorf("enforce journal retention: %w", result.Err)
+	}
+	return nil
 }
 
 func verifyRecoveredActives(ctx context.Context, dir, source string) error {
@@ -168,13 +191,13 @@ func (s *sdkSink) writeRaw(payloads [][]byte, binaryFields int, realtimeUsec, mo
 		MonotonicUsecSet: true,
 		BootID:           s.host.BootID(),
 	})
-	if err != nil {
-		return err
-	}
-	if binaryFields > 0 {
+	if err == nil && binaryFields > 0 {
 		s.binaryEncodedFields.Add(uint64(binaryFields))
 	}
-	return nil
+	if retentionErr := s.implicitRetentionError(); retentionErr != nil {
+		return errors.Join(err, retentionErr)
+	}
+	return err
 }
 
 func (s *sdkSink) binaryFieldCount() uint64 {
@@ -188,7 +211,9 @@ func (s *sdkSink) sweepRetention() error {
 	if s.log == nil {
 		return sdkjournal.ErrWriterClosed
 	}
-	return s.log.EnforceRetention()
+	err := s.log.EnforceRetention()
+	s.checkRetention = false // Explicit retention already returns its result.
+	return err
 }
 
 func (s *sdkSink) sync() error {
@@ -209,6 +234,9 @@ func (s *sdkSink) close() error {
 		return nil
 	}
 	err := s.log.Close()
+	if retentionErr := s.implicitRetentionError(); retentionErr != nil {
+		err = errors.Join(err, retentionErr)
+	}
 	s.log = nil
 	if releaseErr := s.lease.Unlock(streamLockName); releaseErr != nil {
 		return errors.Join(err, fmt.Errorf("release journal stream: %w", releaseErr))

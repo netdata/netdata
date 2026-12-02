@@ -90,6 +90,9 @@ func (j *Job) Prepare(ctx context.Context) error {
 	if err != nil {
 		return configError(err)
 	}
+	if err := j.policy.receiver.ValidateV3Credentials(); err != nil {
+		return configError(err)
+	}
 	if j.policy.journalEnabled {
 		if err := journal.ValidateLogRoot(); err != nil {
 			return startupError(err)

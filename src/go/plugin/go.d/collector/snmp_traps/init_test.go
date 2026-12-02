@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sync"
@@ -1005,6 +1006,36 @@ func TestCollectorRun_PartialBindFailureClosesPriorSockets(t *testing.T) {
 	firstConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: firstPort})
 	require.NoError(t, err, "first endpoint should have been closed after partial bind failure")
 	require.NoError(t, firstConn.Close())
+}
+
+func TestCollectorRejectsUnsupportedV3CredentialsDuringPreflight(t *testing.T) {
+	const child = "NETDATA_TEST_SNMP_TRAPS_FIPS_PREFLIGHT"
+	if os.Getenv(child) != "1" {
+		exe, err := os.Executable()
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestCollectorRejectsUnsupportedV3CredentialsDuringPreflight$")
+		cmd.Env = append(os.Environ(), child+"=1", "GODEBUG=fips140=only")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		return
+	}
+
+	manager := setMinimalProfileDir(t)
+	withTestCacheDir(t)
+	c := newTestSNMPTrapsCollectorWithCatalog(manager)
+	c.Name = "fips-preflight"
+	c.Listen.Endpoints = []EndpointConfig{{Protocol: "udp", Address: "127.0.0.1", Port: 9162}}
+	c.Versions = []string{"v3"}
+	c.USMUsers = []USMUserConfig{{Username: "example", EngineID: testEngineIDHex, AuthProto: "md5", AuthKey: "example-passphrase"}}
+	c.EngineIDWhitelist = []string{testEngineIDHex}
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+
+	err := c.Init(t.Context())
+	require.ErrorContains(t, err, "FIPS")
+	require.Equal(t, collectorapi.LifecycleErrorPermanent, collectorapi.ClassifyLifecycleError(err))
+	require.NoDirExists(t, journal.Root(c.Name))
 }
 
 func TestCollectorProbeDoesNotWriteSNMPv3State(t *testing.T) {

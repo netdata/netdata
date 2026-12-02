@@ -572,8 +572,8 @@ rule names). Rules come from the profiles (Stage 3) and turn traps into time-ser
 
 ### Preflight and activation
 
-`Collector.Init` validates the configuration, prepares the profile catalog and chart template, checks the
-Netdata log directory when journaling is enabled, and probes the OTLP target when configured. The framework
+`Collector.Init` validates the configuration and SNMPv3 credentials, prepares the profile catalog and chart
+template, checks the Netdata log directory when journaling is enabled, and probes the OTLP target when configured. The framework
 captures profile-derived charts before activation. DynCfg `test` uses `Init` and `Check`. These phases leave
 the listener, journal, and SNMPv3 engine state to the active runtime. Rejected preflight keeps the incumbent
 running.

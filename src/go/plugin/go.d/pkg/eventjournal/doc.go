@@ -26,7 +26,8 @@
 // Retention: RetentionConfig is the user-facing `retention` option block (max_size, max_duration, rotation_size,
 // rotation_duration). Each consumer supplies its own positive default max_size. An omitted, null or empty max_size
 // uses that default. OwnerRetention is the default storage mode. It counts files across machine IDs in one owner
-// directory and uses the newest saved entry to determine a file's age. MachineRetention preserves the earlier
+// directory and uses the newest saved entry to determine a file's age. Implicit maintenance errors surface at
+// startup, as worker failures on rotation, or in the result of Close. MachineRetention preserves the earlier
 // machine-local SDK policy.
 //
 // Host identity: HostIdentity loads the machine and boot IDs written into journal headers. Its default state

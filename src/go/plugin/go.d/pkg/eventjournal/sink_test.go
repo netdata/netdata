@@ -209,6 +209,45 @@ func TestRetentionScopeAcrossMachineIDs(t *testing.T) {
 	}
 }
 
+func TestWriterReportsImplicitOwnerRetentionFailure(t *testing.T) {
+	for _, operation := range []string{"rotation", "close"} {
+		t.Run(operation, func(t *testing.T) {
+			cfg := WriterConfig[*testEvent]{
+				Dir:     t.TempDir(),
+				Source:  testSource,
+				Host:    newTestHost(),
+				Encoder: testEncoder{},
+				Policy:  Policy{MaxSize: 64 * bytesPerMB, RotationDuration: 5 * time.Minute},
+			}
+			writer, err := OpenWriter(t.Context(), cfg)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = writer.Close() })
+			require.NoError(t, writer.Start())
+			first := newTestEvent("first event")
+			require.NoError(t, writer.Write(first))
+			require.NoError(t, writer.Flush())
+
+			// A machine ID names a directory. Simulate an obstructed retention
+			// inventory after opening an otherwise healthy stream.
+			foreignMachineID := cfg.Host.MachineID()
+			foreignMachineID[0] ^= 0x80
+			obstruction := filepath.Join(cfg.Dir, foreignMachineID.String())
+			require.NoError(t, os.WriteFile(obstruction, nil, 0o640))
+			if operation == "rotation" {
+				next := newTestEvent("rotate the stream")
+				next.realtime = first.realtime + (10 * time.Minute).Microseconds()
+				require.NoError(t, writer.Write(next))
+				err = writer.Flush()
+				require.ErrorContains(t, err, "unexpected root entry")
+				require.NoError(t, os.Remove(obstruction))
+			}
+			closed := writer.Close()
+			require.ErrorContains(t, closed, "unexpected root entry")
+			require.Same(t, closed, writer.Close())
+		})
+	}
+}
+
 func TestWriterCreatesCompactUnsealedUncompressedJournal(t *testing.T) {
 	writer := openTestWriter(t, t.TempDir())
 	activePath := writer.sink.(*sdkSink).log.ActivePath()
