@@ -46,7 +46,8 @@ type MethodHandler interface {
 
 // MethodTimeoutHandler is an optional MethodHandler extension that gives every request for a method one time budget.
 // When MethodTimeout returns a positive duration, the Functions controller runs MethodParams, parameter validation and
-// Handle (HandleRaw for raw-request methods) under one deadline that ends no later than the request's own.
+// Handle (HandleRaw for raw-request methods) under one context, which ends when that duration has passed or earlier,
+// when the request ends.
 //
 // Implement it when MethodParams queries the source: requests are then validated against what the source reports,
 // and discovering the parameters and returning the data share the method's budget instead of each taking its own.
