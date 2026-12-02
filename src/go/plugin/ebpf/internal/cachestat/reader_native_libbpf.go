@@ -3,9 +3,6 @@
 
 package cachestat
 
-// #include "reader_libbpf.h"
-import "C"
-
 import "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidmap"
 
 type pidMapReader struct {
@@ -13,15 +10,9 @@ type pidMapReader struct {
 	*reader
 }
 
-func openDirectProbes(targets [4]probe, collectPIDs bool) (Reader, error) {
-	if !selectDirectPrograms(&targets, collectPIDs) {
-		return nil, nil
-	}
-	mode := C.enum_nd_cachestat_mode(C.ND_CACHESTAT_DIRECT_HOST)
-	if collectPIDs {
-		mode = C.ND_CACHESTAT_DIRECT_PID
-	}
-	r, countsFD, err := openReader(targets, mode)
+func openProbes(targets [4]probe, collectPIDs bool) (Reader, error) {
+	selectNativePrograms(&targets, collectPIDs)
+	r, countsFD, err := openReader(targets, collectPIDs)
 	if err != nil {
 		return nil, err
 	}

@@ -27,6 +27,9 @@ if(NOT "@EBPF_DEV_BPF_ARCH@" STREQUAL "")
         string(APPEND native_digests "${digest}")
     endforeach()
     set(probe_goarch "GOARCH=@EBPF_DEV_GO_ARCH@")
+else()
+    file(SHA256 "@ebpf-co-re_SOURCE_DIR@/cachestat.skel.h" digest)
+    string(APPEND native_digests "${digest}")
 endif()
 
 # cgo does not track headers or archives outside its package directory.
@@ -35,7 +38,6 @@ foreach(input IN ITEMS
         "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/pidmap/layout.h"
         "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/pidmap/maps.h"
         "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/pidring/maps.h"
-        "@ebpf-co-re_SOURCE_DIR@/cachestat.skel.h"
         "@EBPF_DEV_LIBBPF@")
     file(SHA256 "${input}" digest)
     string(APPEND native_digests "${digest}")

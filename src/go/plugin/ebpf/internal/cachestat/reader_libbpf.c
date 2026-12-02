@@ -15,18 +15,23 @@
 #include <unistd.h>
 
 #include <bpf/libbpf.h>
-#include "cachestat.skel.h"
 
 #include "../percpu_array.h"
 #include "reader_libbpf.h"
 
-#if ND_CACHESTAT_HAS_DIRECT_OBJECT
+#if defined(__x86_64__) || defined(__aarch64__)
+#define ND_CACHESTAT_NATIVE 1
 #include "netdata_cachestat.skel.h"
+#include "netdata_cachestat_filtered.skel.h"
 #include "../pidmap/maps.h"
+#else
+#define ND_CACHESTAT_NATIVE 0
+#include "cachestat.skel.h"
 #endif
 
 static const char kernel_btf_path[] = "/sys/kernel/btf/vmlinux";
 
+#if !ND_CACHESTAT_NATIVE
 // cstat_ctrl keys and the per-TID apps level in the pinned base CO-RE object.
 enum nd_cachestat_controller {
     ND_CACHESTAT_APPS_ENABLED = 0,
@@ -50,17 +55,21 @@ struct nd_cachestat_pid_value {
     uint32_t mark_buffer_dirty;
     uint32_t padding;
 };
+#endif
 
 struct nd_cachestat_reader {
-    struct cachestat_bpf *base;
-#if ND_CACHESTAT_HAS_DIRECT_OBJECT
+#if ND_CACHESTAT_NATIVE
     struct netdata_cachestat *direct;
+    struct netdata_cachestat_filtered *filtered;
+    struct bpf_map *pid_map;
+#else
+    struct cachestat_bpf *base;
+    struct nd_cachestat_pid_value *pid_cpu_values;
+    struct nd_cachestat_pid_snapshot *pid_items;
 #endif
     struct bpf_map *global;
     struct bpf_link *links[ND_CACHESTAT_COUNTERS];
     struct nd_percpu_u64_array global_scratch;
-    struct nd_cachestat_pid_value *pid_cpu_values;
-    struct nd_cachestat_pid_snapshot *pid_items;
 };
 
 void nd_cachestat_close(struct nd_cachestat_reader *reader)
@@ -71,17 +80,19 @@ void nd_cachestat_close(struct nd_cachestat_reader *reader)
     for (int i = 0; i < ND_CACHESTAT_COUNTERS; i++)
         bpf_link__destroy(reader->links[i]);
 
-    cachestat_bpf__destroy(reader->base);
-#if ND_CACHESTAT_HAS_DIRECT_OBJECT
+#if ND_CACHESTAT_NATIVE
     netdata_cachestat__destroy(reader->direct);
-#endif
-    free(reader->global_scratch.cpu_values);
+    netdata_cachestat_filtered__destroy(reader->filtered);
+#else
+    cachestat_bpf__destroy(reader->base);
     free(reader->pid_cpu_values);
     free(reader->pid_items);
+#endif
+    free(reader->global_scratch.cpu_values);
     free(reader);
 }
 
-static int open_object(struct nd_cachestat_reader *reader, enum nd_cachestat_mode mode,
+static int open_object(struct nd_cachestat_reader *reader, const char *dirty_target,
                        struct bpf_object_skeleton **skeleton, const char **operation)
 {
     struct bpf_object_open_opts options = {
@@ -89,20 +100,17 @@ static int open_object(struct nd_cachestat_reader *reader, enum nd_cachestat_mod
         .bpf_token_path = "",
     };
 
-#if ND_CACHESTAT_HAS_DIRECT_OBJECT
-    if (mode == ND_CACHESTAT_DIRECT_HOST || mode == ND_CACHESTAT_DIRECT_PID) {
+#if ND_CACHESTAT_NATIVE
+    // Keep CO-RE relocations out of the object loaded on kernels without BTF.
+    if (strcmp(dirty_target, "__set_page_dirty") != 0) {
         *operation = "open embedded direct-hook object";
         reader->direct = netdata_cachestat__open_opts(&options);
         if (!reader->direct)
             return -errno;
         *skeleton = reader->direct->skeleton;
         reader->global = reader->direct->maps.cstat_global;
+        reader->pid_map = reader->direct->maps.cstat_pid_map;
         return 0;
-    }
-#else
-    if (mode == ND_CACHESTAT_DIRECT_HOST || mode == ND_CACHESTAT_DIRECT_PID) {
-        *operation = "open embedded direct-hook object";
-        return -EOPNOTSUPP;
     }
 #endif
 
@@ -112,19 +120,29 @@ static int open_object(struct nd_cachestat_reader *reader, enum nd_cachestat_mod
         return -errno;
     close(btf_fd);
 
-    *operation = "open embedded CO-RE object";
     options.btf_custom_path = kernel_btf_path;
+#if ND_CACHESTAT_NATIVE
+    *operation = "open embedded filtered-hook object";
+    reader->filtered = netdata_cachestat_filtered__open_opts(&options);
+    if (!reader->filtered)
+        return -errno;
+    *skeleton = reader->filtered->skeleton;
+    reader->global = reader->filtered->maps.cstat_global;
+    reader->pid_map = reader->filtered->maps.cstat_pid_map;
+#else
+    *operation = "open embedded CO-RE object";
     reader->base = cachestat_bpf__open_opts(&options);
     if (!reader->base)
         return -errno;
     *skeleton = reader->base->skeleton;
     reader->global = reader->base->maps.cstat_global;
+#endif
     return 0;
 }
 
 int nd_cachestat_open(struct nd_cachestat_reader **out,
                      const struct nd_cachestat_probe probes[ND_CACHESTAT_COUNTERS],
-                     enum nd_cachestat_mode mode,
+                     bool collect_pids,
                      int *counts_fd,
                      struct nd_cachestat_open_error *failure)
 {
@@ -135,7 +153,7 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
         return -ENOMEM;
 
     struct bpf_object_skeleton *skeleton;
-    int status = open_object(reader, mode, &skeleton, &failure->operation);
+    int status = open_object(reader, probes[ND_CACHESTAT_ACCOUNT_DIRTIED].target, &skeleton, &failure->operation);
     if (status)
         goto fail;
 
@@ -169,19 +187,19 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
         goto fail;
     }
 
-#if ND_CACHESTAT_HAS_DIRECT_OBJECT
-    if (reader->direct) {
-        bool collect_pids = mode == ND_CACHESTAT_DIRECT_PID;
-        failure->operation = collect_pids ? "validate cstat_pid_map map" : "exclude unused cstat_pid_map map";
-        status = nd_pid_map_prepare(reader->direct->maps.cstat_pid_map, collect_pids, ND_CACHESTAT_COUNTERS);
-        if (status)
-            goto fail;
-    }
-#endif
+    status = nd_percpu_u64_array_init(&reader->global_scratch, &failure->operation);
+    if (status)
+        goto fail;
 
-    struct bpf_map *pid = reader->base ? reader->base->maps.cstat_pid : NULL;
-    struct bpf_map *controller = reader->base ? reader->base->maps.cstat_ctrl : NULL;
-    if (mode == ND_CACHESTAT_BASE_PID) {
+#if ND_CACHESTAT_NATIVE
+    failure->operation = collect_pids ? "validate cstat_pid_map map" : "exclude unused cstat_pid_map map";
+    status = nd_pid_map_prepare(reader->pid_map, collect_pids, ND_CACHESTAT_COUNTERS);
+    if (status)
+        goto fail;
+#else
+    struct bpf_map *pid = reader->base->maps.cstat_pid;
+    struct bpf_map *controller = reader->base->maps.cstat_ctrl;
+    if (collect_pids) {
         failure->operation = "validate cstat_pid map";
         if (bpf_map__type(pid) != BPF_MAP_TYPE_PERCPU_HASH ||
             bpf_map__key_size(pid) != sizeof(uint32_t) ||
@@ -199,19 +217,7 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
             status = -EINVAL;
             goto fail;
         }
-    } else if (mode == ND_CACHESTAT_BASE_HOST) {
-        // The verifier still needs a map when the controller keeps PID collection disabled.
-        failure->operation = "size inactive cstat_pid map";
-        status = bpf_map__set_max_entries(pid, 1);
-        if (status)
-            goto fail;
-    }
 
-    status = nd_percpu_u64_array_init(&reader->global_scratch, &failure->operation);
-    if (status)
-        goto fail;
-
-    if (mode == ND_CACHESTAT_BASE_PID) {
         failure->operation = "allocate cstat_pid read buffers";
         reader->pid_cpu_values = calloc(reader->global_scratch.cpu_count, sizeof(*reader->pid_cpu_values));
         reader->pid_items = calloc(bpf_map__max_entries(pid), sizeof(*reader->pid_items));
@@ -219,24 +225,30 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
             status = -ENOMEM;
             goto fail;
         }
+    } else {
+        // The verifier still needs a map when the controller keeps PID collection disabled.
+        failure->operation = "size inactive cstat_pid map";
+        status = bpf_map__set_max_entries(pid, 1);
+        if (status)
+            goto fail;
     }
+#endif
 
     failure->operation = "load page-cache probes";
     status = bpf_object__load_skeleton(skeleton);
     if (status)
         goto fail;
 
-#if ND_CACHESTAT_HAS_DIRECT_OBJECT
-    if (mode == ND_CACHESTAT_DIRECT_PID) {
+#if ND_CACHESTAT_NATIVE
+    if (collect_pids) {
         failure->operation = "get cstat_pid_map map fd";
-        status = bpf_map__fd(reader->direct->maps.cstat_pid_map);
+        status = bpf_map__fd(reader->pid_map);
         if (status < 0)
             goto fail;
         *counts_fd = status;
     }
-#endif
-
-    if (mode == ND_CACHESTAT_BASE_PID) {
+#else
+    if (collect_pids) {
         failure->operation = "set cstat_ctrl apps level";
         uint32_t key = ND_CACHESTAT_APPS_LEVEL;
         status = bpf_map__update_elem(controller, &key, sizeof(key), &apps_level_all, sizeof(apps_level_all), BPF_ANY);
@@ -250,6 +262,8 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
         if (status)
             goto fail;
     }
+
+#endif
 
     failure->operation = "attach kprobe";
     for (int i = 0; i < ND_CACHESTAT_COUNTERS; i++) {
@@ -281,6 +295,7 @@ int nd_cachestat_read(struct nd_cachestat_reader *reader, struct nd_cachestat_sn
     return 0;
 }
 
+#if !ND_CACHESTAT_NATIVE
 static bool reduce_pid(uint32_t tid, const struct nd_cachestat_pid_value *values, int cpu_count,
                        struct nd_cachestat_pid_snapshot *out)
 {
@@ -367,3 +382,4 @@ int nd_cachestat_delete_tid(struct nd_cachestat_reader *reader, uint32_t tid)
     int status = bpf_map__delete_elem(reader->base->maps.cstat_pid, &tid, sizeof(tid), 0);
     return status == -ENOENT ? 0 : status;
 }
+#endif

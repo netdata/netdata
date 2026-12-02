@@ -74,7 +74,7 @@ func TestResolveTargets(t *testing.T) {
 	}
 }
 
-func TestSelectDirectPrograms(t *testing.T) {
+func TestSelectNativePrograms(t *testing.T) {
 	for _, dirty := range []string{"account_page_dirtied", "__set_page_dirty", "__folio_mark_dirty"} {
 		t.Run(dirty, func(t *testing.T) {
 			symbols := "0 T add_to_page_cache_lru\n0 T mark_page_accessed\n0 T " + dirty + "\n0 T mark_buffer_dirty\n"
@@ -99,16 +99,7 @@ func TestSelectDirectPrograms(t *testing.T) {
 			} {
 				t.Run(tt.name, func(t *testing.T) {
 					targets := original
-					selected := selectDirectPrograms(&targets, tt.collectPIDs)
-					if dirty == "__set_page_dirty" {
-						if selected || targets != original {
-							t.Fatalf("filtered target must keep its released programs, got %+v", targets)
-						}
-						return
-					}
-					if !selected {
-						t.Fatal("direct target must select direct programs")
-					}
+					selectNativePrograms(&targets, tt.collectPIDs)
 					for i, want := range tt.programs {
 						if targets[i].symbol != original[i].symbol || targets[i].program != want {
 							t.Errorf("target %d = %+v, want %s on %s", i, targets[i], want, original[i].symbol)
