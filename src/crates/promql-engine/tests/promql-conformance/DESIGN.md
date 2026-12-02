@@ -206,14 +206,16 @@ a page, each advances its own anchors. A reader starts empty with both anchors a
 Through that same reader, the consumer can revisit any part of the inclusive interval `[keep_from, scanned_to]`.
 A successful replay yields the same timestamps, sample types, values and gaps in the same order. Both anchors
 stay in place during replay. PromQL selects its own window within those bounds. For example, `m[5m]` at time
-`t` selects samples in `(t - 5m, t]`.
+`t` selects samples in `(t - 5m, t]`. A consumer can release everything through the last examined time,
+leaving its retained interval empty and its forward position intact.
 
 | Source | How it retains the interval | When `keep_from` advances |
 |---|---|---|
 | Stored series | DBengine holds references to all acquired pages intersecting the interval, including the interior pages. Each reference to a shared page pins it in the page cache (PGC). | The reader releases its reference to each page whose last timestamp falls before `keep_from`. |
 | Computed series | The upstream operator produces samples on demand. A RAM buffer charged to the query holds the completed samples its consumer can still revisit. | The reader discards earlier samples and can reuse their space. |
 
-Closing a reader releases its remaining references or buffers, including when a query fails or is cancelled.
+Closing a reader releases its remaining references or buffers. The same cleanup applies if preparation fails
+partway through, the query is cancelled or its storage promise expires.
 
 In `abs(rate(m[5m]))`, the selector supplies stored counter samples. For each series and evaluation time,
 `rate` can pass its result directly to `abs`. As soon as `abs` consumes it, that intermediate sample can be
@@ -237,6 +239,80 @@ still progress together so DBengine can unpack a shared extent once.
 DBengine already supports retained-window reads. The migration extends the common reader contract to computed
 operator output and retires the separate forward and general evaluation paths once their behavior is covered.
 Operators keep their own numerical algorithms, and the storage layer owns batching. [Current storage interface](../../src/storage.rs)
+
+#### Query initialization
+
+The target evaluator prepares the whole query once. Requirements flow backward from the requested output times.
+Samples then flow forward through the prepared readers and operators.
+
+1. **Collect each operator's requirements.** For each input, the operator specifies the evaluation times,
+   the window it needs and when it can release older samples. The planner composes those requirements through
+   nested operators. Each subquery keeps its own step alignment. Lookback, offsets and `@` apply at their
+   own sites.
+   A subtree fixed across evaluations can run once when all its dependencies are invariant. The consumer
+   declares whether it folds input as it arrives or needs to revisit a window. It also declares its fixed
+   state per instance, series or active window and which buffers can grow with the data.
+   The same declaration works for a stored input and for a computed one.
+2. **Share DBengine preparation.** Resolve equivalent selector matches once within their metadata scope. For
+   each matched physical metric, prepare its compatible tier spans once and create the requested reader handles
+   from that setup. For the same metric, tier and sample interpretation, the target is one forward acquisition
+   per required physical sample position across all uses. Each use retains its series identity, window and
+   independent anchors. In the three-Monday example, each matched metric is resolved once and has three
+   separate one-hour spans at the first evaluation.
+   The planner preserves the gaps between weeks. The prepared roster lets DBengine batch reads across metrics
+   covering the same period. Only readers doing work or retaining a live interval need page references.
+3. **Assign RAM slots in bulk.** Once the selected series and evaluation grids are known, allocate reader
+   descriptors, fixed operator state and known-size computed-series buffers together in typed arrays owned by
+   the query. Give each active instance its own slots. Size the reservation from the state that can be live
+   together. For variable-size state, record a bound where one is known and acquire additional blocks as values
+   arrive. Advancing `keep_from` or finishing a window makes its slots available for reuse. Capacity stays
+   charged for as long as the query owns the block.
+
+For example, initialization knows the five-minute input window of `rate(m[5m])`. The current rate calculation
+records downward counter transitions for reset correction. Two series with the same cadence and time span can
+have different numbers of resets, so the exact bytes for those records become known during the scan.
+[Rate window implementation](../../src/forward_range.rs)
+
+#### Scheduling and memory
+
+The evaluator schedules work in blocks of output times. A chain such as `abs(rate(m[5m]))` can process a
+batch for one series as soon as it arrives. A cross-series operation such as `sum by (job)` accumulates
+the contributions for each group in the current block. It can finish a tick when every possible contributor
+has progressed through that time, even if some produced no sample. A join or a ranking may need all matching
+candidates at that tick. Choose the block size and the active series from their combined live state and the
+opportunity to read a shared extent once. Logical readers and unfinished calculations survive a block boundary.
+An inactive reader's descriptor still occupies memory. Report those bytes separately from active fold state.
+
+A forward fold can release raw input as soon as its state incorporates it. At a page boundary it can pause
+with its cursor position and any counter reconstruction state. If it pauses mid-page, it can finish that
+batch where dependencies permit, keep the current page, or later acquire the page for its unread suffix.
+Count any repeated page acquisition, disk read and decoding from the page start when resuming. A consumer
+that requested replay owns the whole live interval until it releases it. Revisiting that interval performs
+zero storage fetches. Processing one such series to completion before opening the next can save pins when
+the downstream operation permits it.
+Skipping directly to a disjoint span is a separate operation from trimming. A counter can skip only when its
+starting level can be reconstructed correctly at the new position. [DBengine window reader](../../../../database/engine/demand.h)
+
+The plan preserves source and evaluation timestamps, sample types, staleness and gaps. It also preserves the
+observable reduction order, labels, warnings and errors. For example, `timestamp(m)` can return 93 at
+evaluation time 100, while `timestamp(abs(m))` returns 100. A `count_values` result can gain a new label
+value during execution. A grouped join can yield an empty result while its left side is empty and report
+duplicate right-side matches at the first tick with a left-side sample. Set membership and completed empty
+ticks are runtime results.
+
+Widely separated uses have a real cost when their input spans eventually overlap. For example,
+`m - (m offset 1w)` over several weeks may need a past value again one week later. At a one-minute step,
+holding a week of dense pending float values takes 10,080 slots, or 80,640 payload bytes per active series.
+Shared acquisition can retain the cheaper legal representation, such as completed intermediate values or
+already held pages. Count allocated buffer capacity and distinct pinned pages. A shared page contributes its
+bytes once to the process-wide pin peak.
+
+Qualification checks exact results against the pinned Prometheus reference. For equivalent queries, compare
+peak memory and latency with the native Netdata query engine at the same tier. Use the existing evaluator to
+attribute changes. Measure sparse grids, overlapping windows, wide selections and concurrent requests. For
+example, a seven-day window evaluated hourly can have 168 active windows per series. Count fold updates per
+input as well as storage reads. Choose the faster schedule within the agreed memory band. If one acquisition
+and the memory budget conflict on a workload, report both costs before changing either rule.
 
 ### Completed intermediate values and reader progress
 
