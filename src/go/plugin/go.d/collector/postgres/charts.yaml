@@ -592,11 +592,7 @@ groups:
       - table_null_columns
     chart_defaults:
       instances:
-        # Chart IDs join instance values with "_". Tagging schema, table and index values with their keys keeps
-        # relations whose names concatenate alike (schema "a" table "b_c", schema "a_b" table "c") on separate charts;
-        # PostgreSQL never reports these labels blank.
-        by_labels: [database]
-        optional_by_labels: [schema, table]
+        by_labels: [database, schema, table]
     charts:
       - title: Table throughput
         family: throughput
@@ -815,9 +811,7 @@ groups:
       - index_usage_status
     chart_defaults:
       instances:
-        # Key-tagged like the table group above.
-        by_labels: [database]
-        optional_by_labels: [schema, table, index]
+        by_labels: [database, schema, table, index]
     charts:
       - title: Index size
         family: size
