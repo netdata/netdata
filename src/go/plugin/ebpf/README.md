@@ -201,6 +201,11 @@ Use the development option again when reinstalling. The source installer resets 
 permissions during updates. If the binary remains in a reused prefix, set `ebpf-dev = no`
 under `[plugins]` in `netdata.conf` to prevent the Agent from starting it.
 
+### Test legacy kernel coverage
+
+Compare host and per-process measurements from the development and shipped Go
+readers on older distribution kernels. See the [kernel results and test instructions](tests/kernelcoverage/README.md).
+
 ### Test host counters with an offline CPU
 
 The host readers for cachestat, dcstat and fd sum every possible CPU's slot,
