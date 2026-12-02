@@ -155,12 +155,13 @@ or a guarantee that the source is ready to return data. Data requests continue t
 normally.
 
 A handler whose `MethodParams` queries the source MAY implement `MethodTimeoutHandler`. The controller then runs
-`MethodParams`, parameter validation and `Handle` (`HandleRaw` for raw-request methods) under one context, which ends
-when the method's timeout has passed or earlier, when the request ends. A request is validated against the parameters
-the source reported, and discovering them does not add a second timeout to the request. When discovery fails because
-the method's timeout passed, `MethodParams` SHOULD return nil rather than an error, so that `Handle` reports the
-timeout (504) instead of the controller's 503. A request that ends before its handler returns, at its deadline or by
-cancellation, is answered by the controller with 503 whatever the handler returns.
+`MethodParams`, parameter validation and `Handle` under one context, which ends when the method's timeout has passed
+or earlier, when the request ends; a raw-request method runs only `HandleRaw` under it. Discovering the parameters
+does not add a second timeout to the request. If the method's timeout passes while `MethodParams` runs, the
+controller answers 504 without answering `info`, validating the request or calling `Handle`, and adds the error
+`MethodParams` returned, if any, to the message; that error SHOULD name the setting that controls the timeout. A
+request that ends before its handler returns, at its deadline or by cancellation, is answered by the controller with
+503 whatever the handler returns.
 
 Clients SHOULD request scoped info when the selected job changes and reconcile dependent selections before querying
 data. The JSON schema and transport are unchanged. Unselected multi-job bootstrap remains declaration-only;

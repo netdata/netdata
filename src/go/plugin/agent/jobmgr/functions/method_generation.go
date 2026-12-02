@@ -205,6 +205,14 @@ func (mg *methodGeneration) invokeResolved(
 	}
 
 	params, err := handler.MethodParams(ctx, method.ID)
+	// Only the method's timeout ends a context with DeadlineExceeded here: the request reaches the handler as a
+	// cancellation. Declared parameters, or validation against them, would hide that timeout.
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if err != nil {
+			return functionErrorResult(504, "method %q timed out while providing parameters: %v", method.ID, err)
+		}
+		return functionErrorResult(504, "method %q timed out while providing parameters", method.ID)
+	}
 	if err != nil {
 		return functionErrorResult(503, "method %q cannot provide parameters: %v", method.ID, err)
 	}

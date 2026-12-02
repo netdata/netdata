@@ -87,7 +87,6 @@ func TestInternalErrorResponse(t *testing.T) {
 }
 
 func TestWithMethodTimeout(t *testing.T) {
-	parentDeadline := time.Now().Add(10 * time.Second)
 	for name, test := range map[string]struct {
 		handler      MethodHandler
 		wantDeadline time.Duration // from now; 0: the parent deadline
@@ -99,10 +98,13 @@ func TestWithMethodTimeout(t *testing.T) {
 		"longer than the parent":        {handler: timeoutHandler{mockHandler: &mockHandler{}, timeout: time.Hour}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			parentDeadline := time.Now().Add(10 * time.Second)
 			parent, cancelParent := context.WithDeadline(context.Background(), parentDeadline)
 			defer cancelParent()
 
+			before := time.Now()
 			ctx, cancel := WithMethodTimeout(parent, test.handler, "events")
+			after := time.Now()
 			defer cancel()
 
 			deadline, ok := ctx.Deadline()
@@ -110,7 +112,8 @@ func TestWithMethodTimeout(t *testing.T) {
 			if test.wantDeadline == 0 {
 				assert.Equal(t, parentDeadline, deadline)
 			} else {
-				assert.WithinDuration(t, time.Now().Add(test.wantDeadline), deadline, 100*time.Millisecond)
+				assert.False(t, deadline.Before(before.Add(test.wantDeadline)), "deadline %s", deadline)
+				assert.False(t, deadline.After(after.Add(test.wantDeadline)), "deadline %s", deadline)
 			}
 			cancel()
 			assert.NoError(t, parent.Err(), "cancel does not end the parent request")
