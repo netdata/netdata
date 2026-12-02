@@ -4,7 +4,9 @@ package joboutput
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -33,13 +35,7 @@ import (
 )
 
 func TestDynCfgSNMPTrapJournalHandoff(t *testing.T) {
-	// The production creator resolves its stock catalogue relative to plugins.d.
-	execDir, err := filepath.Abs("../../../go.d/plugins.d")
-	require.NoError(t, err)
-	oldExecDir, oldCacheDir := executable.Directory, buildinfo.CacheDir
-	executable.Directory, buildinfo.CacheDir = execDir, t.TempDir()
-	t.Cleanup(func() { executable.Directory, buildinfo.CacheDir = oldExecDir, oldCacheDir })
-	t.Setenv("NETDATA_LIB_DIR", t.TempDir())
+	setupTrapHandoffFixture(t)
 
 	for _, tc := range []struct {
 		name       string
@@ -127,6 +123,50 @@ func TestDynCfgSNMPTrapJournalHandoff(t *testing.T) {
 	}
 }
 
+const trapTestColdStartOID = "1.3.6.1.6.3.1.1.5.1"
+
+func setupTrapHandoffFixture(t *testing.T) {
+	t.Helper()
+
+	// The production creator resolves stock profiles relative to plugins.d.
+	// Use a single-trap inventory so candidate checks exercise that loader
+	// without making handoff timing depend on the full stock catalogue.
+	root := t.TempDir()
+	profiles := filepath.Join(root, "config", "go.d", "snmp.trap-profiles")
+	stockDir := filepath.Join(profiles, "default")
+	require.NoError(t, os.MkdirAll(stockDir, 0o755))
+
+	const filename = "cold-start.yaml"
+	profile := []byte(fmt.Sprintf(`traps:
+  - oid: %s
+    name: SNMPv2-MIB::coldStart
+    category: state_change
+    severity: notice
+`, trapTestColdStartOID))
+	require.NoError(t, os.WriteFile(filepath.Join(stockDir, filename), profile, 0o644))
+	catalogue, err := json.Marshal(map[string]any{
+		"cold-start": map[string]any{
+			"file":      filename,
+			"mibs":      []string{"SNMPv2-MIB"},
+			"trap_oids": []string{trapTestColdStartOID},
+			"sha256":    fmt.Sprintf("%x", sha256.Sum256(profile)),
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(profiles, "catalogue.json"), catalogue, 0o644))
+
+	// Linux test containers may lack a system machine ID.
+	etcDir := filepath.Join(root, "etc")
+	require.NoError(t, os.MkdirAll(etcDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(etcDir, "machine-id"), []byte("0123456789abcdef0123456789abcdef\n"), 0o644))
+	t.Setenv("NETDATA_HOST_PREFIX", root)
+
+	oldExecDir, oldCacheDir := executable.Directory, buildinfo.CacheDir
+	executable.Directory, buildinfo.CacheDir = filepath.Join(root, "plugins.d"), t.TempDir()
+	t.Cleanup(func() { executable.Directory, buildinfo.CacheDir = oldExecDir, oldCacheDir })
+	t.Setenv("NETDATA_LIB_DIR", t.TempDir())
+}
+
 func trapTestUDPPort(t *testing.T) int {
 	t.Helper()
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -148,7 +188,7 @@ func sendTrapTestPacket(t *testing.T, port int, journalDir string, wantEntries u
 		Version: gosnmp.Version2c, Community: "example", PDUType: gosnmp.SNMPv2Trap,
 		VarBinds: []gosnmp.VarBind{
 			{Name: "1.3.6.1.2.1.1.3.0", Value: gosnmp.TimeTicksValue(10)},
-			{Name: "1.3.6.1.6.3.1.1.4.1.0", Value: gosnmp.ObjectIdentifierValue("1.3.6.1.6.3.1.1.5.1")},
+			{Name: "1.3.6.1.6.3.1.1.4.1.0", Value: gosnmp.ObjectIdentifierValue(trapTestColdStartOID)},
 		},
 	}
 	payload, err := msg.Encode(nil)
@@ -217,12 +257,7 @@ func TestDynCfgSNMPTrapHandoffBoundsStalledOTLPMirror(t *testing.T) {
 		return
 	}
 
-	execDir, err := filepath.Abs("../../../go.d/plugins.d")
-	require.NoError(t, err)
-	oldExecDir, oldCacheDir := executable.Directory, buildinfo.CacheDir
-	executable.Directory, buildinfo.CacheDir = execDir, t.TempDir()
-	t.Cleanup(func() { executable.Directory, buildinfo.CacheDir = oldExecDir, oldCacheDir })
-	t.Setenv("NETDATA_LIB_DIR", t.TempDir())
+	setupTrapHandoffFixture(t)
 	logDir := t.TempDir()
 	t.Setenv("NETDATA_LOG_DIR", logDir)
 
