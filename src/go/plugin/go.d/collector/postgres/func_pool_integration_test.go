@@ -71,9 +71,9 @@ func TestMetricsKeepTheOnlyConnectionPostgreSQL(t *testing.T) {
 	c.db.SetMaxIdleConns(1)
 	require.Zero(t, c.db.Stats().OpenConnections)
 
-	status, mx := overlapTopQueriesAndCollection(t, c, admin)
+	status, err := overlapTopQueriesAndCollection(t, c, admin)
 	assert.Equal(t, 200, status)
-	assert.NotNil(t, mx, "metrics wait for the Function and collect")
+	assert.NoError(t, err, "metrics wait for the Function and collect")
 	assert.Zero(t, c.functionDB.Stats().OpenConnections, "Functions keep no idle session")
 }
 
