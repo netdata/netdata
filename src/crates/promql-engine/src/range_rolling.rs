@@ -146,6 +146,7 @@ impl Windows {
         schedule: WindowSchedule,
         operator: RollingOperator,
         control: &Control,
+        captures: &mut OwnedSamples,
         emit: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let expired = self.active.partition_point(|w| w.end < time);
@@ -196,6 +197,83 @@ impl Windows {
             self.resets.partition_point(|(t, _)| *t <= w.first_time)
         });
         self.resets.drain(..discard);
+        if operator == RollingOperator::Rate {
+            if self.active.is_empty() {
+                self.previous = None;
+            }
+            captures.resize(
+                self.active.len() as u64
+                    + self.resets.len() as u64
+                    + u64::from(self.previous.is_some()),
+            );
+        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accounting::EngineAccounting;
+
+    #[test]
+    fn a_gap_releases_all_rate_sample_credits_before_the_next_window() {
+        let account = EngineAccounting::default().query();
+        let mut windows = Windows::new(3000, &account);
+        let mut captures = OwnedSamples::new(&account, 0);
+        let mut work = WindowWork::default();
+        let control = Control::default();
+        let schedule = WindowSchedule {
+            step_ms: 1000,
+            width: 3000,
+            range_ns: 3_000_000_000,
+            max_windows: 3,
+        };
+        for (time, value) in [(1000, 10.), (2000, 0.), (3000, 1.)] {
+            windows
+                .receive(
+                    time,
+                    value,
+                    9000,
+                    schedule,
+                    RollingOperator::Rate,
+                    &control,
+                    &mut captures,
+                    &mut work,
+                )
+                .unwrap();
+        }
+        assert_eq!(work.max_resets, 1);
+        assert!(captures.units() > 0);
+        let mut rows = Vec::new();
+        windows
+            .finish_before(
+                9000,
+                schedule,
+                RollingOperator::Rate,
+                &control,
+                &mut captures,
+                &mut |t, _, n| {
+                    rows.push((t, n));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(rows, [(3000, 3), (4000, 2), (5000, 1)]);
+        assert_eq!(captures.units(), 0);
+        windows
+            .receive(
+                9000,
+                0.,
+                9000,
+                schedule,
+                RollingOperator::Rate,
+                &control,
+                &mut captures,
+                &mut work,
+            )
+            .unwrap();
+        assert!(windows.resets.is_empty());
+        assert_eq!(captures.units(), 2);
     }
 }

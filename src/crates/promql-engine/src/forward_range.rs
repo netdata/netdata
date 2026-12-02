@@ -736,9 +736,14 @@ impl SeriesState {
     ) -> Result<(), ExecutionError> {
         match self {
             Self::Selector(sel) => sel.flush(until, last, plan, control, account, captures, emit),
-            Self::Windows(windows) => {
-                windows.finish_before(until, plan.schedule(), plan.rolling(), control, emit)
-            }
+            Self::Windows(windows) => windows.finish_before(
+                until,
+                plan.schedule(),
+                plan.rolling(),
+                control,
+                captures,
+                emit,
+            ),
             Self::Instant {
                 windows,
                 tail,
