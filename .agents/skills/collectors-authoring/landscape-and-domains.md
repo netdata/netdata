@@ -128,8 +128,8 @@ historical diff proves today's kernel attachment path. The failure classes below
   deltas and the *consumer* accumulates them into monotonic totals
   (`apps_ebpf_accumulate_cachestat` / `apps_ebpf_accumulate_fd`). Getting this backwards silently
   rescales every existing chart. The shipped base cachestat probe sets `ct` when it creates a PID
-  entry. To recognize a repeated v6 cachestat row, compare both `ct` and the four cumulative
-  counters with the last consumed sample, including after a missing row.
+  entry. To recognize a repeated v6 cachestat row, compare `ct` and the cumulative counters at both
+  ends of the interval with the last consumed sample, including after a missing row.
 - **Retain the `enum ebpf_pids_index` slot.** It indexes the legacy ebpf.plugin SHM `threads` bitmask,
   so renumbering changes what every surviving module's bit means. Delete the struct field, keep the slot.
 - **Resolve attach targets in candidate order**, using `ebpf_kallsyms.go` (`selectKallsymsPrefix` for a

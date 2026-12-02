@@ -38,6 +38,7 @@ permissions:
 env:
   TEST_TARGETS: >-
     apps-stat-test
+    apps-cachestat-test
     apps-identity-test
     apps-cgroups-path-test
     apps-cgroups-enrichment-test
@@ -45,7 +46,6 @@ env:
     apps-lookup-netipc-lock-test
     apps-cgroups-lookup-client-abort-test
     apps-target-lifecycle-test
-    apps-cachestat-test
     cgroup-lookup-netipc-test
     cgroup-orchestrator-test
     cgroup-name-config-test

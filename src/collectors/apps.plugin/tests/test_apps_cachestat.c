@@ -84,10 +84,19 @@ int main(void)
     row.cachestat.hit = row.cachestat.miss = 0;
     collect(&row);
     CHECK(app.cachestat.hit == 45 && app.cachestat.miss == 9 && app.cachestat.dirty == 8);
+
+    // If the reader missed a counter wrap or reset, the same cumulative total
+    // can recur with a different previous sample and a real dirty-page delta.
+    row.cachestat.prev.mark_buffer_dirty = 3;
+    row.cachestat.dirty = 5;
+    collect(&row);
+    collect(&row);
+    CHECK(app.cachestat.dirty == 13);
+
     // A replacement map can reach the same counters under a different timestamp.
     row.cachestat.ct++;
     collect(&row);
     collect(&row);
-    CHECK(app.cachestat.hit == 45 && app.cachestat.miss == 9 && app.cachestat.dirty == 10);
+    CHECK(app.cachestat.hit == 45 && app.cachestat.miss == 9 && app.cachestat.dirty == 18);
     return 0;
 }

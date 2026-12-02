@@ -711,7 +711,7 @@ struct pid_stat {
     struct ebpf_pid_stat ebpf;
     // Last consumed cachestat row, retained when a PID or its module is missing.
     uint64_t ebpf_cachestat_ct;
-    struct ebpf_cachestat ebpf_cachestat_counters;
+    struct ebpf_cachestat ebpf_cachestat_current, ebpf_cachestat_prev;
     // last dcstat ct we consumed; gates per-PID delta accumulation
     uint64_t ebpf_dcstat_ct;
     // last fd ct we consumed; gates per-PID delta accumulation

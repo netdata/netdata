@@ -35,6 +35,25 @@ static inline int64_t apps_ebpf_diff_counters(uint64_t current, uint64_t previou
     return (int64_t)(current - previous);
 }
 
+static inline bool apps_ebpf_take_cachestat_sample(struct pid_stat *p)
+{
+    const struct ebpf_publish_cachestat *sample = &p->ebpf.cachestat;
+
+    // The shipped base probe sets ct only when it creates the map entry.
+    // Both ends of the interval identify its delta even if a counter wraps.
+    if (!sample->ct)
+        return false;
+    if (sample->ct == p->ebpf_cachestat_ct &&
+        memcmp(&sample->current, &p->ebpf_cachestat_current, sizeof(sample->current)) == 0 &&
+        memcmp(&sample->prev, &p->ebpf_cachestat_prev, sizeof(sample->prev)) == 0)
+        return false;
+
+    p->ebpf_cachestat_ct = sample->ct;
+    p->ebpf_cachestat_current = sample->current;
+    p->ebpf_cachestat_prev = sample->prev;
+    return true;
+}
+
 static inline void apps_ebpf_add_fd_totals(struct target *w, const struct ebpf_publish_fd_stat *fd)
 {
     if (!w)
@@ -74,15 +93,9 @@ void apps_ebpf_accumulate_cachestat(void)
         if (p->ebpf.cachestat.ct > w->cachestat.ct)
             w->cachestat.ct = p->ebpf.cachestat.ct;
 
-        // The shipped base probe sets ct only when it creates the map entry.
-        // Its cumulative counters distinguish new intervals with the same ct.
-        if (!p->ebpf.cachestat.ct ||
-            (p->ebpf.cachestat.ct == p->ebpf_cachestat_ct &&
-             memcmp(current, &p->ebpf_cachestat_counters, sizeof(*current)) == 0))
+        if (!apps_ebpf_take_cachestat_sample(p))
             continue;
 
-        p->ebpf_cachestat_ct = p->ebpf.cachestat.ct;
-        p->ebpf_cachestat_counters = *current;
         w->cachestat.dirty += p->ebpf.cachestat.dirty;
         w->cachestat.hit   += p->ebpf.cachestat.hit;
         w->cachestat.miss  += p->ebpf.cachestat.miss;
