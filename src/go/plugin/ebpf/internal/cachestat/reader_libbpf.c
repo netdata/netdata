@@ -17,6 +17,7 @@
 #include <bpf/libbpf.h>
 #include "cachestat.skel.h"
 
+#include "../percpu_array.h"
 #include "reader_libbpf.h"
 
 static const char kernel_btf_path[] = "/sys/kernel/btf/vmlinux";
@@ -48,8 +49,7 @@ struct nd_cachestat_pid_value {
 struct nd_cachestat_reader {
     struct cachestat_bpf *object;
     struct bpf_link *links[ND_CACHESTAT_COUNTERS];
-    uint64_t *cpu_values;
-    int cpu_count;
+    struct nd_percpu_u64_array global_scratch;
     struct nd_cachestat_pid_value *pid_cpu_values;
     struct nd_cachestat_pid_snapshot *pid_items;
 };
@@ -63,7 +63,7 @@ void nd_cachestat_close(struct nd_cachestat_reader *reader)
         bpf_link__destroy(reader->links[i]);
 
     cachestat_bpf__destroy(reader->object);
-    free(reader->cpu_values);
+    free(reader->global_scratch.cpu_values);
     free(reader->pid_cpu_values);
     free(reader->pid_items);
     free(reader);
@@ -128,10 +128,7 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
     failure->probe_index = -1;
     failure->operation = "validate cstat_global map";
     struct bpf_map *global = reader->object->maps.cstat_global;
-    if (bpf_map__type(global) != BPF_MAP_TYPE_PERCPU_ARRAY ||
-        bpf_map__key_size(global) != sizeof(uint32_t) ||
-        bpf_map__value_size(global) != sizeof(uint64_t) ||
-        bpf_map__max_entries(global) != ND_CACHESTAT_COUNTERS) {
+    if (!nd_percpu_u64_array_matches(global, ND_CACHESTAT_COUNTERS)) {
         status = -EINVAL;
         goto fail;
     }
@@ -164,23 +161,13 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
             goto fail;
     }
 
-    failure->operation = "determine the number of possible CPUs";
-    reader->cpu_count = libbpf_num_possible_cpus();
-    if (reader->cpu_count <= 0) {
-        status = reader->cpu_count ? reader->cpu_count : -EINVAL;
+    status = nd_percpu_u64_array_init(&reader->global_scratch, &failure->operation);
+    if (status)
         goto fail;
-    }
-
-    failure->operation = "allocate per-CPU map values";
-    reader->cpu_values = calloc(reader->cpu_count, sizeof(*reader->cpu_values));
-    if (!reader->cpu_values) {
-        status = -ENOMEM;
-        goto fail;
-    }
 
     if (collect_pids) {
         failure->operation = "allocate cstat_pid read buffers";
-        reader->pid_cpu_values = calloc(reader->cpu_count, sizeof(*reader->pid_cpu_values));
+        reader->pid_cpu_values = calloc(reader->global_scratch.cpu_count, sizeof(*reader->pid_cpu_values));
         reader->pid_items = calloc(bpf_map__max_entries(pid), sizeof(*reader->pid_items));
         if (!reader->pid_cpu_values || !reader->pid_items) {
             status = -ENOMEM;
@@ -228,18 +215,12 @@ fail:
 
 int nd_cachestat_read(struct nd_cachestat_reader *reader, struct nd_cachestat_snapshot *out, uint32_t *failed_key)
 {
-    struct nd_cachestat_snapshot snapshot = {0};
-    for (uint32_t key = 0; key < ND_CACHESTAT_COUNTERS; key++) {
-        int status = bpf_map__lookup_elem(reader->object->maps.cstat_global, &key, sizeof(key),
-                                         reader->cpu_values, reader->cpu_count * sizeof(*reader->cpu_values), 0);
-        if (status) {
-            *failed_key = key;
-            return status;
-        }
+    struct nd_cachestat_snapshot snapshot;
+    int status = nd_percpu_u64_array_read(&reader->global_scratch, reader->object->maps.cstat_global,
+                                        snapshot.counters, ND_CACHESTAT_COUNTERS, failed_key);
+    if (status)
+        return status;
 
-        for (int cpu = 0; cpu < reader->cpu_count; cpu++)
-            snapshot.counters[key] += reader->cpu_values[cpu];
-    }
     *out = snapshot;
     return 0;
 }
@@ -285,7 +266,7 @@ int nd_cachestat_read_pids(struct nd_cachestat_reader *reader, struct nd_cachest
 
     struct bpf_map *map = reader->object->maps.cstat_pid;
     const uint32_t max_entries = bpf_map__max_entries(map);
-    const size_t values_size = (size_t)reader->cpu_count * sizeof(*reader->pid_cpu_values);
+    const size_t values_size = (size_t)reader->global_scratch.cpu_count * sizeof(*reader->pid_cpu_values);
     uint32_t current, next;
     const uint32_t *cursor = NULL;
     size_t count = 0;
@@ -313,7 +294,7 @@ int nd_cachestat_read_pids(struct nd_cachestat_reader *reader, struct nd_cachest
         if (status)
             return status;
 
-        if (reduce_pid(current, reader->pid_cpu_values, reader->cpu_count, &reader->pid_items[count]))
+        if (reduce_pid(current, reader->pid_cpu_values, reader->global_scratch.cpu_count, &reader->pid_items[count]))
             count++;
     }
 

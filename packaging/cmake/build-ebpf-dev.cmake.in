@@ -1,12 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The Go build cache tracks package sources. These two native inputs are
-# external to the Go module, so include their contents in the cgo action key.
-file(SHA256 "@ebpf-co-re_SOURCE_DIR@/cachestat.skel.h" skeleton_hash)
-file(SHA256 "@EBPF_DEV_LIBBPF@" archive_hash)
+# cgo does not track headers or archives outside its package directory.
+foreach(input IN ITEMS
+        "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/percpu_array.h"
+        "@ebpf-co-re_SOURCE_DIR@/cachestat.skel.h"
+        "@ebpf-co-re_SOURCE_DIR@/dc_buffer.skel.h"
+        "@EBPF_DEV_LIBBPF@")
+    file(SHA256 "${input}" digest)
+    string(APPEND native_digests "${digest}")
+endforeach()
+string(SHA256 inputs_hash "${native_digests}")
 execute_process(
         COMMAND "@CMAKE_COMMAND@" -E env
                 "GOROOT=@GO_ROOT@" "CC=@CMAKE_C_COMPILER@" CGO_ENABLED=1
-                "CGO_CFLAGS=@EBPF_DEV_INCLUDE_FLAGS@ -DNETDATA_EBPF_INPUTS=h${skeleton_hash}${archive_hash}"
+                "CGO_CFLAGS=@EBPF_DEV_INCLUDE_FLAGS@ -DNETDATA_EBPF_INPUTS=h${inputs_hash}"
                 "CGO_LDFLAGS='@EBPF_DEV_LIBBPF@' @EBPF_DEV_ELF_FLAGS@ @EBPF_DEV_ZLIB_FLAGS@ @EBPF_DEV_RT_FLAGS@"
                 "@GO_EXECUTABLE@" build -buildvcs=false -tags netdata_ebpf_libbpf
                 -ldflags "@GO_LDFLAGS@" -o "@CMAKE_BINARY_DIR@/ebpf-dev.plugin" ./cmd/ebpfplugin

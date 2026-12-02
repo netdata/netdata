@@ -89,7 +89,12 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
         )
         with tempfile.TemporaryDirectory() as temp:
             src = Path(temp)
-            (src / 'src').symlink_to(ROOT / 'src', target_is_directory=True)
+            ebpf_dir = Path('src/go/plugin/ebpf')
+            common_header = ebpf_dir / 'internal/percpu_array.h'
+            (src / common_header).parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / common_header, src / common_header)
+            (src / ebpf_dir / 'config').symlink_to(ROOT / ebpf_dir / 'config', target_is_directory=True)
+            (src / 'src/go/cmd').symlink_to(ROOT / 'src/go/cmd', target_is_directory=True)
             (src / 'packaging').symlink_to(ROOT / 'packaging', target_is_directory=True)
             # Replace only the native inputs and the compiler. Exercise the real dev build command.
             go = src / 'go'
@@ -111,6 +116,7 @@ if(ENABLE_PLUGIN_EBPF_DEV)
     set(ebpf-co-re_SOURCE_DIR "${CMAKE_BINARY_DIR}/core")
     file(MAKE_DIRECTORY "${ebpf-co-re_SOURCE_DIR}")
     file(WRITE "${ebpf-co-re_SOURCE_DIR}/cachestat.skel.h" "test skeleton")
+    file(WRITE "${ebpf-co-re_SOURCE_DIR}/dc_buffer.skel.h" "test dcstat skeleton")
     file(WRITE "${CMAKE_BINARY_DIR}/libbpf.a" "test archive")
     add_custom_target(ebpf-co-re)
     add_custom_target(libbpf)
@@ -137,8 +143,13 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
 
                         first_flags = compile_dev()
                         self.assertEqual('-lrt' in first_flags.split(), '-DHAVE_LIBRT=ON' in options)
-                        (build / 'core/cachestat.skel.h').write_text('updated skeleton')
-                        self.assertNotEqual(first_flags, compile_dev())
+                        previous_flags = first_flags
+                        for native_input in (build / 'core/cachestat.skel.h', build / 'core/dc_buffer.skel.h',
+                                             build / 'libbpf.a', src / common_header):
+                            native_input.write_text(native_input.read_text() + '\n/* updated input */')
+                            flags = compile_dev()
+                            self.assertNotEqual(previous_flags, flags, native_input)
+                            previous_flags = flags
                     subprocess.run(['cmake', '--install', str(build), '--prefix', str(stage)],
                                    check=True, stdout=subprocess.DEVNULL)
                     binary = Path('usr/libexec/netdata/plugins.d/ebpf-dev.plugin')
