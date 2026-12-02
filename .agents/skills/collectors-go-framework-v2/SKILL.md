@@ -154,7 +154,8 @@ shape. Older V2 collectors can supply local patterns, but check for stale style 
   and chartengine forces them to `heatmap`. Bucket dimensions are named by the
   bare `le` upper-bound value and ordered numerically with `+Inf` last. Do NOT
   add collector-local cumulative-bucket workaround metrics or a bucket-mode
-  option for V2 charts.
+  option for V2 charts. A migration keeping V1 bound-named histogram dimensions follows
+  `src/go/plugin/go.d/docs/migrate-v1-to-v2.md#metrics-and-charts`.
 - Multipliers, divisors and hidden flags belong in the chart template, not ad hoc chart-emission code; the float
   flag is instrument metadata (`./chart-template.md#values`).
 - When instance identity omits labels—either because `instances.by_labels` does not select them or an
