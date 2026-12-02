@@ -507,6 +507,11 @@ func decoratePgColumns(cols []pgColumn) []pgColumn {
 
 // availableTopQueriesColumns returns the columns the source view can provide, with their view columns resolved.
 func availableTopQueriesColumns(src queryStatsSource, view map[string]bool) ([]pgColumn, error) {
+	if len(view) == 0 {
+		// information_schema lists only the columns the user holds a privilege on.
+		return nil, fmt.Errorf("the monitoring user cannot read %s: grant it SELECT on that view",
+			pgx.Identifier{src.schema, string(src.name)}.Sanitize())
+	}
 	if databaseKey(view) == "" || !view["userid"] {
 		return nil, fmt.Errorf("%s has no database and user columns", src.name)
 	}

@@ -238,11 +238,12 @@ func TestPgAllColumns_Derivation(t *testing.T) {
 
 func TestAvailableTopQueriesColumns(t *testing.T) {
 	tests := map[string]struct {
-		src     queryStatsSource
-		view    map[string]bool
-		want    map[string]string // column Name -> resolved view column ("" when derived)
-		absent  []string
-		wantErr bool
+		src       queryStatsSource
+		view      map[string]bool
+		want      map[string]string // column Name -> resolved view column ("" when derived)
+		absent    []string
+		wantErr   bool
+		wantInErr string
 	}{
 		"pg_stat_statements 1.7 (PostgreSQL 12)": {
 			src:  pgssSource,
@@ -284,6 +285,12 @@ func TestAvailableTopQueriesColumns(t *testing.T) {
 				"blkReadTime": "blk_read_time", "applicationName": "application_name", "bucketStartTime": "bucket_start_time",
 			},
 		},
+		"view not readable by the monitoring user": {
+			src:       pgssSource,
+			view:      map[string]bool{},
+			wantErr:   true,
+			wantInErr: `cannot read "extensions"."pg_stat_statements"`,
+		},
 		"view without identity columns": {
 			src:     pgssSource,
 			view:    viewColumns("queryid query calls total_exec_time"),
@@ -295,7 +302,8 @@ func TestAvailableTopQueriesColumns(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cols, err := availableTopQueriesColumns(tc.src, tc.view)
 			if tc.wantErr {
-				assert.Error(t, err)
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantInErr)
 				return
 			}
 			require.NoError(t, err)
@@ -592,7 +600,7 @@ func TestFuncTopQueries_DetectsAgain(t *testing.T) {
 				expectViewColumns(mock, pgssSource, nil)
 			},
 			second:      updated,
-			wantInFirst: "no database and user columns",
+			wantInFirst: "cannot read",
 		},
 	}
 
