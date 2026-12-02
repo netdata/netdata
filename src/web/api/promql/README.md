@@ -226,8 +226,8 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
   repeated encounters are counted and cache hits are not distinguished from physical I/O. `reconstructionPoints`
   reports additional counter reconstruction work. Overflow fields are numeric flags.
 - On range queries, `selection.forwardSelectors` counts direct selector sites using the forward float reader.
-  `foldUpdates` counts chronological updates to sums, averages and population variance or standard
-  deviation across open windows. Counts and presence use the number of present samples seen since
+  `foldUpdates` counts chronological updates to sums, averages, extrema, population variance and
+  standard deviation across open windows. Counts and presence use the number of present samples seen since
   each window opened. `maxOpenWindows` and
   `maxResetEvents` give the largest number held at once for one physical series. A plain lookup holds its
   most recent sample. The two window counters for that case are zero.
@@ -236,7 +236,7 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
   Gorilla page. `counterPrefixPoints` counts internal prefix folds needed to reconstruct a native
   counter on a seek. These can overlap. `pinnedReplayPoints` counts positions revisited through a
   retained cache interval. Direct selectors, `rate`, `avg_over_time`, `sum_over_time`,
-  `count_over_time`, `present_over_time`, `stdvar_over_time` and `stddev_over_time` perform zero
+  `count_over_time`, `present_over_time`, `stdvar_over_time`, `stddev_over_time`, `min_over_time` and `max_over_time` perform zero
   pinned replay on the forward path.
 - `selection` counts native provider traversal for this request. Each entry into a context, instance or metric
   increments its visited count. `contextsAdmitted` counts contexts that pass the native prefilter.

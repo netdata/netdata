@@ -141,8 +141,11 @@ fn collect(operator: Operator, samples: &[(i64, f64)]) -> (Vec<(i64, f64, u64)>,
             .unwrap();
     }
     state
-        .finish(plan, 10, &control, &account, &mut emit)
+        .finish_before(11, plan, 10, &control, &account, &mut captured, &mut emit)
         .unwrap();
+    if matches!(operator, Operator::Extremum(_)) {
+        assert_eq!(captured.units(), 0);
+    }
     state.report_reads(&account);
     (
         rows,
@@ -221,5 +224,70 @@ fn forward_population_variance_keeps_small_spreads_and_propagates_nonfinite_inpu
         );
         assert_eq!(rows[0].1.to_bits(), first.to_bits());
         assert!(rows[1..].iter().all(|r| r.1.is_nan()));
+    }
+}
+
+#[test]
+fn forward_extrema_ignore_stale_markers_and_compare_signed_values_in_stream_order() {
+    let first_nan = f64::from_bits(0xfff8_0000_0000_00a1);
+    let second_nan = f64::from_bits(0x7ff8_0000_0000_00b2);
+    let stale = f64::from_bits(crate::value::STALE_NAN_BITS);
+    let samples = [
+        (0, first_nan),
+        (1, second_nan),
+        (2, stale),
+        (3, -7.0),
+        (4, 2.0),
+        (5, stale),
+        (6, f64::INFINITY),
+        (7, f64::NEG_INFINITY),
+    ];
+    for (kind, expected) in [
+        (FoldKind::Min, [second_nan, -7.0, 2.0, f64::NEG_INFINITY]),
+        (
+            FoldKind::Max,
+            [second_nan, 2.0, f64::INFINITY, f64::INFINITY],
+        ),
+    ] {
+        let (rows, work, read) = collect(Operator::Extremum(kind), &samples);
+        assert_eq!(read, 6);
+        assert_eq!(work.folds, 8);
+        assert_eq!(
+            rows.iter().map(|r| (r.0, r.2)).collect::<Vec<_>>(),
+            [(2, 2), (4, 2), (6, 2), (8, 2)]
+        );
+        assert_eq!(
+            rows.iter().map(|r| r.1.to_bits()).collect::<Vec<_>>(),
+            expected.map(f64::to_bits)
+        );
+    }
+}
+
+#[test]
+fn forward_extrema_keep_the_first_zero_sign_in_each_window() {
+    for first in [-0.0_f64, 0.0] {
+        let other = -first;
+        let samples = [
+            (0, first),
+            (1, other),
+            (2, first),
+            (3, other),
+            (4, first),
+            (10, other),
+        ];
+        for kind in [FoldKind::Min, FoldKind::Max] {
+            let (rows, _, _) = collect(Operator::Extremum(kind), &samples);
+            assert_eq!(
+                rows.iter()
+                    .map(|r| (r.0, r.1.to_bits()))
+                    .collect::<Vec<_>>(),
+                [
+                    (2, first.to_bits()),
+                    (4, first.to_bits()),
+                    (6, first.to_bits()),
+                    (10, other.to_bits())
+                ]
+            );
+        }
     }
 }

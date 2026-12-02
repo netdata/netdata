@@ -84,6 +84,16 @@ impl FoldKind {
     fn extrema(self) -> bool {
         matches!(self, Self::Min | Self::Max | Self::TsMin | Self::TsMax)
     }
+    pub(crate) fn replaces_extremum(self, current: f64, next: f64) -> bool {
+        current.is_nan()
+            || match self {
+                Self::Min => next < current,
+                Self::Max => next > current,
+                Self::TsMin => next <= current,
+                Self::TsMax => next >= current,
+                _ => unreachable!("extrema comparison"),
+            }
+    }
     fn previous(self) -> bool {
         matches!(self, Self::Changes | Self::Resets)
     }
@@ -474,16 +484,9 @@ impl FoldStep {
                 numerical.add(value);
             }
             if kind.extrema() {
-                let replace = self.float.is_none_or(|(old, _)| {
-                    old.is_nan()
-                        || match kind {
-                            Min => value < old,
-                            Max => value > old,
-                            TsMin => value <= old,
-                            TsMax => value >= old,
-                            _ => unreachable!(),
-                        }
-                });
+                let replace = self
+                    .float
+                    .is_none_or(|(old, _)| kind.replaces_extremum(old, value));
                 if replace {
                     self.float = Some((value, sample.time_ms));
                     if self.extrema_samples.is_none() {

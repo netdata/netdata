@@ -40,6 +40,14 @@
     "proves": "instant and range requests with an explicit tier count only that tier’s stored records and return no series before its first record, even when finer data exists"
   },
   {
+    "name": "PromQL/min",
+    "proves": "min_over_time returns the smallest present generated value in each window and omits empty windows"
+  },
+  {
+    "name": "PromQL/max",
+    "proves": "max_over_time returns the largest present generated value in each window and omits empty windows"
+  },
+  {
     "name": "PromQL/rate",
     "proves": "rate on the dense generated counters returns the mean of the intervening increments across slope changes and a reset"
   },

@@ -135,6 +135,15 @@ func promExpectedValue(op string, dim fixture.Dimension, i, window int) (float64
 		}
 		factor := (float64(window) / float64(window-1)) / float64(window)
 		return delta * factor, true
+	case "min", "max":
+		var best float64
+		found := false
+		for j := i - window + 1; j <= i; j++ {
+			if x, present := read(j); present && (!found || (op == "min" && x < best) || (op == "max" && x > best)) {
+				best, found = x, true
+			}
+		}
+		return best, found
 	case "average", "count", "sum", "present", "stdvar", "stddev":
 		sum, count, sumSquares := 0.0, 0.0, 0.0
 		for j := i - window + 1; j <= i; j++ {
@@ -308,6 +317,8 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 		{"present", "present_over_time(" + gauge + "[%ds])", 4},
 		{"stdvar", "stdvar_over_time(" + gauge + "[%ds])", 4},
 		{"stddev", "stddev_over_time(" + gauge + "[%ds])", 4},
+		{"min", "min_over_time(" + gauge + "[%ds])", 4},
+		{"max", "max_over_time(" + gauge + "[%ds])", 4},
 		{"rate", "rate(" + counter + "[%ds])", 5}, {"counter-level", counter, 0},
 		{"host-scope", gauge, 0},
 		{"identity", gauge, 0},
@@ -371,6 +382,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 			if tc.op == "count" {
 				grids = append(grids, grid{1200, 1800, 300, 300})
 			}
+			var firstGridPages float64
 			for _, g := range grids {
 				start, end, step := g.first, g.last, g.step
 				expr := tc.expression
@@ -433,6 +445,14 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 						stats := doc["data"].(map[string]any)["stats"].(map[string]any)["netdata"].(map[string]any)
 						if stats["samplesFetched"] != float64(wantPositions) {
 							t.Fatalf("%s with step %d fetched %v positions in the same input interval, want %d", tc.op, step, stats["samplesFetched"], wantPositions)
+						}
+						if tc.op == "min" || tc.op == "max" {
+							selection := stats["selection"].(map[string]any)
+							pages := selection["acquiredPages"].(float64)
+							if pages == 0 || (firstGridPages != 0 && pages != firstGridPages) || selection["pinnedReplayPoints"] != float64(0) {
+								t.Fatalf("%s with step %d acquired %v pages (previous %v), replayed %v positions", tc.op, step, pages, firstGridPages, selection["pinnedReplayPoints"])
+							}
+							firstGridPages = pages
 						}
 					}
 				}

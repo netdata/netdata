@@ -19,6 +19,7 @@ enum Operator {
     Selector,
     Rate,
     Numeric(FoldKind),
+    Extremum(FoldKind),
     Count,
     Present,
     #[cfg(feature = "qualification")]
@@ -90,6 +91,8 @@ impl CompiledQuery {
                     "sum_over_time" => Operator::Numeric(FoldKind::Sum),
                     "stdvar_over_time" => Operator::Numeric(FoldKind::Stdvar),
                     "stddev_over_time" => Operator::Numeric(FoldKind::Stddev),
+                    "min_over_time" => Operator::Extremum(FoldKind::Min),
+                    "max_over_time" => Operator::Extremum(FoldKind::Max),
                     "count_over_time" => Operator::Count,
                     "present_over_time" => Operator::Present,
                     #[cfg(feature = "qualification")]
@@ -538,31 +541,48 @@ impl Windows {
     }
 }
 
-// A count needs only the stream position before each occupied window.
-struct Counts {
-    active: AccountedVec<(i64, u64)>,
+// A count needs only its end and initial stream position. An extremum also keeps one float.
+struct OccupiedWindows<T> {
+    active: AccountedVec<(i64, u64, T)>,
     seen: u64,
     next: i64,
 }
 
-impl Counts {
+impl<T: Copy> OccupiedWindows<T> {
+    fn new(first: i64, account: &QueryAccounting) -> Self {
+        Self {
+            active: AccountedVec::new(account, MemoryKind::Workspace),
+            seen: 0,
+            next: first,
+        }
+    }
+    fn open_for_sample(
+        &mut self,
+        time: i64,
+        last: i64,
+        plan: Plan,
+        initial: T,
+        control: &Control,
+        work: &mut WindowWork,
+    ) -> Result<(), Interrupted> {
+        plan.open_for_sample(time, &mut self.next, last, control, |end| {
+            self.active
+                .push_with_capacity_hint((end, self.seen, initial), plan.max_windows);
+        })?;
+        work.max_windows = work.max_windows.max(self.active.len() as u64);
+        self.seen += u64::from(!self.active.is_empty());
+        Ok(())
+    }
     fn finish_before(
         &mut self,
         time: i64,
-        operator: Operator,
         control: &Control,
-        emit: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
+        mut emit: impl FnMut(i64, T, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        let expired = self.active.partition_point(|(end, _)| *end < time);
-        for (end, before) in self.active.drain(..expired) {
+        let expired = self.active.partition_point(|(end, _, _)| *end < time);
+        for (end, before, value) in self.active.drain(..expired) {
             control.check()?;
-            let count = self.seen - before;
-            let value = if operator == Operator::Present {
-                1.0
-            } else {
-                count as f64
-            };
-            emit(end, Some(value), count)?;
+            emit(end, value, self.seen - before)?;
         }
         Ok(())
     }
@@ -604,7 +624,8 @@ impl SelectorState {
 enum SeriesState {
     Selector(SelectorState),
     Windows(Windows),
-    Counts(Counts),
+    Counts(OccupiedWindows<()>),
+    Extrema(OccupiedWindows<f64>),
 }
 impl SeriesState {
     fn new(plan: Plan, account: &QueryAccounting) -> Self {
@@ -615,11 +636,9 @@ impl SeriesState {
                 used: false,
             })
         } else if matches!(plan.operator, Operator::Count | Operator::Present) {
-            Self::Counts(Counts {
-                active: AccountedVec::new(account, MemoryKind::Workspace),
-                seen: 0,
-                next: plan.grid.start_ms,
-            })
+            Self::Counts(OccupiedWindows::new(plan.grid.start_ms, account))
+        } else if matches!(plan.operator, Operator::Extremum(_)) {
+            Self::Extrema(OccupiedWindows::new(plan.grid.start_ms, account))
         } else {
             Self::Windows(Windows {
                 active: AccountedVec::new(account, MemoryKind::Workspace),
@@ -643,12 +662,15 @@ impl SeriesState {
         work: &mut WindowWork,
         emit: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
+        self.finish_before(s.time_ms, plan, last, control, account, captures, emit)?;
+        if s.value.is_stale() && !matches!(self, Self::Selector(_)) {
+            return Ok(());
+        }
+        let SampleValueRef::Float(value) = s.value else {
+            return Err(StorageError::Invalid("non-float native series").into());
+        };
         let windows = match self {
             Self::Selector(sel) => {
-                sel.flush(s.time_ms, last, plan, control, account, emit)?;
-                let SampleValueRef::Float(value) = s.value else {
-                    return Err(StorageError::Invalid("non-float native series").into());
-                };
                 sel.latest = (!s.value.is_stale()).then_some((
                     s.time_ms,
                     plan.width.max(interval_ms),
@@ -659,30 +681,27 @@ impl SeriesState {
                 return Ok(());
             }
             Self::Counts(counts) => {
-                counts.finish_before(s.time_ms, plan.operator, control, emit)?;
-                if s.value.is_stale() {
-                    return Ok(());
+                counts.open_for_sample(s.time_ms, last, plan, (), control, work)?;
+                return Ok(());
+            }
+            Self::Extrema(windows) => {
+                let Operator::Extremum(kind) = plan.operator else {
+                    unreachable!("extremum window")
+                };
+                let mut stride = crate::storage::ControlStride::new(control);
+                for (_, _, current) in windows.active.iter_mut() {
+                    stride.tick()?;
+                    if kind.replaces_extremum(*current, value) {
+                        *current = value;
+                    }
                 }
-                if !matches!(s.value, SampleValueRef::Float(_)) {
-                    return Err(StorageError::Invalid("non-float native series").into());
-                }
-                plan.open_for_sample(s.time_ms, &mut counts.next, last, control, |end| {
-                    counts
-                        .active
-                        .push_with_capacity_hint((end, counts.seen), plan.max_windows);
-                })?;
-                work.max_windows = work.max_windows.max(counts.active.len() as u64);
-                counts.seen += u64::from(!counts.active.is_empty());
+                let opened = windows.open_for_sample(s.time_ms, last, plan, value, control, work);
+                captures.resize(windows.active.len() as u64);
+                opened?;
+                work.folds = work.folds.saturating_add(windows.active.len() as u64);
                 return Ok(());
             }
             Self::Windows(windows) => windows,
-        };
-        windows.finish_before(s.time_ms, plan, control, emit)?;
-        if s.value.is_stale() {
-            return Ok(());
-        }
-        let SampleValueRef::Float(value) = s.value else {
-            return Err(StorageError::Invalid("non-float native series").into());
         };
         plan.open_for_sample(s.time_ms, &mut windows.next, last, control, |end| {
             windows.active.push_with_capacity_hint(
@@ -728,24 +747,40 @@ impl SeriesState {
         }
         Ok(())
     }
-    fn finish(
+    #[allow(clippy::too_many_arguments)]
+    fn finish_before(
         &mut self,
+        until: i64,
         plan: Plan,
         last: i64,
         control: &Control,
         account: &QueryAccounting,
+        captures: &mut crate::statistics::OwnedSamples,
         emit: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         match self {
-            Self::Selector(sel) => sel.flush(last + 1, last, plan, control, account, emit),
-            Self::Windows(windows) => windows.finish_before(last + 1, plan, control, emit),
-            Self::Counts(counts) => counts.finish_before(last + 1, plan.operator, control, emit),
+            Self::Selector(sel) => sel.flush(until, last, plan, control, account, emit),
+            Self::Windows(windows) => windows.finish_before(until, plan, control, emit),
+            Self::Counts(counts) => counts.finish_before(until, control, |end, (), count| {
+                let value = if plan.operator == Operator::Present {
+                    1.0
+                } else {
+                    count as f64
+                };
+                emit(end, Some(value), count)
+            }),
+            Self::Extrema(windows) => windows.finish_before(until, control, |end, value, count| {
+                emit(end, Some(value), count)?;
+                captures.resize(captures.units() - 1);
+                Ok(())
+            }),
         }
     }
     fn report_reads(&self, account: &QueryAccounting) {
         match self {
             Self::Windows(windows) => account.samples_read(windows.seen),
             Self::Counts(counts) => account.samples_read(counts.seen),
+            Self::Extrema(windows) => account.samples_read(windows.seen),
             Self::Selector(_) => {}
         }
     }
@@ -788,7 +823,7 @@ fn scan_series<S: Series>(
     );
     state.report_reads(account);
     let _ = walked?;
-    state.finish(plan, last, control, account, emit)
+    state.finish_before(last + 1, plan, last, control, account, &mut captures, emit)
 }
 
 #[cfg(feature = "qualification")]
@@ -894,13 +929,19 @@ fn scan_group<Q: QueryProvider>(
     if !walked? {
         return Ok(false);
     }
-    for (index, (state, _, _, _)) in states.iter_mut().enumerate() {
+    for (index, (state, captures, _, _)) in states.iter_mut().enumerate() {
         catalog
             .with_series(plan.selector, index, |series| {
                 let (name, labels) = output_labels(series, plan.operator, control, account)?;
-                state.finish(plan, last, control, account, &mut |t, v, n| {
-                    emit(index, name, &labels, t, v, n)
-                })
+                state.finish_before(
+                    last + 1,
+                    plan,
+                    last,
+                    control,
+                    account,
+                    captures,
+                    &mut |t, v, n| emit(index, name, &labels, t, v, n),
+                )
             })
             .expect("expanded native series")?;
     }

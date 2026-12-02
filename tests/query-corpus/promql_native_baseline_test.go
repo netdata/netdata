@@ -23,9 +23,13 @@ const (
 func nativeBaselineQuery(engine, shape string, hosts, ids []string, points int) (string, url.Values) {
 	after := nativeEnd - nativeBucket*points + 1
 	if engine == "native" {
+		method := shape
+		if shape == "last" {
+			method = "latest"
+		}
 		return "/api/v2/data", url.Values{
 			"scope_nodes": {strings.Join(ids, "|")}, "scope_contexts": {promGauge}, "dimensions": {"load"},
-			"group_by": {"node,dimension"}, "aggregation": {"avg"}, "time_group": {shape},
+			"group_by": {"node,dimension"}, "aggregation": {"avg"}, "time_group": {method},
 			"after": {strconv.Itoa(after)}, "before": {strconv.Itoa(nativeEnd)}, "points": {strconv.Itoa(points)},
 			"tier": {"0"}, "options": {"unaligned,virtual-points,flip,jsonwrap,minify"}, "format": {"json"}, "timeout": {"25000"},
 		}
@@ -36,7 +40,7 @@ func nativeBaselineQuery(engine, shape string, hosts, ids []string, points int) 
 	}
 	window := fmt.Sprintf(`{__name__=%q,netdata_host_name%s%q,netdata_dimension_id="load"}[%ds]`,
 		promGauge, match, strings.Join(hosts, "|"), nativeBucket)
-	expr := "sum_over_time(" + window + ")"
+	expr := shape + "_over_time(" + window + ")"
 	switch shape {
 	case "average":
 		expr = "avg_over_time(" + window + ")"
@@ -53,6 +57,9 @@ func nativeBaselineRows(hosts []string, shape string, points int) map[string]pro
 	want := make(map[string]promExpected, len(hosts))
 	for child, host := range hosts {
 		var row promExpected
+		if shape == "last" {
+			row.labels = map[string]any{"__name__": promGauge}
+		}
 		for end := nativeEnd - (points-1)*nativeBucket; end <= nativeEnd; end += nativeBucket {
 			var total int64
 			var values [nativeBucket]int
@@ -67,6 +74,12 @@ func nativeBaselineRows(hosts []string, shape string, points int) map[string]pro
 			case "median":
 				slices.Sort(values[:])
 				value = float64(values[nativeBucket/2-1]+values[nativeBucket/2]) / 2
+			case "min":
+				value = float64(slices.Min(values[:]))
+			case "max":
+				value = float64(slices.Max(values[:]))
+			case "last":
+				value = float64(values[nativeBucket-1])
 			}
 			row.samples = append(row.samples, promSample{time: int64(end), value: value})
 		}
@@ -116,7 +129,7 @@ func BenchmarkPromQLNativeBaseline(b *testing.B) {
 	for _, workload := range []struct {
 		shape  string
 		points int
-	}{{"average", 360}, {"sum", 360}, {"median", 60}} {
+	}{{"average", 360}, {"sum", 360}, {"min", 360}, {"max", 360}, {"last", 360}, {"median", 60}} {
 		shape, points := workload.shape, workload.points
 		for _, n := range []int{1, len(hosts)} {
 			want := nativeBaselineRows(hosts[:n], shape, points)
