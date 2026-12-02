@@ -4,10 +4,15 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 	"github.com/stretchr/testify/assert"
@@ -86,6 +91,44 @@ func TestCollector_CleanupClosesBothPools(t *testing.T) {
 	require.NoError(t, metricsMock.ExpectationsWereMet())
 	require.NoError(t, functionsMock.ExpectationsWereMet())
 }
+
+func TestPostgresFunctions_ShareMetricsConnectionWhenRefused(t *testing.T) {
+	ctx := context.Background()
+	c := New()
+	c.DSN = "postgres://netdata@127.0.0.1:0/postgres"
+	require.NoError(t, c.Init(ctx))
+	defer c.Cleanup(ctx)
+
+	// The server refuses the Function pool a connection, as for a role created with CONNECTION LIMIT 1.
+	var attempts atomic.Int32
+	require.NoError(t, c.functionDB.Close())
+	c.functionDB = sql.OpenDB(refusedConnector{attempts: &attempts})
+	metrics, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	c.db = metrics
+	c.metricsDB.Store(metrics) // as collect does when it connects
+
+	mock.ExpectQuery(`SHOW server_version_num`).WillReturnRows(sqlmock.NewRows([]string{"server_version_num"}).AddRow("170002"))
+	for range 2 {
+		mock.ExpectQuery(`pg_stat_activity`).WillReturnRows(sqlmock.NewRows([]string{"pid"}))
+	}
+	for range 2 {
+		resp := c.funcRouter.Handle(ctx, "running-queries", funcapi.ResolvedParams{})
+		assert.Equal(t, 200, resp.Status, resp.Message)
+	}
+	assert.EqualValues(t, 1, attempts.Load(), "a refused Function connection is not attempted again")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// refusedConnector is a server that refuses every connection because the role reached its connection limit.
+type refusedConnector struct{ attempts *atomic.Int32 }
+
+func (c refusedConnector) Connect(context.Context) (driver.Conn, error) {
+	c.attempts.Add(1)
+	return nil, &pgconn.PgError{Severity: "FATAL", Code: "53300", Message: `too many connections for role "netdata"`}
+}
+
+func (refusedConnector) Driver() driver.Driver { return stdlib.GetDefaultDriver() }
 
 func TestPostgresFunctions_BeforeInit(t *testing.T) {
 	c := New()

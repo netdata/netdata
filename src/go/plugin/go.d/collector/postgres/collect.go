@@ -30,6 +30,7 @@ func (c *Collector) collect() (map[string]int64, error) {
 			return nil, err
 		}
 		c.db = db
+		c.metricsDB.Store(db)
 	}
 
 	if c.pgVersion == 0 {

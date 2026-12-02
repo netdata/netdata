@@ -35,7 +35,7 @@ modules:
         method_description: |
           It establishes a connection to the Postgres instance via a TCP or UNIX socket.
           To collect metrics for database tables and indexes, it establishes an additional connection for each discovered database.
-          The Top Queries and Running Queries Functions use one more connection to the DSN database, opened on first use, so they do not wait for metric collection and metric collection does not wait for them.
+          The Top Queries and Running Queries Functions use one more connection to the DSN database, opened on first use, so they do not wait for metric collection and metric collection does not wait for them. If the server refuses that connection because of a connection limit (for example, a monitoring role created with `CONNECTION LIMIT 1`), the Functions share the metrics connection until the job restarts, and the two wait for each other.
       default_behavior:
         auto_detection:
           description: |
@@ -549,7 +549,7 @@ modules:
                 visibility: hidden
                 description: "Start time of the oldest retained bucket included in the row's totals. Available with pg_stat_monitor only."
           performance: |
-            Queries `pg_stat_statements` or `pg_stat_monitor` which maintain statistics in shared memory:<br/>• On busy servers with many unique queries, the extension may consume significant memory<br/>• The server groups the view's rows per statement before the default limit of 500 rows applies<br/>• pg_stat_monitor uses time-based buckets which may have different memory characteristics<br/>• Runs on the Functions' own connection, bounded by `functions.top_queries.timeout` (the collector `timeout` when not set)
+            Queries `pg_stat_statements` or `pg_stat_monitor` which maintain statistics in shared memory:<br/>• On busy servers with many unique queries, the extension may consume significant memory<br/>• The server groups the view's rows per statement before the default limit of 500 rows applies<br/>• pg_stat_monitor uses time-based buckets which may have different memory characteristics<br/>• Runs on the Functions' own connection (the metrics connection when the server refuses a second one), bounded by `functions.top_queries.timeout` (the collector `timeout` when not set)
           security: |
             Query text may contain unmasked literal values including potentially sensitive data:<br/>• Personal information in WHERE clauses or INSERT values<br/>• Business data and internal identifiers<br/>• Access should be restricted to authorized personnel only
           prerequisites:
@@ -735,7 +735,7 @@ modules:
                 visibility: hidden
                 description: "Backend's xmin horizon."
           performance: |
-            Queries `pg_stat_activity` which is a live system view:<br/>• Very lightweight query, no impact on database performance<br/>• Returns only active queries by default (state = 'active')<br/>• Limited to 500 rows<br/>• Runs on the Functions' own connection, bounded by the collector `timeout`
+            Queries `pg_stat_activity` which is a live system view:<br/>• Very lightweight query, no impact on database performance<br/>• Returns only active queries by default (state = 'active')<br/>• Limited to 500 rows<br/>• Runs on the Functions' own connection (the metrics connection when the server refuses a second one), bounded by the collector `timeout`
           security: |
             Query text contains actual SQL being executed, which may include:<br/>• Personal information in WHERE clauses or INSERT values<br/>• Business data and internal identifiers<br/>• Access should be restricted to authorized personnel only
           prerequisites:

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
@@ -93,11 +94,14 @@ type (
 
 		// db serves metrics and is reopened by collect after a failure. functionDB serves Functions: it is
 		// created in Init, never replaced by a request, and closed (handle kept) in Cleanup, so one side
-		// holding its single connection cannot stall the other.
-		db         *sql.DB
-		functionDB *sql.DB
-		dbConns    map[string]*dbConn
-		relations  map[*sql.DB]*databaseRelations
+		// holding its single connection cannot stall the other. metricsDB publishes db to Function requests,
+		// which share it once the server refuses functionDB a connection (functionDeps.Conn).
+		db                      *sql.DB
+		functionDB              *sql.DB
+		metricsDB               atomic.Pointer[sql.DB]
+		functionsShareMetricsDB atomic.Bool
+		dbConns                 map[string]*dbConn
+		relations               map[*sql.DB]*databaseRelations
 
 		superUser            *bool
 		canExecutePgLsDir    *bool

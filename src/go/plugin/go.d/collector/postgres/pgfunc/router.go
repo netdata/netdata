@@ -4,6 +4,7 @@ package pgfunc
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strconv"
@@ -71,6 +72,19 @@ func Methods() []funcapi.FunctionConfig {
 	return []funcapi.FunctionConfig{
 		topQueriesFunctionConfig(),
 		runningQueriesFunctionConfig(),
+	}
+}
+
+// conn returns a connection for one request, or the response that reports why there is none.
+func (r *router) conn(ctx context.Context, timeout functionTimeout) (*sql.Conn, *funcapi.FunctionResponse) {
+	conn, err := r.deps.Conn(ctx)
+	switch {
+	case err == nil:
+		return conn, nil
+	case errors.Is(err, ErrNotReady):
+		return nil, funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
+	default:
+		return nil, timeout.queryError(ctx, err, "connecting to PostgreSQL")
 	}
 }
 

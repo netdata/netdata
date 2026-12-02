@@ -122,16 +122,16 @@ func (f *funcRunningQueries) MethodParams(context.Context, string) ([]funcapi.Pa
 func (f *funcRunningQueries) Cleanup(context.Context) {}
 
 func (f *funcRunningQueries) Handle(ctx context.Context, _ string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	db := f.router.deps.DB()
-	if db == nil {
-		return funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
-	}
-
 	timeout := f.router.cfg.runningQueriesTimeout()
 	ctx, cancel := context.WithTimeout(ctx, timeout.value)
 	defer cancel()
+	conn, resp := f.router.conn(ctx, timeout)
+	if resp != nil {
+		return resp
+	}
+	defer func() { _ = conn.Close() }()
 
-	version, err := f.router.version(ctx, db)
+	version, err := f.router.version(ctx, conn)
 	if err != nil {
 		return timeout.queryError(ctx, err, "running queries query failed")
 	}
@@ -145,7 +145,7 @@ func (f *funcRunningQueries) Handle(ctx context.Context, _ string, params funcap
 	// Build the query
 	query := f.buildQuery(cols, sortColumn)
 
-	rows, err := db.QueryContext(ctx, query)
+	rows, err := conn.QueryContext(ctx, query)
 	if err != nil {
 		return timeout.queryError(ctx, err, "running queries query failed")
 	}

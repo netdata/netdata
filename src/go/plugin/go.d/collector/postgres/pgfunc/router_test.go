@@ -59,10 +59,8 @@ func TestFunctions_QueryErrors(t *testing.T) {
 				defer func() { _ = db.Close() }()
 				db.SetMaxOpenConns(1)
 				if tc.queryErr != nil {
-					// A failed top-queries detection in MethodParams runs again in Handle.
-					for range map[string]int{topQueriesMethodID: 2, runningQueriesMethodID: 1}[method] {
-						mock.ExpectQuery(".").WillReturnError(tc.queryErr)
-					}
+					// Only Handle queries the server: MethodParams answers from the detection cache.
+					mock.ExpectQuery(".").WillReturnError(tc.queryErr)
 				}
 				if tc.holdConn {
 					conn, err := db.Conn(context.Background())
@@ -94,19 +92,21 @@ func TestFunctions_TopQueriesTimeoutOption(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 
+	const timeout = 100 * time.Millisecond
 	cfg := Config{Timeout: time.Minute}
-	cfg.Functions.TopQueries.Timeout = confopt.Duration(50 * time.Millisecond)
+	cfg.Functions.TopQueries.Timeout = confopt.Duration(timeout)
 	r := newRouter(testDeps{db: db}, cfg)
 
+	start := time.Now()
 	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
 	assert.Equal(t, 504, resp.Status, resp.Message)
 	assert.Contains(t, resp.Message, "(functions.top_queries.timeout)")
+	assert.Less(t, time.Since(start), 2*timeout, "one request waits for the connection within one timeout")
 }
 
 func TestFunctions_TopQueriesNoExtension(t *testing.T) {
 	r, mock := newMockRouter(t)
-	expectStatsSource(mock) // MethodParams
-	expectStatsSource(mock) // Handle: a negative result is not cached
+	expectStatsSource(mock)
 
 	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
 
@@ -116,20 +116,41 @@ func TestFunctions_TopQueriesNoExtension(t *testing.T) {
 }
 
 func TestFunctions_TopQueriesParamsAfterDetection(t *testing.T) {
-	r, mock := newMockRouter(t)
-	expectStatsSource(mock, pgssSource)
-	expectViewColumns(mock, pgssSource, pgssColumns111)
+	sortOptions := func(params []funcapi.ParamConfig) []string {
+		var options []string
+		for _, param := range params {
+			if param.ID == paramSort {
+				for _, opt := range param.Options {
+					options = append(options, opt.ID)
+				}
+			}
+		}
+		return options
+	}
+	cols, err := availableTopQueriesColumns(pgssSource, pgssColumns111)
+	require.NoError(t, err)
+	names := make([]string, len(cols))
+	for i, col := range cols {
+		names[i] = col.Name
+	}
 
+	r, mock := newMockRouter(t)
 	params, err := r.MethodParams(context.Background(), topQueriesMethodID)
 	require.NoError(t, err)
-	require.Len(t, params, 1)
-	assert.Equal(t, paramSort, params[0].ID)
-	var options []string
-	for _, opt := range params[0].Options {
-		options = append(options, opt.ID)
+	assert.Nil(t, params, "before detection the declared sort options apply")
+
+	expectStatsSource(mock, pgssSource)
+	expectViewColumns(mock, pgssSource, pgssColumns111)
+	mock.ExpectQuery(`GROUP BY`).WillReturnRows(sqlmock.NewRows(names))
+	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
+	require.Equal(t, 200, resp.Status, resp.Message)
+
+	params, err = r.MethodParams(context.Background(), topQueriesMethodID)
+	require.NoError(t, err)
+	for name, options := range map[string][]string{"data response": sortOptions(resp.RequiredParams), "MethodParams": sortOptions(params)} {
+		assert.Contains(t, options, "totalTime", name)
+		assert.NotContains(t, options, "cpuUserTime", "%s: pg_stat_monitor-only sort options are not offered", name)
 	}
-	assert.Contains(t, options, "totalTime")
-	assert.NotContains(t, options, "cpuUserTime", "pg_stat_monitor-only sort options are not offered")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

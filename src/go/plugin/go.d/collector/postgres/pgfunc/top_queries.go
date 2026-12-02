@@ -93,6 +93,13 @@ func detectionOutdated(err error) bool {
 	return errors.As(err, &pgErr) && (pgErr.Code == sqlStateUndefinedTable || pgErr.Code == sqlStateUndefinedColumn)
 }
 
+// detectedQueryStats returns the source and the view columns that an earlier request detected, without querying.
+func (r *router) detectedQueryStats() (queryStatsSource, map[string]bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.statsSource, r.statsColumns[r.statsSource.name]
+}
+
 // queryStatsColumns returns the column names of the source view, querying them on first use. An empty list (the
 // view is not visible to the monitoring user) is not cached.
 func (r *router) queryStatsColumns(ctx context.Context, db Queryer, src queryStatsSource) (map[string]bool, error) {
@@ -356,18 +363,18 @@ func newFuncTopQueries(r *router) *funcTopQueries {
 	return &funcTopQueries{router: r}
 }
 
-// MethodParams implements funcapi.MethodHandler.
-func (f *funcTopQueries) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
+// MethodParams returns the sort options of the source an earlier request detected, and nil before one has, so the
+// declared options apply. It never waits on the server: Handle detects the source within the request's one timeout
+// and returns the detected options with its data.
+func (f *funcTopQueries) MethodParams(context.Context, string) ([]funcapi.ParamConfig, error) {
 	if f.router.cfg.Functions.TopQueries.Disabled {
 		return nil, fmt.Errorf("top-queries function disabled in configuration")
 	}
-	db := f.router.deps.DB()
-	if db == nil {
-		return nil, fmt.Errorf("collector is still initializing")
+	if cols, err := availableTopQueriesColumns(f.router.detectedQueryStats()); err == nil {
+		sortParam, _ := f.topQueriesSortParam(cols)
+		return []funcapi.ParamConfig{sortParam}, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, f.router.cfg.topQueriesTimeout().value)
-	defer cancel()
-	return f.topQueriesParams(ctx, db), nil
+	return nil, nil
 }
 
 // Handle implements funcapi.MethodHandler.
@@ -375,14 +382,15 @@ func (f *funcTopQueries) Handle(ctx context.Context, method string, params funca
 	if f.router.cfg.Functions.TopQueries.Disabled {
 		return funcapi.UnavailableResponse("top-queries function has been disabled in configuration")
 	}
-	db := f.router.deps.DB()
-	if db == nil {
-		return funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
-	}
 	timeout := f.router.cfg.topQueriesTimeout()
 	ctx, cancel := context.WithTimeout(ctx, timeout.value)
 	defer cancel()
-	return f.collectTopQueries(ctx, db, timeout, params.Column(paramSort))
+	conn, resp := f.router.conn(ctx, timeout)
+	if resp != nil {
+		return resp
+	}
+	defer func() { _ = conn.Close() }()
+	return f.collectTopQueries(ctx, conn, timeout, params.Column(paramSort))
 }
 
 // buildPgSortOptions builds sort options from pgAllColumns.
@@ -747,26 +755,6 @@ func (f *funcTopQueries) topQueriesSortParam(queryCols []pgColumn) (funcapi.Para
 		UniqueView: true,
 	}
 	return sortParam, sortOptions
-}
-
-// topQueriesParams returns the sort options of the detected source. When detection does not succeed it returns
-// nil: the declared sort options apply and Handle reports the failure with its own status (the framework turns a
-// MethodParams error into 503, which would hide timeouts, cancellations and the install instructions).
-func (f *funcTopQueries) topQueriesParams(ctx context.Context, db Queryer) []funcapi.ParamConfig {
-	src, err := f.router.queryStatsSource(ctx, db)
-	if err != nil || !src.found() {
-		return nil
-	}
-	view, err := f.router.queryStatsColumns(ctx, db, src)
-	if err != nil {
-		return nil
-	}
-	cols, err := availableTopQueriesColumns(src, view)
-	if err != nil {
-		return nil
-	}
-	sortParam, _ := f.topQueriesSortParam(cols)
-	return []funcapi.ParamConfig{sortParam}
 }
 
 // Cleanup implements funcapi.MethodHandler.

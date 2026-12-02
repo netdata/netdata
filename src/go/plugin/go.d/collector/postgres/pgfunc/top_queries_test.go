@@ -4,6 +4,7 @@ package pgfunc
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"fmt"
 	"strings"
@@ -433,9 +434,14 @@ func TestResolveSortColumn(t *testing.T) {
 	}
 }
 
-type testDeps struct{ db Queryer }
+type testDeps struct{ db *sql.DB }
 
-func (d testDeps) DB() Queryer { return d.db }
+func (d testDeps) Conn(ctx context.Context) (*sql.Conn, error) {
+	if d.db == nil {
+		return nil, ErrNotReady
+	}
+	return d.db.Conn(ctx)
+}
 
 func newMockRouter(t *testing.T) (*router, sqlmock.Sqlmock) {
 	t.Helper()
@@ -537,7 +543,7 @@ func TestRouter_queryStatsSource(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			r, mock := newMockRouter(t)
-			db := r.deps.DB()
+			db := r.deps.(testDeps).db
 			expectStatsSource(mock, tc.installed...)
 			if !tc.want.found() {
 				expectStatsSource(mock) // a missing source is detected again on the next request
