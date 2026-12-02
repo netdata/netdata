@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -539,6 +540,74 @@ func TestRouter_queryStatsSource(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, tc.want, got)
 			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestFuncTopQueries_DetectsAgain(t *testing.T) {
+	cols, err := availableTopQueriesColumns(pgssSource, pgssColumns111)
+	require.NoError(t, err)
+	names := make([]string, len(cols))
+	for i, col := range cols {
+		names[i] = col.Name
+	}
+	updated := func(mock sqlmock.Sqlmock) {
+		expectViewColumns(mock, pgssSource, pgssColumns111)
+		mock.ExpectQuery(`GROUP BY`).WillReturnRows(sqlmock.NewRows(names))
+	}
+
+	tests := map[string]struct {
+		first       func(mock sqlmock.Sqlmock)
+		second      func(mock sqlmock.Sqlmock)
+		wantInFirst string
+	}{
+		"extension updated, a cached column was renamed": {
+			first: func(mock sqlmock.Sqlmock) {
+				expectStatsSource(mock, pgssSource)
+				expectViewColumns(mock, pgssSource, pgssColumns18)
+				mock.ExpectQuery(`GROUP BY`).WillReturnError(&pgconn.PgError{Code: "42703", Message: `column s.blk_read_time does not exist`})
+			},
+			second: func(mock sqlmock.Sqlmock) {
+				expectStatsSource(mock, pgssSource)
+				updated(mock)
+			},
+			wantInFirst: "blk_read_time",
+		},
+		"extension dropped and the other one installed": {
+			first: func(mock sqlmock.Sqlmock) {
+				expectStatsSource(mock, pgsmSource)
+				expectViewColumns(mock, pgsmSource, pgsmColumns24)
+				mock.ExpectQuery(`GROUP BY`).WillReturnError(&pgconn.PgError{Code: "42P01", Message: `relation "public.pg_stat_monitor" does not exist`})
+			},
+			second: func(mock sqlmock.Sqlmock) {
+				expectStatsSource(mock, pgssSource)
+				updated(mock)
+			},
+			wantInFirst: "does not exist",
+		},
+		"view columns not visible at first": {
+			first: func(mock sqlmock.Sqlmock) {
+				expectStatsSource(mock, pgssSource)
+				expectViewColumns(mock, pgssSource, nil)
+			},
+			second:      updated,
+			wantInFirst: "no database and user columns",
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			r, mock := newMockRouter(t)
+			tc.first(mock)
+			tc.second(mock)
+
+			resp := r.Handle(context.Background(), topQueriesMethodID, funcapi.ResolvedParams{})
+			assert.Equal(t, 500, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, tc.wantInFirst)
+
+			resp = r.Handle(context.Background(), topQueriesMethodID, funcapi.ResolvedParams{})
+			assert.Equal(t, 200, resp.Status, resp.Message)
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}

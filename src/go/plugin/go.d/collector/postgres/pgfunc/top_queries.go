@@ -4,10 +4,12 @@ package pgfunc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlquery"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
@@ -78,7 +80,21 @@ WHERE e.extname IN ('pg_stat_monitor', 'pg_stat_statements')`
 	return found, nil
 }
 
-// queryStatsColumns returns the column names of the source view, querying them on first use.
+// SQLSTATE codes of a query that names a view or column that no longer exists.
+const (
+	sqlStateUndefinedTable  = "42P01"
+	sqlStateUndefinedColumn = "42703"
+)
+
+// detectionOutdated reports whether a query failed because the detected view or one of its columns no longer
+// exists, as after ALTER EXTENSION ... UPDATE renamed a column or DROP EXTENSION removed the view.
+func detectionOutdated(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == sqlStateUndefinedTable || pgErr.Code == sqlStateUndefinedColumn)
+}
+
+// queryStatsColumns returns the column names of the source view, querying them on first use. An empty list (the
+// view is not visible to the monitoring user) is not cached.
 func (r *router) queryStatsColumns(ctx context.Context, db Queryer, src queryStatsSource) (map[string]bool, error) {
 	r.mu.RLock()
 	cols := r.statsColumns[src.name]
@@ -92,9 +108,11 @@ func (r *router) queryStatsColumns(ctx context.Context, db Queryer, src querySta
 		return nil, fmt.Errorf("querying %s columns: %w", src.name, err)
 	}
 
-	r.mu.Lock()
-	r.statsColumns[src.name] = cols
-	r.mu.Unlock()
+	if len(cols) > 0 {
+		r.mu.Lock()
+		r.statsColumns[src.name] = cols
+		r.mu.Unlock()
+	}
 	return cols, nil
 }
 
@@ -417,6 +435,9 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, time
 	query := buildTopQueriesSQL(src, view, cols, sortCol, f.router.cfg.topQueriesLimit())
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
+		if detectionOutdated(err) {
+			f.router.forgetQueryStats()
+		}
 		return timeout.queryError(ctx, err, "query failed")
 	}
 	defer func() { _ = rows.Close() }()

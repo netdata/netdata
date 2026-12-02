@@ -74,6 +74,15 @@ func Methods() []funcapi.FunctionConfig {
 	}
 }
 
+// forgetQueryStats drops the detected query statistics source and its view columns, so the next call detects them
+// again.
+func (r *router) forgetQueryStats() {
+	r.mu.Lock()
+	r.statsSource = queryStatsSource{}
+	clear(r.statsColumns)
+	r.mu.Unlock()
+}
+
 // version returns the server version number (for example 170002), querying it on first use.
 func (r *router) version(ctx context.Context, db Queryer) (int, error) {
 	r.mu.RLock()

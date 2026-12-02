@@ -186,6 +186,57 @@ func TestTopQueriesExtensionSchemaPostgreSQL(t *testing.T) {
 	assertUniqueKeys(t, resp, rows)
 }
 
+func TestTopQueriesExtensionUpdatePostgreSQL(t *testing.T) {
+	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
+	if dsn == "" {
+		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
+	}
+	ctx := context.Background()
+	admin := openTestDB(t, dsn, "")
+	var available int
+	require.NoError(t, admin.QueryRowContext(ctx, `SELECT count(*) FROM pg_available_extension_versions
+WHERE name = 'pg_stat_statements' AND version IN ('1.10', '1.11')`).Scan(&available))
+	if available != 2 {
+		t.Skip("needs pg_stat_statements 1.10 and 1.11 (PostgreSQL 17+)")
+	}
+	for _, stmt := range []string{
+		`DROP DATABASE IF EXISTS pgplans_extupdate WITH (FORCE)`,
+		`CREATE DATABASE pgplans_extupdate`,
+	} {
+		_, err := admin.ExecContext(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+	db := openTestDB(t, dsn, "pgplans_extupdate")
+	_, err := db.ExecContext(ctx, `CREATE EXTENSION pg_stat_statements VERSION '1.10'`)
+	require.NoError(t, err)
+
+	cfg, err := pgx.ParseConfig(dsn)
+	require.NoError(t, err)
+	cfg.Database = "pgplans_extupdate"
+	connStr := stdlib.RegisterConnConfig(cfg)
+	t.Cleanup(func() { stdlib.UnregisterConnConfig(connStr) })
+
+	c := New()
+	c.DSN = connStr
+	require.NoError(t, c.Init(ctx))
+	t.Cleanup(func() { c.Cleanup(ctx) })
+	require.NotNil(t, c.Collect(ctx))
+	assert.NotEmpty(t, functionRows(t, callTopQueries(t, c, "totalTime")))
+
+	// 1.11 renames blk_read_time and blk_write_time to shared_blk_read_time and shared_blk_write_time.
+	_, err = db.ExecContext(ctx, `ALTER EXTENSION pg_stat_statements UPDATE TO '1.11'`)
+	require.NoError(t, err)
+
+	resp := callTopQueries(t, c, "totalTime")
+	assert.Equal(t, 500, resp.Status, "the first call after the update uses the detected columns")
+	assert.Contains(t, resp.Message, "does not exist")
+
+	resp = callTopQueries(t, c, "totalTime")
+	rows := functionRows(t, resp)
+	assert.NotEmpty(t, rows)
+	assert.Contains(t, resp.Columns, "blkReadTime")
+}
+
 func TestTopQueriesPgStatMonitorAggregation(t *testing.T) {
 	dsn := os.Getenv("NETDATA_POSTGRES_PGSM_TEST_DSN")
 	if dsn == "" {
