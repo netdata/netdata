@@ -354,6 +354,15 @@ modules:
               ```ini
               pg_stat_monitor.pgsm_query_max_len = 8192
               ```
+          - error: "not explained: its role cannot assume the monitoring role, so planning it could run its code with more privileges"
+            when: Query Plan lists a statement of another role as unavailable.
+            cause: Planning evaluates a statement's constant and stable functions as the monitoring user before PostgreSQL checks privileges. Netdata explains a statement only when its role can already act as the monitoring user, so planning never runs the statement's code with more privileges than the role that ran it. The monitoring user's own statements always qualify.
+            fix: |
+              This is a safety limit, not a misconfiguration; leave it in place unless you trust a role with the monitoring user's privileges. To explain a specific role's statements, let that role act as the monitoring user by granting it membership in the monitoring role. The grant gives the role every privilege of the monitoring user, so grant it only to roles you trust with them:
+
+              ```sql
+              GRANT netdata TO app;
+              ```
     functions:
       description: |
         This collector exposes real-time functions for interactive troubleshooting in the Live tab.
@@ -860,7 +869,7 @@ modules:
           parameters:
             - id: statement
               name: Statement
-              description: "The statement to explain. Lists the statements of `pg_stat_statements` or `pg_stat_monitor` by total execution time, up to `functions.top_queries.limit`. Only read statements are explained: statements that change data, lock rows (`FOR UPDATE`, `FOR SHARE`), create tables (`SELECT INTO`), or hold several statements are listed as unavailable by their command keyword, with the reason. The first statement Netdata explains is selected by default."
+              description: "The statement to explain. Lists the statements of `pg_stat_statements` or `pg_stat_monitor` by total execution time, up to `functions.top_queries.limit`. Only read statements are explained: statements that change data, lock rows (`FOR UPDATE`, `FOR SHARE`), create tables (`SELECT INTO`), or hold several statements are listed as unavailable by their command keyword, with the reason. A statement whose role cannot act as the monitoring user is also listed as not explained, because planning runs its functions as the monitoring user. The first statement Netdata explains is selected by default."
               type: select
               required: true
               default: ""
@@ -948,7 +957,7 @@ modules:
           performance: |
             Plans the statement without running it, on a connection of its own to the statement's database, opened for the request:<br/>• Planning reads table statistics and takes the same share locks on the tables a query takes, so it waits behind a schema change on them<br/>• The wait for a lock is limited to half of `functions.query_plan.timeout` (the collector `timeout` when not set), and planning to all of it<br/>• Listing the statements queries `pg_stat_statements` or `pg_stat_monitor` like Top Queries
           security: |
-            The response shows the statement text and the plan's conditions, which hold literal values where the statement text does (pg_stat_monitor keeps them unless `pg_stat_monitor.pgsm_normalized_query` is on):<br/>• Plans are made in a read-only transaction; statements that change data, lock rows, or create tables are not planned<br/>• Access should be restricted to authorized personnel only
+            The response shows the statement text and the plan's conditions, which hold literal values where the statement text does (pg_stat_monitor keeps them unless `pg_stat_monitor.pgsm_normalized_query` is on):<br/>• Plans are made in a read-only transaction; statements that change data, lock rows, or create tables are not planned<br/>• Planning evaluates a statement's constant and stable functions as the monitoring user before checking table privileges, so Netdata explains a statement only when its role can already act as the monitoring user (the monitoring user's own statements always qualify); other statements are listed as not explained, so planning never runs their code with more privileges than the role that ran them<br/>• Access should be restricted to authorized personnel only
           prerequisites:
             list:
               - title: Enable pg_stat_statements or pg_stat_monitor

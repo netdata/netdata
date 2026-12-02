@@ -135,9 +135,13 @@ func (pt *planTest) expectStatements(stmts ...[]any) {
 }
 
 func statementRows(stmts ...[]any) *sqlmock.Rows {
-	rows := sqlmock.NewRows(statementColumns)
+	rows := sqlmock.NewRows(append(append([]string{}, statementColumns...), "roleAssumable"))
 	for _, s := range stmts {
-		rows.AddRow(s[0], s[1], s[2], s[3], 1.5)
+		assumable := true
+		if len(s) > 4 {
+			assumable = s[4].(bool)
+		}
+		rows.AddRow(s[0], s[1], s[2], s[3], 1.5, assumable)
 	}
 	return rows
 }
@@ -157,6 +161,9 @@ var (
 	stmtNoDB   = []any{"[1, 10, \"9\", true]", "SELECT 1", nil, "app"}
 	// pg_stat_statements keeps the literals of utility statements.
 	stmtUtility = []any{"[16384, 10, \"5\", true]", "CREATE ROLE r PASSWORD 'secret'", "shop", "app"}
+	// A read statement whose role the monitoring role cannot assume (5th element false). Its content is explainable,
+	// so only the role guard keeps it from being planned.
+	stmtUnassumable = []any{"[16384, 10, \"11\", true]", "SELECT * FROM audit_log", "shop", "admin", false}
 )
 
 func selectorOptions(t *testing.T, resp *funcapi.FunctionResponse) []funcapi.ParamOption {
@@ -342,6 +349,45 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 			require.NoError(t, pt.mock.ExpectationsWereMet())
 		})
 	}
+}
+
+func TestFuncQueryPlan_RolePrivilege(t *testing.T) {
+	// A statement whose role the monitoring role cannot assume is listed but not explained: EXPLAIN constant-folds
+	// IMMUTABLE functions and evaluates STABLE functions as the monitoring role before the permission check, so
+	// planning it could run its code with more privileges than the role that ran the statement.
+	id := statementOptionID(stmtUnassumable[0].(string))
+
+	t.Run("listed disabled with the role reason", func(t *testing.T) {
+		pt := newPlanTest(t, Config{})
+		pt.expectVersion("170002")
+		pt.expectStatements(stmtUnassumable, stmtJoin)
+
+		resp := pt.handle(funcapi.RawMethodRequest{
+			Info: true,
+		})
+
+		require.Equal(t, 200, resp.Status, resp.Message)
+		opts := selectorOptions(t, resp)
+		require.Len(t, opts, 2)
+		assert.True(t, opts[0].Disabled, "a role-unsafe statement is not selectable")
+		assert.Contains(t, opts[0].Name, reasonRolePrivilege)
+		assert.False(t, opts[1].Disabled, "an assumable statement stays selectable")
+	})
+
+	t.Run("plan request refused without a connection", func(t *testing.T) {
+		pt := newPlanTest(t, Config{})
+		pt.expectVersion("170002")
+		pt.expectStatements(stmtUnassumable, stmtJoin)
+
+		resp := pt.handle(funcapi.RawMethodRequest{
+			Args: []string{"statement:" + id},
+		})
+
+		require.Equal(t, 400, resp.Status, resp.Message)
+		assert.Contains(t, resp.Message, reasonRolePrivilege)
+		assert.Empty(t, pt.conn.calls, "a role-unsafe statement opens no plan connection")
+		require.NoError(t, pt.mock.ExpectationsWereMet())
+	})
 }
 
 func TestFuncQueryPlan_Errors(t *testing.T) {

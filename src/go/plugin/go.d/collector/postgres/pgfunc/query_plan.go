@@ -57,9 +57,10 @@ func statementParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 
 // Reasons a listed statement is not explained, besides those of checkStatement. They are shown to the operator.
 const (
-	reasonHiddenText = "the monitoring user cannot see its text (grant it pg_read_all_stats)"
-	reasonTruncated  = "pg_stat_monitor shortened its text (pg_stat_monitor.pgsm_query_max_len)"
-	reasonNoDatabase = "its database no longer exists"
+	reasonHiddenText    = "the monitoring user cannot see its text (grant it pg_read_all_stats)"
+	reasonTruncated     = "pg_stat_monitor shortened its text (pg_stat_monitor.pgsm_query_max_len)"
+	reasonNoDatabase    = "its database no longer exists"
+	reasonRolePrivilege = "its role cannot assume the monitoring role, so planning it could run its code with more privileges"
 )
 
 // insufficientPrivilegeText is what the statistics views show instead of another role's statement text.
@@ -240,17 +241,33 @@ func pgsmTextLimit(ctx context.Context, db Queryer) (int, error) {
 
 // top returns the statements with the largest total execution time.
 func (s *statementSource) top(ctx context.Context, db Queryer, limit int) ([]planStatement, error) {
-	return s.query(ctx, db, buildTopQueriesSQL(s.src, s.view, s.cols, "totalTime", limit))
+	// The role-guard join may reorder the limited rows, so re-apply the total-time order on the outer query.
+	query := withRoleGuard(buildTopQueriesSQL(s.src, s.view, s.cols, "totalTime", limit)) +
+		`ORDER BY s."totalTime" DESC NULLS LAST`
+	return s.query(ctx, db, query)
 }
 
 // byID returns the statement with the given top-queries Row ID, or nil when the view no longer has it.
 func (s *statementSource) byID(ctx context.Context, db Queryer, id string) (*planStatement, error) {
-	query := `SELECT * FROM (` + statementsSQL(s.src, s.view, s.cols) + `) s WHERE s."rowId" = $1`
+	query := withRoleGuard(`SELECT * FROM (` + statementsSQL(s.src, s.view, s.cols) + `) s WHERE s."rowId" = $1`)
 	found, err := s.query(ctx, db, query, id)
 	if err != nil || len(found) == 0 {
 		return nil, err
 	}
 	return &found[0], nil
+}
+
+// withRoleGuard adds a "roleAssumable" column to a statement query: whether the statement's role can assume the
+// monitoring role (current_user). EXPLAIN constant-folds an IMMUTABLE function and evaluates STABLE functions as the
+// current role while planning, before the permission check, so a statement whose role cannot already act as the
+// monitoring role is not explained; planning it could run its functions with more privileges than the role that ran
+// the statement. A dropped role (no catalog row) is treated as not assumable. The query runs as the monitoring role,
+// so current_user is it.
+func withRoleGuard(inner string) string {
+	return `SELECT s.*, CASE WHEN ra.oid IS NULL THEN false ` +
+		`ELSE pg_catalog.pg_has_role(ra.oid, current_user, 'USAGE') END AS "roleAssumable"` + "\n" +
+		`FROM (` + inner + `) s` + "\n" +
+		`LEFT JOIN pg_catalog.pg_roles ra ON ra.rolname = s."user"` + "\n"
 }
 
 func (s *statementSource) query(ctx context.Context, db Queryer, query string, args ...any) ([]planStatement, error) {
@@ -265,15 +282,19 @@ func (s *statementSource) query(ctx context.Context, db Queryer, query string, a
 		var id string
 		var text, database, user sql.NullString
 		var totalTime sql.NullFloat64
-		if err := rows.Scan(&id, &text, &database, &user, &totalTime); err != nil {
+		var assumable sql.NullBool
+		if err := rows.Scan(&id, &text, &database, &user, &totalTime, &assumable); err != nil {
 			return nil, err
 		}
-		found = append(found, s.newStatement(id, text.String, database.String, user.String))
+		found = append(
+			found,
+			s.newStatement(id, text.String, database.String, user.String, assumable.Valid && assumable.Bool),
+		)
 	}
 	return found, rows.Err()
 }
 
-func (s *statementSource) newStatement(id, text, database, user string) planStatement {
+func (s *statementSource) newStatement(id, text, database, user string, assumable bool) planStatement {
 	stmt := planStatement{
 		id:       id,
 		text:     text,
@@ -292,6 +313,8 @@ func (s *statementSource) newStatement(id, text, database, user string) planStat
 		stmt.reason = stmt.check.reason
 	case database == "":
 		stmt.reason = reasonNoDatabase
+	case !assumable:
+		stmt.reason = reasonRolePrivilege
 	}
 	return stmt
 }
