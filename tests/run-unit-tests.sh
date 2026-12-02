@@ -35,10 +35,10 @@ system_info_windows_unit_test() {
   python3 "$(dirname "$0")/system-info-windows-test.py"
 }
 
-kickstart_path_unit_test() {
+kickstart_unit_tests() {
   echo "Running kickstart shell tests"
-  /bin/sh "$(dirname "$0")/kickstart-path-sanitizer-test.sh"
-  /bin/sh "$(dirname "$0")/kickstart-url-validation-test.sh"
+  /bin/sh "$(dirname "$0")/kickstart-path-sanitizer-test.sh" || return 1
+  /bin/sh "$(dirname "$0")/kickstart-url-validation-test.sh" || return 1
 }
 
 spawn_server_unit_tests() {
@@ -75,7 +75,7 @@ system_info_unit_test || exit 1
 
 system_info_windows_unit_test || exit 1
 
-kickstart_path_unit_test || exit 1
+kickstart_unit_tests || exit 1
 
 spawn_server_unit_tests || exit 1
 

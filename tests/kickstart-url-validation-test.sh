@@ -62,6 +62,7 @@ check accept "${proxy_schemes}" 'socks5://proxy.example.com:1080'
 check accept "${proxy_schemes}" 'http://user:p%40ss%24word@proxy.example.com:3128'
 check accept "${proxy_schemes}" 'http://user@proxy.example.com:3128'
 check accept "${proxy_schemes}" 'http://us.er-1:pa~ss_2=,!@proxy:3128'
+check accept "${proxy_schemes}" 'socks5://user:pw@proxy.example.com:1080'
 
 # Wrong scheme, malformed authority, or characters outside the allow list.
 check reject "${claim_schemes}" 'ftp://app.netdata.cloud'
@@ -86,6 +87,11 @@ check reject "${proxy_schemes}" 'http://user:pa$$word@proxy:3128'
 check reject "${proxy_schemes}" 'http://user:pa`id`@proxy:3128'
 check reject "${proxy_schemes}" 'http://user:pa;ss@proxy:3128'
 check reject "${proxy_schemes}" 'http://user:pa+ss@proxy:3128'
+check reject "${proxy_schemes}" 'http://user:p@ss@proxy:3128'
+check reject "${proxy_schemes}" 'http://user:p%4@proxy:3128'
+check reject "${claim_schemes}" ''
+check reject "${claim_schemes}" "https://app.netdata.cloud/a$(printf '\t')b"
+check reject "${claim_schemes}" "https://app.netdata.cloud$(printf '\r')"
 
 # Embedded newlines must not let one valid line validate the whole value.
 check reject "${claim_schemes}" "https://app.netdata.cloud${nl}[global]"

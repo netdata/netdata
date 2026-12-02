@@ -1631,6 +1631,7 @@ jobs:
         id: test-kickstart-url
         if: needs.file-check.outputs.run == 'true'
         run: |
+          PATH=/usr/bin:/bin grep --version | head -n 1
           PATH=/usr/bin:/bin /bin/sh ./tests/kickstart-url-validation-test.sh
       - name: Install latest bash
         id: install-bash

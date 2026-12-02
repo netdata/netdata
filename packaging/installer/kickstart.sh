@@ -3428,7 +3428,7 @@ parse_args() {
             shift 1
             ;;
           proxy)
-            is_valid_url "${2}" "http|https|socks|socks5" || fatal "${2} is not a valid claim proxy URL" F0523
+            is_valid_url "${2}" "http|https|socks|socks5" || fatal "The --claim-proxy value is not a valid proxy URL. Percent-encode any special characters in the user name or password." F0523
             NETDATA_CLAIM_PROXY="${2}"
             shift 1
             ;;
