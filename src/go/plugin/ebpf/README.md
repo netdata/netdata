@@ -136,6 +136,8 @@ also skip new processes once they are tracking 32,768. Their hash-map
 fallback keeps counting processes already in the map. Missing PID activity
 can lower scoped counts and skew page-cache or directory-cache hit ratios
 in either direction. All three jobs continue to count host activity.
+On a development VM you can [measure dcstat PID ring loss](dcstat-ring-loss.md)
+before and after a controlled workload.
 
 The first successful PID sample creates the shared v6 segment. It holds up to
 32,768 distinct processes across all three jobs. If a combined snapshot exceeds
