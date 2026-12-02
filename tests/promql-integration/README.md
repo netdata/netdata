@@ -31,6 +31,15 @@ On two further fresh restores, the first one-metric PromQL average brought 3.19 
 
 Before the B1 sum change, PromQL visited 8,140,374 stored positions for 20 metrics. It now visits the same 432,000 as native Netdata. In a separate alternating comparison of the two PromQL builds, median repeat latency for that sum fell from 839 to 54 ms. The two-child gapped count audit fell from 1,230,358 fine positions to 173,402 and reproduced all 578 answers. These measurements cover direct range expressions. Native incremental dimensions store per-second rates, while PromQL `rate` reconstructs and extrapolates a counter. The average and sum comparison uses gauges.
 
+### Median before retained-page optimization
+
+For one hour of the same gauges, native `time_group=median` and PromQL `quantile_over_time(0.5, metric[60s])` returned the exact generated midpoint in each of 60 buckets per series. The general PromQL evaluator opened 27,920 cursors per 20-metric request. Four alternating pairs measured the cost. The ordinary first-request memory figures use separate matched restores. [Native median measurements](native-median-baseline.json)
+
+| Metrics | Repeat latency, native → PromQL | Repeat CPU, native → PromQL | First-request RSS increase, native → PromQL | Stored positions, native → PromQL |
+|---:|---:|---:|---:|---:|
+| 1 | 1.20 → 62.31 ms | 2.41 → 65.42 ms | 0.08 → 4.53 MiB | 3,600 → 775,477 |
+| 20 | 7.60 → 1,200.76 ms | 9.17 → 1,227.76 ms | 4.11 → 6.24 MiB | 72,000 → 14,768,259 |
+
 ## Native forward reader on generated storage
 
 The ordinary range endpoint streams direct exact-name float selectors, `rate` and `avg_over_time` through one DBengine cursor per physical series. Each layout comparison used four alternating pairs of Release Agents. Each request ran first after restoring the same seven-day population and selected 20 series. Every output point was checked against its generated value. Request memory includes the simultaneous query-owned and distinct pinned-page bytes.
