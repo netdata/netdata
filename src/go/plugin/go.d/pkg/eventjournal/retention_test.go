@@ -39,6 +39,14 @@ func TestParseSize(t *testing.T) {
 		"null":         {input: "null", wantErr: true},
 		"garbage":      {input: "xyz", wantErr: true},
 		"negative":     {input: "-1GB", wantErr: true},
+		"largest_gb":   {input: "17179869183GB", want: 17179869183 * bytesPerGB},
+		"overflow_gb":  {input: "17179869184GB", wantErr: true},
+		"overflow":     {input: "99999999999999999999GB", wantErr: true},
+		"nan":          {input: "NaN", wantErr: true},
+		"nan_gb":       {input: "nanGB", wantErr: true},
+		"inf":          {input: "Inf", wantErr: true},
+		"infinity_mb":  {input: "+InfinityMB", wantErr: true},
+		"negative_inf": {input: "-Inf", wantErr: true},
 	}
 
 	for name, tc := range tests {
@@ -60,18 +68,23 @@ func TestParseDuration(t *testing.T) {
 		want    time.Duration
 		wantErr bool
 	}{
-		"1h":       {input: "1h", want: time.Hour},
-		"30m":      {input: "30m", want: 30 * time.Minute},
-		"90s":      {input: "90s", want: 90 * time.Second},
-		"1h30m":    {input: "1h30m", want: time.Hour + 30*time.Minute},
-		"7d":       {input: "7d", want: 7 * 24 * time.Hour},
-		"30d":      {input: "30d", want: 30 * 24 * time.Hour},
-		"1w":       {input: "1w", want: 7 * 24 * time.Hour},
-		"0":        {input: "0", want: 0},
-		"empty":    {input: "", wantErr: true},
-		"null":     {input: "null", wantErr: true},
-		"garbage":  {input: "xyz", wantErr: true},
-		"negative": {input: "-1h", wantErr: true},
+		"1h":                           {input: "1h", want: time.Hour},
+		"30m":                          {input: "30m", want: 30 * time.Minute},
+		"90s":                          {input: "90s", want: 90 * time.Second},
+		"1h30m":                        {input: "1h30m", want: time.Hour + 30*time.Minute},
+		"7d":                           {input: "7d", want: 7 * 24 * time.Hour},
+		"30d":                          {input: "30d", want: 30 * 24 * time.Hour},
+		"1w":                           {input: "1w", want: 7 * 24 * time.Hour},
+		"0":                            {input: "0", want: 0},
+		"empty":                        {input: "", wantErr: true},
+		"null":                         {input: "null", wantErr: true},
+		"garbage":                      {input: "xyz", wantErr: true},
+		"negative":                     {input: "-1h", wantErr: true},
+		"largest_w":                    {input: "15250w", want: 15250 * 7 * 24 * time.Hour},
+		"overflow_d":                   {input: "106752d", wantErr: true},
+		"overflow_h":                   {input: "3000000h", wantErr: true},
+		"overflow_total":               {input: "15250w1w", wantErr: true},
+		"overflow_total_back_in_range": {input: "15250w15250w-15250w", wantErr: true},
 	}
 
 	for name, tc := range tests {

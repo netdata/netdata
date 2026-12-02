@@ -5,6 +5,7 @@ package eventjournal
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -185,6 +186,7 @@ func (rc retention) policy() Policy {
 
 func parseSize(s string) (uint64, error) {
 	s = strings.TrimSpace(s)
+	input := s
 	if s == "" {
 		return 0, errors.New("empty size string")
 	}
@@ -214,12 +216,22 @@ func parseSize(s string) (uint64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("invalid size %q: %w", s, err)
 	}
+	if math.IsNaN(val) || math.IsInf(val, 0) {
+		return 0, fmt.Errorf("invalid size %q", s)
+	}
 	if val < 0 {
 		return 0, fmt.Errorf("negative size: %q", s)
 	}
-	result := uint64(val * float64(mult))
-	return result, nil
+	// Converting a float64 that uint64 cannot hold is platform-dependent in Go, so reject it.
+	size := val * float64(mult)
+	if size >= maxSizeBytes {
+		return 0, fmt.Errorf("size %q is out of range", input)
+	}
+	return uint64(size), nil
 }
+
+// maxSizeBytes is 2^64, the first float64 value above the uint64 range.
+const maxSizeBytes = 0x1p64
 
 func parseDuration(s string) (time.Duration, error) {
 	s = strings.TrimSpace(s)
@@ -299,7 +311,20 @@ func parseComplexDuration(s string) (time.Duration, error) {
 		if err != nil {
 			return 0, fmt.Errorf("invalid duration %q: %w", s, err)
 		}
-		total += time.Duration(val * float64(unit))
+		// Converting a float64 that time.Duration cannot hold is platform-dependent in Go, and the sum can wrap,
+		// so reject both, as time.ParseDuration does.
+		term := val * float64(unit)
+		if term < math.MinInt64 || term >= maxDurationNanos {
+			return 0, fmt.Errorf("invalid duration %q: out of range", s)
+		}
+		d := time.Duration(term)
+		if (d > 0 && total > math.MaxInt64-d) || (d < 0 && total < math.MinInt64-d) {
+			return 0, fmt.Errorf("invalid duration %q: out of range", s)
+		}
+		total += d
 	}
 	return total, nil
 }
+
+// maxDurationNanos is 2^63, the first float64 value above the time.Duration range.
+const maxDurationNanos = 0x1p63
