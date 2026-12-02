@@ -18,19 +18,30 @@ import (
 )
 
 func TestMSSQLFunctions_TimeoutAndCancellation(t *testing.T) {
+	// The request reaches a handler only as a cancellation: the only deadline a handler sees is the Function timeout.
 	for _, method := range []string{"top-queries", "deadlock-info", "error-info"} {
 		t.Run(method, func(t *testing.T) {
+			option := strings.ReplaceAll(method, "-", "_")
 			for name, tc := range map[string]struct {
 				functionTimeout time.Duration
-				requestTimeout  time.Duration
 				cancelRequest   bool
 				wantStatus      int
-				wantMessage     string
+				wantMessage     string // <option> stands for the method's functions.<option> config key
 			}{
-				"metrics timeout does not expire the function": {wantStatus: 500, wantMessage: "probe completed"},
-				"explicit function timeout":                    {functionTimeout: time.Millisecond, wantStatus: 504, wantMessage: "timed out"},
-				"earlier request deadline":                     {requestTimeout: time.Millisecond, wantStatus: 504, wantMessage: "timed out"},
-				"request cancellation":                         {cancelRequest: true, wantStatus: 499, wantMessage: "canceled"},
+				"metrics timeout does not expire the function": {
+					wantStatus:  500,
+					wantMessage: "failed to detect SQL engine edition: probe completed",
+				},
+				"explicit function timeout": {
+					functionTimeout: time.Millisecond,
+					wantStatus:      504,
+					wantMessage:     "<option> query timed out: the Function timeout is 1ms (functions.<option>.timeout)",
+				},
+				"request cancellation": {
+					cancelRequest: true,
+					wantStatus:    499,
+					wantMessage:   "query canceled",
+				},
 			} {
 				t.Run(name, func(t *testing.T) {
 					db, mock, err := sqlmock.New()
@@ -44,11 +55,6 @@ func TestMSSQLFunctions_TimeoutAndCancellation(t *testing.T) {
 					c.Functions.ErrorInfo.Timeout = confopt.Duration(tc.functionTimeout)
 					ctx, cancel := context.WithCancel(context.Background())
 					defer cancel()
-					if tc.requestTimeout > 0 {
-						var deadlineCancel context.CancelFunc
-						ctx, deadlineCancel = context.WithTimeout(ctx, tc.requestTimeout)
-						defer deadlineCancel()
-					}
 					if tc.cancelRequest {
 						cancel()
 					} else {
@@ -57,16 +63,7 @@ func TestMSSQLFunctions_TimeoutAndCancellation(t *testing.T) {
 					}
 					response := mssqlfunc.NewRouter(functionDeps{collector: c}, c.Logger, c.Functions).Handle(ctx, method, funcapi.ResolvedParams{})
 					assert.Equal(t, tc.wantStatus, response.Status, response.Message)
-					assert.Contains(t, response.Message, tc.wantMessage)
-					if tc.wantStatus == 504 {
-						assert.Contains(
-							t,
-							response.Message,
-							"functions."+strings.ReplaceAll(method, "-", "_")+".timeout",
-						)
-						assert.Contains(t, response.Message, "request deadline may be shorter")
-						assert.NotContains(t, response.Message, "timed out after")
-					}
+					assert.Equal(t, strings.ReplaceAll(tc.wantMessage, "<option>", option), response.Message)
 					require.NoError(t, mock.ExpectationsWereMet())
 				})
 			}

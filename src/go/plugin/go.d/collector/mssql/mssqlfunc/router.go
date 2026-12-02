@@ -21,12 +21,13 @@ type mssqlFunctionTimeout struct {
 }
 
 // contextError maps a context failure to the Function response for it, or returns nil
-// when err is not a timeout or cancellation.
+// when err is not a timeout or cancellation. The request reaches a handler only as a
+// cancellation, so a deadline comes from the Function timeout.
 func (t mssqlFunctionTimeout) contextError(ctx context.Context, err error) *funcapi.FunctionResponse {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return funcapi.ErrorResponse(
 			504,
-			"%s query timed out; Function timeout is %s (functions.%s.timeout), but the request deadline may be shorter",
+			"%s query timed out: the Function timeout is %s (functions.%s.timeout)",
 			t.option,
 			t.value,
 			t.option,
