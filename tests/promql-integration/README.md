@@ -40,6 +40,20 @@ For one hour of the same gauges, native `time_group=median` and PromQL `quantile
 | 1 | 1.20 → 62.31 ms | 2.41 → 65.42 ms | 0.08 → 4.53 MiB | 3,600 → 775,477 |
 | 20 | 7.60 → 1,200.76 ms | 9.17 → 1,227.76 ms | 4.11 → 6.24 MiB | 72,000 → 14,768,259 |
 
+### Retained-page median trial
+
+On the one-gauge workload above, the private PromQL reader kept each required DBengine page until the last window that needed it. All three paths returned the exact 60 generated medians. Four sets of fresh restores measured ordinary HTTP requests in alternating order. Four further sets measured process memory on the same grid. [Per-restore measurements and validation](retained-median-qualification.json)
+
+| One-hour median, one gauge | Repeat HTTP latency | Repeat process CPU | First-request RSS increase | First-request peak referenced main-cache pages |
+|---|---:|---:|---:|---:|
+| Native Netdata | 1.57 ms | 2.63 ms | 0.09 MiB | 12.78 KiB |
+| General PromQL | 70.37 ms | 73.84 ms | 4.07 MiB | 3.20 KiB |
+| PromQL with retained pages | 6.08 ms | 7.30 ms | 3.26 MiB | 6.39 KiB |
+
+The retained reader was 11.62× faster than general PromQL and took 3.85× the native latency by median paired ratio. Native processed 3,600 distinct one-second positions. General PromQL made 775,477 sample deliveries and 1,473 page acquisitions. The retained reader acquired four pages on its forward walk. It delivered 3,600 values for window membership and revisited 16,620 values to find their ranks, with zero new page acquisitions during replay. It also decoded 170,835 preceding positions to reach the requested values within compressed pages.
+
+The simultaneous query-owned and pinned peak fell from 479,211 to 476,427 bytes on first use and from 91,073 to 88,265 bytes on repeat. Both fit the 5% memory band. The two PromQL paths expanded the same 874,749 compressed bytes on first use from the extent cache. Native expanded 291,583 bytes. All three recorded zero datafile reads after catalogue readiness. The trial applies to one gauge on a single tier-0 span. The 20-gauge query and production builds keep the general median path.
+
 ## Native forward reader on generated storage
 
 The ordinary range endpoint streams direct exact-name float selectors, `rate` and `avg_over_time` through one DBengine cursor per physical series. Each layout comparison used four alternating pairs of Release Agents. Each request ran first after restoring the same seven-day population and selected 20 series. Every output point was checked against its generated value. Request memory includes the simultaneous query-owned and distinct pinned-page bytes.
