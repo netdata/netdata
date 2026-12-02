@@ -7,23 +7,39 @@ if(NOT "@EBPF_DEV_BPF_ARCH@" STREQUAL "")
     set(probe_includes "@EBPF_DEV_NATIVE_INCLUDE_DIRS@")
     list(TRANSFORM probe_includes PREPEND "-I")
     set(probes "@EBPF_DEV_PROBES@")
+    set(hex_byte "[0-9a-f][0-9a-f]")
+    string(REPEAT "${hex_byte}" 12 hex_row)
     foreach(probe IN LISTS probes)
         set(probe_object "${probe_dir}/${probe}.bpf.o")
-        set(probe_skeleton "${probe_dir}/netdata_${probe}.skel.h")
+        set(probe_header "${probe_dir}/netdata_${probe}.elf.h")
+        # Full debug info supplies the BTF map types and CO-RE relocations.
         execute_process(COMMAND "@EBPF_DEV_CLANG@" -target bpfel -D__TARGET_ARCH_@EBPF_DEV_BPF_ARCH@
                         -O2 -g ${probe_includes} -c "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/bpf/${probe}.bpf.c"
-                        -o "${probe_object}"
+                        -o "${probe_object}.tmp"
                         RESULT_VARIABLE clang_status)
-        if(NOT clang_status EQUAL 0)
+        if(NOT clang_status STREQUAL "0")
+            file(REMOVE "${probe_object}.tmp")
             message(FATAL_ERROR "Compiling the ${probe} probe for @EBPF_DEV_BPF_ARCH@ failed (${clang_status}). Check that clang supports the bpfel target.")
         endif()
-        execute_process(COMMAND "@EBPF_DEV_BPFTOOL@" gen skeleton "${probe_object}" name netdata_${probe}
-                        OUTPUT_FILE "${probe_skeleton}.tmp" RESULT_VARIABLE bpftool_status)
-        if(NOT bpftool_status EQUAL 0)
-            message(FATAL_ERROR "Generating the ${probe} BPF skeleton failed (${bpftool_status})")
+
+        file(READ "${probe_object}.tmp" probe_hex HEX)
+        string(REGEX REPLACE "(${hex_row})" "\\1\n   " probe_hex "${probe_hex}")
+        string(REGEX REPLACE "(${hex_byte})" " 0x\\1," probe_bytes "${probe_hex}")
+        string(STRIP "${probe_bytes}" probe_bytes)
+        string(CONCAT header "#pragma once\n\n"
+                "static const unsigned char netdata_${probe}_elf[] __attribute__((aligned(8))) = {\n"
+                "    ${probe_bytes}\n};\n")
+        # Preserve the header timestamp for C test builds when its contents match.
+        string(SHA256 digest "${header}")
+        set(existing_digest "")
+        if(EXISTS "${probe_header}")
+            file(SHA256 "${probe_header}" existing_digest)
         endif()
-        file(RENAME "${probe_skeleton}.tmp" "${probe_skeleton}")
-        file(SHA256 "${probe_skeleton}" digest)
+        if(NOT existing_digest STREQUAL digest)
+            file(WRITE "${probe_header}.tmp" "${header}")
+            file(RENAME "${probe_header}.tmp" "${probe_header}")
+        endif()
+        file(RENAME "${probe_object}.tmp" "${probe_object}")
         string(APPEND native_digests "${digest}")
     endforeach()
     set(probe_goarch "GOARCH=@EBPF_DEV_GO_ARCH@")
@@ -34,6 +50,7 @@ endif()
 
 # cgo does not track headers or archives outside its package directory.
 foreach(input IN ITEMS
+        "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/bpf_object.h"
         "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/percpu_array.h"
         "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/pidmap/layout.h"
         "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/pidmap/maps.h"

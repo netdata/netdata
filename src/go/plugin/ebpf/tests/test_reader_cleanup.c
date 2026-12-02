@@ -11,8 +11,21 @@
 #include "../internal/dcstat/reader_libbpf.h"
 #include "../internal/fd/reader_libbpf.h"
 
+static bool reject_object;
 static int attach_attempts;
 static int fail_at;
+
+struct bpf_object *__real_bpf_object__open_mem(const void *, size_t, const struct bpf_object_open_opts *);
+
+struct bpf_object *__wrap_bpf_object__open_mem(const void *elf, size_t size, const struct bpf_object_open_opts *options)
+{
+    if (reject_object) {
+        reject_object = false;
+        errno = ENOMEM;
+        return NULL;
+    }
+    return __real_bpf_object__open_mem(elf, size, options);
+}
 
 struct bpf_link *__real_bpf_program__attach_kprobe(const struct bpf_program *, bool, const char *);
 
@@ -95,17 +108,22 @@ static const struct reader_case {
     int links;
 } cases[] = {{"cachestat", open_cachestat, 4}, {"dcstat", open_dcstat, 2}, {"fd", open_fd, 3}};
 
-static int check_open(const struct reader_case *test, bool pids, bool reject_last)
+enum open_case { REJECT_OBJECT, REJECT_LAST_ATTACH, OPEN_SUCCESSFULLY };
+
+static int check_open(const struct reader_case *test, bool pids, enum open_case scenario)
 {
     const char *operation = NULL;
     int before = count_fds();
-    fail_at = reject_last ? test->links : 0;
+    reject_object = scenario == REJECT_OBJECT;
+    fail_at = scenario == REJECT_LAST_ATTACH ? test->links : 0;
     attach_attempts = 0;
     int err = test->open_and_close(pids, &operation);
     int after = count_fds();
-    if (err != (reject_last ? -ENOENT : 0) || attach_attempts != test->links || after != before) {
-        fprintf(stderr, "%s pids=%d reject_last=%d: %s: %s; %d/%d attach attempts, fd count %d -> %d\n",
-                test->name, pids, reject_last, operation, strerror(-err), attach_attempts, test->links, before, after);
+    int expected_error = scenario == REJECT_OBJECT ? -ENOMEM : (scenario == REJECT_LAST_ATTACH ? -ENOENT : 0);
+    int expected_attaches = scenario == REJECT_OBJECT ? 0 : test->links;
+    if (reject_object || err != expected_error || attach_attempts != expected_attaches || after != before) {
+        fprintf(stderr, "%s pids=%d case=%d: %s: %s; %d/%d attach attempts, fd count %d -> %d\n",
+                test->name, pids, scenario, operation, strerror(-err), attach_attempts, expected_attaches, before, after);
         return 1;
     }
     return 0;
@@ -115,9 +133,10 @@ int main(void)
 {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         for (int pids = 0; pids <= 1; pids++) {
-            if (check_open(&cases[i], pids, true) || check_open(&cases[i], pids, false))
+            if (check_open(&cases[i], pids, REJECT_OBJECT) || check_open(&cases[i], pids, REJECT_LAST_ATTACH) ||
+                check_open(&cases[i], pids, OPEN_SUCCESSFULLY))
                 return EXIT_FAILURE;
-            printf("%s pids=%d: partial-open cleanup and retry passed\n", cases[i].name, pids);
+            printf("%s pids=%d: object-open and partial-attach cleanup and retry passed\n", cases[i].name, pids);
         }
     }
     return EXIT_SUCCESS;

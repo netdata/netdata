@@ -4,7 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "netdata_dcstat.skel.h"
+#include "netdata_dcstat.elf.h"
+#include "../internal/bpf_object.h"
 #include "../internal/dcstat/reader_libbpf.h"
 #include "../internal/percpu_array.h"
 
@@ -27,21 +28,21 @@ static char *cpu_list(const char *path)
     return list;
 }
 
-static int load_counter_map(struct netdata_dcstat *object)
+static int load_counter_map(struct bpf_object *object, struct bpf_map *global)
 {
     struct bpf_program *prog;
-    bpf_object__for_each_program(prog, object->obj) {
+    bpf_object__for_each_program(prog, object) {
         int err = bpf_program__set_autoload(prog, false);
         if (err)
             return err;
     }
     struct bpf_map *map;
-    bpf_object__for_each_map(map, object->obj) {
-        int err = bpf_map__set_autocreate(map, map == object->maps.dcstat_global);
+    bpf_object__for_each_map(map, object) {
+        int err = bpf_map__set_autocreate(map, map == global);
         if (err)
             return err;
     }
-    return netdata_dcstat__load(object);
+    return bpf_object__load(object);
 }
 
 static int check_totals(struct bpf_map *map, int possible)
@@ -116,17 +117,18 @@ int main(void)
         fprintf(stderr, "Cannot determine number of possible CPUs: %d\n", count);
         return 1;
     }
-    struct netdata_dcstat *object = netdata_dcstat__open();
+    struct bpf_object *object = nd_bpf_object_open(netdata_dcstat_elf, sizeof(netdata_dcstat_elf), "netdata_dcstat", NULL);
     if (!object) {
         perror("open dcstat object");
         return 1;
     }
-    int err = load_counter_map(object);
+    struct bpf_map *global = bpf_object__find_map_by_name(object, "dcstat_global");
+    int err = global ? load_counter_map(object, global) : -ENOENT;
     if (err) {
         fprintf(stderr, "load private dcstat counter map: %s\n", strerror(-err));
         result = 1;
     } else
-        result = check_totals(object->maps.dcstat_global, count);
-    netdata_dcstat__destroy(object);
+        result = check_totals(global, count);
+    bpf_object__close(object);
     return result;
 }

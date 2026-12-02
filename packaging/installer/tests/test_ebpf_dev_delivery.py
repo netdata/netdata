@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify when the development host is built and staged, independently of the shipped eBPF plugins."""
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -94,11 +95,12 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
             ebpf_dir = Path('src/go/plugin/ebpf')
             probes = [ebpf_dir / 'bpf' / f'{name}.bpf.c'
                       for name in ('cachestat', 'cachestat_filtered', 'dcstat', 'fd')]
-            probe_inputs = [*probes, ebpf_dir / 'bpf/cachestat.h']
+            probe_inputs = [*probes, ebpf_dir / 'bpf/cachestat.h', ebpf_dir / 'bpf/probe.h']
             (src / ebpf_dir / 'bpf').mkdir(parents=True)
             for probe_input in probe_inputs:
                 shutil.copyfile(ROOT / probe_input, src / probe_input)
             shared_headers = [
+                ebpf_dir / 'internal/bpf_object.h',
                 ebpf_dir / 'internal/percpu_array.h',
                 ebpf_dir / 'internal/pidmap/layout.h',
                 ebpf_dir / 'internal/pidmap/maps.h',
@@ -117,6 +119,7 @@ import re
 import sys
 from pathlib import Path
 assert sys.argv[sys.argv.index('-target') + 1] == 'bpfel'
+assert '-g' in sys.argv
 assert '-I' not in sys.argv
 arch = next(arg for arg in sys.argv if arg.startswith('-D__TARGET_ARCH_'))
 source_path = Path(sys.argv[sys.argv.index('-c') + 1])
@@ -125,16 +128,13 @@ for header in re.findall(r'^#include "([^"]+)"', source, re.MULTILINE):
     include = source_path.parent / header
     if include.is_file():
         source += include.read_text()
-Path(sys.argv[sys.argv.index('-o') + 1]).write_text(arch + '\\n' + source)
+output = Path(sys.argv[sys.argv.index('-o') + 1])
+if '/* fail this compile */' in source:
+    output.write_bytes(b'partial output')
+    sys.exit(1)
+output.write_bytes(b'\\x7fELF\\x00\\xff' + (arch + '\\n' + source).encode())
 """)
             clang.chmod(0o755)
-            bpftool = src / 'bpftool'
-            bpftool.write_text('''#!/bin/sh
-object=${3##*/}
-[ "$1 $2 $4 $5" = "gen skeleton name netdata_${object%.bpf.o}" ] || exit 1
-cat "$3"
-''')
-            bpftool.chmod(0o755)
             go = src / 'go'
             go.write_text("""#!/usr/bin/env python3
 import os, shlex, sys
@@ -179,7 +179,6 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
                                     f'-DCMAKE_MODULE_PATH={MODULES}', f'-DCMAKE_SYSTEM_NAME={platform}',
                                     f'-DCMAKE_SIZEOF_VOID_P={pointer_bytes}', '-DENABLE_PLUGIN_EBPF=OFF',
                                     '-DCMAKE_SYSTEM_PROCESSOR=x86_64', f'-DEBPF_DEV_CLANG={clang}',
-                                    f'-DEBPF_DEV_BPFTOOL={bpftool}',
                                     *options], check=True, stdout=subprocess.DEVNULL)
                     self.assertEqual((build / 'target-present').read_text(), '1' if enabled else '0')
                     if enabled:
@@ -202,17 +201,41 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
                         if builds_probes:
                             goarch = 'amd64' if arch == 'x86' else arch
                             self.assertIn(f'GOARCH={goarch}', args)
+                        header_mtimes = {}
                         for probe in probes:
                             name = probe.name.removesuffix('.bpf.c')
-                            skeleton = probe_dir / f'netdata_{name}.skel.h'
-                            self.assertEqual((probe_dir / f'{name}.bpf.o').exists(), builds_probes)
-                            self.assertEqual(skeleton.exists(), builds_probes)
+                            probe_object = probe_dir / f'{name}.bpf.o'
+                            probe_header = probe_dir / f'netdata_{name}.elf.h'
+                            self.assertEqual(probe_object.exists(), builds_probes)
+                            self.assertEqual(probe_header.exists(), builds_probes)
                             if builds_probes:
-                                self.assertEqual(skeleton.read_text().splitlines()[0], f'-D__TARGET_ARCH_{arch}')
+                                elf = probe_object.read_bytes()
+                                self.assertTrue(elf.startswith(b'\x7fELF\x00\xff' + f'-D__TARGET_ARCH_{arch}\n'.encode()))
+                                header = probe_header.read_text()
+                                self.assertIn(f'static const unsigned char netdata_{name}_elf[] '
+                                              '__attribute__((aligned(8)))', header)
+                                self.assertEqual(bytes.fromhex(''.join(re.findall(r'0x([0-9a-f]{2})', header))), elf)
+                                header_mtimes[probe_header] = probe_header.stat().st_mtime_ns
                         self.assertEqual(compile_dev(), first_flags)
+                        for probe_header, mtime in header_mtimes.items():
+                            self.assertEqual(probe_header.stat().st_mtime_ns, mtime)
                         if builds_probes:
                             core_header.parent.mkdir()
                             core_header.write_text('unused released skeleton')
+                            self.assertEqual(compile_dev(), first_flags)
+
+                            source = src / probes[0]
+                            original_source = source.read_text()
+                            probe_artifacts = {path: path.read_bytes() for path in probe_dir.iterdir()}
+                            source.write_text(original_source + '\n/* fail this compile */')
+                            failed_build = subprocess.run(
+                                ['cmake', '--build', str(build), '--target', 'ebpf-dev-plugin'],
+                                capture_output=True, text=True)
+                            self.assertNotEqual(failed_build.returncode, 0)
+                            self.assertIn('Compiling the cachestat probe', failed_build.stderr)
+                            self.assertEqual({path: path.read_bytes() for path in probe_dir.iterdir()},
+                                             probe_artifacts)
+                            source.write_text(original_source)
                             self.assertEqual(compile_dev(), first_flags)
                         previous_flags = first_flags
                         native_inputs = [build / 'libbpf.a', *(src / h for h in shared_headers)]

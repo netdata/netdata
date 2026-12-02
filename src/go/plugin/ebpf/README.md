@@ -65,9 +65,9 @@ reporting to decide whether to support arena for each job.
 ## Install and enable on a development Agent
 
 Use a 64-bit Linux development host with kprobe support, the libelf development
-files and `setcap`. On amd64 and arm64, install a BPF-capable `clang` and
-`bpftool` to build the native probes. These tools are needed only at
-build time for the opt-in plugin. From the source checkout, run
+files and `setcap`. On amd64 and arm64, building the opt-in plugin requires
+a BPF-capable `clang` to compile the native probes. From the source checkout,
+run
 
 ```sh
 sudo ./netdata-installer.sh --enable-plugin-ebpf-dev
@@ -239,7 +239,7 @@ sudo env NETDATA_EBPF_TEST_OFFLINE_CPU=3 TMPDIR=/var/tmp \
     "$build/cachestat.test" -test.run '^TestReleasedThreadCountersWithOfflineCPU$' -test.v
 ```
 
-### Test cleanup after a probe attachment fails
+### Test cleanup after a probe fails to open or attach
 
 On an amd64 or arm64 development VM with a probeable `d_lookup`, run the
 following from the configured development build directory.
@@ -250,6 +250,7 @@ sudo ./ebpf-reader-cleanup-test
 ```
 
 The test opens cachestat, dcstat and fd with PID collection off and on. It
-attaches the probes to `d_lookup` and simulates a missing target on the final
-attachment. It checks the process's descriptor count immediately after the
-failure, then opens and closes the same reader successfully and checks again.
+simulates an out-of-memory error when opening each BPF object, before any probe
+attachment. It also attaches probes to `d_lookup` and simulates a missing target
+on the final attachment. After each failure, it checks the process's descriptor
+count, then opens and closes the same reader successfully and checks again.
