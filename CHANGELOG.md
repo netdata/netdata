@@ -190,6 +190,17 @@
 - Ci(go): run Windows tests for packages with run-time Windows branches ([#25090](https://github.com/netdata/netdata/issues/25090))
 - Feat(go.d/azure_monitor): collect free capacity per Azure file share ([#25084](https://github.com/netdata/netdata/issues/25084))
 - Regenerate integrations docs ([#25092](https://github.com/netdata/netdata/issues/25092))
+- Fix(go.d/maxscale): parse comma-separated server states ([#25068](https://github.com/netdata/netdata/issues/25068))
+- Fix(go.d): chart storcli and megacli drive error counters as rates ([#25067](https://github.com/netdata/netdata/issues/25067))
+- Fix(libnetdata/parsers): warn when size_parse() truncates overlong units ([#25058](https://github.com/netdata/netdata/issues/25058))
+- Ndsudo: reject leading '-' in non-exempt template values ([#25066](https://github.com/netdata/netdata/issues/25066))
+- Windows.plugin: move disk WMI probes off the collection loop ([#24981](https://github.com/netdata/netdata/issues/24981))
+- Build: honor USE_LTO=Off for Rust plugins in bundle builds ([#24874](https://github.com/netdata/netdata/issues/24874))
+- Feat(ebpf): add an opt-in Go framework plugin host ([#25097](https://github.com/netdata/netdata/issues/25097))
+- Fix(packaging): build charts.d and python.d DEBs per architecture ([#25096](https://github.com/netdata/netdata/issues/25096))
+- Feat(packaging): add native RPM support for openSUSE Leap 16.1 ([#25106](https://github.com/netdata/netdata/issues/25106))
+- Fix(wmi): make ping opt-in and default to NTLM ([#25114](https://github.com/netdata/netdata/issues/25114))
+- Docs(packaging): connect Agent packaging skills to helper images ([#25112](https://github.com/netdata/netdata/issues/25112))
 
 ## [2.13.0] - 2026-11-19
 
