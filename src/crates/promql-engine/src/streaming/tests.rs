@@ -1,0 +1,552 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use crate::{
+    accounting::EngineAccounting,
+    evaluator::EvaluationError,
+    histogram::IntegerHistogram,
+    value::{STALE_NAN_BITS, Sample, SampleValue, SampleValueRef},
+};
+use std::{cell::Cell, rc::Rc};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Datum {
+    Float(u64),
+    Histogram(u64),
+}
+
+type DiskPage = Rc<[(i64, Datum)]>;
+
+#[derive(Default)]
+struct Work {
+    reads: Cell<usize>,
+    releases: Cell<usize>,
+    expired: Cell<bool>,
+}
+
+struct Pages<'a> {
+    disk: &'a [DiskPage],
+    pins: Vec<Option<DiskPage>>,
+    scratch: Vec<Sample>,
+    keep: bool,
+    work: &'a Work,
+}
+
+impl<'a> Pages<'a> {
+    fn new(disk: &'a [DiskPage], keep: bool, work: &'a Work) -> Self {
+        Self {
+            disk,
+            pins: vec![None; disk.len()],
+            scratch: Vec::new(),
+            keep,
+            work,
+        }
+    }
+}
+
+impl SeriesSource for Pages<'_> {
+    fn resources(&self) -> ProviderResources {
+        ProviderResources {
+            held_bytes: (self.scratch.capacity() * size_of::<Sample>()) as u64,
+            shared_cache_bytes: self
+                .pins
+                .iter()
+                .flatten()
+                .map(|p| size_of_val(p.as_ref()) as u64)
+                .sum(),
+        }
+    }
+
+    fn max_page_samples(&self) -> usize {
+        2
+    }
+
+    fn visit(
+        &mut self,
+        _: Read,
+        bounds: TimeBounds,
+        _: &Control,
+        mut visit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
+    ) -> Result<(), ExecutionError> {
+        if self.work.expired.get() {
+            return Err(StorageError::Invalid("fixture snapshot expired").into());
+        }
+        for (index, disk) in self.disk.iter().enumerate() {
+            if disk[0].0 > bounds.end_ms || disk.last().unwrap().0 < bounds.start_ms {
+                continue;
+            }
+            if self.pins[index].is_none() {
+                self.work.reads.set(self.work.reads.get() + 1);
+                if self.keep {
+                    self.pins[index] = Some(disk.clone());
+                }
+            }
+            self.scratch.clear();
+            for &(time_ms, datum) in disk.iter() {
+                if (bounds.start_ms..=bounds.end_ms).contains(&time_ms) {
+                    let value = match datum {
+                        Datum::Float(bits) => SampleValue::Float(f64::from_bits(bits)),
+                        Datum::Histogram(count) => {
+                            SampleValue::IntegerHistogram(IntegerHistogram {
+                                count,
+                                ..Default::default()
+                            })
+                        }
+                    };
+                    self.scratch.push(Sample {
+                        time_ms,
+                        start_time_ms: time_ms.saturating_sub(1),
+                        value,
+                    });
+                }
+            }
+            if !self.scratch.is_empty()
+                && visit(Batch::Page(SamplePage {
+                    samples: PageSamples::Samples(&self.scratch),
+                    resources: self.resources(),
+                }))
+                .is_break()
+            {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    fn release_through(&mut self, time_ms: i64, _: &Control) -> Result<(), ExecutionError> {
+        self.work.releases.set(self.work.releases.get() + 1);
+        for pin in &mut self.pins {
+            if pin.as_ref().is_some_and(|p| p.last().unwrap().0 <= time_ms) {
+                *pin = None;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn bounds(start_ms: i64, end_ms: i64) -> TimeBounds {
+    TimeBounds { start_ms, end_ms }
+}
+fn ignore(_: SampleRef<'_>, _: i64) -> Result<(), ExecutionError> {
+    Ok(())
+}
+fn record(sample: SampleRef<'_>) -> (i64, i64, Datum) {
+    let datum = match sample.value {
+        SampleValueRef::Float(value) => Datum::Float(value.to_bits()),
+        SampleValueRef::IntegerHistogram(h) => Datum::Histogram(h.count),
+        SampleValueRef::FloatHistogram(_) => panic!("unexpected float histogram"),
+    };
+    (sample.time_ms, sample.start_time_ms, datum)
+}
+
+#[test]
+fn pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read() {
+    let stale = Datum::Float(STALE_NAN_BITS);
+    let nan = Datum::Float(0x7ff8_0000_0000_0001);
+    let initial = Datum::Float((-0.0f64).to_bits());
+    let last = Datum::Histogram(13);
+    let disk: [DiskPage; 2] = [
+        Rc::from([(0, initial), (2, stale)]),
+        Rc::from([(3, nan), (8, last)]),
+    ];
+    for keep in [true, false] {
+        let account = EngineAccounting::default().query();
+        let control = Control::default();
+        let work = Work::default();
+        let mut reader =
+            SeriesReader::new(Pages::new(&disk, keep, &work), bounds(0, 9), &account).unwrap();
+        assert_eq!((reader.keep_from(), reader.scanned_to()), (Some(0), None));
+        assert!(reader.replay(bounds(0, 0), &control, ignore).is_err());
+        let mut samples = Vec::new();
+        reader
+            .advance_to(5, &control, |s, _| {
+                samples.push(record(s));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(samples, [(0, -1, initial), (2, 1, stale), (3, 2, nan)]);
+        assert_eq!(work.reads.get(), 2);
+        for _ in 0..2 {
+            samples.clear();
+            reader
+                .replay(bounds(2, 5), &control, |s, _| {
+                    samples.push(record(s));
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(samples, [(2, 1, stale), (3, 2, nan)]);
+            assert_eq!(
+                (reader.keep_from(), reader.scanned_to()),
+                (Some(0), Some(5))
+            );
+        }
+        assert_eq!(work.reads.get(), if keep { 2 } else { 6 });
+        reader
+            .replay(bounds(4, 5), &control, |_, _| panic!("examined gap"))
+            .unwrap();
+        let reads = work.reads.get();
+        reader.release_through(2, &control).unwrap();
+        reader.release_through(2, &control).unwrap();
+        assert_eq!(work.releases.get(), 1);
+        assert_eq!(work.reads.get(), reads);
+        assert_eq!(Rc::strong_count(&disk[0]), 1);
+        assert_eq!(Rc::strong_count(&disk[1]), if keep { 2 } else { 1 });
+        assert!(reader.replay(bounds(2, 3), &control, ignore).is_err());
+        assert!(reader.release_through(6, &control).is_err());
+        assert!(reader.advance_to(4, &control, ignore).is_err());
+        assert_eq!(work.reads.get(), reads);
+        reader
+            .advance_to(7, &control, |_, _| panic!("gap"))
+            .unwrap();
+        assert_eq!(reader.scanned_to(), Some(7));
+        reader
+            .advance_to(8, &control, |s, _| {
+                assert_eq!(record(s), (8, 7, last));
+                Ok(())
+            })
+            .unwrap();
+        reader.release_through(8, &control).unwrap();
+        assert_eq!(
+            (reader.keep_from(), reader.scanned_to()),
+            (Some(9), Some(8))
+        );
+        reader
+            .advance_to(9, &control, |_, _| panic!("trailing gap"))
+            .unwrap();
+        drop(reader);
+        account.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
+fn both_ends_of_the_timestamp_domain_can_be_scanned_replayed_and_released() {
+    let disk: [DiskPage; 1] = [Rc::from([
+        (i64::MIN, Datum::Float(1)),
+        (i64::MAX, Datum::Float(2)),
+    ])];
+    let account = EngineAccounting::default().query();
+    let work = Work::default();
+    let control = Control::default();
+    let mut reader = SeriesReader::new(
+        Pages::new(&disk, true, &work),
+        bounds(i64::MIN, i64::MAX),
+        &account,
+    )
+    .unwrap();
+    for time in [i64::MIN, i64::MAX] {
+        let mut times = Vec::new();
+        reader
+            .advance_to(time, &control, |s, _| {
+                times.push(s.time_ms);
+                Ok(())
+            })
+            .unwrap();
+        reader
+            .replay(bounds(time, time), &control, |s, _| {
+                times.push(s.time_ms);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(times, [time, time]);
+        reader.release_through(time, &control).unwrap();
+        assert!(reader.replay(bounds(time, time), &control, ignore).is_err());
+    }
+    assert_eq!(
+        (reader.keep_from(), reader.scanned_to()),
+        (None, Some(i64::MAX))
+    );
+    reader
+        .advance_to(i64::MAX, &control, |_, _| panic!("duplicate endpoint"))
+        .unwrap();
+    assert_eq!(Rc::strong_count(&disk[0]), 1);
+}
+
+#[test]
+fn a_failed_replay_closes_only_its_reader_and_reports_the_error() {
+    let disk: [DiskPage; 1] = [Rc::from([(2, Datum::Float(0))])];
+    let first = Work::default();
+    let second = Work::default();
+    let control = Control::default();
+    let account = EngineAccounting::default().query();
+    let mut a = SeriesReader::new(Pages::new(&disk, true, &first), bounds(0, 8), &account).unwrap();
+    let mut b =
+        SeriesReader::new(Pages::new(&disk, true, &second), bounds(0, 8), &account).unwrap();
+    a.advance_to(3, &control, ignore).unwrap();
+    b.advance_to(2, &control, ignore).unwrap();
+    assert_eq!(Rc::strong_count(&disk[0]), 3);
+    first.expired.set(true);
+    assert!(matches!(
+        a.replay(bounds(2, 2), &control, ignore),
+        Err(ExecutionError::Evaluation(EvaluationError::Storage(
+            StorageError::Invalid("fixture snapshot expired")
+        )))
+    ));
+    assert_eq!(Rc::strong_count(&disk[0]), 2);
+    assert!(a.advance_to(4, &control, ignore).is_err());
+    assert_eq!((b.keep_from(), b.scanned_to()), (Some(0), Some(2)));
+    b.replay(bounds(2, 2), &control, ignore).unwrap();
+    control.cancellation.cancel();
+    assert!(matches!(
+        b.release_through(2, &control),
+        Err(ExecutionError::Evaluation(EvaluationError::Interrupted(
+            crate::storage::Interrupted::Cancelled
+        )))
+    ));
+    assert_eq!(Rc::strong_count(&disk[0]), 1);
+    assert_eq!(second.releases.get(), 0);
+    account.snapshot().assert_memory_released();
+}
+
+#[test]
+fn borrowed_cursor_reuses_one_open_handle_across_clipped_pages_and_replay() {
+    use crate::test_storage::GeneratedSeries;
+    use std::sync::atomic::Ordering;
+    for page_size in [1, 3, 17, 1024] {
+        let input = GeneratedSeries::new(8, page_size, |i| Sample {
+            time_ms: i as i64,
+            start_time_ms: 0,
+            value: SampleValue::Float(i as f64 + 0.5),
+        });
+        let account = EngineAccounting::default().query();
+        let control = Control::default();
+        let mut reader = open_cursor(&input, bounds(0, 7), &control, &account).unwrap();
+        let mut output = Vec::new();
+        let mut collect = |s: SampleRef<'_>, interval_ms: i64| -> Result<(), ExecutionError> {
+            assert_eq!(interval_ms, 0);
+            output.push((s.time_ms, record(s).2));
+            Ok(())
+        };
+        reader.advance_to(2, &control, &mut collect).unwrap();
+        reader.release_through(0, &control).unwrap();
+        reader.replay(bounds(1, 1), &control, &mut collect).unwrap();
+        reader.advance_to(5, &control, &mut collect).unwrap();
+        reader.advance_to(7, &control, collect).unwrap();
+        assert_eq!(
+            output,
+            [0, 1, 2, 1, 3, 4, 5, 6, 7].map(|i| (i, Datum::Float((i as f64 + 0.5).to_bits())))
+        );
+        drop(reader);
+        assert_eq!(input.counters.opened.load(Ordering::Relaxed), 1);
+        assert_eq!(input.counters.closed.load(Ordering::Relaxed), 1);
+        account.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
+fn error_after_last_sample_is_observed_before_the_stream_advances() {
+    use crate::test_storage::{GeneratedSeries, counter};
+    use std::sync::atomic::Ordering;
+    let mut input = GeneratedSeries::new(2, 2, counter);
+    input.fail_page = Some(1);
+    let control = Control::default();
+    let account = EngineAccounting::default().query();
+    let mut reader = open_cursor(
+        &input,
+        bounds(counter(0).time_ms, counter(1).time_ms),
+        &control,
+        &account,
+    )
+    .unwrap();
+    let mut provisional = 0;
+    let result = reader.advance_to(counter(1).time_ms, &control, |_, _| {
+        provisional += 1;
+        Ok(())
+    });
+    assert!(matches!(
+        result,
+        Err(ExecutionError::Evaluation(EvaluationError::Storage(
+            StorageError::Provider(_)
+        )))
+    ));
+    drop(result);
+    assert_eq!(provisional, 2);
+    assert_eq!(reader.scanned_to(), None);
+    assert_eq!(input.counters.closed.load(Ordering::Relaxed), 1);
+    account.snapshot().assert_memory_released();
+}
+
+#[test]
+fn computed_replay_uses_its_own_live_outputs_and_reuses_released_slots() {
+    use crate::{float_functions::FloatFunction, test_storage::GeneratedSeries};
+    use std::sync::atomic::Ordering;
+    let input = GeneratedSeries::new(9, 3, |i| Sample {
+        time_ms: i as i64,
+        start_time_ms: 0,
+        value: SampleValue::Float(-(i as f64)),
+    });
+    let control = Control::default();
+    let account = EngineAccounting::default().query();
+    let mut stored = open_cursor(&input, bounds(0, 8), &control, &account).unwrap();
+    let produced = Cell::new(0);
+    let mut mapped = computed_floats(bounds(0, 8), &account, |span, control, emit| {
+        stored.advance_to(span.end_ms, control, |s, _| {
+            let SampleValueRef::Float(value) = s.value else {
+                unreachable!()
+            };
+            produced.set(produced.get() + 1);
+            emit(
+                s.time_ms,
+                0,
+                FloatFunction::Abs.apply(value, [0.0; 2]).unwrap(),
+            )
+        })?;
+        stored.release_through(span.end_ms, control)
+    })
+    .unwrap();
+    mapped.advance_to(2, &control, ignore).unwrap();
+    let after_three = account.snapshot().memory[MemoryKind::Workspace as usize].current;
+    assert!(after_three >= 3 * size_of::<crate::range_float::Point>() as u64);
+    let mut values = Vec::new();
+    let before_replay = input.counters.next_calls.load(Ordering::Relaxed);
+    mapped
+        .replay(bounds(0, 2), &control, |s, _| {
+            values.push(record(s));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        values,
+        [0, 1, 2].map(|i| (i, 0, Datum::Float((i as f64).to_bits())))
+    );
+    assert_eq!(produced.get(), 3);
+    assert_eq!(
+        input.counters.next_calls.load(Ordering::Relaxed),
+        before_replay
+    );
+    mapped.release_through(2, &control).unwrap();
+    mapped.advance_to(5, &control, ignore).unwrap();
+    mapped.release_through(5, &control).unwrap();
+    mapped.advance_to(8, &control, ignore).unwrap();
+    assert_eq!(
+        account.snapshot().memory[MemoryKind::Workspace as usize].current,
+        after_three
+    );
+    assert_eq!(produced.get(), 9);
+    assert_eq!(input.counters.samples_returned.load(Ordering::Relaxed), 9);
+    assert!(mapped.replay(bounds(5, 6), &control, ignore).is_err());
+    drop(mapped);
+    drop(stored);
+    account.snapshot().assert_memory_released();
+}
+
+#[test]
+fn downstream_error_stops_upstream_production_and_releases_computed_state() {
+    let control = Control::default();
+    let account = EngineAccounting::default().query();
+    let produced = Cell::new(0);
+    let mut reader = computed_floats(bounds(0, 9), &account, |span, _, emit| {
+        for time in span.start_ms..=span.end_ms {
+            produced.set(produced.get() + 1);
+            emit(time, 0, time as f64)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let result = reader.advance_to(9, &control, |s, _| {
+        if s.time_ms == 2 {
+            return Err(EvaluationError::Invalid("failed consumer").into());
+        }
+        Ok(())
+    });
+    assert!(matches!(
+        result,
+        Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+            "failed consumer"
+        )))
+    ));
+    assert_eq!(produced.get(), 3);
+    assert_eq!(reader.scanned_to(), None);
+    assert!(reader.advance_to(9, &control, ignore).is_err());
+    account.snapshot().assert_memory_released();
+}
+
+#[test]
+fn ignoring_a_rejected_publication_cannot_commit_a_partial_interval() {
+    let control = Control::default();
+    let account = EngineAccounting::default().query();
+    let mut reader = computed_floats(bounds(0, 3), &account, |span, _, emit| {
+        for time in span.start_ms..=span.end_ms {
+            let _ = emit(time, 0, 1.0);
+        }
+        Ok(())
+    })
+    .unwrap();
+    let mut calls = 0;
+    let error = reader.advance_to(3, &control, |_, _| {
+        calls += 1;
+        Err(EvaluationError::Invalid("rejected value").into())
+    });
+    assert!(matches!(
+        error,
+        Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+            "rejected value"
+        )))
+    ));
+    assert_eq!(calls, 1);
+    assert_eq!(reader.scanned_to(), None);
+    account.snapshot().assert_memory_released();
+}
+
+#[test]
+fn counter_reset_replay_and_computed_rate_use_independent_anchors() {
+    use crate::{
+        float_functions::FloatFunction,
+        range_float::{FloatStep, RateKind, RateValue, RateWindow},
+        test_storage::GeneratedSeries,
+    };
+    use std::sync::atomic::Ordering;
+
+    for page_size in [1, 3, 17, 1024] {
+        let input = GeneratedSeries::new(5, page_size, |i| Sample {
+            time_ms: (i as i64 + 1) * 60_000,
+            start_time_ms: 0,
+            value: SampleValue::Float([60., 120., 30., 90., 150.][i]),
+        });
+        let account = EngineAccounting::default().query();
+        let control = Control::default();
+        let window = RateWindow {
+            start_ms: 0,
+            end_ms: 300_000,
+            range_ns: 300_000_000_000,
+            start_timestamps: false,
+        };
+        let input_bounds = bounds(1, window.end_ms);
+        let output_bounds = bounds(window.end_ms, window.end_ms);
+        let mut stored = open_cursor(&input, input_bounds, &control, &account).unwrap();
+        let query = &account;
+        let mut rate = computed_floats(output_bounds, query, move |span, control, emit| {
+            let mut kernel = FloatStep::new(window.into(), RateKind::Rate);
+            stored.advance_to(span.end_ms, control, |s, _| {
+                Ok(kernel.receive(s, control, query)?)
+            })?;
+            assert!(kernel.finish_pass().is_none());
+            stored.replay(input_bounds, control, |s, _| {
+                Ok(kernel.receive(s, control, query)?)
+            })?;
+            let RateValue::Float(value) = kernel.finish_pass().unwrap().value else {
+                panic!("expected a counter rate");
+            };
+            stored.release_through(span.end_ms, control)?;
+            emit(span.end_ms, 0, value)
+        })
+        .unwrap();
+        rate.advance_to(window.end_ms, &control, ignore).unwrap();
+        let reads = input.counters.next_calls.load(Ordering::Relaxed);
+        let mut answers = Vec::new();
+        rate.replay(output_bounds, &control, |s, _| {
+            let SampleValueRef::Float(value) = s.value else {
+                panic!("expected a computed float");
+            };
+            answers.push(FloatFunction::Abs.apply(value, [0.; 2]).unwrap().to_bits());
+            Ok(())
+        })
+        .unwrap();
+        // The reset contributes 120. The observed 210 units span 240 seconds.
+        assert_eq!(answers, [0.875_f64.to_bits()]);
+        assert_eq!(input.counters.next_calls.load(Ordering::Relaxed), reads);
+        assert_eq!(input.counters.opened.load(Ordering::Relaxed), 1);
+        rate.release_through(window.end_ms, &control).unwrap();
+        drop(rate);
+        assert_eq!(input.counters.closed.load(Ordering::Relaxed), 1);
+        account.snapshot().assert_memory_released();
+    }
+}

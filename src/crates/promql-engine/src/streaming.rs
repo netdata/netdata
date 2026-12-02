@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Qualification interface for one independent consumer of a stored or computed series.
+use crate::{
+    accounting::{MemoryKind, QueryAccounting},
+    execution::ExecutionError,
+    storage::{
+        Control, ControlStride, PageSamples, ProviderResources, ResourceOwner, SamplePage,
+        StorageError, TimeBounds, page_bytes, validate_walk_sample,
+    },
+    value::SampleRef,
+};
+use std::ops::ControlFlow;
+
+mod cursor;
+pub use cursor::open_cursor;
+mod computed;
+pub use computed::computed_floats;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Read {
+    Forward,
+    Replay,
+}
+
+pub enum Batch<'a> {
+    Page(SamplePage<'a>),
+    Computed(SampleRef<'a>),
+}
+
+/// A successful visit examines the entire inclusive interval, including gaps.
+/// A borrowed page may extend past the requested endpoint within the opening
+/// bounds. The consumer charges the whole page and visits its requested prefix.
+/// A break ends delivery immediately. The reader owns the consumer's error.
+pub trait SeriesSource {
+    fn resources(&self) -> ProviderResources;
+    fn max_page_samples(&self) -> usize {
+        1
+    }
+    fn visit(
+        &mut self,
+        read: Read,
+        bounds: TimeBounds,
+        control: &Control,
+        emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
+    ) -> Result<(), ExecutionError>;
+    /// The consumer permanently releases positions through this timestamp, inclusively.
+    fn release_through(&mut self, time_ms: i64, control: &Control) -> Result<(), ExecutionError>;
+}
+
+pub struct SeriesReader<'a, S> {
+    source: Option<ResourceOwner<S>>,
+    account: &'a QueryAccounting,
+    bounds: TimeBounds,
+    scanned_to: Option<i64>,
+    released_through: Option<i64>,
+}
+
+impl<'a, S: SeriesSource> SeriesReader<'a, S> {
+    pub fn new(
+        source: S,
+        bounds: TimeBounds,
+        account: &'a QueryAccounting,
+    ) -> Result<Self, StorageError> {
+        let resources = source.resources();
+        let source = ResourceOwner::new(source, resources, account);
+        if bounds.start_ms > bounds.end_ms || source.value.max_page_samples() == 0 {
+            return Err(StorageError::Invalid("invalid stream bounds or page size"));
+        }
+        Ok(Self {
+            source: Some(source),
+            account,
+            bounds,
+            scanned_to: None,
+            released_through: None,
+        })
+    }
+
+    /// None means that even the first timestamp has yet to be examined.
+    pub fn scanned_to(&self) -> Option<i64> {
+        self.scanned_to
+    }
+
+    /// None is the position beyond the largest representable timestamp.
+    pub fn keep_from(&self) -> Option<i64> {
+        self.released_through
+            .map_or(Some(self.bounds.start_ms), |time| time.checked_add(1))
+    }
+
+    pub fn advance_to(
+        &mut self,
+        end_ms: i64,
+        control: &Control,
+        visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        self.check(control)?;
+        if end_ms < self.bounds.start_ms
+            || end_ms > self.bounds.end_ms
+            || self.scanned_to.is_some_and(|last| end_ms < last)
+        {
+            return Err(StorageError::Invalid("forward time outside stream bounds").into());
+        }
+        if self.scanned_to != Some(end_ms) {
+            // A previous endpoint is strictly less than end_ms, even at i64::MAX.
+            let start_ms = self
+                .scanned_to
+                .map_or(self.bounds.start_ms, |last| last + 1);
+            self.visit(
+                Read::Forward,
+                TimeBounds { start_ms, end_ms },
+                control,
+                visit,
+            )?;
+            self.scanned_to = Some(end_ms);
+        }
+        Ok(())
+    }
+
+    pub fn replay(
+        &mut self,
+        bounds: TimeBounds,
+        control: &Control,
+        visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        self.check(control)?;
+        if bounds.start_ms > bounds.end_ms
+            || self.keep_from().is_none_or(|first| bounds.start_ms < first)
+            || self.scanned_to.is_none_or(|last| bounds.end_ms > last)
+        {
+            return Err(StorageError::Invalid("replay outside retained stream interval").into());
+        }
+        self.visit(Read::Replay, bounds, control, visit)
+    }
+
+    pub fn release_through(
+        &mut self,
+        time_ms: i64,
+        control: &Control,
+    ) -> Result<(), ExecutionError> {
+        self.check(control)?;
+        if time_ms < self.bounds.start_ms
+            || self.scanned_to.is_none_or(|last| time_ms > last)
+            || self.released_through.is_some_and(|old| time_ms < old)
+        {
+            return Err(StorageError::Invalid("release outside examined stream interval").into());
+        }
+        if self.released_through != Some(time_ms) {
+            let source = self.source.as_mut().expect("checked stream");
+            let result = source.value.release_through(time_ms, control);
+            source.lease.update(source.value.resources());
+            self.finish(result, control)?;
+            self.released_through = Some(time_ms);
+        }
+        Ok(())
+    }
+
+    fn visit(
+        &mut self,
+        read: Read,
+        bounds: TimeBounds,
+        control: &Control,
+        mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        let source = self.source.as_mut().expect("checked stream");
+        let maximum = source.value.max_page_samples();
+        let account = self.account;
+        let physical = TimeBounds {
+            start_ms: bounds.start_ms,
+            end_ms: self.bounds.end_ms,
+        };
+        let mut previous = None;
+        let mut stride = ControlStride::new(control);
+        let mut deliver = |sample: SampleRef<'_>, interval_ms, allowed| {
+            validate_walk_sample::<ExecutionError>(
+                sample,
+                allowed,
+                bounds.start_ms,
+                None,
+                &mut previous,
+                &mut stride,
+                account,
+            )?;
+            if sample.time_ms <= bounds.end_ms {
+                visit(sample, interval_ms)?;
+            }
+            Ok(())
+        };
+        let mut receive = |batch: Batch<'_>| -> Result<(), ExecutionError> {
+            let page = match batch {
+                Batch::Computed(sample) => return deliver(sample, 0, bounds),
+                Batch::Page(page) => page,
+            };
+            source.lease.update(page.resources);
+            if page.samples.is_empty() || page.samples.len() > maximum {
+                return Err(StorageError::Invalid("invalid stream page size").into());
+            }
+            if !matches!(page.samples, PageSamples::Adapted(_)) {
+                account.page(page.samples.len());
+            }
+            let mut borrow = account.hold(MemoryKind::BorrowedView, 0);
+            page_bytes(page.samples, account, &mut borrow)?;
+            control.check()?;
+            let interval_ms = page.samples.rollup_interval_ms();
+            for index in 0..page.samples.len() {
+                deliver(page.samples.sample(index), interval_ms, physical)?;
+            }
+            Ok(())
+        };
+        let mut consumer_error = None;
+        let result = source.value.visit(read, bounds, control, |batch| {
+            if consumer_error.is_none() {
+                consumer_error = receive(batch).err();
+            }
+            if consumer_error.is_some() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        source.lease.update(source.value.resources());
+        self.finish(consumer_error.map_or(result, Err), control)
+    }
+
+    fn check(&mut self, control: &Control) -> Result<(), ExecutionError> {
+        if self.source.is_none() {
+            return Err(StorageError::Invalid("stream closed after failure").into());
+        }
+        self.finish(Ok(()), control)
+    }
+
+    fn finish(
+        &mut self,
+        result: Result<(), ExecutionError>,
+        control: &Control,
+    ) -> Result<(), ExecutionError> {
+        let result = result.and_then(|()| control.check().map_err(ExecutionError::from));
+        if result.is_err() {
+            // A visitor may already have consumed part of a page. Retrying would duplicate it.
+            self.source.take();
+        }
+        result.map_err(|error| match error {
+            ExecutionError::Evaluation(crate::evaluator::EvaluationError::Storage(error)) => {
+                error.accounted(self.account).into()
+            }
+            other => other,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

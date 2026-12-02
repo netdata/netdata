@@ -243,10 +243,16 @@ matched series has three selector readers. Advancing the graph by one minute adv
 in its own week. Each retains only its own live interval. Across metrics, readers scanning the same period can
 still progress together so DBengine can unpack a shared extent once.
 
-**Implementation status.** DBengine already supports retained-window reads. The public ABI4 cursor provides
-seek and next with borrowed pages. The migration must expose the two anchors and replay to providers through
-a compatible extension or an explicitly versioned interface. It also brings computed operator output onto
-the same reader and retires the separate forward and general evaluation paths once their behavior is covered.
+**Implementation status.** The private Rust reader exposes independent forward, replay and release
+operations for stored samples and completed float outputs. Its ABI4 adapter opens one cursor per consumer.
+It can seek that cursor again to replay an interval or resume inside a previously borrowed page.
+The computed source serves replays from its accounted buffer. Qualification fixtures drive the same
+operations against a provider that pins pages and one that reloads them.
+[Series reader](../../src/streaming.rs) · [ABI4 adapter](../../src/streaming/cursor.rs) · [Computed floats](../../src/streaming/computed.rs)
+
+DBengine already supports retained-window reads. Connecting that facility to the new evaluator and exposing
+the two anchors to external providers through a compatible extension or a versioned interface are subsequent
+steps. The migration ends with the retirement of the general and forward evaluation drivers.
 [Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
 
 #### Query initialization
