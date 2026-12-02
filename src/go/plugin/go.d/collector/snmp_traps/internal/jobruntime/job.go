@@ -5,11 +5,13 @@ package jobruntime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/catalog"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/dedup"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output"
@@ -198,8 +200,11 @@ func (j *Job) Start(ctx context.Context) error {
 }
 
 func (j *Job) reportOTLPShutdown(summary otlp.ShutdownSummary) {
-	j.deps.Log.warningf("SNMP trap OTLP output for job %q stopped with rejected=%d unsent=%d unconfirmed=%d",
-		j.policy.jobName, summary.Rejected, summary.Unsent, summary.Unconfirmed)
+	// Keep the counters visible when the job uses secret references. Job
+	// identity is already a structured attribute on the collector logger.
+	loss := fmt.Errorf("SNMP trap OTLP shutdown rejected=%d unsent=%d unconfirmed=%d",
+		summary.Rejected, summary.Unsent, summary.Unconfirmed)
+	j.deps.Log.warningf("%v", dyncfg.NewPublicError(loss.Error(), loss))
 }
 
 func (j *Job) reportOutput(outcome output.Outcome) {

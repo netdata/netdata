@@ -672,6 +672,21 @@ func TestOTLPTrapWriterExternalReceiver(t *testing.T) {
 	require.NoError(t, writer.Flush())
 }
 
+func TestOTLPLargeBatchLimitAllocatesOnDemand(t *testing.T) {
+	server := startOTLPFixture(t, nil)
+	policy, err := Normalize(Config{
+		Endpoint: server.endpoint, BatchSize: math.MaxInt, FlushInterval: "1h",
+	})
+	require.NoError(t, err)
+	writer, err := Prepare(t.Context(), "local", policy, Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = writer.Close() })
+	require.NoError(t, writer.Start())
+	require.NoError(t, writer.Write(testTrapEntry()))
+	require.NoError(t, writer.Close())
+	assert.Len(t, server.requests(), 2, "preflight and one data RPC")
+}
+
 func TestOTLPShutdownCancelsInflightAndAccountsSealedQueue(t *testing.T) {
 	for _, authoritative := range []bool{false, true} {
 		t.Run(fmt.Sprintf("authoritative=%v", authoritative), func(t *testing.T) {

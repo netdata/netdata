@@ -27,6 +27,10 @@ func TestPlanListen(t *testing.T) {
 			{Protocol: "udp", Address: "127.0.0.1", Port: 162},
 			{Protocol: "udp", Address: "0.0.0.0", Port: 162},
 		}, wantErr: "wildcard listen overlap"},
+		"IPv4 wildcard and link-local": {endpoints: []Endpoint{
+			{Protocol: "udp", Address: "169.254.10.11", Port: 162},
+			{Protocol: "udp", Address: "0.0.0.0", Port: 162},
+		}, wantErr: "wildcard listen overlap"},
 		"IPv6 wildcard": {endpoints: []Endpoint{
 			{Protocol: "udp", Address: "::", Port: 162},
 			{Protocol: "udp", Address: "::1", Port: 162},

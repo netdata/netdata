@@ -6,7 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,10 +19,12 @@ import (
 	"github.com/stretchr/testify/require"
 	collogpb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 	"github.com/netdata/netdata/go/plugins/pkg/executable"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
+	secretresolver "github.com/netdata/netdata/go/plugins/plugin/agent/secrets/resolver"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp/ddsnmp"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_topology"
@@ -171,11 +176,14 @@ func sendTrapTestPacket(t *testing.T, port int, journalDir string, wantEntries u
 	}, 5*time.Second, 25*time.Millisecond, "journal must preserve entries across handoff")
 }
 
+const testMirrorAuthorization = "synthetic-test-secret"
+
 type stalledTrapExporter struct {
 	collogpb.UnimplementedLogsServiceServer
-	requests atomic.Int64
-	started  chan struct{}
-	canceled chan struct{}
+	requests      atomic.Int64
+	authenticated atomic.Bool
+	started       chan struct{}
+	canceled      chan struct{}
 }
 
 func (e *stalledTrapExporter) Export(ctx context.Context, req *collogpb.ExportLogsServiceRequest) (*collogpb.ExportLogsServiceResponse, error) {
@@ -183,6 +191,9 @@ func (e *stalledTrapExporter) Export(ctx context.Context, req *collogpb.ExportLo
 		return &collogpb.ExportLogsServiceResponse{}, nil
 	}
 	if e.requests.Add(1) == 1 {
+		md, _ := metadata.FromIncomingContext(ctx)
+		auth := md.Get("authorization")
+		e.authenticated.Store(len(auth) == 1 && auth[0] == testMirrorAuthorization)
 		close(e.started)
 		<-ctx.Done()
 		close(e.canceled)
@@ -193,6 +204,19 @@ func (e *stalledTrapExporter) Export(ctx context.Context, req *collogpb.ExportLo
 }
 
 func TestDynCfgSNMPTrapHandoffBoundsStalledOTLPMirror(t *testing.T) {
+	// Runtime loggers write to stderr. Isolate log capture from other tests.
+	const helper = "NETDATA_TEST_STALLED_OTLP_MIRROR"
+	if os.Getenv(helper) == "" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0],
+			"-test.run=^TestDynCfgSNMPTrapHandoffBoundsStalledOTLPMirror$", "-test.v")
+		cmd.Env = append(os.Environ(), helper+"=1")
+		logs, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", logs)
+		require.NotContains(t, string(logs), testMirrorAuthorization)
+		require.Equal(t, 1, strings.Count(string(logs), "OTLP shutdown rejected=0 unsent=3 unconfirmed=1"))
+		return
+	}
+
 	execDir, err := filepath.Abs("../../../go.d/plugins.d")
 	require.NoError(t, err)
 	oldExecDir, oldCacheDir := executable.Directory, buildinfo.CacheDir
@@ -211,6 +235,13 @@ func TestDynCfgSNMPTrapHandoffBoundsStalledOTLPMirror(t *testing.T) {
 	t.Cleanup(grpcServer.Stop)
 
 	controller, _, _, _, _ := newDynCfgJobTestHarness(t)
+	resolver, err := secretresolver.NewAtomicResolver(map[string]secretresolver.AtomicProvider{
+		"fixture": secretresolver.AtomicProviderFunc(func(context.Context, string) ([]byte, error) {
+			return []byte(testMirrorAuthorization), nil
+		}),
+	})
+	require.NoError(t, err)
+	controller.configModules.config.Configs = testConfigResolver(t, resolver, unavailableStoreScope)
 	creator := snmp_traps.Creator(ddsnmp.NewDeviceStore(), snmptopology.NewTrapEnrichmentHandle(), reversedns.New(reversedns.Config{}))
 	creator.AgentFunctions = nil
 	creator.MethodHandler = nil
@@ -222,7 +253,10 @@ func TestDynCfgSNMPTrapHandoffBoundsStalledOTLPMirror(t *testing.T) {
 		Set("versions", []any{"v2c"}).
 		Set("communities", []any{"example"}).
 		Set("dedup", map[string]any{"enabled": false}).
-		Set("otlp", map[string]any{"enabled": true, "endpoint": listener.Addr().String(), "request_timeout": "30s", "batch_size": 1})
+		Set("otlp", map[string]any{
+			"enabled": true, "endpoint": listener.Addr().String(), "request_timeout": "30s", "batch_size": 1,
+			"headers": map[string]string{"authorization": "${fixture:authorization}"},
+		})
 	activations := runtimeTestBindActivations(t, controller)
 	current := runtimeTestStartAndSettle(t, controller, cfg, nil, 1)
 	commands := runtimeTestNotifications(t, controller)
@@ -239,6 +273,7 @@ func TestDynCfgSNMPTrapHandoffBoundsStalledOTLPMirror(t *testing.T) {
 	}
 	select {
 	case <-mirror.started:
+		require.True(t, mirror.authenticated.Load(), "the mirror must receive the resolved header")
 	case <-time.After(time.Second):
 		t.Fatal("expected a blocked mirror export before updating")
 	}

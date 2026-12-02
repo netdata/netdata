@@ -192,7 +192,8 @@ func PlanListen(cfg ListenConfig) (ListenPlan, error) {
 
 		// Native binding decides multicast reuse, IPv6 scope, and cross-family
 		// wildcard coverage. Reject overlaps that are portable for ordinary unicast.
-		if addr.Zone() == "" && (addr.IsUnspecified() || addr.IsLoopback() || addr.IsGlobalUnicast()) {
+		ordinaryUnicast := addr.IsLoopback() || addr.IsGlobalUnicast() || addr.Is4() && addr.IsLinkLocalUnicast()
+		if addr.Zone() == "" && (addr.IsUnspecified() || ordinaryUnicast) {
 			family := bindFamily{port: key.Port(), ipv4: addr.Is4()}
 			wildcard := addr.IsUnspecified()
 			if first, ok := families[family]; ok {

@@ -395,7 +395,7 @@ func (b *pendingBatch) reset() {
 }
 
 func (w *Writer) worker(ctx context.Context) {
-	batch := pendingBatch{entries: make([]*model.TrapEntry, 0, w.batchSize)}
+	var batch pendingBatch
 	var summary ShutdownSummary
 	var closeErr error
 	var activeReplyCh chan error
@@ -414,6 +414,8 @@ func (w *Writer) worker(ctx context.Context) {
 		w.finish(closeErr, summary)
 	}()
 
+	// The configured limit is a ceiling. Grow the batch as records arrive.
+	batch.entries = make([]*model.TrapEntry, 0, min(w.batchSize, defaultOTLPBatchSize))
 	ticker := time.NewTicker(w.flushInterval)
 	defer ticker.Stop()
 
