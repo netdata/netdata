@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Next unused error code: I0018
+# Next unused error code: I0019
 
 export PATH="${PATH}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 uniquepath() {
@@ -204,7 +204,8 @@ USAGE: ${PROGRAM} [options]
   --nightly-channel          Use most recent nightly updates instead of GitHub releases.
                              This results in more frequent updates.
   --disable-ebpf             Disable eBPF Kernel plugin. Default: enabled.
-  --enable-plugin-ebpf-dev   Install the experimental Go framework eBPF host (64-bit Linux). Default: disabled.
+  --enable-plugin-ebpf-dev   Install the experimental eBPF plugin (64-bit Linux). Default: disabled.
+                             Root installs grant the plugin CAP_SYS_ADMIN.
   --force-legacy-cxx         Force usage of an older C++ standard to allow building on older systems. This will usually be autodetected.
   --enable-plugin-freeipmi   Enable the FreeIPMI plugin. Default: enable it when libipmimonitoring is available.
   --disable-plugin-freeipmi  Explicitly disable the FreeIPMI plugin.
@@ -1124,6 +1125,16 @@ if [ "$(id -u)" -eq 0 ]; then
     run chmod 4750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-go.plugin"
   fi
 
+  if [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
+    # Debian's default perf policy requires CAP_SYS_ADMIN to attach kprobes.
+    ebpf_dev_plugin="${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-dev.plugin"
+    if ! run chown "root:${NETDATA_GROUP}" "${ebpf_dev_plugin}" ||
+       ! run chmod 0750 "${ebpf_dev_plugin}" ||
+       ! run setcap cap_sys_admin=ep "${ebpf_dev_plugin}"; then
+      fatal "Cannot install ebpf-dev.plugin as root:${NETDATA_GROUP} mode 0750 with the CAP_SYS_ADMIN file capability." I0018
+    fi
+  fi
+
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/cgroup-network" ]; then
     run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/cgroup-network"
     run chmod 4750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/cgroup-network"
@@ -1202,6 +1213,9 @@ if [ "$(id -u)" -eq 0 ]; then
 
 else
   # non-privileged user installation
+  if [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
+    warning "A non-root install cannot grant CAP_SYS_ADMIN to ebpf-dev.plugin. Run the developer installer as root to collect page cache metrics."
+  fi
   run chown "${NETDATA_USER}:${NETDATA_GROUP}" "${NETDATA_LOG_DIR}"
   run chown -R "${NETDATA_USER}:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata"
   run find "${NETDATA_PREFIX}/usr/libexec/netdata" -type f -exec chmod 0755 {} \;

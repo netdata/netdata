@@ -1,0 +1,38 @@
+version: v1
+context_namespace: mem
+groups:
+  - family: page_cache
+    metrics:
+      - page_cache_hit_ratio
+      - page_cache_dirty
+      - page_cache_hits
+      - page_cache_misses
+    charts:
+      - title: Hit ratio
+        context: cachestat_ratio
+        units: '%'
+        priority: 21100
+        dimensions:
+          - selector: page_cache_hit_ratio
+            name: ratio
+      - title: Number of dirty pages
+        context: cachestat_dirties
+        units: page/s
+        priority: 21101
+        dimensions:
+          - selector: page_cache_dirty
+            name: dirty
+      - title: Number of accessed files
+        context: cachestat_hits
+        units: hits/s
+        priority: 21102
+        dimensions:
+          - selector: page_cache_hits
+            name: hit
+      - title: Files out of page cache
+        context: cachestat_misses
+        units: misses/s
+        priority: 21103
+        dimensions:
+          - selector: page_cache_misses
+            name: miss

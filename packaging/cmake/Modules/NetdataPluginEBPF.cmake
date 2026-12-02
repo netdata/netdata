@@ -190,8 +190,25 @@ if(ENABLE_PLUGIN_EBPF)
 endif()
 
 if(ENABLE_PLUGIN_EBPF_DEV)
-    add_go_target(ebpf-dev-plugin ebpf-dev.plugin src/go cmd/ebpfplugin)
-    install(PROGRAMS "${CMAKE_BINARY_DIR}/ebpf-dev.plugin"
+    get_target_property(EBPF_DEV_LIBBPF libbpf_library IMPORTED_LOCATION)
+    set(EBPF_DEV_INCLUDE_FLAGS "")
+    foreach(dir IN LISTS NETDATA_LIBBPF_INCLUDE_DIRECTORIES ebpf-co-re_SOURCE_DIR)
+        string(APPEND EBPF_DEV_INCLUDE_FLAGS " '-I${dir}'")
+    endforeach()
+    list(JOIN ELF_LDFLAGS " " EBPF_DEV_ELF_FLAGS)
+    list(JOIN ZLIB_LDFLAGS " " EBPF_DEV_ZLIB_FLAGS)
+    configure_file(packaging/cmake/build-ebpf-dev.cmake.in build-ebpf-dev.cmake @ONLY)
+    # Go tracks the command's actual Go, C, header and embedded inputs.
+    add_custom_target(ebpf-dev-plugin ALL
+            COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/build-ebpf-dev.cmake"
+            BYPRODUCTS "${CMAKE_BINARY_DIR}/ebpf-dev.plugin"
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/src/go"
+            VERBATIM)
+    add_dependencies(ebpf-dev-plugin libbpf ebpf-co-re)
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL "4.5")
+        set(EBPF_DEV_INSTALL_DEPENDS BUILD_DEPENDS ebpf-dev-plugin)
+    endif()
+    install(PROGRAMS "${CMAKE_BINARY_DIR}/ebpf-dev.plugin" ${EBPF_DEV_INSTALL_DEPENDS}
             COMPONENT plugin-ebpf-dev DESTINATION ${PLUGINS_DEST})
     install(FILES src/go/plugin/ebpf/config/ebpf-dev.conf
             COMPONENT plugin-ebpf-dev DESTINATION ${LIBCONFIG_DEST})

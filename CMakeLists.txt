@@ -192,7 +192,7 @@ endif()
 
 include(NetdataOSRelease)
 
-if(ENABLE_PLUGIN_EBPF)
+if(ENABLE_PLUGIN_EBPF OR ENABLE_PLUGIN_EBPF_DEV)
         include(NetdataLibBPF)
         include(NetdataEBPFCORE)
 
