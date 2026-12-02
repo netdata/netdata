@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package eventjournal
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+)
+
+func testLogsConfig(dir string) LogsConfig {
+	return LogsConfig{
+		Dir:                dir,
+		Method:             "logs",
+		FunctionName:       "test:events",
+		SourceSelectorName: "Event Jobs",
+		SourceSelectorHelp: "Select the event jobs to query",
+		DefaultFacets:      []string{"EVENT_KIND"},
+		DefaultViewKeys:    []string{"MESSAGE", "EVENT_KIND"},
+		DefaultHistogram:   "EVENT_KIND",
+		VisibleColumns:     []string{"EVENT_KIND"},
+		Subject:            "Test event",
+	}
+}
+
+// writeTestStream writes one entry to the owner's stream under dir through the production writer.
+func writeTestStream(t *testing.T, dir, owner, message, kind string) {
+	t.Helper()
+	writer := openTestWriter(t, filepath.Join(dir, owner))
+	require.NoError(t, writer.Start())
+	require.NoError(t, writer.Write(&testEvent{
+		message:  message,
+		kind:     kind,
+		realtime: time.Now().UnixMicro(),
+	}))
+	require.NoError(t, writer.Close())
+}
+
+func rawRequest(method string, info bool, payload string) funcapi.RawMethodRequest {
+	return funcapi.RawMethodRequest{
+		Method:  method,
+		Info:    info,
+		Payload: []byte(payload),
+		Timeout: time.Second,
+	}
+}
+
+func TestLogsConfigJournalFunction(t *testing.T) {
+	cfg := testLogsConfig(t.TempDir()).JournalFunction().Config
+
+	assert.Equal(t, "test:events", cfg.FunctionName)
+	assert.Equal(t, "Event Jobs", cfg.SourceSelectorName)
+	assert.Equal(t, "Select the event jobs to query", cfg.SourceSelectorHelp)
+	assert.Equal(t, []string{"EVENT_KIND"}, cfg.DefaultFacets)
+	assert.Equal(t, []string{"MESSAGE", "EVENT_KIND"}, cfg.DefaultViewKeys)
+	assert.Equal(t, "EVENT_KIND", cfg.DefaultHistogram)
+}
+
+func TestLogsHandlerQueriesOwnerStreams(t *testing.T) {
+	dir := t.TempDir()
+	writeTestStream(t, dir, "local", "local entry", "security")
+	writeTestStream(t, dir, "remote", "remote entry", "availability")
+	handler := NewLogsHandler(testLogsConfig(dir))
+	ctx := context.Background()
+
+	info := handler.HandleRaw(ctx, rawRequest("logs", true, ""))
+	require.NotNil(t, info.RawResponse)
+	assert.Equal(t, 200, info.RawResponse["status"])
+	assert.Equal(t, true, info.RawResponse["has_history"])
+	assert.Equal(t, map[string]any{"name": "Event Jobs", "help": "Select the event jobs to query"},
+		sourceSelector(t, info.RawResponse))
+	assert.Subset(t, sourceSelectorOptionIDs(t, info.RawResponse), []string{"all", "local", "remote"})
+
+	defaults := handler.HandleRaw(ctx, rawRequest("logs", false, `{"last": 10, "direction": "backward", "facets": []}`))
+	require.NotNil(t, defaults.RawResponse)
+	assert.Equal(t, 200, defaults.RawResponse["status"])
+	assert.Contains(t, facetIDs(t, defaults.RawResponse), "EVENT_KIND", "an empty facets list uses the defaults")
+	columns, ok := defaults.RawResponse["columns"].(map[string]any)
+	require.True(t, ok)
+	column, ok := columns["EVENT_KIND"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, true, column["visible"])
+
+	all := handler.HandleRaw(ctx, rawRequest("logs", false, `{"last": 10, "direction": "backward"}`))
+	require.NotNil(t, all.RawResponse)
+	raw := marshal(t, all.RawResponse)
+	assert.Contains(t, raw, "local entry")
+	assert.Contains(t, raw, "remote entry")
+
+	filtered := handler.HandleRaw(ctx, rawRequest("logs", false,
+		`{"last": 10, "direction": "backward", "selections": {"__logs_sources": ["local"]}}`))
+	require.NotNil(t, filtered.RawResponse)
+	raw = marshal(t, filtered.RawResponse)
+	assert.Contains(t, raw, "local entry")
+	assert.NotContains(t, raw, "remote entry")
+}
+
+func TestLogsHandlerErrors(t *testing.T) {
+	existing := t.TempDir()
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o640))
+
+	tests := map[string]struct {
+		dir        string
+		method     string
+		payload    string
+		wantStatus int
+		wantMsg    string
+	}{
+		"unknown method": {
+			dir:        existing,
+			method:     "other",
+			payload:    `{}`,
+			wantStatus: 404,
+		},
+		"missing namespace directory": {
+			dir:        filepath.Join(existing, "missing"),
+			method:     "logs",
+			payload:    `{}`,
+			wantStatus: 503,
+			wantMsg:    "Test event direct journal output has no sources",
+		},
+		"namespace path is a file": {
+			dir:        file,
+			method:     "logs",
+			payload:    `{}`,
+			wantStatus: 503,
+			wantMsg:    "Test event direct journal output path is not a directory",
+		},
+		"invalid JSON": {
+			dir:        existing,
+			method:     "logs",
+			payload:    `{`,
+			wantStatus: 400,
+			wantMsg:    "Test event logs query failed: unexpected end of JSON input",
+		},
+		"not an object": {
+			dir:        existing,
+			method:     "logs",
+			payload:    `[]`,
+			wantStatus: 400,
+			wantMsg:    "Test event logs query failed: Netdata function request must be a JSON object",
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			resp := NewLogsHandler(
+				testLogsConfig(tc.dir),
+			).HandleRaw(context.Background(), rawRequest(tc.method, false, tc.payload))
+			require.NotNil(t, resp)
+			assert.Equal(t, tc.wantStatus, resp.Status)
+			if tc.wantMsg != "" {
+				assert.Equal(t, tc.wantMsg, resp.Message)
+			}
+		})
+	}
+}
+
+func TestSourceStateNamesSourceAfterOwner(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "events")
+	state := sourceState{
+		root: root,
+	}
+
+	meta := state.FileMetadata(filepath.Join(root, "local", "machine", "test-events@x.journal"))
+	require.NotNil(t, meta)
+	assert.Equal(t, "local", meta.SourceName)
+
+	assert.Nil(t, state.FileMetadata(root))
+	assert.Nil(t, state.FileMetadata(filepath.Join(root, "..", "other", "x.journal")))
+}
+
+func sourceSelector(t *testing.T, resp map[string]any) map[string]any {
+	t.Helper()
+	params, ok := resp["required_params"].([]any)
+	require.True(t, ok, "required_params type = %T", resp["required_params"])
+	for _, paramAny := range params {
+		param, ok := paramAny.(map[string]any)
+		require.True(t, ok)
+		if param["id"] == "__logs_sources" {
+			return map[string]any{"name": param["name"], "help": param["help"]}
+		}
+	}
+	require.Fail(t, "required_params missing __logs_sources")
+	return nil
+}
+
+func sourceSelectorOptionIDs(t *testing.T, resp map[string]any) []string {
+	t.Helper()
+	params, ok := resp["required_params"].([]any)
+	require.True(t, ok)
+	var ids []string
+	for _, paramAny := range params {
+		param, ok := paramAny.(map[string]any)
+		require.True(t, ok)
+		if param["id"] != "__logs_sources" {
+			continue
+		}
+		options, ok := param["options"].([]any)
+		require.True(t, ok, "options type = %T", param["options"])
+		for _, optionAny := range options {
+			option, ok := optionAny.(map[string]any)
+			require.True(t, ok)
+			if id, ok := option["id"].(string); ok {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+func facetIDs(t *testing.T, resp map[string]any) []string {
+	t.Helper()
+	facets, ok := resp["facets"].([]any)
+	require.True(t, ok, "facets type = %T", resp["facets"])
+	var ids []string
+	for _, facetAny := range facets {
+		facet, ok := facetAny.(map[string]any)
+		require.True(t, ok)
+		if id, ok := facet["id"].(string); ok {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func marshal(t *testing.T, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	require.NoError(t, err)
+	return string(raw)
+}
