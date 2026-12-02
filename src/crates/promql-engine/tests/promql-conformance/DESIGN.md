@@ -199,19 +199,27 @@ for each series.
 Each independent use of a series has its own reader, reused across evaluation steps. Even when two readers share
 a page, each advances its own anchors. A reader starts empty with both anchors at its first required time.
 
-- `scanned_to` is the latest time the producer has examined, including any gaps. Reading forward advances it.
-- `keep_from` is the earliest time the consumer may still revisit. The consumer advances it as soon as its
-  active calculations have finished using the older samples.
+- `scanned_to` is the latest time the producer has examined, including any gaps. The reader reports this
+  progress on a forward read.
+- `keep_from` is the earliest time the consumer may still revisit. The consumer tells the provider when it
+  advances this bound, even if it is releasing data without requesting another sample. That release is final
+  for this reader.
 
 Through that same reader, the consumer can revisit any part of the inclusive interval `[keep_from, scanned_to]`.
 A successful replay yields the same timestamps, sample types, values and gaps in the same order. Both anchors
 stay in place during replay. PromQL selects its own window within those bounds. For example, `m[5m]` at time
 `t` selects samples in `(t - 5m, t]`. A consumer can release everything through the last examined time,
-leaving its retained interval empty and its forward position intact.
+leaving its retained interval empty and its forward position intact. If the source can no longer reproduce
+the promised input, it reports a read or expiry error.
 
-| Source | How it retains the interval | When `keep_from` advances |
+The two anchors tell the provider exactly which interval must remain replayable. Each provider chooses how
+to serve it. An embedding application may pin pages, use its existing cache or reread its own storage after
+eviction. DBengine owns that choice for its files. For example, a low-memory child could release pages to the
+cache sooner while a Parent could keep a larger window pinned. Both serve the same evaluator replay request.
+
+| Source | Example implementation | When `keep_from` advances |
 |---|---|---|
-| Stored series | DBengine holds references to all acquired pages intersecting the interval, including the interior pages. Each reference to a shared page pins it in the page cache (PGC). | The reader releases its reference to each page whose last timestamp falls before `keep_from`. |
+| DBengine under the tested pinned-window policy | DBengine pins every acquired page intersecting the interval in its page cache (PGC). A replay uses those pages without further storage reads. | The reader drops its reference to each page whose last timestamp falls before `keep_from`. Other readers can still hold that page. |
 | Computed series | The upstream operator produces samples on demand. A RAM buffer charged to the query holds the completed samples its consumer can still revisit. | The reader discards earlier samples and can reuse their space. |
 
 Closing a reader releases its remaining references or buffers. The same cleanup applies if preparation fails
@@ -235,10 +243,11 @@ matched series has three selector readers. Advancing the graph by one minute adv
 in its own week. Each retains only its own live interval. Across metrics, readers scanning the same period can
 still progress together so DBengine can unpack a shared extent once.
 
-**Implementation status.** The current storage interface provides `SeriesSelection`, `Series` and `SampleCursor`.
-DBengine already supports retained-window reads. The migration extends the common reader contract to computed
-operator output and retires the separate forward and general evaluation paths once their behavior is covered.
-Operators keep their own numerical algorithms, and the storage layer owns batching. [Current storage interface](../../src/storage.rs)
+**Implementation status.** DBengine already supports retained-window reads. The public ABI4 cursor provides
+seek and next with borrowed pages. The migration must expose the two anchors and replay to providers through
+a compatible extension or an explicitly versioned interface. It also brings computed operator output onto
+the same reader and retires the separate forward and general evaluation paths once their behavior is covered.
+[Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
 
 #### Query initialization
 
@@ -255,8 +264,8 @@ Samples then flow forward through the prepared readers and operators.
    The same declaration works for a stored input and for a computed one.
 2. **Share DBengine preparation.** Resolve equivalent selector matches once within their metadata scope. For
    each matched physical metric, prepare its compatible tier spans once and create the requested reader handles
-   from that setup. For the same metric, tier and sample interpretation, the target is one forward acquisition
-   per required physical sample position across all uses. Each use retains its series identity, window and
+   from that setup. For the same metric, tier and sample interpretation, plan one forward pass over the
+   required sample positions across all uses. Each use retains its series identity, window and
    independent anchors. In the three-Monday example, each matched metric is resolved once and has three
    separate one-hour spans at the first evaluation.
    The planner preserves the gaps between weeks. The prepared roster lets DBengine batch reads across metrics
@@ -283,13 +292,11 @@ candidates at that tick. Choose the block size and the active series from their 
 opportunity to read a shared extent once. Logical readers and unfinished calculations survive a block boundary.
 An inactive reader's descriptor still occupies memory. Report those bytes separately from active fold state.
 
-A forward fold can release raw input as soon as its state incorporates it. At a page boundary it can pause
-with its cursor position and any counter reconstruction state. If it pauses mid-page, it can finish that
-batch where dependencies permit, keep the current page, or later acquire the page for its unread suffix.
-Count any repeated page acquisition, disk read and decoding from the page start when resuming. A consumer
-that requested replay owns the whole live interval until it releases it. Revisiting that interval performs
-zero storage fetches. Processing one such series to completion before opening the next can save pins when
-the downstream operation permits it.
+A forward fold can release raw input as soon as its state incorporates it. A paused reader keeps its cursor
+position and any counter reconstruction state. If a batch stops mid-page, the provider can keep the page or
+acquire it again for the unread suffix. A consumer that needs replay can revisit its whole live interval until
+it releases it. Processing one such series to completion before opening the next can reduce the provider's
+working set when the downstream operation permits it.
 Skipping directly to a disjoint span is a separate operation from trimming. A counter can skip only when its
 starting level can be reconstructed correctly at the new position. [DBengine window reader](../../../../database/engine/demand.h)
 
@@ -305,14 +312,18 @@ Widely separated uses have a real cost when their input spans eventually overlap
 holding a week of dense pending float values takes 10,080 slots, or 80,640 payload bytes per active series.
 Shared acquisition can retain the cheaper legal representation, such as completed intermediate values or
 already held pages. Count allocated buffer capacity and distinct pinned pages. A shared page contributes its
-bytes once to the process-wide pin peak.
+bytes once to the process-wide pin peak. Include any provider buffers held for replay in resource snapshots.
+Count logical forward reads and replay visits separately from physical page acquisitions, disk reads and
+repeated decoding.
 
 Qualification checks exact results against the pinned Prometheus reference. For equivalent queries, compare
 peak memory and latency with the native Netdata query engine at the same tier. Use the existing evaluator to
 attribute changes. Measure sparse grids, overlapping windows, wide selections and concurrent requests. For
 example, a seven-day window evaluated hourly can have 168 active windows per series. Count fold updates per
-input as well as storage reads. Choose the faster schedule within the agreed memory band. If one acquisition
-and the memory budget conflict on a workload, report both costs before changing either rule.
+input as well as storage reads. Choose the faster schedule within the agreed memory band. Drive a pinning
+provider and an evicting provider with the same window requests and verify identical replayed samples and
+gaps. Measure memory and I/O under the policy actually used. The existing DBengine pinned-window
+qualification checks one forward acquisition per required position and zero storage refetches during replay.
 
 ### Completed intermediate values and reader progress
 
