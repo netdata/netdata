@@ -100,9 +100,7 @@ func (r *router) detectedQueryStats() (queryStatsSource, map[string]bool) {
 	return r.statsSource, r.statsColumns[r.statsSource.name]
 }
 
-// queryStatsColumns returns the column names of the source view, querying them on first use. An empty list means
-// the monitoring user cannot read the view, or the view is gone: it is not cached, and the next request detects the
-// source again.
+// queryStatsColumns returns the column names of the source view, querying them on first use.
 func (r *router) queryStatsColumns(ctx context.Context, db Queryer, src queryStatsSource) (map[string]bool, error) {
 	r.mu.RLock()
 	cols := r.statsColumns[src.name]
@@ -116,10 +114,6 @@ func (r *router) queryStatsColumns(ctx context.Context, db Queryer, src querySta
 		return nil, fmt.Errorf("querying %s columns: %w", src.name, err)
 	}
 
-	if len(cols) == 0 {
-		r.forgetQueryStats()
-		return cols, nil
-	}
 	r.mu.Lock()
 	r.statsColumns[src.name] = cols
 	r.mu.Unlock()
@@ -439,6 +433,9 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, time
 	}
 	cols, err := availableTopQueriesColumns(src, view)
 	if err != nil {
+		// The view is unreadable or gone. Detect it again on the next request, so that granting SELECT on it, or
+		// installing the other extension, takes effect without restarting the job.
+		f.router.forgetQueryStats()
 		return funcapi.InternalErrorResponse("%v", err)
 	}
 

@@ -618,6 +618,17 @@ func TestFuncTopQueries_DetectsAgain(t *testing.T) {
 			},
 			wantInFirst: "cannot read",
 		},
+		"only identity columns readable, then SELECT granted on the view": {
+			first: func(mock sqlmock.Sqlmock) {
+				expectStatsSource(mock, pgssSource)
+				expectViewColumns(mock, pgssSource, viewColumns("dbid userid queryid query toplevel"))
+			},
+			second: func(mock sqlmock.Sqlmock) {
+				expectStatsSource(mock, pgssSource)
+				updated(mock)
+			},
+			wantInFirst: "cannot read",
+		},
 		"view not visible, then the extension dropped and the other one installed": {
 			first: func(mock sqlmock.Sqlmock) {
 				expectStatsSource(mock, pgsmSource)
