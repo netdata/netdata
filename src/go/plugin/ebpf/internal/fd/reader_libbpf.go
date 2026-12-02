@@ -5,6 +5,7 @@ package fd
 
 /*
 #include <stdlib.h>
+#include "../pidmap/layout.h"
 #include "reader_libbpf.h"
 */
 import "C"
@@ -17,6 +18,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidmap"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidring"
 )
 
@@ -26,6 +28,11 @@ type reader struct {
 
 type pidReader struct {
 	*pidring.Reader
+	*reader
+}
+
+type pidMapReader struct {
+	*pidmap.Reader[Snapshot]
 	*reader
 }
 
@@ -53,8 +60,8 @@ func Open(collectPIDs bool) (Reader, error) {
 	}
 	var handle *C.struct_nd_fd_reader
 	var operation *C.char
-	var eventsFD C.int
-	if status := C.nd_fd_open(&handle, target, closeTarget, compatTarget, C.bool(collectPIDs), &eventsFD, &operation); status != 0 {
+	var eventsFD, countsFD C.int
+	if status := C.nd_fd_open(&handle, target, closeTarget, compatTarget, C.bool(collectPIDs), &eventsFD, &countsFD, &operation); status != 0 {
 		return nil, fmt.Errorf(
 			"fd: %s (%s, %s): %w",
 			C.GoString(operation),
@@ -64,13 +71,16 @@ func Open(collectPIDs bool) (Reader, error) {
 		)
 	}
 	r := &reader{handle: handle}
-	if collectPIDs {
+	if eventsFD >= 0 {
 		events, err := pidring.Open(int(eventsFD), PIDClose)
 		if err != nil {
 			r.Close()
 			return nil, fmt.Errorf("fd: %w", err)
 		}
 		return &pidReader{Reader: events, reader: r}, nil
+	}
+	if countsFD >= 0 {
+		return &pidMapReader{Reader: pidmap.NewReader(int(countsFD), "fd_pid_counts", pidCounters), reader: r}, nil
 	}
 	return r, nil
 }
@@ -100,6 +110,20 @@ func (r *reader) Close() {
 }
 
 func (r *pidReader) Close() {
+	r.Reader.Close()
+	r.reader.Close()
+}
+
+func pidCounters(counts pidmap.Counters) Snapshot {
+	return Snapshot{
+		Open:        counts[C.ND_FD_PID_OPEN_OK] + counts[C.ND_FD_PID_OPEN_ERR],
+		OpenErrors:  counts[C.ND_FD_PID_OPEN_ERR],
+		Close:       counts[C.ND_FD_PID_CLOSE_OK] + counts[C.ND_FD_PID_CLOSE_ERR],
+		CloseErrors: counts[C.ND_FD_PID_CLOSE_ERR],
+	}
+}
+
+func (r *pidMapReader) Close() {
 	r.Reader.Close()
 	r.reader.Close()
 }

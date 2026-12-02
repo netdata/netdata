@@ -29,6 +29,13 @@ struct {
     __type(value, __u64);
 } tbl_fd_global SEC(".maps");
 
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, ND_PID_MAP_MAX_ROWS);
+    __type(key, __u32);
+    __type(value, __u64[ND_FD_PID_COUNTERS]);
+} fd_pid_counts SEC(".maps");
+
 static __always_inline int count_return(const struct pt_regs *ctx, __u32 calls, __u32 errors)
 {
     // Open returns a file descriptor or -errno, and close returns zero or -errno.
@@ -40,7 +47,7 @@ static __always_inline int count_return(const struct pt_regs *ctx, __u32 calls, 
     return failed;
 }
 
-// Only the PID programs reference the ring.
+// The host-only programs reference only tbl_fd_global.
 SEC("kretprobe")
 int fd_host_open(struct pt_regs *ctx)
 {
@@ -68,6 +75,30 @@ int netdata_close_buffer(struct pt_regs *ctx)
 {
     int failed = count_return(ctx, FD_CLOSE, FD_CLOSE_ERRORS);
     emit_pid_event(&fd_events, FD_EVENT_CLOSE, failed);
+    return 0;
+}
+
+static __always_inline void count_pid_return(__u32 outcome)
+{
+    __u64 empty[ND_FD_PID_COUNTERS];
+    __u64 *counts = pid_counters(&fd_pid_counts, empty, sizeof(empty));
+    if (counts)
+        __sync_fetch_and_add(&counts[outcome], 1);
+}
+
+SEC("kretprobe")
+int fd_map_open(struct pt_regs *ctx)
+{
+    int failed = count_return(ctx, FD_OPEN, FD_OPEN_ERRORS);
+    count_pid_return(failed ? ND_FD_PID_OPEN_ERR : ND_FD_PID_OPEN_OK);
+    return 0;
+}
+
+SEC("kretprobe")
+int fd_map_close(struct pt_regs *ctx)
+{
+    int failed = count_return(ctx, FD_CLOSE, FD_CLOSE_ERRORS);
+    count_pid_return(failed ? ND_FD_PID_CLOSE_ERR : ND_FD_PID_CLOSE_OK);
     return 0;
 }
 

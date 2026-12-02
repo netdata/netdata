@@ -5,7 +5,35 @@
 
 #include <errno.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <unistd.h>
+#include <bpf/bpf.h>
 #include <bpf/libbpf.h>
+
+enum nd_pid_mode {
+    ND_PID_HOST,
+    ND_PID_RING,
+    ND_PID_MAP,
+};
+
+static inline int nd_pid_select_mode(bool collect_pids)
+{
+    if (!collect_pids)
+        return ND_PID_HOST;
+
+    long page_size = sysconf(_SC_PAGESIZE);
+    if (page_size <= 0)
+        return -EINVAL;
+
+    // A valid ring-map request returns EINVAL when the kernel lacks the map type.
+    // Preserve permission and allocation errors.
+    int fd = bpf_map_create(BPF_MAP_TYPE_RINGBUF, NULL, 0, 0, (uint32_t)page_size, NULL);
+    if (fd < 0)
+        return fd == -EINVAL ? ND_PID_MAP : fd;
+
+    close(fd);
+    return ND_PID_RING;
+}
 
 // Select the two programs before loading: the kernel must only verify programs
 // whose maps and helpers are available in the requested collection mode.
@@ -21,10 +49,10 @@ static inline int nd_pid_ring_select_programs(struct bpf_object *obj,
     return 0;
 }
 
-static inline int nd_pid_ring_prepare_map(struct bpf_map *events, bool collect_pids, const char **operation)
+static inline int nd_pid_ring_prepare_map(struct bpf_map *events, bool use_ring, const char **operation)
 {
-    if (!collect_pids) {
-        *operation = "exclude PID ring from host-only collection";
+    if (!use_ring) {
+        *operation = "exclude unused PID ring map";
         return bpf_map__set_autocreate(events, false);
     }
 

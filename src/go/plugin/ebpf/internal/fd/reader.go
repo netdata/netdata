@@ -6,6 +6,7 @@ package fd
 import (
 	"context"
 
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidmap"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidring"
 )
 
@@ -26,13 +27,21 @@ type Reader interface {
 	Close()
 }
 
-// PIDReader is returned by Open when PID collection is enabled.
+// PIDReader drains per-call events on kernels with BPF ring buffers.
 type PIDReader interface {
 	Reader
 	// RunPIDs continuously drains bounded batches. One caller owns it and may
 	// run it alongside Read. consume must finish before the next drain, and
 	// must copy any events it needs after returning. Cancel and join before Close.
 	RunPIDs(ctx context.Context, consume func([]PIDEvent)) error
+}
+
+type PIDSnapshot = pidmap.Sample[Snapshot]
+
+// PIDMapReader reads a shared TGID counter map on kernels without BPF ring buffers.
+type PIDMapReader interface {
+	Reader
+	pidmap.Source[Snapshot]
 }
 
 // PIDAction identifies one file descriptor event in the PID ring wire protocol.

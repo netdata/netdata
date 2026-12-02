@@ -53,6 +53,25 @@ type Sources struct {
 	EventTime       func() (uint64, error)
 }
 
+func (sources Sources) withDefaults() Sources {
+	if sources.Task == nil {
+		sources.Task = func(pid uint32) taskidentity.Stat { return taskidentity.Read(pid, pid) }
+	}
+	if sources.PublicationTime == nil {
+		sources.PublicationTime = taskidentity.PublicationTime
+	}
+	if sources.EventTime == nil {
+		sources.EventTime = taskidentity.EventTime
+	}
+	return sources
+}
+
+// Collection is owned by a managed job and may use either a map or an event stream.
+type Collection interface {
+	Collect(context.Context) error
+	Close()
+}
+
 // Row is a verified process observation with a baseline from the last successful publication.
 type Row[C comparable] struct {
 	PID      uint32
@@ -85,18 +104,9 @@ type Tracker[C comparable, R any] struct {
 func New[C comparable, R any](
 	output Output[R], sources Sources, maxAction pidring.Action, count func(*C, pidring.Event), row func(Row[C]) R,
 ) *Tracker[C, R] {
-	if sources.Task == nil {
-		sources.Task = func(pid uint32) taskidentity.Stat { return taskidentity.Read(pid, pid) }
-	}
-	if sources.PublicationTime == nil {
-		sources.PublicationTime = taskidentity.PublicationTime
-	}
-	if sources.EventTime == nil {
-		sources.EventTime = taskidentity.EventTime
-	}
 	return &Tracker[C, R]{
 		processes: make(map[uint32]*pidProcess[C]),
-		sources:   sources,
+		sources:   sources.withDefaults(),
 		maxAction: maxAction,
 		count:     count,
 		row:       row,

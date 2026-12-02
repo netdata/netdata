@@ -5,18 +5,19 @@ package dcstat
 
 /*
 #include <stdlib.h>
+#include "../pidmap/layout.h"
 #include "reader_libbpf.h"
 */
 import "C"
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
 	"syscall"
 	"unsafe"
 
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidmap"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidring"
 )
 
@@ -30,8 +31,8 @@ type pidReader struct {
 }
 
 type pidMapReader struct {
+	*pidmap.Reader[Snapshot]
 	*reader
-	pids []PIDSnapshot
 }
 
 // Open attaches the CO-RE directory-cache probes with optional PID attribution.
@@ -51,8 +52,8 @@ func Open(collectPIDs bool) (Reader, error) {
 	defer C.free(unsafe.Pointer(target))
 	var handle *C.struct_nd_dcstat_reader
 	var operation *C.char
-	var eventsFD C.int
-	if status := C.nd_dcstat_open(&handle, target, C.bool(collectPIDs), &eventsFD, &operation); status != 0 {
+	var eventsFD, countsFD C.int
+	if status := C.nd_dcstat_open(&handle, target, C.bool(collectPIDs), &eventsFD, &countsFD, &operation); status != 0 {
 		return nil, fmt.Errorf("dcstat: %s (%s, d_lookup): %w", C.GoString(operation), lookupFast, syscall.Errno(-status))
 	}
 	r := &reader{handle: handle}
@@ -64,8 +65,8 @@ func Open(collectPIDs bool) (Reader, error) {
 		}
 		return &pidReader{Reader: events, reader: r}, nil
 	}
-	if collectPIDs {
-		return &pidMapReader{reader: r}, nil
+	if countsFD >= 0 {
+		return &pidMapReader{Reader: pidmap.NewReader(int(countsFD), "dc_pid_counts", pidCounters), reader: r}, nil
 	}
 	return r, nil
 }
@@ -98,70 +99,15 @@ func (r *pidReader) Close() {
 	r.reader.Close()
 }
 
-func (r *pidMapReader) ReadPIDs(ctx context.Context) ([]PIDSnapshot, error) {
-	if r.handle == nil {
-		return nil, errors.New("dcstat reader is closed")
-	}
-
-	r.pids = r.pids[:0]
-	var cursor C.uint32_t
-	var batch C.struct_nd_dcstat_pid_batch
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if status := C.nd_dcstat_read_pid_batch(r.handle, cursor, &batch); status != 0 {
-			return nil, fmt.Errorf("dcstat: %s %d: %w", C.GoString(batch.operation), batch.key, syscall.Errno(-status))
-		}
-		if len(r.pids)+int(batch.count) > C.ND_DCSTAT_PID_MAX_ROWS {
-			return nil, fmt.Errorf("dcstat: exceeded dc_pid_counts map capacity after key %d", cursor)
-		}
-		for i := 0; i < int(batch.count); i++ {
-			item := &batch.items[i]
-			r.pids = append(r.pids, PIDSnapshot{PID: uint32(item.pid), Counters: pidCounters(item.counters)})
-			cursor = item.pid
-		}
-		if batch.done {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			return r.pids, nil
-		}
-	}
-}
-
-func (r *pidMapReader) ReadPID(pid uint32) (Snapshot, error) {
-	if r.handle == nil {
-		return Snapshot{}, errors.New("dcstat reader is closed")
-	}
-
-	var counts C.struct_nd_dcstat_pid_counters
-	if status := C.nd_dcstat_read_pid(r.handle, C.uint32_t(pid), &counts); status != 0 {
-		return Snapshot{}, fmt.Errorf("dcstat: read dc_pid_counts key %d: %w", pid, syscall.Errno(-status))
-	}
-	return pidCounters(counts), nil
-}
-
-func (r *pidMapReader) DeletePID(pid uint32) error {
-	if r.handle == nil {
-		return errors.New("dcstat reader is closed")
-	}
-
-	if status := C.nd_dcstat_delete_pid(r.handle, C.uint32_t(pid)); status != 0 {
-		return fmt.Errorf("dcstat: delete dc_pid_counts key %d: %w", pid, syscall.Errno(-status))
-	}
-	return nil
-}
-
-func pidCounters(counts C.struct_nd_dcstat_pid_counters) Snapshot {
+func pidCounters(counts pidmap.Counters) Snapshot {
 	return Snapshot{
-		Reference: uint64(counts.reference),
-		Slow:      uint64(counts.slow_hit) + uint64(counts.miss),
-		Miss:      uint64(counts.miss),
+		Reference: counts[C.ND_DCSTAT_PID_REFERENCE],
+		Slow:      counts[C.ND_DCSTAT_PID_SLOW_HIT] + counts[C.ND_DCSTAT_PID_MISS],
+		Miss:      counts[C.ND_DCSTAT_PID_MISS],
 	}
 }
 
 func (r *pidMapReader) Close() {
+	r.Reader.Close()
 	r.reader.Close()
-	r.pids = nil
 }

@@ -103,11 +103,85 @@ func TestManagedFDPIDIntervals(t *testing.T) {
 	}
 }
 
+// The map reader supplies cumulative totals, whereas fd v6 rows carry deltas
+// from the last successful publication, including after a clamped interval.
+func TestManagedFDPIDMapIntervals(t *testing.T) {
+	for name, reportErrors := range map[string]bool{"calls": false, "calls and errors": true} {
+		t.Run(name, func(t *testing.T) {
+			reader := &controlledPIDMap{
+				Reader: ebpftest.NewReader[native.Snapshot](t.Context()),
+				counts: native.Snapshot{Open: 37, OpenErrors: 6, Close: 20, CloseErrors: 3},
+			}
+			output := &testPIDOutput{rows: make(chan []pidshm.FDRow, 1)}
+			c := New(pidpublish.New())
+			c.CollectPIDs, c.ReportErrors = true, reportErrors
+			c.open = func(pids bool) (native.Reader, error) {
+				assert.True(t, pids)
+				return reader, nil
+			}
+			c.startPIDs = func(_ int, withErrors bool) (pidOutput, error) {
+				assert.Equal(t, reportErrors, withErrors)
+				return output, nil
+			}
+			c.pidSources = pidtracker.Sources{
+				Task:            func(uint32) taskidentity.Stat { return taskidentity.Stat{Start: 5, Comm: "worker", Present: true} },
+				PublicationTime: func() (uint64, error) { return 100, nil },
+			}
+			job := ebpftest.NewJob[native.Snapshot](t, "fd", c, c.UpdateEvery)
+			job.Start()
+			ebpftest.Receive(t, job.Run.StartupDone())
+			require.NoError(t, job.Run.StartupErr())
+			collect := func() []pidshm.FDRow {
+				job.Collect(reader.Reader, readResult{Snapshot: reader.counts})
+				return ebpftest.Receive(t, output.rows)
+			}
+			want := pidshm.FDRow{PID: 7, Start: 5, Comm: "worker", CT: 100}
+			require.Equal(t, []pidshm.FDRow{want}, collect())
+
+			reader.counts.Open += 4
+			reader.counts.OpenErrors += 2
+			reader.counts.Close += 2
+			reader.counts.CloseErrors++
+			output.err = errors.New("publication rejected")
+			want.Open, want.Close = 4, 2
+			if reportErrors {
+				want.OpenErrors, want.CloseErrors = 2, 1
+			}
+			require.Equal(t, []pidshm.FDRow{want}, collect())
+
+			output.err = nil
+			reader.counts.Open += math.MaxUint32
+			reader.counts.Close += 3
+			want.Open, want.Close = math.MaxUint32, 5
+			require.Equal(t, []pidshm.FDRow{want}, collect())
+			require.Empty(t, collect())
+			reader.counts.Open++
+			want.Open, want.Close, want.OpenErrors, want.CloseErrors = 1, 0, 0, 0
+			require.Equal(t, []pidshm.FDRow{want}, collect())
+			job.Cleanup()
+			assert.EqualValues(t, 1, reader.CloseCount())
+			assert.EqualValues(t, 1, output.closed.Load())
+		})
+	}
+}
+
+type controlledPIDMap struct {
+	*ebpftest.Reader[native.Snapshot]
+	counts native.Snapshot
+}
+
+func (r *controlledPIDMap) ReadPIDs(context.Context) ([]native.PIDSnapshot, error) {
+	return []native.PIDSnapshot{{PID: 7, Counters: r.counts}}, nil
+}
+
+func (r *controlledPIDMap) ReadPID(uint32) (native.Snapshot, error) { return r.counts, nil }
+func (*controlledPIDMap) DeletePID(uint32) error                    { return nil }
+
 func TestPIDRowCapsV6IntervalCounts(t *testing.T) {
-	row := fdRow(pidtracker.Row[pidCounters]{
-		Current:  pidCounters{open: 2*math.MaxUint32 + 3, openErrors: math.MaxUint32 + 3, close: 12, closeErrors: 8},
-		Previous: pidCounters{open: math.MaxUint32 + 2, openErrors: 3, close: 10, closeErrors: 8},
-	})
+	row := fdRow(pidtracker.Row[native.Snapshot]{
+		Current:  native.Snapshot{Open: 2*math.MaxUint32 + 3, OpenErrors: math.MaxUint32 + 3, Close: 12, CloseErrors: 8},
+		Previous: native.Snapshot{Open: math.MaxUint32 + 2, OpenErrors: 3, Close: 10, CloseErrors: 8},
+	}, true)
 	assert.Equal(t, pidshm.FDRow{Open: math.MaxUint32, OpenErrors: math.MaxUint32, Close: 2}, row)
 }
 
@@ -134,6 +208,7 @@ func (r *controlledPIDReader) RunPIDs(ctx context.Context, consume func([]native
 }
 
 type testPIDOutput struct {
+	err    error
 	rows   chan []pidshm.FDRow
 	closed atomic.Int32
 }
@@ -142,7 +217,7 @@ func (o *testPIDOutput) BeginScan() func() { return func() {} }
 
 func (o *testPIDOutput) Publish(rows []pidshm.FDRow) error {
 	o.rows <- slices.Clone(rows)
-	return nil
+	return o.err
 }
 func (o *testPIDOutput) Invalidate() {}
 func (o *testPIDOutput) Close()      { o.closed.Add(1) }
