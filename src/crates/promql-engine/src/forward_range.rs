@@ -10,7 +10,7 @@ use crate::{
     range_float::{Extrapolation, RateKind, RateWindow, extrapolation_factor},
     range_reduce::{FoldKind, NumericalFold},
     statistics::PrimaryProgress,
-    storage::{CursorAction, WalkStart},
+    storage::{CursorAction, Interrupted, WalkStart},
     value::SampleValueRef,
 };
 
@@ -18,7 +18,8 @@ use crate::{
 enum Operator {
     Selector,
     Rate,
-    Average,
+    Numeric(FoldKind),
+    Count,
 }
 
 #[derive(Clone, Copy)]
@@ -31,6 +32,27 @@ struct Plan {
     max_windows: usize,
     span: crate::storage::SelectorSpan,
     range_ns: i64,
+}
+
+impl Plan {
+    // A window (end - width, end] is allocated only after its first present sample.
+    fn open_for_sample(
+        self,
+        time: i64,
+        next: &mut i64,
+        last: i64,
+        control: &Control,
+        mut open: impl FnMut(i64),
+    ) -> Result<(), Interrupted> {
+        while *next <= last && *next - self.width < time {
+            control.check()?;
+            if time <= *next {
+                open(*next);
+            }
+            *next += self.grid.interval_ms;
+        }
+        Ok(())
+    }
 }
 
 impl CompiledQuery {
@@ -61,7 +83,9 @@ impl CompiledQuery {
             } => {
                 let operator = match f.name {
                     "rate" => Operator::Rate,
-                    "avg_over_time" => Operator::Average,
+                    "avg_over_time" => Operator::Numeric(FoldKind::Avg),
+                    "sum_over_time" => Operator::Numeric(FoldKind::Sum),
+                    "count_over_time" => Operator::Count,
                     _ => return None,
                 };
                 let arg = *arguments.first()?;
@@ -315,7 +339,7 @@ struct WindowWork {
 
 enum Accumulator {
     First(f64),
-    Average(NumericalFold),
+    Numeric(NumericalFold),
 }
 
 struct Window {
@@ -349,9 +373,9 @@ impl Windows {
         for w in self.active.drain(..expired) {
             control.check()?;
             let count = self.seen - w.before;
-            let value = match w.accumulator {
-                Accumulator::Average(avg) => Some(avg.finish(FoldKind::Avg)),
-                Accumulator::First(first_value) => {
+            let value = match (plan.operator, w.accumulator) {
+                (Operator::Numeric(kind), Accumulator::Numeric(fold)) => Some(fold.finish(kind)),
+                (Operator::Rate, Accumulator::First(first_value)) => {
                     let (last_time, last_value) = self.previous.expect("occupied rate window");
                     let mut delta = source_sub(last_value, first_value);
                     let start = self.resets.partition_point(|(t, _)| *t <= w.first_time);
@@ -380,6 +404,7 @@ impl Windows {
                     )
                     .map(|factor| source_mul(delta, factor))
                 }
+                _ => unreachable!("window and operator must agree"),
             };
             emit(w.end, value, count)?;
         }
@@ -387,6 +412,30 @@ impl Windows {
             self.resets.partition_point(|(t, _)| *t <= w.first_time)
         });
         self.resets.drain(..discard);
+        Ok(())
+    }
+}
+
+// A count needs only the stream position before each occupied window.
+struct Counts {
+    active: AccountedVec<(i64, u64)>,
+    seen: u64,
+    next: i64,
+}
+
+impl Counts {
+    fn finish_before(
+        &mut self,
+        time: i64,
+        control: &Control,
+        emit: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        let expired = self.active.partition_point(|(end, _)| *end < time);
+        for (end, before) in self.active.drain(..expired) {
+            control.check()?;
+            let count = self.seen - before;
+            emit(end, Some(count as f64), count)?;
+        }
         Ok(())
     }
 }
@@ -427,6 +476,7 @@ impl SelectorState {
 enum SeriesState {
     Selector(SelectorState),
     Windows(Windows),
+    Counts(Counts),
 }
 impl SeriesState {
     fn new(plan: Plan, account: &QueryAccounting) -> Self {
@@ -435,6 +485,12 @@ impl SeriesState {
                 tick: plan.grid.start_ms,
                 latest: None,
                 used: false,
+            })
+        } else if plan.operator == Operator::Count {
+            Self::Counts(Counts {
+                active: AccountedVec::new(account, MemoryKind::Workspace),
+                seen: 0,
+                next: plan.grid.start_ms,
             })
         } else {
             Self::Windows(Windows {
@@ -474,6 +530,23 @@ impl SeriesState {
                 sel.used = false;
                 return Ok(());
             }
+            Self::Counts(counts) => {
+                counts.finish_before(s.time_ms, control, emit)?;
+                if s.value.is_stale() {
+                    return Ok(());
+                }
+                if !matches!(s.value, SampleValueRef::Float(_)) {
+                    return Err(StorageError::Invalid("non-float native series").into());
+                }
+                plan.open_for_sample(s.time_ms, &mut counts.next, last, control, |end| {
+                    counts
+                        .active
+                        .push_with_capacity_hint((end, counts.seen), plan.max_windows);
+                })?;
+                work.max_windows = work.max_windows.max(counts.active.len() as u64);
+                counts.seen += u64::from(!counts.active.is_empty());
+                return Ok(());
+            }
             Self::Windows(windows) => windows,
         };
         windows.finish_before(s.time_ms, plan, control, emit)?;
@@ -483,29 +556,24 @@ impl SeriesState {
         let SampleValueRef::Float(value) = s.value else {
             return Err(StorageError::Invalid("non-float native series").into());
         };
-        // Empty steps need neither a window allocation nor an output record.
-        while windows.next <= last && windows.next - plan.width < s.time_ms {
-            control.check()?;
-            if s.time_ms <= windows.next {
-                windows.active.push_with_capacity_hint(
-                    Window {
-                        end: windows.next,
-                        first_time: s.time_ms,
-                        before: windows.seen,
-                        accumulator: if plan.operator == Operator::Average {
-                            Accumulator::Average(
-                                NumericalFold::new(FoldKind::Avg).expect("average fold"),
-                            )
-                        } else {
-                            Accumulator::First(value)
-                        },
+        plan.open_for_sample(s.time_ms, &mut windows.next, last, control, |end| {
+            windows.active.push_with_capacity_hint(
+                Window {
+                    end,
+                    first_time: s.time_ms,
+                    before: windows.seen,
+                    accumulator: match plan.operator {
+                        Operator::Numeric(kind) => {
+                            Accumulator::Numeric(NumericalFold::new(kind).expect("numeric fold"))
+                        }
+                        Operator::Rate => Accumulator::First(value),
+                        _ => unreachable!("window operator"),
                     },
-                    plan.max_windows,
-                );
-                work.max_windows = work.max_windows.max(windows.active.len() as u64);
-            }
-            windows.next += plan.grid.interval_ms;
-        }
+                },
+                plan.max_windows,
+            );
+            work.max_windows = work.max_windows.max(windows.active.len() as u64);
+        })?;
         if !windows.active.is_empty() {
             if plan.operator == Operator::Rate {
                 if let Some((previous_time, previous_value)) = windows.previous
@@ -522,10 +590,10 @@ impl SeriesState {
                 let mut stride = crate::storage::ControlStride::new(control);
                 for window in windows.active.iter_mut() {
                     stride.tick()?;
-                    let Accumulator::Average(avg) = &mut window.accumulator else {
-                        unreachable!("average window")
+                    let Accumulator::Numeric(fold) = &mut window.accumulator else {
+                        unreachable!("numeric window")
                     };
-                    avg.add(value);
+                    fold.add(value);
                 }
             }
             windows.seen += 1;
@@ -543,11 +611,14 @@ impl SeriesState {
         match self {
             Self::Selector(sel) => sel.flush(last + 1, last, plan, control, account, emit),
             Self::Windows(windows) => windows.finish_before(last + 1, plan, control, emit),
+            Self::Counts(counts) => counts.finish_before(last + 1, control, emit),
         }
     }
     fn report_reads(&self, account: &QueryAccounting) {
-        if let Self::Windows(windows) = self {
-            account.samples_read(windows.seen);
+        match self {
+            Self::Windows(windows) => account.samples_read(windows.seen),
+            Self::Counts(counts) => account.samples_read(counts.seen),
+            Self::Selector(_) => {}
         }
     }
 }
@@ -706,4 +777,80 @@ fn scan_group<Q: QueryProvider>(
             .expect("expanded native series")?;
     }
     Ok(true)
+}
+
+#[test]
+fn sum_and_count_distinguish_ordinary_nan_staleness_and_empty_windows() {
+    let samples = [
+        (0, 1e16),
+        (1, 1.0),
+        (2, -1e16),
+        (3, f64::from_bits(crate::value::STALE_NAN_BITS)),
+        (4, f64::NAN),
+        (10, 2.0),
+    ];
+    let control = Control::default();
+    for operator in [Operator::Count, Operator::Numeric(FoldKind::Sum)] {
+        let account = EngineAccounting::default().query();
+        let plan = Plan {
+            operator,
+            selector: NodeId(0),
+            argument: NodeId(0),
+            grid: Grid {
+                start_ms: 2,
+                end_ms: 10,
+                interval_ms: 2,
+            },
+            width: 3,
+            max_windows: 2,
+            span: Default::default(),
+            range_ns: 3_000_000,
+        };
+        let mut state = SeriesState::new(plan, &account);
+        let mut work = WindowWork::default();
+        let mut captured = crate::statistics::OwnedSamples::new(&account, 0);
+        let mut rows = Vec::new();
+        let mut emit = |end, value: Option<f64>, n| {
+            rows.push((end, value.unwrap(), n));
+            Ok(())
+        };
+        for (time_ms, value) in samples {
+            let sample = SampleRef {
+                time_ms,
+                start_time_ms: 0,
+                value: SampleValueRef::Float(value),
+            };
+            state
+                .accept(
+                    sample,
+                    0,
+                    plan,
+                    10,
+                    &control,
+                    &account,
+                    &mut captured,
+                    &mut work,
+                    &mut emit,
+                )
+                .unwrap();
+        }
+        state
+            .finish(plan, 10, &control, &account, &mut emit)
+            .unwrap();
+        state.report_reads(&account);
+        assert_eq!(account.snapshot().statistics.samples.samples_read, 5);
+        assert_eq!(
+            rows.iter().map(|r| (r.0, r.2)).collect::<Vec<_>>(),
+            [(2, 3), (4, 2), (6, 1), (10, 1)]
+        );
+        if operator == Operator::Count {
+            assert!(rows.iter().all(|(_, v, n)| *v == *n as f64));
+            assert_eq!(work.folds, 0);
+        } else {
+            assert_eq!(rows[0].1, 1.0); // Chronological compensated sum of 1e16, 1, -1e16.
+            assert!(rows[1].1.is_nan() && rows[2].1.is_nan());
+            assert_eq!(rows[3].1, 2.0);
+            assert_eq!(work.folds, 7);
+        }
+    }
 }

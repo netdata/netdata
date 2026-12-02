@@ -134,7 +134,7 @@ func promExpectedValue(op string, dim fixture.Dimension, i, window int) (float64
 		}
 		factor := (float64(window) / float64(window-1)) / float64(window)
 		return delta * factor, true
-	case "average", "count":
+	case "average", "count", "sum":
 		sum, count := 0.0, 0.0
 		for j := i - window + 1; j <= i; j++ {
 			if x, ok := read(j); ok {
@@ -147,6 +147,9 @@ func promExpectedValue(op string, dim fixture.Dimension, i, window int) (float64
 		}
 		if op == "count" {
 			return count, true
+		}
+		if op == "sum" {
+			return sum, true
 		}
 		return sum / count, true
 	default:
@@ -288,6 +291,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 	}{
 		{"selector", gauge, 0}, {"average", "avg_over_time(" + gauge + "[%ds])", 4},
 		{"count", "count_over_time(" + gauge + "[%ds])", 4},
+		{"sum", "sum_over_time(" + gauge + "[%ds])", 4},
 		{"rate", "rate(" + counter + "[%ds])", 5}, {"counter-level", counter, 0},
 		{"host-scope", gauge, 0},
 		{"identity", gauge, 0},
@@ -330,7 +334,8 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 			grids := []grid{{1018, 1034, 1, tc.window}, {64, 1984, 60, tc.window},
 				{1024, 1024, 0, tc.window}, {1030, 1030, 0, tc.window}}
 			const fixedStart, fixedEnd = 1740, 2340
-			if *promRequireForward && (tc.op == "selector" || tc.op == "rate" || tc.op == "average") {
+			forward := tc.op == "selector" || tc.op == "rate" || tc.op == "average" || tc.op == "sum" || tc.op == "count"
+			if *promRequireForward && forward {
 				for _, step := range []int{60, 30} {
 					grids = append(grids, grid{fixedStart, fixedEnd, step, 301})
 				}
@@ -389,8 +394,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 						want[c.name] = row
 					}
 				}
-				compare := *promRequireForward && kind == "matrix" &&
-					(tc.op == "selector" || tc.op == "rate" || tc.op == "average" || tc.op == "counter-level")
+				compare := *promRequireForward && kind == "matrix" && (forward || tc.op == "counter-level")
 				if compare {
 					params.Set("stats", "all")
 				}
