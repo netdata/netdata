@@ -17,6 +17,14 @@ if(ENABLE_CGROUPS_LOOKUP_TEST_CLIENT)
 endif()
 
 if(OS_LINUX)
+    if(ENABLE_PLUGIN_EBPF_DEV AND (CPU_X86_64 OR CPU_ARM64))
+        add_executable(ebpf-percpu-array-test EXCLUDE_FROM_ALL
+                src/go/plugin/ebpf/tests/test_percpu_array.c)
+        target_include_directories(ebpf-percpu-array-test PRIVATE "${EBPF_DEV_PROBE_DIR}")
+        netdata_add_libbpf_to_target(ebpf-percpu-array-test)
+        add_dependencies(ebpf-percpu-array-test ebpf-dev-plugin)
+    endif()
+
     foreach(apps_test IN ITEMS stat identity ebpfgo-fd)
         string(REPLACE "-" "_" apps_source "${apps_test}")
         add_executable(apps-${apps_test}-test EXCLUDE_FROM_ALL
