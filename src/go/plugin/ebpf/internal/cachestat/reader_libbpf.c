@@ -20,8 +20,9 @@
 #include "../percpu_array.h"
 #include "reader_libbpf.h"
 
-#if ND_CACHESTAT_HAS_HOST_OBJECT
-#include "netdata_cachestat_host.skel.h"
+#if ND_CACHESTAT_HAS_DIRECT_OBJECT
+#include "netdata_cachestat.skel.h"
+#include "../pidmap/maps.h"
 #endif
 
 static const char kernel_btf_path[] = "/sys/kernel/btf/vmlinux";
@@ -52,8 +53,8 @@ struct nd_cachestat_pid_value {
 
 struct nd_cachestat_reader {
     struct cachestat_bpf *base;
-#if ND_CACHESTAT_HAS_HOST_OBJECT
-    struct netdata_cachestat_host *host;
+#if ND_CACHESTAT_HAS_DIRECT_OBJECT
+    struct netdata_cachestat *direct;
 #endif
     struct bpf_map *global;
     struct bpf_link *links[ND_CACHESTAT_COUNTERS];
@@ -71,8 +72,8 @@ void nd_cachestat_close(struct nd_cachestat_reader *reader)
         bpf_link__destroy(reader->links[i]);
 
     cachestat_bpf__destroy(reader->base);
-#if ND_CACHESTAT_HAS_HOST_OBJECT
-    netdata_cachestat_host__destroy(reader->host);
+#if ND_CACHESTAT_HAS_DIRECT_OBJECT
+    netdata_cachestat__destroy(reader->direct);
 #endif
     free(reader->global_scratch.cpu_values);
     free(reader->pid_cpu_values);
@@ -88,15 +89,20 @@ static int open_object(struct nd_cachestat_reader *reader, enum nd_cachestat_mod
         .bpf_token_path = "",
     };
 
-#if ND_CACHESTAT_HAS_HOST_OBJECT
-    if (mode == ND_CACHESTAT_HOST_COUNTERS) {
-        *operation = "open embedded host counters";
-        reader->host = netdata_cachestat_host__open_opts(&options);
-        if (!reader->host)
+#if ND_CACHESTAT_HAS_DIRECT_OBJECT
+    if (mode == ND_CACHESTAT_DIRECT_HOST || mode == ND_CACHESTAT_DIRECT_PID) {
+        *operation = "open embedded direct-hook object";
+        reader->direct = netdata_cachestat__open_opts(&options);
+        if (!reader->direct)
             return -errno;
-        *skeleton = reader->host->skeleton;
-        reader->global = reader->host->maps.cstat_global;
+        *skeleton = reader->direct->skeleton;
+        reader->global = reader->direct->maps.cstat_global;
         return 0;
+    }
+#else
+    if (mode == ND_CACHESTAT_DIRECT_HOST || mode == ND_CACHESTAT_DIRECT_PID) {
+        *operation = "open embedded direct-hook object";
+        return -EOPNOTSUPP;
     }
 #endif
 
@@ -119,8 +125,10 @@ static int open_object(struct nd_cachestat_reader *reader, enum nd_cachestat_mod
 int nd_cachestat_open(struct nd_cachestat_reader **out,
                      const struct nd_cachestat_probe probes[ND_CACHESTAT_COUNTERS],
                      enum nd_cachestat_mode mode,
+                     int *counts_fd,
                      struct nd_cachestat_open_error *failure)
 {
+    *counts_fd = -1;
     *failure = (struct nd_cachestat_open_error){.operation = "allocate reader", .probe_index = -1};
     struct nd_cachestat_reader *reader = calloc(1, sizeof(*reader));
     if (!reader)
@@ -160,6 +168,16 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
         status = -EINVAL;
         goto fail;
     }
+
+#if ND_CACHESTAT_HAS_DIRECT_OBJECT
+    if (reader->direct) {
+        bool collect_pids = mode == ND_CACHESTAT_DIRECT_PID;
+        failure->operation = collect_pids ? "validate cstat_pid_map map" : "exclude unused cstat_pid_map map";
+        status = nd_pid_map_prepare(reader->direct->maps.cstat_pid_map, collect_pids, ND_CACHESTAT_COUNTERS);
+        if (status)
+            goto fail;
+    }
+#endif
 
     struct bpf_map *pid = reader->base ? reader->base->maps.cstat_pid : NULL;
     struct bpf_map *controller = reader->base ? reader->base->maps.cstat_ctrl : NULL;
@@ -207,6 +225,16 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
     status = bpf_object__load_skeleton(skeleton);
     if (status)
         goto fail;
+
+#if ND_CACHESTAT_HAS_DIRECT_OBJECT
+    if (mode == ND_CACHESTAT_DIRECT_PID) {
+        failure->operation = "get cstat_pid_map map fd";
+        status = bpf_map__fd(reader->direct->maps.cstat_pid_map);
+        if (status < 0)
+            goto fail;
+        *counts_fd = status;
+    }
+#endif
 
     if (mode == ND_CACHESTAT_BASE_PID) {
         failure->operation = "set cstat_ctrl apps level";

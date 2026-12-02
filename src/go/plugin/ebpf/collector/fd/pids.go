@@ -39,7 +39,7 @@ func newPIDMapTracker(reader native.PIDMapReader, output pidOutput, sources pidt
 	// modules whose v6 rows carry cumulative counters.
 	return pidtracker.NewMap(reader, output, sources, func(sample pidtracker.Row[native.Snapshot], _ native.Snapshot) pidshm.FDRow {
 		return fdRow(sample, reportErrors)
-	})
+	}, pidtracker.ChangedMapRows)
 }
 
 func fdRow(row pidtracker.Row[native.Snapshot], reportErrors bool) pidshm.FDRow {

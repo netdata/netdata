@@ -74,29 +74,47 @@ func TestResolveTargets(t *testing.T) {
 	}
 }
 
-func TestSelectHostPrograms(t *testing.T) {
+func TestSelectDirectPrograms(t *testing.T) {
 	for _, dirty := range []string{"account_page_dirtied", "__set_page_dirty", "__folio_mark_dirty"} {
 		t.Run(dirty, func(t *testing.T) {
 			symbols := "0 T add_to_page_cache_lru\n0 T mark_page_accessed\n0 T " + dirty + "\n0 T mark_buffer_dirty\n"
-			targets, err := resolveTargets(strings.NewReader(symbols))
+			original, err := resolveTargets(strings.NewReader(symbols))
 			if err != nil {
 				t.Fatal(err)
 			}
-			original := targets
-			selected := selectHostPrograms(&targets)
-			if dirty == "__set_page_dirty" {
-				if selected || targets != original {
-					t.Fatalf("filtered target must keep its released programs, got %+v", targets)
-				}
-				return
-			}
-			if !selected {
-				t.Fatal("direct target must select host counters")
-			}
-			for i, want := range [...]string{"cstat_add", "cstat_access", "cstat_dirtied", "cstat_buffer"} {
-				if targets[i].symbol != original[i].symbol || targets[i].program != want {
-					t.Errorf("target %d = %+v, want %s on %s", i, targets[i], want, original[i].symbol)
-				}
+			for _, tt := range []struct {
+				name        string
+				collectPIDs bool
+				programs    [4]string
+			}{
+				{
+					name:     "host",
+					programs: [4]string{"cstat_add", "cstat_access", "cstat_dirtied", "cstat_buffer"},
+				},
+				{
+					name:        "PID",
+					collectPIDs: true,
+					programs:    [4]string{"cstat_map_add", "cstat_map_access", "cstat_map_dirtied", "cstat_map_buffer"},
+				},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					targets := original
+					selected := selectDirectPrograms(&targets, tt.collectPIDs)
+					if dirty == "__set_page_dirty" {
+						if selected || targets != original {
+							t.Fatalf("filtered target must keep its released programs, got %+v", targets)
+						}
+						return
+					}
+					if !selected {
+						t.Fatal("direct target must select direct programs")
+					}
+					for i, want := range tt.programs {
+						if targets[i].symbol != original[i].symbol || targets[i].program != want {
+							t.Errorf("target %d = %+v, want %s on %s", i, targets[i], want, original[i].symbol)
+						}
+					}
+				})
 			}
 		})
 	}

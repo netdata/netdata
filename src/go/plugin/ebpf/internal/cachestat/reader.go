@@ -3,6 +3,8 @@
 // Package cachestat reads Linux page-cache event counters.
 package cachestat
 
+import "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidmap"
+
 // Snapshot holds cumulative counters from one attachment generation.
 type Snapshot struct {
 	MarkPageAccessed   uint64
@@ -25,10 +27,21 @@ type PIDSnapshot struct {
 // serializes all operations. Close may be called more than once.
 type Reader interface {
 	Read() (Snapshot, error)
+	Close()
+}
+
+// ThreadReader reads the released object's per-thread counter map.
+type ThreadReader interface {
+	Reader
 	// ReadPIDs returns snapshots in ascending TID order. The returned slice is
 	// owned by the reader and is valid until the next ReadPIDs call or Close.
 	ReadPIDs() ([]PIDSnapshot, error)
 	// DeleteTID deletes a map entry. An absent TID is already deleted.
 	DeleteTID(tid uint32) error
-	Close()
+}
+
+// PIDMapReader reads the owned object's shared TGID counter map.
+type PIDMapReader interface {
+	Reader
+	pidmap.Source[Snapshot]
 }

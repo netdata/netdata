@@ -9,7 +9,7 @@ import (
 )
 
 func newPIDMapTracker(reader native.PIDMapReader, output pidOutput, sources pidtracker.Sources) pidtracker.Collection {
-	return pidtracker.NewMap(reader, output, sources, dcstatMapRow)
+	return pidtracker.NewMap(reader, output, sources, dcstatMapRow, pidtracker.ChangedMapRows)
 }
 
 func dcstatMapRow(row pidtracker.Row[native.Snapshot], origin native.Snapshot) pidshm.DCStatRow {

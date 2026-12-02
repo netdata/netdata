@@ -10,8 +10,11 @@ import (
 
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/cachestat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidshm"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidtracker"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/taskidentity"
 )
+
+type pidOutput = pidtracker.Output[pidshm.CachestatRow]
 
 type threadBaseline struct {
 	tgid         uint32
@@ -28,6 +31,8 @@ type processSample struct {
 }
 
 type pidTracker struct {
+	reader               native.ThreadReader
+	output               pidOutput
 	threads, nextThreads map[uint32]threadBaseline
 	groups, nextGroups   map[uint32]processSample
 	rows                 []pidshm.CachestatRow
@@ -43,23 +48,25 @@ func newPIDTracker() *pidTracker {
 	}
 }
 
-func (c *Collector) collectPIDs(ctx context.Context) error {
-	finishScan := c.contribution.BeginScan()
+func (p *pidTracker) Close() { p.output.Close() }
+
+func (p *pidTracker) Collect(ctx context.Context) error {
+	finishScan := p.output.BeginScan()
 	defer finishScan()
-	samples, err := c.reader.ReadPIDs()
+	samples, err := p.reader.ReadPIDs()
 	if err != nil {
 		// Incomplete scans cannot establish a delta or expose a live snapshot.
-		c.contribution.Invalidate()
-		clear(c.pids.threads)
-		clear(c.pids.groups)
+		p.output.Invalidate()
+		clear(p.threads)
+		clear(p.groups)
 		return fmt.Errorf("read PID map: %w", err)
 	}
 	stamp, err := taskidentity.PublicationTime()
 	if err != nil {
-		c.contribution.Invalidate()
+		p.output.Invalidate()
 		return err
 	}
-	return c.pids.collect(ctx, samples, stamp, c.reader.DeleteTID, c.contribution.Publish)
+	return p.collect(ctx, samples, stamp, p.reader.DeleteTID, p.output.Publish)
 }
 
 func (p *pidTracker) collect(ctx context.Context, samples []native.PIDSnapshot, stamp uint64, discard func(uint32) error, publish func([]pidshm.CachestatRow) error) error {

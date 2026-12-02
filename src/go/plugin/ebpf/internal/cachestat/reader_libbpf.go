@@ -22,10 +22,14 @@ import (
 
 type reader struct {
 	handle *C.struct_nd_cachestat_reader
-	pids   []PIDSnapshot
 }
 
-// Open attaches the page-cache probes and optionally collects counters by TID.
+type threadReader struct {
+	*reader
+	pids []PIDSnapshot
+}
+
+// Open attaches the page-cache probes with optional PID attribution.
 func Open(collectPIDs bool) (Reader, error) {
 	symbols, err := os.Open("/proc/kallsyms")
 	if err != nil {
@@ -38,13 +42,25 @@ func Open(collectPIDs bool) (Reader, error) {
 		return nil, err
 	}
 
+	if direct, err := openDirectProbes(targets, collectPIDs); direct != nil || err != nil {
+		return direct, err
+	}
+
 	mode := C.enum_nd_cachestat_mode(C.ND_CACHESTAT_BASE_HOST)
 	if collectPIDs {
 		mode = C.ND_CACHESTAT_BASE_PID
-	} else if C.ND_CACHESTAT_HAS_HOST_OBJECT != 0 && selectHostPrograms(&targets) {
-		mode = C.ND_CACHESTAT_HOST_COUNTERS
 	}
+	r, _, err := openReader(targets, mode)
+	if err != nil {
+		return nil, err
+	}
+	if collectPIDs {
+		return &threadReader{reader: r}, nil
+	}
+	return r, nil
+}
 
+func openReader(targets [4]probe, mode C.enum_nd_cachestat_mode) (*reader, int, error) {
 	var probes [C.ND_CACHESTAT_COUNTERS]C.struct_nd_cachestat_probe
 	for i, target := range targets {
 		probes[i].target = C.CString(target.symbol)
@@ -54,17 +70,18 @@ func Open(collectPIDs bool) (Reader, error) {
 	}
 
 	var handle *C.struct_nd_cachestat_reader
+	var countsFD C.int
 	var failure C.struct_nd_cachestat_open_error
-	if status := C.nd_cachestat_open(&handle, &probes[0], mode, &failure); status != 0 {
+	if status := C.nd_cachestat_open(&handle, &probes[0], mode, &countsFD, &failure); status != 0 {
 		operation := C.GoString(failure.operation)
 		err := syscall.Errno(-status)
 		if failure.probe_index >= 0 {
 			target := targets[failure.probe_index]
-			return nil, fmt.Errorf("cachestat: %s %s for %s: %w", operation, target.program, target.symbol, err)
+			return nil, -1, fmt.Errorf("cachestat: %s %s for %s: %w", operation, target.program, target.symbol, err)
 		}
-		return nil, fmt.Errorf("cachestat: %s: %w", operation, err)
+		return nil, -1, fmt.Errorf("cachestat: %s: %w", operation, err)
 	}
-	return &reader{handle: handle}, nil
+	return &reader{handle: handle}, int(countsFD), nil
 }
 
 func (r *reader) Read() (Snapshot, error) {
@@ -78,19 +95,19 @@ func (r *reader) Read() (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("cachestat: read cstat_global key %d: %w", key, syscall.Errno(-status))
 	}
 
-	return snapshotFromC(snapshot), nil
+	return snapshotFromCounters(snapshot.counters[:]), nil
 }
 
-func snapshotFromC(snapshot C.struct_nd_cachestat_snapshot) Snapshot {
+func snapshotFromCounters[T ~uint64](counters []T) Snapshot {
 	return Snapshot{
-		MarkPageAccessed:   uint64(snapshot.counters[C.ND_CACHESTAT_ACCESSED]),
-		MarkBufferDirty:    uint64(snapshot.counters[C.ND_CACHESTAT_BUFFER_DIRTY]),
-		AddToPageCacheLru:  uint64(snapshot.counters[C.ND_CACHESTAT_ADDED]),
-		AccountPageDirtied: uint64(snapshot.counters[C.ND_CACHESTAT_ACCOUNT_DIRTIED]),
+		MarkPageAccessed:   uint64(counters[C.ND_CACHESTAT_ACCESSED]),
+		MarkBufferDirty:    uint64(counters[C.ND_CACHESTAT_BUFFER_DIRTY]),
+		AddToPageCacheLru:  uint64(counters[C.ND_CACHESTAT_ADDED]),
+		AccountPageDirtied: uint64(counters[C.ND_CACHESTAT_ACCOUNT_DIRTIED]),
 	}
 }
 
-func (r *reader) ReadPIDs() ([]PIDSnapshot, error) {
+func (r *threadReader) ReadPIDs() ([]PIDSnapshot, error) {
 	if r.handle == nil {
 		return nil, errors.New("cachestat reader is closed")
 	}
@@ -123,13 +140,13 @@ func (r *reader) ReadPIDs() ([]PIDSnapshot, error) {
 			TGID:     uint32(item.tgid),
 			Comm:     name,
 			Created:  uint64(item.created),
-			Counters: snapshotFromC(item.snapshot),
+			Counters: snapshotFromCounters(item.snapshot.counters[:]),
 		}
 	}
 	return r.pids, nil
 }
 
-func (r *reader) DeleteTID(tid uint32) error {
+func (r *threadReader) DeleteTID(tid uint32) error {
 	if r.handle == nil {
 		return errors.New("cachestat reader is closed")
 	}
@@ -143,5 +160,9 @@ func (r *reader) DeleteTID(tid uint32) error {
 func (r *reader) Close() {
 	C.nd_cachestat_close(r.handle)
 	r.handle = nil
+}
+
+func (r *threadReader) Close() {
+	r.reader.Close()
 	r.pids = nil
 }

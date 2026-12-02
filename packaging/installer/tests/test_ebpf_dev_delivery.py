@@ -91,7 +91,7 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
         with tempfile.TemporaryDirectory() as temp:
             src = Path(temp)
             ebpf_dir = Path('src/go/plugin/ebpf')
-            probes = [ebpf_dir / 'bpf' / f'{name}.bpf.c' for name in ('cachestat_host', 'dcstat', 'fd')]
+            probes = [ebpf_dir / 'bpf' / f'{name}.bpf.c' for name in ('cachestat', 'dcstat', 'fd')]
             (src / ebpf_dir / 'bpf').mkdir(parents=True)
             for probe in probes:
                 shutil.copyfile(ROOT / probe, src / probe)
