@@ -74,6 +74,34 @@ func TestResolveTargets(t *testing.T) {
 	}
 }
 
+func TestSelectHostPrograms(t *testing.T) {
+	for _, dirty := range []string{"account_page_dirtied", "__set_page_dirty", "__folio_mark_dirty"} {
+		t.Run(dirty, func(t *testing.T) {
+			symbols := "0 T add_to_page_cache_lru\n0 T mark_page_accessed\n0 T " + dirty + "\n0 T mark_buffer_dirty\n"
+			targets, err := resolveTargets(strings.NewReader(symbols))
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := targets
+			selected := selectHostPrograms(&targets)
+			if dirty == "__set_page_dirty" {
+				if selected || targets != original {
+					t.Fatalf("filtered target must keep its released programs, got %+v", targets)
+				}
+				return
+			}
+			if !selected {
+				t.Fatal("direct target must select host counters")
+			}
+			for i, want := range [...]string{"cstat_add", "cstat_access", "cstat_dirtied", "cstat_buffer"} {
+				if targets[i].symbol != original[i].symbol || targets[i].program != want {
+					t.Errorf("target %d = %+v, want %s on %s", i, targets[i], want, original[i].symbol)
+				}
+			}
+		})
+	}
+}
+
 func TestResolveTargetsRequiresEverySymbol(t *testing.T) {
 	symbols := `0000000000000000 T filemap_add_folio
 0000000000000000 T folio_mark_accessed

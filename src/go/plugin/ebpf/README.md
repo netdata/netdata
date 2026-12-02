@@ -17,12 +17,19 @@ Each collector runs as a singleton job with its own update interval.
 
 The directory-cache hit ratio covers all lookups since the job attached its probes.
 The three lookup counts cover activity since the previous successful sample.
-The development build compiles the dcstat and fd probes for Linux amd64 or arm64.
+The development build compiles native probes for Linux amd64 and arm64.
 Host-only dcstat and fd jobs each use a per-CPU array of counters. With
 `collect_pids` enabled, each job uses a kernel ring buffer where supported
 or a hash map of process counters otherwise.
 The dcstat and fd probes read the return register for their target architecture
-and can run without kernel BTF. Cachestat requires kernel BTF at `/sys/kernel/btf/vmlinux`.
+and can run without kernel BTF.
+
+On amd64 and arm64, a host-only cachestat job uses a single per-CPU array
+when it can count dirty pages at the entry to `account_page_dirtied` or
+`__folio_mark_dirty`. When the selected hook is `__set_page_dirty`, the
+job uses the released probe to check that the page still has a mapping.
+This filtered hook, PID-enabled cachestat jobs and cachestat on other
+architectures require kernel BTF at `/sys/kernel/btf/vmlinux`.
 
 The fd job counts successful and failed calls. Opens are measured at the kernel's
 common open helper. An `openat2` request rejected before reaching that helper,
@@ -37,7 +44,7 @@ separately. The option defaults to false. Both settings use the same probes.
 
 Use a 64-bit Linux development host with kprobe support, the libelf development
 files and `setcap`. On amd64 and arm64, install a BPF-capable `clang` and
-`bpftool` to build the dcstat and fd probes. These tools are needed only at
+`bpftool` to build the native probes. These tools are needed only at
 build time for the opt-in plugin. From the source checkout, run
 
 ```sh

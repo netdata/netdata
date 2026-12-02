@@ -80,3 +80,17 @@ func resolveTargets(symbols io.Reader) ([4]probe, error) {
 	}
 	return targets, nil
 }
+
+func selectHostPrograms(targets *[4]probe) bool {
+	// Only these dirty hooks count every entry. The released __set_page_dirty
+	// probe must also check page->mapping.
+	switch targets[2].symbol {
+	case "account_page_dirtied", "__folio_mark_dirty":
+	default:
+		return false
+	}
+	for i, name := range [...]string{"cstat_add", "cstat_access", "cstat_dirtied", "cstat_buffer"} {
+		targets[i].program = name
+	}
+	return true
+}
