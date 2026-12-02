@@ -31,6 +31,25 @@ On two further fresh restores, the first one-metric PromQL average brought 3.19 
 
 Before the B1 sum change, PromQL visited 8,140,374 stored positions for 20 metrics. It now visits the same 432,000 as native Netdata. In a separate alternating comparison of the two PromQL builds, median repeat latency for that sum fell from 839 to 54 ms. The two-child gapped count audit fell from 1,230,358 fine positions to 173,402 and reproduced all 578 answers. These measurements cover direct range expressions. Native incremental dimensions store per-second rates, while PromQL `rate` reconstructs and extrapolates a counter. The average and sum comparison uses gauges.
 
+### Minimum and maximum on the same six-hour gauges
+
+Direct `min_over_time` and `max_over_time` now read each input sample once. Each occupied window holds a selected float, an end timestamp and a starting count, totaling 24 bytes before vector allocation overhead. Netdata’s native min and max compare magnitudes. PromQL compares signed values. The native cost comparison uses positive gauges, where both definitions give exactly the same 360 one-minute results per metric. Separate tests cover negative values, signed-zero ties, NaNs, stale markers and empty windows. The twenty-metric measurements used the synchronized reader. [Generated benchmark](../query-corpus/README.md#native-promql) · [Per-restore measurements](native-extrema-baseline.json)
+
+| Operator | Metrics | Repeat HTTP, native / previous PromQL / forward PromQL | Repeat process CPU, native / forward | First-request RSS increase, native / forward |
+|---|---:|---:|---:|---:|
+| Minimum | 1 | 1.92 / 41.85 / 3.32 ms | 2.95 / 4.31 ms | 0.14 / 3.45 MiB |
+| Maximum | 1 | 1.84 / 40.53 / 3.41 ms | 2.93 / 4.33 ms | 0.14 / 3.43 MiB |
+| Minimum | 20 | 19.94 / 844.64 / 54.69 ms | 22.02 / 57.34 ms | 8.29 / 6.35 MiB |
+| Maximum | 20 | 20.12 / 815.85 / 55.65 ms | 22.52 / 58.08 ms | 7.70 / 6.36 MiB |
+
+Across four alternating sets of restores, the twenty-metric forward queries were 15.20× and 14.65× faster than previous PromQL on repeat. They took 2.75× and 2.78× the native latency. Both APIs visited 432,000 stored positions. Previous PromQL visited 8,140,374. PromQL page acquisitions fell from 15,240 to 440. The uncompressed twenty-metric responses were about 107 kB for native and 173 kB for PromQL. Host CPU pressure (`some avg10`) was 1.17–2.94% at request start.
+
+On twenty metrics, the simultaneous query-owned and pinned peak fell from 797,515 to 787,171 bytes on a first request and from 212,505 to 195,182 bytes on repeat. Separate process-wide page-cache measurements gave first-request referenced peaks of 1,278–1,302 KiB for native and 6.39 KiB for forward PromQL across the two operators. These figures apply to the generated layout and cache history used here.
+
+The initial twenty-gauge comparison also measured `last_over_time`. Its median paired excess over native latest was 792 ms, within 2 ms of both extrema. It still uses the general evaluator. [Selection data and validation](native-extrema-baseline.json)
+
+The final full candidate run evaluated all 287 contracts and matched the 80 historical failure IDs. Every PromQL contract passed. Two earlier candidate runs exposed different failures in the same native latest-value test. Replaying the first request’s absolute cutoff reproduced an empty aligned bucket on both builds. Running the second request one second after a minute boundary reproduced a storage read on both builds where the test requires a cache hit.
+
 ### Median before retained-page optimization
 
 For one hour of the same gauges, native `time_group=median` and PromQL `quantile_over_time(0.5, metric[60s])` returned the exact generated midpoint in each of 60 buckets per series. The general PromQL evaluator opened 27,920 cursors per 20-metric request. Four alternating pairs measured the cost. The ordinary first-request memory figures use separate matched restores. [Native median measurements](native-median-baseline.json)
