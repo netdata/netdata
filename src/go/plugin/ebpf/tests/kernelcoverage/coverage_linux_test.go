@@ -64,16 +64,16 @@ func TestKernelCoverage(t *testing.T) {
 			r, err := cachestat.Open(pids)
 			require.NoError(t, err)
 			defer r.Close()
-			exercise(t, r, pids, func(s cachestat.Snapshot) counts {
+			exercise(t, r.Read, r, pids, func(s cachestat.Snapshot) counts {
 				return counts{"access": s.MarkPageAccessed, "dirty_buffer": s.MarkBufferDirty,
 					"add_page": s.AddToPageCacheLru, "dirty_page": s.AccountPageDirtied}
-			}, counts{"access": 1, "dirty_buffer": 1, "add_page": 1, "dirty_page": 1}, nil)
+			}, counts{"access": 1, "dirty_buffer": 1, "add_page": files, "dirty_page": files}, nil)
 		})
 		t.Run("dcstat/"+mode, func(t *testing.T) {
 			r, err := dcstat.Open(pids)
 			require.NoError(t, err)
 			defer r.Close()
-			exercise(t, r, pids, func(s dcstat.Snapshot) counts {
+			exercise(t, r.Read, r, pids, func(s dcstat.Snapshot) counts {
 				return counts{"reference": s.Reference, "slow": s.Slow, "miss": s.Miss}
 			}, counts{"reference": files, "slow": files, "miss": files}, func(c counts, event pidring.Event) {
 				switch event.Action {
@@ -91,7 +91,8 @@ func TestKernelCoverage(t *testing.T) {
 			r, err := fd.Open(pids)
 			require.NoError(t, err)
 			defer r.Close()
-			exercise(t, r, pids, func(s fd.Snapshot) counts {
+			readHost := func() (fd.Snapshot, error) { return stableFDHost(r) }
+			exercise(t, readHost, r, pids, func(s fd.Snapshot) counts {
 				require.LessOrEqual(t, s.OpenErrors, s.Open)
 				require.LessOrEqual(t, s.CloseErrors, s.Close)
 				return counts{"open_ok": s.Open - s.OpenErrors, "open_err": s.OpenErrors,
@@ -116,25 +117,38 @@ func TestKernelCoverage(t *testing.T) {
 	}
 }
 
-type hostReader[S any] interface {
-	Read() (S, error)
+// The fd call and error totals live in different map keys. Require a quiet
+// sample before subtracting them to obtain the number of successful calls.
+func stableFDHost(r fd.Reader) (fd.Snapshot, error) {
+	previous, err := r.Read()
+	if err != nil {
+		return fd.Snapshot{}, err
+	}
+	for range 32 {
+		current, err := r.Read()
+		if err != nil || current == previous {
+			return current, err
+		}
+		previous = current
+	}
+	return fd.Snapshot{}, errors.New("fd host counters kept changing between reads; use a quiet guest")
 }
 
 type ringReader interface {
 	RunPIDs(context.Context, func([]pidring.Event)) error
 }
 
-func exercise[S any](t *testing.T, r hostReader[S], pids bool, fields func(S) counts, minimum counts, countEvent func(counts, pidring.Event)) {
+func exercise[S any](t *testing.T, readHost func() (S, error), pidSource any, pids bool, fields func(S) counts, minimum counts, countEvent func(counts, pidring.Event)) {
 	t.Helper()
 	exe, err := os.Executable()
 	require.NoError(t, err)
 	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestFileWorkload$")
 	cmd.Env = append(os.Environ(), "NETDATA_EBPF_TEST_FILE_WORKER=1")
-	before, err := r.Read()
+	before, err := readHost()
 	require.NoError(t, err)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", out)
-	after, err := r.Read()
+	after, err := readHost()
 	require.NoError(t, err)
 	start, host := fields(before), fields(after)
 	for name := range minimum {
@@ -147,7 +161,7 @@ func exercise[S any](t *testing.T, r hostReader[S], pids bool, fields func(S) co
 	}
 
 	pid := uint32(cmd.Process.Pid)
-	switch src := r.(type) {
+	switch src := pidSource.(type) {
 	case interface{ ReadPID(uint32) (S, error) }:
 		s, err := src.ReadPID(pid)
 		require.NoError(t, err)

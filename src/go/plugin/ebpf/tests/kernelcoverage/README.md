@@ -104,7 +104,12 @@ sudo env TMPDIR=/mnt/ext4 NETDATA_EBPF_TEST_KERNEL_COVERAGE=1 \
 
 The six subtests report host deltas and, in PID mode, counts for the workload's
 TGID. Each worker counter must reach its minimum and fit within the host delta.
+Each freshly written file needs at least one cache insertion and one dirty page
+or folio. The access and dirty-buffer probes count kernel calls whose frequency
+depends on the filesystem and kernel, so the check requires activity from each.
 For fd, both opens and closes must include at least 256 successes and 128 errors.
+The reader samples call and error totals separately. The test takes two matching
+host snapshots at each boundary before subtracting the errors from the totals.
 Ring tests stop reading once they have observed enough events. Use the separate
 [ring loss check](../../dcstat-ring-loss.md) to measure delivery loss.
 
