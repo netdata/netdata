@@ -48,6 +48,8 @@ type serverInstruments struct {
 	autovacuumVacuumFreeze  metrix.SnapshotGauge
 	autovacuumBrinSummarize metrix.SnapshotGauge
 
+	activeSessions [waitClassCount]metrix.SnapshotGauge
+
 	// Indexed like catalogRelkinds.
 	relkindCount [len(catalogRelkinds)]metrix.SnapshotGauge
 	relkindSize  [len(catalogRelkinds)]metrix.SnapshotGauge
@@ -110,6 +112,9 @@ func newServerInstruments(meter metrix.SnapshotMeter) *serverInstruments {
 		si.relkindCount[i] = meter.Gauge("catalog_relkind_" + kind + "_count")
 		si.relkindSize[i] = meter.Gauge("catalog_relkind_" + kind + "_size")
 	}
+	for i, name := range waitClassNames {
+		si.activeSessions[i] = meter.Gauge("active_sessions_" + name)
+	}
 	return si
 }
 
@@ -157,6 +162,8 @@ type dbInstruments struct {
 	// Indexed like lockModes.
 	locksHeld    [len(lockModes)]metrix.SnapshotGauge
 	locksAwaited [len(lockModes)]metrix.SnapshotGauge
+
+	activeSessions [waitClassCount]metrix.SnapshotGauge
 }
 
 func newDBInstruments(meter metrix.SnapshotMeter, name string) *dbInstruments {
@@ -192,6 +199,9 @@ func newDBInstruments(meter metrix.SnapshotMeter, name string) *dbInstruments {
 	for i, mode := range lockModes {
 		di.locksHeld[i] = meter.Gauge("db_lock_mode_" + mode + "_held")
 		di.locksAwaited[i] = meter.Gauge("db_lock_mode_" + mode + "_awaited")
+	}
+	for i, name := range waitClassNames {
+		di.activeSessions[i] = meter.Gauge("db_active_sessions_" + name)
 	}
 	return di
 }

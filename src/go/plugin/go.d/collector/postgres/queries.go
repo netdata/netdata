@@ -57,6 +57,23 @@ GROUP BY state;
 `
 }
 
+// queryActiveSessions counts the client backends and parallel workers that are running a statement, per database and
+// wait event type (NULL: not waiting). Other backends are left out: an idle walsender stays 'active' while it waits
+// for WAL. The collector's own session is excluded. backend_type exists since PostgreSQL 10.
+func queryActiveSessions() string {
+	return `
+SELECT datname,
+       wait_event_type,
+       count(*) AS sessions
+FROM pg_stat_activity
+WHERE state = 'active'
+  AND backend_type IN ('client backend', 'parallel worker')
+  AND pid <> pg_backend_pid()
+GROUP BY datname,
+         wait_event_type;
+`
+}
+
 func queryCheckpoints(version int) string {
 	// definition by version: https://pgpedia.info/p/pg_stat_bgwriter.html
 	// docs: https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-BGWRITER-VIEW

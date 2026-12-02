@@ -119,6 +119,7 @@ var manifestScenarios = map[string]manifestScenario{
 				mockExpect(t, m, queryCatalogRelations(), dataVer140004CatalogRelations)
 				mockExpect(t, m, queryAutovacuumWorkers(), dataVer140004AutovacuumWorkers)
 				mockExpect(t, m, queryXactQueryRunningTime(), dataVer140004XactQueryRunningTime)
+				mockExpect(t, m, queryActiveSessions(), dataVer140004ActiveSessions)
 
 				mockExpect(t, m, queryReplicationStandbyAppDelta(140004), dataVer140004ReplStandbyAppDelta)
 				mockExpect(t, m, queryReplicationStandbyAppLag(), dataVer140004ReplStandbyAppLag)
@@ -187,6 +188,7 @@ func expectSuperuserStandbyCycle(t *testing.T, m sqlmock.Sqlmock, bumps map[stri
 	mockExpect(t, m, queryCatalogRelations(), dataVer140004CatalogRelations)
 	mockExpect(t, m, queryAutovacuumWorkers(), dataVer140004AutovacuumWorkers)
 	mockExpect(t, m, queryXactQueryRunningTime(), dataVer140004XactQueryRunningTime)
+	mockExpect(t, m, queryActiveSessions(), dataVer140004ActiveSessions)
 
 	mockExpect(t, m, queryWALFiles(140004), dataVer140004WALFiles)
 	mockExpect(t, m, queryWALArchiveFiles(140004), dataVer140004WALArchiveFiles)

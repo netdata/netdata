@@ -19,6 +19,9 @@ import (
 // its own); values are compared within a tolerance because V2 keeps floats.
 func TestChartManifestV2(t *testing.T) {
 	golden := readManifestGolden(t)
+	// Contexts the V1 collector did not have. TestCollector_Collect and TestCollector_ActiveSessions cover them.
+	addedContexts := []string{"postgres.active_sessions", "postgres.db_active_sessions"}
+	isAdded := func(ch manifestChart) bool { return slices.Contains(addedContexts, ch.Context) }
 
 	for name, sc := range manifestScenarios {
 		t.Run(name, func(t *testing.T) {
@@ -27,7 +30,8 @@ func TestChartManifestV2(t *testing.T) {
 			want := expectV2Manifest(t, golden[name])
 			require.Len(t, got, len(want))
 			for i := range want {
-				assertManifestCycle(t, normalizeManifestCycle(want[i]), normalizeManifestCycle(got[i]), i+1)
+				gotV1 := slices.DeleteFunc(got[i], isAdded)
+				assertManifestCycle(t, normalizeManifestCycle(want[i]), normalizeManifestCycle(gotV1), i+1)
 			}
 		})
 	}

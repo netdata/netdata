@@ -11,6 +11,16 @@ groups:
       - server_connections_state_idle_in_transaction_aborted
       - server_connections_state_fastpath_function_call
       - server_connections_state_disabled
+      - active_sessions_cpu
+      - active_sessions_io
+      - active_sessions_lock
+      - active_sessions_lwlock
+      - active_sessions_buffer
+      - active_sessions_ipc
+      - active_sessions_client
+      - active_sessions_timeout
+      - active_sessions_extension
+      - active_sessions_other
       - transaction_running_time_hist_bucket
       - query_running_time_hist_bucket
       - locks_utilization
@@ -98,6 +108,34 @@ groups:
             name: fastpath_function_call
           - selector: server_connections_state_disabled
             name: disabled
+      # Equal priorities order charts by name: after the connection states, before the database charts.
+      - title: Active sessions by wait event type
+        family: connections
+        context: active_sessions
+        units: sessions
+        type: stacked
+        priority: 70003
+        dimensions:
+          - selector: active_sessions_cpu
+            name: cpu
+          - selector: active_sessions_io
+            name: io
+          - selector: active_sessions_lock
+            name: lock
+          - selector: active_sessions_lwlock
+            name: lwlock
+          - selector: active_sessions_buffer
+            name: buffer
+          - selector: active_sessions_ipc
+            name: ipc
+          - selector: active_sessions_client
+            name: client
+          - selector: active_sessions_timeout
+            name: timeout
+          - selector: active_sessions_extension
+            name: extension
+          - selector: active_sessions_other
+            name: other
       - title: Observed transactions time
         family: transactions
         context: transactions_duration
@@ -324,6 +362,16 @@ groups:
   - metrics:
       - db_numbackends_utilization
       - db_numbackends
+      - db_active_sessions_cpu
+      - db_active_sessions_io
+      - db_active_sessions_lock
+      - db_active_sessions_lwlock
+      - db_active_sessions_buffer
+      - db_active_sessions_ipc
+      - db_active_sessions_client
+      - db_active_sessions_timeout
+      - db_active_sessions_extension
+      - db_active_sessions_other
       - db_xact_commit_perc
       - db_xact_rollback_perc
       - db_xact_commit
@@ -383,6 +431,34 @@ groups:
         dimensions:
           - selector: db_numbackends
             name: connections
+      # After the database connection charts; the next priority belongs to another family.
+      - title: Database active sessions by wait event type
+        family: connections
+        context: db_active_sessions
+        units: sessions
+        type: stacked
+        priority: 70005
+        dimensions:
+          - selector: db_active_sessions_cpu
+            name: cpu
+          - selector: db_active_sessions_io
+            name: io
+          - selector: db_active_sessions_lock
+            name: lock
+          - selector: db_active_sessions_lwlock
+            name: lwlock
+          - selector: db_active_sessions_buffer
+            name: buffer
+          - selector: db_active_sessions_ipc
+            name: ipc
+          - selector: db_active_sessions_client
+            name: client
+          - selector: db_active_sessions_timeout
+            name: timeout
+          - selector: db_active_sessions_extension
+            name: extension
+          - selector: db_active_sessions_other
+            name: other
       - title: Database transactions ratio
         family: transactions
         context: db_transactions_ratio
