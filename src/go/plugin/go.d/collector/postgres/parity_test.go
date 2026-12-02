@@ -253,6 +253,43 @@ func bumpFixture(t *testing.T, data []byte, bumps map[string]map[string]int64) [
 	return out.Bytes()
 }
 
+// marshalManifest writes one chart per line so the golden stays reviewable in diffs.
+func marshalManifest(t *testing.T, manifest map[string][][]manifestChart) []byte {
+	var buf bytes.Buffer
+	buf.WriteString("{\n")
+	for i, name := range slices.Sorted(maps.Keys(manifest)) {
+		key, err := json.Marshal(name)
+		require.NoError(t, err)
+		fmt.Fprintf(&buf, "  %s: [\n", key)
+		cycles := manifest[name]
+		for j, charts := range cycles {
+			buf.WriteString("    [\n")
+			for k, chart := range charts {
+				line, err := json.Marshal(chart)
+				require.NoError(t, err)
+				buf.WriteString("      ")
+				buf.Write(line)
+				if k < len(charts)-1 {
+					buf.WriteByte(',')
+				}
+				buf.WriteByte('\n')
+			}
+			buf.WriteString("    ]")
+			if j < len(cycles)-1 {
+				buf.WriteByte(',')
+			}
+			buf.WriteByte('\n')
+		}
+		buf.WriteString("  ]")
+		if i < len(manifest)-1 {
+			buf.WriteByte(',')
+		}
+		buf.WriteByte('\n')
+	}
+	buf.WriteString("}\n")
+	return buf.Bytes()
+}
+
 func readManifestGolden(t *testing.T) map[string][][]manifestChart {
 	data, err := os.ReadFile(v1ManifestPath)
 	require.NoError(t, err)

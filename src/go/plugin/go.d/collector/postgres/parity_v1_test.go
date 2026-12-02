@@ -4,7 +4,6 @@ package postgres
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"os"
 	"testing"
@@ -26,9 +25,7 @@ func TestChartManifestV1(t *testing.T) {
 	}
 
 	if *updateV1Manifest {
-		data, err := json.MarshalIndent(got, "", "  ")
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(v1ManifestPath, append(data, '\n'), 0o644))
+		require.NoError(t, os.WriteFile(v1ManifestPath, marshalManifest(t, got), 0o644))
 		return
 	}
 	assert.Equal(t, readManifestGolden(t), got)
