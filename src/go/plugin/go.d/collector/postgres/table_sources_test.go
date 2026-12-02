@@ -25,7 +25,7 @@ func TestTableSourcesIndependent(t *testing.T) {
 			db, mock := newRelationsMock(t)
 			c.db, c.MaxDBTables = db, limit
 			c.relationsFor(db).tables.selected = activityRows(activity(1, "t1", 0))
-			collect := func(stats, io *sqlmock.Rows) map[string]int64 {
+			collect := func(stats, io *sqlmock.Rows) map[string]float64 {
 				c.resetMetrics()
 				s := mock.ExpectQuery(queryStatUserTables(limit > 0))
 				i := mock.ExpectQuery(queryStatIOUserTables(limit > 0))
@@ -44,37 +44,32 @@ func TestTableSourcesIndependent(t *testing.T) {
 					i.WillReturnRows(io)
 				}
 				require.NoError(t, c.doQueryTablesMetrics())
-				mx := make(map[string]int64)
-				c.collectMetrics(mx)
-				return mx
+				return publishCycle(t, c)
 			}
-			px := "table_t1_db_db_schema_public_"
+			s := func(metric string) string { return tableSeries(metric, "db", "public", "t1") }
 			mx := collect(tableDetails(1, "t1", 100, 20), tableIO(1, "t1", 100, 200))
-			assert.Equal(t, int64(100), mx[px+"heap_blks_read"])
+			assert.Equal(t, 100.0, mx[s("table_heap_blks_read")])
 			m := c.mx.tables[tableKey{db: "db", schema: "public", name: "t1"}]
-			chart := c.Charts().Get("table_t1_db_db_schema_public_io_rate")
-			require.NotNil(t, chart)
 			mx = collect(nil, tableIO(1, "t1", 110, 240))
-			assert.Equal(t, int64(110), mx[px+"heap_blks_read"])
-			assert.Equal(t, int64(20), mx[px+"heap_blks_read_perc"])
-			assert.NotContains(t, mx, px+"n_tup_upd")
-			assert.NotContains(t, mx, px+"total_size")
-			assert.False(t, chart.IsRemoved())
-			assert.True(t, c.mx.tables[tableKey{db: "db", schema: "public", name: "t1"}].hasCharts)
-			assert.Equal(t, len(m.charts), len(c.mx.tables[tableKey{db: "db", schema: "public", name: "t1"}].charts))
+			assert.Equal(t, 110.0, mx[s("table_heap_blks_read")])
+			assert.Equal(t, 20.0, mx[s("table_heap_blks_read_perc")])
+			assert.NotContains(t, mx, s("table_n_tup_upd"))
+			assert.NotContains(t, mx, s("table_total_size"))
+			// A failed statistics query keeps the table and its instruments.
+			assert.Same(t, m.inst, c.mx.tables[tableKey{db: "db", schema: "public", name: "t1"}].inst)
 			mx = collect(tableDetails(1, "t1", 120, 30), tableIO(1, "t1", 120, 280))
-			assert.Equal(t, int64(20), mx[px+"heap_blks_read_perc"])
-			assert.NotContains(t, mx, px+"n_tup_hot_upd_perc")
+			assert.Equal(t, 20.0, mx[s("table_heap_blks_read_perc")])
+			assert.NotContains(t, mx, s("table_n_tup_hot_upd_perc"))
 			partial := tableIO(1, "t1", 9999, 9999).AddRow("db", 2, "public", "t2", 1, 1).RowError(1, errors.New("partial I/O"))
 			mx = collect(tableDetails(1, "t1", 130, 35), partial)
-			assert.Equal(t, int64(130), mx[px+"n_tup_upd"])
-			assert.NotContains(t, mx, px+"heap_blks_read")
+			assert.Equal(t, 130.0, mx[s("table_n_tup_upd")])
+			assert.NotContains(t, mx, s("table_heap_blks_read"))
 			assert.Equal(t, int64(120), c.mx.tables[tableKey{db: "db", schema: "public", name: "t1"}].heapBlksRead.last)
 			mx = collect(nil, tableIO(1, "t1", 140, 360))
-			assert.Equal(t, int64(140), mx[px+"heap_blks_read"])
-			assert.NotContains(t, mx, px+"heap_blks_read_perc")
+			assert.Equal(t, 140.0, mx[s("table_heap_blks_read")])
+			assert.NotContains(t, mx, s("table_heap_blks_read_perc"))
 			mx = collect(nil, tableIO(1, "t1", 150, 400))
-			assert.Equal(t, int64(20), mx[px+"heap_blks_read_perc"])
+			assert.Equal(t, 20.0, mx[s("table_heap_blks_read_perc")])
 			assert.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
@@ -85,7 +80,7 @@ func TestTableIOInitialObservationAndIdentity(t *testing.T) {
 	require.NoError(t, c.Init(context.Background()))
 	db, mock := newRelationsMock(t)
 	c.db, c.MaxDBTables = db, 0
-	collect := func(stats *sqlmock.Rows, oid uint32, name string) map[string]int64 {
+	collect := func(stats *sqlmock.Rows, oid uint32, name string) map[string]float64 {
 		c.resetMetrics()
 		s := mock.ExpectQuery(queryStatUserTables(false))
 		if stats == nil {
@@ -95,42 +90,36 @@ func TestTableIOInitialObservationAndIdentity(t *testing.T) {
 		}
 		mock.ExpectQuery(queryStatIOUserTables(false)).WillReturnRows(tableIO(oid, name, 100, 200))
 		require.NoError(t, c.doQueryTablesMetrics())
-		mx := make(map[string]int64)
-		c.collectMetrics(mx)
-		return mx
+		return publishCycle(t, c)
 	}
-	px := "table_t1_db_db_schema_public_"
+	t1 := func(metric string) string { return tableSeries(metric, "db", "public", "t1") }
+	renamed := func(metric string) string { return tableSeries(metric, "db", "public", "renamed") }
 	mx := collect(nil, 1, "t1")
-	assert.Equal(t, int64(100), mx[px+"heap_blks_read"])
-	assert.NotContains(t, mx, px+"n_tup_upd")
-	assert.NotContains(t, mx, px+"idx_blks_read") // No default zeros for unknown pairs.
-	assert.Nil(t, c.Charts().Get("table_t1_db_db_schema_public_ops_rows_rate"))
-	ioChart := c.Charts().Get("table_t1_db_db_schema_public_io_rate")
-	require.NotNil(t, ioChart)
+	assert.Equal(t, 100.0, mx[t1("table_heap_blks_read")])
+	assert.NotContains(t, mx, t1("table_n_tup_upd"))
+	assert.NotContains(t, mx, t1("table_idx_blks_read")) // No default zeros for unknown pairs.
 	mx = collect(tableDetails(1, "t1", 100, 20), 1, "t1")
-	assert.Equal(t, int64(100), mx[px+"n_tup_upd"])
-	assert.NotNil(t, c.Charts().Get("table_t1_db_db_schema_public_ops_rows_rate"))
-	assert.Same(t, ioChart, c.Charts().Get("table_t1_db_db_schema_public_io_rate"))
+	assert.Equal(t, 100.0, mx[t1("table_n_tup_upd")])
 	// A relation recreated between the successful stats and I/O queries must not replace that sample.
 	mx = collect(tableDetails(1, "t1", 110, 25), 2, "t1")
-	assert.Equal(t, int64(110), mx[px+"n_tup_upd"])
-	assert.NotContains(t, mx, px+"heap_blks_read")
+	assert.Equal(t, 110.0, mx[t1("table_n_tup_upd")])
+	assert.NotContains(t, mx, t1("table_heap_blks_read"))
 	assert.Equal(t, uint32(1), c.mx.tables[tableKey{db: "db", schema: "public", name: "t1"}].oid)
 	// The same applies to rename between the queries, even though the OID stays the same.
 	mx = collect(tableDetails(1, "t1", 120, 30), 1, "renamed")
-	assert.NotContains(t, mx, "table_renamed_db_db_schema_public_heap_blks_read")
+	assert.NotContains(t, mx, renamed("table_heap_blks_read"))
 	assert.Len(t, c.mx.tables, 1)
 	// A complete independent I/O observation can establish the new identity after stats fails.
 	mx = collect(nil, 1, "renamed")
-	assert.Equal(t, int64(100), mx["table_renamed_db_db_schema_public_heap_blks_read"])
-	assert.NotContains(t, c.mx.tables, "t1_db_public")
-	assert.True(t, ioChart.IsRemoved())
+	assert.Equal(t, 100.0, mx[renamed("table_heap_blks_read")])
+	assert.NotContains(t, mx, t1("table_heap_blks_read"))
+	assert.NotContains(t, c.mx.tables, tableKey{db: "db", schema: "public", name: "t1"})
 	old := c.mx.tables[tableKey{db: "db", schema: "public", name: "renamed"}]
 	mx = collect(nil, 2, "renamed")
-	assert.Equal(t, int64(100), mx["table_renamed_db_db_schema_public_heap_blks_read"])
-	assert.NotContains(t, mx, "table_renamed_db_db_schema_public_heap_blks_read_perc")
+	assert.Equal(t, 100.0, mx[renamed("table_heap_blks_read")])
+	assert.NotContains(t, mx, renamed("table_heap_blks_read_perc"))
 	assert.Equal(t, uint32(2), c.mx.tables[tableKey{db: "db", schema: "public", name: "renamed"}].oid)
-	assert.True(t, old.charts[0].IsRemoved())
+	assert.NotSame(t, old, c.mx.tables[tableKey{db: "db", schema: "public", name: "renamed"}])
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -146,12 +135,11 @@ func TestTableSourcesDatabaseIsolation(t *testing.T) {
 	sm.ExpectQuery(queryStatUserTables(false)).WillReturnRows(sqlmock.NewRows([]string{"datname", "relid", "schemaname", "relname", "n_tup_upd"}).AddRow("secondary", 1, "public", "t1", 50))
 	sm.ExpectQuery(queryStatIOUserTables(false)).WillReturnRows(sqlmock.NewRows([]string{"datname", "relid", "schemaname", "relname", "heap_blks_read_bytes", "heap_blks_hit_bytes"}).AddRow("secondary", 1, "public", "t1", 300, 400))
 	require.NoError(t, c.doQueryTablesMetrics())
-	mx := make(map[string]int64)
-	c.collectMetrics(mx)
-	assert.Equal(t, int64(100), mx["table_t1_db_db_schema_public_heap_blks_read"])
-	assert.NotContains(t, mx, "table_t1_db_db_schema_public_n_tup_upd")
-	assert.Equal(t, int64(50), mx["table_t1_db_secondary_schema_public_n_tup_upd"])
-	assert.Equal(t, int64(300), mx["table_t1_db_secondary_schema_public_heap_blks_read"])
+	mx := publishCycle(t, c)
+	assert.Equal(t, 100.0, mx[tableSeries("table_heap_blks_read", "db", "public", "t1")])
+	assert.NotContains(t, mx, tableSeries("table_n_tup_upd", "db", "public", "t1"))
+	assert.Equal(t, 50.0, mx[tableSeries("table_n_tup_upd", "secondary", "public", "t1")])
+	assert.Equal(t, 300.0, mx[tableSeries("table_heap_blks_read", "secondary", "public", "t1")])
 	assert.NoError(t, pm.ExpectationsWereMet())
 	assert.NoError(t, sm.ExpectationsWereMet())
 }

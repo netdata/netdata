@@ -115,15 +115,11 @@ func (c *Collector) doDBQueryStatUserTables(db *sql.DB) error {
 	seen := make(map[tableKey]bool, len(staged))
 	for _, m := range staged {
 		key := m.key()
-		if old := c.mx.tables[key]; old != nil && (old.owner != db || old.oid != m.oid) {
-			c.removeTableCharts(old)
-		}
 		c.mx.tables[key] = m
 		seen[key] = true
 	}
 	for key, m := range c.mx.tables {
 		if m.owner == db && !seen[key] {
-			c.removeTableCharts(m)
 			delete(c.mx.tables, key)
 		}
 	}
@@ -202,18 +198,13 @@ func (c *Collector) doDBQueryStatIOUserTables(db *sql.DB, statsComplete bool) er
 		return err
 	}
 	for _, m := range staged {
-		key := m.key()
-		if old := c.mx.tables[key]; old != nil && (old.owner != db || old.oid != m.oid) {
-			c.removeTableCharts(old)
-		}
-		c.mx.tables[key] = m
+		c.mx.tables[m.key()] = m
 	}
 	for key, m := range c.mx.tables {
 		if m.owner != db {
 			continue
 		}
 		if current := staged[m.oid]; current != nil && (current.name != m.name || current.schema != m.schema) {
-			c.removeTableCharts(m)
 			delete(c.mx.tables, key)
 			continue
 		}

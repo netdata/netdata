@@ -51,8 +51,7 @@ func TestRelationSelectionPostgreSQL(t *testing.T) {
 		_, err = db.Exec(`DROP SCHEMA IF EXISTS cardinality CASCADE; CREATE SCHEMA cardinality; DO $$ BEGIN FOR n IN 1..200 LOOP EXECUTE format('CREATE TABLE cardinality.t%s(id int PRIMARY KEY)',n); END LOOP; END $$`)
 		require.NoError(t, err)
 	}
-	_, err = c.collect()
-	require.NoError(t, err)
+	require.NoError(t, collectCycle(t, c))
 	assert.Empty(t, c.relationsFor(c.db).tables.selected)
 	// Indexes rank by size from the first observation: a_pkey is the largest.
 	assert.Equal(t, []string{"a_pkey"}, selectedNames(c.relationsFor(c.db).indexes))
@@ -87,8 +86,8 @@ func TestRelationSelectionPostgreSQL(t *testing.T) {
 		}
 		return inserts >= 2000 && scans >= 100 && secondaryInserts >= 3000
 	}, 10*time.Second, 100*time.Millisecond)
-	mx, err := c.collect()
-	require.NoError(t, err)
+	require.NoError(t, collectCycle(t, c))
+	mx := committedSeries(c)
 	r := c.relationsFor(c.db)
 	require.Len(t, r.tables.selected, 1)
 	require.Len(t, r.indexes.selected, 1)
@@ -102,11 +101,11 @@ func TestRelationSelectionPostgreSQL(t *testing.T) {
 	for _, row := range c.relationsFor(secondary.db).tables.selected {
 		assert.Equal(t, "c", row.name)
 	}
-	assert.Contains(t, mx, "table_c_db_netdata_top_secondary_schema_public_n_tup_ins")
-	assert.NotContains(t, mx, "table_a_db_netdata_top_secondary_schema_public_n_tup_ins")
-	assert.Contains(t, mx, "table_b_db_"+primaryName+"_schema_public_n_tup_ins")
-	assert.NotContains(t, mx, "table_a_db_"+primaryName+"_schema_public_n_tup_ins")
-	assert.Contains(t, mx, "index_a_pkey_table_a_db_"+primaryName+"_schema_public_size")
+	assert.Contains(t, mx, tableSeries("table_n_tup_ins", "netdata_top_secondary", "public", "c"))
+	assert.NotContains(t, mx, tableSeries("table_n_tup_ins", "netdata_top_secondary", "public", "a"))
+	assert.Contains(t, mx, tableSeries("table_n_tup_ins", primaryName, "public", "b"))
+	assert.NotContains(t, mx, tableSeries("table_n_tup_ins", primaryName, "public", "a"))
+	assert.Contains(t, mx, indexSeries("index_size", primaryName, "public", "a", "a_pkey"))
 	// Exercise real bound SQL, including bloat for selected indexes on unselected tables.
 	require.NoError(t, c.doDBQueryBloat(c.db))
 	require.NoError(t, c.doDBQueryColumns(c.db))
@@ -149,7 +148,7 @@ func TestRelationSelectionPostgreSQL(t *testing.T) {
 	c.MaxDBTables, c.MaxDBIndexes = 1, 0
 	require.NoError(t, c.doDBQueryBloat(c.db))
 	require.NoError(t, c.doDBQueryStatUserIndexes(c.db))
-	// Selection state and charts disappear after authoritative database discovery exclusion.
+	// Selection state and series disappear after authoritative database discovery exclusion.
 	_, err = db.Exec(`ALTER DATABASE netdata_top_secondary ALLOW_CONNECTIONS false`)
 	require.NoError(t, err)
 	require.NoError(t, c.doQueryQueryableDatabases())

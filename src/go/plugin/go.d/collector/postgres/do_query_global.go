@@ -274,11 +274,11 @@ func (c *Collector) doQueryXactQueryRunningTime() error {
 			state = value
 		case "xact_running_time":
 			v, _ := strconv.ParseFloat(value, 64)
-			c.mx.xactTimeHist.Observe(v)
+			c.mx.xactTimeHist.observe(v)
 		case "query_running_time":
 			if state == "active" {
 				v, _ := strconv.ParseFloat(value, 64)
-				c.mx.queryTimeHist.Observe(v)
+				c.mx.queryTimeHist.observe(v)
 			}
 		}
 	})

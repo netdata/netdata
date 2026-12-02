@@ -47,7 +47,7 @@ func TestMetricsDoNotWaitForFunctionsPostgreSQL(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = held.Close() }()
 
-	assert.NotNil(t, c.Collect(context.Background()))
+	assert.NoError(t, collectCycle(t, c))
 }
 
 func TestFunctionsShareTheOnlyConnectionPostgreSQL(t *testing.T) {
@@ -57,7 +57,7 @@ func TestFunctionsShareTheOnlyConnectionPostgreSQL(t *testing.T) {
 		for _, method := range functionMethods {
 			assert.Equal(t, 200, callFunction(t, c, method), method)
 		}
-		assert.NotNil(t, c.Collect(context.Background()), "metrics keep working")
+		assert.NoError(t, collectCycle(t, c), "metrics keep working")
 	}
 	assert.Greater(t, c.functionsShareMetricsUntil.Load(), time.Now().UnixNano(), "Functions share after a refusal")
 }
@@ -93,12 +93,12 @@ func TestMetricsRefusedAtMostOncePerIntervalPostgreSQL(t *testing.T) {
 			5*time.Second, 10*time.Millisecond, "round %d: sessions terminated", round)
 		time.Sleep(1100 * time.Millisecond) // pgx checks a pooled session that was idle for more than a second
 
-		status, mx := overlapTopQueriesAndCollection(t, c, admin)
+		status, err := overlapTopQueriesAndCollection(t, c, admin)
 		assert.Equal(t, 200, status, "round %d", round)
-		if mx == nil {
+		if err != nil {
 			failed++
 		}
-		require.NotNil(t, c.Collect(ctx), "round %d: metrics recover after the Function", round)
+		require.NoError(t, collectCycle(t, c), "round %d: metrics recover after the Function", round)
 	}
 	assert.LessOrEqual(t, failed, 1, "at most one overlapping collection fails per retry interval")
 }
@@ -124,7 +124,7 @@ func TestRefusedDatabaseIsCollectedLaterPostgreSQL(t *testing.T) {
 	retryAt := conn.retryAt
 	require.True(t, retryAt.After(time.Now()), "a refused database is tried again later")
 	for range 3 {
-		require.NotNil(t, c.Collect(ctx))
+		require.NoError(t, collectCycle(t, c))
 	}
 	assert.Equal(t, retryAt, conn.retryAt, "not before the retry interval")
 	assert.Zero(t, c.functionsShareMetricsUntil.Load(), "a per-database refusal does not make Functions share")
@@ -132,7 +132,7 @@ func TestRefusedDatabaseIsCollectedLaterPostgreSQL(t *testing.T) {
 	_, err := admin.ExecContext(ctx, `ALTER ROLE pgplans_one_conn CONNECTION LIMIT 2`)
 	require.NoError(t, err)
 	conn.retryAt = time.Time{} // the retry interval passes
-	require.NotNil(t, c.Collect(ctx))
+	require.NoError(t, collectCycle(t, c))
 	assert.NotNil(t, conn.db, "a database refused for a connection limit is not given up")
 }
 
@@ -163,8 +163,8 @@ func TestDatabaseLimitKeepsFunctionsOnTheirOwnConnectionPostgreSQL(t *testing.T)
 }
 
 // overlapTopQueriesAndCollection starts Top Queries, blocks it on a lock held on the statistics view, starts a metrics
-// collection meanwhile, then releases the lock. It returns the Function status and the collected metrics.
-func overlapTopQueriesAndCollection(t *testing.T, c *Collector, admin *sql.DB) (int, map[string]int64) {
+// collection meanwhile, then releases the lock. It returns the Function status and the collection error.
+func overlapTopQueriesAndCollection(t *testing.T, c *Collector, admin *sql.DB) (int, error) {
 	t.Helper()
 	ctx := context.Background()
 	var view string
@@ -195,8 +195,18 @@ WHERE e.extname = 'pg_stat_statements'`).Scan(&view))
 
 	// Metrics collection starts meanwhile: it waits for the session, or fails at once when it cannot get one.
 	waits := c.db.Stats().WaitCount
-	collected := make(chan map[string]int64, 1)
-	go func() { collected <- c.Collect(ctx) }()
+	collected := make(chan error, 1)
+	cc := mustCycleController(t, c.MetricStore())
+	go func() {
+		// A store cycle as the job runtime runs it, without require: it must not fail the test from a goroutine.
+		cc.BeginCycle()
+		if err := c.Collect(ctx); err != nil {
+			cc.AbortCycle()
+			collected <- err
+			return
+		}
+		collected <- cc.CommitCycleSuccess()
+	}()
 	require.Eventually(t, func() bool { return c.db.Stats().WaitCount > waits || len(collected) > 0 },
 		5*time.Second, 10*time.Millisecond)
 	require.NoError(t, lock.Rollback())
@@ -258,7 +268,7 @@ func newRoleCollector(t *testing.T, role string, connLimit int, dbSelector strin
 	c.DBSelector = dbSelector
 	require.NoError(t, c.Init(ctx))
 	t.Cleanup(func() { c.Cleanup(ctx) })
-	require.NotNil(t, c.Collect(ctx))
+	require.NoError(t, collectCycle(t, c))
 	return c
 }
 
@@ -296,6 +306,6 @@ func newPoolTestCollector(t *testing.T) *Collector {
 	c.DSN = dsn
 	require.NoError(t, c.Init(context.Background()))
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
-	require.NotNil(t, c.Collect(context.Background()))
+	require.NoError(t, collectCycle(t, c))
 	return c
 }

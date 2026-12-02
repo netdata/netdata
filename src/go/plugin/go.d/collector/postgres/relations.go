@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"database/sql"
+	"maps"
 	"sort"
 	"time"
 )
@@ -276,7 +277,6 @@ func (c *Collector) retireUnselected(db *sql.DB, indexes bool) {
 		for key, m := range c.mx.indexes {
 			row, ok := r.indexes.selected[m.oid]
 			if m.owner == db && (!ok || removeSpaces(row.name) != m.name || row.schema != m.schema || row.table != m.table) {
-				c.removeIndexCharts(m)
 				delete(c.mx.indexes, key)
 			}
 		}
@@ -284,7 +284,6 @@ func (c *Collector) retireUnselected(db *sql.DB, indexes bool) {
 		for key, m := range c.mx.tables {
 			row, ok := r.tables.selected[m.oid]
 			if m.owner == db && (!ok || row.name != m.name || row.schema != m.schema) {
-				c.removeTableCharts(m)
 				delete(c.mx.tables, key)
 			}
 		}
@@ -292,17 +291,7 @@ func (c *Collector) retireUnselected(db *sql.DB, indexes bool) {
 }
 
 func (c *Collector) retireDatabaseRelations(db *sql.DB) {
-	for key, m := range c.mx.tables {
-		if m.owner == db {
-			c.removeTableCharts(m)
-			delete(c.mx.tables, key)
-		}
-	}
-	for key, m := range c.mx.indexes {
-		if m.owner == db {
-			c.removeIndexCharts(m)
-			delete(c.mx.indexes, key)
-		}
-	}
+	maps.DeleteFunc(c.mx.tables, func(_ tableKey, m *tableMetrics) bool { return m.owner == db })
+	maps.DeleteFunc(c.mx.indexes, func(_ indexKey, m *indexMetrics) bool { return m.owner == db })
 	delete(c.relations, db)
 }

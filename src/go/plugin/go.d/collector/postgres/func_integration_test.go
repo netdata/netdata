@@ -73,7 +73,7 @@ func TestTopQueriesRowIdentityPostgreSQL(t *testing.T) {
 	c.DSN = dsn
 	require.NoError(t, c.Init(ctx))
 	t.Cleanup(func() { c.Cleanup(ctx) })
-	require.NotNil(t, c.Collect(ctx))
+	require.NoError(t, collectCycle(t, c))
 
 	resp := callTopQueries(t, c, "calls")
 	rows := functionRows(t, resp)
@@ -206,7 +206,7 @@ func TestTopQueriesExtensionSchemaPostgreSQL(t *testing.T) {
 	c.DSN = connStr
 	require.NoError(t, c.Init(ctx))
 	t.Cleanup(func() { c.Cleanup(ctx) })
-	require.NotNil(t, c.Collect(ctx))
+	require.NoError(t, collectCycle(t, c))
 
 	resp := callTopQueries(t, c, "totalTime")
 	rows := functionRows(t, resp)
@@ -248,7 +248,7 @@ WHERE name = 'pg_stat_statements' AND version IN ('1.10', '1.11')`).Scan(&availa
 	c.DSN = connStr
 	require.NoError(t, c.Init(ctx))
 	t.Cleanup(func() { c.Cleanup(ctx) })
-	require.NotNil(t, c.Collect(ctx))
+	require.NoError(t, collectCycle(t, c))
 	assert.NotEmpty(t, functionRows(t, callTopQueries(t, c, "totalTime")))
 
 	// 1.11 renames blk_read_time and blk_write_time to shared_blk_read_time and shared_blk_write_time.
@@ -306,7 +306,7 @@ WHERE query LIKE '%pgplans_pgsm_marker%' AND query NOT LIKE '%pg_stat_monitor%' 
 	c.DSN = dsn
 	require.NoError(t, c.Init(ctx))
 	t.Cleanup(func() { c.Cleanup(ctx) })
-	require.NotNil(t, c.Collect(ctx))
+	require.NoError(t, collectCycle(t, c))
 
 	resp := callTopQueries(t, c, "calls")
 	rows := functionRows(t, resp)

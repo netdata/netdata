@@ -25,8 +25,8 @@ import (
 // The chart manifest records what the collector shows operators per collection cycle, independent of chart and
 // dimension IDs: per chart its context, identity and promoted labels, presentation metadata, dimensions with their
 // algorithm and value, and chart variables. testdata/v1_chart_manifest.json was rendered from the framework V1
-// collector over the scenarios below and is the compatibility oracle for later implementations.
-// Regenerate it only from a V1 build: go test -run TestChartManifestV1 -update-v1-manifest.
+// collector over the scenarios below and is the compatibility oracle for the V2 collector. It records V1 behavior,
+// so it is never regenerated from this code; a scenario change needs a matching, reviewed edit of the golden.
 
 const v1ManifestPath = "testdata/v1_chart_manifest.json"
 
@@ -251,43 +251,6 @@ func bumpFixture(t *testing.T, data []byte, bumps map[string]map[string]int64) [
 		out.WriteByte('\n')
 	}
 	return out.Bytes()
-}
-
-// marshalManifest writes one chart per line so the golden stays reviewable in diffs.
-func marshalManifest(t *testing.T, manifest map[string][][]manifestChart) []byte {
-	var buf bytes.Buffer
-	buf.WriteString("{\n")
-	for i, name := range slices.Sorted(maps.Keys(manifest)) {
-		key, err := json.Marshal(name)
-		require.NoError(t, err)
-		fmt.Fprintf(&buf, "  %s: [\n", key)
-		cycles := manifest[name]
-		for j, charts := range cycles {
-			buf.WriteString("    [\n")
-			for k, chart := range charts {
-				line, err := json.Marshal(chart)
-				require.NoError(t, err)
-				buf.WriteString("      ")
-				buf.Write(line)
-				if k < len(charts)-1 {
-					buf.WriteByte(',')
-				}
-				buf.WriteByte('\n')
-			}
-			buf.WriteString("    ]")
-			if j < len(cycles)-1 {
-				buf.WriteByte(',')
-			}
-			buf.WriteByte('\n')
-		}
-		buf.WriteString("  ]")
-		if i < len(manifest)-1 {
-			buf.WriteByte(',')
-		}
-		buf.WriteByte('\n')
-	}
-	buf.WriteString("}\n")
-	return buf.Bytes()
 }
 
 func readManifestGolden(t *testing.T) map[string][][]manifestChart {
