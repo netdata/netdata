@@ -18,8 +18,9 @@ Each collector runs as a singleton job with its own update interval.
 The directory-cache hit ratio covers all lookups since the job attached its probes.
 The three lookup counts cover activity since the previous successful sample.
 The development build compiles the dcstat and fd probes for Linux amd64 or arm64.
-Host-only dcstat and fd jobs each use a per-CPU array of counters. Enabling
-`collect_pids` for either job also requires kernel BPF ring-buffer support.
+Host-only dcstat and fd jobs each use a per-CPU array of counters. With
+`collect_pids` enabled, fd requires a kernel ring buffer, and dcstat uses
+a ring buffer where supported or a hash map of process counters otherwise.
 The page-cache job uses the base CO-RE probes and has its own kernel requirements.
 
 The fd job counts successful and failed calls. Opens are measured at the kernel's
@@ -83,18 +84,21 @@ the other jobs continue publishing.
 
 - **cachestat** allocates a per-CPU map with up to 32,768 thread entries. Each
   sample checks task identities in `/proc` and folds thread activity into process totals.
-- **dcstat** continuously drains lookup events from the kernel ring and checks
-  process identities at each publication.
+- **dcstat** continuously drains lookup events when the kernel supports ring
+  buffers. On older kernels, the job samples cumulative counters for up to
+  32,768 processes and reclaims entries for confirmed exits at each scan. Both
+  modes check process identities before publishing.
 - **fd** uses the same process checks for open and close events. Set
   `report_errors: true` to show separate error charts for apps, cgroups and
   systemd services. Switching it off retires those charts when the readers see
   the new mode. Call charts continue collecting. Re-enabling error reporting
   resumes the same charts with their retained history.
 
-The dcstat and fd rings silently drop per-process events when full. Each job
-also skips new processes while it is tracking 32,768. Scoped counts can be too
-low, and directory-cache hit ratios can be biased in either direction. A ring
-drop does not change the host counters.
+In ring-buffer mode, a full ring silently drops events from any process. Both
+dcstat and fd also skip new processes once they are tracking 32,768. In dcstat
+hash-map mode, existing processes continue counting when the map is full. These
+limits can lower scoped counts and bias directory-cache hit ratios in either
+direction. Host counters continue counting all observed lookups and calls.
 
 The first successful PID sample creates the shared v6 segment. It holds up to
 32,768 distinct processes across all three jobs. If a combined snapshot exceeds
@@ -123,10 +127,11 @@ readers look up rows by numeric PID. A job checks each process in procfs before
 publishing. If the PID is reused after that check, a reader can attribute the
 old row to the replacement. Jobs verify identities at their own intervals. When
 one observes an exit, another job's last sample can still be visible until its
-next scan or expiry. Activity
-from a worker that exits between scans cannot be reliably attributed. The
-current cgroups reader can also count a published delta again if the process
-leaves its cgroup and returns before the next publication.
+next scan or expiry. Cachestat can lose activity from threads that exit between
+scans. Dcstat and fd attribute worker activity to the process while its
+verified identity remains live. The current cgroups reader can also count a
+published delta again if the process leaves its cgroup and returns before the
+next publication.
 
 If the writer is killed before cleanup, readers stop using its last snapshot
 when it expires. A restarted writer can replace a complete generation owned
