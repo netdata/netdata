@@ -16,6 +16,8 @@ static const char kernel_btf_path[] = "/sys/kernel/btf/vmlinux";
 struct nd_fd_reader {
     struct netdata_fd *object;
     struct nd_percpu_u64_array global_scratch;
+    struct bpf_link *open_link;
+    struct bpf_link *close_link;
     struct bpf_link *compat_close;
 };
 
@@ -25,6 +27,8 @@ void nd_fd_close(struct nd_fd_reader *reader)
         return;
 
     bpf_link__destroy(reader->compat_close);
+    bpf_link__destroy(reader->close_link);
+    bpf_link__destroy(reader->open_link);
     netdata_fd__destroy(reader->object);
     free(reader->global_scratch.cpu_values);
     free(reader);
@@ -50,7 +54,7 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, const char *c
         .btf_custom_path = kernel_btf_path,
         .bpf_token_path = "",
     };
-    *operation = "open embedded ring-buffer CO-RE object";
+    *operation = "open embedded fd CO-RE object";
     reader->object = netdata_fd__open_opts(&options);
     int status;
     if (!reader->object) {
@@ -67,6 +71,13 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, const char *c
 
     struct bpf_map *events = object->maps.fd_events;
     struct bpf_map *ctrl = object->maps.fd_ctrl;
+    struct bpf_program *open_program = collect_pids ? object->progs.netdata_sys_open_buffer : object->progs.fd_host_open;
+    struct bpf_program *close_program = collect_pids ? object->progs.netdata_close_buffer : object->progs.fd_host_close;
+    *operation = "select fd programs";
+    status = nd_pid_ring_select_programs(object->obj, open_program, close_program);
+    if (status)
+        goto fail;
+
     status = nd_pid_ring_prepare_maps(events, ctrl, BPF_MAP_TYPE_ARRAY, collect_pids, operation);
     if (status)
         goto fail;
@@ -75,7 +86,7 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, const char *c
     if (status)
         goto fail;
 
-    *operation = "load embedded ring-buffer CO-RE object";
+    *operation = collect_pids ? "load fd PID ring-buffer probes" : "load fd host counters";
     status = netdata_fd__load(object);
     if (status)
         goto fail;
@@ -87,19 +98,18 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, const char *c
     }
 
     *operation = "attach open kretprobe";
-    struct bpf_link *link = bpf_program__attach_kprobe(object->progs.netdata_sys_open_buffer, true, open_target);
+    struct bpf_link *link = bpf_program__attach_kprobe(open_program, true, open_target);
     status = libbpf_get_error(link);
     if (status)
         goto fail;
-    object->links.netdata_sys_open_buffer = link;
+    reader->open_link = link;
 
-    struct bpf_program *close_program = object->progs.netdata_close_buffer;
     *operation = "attach native close kretprobe";
     link = bpf_program__attach_kprobe(close_program, true, close_target);
     status = libbpf_get_error(link);
     if (status)
         goto fail;
-    object->links.netdata_close_buffer = link;
+    reader->close_link = link;
 
     if (compat_close) {
         *operation = "attach __ia32_sys_close kretprobe";
