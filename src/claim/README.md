@@ -125,8 +125,11 @@ You can set the `proxy` option at the `[global]` section in `claim.conf` to:
 - `http://[user:pass@]host:port`, to connect via a web proxy
 - `socks5[h]://[user:pass@]host:port`, to connect via a SOCKS5 proxy
 
-Percent-encode special characters in the user name or password (for example, `@` as `%40`). The kickstart
-`--claim-proxy` option accepts only ASCII letters, digits, `-._~=,!` and percent-encoded bytes there.
+Percent-encode special characters in the user name or password (for example, `@` as `%40`).
+
+When you pass the proxy to the kickstart script with `--claim-proxy`, the user name and password may contain only
+ASCII letters, digits, `-._~=,!` and percent-encoded bytes, and the scheme must be `http`, `https`, `socks` or
+`socks5`.
 
 #### Environment Variable Proxy Settings
 
