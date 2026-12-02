@@ -89,11 +89,10 @@ func indexSeries(name, db, schema, table, index string) string {
 }
 
 // chartRenderer applies chartengine plans for the collector's live chart template and store to an in-memory chart
-// set, as the job runtime materializes charts, and records what each plan created, updated and removed.
+// set, as the job runtime materializes charts, and records what each plan removed.
 type chartRenderer struct {
 	engine  *chartengine.Engine
 	charts  map[string]*manifestChart // by chart ID
-	created []string                  // manifestChart keys created by the last plan
 	removed []string                  // manifestChart keys removed by the last plan
 }
 
@@ -111,7 +110,7 @@ func (r *chartRenderer) plan(t *testing.T, c *Collector) []manifestChart {
 		require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
 		r.engine = engine
 	}
-	r.created, r.removed = r.created[:0], r.removed[:0]
+	r.removed = r.removed[:0]
 
 	attempt, err := r.engine.PreparePlan(c.MetricStore().Read(metrix.ReadFlatten()))
 	require.NoError(t, err)
@@ -133,7 +132,6 @@ func (r *chartRenderer) plan(t *testing.T, c *Collector) []manifestChart {
 				ch.Vars = append(ch.Vars, manifestVar{Name: name})
 			}
 			r.charts[a.ChartID] = ch
-			r.created = append(r.created, ch.key())
 		case chartengine.CreateDimensionAction:
 			ch := r.charts[a.ChartID]
 			require.NotNil(t, ch, "dimension %s of an unknown chart %s", a.Name, a.ChartID)

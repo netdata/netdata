@@ -171,10 +171,6 @@ func TestCollector_Init_AzureADInitializesTokenProvider(t *testing.T) {
 	assert.Zero(t, c.functionDB.Stats().OpenConnections)
 }
 
-func TestCollector_Cleanup(t *testing.T) {
-
-}
-
 func TestArtifacts(t *testing.T) {
 	collr := New()
 	require.NoError(t, collr.Init(context.Background()))
@@ -781,6 +777,60 @@ func TestCollector_TransactionsRatioFirstSample(t *testing.T) {
 	mx = committedSeries(collr)
 	assert.InDelta(t, 100*100.0/103, mx[commit], 1e-9)
 	assert.InDelta(t, 100*3.0/103, mx[rollback], 1e-9)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// Databases, standby applications and slots that a cycle no longer reports stop their series, so their charts expire
+// through the template lifecycle; one that comes back sends again.
+func TestCollector_VanishedEntitiesStopTheirSeries(t *testing.T) {
+	c := New()
+	require.NoError(t, c.Init(context.Background()))
+	db, mock := newRelationsMock(t)
+	c.db, c.pgVersion, c.superUser, c.dbSr = db, 140004, new(true), matcher.TRUE()
+
+	// without drops the fixture rows that mention name when vanished is set.
+	without := func(data []byte, name string, vanished bool) []byte {
+		var kept []string
+		for _, line := range strings.Split(string(data), "\n") {
+			if !vanished || !strings.Contains(line, name) {
+				kept = append(kept, line)
+			}
+		}
+		return []byte(strings.Join(kept, "\n"))
+	}
+	cycle := func(vanished bool) map[string]float64 {
+		c.resetMetrics()
+		mockExpect(t, mock, queryReplicationStandbyAppDelta(c.pgVersion), without(dataVer140004ReplStandbyAppDelta, "phys-standby2", vanished))
+		mockExpect(t, mock, queryReplicationStandbyAppLag(), without(dataVer140004ReplStandbyAppLag, "phys-standby2", vanished))
+		mockExpect(t, mock, queryReplicationSlotFiles(c.pgVersion), without(dataVer140004ReplSlotFiles, "ocean", vanished))
+		require.NoError(t, c.doQueryReplicationMetrics())
+		mockExpect(t, mock, queryDatabaseStats(), without(dataVer140004DatabaseStats, "production", vanished))
+		require.NoError(t, c.doQueryDatabaseStats())
+		return publishCycle(t, c)
+	}
+	series := map[string]string{
+		"database":    seriesKey("db_numbackends", "database", "production"),
+		"application": seriesKey("repl_standby_app_wal_sent_lag_size", "application", "phys-standby2"),
+		"slot":        seriesKey("repl_slot_replslot_files", "slot", "ocean"),
+	}
+	stays := []string{
+		seriesKey("db_numbackends", "database", "postgres"),
+		seriesKey("repl_standby_app_wal_sent_lag_size", "application", "walreceiver"),
+	}
+
+	for step, vanished := range []bool{false, true, false} {
+		mx := cycle(vanished)
+		for kind, key := range series {
+			if !vanished {
+				assert.Contains(t, mx, key, "step %d: %s", step, kind)
+			} else {
+				assert.NotContains(t, mx, key, "step %d: %s", step, kind)
+			}
+		}
+		for _, key := range stays {
+			assert.Contains(t, mx, key, "step %d", step)
+		}
+	}
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
