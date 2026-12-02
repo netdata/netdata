@@ -13,6 +13,7 @@ import (
 	"time"
 
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/cachestat"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
@@ -23,7 +24,7 @@ import (
 
 func TestConfiguration(t *testing.T) {
 	reg := collectorapi.Registry{}
-	Register(reg)
+	Register(reg, pidpublish.New())
 	creator, ok := reg.Lookup("cachestat")
 	require.True(t, ok)
 	assert.Equal(t, collectorapi.InstancePolicySingle, creator.InstancePolicy)
@@ -34,6 +35,9 @@ func TestConfiguration(t *testing.T) {
 	assert.Equal(t, Config{UpdateEvery: 10}, c.Configuration())
 	c.UpdateEvery = 3
 	collecttest.TestConfigurationSerialize(t, c, []byte(`{"update_every":3}`), []byte("update_every: 3\n"))
+	require.NoError(t, yaml.Unmarshal([]byte("collect_pids: true\n"), c))
+	require.True(t, c.CollectPIDs)
+	collecttest.TestConfigurationSerialize(t, c, []byte(`{"update_every":3,"collect_pids":true}`), []byte("update_every: 3\ncollect_pids: true\n"))
 	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
 
 	c.UpdateEvery = -1
@@ -41,7 +45,7 @@ func TestConfiguration(t *testing.T) {
 }
 
 func TestCachestatRejectsConfiguredVnode(t *testing.T) {
-	c := New()
+	c := New(pidpublish.New())
 	// File discovery and DynCfg both apply the job YAML before calling Init.
 	require.ErrorContains(t, yaml.Unmarshal([]byte("name: cachestat\nvnode: remote-node\n"), c), "collects only from the local host")
 	require.NoError(t, yaml.Unmarshal([]byte("name: cachestat\n"), c))
@@ -53,8 +57,8 @@ func TestCachestatRejectsConfiguredVnode(t *testing.T) {
 func TestManagedCachestat(t *testing.T) {
 	reader := newControlledReader(t.Context())
 	acquiring, acquired := make(chan struct{}), make(chan struct{})
-	c := New()
-	c.open = func() (native.Reader, error) {
+	c := New(pidpublish.New())
+	c.open = func(bool) (native.Reader, error) {
 		close(acquiring)
 		select {
 		case <-acquired:
@@ -154,9 +158,9 @@ func TestManagedCachestat(t *testing.T) {
 	job.cleanup()
 	assert.EqualValues(t, 1, reader.closes.Load())
 
-	replacement := New()
+	replacement := New(pidpublish.New())
 	nextReader := newControlledReader(t.Context())
-	replacement.open = func() (native.Reader, error) { return nextReader, nil }
+	replacement.open = func(bool) (native.Reader, error) { return nextReader, nil }
 	next := newTestJob(t, replacement)
 	next.start()
 	receive(t, next.run.StartupDone())
@@ -165,10 +169,40 @@ func TestManagedCachestat(t *testing.T) {
 	assertChartSamples(t, wire, assertChartDefinitions(t, wire), map[string]int{"ratio": 12, "dirty": 20, "hit": 10, "miss": 70})
 }
 
+func TestManagedCachestatPIDReadFailureKeepsHostMetrics(t *testing.T) {
+	reader := &failingPIDReader{controlledReader: newControlledReader(t.Context())}
+	c := New(pidpublish.New())
+	c.CollectPIDs = true
+	c.open = func(pids bool) (native.Reader, error) {
+		if !pids {
+			return nil, errors.New("expected PID collection")
+		}
+		return reader, nil
+	}
+	job := newTestJob(t, c)
+	job.start()
+	receive(t, job.run.StartupDone())
+	require.NoError(t, job.run.StartupErr())
+
+	wire := job.collect(reader.controlledReader, readResult{snapshot: native.Snapshot{MarkPageAccessed: 20}})
+	assertChartSamples(t, wire, assertChartDefinitions(t, wire), map[string]int{"ratio": 100, "dirty": 0, "hit": 20, "miss": 0})
+	assert.EqualValues(t, 1, reader.pidReads.Load())
+}
+
+type failingPIDReader struct {
+	*controlledReader
+	pidReads atomic.Int32
+}
+
+func (r *failingPIDReader) ReadPIDs() ([]native.PIDSnapshot, error) {
+	r.pidReads.Add(1)
+	return nil, errors.New("incomplete PID map scan")
+}
+
 func TestManagedCachestatStartupFailure(t *testing.T) {
-	c := New()
+	c := New(pidpublish.New())
 	attachErr := errors.New("attach failed after opening BPF object")
-	c.open = func() (native.Reader, error) { return nil, attachErr }
+	c.open = func(bool) (native.Reader, error) { return nil, attachErr }
 	job := newTestJob(t, c)
 	job.start()
 	receive(t, job.done)
@@ -183,8 +217,8 @@ func TestManagedCachestatStartupFailure(t *testing.T) {
 func TestManagedCachestatCanceledDuringAttach(t *testing.T) {
 	reader := newControlledReader(t.Context())
 	acquiring, acquired := make(chan struct{}), make(chan struct{})
-	c := New()
-	c.open = func() (native.Reader, error) {
+	c := New(pidpublish.New())
+	c.open = func(bool) (native.Reader, error) {
 		close(acquiring)
 		select {
 		case <-acquired:
@@ -276,7 +310,11 @@ func (r *controlledReader) Read() (native.Snapshot, error) {
 	}
 }
 
-func (r *controlledReader) Close() { r.closes.Add(1) }
+func (r *controlledReader) ReadPIDs() ([]native.PIDSnapshot, error) {
+	panic("PID read on host-only job")
+}
+func (r *controlledReader) DeleteTID(uint32) error { panic("PID delete on host-only job") }
+func (r *controlledReader) Close()                 { r.closes.Add(1) }
 
 type jobOutput chan string
 

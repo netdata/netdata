@@ -80,6 +80,7 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
             # platform, pointer bytes, CMake options, expected target and installed payload
             ('Linux', 8, [], False),
             ('Linux', 8, ['-DENABLE_PLUGIN_EBPF_DEV=ON'], True),
+            ('Linux', 8, ['-DENABLE_PLUGIN_EBPF_DEV=ON', '-DHAVE_LIBRT=ON'], True),
             ('Linux', 4, ['-DENABLE_PLUGIN_EBPF_DEV=ON'], False),
             ('Darwin', 8, ['-DENABLE_PLUGIN_EBPF_DEV=ON'], False),
             ('Linux', 8, ['-DENABLE_PLUGIN_EBPF_DEV=ON', '-DSTATIC_BUILD=ON'], False),
@@ -98,7 +99,7 @@ from pathlib import Path
 assert os.environ['CGO_ENABLED'] == '1'
 assert 'netdata_ebpf_libbpf' in sys.argv and sys.argv[-1] == './cmd/ebpfplugin'
 assert Path('cmd/ebpfplugin/main.go').is_file()
-Path(sys.argv[sys.argv.index('-o') + 1]).write_text(os.environ['CGO_CFLAGS'])
+Path(sys.argv[sys.argv.index('-o') + 1]).write_text(os.environ['CGO_CFLAGS'] + ' ' + os.environ['CGO_LDFLAGS'])
 """)
             go.chmod(0o755)
             (src / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.16...3.30)
@@ -135,6 +136,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
                             return (build / 'ebpf-dev.plugin').read_text()
 
                         first_flags = compile_dev()
+                        self.assertEqual('-lrt' in first_flags.split(), '-DHAVE_LIBRT=ON' in options)
                         (build / 'core/cachestat.skel.h').write_text('updated skeleton')
                         self.assertNotEqual(first_flags, compile_dev())
                     subprocess.run(['cmake', '--install', str(build), '--prefix', str(stage)],

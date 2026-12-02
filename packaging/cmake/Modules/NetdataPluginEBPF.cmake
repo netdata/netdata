@@ -197,6 +197,10 @@ if(ENABLE_PLUGIN_EBPF_DEV)
     endforeach()
     list(JOIN ELF_LDFLAGS " " EBPF_DEV_ELF_FLAGS)
     list(JOIN ZLIB_LDFLAGS " " EBPF_DEV_ZLIB_FLAGS)
+    set(EBPF_DEV_RT_FLAGS "")
+    if(HAVE_LIBRT)
+        set(EBPF_DEV_RT_FLAGS "-lrt")
+    endif()
     configure_file(packaging/cmake/build-ebpf-dev.cmake.in build-ebpf-dev.cmake @ONLY)
     # Go tracks the command's actual Go, C, header and embedded inputs.
     add_custom_target(ebpf-dev-plugin ALL
