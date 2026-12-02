@@ -214,6 +214,31 @@ The test writes known values to every CPU slot in a private dcstat counter map
 and checks the shared reader's totals. It exits with status 77 when all possible
 CPUs are online.
 
+### Test released cachestat thread counters with an offline CPU
+
+Use a disposable VM on a released-probe architecture such as ppc64le, with
+kernel BTF, CPU hotplug and support for attaching all four cachestat entry
+probes. Debian's `6.12.118+deb13-riscv64` kernel rejects those probes with
+`EINVAL`.
+
+Start with the highest possible CPU offline. The test brings it online and
+pins a worker there for a file write. After moving the worker and taking that
+CPU offline again, it checks that the idle worker's row is identical and a
+second write increments the page-cache count. Use an ext4 scratch directory.
+
+From `src/go`, set `build` to the absolute path of a completed development
+build. This example uses a four-CPU guest with CPU 3 offline and ext4 at
+`/var/tmp`.
+
+```sh
+CGO_ENABLED=1 CGO_CFLAGS="'-I$build/ebpf-co-re' '-I$build/libbpf/usr/include' '-I$build/libbpf/include'" \
+CGO_LDFLAGS="'$build/libbpf/usr/lib/libbpf.a' -lelf -lz" \
+go test -c -tags netdata_ebpf_libbpf -o "$build/cachestat.test" ./plugin/ebpf/internal/cachestat
+
+sudo env NETDATA_EBPF_TEST_OFFLINE_CPU=3 TMPDIR=/var/tmp \
+    "$build/cachestat.test" -test.run '^TestReleasedThreadCountersWithOfflineCPU$' -test.v
+```
+
 ### Test cleanup after a probe attachment fails
 
 On an amd64 or arm64 development VM with a probeable `d_lookup`, run the
