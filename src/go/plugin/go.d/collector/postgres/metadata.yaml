@@ -35,6 +35,7 @@ modules:
         method_description: |
           It establishes a connection to the Postgres instance via a TCP or UNIX socket.
           To collect metrics for database tables and indexes, it establishes an additional connection for each discovered database.
+          The Top Queries and Running Queries Functions use one more connection to the DSN database, opened on first use, so they do not wait for metric collection and metric collection does not wait for them.
       default_behavior:
         auto_detection:
           description: |
@@ -265,7 +266,9 @@ modules:
             - **pg_stat_monitor** (Percona): Enhanced statistics with additional columns like application name, client IP, CPU time, error info, and query classification
             - **pg_stat_statements** (standard): Core execution statistics available in all PostgreSQL installations
 
-            Statistics include execution counts, timing metrics, I/O operations, and resource consumption. Columns are dynamically detected based on your PostgreSQL version and available extension.
+            Each row is one normalized statement in one database, run by one user, as a top-level or nested statement; with pg_stat_monitor, also from one application and client address. With pg_stat_monitor, the row totals all retained time buckets, so executions drop out as their buckets expire.
+
+            Statistics include execution counts, timing metrics, I/O operations, and resource consumption. Columns are detected from the extension's view, so they follow your PostgreSQL and extension versions.
 
             Use cases:
             - Identify slow queries consuming the most total execution time
@@ -283,13 +286,18 @@ modules:
               default: totalTime
               options: []
           returns:
-            description: Aggregated query statistics from `pg_stat_statements` or `pg_stat_monitor`. Each row represents a unique query pattern with cumulative metrics across all executions.
+            description: Aggregated query statistics from `pg_stat_statements` or `pg_stat_monitor`. Each row is one statement per database, user and top-level flag (with pg_stat_monitor, also per application and client address), with cumulative metrics across its executions.
             columns:
+              - name: Row ID
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Unique row identifier: database OID, user OID, query ID and top-level flag (with pg_stat_monitor, also application name and client address) as a JSON array."
               - name: Query ID
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Internal hash identifier for the normalized query. Can be used to track queries across statistics resets."
+                description: "Internal hash identifier for the normalized query. Can be used to track queries across statistics resets. Empty for other users' statements when the monitoring role lacks `pg_read_all_stats`; those statements share one row per database, user and top-level flag."
               - name: Query
                 type: string
                 unit: ""
@@ -301,7 +309,7 @@ modules:
               - name: User
                 type: string
                 unit: ""
-                description: "PostgreSQL user who executed the query."
+                description: "PostgreSQL role that executed the query, including roles without the LOGIN attribute reached through `SET ROLE`."
               - name: Calls
                 type: integer
                 unit: ""
@@ -313,7 +321,7 @@ modules:
               - name: Mean Time
                 type: duration
                 unit: "milliseconds"
-                description: "Average execution time per call. Use this to compare typical performance across different query patterns."
+                description: "Average execution time per call (Total Time divided by Calls). Use this to compare typical performance across different query patterns."
               - name: Min Time
                 type: duration
                 unit: "milliseconds"
@@ -328,7 +336,7 @@ modules:
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
-                description: "Standard deviation of execution time. High values indicate inconsistent query performance."
+                description: "Population standard deviation of execution time across all executions. High values indicate inconsistent query performance."
               - name: Plans
                 type: integer
                 unit: ""
@@ -412,11 +420,11 @@ modules:
               - name: Block Read Time
                 type: duration
                 unit: "milliseconds"
-                description: "Time spent reading blocks from disk. Requires `track_io_timing` to be enabled."
+                description: "Time spent reading shared blocks from disk (`shared_blk_read_time` on PostgreSQL 17+). Requires `track_io_timing` to be enabled."
               - name: Block Write Time
                 type: duration
                 unit: "milliseconds"
-                description: "Time spent writing blocks to disk. Requires `track_io_timing` to be enabled."
+                description: "Time spent writing shared blocks to disk (`shared_blk_write_time` on PostgreSQL 17+). Requires `track_io_timing` to be enabled."
               - name: WAL Records
                 type: integer
                 unit: ""
@@ -494,17 +502,17 @@ modules:
               - name: Command Type
                 type: string
                 unit: ""
-                description: "Type of SQL command (SELECT, INSERT, UPDATE, DELETE, etc.). Available with pg_stat_monitor only."
+                description: "Type of SQL command (SELECT, INSERT, UPDATE, DELETE, etc.), from the most recent bucket. Available with pg_stat_monitor only."
               - name: Comments
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "SQL comments extracted from the query. Available with pg_stat_monitor only."
+                description: "SQL comments extracted from the query, from the most recent bucket that recorded any. Available with pg_stat_monitor only."
               - name: Relations
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Tables/relations involved in the query. Available with pg_stat_monitor only."
+                description: "Tables/relations involved in the query, from the most recent bucket. Available with pg_stat_monitor only."
               - name: CPU User Time
                 type: duration
                 unit: "milliseconds"
@@ -519,29 +527,29 @@ modules:
                 type: integer
                 unit: ""
                 visibility: hidden
-                description: "PostgreSQL error level if query produced an error. Available with pg_stat_monitor only."
+                description: "PostgreSQL error level from the most recent bucket that recorded an error, 0 when none did. Available with pg_stat_monitor only."
               - name: SQL Code
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "PostgreSQL SQLSTATE error code if query produced an error. Available with pg_stat_monitor only."
+                description: "PostgreSQL SQLSTATE error code from the most recent bucket that recorded an error. Available with pg_stat_monitor only."
               - name: Error Message
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Error message if query produced an error. Available with pg_stat_monitor only."
+                description: "Error message from the most recent bucket that recorded an error. Available with pg_stat_monitor only."
               - name: Top Level
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Whether this is a top-level statement (true) or nested (false). Available with pg_stat_monitor only."
-              - name: Bucket Start Time
+                description: "Whether this is a top-level statement (true) or nested inside a function (false). Available with pg_stat_statements on PostgreSQL 14+ and with pg_stat_monitor."
+              - name: Oldest Bucket Start Time
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Start time of the statistics bucket. Available with pg_stat_monitor only."
+                description: "Start time of the oldest retained bucket included in the row's totals. Available with pg_stat_monitor only."
           performance: |
-            Queries `pg_stat_statements` or `pg_stat_monitor` which maintain statistics in shared memory:<br/>• On busy servers with many unique queries, the extension may consume significant memory<br/>• Default limit of 500 rows balances usefulness with performance<br/>• pg_stat_monitor uses time-based buckets which may have different memory characteristics
+            Queries `pg_stat_statements` or `pg_stat_monitor` which maintain statistics in shared memory:<br/>• On busy servers with many unique queries, the extension may consume significant memory<br/>• The server groups the view's rows per statement before the default limit of 500 rows applies<br/>• pg_stat_monitor uses time-based buckets which may have different memory characteristics<br/>• Runs on the Functions' own connection, bounded by `functions.top_queries.timeout` (the collector `timeout` when not set)
           security: |
             Query text may contain unmasked literal values including potentially sensitive data:<br/>• Personal information in WHERE clauses or INSERT values<br/>• Business data and internal identifiers<br/>• Access should be restricted to authorized personnel only
           prerequisites:
@@ -590,7 +598,7 @@ modules:
 
                   :::
           availability: |
-            Available when:<br/>• Either `pg_stat_statements` or `pg_stat_monitor` extension is installed<br/>• The collector has successfully connected to PostgreSQL<br/>• Returns HTTP 503 if no query statistics extension is installed<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out
+            Available when:<br/>• Either `pg_stat_statements` or `pg_stat_monitor` extension is installed in the DSN database (in any schema)<br/>• The collector has successfully connected to PostgreSQL<br/>• Returns HTTP 503 if no query statistics extension is installed<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out<br/>• Returns HTTP 499 if the request is canceled
           require_cloud: true
         - id: running-queries
           name: Running Queries
@@ -727,7 +735,7 @@ modules:
                 visibility: hidden
                 description: "Backend's xmin horizon."
           performance: |
-            Queries `pg_stat_activity` which is a live system view:<br/>• Very lightweight query, no impact on database performance<br/>• Returns only active queries by default (state = 'active')<br/>• Limited to 500 rows
+            Queries `pg_stat_activity` which is a live system view:<br/>• Very lightweight query, no impact on database performance<br/>• Returns only active queries by default (state = 'active')<br/>• Limited to 500 rows<br/>• Runs on the Functions' own connection, bounded by the collector `timeout`
           security: |
             Query text contains actual SQL being executed, which may include:<br/>• Personal information in WHERE clauses or INSERT values<br/>• Business data and internal identifiers<br/>• Access should be restricted to authorized personnel only
           prerequisites:
@@ -742,7 +750,7 @@ modules:
 
                   Without this role, the user can only see their own sessions.
           availability: |
-            Available when:<br/>• The collector has successfully connected to PostgreSQL<br/>• Returns HTTP 503 if collector is still initializing<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out
+            Available when:<br/>• The collector has successfully connected to PostgreSQL<br/>• Returns HTTP 503 if collector is still initializing<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out<br/>• Returns HTTP 499 if the request is canceled
           require_cloud: true
     metrics:
       folding:
