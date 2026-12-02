@@ -23,7 +23,7 @@
       "limit": 123
     },
     "query_plan": {
-      "disabled": true,
+      "enabled": true,
       "timeout": 123.123
     }
   }

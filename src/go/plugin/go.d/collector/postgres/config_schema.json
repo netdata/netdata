@@ -266,9 +266,9 @@
             "description": "Configuration for the query-plan function.",
             "type": "object",
             "properties": {
-              "disabled": {
-                "title": "Disabled",
-                "description": "Disable the query-plan function.",
+              "enabled": {
+                "title": "Enabled",
+                "description": "Enable the query-plan function. It is off by default: planning a statement can run functions defined in the monitored database with the monitoring role's privileges, so enable it only after granting that role trusted privileges, and never use a superuser. The function refuses to run when the monitoring role is a superuser or can run server programs or read or write server files.",
                 "type": "boolean",
                 "default": false
               },
@@ -378,8 +378,8 @@
         }
       },
       "query_plan": {
-        "disabled": {
-          "ui:help": "The plan shows the statement text and its conditions, which can contain literal values (PII). Plans are made in a read-only transaction, without running the statement."
+        "enabled": {
+          "ui:help": "Planning evaluates functions defined in the monitored database with the monitoring role's privileges, so enable this only after granting that role trusted privileges, and never a superuser. The plan also shows the statement text and its conditions, which can contain literal values (PII). Plans are made in a read-only transaction, without running the statement."
         },
         "timeout": {
           "ui:help": "PostgreSQL stops planning at this limit, and waits for a table lock for at most half of it, so a request fails instead of queuing behind a schema change."

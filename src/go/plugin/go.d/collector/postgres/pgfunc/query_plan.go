@@ -57,10 +57,9 @@ func statementParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 
 // Reasons a listed statement is not explained, besides those of checkStatement. They are shown to the operator.
 const (
-	reasonHiddenText    = "the monitoring user cannot see its text (grant it pg_read_all_stats)"
-	reasonTruncated     = "pg_stat_monitor shortened its text (pg_stat_monitor.pgsm_query_max_len)"
-	reasonNoDatabase    = "its database no longer exists"
-	reasonRolePrivilege = "its role cannot assume the monitoring role, so planning it could run its code with more privileges"
+	reasonHiddenText = "the monitoring user cannot see its text (grant it pg_read_all_stats)"
+	reasonTruncated  = "pg_stat_monitor shortened its text (pg_stat_monitor.pgsm_query_max_len)"
+	reasonNoDatabase = "its database no longer exists"
 )
 
 // insufficientPrivilegeText is what the statistics views show instead of another role's statement text.
@@ -114,8 +113,9 @@ func (f *funcQueryPlan) Cleanup(context.Context) {}
 // HandleRaw answers an info request with the statement selector, and a data request with the plan of the selected
 // statement, or of the first explainable one when none is selected.
 func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
-	if f.router.cfg.Functions.QueryPlan.Disabled {
-		return funcapi.UnavailableResponse("query-plan function has been disabled in configuration")
+	if !f.router.cfg.Functions.QueryPlan.Enabled {
+		return funcapi.UnavailableResponse("query-plan function is disabled; enable it with " +
+			"functions.query_plan.enabled after granting the monitoring role only trusted privileges")
 	}
 	db := f.router.deps.DB()
 	if db == nil {
@@ -241,33 +241,17 @@ func pgsmTextLimit(ctx context.Context, db Queryer) (int, error) {
 
 // top returns the statements with the largest total execution time.
 func (s *statementSource) top(ctx context.Context, db Queryer, limit int) ([]planStatement, error) {
-	// The role-guard join may reorder the limited rows, so re-apply the total-time order on the outer query.
-	query := withRoleGuard(buildTopQueriesSQL(s.src, s.view, s.cols, "totalTime", limit)) +
-		`ORDER BY s."totalTime" DESC NULLS LAST`
-	return s.query(ctx, db, query)
+	return s.query(ctx, db, buildTopQueriesSQL(s.src, s.view, s.cols, "totalTime", limit))
 }
 
 // byID returns the statement with the given top-queries Row ID, or nil when the view no longer has it.
 func (s *statementSource) byID(ctx context.Context, db Queryer, id string) (*planStatement, error) {
-	query := withRoleGuard(`SELECT * FROM (` + statementsSQL(s.src, s.view, s.cols) + `) s WHERE s."rowId" = $1`)
+	query := `SELECT * FROM (` + statementsSQL(s.src, s.view, s.cols) + `) s WHERE s."rowId" = $1`
 	found, err := s.query(ctx, db, query, id)
 	if err != nil || len(found) == 0 {
 		return nil, err
 	}
 	return &found[0], nil
-}
-
-// withRoleGuard adds a "roleAssumable" column to a statement query: whether the statement's role can assume the
-// monitoring role (current_user). EXPLAIN constant-folds an IMMUTABLE function and evaluates STABLE functions as the
-// current role while planning, before the permission check, so a statement whose role cannot already act as the
-// monitoring role is not explained; planning it could run its functions with more privileges than the role that ran
-// the statement. A dropped role (no catalog row) is treated as not assumable. The query runs as the monitoring role,
-// so current_user is it.
-func withRoleGuard(inner string) string {
-	return `SELECT s.*, CASE WHEN ra.oid IS NULL THEN false ` +
-		`ELSE pg_catalog.pg_has_role(ra.oid, current_user, 'USAGE') END AS "roleAssumable"` + "\n" +
-		`FROM (` + inner + `) s` + "\n" +
-		`LEFT JOIN pg_catalog.pg_roles ra ON ra.rolname = s."user"` + "\n"
 }
 
 func (s *statementSource) query(ctx context.Context, db Queryer, query string, args ...any) ([]planStatement, error) {
@@ -282,19 +266,15 @@ func (s *statementSource) query(ctx context.Context, db Queryer, query string, a
 		var id string
 		var text, database, user sql.NullString
 		var totalTime sql.NullFloat64
-		var assumable sql.NullBool
-		if err := rows.Scan(&id, &text, &database, &user, &totalTime, &assumable); err != nil {
+		if err := rows.Scan(&id, &text, &database, &user, &totalTime); err != nil {
 			return nil, err
 		}
-		found = append(
-			found,
-			s.newStatement(id, text.String, database.String, user.String, assumable.Valid && assumable.Bool),
-		)
+		found = append(found, s.newStatement(id, text.String, database.String, user.String))
 	}
 	return found, rows.Err()
 }
 
-func (s *statementSource) newStatement(id, text, database, user string, assumable bool) planStatement {
+func (s *statementSource) newStatement(id, text, database, user string) planStatement {
 	stmt := planStatement{
 		id:       id,
 		text:     text,
@@ -313,8 +293,6 @@ func (s *statementSource) newStatement(id, text, database, user string, assumabl
 		stmt.reason = stmt.check.reason
 	case database == "":
 		stmt.reason = reasonNoDatabase
-	case !assumable:
-		stmt.reason = reasonRolePrivilege
 	}
 	return stmt
 }
@@ -426,6 +404,47 @@ func (f *funcQueryPlan) selectStatement(
 	return stmt, nil
 }
 
+// planRoleGuardSQL returns the monitoring role name when it is unsafe to plan as, or the empty string when it is safe.
+// Unsafe means the role is a superuser, or a member (direct or indirect, including NOINHERIT grants reached with SET
+// ROLE) of a superuser role or of a role that can run server programs or read or write server files. EXPLAIN runs the
+// statement's IMMUTABLE and STABLE functions as this role while planning, so such a role turns planning into a
+// privilege escalation. Membership is tested with MEMBER, not USAGE, because a NOINHERIT member can still SET ROLE. It
+// runs as the monitoring role, so current_user is it. The named predefined roles exist on PostgreSQL 11+, and this
+// Function needs 12+, so they are always present.
+const planRoleGuardSQL = `
+SELECT CASE WHEN
+  (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user)
+  OR EXISTS (
+    SELECT 1 FROM pg_catalog.pg_roles r
+    WHERE (r.rolsuper
+        OR r.rolname IN ('pg_execute_server_program', 'pg_write_server_files', 'pg_read_server_files'))
+      AND pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER')
+  )
+THEN current_user::text ELSE '' END`
+
+// refusePlanRole refuses to plan when the monitoring role could escalate privileges while planning, checked on the
+// connection that would plan. A nil response means the role is safe. It fails closed: any error or unexpected result
+// returns a response, so the caller never reaches EXPLAIN.
+func refusePlanRole(ctx context.Context, timeout functionTimeout, conn PlanConn) *funcapi.FunctionResponse {
+	out, err := conn.Query(ctx, planRoleGuardSQL)
+	if err != nil {
+		return timeout.queryError(ctx, err, "failed to check the monitoring role's privileges")
+	}
+	if len(out) != 1 {
+		return funcapi.InternalErrorResponse("role-privilege check returned %d rows, want 1", len(out))
+	}
+	role := out[0]
+	if role == "" {
+		return nil
+	}
+	// 503, not 403: the Agent reserves 403 for caller access control, and this is a deployment-configuration
+	// condition, like the other unavailable states of this Function.
+	return funcapi.ErrorResponse(503,
+		"refusing to plan: the monitoring role %q is a superuser or can run server programs or read or write server "+
+			"files, so planning a statement could run its functions with those privileges. Use a dedicated "+
+			"non-superuser role for query plans; see the collector's setup documentation.", role)
+}
+
 // explain plans the statement on a connection to its database, in a read-only transaction that ends with the
 // connection.
 //
@@ -449,6 +468,11 @@ func (f *funcQueryPlan) explain(
 		return timeout.queryError(ctx, err, "failed to connect to database %q", stmt.database)
 	}
 	defer func() { _ = conn.Close(ctx) }()
+
+	// Check the monitoring role on the connection that would plan, before any EXPLAIN runs its functions.
+	if resp := refusePlanRole(ctx, timeout, conn); resp != nil {
+		return resp
+	}
 
 	if _, err := conn.SimpleQuery(ctx, "BEGIN READ ONLY"); err != nil {
 		return timeout.queryError(ctx, err, "failed to start a read-only transaction")

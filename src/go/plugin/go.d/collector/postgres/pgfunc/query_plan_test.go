@@ -27,11 +27,12 @@ type planCall struct {
 
 // fakePlanConn answers plan requests like a server would, recording each one.
 type fakePlanConn struct {
-	calls  []planCall
-	fail   map[string]error // a call whose SQL starts with the key fails with the error
-	plan   string           // the EXPLAIN output
-	params string           // the parameter count of the prepared statement
-	closed bool
+	calls     []planCall
+	fail      map[string]error // a call whose SQL starts with the key fails with the error
+	plan      string           // the EXPLAIN output
+	params    string           // the parameter count of the prepared statement
+	roleGuard string           // the monitoring role name the privilege guard reports; "" means the role is safe
+	closed    bool
 }
 
 func (c *fakePlanConn) do(kind, sql string, args []string) ([]string, error) {
@@ -46,6 +47,8 @@ func (c *fakePlanConn) do(kind, sql string, args []string) ([]string, error) {
 		}
 	}
 	switch {
+	case strings.Contains(sql, "pg_has_role"):
+		return []string{c.roleGuard}, nil
 	case strings.HasPrefix(sql, "EXPLAIN"):
 		return []string{c.plan}, nil
 	case strings.Contains(sql, "pg_db_role_setting"):
@@ -118,6 +121,8 @@ func newPlanTest(t *testing.T, cfg Config) *planTest {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = time.Second
 	}
+	// Enable the opt-in Function so the behavior tests exercise it; the opt-in default has its own test.
+	cfg.Functions.QueryPlan.Enabled = true
 	pt.router = newRouter(deps, cfg)
 	return pt
 }
@@ -135,13 +140,9 @@ func (pt *planTest) expectStatements(stmts ...[]any) {
 }
 
 func statementRows(stmts ...[]any) *sqlmock.Rows {
-	rows := sqlmock.NewRows(append(append([]string{}, statementColumns...), "roleAssumable"))
+	rows := sqlmock.NewRows(statementColumns)
 	for _, s := range stmts {
-		assumable := true
-		if len(s) > 4 {
-			assumable = s[4].(bool)
-		}
-		rows.AddRow(s[0], s[1], s[2], s[3], 1.5, assumable)
+		rows.AddRow(s[0], s[1], s[2], s[3], 1.5)
 	}
 	return rows
 }
@@ -161,9 +162,6 @@ var (
 	stmtNoDB   = []any{"[1, 10, \"9\", true]", "SELECT 1", nil, "app"}
 	// pg_stat_statements keeps the literals of utility statements.
 	stmtUtility = []any{"[16384, 10, \"5\", true]", "CREATE ROLE r PASSWORD 'secret'", "shop", "app"}
-	// A read statement whose role the monitoring role cannot assume (5th element false). Its content is explainable,
-	// so only the role guard keeps it from being planned.
-	stmtUnassumable = []any{"[16384, 10, \"11\", true]", "SELECT * FROM audit_log", "shop", "admin", false}
 )
 
 func selectorOptions(t *testing.T, resp *funcapi.FunctionResponse) []funcapi.ParamOption {
@@ -226,6 +224,7 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			version: "170002",
 			fixture: "pg17_generic_join.json",
 			wantCalls: []planCall{
+				{kind: "query", sql: planRoleGuardSQL},
 				{kind: "simple", sql: "BEGIN READ ONLY"},
 				{kind: "query", sql: searchPathSQL, args: []string{"app", "shop"}},
 				{kind: "query", sql: planSessionSQL, args: []string{"1000", "500", `"app", public`}},
@@ -239,6 +238,7 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			fixture: "pg13_prepare_join.json",
 			params:  "2",
 			wantCalls: []planCall{
+				{kind: "query", sql: planRoleGuardSQL},
 				{kind: "simple", sql: "BEGIN READ ONLY"},
 				{kind: "query", sql: searchPathSQL, args: []string{"app", "shop"}},
 				{kind: "query", sql: planSessionSQL, args: []string{"1000", "500", `"app", public`}},
@@ -351,43 +351,47 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 	}
 }
 
-func TestFuncQueryPlan_RolePrivilege(t *testing.T) {
-	// A statement whose role the monitoring role cannot assume is listed but not explained: EXPLAIN constant-folds
-	// IMMUTABLE functions and evaluates STABLE functions as the monitoring role before the permission check, so
-	// planning it could run its code with more privileges than the role that ran the statement.
-	id := statementOptionID(stmtUnassumable[0].(string))
+func TestFuncQueryPlan_RefusesDangerousRole(t *testing.T) {
+	// EXPLAIN constant-folds IMMUTABLE functions and evaluates STABLE ones as the monitoring role while planning,
+	// before the permission check. When the monitoring role is a superuser or can run server programs or read or write
+	// server files, planning is a privilege escalation, so the Function refuses on the plan connection before any
+	// EXPLAIN.
+	pt := newPlanTest(t, Config{})
+	pt.conn.roleGuard = "netdata" // the plan connection reports the monitoring role as unsafe
+	pt.expectVersion("170002")
+	pt.expectStatements(stmtJoin)
 
-	t.Run("listed disabled with the role reason", func(t *testing.T) {
-		pt := newPlanTest(t, Config{})
-		pt.expectVersion("170002")
-		pt.expectStatements(stmtUnassumable, stmtJoin)
+	resp := pt.handle(funcapi.RawMethodRequest{})
 
-		resp := pt.handle(funcapi.RawMethodRequest{
-			Info: true,
-		})
+	// 503 (not 403, which the Agent reserves for caller access control): the role makes the Function unavailable.
+	require.Equal(t, 503, resp.Status, resp.Message)
+	assert.Contains(t, resp.Message, "refusing to plan")
+	assert.Contains(t, resp.Message, `"netdata"`)
+	assert.Contains(t, resp.Message, "dedicated non-superuser role")
 
-		require.Equal(t, 200, resp.Status, resp.Message)
-		opts := selectorOptions(t, resp)
-		require.Len(t, opts, 2)
-		assert.True(t, opts[0].Disabled, "a role-unsafe statement is not selectable")
-		assert.Contains(t, opts[0].Name, reasonRolePrivilege)
-		assert.False(t, opts[1].Disabled, "an assumable statement stays selectable")
+	require.Len(t, pt.conn.calls, 1, "the guard is the only query run on the plan connection")
+	assert.Equal(t, planRoleGuardSQL, pt.conn.calls[0].sql)
+	for _, c := range pt.conn.calls {
+		assert.NotContains(t, c.sql, "EXPLAIN", "no statement is planned when the role is unsafe")
+	}
+	assert.True(t, pt.conn.closed, "the plan connection is closed")
+	require.NoError(t, pt.mock.ExpectationsWereMet())
+}
+
+func TestFuncQueryPlan_DisabledByDefault(t *testing.T) {
+	// The Function is opt-in: a zero-value config leaves it disabled, because planning can run functions defined in the
+	// monitored database with the monitoring role's privileges. newMockRouter is used directly here, not newPlanTest,
+	// which enables it for the other tests.
+	r, mock := newMockRouter(t)
+	resp := r.HandleRaw(context.Background(), funcapi.RawMethodRequest{
+		Method: queryPlanMethodID,
+		Info:   true,
 	})
 
-	t.Run("plan request refused without a connection", func(t *testing.T) {
-		pt := newPlanTest(t, Config{})
-		pt.expectVersion("170002")
-		pt.expectStatements(stmtUnassumable, stmtJoin)
-
-		resp := pt.handle(funcapi.RawMethodRequest{
-			Args: []string{"statement:" + id},
-		})
-
-		require.Equal(t, 400, resp.Status, resp.Message)
-		assert.Contains(t, resp.Message, reasonRolePrivilege)
-		assert.Empty(t, pt.conn.calls, "a role-unsafe statement opens no plan connection")
-		require.NoError(t, pt.mock.ExpectationsWereMet())
-	})
+	require.Equal(t, 503, resp.Status, resp.Message)
+	assert.Contains(t, resp.Message, "disabled")
+	assert.Contains(t, resp.Message, "functions.query_plan.enabled")
+	require.NoError(t, mock.ExpectationsWereMet(), "a disabled Function runs no query")
 }
 
 func TestFuncQueryPlan_Errors(t *testing.T) {
@@ -488,16 +492,10 @@ func TestFuncQueryPlan_Unavailable(t *testing.T) {
 		prepare func(pt *planTest)
 		wantMsg string
 	}{
-		"disabled": {
-			cfg: Config{
-				Functions: FunctionsConfig{
-					QueryPlan: QueryPlanConfig{
-						Disabled: true,
-					},
-				},
-			},
-			prepare: func(*planTest) {},
-			wantMsg: "disabled",
+		"collector initializing": {
+			notReady: true,
+			prepare:  func(*planTest) {},
+			wantMsg:  "still initializing",
 		},
 		"PostgreSQL 11": {
 			prepare: func(pt *planTest) { pt.expectVersion("110022") },

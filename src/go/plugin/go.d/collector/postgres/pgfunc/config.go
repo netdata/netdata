@@ -22,8 +22,13 @@ type TopQueriesConfig struct {
 }
 
 type QueryPlanConfig struct {
-	Disabled bool             `yaml:"disabled" json:"disabled"`
-	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
+	// Enabled turns the query-plan Function on; it is off by default. Planning a statement can run functions defined in
+	// the monitored database with the monitoring role's privileges (EXPLAIN constant-folds IMMUTABLE functions and
+	// evaluates STABLE ones during planning), so the operator opts in after granting the role only trusted privileges.
+	// go.d spells an off-by-default capability as `enabled` (as snmp and snmp_traps do), not a double-negative
+	// `disabled: false`.
+	Enabled bool             `yaml:"enabled" json:"enabled"`
+	Timeout confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
 }
 
 // Config is the job configuration the Functions use.

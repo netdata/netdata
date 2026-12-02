@@ -18,5 +18,5 @@ functions:
     timeout: 123.123
     limit: 123
   query_plan:
-    disabled: yes
+    enabled: yes
     timeout: 123.123
