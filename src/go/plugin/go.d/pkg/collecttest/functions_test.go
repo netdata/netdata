@@ -365,6 +365,41 @@ func TestImplementedFunctionAppliesMethodTimeout(t *testing.T) {
 	assert.Equal(t, deadlines[0], deadlines[1], "one deadline for the request, as in the framework")
 }
 
+func TestImplementedFunctionStopsWhenTheMethodTimeoutPassesDuringParameters(t *testing.T) {
+	var handled bool
+	handler := stalledParamsHandler{
+		testFunctionHandler: testFunctionHandler{
+			params:  testImplementedFunction().Parameters,
+			columns: []funcapi.ColumnMeta{{Name: "Key", Type: funcapi.FieldTypeString, UniqueKey: true}},
+		},
+		handled: &handled,
+	}
+
+	_, err := implementedFunction(context.Background(), funcapi.FunctionConfig{ID: "inventory"},
+		MetadataFunctionsCheck{Handler: handler})
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.False(t, handled, "as in the framework, Handle does not run after the method's timeout passed")
+}
+
+// stalledParamsHandler has a short method timeout and a MethodParams that returns only after it passed.
+type stalledParamsHandler struct {
+	testFunctionHandler
+	handled *bool
+}
+
+func (stalledParamsHandler) MethodTimeout(string) time.Duration { return 10 * time.Millisecond }
+
+func (stalledParamsHandler) MethodParams(ctx context.Context, _ string) ([]funcapi.ParamConfig, error) {
+	<-ctx.Done()
+	return nil, nil
+}
+
+func (h stalledParamsHandler) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
+	*h.handled = true
+	return h.testFunctionHandler.Handle(ctx, method, params)
+}
+
 // timeoutFunctionHandler declares a one-minute request timeout and records the deadline each call sees.
 type timeoutFunctionHandler struct {
 	testFunctionHandler

@@ -296,8 +296,9 @@ func CheckMetadataDocumentsFunctions(metadataYAML []byte, check MetadataFunction
 // implementedFunction mirrors the framework's parameter resolution: static
 // FunctionConfig.RequiredParams, overridden by the handler's MethodParams and
 // then by the response's RequiredParams, all under the method's request
-// timeout. Raw-request methods use the static parameters and their accepted
-// inputs, and are asked for a table only with RawTables.
+// timeout. As in the framework, Handle does not run when that timeout passes
+// during MethodParams. Raw-request methods use the static parameters and their
+// accepted inputs, and are asked for a table only with RawTables.
 func implementedFunction(ctx context.Context, method funcapi.FunctionConfig, check MetadataFunctionsCheck) (ImplementedFunction, error) {
 	ctx, cancel := funcapi.WithMethodTimeout(ctx, check.Handler, method.ID)
 	defer cancel()
@@ -317,6 +318,9 @@ func implementedFunction(ctx context.Context, method funcapi.FunctionConfig, che
 		return withTable(function, raw.HandleRaw(ctx, funcapi.RawMethodRequest{Method: method.ID}))
 	}
 	dynamic, err := check.Handler.MethodParams(ctx, method.ID)
+	if ctxErr := ctx.Err(); errors.Is(ctxErr, context.DeadlineExceeded) {
+		return function, fmt.Errorf("%s: parameters: %w", method.ID, errors.Join(ctxErr, err))
+	}
 	if err != nil {
 		return function, fmt.Errorf("%s: parameters: %w", method.ID, err)
 	}
