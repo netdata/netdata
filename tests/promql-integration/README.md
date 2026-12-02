@@ -52,7 +52,9 @@ On the one-gauge workload above, the private PromQL reader kept each required DB
 
 The retained reader was 11.62× faster than general PromQL and took 3.85× the native latency by median paired ratio. Native processed 3,600 distinct one-second positions. General PromQL made 775,477 sample deliveries and 1,473 page acquisitions. The retained reader acquired four pages on its forward walk. It delivered 3,600 values for window membership and revisited 16,620 values to find their ranks, with zero new page acquisitions during replay. It also decoded 170,835 preceding positions to reach the requested values within compressed pages.
 
-The simultaneous query-owned and pinned peak fell from 479,211 to 476,427 bytes on first use and from 91,073 to 88,265 bytes on repeat. Both fit the 5% memory band. The two PromQL paths expanded the same 874,749 compressed bytes on first use from the extent cache. Native expanded 291,583 bytes. All three recorded zero datafile reads after catalogue readiness. The trial applies to one gauge on a single tier-0 span. The 20-gauge query and production builds keep the general median path.
+The simultaneous query-owned and pinned peak fell from 479,211 to 476,427 bytes on first use and from 91,073 to 88,265 bytes on repeat. Both fit the 5% memory band. Admission remains open until a latency target is set for this replay. The trial applies to one gauge on a single tier-0 span. At 20 gauges, PromQL still uses the general path, which took 1,200.76 ms against 7.60 ms native in the separate baseline, about 158× the native latency. Production builds use the general median path at both widths.
+
+On first use each PromQL path made three extent-cache lookups and expanded 874,749 compressed bytes. Native made one lookup and expanded 291,583 bytes. The counters identify the byte totals only. The cause of the extra lookups remains open. All three recorded zero datafile reads after catalogue readiness.
 
 ## Native forward reader on generated storage
 

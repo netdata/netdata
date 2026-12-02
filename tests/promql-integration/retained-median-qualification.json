@@ -182,9 +182,9 @@
     "retainedAdditionalRankDeliveries": 16620,
     "retainedPrefixPositionsPerDistinctSecond": 47.4542,
     "refetchCheck": "Each retained-page visit checks the reader page-acquisition and main-cache lookup counts before and after the visit. Any difference fails the query. All four page acquisitions happened on forward advancement. Storage positions include repeat value deliveries. Codec prefix decoding has its own counter.",
-    "result": "The one-gauge request meets the 5% combined-memory band on its first and repeated requests. The retained arm was faster than the general evaluator in all four sets. No native-parity latency target was set. The 20-gauge request remains on the general evaluator."
+    "result": "The one-gauge request meets the 5% combined-memory band on its first and repeated requests. The retained arm was faster than the general evaluator in all four sets. The memory band is met. The latency target for admitting replay remains undefined, so the trial remains private. In the separate 20-gauge baseline, the general evaluator took 1,200.76 ms against 7.60 ms native."
   },
-  "extentCounterProtocol": "Two separately restored three-arm sets in reverse order. A background collector exports process-wide DBengine counters. All seven counters had zero change during the idle interval preceding each first request and during each repeat. Catalogue readiness had already populated the compressed extent cache.",
+  "extentCounterProtocol": "Two separately restored three-arm sets in reverse order. A background collector exports process-wide DBengine counters. All seven counters had zero change during the idle interval preceding each first request and during each repeat. Catalogue readiness had already populated the compressed extent cache. These counters do not identify individual extents. The cause of the three PromQL lookups against one native lookup remains open.",
   "extentCountersFirstRequest": {
     "native": {
       "extentLookups": 1,
