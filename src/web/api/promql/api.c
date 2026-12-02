@@ -376,6 +376,7 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
     report = NULL;
     request->execution_started = true;
     PROMQL_NATIVE_RANGE hooks = promql_native_range;
+    hooks.window = NULL;
     hooks.group = NULL;
     hooks.resolution = NULL;
     hooks.selector_span = NULL;
@@ -383,6 +384,8 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
 #ifdef NETDATA_PROMQL_QUALIFICATION
     const char *grouped = getenv("PROMQL_QUALIFICATION_GROUP_READ");
     if(grouped && !strcmp(grouped, "1")) hooks.group = promql_native_range.group;
+    const char *window = getenv("PROMQL_QUALIFICATION_MEDIAN_WINDOW");
+    if(window && !strcmp(window, "1")) hooks.window = promql_native_range.window;
     const char *automatic = getenv("PROMQL_QUALIFICATION_AUTO_TIERS");
     if(!request->context.tier_forced && automatic && (!strcmp(automatic, "1") || !strcmp(automatic, "lookback"))) {
         hooks.resolution = promql_native_range.resolution;

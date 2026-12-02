@@ -154,9 +154,15 @@ static uint32_t selector_page_interval(void *handle) {
 }
 
 static const PROMQL_GROUP_CALLBACKS group_callbacks;
+#ifdef NETDATA_PROMQL_QUALIFICATION
+static const PROMQL_WINDOW_CALLBACKS window_callbacks;
+#endif
 
 const PROMQL_NATIVE_RANGE promql_native_range = {
-    promql_set_forward_range, forward_range_work, set_tier_plan, selector_span, selector_page_interval, &group_callbacks
+    promql_set_forward_range, forward_range_work, set_tier_plan, selector_span, selector_page_interval, &group_callbacks,
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    .window = &window_callbacks,
+#endif
 };
 
 static void query_close(void *context __maybe_unused, void *handle,
@@ -423,6 +429,93 @@ static netdata_promql_sample_t sample(time_t timestamp, uint64_t bits) {
     return (netdata_promql_sample_t){.time_ms = (int64_t)timestamp * 1000,
         .value = {.kind = NETDATA_PROMQL_VALUE_FLOAT, .payload.float_bits = bits}};
 }
+
+#ifdef NETDATA_PROMQL_QUALIFICATION
+// The query and the cursor share the usual bounded delivery batch. DBengine owns all retained raw pages.
+static uint32_t window_open(void *handle, const PROMQL_GROUP_MEMBER *member,
+                            const netdata_promql_callback_control_t *control, netdata_promql_cursor_open_t *out,
+                            netdata_promql_bytes_t *error) {
+    PROMQL_PROVIDER_QUERY *query = handle;
+    const PROMQL_SERIES *series = member->series;
+    if(!series || series->physical->query != query)
+        return promql_provider_error(query->context, "invalid retained-window series", error);
+    const PROMQL_PHYSICAL *p = series->physical;
+    if(p->incremental || p->span_count != 1 || p->spans[0].tier != 0) return NETDATA_PROMQL_END;
+    return open_sample_cursor(query->context, (void *)series, member->bounds, control, out, error, NULL);
+}
+
+typedef struct {
+    PROMQL_CURSOR *cursor;
+    size_t count;
+} WINDOW_BATCH;
+
+static bool window_point(void *context, const STORAGE_POINT *point) {
+    WINDOW_BATCH *batch = context;
+    double value = point->count ? (double)point->sum / point->count : NAN;
+    uint64_t bits = isnan(point->sum) ? PROMQL_STALE_BITS : netdata_promql_double_bits(value);
+    batch->cursor->samples[batch->count++] = sample(point->end_time_s, bits);
+    return batch->count < PROMQL_STORAGE_PAGE_SAMPLES;
+}
+
+static uint32_t window_next(void *handle, netdata_promql_bounds_t bounds, int64_t resume_ms,
+                            const netdata_promql_callback_control_t *control, netdata_promql_page_t *out,
+                            netdata_promql_bytes_t *error) {
+    PROMQL_CURSOR *cursor = handle;
+    PROMQL_PHYSICAL *p = cursor->physical;
+    PROMQL_PROVIDER_CONTEXT *owner = p->query->context;
+    PROMQL_READ_FRAME frame;
+    RRDENG_READ_OPERATION op = promql_read_operation(&frame, control);
+    *out = (netdata_promql_page_t){0};
+    if(!promql_read_poll(&frame)) return frame.interrupted;
+    if(cursor->error_status) return cursor->error_status;
+    if(!rrdeng_read_promise_valid(&p->promises[0]))
+        return reader_error(cursor, &frame, (RRDENG_READ_ERROR){.code = RRDENG_READ_EXPIRED}, error);
+    const time_t first = MAX(p->spans[0].first, cursor->wanted);
+    const time_t last = MIN(p->spans[0].last, cursor->last);
+    int64_t keep = MAX((int64_t)first, promql_ceil_seconds(bounds.start_ms));
+    int64_t at = MAX(keep, promql_ceil_seconds(resume_ms));
+    int64_t end = MIN((int64_t)last, promql_floor_seconds(bounds.end_ms));
+    if(cursor->ended || at > end) return NETDATA_PROMQL_END;
+    RRDENG_READ_ERROR failure = {0};
+    if(!cursor->reader) {
+        if(!rrdeng_reader_open(p->metrics[0], &p->promises[0], first, last, &op, &cursor->reader, &failure))
+            return reader_error(cursor, &frame, failure, error);
+        cursor->reader_span = 0;
+        if(owner->selection_stats) promql_provider_count(owner, &owner->selection_stats->readers_opened, 1);
+    }
+    // The next rank pass can start at keep even after several delivery batches.
+    rrdeng_reader_window_trim(cursor->reader, keep);
+    while(cursor->page.last < end) {
+        RRDENG_DEMAND_PAGE page;
+        RRDENG_DEMAND_STATUS status = rrdeng_reader_window_next(cursor->reader, keep, &op, &page, &failure);
+        if(status == RRDENG_DEMAND_ERROR) return reader_error(cursor, &frame, failure, error);
+        if(status == RRDENG_DEMAND_READY) promql_provider_count(owner, &owner->storage_pages[0], 1);
+        cursor->page.last = status == RRDENG_DEMAND_END ? last : MIN(last, page.last);
+    }
+    WINDOW_BATCH batch = {.cursor = cursor};
+    RRDENG_READER_WORK before = rrdeng_reader_work(cursor->reader);
+    if(!rrdeng_reader_window_visit(cursor->reader, at, end, window_point, &batch, &op, &failure))
+        return reader_error(cursor, &frame, failure, error);
+    RRDENG_READER_WORK after = rrdeng_reader_work(cursor->reader);
+    if(before.pages != after.pages || before.main_lookups != after.main_lookups)
+        return promql_provider_error(owner, "retained window reacquired storage during replay", error);
+    if(!batch.count) return NETDATA_PROMQL_END;
+    promql_provider_count(owner, &owner->storage_points[0], batch.count);
+    if(owner->trace_transaction[0]) {
+        for(size_t i = 0; i < batch.count; i++) {
+            int64_t t = cursor->samples[i].time_ms;
+            if(cursor->traced_positions && t <= cursor->traced_last) continue;
+            if(!cursor->traced_positions) cursor->traced_first = t;
+            cursor->traced_last = t;
+            cursor->traced_positions++;
+        }
+    }
+    out->samples = (netdata_promql_samples_t){cursor->samples, batch.count};
+    return NETDATA_PROMQL_OK;
+}
+
+static const PROMQL_WINDOW_CALLBACKS window_callbacks = {.open = window_open, .next = window_next};
+#endif
 
 // Advance the delivery interval without seeking backwards. Counters still fold any intervening history.
 static void forward_interval(PROMQL_CURSOR *cursor, time_t timestamp) {

@@ -340,6 +340,16 @@ pub struct NativeReadMember {
     pub(crate) start_ms: i64,
     pub(crate) end_ms: i64,
 }
+#[cfg(feature = "qualification")]
+#[doc(hidden)]
+pub trait RetainedGauge {
+    fn visit(
+        &mut self,
+        bounds: TimeBounds,
+        control: &Control,
+        receive: &mut dyn FnMut(SampleRef<'_>) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError>;
+}
 pub trait QueryProvider {
     #[doc(hidden)]
     fn requests_tier_plan(&self) -> bool {
@@ -370,6 +380,21 @@ pub trait QueryProvider {
     }
     #[doc(hidden)]
     fn forward_range_work(&self, _folds: u64, _max_windows: u64, _max_resets: u64) {}
+    #[cfg(feature = "qualification")]
+    #[doc(hidden)]
+    fn has_retained_gauge(&self) -> bool {
+        false
+    }
+    #[cfg(feature = "qualification")]
+    #[doc(hidden)]
+    fn with_retained_gauge<E: From<StorageError> + From<Interrupted>>(
+        &self,
+        _member: &NativeReadMember,
+        _control: &Control,
+        _run: impl FnOnce(&mut dyn RetainedGauge) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        Ok(false)
+    }
     #[cfg(feature = "qualification")]
     #[doc(hidden)]
     fn has_forward_group(&self) -> bool {

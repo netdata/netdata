@@ -232,6 +232,7 @@ const (
 var promHistoryFrom = flag.String("promql.history-from", "", "restore a completed generated history run for a benchmark comparison")
 var promInterleaved = flag.Bool("promql.interleaved", false, "collect the stored-history series together at every timestamp")
 var promRequireForward = flag.Bool("promql.require-forward", false, "require one native forward range reader per matched series and exact delivery work")
+var promRetainedMedian = flag.Bool("promql.retained-median", false, "qualify single-gauge median replay over retained DBengine pages")
 var promHistoryReference = flag.Bool("promql.history-reference", false, "start the stored-history benchmark with the extended correctness deadline")
 var promTierAudit = flag.Bool("promql.tier-audit", false, "compare fine PromQL counts and rates with stored minute counter records")
 var promRequireAutoTiers = flag.Bool("promql.require-auto-tiers", false, "also require automatic native tier selection in the tier audit")

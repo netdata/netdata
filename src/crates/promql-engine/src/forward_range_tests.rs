@@ -1,6 +1,100 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 
+#[cfg(feature = "qualification")]
+#[test]
+fn retained_median_replays_exceptional_floats_and_propagates_late_failures() {
+    use crate::{
+        storage::{Provider, RetainedGauge},
+        test_storage::{FixtureProvider, GeneratedSeries, counter},
+        value::{STALE_NAN_BITS, Sample, SampleValue},
+    };
+    fn input(i: usize) -> Sample {
+        let bits = match i % 8 {
+            0 => STALE_NAN_BITS,
+            1 => 0x7ff8_0000_0000_0100 + i as u64,
+            2 => (-1.0_f64).to_bits(),
+            3 => 1.0_f64.to_bits(),
+            4 | 5 => (-0.0_f64).to_bits(),
+            _ => 0,
+        };
+        Sample {
+            value: SampleValue::Float(f64::from_bits(bits)),
+            ..counter(i)
+        }
+    }
+    #[derive(Default)]
+    struct Window {
+        passes: usize,
+        interrupt: bool,
+        expire: bool,
+    }
+    impl RetainedGauge for Window {
+        fn visit(
+            &mut self,
+            bounds: TimeBounds,
+            control: &Control,
+            receive: &mut dyn FnMut(SampleRef<'_>) -> Result<(), StorageError>,
+        ) -> Result<(), StorageError> {
+            self.passes += 1;
+            if self.passes == 2 && self.expire {
+                return Err(StorageError::Invalid("expired test window"));
+            }
+            for i in 0..32 {
+                let sample = input(i);
+                if self.passes == 2 && i == 8 && self.interrupt {
+                    control.cancellation.cancel();
+                }
+                if (bounds.start_ms..=bounds.end_ms).contains(&sample.time_ms) {
+                    receive(sample.as_ref())?;
+                }
+            }
+            Ok(())
+        }
+    }
+    let bounds = TimeBounds {
+        start_ms: 1,
+        end_ms: 32_000,
+    };
+    let control = Control::default();
+    let account = EngineAccounting::default().query();
+    let provider = FixtureProvider::new(0, 1, 0);
+    let query = provider.open(bounds, &control).unwrap();
+    let reference = crate::temporal_quantile::evaluate(
+        &query,
+        &GeneratedSeries::new(32, 3, input),
+        bounds.into(),
+        0.5,
+        &control,
+        &account,
+    )
+    .unwrap();
+    let mut window = Window::default();
+    let (value, units) = retained_median(&mut window, &query, bounds, &control, &account).unwrap();
+    assert_eq!(value.map(f64::to_bits), reference.value.map(f64::to_bits));
+    assert_eq!(units, 28);
+    assert!(window.passes > 2);
+    drop(reference);
+    let mut expired = Window {
+        expire: true,
+        ..Window::default()
+    };
+    assert!(matches!(
+        retained_median(&mut expired, &query, bounds, &control, &account),
+        Err(StorageError::Invalid("expired test window"))
+    ));
+    let mut interrupted = Window {
+        interrupt: true,
+        ..Window::default()
+    };
+    assert!(matches!(
+        retained_median(&mut interrupted, &query, bounds, &control, &account),
+        Err(StorageError::Interrupted(Interrupted::Cancelled))
+    ));
+    drop(query);
+    account.snapshot().assert_memory_released();
+}
+
 fn collect(operator: Operator, samples: &[(i64, f64)]) -> (Vec<(i64, f64, u64)>, WindowWork, u64) {
     let control = Control::default();
     let account = EngineAccounting::default().query();

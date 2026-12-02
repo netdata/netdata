@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -333,6 +334,9 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 		}
 	}
 	children := []promChild{seedPromChild(t, 1, false), seedPromChild(t, 2, false)}
+	if *promRetainedMedian {
+		t.Run("retained-median", func(t *testing.T) { checkRetainedMedian(t, children[0]) })
+	}
 	t.Run("forced-tier", func(t *testing.T) {
 		trackContract(t, "PromQL/forced-tier")
 		checkPromForcedTier(t, children)
@@ -443,6 +447,66 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 				checkPromRows(t, doc, "vector", nil, false)
 			}
 		})
+	}
+}
+
+func checkRetainedMedian(t *testing.T, child promChild) {
+	t.Helper()
+	query := func(scope, expression string, start, end, step, tier int) (map[string]any, map[string]any) {
+		t.Helper()
+		params := url.Values{"query": {expression}, "start": {strconv.Itoa(promEpoch + start)},
+			"end": {strconv.Itoa(promEpoch + end)}, "step": {strconv.Itoa(step)}, "tier": {strconv.Itoa(tier)}, "stats": {"all"}}
+		doc, err := td.PromQL(scope, true, params)
+		if err != nil || doc["status"] != "success" {
+			t.Fatalf("median request failed: %v, %v", err, doc["error"])
+		}
+		stats := doc["data"].(map[string]any)["stats"].(map[string]any)["netdata"].(map[string]any)
+		return doc, stats["selection"].(map[string]any)
+	}
+	dim := child.gauge.Dimensions[0]
+	var unionPages float64
+	for _, grid := range []struct{ first, last, step, width int }{
+		{1018, 1034, 1, 4}, {2100, 2400, 60, 1201}, {1740, 2340, 60, 301}, {1740, 2340, 30, 301},
+	} {
+		expr := fmt.Sprintf(`quantile_over_time(0.5,{__name__=%q}[%ds])`, promGauge, grid.width)
+		doc, sel := query(child.name, expr, grid.first, grid.last, grid.step, 0)
+		row := promExpected{labels: promLabels(child, child.gauge, "")}
+		for end := grid.first; end <= grid.last; end += grid.step {
+			var values []float64
+			for j := end - grid.width + 1; j <= end; j++ {
+				if v, present := dim.Points[j-1].CollectedValue(dim.ID); present {
+					values = append(values, fixture.SNRoundTrip(v))
+				}
+			}
+			if n := len(values); n != 0 {
+				slices.Sort(values)
+				row.samples = append(row.samples, promSample{int64(promEpoch + end), (values[(n-1)/2] + values[n/2]) / 2})
+			}
+		}
+		checkPromRows(t, doc, "matrix", map[string]promExpected{child.name: row}, false)
+		checkShiftedRange(t, child.name, expr, grid.first, grid.last, grid.step, doc)
+		if sel["readersOpened"] != float64(1) || sel["cursorsOpened"] != float64(1) ||
+			sel["maxOpenWindows"] != float64(1) || sel["pinnedReplayPoints"].(float64) <= 0 {
+			t.Fatalf("expected one retained reader for %+v: %v", grid, sel)
+		}
+		if grid.width == 301 {
+			pages := sel["acquiredPages"].(float64)
+			if pages == 0 || (unionPages != 0 && pages != unionPages) {
+				t.Fatalf("halving step changed acquired pages: %.0f → %.0f", unionPages, pages)
+			}
+			unionPages = pages
+		}
+	}
+	for _, tc := range []struct {
+		host, metric, quantile string
+		tier                   int
+	}{{"", promGauge, "0.5", 0}, {child.name, promCounter, "0.5", 0},
+		{child.name, promGauge, "0.25", 0}, {child.name, promGauge, "0.5", 1}} {
+		expr := fmt.Sprintf(`quantile_over_time(%s,{__name__=%q}[180s])`, tc.quantile, tc.metric)
+		_, sel := query(tc.host, expr, 1740, 1800, 60, tc.tier)
+		if sel["pinnedReplayPoints"] != float64(0) || sel["forwardSelectors"] != float64(0) {
+			t.Fatalf("unsupported selection used a retained window: %v, %v", tc, sel)
+		}
 	}
 }
 

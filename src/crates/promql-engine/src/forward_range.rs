@@ -21,6 +21,8 @@ enum Operator {
     Numeric(FoldKind),
     Count,
     Present,
+    #[cfg(feature = "qualification")]
+    Median,
 }
 
 #[derive(Clone, Copy)]
@@ -90,9 +92,22 @@ impl CompiledQuery {
                     "stddev_over_time" => Operator::Numeric(FoldKind::Stddev),
                     "count_over_time" => Operator::Count,
                     "present_over_time" => Operator::Present,
+                    #[cfg(feature = "qualification")]
+                    "quantile_over_time"
+                        if arguments.len() == 2
+                            && matches!(
+                                arena[arguments[0]].expression,
+                                Expr::Number {
+                                    value: 0.5,
+                                    duration: false
+                                }
+                            ) =>
+                    {
+                        Operator::Median
+                    }
                     _ => return None,
                 };
-                let arg = *arguments.first()?;
+                let arg = *arguments.last()?;
                 let Expr::Matrix {
                     selector,
                     range,
@@ -149,6 +164,12 @@ impl CompiledQuery {
         let Some(plan) = self.forward_plan(root, scope.prepared) else {
             return Ok(false);
         };
+        #[cfg(feature = "qualification")]
+        if plan.operator == Operator::Median
+            && (!catalog.query().has_retained_gauge() || plan.grid.interval_ms > plan.width)
+        {
+            return Ok(false);
+        }
         if !catalog
             .query()
             .set_forward_range(plan.grid.start_ms, plan.grid.interval_ms, plan.width)
@@ -163,6 +184,11 @@ impl CompiledQuery {
             }
         };
         let rows = catalog.len(plan.selector);
+        #[cfg(feature = "qualification")]
+        if plan.operator == Operator::Median && rows != 1 {
+            catalog.query().set_forward_range(0, 0, 0);
+            return Ok(false);
+        }
         let keeps = |name: &[u8]| plan.operator == Operator::Selector || !metadata(name);
         // A repeated output key needs the generic evaluator's timeline and error-order rules.
         let mut keys = AccountedVec::new(account, MemoryKind::Workspace);
@@ -247,6 +273,48 @@ impl CompiledQuery {
             Ok(())
         };
         #[cfg(feature = "qualification")]
+        if plan.operator == Operator::Median {
+            let result = catalog
+                .with_series(plan.selector, 0, |series| {
+                    let member = crate::storage::NativeReadMember {
+                        series: series.qualification_handle(),
+                        start_ms: bounds.start_ms,
+                        end_ms: bounds.end_ms,
+                    };
+                    let (name, labels) = output_labels(series, plan.operator, control, account)?;
+                    catalog
+                        .query()
+                        .with_retained_gauge(&member, control, |reader| {
+                            catalog.query().forward_range_work(0, 1, 0);
+                            let mut tick = plan.grid.start_ms;
+                            while tick <= last {
+                                control.check()?;
+                                let range = TimeBounds {
+                                    start_ms: (tick - plan.width + 1).max(bounds.start_ms),
+                                    end_ms: tick.min(bounds.end_ms),
+                                };
+                                let (value, units) = retained_median(
+                                    reader,
+                                    catalog.query(),
+                                    range,
+                                    control,
+                                    account,
+                                )?;
+                                output(0, name, &labels, tick, value, units)?;
+                                tick += plan.grid.interval_ms;
+                            }
+                            Ok::<_, ExecutionError>(())
+                        })
+                })
+                .expect("single expanded native series");
+            if matches!(result, Ok(false)) {
+                catalog.query().set_forward_range(0, 0, 0);
+            } else {
+                *annotations = notes.finish();
+            }
+            return result;
+        }
+        #[cfg(feature = "qualification")]
         if rows > 1 && catalog.query().has_forward_group() {
             let grouped = scan_group(plan, last, bounds, catalog, control, account, &mut output);
             match grouped {
@@ -310,6 +378,56 @@ impl CompiledQuery {
         }
         *annotations = notes.finish();
         Ok(true)
+    }
+}
+
+#[cfg(feature = "qualification")]
+fn retained_median(
+    reader: &mut dyn crate::storage::RetainedGauge,
+    query: &impl QueryProvider,
+    range: TimeBounds,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<(Option<f64>, u64), StorageError> {
+    use crate::temporal_quantile::{Pass, Step};
+    let mut step = Step::new(0.5, account);
+    let mut membership = true;
+    let mut units = 0;
+    loop {
+        reader.visit(range, control, &mut |sample| {
+            if membership && !sample.value.is_stale() {
+                units += 1;
+            }
+            step.receive(sample, control, account)
+        })?;
+        if membership {
+            account.samples_read(units);
+            membership = false;
+        }
+        match step.finish_pass(control, account)? {
+            Pass::Replay => {}
+            Pass::Complete(result) => return Ok((result.value, units)),
+            Pass::Backing(backing) => {
+                let value = crate::temporary_float_bits::quantile(
+                    query,
+                    backing.count,
+                    backing.plan,
+                    control,
+                    account,
+                    |writer| {
+                        reader.visit(range, control, &mut |sample| {
+                            if let SampleValueRef::Float(value) = sample.value
+                                && !sample.value.is_stale()
+                            {
+                                writer.push(value.to_bits())?;
+                            }
+                            Ok(())
+                        })
+                    },
+                )?;
+                return Ok((Some(value), units));
+            }
+        }
     }
 }
 

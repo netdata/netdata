@@ -131,6 +131,19 @@ impl<Q: QueryProvider> QueryProvider for ObservedQuery<Q> {
             .forward_range_work(folds, max_windows, max_resets);
     }
     #[cfg(feature = "qualification")]
+    fn has_retained_gauge(&self) -> bool {
+        self.value.has_retained_gauge()
+    }
+    #[cfg(feature = "qualification")]
+    fn with_retained_gauge<E: From<StorageError> + From<Interrupted>>(
+        &self,
+        member: &NativeReadMember,
+        control: &Control,
+        run: impl FnOnce(&mut dyn RetainedGauge) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        self.value.with_retained_gauge(member, control, run)
+    }
+    #[cfg(feature = "qualification")]
     fn has_forward_group(&self) -> bool {
         self.value.has_forward_group()
     }

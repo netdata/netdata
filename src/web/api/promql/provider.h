@@ -55,12 +55,19 @@ typedef struct {
     void (*close)(void *, void *, const netdata_promql_accounting_context_t *);
 } PROMQL_GROUP_CALLBACKS;
 typedef struct {
+    uint32_t (*open)(void *, const PROMQL_GROUP_MEMBER *, const netdata_promql_callback_control_t *,
+                     netdata_promql_cursor_open_t *, netdata_promql_bytes_t *);
+    uint32_t (*next)(void *, netdata_promql_bounds_t, int64_t, const netdata_promql_callback_control_t *,
+                     netdata_promql_page_t *, netdata_promql_bytes_t *);
+} PROMQL_WINDOW_CALLBACKS;
+typedef struct {
     void (*select)(void *, int64_t, int64_t, int64_t);
     void (*work)(void *, uint64_t, uint64_t, uint64_t);
     void (*resolution)(void *, int64_t, int64_t, bool, bool, int64_t);
     PROMQL_SELECTOR_SPAN (*selector_span)(void *);
     uint32_t (*page_interval)(void *);
     const PROMQL_GROUP_CALLBACKS *group;
+    const PROMQL_WINDOW_CALLBACKS *window;
 } PROMQL_NATIVE_RANGE;
 uint32_t netdata_promql_execute_native_range(const netdata_promql_query_t *, const netdata_promql_provider_t *,
     const netdata_promql_precise_request_t *, PROMQL_NATIVE_RANGE, const netdata_promql_control_t *,

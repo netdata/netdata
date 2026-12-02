@@ -43,6 +43,30 @@ pub struct NativeRange {
     pub selector_span: Option<unsafe extern "C" fn(*mut c_void) -> storage::SelectorSpan>,
     pub page_interval: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
     pub group: Option<&'static GroupCallbacks>,
+    pub window: Option<&'static WindowCallbacks>,
+}
+
+#[repr(C)]
+pub struct WindowCallbacks {
+    #[cfg(feature = "qualification")]
+    open: unsafe extern "C" fn(
+        *mut c_void,
+        *const storage::NativeReadMember,
+        *const types::CallbackControl,
+        *mut types::CursorOpen,
+        *mut types::Bytes,
+    ) -> u32,
+    #[cfg(feature = "qualification")]
+    next: unsafe extern "C" fn(
+        *mut c_void,
+        types::Bounds,
+        i64,
+        *const types::CallbackControl,
+        *mut types::Page,
+        *mut types::Bytes,
+    ) -> u32,
+    #[cfg(not(feature = "qualification"))]
+    _unused: [unsafe extern "C" fn(); 2],
 }
 
 // The table is process-static. A successful open owns its cursors until close.
@@ -440,6 +464,63 @@ impl storage::QueryProvider for Query<'_> {
     }
 
     #[cfg(feature = "qualification")]
+    fn has_retained_gauge(&self) -> bool {
+        self.owner
+            .provider
+            .forward_range
+            .is_some_and(|hooks| hooks.window.is_some())
+    }
+
+    #[cfg(feature = "qualification")]
+    fn with_retained_gauge<E: From<StorageError> + From<Interrupted>>(
+        &self,
+        member: &storage::NativeReadMember,
+        control: &Control,
+        run: impl FnOnce(&mut dyn storage::RetainedGauge) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let provider = self.owner.provider;
+        let Some(window) = provider.forward_range.and_then(|hooks| hooks.window) else {
+            return Ok(false);
+        };
+        let callback = checked::Callback::new(control, provider.account);
+        let mut opened = types::CursorOpen::default();
+        let mut error = types::Bytes::default();
+        control.check()?;
+        provider.account.provider_call();
+        let status = unsafe {
+            (window.open)(
+                self.owner.handle,
+                member,
+                callback.as_ptr(),
+                &mut opened,
+                &mut error,
+            )
+        };
+        if status == types::END {
+            return Ok(false);
+        }
+        unsafe { provider.status(status, error) }?;
+        let owner = Owner {
+            provider,
+            handle: opened.handle,
+            close: provider.table.cursor_close.expect("validated cursor close"),
+            resource: provider
+                .table
+                .cursor_resources
+                .expect("validated cursor resources"),
+        };
+        let mut cursor = Cursor {
+            owner,
+            samples: ValidatedPage::default(),
+            borrowed: provider.account.hold(MemoryKind::BorrowedView, 0),
+            maximum: usize::try_from(opened.max_page_samples)
+                .map_err(|_| StorageError::Invalid("retained page size overflow"))?,
+        };
+        run(&mut cursor)?;
+        Ok(true)
+    }
+
+    #[cfg(feature = "qualification")]
     fn has_forward_group(&self) -> bool {
         self.owner
             .provider
@@ -807,6 +888,63 @@ impl Drop for Cursor<'_> {
         self.invalidate();
     }
 }
+#[cfg(feature = "qualification")]
+impl storage::RetainedGauge for Cursor<'_> {
+    fn visit(
+        &mut self,
+        range: TimeBounds,
+        control: &Control,
+        receive: &mut dyn FnMut(SampleRef<'_>) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        let provider = self.owner.provider;
+        let window = provider
+            .forward_range
+            .and_then(|hooks| hooks.window)
+            .ok_or(StorageError::Invalid("missing retained-window callbacks"))?;
+        let callback = checked::Callback::new(control, provider.account);
+        let mut resume = range.start_ms;
+        while resume <= range.end_ms {
+            self.invalidate();
+            control.check()?;
+            provider.account.provider_call();
+            let mut raw = types::Page::default();
+            let mut error = types::Bytes::default();
+            let status = unsafe {
+                (window.next)(
+                    self.owner.handle,
+                    bounds(range),
+                    resume,
+                    callback.as_ptr(),
+                    &mut raw,
+                    &mut error,
+                )
+            };
+            if status == types::END {
+                break;
+            }
+            unsafe { provider.status(status, error) }?;
+            let page = self.validated_page(raw, 0, control, ProviderResources::default())?;
+            for index in 0..page.samples.len() {
+                let sample = page.samples.sample(index);
+                if sample.time_ms < resume
+                    || sample.time_ms > range.end_ms
+                    || !matches!(sample.value, SampleValueRef::Float(_))
+                {
+                    return Err(StorageError::Invalid(
+                        "invalid sample in native gauge window",
+                    ));
+                }
+                receive(sample)?;
+                let Some(next) = sample.time_ms.checked_add(1) else {
+                    return Ok(());
+                };
+                resume = next;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl storage::SampleCursor for Cursor<'_> {
     fn resources(&self) -> ProviderResources {
         self.owner.resources()
