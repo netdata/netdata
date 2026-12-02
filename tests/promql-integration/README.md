@@ -78,6 +78,20 @@ For twenty reset-free counters collected every second, native `latest` and PromQ
 
 The median paired latency ratio was 33.47×. Native processed 72,000 stored positions. PromQL counted the same 72,000 logical samples, with 1,403,706 position deliveries and 2,400 storage cursors per request. The RSS and referenced-cache columns cover the whole process. This equivalence depends on one-second sampling and an uninterrupted counter.
 
+The forward implementation keeps the last two present counter levels for each series. On the same twenty counters, four paired sets measured the native endpoint, previous PromQL and forward PromQL. The first request of each set used a fresh restore. All 86,400 values across the 72 timed and instrumented responses matched the generator. [Forward comparison and per-restore observations](native-instant-rate-baseline.json)
+
+| Twenty counters | First HTTP | Repeat HTTP | Repeat process CPU | First-request RSS increase | First-request peak referenced main-cache pages |
+|---|---:|---:|---:|---:|---:|
+| Native Netdata | 9.22 ms | 6.44 ms | 8.09 ms | 4.32 MiB | 290.77 KiB |
+| Previous PromQL | 233.38 ms | 214.49 ms | 221.34 ms | 4.91 MiB | 3.20 KiB |
+| Forward PromQL | 19.40 ms | 12.93 ms | 14.08 ms | 4.27 MiB | 6.39 KiB |
+
+Forward PromQL was 16.69× faster than previous PromQL and took 2.05× the native latency on paired warm requests. Each PromQL request counted 72,000 window members. The forward reader delivered 72,020 stored positions, including one preceding position per counter, and opened 20 cursors. Page acquisitions fell from 2,544 to 92. Prefix positions decoded and folded to reconstruct counters fell from 1,106,248 to 10,304. Native returned about 31 kB and PromQL about 36 kB per response. Host CPU pressure at timed request start ranged from 1.99% to 4.84%.
+
+The simultaneous PromQL query-owned and pinned peak rose from 761,745 to 788,665 bytes on the first request (+3.53%) and fell from 221,465 to 195,158 on repeat (−11.88%). Both paths released all query-owned bytes and page references. The existing twenty-gauge `last_over_time` control measured the same peak on both builds, 787,037 bytes on first use and 195,080 on repeat.
+
+The candidate and the third previous-build run evaluated all 289 corpus contracts and reproduced the same 80 historical failure IDs. Two earlier previous-build runs missed wall-clock collection deadlines. The first added two native failures and the second left two native reset checks unevaluated. All six pinned Prometheus comparison panels passed their 21,442 cases with zero bit differences.
+
 ### Median before retained-page optimization
 
 For one hour of the same gauges, native `time_group=median` and PromQL `quantile_over_time(0.5, metric[60s])` returned the exact generated midpoint in each of 60 buckets per series. The general PromQL evaluator opened 27,920 cursors per 20-metric request. Four alternating pairs measured the cost. The ordinary first-request memory figures use separate matched restores. [Native median measurements](native-median-baseline.json)
