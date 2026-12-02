@@ -94,8 +94,8 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
             src = Path(temp)
             ebpf_dir = Path('src/go/plugin/ebpf')
             probes = [ebpf_dir / 'bpf' / f'{name}.bpf.c'
-                      for name in ('cachestat', 'cachestat_filtered', 'dcstat', 'fd')]
-            probe_inputs = [*probes, ebpf_dir / 'bpf/cachestat.h', ebpf_dir / 'bpf/probe.h']
+                      for name in ('cachestat', 'dcstat', 'fd')]
+            probe_inputs = [*probes, ebpf_dir / 'bpf/probe.h']
             (src / ebpf_dir / 'bpf').mkdir(parents=True)
             for probe_input in probe_inputs:
                 shutil.copyfile(ROOT / probe_input, src / probe_input)

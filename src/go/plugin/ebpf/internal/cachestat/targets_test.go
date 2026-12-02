@@ -75,9 +75,17 @@ func TestResolveTargets(t *testing.T) {
 }
 
 func TestSelectNativePrograms(t *testing.T) {
-	for _, dirty := range []string{"account_page_dirtied", "__set_page_dirty", "__folio_mark_dirty"} {
-		t.Run(dirty, func(t *testing.T) {
-			symbols := "0 T add_to_page_cache_lru\n0 T mark_page_accessed\n0 T " + dirty + "\n0 T mark_buffer_dirty\n"
+	for _, hook := range []struct {
+		symbol   string
+		dirty    string
+		dirtyPID string
+	}{
+		{"account_page_dirtied", "cstat_dirtied", "cstat_map_dirtied"},
+		{"__set_page_dirty", "cstat_set_page_dirty", "cstat_map_set_page_dirty"},
+		{"__folio_mark_dirty", "cstat_dirtied", "cstat_map_dirtied"},
+	} {
+		t.Run(hook.symbol, func(t *testing.T) {
+			symbols := "0 T add_to_page_cache_lru\n0 T mark_page_accessed\n0 T " + hook.symbol + "\n0 T mark_buffer_dirty\n"
 			original, err := resolveTargets(strings.NewReader(symbols))
 			if err != nil {
 				t.Fatal(err)
@@ -89,12 +97,12 @@ func TestSelectNativePrograms(t *testing.T) {
 			}{
 				{
 					name:     "host",
-					programs: [4]string{"cstat_add", "cstat_access", "cstat_dirtied", "cstat_buffer"},
+					programs: [4]string{"cstat_add", "cstat_access", hook.dirty, "cstat_buffer"},
 				},
 				{
 					name:        "PID",
 					collectPIDs: true,
-					programs:    [4]string{"cstat_map_add", "cstat_map_access", "cstat_map_dirtied", "cstat_map_buffer"},
+					programs:    [4]string{"cstat_map_add", "cstat_map_access", hook.dirtyPID, "cstat_map_buffer"},
 				},
 			} {
 				t.Run(tt.name, func(t *testing.T) {

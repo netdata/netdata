@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/kernelbtf"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidmap"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidring"
 )
@@ -38,6 +39,10 @@ type pidMapReader struct {
 
 // Open attaches the file descriptor probes.
 func Open(collectPIDs bool) (Reader, error) {
+	if err := kernelbtf.Require(); err != nil {
+		return nil, fmt.Errorf("fd: %w", err)
+	}
+
 	symbols, err := os.Open("/proc/kallsyms")
 	if err != nil {
 		return nil, fmt.Errorf("fd: open kernel symbols: %w", err)

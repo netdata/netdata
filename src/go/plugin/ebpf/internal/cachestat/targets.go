@@ -87,6 +87,9 @@ func selectNativePrograms(targets *[4]probe, collectPIDs bool) {
 		prefix = "cstat_map_"
 	}
 	for i, name := range [...]string{"add", "access", "dirtied", "buffer"} {
+		if targets[i].symbol == "__set_page_dirty" {
+			name = "set_page_dirty"
+		}
 		targets[i].program = prefix + name
 	}
 }

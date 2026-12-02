@@ -22,20 +22,42 @@ typedef __u32 __wsum;
 #error "select exactly one BPF target: __TARGET_ARCH_x86 or __TARGET_ARCH_arm64"
 #endif
 
-struct pt_regs;
+// The verifier permits direct reads of the register frame in a kprobe context.
+// CO-RE resolves the offsets from the running kernel's register types.
+#if defined(__TARGET_ARCH_x86)
+struct pt_regs {
+    unsigned long ax;
+    unsigned long di;
+} __attribute__((preserve_access_index));
 
-// The kretprobe context starts with the target's register frame. Linux x86
-// ptrace-abi.h defines RAX at byte 80. On arm64, user_pt_regs is the prefix
-// of pt_regs and its first register (x0) holds the return value.
 static __always_inline __u64 probe_return_value(const struct pt_regs *ctx)
 {
-    const __u64 *regs = (const __u64 *)ctx;
-#if defined(__TARGET_ARCH_x86)
-    return regs[80 / sizeof(*regs)];
-#else
-    return regs[0];
-#endif
+    return ctx->ax;
 }
+
+static __always_inline __u64 probe_first_argument(const struct pt_regs *ctx)
+{
+    return ctx->di;
+}
+#else
+struct pt_regs;
+
+// The arm64 register frame begins with user_pt_regs. X0 is shared by the
+// first argument and the return value.
+struct user_pt_regs {
+    __u64 regs[31];
+} __attribute__((preserve_access_index));
+
+static __always_inline __u64 probe_return_value(const struct pt_regs *ctx)
+{
+    return ((const struct user_pt_regs *)ctx)->regs[0];
+}
+
+static __always_inline __u64 probe_first_argument(const struct pt_regs *ctx)
+{
+    return probe_return_value(ctx);
+}
+#endif
 
 // Map types from the Linux BPF UAPI.
 enum {

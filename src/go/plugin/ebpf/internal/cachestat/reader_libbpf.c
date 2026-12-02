@@ -7,12 +7,10 @@
  */
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #include <bpf/libbpf.h>
 
@@ -23,14 +21,11 @@
 #if defined(__x86_64__) || defined(__aarch64__)
 #define ND_CACHESTAT_NATIVE 1
 #include "netdata_cachestat.elf.h"
-#include "netdata_cachestat_filtered.elf.h"
 #include "../pidmap/maps.h"
 #else
 #define ND_CACHESTAT_NATIVE 0
 #include "cachestat.skel.h"
 #endif
-
-static const char kernel_btf_path[] = "/sys/kernel/btf/vmlinux";
 
 #if !ND_CACHESTAT_NATIVE
 // cstat_ctrl keys and the per-TID apps level in the pinned base CO-RE object.
@@ -87,31 +82,14 @@ void nd_cachestat_close(struct nd_cachestat_reader *reader)
     free(reader);
 }
 
-static struct bpf_object *open_object(const char *dirty_target, const char **operation)
+static struct bpf_object *open_object(void)
 {
 #if ND_CACHESTAT_NATIVE
-    // Keep CO-RE relocations out of the object loaded on kernels without BTF.
-    if (strcmp(dirty_target, "__set_page_dirty") != 0) {
-        *operation = "open embedded direct-hook object";
-        return nd_bpf_object_open(netdata_cachestat_elf, sizeof(netdata_cachestat_elf), "netdata_cachestat", NULL);
-    }
-#endif
-
-    *operation = "open /sys/kernel/btf/vmlinux";
-    int btf_fd = open(kernel_btf_path, O_RDONLY | O_CLOEXEC);
-    if (btf_fd < 0)
-        return NULL;
-    close(btf_fd);
-
-#if ND_CACHESTAT_NATIVE
-    *operation = "open embedded filtered-hook object";
-    return nd_bpf_object_open(netdata_cachestat_filtered_elf, sizeof(netdata_cachestat_filtered_elf),
-                              "netdata_cachestat_filtered", kernel_btf_path);
+    return nd_bpf_object_open(netdata_cachestat_elf, sizeof(netdata_cachestat_elf), "netdata_cachestat");
 #else
-    *operation = "open embedded CO-RE object";
     size_t size;
     const void *elf = cachestat_bpf__elf_bytes(&size);
-    return nd_bpf_object_open(elf, size, "cachestat_bpf", kernel_btf_path);
+    return nd_bpf_object_open(elf, size, "cachestat_bpf");
 #endif
 }
 
@@ -128,7 +106,8 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
         return -ENOMEM;
 
     int status;
-    struct bpf_object *object = open_object(probes[ND_CACHESTAT_ACCOUNT_DIRTIED].target, &failure->operation);
+    failure->operation = "open embedded cachestat object";
+    struct bpf_object *object = open_object();
     reader->object = object;
     if (!object) {
         status = -errno;

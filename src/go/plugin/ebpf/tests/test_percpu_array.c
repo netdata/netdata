@@ -117,7 +117,7 @@ int main(void)
         fprintf(stderr, "Cannot determine number of possible CPUs: %d\n", count);
         return 1;
     }
-    struct bpf_object *object = nd_bpf_object_open(netdata_dcstat_elf, sizeof(netdata_dcstat_elf), "netdata_dcstat", NULL);
+    struct bpf_object *object = nd_bpf_object_open(netdata_dcstat_elf, sizeof(netdata_dcstat_elf), "netdata_dcstat");
     if (!object) {
         perror("open dcstat object");
         return 1;

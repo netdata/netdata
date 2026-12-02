@@ -47,7 +47,7 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
         return -ENOMEM;
 
     *operation = "open embedded dcstat object";
-    struct bpf_object *object = nd_bpf_object_open(netdata_dcstat_elf, sizeof(netdata_dcstat_elf), "netdata_dcstat", NULL);
+    struct bpf_object *object = nd_bpf_object_open(netdata_dcstat_elf, sizeof(netdata_dcstat_elf), "netdata_dcstat");
     reader->object = object;
     int status;
     if (!object) {
