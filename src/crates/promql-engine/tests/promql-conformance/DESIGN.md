@@ -250,6 +250,17 @@ The computed source serves replays from its accounted buffer. Qualification fixt
 operations against a provider that pins pages and one that reloads them.
 [Series reader](../../src/streaming.rs) · [ABI4 adapter](../../src/streaming/cursor.rs) · [Computed floats](../../src/streaming/computed.rs)
 
+The query fixture selects the new evaluator per request with `"evaluator": "streaming"` in a qualification
+build. The first parsed chains take `rate` or `avg_over_time` of a named float series on contiguous or
+overlapping windows and apply any outer `abs` calls as each value becomes available. One stored cursor
+scans the source continuously, finishing evaluation times within each borrowed page. A late read or sink
+error aborts the transaction. Concurrent requests can select their own evaluator on the same compiled query.
+[Parsed execution](../../src/streaming/query.rs) · [Pinned Prometheus comparison](streaming_chain_calls.py)
+
+This scan uses the ABI4 provider's current borrowed page. The DBengine checkpoint must also show that a
+fold releases consumed pages as it advances on a retaining provider. Grouped reductions and subquery clocks
+are the remaining parts of the first working chain.
+
 DBengine already supports retained-window reads. Connecting that facility to the new evaluator and exposing
 the two anchors to external providers through a compatible extension or a versioned interface are subsequent
 steps. The migration ends with the retirement of the general and forward evaluation drivers.

@@ -736,6 +736,10 @@ pub(crate) struct FixtureCounts {
     pub selections_closed: AtomicUsize,
     pub series_opened: AtomicUsize,
     pub series_closed: AtomicUsize,
+    #[cfg(test)]
+    pub folds: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub max_windows: std::sync::atomic::AtomicU64,
 }
 pub(crate) struct FixtureSeries {
     pub labels: Vec<(Vec<u8>, Vec<u8>)>,
@@ -793,6 +797,17 @@ impl crate::storage::QueryProvider for FixtureQuery<'_> {
         Self: 'a;
     fn resources(&self) -> ProviderResources {
         ProviderResources::default()
+    }
+    #[cfg(test)]
+    fn forward_range_work(&self, folds: u64, max_windows: u64, _: u64) {
+        self.provider
+            .counts
+            .folds
+            .fetch_add(folds, Ordering::Relaxed);
+        self.provider
+            .counts
+            .max_windows
+            .fetch_max(max_windows, Ordering::Relaxed);
     }
     fn open_temporary_float_bits(
         &self,

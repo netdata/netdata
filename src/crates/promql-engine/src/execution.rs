@@ -45,6 +45,17 @@ mod forward_range;
 #[path = "scheduled_output.rs"]
 mod scheduled_output;
 
+#[cfg(any(test, feature = "qualification"))]
+#[path = "streaming/query.rs"]
+mod streaming_query;
+
+#[derive(Clone, Copy)]
+enum Driver {
+    Current,
+    #[cfg(any(test, feature = "qualification"))]
+    Streaming,
+}
+
 #[cfg(test)]
 #[path = "lookup_tests.rs"]
 mod lookup_tests;
@@ -400,7 +411,14 @@ impl CompiledQuery {
         sink: &mut S,
         account: &QueryAccounting,
     ) -> ExecutionReport<()> {
-        self.execute_request_reported_in(provider, request.into(), control, sink, account)
+        self.execute_request_reported_in(
+            provider,
+            request.into(),
+            control,
+            sink,
+            account,
+            Driver::Current,
+        )
     }
     pub fn execute_precise<P: Provider, S: OutputSink>(
         &self,
@@ -430,7 +448,35 @@ impl CompiledQuery {
         sink: &mut S,
         account: &QueryAccounting,
     ) -> ExecutionReport<()> {
-        self.execute_request_reported_in(provider, request.into(), control, sink, account)
+        self.execute_request_reported_in(
+            provider,
+            request.into(),
+            control,
+            sink,
+            account,
+            Driver::Current,
+        )
+    }
+
+    /// Select the private evaluator for this entire execution of an immutable compiled query.
+    #[cfg(any(test, feature = "qualification"))]
+    #[doc(hidden)]
+    pub fn execute_streaming_reported<P: Provider, S: OutputSink>(
+        &self,
+        provider: &P,
+        request: QueryRequest,
+        control: &Control,
+        sink: &mut S,
+    ) -> ExecutionReport<()> {
+        let account = self.execution_accounting();
+        self.execute_request_reported_in(
+            provider,
+            request.into(),
+            control,
+            sink,
+            &account,
+            Driver::Streaming,
+        )
     }
     fn execute_request_reported_in<P: Provider, S: OutputSink>(
         &self,
@@ -439,10 +485,19 @@ impl CompiledQuery {
         control: &Control,
         sink: &mut S,
         account: &QueryAccounting,
+        driver: Driver,
     ) -> ExecutionReport<()> {
         let mut annotations = Annotations::default();
         let result = self
-            .execute_accounted(provider, request, control, sink, account, &mut annotations)
+            .execute_accounted(
+                provider,
+                request,
+                control,
+                sink,
+                account,
+                &mut annotations,
+                driver,
+            )
             .map(|_| ());
         if matches!(&result, Err(ExecutionError::Internal)) {
             annotations = Annotations::default();
@@ -478,7 +533,13 @@ impl CompiledQuery {
         control: &Control,
         account: &QueryAccounting,
     ) -> ExecutionReport<CollectedResult> {
-        self.collect_request_reported_in(provider, request.into(), control, account)
+        self.collect_request_reported_in(
+            provider,
+            request.into(),
+            control,
+            account,
+            Driver::Current,
+        )
     }
     pub fn collect_precise<P: Provider>(
         &self,
@@ -505,7 +566,31 @@ impl CompiledQuery {
         control: &Control,
         account: &QueryAccounting,
     ) -> ExecutionReport<CollectedResult> {
-        self.collect_request_reported_in(provider, request.into(), control, account)
+        self.collect_request_reported_in(
+            provider,
+            request.into(),
+            control,
+            account,
+            Driver::Current,
+        )
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    #[doc(hidden)]
+    pub fn collect_streaming_reported<P: Provider>(
+        &self,
+        provider: &P,
+        request: QueryRequest,
+        control: &Control,
+    ) -> ExecutionReport<CollectedResult> {
+        let account = self.execution_accounting();
+        self.collect_request_reported_in(
+            provider,
+            request.into(),
+            control,
+            &account,
+            Driver::Streaming,
+        )
     }
     fn collect_request_reported_in<P: Provider>(
         &self,
@@ -513,6 +598,7 @@ impl CompiledQuery {
         request: TimedRequest,
         control: &Control,
         account: &QueryAccounting,
+        driver: Driver,
     ) -> ExecutionReport<CollectedResult> {
         let mut collector = Collector::new(account);
         let mut annotations = Annotations::default();
@@ -524,6 +610,7 @@ impl CompiledQuery {
                 &mut collector,
                 account,
                 &mut annotations,
+                driver,
             )
             .map(|_| {
                 collector
@@ -539,6 +626,7 @@ impl CompiledQuery {
             annotations,
         }
     }
+    #[allow(clippy::too_many_arguments)]
     fn execute_accounted<P: Provider, S: OutputSink>(
         &self,
         provider: &P,
@@ -547,6 +635,7 @@ impl CompiledQuery {
         sink: &mut S,
         account: &QueryAccounting,
         annotations: &mut Annotations,
+        driver: Driver,
     ) -> Result<QueryObservations, ExecutionError> {
         let control_observation = control.observe(account);
         let observation = account.execution();
@@ -572,6 +661,13 @@ impl CompiledQuery {
                 control,
                 account,
             )?;
+            #[cfg(any(test, feature = "qualification"))]
+            let streaming = match driver {
+                Driver::Current => None,
+                Driver::Streaming => Some(streaming_query::Plan::prepare(
+                    self, &prepared, control, account,
+                )?),
+            };
             sink.begin_checked(prepared.header, control, account)
                 .map_err(|error| ExecutionError::output(error, account))?;
             {
@@ -591,17 +687,25 @@ impl CompiledQuery {
                     account,
                 )?;
                 drop(preparation_phase);
-                self.evaluate(
-                    &catalog,
-                    EvaluationScope {
-                        prepared: &prepared,
-                        data_bounds,
-                    },
-                    control,
-                    account,
-                    sink,
-                    annotations,
-                )?;
+                let scope = EvaluationScope {
+                    prepared: &prepared,
+                    data_bounds,
+                };
+                match driver {
+                    Driver::Current => {
+                        self.evaluate(&catalog, scope, control, account, sink, annotations)
+                    }
+                    #[cfg(any(test, feature = "qualification"))]
+                    Driver::Streaming => streaming.expect("prepared streaming request").run(
+                        self,
+                        &catalog,
+                        scope,
+                        control,
+                        account,
+                        sink,
+                        annotations,
+                    ),
+                }?;
                 drop(evaluation_phase);
             }
             control.check().map_err(EvaluationError::from)?;

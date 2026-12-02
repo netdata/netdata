@@ -1,0 +1,431 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use crate::{
+    result::{OutputChunk, OwnedValue},
+    test_storage::FixtureProvider,
+    value::{STALE_NAN_BITS, Sample, SampleValue},
+};
+use std::sync::atomic::Ordering;
+
+fn range(first: i64, last: i64, step: i64) -> QueryRequest {
+    QueryRequest::Range {
+        start_ms: first,
+        end_ms: last,
+        step_ms: step,
+    }
+}
+
+fn collect(
+    q: &CompiledQuery,
+    p: &FixtureProvider,
+    request: QueryRequest,
+    private: bool,
+) -> (CollectedResult, QueryObservations) {
+    let control = Control::default();
+    let output = EngineAccounting::default().query();
+    let mut sink = Collector::new(&output);
+    let report = if private {
+        q.execute_streaming_reported(p, request, &control, &mut sink)
+    } else {
+        q.execute_reported(p, request, &control, &mut sink)
+    };
+    report.result.unwrap();
+    p.assert_closed();
+    (sink.take().unwrap(), report.observations)
+}
+
+fn floats(series: &crate::result::ResultSeries) -> Vec<(i64, u64)> {
+    series
+        .points
+        .iter()
+        .map(|p| {
+            let OwnedValue::Float(v) = p.value else {
+                panic!("expected float")
+            };
+            (p.time_ms, v.to_bits())
+        })
+        .collect()
+}
+
+#[test]
+fn parsed_range_folds_and_maps_scan_each_physical_input_once() {
+    let engine = Engine::default();
+    let control = Control::default();
+    let request = range(600_000, 1_200_000, 15_000);
+    for (expression, avg) in [
+        ("abs(rate(counter_total[5m]))", false),
+        ("abs((avg_over_time(counter_total[5m])))", true),
+    ] {
+        let q = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let (reference, reference_stats) =
+            collect(&q, &FixtureProvider::new(1_210, 17, 2), request, false);
+        for page_size in [1, 17, 1024] {
+            let p = FixtureProvider::new(1_210, page_size, 2);
+            let (answer, stats) = collect(&q, &p, request, true);
+            assert_eq!(answer.series.len(), 2);
+            assert!(answer.annotations.is_empty());
+            assert_eq!(
+                (
+                    answer.header.start_ms,
+                    answer.header.end_ms,
+                    answer.header.step_ms
+                ),
+                (600_000, 1_200_000, 15_000)
+            );
+            for (index, row) in answer.series.iter().enumerate() {
+                let id = index.to_string();
+                let labels: Vec<_> = row
+                    .labels
+                    .0
+                    .iter()
+                    .map(|l| (&l.name[..], &l.value[..]))
+                    .collect();
+                assert_eq!(
+                    labels,
+                    [(b"instance".as_slice(), id.as_bytes()), (b"job", b"worker")]
+                );
+                let expected: Vec<_> = (600..=1200)
+                    .step_by(15)
+                    .map(|t| (t * 1000, if avg { t as f64 - 149.5 } else { 1. }.to_bits()))
+                    .collect();
+                assert_eq!(floats(row), expected);
+                assert_eq!(floats(row), floats(&reference.series[index]));
+            }
+            let counts = &p.series[0].source.counters;
+            assert_eq!(counts.opened.load(Ordering::Relaxed), 2);
+            assert_eq!(counts.samples_returned.load(Ordering::Relaxed), 1800);
+            assert_eq!(
+                counts.next_calls.load(Ordering::Relaxed),
+                2 * (900usize.div_ceil(page_size) + 1)
+            );
+            assert_eq!(stats.statistics.samples.total_queryable_samples, 24_600);
+            assert_eq!(
+                p.counts.folds.load(Ordering::Relaxed),
+                if avg { 24_600 } else { 0 }
+            );
+            assert_eq!(p.counts.max_windows.load(Ordering::Relaxed), 20);
+            assert_eq!(
+                stats.statistics.samples.total_queryable_samples,
+                reference_stats.statistics.samples.total_queryable_samples
+            );
+            stats.assert_memory_released();
+        }
+    }
+}
+
+#[test]
+fn wider_steps_reduce_average_fold_work_on_the_same_source_span() {
+    let q = Engine::default()
+        .compile(
+            b"avg_over_time(counter_total[5m])",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    let p = FixtureProvider::new(1_210, 17, 2);
+    let (answer, _) = collect(&q, &p, range(600_000, 1_200_000, 60_000), true);
+    assert_eq!(answer.series[0].points.len(), 11);
+    assert_eq!(p.counts.folds.load(Ordering::Relaxed), 6600);
+    assert_eq!(p.counts.max_windows.load(Ordering::Relaxed), 5);
+    assert_eq!(
+        p.series[0]
+            .source
+            .counters
+            .samples_returned
+            .load(Ordering::Relaxed),
+        1800
+    );
+}
+
+#[test]
+fn overlapping_executions_of_one_compiled_query_keep_their_own_driver_and_grid() {
+    use std::{sync::mpsc, time::Duration};
+    struct Paused<'a> {
+        source: &'a FixtureProvider,
+        entered: mpsc::SyncSender<()>,
+        resume: mpsc::Receiver<()>,
+    }
+    impl Provider for Paused<'_> {
+        type Query<'a>
+            = crate::test_storage::FixtureQuery<'a>
+        where
+            Self: 'a;
+        fn open(
+            &self,
+            bounds: TimeBounds,
+            control: &Control,
+        ) -> Result<Self::Query<'_>, StorageError> {
+            self.entered.send(()).unwrap();
+            self.resume.recv_timeout(Duration::from_secs(30)).unwrap();
+            self.source.open(bounds, control)
+        }
+    }
+    let engine = Engine::default();
+    let q = engine
+        .compile(
+            b"avg_over_time(counter_total[4s])",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    let source = FixtureProvider::new(12, 1, 1);
+    let (entered, waiting) = mpsc::sync_channel(1);
+    let (resume, paused) = mpsc::sync_channel(1);
+    let private = std::thread::scope(|scope| {
+        let query = &q;
+        let p = Paused {
+            source: &source,
+            entered,
+            resume: paused,
+        };
+        let pending = scope.spawn(move || {
+            query
+                .collect_streaming_reported(&p, range(4000, 6000, 1000), &Control::default())
+                .result
+                .unwrap()
+        });
+        waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+        let current = q
+            .collect_reported(&source, range(8000, 8000, 1000), &Control::default())
+            .result
+            .unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(floats(&current.series[0]), [(8000, 6.5_f64.to_bits())]);
+        pending.join().unwrap()
+    });
+    assert_eq!(
+        floats(&private.series[0]),
+        [
+            (4000, 2.5_f64.to_bits()),
+            (5000, 3.5_f64.to_bits()),
+            (6000, 4.5_f64.to_bits())
+        ]
+    );
+    assert_eq!(engine.accounting.snapshot().peak_executions, 2);
+    source.assert_closed();
+}
+
+#[test]
+fn labels_with_the_same_delimited_hash_keep_their_distinct_rows() {
+    let mut p = FixtureProvider::new(12, 1, 2);
+    for metric in &mut p.series {
+        metric.labels.truncate(1);
+    }
+    p.series[0]
+        .labels
+        .push((b"a".to_vec(), b"x\xffb\xffy".to_vec()));
+    p.series[1].labels.extend([
+        (b"a".to_vec(), b"x".to_vec()),
+        (b"b".to_vec(), b"y".to_vec()),
+    ]);
+    let q = Engine::default()
+        .compile(
+            b"abs(rate(counter_total[4s]))",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    let request = range(4000, 9000, 1000);
+    let (answer, _) = collect(&q, &p, request, true);
+    assert_eq!(answer.series.len(), 2);
+    for row in &answer.series {
+        assert_eq!(row.points.len(), 6);
+    }
+    assert_ne!(
+        answer.series[0].labels.0.len(),
+        answer.series[1].labels.0.len()
+    );
+    p.series[1].labels = p.series[0].labels.clone();
+    let mut sink = Transaction::default();
+    let report = q.execute_streaming_reported(&p, request, &Control::default(), &mut sink);
+    assert!(matches!(
+        report.result,
+        Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
+    ));
+    assert_eq!((sink.points, sink.commits, sink.aborts), (0, 0, 1));
+    p.assert_closed();
+}
+
+fn sparse_counter(i: usize) -> Sample {
+    Sample {
+        time_ms: [0, 1000, 2000, 2500, 3000, 4000, 8500][i],
+        start_time_ms: 0,
+        value: SampleValue::Float(
+            [
+                99.,
+                18_014_398_509_481_984.,
+                0.,
+                f64::from_bits(STALE_NAN_BITS),
+                1.,
+                0.,
+                4.,
+            ][i],
+        ),
+    }
+}
+
+#[test]
+fn parsed_rate_preserves_reset_order_gaps_and_non_counter_info() {
+    let engine = Engine::default();
+    let control = Control::default();
+    let q = engine
+        .compile(b"abs(rate(m[4s]))", EngineOptions::default(), &control)
+        .unwrap();
+    let request = range(4000, 12_000, 2000);
+    let provider = |size| {
+        let mut p = FixtureProvider::new(7, size, 1);
+        p.series[0].labels[0].1 = b"m".to_vec();
+        p.series[0].source.sample = sparse_counter;
+        p
+    };
+    let (reference, expected_stats) = collect(&q, &provider(1), request, false);
+    for size in [1, 17, 1024] {
+        let (answer, stats) = collect(&q, &provider(size), request, true);
+        let points = floats(&answer.series[0]);
+        assert_eq!(points[0], (4000, (1.0f64 / 3.0).to_bits()));
+        assert!(points.iter().all(|(t, _)| *t < 8000));
+        assert_eq!(points, floats(&reference.series[0]));
+        assert!(!answer.annotations.is_empty());
+        let fields = |n: crate::annotations::AnnotationRef<'_>| {
+            (
+                n.kind,
+                n.severity,
+                n.raw_message.to_vec(),
+                n.message.to_vec(),
+                n.span,
+                n.occurrences,
+            )
+        };
+        assert_eq!(
+            answer.annotations.iter().map(fields).collect::<Vec<_>>(),
+            reference.annotations.iter().map(fields).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            stats.statistics.samples.total_queryable_samples,
+            expected_stats.statistics.samples.total_queryable_samples
+        );
+    }
+}
+
+#[derive(Default)]
+struct Transaction {
+    begins: usize,
+    points: usize,
+    commits: usize,
+    aborts: usize,
+    require_closed: Option<std::sync::Arc<crate::test_storage::CursorCounts>>,
+}
+impl OutputSink for Transaction {
+    fn begin(&mut self, _: OutputHeader) -> Result<(), AccountedVec<u8>> {
+        self.begins += 1;
+        Ok(())
+    }
+    fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), AccountedVec<u8>> {
+        if let OutputChunk::Series { points, .. } = chunk {
+            if let Some(counts) = &self.require_closed {
+                assert_eq!(counts.active.load(Ordering::Relaxed), 0);
+            }
+            for point in points {
+                assert_eq!(point.start_time_ms, 0);
+            }
+            self.points += points.len();
+        }
+        Ok(())
+    }
+    fn commit(&mut self, _: &QueryObservations) -> Result<(), AccountedVec<u8>> {
+        self.commits += 1;
+        Ok(())
+    }
+    fn abort(&mut self) {
+        self.aborts += 1;
+    }
+}
+
+#[test]
+fn a_final_point_is_delivered_after_the_stored_cursor_closes() {
+    let p = FixtureProvider::new(12, 1, 1);
+    let q = Engine::default()
+        .compile(
+            b"rate(counter_total[4s])",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    let mut sink = Transaction {
+        require_closed: Some(p.series[0].source.counters.clone()),
+        ..Default::default()
+    };
+    let report =
+        q.execute_streaming_reported(&p, range(8000, 8000, 1000), &Control::default(), &mut sink);
+    report.result.unwrap();
+    assert_eq!((sink.points, sink.commits, sink.aborts), (1, 1, 0));
+    p.assert_closed();
+}
+
+#[test]
+fn private_execution_declines_before_open_and_aborts_late_failures_once() {
+    let engine = Engine::default();
+    let control = Control::default();
+    let request = range(4000, 10_000, 1000);
+    let mut p = FixtureProvider::new(12, 1, 1);
+    let q = engine
+        .compile(
+            b"sort(rate(counter_total[4s]))",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut sink = Transaction::default();
+    let report = q.execute_streaming_reported(&p, request, &control, &mut sink);
+    assert!(matches!(
+        report.result,
+        Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
+    ));
+    assert_eq!(
+        (sink.begins, sink.points, sink.commits, sink.aborts),
+        (0, 0, 0, 1)
+    );
+    assert_eq!(p.counts.scopes_opened.load(Ordering::Relaxed), 0);
+
+    let fold = engine
+        .compile(
+            b"rate(counter_total[4s])",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut sparse = Transaction::default();
+    let report =
+        fold.execute_streaming_reported(&p, range(4000, 40_000, 10_000), &control, &mut sparse);
+    assert!(matches!(
+        report.result,
+        Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
+    ));
+    assert_eq!((sparse.begins, sparse.aborts), (0, 1));
+    assert_eq!(p.counts.scopes_opened.load(Ordering::Relaxed), 0);
+
+    p.series[0].source.fail_page = Some(6);
+    let q = engine
+        .compile(
+            b"abs(rate(counter_total[4s]))",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut sink = Transaction::default();
+    let report = q.execute_streaming_reported(&p, request, &control, &mut sink);
+    assert!(
+        matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(message)))) if &message[..] == b"injected page failure")
+    );
+    assert!(sink.points > 0);
+    assert_eq!((sink.begins, sink.commits, sink.aborts), (1, 0, 1));
+    assert_eq!(p.counts.scopes_opened.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        p.series[0].source.counters.opened.load(Ordering::Relaxed),
+        1
+    );
+    p.assert_closed();
+    report.assert_retained_callback_error_memory();
+}

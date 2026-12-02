@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Private execution of a prepared float range fold and its pointwise consumers.
+use super::*;
+use crate::{
+    annotations::AnnotationKind,
+    float_functions::FloatFunction,
+    frontend::ast::MatchType,
+    query_scopes::Grid,
+    range_reduce::FoldKind,
+    range_rolling::{RollingOperator, WindowSchedule, WindowWork, Windows},
+    statistics::{OwnedSamples, PrimaryProgress},
+    value::SampleValueRef,
+};
+
+#[cfg(test)]
+#[path = "query_tests.rs"]
+mod tests;
+
+pub(super) struct Plan {
+    selector: NodeId,
+    argument: NodeId,
+    fold: NodeId,
+    operator: RollingOperator,
+    maps: AccountedVec<FloatFunction>,
+    schedule: WindowSchedule,
+    first: i64,
+    last: i64,
+}
+
+impl Plan {
+    pub(super) fn prepare(
+        query: &CompiledQuery,
+        prepared: &Prepared,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
+        let unsupported =
+            || EvaluationError::Unsupported("streaming evaluator does not cover this expression");
+        let grid = Grid::from(prepared.evaluator_header());
+        if prepared.header.value_type != ValueType::Matrix
+            || grid.interval_ms != prepared.header.step_ms
+            || !grid.forward_without_wrap()
+            || query.options.start_timestamps
+            || query.options.delayed_name_removal
+        {
+            return Err(unsupported().into());
+        }
+        let arena = &query.expression.arena;
+        let mut node = arena.unparenthesized(query.expression.root, control, account)?;
+        let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
+        let (operator, argument) = loop {
+            let Expr::Call {
+                function: Some(function),
+                arguments,
+            } = &arena[node].expression
+            else {
+                return Err(unsupported().into());
+            };
+            let [arg] = &arguments[..] else {
+                return Err(unsupported().into());
+            };
+            let arg = arena.unparenthesized(*arg, control, account)?;
+            match function.name {
+                "abs" => maps.push(FloatFunction::Abs),
+                "rate" => break (RollingOperator::Rate, arg),
+                "avg_over_time" => break (RollingOperator::Numeric(FoldKind::Avg), arg),
+                _ => return Err(unsupported().into()),
+            }
+            node = arg;
+        };
+        let Expr::Matrix {
+            selector,
+            range: range_ns,
+            range_expression: None,
+        } = arena[argument].expression
+        else {
+            return Err(unsupported().into());
+        };
+        let Expr::Selector(s) = &arena[selector].expression else {
+            return Err(unsupported().into());
+        };
+        let m = &s.modifiers;
+        let width = range_ns / 1_000_000;
+        let span = grid
+            .end_ms
+            .checked_sub(grid.start_ms)
+            .ok_or_else(unsupported)?;
+        if span < 0
+            || width <= 0
+            || (span >= grid.interval_ms && grid.interval_ms > width)
+            || grid.start_ms.checked_sub(width).is_none()
+            || s.anchored
+            || s.smoothed
+            || m.original_offset != 0
+            || m.original_offset_expression.is_some()
+            || m.timestamp.is_some()
+            || m.start_or_end.is_some()
+            || !s.matchers.iter().flatten().any(|m| {
+                m.kind == MatchType::Equal && &*m.name == b"__name__" && !m.value.is_empty()
+            })
+        {
+            return Err(unsupported().into());
+        }
+        let last = grid.start_ms + span / grid.interval_ms * grid.interval_ms;
+        let schedule = WindowSchedule {
+            step_ms: grid.interval_ms,
+            width,
+            range_ns,
+            max_windows: usize::try_from((width - 1) / grid.interval_ms + 1).unwrap_or(usize::MAX),
+        };
+        Ok(Self {
+            selector,
+            argument,
+            fold: node,
+            operator,
+            maps,
+            schedule,
+            first: grid.start_ms,
+            last,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run<Q: QueryProvider, S: OutputSink>(
+        &self,
+        compiled: &CompiledQuery,
+        catalog: &Catalog<'_, Q>,
+        scope: EvaluationScope<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+        sink: &mut S,
+        annotations: &mut Annotations,
+    ) -> Result<(), ExecutionError> {
+        scope
+            .prepared
+            .activate(scope.prepared.evaluator_header(), control, account)?;
+        let mut notes = catalog
+            .expand(self.selector, control, account)
+            .map_err(|failure| {
+                *annotations = failure.annotations.finish();
+                failure.error
+            })?;
+        let result = (|| {
+            let rows = catalog.len(self.selector);
+            self.check_output_keys(catalog, control, account)?;
+            let progress = PrimaryProgress::new(account, 0, true);
+            let bounds = TimeBounds {
+                start_ms: (self.first - self.schedule.width + 1).max(scope.data_bounds.start_ms),
+                end_ms: self.last.min(scope.data_bounds.end_ms),
+            };
+            if bounds.start_ms > bounds.end_ms {
+                return Ok(());
+            }
+            for ordinal in 0..rows {
+                control.check()?;
+                catalog
+                    .with_series(
+                        self.selector,
+                        ordinal,
+                        |series| -> Result<(), ExecutionError> {
+                            let (name, labels) = projected_labels(series, control, account)?;
+                            let first_label =
+                                (series.label_count() != 0).then(|| series.label(0).name);
+                            let mut output =
+                                |time, value: Option<f64>, units| -> Result<(), ExecutionError> {
+                                    progress.add(units);
+                                    scope.prepared.sample_statistics_time(
+                                        self.fold, time, control, account,
+                                    )?;
+                                    let Some(mut value) = value else {
+                                        return Ok(());
+                                    };
+                                    crate::evaluator::check_reserved_name(
+                                        first_label,
+                                        account,
+                                        control,
+                                    )?;
+                                    if self.operator == RollingOperator::Rate
+                                        && crate::range_rates::possible_non_counter_name(name)
+                                    {
+                                        notes.add(
+                                            AnnotationKind::PossibleNonCounter,
+                                            name,
+                                            compiled.expression.arena[self.argument].span,
+                                            &compiled.expression.source,
+                                            control,
+                                            account,
+                                        )?;
+                                    }
+                                    for function in self.maps.iter().rev() {
+                                        control.check()?;
+                                        value = function
+                                            .apply(value, [0.; 2])
+                                            .expect("unary float map");
+                                    }
+                                    let _sample = OwnedSamples::new(account, 1);
+                                    scheduled_output::emit_point(
+                                        sink,
+                                        ordinal,
+                                        &labels,
+                                        SampleRef {
+                                            time_ms: time,
+                                            start_time_ms: 0,
+                                            value: SampleValueRef::Float(value),
+                                        },
+                                        control,
+                                        account,
+                                    )?;
+                                    account.output(1);
+                                    Ok(())
+                                };
+                            let mut work = WindowWork::default();
+                            let result = self.scan_series(
+                                series,
+                                bounds,
+                                control,
+                                account,
+                                &mut work,
+                                &mut output,
+                            );
+                            catalog.query().forward_range_work(
+                                work.folds,
+                                work.max_windows,
+                                work.max_resets,
+                            );
+                            result
+                        },
+                    )
+                    .expect("expanded roster")?;
+            }
+            Ok(())
+        })();
+        *annotations = notes.finish();
+        result
+    }
+
+    fn check_output_keys<Q: QueryProvider>(
+        &self,
+        catalog: &Catalog<'_, Q>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        let rows = catalog.len(self.selector);
+        // Until label-collision timing is migrated, decline ambiguous output keys before emitting.
+        let mut keys = AccountedVec::new(account, MemoryKind::Workspace);
+        for index in 0..rows {
+            let key = catalog
+                .with_series(self.selector, index, |s| {
+                    crate::label_hash::grouping_filtered(
+                        (0..s.label_count()).map(|i| s.label(i)),
+                        control,
+                        account,
+                        |label| Ok(!crate::evaluator::metadata(label.name)),
+                    )
+                })
+                .expect("expanded roster")?;
+            keys.push((key, index));
+        }
+        crate::evaluator_order::sort(&mut keys, control, account, Ord::cmp)?;
+        for bucket in keys.chunk_by(|a, b| a.0 == b.0) {
+            for (i, &(_, ordinal)) in bucket.iter().enumerate().skip(1) {
+                for &(_, other) in &bucket[..i] {
+                    let same = catalog
+                        .with_series(self.selector, ordinal, |left| {
+                            catalog
+                                .with_series(self.selector, other, |right| {
+                                    same_output_labels(left, right, control, account)
+                                })
+                                .expect("expanded roster")
+                        })
+                        .expect("expanded roster")?;
+                    if same {
+                        return Err(EvaluationError::Unsupported(
+                            "streaming output has overlapping label keys",
+                        )
+                        .into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn scan_series(
+        &self,
+        series: &impl Series,
+        bounds: TimeBounds,
+        control: &Control,
+        account: &QueryAccounting,
+        work: &mut WindowWork,
+        output: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        let mut input = crate::streaming::open_cursor(series, bounds, control, account)?;
+        let mut windows = Windows::new(self.first, account);
+        let mut captures = OwnedSamples::new(account, 0);
+        // Finish each evaluation as samples pass it, including several ticks inside one page.
+        let scanned = input.advance_to(bounds.end_ms, control, |s, _| {
+            windows.finish_before(
+                s.time_ms,
+                self.schedule,
+                self.operator,
+                control,
+                &mut captures,
+                output,
+            )?;
+            if s.value.is_stale() {
+                return Ok(());
+            }
+            let SampleValueRef::Float(value) = s.value else {
+                return Err(
+                    EvaluationError::Unsupported("streaming range needs a float series").into(),
+                );
+            };
+            windows.receive(
+                s.time_ms,
+                value,
+                self.last,
+                self.schedule,
+                self.operator,
+                control,
+                &mut captures,
+                work,
+            )
+        });
+        account.samples_read(windows.seen);
+        scanned?;
+        input.release_through(bounds.end_ms, control)?;
+        drop(input);
+        windows.finish_before(
+            self.last + 1,
+            self.schedule,
+            self.operator,
+            control,
+            &mut captures,
+            output,
+        )
+    }
+}
+
+fn same_output_labels(
+    left: &impl Series,
+    right: &impl Series,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<bool, ExecutionError> {
+    let projected = |label: &crate::storage::LabelRef<'_>| !crate::evaluator::metadata(label.name);
+    let mut left = (0..left.label_count())
+        .map(|i| left.label(i))
+        .filter(projected);
+    let mut right = (0..right.label_count())
+        .map(|i| right.label(i))
+        .filter(projected);
+    loop {
+        control.check()?;
+        match (left.next(), right.next()) {
+            (Some(a), Some(b)) => {
+                if !crate::binary_labels::equal(a.name, b.name, control, account)?
+                    || !crate::binary_labels::equal(a.value, b.value, control, account)?
+                {
+                    return Ok(false);
+                }
+            }
+            (None, None) => return Ok(true),
+            _ => return Ok(false),
+        }
+    }
+}
+
+fn projected_labels<'a>(
+    series: &'a impl Series,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<(&'a [u8], AccountedVec<crate::storage::LabelRef<'a>>), ExecutionError> {
+    let mut labels = AccountedVec::new(account, MemoryKind::Workspace);
+    let mut name = &[][..];
+    for i in 0..series.label_count() {
+        control.check()?;
+        let label = series.label(i);
+        if label.name == b"__name__" {
+            name = label.value;
+        }
+        if !crate::evaluator::metadata(label.name) {
+            labels.push(label);
+        }
+    }
+    Ok((name, labels))
+}

@@ -631,10 +631,14 @@ fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error>
         );
         return Ok(json!({"id": id, "result": result}));
     }
-    let report = if let Some(precise) = precise_request(request)? {
-        query.collect_precise_reported(provider, precise, &control)
-    } else {
-        query.collect_reported(provider, query_request, &control)
+    let report = match (request.get("evaluator"), precise_request(request)?) {
+        (None, Some(precise)) => query.collect_precise_reported(provider, precise, &control),
+        (None, None) => query.collect_reported(provider, query_request, &control),
+        #[cfg(feature = "qualification")]
+        (Some(mode), None) if mode.as_str() == Some("streaming") => {
+            query.collect_streaming_reported(provider, query_request, &control)
+        }
+        _ => return Err("unsupported evaluator or precision in fixture request".into()),
     };
     let observed = observations(&report.observations);
     result["warnings"] = json!(messages(&report.annotations, Severity::Warning));
