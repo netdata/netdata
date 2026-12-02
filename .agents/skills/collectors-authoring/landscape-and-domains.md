@@ -246,8 +246,8 @@ DB collectors often pair metrics (uptime, connections, query rates, replication 
 
 - **MySQL** (`src/go/plugin/go.d/collector/mysql/`) — metrics + `mysqlfunc/top_queries.go` + processlist via
   `collect_process_list.go`.
-- **PostgreSQL** (`src/go/plugin/go.d/collector/postgres/`) — metrics + `func_top_queries.go` +
-  `func_running_queries.go`, dispatched through `func_router.go`.
+- **PostgreSQL** (`src/go/plugin/go.d/collector/postgres/`) — metrics + `pgfunc/top_queries.go` +
+  `pgfunc/running_queries.go` behind `pgfunc.Deps`, on a Function connection pool separate from metrics.
 - MongoDB / Redis are metrics-only today, but the same Function pattern fits if the use case demands it.
 
 Before adding a query Function, decide whether it is in scope for the current
