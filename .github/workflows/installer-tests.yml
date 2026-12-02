@@ -275,6 +275,12 @@ jobs:
           sh -n packaging/installer/netdata-support-bundle
           sh packaging/installer/netdata-support-bundle --selftest
           python3 -m unittest discover packaging/installer/tests test_support_bundle.py -v
+      - name: Run kickstart claim URL validation with BSD grep
+        run: |
+          mkdir -p "$RUNNER_TEMP/bsd-grep"
+          ln -sf /usr/bin/grep "$RUNNER_TEMP/bsd-grep/grep"
+          PATH="$RUNNER_TEMP/bsd-grep:$PATH" \
+            python3 -B -m unittest discover -s packaging/installer/tests -p test_kickstart_claim_url.py -v
 
   powershell-core:
     needs: changes
@@ -485,6 +491,13 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y busybox
       - name: Run kickstart fixtures
         run: python3 -B -m unittest discover -s packaging/installer/tests -p 'test_kickstart_*.py' -v
+      - name: Run kickstart claim URL validation with BusyBox grep and sh
+        run: |
+          mkdir -p "$RUNNER_TEMP/busybox-bin"
+          ln -sf "$(command -v busybox)" "$RUNNER_TEMP/busybox-bin/grep"
+          ln -sf "$(command -v busybox)" "$RUNNER_TEMP/busybox-bin/sh"
+          PATH="$RUNNER_TEMP/busybox-bin:$PATH" \
+            python3 -B -m unittest discover -s packaging/installer/tests -p test_kickstart_claim_url.py -v
 
   ipmi-delivery:
     needs: changes
