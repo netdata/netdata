@@ -7,7 +7,6 @@
 #include <stdlib.h>
 
 #include "ring.h"
-#include "wire.h"
 
 struct nd_pid_ring {
     struct ring_buffer *buffer;
@@ -20,11 +19,12 @@ struct nd_pid_ring {
 static int nd_pid_event(void *context, void *data, size_t size)
 {
     struct nd_pid_ring *ring = context;
-    const struct nd_wire_event *event = data;
+    const struct nd_pid_event *event = data;
     if (size != sizeof(*event) || event->action > ring->max_action || ring->count == ND_PID_BATCH_SIZE)
         return -EPROTO;
 
     if (event->tgid) {
+        // Field loads reuse the action and TGID already read above.
         ring->batch[ring->count++] = (struct nd_pid_event){
             .time = event->time,
             .tgid = event->tgid,
