@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -355,7 +356,11 @@ func (mg *methodGeneration) responseResult(
 		return functionErrorResult(500, "module returned nil response")
 	}
 	if response.RawResponse != nil {
-		return functionJSONResult(responseStatus(response.RawResponse, 200), response.RawResponse, response.Expiry)
+		status, ok := rawResponseStatus(response)
+		if !ok {
+			return functionErrorResult(500, "module returned invalid raw response status")
+		}
+		return functionJSONResult(status, response.RawResponse, response.Expiry)
 	}
 	status := response.Status
 	if status == 0 {
@@ -430,16 +435,35 @@ func functionJSONResult(status int, payload any, expiry int64) (lifecycle.Sealed
 	return result.WithExpiry(expiry), err
 }
 
-func responseStatus(payload map[string]any, fallback int) int {
-	switch value := payload["status"].(type) {
-	case int:
-		return value
+func rawResponseStatus(response *funcapi.FunctionResponse) (int, bool) {
+	value, present := response.RawResponse["status"]
+	if !present {
+		return 200, true
+	}
+	if status, ok := value.(int); ok {
+		return status, true
+	}
+	if response.Expiry > 0 {
+		// JSON integers can also be represented by json.Number or a named integer
+		// type. Read the status alone to avoid scanning large response tables.
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return 0, false
+		}
+		n, err := strconv.ParseFloat(string(encoded), 64)
+		if err != nil || n < 100 || n > 599 || n != float64(int(n)) {
+			return 0, false
+		}
+		return int(n), true
+	}
+	// Preserve the status fallback of raw handlers that use the default expiry.
+	switch value := value.(type) {
 	case int64:
-		return int(value)
+		return int(value), true
 	case float64:
-		return int(value)
+		return int(value), true
 	default:
-		return fallback
+		return 200, true
 	}
 }
 

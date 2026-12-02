@@ -62,6 +62,27 @@ func TestFunctionResponseExpiryThroughKernel(t *testing.T) {
 			expiry:  resultExpiryTestNow,
 			rawJSON: `{"message":"no sample","status":503}`,
 		},
+		"raw-error-use-number": {
+			response: &funcapi.FunctionResponse{
+				Expiry:      expires,
+				RawResponse: map[string]any{"status": json.Number("503")},
+			},
+			status:  503,
+			expiry:  resultExpiryTestNow,
+			rawJSON: `{"status":503}`,
+		},
+		"raw-number-without-opt-in": {
+			response: funcapi.RawResponse(map[string]any{"status": json.Number("503")}),
+			status:   200,
+			expiry:   resultExpiryTestNow,
+			rawJSON:  `{"status":503}`,
+		},
+		"raw-invalid-opt-in-status": {
+			response: &funcapi.FunctionResponse{Expiry: expires, RawResponse: map[string]any{"status": "ok"}},
+			status:   500,
+			expiry:   resultExpiryTestNow,
+			rawJSON:  `{"errorMessage":"module returned invalid raw response status","status":500}`,
+		},
 		"managed-opt-in": {
 			response: &funcapi.FunctionResponse{Expiry: expires},
 			status:   200,

@@ -19,7 +19,8 @@ individual invocation.
 
 Set `FunctionResponse.Expiry` to an absolute Unix timestamp in seconds when
 a successful result may be cached. The Agent uses the result frame's expiry
-for HTTP cacheability. Errors and responses without a positive expiry use
+for HTTP cacheability. A future expiry allows shared HTTP caches to store the
+response (`Cache-Control: public`). Errors and responses without a positive expiry use
 the framework's default timestamp. If the JSON schema also includes an
 `expires` field, use the same timestamp for both.
 
