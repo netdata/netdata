@@ -5,6 +5,30 @@ For live dashboards and reusable query workloads, see [the Grafana dashboard set
 
 Qualify the engine against independently calculated values in the [generated Go query corpus](../query-corpus/README.md#native-promql) before replaying the fleet workload. The corpus sends known gauges, counters, gaps and resets through the streaming receiver. Its short and multi-day benchmarks measure native query latency and memory on generated, persisted storage. The frozen fleet requests preserve the historical query shapes, settings and load for a separate field comparison.
 
+## Native Netdata query engine baseline
+
+The same Release Agent answered a native `/api/v2/data` request and a PromQL `/api/v1/query_range` request on separate restores of the same generated store. Each request reduced six hours of per-second gauges into 360 adjacent one-minute buckets per metric on tier 0. The native API used `time_group=average` or `sum`, with one output column per node and dimension. PromQL used `avg_over_time` or `sum_over_time` with a 60-second window and step. All timestamps, series identities and values agreed with the generator at each formatter’s precision. The largest native average rounding difference was 0.000000034. All integer sums were exact. [Reproducible benchmark](../query-corpus/README.md#native-promql) · [Per-request measurements](native-query-engine-baseline.json)
+
+| Query | Metrics | First request, native → PromQL | Repeat, native → PromQL | Paired repeat latency ratio |
+|---|---:|---:|---:|---:|
+| Average | 1 | 2.14 → 7.82 ms | 1.81 → 3.58 ms | 1.98× |
+| Average | 20 | 22.27 → 78.09 ms | 20.26 → 54.38 ms | 2.72× |
+| Sum | 1 | 2.22 → 7.66 ms | 1.86 → 3.40 ms | 1.81× |
+| Sum | 20 | 22.23 → 77.13 ms | 19.54 → 53.22 ms | 2.72× |
+
+Each timing row used four alternating pairs. The first request followed identical catalogue readiness probes. The repeat is the median across restores of the two subsequent requests’ mean. HTTP latency includes the complete uncompressed response. A repeated 20-metric average returned about 151 kB of native JSON and 230 kB of PromQL JSON. On the same build the two native-only arms differed by up to 23% on the first request and 12% on repeats. These timings describe this generated store and grid.
+
+| Query | Metrics | Process CPU on repeat, native → PromQL | First-request RSS increase, native → PromQL | Whole-process peak RSS on first request, native → PromQL | Peak referenced main-cache pages on first request, native → PromQL |
+|---|---:|---:|---:|---:|---:|
+| Average | 1 | 2.98 → 4.84 ms | 0.15 → 4.48 MiB | 78.59 → 82.74 MiB | 284 → 215 KiB |
+| Average | 20 | 23.27 → 56.92 ms | 7.03 → 7.32 MiB | 85.53 → 85.58 MiB | 1,481 → 222 KiB |
+| Sum | 1 | 2.97 → 4.55 ms | 0.18 → 4.58 MiB | 78.12 → 82.65 MiB | 286 → 219 KiB |
+| Sum | 20 | 21.60 → 55.88 ms | 8.39 → 7.12 MiB | 86.61 → 85.62 MiB | 1,483 → 222 KiB |
+
+RSS and pin figures are medians from four further matched pairs of ordinary requests. RSS increase is relative to each process at request start. The page-cache observer records referenced bytes across the process, including background activity. A separate run with detailed PromQL statistics confirmed that both APIs visited exactly 21,600 stored positions per metric. The Agent’s CPU clock includes its workers.
+
+Before the B1 sum change, PromQL visited 8,140,374 stored positions for 20 metrics. It now visits the same 432,000 as native Netdata. In a separate alternating comparison of the two PromQL builds, median repeat latency for that sum fell from 839 to 54 ms. The two-child gapped count audit fell from 1,230,358 fine positions to 173,402 and reproduced all 578 answers. These measurements cover direct range expressions. Native incremental dimensions store per-second rates, while PromQL `rate` reconstructs and extrapolates a counter. The average and sum comparison uses gauges.
+
 ## Native forward reader on generated storage
 
 The ordinary range endpoint streams direct exact-name float selectors, `rate` and `avg_over_time` through one DBengine cursor per physical series. Each layout comparison used four alternating pairs of Release Agents. Each request ran first after restoring the same seven-day population and selected 20 series. Every output point was checked against its generated value. Request memory includes the simultaneous query-owned and distinct pinned-page bytes.

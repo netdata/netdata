@@ -27,6 +27,12 @@ import (
 
 func benchmarkPromResponse(b *testing.B, req *http.Request, attempt string) (map[string]any, int, time.Duration) {
 	b.Helper()
+	doc, code, elapsed, _ := benchmarkQueryResponse(b, req, attempt)
+	return doc, code, elapsed
+}
+
+func benchmarkQueryResponse(b *testing.B, req *http.Request, attempt string) (map[string]any, int, time.Duration, int) {
+	b.Helper()
 	start := time.Now()
 	response, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -53,7 +59,7 @@ func benchmarkPromResponse(b *testing.B, req *http.Request, attempt string) (map
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		b.Fatal(err)
 	}
-	return doc, response.StatusCode, elapsed
+	return doc, response.StatusCode, elapsed, len(raw)
 }
 
 func promBenchRequest(b *testing.B, shape string, hosts []string, first, end, step int, deadline string) *http.Request {
@@ -244,8 +250,9 @@ func storedHistoryMarker() string {
 func restorePromHistory(runDir string) error {
 	root, _, _ := strings.Cut(flag.Lookup("test.bench").Value.String(), "/")
 	markerName := map[string]string{
-		"^BenchmarkPromQLStoredHistory$": storedHistoryMarker(),
-		"^BenchmarkPromQLWideCatalogue$": promWideStorageMarker(),
+		"^BenchmarkPromQLStoredHistory$":  storedHistoryMarker(),
+		"^BenchmarkPromQLNativeBaseline$": storedHistoryMarker(),
+		"^BenchmarkPromQLWideCatalogue$":  promWideStorageMarker(),
 	}[root]
 	if markerName == "" || flag.Lookup("test.run").Value.String() != "^$" {
 		return fmt.Errorf("-promql.history-from requires one generated storage benchmark alone")
@@ -433,7 +440,8 @@ func checkForwardWork(b *testing.B, stats map[string]any, shape string, series, 
 	}
 }
 
-func BenchmarkPromQLStoredHistory(b *testing.B) {
+func preparePromHistory(b *testing.B) ([]string, []string) {
+	b.Helper()
 	var hosts, ids []string
 	for i := 1; i <= promHistoryChildren; i++ {
 		host, id := fmt.Sprintf("promql-history-%d", i), guid(8600+i)
@@ -456,6 +464,11 @@ func BenchmarkPromQLStoredHistory(b *testing.B) {
 			waitPromHistoryTiers(b, host, ids[i], metric)
 		}
 	}
+	return hosts, ids
+}
+
+func BenchmarkPromQLStoredHistory(b *testing.B) {
+	hosts, ids := preparePromHistory(b)
 	for _, grid := range []struct{ history, step int }{{900, 30}, {6 * 3600, 60}, {86400, 300}, {7 * 86400, 1800}} {
 		for _, shape := range []string{"selector", "rate", "average"} {
 			b.Run(fmt.Sprintf("%s/%d-series/%ds", shape, len(hosts), grid.history), func(b *testing.B) {
