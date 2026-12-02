@@ -72,6 +72,8 @@ type Writer[T any] struct {
 	queue   chan T
 	flushCh chan chan error
 	doneCh  chan struct{}
+	// closeDone is closed when the first Close has closed the journal.
+	closeDone chan struct{}
 
 	queueMu   sync.Mutex
 	started   bool
@@ -119,6 +121,7 @@ func newWriter[T any](sink journalSink, cfg WriterConfig[T]) *Writer[T] {
 		// request that Close can strand after the worker exits.
 		flushCh:                make(chan chan error),
 		doneCh:                 make(chan struct{}),
+		closeDone:              make(chan struct{}),
 		flushInterval:          defaultFlushInterval,
 		retentionSweepInterval: retentionSweepInterval(cfg.Policy),
 		lastRetentionSweep:     time.Now(),
@@ -162,7 +165,12 @@ func (w *Writer[T]) worker() {
 		select {
 		case entry, ok := <-w.queue:
 			if !ok {
-				w.drainRemaining(flushPending)
+				// Close closed the queue and every entry has been written.
+				if flushPending {
+					if err := w.sink.sync(); err != nil {
+						w.setFailure(err)
+					}
+				}
 				return
 			}
 			if err := w.writeOne(entry); err != nil {
@@ -267,21 +275,6 @@ func (w *Writer[T]) drainForFlush(flushPending *bool) (queueClosed bool, err err
 	}
 }
 
-func (w *Writer[T]) drainRemaining(pending bool) {
-	for entry := range w.queue {
-		if err := w.writeOne(entry); err != nil {
-			w.setFailure(err)
-			continue
-		}
-		pending = true
-	}
-	if pending {
-		if err := w.sink.sync(); err != nil {
-			w.setFailure(err)
-		}
-	}
-}
-
 func (w *Writer[T]) drainAndDiscard() {
 	// The writer has already failed. Drain entries that are immediately
 	// available without blocking because Close may not have closed the queue yet.
@@ -327,7 +320,7 @@ func (w *Writer[T]) BinaryEncodedFields() uint64 {
 }
 
 // Flush writes every queued entry and syncs the journal to disk. When Close runs concurrently, Close writes and syncs
-// the entries, and Flush returns nil or ErrClosed.
+// the entries, and Flush returns nil, ErrClosed or the stream's failure.
 func (w *Writer[T]) Flush() error {
 	w.queueMu.Lock()
 	closed, started := w.closed, w.started
@@ -372,12 +365,13 @@ func (w *Writer[T]) stoppedErr() error {
 	return ErrClosed
 }
 
-// Close writes the queued entries, syncs and closes the journal. It returns the first worker failure, if any; later
-// calls return it again.
+// Close writes the queued entries, syncs and closes the journal. It returns the first worker failure, if any. Later
+// calls wait until the journal is closed and return the recorded failure.
 func (w *Writer[T]) Close() error {
 	w.queueMu.Lock()
 	if w.closed {
 		w.queueMu.Unlock()
+		<-w.closeDone
 		return w.failure()
 	}
 	w.closed = true
@@ -386,6 +380,7 @@ func (w *Writer[T]) Close() error {
 		close(w.queue)
 	}
 	w.queueMu.Unlock()
+	defer close(w.closeDone)
 
 	if !started {
 		if err := w.sink.close(); err != nil {

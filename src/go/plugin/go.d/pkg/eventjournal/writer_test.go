@@ -126,12 +126,13 @@ func (s *blockingSink) writeRaw([][]byte, int, int64, int64) error {
 	return nil
 }
 
-// gatedSink counts writes and syncs. The write of each gated entry index reports the index on entered and waits
-// for its gate.
+// gatedSink counts writes and syncs. The write of each gated entry index reports the index on entered, waits for its
+// gate and returns writeErr.
 type gatedSink struct {
 	discardSink
-	gates   map[int]chan struct{}
-	entered chan int
+	gates    map[int]chan struct{}
+	entered  chan int
+	writeErr error
 
 	mu           sync.Mutex
 	writes       int
@@ -147,6 +148,7 @@ func (s *gatedSink) writeRaw([][]byte, int, int64, int64) error {
 	if gate, ok := s.gates[idx]; ok {
 		s.entered <- idx
 		<-gate
+		return s.writeErr
 	}
 	return nil
 }
@@ -347,6 +349,48 @@ func TestWriterCloseDuringFlushDrain(t *testing.T) {
 	defer sink.mu.Unlock()
 	assert.Equal(t, entries, sink.writes)
 	assert.Equal(t, entries, sink.syncedWrites, "the last entry is synced")
+	assert.Equal(t, 1, sink.closes)
+}
+
+// TestWriterSecondCloseWaitsForFirst calls Close again while the first Close waits for a worker that is still
+// writing. The second call MUST wait until the journal is closed and return the same failure.
+func TestWriterSecondCloseWaitsForFirst(t *testing.T) {
+	writeErr := errors.New("write failed")
+	gate := make(chan struct{})
+	var releaseGate sync.Once
+	t.Cleanup(func() { releaseGate.Do(func() { close(gate) }) })
+
+	sink := &gatedSink{
+		gates:    map[int]chan struct{}{0: gate},
+		entered:  make(chan int, 1),
+		writeErr: writeErr,
+	}
+	writer := newTestWriter(sink, WriterConfig[*testEvent]{})
+	require.NoError(t, writer.Start())
+	require.NoError(t, writer.Write(newTestEvent("held")))
+	requireEntered(t, sink.entered, 0)
+
+	firstErr := make(chan error, 1)
+	go func() { firstErr <- writer.Close() }()
+	require.Eventually(t, func() bool {
+		writer.queueMu.Lock()
+		defer writer.queueMu.Unlock()
+		return writer.closed
+	}, time.Second, time.Millisecond, "the first Close closes the queue")
+
+	secondErr := make(chan error, 1)
+	go func() { secondErr <- writer.Close() }()
+	select {
+	case err := <-secondErr:
+		t.Fatalf("the second Close returned %v before the journal was closed", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	releaseGate.Do(func() { close(gate) })
+	require.ErrorIs(t, <-firstErr, writeErr)
+	require.ErrorIs(t, <-secondErr, writeErr)
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
 	assert.Equal(t, 1, sink.closes)
 }
 
