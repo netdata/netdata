@@ -196,7 +196,7 @@ func (w *Writer[T]) worker() {
 			}
 
 		case replyCh := <-w.flushCh:
-			queueClosed, err := w.drainForFlush(&flushPending)
+			err := w.drainForFlush(len(w.queue), &flushPending)
 			if err == nil && flushPending {
 				err = w.sink.sync()
 				flushPending = false
@@ -206,7 +206,7 @@ func (w *Writer[T]) worker() {
 				w.drainAndDiscard()
 			}
 			replyCh <- err
-			if err != nil || queueClosed {
+			if err != nil {
 				return
 			}
 		}
@@ -256,23 +256,17 @@ func (w *Writer[T]) maybeSweepRetention(now time.Time) error {
 	return w.sink.sweepRetention()
 }
 
-// drainForFlush writes the queued entries. queueClosed reports that Close closed the queue meanwhile: every entry is
-// then written, and the worker finishes as it does for Close.
-func (w *Writer[T]) drainForFlush(flushPending *bool) (queueClosed bool, err error) {
-	for {
-		select {
-		case entry, ok := <-w.queue:
-			if !ok {
-				return true, nil
-			}
-			if err := w.writeOne(entry); err != nil {
-				return false, err
-			}
-			*flushPending = true
-		default:
-			return false, nil
+// drainForFlush writes the n entries queued when the worker took the Flush request. Entries written meanwhile wait
+// for the next sync, so producers that keep the queue busy cannot hold Flush forever. The worker is the only
+// receiver, so those n entries are still queued even if Close has closed the queue; the main loop then finishes.
+func (w *Writer[T]) drainForFlush(n int, flushPending *bool) error {
+	for range n {
+		if err := w.writeOne(<-w.queue); err != nil {
+			return err
 		}
+		*flushPending = true
 	}
+	return nil
 }
 
 func (w *Writer[T]) drainAndDiscard() {
@@ -319,8 +313,9 @@ func (w *Writer[T]) BinaryEncodedFields() uint64 {
 	return w.sink.binaryFieldCount()
 }
 
-// Flush writes every queued entry and syncs the journal to disk. When Close runs concurrently, Close writes and syncs
-// the entries, and Flush returns nil, ErrClosed or the stream's failure.
+// Flush writes and syncs to disk every entry whose Write returned before the call. Entries written meanwhile may wait
+// for the next sync, so steady writes cannot delay Flush indefinitely. When Close runs concurrently, Close writes and
+// syncs the entries, and Flush returns nil, ErrClosed or the stream's failure.
 func (w *Writer[T]) Flush() error {
 	w.queueMu.Lock()
 	closed, started := w.closed, w.started

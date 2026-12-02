@@ -354,6 +354,64 @@ func TestWriterCloseDuringFlushDrain(t *testing.T) {
 
 // TestWriterSecondCloseWaitsForFirst calls Close again while the first Close waits for a worker that is still
 // writing. The second call MUST wait until the journal is closed and return the same failure.
+// refillingSink queues one new entry for every entry it writes, so the queue never runs empty: producers keep up
+// with the worker. It stops refilling once the test calls stop, or after maxWrites as a safety limit.
+type refillingSink struct {
+	discardSink
+	writer    *Writer[*testEvent]
+	maxWrites int
+
+	mu                sync.Mutex
+	writes            int
+	stopped           bool
+	synced            bool
+	writesAtFirstSync int
+}
+
+func (s *refillingSink) writeRaw([][]byte, int, int64, int64) error {
+	s.mu.Lock()
+	s.writes++
+	refill := !s.stopped && s.writes < s.maxWrites
+	s.mu.Unlock()
+	if refill {
+		_ = s.writer.Write(newTestEvent("refill"))
+	}
+	return nil
+}
+
+func (s *refillingSink) sync() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.synced {
+		s.synced = true
+		s.writesAtFirstSync = s.writes
+	}
+	return nil
+}
+
+func (s *refillingSink) stop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopped = true
+}
+
+func TestWriterFlushUnderSustainedWrites(t *testing.T) {
+	const maxWrites = 100_000
+	sink := &refillingSink{maxWrites: maxWrites}
+	writer := newTestWriter(sink, WriterConfig[*testEvent]{})
+	sink.writer = writer
+	require.NoError(t, writer.Start())
+	require.NoError(t, writer.Write(newTestEvent("first")))
+
+	require.NoError(t, writer.Flush())
+	sink.stop()
+	require.NoError(t, writer.Close())
+
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	assert.Less(t, sink.writesAtFirstSync, maxWrites, "Flush syncs while producers keep writing")
+}
+
 func TestWriterSecondCloseWaitsForFirst(t *testing.T) {
 	writeErr := errors.New("write failed")
 	gate := make(chan struct{})
