@@ -30,7 +30,7 @@ static inline int nd_pid_ring_prepare_maps(struct bpf_map *events, struct bpf_ma
     return bpf_map__set_max_entries(events, (uint32_t)page_size);
 }
 
-// The released fd controller is an array and dcstat's is per-CPU. The keys
+// The fd controller is an array and dcstat's is per-CPU. The keys
 // have the same meaning. Initialize every copy before attaching any probe.
 static inline int nd_pid_ring_enable(struct bpf_map *ctrl, struct bpf_map *events,
                                     const struct nd_percpu_u64_array *scratch, int *events_fd, const char **operation)

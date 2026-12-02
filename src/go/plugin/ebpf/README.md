@@ -17,12 +17,11 @@ Each collector runs as a singleton job with its own update interval.
 
 The directory-cache hit ratio covers all lookups since the job attached its probes.
 The three lookup counts cover activity since the previous successful sample.
-The development build compiles the dcstat probes for Linux amd64 or arm64.
+The development build compiles the dcstat and fd probes for Linux amd64 or arm64.
 A host-only dcstat job uses a per-CPU array of counters. Enabling
 `collect_pids` also requires kernel BPF ring-buffer support. The fd job
-requires ring-buffer support in both modes and uses the released Linux amd64
-probe. The page-cache job uses the base CO-RE probes and has its own kernel
-requirements.
+requires ring-buffer support in both modes. The page-cache job uses the base
+CO-RE probes and has its own kernel requirements.
 
 The fd job counts successful and failed calls. Opens are measured at the kernel's
 common open helper. An `openat2` request rejected before reaching that helper,
@@ -37,7 +36,7 @@ separately. The option defaults to false. Both settings use the same probes.
 
 Use a 64-bit Linux development host with kernel BTF at `/sys/kernel/btf/vmlinux`,
 kprobe support, the libelf development files and `setcap`. On amd64 and arm64,
-install a BPF-capable `clang` and `bpftool` to build the dcstat probe. These
+install a BPF-capable `clang` and `bpftool` to build the dcstat and fd probes. These
 tools are needed only at build time for the opt-in plugin. From the source checkout, run
 
 ```sh

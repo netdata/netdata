@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//go:build linux && amd64 && cgo && netdata_ebpf_libbpf
+//go:build linux && (amd64 || arm64) && cgo && netdata_ebpf_libbpf
 
 package fd
 
@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"syscall"
 	"unsafe"
 
@@ -36,21 +37,29 @@ func Open(collectPIDs bool) (Reader, error) {
 	}
 	defer symbols.Close()
 
-	targets, err := resolveTargets(symbols)
+	targets, err := resolveTargets(symbols, runtime.GOARCH)
 	if err != nil {
 		return nil, err
 	}
 
 	target := C.CString(targets.open)
 	defer C.free(unsafe.Pointer(target))
+	closeTarget := C.CString(targets.close)
+	defer C.free(unsafe.Pointer(closeTarget))
+	var compatTarget *C.char
+	if targets.compatClose != "" {
+		compatTarget = C.CString(targets.compatClose)
+		defer C.free(unsafe.Pointer(compatTarget))
+	}
 	var handle *C.struct_nd_fd_reader
 	var operation *C.char
 	var eventsFD C.int
-	if status := C.nd_fd_open(&handle, target, C.bool(targets.compatClose), C.bool(collectPIDs), &eventsFD, &operation); status != 0 {
+	if status := C.nd_fd_open(&handle, target, closeTarget, compatTarget, C.bool(collectPIDs), &eventsFD, &operation); status != 0 {
 		return nil, fmt.Errorf(
-			"fd: %s (open target %s): %w",
+			"fd: %s (%s, %s): %w",
 			C.GoString(operation),
 			targets.open,
+			targets.close,
 			syscall.Errno(-status),
 		)
 	}

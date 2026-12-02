@@ -73,7 +73,7 @@ ffffffff81123500 T __x64_sys_close
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			targets, err := resolveTargets(strings.NewReader(tt.symbols))
+			targets, err := resolveTargets(strings.NewReader(tt.symbols), "amd64")
 			if tt.err != "" {
 				require.ErrorContains(t, err, tt.err)
 				assert.Empty(t, targets)
@@ -81,13 +81,31 @@ ffffffff81123500 T __x64_sys_close
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tt.open, targets.open)
-			assert.Equal(t, tt.compat, targets.compatClose)
+			assert.Equal(t, "__x64_sys_close", targets.close)
+			if tt.compat {
+				assert.Equal(t, "__ia32_sys_close", targets.compatClose)
+			} else {
+				assert.Empty(t, targets.compatClose)
+			}
 		})
 	}
 }
 
+func TestResolveTargetsARM64(t *testing.T) {
+	const symbols = "0 T __arm64_sys_close\n0 T __arm64_sys_openat2\n0 t do_sys_open\n"
+	targets, err := resolveTargets(strings.NewReader(symbols+"0 t do_sys_openat2\n"), "arm64")
+	require.NoError(t, err)
+	assert.Equal(t, probeTargets{open: "do_sys_openat2", close: "__arm64_sys_close"}, targets)
+
+	_, err = resolveTargets(strings.NewReader(symbols), "arm64")
+	require.ErrorContains(t, err, "openat2 syscall requires the do_sys_openat2 kernel text symbol")
+
+	_, err = resolveTargets(strings.NewReader("0 t do_sys_openat2\n0 T __x64_sys_close\n"), "arm64")
+	require.ErrorContains(t, err, "no __arm64_sys_close kernel text symbol")
+}
+
 func TestResolveTargetsPropagatesReadError(t *testing.T) {
 	readErr := errors.New("symbol table read failed")
-	_, err := resolveTargets(iotest.ErrReader(readErr))
+	_, err := resolveTargets(iotest.ErrReader(readErr), "amd64")
 	require.ErrorIs(t, err, readErr)
 }

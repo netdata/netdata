@@ -10,20 +10,30 @@ import (
 )
 
 const (
-	openAt2Target     = "do_sys_openat2"
-	legacyOpenTarget  = "do_sys_open"
-	nativeCloseTarget = "__x64_sys_close"
-	compatCloseTarget = "__ia32_sys_close"
+	openAt2Target    = "do_sys_openat2"
+	legacyOpenTarget = "do_sys_open"
+	ia32CloseTarget  = "__ia32_sys_close"
 )
 
 type probeTargets struct {
 	open        string
-	compatClose bool
+	close       string
+	compatClose string
 }
 
-func resolveTargets(symbols io.Reader) (probeTargets, error) {
+func resolveTargets(symbols io.Reader, arch string) (probeTargets, error) {
+	var nativeClose string
+	switch arch {
+	case "amd64":
+		nativeClose = "__x64_sys_close"
+	case "arm64":
+		// Native and AArch32 callers share the same close wrapper.
+		nativeClose = "__arm64_sys_close"
+	default:
+		return probeTargets{}, fmt.Errorf("fd: unsupported architecture %s", arch)
+	}
 	var hasOpenAt2, hasLegacyOpen, hasOpenAt2Syscall bool
-	var hasNativeClose, hasCompatClose bool
+	var hasNativeClose, hasIA32Close bool
 
 	scanner := bufio.NewScanner(symbols)
 	for scanner.Scan() {
@@ -43,12 +53,12 @@ func resolveTargets(symbols io.Reader) (probeTargets, error) {
 			hasOpenAt2 = true
 		case legacyOpenTarget:
 			hasLegacyOpen = true
-		case "__x64_sys_openat2", "__ia32_sys_openat2", "sys_openat2":
+		case "__x64_sys_openat2", "__ia32_sys_openat2", "__arm64_sys_openat2", "sys_openat2":
 			hasOpenAt2Syscall = true
-		case nativeCloseTarget:
+		case nativeClose:
 			hasNativeClose = true
-		case compatCloseTarget:
-			hasCompatClose = true
+		case ia32CloseTarget:
+			hasIA32Close = true
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -68,11 +78,12 @@ func resolveTargets(symbols io.Reader) (probeTargets, error) {
 		return probeTargets{}, fmt.Errorf("fd: no %s or %s kernel text symbol found", openAt2Target, legacyOpenTarget)
 	}
 	if !hasNativeClose {
-		return probeTargets{}, fmt.Errorf("fd: no %s kernel text symbol found", nativeCloseTarget)
+		return probeTargets{}, fmt.Errorf("fd: no %s kernel text symbol found", nativeClose)
 	}
 
-	// The close wrappers read the file descriptor from different registers.
-	// Their presence in kernel text is sufficient even with masked addresses.
-	targets.compatClose = hasCompatClose
+	targets.close = nativeClose
+	if arch == "amd64" && hasIA32Close {
+		targets.compatClose = ia32CloseTarget
+	}
 	return targets, nil
 }
