@@ -330,14 +330,21 @@ func requestedRowID(requested string) (string, bool) {
 	return string(rowID), err == nil
 }
 
-// statementLabel reads "database · user · statement", with the statement on one line and shortened.
+// statementLabel reads "database · user · statement", with the statement on one line and shortened. A statement
+// Netdata does not explain shows its command keyword and the reason instead.
 func statementLabel(s planStatement) string {
-	text := strmutil.TruncateText(strings.Join(strings.Fields(s.text), " "), maxLabelLength)
-	label := fmt.Sprintf("%s · %s · %s", orUnknown(s.database), orUnknown(s.user), text)
 	if s.reason != "" {
-		label += " (not explained: " + s.reason + ")"
+		// Only the command keyword: pg_stat_statements keeps the literals of utility statements, such as
+		// CREATE ROLE ... PASSWORD, and the reason is all the operator can act on.
+		command := s.check.command
+		if command == "" || s.reason == reasonHiddenText {
+			command = "statement"
+		}
+		return fmt.Sprintf("%s · %s · %s (not explained: %s)", orUnknown(s.database), orUnknown(s.user), command,
+			s.reason)
 	}
-	return label
+	text := strmutil.TruncateText(strings.Join(strings.Fields(s.text), " "), maxLabelLength)
+	return fmt.Sprintf("%s · %s · %s", orUnknown(s.database), orUnknown(s.user), text)
 }
 
 func orUnknown(name string) string {

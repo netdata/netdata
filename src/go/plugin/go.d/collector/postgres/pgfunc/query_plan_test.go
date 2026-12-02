@@ -155,6 +155,8 @@ var (
 	stmtUpdate = []any{"[16384, 10, \"7\", true]", "UPDATE orders SET status = $1 WHERE id = $2", "shop", "app"}
 	stmtHidden = []any{"[16384, 11, \"8\", true]", "<insufficient privilege>", "shop", "other"}
 	stmtNoDB   = []any{"[1, 10, \"9\", true]", "SELECT 1", nil, "app"}
+	// pg_stat_statements keeps the literals of utility statements.
+	stmtUtility = []any{"[16384, 10, \"5\", true]", "CREATE ROLE r PASSWORD 'secret'", "shop", "app"}
 )
 
 func selectorOptions(t *testing.T, resp *funcapi.FunctionResponse) []funcapi.ParamOption {
@@ -167,7 +169,7 @@ func selectorOptions(t *testing.T, resp *funcapi.FunctionResponse) []funcapi.Par
 func TestFuncQueryPlan_Info(t *testing.T) {
 	pt := newPlanTest(t, Config{})
 	pt.expectVersion("170002")
-	pt.expectStatements(stmtHidden, stmtUpdate, stmtJoin, stmtNoDB)
+	pt.expectStatements(stmtHidden, stmtUpdate, stmtJoin, stmtNoDB, stmtUtility)
 
 	resp := pt.handle(funcapi.RawMethodRequest{
 		Info: true,
@@ -181,18 +183,23 @@ func TestFuncQueryPlan_Info(t *testing.T) {
 	assert.Equal(t, []funcapi.ParamOption{
 		{
 			ID:       "WzE2Mzg0LCAxMSwgIjgiLCB0cnVlXQ",
-			Name:     "shop · other · <insufficient privilege> (not explained: " + reasonHiddenText + ")",
+			Name:     "shop · other · statement (not explained: " + reasonHiddenText + ")",
 			Disabled: true,
 		},
 		{
 			ID:       "WzE2Mzg0LCAxMCwgIjciLCB0cnVlXQ",
-			Name:     "shop · app · UPDATE orders SET status = $1 WHERE id = $2 (not explained: " + reasonModifiesData + ")",
+			Name:     "shop · app · UPDATE (not explained: " + reasonModifiesData + ")",
 			Disabled: true,
 		},
 		{ID: "WzE2Mzg0LCAxMCwgIi00MiIsIHRydWVd", Name: joinLabel, Default: true},
 		{
 			ID:       "WzEsIDEwLCAiOSIsIHRydWVd",
-			Name:     "unknown · app · SELECT 1 (not explained: " + reasonNoDatabase + ")",
+			Name:     "unknown · app · SELECT (not explained: " + reasonNoDatabase + ")",
+			Disabled: true,
+		},
+		{
+			ID:       "WzE2Mzg0LCAxMCwgIjUiLCB0cnVlXQ",
+			Name:     "shop · app · CREATE (not explained: " + reasonNotRead + ")",
 			Disabled: true,
 		},
 	}, selectorOptions(t, resp))

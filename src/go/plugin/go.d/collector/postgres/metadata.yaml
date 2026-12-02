@@ -860,7 +860,7 @@ modules:
           parameters:
             - id: statement
               name: Statement
-              description: "The statement to explain. Lists the statements of `pg_stat_statements` or `pg_stat_monitor` by total execution time, up to `functions.top_queries.limit`. Only read statements are explained: statements that change data, lock rows (`FOR UPDATE`, `FOR SHARE`), create tables (`SELECT INTO`), or hold several statements are listed as unavailable, with the reason. The first statement Netdata explains is selected by default."
+              description: "The statement to explain. Lists the statements of `pg_stat_statements` or `pg_stat_monitor` by total execution time, up to `functions.top_queries.limit`. Only read statements are explained: statements that change data, lock rows (`FOR UPDATE`, `FOR SHARE`), create tables (`SELECT INTO`), or hold several statements are listed as unavailable by their command keyword, with the reason. The first statement Netdata explains is selected by default."
               type: select
               required: true
               default: ""
