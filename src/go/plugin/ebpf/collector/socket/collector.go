@@ -105,6 +105,9 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		if ctx.Err() != nil {
 			return
 		}
+		if err := reader.RefreshTargets(); err != nil {
+			c.Limit("socket-attach", 1, time.Minute).Warningf("refresh socket probes: %v", err)
+		}
 		current, err := reader.Read()
 		if ctx.Err() != nil {
 			return

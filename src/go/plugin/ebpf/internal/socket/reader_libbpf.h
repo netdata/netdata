@@ -14,8 +14,8 @@ struct nd_socket_snapshot {
 };
 
 int nd_socket_open(struct nd_socket_reader **out, const char **operation, const char **target);
-int nd_socket_read(struct nd_socket_reader *reader, struct nd_socket_snapshot *out, uint32_t *failed_key,
-                   const char **failed_target);
+int nd_socket_refresh_targets(struct nd_socket_reader *reader, const char **target);
+int nd_socket_read(struct nd_socket_reader *reader, struct nd_socket_snapshot *out, uint32_t *failed_key);
 void nd_socket_close(struct nd_socket_reader *reader);
 
 #endif

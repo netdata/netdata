@@ -88,7 +88,8 @@ func TestManagedNetworkProtocols(t *testing.T) {
 		handler, ok := creator.MethodHandler(job).(funcapi.RawMethodHandler)
 		require.True(t, ok)
 		reader := &socketReader{
-			results: make(chan socketRead),
+			results:    make(chan socketRead),
+			refreshErr: errors.New("late IPv6 attach failed"),
 		}
 		acquiring, acquired := make(chan struct{}), make(chan struct{})
 		c.open = func() (native.Reader, error) {
@@ -198,9 +199,12 @@ func TestManagedNetworkProtocols(t *testing.T) {
 			UDPErrors:      12,
 			UDPAccepted:    28,
 		}
+		// A failed late attachment must still publish current counters from working probes.
+		previousRefreshes := reader.refreshes.Load()
 		advance(interval, socketRead{
 			Snapshot: second,
 		})
+		assert.Equal(t, previousRefreshes+1, reader.refreshes.Load())
 		assertShippedTable(t, call(false), shipped)
 		assertShippedTable(t, call(true), shipped)
 
@@ -316,9 +320,16 @@ func TestSocketStartupFailure(t *testing.T) {
 type socketRead = ebpftest.ReadResult[native.Snapshot]
 
 type socketReader struct {
-	results chan socketRead
-	reads   atomic.Int32
-	closes  atomic.Int32
+	refreshErr error
+	refreshes  atomic.Int32
+	results    chan socketRead
+	reads      atomic.Int32
+	closes     atomic.Int32
+}
+
+func (r *socketReader) RefreshTargets() error {
+	r.refreshes.Add(1)
+	return r.refreshErr
 }
 
 func (r *socketReader) Read() (native.Snapshot, error) {

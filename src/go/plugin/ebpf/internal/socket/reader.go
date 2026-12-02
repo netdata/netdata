@@ -23,9 +23,10 @@ type Snapshot struct {
 	UDPAccepted    uint64
 }
 
-// Reader owns the probes and counters. Its owner serializes Read and Close.
+// Reader owns the probes and counters. Its owner serializes refresh, read and close.
 // Close may be called more than once.
 type Reader interface {
+	RefreshTargets() error
 	Read() (Snapshot, error)
 	Close()
 }

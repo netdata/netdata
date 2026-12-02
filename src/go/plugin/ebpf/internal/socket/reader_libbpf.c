@@ -60,34 +60,42 @@ void nd_socket_close(struct nd_socket_reader *reader)
 static int socket_attach(struct nd_socket_reader *reader, bool ipv6_only, const char **operation, const char **target)
 {
     bool missing_ipv6 = false;
+    int first_error = 0;
     for (size_t i = 0; i < SOCKET_PROBE_COUNT; i++) {
         if (reader->links[i] || (ipv6_only && socket_probes[i].target != IPV6_TARGET))
             continue;
 
         const char *name = socket_probes[i].name;
-        *target = name;
-        *operation = "find embedded probe";
         struct bpf_program *program = bpf_object__find_program_by_name(reader->object, name);
-        if (!program)
+        if (!program) {
+            *operation = "find embedded probe";
+            *target = name;
             return -ENOENT;
+        }
 
         const bool retprobe = socket_probes[i].retprobe;
-        *operation = retprobe ? "attach kretprobe" : "attach kprobe";
         struct bpf_link *link = bpf_program__attach_kprobe(program, retprobe, name);
         int status = libbpf_get_error(link);
-        if (status == -ENOENT && socket_probes[i].target != REQUIRED_TARGET) {
-            if (socket_probes[i].target == IPV6_TARGET)
-                missing_ipv6 = true;
+        if (!status) {
+            reader->links[i] = link;
             continue;
         }
-        if (status)
-            return status;
-        reader->links[i] = link;
+
+        if (socket_probes[i].target == IPV6_TARGET)
+            missing_ipv6 = true;
+        if (status == -ENOENT && socket_probes[i].target != REQUIRED_TARGET)
+            continue;
+        if (!first_error) {
+            first_error = status;
+            *operation = retprobe ? "attach kretprobe" : "attach kprobe";
+            *target = name;
+        }
+        if (!ipv6_only)
+            return first_error;
     }
 
     reader->missing_ipv6 = missing_ipv6;
-    *target = NULL;
-    return 0;
+    return first_error;
 }
 
 int nd_socket_open(struct nd_socket_reader **out, const char **operation, const char **target)
@@ -146,17 +154,17 @@ static bool ipv6_may_be_loaded(void)
     return access("/sys/module", F_OK) != 0;
 }
 
-int nd_socket_read(struct nd_socket_reader *reader, struct nd_socket_snapshot *out, uint32_t *failed_key,
-                   const char **failed_target)
+int nd_socket_refresh_targets(struct nd_socket_reader *reader, const char **target)
 {
-    *failed_target = NULL;
-    if (reader->missing_ipv6 && ipv6_may_be_loaded()) {
-        const char *operation;
-        int status = socket_attach(reader, true, &operation, failed_target);
-        if (status)
-            return status;
-    }
+    if (!reader->missing_ipv6 || !ipv6_may_be_loaded())
+        return 0;
 
+    const char *operation;
+    return socket_attach(reader, true, &operation, target);
+}
+
+int nd_socket_read(struct nd_socket_reader *reader, struct nd_socket_snapshot *out, uint32_t *failed_key)
+{
     struct nd_socket_snapshot snapshot;
     int status = nd_percpu_u64_array_read(&reader->scratch, reader->global,
                                          snapshot.counters, ND_SOCKET_COUNTERS, failed_key);
