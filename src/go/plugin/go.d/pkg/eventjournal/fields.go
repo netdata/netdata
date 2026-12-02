@@ -21,6 +21,10 @@ var (
 // Field values that contain a newline, NUL, DEL, another control byte other than tab, or invalid UTF-8 are stored
 // in the journal's binary form, so they cannot inject journal fields (CWE-117). BinaryFields counts such values,
 // except MESSAGE: it is free display text, where line breaks are expected.
+//
+// Field names are written as given. They MUST be valid journal field names: uppercase ASCII letters, digits and
+// underscores, not starting with a digit, at most 64 bytes. An encoder that builds names from received data MUST
+// sanitize them first.
 type Fields struct {
 	payloads [][]byte
 	buf      []byte

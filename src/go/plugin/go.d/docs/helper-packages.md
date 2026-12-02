@@ -526,7 +526,9 @@ it through a logs Function, such as received SNMP traps.
   failure stops the stream and is reported once.
 - Retention: embed `RetentionConfig` as the `retention` option block and convert it with `Policy(defaultMaxSize)`.
 - Reading: `NewLogsHandler` answers one raw logs method over the namespace directory, with one source per owner.
-- Host identity: `HostIdentity.Fresh` when opening a stream, `HostIdentity.CachedFallback` for monotonic timestamps.
+- Host identity: open each stream with the host from `HostIdentity.Fresh` and stamp that stream's entries with the
+  same host's monotonic clock. Use `HostIdentity.CachedFallback` only when no stream host exists, such as when the
+  journal is disabled.
 
 The package documentation owns the details.
 
