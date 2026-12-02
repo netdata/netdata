@@ -31,18 +31,15 @@ the worker. The low and high halves of that reference value were the object's
 289 slow lookups and 285 misses.
 [Shipped dcstat reader](../../../../../collectors/ebpf.plugin/ebpfgo.plugin/libbpfloader/dcstat_libbpf.c)
 
-## Native and 32-bit close counts
+## Measured on arm64
 
-On Ubuntu 4.15 amd64, a 32-bit worker made 256 successful closes and 256
-invalid closes. The development fd reader counted each call once in both
-the host counters and the worker's TGID map through the shared `sys_close`.
-The same workload on Debian 6.1 produced identical counts with separate
-native and 32-bit close wrappers and a PID ring.
+The same six checks passed on Ubuntu `4.15.0-213-generic` arm64 without
+kernel BTF. The fd reader counted the native worker's closes at `sys_close`.
 
-On Ubuntu `4.15.0-213-generic` arm64 without kernel BTF, all six kernel
-coverage checks passed. AArch64 and AArch32 workers each made 64 successful
-closes and 64 invalid closes. Each worker's PID row recorded exactly those
-counts through the single `sys_close` attachment.
+The coverage test runs its worker as a native executable on both architectures.
+Separate 32-bit syscall workloads checked compatibility callers on Ubuntu 4.15
+amd64 and arm64 and on Debian 6.1 amd64.
+[Compatibility workloads and observed counts](https://github.com/netdata/netdata/pull/25153)
 
 ## Shipped file selection
 
