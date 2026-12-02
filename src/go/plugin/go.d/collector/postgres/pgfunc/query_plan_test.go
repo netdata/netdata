@@ -93,6 +93,7 @@ type planTest struct {
 	conn       *fakePlanConn
 	connectErr error    // the error plan connections fail with
 	databases  []string // the databases plan connections were opened to
+	poolInUse  []int    // the pool connections in use when each plan connection was opened
 }
 
 func newPlanTest(t *testing.T, cfg Config) *planTest {
@@ -112,6 +113,7 @@ func newPlanTest(t *testing.T, cfg Config) *planTest {
 		db: db,
 		connect: func(_ context.Context, database string) (PlanConn, error) {
 			pt.databases = append(pt.databases, database)
+			pt.poolInUse = append(pt.poolInUse, db.Stats().InUse)
 			if pt.connectErr != nil {
 				return nil, pt.connectErr
 			}
@@ -121,8 +123,6 @@ func newPlanTest(t *testing.T, cfg Config) *planTest {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = time.Second
 	}
-	// Enable the opt-in Function so the behavior tests exercise it; the opt-in default has its own test.
-	cfg.Functions.QueryPlan.Enabled = true
 	pt.router = newRouter(deps, cfg)
 	return pt
 }
@@ -139,10 +139,26 @@ func (pt *planTest) expectStatements(stmts ...[]any) {
 	pt.mock.ExpectQuery(`ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT 500`).WillReturnRows(statementRows(stmts...))
 }
 
+// expectStatementsRoleChecked is expectStatements for plan_all_statements: between the view detection and the list it
+// scripts the role-safety check, which reports unsafeRole ("" means the monitoring role is safe to widen to).
+func (pt *planTest) expectStatementsRoleChecked(unsafeRole string, stmts ...[]any) {
+	expectStatsSource(pt.mock, pgssSource)
+	expectViewColumns(pt.mock, pgssSource, pgssColumns111)
+	pt.mock.ExpectQuery(`pg_has_role\(current_user`).
+		WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow(unsafeRole))
+	pt.mock.ExpectQuery(`ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT 500`).WillReturnRows(statementRows(stmts...))
+}
+
+// statementRows scripts the list query output. A statement tuple is Row ID, text, database, user and an optional fifth
+// element (a bool) for the roleAssumable column; it defaults to true.
 func statementRows(stmts ...[]any) *sqlmock.Rows {
-	rows := sqlmock.NewRows(statementColumns)
+	rows := sqlmock.NewRows(append(append([]string{}, statementColumns...), "roleAssumable"))
 	for _, s := range stmts {
-		rows.AddRow(s[0], s[1], s[2], s[3], 1.5)
+		assumable := true
+		if len(s) > 4 {
+			assumable = s[4].(bool)
+		}
+		rows.AddRow(s[0], s[1], s[2], s[3], 1.5, assumable)
 	}
 	return rows
 }
@@ -162,6 +178,9 @@ var (
 	stmtNoDB   = []any{"[1, 10, \"9\", true]", "SELECT 1", nil, "app"}
 	// pg_stat_statements keeps the literals of utility statements.
 	stmtUtility = []any{"[16384, 10, \"5\", true]", "CREATE ROLE r PASSWORD 'secret'", "shop", "app"}
+	// stmtOtherRole is a read statement whose role cannot act as the monitoring role (roleAssumable = false). The
+	// default mode does not explain it; plan_all_statements widens to it only under a safe role.
+	stmtOtherRole = []any{"[16384, 12, \"-7\", true]", stmtJoin[1], "shop", "other", false}
 )
 
 func selectorOptions(t *testing.T, resp *funcapi.FunctionResponse) []funcapi.ParamOption {
@@ -224,7 +243,6 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			version: "170002",
 			fixture: "pg17_generic_join.json",
 			wantCalls: []planCall{
-				{kind: "query", sql: planRoleGuardSQL},
 				{kind: "simple", sql: "BEGIN READ ONLY"},
 				{kind: "query", sql: searchPathSQL, args: []string{"app", "shop"}},
 				{kind: "query", sql: planSessionSQL, args: []string{"1000", "500", `"app", public`}},
@@ -238,7 +256,6 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			fixture: "pg13_prepare_join.json",
 			params:  "2",
 			wantCalls: []planCall{
-				{kind: "query", sql: planRoleGuardSQL},
 				{kind: "simple", sql: "BEGIN READ ONLY"},
 				{kind: "query", sql: searchPathSQL, args: []string{"app", "shop"}},
 				{kind: "query", sql: planSessionSQL, args: []string{"1000", "500", `"app", public`}},
@@ -262,6 +279,7 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			assert.Equal(t, tc.wantCalls, pt.conn.calls)
 			assert.True(t, pt.conn.closed)
 			assert.Equal(t, []string{"shop"}, pt.databases)
+			assert.Equal(t, []int{0}, pt.poolInUse, "the pool connection is released before the plan connection opens")
 
 			assert.Equal(t, planData(joinPlanRows), resp.Data)
 			assert.Equal(t, "rowId", resp.DefaultSortColumn)
@@ -351,47 +369,117 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 	}
 }
 
-func TestFuncQueryPlan_RefusesDangerousRole(t *testing.T) {
-	// EXPLAIN constant-folds IMMUTABLE functions and evaluates STABLE ones as the monitoring role while planning,
-	// before the permission check. When the monitoring role is a superuser or can run server programs or read or write
-	// server files, planning is a privilege escalation, so the Function refuses on the plan connection before any
-	// EXPLAIN.
-	pt := newPlanTest(t, Config{})
-	pt.conn.roleGuard = "netdata" // the plan connection reports the monitoring role as unsafe
+func TestFuncQueryPlan_RolePrivilege(t *testing.T) {
+	// EXPLAIN constant-folds IMMUTABLE functions and evaluates STABLE ones as the monitoring role while planning, before
+	// the permission check. The default mode explains a statement only when its role can act as the monitoring role.
+	// plan_all_statements widens this to any role, but only when the monitoring role itself is safe; when it is not, it
+	// falls back to the default mode. The widening path re-checks the role on the plan connection before any EXPLAIN.
+	tests := map[string]struct {
+		planAll    bool
+		unsafeRole string // the role-safety check result on the listing connection ("" means safe); scripted when planAll
+		request    []any  // the statement a request names
+		wantStatus int
+		wantReason string // the reason on the requested statement's option; "" means it is selectable
+		wantGuard  bool   // the plan connection runs the role guard before EXPLAIN
+		wantPlan   bool   // a plan connection opens
+	}{
+		"default mode does not explain a non-assumable statement": {
+			request: stmtOtherRole, wantStatus: 400, wantReason: reasonRolePrivilege,
+		},
+		"plan_all widens to a non-assumable statement under a safe role": {
+			planAll: true, unsafeRole: "", request: stmtOtherRole,
+			wantStatus: 200, wantReason: "", wantGuard: true, wantPlan: true,
+		},
+		"plan_all falls back to the default mode under an unsafe role": {
+			planAll: true, unsafeRole: "netdata", request: stmtOtherRole,
+			wantStatus: 400, wantReason: reasonPlanAllRole,
+		},
+		"an assumable statement still plans under an unsafe role": {
+			planAll: true, unsafeRole: "netdata", request: stmtJoin,
+			wantStatus: 200, wantReason: "", wantGuard: false, wantPlan: true,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cfg := Config{}
+			cfg.Functions.QueryPlan.PlanAllStatements = tc.planAll
+			pt := newPlanTest(t, cfg)
+			pt.expectVersion("170002")
+			if tc.planAll {
+				pt.expectStatementsRoleChecked(tc.unsafeRole, stmtJoin, stmtOtherRole)
+			} else {
+				pt.expectStatements(stmtJoin, stmtOtherRole)
+			}
+
+			reqID := statementOptionID(tc.request[0].(string))
+			resp := pt.handle(funcapi.RawMethodRequest{
+				Args: []string{"statement:" + reqID},
+			})
+			require.Equal(t, tc.wantStatus, resp.Status, resp.Message)
+
+			var opt *funcapi.ParamOption
+			for i, o := range selectorOptions(t, resp) {
+				if o.ID == reqID {
+					opt = &selectorOptions(t, resp)[i]
+				}
+			}
+			require.NotNil(t, opt, "the requested statement is listed")
+			assert.Equal(t, tc.wantReason != "", opt.Disabled)
+			if tc.wantReason != "" {
+				assert.Contains(t, opt.Name, tc.wantReason)
+			}
+
+			if !tc.wantPlan {
+				assert.Empty(t, pt.conn.calls, "a refused statement opens no plan connection")
+			} else {
+				require.NotEmpty(t, pt.conn.calls)
+				assert.True(t, pt.conn.closed)
+				assert.Equal(t, tc.wantGuard, pt.conn.calls[0].sql == planRoleGuardSQL,
+					"the role guard runs on the plan connection only for a widened statement")
+				assert.Contains(t, pt.conn.calls[len(pt.conn.calls)-1].sql, "EXPLAIN")
+			}
+			require.NoError(t, pt.mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestFuncQueryPlan_WidenedStatementRefusedWhenRoleTurnsUnsafe(t *testing.T) {
+	// A race: a statement is widened at listing time (the role was safe), but the role is unsafe by the time the plan
+	// connection re-checks it. The plan connection, not the listing, is authoritative, so it refuses before any EXPLAIN.
+	cfg := Config{}
+	cfg.Functions.QueryPlan.PlanAllStatements = true
+	pt := newPlanTest(t, cfg)
+	pt.conn.roleGuard = "netdata" // the plan connection reports the role as unsafe
 	pt.expectVersion("170002")
-	pt.expectStatements(stmtJoin)
+	pt.expectStatementsRoleChecked("", stmtOtherRole) // safe at listing time
 
-	resp := pt.handle(funcapi.RawMethodRequest{})
+	resp := pt.handle(funcapi.RawMethodRequest{
+		Args: []string{"statement:" + statementOptionID(stmtOtherRole[0].(string))},
+	})
 
-	// 503 (not 403, which the Agent reserves for caller access control): the role makes the Function unavailable.
 	require.Equal(t, 503, resp.Status, resp.Message)
 	assert.Contains(t, resp.Message, "refusing to plan")
-	assert.Contains(t, resp.Message, `"netdata"`)
-	assert.Contains(t, resp.Message, "dedicated non-superuser role")
-
-	require.Len(t, pt.conn.calls, 1, "the guard is the only query run on the plan connection")
+	require.Len(t, pt.conn.calls, 1, "only the role guard runs; no statement is planned")
 	assert.Equal(t, planRoleGuardSQL, pt.conn.calls[0].sql)
-	for _, c := range pt.conn.calls {
-		assert.NotContains(t, c.sql, "EXPLAIN", "no statement is planned when the role is unsafe")
-	}
-	assert.True(t, pt.conn.closed, "the plan connection is closed")
+	assert.True(t, pt.conn.closed)
 	require.NoError(t, pt.mock.ExpectationsWereMet())
 }
 
-func TestFuncQueryPlan_DisabledByDefault(t *testing.T) {
-	// The Function is opt-in: a zero-value config leaves it disabled, because planning can run functions defined in the
-	// monitored database with the monitoring role's privileges. newMockRouter is used directly here, not newPlanTest,
-	// which enables it for the other tests.
-	r, mock := newMockRouter(t)
-	resp := r.HandleRaw(context.Background(), funcapi.RawMethodRequest{
-		Method: queryPlanMethodID,
-		Info:   true,
+func TestFuncQueryPlan_Disabled(t *testing.T) {
+	// The Function is on by default; functions.query_plan.disabled turns it off, and a disabled Function runs no query.
+	cfg := Config{}
+	cfg.Functions.QueryPlan.Disabled = true
+	pt := newPlanTest(t, cfg)
+
+	resp := pt.handle(funcapi.RawMethodRequest{
+		Info: true,
 	})
 
 	require.Equal(t, 503, resp.Status, resp.Message)
 	assert.Contains(t, resp.Message, "disabled")
-	assert.Contains(t, resp.Message, "functions.query_plan.enabled")
-	require.NoError(t, mock.ExpectationsWereMet(), "a disabled Function runs no query")
+	assert.Contains(t, resp.Message, "functions.query_plan.disabled")
+	require.NoError(t, pt.mock.ExpectationsWereMet(), "a disabled Function runs no query")
 }
 
 func TestFuncQueryPlan_Errors(t *testing.T) {
@@ -488,9 +576,10 @@ func TestFuncQueryPlan_Errors(t *testing.T) {
 
 func TestFuncQueryPlan_Unavailable(t *testing.T) {
 	tests := map[string]struct {
-		cfg     Config
-		prepare func(pt *planTest)
-		wantMsg string
+		cfg      Config
+		notReady bool
+		prepare  func(pt *planTest)
+		wantMsg  string
 	}{
 		"collector initializing": {
 			notReady: true,
@@ -514,6 +603,9 @@ func TestFuncQueryPlan_Unavailable(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			pt := newPlanTest(t, tc.cfg)
 			tc.prepare(pt)
+			if tc.notReady {
+				pt.router = newRouter(testDeps{}, pt.router.cfg)
+			}
 
 			resp := pt.handle(funcapi.RawMethodRequest{
 				Info: true,

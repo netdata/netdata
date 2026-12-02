@@ -209,8 +209,13 @@ modules:
               default_value: 500
               required: false
               group: Functions
-            - name: functions.query_plan.enabled
-              description: Enable the query-plan function. Off by default, because planning can run functions defined in the monitored database with the monitoring role's privileges; enable it only after granting that role trusted privileges, and never a superuser.
+            - name: functions.query_plan.disabled
+              description: Disable the query-plan function.
+              default_value: false
+              required: false
+              group: Functions
+            - name: functions.query_plan.plan_all_statements
+              description: Plan every top statement, not only those whose role can act as the monitoring role. Off by default, and it takes effect only when the monitoring role is not a superuser and cannot run server programs or read or write server files, because planning runs a statement's functions with the monitoring role's privileges. Never use a superuser.
               default_value: false
               required: false
               group: Functions
@@ -354,11 +359,16 @@ modules:
               ```ini
               pg_stat_monitor.pgsm_query_max_len = 8192
               ```
-          - error: "refusing to plan: the monitoring role is a superuser or can run server programs or read or write server files"
-            when: A plan request is made while the monitoring role is a superuser, a member of a superuser role, or a member of `pg_execute_server_program`, `pg_write_server_files`, or `pg_read_server_files`.
-            cause: Planning evaluates a statement's constant and stable functions as the monitoring role before PostgreSQL checks table privileges. When that role can become a superuser or reach the operating system, anyone who can define a function or view in a monitored database could run code with those privileges through a plan. Netdata refuses to plan in this case.
+          - error: "not explained: its role cannot assume the monitoring role, so planning it could run its code with more privileges"
+            when: The Query Plan selector lists a statement of another role as unavailable, and a plan request for it returns HTTP 400.
+            cause: Planning evaluates a statement's immutable and stable functions as the monitoring role before PostgreSQL checks table privileges. By default Netdata plans a statement only when its role can already act as the monitoring role, so planning its functions grants no privileges the statement did not already have.
             fix: |
-              Use a dedicated, non-superuser monitoring role for query plans, as the setup instructions describe, and grant it only the read privileges you would trust the authors of the monitored databases with. Do not run the collector as a superuser or grant it the server-program or server-file roles.
+              To plan statements of any role, turn on `functions.query_plan.plan_all_statements` and use a dedicated, non-superuser monitoring role (see the next entry). Leaving it off plans only the monitoring role's own statements and those of roles that can act as it.
+          - error: "not explained: plan_all_statements needs a non-superuser monitoring role without server-file access"
+            when: "`functions.query_plan.plan_all_statements` is on, but statements of other roles are still listed as unavailable, or a widened plan request returns `refusing to plan` (HTTP 503)."
+            cause: "plan_all_statements widens planning to every statement only when the monitoring role is safe. It is unsafe when it is a superuser, a member of a superuser role, or a member of `pg_execute_server_program`, `pg_write_server_files`, or `pg_read_server_files`: then anyone who can define a function or view in a monitored database could run code with those privileges through a plan, so Netdata falls back to planning only role-assumable statements."
+            fix: |
+              Use a dedicated, non-superuser monitoring role for query plans, and grant it only the read privileges you would trust the authors of the monitored databases with. Do not run the collector as a superuser or grant it the server-program or server-file roles.
     functions:
       description: |
         This collector exposes real-time functions for interactive troubleshooting in the Live tab.
@@ -953,12 +963,12 @@ modules:
           performance: |
             Plans the statement without running it, on a connection of its own to the statement's database, opened for the request:<br/>• Planning reads table statistics and takes the same share locks on the tables a query takes, so it waits behind a schema change on them<br/>• The wait for a lock is limited to half of `functions.query_plan.timeout` (the collector `timeout` when not set), and planning to all of it<br/>• Listing the statements queries `pg_stat_statements` or `pg_stat_monitor` like Top Queries
           security: |
-            The query-plan function is off by default; turn it on with `functions.query_plan.enabled`. Planning can run functions defined in the monitored database with the monitoring role's privileges (EXPLAIN constant-folds immutable functions and evaluates stable ones while planning). Anyone who can create functions or views in a monitored database can therefore read whatever the monitoring role can read. Grant the role only what you would trust those authors with, and never use a superuser.<br/>• Netdata checks the monitoring role on the connection that would plan, before any EXPLAIN, and refuses (HTTP 503) when it is a superuser, a member of a superuser role, or a member of `pg_execute_server_program`, `pg_write_server_files`, or `pg_read_server_files`<br/>• Plans are made in a read-only transaction; statements that change data, lock rows, or create tables are not planned<br/>• The response shows the statement text and the plan's conditions, which hold literal values where the statement text does (pg_stat_monitor keeps them unless `pg_stat_monitor.pgsm_normalized_query` is on)<br/>• Access should be restricted to authorized personnel only
+            The query-plan function is on by default. By default it plans a statement only when the statement's role can already act as the monitoring role, so planning its functions (EXPLAIN constant-folds immutable functions and evaluates stable ones while planning, as the monitoring role) grants no privileges the statement did not already have.<br/>• `functions.query_plan.plan_all_statements` widens planning to every top statement regardless of its role. With it on, planning can run functions defined in a monitored database with the monitoring role's privileges, so anyone who can create functions or views there can read whatever that role can read: grant the role only what you would trust those authors with, and never use a superuser<br/>• plan_all_statements takes effect only when the monitoring role is safe; Netdata checks the role on the connection that would plan, before any EXPLAIN, and will not widen to such a role, refusing (HTTP 503) when it is a superuser, a member of a superuser role, or a member of `pg_execute_server_program`, `pg_write_server_files`, or `pg_read_server_files`<br/>• Plans are made in a read-only transaction; statements that change data, lock rows, or create tables are not planned<br/>• The response shows the statement text and the plan's conditions, which hold literal values where the statement text does (pg_stat_monitor keeps them unless `pg_stat_monitor.pgsm_normalized_query` is on)<br/>• Turn the function off with `functions.query_plan.disabled`; restrict access to authorized personnel only
           prerequisites:
             list:
-              - title: Enable the function and use a non-superuser monitoring role
+              - title: Use a non-superuser monitoring role
                 description: |
-                  The query-plan function is off by default. Enable it with `functions.query_plan.enabled`, and only after you are satisfied with the monitoring role's privileges: planning can run functions defined in the monitored databases with that role's privileges, so grant it only the read access you would trust the authors of those databases with. Netdata refuses to plan (HTTP 503) when the monitoring role is a superuser or can run server programs or read or write server files, so use a dedicated, non-superuser role.
+                  The query-plan function is on by default. By default it plans a statement only when the statement's role can act as the monitoring role, so planning runs the statement's functions with privileges the statement already had. To plan statements of any role, turn on `functions.query_plan.plan_all_statements`; it then runs those functions with the monitoring role's privileges, so grant that role only the read access you would trust the authors of the monitored databases with. plan_all_statements takes effect only when the monitoring role is not a superuser and cannot run server programs or read or write server files, so use a dedicated, non-superuser role. To turn the function off, set `functions.query_plan.disabled`.
               - title: Enable pg_stat_statements or pg_stat_monitor
                 description: |
                   The statements come from the extension [Top Queries](#top-queries) reads; set it up as described there.
@@ -982,7 +992,7 @@ modules:
 
                   :::
           availability: |
-            Available when:<br/>• The function is enabled with `functions.query_plan.enabled` (HTTP 503 otherwise; it is off by default)<br/>• The server runs PostgreSQL 12 or later (HTTP 503 otherwise)<br/>• `pg_stat_statements` or `pg_stat_monitor` is installed in the DSN database (HTTP 503 otherwise)<br/>• Returns HTTP 503 if the monitoring role is a superuser or can run server programs or read or write server files, so planning could run a statement's functions with those privileges<br/>• Returns HTTP 400 if Netdata does not explain the selected statement, or PostgreSQL cannot plan it from its text (for example, a missing privilege)<br/>• Returns HTTP 404 if the statement is no longer in the statistics view<br/>• Returns HTTP 503 if a table the statement reads is locked, or the server refuses the plan connection because of a connection limit<br/>• Returns HTTP 504 if planning times out<br/>• Returns HTTP 500 if a query fails, including the connection to the statement's database<br/>• Returns HTTP 499 if the request is canceled
+            Available when:<br/>• The function is not turned off with `functions.query_plan.disabled` (HTTP 503 otherwise; it is on by default)<br/>• The server runs PostgreSQL 12 or later (HTTP 503 otherwise)<br/>• `pg_stat_statements` or `pg_stat_monitor` is installed in the DSN database (HTTP 503 otherwise)<br/>• Returns HTTP 400 if Netdata does not explain the selected statement (for example, its role cannot act as the monitoring role while `plan_all_statements` is off or the monitoring role is unsafe), or PostgreSQL cannot plan it from its text (for example, a missing privilege)<br/>• Returns HTTP 503 if a widened plan request finds the monitoring role is a superuser or can run server programs or read or write server files, so planning could run a statement's functions with those privileges<br/>• Returns HTTP 404 if the statement is no longer in the statistics view<br/>• Returns HTTP 503 if a table the statement reads is locked, or the server refuses the plan connection because of a connection limit<br/>• Returns HTTP 504 if planning times out<br/>• Returns HTTP 500 if a query fails, including the connection to the statement's database<br/>• Returns HTTP 499 if the request is canceled
           require_cloud: true
     metrics:
       folding:

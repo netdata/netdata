@@ -22,13 +22,16 @@ type TopQueriesConfig struct {
 }
 
 type QueryPlanConfig struct {
-	// Enabled turns the query-plan Function on; it is off by default. Planning a statement can run functions defined in
-	// the monitored database with the monitoring role's privileges (EXPLAIN constant-folds IMMUTABLE functions and
-	// evaluates STABLE ones during planning), so the operator opts in after granting the role only trusted privileges.
-	// go.d spells an off-by-default capability as `enabled` (as snmp and snmp_traps do), not a double-negative
-	// `disabled: false`.
-	Enabled bool             `yaml:"enabled" json:"enabled"`
-	Timeout confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
+	// Disabled turns the query-plan Function off. It is on by default: by default it plans a statement only when the
+	// statement's role can already act as the monitoring role, so planning its functions (EXPLAIN constant-folds
+	// IMMUTABLE functions and evaluates STABLE ones while planning) grants no privileges the statement did not have.
+	Disabled bool `yaml:"disabled" json:"disabled"`
+	// PlanAllStatements widens planning to every listed statement regardless of its role, but only when the monitoring
+	// role is not a superuser and is not a member of a superuser, server-program or server-file role. It is off by
+	// default: with it on, planning can run functions defined in the monitored database with the monitoring role's
+	// privileges, so grant that role only what you would trust those function authors with, and never use a superuser.
+	PlanAllStatements bool             `yaml:"plan_all_statements" json:"plan_all_statements"`
+	Timeout           confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
 }
 
 // Config is the job configuration the Functions use.

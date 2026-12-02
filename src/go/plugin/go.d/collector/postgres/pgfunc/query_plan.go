@@ -57,9 +57,11 @@ func statementParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 
 // Reasons a listed statement is not explained, besides those of checkStatement. They are shown to the operator.
 const (
-	reasonHiddenText = "the monitoring user cannot see its text (grant it pg_read_all_stats)"
-	reasonTruncated  = "pg_stat_monitor shortened its text (pg_stat_monitor.pgsm_query_max_len)"
-	reasonNoDatabase = "its database no longer exists"
+	reasonHiddenText    = "the monitoring user cannot see its text (grant it pg_read_all_stats)"
+	reasonTruncated     = "pg_stat_monitor shortened its text (pg_stat_monitor.pgsm_query_max_len)"
+	reasonNoDatabase    = "its database no longer exists"
+	reasonRolePrivilege = "its role cannot assume the monitoring role, so planning it could run its code with more privileges"
+	reasonPlanAllRole   = "plan_all_statements needs a non-superuser monitoring role without server-file access; see the setup documentation"
 )
 
 // insufficientPrivilegeText is what the statistics views show instead of another role's statement text.
@@ -67,12 +69,13 @@ const insufficientPrivilegeText = "<insufficient privilege>"
 
 // planStatement is a statement of the statistics view that a plan request can name.
 type planStatement struct {
-	id       string // the top-queries Row ID
-	text     string
-	database string // "" when the database was dropped
-	user     string // "" when the role was dropped
-	check    statementCheck
-	reason   string // why it is not explained, "" when it is
+	id        string // the top-queries Row ID
+	text      string
+	database  string // "" when the database was dropped
+	user      string // "" when the role was dropped
+	assumable bool   // its role can act as the monitoring role, so the default mode explains it without widening
+	check     statementCheck
+	reason    string // why it is not explained, "" when it is
 }
 
 // statementSource reads statements from the detected statistics view.
@@ -82,6 +85,10 @@ type statementSource struct {
 	cols []pgColumn // rowId, query, database, user, totalTime
 	// maxTextLen is pg_stat_monitor's text limit in bytes, 0 for pg_stat_statements, which keeps the whole text.
 	maxTextLen int
+	// planAll is functions.query_plan.plan_all_statements. roleSafe is whether the monitoring role is safe to widen
+	// planning to, read once when planAll is on; it is unused when planAll is off.
+	planAll  bool
+	roleSafe bool
 }
 
 // statementColumns are the top-queries columns a plan request reads, in scan order.
@@ -113,13 +120,8 @@ func (f *funcQueryPlan) Cleanup(context.Context) {}
 // HandleRaw answers an info request with the statement selector, and a data request with the plan of the selected
 // statement, or of the first explainable one when none is selected.
 func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
-	if !f.router.cfg.Functions.QueryPlan.Enabled {
-		return funcapi.UnavailableResponse("query-plan function is disabled; enable it with " +
-			"functions.query_plan.enabled after granting the monitoring role only trusted privileges")
-	}
-	db := f.router.deps.DB()
-	if db == nil {
-		return funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
+	if f.router.cfg.Functions.QueryPlan.Disabled {
+		return funcapi.UnavailableResponse("query-plan function is disabled (functions.query_plan.disabled)")
 	}
 	params, err := funcapi.ParseRawParams(req)
 	if err != nil {
@@ -134,42 +136,76 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 	ctx, cancel := context.WithTimeout(ctx, timeout.value)
 	defer cancel()
 
-	version, err := f.router.version(ctx, db)
+	target, resp := f.findTarget(ctx, timeout, req.Info, requested)
+	switch {
+	case target == nil:
+		return resp
+	case req.Info:
+		return &funcapi.FunctionResponse{
+			Status:         200,
+			Help:           queryPlanHelp,
+			RequiredParams: target.selector,
+		}
+	case resp == nil:
+		resp = f.explain(ctx, timeout, target.version, target.stmt)
+	}
+	resp.RequiredParams = target.selector
+	return resp
+}
+
+// planTarget is what a request reads from the statistics view: the selector and the statement to plan.
+type planTarget struct {
+	version  int
+	selector []funcapi.ParamConfig
+	stmt     *planStatement
+}
+
+// findTarget reads the server version, the statement selector and, for a data request, the requested statement. It
+// releases its connection before returning, so a plan request holds one connection at a time. A connection from
+// Deps.Conn also leaves a metrics session open when it shares the metrics pool, so the plan session opened next is
+// always a second session and never takes the only one a server allows. A nil target comes with the response that
+// reports why there is none; a target with a response has a selector but no statement.
+func (f *funcQueryPlan) findTarget(
+	ctx context.Context,
+	timeout functionTimeout,
+	info bool,
+	requested string,
+) (*planTarget, *funcapi.FunctionResponse) {
+	conn, resp := f.router.conn(ctx, timeout)
+	if resp != nil {
+		return nil, resp
+	}
+	defer func() { _ = conn.Close() }()
+
+	version, err := f.router.version(ctx, conn)
 	if err != nil {
-		return timeout.queryError(ctx, err, "failed to query the server version")
+		return nil, timeout.queryError(ctx, err, "failed to query the server version")
 	}
 	if version < pgVersion12 {
-		return funcapi.UnavailableResponse(fmt.Sprintf(
+		return nil, funcapi.UnavailableResponse(fmt.Sprintf(
 			"query plans need PostgreSQL 12 or later; this server runs PostgreSQL %d", version/10000))
 	}
 
-	source, resp := f.statementSource(ctx, db, timeout)
+	source, resp := f.statementSource(ctx, conn, timeout)
 	if resp != nil {
-		return resp
+		return nil, resp
 	}
-	listed, err := source.top(ctx, db, f.router.cfg.topQueriesLimit())
+	listed, err := source.top(ctx, conn, f.router.cfg.topQueriesLimit())
 	if err != nil {
 		if detectionOutdated(err) {
 			f.router.forgetQueryStats()
 		}
-		return timeout.queryError(ctx, err, "failed to list statements")
+		return nil, timeout.queryError(ctx, err, "failed to list statements")
 	}
-	selector := []funcapi.ParamConfig{statementParam(statementOptions(listed))}
-
-	if req.Info {
-		return &funcapi.FunctionResponse{
-			Status:         200,
-			Help:           queryPlanHelp,
-			RequiredParams: selector,
-		}
+	target := &planTarget{
+		version:  version,
+		selector: []funcapi.ParamConfig{statementParam(statementOptions(listed))},
 	}
-
-	stmt, resp := f.selectStatement(ctx, db, timeout, source, listed, requested)
-	if resp == nil {
-		resp = f.explain(ctx, timeout, version, stmt)
+	if info {
+		return target, nil
 	}
-	resp.RequiredParams = selector
-	return resp
+	target.stmt, resp = f.selectStatement(ctx, conn, timeout, source, listed, requested)
+	return target, resp
 }
 
 // statementSource detects the statistics view, its columns and, for pg_stat_monitor, its text limit.
@@ -191,6 +227,8 @@ func (f *funcQueryPlan) statementSource(
 	}
 	available, err := availableTopQueriesColumns(src, view)
 	if err != nil {
+		// Detect the view again on the next request, as top-queries does, so a grant takes effect without a restart.
+		f.router.forgetQueryStats()
 		return nil, funcapi.InternalErrorResponse("%v", err)
 	}
 	cols := make([]pgColumn, 0, len(statementColumns))
@@ -206,9 +244,19 @@ func (f *funcQueryPlan) statementSource(
 	}
 
 	source := &statementSource{
-		src:  src,
-		view: view,
-		cols: cols,
+		src:     src,
+		view:    view,
+		cols:    cols,
+		planAll: f.router.cfg.Functions.QueryPlan.PlanAllStatements,
+	}
+	if source.planAll {
+		// Decide once whether the monitoring role is safe to widen planning to; the plan connection re-checks it
+		// before any EXPLAIN. When it is unsafe, plan_all_statements falls back to the per-statement default mode.
+		unsafeRole, err := roleUnsafeToPlan(ctx, db)
+		if err != nil {
+			return nil, timeout.queryError(ctx, err, "failed to check the monitoring role's privileges")
+		}
+		source.roleSafe = unsafeRole == ""
 	}
 	if src.name == queryStatsSourcePgStatMonitor {
 		limit, err := pgsmTextLimit(ctx, db)
@@ -241,17 +289,33 @@ func pgsmTextLimit(ctx context.Context, db Queryer) (int, error) {
 
 // top returns the statements with the largest total execution time.
 func (s *statementSource) top(ctx context.Context, db Queryer, limit int) ([]planStatement, error) {
-	return s.query(ctx, db, buildTopQueriesSQL(s.src, s.view, s.cols, "totalTime", limit))
+	// The role-guard join may reorder the limited rows, so re-apply the total-time order on the outer query.
+	query := withRoleGuard(buildTopQueriesSQL(s.src, s.view, s.cols, "totalTime", limit)) +
+		`ORDER BY s."totalTime" DESC NULLS LAST`
+	return s.query(ctx, db, query)
 }
 
 // byID returns the statement with the given top-queries Row ID, or nil when the view no longer has it.
 func (s *statementSource) byID(ctx context.Context, db Queryer, id string) (*planStatement, error) {
-	query := `SELECT * FROM (` + statementsSQL(s.src, s.view, s.cols) + `) s WHERE s."rowId" = $1`
+	query := withRoleGuard(`SELECT * FROM (` + statementsSQL(s.src, s.view, s.cols) + `) s WHERE s."rowId" = $1`)
 	found, err := s.query(ctx, db, query, id)
 	if err != nil || len(found) == 0 {
 		return nil, err
 	}
 	return &found[0], nil
+}
+
+// withRoleGuard adds a "roleAssumable" column to a statement query: whether the statement's role can act as the
+// monitoring role (current_user), from pg_has_role(<statement role>, current_user, 'USAGE'). EXPLAIN constant-folds an
+// IMMUTABLE function and evaluates STABLE functions as the current role while planning, before the permission check, so
+// a statement whose role cannot already act as the monitoring role is explained only when plan_all_statements widens
+// to it. A dropped role (no catalog row) is treated as not assumable. The query runs as the monitoring role, so
+// current_user is it.
+func withRoleGuard(inner string) string {
+	return `SELECT s.*, CASE WHEN ra.oid IS NULL THEN false ` +
+		`ELSE pg_catalog.pg_has_role(ra.oid, current_user, 'USAGE') END AS "roleAssumable"` + "\n" +
+		`FROM (` + inner + `) s` + "\n" +
+		`LEFT JOIN pg_catalog.pg_roles ra ON ra.rolname = s."user"` + "\n"
 }
 
 func (s *statementSource) query(ctx context.Context, db Queryer, query string, args ...any) ([]planStatement, error) {
@@ -266,21 +330,26 @@ func (s *statementSource) query(ctx context.Context, db Queryer, query string, a
 		var id string
 		var text, database, user sql.NullString
 		var totalTime sql.NullFloat64
-		if err := rows.Scan(&id, &text, &database, &user, &totalTime); err != nil {
+		var assumable sql.NullBool
+		if err := rows.Scan(&id, &text, &database, &user, &totalTime, &assumable); err != nil {
 			return nil, err
 		}
-		found = append(found, s.newStatement(id, text.String, database.String, user.String))
+		found = append(
+			found,
+			s.newStatement(id, text.String, database.String, user.String, assumable.Valid && assumable.Bool),
+		)
 	}
 	return found, rows.Err()
 }
 
-func (s *statementSource) newStatement(id, text, database, user string) planStatement {
+func (s *statementSource) newStatement(id, text, database, user string, assumable bool) planStatement {
 	stmt := planStatement{
-		id:       id,
-		text:     text,
-		database: database,
-		user:     user,
-		check:    checkStatement(text),
+		id:        id,
+		text:      text,
+		database:  database,
+		user:      user,
+		assumable: assumable,
+		check:     checkStatement(text),
 	}
 	switch {
 	case text == insufficientPrivilegeText:
@@ -293,6 +362,14 @@ func (s *statementSource) newStatement(id, text, database, user string) planStat
 		stmt.reason = stmt.check.reason
 	case database == "":
 		stmt.reason = reasonNoDatabase
+	case !assumable && !(s.planAll && s.roleSafe):
+		// The default mode explains a statement only when its role can act as the monitoring role.
+		// plan_all_statements widens this to any role, but only when the monitoring role itself is safe.
+		if s.planAll {
+			stmt.reason = reasonPlanAllRole
+		} else {
+			stmt.reason = reasonRolePrivilege
+		}
 	}
 	return stmt
 }
@@ -445,6 +522,17 @@ func refusePlanRole(ctx context.Context, timeout functionTimeout, conn PlanConn)
 			"non-superuser role for query plans; see the collector's setup documentation.", role)
 }
 
+// roleUnsafeToPlan returns the monitoring role name when it is unsafe to widen planning to statements of any role, or
+// the empty string when it is safe. It runs on the listing connection, so plan_all_statements can show which
+// statements it widens to; the plan connection re-checks the role before any EXPLAIN. See planRoleGuardSQL.
+func roleUnsafeToPlan(ctx context.Context, db Queryer) (string, error) {
+	var role sql.NullString
+	if err := db.QueryRowContext(ctx, planRoleGuardSQL).Scan(&role); err != nil {
+		return "", err
+	}
+	return role.String, nil
+}
+
 // explain plans the statement on a connection to its database, in a read-only transaction that ends with the
 // connection.
 //
@@ -469,9 +557,14 @@ func (f *funcQueryPlan) explain(
 	}
 	defer func() { _ = conn.Close(ctx) }()
 
-	// Check the monitoring role on the connection that would plan, before any EXPLAIN runs its functions.
-	if resp := refusePlanRole(ctx, timeout, conn); resp != nil {
-		return resp
+	// A statement plan_all_statements widened to (its role cannot act as the monitoring role) is safe only while the
+	// monitoring role itself is safe, so confirm it on the connection that will plan, before any EXPLAIN runs its
+	// functions. A statement the default mode already allows (assumable) needs no such check: its role already has the
+	// monitoring role's privileges.
+	if !stmt.assumable {
+		if resp := refusePlanRole(ctx, timeout, conn); resp != nil {
+			return resp
+		}
 	}
 
 	if _, err := conn.SimpleQuery(ctx, "BEGIN READ ONLY"); err != nil {
