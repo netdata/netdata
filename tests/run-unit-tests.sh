@@ -36,8 +36,9 @@ system_info_windows_unit_test() {
 }
 
 kickstart_path_unit_test() {
-  echo "Running kickstart path shell tests"
+  echo "Running kickstart shell tests"
   /bin/sh "$(dirname "$0")/kickstart-path-sanitizer-test.sh"
+  /bin/sh "$(dirname "$0")/kickstart-url-validation-test.sh"
 }
 
 spawn_server_unit_tests() {

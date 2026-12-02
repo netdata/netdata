@@ -57,6 +57,10 @@ run the installation procedures in linked operator docs. Action boundaries remai
   `packaging/installer/tests/test_updater_dem.py`, `packaging/installer/tests/test_updater_artifacts.py`, or
   `packaging/installer/tests/test_dem_runtime_host.py`. Do not recreate the installer in a test or claim a fixture
   establishes a full package transaction or real service restart.
+- `kickstart.sh` also runs on macOS and FreeBSD (BSD grep/sed). Keep its patterns portable POSIX ERE: a backslash
+  inside a bracket expression is literal, and BSD rejects constructs GNU accepts (#24045). Argument validators are
+  tested by `tests/kickstart-*.sh`; the URL test also runs in the macOS job of `.github/workflows/build.yml`.
+  Validated values can persist into `.environment`, which the updater sources as root.
 - For an authorized lifecycle test, use a disposable target with the relevant kernel/service policy. Record exact
   artifact identities and distinguish public artifacts from locally modified candidates. Pin Docker image digests
   when tags may move. Follow the user's normal installation/update entrypoint and retain its prerequisites.

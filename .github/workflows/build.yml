@@ -1627,6 +1627,11 @@ jobs:
         with:
           ref: ${{ inputs.source_sha || github.sha }}
           submodules: recursive
+      - name: Test kickstart URL validation
+        id: test-kickstart-url
+        if: needs.file-check.outputs.run == 'true'
+        run: |
+          PATH=/usr/bin:/bin /bin/sh ./tests/kickstart-url-validation-test.sh
       - name: Install latest bash
         id: install-bash
         if: needs.file-check.outputs.run == 'true'
@@ -1683,6 +1688,7 @@ jobs:
           SLACK_MESSAGE: |-
               ${{ github.repository }}: macOS Build and test.
               Checkout: ${{ steps.checkout.outcome }}
+              Test kickstart URL validation: ${{ steps.test-kickstart-url.outcome }}
               Setup runner: ${{ steps.install-bash.outcome }}
               Install netdata required packages: ${{ steps.install-nd-dep.outcome }}
               Build from source: ${{ steps.build-source.outcome }}

@@ -16,6 +16,8 @@ on:
       - 'src/daemon/system-info.sh'
       - 'tests/system-info-test.sh'
       - 'tests/system-info-windows-test.py'
+      - 'packaging/installer/kickstart.sh'
+      - 'tests/kickstart-*.sh'
   pull_request:
     paths:
       - 'CMakeLists.txt'
@@ -28,6 +30,8 @@ on:
       - 'src/daemon/system-info.sh'
       - 'tests/system-info-test.sh'
       - 'tests/system-info-windows-test.py'
+      - 'packaging/installer/kickstart.sh'
+      - 'tests/kickstart-*.sh'
 env:
   DISABLE_TELEMETRY: 1
 concurrency:

@@ -414,8 +414,17 @@ trap 'trap_handler 15 0' TERM
 # Utility functions
 
 # Check if a URL is valid, and ensure it uses one of the specified protocols.
+# Accept only characters that stay inert in every place a claim URL or proxy
+# ends up (claim.conf, argument lists, the static installer's .environment).
+# Credentials needing other characters must be percent-encoded. The pattern
+# must stay valid POSIX ERE: BSD grep on macOS rejects GNU-only constructs.
 is_valid_url() {
-  printf "%s\n" "${1}" | grep -qE "^(${2})://([^@\/:[:space:]]+(:[^@\/:[:space:]]*)?@)?(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?(/[-A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=]*)?$" || return 1
+  case "${1}" in
+    *'
+'*) return 1 ;;
+  esac
+
+  printf "%s\n" "${1}" | LC_ALL=C grep -qE "^(${2})://(([-A-Za-z0-9._~=,!]|%[0-9A-Fa-f]{2})+(:([-A-Za-z0-9._~=,!]|%[0-9A-Fa-f]{2})*)?@)?(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?(/([-A-Za-z0-9._~/:@=+,!]|%[0-9A-Fa-f]{2})*)?\$" || return 1
 }
 
 sanitize_string() {

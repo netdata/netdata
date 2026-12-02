@@ -41,7 +41,7 @@ Cloud](https://app.netdata.cloud/sign-in?cloudRoute=/spaces), then clicking on *
 - `--claim-token`: Specify a unique claiming token associated with your Space in Netdata Cloud to be used to connect to the node
   after the install.
 - `--claim-rooms`: Specify a comma-separated list of tokens for each Room this node should appear in.
-- `--claim-proxy`: Specify a proxy to use when connecting to the Cloud in the form of `http://[user:pass@]host:ip` for an HTTP(S) proxy.
+- `--claim-proxy`: Specify a proxy to use when connecting to the Cloud in the form of `http://[user:pass@]host:ip` for an HTTP(S) proxy. Percent-encode any character in the user name or password other than letters, digits and `-._~=,!` (for example, `@` as `%40`).
   See [connecting through a proxy](/src/claim/README.md#proxy-configuration) for details.
 - `--claim-url`: Specify a URL to use when connecting to the Cloud. Defaults to `https://app.netdata.cloud`.
 
