@@ -266,7 +266,7 @@ modules:
             - **pg_stat_monitor** (Percona): Enhanced statistics with additional columns like application name, client IP, CPU time, error info, and query classification
             - **pg_stat_statements** (standard): Core execution statistics available in all PostgreSQL installations
 
-            Each row is one normalized statement in one database, run by one user. Top-level and nested runs of a statement are separate rows where the extension tells them apart (pg_stat_statements 1.9+, PostgreSQL 14+, and pg_stat_monitor). With pg_stat_monitor, rows are also per application and client address, and a row totals all retained time buckets, so executions drop out as their buckets expire.
+            Each row is one normalized statement in one database, run by one user. Without `pg_read_all_stats`, the monitoring role cannot tell other users' statements apart, so they share one row per database, user and top-level flag. Top-level and nested runs of a statement are separate rows where the extension tells them apart (pg_stat_statements 1.9+, PostgreSQL 14+, and pg_stat_monitor). With pg_stat_monitor, rows are also per application and client address, and a row totals all retained time buckets, so executions drop out as their buckets expire.
 
             Statistics include execution counts, timing metrics, I/O operations, and resource consumption. Columns are detected from the extension's view, so they follow your PostgreSQL and extension versions.
 
@@ -286,7 +286,7 @@ modules:
               default: totalTime
               options: []
           returns:
-            description: Aggregated query statistics from `pg_stat_statements` or `pg_stat_monitor`. Each row is one statement per database and user (and per top-level flag where available; with pg_stat_monitor, also per application and client address), with cumulative metrics across its executions.
+            description: Aggregated query statistics from `pg_stat_statements` or `pg_stat_monitor`. Each row is one statement per database and user (and per top-level flag where available; with pg_stat_monitor, also per application and client address), with cumulative metrics across its executions. Without `pg_read_all_stats`, other users' statements share a row.
             columns:
               - name: Row ID
                 type: string
