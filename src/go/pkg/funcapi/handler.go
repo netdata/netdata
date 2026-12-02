@@ -44,6 +44,34 @@ type MethodHandler interface {
 	Cleanup(ctx context.Context)
 }
 
+// MethodTimeoutHandler is an optional MethodHandler extension that gives every request for a method one time budget.
+// When MethodTimeout returns a positive duration, the Functions controller runs MethodParams, parameter validation and
+// Handle under one context, which ends when that duration has passed or earlier, when the request ends; a raw-request
+// method runs only HandleRaw under it. If the duration passes while MethodParams runs, the controller answers 504
+// without validating the request or calling Handle.
+//
+// Implement it when MethodParams queries the source: discovering the parameters and returning the data then share the
+// method's budget instead of each taking its own.
+type MethodTimeoutHandler interface {
+	MethodHandler
+	// MethodTimeout returns the time budget of one request for method, or 0 to keep the request deadline.
+	MethodTimeout(method string) time.Duration
+}
+
+// WithMethodTimeout bounds ctx by the MethodTimeout of handler for method when handler implements
+// MethodTimeoutHandler and the timeout is positive, and returns ctx unchanged otherwise. The caller MUST call cancel.
+func WithMethodTimeout(ctx context.Context, handler MethodHandler, method string) (context.Context, context.CancelFunc) {
+	h, ok := handler.(MethodTimeoutHandler)
+	if !ok {
+		return ctx, func() {}
+	}
+	timeout := h.MethodTimeout(method)
+	if timeout <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
 // RawMethodRequest is the complete Function request for methods that cannot be
 // represented as predeclared selector parameters.
 type RawMethodRequest struct {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package postgres
+package pgfunc
 
 import (
 	"strings"
@@ -55,7 +55,7 @@ func TestRunningQueriesColumns_HasDefaultSort(t *testing.T) {
 	assert.Equal(t, "durationMs", defaultSortCol, "durationMs should be the default sort column")
 }
 
-func TestFuncRunningQueries_getColumnsForVersion(t *testing.T) {
+func TestRunningQueriesColumnsForVersion(t *testing.T) {
 	tests := map[string]struct {
 		pgVersion     int
 		expectCols    []string
@@ -80,19 +80,11 @@ func TestFuncRunningQueries_getColumnsForVersion(t *testing.T) {
 			pgVersion:  pgVersion14,
 			expectCols: []string{"durationMs", "backendType", "leaderPid", "queryId"},
 		},
-		"PG0 defaults to PG14 behavior": {
-			pgVersion:  0,
-			expectCols: []string{"backendType", "leaderPid", "queryId"},
-		},
 	}
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := &Collector{pgVersion: tc.pgVersion}
-			r := &funcRouter{collector: c}
-			f := &funcRunningQueries{router: r}
-
-			cols := f.getColumnsForVersion()
+			cols := runningQueriesColumnsForVersion(tc.pgVersion)
 			colNames := make(map[string]bool)
 			for _, col := range cols {
 				colNames[col.Name] = true
@@ -109,10 +101,8 @@ func TestFuncRunningQueries_getColumnsForVersion(t *testing.T) {
 }
 
 func TestFuncRunningQueries_resolveSortColumn(t *testing.T) {
-	c := &Collector{pgVersion: pgVersion14}
-	r := &funcRouter{collector: c}
-	f := &funcRunningQueries{router: r}
-	cols := f.getColumnsForVersion()
+	f := &funcRunningQueries{}
+	cols := runningQueriesColumnsForVersion(pgVersion14)
 
 	tests := map[string]struct {
 		input    string
@@ -153,10 +143,8 @@ func TestFuncRunningQueries_resolveSortColumn(t *testing.T) {
 }
 
 func TestFuncRunningQueries_buildQuery(t *testing.T) {
-	c := &Collector{pgVersion: pgVersion14}
-	r := &funcRouter{collector: c}
-	f := &funcRunningQueries{router: r}
-	cols := f.getColumnsForVersion()
+	f := &funcRunningQueries{}
+	cols := runningQueriesColumnsForVersion(pgVersion14)
 
 	query := f.buildQuery(cols, "durationMs")
 
@@ -171,10 +159,8 @@ func TestFuncRunningQueries_buildQuery(t *testing.T) {
 }
 
 func TestFuncRunningQueries_buildQuery_SortByQueryStart(t *testing.T) {
-	c := &Collector{pgVersion: pgVersion14}
-	r := &funcRouter{collector: c}
-	f := &funcRunningQueries{router: r}
-	cols := f.getColumnsForVersion()
+	f := &funcRunningQueries{}
+	cols := runningQueriesColumnsForVersion(pgVersion14)
 
 	query := f.buildQuery(cols, "queryStart")
 
@@ -184,10 +170,8 @@ func TestFuncRunningQueries_buildQuery_SortByQueryStart(t *testing.T) {
 }
 
 func TestFuncRunningQueries_buildSelectClause(t *testing.T) {
-	c := &Collector{pgVersion: pgVersion14}
-	r := &funcRouter{collector: c}
-	f := &funcRunningQueries{router: r}
-	cols := f.getColumnsForVersion()
+	f := &funcRunningQueries{}
+	cols := runningQueriesColumnsForVersion(pgVersion14)
 
 	selectClause := f.buildSelectClause(cols)
 

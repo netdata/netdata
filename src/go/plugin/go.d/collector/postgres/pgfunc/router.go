@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package pgfunc
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+)
+
+// router routes method calls to the Function handlers and owns the detection caches they share.
+type router struct {
+	deps Deps
+	cfg  Config
+
+	// Detection results live for the job runtime. The lock is never held across a query, so a request
+	// waiting for the pool keeps honoring its own deadline; concurrent first calls may probe twice.
+	mu            sync.RWMutex
+	serverVersion int                                      // 0 until detected
+	statsSource   queryStatsSource                         // positive results only
+	statsColumns  map[queryStatsSourceName]map[string]bool // view columns per detected source
+
+	handlers map[string]funcapi.MethodHandler
+}
+
+func NewRouter(deps Deps, cfg Config) funcapi.MethodHandler {
+	return newRouter(deps, cfg)
+}
+
+func newRouter(deps Deps, cfg Config) *router {
+	r := &router{
+		deps:         deps,
+		cfg:          cfg,
+		statsColumns: make(map[queryStatsSourceName]map[string]bool),
+		handlers:     make(map[string]funcapi.MethodHandler),
+	}
+	r.handlers[topQueriesMethodID] = newFuncTopQueries(r)
+	r.handlers[runningQueriesMethodID] = newFuncRunningQueries(r)
+	return r
+}
+
+// Compile-time interface check.
+var _ funcapi.MethodTimeoutHandler = (*router)(nil)
+
+// MethodTimeout gives each request one budget: the Functions controller runs MethodParams and Handle under one
+// deadline, so the detection in Top Queries MethodParams and the query in Handle share the configured timeout.
+func (r *router) MethodTimeout(method string) time.Duration {
+	switch method {
+	case topQueriesMethodID:
+		return r.cfg.topQueriesTimeout().value
+	case runningQueriesMethodID:
+		return r.cfg.runningQueriesTimeout().value
+	}
+	return 0
+}
+
+func (r *router) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
+	if h, ok := r.handlers[method]; ok {
+		return h.MethodParams(ctx, method)
+	}
+	return nil, fmt.Errorf("unknown method: %s", method)
+}
+
+func (r *router) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
+	if h, ok := r.handlers[method]; ok {
+		return h.Handle(ctx, method, params)
+	}
+	return funcapi.NotFoundResponse(method)
+}
+
+func (r *router) Cleanup(ctx context.Context) {
+	for _, h := range r.handlers {
+		h.Cleanup(ctx)
+	}
+}
+
+// Methods returns the Function declarations of a postgres job.
+func Methods() []funcapi.FunctionConfig {
+	return []funcapi.FunctionConfig{
+		topQueriesFunctionConfig(),
+		runningQueriesFunctionConfig(),
+	}
+}
+
+// conn returns a connection for one request, or the response that reports why there is none.
+func (r *router) conn(ctx context.Context, timeout functionTimeout) (*sql.Conn, *funcapi.FunctionResponse) {
+	conn, err := r.deps.Conn(ctx)
+	switch {
+	case err == nil:
+		return conn, nil
+	case errors.Is(err, ErrNotReady):
+		return nil, funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
+	default:
+		return nil, timeout.queryError(ctx, err, "connecting to PostgreSQL")
+	}
+}
+
+// forgetQueryStats drops the detected query statistics source and its view columns, so the next call detects them
+// again.
+func (r *router) forgetQueryStats() {
+	r.mu.Lock()
+	r.statsSource = queryStatsSource{}
+	clear(r.statsColumns)
+	r.mu.Unlock()
+}
+
+// version returns the server version number (for example 170002), querying it on first use.
+func (r *router) version(ctx context.Context, db Queryer) (int, error) {
+	r.mu.RLock()
+	v := r.serverVersion
+	r.mu.RUnlock()
+	if v != 0 {
+		return v, nil
+	}
+
+	var s string
+	if err := db.QueryRowContext(ctx, "SHOW server_version_num").Scan(&s); err != nil {
+		return 0, fmt.Errorf("querying server version: %w", err)
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, fmt.Errorf("parsing server version %q: %v", s, err)
+	}
+
+	r.mu.Lock()
+	r.serverVersion = v
+	r.mu.Unlock()
+	return v, nil
+}
+
+// queryError maps a failed query to 504 when the Function timeout passed, to 499 when the request was canceled, and
+// to 500 otherwise. Drivers report an interrupted query in their own words, so the request context decides. The
+// request reaches a handler only as a cancellation, so a deadline comes from the Function timeout.
+func (t functionTimeout) queryError(ctx context.Context, err error, format string, args ...any) *funcapi.FunctionResponse {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return funcapi.ErrorResponse(504, "query timed out: %s", t)
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return funcapi.ErrorResponse(499, "query canceled")
+	}
+	return funcapi.InternalErrorResponse("%s: %v", fmt.Sprintf(format, args...), err)
+}
+
+const (
+	pgVersion10 = 10_00_00
+	pgVersion13 = 13_00_00
+	pgVersion14 = 14_00_00
+)
