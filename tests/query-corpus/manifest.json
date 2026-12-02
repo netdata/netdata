@@ -24,6 +24,18 @@
     "proves": "sum_over_time sums the present generated values in each left-open right-closed window and omits an empty window"
   },
   {
+    "name": "PromQL/present",
+    "proves": "present_over_time returns one for occupied generated windows and omits an empty window"
+  },
+  {
+    "name": "PromQL/stdvar",
+    "proves": "stdvar_over_time returns the population variance of the present generated samples in each window"
+  },
+  {
+    "name": "PromQL/stddev",
+    "proves": "stddev_over_time returns the square root of the population variance of the present generated samples in each window"
+  },
+  {
     "name": "PromQL/forced-tier",
     "proves": "instant and range requests with an explicit tier count only that tier’s stored records and return no series before its first record, even when finer data exists"
   },

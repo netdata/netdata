@@ -20,6 +20,7 @@ enum Operator {
     Rate,
     Numeric(FoldKind),
     Count,
+    Present,
 }
 
 #[derive(Clone, Copy)]
@@ -85,7 +86,10 @@ impl CompiledQuery {
                     "rate" => Operator::Rate,
                     "avg_over_time" => Operator::Numeric(FoldKind::Avg),
                     "sum_over_time" => Operator::Numeric(FoldKind::Sum),
+                    "stdvar_over_time" => Operator::Numeric(FoldKind::Stdvar),
+                    "stddev_over_time" => Operator::Numeric(FoldKind::Stddev),
                     "count_over_time" => Operator::Count,
+                    "present_over_time" => Operator::Present,
                     _ => return None,
                 };
                 let arg = *arguments.first()?;
@@ -427,6 +431,7 @@ impl Counts {
     fn finish_before(
         &mut self,
         time: i64,
+        operator: Operator,
         control: &Control,
         emit: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
@@ -434,7 +439,12 @@ impl Counts {
         for (end, before) in self.active.drain(..expired) {
             control.check()?;
             let count = self.seen - before;
-            emit(end, Some(count as f64), count)?;
+            let value = if operator == Operator::Present {
+                1.0
+            } else {
+                count as f64
+            };
+            emit(end, Some(value), count)?;
         }
         Ok(())
     }
@@ -486,7 +496,7 @@ impl SeriesState {
                 latest: None,
                 used: false,
             })
-        } else if plan.operator == Operator::Count {
+        } else if matches!(plan.operator, Operator::Count | Operator::Present) {
             Self::Counts(Counts {
                 active: AccountedVec::new(account, MemoryKind::Workspace),
                 seen: 0,
@@ -531,7 +541,7 @@ impl SeriesState {
                 return Ok(());
             }
             Self::Counts(counts) => {
-                counts.finish_before(s.time_ms, control, emit)?;
+                counts.finish_before(s.time_ms, plan.operator, control, emit)?;
                 if s.value.is_stale() {
                     return Ok(());
                 }
@@ -611,7 +621,7 @@ impl SeriesState {
         match self {
             Self::Selector(sel) => sel.flush(last + 1, last, plan, control, account, emit),
             Self::Windows(windows) => windows.finish_before(last + 1, plan, control, emit),
-            Self::Counts(counts) => counts.finish_before(last + 1, control, emit),
+            Self::Counts(counts) => counts.finish_before(last + 1, plan.operator, control, emit),
         }
     }
     fn report_reads(&self, account: &QueryAccounting) {
@@ -779,78 +789,6 @@ fn scan_group<Q: QueryProvider>(
     Ok(true)
 }
 
-#[test]
-fn sum_and_count_distinguish_ordinary_nan_staleness_and_empty_windows() {
-    let samples = [
-        (0, 1e16),
-        (1, 1.0),
-        (2, -1e16),
-        (3, f64::from_bits(crate::value::STALE_NAN_BITS)),
-        (4, f64::NAN),
-        (10, 2.0),
-    ];
-    let control = Control::default();
-    for operator in [Operator::Count, Operator::Numeric(FoldKind::Sum)] {
-        let account = EngineAccounting::default().query();
-        let plan = Plan {
-            operator,
-            selector: NodeId(0),
-            argument: NodeId(0),
-            grid: Grid {
-                start_ms: 2,
-                end_ms: 10,
-                interval_ms: 2,
-            },
-            width: 3,
-            max_windows: 2,
-            span: Default::default(),
-            range_ns: 3_000_000,
-        };
-        let mut state = SeriesState::new(plan, &account);
-        let mut work = WindowWork::default();
-        let mut captured = crate::statistics::OwnedSamples::new(&account, 0);
-        let mut rows = Vec::new();
-        let mut emit = |end, value: Option<f64>, n| {
-            rows.push((end, value.unwrap(), n));
-            Ok(())
-        };
-        for (time_ms, value) in samples {
-            let sample = SampleRef {
-                time_ms,
-                start_time_ms: 0,
-                value: SampleValueRef::Float(value),
-            };
-            state
-                .accept(
-                    sample,
-                    0,
-                    plan,
-                    10,
-                    &control,
-                    &account,
-                    &mut captured,
-                    &mut work,
-                    &mut emit,
-                )
-                .unwrap();
-        }
-        state
-            .finish(plan, 10, &control, &account, &mut emit)
-            .unwrap();
-        state.report_reads(&account);
-        assert_eq!(account.snapshot().statistics.samples.samples_read, 5);
-        assert_eq!(
-            rows.iter().map(|r| (r.0, r.2)).collect::<Vec<_>>(),
-            [(2, 3), (4, 2), (6, 1), (10, 1)]
-        );
-        if operator == Operator::Count {
-            assert!(rows.iter().all(|(_, v, n)| *v == *n as f64));
-            assert_eq!(work.folds, 0);
-        } else {
-            assert_eq!(rows[0].1, 1.0); // Chronological compensated sum of 1e16, 1, -1e16.
-            assert!(rows[1].1.is_nan() && rows[2].1.is_nan());
-            assert_eq!(rows[3].1, 2.0);
-            assert_eq!(work.folds, 7);
-        }
-    }
-}
+#[cfg(test)]
+#[path = "forward_range_tests.rs"]
+mod tests;

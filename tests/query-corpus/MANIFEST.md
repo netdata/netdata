@@ -17,6 +17,9 @@ set at the end.
 | PromQL/average | avg_over_time averages the present generated values in each left-open right-closed window and omits an empty window | n/a |  |
 | PromQL/count | count_over_time returns the number of present generated samples in each left-open right-closed window and omits an empty window | n/a |  |
 | PromQL/sum | sum_over_time sums the present generated values in each left-open right-closed window and omits an empty window | n/a |  |
+| PromQL/present | present_over_time returns one for occupied generated windows and omits an empty window | n/a |  |
+| PromQL/stdvar | stdvar_over_time returns the population variance of the present generated samples in each window | n/a |  |
+| PromQL/stddev | stddev_over_time returns the square root of the population variance of the present generated samples in each window | n/a |  |
 | PromQL/forced-tier | instant and range requests with an explicit tier count only that tier’s stored records and return no series before its first record, even when finer data exists | n/a |  |
 | PromQL/rate | rate on the dense generated counters returns the mean of the intervening increments across slope changes and a reset | n/a |  |
 | PromQL/counter-level | a plain counter selector reconstructs the generated cumulative level and starts a new level on the flagged reset | n/a |  |
