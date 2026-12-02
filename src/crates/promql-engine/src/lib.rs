@@ -100,6 +100,7 @@ mod range_numeric;
 mod range_quantile_rank;
 mod range_rates;
 mod range_reduce;
+mod range_rolling;
 pub mod result;
 mod sample_labels;
 mod scheduled_expression;

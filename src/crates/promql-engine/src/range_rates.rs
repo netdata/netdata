@@ -16,6 +16,18 @@ use crate::{
     value::{SampleRef, SampleValueRef},
 };
 
+pub(crate) fn possible_non_counter_name(name: &[u8]) -> bool {
+    !name.is_empty()
+        && ![
+            &b"_total"[..],
+            &b"_sum"[..],
+            &b"_count"[..],
+            &b"_bucket"[..],
+        ]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RateFunction {
     Extrapolated(RateKind),

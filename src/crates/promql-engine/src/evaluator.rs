@@ -2814,15 +2814,7 @@ impl<'a, 'q, Q: QueryProvider + 'q> Machine<'a, 'q, Q> {
                     }
                     if kind.checks_counter_name()
                         && matches!(result.value, Some(OwnedValue::Float(_)))
-                        && !metric.is_empty()
-                        && ![
-                            &b"_total"[..],
-                            &b"_sum"[..],
-                            &b"_count"[..],
-                            &b"_bucket"[..],
-                        ]
-                        .iter()
-                        .any(|suffix| metric.ends_with(suffix))
+                        && crate::range_rates::possible_non_counter_name(metric)
                     {
                         annotations.add(
                             AnnotationKind::PossibleNonCounter,

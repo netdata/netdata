@@ -5,10 +5,10 @@ use crate::{
     annotations::AnnotationKind,
     evaluator::metadata,
     frontend::ast::MatchType,
-    numerical::{source_add, source_mul, source_sub},
     query_scopes::Grid,
-    range_float::{Extrapolation, Point as FloatPoint, RateKind, RateWindow, extrapolation_factor},
-    range_reduce::{FoldKind, NumericalFold},
+    range_float::Point as FloatPoint,
+    range_reduce::FoldKind,
+    range_rolling::{RollingOperator, WindowSchedule, WindowWork, Windows},
     statistics::PrimaryProgress,
     storage::{CursorAction, Interrupted, WalkStart},
     value::SampleValueRef,
@@ -50,23 +50,21 @@ struct Plan {
 }
 
 impl Plan {
-    // A window (end - width, end] is allocated only after its first present sample.
-    fn open_for_sample(
-        self,
-        time: i64,
-        next: &mut i64,
-        last: i64,
-        control: &Control,
-        mut open: impl FnMut(i64),
-    ) -> Result<(), Interrupted> {
-        while *next <= last && *next - self.width < time {
-            control.check()?;
-            if time <= *next {
-                open(*next);
-            }
-            *next += self.grid.interval_ms;
+    fn schedule(self) -> WindowSchedule {
+        WindowSchedule {
+            step_ms: self.grid.interval_ms,
+            width: self.width,
+            range_ns: self.range_ns,
+            max_windows: self.max_windows,
         }
-        Ok(())
+    }
+
+    fn rolling(self) -> RollingOperator {
+        match self.operator {
+            Operator::Rate => RollingOperator::Rate,
+            Operator::Numeric(kind) => RollingOperator::Numeric(kind),
+            _ => unreachable!("expected a rolling fold"),
+        }
     }
 }
 
@@ -249,15 +247,7 @@ impl CompiledQuery {
                 .sample_statistics_time(root, time, control, account)?;
             if plan.operator == Operator::Rate
                 && !warned
-                && !name.is_empty()
-                && ![
-                    &b"_total"[..],
-                    &b"_sum"[..],
-                    &b"_count"[..],
-                    &b"_bucket"[..],
-                ]
-                .iter()
-                .any(|s| name.ends_with(s))
+                && crate::range_rates::possible_non_counter_name(name)
             {
                 notes.add(
                     AnnotationKind::PossibleNonCounter,
@@ -497,92 +487,6 @@ fn output_labels<'a>(
     Ok((name, labels))
 }
 
-#[derive(Default)]
-struct WindowWork {
-    folds: u64,
-    max_windows: u64,
-    max_resets: u64,
-}
-
-enum Accumulator {
-    First(f64),
-    Numeric(NumericalFold),
-}
-
-struct Window {
-    end: i64,
-    first_time: i64,
-    before: u64,
-    accumulator: Accumulator,
-}
-
-struct Windows {
-    active: AccountedVec<Window>,
-    // Only drops between consecutive present samples within a still-open window are needed.
-    resets: AccountedVec<(i64, f64)>,
-    previous: Option<(i64, f64)>,
-    seen: u64,
-    next: i64,
-}
-
-impl Windows {
-    fn finish_before(
-        &mut self,
-        time: i64,
-        plan: Plan,
-        control: &Control,
-        emit: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
-    ) -> Result<(), ExecutionError> {
-        let expired = self.active.partition_point(|w| w.end < time);
-        if expired == 0 {
-            return Ok(());
-        }
-        for w in self.active.drain(..expired) {
-            control.check()?;
-            let count = self.seen - w.before;
-            let value = match (plan.operator, w.accumulator) {
-                (Operator::Numeric(kind), Accumulator::Numeric(fold)) => Some(fold.finish(kind)),
-                (Operator::Rate, Accumulator::First(first_value)) => {
-                    let (last_time, last_value) = self.previous.expect("occupied rate window");
-                    let mut delta = source_sub(last_value, first_value);
-                    let start = self.resets.partition_point(|(t, _)| *t <= w.first_time);
-                    let mut stride = crate::storage::ControlStride::new(control);
-                    for &(_, correction) in &self.resets[start..] {
-                        stride.tick()?;
-                        delta = source_add(delta, correction);
-                    }
-                    let window = RateWindow {
-                        start_ms: w.end - plan.width,
-                        end_ms: w.end,
-                        range_ns: plan.range_ns,
-                        start_timestamps: false,
-                    };
-                    extrapolation_factor(
-                        window.into(),
-                        RateKind::Rate,
-                        Extrapolation {
-                            first_time: w.first_time,
-                            last_time,
-                            first_start: 0,
-                            count,
-                            first_value,
-                            result_value: delta,
-                        },
-                    )
-                    .map(|factor| source_mul(delta, factor))
-                }
-                _ => unreachable!("window and operator must agree"),
-            };
-            emit(w.end, value, count)?;
-        }
-        let discard = self.active.first().map_or(self.resets.len(), |w| {
-            self.resets.partition_point(|(t, _)| *t <= w.first_time)
-        });
-        self.resets.drain(..discard);
-        Ok(())
-    }
-}
-
 // A count needs only its end and initial stream position. An extremum also keeps one float.
 struct OccupiedWindows<T> {
     active: AccountedVec<(i64, u64, T)>,
@@ -607,10 +511,11 @@ impl<T: Copy> OccupiedWindows<T> {
         control: &Control,
         work: &mut WindowWork,
     ) -> Result<(), Interrupted> {
-        plan.open_for_sample(time, &mut self.next, last, control, |end| {
-            self.active
-                .push_with_capacity_hint((end, self.seen, initial), plan.max_windows);
-        })?;
+        plan.schedule()
+            .open_for_sample(time, &mut self.next, last, control, |end| {
+                self.active
+                    .push_with_capacity_hint((end, self.seen, initial), plan.max_windows);
+            })?;
         work.max_windows = work.max_windows.max(self.active.len() as u64);
         self.seen += u64::from(!self.active.is_empty());
         Ok(())
@@ -729,13 +634,7 @@ impl SeriesState {
         } else if matches!(plan.operator, Operator::Extremum(_)) {
             Self::Extrema(OccupiedWindows::new(plan.grid.start_ms, account))
         } else {
-            Self::Windows(Windows {
-                active: AccountedVec::new(account, MemoryKind::Workspace),
-                resets: AccountedVec::new(account, MemoryKind::Workspace),
-                previous: None,
-                seen: 0,
-                next: plan.grid.start_ms,
-            })
+            Self::Windows(Windows::new(plan.grid.start_ms, account))
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -813,49 +712,16 @@ impl SeriesState {
             }
             Self::Windows(windows) => windows,
         };
-        plan.open_for_sample(s.time_ms, &mut windows.next, last, control, |end| {
-            windows.active.push_with_capacity_hint(
-                Window {
-                    end,
-                    first_time: s.time_ms,
-                    before: windows.seen,
-                    accumulator: match plan.operator {
-                        Operator::Numeric(kind) => {
-                            Accumulator::Numeric(NumericalFold::new(kind).expect("numeric fold"))
-                        }
-                        Operator::Rate => Accumulator::First(value),
-                        _ => unreachable!("window operator"),
-                    },
-                },
-                plan.max_windows,
-            );
-            work.max_windows = work.max_windows.max(windows.active.len() as u64);
-        })?;
-        if !windows.active.is_empty() {
-            if plan.operator == Operator::Rate {
-                if let Some((previous_time, previous_value)) = windows.previous
-                    && value < previous_value
-                    && previous_time >= windows.active[0].first_time
-                {
-                    windows.resets.push((s.time_ms, previous_value));
-                    work.max_resets = work.max_resets.max(windows.resets.len() as u64);
-                }
-                windows.previous = Some((s.time_ms, value));
-                captures.resize(1 + windows.resets.len() as u64 + windows.active.len() as u64);
-            } else {
-                work.folds = work.folds.saturating_add(windows.active.len() as u64);
-                let mut stride = crate::storage::ControlStride::new(control);
-                for window in windows.active.iter_mut() {
-                    stride.tick()?;
-                    let Accumulator::Numeric(fold) = &mut window.accumulator else {
-                        unreachable!("numeric window")
-                    };
-                    fold.add(value);
-                }
-            }
-            windows.seen += 1;
-        }
-        Ok(())
+        windows.receive(
+            s.time_ms,
+            value,
+            last,
+            plan.schedule(),
+            plan.rolling(),
+            control,
+            captures,
+            work,
+        )
     }
     #[allow(clippy::too_many_arguments)]
     fn finish_before(
@@ -870,7 +736,9 @@ impl SeriesState {
     ) -> Result<(), ExecutionError> {
         match self {
             Self::Selector(sel) => sel.flush(until, last, plan, control, account, captures, emit),
-            Self::Windows(windows) => windows.finish_before(until, plan, control, emit),
+            Self::Windows(windows) => {
+                windows.finish_before(until, plan.schedule(), plan.rolling(), control, emit)
+            }
             Self::Instant {
                 windows,
                 tail,

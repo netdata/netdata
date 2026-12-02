@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Chronological folds over overlapping, left-open windows.
+use crate::{
+    accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    execution::ExecutionError,
+    numerical::{source_add, source_mul, source_sub},
+    range_float::{Extrapolation, RateKind, RateWindow, extrapolation_factor},
+    range_reduce::{FoldKind, NumericalFold},
+    statistics::OwnedSamples,
+    storage::{Control, ControlStride, Interrupted},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RollingOperator {
+    Rate,
+    Numeric(FoldKind),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct WindowSchedule {
+    pub(crate) step_ms: i64,
+    pub(crate) width: i64,
+    pub(crate) range_ns: i64,
+    pub(crate) max_windows: usize,
+}
+
+impl WindowSchedule {
+    // A window (end - width, end] is allocated only after its first present sample.
+    pub(crate) fn open_for_sample(
+        self,
+        time: i64,
+        next: &mut i64,
+        last: i64,
+        control: &Control,
+        mut open: impl FnMut(i64),
+    ) -> Result<(), Interrupted> {
+        while *next <= last && *next - self.width < time {
+            control.check()?;
+            if time <= *next {
+                open(*next);
+            }
+            *next += self.step_ms;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct WindowWork {
+    pub(crate) folds: u64,
+    pub(crate) max_windows: u64,
+    pub(crate) max_resets: u64,
+}
+
+enum Accumulator {
+    First(f64),
+    Numeric(NumericalFold),
+}
+
+struct Window {
+    end: i64,
+    first_time: i64,
+    before: u64,
+    accumulator: Accumulator,
+}
+
+pub(crate) struct Windows {
+    active: AccountedVec<Window>,
+    // Only drops between consecutive present samples within a still-open window are needed.
+    resets: AccountedVec<(i64, f64)>,
+    previous: Option<(i64, f64)>,
+    pub(crate) seen: u64,
+    next: i64,
+}
+
+impl Windows {
+    pub(crate) fn new(first: i64, account: &QueryAccounting) -> Self {
+        Self {
+            active: AccountedVec::new(account, MemoryKind::Workspace),
+            resets: AccountedVec::new(account, MemoryKind::Workspace),
+            previous: None,
+            seen: 0,
+            next: first,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn receive(
+        &mut self,
+        time: i64,
+        value: f64,
+        last: i64,
+        schedule: WindowSchedule,
+        operator: RollingOperator,
+        control: &Control,
+        captures: &mut OwnedSamples,
+        work: &mut WindowWork,
+    ) -> Result<(), ExecutionError> {
+        schedule.open_for_sample(time, &mut self.next, last, control, |end| {
+            self.active.push_with_capacity_hint(
+                Window {
+                    end,
+                    first_time: time,
+                    before: self.seen,
+                    accumulator: match operator {
+                        RollingOperator::Numeric(kind) => {
+                            Accumulator::Numeric(NumericalFold::new(kind).expect("numeric fold"))
+                        }
+                        RollingOperator::Rate => Accumulator::First(value),
+                    },
+                },
+                schedule.max_windows,
+            );
+            work.max_windows = work.max_windows.max(self.active.len() as u64);
+        })?;
+        if !self.active.is_empty() {
+            if operator == RollingOperator::Rate {
+                if let Some((previous_time, previous_value)) = self.previous
+                    && value < previous_value
+                    && previous_time >= self.active[0].first_time
+                {
+                    self.resets.push((time, previous_value));
+                    work.max_resets = work.max_resets.max(self.resets.len() as u64);
+                }
+                self.previous = Some((time, value));
+                captures.resize(1 + self.resets.len() as u64 + self.active.len() as u64);
+            } else {
+                work.folds = work.folds.saturating_add(self.active.len() as u64);
+                let mut stride = ControlStride::new(control);
+                for window in self.active.iter_mut() {
+                    stride.tick()?;
+                    let Accumulator::Numeric(fold) = &mut window.accumulator else {
+                        unreachable!("numeric window")
+                    };
+                    fold.add(value);
+                }
+            }
+            self.seen += 1;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish_before(
+        &mut self,
+        time: i64,
+        schedule: WindowSchedule,
+        operator: RollingOperator,
+        control: &Control,
+        emit: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        let expired = self.active.partition_point(|w| w.end < time);
+        if expired == 0 {
+            return Ok(());
+        }
+        for w in self.active.drain(..expired) {
+            control.check()?;
+            let count = self.seen - w.before;
+            let value = match (operator, w.accumulator) {
+                (RollingOperator::Numeric(kind), Accumulator::Numeric(fold)) => {
+                    Some(fold.finish(kind))
+                }
+                (RollingOperator::Rate, Accumulator::First(first_value)) => {
+                    let (last_time, last_value) = self.previous.expect("occupied rate window");
+                    let mut delta = source_sub(last_value, first_value);
+                    let start = self.resets.partition_point(|(t, _)| *t <= w.first_time);
+                    let mut stride = ControlStride::new(control);
+                    for &(_, correction) in &self.resets[start..] {
+                        stride.tick()?;
+                        delta = source_add(delta, correction);
+                    }
+                    let window = RateWindow {
+                        start_ms: w.end - schedule.width,
+                        end_ms: w.end,
+                        range_ns: schedule.range_ns,
+                        start_timestamps: false,
+                    };
+                    extrapolation_factor(
+                        window.into(),
+                        RateKind::Rate,
+                        Extrapolation {
+                            first_time: w.first_time,
+                            last_time,
+                            first_start: 0,
+                            count,
+                            first_value,
+                            result_value: delta,
+                        },
+                    )
+                    .map(|factor| source_mul(delta, factor))
+                }
+                _ => unreachable!("window and operator must agree"),
+            };
+            emit(w.end, value, count)?;
+        }
+        let discard = self.active.first().map_or(self.resets.len(), |w| {
+            self.resets.partition_point(|(t, _)| *t <= w.first_time)
+        });
+        self.resets.drain(..discard);
+        Ok(())
+    }
+}

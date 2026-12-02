@@ -586,15 +586,7 @@ impl<'a> Step<'a> {
         if let RangeFunction::Rate(kind) = self.input.function
             && kind.checks_counter_name()
             && matches!(output.value, Some(OwnedValue::Float(_)))
-            && !metric.is_empty()
-            && ![
-                &b"_total"[..],
-                &b"_sum"[..],
-                &b"_count"[..],
-                &b"_bucket"[..],
-            ]
-            .iter()
-            .any(|suffix| metric.ends_with(suffix))
+            && crate::range_rates::possible_non_counter_name(metric)
         {
             *output
                 .annotations
