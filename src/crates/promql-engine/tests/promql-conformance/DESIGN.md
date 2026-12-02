@@ -257,6 +257,9 @@ scans the source continuously, finishing evaluation times within each borrowed p
 error aborts the transaction. Concurrent requests can select their own evaluator on the same compiled query.
 [Parsed execution](../../src/streaming/query.rs) · [Pinned Prometheus comparison](streaming_chain_calls.py)
 
+Requiring an exact metric name fixes the first benchmark's input roster. Stage 2 broadens selector matching
+and checks when dropping the metric name makes two actual output label sets identical.
+
 This scan uses the ABI4 provider's current borrowed page. The DBengine checkpoint must also show that a
 fold releases consumed pages as it advances on a retaining provider. Grouped reductions and subquery clocks
 are the remaining parts of the first working chain.

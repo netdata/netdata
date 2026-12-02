@@ -62,6 +62,8 @@ Netdata metadata, dbengine formats, HTTP transports and rule scheduling are call
 ## Validation checklist
 
 - `cargo test --locked --features fixtures --release` checks owned core behavior.
+- Use both `fixtures,qualification` query binaries with the [streaming panel](../../../src/crates/promql-engine/tests/promql-conformance/streaming_chain_calls.py).
+  Run it with Python and `--oracle <pinned-oracle> --binary <release-fixture> <release-min-fixture> --output <scratch>` to check answers and fetched positions.
 - `cargo test --locked --features fixtures --profile release-min` checks the independent unwind profile.
 - `tests/promql-conformance/c_embedding.py` builds actual C/C++ callers; inspect `--help` for installed targets.
 - `protocol_primitives.py --binary <protocol-fixture>` replays frozen parsing/formatting/selectors. Its two

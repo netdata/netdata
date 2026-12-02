@@ -3,6 +3,7 @@
 import argparse
 import json
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -13,10 +14,22 @@ from info_cases import series
 from query import checked_candidate_packets, dataset_hex, request_hex
 
 
-CRATE = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+CRATE = HERE.parents[1]
 SOURCES = ("src/streaming.rs", "src/streaming/cursor.rs", "src/streaming/computed.rs",
            "src/streaming/query.rs", "src/range_rolling.rs", "src/execution.rs",
-           "src/bin/query_fixture.rs", "tests/promql-conformance/streaming_chain_calls.py")
+           "src/bin/query_fixture.rs")
+
+
+def source_hashes():
+    files = {CRATE / name for name in SOURCES}
+    for module in tuple(sys.modules.values()):
+        filename = getattr(module, "__file__", None)
+        if filename:
+            path = Path(filename).resolve()
+            if path.parent == HERE and path.suffix == ".py":
+                files.add(path)
+    return {str(path.relative_to(CRATE)): sha(path) for path in sorted(files)}
 
 
 def cases():
@@ -33,6 +46,7 @@ def cases():
               (3000, 1), (4000, 0), (8500, 4)]
     rows.append(series({"__name__": "m", "instance": "a"},
                        [(time, value, "float") for time, value in sparse]))
+    rows.append(series({"__name__": "single", "instance": "a"}, [(8500, 17, "float")]))
     requests = []
     for expression, first, last, step in [
         ("rate(counter_total[5m])", 600_000, 1_200_000, 15_000),
@@ -41,6 +55,7 @@ def cases():
         ("abs(abs(avg_over_time(gauge[5m])))", 600_000, 1_200_000, 15_000),
         ("abs(rate(m[4s]))", 4000, 12_000, 2000),
         ("abs(rate(missing_total[4s]))", 4000, 12_000, 2000),
+        ("abs(rate(single[4s]))", 4000, 12_000, 2000),
     ]:
         requests.append({"id": f"stream-{len(requests)}", "query": expression,
                          "profile": "server-default", "mode": "range", "start_ms": first,
@@ -50,6 +65,7 @@ def cases():
 
 
 def qualify(oracle, binaries, output):
+    sources = source_hashes()
     oracle = oracle.resolve(strict=True)
     if sha(oracle) != ORACLE_SHA256:
         raise ValueError("pinned query oracle hash differs")
@@ -64,12 +80,14 @@ def qualify(oracle, binaries, output):
     checked_original(expected, group["requests"])
     point_counts = [sum(len(row["points"]) for row in result["rows"])
                     for result in expected["results"]]
-    if point_counts != [82, 82, 82, 82, 2, 0]:
+    if point_counts != [82, 82, 82, 82, 2, 0, 0]:
         raise ValueError(f"reference output counts changed: {point_counts}")
+    if expected["results"][-1]["infos"]:
+        raise ValueError("the reference reported a counter-name note for a one-sample window")
     contracts = [{"id": req["id"], "ordered": True, "exact_numeric": True} for req in group["requests"]]
     summary = {
         "oracle": ORACLE_SHA256,
-        "sources": {name: sha(CRATE / name) for name in SOURCES},
+        "sources": sources,
         "pointsPerRun": sum(point_counts),
         "runs": [],
     }
@@ -88,7 +106,7 @@ def qualify(oracle, binaries, output):
             actual = checked_candidate_packets(responses, [group])
             fetched = [response["observations"]["samples_fetched"] for response in responses[1:]]
             # Two dense series each cover 900 seconds. The sparse interval excludes its point at zero.
-            if fetched != [1800, 1800, 1800, 1800, 6, 0]:
+            if fetched != [1800, 1800, 1800, 1800, 6, 0, 1]:
                 raise ValueError(f"source positions per query changed: {fetched}; evidence in {task}")
             report = compare(expected, actual, contracts)
             if not report["bitwise_pass"]:
@@ -96,6 +114,10 @@ def qualify(oracle, binaries, output):
             summary["runs"].append({"binary": digest, "profile": binary.parent.name,
                                     "pageSize": page_size, "queries": report["evaluated"],
                                     "fetched": fetched})
+        if sha(binary) != digest:
+            raise ValueError(f"query fixture changed during the comparison: {binary}")
+    if source_hashes() != sources or sha(oracle) != ORACLE_SHA256:
+        raise ValueError("source or reference executable changed during the comparison")
     (task / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps({"directory": str(task), **summary}))
 
