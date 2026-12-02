@@ -7,15 +7,17 @@
 
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
-#include "netdata_dcstat.skel.h"
+#include "netdata_dcstat.elf.h"
 
+#include "../bpf_object.h"
 #include "../percpu_array.h"
 #include "../pidmap/maps.h"
 #include "../pidring/maps.h"
 #include "reader_libbpf.h"
 
 struct nd_dcstat_reader {
-    struct netdata_dcstat *object;
+    struct bpf_object *object;
+    struct bpf_map *global;
     struct bpf_link *fast_link;
     struct bpf_link *slow_link;
     struct nd_percpu_u64_array global_scratch;
@@ -28,7 +30,7 @@ void nd_dcstat_close(struct nd_dcstat_reader *reader)
 
     bpf_link__destroy(reader->slow_link);
     bpf_link__destroy(reader->fast_link);
-    netdata_dcstat__destroy(reader->object);
+    bpf_object__close(reader->object);
     free(reader->global_scratch.cpu_values);
     free(reader);
 }
@@ -44,53 +46,49 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
     if (!reader)
         return -ENOMEM;
 
-    const struct bpf_object_open_opts options = {
-        .sz = sizeof(options),
-        .bpf_token_path = "",
-    };
     *operation = "open embedded dcstat object";
-    reader->object = netdata_dcstat__open_opts(&options);
+    struct bpf_object *object = nd_bpf_object_open(netdata_dcstat_elf, sizeof(netdata_dcstat_elf), "netdata_dcstat", NULL);
+    reader->object = object;
     int status;
-    if (!reader->object) {
+    if (!object) {
         status = -errno;
         goto fail;
     }
 
-    struct netdata_dcstat *object = reader->object;
-    struct bpf_map *global = object->maps.dcstat_global;
+    reader->global = bpf_object__find_map_by_name(object, "dcstat_global");
     *operation = "validate dcstat_global map";
-    if (!nd_percpu_u64_array_matches(global, ND_DCSTAT_COUNTERS)) {
+    if (!nd_percpu_u64_array_matches(reader->global, ND_DCSTAT_COUNTERS)) {
         status = -EINVAL;
         goto fail;
     }
 
-    struct bpf_program *fast = object->progs.dc_host_fast;
-    struct bpf_program *slow = object->progs.dc_host_slow;
     *operation = "probe support for dcstat PID ring buffers";
     int mode = nd_pid_select_mode(collect_pids);
     if (mode < 0) {
         status = mode;
         goto fail;
     }
-    if (mode == ND_PID_RING) {
-        fast = object->progs.netdata_lookup_fast;
-        slow = object->progs.netdata_d_lookup;
-    } else if (mode == ND_PID_MAP) {
-        fast = object->progs.dc_map_fast;
-        slow = object->progs.dc_map_slow;
-    }
-
+    static const struct {
+        const char *fast;
+        const char *slow;
+    } programs[] = {
+        [ND_PID_HOST] = {"dc_host_fast", "dc_host_slow"},
+        [ND_PID_RING] = {"netdata_lookup_fast", "netdata_d_lookup"},
+        [ND_PID_MAP] = {"dc_map_fast", "dc_map_slow"},
+    };
     *operation = "select dcstat programs";
-    status = nd_pid_ring_select_programs(object->obj, fast, slow);
+    struct bpf_program *fast = bpf_object__find_program_by_name(object, programs[mode].fast);
+    struct bpf_program *slow = bpf_object__find_program_by_name(object, programs[mode].slow);
+    status = nd_pid_ring_select_programs(object, fast, slow);
     if (status)
         goto fail;
 
-    struct bpf_map *events = object->maps.dc_events;
+    struct bpf_map *events = bpf_object__find_map_by_name(object, "dc_events");
     status = nd_pid_ring_prepare_map(events, mode == ND_PID_RING, operation);
     if (status)
         goto fail;
 
-    struct bpf_map *pid = object->maps.dc_pid_counts;
+    struct bpf_map *pid = bpf_object__find_map_by_name(object, "dc_pid_counts");
     *operation = mode == ND_PID_MAP ? "validate dc_pid_counts map" : "exclude unused dc_pid_counts map";
     status = nd_pid_map_prepare(pid, mode == ND_PID_MAP, ND_DCSTAT_PID_COUNTERS);
     if (status)
@@ -106,7 +104,7 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
         *operation = "load dcstat PID map probes";
     else
         *operation = "load dcstat host counters";
-    status = netdata_dcstat__load(object);
+    status = bpf_object__load(object);
     if (status)
         goto fail;
 
@@ -149,7 +147,7 @@ fail:
 int nd_dcstat_read(struct nd_dcstat_reader *reader, struct nd_dcstat_snapshot *out, uint32_t *failed_key)
 {
     struct nd_dcstat_snapshot snapshot;
-    int status = nd_percpu_u64_array_read(&reader->global_scratch, reader->object->maps.dcstat_global,
+    int status = nd_percpu_u64_array_read(&reader->global_scratch, reader->global,
                                         snapshot.counters, ND_DCSTAT_COUNTERS, failed_key);
     if (status)
         return status;

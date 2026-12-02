@@ -16,13 +16,14 @@
 
 #include <bpf/libbpf.h>
 
+#include "../bpf_object.h"
 #include "../percpu_array.h"
 #include "reader_libbpf.h"
 
 #if defined(__x86_64__) || defined(__aarch64__)
 #define ND_CACHESTAT_NATIVE 1
-#include "netdata_cachestat.skel.h"
-#include "netdata_cachestat_filtered.skel.h"
+#include "netdata_cachestat.elf.h"
+#include "netdata_cachestat_filtered.elf.h"
 #include "../pidmap/maps.h"
 #else
 #define ND_CACHESTAT_NATIVE 0
@@ -58,11 +59,8 @@ struct nd_cachestat_pid_value {
 #endif
 
 struct nd_cachestat_reader {
-#if ND_CACHESTAT_NATIVE
-    struct netdata_cachestat *direct;
-    struct netdata_cachestat_filtered *filtered;
-#else
-    struct bpf_object *base;
+    struct bpf_object *object;
+#if !ND_CACHESTAT_NATIVE
     struct nd_cachestat_pid_value *pid_cpu_values;
     struct nd_cachestat_pid_snapshot *pid_items;
 #endif
@@ -80,11 +78,8 @@ void nd_cachestat_close(struct nd_cachestat_reader *reader)
     for (int i = 0; i < ND_CACHESTAT_COUNTERS; i++)
         bpf_link__destroy(reader->links[i]);
 
-#if ND_CACHESTAT_NATIVE
-    netdata_cachestat__destroy(reader->direct);
-    netdata_cachestat_filtered__destroy(reader->filtered);
-#else
-    bpf_object__close(reader->base);
+    bpf_object__close(reader->object);
+#if !ND_CACHESTAT_NATIVE
     free(reader->pid_cpu_values);
     free(reader->pid_items);
 #endif
@@ -92,24 +87,13 @@ void nd_cachestat_close(struct nd_cachestat_reader *reader)
     free(reader);
 }
 
-static struct bpf_object *open_object(struct nd_cachestat_reader *reader, const char *dirty_target,
-                                      const char **operation)
+static struct bpf_object *open_object(const char *dirty_target, const char **operation)
 {
-    struct bpf_object_open_opts options = {
-        .sz = sizeof(options),
-        .bpf_token_path = "",
-    };
-
 #if ND_CACHESTAT_NATIVE
     // Keep CO-RE relocations out of the object loaded on kernels without BTF.
     if (strcmp(dirty_target, "__set_page_dirty") != 0) {
         *operation = "open embedded direct-hook object";
-        reader->direct = netdata_cachestat__open_opts(&options);
-        if (!reader->direct)
-            return NULL;
-        reader->global = reader->direct->maps.cstat_global;
-        reader->pid_map = reader->direct->maps.cstat_pid_map;
-        return reader->direct->obj;
+        return nd_bpf_object_open(netdata_cachestat_elf, sizeof(netdata_cachestat_elf), "netdata_cachestat", NULL);
     }
 #endif
 
@@ -119,28 +103,15 @@ static struct bpf_object *open_object(struct nd_cachestat_reader *reader, const 
         return NULL;
     close(btf_fd);
 
-    options.btf_custom_path = kernel_btf_path;
 #if ND_CACHESTAT_NATIVE
     *operation = "open embedded filtered-hook object";
-    reader->filtered = netdata_cachestat_filtered__open_opts(&options);
-    if (!reader->filtered)
-        return NULL;
-    reader->global = reader->filtered->maps.cstat_global;
-    reader->pid_map = reader->filtered->maps.cstat_pid_map;
-    return reader->filtered->obj;
+    return nd_bpf_object_open(netdata_cachestat_filtered_elf, sizeof(netdata_cachestat_filtered_elf),
+                              "netdata_cachestat_filtered", kernel_btf_path);
 #else
     *operation = "open embedded CO-RE object";
-    // The released skeleton cannot unwind a partially allocated program table.
-    // We attach links ourselves, so only its embedded ELF is needed.
     size_t size;
     const void *elf = cachestat_bpf__elf_bytes(&size);
-    options.object_name = "cachestat_bpf";
-    reader->base = bpf_object__open_mem(elf, size, &options);
-    if (!reader->base)
-        return NULL;
-    reader->global = bpf_object__find_map_by_name(reader->base, "cstat_global");
-    reader->pid_map = bpf_object__find_map_by_name(reader->base, "cstat_pid");
-    return reader->base;
+    return nd_bpf_object_open(elf, size, "cachestat_bpf", kernel_btf_path);
 #endif
 }
 
@@ -157,7 +128,8 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
         return -ENOMEM;
 
     int status;
-    struct bpf_object *object = open_object(reader, probes[ND_CACHESTAT_ACCOUNT_DIRTIED].target, &failure->operation);
+    struct bpf_object *object = open_object(probes[ND_CACHESTAT_ACCOUNT_DIRTIED].target, &failure->operation);
+    reader->object = object;
     if (!object) {
         status = -errno;
         goto fail;
@@ -187,6 +159,7 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
 
     failure->probe_index = -1;
     failure->operation = "validate cstat_global map";
+    reader->global = bpf_object__find_map_by_name(object, "cstat_global");
     if (!nd_percpu_u64_array_matches(reader->global, ND_CACHESTAT_COUNTERS)) {
         status = -EINVAL;
         goto fail;
@@ -198,11 +171,13 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
 
 #if ND_CACHESTAT_NATIVE
     failure->operation = collect_pids ? "validate cstat_pid_map map" : "exclude unused cstat_pid_map map";
+    reader->pid_map = bpf_object__find_map_by_name(object, "cstat_pid_map");
     status = nd_pid_map_prepare(reader->pid_map, collect_pids, ND_CACHESTAT_COUNTERS);
     if (status)
         goto fail;
 #else
-    struct bpf_map *pid = reader->pid_map;
+    struct bpf_map *pid = bpf_object__find_map_by_name(object, "cstat_pid");
+    reader->pid_map = pid;
     struct bpf_map *controller = bpf_object__find_map_by_name(object, "cstat_ctrl");
     if (!pid || !controller) {
         failure->operation = "find cstat_pid and cstat_ctrl maps";

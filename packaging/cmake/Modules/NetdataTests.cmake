@@ -30,7 +30,7 @@ if(OS_LINUX)
                 src/go/plugin/ebpf/internal/dcstat/reader_libbpf.c
                 src/go/plugin/ebpf/internal/fd/reader_libbpf.c)
         target_include_directories(ebpf-reader-cleanup-test PRIVATE "${EBPF_DEV_PROBE_DIR}")
-        target_link_options(ebpf-reader-cleanup-test PRIVATE -Wl,--wrap=bpf_program__attach_kprobe)
+        target_link_options(ebpf-reader-cleanup-test PRIVATE -Wl,--wrap=bpf_object__open_mem -Wl,--wrap=bpf_program__attach_kprobe)
         netdata_add_libbpf_to_target(ebpf-reader-cleanup-test)
         add_dependencies(ebpf-reader-cleanup-test ebpf-dev-plugin)
     endif()
