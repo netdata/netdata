@@ -26,7 +26,8 @@ This collector monitors the activity and performance of Postgres servers, collec
 
 
 It establishes a connection to the Postgres instance via a TCP or UNIX socket.
-To collect metrics for database tables and indexes, it establishes an additional connection for each discovered database.
+To collect metrics for database tables and indexes, it establishes an additional connection for each discovered database; when the server refuses one because of a connection limit, it tries that database again every 10 minutes.
+The Top Queries and Running Queries Functions open one more connection to the DSN database for each request and close it when the request ends, so they do not wait for metric collection and metric collection does not wait for them. They use the metrics connection instead, and the two wait for each other, in two cases: for 10 minutes after the server refuses a metrics or Function connection because of a connection limit (for example, a monitoring role created with `CONNECTION LIMIT 1`), and for a request that arrives while the metrics connection is closed between its 10-minute reconnects. On a server or role that allows one connection, a collection can still fail at most once in 10 minutes, when metrics reconnect during a Function request.
 
 
 This collector is supported on all platforms.
@@ -501,7 +502,9 @@ The collector automatically detects which extension is available:
 - **pg_stat_monitor** (Percona): Enhanced statistics with additional columns like application name, client IP, CPU time, error info, and query classification
 - **pg_stat_statements** (standard): Core execution statistics available in all PostgreSQL installations
 
-Statistics include execution counts, timing metrics, I/O operations, and resource consumption. Columns are dynamically detected based on your PostgreSQL version and available extension.
+Each row is one normalized statement in one database, run by one user. Without `pg_read_all_stats`, the monitoring role cannot tell other users' statements apart, so they share one row per database, user and top-level flag. Top-level and nested runs of a statement are separate rows where the extension tells them apart (pg_stat_statements 1.9+, PostgreSQL 14+, and pg_stat_monitor). With pg_stat_monitor, rows are also per application and client address, and a row totals all retained time buckets, so executions drop out as their buckets expire.
+
+Statistics include execution counts, timing metrics, I/O operations, and resource consumption. Columns are detected from the extension's view, so they follow your PostgreSQL and extension versions.
 
 Use cases:
 - Identify slow queries consuming the most total execution time
@@ -516,9 +519,9 @@ Query text is truncated at 4096 characters for display purposes.
 |:-------|:------------|
 | Name | `Postgres:top-queries` |
 | Require Cloud | yes |
-| Performance | Queries `pg_stat_statements` or `pg_stat_monitor` which maintain statistics in shared memory:<br/>• On busy servers with many unique queries, the extension may consume significant memory<br/>• Default limit of 500 rows balances usefulness with performance<br/>• pg_stat_monitor uses time-based buckets which may have different memory characteristics |
+| Performance | Queries `pg_stat_statements` or `pg_stat_monitor` which maintain statistics in shared memory:<br/>• On busy servers with many unique queries, the extension may consume significant memory<br/>• The server groups the view's rows per statement before the default limit of 500 rows applies<br/>• pg_stat_monitor uses time-based buckets which may have different memory characteristics<br/>• Runs on the Functions' own connection (the metrics connection when the server refuses a second one), bounded by `functions.top_queries.timeout` (the collector `timeout` when not set) |
 | Security | Query text may contain unmasked literal values including potentially sensitive data:<br/>• Personal information in WHERE clauses or INSERT values<br/>• Business data and internal identifiers<br/>• Access should be restricted to authorized personnel only |
-| Availability | Available when:<br/>• Either `pg_stat_statements` or `pg_stat_monitor` extension is installed<br/>• The collector has successfully connected to PostgreSQL<br/>• Returns HTTP 503 if no query statistics extension is installed<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out |
+| Availability | Available when:<br/>• Either `pg_stat_statements` or `pg_stat_monitor` extension is installed in the DSN database (in any schema)<br/>• The collector has successfully connected to PostgreSQL<br/>• Returns HTTP 503 if no query statistics extension is installed<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out<br/>• Returns HTTP 499 if the request is canceled |
 
 #### Prerequisites
 
@@ -576,20 +579,21 @@ Provides additional columns: application name, client IP, CPU time, error tracki
 
 #### Returns
 
-Aggregated query statistics from `pg_stat_statements` or `pg_stat_monitor`. Each row represents a unique query pattern with cumulative metrics across all executions.
+Aggregated query statistics from `pg_stat_statements` or `pg_stat_monitor`. Each row is one statement per database and user (and per top-level flag where available; with pg_stat_monitor, also per application and client address), with cumulative metrics across its executions. Without `pg_read_all_stats`, other users' statements share a row.
 
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
-| Query ID | string |  | hidden | Internal hash identifier for the normalized query. Can be used to track queries across statistics resets. |
+| Row ID | string |  | hidden | Unique row identifier: a JSON array of the database, user and query ID, plus the top-level flag where available and, with pg_stat_monitor, the application name and client address. Database and user are OIDs (names with pg_stat_monitor 1.x). |
+| Query ID | string |  | hidden | Internal hash identifier for the normalized query. Can be used to track queries across statistics resets. Empty for other users' statements when the monitoring role lacks `pg_read_all_stats`; those statements share one row per database, user and top-level flag. |
 | Query | string |  |  | Normalized SQL query text with literals replaced by parameter placeholders. Truncated to 4096 characters. |
 | Database | string |  |  | Database name where the query was executed. |
-| User | string |  |  | PostgreSQL user who executed the query. |
+| User | string |  |  | PostgreSQL role that executed the query, including roles without the LOGIN attribute reached through `SET ROLE`. |
 | Calls | integer |  |  | Total number of times this query pattern has been executed. High values indicate frequently run queries. |
 | Total Time | duration | milliseconds |  | Cumulative execution time across all executions. High values indicate queries consuming significant database resources. |
-| Mean Time | duration | milliseconds |  | Average execution time per call. Use this to compare typical performance across different query patterns. |
+| Mean Time | duration | milliseconds |  | Average execution time per call (Total Time divided by Calls). Use this to compare typical performance across different query patterns. |
 | Min Time | duration | milliseconds | hidden | Minimum execution time observed for a single execution. |
 | Max Time | duration | milliseconds | hidden | Maximum execution time observed for a single execution. Large gaps between min and max may indicate performance variability. |
-| Stddev Time | duration | milliseconds | hidden | Standard deviation of execution time. High values indicate inconsistent query performance. |
+| Stddev Time | duration | milliseconds | hidden | Population standard deviation of execution time across all executions. High values indicate inconsistent query performance. |
 | Plans | integer |  | hidden | Number of times the query was planned. Available in PostgreSQL 13+. |
 | Total Plan Time | duration | milliseconds | hidden | Cumulative time spent planning the query. Available in PostgreSQL 13+. |
 | Mean Plan Time | duration | milliseconds | hidden | Average time spent planning per execution. Available in PostgreSQL 13+. |
@@ -607,8 +611,8 @@ Aggregated query statistics from `pg_stat_statements` or `pg_stat_monitor`. Each
 | Local Blocks Written | integer |  | hidden | Total local blocks written. |
 | Temp Blocks Read | integer |  |  | Total temp blocks read. Non-zero values indicate queries spilling to disk due to insufficient `work_mem`. |
 | Temp Blocks Written | integer |  |  | Total temp blocks written. High values suggest increasing `work_mem` may improve performance. |
-| Block Read Time | duration | milliseconds |  | Time spent reading blocks from disk. Requires `track_io_timing` to be enabled. |
-| Block Write Time | duration | milliseconds |  | Time spent writing blocks to disk. Requires `track_io_timing` to be enabled. |
+| Block Read Time | duration | milliseconds |  | Time spent reading shared blocks from disk (`shared_blk_read_time` on PostgreSQL 17+). Requires `track_io_timing` to be enabled. |
+| Block Write Time | duration | milliseconds |  | Time spent writing shared blocks to disk (`shared_blk_write_time` on PostgreSQL 17+). Requires `track_io_timing` to be enabled. |
 | WAL Records | integer |  | hidden | Total number of WAL records generated. Available in PostgreSQL 13+. |
 | WAL Full Page Images | integer |  | hidden | Total number of WAL full page images generated. Available in PostgreSQL 13+. |
 | WAL Bytes | integer |  | hidden | Total bytes of WAL generated. Available in PostgreSQL 13+. |
@@ -624,16 +628,16 @@ Aggregated query statistics from `pg_stat_statements` or `pg_stat_monitor`. Each
 | Temp Block Write Time | duration | milliseconds | hidden | Time spent writing temp blocks. Available in PostgreSQL 15+. Requires `track_io_timing`. |
 | Application Name | string |  |  | Name of the application that executed the query. Available with pg_stat_monitor only. |
 | Client IP | string |  | hidden | IP address of the client that executed the query. Available with pg_stat_monitor only. |
-| Command Type | string |  |  | Type of SQL command (SELECT, INSERT, UPDATE, DELETE, etc.). Available with pg_stat_monitor only. |
-| Comments | string |  | hidden | SQL comments extracted from the query. Available with pg_stat_monitor only. |
-| Relations | string |  | hidden | Tables/relations involved in the query. Available with pg_stat_monitor only. |
+| Command Type | string |  |  | Type of SQL command (SELECT, INSERT, UPDATE, DELETE, etc.), from the most recent bucket. Available with pg_stat_monitor only. |
+| Comments | string |  | hidden | SQL comments extracted from the query, from the most recent bucket that recorded any. Available with pg_stat_monitor only. |
+| Relations | string |  | hidden | Tables/relations involved in the query, from the most recent bucket. Available with pg_stat_monitor only. |
 | CPU User Time | duration | milliseconds | hidden | CPU time spent in user mode. Available with pg_stat_monitor only. |
 | CPU System Time | duration | milliseconds | hidden | CPU time spent in system/kernel mode. Available with pg_stat_monitor only. |
-| Error Level | integer |  | hidden | PostgreSQL error level if query produced an error. Available with pg_stat_monitor only. |
-| SQL Code | string |  | hidden | PostgreSQL SQLSTATE error code if query produced an error. Available with pg_stat_monitor only. |
-| Error Message | string |  | hidden | Error message if query produced an error. Available with pg_stat_monitor only. |
-| Top Level | string |  | hidden | Whether this is a top-level statement (true) or nested (false). Available with pg_stat_monitor only. |
-| Bucket Start Time | string |  | hidden | Start time of the statistics bucket. Available with pg_stat_monitor only. |
+| Error Level | integer |  | hidden | PostgreSQL error level from the most recent bucket that recorded an error, 0 when none did. Available with pg_stat_monitor only. |
+| SQL Code | string |  | hidden | PostgreSQL SQLSTATE error code from the most recent bucket that recorded an error. Available with pg_stat_monitor only. |
+| Error Message | string |  | hidden | Error message from the most recent bucket that recorded an error. Available with pg_stat_monitor only. |
+| Top Level | string |  | hidden | Whether this is a top-level statement (true) or nested inside a function (false). Available with pg_stat_statements 1.9+ (PostgreSQL 14+) and with pg_stat_monitor. |
+| Oldest Bucket Start Time | string |  | hidden | Start time of the oldest retained bucket included in the row's totals. Available with pg_stat_monitor only. |
 
 ### Running Queries
 
@@ -654,9 +658,9 @@ Query text is truncated at 4096 characters for display purposes.
 |:-------|:------------|
 | Name | `Postgres:running-queries` |
 | Require Cloud | yes |
-| Performance | Queries `pg_stat_activity` which is a live system view:<br/>• Very lightweight query, no impact on database performance<br/>• Returns only active queries by default (state = 'active')<br/>• Limited to 500 rows |
+| Performance | Queries `pg_stat_activity` which is a live system view:<br/>• Very lightweight query, no impact on database performance<br/>• Returns only active queries by default (state = 'active')<br/>• Limited to 500 rows<br/>• Runs on the Functions' own connection (the metrics connection when the server refuses a second one), bounded by the collector `timeout` |
 | Security | Query text contains actual SQL being executed, which may include:<br/>• Personal information in WHERE clauses or INSERT values<br/>• Business data and internal identifiers<br/>• Access should be restricted to authorized personnel only |
-| Availability | Available when:<br/>• The collector has successfully connected to PostgreSQL<br/>• Returns HTTP 503 if collector is still initializing<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out |
+| Availability | Available when:<br/>• The collector has successfully connected to PostgreSQL<br/>• Returns HTTP 503 if collector is still initializing<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out<br/>• Returns HTTP 499 if the request is canceled |
 
 #### Prerequisites
 
