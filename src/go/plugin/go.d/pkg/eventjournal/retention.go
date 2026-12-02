@@ -43,8 +43,8 @@ type Policy struct {
 	RotationDuration time.Duration
 }
 
-// Policy parses and validates the block. defaultMaxSize is the consumer's max_size default; it also applies when
-// max_size is "null" or empty.
+// Policy parses and validates the block. defaultMaxSize is the consumer's max_size default in bytes and MUST be
+// positive; it also applies when max_size is "null" or empty, so size-based eviction stays on.
 func (c RetentionConfig) Policy(defaultMaxSize uint64) (Policy, error) {
 	rc, err := c.parse(defaultMaxSize)
 	if err != nil {

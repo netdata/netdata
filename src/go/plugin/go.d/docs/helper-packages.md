@@ -521,10 +521,12 @@ it through a logs Function, such as received SNMP traps.
 
 - Layout: one stream per owner (normally a job) under `<log dir>/<namespace>/<owner>`. The owner MUST be a validated
   single path segment.
-- Writing: `OpenWriter` with an `Encoder` that adds the entry's fields and timestamp. `Write` never blocks; it returns
-  `ErrQueueFull` when the queue is full. Size `QueueCapacity` from the producer's rate and entry size. The first worker
-  failure stops the stream and is reported once.
-- Retention: embed `RetentionConfig` as the `retention` option block and convert it with `Policy(defaultMaxSize)`.
+- Writing: `OpenWriter` with an `Encoder` that adds the entry's fields and timestamp, then `Start` before the first
+  `Write`. `Write` never blocks; it returns `ErrQueueFull` when the queue is full. Size `QueueCapacity` from the
+  producer's rate and entry size. The first worker failure stops the stream and is reported once. `Close` writes and
+  syncs the queued entries; call it on shutdown and when startup fails after `OpenWriter`.
+- Retention: embed `RetentionConfig` as the `retention` option block and convert it with `Policy(defaultMaxSize)`,
+  where `defaultMaxSize` is a positive byte count.
 - Reading: `NewLogsHandler` answers one raw logs method over the namespace directory, with one source per owner.
 - Host identity: open each stream with the host from `HostIdentity.Fresh` and stamp that stream's entries with the
   same host's monotonic clock. Use `HostIdentity.CachedFallback` only when no stream host exists, such as when the
