@@ -110,6 +110,18 @@ func promExpectedValue(op string, dim fixture.Dimension, i, window int) (float64
 	case "irate":
 		// In this resettable 1 Hz fixture the final stored increment is the instantaneous rate.
 		return read(i)
+	case "idelta":
+		var latest float64
+		haveLatest := false
+		for j := i; j > i-window; j-- {
+			if x, present := read(j); present {
+				if haveLatest {
+					return latest - x, true
+				}
+				latest, haveLatest = x, true
+			}
+		}
+		return 0, false
 	case "counter-level", "rate":
 		var level, firstLevel float64
 		var resetLevels []float64
@@ -330,6 +342,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 		{"min", "min_over_time(" + gauge + "[%ds])", 4},
 		{"max", "max_over_time(" + gauge + "[%ds])", 4},
 		{"last", "last_over_time(" + gauge + "[%ds])", 4},
+		{"idelta", "idelta(" + gauge + "[%ds])", 4},
 		{"rate", "rate(" + counter + "[%ds])", 5}, {"irate", "irate(" + counter + "[%ds])", 5}, {"counter-level", counter, 0},
 		{"host-scope", gauge, 0},
 		{"identity", gauge, 0},
@@ -478,7 +491,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 						if stats["samplesFetched"] != float64(wantPositions) {
 							t.Fatalf("%s with step %d fetched %v positions in the same input interval, want %d", tc.op, step, stats["samplesFetched"], wantPositions)
 						}
-						if tc.op == "min" || tc.op == "max" || tc.op == "last" || tc.op == "irate" {
+						if tc.op == "min" || tc.op == "max" || tc.op == "last" || tc.op == "irate" || tc.op == "idelta" {
 							selection := stats["selection"].(map[string]any)
 							pages := selection["acquiredPages"].(float64)
 							if pages == 0 || (firstGridPages != 0 && pages != firstGridPages) || selection["pinnedReplayPoints"] != float64(0) {

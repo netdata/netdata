@@ -24,6 +24,7 @@ set at the end.
 | PromQL/min | min_over_time returns the smallest present generated value in each window and omits empty windows | n/a |  |
 | PromQL/max | max_over_time returns the largest present generated value in each window and omits empty windows | n/a |  |
 | PromQL/last | last_over_time preserves the selected metric name and returns the latest present value at each evaluation across gaps and overlapping windows | n/a |  |
+| PromQL/idelta | idelta subtracts the two latest present gauge samples in each window and omits windows containing fewer than two | n/a |  |
 | PromQL/rate | rate on the dense generated counters returns the mean of the intervening increments across slope changes and a reset | n/a |  |
 | PromQL/irate | irate returns the last one-second counter increment across resets and overlapping windows | n/a |  |
 | PromQL/counter-level | a plain counter selector reconstructs the generated cumulative level and starts a new level on the flagged reset | n/a |  |

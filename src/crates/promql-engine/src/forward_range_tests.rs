@@ -150,7 +150,7 @@ fn collect_with_start(
         if let Some(value) = value {
             rows.push((end, value, n));
         } else {
-            assert!(matches!(operator, Operator::InstantRate { .. }));
+            assert!(matches!(operator, Operator::Instant { .. }));
         }
         Ok(())
     };
@@ -175,7 +175,7 @@ fn collect_with_start(
             .unwrap();
         match operator {
             Operator::Last => assert!(captured.units() <= 1),
-            Operator::InstantRate { .. } => assert!(captured.units() <= 2),
+            Operator::Instant { .. } => assert!(captured.units() <= 2),
             _ => {}
         }
     }
@@ -184,7 +184,7 @@ fn collect_with_start(
         .unwrap();
     if matches!(
         operator,
-        Operator::Extremum(_) | Operator::Last | Operator::InstantRate { .. }
+        Operator::Extremum(_) | Operator::Last | Operator::Instant { .. }
     ) {
         assert_eq!(captured.units(), 0);
     }
@@ -213,7 +213,8 @@ fn instant_rate_uses_the_two_latest_present_levels_inside_each_window() {
         (10, 25.0),
     ];
     let (rows, work, read) = collect(
-        Operator::InstantRate {
+        Operator::Instant {
+            counter: true,
             start_timestamps: false,
         },
         &inputs,
@@ -231,7 +232,8 @@ fn instant_rate_uses_the_two_latest_present_levels_inside_each_window() {
 fn instant_rate_honours_the_query_start_timestamp_option() {
     for (enabled, expected) in [(false, 2000.0), (true, 7000.0)] {
         let (rows, _, _) = collect_with_start(
-            Operator::InstantRate {
+            Operator::Instant {
+                counter: true,
                 start_timestamps: enabled,
             },
             &[(0, 10.0), (2, 14.0)],
@@ -239,6 +241,36 @@ fn instant_rate_honours_the_query_start_timestamp_option() {
         );
         assert_eq!(rows, [(2, expected, 2)]);
     }
+}
+
+#[test]
+fn instant_delta_keeps_signed_changes_across_stale_points_and_start_times() {
+    let stale = f64::from_bits(crate::value::STALE_NAN_BITS);
+    let inputs = [
+        (0, 10.0),
+        (1, stale),
+        (2, 4.0),
+        (3, 0.0),
+        (4, -0.0),
+        (5, stale),
+        (6, stale),
+        (7, 2.0),
+        (8, 8.0),
+        (9, f64::NAN),
+    ];
+    let (rows, work, read) = collect_with_start(
+        Operator::Instant {
+            counter: false,
+            start_timestamps: true,
+        },
+        &inputs,
+        |t| t,
+    );
+    assert_eq!(&rows[..3], &[(2, -6.0, 2), (4, -0.0, 3), (8, 6.0, 2)]);
+    assert_eq!(rows[1].1.to_bits(), (-0.0f64).to_bits());
+    assert_eq!(rows.len(), 4);
+    assert_eq!((rows[3].0, rows[3].2, read, work.folds), (10, 2, 7, 0));
+    assert!(rows[3].1.is_nan());
 }
 
 #[test]

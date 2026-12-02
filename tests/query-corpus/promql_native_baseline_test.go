@@ -20,8 +20,16 @@ const (
 	nativeEnd    = promEpoch + promHistoryEnd
 )
 
+func nativeBaselineSpacing(shape string) (step, window int) {
+	if shape == "idelta" {
+		return 1, 2
+	}
+	return nativeBucket, nativeBucket
+}
+
 func nativeBaselineQuery(engine, shape string, hosts, ids []string, points, end int) (string, url.Values) {
-	after := end - nativeBucket*points + 1
+	step, width := nativeBaselineSpacing(shape)
+	after := end - step*points + 1
 	metric := promGauge
 	if shape == "irate" {
 		metric = promCounter
@@ -30,6 +38,12 @@ func nativeBaselineQuery(engine, shape string, hosts, ids []string, points, end 
 		method := shape
 		if shape == "last" || shape == "irate" {
 			method = "latest"
+		}
+		if shape == "idelta" {
+			// Native incremental_sum seeds its first difference from the preceding gauge.
+			method = "incremental_sum"
+			after--
+			points++
 		}
 		return "/api/v2/data", url.Values{
 			"scope_nodes": {strings.Join(ids, "|")}, "scope_contexts": {metric}, "dimensions": {"load"},
@@ -43,30 +57,37 @@ func nativeBaselineQuery(engine, shape string, hosts, ids []string, points, end 
 		match = "="
 	}
 	window := fmt.Sprintf(`{__name__=%q,netdata_host_name%s%q,netdata_dimension_id="load"}[%ds]`,
-		metric, match, strings.Join(hosts, "|"), nativeBucket)
+		metric, match, strings.Join(hosts, "|"), width)
 	expr := shape + "_over_time(" + window + ")"
 	switch shape {
 	case "average":
 		expr = "avg_over_time(" + window + ")"
-	case "irate":
-		expr = "irate(" + window + ")"
+	case "irate", "idelta":
+		expr = shape + "(" + window + ")"
 	case "median":
 		expr = "quantile_over_time(0.5," + window + ")"
 	}
 	return "/api/v1/query_range", url.Values{
-		"query": {expr}, "start": {strconv.Itoa(after + nativeBucket - 1)}, "end": {strconv.Itoa(end)},
-		"step": {strconv.Itoa(nativeBucket)}, "tier": {"0"}, "timeout": {"25s"},
+		"query": {expr}, "start": {strconv.Itoa(after + step - 1)}, "end": {strconv.Itoa(end)},
+		"step": {strconv.Itoa(step)}, "tier": {"0"}, "timeout": {"25s"},
 	}
 }
 
 func nativeBaselineRows(hosts []string, shape string, points, last int) map[string]promExpected {
 	want := make(map[string]promExpected, len(hosts))
+	step, _ := nativeBaselineSpacing(shape)
 	for child, host := range hosts {
 		var row promExpected
 		if shape == "last" {
 			row.labels = map[string]any{"__name__": promGauge}
 		}
-		for end := last - (points-1)*nativeBucket; end <= last; end += nativeBucket {
+		for end := last - (points-1)*step; end <= last; end += step {
+			if shape == "idelta" {
+				slot := end - promEpoch
+				diff := promHistoryValue(child+1, slot, false) - promHistoryValue(child+1, slot-1, false)
+				row.samples = append(row.samples, promSample{time: int64(end), value: float64(diff)})
+				continue
+			}
 			var total int64
 			var values [nativeBucket]int
 			for i := range values {
@@ -94,7 +115,7 @@ func nativeBaselineRows(hosts []string, shape string, points, last int) map[stri
 	return want
 }
 
-func checkNativeBaselineRows(b *testing.B, doc map[string]any, hosts, ids []string, want map[string]promExpected) {
+func checkNativeBaselineRows(b *testing.B, doc map[string]any, shape string, hosts, ids []string, want map[string]promExpected) {
 	b.Helper()
 	view := doc["view"].(map[string]any)
 	columns := view["dimensions"].(map[string]any)["ids"].([]any)
@@ -103,7 +124,20 @@ func checkNativeBaselineRows(b *testing.B, doc map[string]any, hosts, ids []stri
 	samples := want[hosts[0]].samples
 	points := len(samples)
 	end := int(samples[points-1].time)
-	if view["update_every"] != float64(nativeBucket) || view["after"] != float64(end-nativeBucket*points+1) || view["before"] != float64(end) ||
+	step, _ := nativeBaselineSpacing(shape)
+	after := end - step*points + 1
+	if shape == "idelta" {
+		after--
+		if len(rows) == 0 {
+			b.Fatal("missing native incremental_sum initialization row")
+		}
+		first := rows[0].([]any)
+		if len(first) != len(labels) || first[0] != float64(after) || slices.ContainsFunc(first[1:], func(v any) bool { return v != nil }) {
+			b.Fatal("native incremental_sum did not start with one empty initialization row")
+		}
+		rows = rows[1:]
+	}
+	if view["update_every"] != float64(step) || view["after"] != float64(after) || view["before"] != float64(end) ||
 		len(columns) != len(hosts) || len(labels) != len(hosts)+1 || labels[0] != "time" || len(rows) != points {
 		b.Fatal("native response has a different roster or evaluation grid")
 	}
@@ -137,7 +171,7 @@ func BenchmarkPromQLNativeBaseline(b *testing.B) {
 	for _, workload := range []struct {
 		shape  string
 		points int
-	}{{"average", 360}, {"sum", 360}, {"min", 360}, {"max", 360}, {"last", 360}, {"median", 60}, {"irate", 60}} {
+	}{{"average", 360}, {"sum", 360}, {"min", 360}, {"max", 360}, {"last", 360}, {"median", 60}, {"irate", 60}, {"idelta", 60}} {
 		shape, points := workload.shape, workload.points
 		end := nativeEnd
 		if shape == "irate" {
@@ -165,7 +199,7 @@ func BenchmarkPromQLNativeBaseline(b *testing.B) {
 						elapsed += took
 						bodyBytes += int64(size)
 						if engine == "native" {
-							checkNativeBaselineRows(b, doc, hosts[:n], ids[:n], want)
+							checkNativeBaselineRows(b, doc, shape, hosts[:n], ids[:n], want)
 						} else {
 							checkPromRowsBy(b, doc, "matrix", want, false, func(labels map[string]any) string {
 								host := labels["netdata_host_name"].(string)
