@@ -154,6 +154,11 @@ an error fails the metadata request. This exposes the handler's existing discove
 or a guarantee that the source is ready to return data. Data requests continue to discover and validate parameters
 normally.
 
+On a data request, a `MethodParams` error fails the request with 503 before `Handle` runs. When discovery queries
+the source, a method SHOULD return nil on a discovery failure, so the declared parameters apply and `Handle` reports
+the failure with its own status (499 for a cancellation, 504 for a timeout). The MSSQL and PostgreSQL top-queries
+methods do this.
+
 Clients SHOULD request scoped info when the selected job changes and reconcile dependent selections before querying
 data. The JSON schema and transport are unchanged. Unselected multi-job bootstrap remains declaration-only;
 opted-in bound info may include additional cached choices without a new client request. Older agents may return
