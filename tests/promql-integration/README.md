@@ -175,6 +175,23 @@ The original build used fine data throughout. The candidate combined forward eva
 
 Two averages exceeded the original combined peak by more than 5%. At six hours the query workspace alone peaked at 70,703 original bytes and 641,911 candidate bytes. The preceding selector read fine gauges in the original build and minute gauges in the candidate. The candidate then expanded 25 fine extents during the average. At one day the average rose from 202 to 324 KiB. At seven days all three peaks fell by more than half. Earlier requests warmed the caches on this serial layout. In both observed weekly averages the candidate read 202,220 minute positions and issued zero datafile reads. The first-request and concurrent-load measurements above have their own cache conditions. [All individual times, memory peaks, per-tier reads and pressure readings](synchronized-reader-qualification.json)
 
+#### Average-query memory with matching cache histories
+
+Each of fourteen fresh restores ran the same storage readiness checks, then a twenty-series average as its first PromQL request, followed by an immediate repeat. The two restores of each configuration ran in opposite comparison orders and gave identical byte counts. All 28 responses matched the reference for their tier across 179,120 values. Every request released its owned memory and pins.
+
+| Range and request | Original, fine | Forward, single-series | Forward, synchronized | Added by synchronization |
+|---|---:|---:|---:|---:|
+| 6 h, first | 773.7 KiB | 743.5 KiB | 769.9 KiB | +26.5 KiB |
+| 6 h, repeat | 202.4 KiB | 167.1 KiB | 192.8 KiB | +25.7 KiB |
+| 1 d, first | 777.1 KiB | 329.7 KiB | 357.6 KiB | +27.9 KiB |
+| 1 d, repeat | 202.4 KiB | 165.1 KiB | 190.9 KiB | +25.9 KiB |
+
+The table gives simultaneous owned-plus-pinned peaks. The two forward readers used the same executable and tier in each row, fine at six hours and minute at one day. Forcing the forward single-series reader to fine data for the day gave 743.6 KiB on the first request and 167.2 KiB on repeat. The full candidate stayed below the original on each matched request. The earlier twelve-query sequence still exceeded the original on both averages. The order of preceding requests changes which pages the average must load. [All 28 measurements and executable identities](synchronized-reader-qualification.json)
+
+The cold eight-client measurements above cover a separate cost. In all three disjoint restores, each selected page accounted for 3,272 bytes of referenced main-cache memory. Returning the last page as soon as its final batch of samples was copied could save at most 26,176 bytes across eight clients at the same in-flight states. The three peaks exceeded the allowance by 51,144 to 65,344 bytes. The worker pins a batch of demanded pages before the consumer receives the first one. A cache collision can leave a private copy as the only valid result for a reader. Reducing this batch peak while preserving one expansion per extent would require changing how the worker hands those pages to the consumer. [Selected pages, cache charges and release bound](synchronized-reader-qualification.json)
+
+In the final query-free minute of the three-hour Parent runs, grouping had 0.27–0.88 MiB fewer occupied page-data bytes and 13.62–15.20 MiB more unused page-data capacity. All extent-buffer loans had been returned by the end of the runs. DBengine shares the page allocator across clients and collectors. Its allocator can reuse free slots and can release whole empty blocks. A reader finishing a query cannot reclaim the unused slots of a block that still has other live pages. The process retained 32.85–39.50 MiB more RSS at these different completion rates. The sustained measurements establish only part of its composition. [Allocator and drain observations](synchronized-reader-qualification.json)
+
 ### Native catalogue memory
 
 Sharing chart and host labels across dimensions and reserving retention promises for the host's configured tiers reduced the 2,048-series query's simultaneous peak by **29.8%**. Each case ran as the first measured request on a separate restored Agent. The two runs of each build agreed within three bytes. The table gives decimal MB and the full generated result size in series.

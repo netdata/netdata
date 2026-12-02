@@ -6180,5 +6180,84 @@
       }
     ],
     "sixHourAverage": "Both original restores reached 70,703 bytes in the workspace category. Both candidate restores reached 641,911 bytes and expanded 25 fine extents during this average. The preceding selector read fine gauges in the original and minute gauges in the candidate. The fixed order gives the builds different fine-page cache histories. The measurements do not separate the timing or peak contribution of each change."
+  },
+  "matchedAverageMemory": {
+    "originalSource": "444c61dd0c0d3057d891c48cd0c781f3cd4b5d6d",
+    "candidateSource": "07d477e394631180961581cd5aa2458473e2a759",
+    "originalObservedSha256": "3625293e5d8f9741db0f2e78e9120f786f1195fdde299c5ab7f10af1392ecc79",
+    "candidateSha256": "d0c5bad32152b878bab330b6338f531df6e20b455f7c59d4180b3c6bc3670566",
+    "sealedSerialHistorySha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+    "driverSha256": "886cfd6237604db462a3c5619aa8479b72d6dde7eb9e5816934ae5510f2469ac",
+    "generatedValuesSha256": "30a8d25a0d3cf4ebde9ef172c54a666fc1d239df670ece679240d1dd2244e7ae",
+    "method": "Each of fourteen independent restores of the same serial history performed the same native readiness probes, then one 20-series average as its first PromQL request, followed immediately by the identical request. Two restores per arm, with reversed arm order on the second replicate. Same six logical CPUs and 25-second deadline as completeLeafGrid. The unit is bytes for all memory fields. Combined is the greatest simultaneous sum of owned and pinned bytes. Workspace is a separate high-water. A null means that observer did not report the counter.",
+    "comparison": "The original reads fine data. The next two modes use the same forward evaluator and executable with single-series or synchronized reads. Both automatic modes use fine data on the 6 h grid and minute data on the 1 d grid. The extra forced-fine single-series daily control prices the change of tier. These observations measure per-request memory on one generated storage layout. Earlier requests in completeLeafGrid established a different cache history.",
+    "inputProbes": 40,
+    "counts": {
+      "restores": 14,
+      "requests": 28,
+      "checkedValues": 179120,
+      "seriesPerRequest": 20,
+      "temporaryReadAndWriteBytes": 0
+    },
+    "observerRowsInLaunchOrderColumns": ["replica", "case", "reader", "request", "selectedTier", "values", "maximumUlps", "answerSha256", "owned", "combined", "pinned", "maxDistinct", "workspace", "ownedAtClose", "pinnedAtClose", "positions", "pages", "extentCommands", "fileReads"],
+    "observerRowsInLaunchOrder": [
+      [1, "average-21600", "original", "first", 0, 7220, 0, "b6adc0b2841f0699fbb9e07b144c20f1f7fa664d579867ad967a05265d753bdd", 792273, 792273, null, 2, 659653, 0, 0, 8178156, 15294, null, null],
+      [1, "average-21600", "original", "repeat", 0, 7220, 0, "b6adc0b2841f0699fbb9e07b144c20f1f7fa664d579867ad967a05265d753bdd", 204007, 207279, null, 1, 70703, 0, 0, 8178156, 15294, null, null],
+      [1, "average-21600", "single-auto", "first", 0, 7220, 0, "b6adc0b2841f0699fbb9e07b144c20f1f7fa664d579867ad967a05265d753bdd", 761305, 761305, 299335, 2, 619711, 0, 0, 433220, 442, null, null],
+      [1, "average-21600", "single-auto", "repeat", 0, 7220, 0, "b6adc0b2841f0699fbb9e07b144c20f1f7fa664d579867ad967a05265d753bdd", 167812, 171084, 3272, 1, 25120, 0, 0, 433220, 442, null, null],
+      [1, "average-21600", "grouped-auto", "first", 0, 7220, 0, "b6adc0b2841f0699fbb9e07b144c20f1f7fa664d579867ad967a05265d753bdd", 788395, 788395, 302607, 3, 641911, 0, 0, 433220, 442, 25, 5],
+      [1, "average-21600", "grouped-auto", "repeat", 0, 7220, 0, "b6adc0b2841f0699fbb9e07b144c20f1f7fa664d579867ad967a05265d753bdd", 194132, 197404, 3272, 1, 45848, 0, 0, 433220, 442, 0, 0],
+      [2, "average-21600", "grouped-auto", "first", 0, 7220, 0, "b6adc0b2841f0699fbb9e07b144c20f1f7fa664d579867ad967a05265d753bdd", 788395, 788395, 302607, 3, 641911, 0, 0, 433220, 442, 25, 5],
+      [2, "average-21600", "grouped-auto", "repeat", 0, 7220, 0, "b6adc0b2841f0699fbb9e07b144c20f1f7fa664d579867ad967a05265d753bdd", 194132, 197404, 3272, 1, 45848, 0, 0, 433220, 442, 0, 0],
+      [2, "average-21600", "single-auto", "first", 0, 7220, 0, "b6adc0b2841f0699fbb9e07b144c20f1f7fa664d579867ad967a05265d753bdd", 761305, 761305, 299335, 2, 619711, 0, 0, 433220, 442, null, null],
+      [2, "average-21600", "single-auto", "repeat", 0, 7220, 0, "b6adc0b2841f0699fbb9e07b144c20f1f7fa664d579867ad967a05265d753bdd", 167812, 171084, 3272, 1, 25120, 0, 0, 433220, 442, null, null],
+      [2, "average-21600", "original", "first", 0, 7220, 0, "b6adc0b2841f0699fbb9e07b144c20f1f7fa664d579867ad967a05265d753bdd", 792273, 792273, null, 2, 659653, 0, 0, 8178156, 15294, null, null],
+      [2, "average-21600", "original", "repeat", 0, 7220, 0, "b6adc0b2841f0699fbb9e07b144c20f1f7fa664d579867ad967a05265d753bdd", 204007, 207279, null, 1, 70703, 0, 0, 8178156, 15294, null, null],
+      [1, "average-86400", "original", "first", 0, 5780, 0, "c2e6c91d5cbdfd69f9d606de85408a8fcdbfd5885a15be84979434b78d52f86a", 795780, 795780, null, 2, 663157, 0, 0, 9394406, 14956, null, null],
+      [1, "average-86400", "original", "repeat", 0, 5780, 0, "c2e6c91d5cbdfd69f9d606de85408a8fcdbfd5885a15be84979434b78d52f86a", 204010, 207282, null, 1, 70703, 0, 0, 9394406, 14956, null, null],
+      [1, "average-86400", "single-fine", "first", 0, 5780, 0, "c2e6c91d5cbdfd69f9d606de85408a8fcdbfd5885a15be84979434b78d52f86a", 761414, 761414, 299365, 2, 619741, 0, 0, 1734020, 1711, null, null],
+      [1, "average-86400", "single-fine", "repeat", 0, 5780, 0, "c2e6c91d5cbdfd69f9d606de85408a8fcdbfd5885a15be84979434b78d52f86a", 167921, 171193, 3272, 1, 25120, 0, 0, 1734020, 1711, null, null],
+      [1, "average-86400", "single-auto", "first", 1, 5780, 1.0, "ef31277572697fdf8217ed2e6763c571967ca9c1fe3a774ddc51f4a46607b1af", 320351, 337584, 78969, 2, 180392, 0, 0, 28920, 463, null, null],
+      [1, "average-86400", "single-auto", "repeat", 1, 5780, 1.0, "ef31277572697fdf8217ed2e6763c571967ca9c1fe3a774ddc51f4a46607b1af", 167815, 169039, 2360, 2, 25120, 0, 0, 28920, 463, null, null],
+      [1, "average-86400", "grouped-auto", "first", 1, 5780, 1.0, "ef31277572697fdf8217ed2e6763c571967ca9c1fe3a774ddc51f4a46607b1af", 350583, 366158, 81217, 7, 203712, 0, 0, 28920, 463, 28, 28],
+      [1, "average-86400", "grouped-auto", "repeat", 1, 5780, 1.0, "ef31277572697fdf8217ed2e6763c571967ca9c1fe3a774ddc51f4a46607b1af", 194279, 195527, 2360, 2, 45848, 0, 0, 28920, 463, 0, 0],
+      [2, "average-86400", "grouped-auto", "first", 1, 5780, 1.0, "ef31277572697fdf8217ed2e6763c571967ca9c1fe3a774ddc51f4a46607b1af", 350583, 366158, 81217, 7, 203712, 0, 0, 28920, 463, 28, 28],
+      [2, "average-86400", "grouped-auto", "repeat", 1, 5780, 1.0, "ef31277572697fdf8217ed2e6763c571967ca9c1fe3a774ddc51f4a46607b1af", 194279, 195527, 2360, 2, 45848, 0, 0, 28920, 463, 0, 0],
+      [2, "average-86400", "single-auto", "first", 1, 5780, 1.0, "ef31277572697fdf8217ed2e6763c571967ca9c1fe3a774ddc51f4a46607b1af", 320351, 337584, 78969, 2, 180392, 0, 0, 28920, 463, null, null],
+      [2, "average-86400", "single-auto", "repeat", 1, 5780, 1.0, "ef31277572697fdf8217ed2e6763c571967ca9c1fe3a774ddc51f4a46607b1af", 167815, 169039, 2360, 2, 25120, 0, 0, 28920, 463, null, null],
+      [2, "average-86400", "single-fine", "first", 0, 5780, 0, "c2e6c91d5cbdfd69f9d606de85408a8fcdbfd5885a15be84979434b78d52f86a", 761414, 761414, 299365, 2, 619741, 0, 0, 1734020, 1711, null, null],
+      [2, "average-86400", "single-fine", "repeat", 0, 5780, 0, "c2e6c91d5cbdfd69f9d606de85408a8fcdbfd5885a15be84979434b78d52f86a", 167921, 171193, 3272, 1, 25120, 0, 0, 1734020, 1711, null, null],
+      [2, "average-86400", "original", "first", 0, 5780, 0, "c2e6c91d5cbdfd69f9d606de85408a8fcdbfd5885a15be84979434b78d52f86a", 795780, 795780, null, 2, 663157, 0, 0, 9394406, 14956, null, null],
+      [2, "average-86400", "original", "repeat", 0, 5780, 0, "c2e6c91d5cbdfd69f9d606de85408a8fcdbfd5885a15be84979434b78d52f86a", 204010, 207282, null, 1, 70703, 0, 0, 9394406, 14956, null, null]
+    ],
+    "concurrentMemoryReview": {
+      "source": "07d477e394631180961581cd5aa2458473e2a759",
+      "coldProcessObserverSha256": "7eaa5461ef1c044b030666822db94e3128df3a89e3ce6a28e77f67bbdd3c3efc",
+      "selectionDigestSha256": "a3ec5dbb1928e81b707c3e7928663a476ff86845c6941bc39757cb2d99692c9a",
+      "coldControl": "Three existing grouped cold disjoint restores. The selection digest covers each matching tier-0 datafile, byte offset, extent slot, metric ID, page length, start second and span length. Each restore selected the same 96 storage IDs, 8221 Gorilla pages in 100 extents. All 24 query traces charged 3120 bytes per inserted lookahead page, and the disk payload was 3072 bytes throughout.",
+      "largestMandatoryBatchPerRequestSortedInEachRestore": [10, 12, 12, 12, 12, 12, 12, 12],
+      "cacheChargeBytes": {
+        "pageData": 3120,
+        "cacheEntry": 72,
+        "provenance": 56,
+        "index": 24,
+        "total": 3272
+      },
+      "earlierFinalCopyRelease": {
+        "overAllowanceBytesByPair": [51144, 65344, 58800],
+        "maximumDirectSavingAtIdenticalInFlightStatesBytes": 26176,
+        "minimumResidualOverAllowanceAtThoseStatesByPair": [24968, 39168, 32624],
+        "method": "Releasing the final fully copied page would shorten the lifetime of at most one page per client. The worker has already pinned the demanded batch before the first page reaches the consumer. Arithmetic upper bound at the same in-flight states. Other holders can keep a page pinned. Changes to concurrency or throughput can change the observed maximum."
+      },
+      "sustainedFinalDrain": {
+        "modes": ["reference1", "reference2", "grouped-trial"],
+        "medianResidentBytes": [190181376, 197148672, 231596032],
+        "medianOccupiedPageDataBytes": [34585315, 35219245, 34297155],
+        "medianUnusedPageDataBytes": [7666176, 6006992, 21944320],
+        "sampledPeakCheckedOutBuffers": [0, 0, 0],
+        "extentBufferLoansReturned": [52430868, 58924667, 22358124],
+        "scope": "These are readings from the earlier sustained runs at fixed client concurrency and different completion rates. Allocator capacity and process RSS are separate measurements. The entire RSS difference cannot be attributed to individual mappings from these readings."
+      }
+    }
   }
 }
