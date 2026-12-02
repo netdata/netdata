@@ -70,7 +70,15 @@ fn retained_median_replays_exceptional_floats_and_propagates_late_failures() {
     )
     .unwrap();
     let mut window = Window::default();
-    let (value, units) = retained_median(&mut window, &query, bounds, &control, &account).unwrap();
+    let (value, units) = retained_median(
+        &mut window,
+        &query,
+        bounds,
+        bounds.start_ms,
+        &control,
+        &account,
+    )
+    .unwrap();
     assert_eq!(value.map(f64::to_bits), reference.value.map(f64::to_bits));
     assert_eq!(units, 28);
     assert!(window.passes > 2);
@@ -80,7 +88,14 @@ fn retained_median_replays_exceptional_floats_and_propagates_late_failures() {
         ..Window::default()
     };
     assert!(matches!(
-        retained_median(&mut expired, &query, bounds, &control, &account),
+        retained_median(
+            &mut expired,
+            &query,
+            bounds,
+            bounds.start_ms,
+            &control,
+            &account
+        ),
         Err(StorageError::Invalid("expired test window"))
     ));
     let mut interrupted = Window {
@@ -88,7 +103,14 @@ fn retained_median_replays_exceptional_floats_and_propagates_late_failures() {
         ..Window::default()
     };
     assert!(matches!(
-        retained_median(&mut interrupted, &query, bounds, &control, &account),
+        retained_median(
+            &mut interrupted,
+            &query,
+            bounds,
+            bounds.start_ms,
+            &control,
+            &account
+        ),
         Err(StorageError::Interrupted(Interrupted::Cancelled))
     ));
     drop(query);

@@ -257,6 +257,37 @@ struct Temporary<'a> {
     count: u64,
 }
 impl Query<'_> {
+    #[cfg(feature = "qualification")]
+    fn open_retained_gauge(
+        &self,
+        member: &storage::NativeReadMember,
+        control: &Control,
+        out: Option<&mut types::CursorOpen>,
+    ) -> Result<bool, StorageError> {
+        let provider = self.owner.provider;
+        let Some(window) = provider.forward_range.and_then(|hooks| hooks.window) else {
+            return Ok(false);
+        };
+        let callback = checked::Callback::new(control, provider.account);
+        let mut error = types::Bytes::default();
+        control.check()?;
+        provider.account.provider_call();
+        let status = unsafe {
+            (window.open)(
+                self.owner.handle,
+                member,
+                callback.as_ptr(),
+                out.map_or(std::ptr::null_mut(), std::ptr::from_mut),
+                &mut error,
+            )
+        };
+        if status == types::END {
+            return Ok(false);
+        }
+        unsafe { provider.status(status, error) }?;
+        Ok(true)
+    }
+
     fn temporary(
         &self,
         request: storage::TemporaryFloatBitsRequest<'_>,
@@ -472,6 +503,15 @@ impl storage::QueryProvider for Query<'_> {
     }
 
     #[cfg(feature = "qualification")]
+    fn can_retain_gauge(
+        &self,
+        member: &storage::NativeReadMember,
+        control: &Control,
+    ) -> Result<bool, StorageError> {
+        self.open_retained_gauge(member, control, None)
+    }
+
+    #[cfg(feature = "qualification")]
     fn with_retained_gauge<E: From<StorageError> + From<Interrupted>>(
         &self,
         member: &storage::NativeReadMember,
@@ -479,27 +519,10 @@ impl storage::QueryProvider for Query<'_> {
         run: impl FnOnce(&mut dyn storage::RetainedGauge) -> Result<(), E>,
     ) -> Result<bool, E> {
         let provider = self.owner.provider;
-        let Some(window) = provider.forward_range.and_then(|hooks| hooks.window) else {
-            return Ok(false);
-        };
-        let callback = checked::Callback::new(control, provider.account);
         let mut opened = types::CursorOpen::default();
-        let mut error = types::Bytes::default();
-        control.check()?;
-        provider.account.provider_call();
-        let status = unsafe {
-            (window.open)(
-                self.owner.handle,
-                member,
-                callback.as_ptr(),
-                &mut opened,
-                &mut error,
-            )
-        };
-        if status == types::END {
+        if !self.open_retained_gauge(member, control, Some(&mut opened))? {
             return Ok(false);
         }
-        unsafe { provider.status(status, error) }?;
         let owner = Owner {
             provider,
             handle: opened.handle,

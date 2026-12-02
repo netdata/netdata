@@ -387,6 +387,15 @@ pub trait QueryProvider {
     }
     #[cfg(feature = "qualification")]
     #[doc(hidden)]
+    fn can_retain_gauge(
+        &self,
+        _member: &NativeReadMember,
+        _control: &Control,
+    ) -> Result<bool, StorageError> {
+        Ok(false)
+    }
+    #[cfg(feature = "qualification")]
+    #[doc(hidden)]
     fn with_retained_gauge<E: From<StorageError> + From<Interrupted>>(
         &self,
         _member: &NativeReadMember,

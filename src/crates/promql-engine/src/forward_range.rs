@@ -195,11 +195,6 @@ impl CompiledQuery {
             }
         };
         let rows = catalog.len(plan.selector);
-        #[cfg(feature = "qualification")]
-        if plan.operator == Operator::Median && rows != 1 {
-            catalog.query().set_forward_range(0, 0, 0);
-            return Ok(false);
-        }
         // A repeated output key needs the generic evaluator's timeline and error-order rules.
         let mut keys = AccountedVec::new(account, MemoryKind::Workspace);
         for index in 0..rows {
@@ -284,45 +279,74 @@ impl CompiledQuery {
         };
         #[cfg(feature = "qualification")]
         if plan.operator == Operator::Median {
-            let result = catalog
-                .with_series(plan.selector, 0, |series| {
-                    let member = crate::storage::NativeReadMember {
-                        series: series.qualification_handle(),
-                        start_ms: bounds.start_ms,
-                        end_ms: bounds.end_ms,
-                    };
-                    let (name, labels) = output_labels(series, plan.operator, control, account)?;
-                    catalog
-                        .query()
-                        .with_retained_gauge(&member, control, |reader| {
-                            catalog.query().forward_range_work(0, 1, 0);
-                            let mut tick = plan.grid.start_ms;
-                            while tick <= last {
-                                control.check()?;
-                                let range = TimeBounds {
-                                    start_ms: (tick - plan.width + 1).max(bounds.start_ms),
-                                    end_ms: tick.min(bounds.end_ms),
-                                };
-                                let (value, units) = retained_median(
-                                    reader,
-                                    catalog.query(),
-                                    range,
-                                    control,
-                                    account,
-                                )?;
-                                output(0, name, &labels, tick, value, units)?;
-                                tick += plan.grid.interval_ms;
-                            }
-                            Ok::<_, ExecutionError>(())
-                        })
-                })
-                .expect("single expanded native series");
-            if matches!(result, Ok(false)) {
-                catalog.query().set_forward_range(0, 0, 0);
-            } else {
-                *annotations = notes.finish();
+            let member = |series| crate::storage::NativeReadMember {
+                series,
+                start_ms: bounds.start_ms,
+                end_ms: bounds.end_ms,
+            };
+            // A later decline must leave the generic evaluator an untouched output sink.
+            let mut eligible = rows != 0;
+            for index in 0..rows {
+                eligible = catalog
+                    .with_series(plan.selector, index, |s| {
+                        catalog
+                            .query()
+                            .can_retain_gauge(&member(s.qualification_handle()), control)
+                    })
+                    .expect("expanded native series")?;
+                if !eligible {
+                    break;
+                }
             }
-            return result;
+            if !eligible {
+                catalog.query().set_forward_range(0, 0, 0);
+                return Ok(false);
+            }
+            let result = (0..rows).try_for_each(|index| {
+                catalog
+                    .with_series(plan.selector, index, |series| {
+                        let (name, labels) =
+                            output_labels(series, plan.operator, control, account)?;
+                        let opened = catalog.query().with_retained_gauge(
+                            &member(series.qualification_handle()),
+                            control,
+                            |reader| {
+                                catalog.query().forward_range_work(0, 1, 0);
+                                let mut tick = plan.grid.start_ms;
+                                let mut unread_from = bounds.start_ms;
+                                while tick <= last {
+                                    control.check()?;
+                                    let range = TimeBounds {
+                                        start_ms: (tick - plan.width + 1).max(bounds.start_ms),
+                                        end_ms: tick.min(bounds.end_ms),
+                                    };
+                                    let (value, units) = retained_median(
+                                        reader,
+                                        catalog.query(),
+                                        range,
+                                        unread_from,
+                                        control,
+                                        account,
+                                    )?;
+                                    unread_from = range.end_ms.saturating_add(1);
+                                    output(index, name, &labels, tick, value, units)?;
+                                    tick += plan.grid.interval_ms;
+                                }
+                                Ok::<_, ExecutionError>(())
+                            },
+                        )?;
+                        if !opened {
+                            return Err(StorageError::Invalid(
+                                "retained gauge plan changed during execution",
+                            )
+                            .into());
+                        }
+                        Ok(())
+                    })
+                    .expect("expanded native series")
+            });
+            *annotations = notes.finish();
+            return result.map(|()| true);
         }
         #[cfg(feature = "qualification")]
         if rows > 1 && catalog.query().has_forward_group() {
@@ -396,6 +420,7 @@ fn retained_median(
     reader: &mut dyn crate::storage::RetainedGauge,
     query: &impl QueryProvider,
     range: TimeBounds,
+    unread_from: i64,
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<(Option<f64>, u64), StorageError> {
@@ -403,15 +428,17 @@ fn retained_median(
     let mut step = Step::new(0.5, account);
     let mut membership = true;
     let mut units = 0;
+    let mut distinct = 0;
     loop {
         reader.visit(range, control, &mut |sample| {
             if membership && !sample.value.is_stale() {
                 units += 1;
+                distinct += u64::from(sample.time_ms >= unread_from);
             }
             step.receive(sample, control, account)
         })?;
         if membership {
-            account.samples_read(units);
+            account.samples_read(distinct);
             membership = false;
         }
         match step.finish_pass(control, account)? {

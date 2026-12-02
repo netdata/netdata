@@ -135,6 +135,14 @@ impl<Q: QueryProvider> QueryProvider for ObservedQuery<Q> {
         self.value.has_retained_gauge()
     }
     #[cfg(feature = "qualification")]
+    fn can_retain_gauge(
+        &self,
+        member: &NativeReadMember,
+        control: &Control,
+    ) -> Result<bool, StorageError> {
+        self.value.can_retain_gauge(member, control)
+    }
+    #[cfg(feature = "qualification")]
     fn with_retained_gauge<E: From<StorageError> + From<Interrupted>>(
         &self,
         member: &NativeReadMember,

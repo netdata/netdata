@@ -441,6 +441,7 @@ static uint32_t window_open(void *handle, const PROMQL_GROUP_MEMBER *member,
         return promql_provider_error(query->context, "invalid retained-window series", error);
     const PROMQL_PHYSICAL *p = series->physical;
     if(p->incremental || p->span_count != 1 || p->spans[0].tier != 0) return NETDATA_PROMQL_END;
+    if(!out) return NETDATA_PROMQL_OK; // Check the frozen roster before emitting any series.
     return open_sample_cursor(query->context, (void *)series, member->bounds, control, out, error, NULL);
 }
 
@@ -502,6 +503,13 @@ static uint32_t window_next(void *handle, netdata_promql_bounds_t bounds, int64_
     if(!batch.count) return NETDATA_PROMQL_END;
     promql_provider_count(owner, &owner->storage_points[0], batch.count);
     if(owner->trace_transaction[0]) {
+        char metric[UUID_STR_LEN];
+        uuid_unparse_lower(p->uuid, metric);
+        promql_qualification_record("PROMQL_WINDOW_VISIT {\"transaction\":\"%s\",\"metric\":\"%s\","
+            "\"start\":%" PRId64 ",\"end\":%" PRId64 ",\"resume\":%" PRId64
+            ",\"points\":%zu,\"prefix\":%" PRIu64 "}\n",
+            owner->trace_transaction, metric, bounds.start_ms, bounds.end_ms, resume_ms,
+            batch.count, after.codec_prefix - before.codec_prefix);
         for(size_t i = 0; i < batch.count; i++) {
             int64_t t = cursor->samples[i].time_ms;
             if(cursor->traced_positions && t <= cursor->traced_last) continue;

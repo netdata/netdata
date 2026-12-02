@@ -275,7 +275,7 @@ func promFineQuery(host string, ranged bool, params url.Values) (map[string]any,
 }
 
 // Move the evaluation and its storage offset together to send identical windows through the generic path.
-func checkShiftedRange(t testing.TB, scope, expression string, first, end, step int, direct map[string]any) {
+func checkShiftedRange(t testing.TB, scope, expression string, first, end, step int, direct map[string]any, wantForward float64) {
 	t.Helper()
 	if strings.HasSuffix(expression, "])") {
 		expression = strings.TrimSuffix(expression, ")") + " offset 1s)"
@@ -303,7 +303,7 @@ func checkShiftedRange(t testing.TB, scope, expression string, first, end, step 
 	}
 	fPath, fCount := stats(forwardData)
 	gPath, gCount := stats(shiftedData)
-	if fPath != float64(1) || gPath != float64(0) || fCount != gCount ||
+	if fPath != wantForward || gPath != float64(0) || fCount != gCount ||
 		!reflect.DeepEqual(forwardData["result"], shiftedData["result"]) ||
 		!reflect.DeepEqual(direct["warnings"], shifted["warnings"]) || !reflect.DeepEqual(direct["infos"], shifted["infos"]) {
 		t.Fatalf("forward/generic mismatch in %q on [%d,%d] step %d: paths %v/%v, logical samples %v/%v",
@@ -354,7 +354,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 	}
 	children := []promChild{seedPromChild(t, 1, false), seedPromChild(t, 2, false)}
 	if *promRetainedMedian {
-		t.Run("retained-median", func(t *testing.T) { checkRetainedMedian(t, children[0]) })
+		t.Run("retained-median", func(t *testing.T) { checkRetainedMedian(t, children) })
 	}
 	t.Run("forced-tier", func(t *testing.T) {
 		trackContract(t, "PromQL/forced-tier")
@@ -455,7 +455,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 					checkPromRows(t, alias, kind, want, false)
 				}
 				if compare {
-					checkShiftedRange(t, scope, expr, start, end, step, doc)
+					checkShiftedRange(t, scope, expr, start, end, step, doc, 1)
 					if tc.op == "last" && start == 1018 {
 						stats := doc["data"].(map[string]any)["stats"].(map[string]any)
 						total := stats["samples"].(map[string]any)["totalQueryableSamples"]
@@ -499,7 +499,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 	}
 }
 
-func checkRetainedMedian(t *testing.T, child promChild) {
+func checkRetainedMedian(t *testing.T, children []promChild) {
 	t.Helper()
 	query := func(scope, expression string, start, end, step, tier int) (map[string]any, map[string]any) {
 		t.Helper()
@@ -512,44 +512,83 @@ func checkRetainedMedian(t *testing.T, child promChild) {
 		stats := doc["data"].(map[string]any)["stats"].(map[string]any)["netdata"].(map[string]any)
 		return doc, stats["selection"].(map[string]any)
 	}
-	dim := child.gauge.Dimensions[0]
-	var unionPages float64
-	for _, grid := range []struct{ first, last, step, width int }{
-		{1018, 1034, 1, 4}, {2100, 2400, 60, 1201}, {1740, 2340, 60, 301}, {1740, 2340, 30, 301},
-	} {
-		expr := fmt.Sprintf(`quantile_over_time(0.5,{__name__=%q}[%ds])`, promGauge, grid.width)
-		doc, sel := query(child.name, expr, grid.first, grid.last, grid.step, 0)
-		row := promExpected{labels: promLabels(child, child.gauge, "")}
-		for end := grid.first; end <= grid.last; end += grid.step {
-			var values []float64
-			for j := end - grid.width + 1; j <= end; j++ {
-				if v, present := dim.Points[j-1].CollectedValue(dim.ID); present {
-					values = append(values, fixture.SNRoundTrip(v))
+	for _, tc := range []struct{ name, scope string }{{"one", children[0].name}, {"fleet", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			scope := tc.scope
+			var unionPages float64
+			for _, grid := range []struct{ first, last, step, width int }{
+				{1018, 1034, 1, 4}, {2100, 2400, 60, 1201}, {1740, 2340, 60, 301}, {1740, 2340, 30, 301},
+			} {
+				expr := fmt.Sprintf(`quantile_over_time(0.5,{__name__=%q}[%ds])`, promGauge, grid.width)
+				doc, sel := query(scope, expr, grid.first, grid.last, grid.step, 0)
+				want := map[string]promExpected{}
+				var memberships, distinct int
+				for _, child := range children {
+					if scope != "" && child.name != scope {
+						continue
+					}
+					dim := child.gauge.Dimensions[0]
+					row := promExpected{labels: promLabels(child, child.gauge, "")}
+					seen := map[int]bool{}
+					for end := grid.first; end <= grid.last; end += grid.step {
+						var values []float64
+						for j := end - grid.width + 1; j <= end; j++ {
+							if v, present := dim.Points[j-1].CollectedValue(dim.ID); present {
+								values = append(values, fixture.SNRoundTrip(v))
+								seen[j] = true
+							}
+						}
+						if n := len(values); n != 0 {
+							memberships += n
+							slices.Sort(values)
+							row.samples = append(row.samples, promSample{int64(promEpoch + end), (values[(n-1)/2] + values[n/2]) / 2})
+						}
+					}
+					distinct += len(seen)
+					want[child.name] = row
+				}
+				checkPromRows(t, doc, "matrix", want, true)
+				checkPromRows(t, doc, "matrix", want, false)
+				checkShiftedRange(t, scope, expr, grid.first, grid.last, grid.step, doc, 1)
+				stats := doc["data"].(map[string]any)["stats"].(map[string]any)
+				if stats["samples"].(map[string]any)["totalQueryableSamples"] != float64(memberships) ||
+					stats["netdata"].(map[string]any)["samplesRead"] != float64(distinct) ||
+					sel["readersOpened"] != float64(len(want)) || sel["cursorsOpened"] != float64(len(want)) ||
+					sel["maxOpenWindows"] != float64(1) || sel["pinnedReplayPoints"].(float64) <= 0 {
+					t.Fatalf("median scope %q grid %+v: want %d members, %d memberships and %d distinct inputs, got %v", scope, grid, len(want), memberships, distinct, stats)
+				}
+				if grid.width == 301 {
+					pages := sel["acquiredPages"].(float64)
+					if pages == 0 || (unionPages != 0 && pages != unionPages) {
+						t.Fatalf("halving step changed acquired pages: %.0f → %.0f", unionPages, pages)
+					}
+					unionPages = pages
 				}
 			}
-			if n := len(values); n != 0 {
-				slices.Sort(values)
-				row.samples = append(row.samples, promSample{int64(promEpoch + end), (values[(n-1)/2] + values[n/2]) / 2})
-			}
-		}
-		checkPromRows(t, doc, "matrix", map[string]promExpected{child.name: row}, false)
-		checkShiftedRange(t, child.name, expr, grid.first, grid.last, grid.step, doc)
-		if sel["readersOpened"] != float64(1) || sel["cursorsOpened"] != float64(1) ||
-			sel["maxOpenWindows"] != float64(1) || sel["pinnedReplayPoints"].(float64) <= 0 {
-			t.Fatalf("expected one retained reader for %+v: %v", grid, sel)
-		}
-		if grid.width == 301 {
-			pages := sel["acquiredPages"].(float64)
-			if pages == 0 || (unionPages != 0 && pages != unionPages) {
-				t.Fatalf("halving step changed acquired pages: %.0f → %.0f", unionPages, pages)
-			}
-			unionPages = pages
+		})
+	}
+	// Both algorithms must match the same exact selector to exercise whole-roster admission.
+	const mixed = "corpus.median_mixed"
+	for i, algorithm := range []string{"absolute", "incremental"} {
+		host, id := fmt.Sprintf("promql-median-mixed-%d", i), guid(8710+i)
+		ch := fixture.Series(mixed, mixed, promEpoch, 300, 1, func(j int) string { return strconv.Itoa(j) }, func(int) string { return stream.FlagNotAnomalous })
+		ch.Dimensions[0].Algorithm = algorithm
+		pushLiveBurst(t, host, id, ch)
+		if _, err := td.WaitStoredRetention(host, mixed, ch.FirstT(), ch.LastT(), 30*time.Second); err != nil {
+			t.Fatal(err)
 		}
 	}
+	mixedExpr := fmt.Sprintf(`quantile_over_time(0.5,{__name__=%q}[60s])`, mixed)
+	mixedDoc, mixedSelection := query("", mixedExpr, 180, 240, 60, 0)
+	if len(mixedDoc["data"].(map[string]any)["result"].([]any)) != 2 || mixedSelection["pinnedReplayPoints"] != float64(0) {
+		t.Fatalf("mixed gauge and counter roster: %v", mixedDoc)
+	}
+	checkShiftedRange(t, "", mixedExpr, 180, 240, 60, mixedDoc, 0)
+	child := children[0]
 	for _, tc := range []struct {
 		host, metric, quantile string
 		tier                   int
-	}{{"", promGauge, "0.5", 0}, {child.name, promCounter, "0.5", 0},
+	}{{child.name, promCounter, "0.5", 0},
 		{child.name, promGauge, "0.25", 0}, {child.name, promGauge, "0.5", 1}} {
 		expr := fmt.Sprintf(`quantile_over_time(%s,{__name__=%q}[180s])`, tc.quantile, tc.metric)
 		_, sel := query(tc.host, expr, 1740, 1800, 60, tc.tier)
