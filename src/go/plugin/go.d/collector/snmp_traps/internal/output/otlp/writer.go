@@ -317,7 +317,7 @@ func newOTLPClient(ctx context.Context, cfg Policy) (*grpc.ClientConn, collogpb.
 		creds = credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
 	}
 
-	conn, err := grpc.NewClient(cfg.target, grpc.WithTransportCredentials(creds))
+	conn, err := grpc.NewClient(cfg.target, grpc.WithTransportCredentials(creds), grpc.WithStatsHandler(exportStatsHandler{}))
 	if err != nil {
 		return nil, nil, fmt.Errorf("create OTLP gRPC client: %w", err)
 	}
@@ -355,28 +355,6 @@ func waitForOTLPReady(ctx context.Context, conn *grpc.ClientConn, timeout time.D
 			return fmt.Errorf("OTLP gRPC connection not ready: %w", ctx.Err())
 		}
 	}
-}
-
-func otlpExport(
-	ctx context.Context,
-	client collogpb.LogsServiceClient,
-	headers metadata.MD,
-	timeout time.Duration,
-	req *collogpb.ExportLogsServiceRequest,
-) (uint64, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	if len(headers) > 0 {
-		ctx = metadata.NewOutgoingContext(ctx, headers.Copy())
-	}
-
-	resp, err := client.Export(ctx, req)
-	if err != nil {
-		return 0, err
-	}
-	// Partial success acknowledges the request even when some records were
-	// rejected. Retrying it can duplicate records the server already accepted.
-	return uint64(max(0, resp.GetPartialSuccess().GetRejectedLogRecords())), nil
 }
 
 type pendingBatch struct {
@@ -561,8 +539,7 @@ func (w *Writer) exportPending(
 			return err
 		}
 		var rejected uint64
-		batch.unconfirmed = count
-		rejected, err = otlpExport(ctx, w.client, w.headers, w.requestTimeout, req)
+		rejected, err = w.exportBatch(ctx, batch, req)
 		if err == nil {
 			rejected = min(rejected, count)
 			if rejected != 0 {
