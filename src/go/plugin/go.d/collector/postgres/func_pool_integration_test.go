@@ -64,15 +64,56 @@ func TestFunctionsShareTheOnlyConnectionPostgreSQL(t *testing.T) {
 
 func TestMetricsKeepTheOnlyConnectionPostgreSQL(t *testing.T) {
 	c := newOneConnectionCollector(t)
+	ctx := context.Background()
+	admin := openTestDB(t, os.Getenv("NETDATA_POSTGRES_TEST_DSN"), "")
 
-	// The metrics session closes, as when its lifetime ends, and a Function request arrives before metrics reconnect.
+	// The metrics session closes, as when its lifetime ends.
 	c.db.SetMaxIdleConns(0)
 	c.db.SetMaxIdleConns(1)
 	require.Zero(t, c.db.Stats().OpenConnections)
-	assert.Equal(t, 200, callFunction(t, c, "running-queries"))
 
+	// A Top Queries request blocks on a lock held on the statistics view.
+	var view string
+	require.NoError(t, admin.QueryRowContext(ctx, `
+SELECT quote_ident(n.nspname) || '.pg_stat_statements'
+FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+WHERE e.extname = 'pg_stat_statements'`).Scan(&view))
+	lock, err := admin.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = lock.Rollback() }()
+	_, err = lock.ExecContext(ctx, "LOCK TABLE "+view+" IN ACCESS EXCLUSIVE MODE")
+	require.NoError(t, err)
+
+	functionStatus := make(chan int, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		params, err := c.funcRouter.MethodParams(ctx, "top-queries")
+		if err != nil {
+			functionStatus <- 0
+			return
+		}
+		params = funcapi.MergeParamConfigs(methodRequiredParams("top-queries"), params)
+		functionStatus <- c.funcRouter.Handle(ctx, "top-queries", funcapi.ResolveParams(params, nil)).Status
+	}()
+	require.Eventually(t, func() bool {
+		var waiting int
+		err := admin.QueryRowContext(ctx, `
+SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE usename = 'pgplans_one_conn' AND wait_event_type = 'Lock'`,
+		).Scan(&waiting)
+		return err == nil && waiting == 1
+	}, 5*time.Second, 10*time.Millisecond, "the Function waits for the lock")
+
+	// Metrics collection starts meanwhile: it waits for the session, or fails at once when it cannot get one.
+	collected := make(chan map[string]int64, 1)
+	go func() { collected <- c.Collect(ctx) }()
+	require.Eventually(t, func() bool { return c.db.Stats().WaitCount > 0 || len(collected) > 0 },
+		5*time.Second, 10*time.Millisecond)
+	require.NoError(t, lock.Rollback())
+
+	assert.Equal(t, 200, <-functionStatus)
+	assert.NotNil(t, <-collected, "metrics wait for the Function and collect")
 	assert.Zero(t, c.functionDB.Stats().OpenConnections, "Functions keep no idle session")
-	assert.NotNil(t, c.Collect(context.Background()), "metrics get the only session back")
 }
 
 // newOneConnectionCollector returns a collector that has collected once as a role allowed one connection.

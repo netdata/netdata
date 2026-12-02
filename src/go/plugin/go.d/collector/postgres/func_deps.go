@@ -45,7 +45,9 @@ func (d functionDeps) Conn(ctx context.Context) (*sql.Conn, error) {
 
 var errShareMetricsConn = errors.New("functions share the metrics connection")
 
-// ownConn returns a connection from the Function pool, or errShareMetricsConn while the server refuses the pool one.
+// ownConn returns a connection from the Function pool, or errShareMetricsConn while the server refuses the pool one
+// or the metrics pool holds no session. A Function session is only ever a second one, opened beside the metrics
+// session: on a server or role that allows one session, a Function must not take it while metrics reconnect.
 // Requests take their turn one at a time, as the pool's single connection makes them wait anyway, so the requests
 // that waited for a refused connection share the metrics one instead of each being refused again.
 func (d functionDeps) ownConn(ctx context.Context) (*sql.Conn, error) {
@@ -59,6 +61,9 @@ func (d functionDeps) ownConn(ctx context.Context) (*sql.Conn, error) {
 
 	now := time.Now()
 	if now.Before(c.functionsShareMetricsUntil) {
+		return nil, errShareMetricsConn
+	}
+	if metrics := c.metricsDB.Load(); metrics != nil && metrics.Stats().OpenConnections == 0 {
 		return nil, errShareMetricsConn
 	}
 	conn, err := c.functionDB.Conn(ctx)

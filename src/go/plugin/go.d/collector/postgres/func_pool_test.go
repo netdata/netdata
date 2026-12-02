@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -170,6 +171,46 @@ func TestPostgresFunctions_ConcurrentRequestsShareAfterOneRefusal(t *testing.T) 
 	}
 	assert.EqualValues(t, 1, attempts.Load(), "requests waiting for the refused connection share the metrics one")
 }
+
+func TestPostgresFunctions_UseMetricsPoolWhileItHasNoSession(t *testing.T) {
+	ctx := context.Background()
+	c := New()
+	c.DSN = "postgres://netdata@127.0.0.1:0/postgres"
+	require.NoError(t, c.Init(ctx))
+	defer c.Cleanup(ctx)
+
+	var attempts, metricsSessions atomic.Int32
+	require.NoError(t, c.functionDB.Close())
+	c.functionDB = sql.OpenDB(refusedConnector{attempts: &attempts})
+	// The metrics pool has no session, as after its connection lifetime ended and before metrics reconnect.
+	metrics := sql.OpenDB(acceptingConnector{sessions: &metricsSessions})
+	c.db = metrics
+	c.metricsDB.Store(metrics)
+
+	conn, err := functionDeps{collector: c}.Conn(ctx)
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+	assert.Zero(t, attempts.Load(), "a Function does not open a session of its own before the metrics one")
+	assert.EqualValues(t, 1, metricsSessions.Load(), "the Function opens the metrics session, which metrics reuse")
+	assert.True(t, c.functionsShareMetricsUntil.IsZero(), "no refusal is recorded")
+}
+
+// acceptingConnector is a server that accepts every connection.
+type acceptingConnector struct{ sessions *atomic.Int32 }
+
+func (c acceptingConnector) Connect(context.Context) (driver.Conn, error) {
+	c.sessions.Add(1)
+	return idleSession{}, nil
+}
+
+func (acceptingConnector) Driver() driver.Driver { return stdlib.GetDefaultDriver() }
+
+// idleSession is a server session that runs no statements.
+type idleSession struct{}
+
+func (idleSession) Prepare(string) (driver.Stmt, error) { return nil, errors.New("not supported") }
+func (idleSession) Close() error                        { return nil }
+func (idleSession) Begin() (driver.Tx, error)           { return nil, errors.New("not supported") }
 
 // refusedConnector is a server that refuses every connection because the role reached its connection limit.
 type refusedConnector struct {

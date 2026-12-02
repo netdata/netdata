@@ -35,7 +35,7 @@ modules:
         method_description: |
           It establishes a connection to the Postgres instance via a TCP or UNIX socket.
           To collect metrics for database tables and indexes, it establishes an additional connection for each discovered database.
-          The Top Queries and Running Queries Functions open one more connection to the DSN database for each request and close it when the request ends, so they do not wait for metric collection and metric collection does not wait for them. If the server refuses that connection because of a connection limit (for example, a monitoring role created with `CONNECTION LIMIT 1`), the Functions use the metrics connection for the next 10 minutes, and the two wait for each other; then the Functions try their own connection again.
+          The Top Queries and Running Queries Functions open one more connection to the DSN database for each request and close it when the request ends, so they do not wait for metric collection and metric collection does not wait for them. If the server refuses that connection because of a connection limit (for example, a monitoring role created with `CONNECTION LIMIT 1`), the Functions use the metrics connection for the next 10 minutes, and the two wait for each other; then the Functions try their own connection again. A request that arrives while the metrics connection is closed, between its 10-minute reconnects, uses the metrics connection too, so on a server that allows one connection metric collection waits for that request instead of failing.
       default_behavior:
         auto_detection:
           description: |
