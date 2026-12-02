@@ -39,7 +39,16 @@ modules:
           To collect metrics for database tables and indexes, it establishes an additional connection for each discovered database; when the server refuses one because of a connection limit, it tries that database again every 10 minutes.
           The Top Queries and Running Queries Functions open one more connection to the DSN database for each request and close it when the request ends, so they do not wait for metric collection and metric collection does not wait for them. They use the metrics connection instead, and the two wait for each other, in two cases: for 10 minutes after the server refuses a metrics or Function connection because of a connection limit (for example, a monitoring role created with `CONNECTION LIMIT 1`), and for a request that arrives while the metrics connection is closed between its 10-minute reconnects. On a server or role that allows one connection, a collection can still fail at most once in 10 minutes, when metrics reconnect during a Function request.
 
-          Database load is sampled from `pg_stat_activity` once per update interval (PostgreSQL 10 and later). Each sample counts the client sessions, and the parallel workers of their queries, that are running a statement at that moment, by `wait_event_type`: `cpu` when not waiting, `buffer` for `BufferPin` (`Buffer` on PostgreSQL 19, which also reports buffer content-lock waits that earlier versions report as `lwlock`), `other` for types the collector does not know. The collector's own session, autovacuum workers and replication processes are not counted, and PostgreSQL 10 reports parallel workers as background workers, so they are not counted there. Averaged over time, the samples show the average number of active sessions; a longer update interval takes fewer samples of the same period, so short bursts are more likely to be missed or over-weighted, while the long-run average stays the same.
+          Database load (PostgreSQL 10 and later) is one `pg_stat_activity` sample per update interval: the client sessions, and the parallel workers of their queries, that are running a statement at that moment, by `wait_event_type`:
+
+          - `cpu`: not waiting (on CPU or runnable).
+          - `buffer`: `BufferPin`, or `Buffer` on PostgreSQL 19, which also reports the buffer content-lock waits that earlier versions report as `lwlock`.
+          - `other`: wait event types the collector does not know.
+          - Every other dimension is the wait event type of the same name.
+
+          Not counted: the metrics connection's own session, autovacuum workers, replication processes, and on PostgreSQL 10 parallel workers, which it reports as background workers. Function requests run on their own connections and count while they run.
+
+          Averaged over time, the samples give the average number of active sessions. A longer update interval takes fewer samples of the same period: short bursts are more likely to be missed or over-weighted, while the long-run average stays the same.
       default_behavior:
         auto_detection:
           description: |

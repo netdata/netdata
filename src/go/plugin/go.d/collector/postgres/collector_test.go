@@ -933,9 +933,6 @@ func TestCollector_ActiveSessions(t *testing.T) {
 				seriesKey("db_active_sessions_io", "database", "postgres"): 1,
 			},
 		},
-		"no active session writes every class as 0": {
-			pgVersion: 140004,
-		},
 		"PostgreSQL 9.6 has no backend_type": {
 			pgVersion: 90600,
 			noQuery:   true,
@@ -950,42 +947,52 @@ func TestCollector_ActiveSessions(t *testing.T) {
 			defer c.Cleanup(context.Background())
 			db, mock := newRelationsMock(t)
 			c.db, c.pgVersion, c.superUser = db, test.pgVersion, new(false)
-			c.resetMetrics()
 
-			mockExpect(t, mock, queryServerCurrentConnectionsUsed(), dataVer140004ServerCurrentConnections)
-			mockExpect(t, mock, queryServerConnectionsState(), dataVer140004ServerConnectionsState)
-			mockExpect(t, mock, queryCheckpoints(test.pgVersion), dataVer140004Checkpoints)
-			mockExpect(t, mock, queryServerUptime(), dataVer140004ServerUptime)
-			mockExpect(t, mock, queryTXIDWraparound(), dataVer140004TXIDWraparound)
-			mockExpect(t, mock, queryWALWrites(test.pgVersion), dataVer140004WALWrites)
-			mockExpect(t, mock, queryCatalogRelations(), dataVer140004CatalogRelations)
-			mockExpect(t, mock, queryAutovacuumWorkers(), dataVer140004AutovacuumWorkers)
-			if !test.noQuery {
-				mockExpect(t, mock, queryXactQueryRunningTime(), dataVer140004XactQueryRunningTime)
-				mockExpect(t, mock, queryActiveSessions(), []byte(header+test.rows))
-			}
-			require.NoError(t, c.doQueryGlobalMetrics())
-			mockExpect(t, mock, queryDatabaseStats(), dataVer140004DatabaseStats)
-			require.NoError(t, c.doQueryDatabaseStats())
-			require.NoError(t, mock.ExpectationsWereMet())
-
-			got := make(map[string]float64)
-			for key, v := range publishCycle(t, c) {
-				if strings.HasPrefix(key, "active_sessions_") || strings.HasPrefix(key, "db_active_sessions_") {
-					got[key] = v
+			// cycle runs the global and database stats queries of one collection with the given active-session rows
+			// and returns the active-session series it committed.
+			cycle := func(rows string) map[string]float64 {
+				c.resetMetrics()
+				mockExpect(t, mock, queryServerCurrentConnectionsUsed(), dataVer140004ServerCurrentConnections)
+				mockExpect(t, mock, queryServerConnectionsState(), dataVer140004ServerConnectionsState)
+				mockExpect(t, mock, queryCheckpoints(test.pgVersion), dataVer140004Checkpoints)
+				mockExpect(t, mock, queryServerUptime(), dataVer140004ServerUptime)
+				mockExpect(t, mock, queryTXIDWraparound(), dataVer140004TXIDWraparound)
+				mockExpect(t, mock, queryWALWrites(test.pgVersion), dataVer140004WALWrites)
+				mockExpect(t, mock, queryCatalogRelations(), dataVer140004CatalogRelations)
+				mockExpect(t, mock, queryAutovacuumWorkers(), dataVer140004AutovacuumWorkers)
+				if !test.noQuery {
+					mockExpect(t, mock, queryXactQueryRunningTime(), dataVer140004XactQueryRunningTime)
+					mockExpect(t, mock, queryActiveSessions(), []byte(header+rows))
 				}
-			}
-			want := make(map[string]float64)
-			if !test.noQuery {
-				for _, class := range classes {
-					want["active_sessions_"+class] = 0
-					for _, db := range []string{"postgres", "production"} {
-						want[seriesKey("db_active_sessions_"+class, "database", db)] = 0
+				require.NoError(t, c.doQueryGlobalMetrics())
+				mockExpect(t, mock, queryDatabaseStats(), dataVer140004DatabaseStats)
+				require.NoError(t, c.doQueryDatabaseStats())
+
+				got := make(map[string]float64)
+				for key, v := range publishCycle(t, c) {
+					if strings.HasPrefix(key, "active_sessions_") || strings.HasPrefix(key, "db_active_sessions_") {
+						got[key] = v
 					}
 				}
-				maps.Copy(want, test.want)
+				return got
 			}
-			assert.Equal(t, want, got)
+
+			// Every class is written for the server and for each database with database metrics.
+			zeros := make(map[string]float64)
+			if !test.noQuery {
+				for _, class := range classes {
+					zeros["active_sessions_"+class] = 0
+					for _, db := range []string{"postgres", "production"} {
+						zeros[seriesKey("db_active_sessions_"+class, "database", db)] = 0
+					}
+				}
+			}
+			want := maps.Clone(zeros)
+			maps.Copy(want, test.want)
+
+			assert.Equal(t, want, cycle(test.rows), "cycle with active sessions")
+			assert.Equal(t, zeros, cycle(""), "next cycle without active sessions")
+			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }
