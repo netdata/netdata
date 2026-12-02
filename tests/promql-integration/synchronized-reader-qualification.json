@@ -5574,5 +5574,97 @@
       "correctNumberedStoredSamples": 50068,
       "fixedArrivalLatency": "The shared host missed the same-build precision check. The registered cheap-query p95 comparison awaits a reserved runner."
     }
+  },
+  "automaticTierGrid": {
+    "sourceCommit": "07d477e394631180961581cd5aa2458473e2a759",
+    "agentSha256": "d0c5bad32152b878bab330b6338f531df6e20b455f7c59d4180b3c6bc3670566",
+    "driverSha256": "b08556bea8e050622cb507299f7abe31b5efe5d1bea59d82544164fbbd4a1c61",
+    "oracleExecutableSha256": "1baa24b531fda8e6a231a3d6b6430bcbfa9deb8bc3173597bfef3f6709ac4aa9",
+    "oracleValuesSha256": "30a8d25a0d3cf4ebde9ef172c54a666fc1d239df670ece679240d1dd2244e7ae",
+    "method": "Each reader setting used a fresh restore of each sealed history. Each process ran 12 automatic requests, 12 forced fine controls and seven forced minute controls in the same order. Only the synchronized-reader switch changed between readers. All requests enabled the private implicit selector lookback and automatic tier policy. The HTTP responses and per-request storage traces were joined by transaction ID.",
+    "checks": "The two readers had identical ordered rows, complete labels, timestamps, encoded float values, warnings, infos and totalQueryableSamples. Each automatic result also equalled the control forced to its selected tier. Each physical series opened one ordered stream and each request released its accounted bytes and page references. The stored-input counts, per-tier page encounters, plan, counter-basis and forward-stream records matched between readers on each layout.",
+    "perReaderPerLayout": {
+      "requests": 31,
+      "automaticRequests": 12,
+      "forcedFineRequests": 12,
+      "forcedMinuteRequests": 7,
+      "resultValues": 166940,
+      "automaticResultValues": 61080,
+      "groupedRequestsWhenEnabled": 28,
+      "groupedAutomaticRequestsWhenEnabled": 11,
+      "groupedAutomaticResultValues": 54340,
+      "automaticSeriesSpans": 240,
+      "automaticMinuteSeriesSpans": 140,
+      "maximumFineOracleUlps": 0,
+      "maximumMinuteOracleUlps": 1.0
+    },
+    "workloads": {
+      "900": {
+        "stepSeconds": 30,
+        "valuesPerShape": 620,
+        "selectedTiers": [0, 0, 0],
+        "synchronizedWhenEnabled": [true, true, true]
+      },
+      "21600": {
+        "stepSeconds": 60,
+        "valuesPerShape": 7220,
+        "selectedTiers": [1, 0, 0],
+        "synchronizedWhenEnabled": [true, true, true]
+      },
+      "86400": {
+        "stepSeconds": 300,
+        "valuesPerShape": 5780,
+        "selectedTiers": [1, 1, 1],
+        "synchronizedWhenEnabled": [true, true, true]
+      },
+      "604800": {
+        "stepSeconds": 1800,
+        "valuesPerShape": 6740,
+        "selectedTiers": [1, 1, 1],
+        "synchronizedWhenEnabled": [false, true, true]
+      }
+    },
+    "layouts": {
+      "serial": {
+        "sealedSha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+        "orderedAnswerSetSha256": "e993563544526e276bbc86af91c7fc73eb3dfc60bdd514d409258cbf9e8826c8",
+        "planAndBasisSetSha256": "1402b44ca100ef44b9abf252b84e4ab8c1c6c87c27c40826a69d9eeaf3560b07",
+        "forwardStreamSetSha256": "be574b565ba7782f39c30a3e47cb0cd1349669b58bef2b933433b85a9d254f1d",
+        "automaticInputPoints": [24000, 18640, 18620, 7300, 433240, 433220, 28900, 28940, 28920, 33700, 202240, 202220],
+        "automaticPageEncounters": [43, 40, 37, 134, 446, 442, 462, 806, 463, 3069, 5518, 3079],
+        "differentPeakSamplesRequests": 18,
+        "automaticPeakSamplesSingle": [2, 4, 1, 2, 4, 1, 2, 4, 1, 2, 4, 1],
+        "automaticPeakSamplesSynchronized": [21, 42, 1, 21, 43, 1, 21, 52, 1, 2, 48, 1]
+      },
+      "interleaved": {
+        "sealedSha256": "f5fd69e6117cf6d823ace1d91b1b09ae57a094f5429772ae72c0ac401578adf6",
+        "orderedAnswerSetSha256": "e993563544526e276bbc86af91c7fc73eb3dfc60bdd514d409258cbf9e8826c8",
+        "planAndBasisSetSha256": "248f4c639707ca6f31802caeb1123243690615737e9533e105f517928dded2dd",
+        "forwardStreamSetSha256": "bda1d2d4c093498bba2fe9fd48053de8d1a127c83974e08d97b2b195a17abaa3",
+        "automaticInputPoints": [24000, 18640, 18620, 7300, 433240, 433220, 28900, 28940, 28920, 33700, 202239, 202220],
+        "automaticPageEncounters": [45, 39, 38, 131, 444, 444, 454, 800, 454, 3044, 5447, 3056],
+        "differentPeakSamplesRequests": 18,
+        "automaticPeakSamplesSingle": [2, 4, 1, 2, 4, 1, 2, 4, 1, 2, 4, 1],
+        "automaticPeakSamplesSynchronized": [21, 43, 1, 21, 43, 1, 21, 53, 1, 2, 50, 1]
+      }
+    },
+    "generatedCorpus": {
+      "command": "go test -count=1 -run ^TestPromQLGeneratedCorpus$ -promql.tier-audit -promql.require-auto-tiers -promql.require-forward .",
+      "automaticTiersSetting": "lookback",
+      "synchronizedReader": true,
+      "contractsEvaluated": 8,
+      "contractsBroken": 0,
+      "mixedAverage": {
+        "series": 2,
+        "sourceCadenceSeconds": [1, 60],
+        "selectedTier": [1, 0],
+        "selectedPageCadenceSeconds": [60, 60],
+        "groupMembers": 2,
+        "oracle": "Each host row equalled its independently forced tier response. The query contains one avg_over_time with a one-hour window over both hosts."
+      }
+    },
+    "workloadOrder": "Histories are in seconds, in ascending order. Each grid lists the plain selector, rate, and avg_over_time in that order. The per-layout input point and page encounter arrays use the same order. The selector on the seven-day grid has a 1,800-second evaluation step and a 300-second lookback, and uses the sparse single-series forward path for every tier setting.",
+    "comparisonScope": "Four private, generated restores and 124 HTTP requests. Every numeric value was checked against the selected stored tier in the independent generator. All positive fine values were bit-exact and the greatest difference on minute values was one ULP. Sequential execution within each process serves correctness and work attribution only.",
+    "querySampleWork": "peakSamples can grow when the synchronized path keeps several metrics active. The arrays follow the workload order. totalQueryableSamples and every other field under stats.samples agreed between readers in all 31 comparisons on each layout."
   }
 }
