@@ -168,6 +168,13 @@ var (
 		"temp_blk_write_time wal_records wal_fpi wal_bytes jit_functions jit_generation_time jit_inlining_count " +
 		"jit_inlining_time jit_optimization_count jit_optimization_time jit_emission_count jit_emission_time " +
 		"jit_deform_count jit_deform_time stats_since minmax_stats_since")
+	pgsmColumns11 = viewColumns("bucket bucket_start_time userid datname client_ip queryid toplevel top_queryid " +
+		"query comments planid query_plan top_query application_name relations cmd_type cmd_type_text elevel sqlcode " +
+		"message calls total_exec_time min_exec_time max_exec_time mean_exec_time stddev_exec_time rows_retrieved " +
+		"plans_calls total_plan_time min_plan_time max_plan_time mean_plan_time stddev_plan_time shared_blks_hit " +
+		"shared_blks_read shared_blks_dirtied shared_blks_written local_blks_hit local_blks_read local_blks_dirtied " +
+		"local_blks_written temp_blks_read temp_blks_written blk_read_time blk_write_time resp_calls cpu_user_time " +
+		"cpu_sys_time wal_records wal_fpi wal_bytes state_code state")
 	pgsmColumns24 = viewColumns("bucket bucket_start_time userid username dbid datname client_ip pgsm_query_id " +
 		"queryid toplevel top_queryid query comments planid query_plan top_query application_name relations cmd_type " +
 		"cmd_type_text elevel sqlcode message calls total_exec_time min_exec_time max_exec_time mean_exec_time " +
@@ -210,17 +217,17 @@ func TestPgAllColumns_Derivation(t *testing.T) {
 			assert.Empty(t, col.sources, col.Name)
 		case aggKey:
 			require.Len(t, col.sources, 1, col.Name)
-			assert.Contains(t, identityKeys, col.sources[0], "%s must come from the identity", col.Name)
+			assert.Contains(t, statementKeys, col.sources[0], "%s must come from the identity", col.Name)
 		case aggMean:
 			assert.Empty(t, col.sources, col.Name)
 			assert.True(t, names[col.total], "%s: unknown total %q", col.Name, col.total)
-			assert.NotEmpty(t, col.count, col.Name)
+			assert.True(t, names[col.count], "%s: unknown count %q", col.Name, col.count)
 		case aggStddev:
 			assert.True(t, names[col.total], "%s: unknown total %q", col.Name, col.total)
-			assert.NotEmpty(t, col.count, col.Name)
+			assert.True(t, names[col.count], "%s: unknown count %q", col.Name, col.count)
 			assert.NotEmpty(t, col.sources, col.Name)
 		case aggMin, aggMax:
-			assert.NotEmpty(t, col.count, col.Name)
+			assert.True(t, names[col.count], "%s: unknown count %q", col.Name, col.count)
 			assert.NotEmpty(t, col.sources, col.Name)
 		default:
 			assert.NotEmpty(t, col.sources, col.Name)
@@ -266,6 +273,14 @@ func TestAvailableTopQueriesColumns(t *testing.T) {
 			want: map[string]string{
 				"applicationName": "application_name", "clientIp": "client_ip", "elevel": "elevel", "message": "message",
 				"bucketStartTime": "bucket_start_time", "blkReadTime": "shared_blk_read_time", "cpuUserTime": "cpu_user_time",
+			},
+		},
+		"pg_stat_monitor 1.1 (no dbid, renamed counters)": {
+			src:  pgsmSource,
+			view: pgsmColumns11,
+			want: map[string]string{
+				"rows": "rows_retrieved", "plans": "plans_calls", "meanPlanTime": "", "minPlanTime": "min_plan_time",
+				"blkReadTime": "blk_read_time", "applicationName": "application_name", "bucketStartTime": "bucket_start_time",
 			},
 		},
 		"view without identity columns": {
@@ -350,6 +365,22 @@ func TestBuildTopQueriesSQL(t *testing.T) {
 				`ORDER BY q."totalTime" DESC NULLS LAST`,
 			},
 			notContains: []string{"pg_user", "s.planid", "s.bucket,", "s.datname"},
+		},
+		"pg_stat_monitor 1.1 identifies the database by name": {
+			src:  pgsmSource,
+			view: pgsmColumns11,
+			sort: "rows",
+			contains: []string{
+				`json_build_array(q.k_datname, q.k_userid, q.k_queryid, q.k_toplevel, q.k_application_name, q.k_client_ip)::text AS "rowId"`,
+				"GROUP BY s.datname, s.userid, s.queryid, s.toplevel, s.application_name, s.client_ip\n",
+				"LEFT JOIN pg_catalog.pg_database d ON d.datname = q.k_datname",
+				"LEFT JOIN pg_catalog.pg_roles r ON r.oid = q.k_userid",
+				`sum(s.rows_retrieved)::bigint AS "rows"`,
+				`sum(s.total_plan_time) / NULLIF(sum(s.plans_calls), 0)::float8 AS "meanPlanTime"`,
+				`min(s.min_plan_time) FILTER (WHERE s.plans_calls > 0) AS "minPlanTime"`,
+				`ORDER BY q."rows" DESC NULLS LAST`,
+			},
+			notContains: []string{"dbid", "s.plans >", "s.rows)"},
 		},
 	}
 

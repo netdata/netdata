@@ -117,10 +117,36 @@ const (
 	aggOldestBucket                // start of the oldest retained bucket
 )
 
-// identityKeys are the view columns that identify a statement, in rowId order. pg_stat_statements keys its rows by
-// (userid, dbid, queryid, toplevel); pg_stat_monitor also keys them by bucket, plan, parent statement, application
-// and client, of which application and client stay in the identity and the rest are aggregated away.
-var identityKeys = []string{"dbid", "userid", "queryid", "toplevel", "application_name", "client_ip"}
+// statementKeys are the view columns that identify a statement within its database, in rowId order.
+// pg_stat_statements keys its rows by (userid, dbid, queryid, toplevel); pg_stat_monitor also keys them by bucket,
+// plan, parent statement, application and client, of which application and client stay in the identity and the
+// rest are aggregated away.
+var statementKeys = []string{"userid", "queryid", "toplevel", "application_name", "client_ip"}
+
+// identityKeys returns the view columns that identify a statement, in rowId order: the database key, then the
+// statementKeys the view has.
+func identityKeys(view map[string]bool) []string {
+	keys := []string{databaseKey(view)}
+	for _, key := range statementKeys {
+		if view[key] {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// databaseKey returns the view column that identifies the database: dbid, or datname in pg_stat_monitor 1.x, whose
+// view has no dbid (and whose userid is a regrole, which compares with an oid as is).
+func databaseKey(view map[string]bool) string {
+	switch {
+	case view["dbid"]:
+		return "dbid"
+	case view["datname"]:
+		return "datname"
+	default:
+		return ""
+	}
+}
 
 // bucketColumn orders pg_stat_monitor rows by time; pg_stat_statements has no buckets.
 const bucketColumn = "bucket_start_time"
@@ -132,7 +158,8 @@ type pgColumn struct {
 	// sources are the view columns that provide the value, in preference order: PostgreSQL renamed several.
 	sources []string
 	agg     pgAgg
-	// count is the execution counter (calls or plans) that weights means and stddevs and gates min/max.
+	// count is the Name of the execution counter column (calls or plans) that weights means and stddevs and gates
+	// min/max.
 	count string
 	// total is the Name of the column whose sum divides by count for a mean or a stddev.
 	total string
@@ -141,8 +168,9 @@ type pgColumn struct {
 	// expr is the catalog expression of an aggCatalog column.
 	expr string
 
-	// src and totalSrc are the view columns resolved for this source.
+	// src, countSrc and totalSrc are the view columns resolved for this source.
 	src      string
+	countSrc string
 	totalSrc string
 
 	IsSortOption  bool
@@ -182,7 +210,7 @@ var pgAllColumns = []pgColumn{
 	{ColumnMeta: funcapi.ColumnMeta{Name: "stddevTime", Tooltip: "Stddev Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryMax}, sources: []string{"stddev_exec_time", "stddev_time"}, agg: aggStddev, total: "totalTime", count: "calls"},
 
 	// Planning
-	{ColumnMeta: funcapi.ColumnMeta{Name: "plans", Tooltip: "Plans", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"plans"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "plans", Tooltip: "Plans", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"plans", "plans_calls"}, agg: aggSum},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "totalPlanTime", Tooltip: "Total Plan Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"total_plan_time"}, agg: aggSum},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "meanPlanTime", Tooltip: "Mean Plan Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryMax}, agg: aggMean, total: "totalPlanTime", count: "plans"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "minPlanTime", Tooltip: "Min Plan Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryMin}, sources: []string{"min_plan_time"}, agg: aggMin, count: "plans"},
@@ -190,7 +218,7 @@ var pgAllColumns = []pgColumn{
 	{ColumnMeta: funcapi.ColumnMeta{Name: "stddevPlanTime", Tooltip: "Stddev Plan Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryMax}, sources: []string{"stddev_plan_time"}, agg: aggStddev, total: "totalPlanTime", count: "plans"},
 
 	// Rows
-	{ColumnMeta: funcapi.ColumnMeta{Name: "rows", Tooltip: "Rows", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: true, Summary: funcapi.FieldSummarySum}, sources: []string{"rows"}, agg: aggSum, IsSortOption: true, SortLabel: "Rows Returned"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "rows", Tooltip: "Rows", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: true, Summary: funcapi.FieldSummarySum}, sources: []string{"rows", "rows_retrieved"}, agg: aggSum, IsSortOption: true, SortLabel: "Rows Returned"},
 
 	// Buffers
 	{ColumnMeta: funcapi.ColumnMeta{Name: "sharedBlksHit", Tooltip: "Shared Blocks Hit", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: true, Summary: funcapi.FieldSummarySum}, sources: []string{"shared_blks_hit"}, agg: aggSum, IsSortOption: true, SortLabel: "Shared Blocks Hit (Cache)"},
@@ -458,8 +486,8 @@ func decoratePgColumns(cols []pgColumn) []pgColumn {
 
 // availableTopQueriesColumns returns the columns the source view can provide, with their view columns resolved.
 func availableTopQueriesColumns(src queryStatsSource, view map[string]bool) ([]pgColumn, error) {
-	if !view["dbid"] || !view["userid"] {
-		return nil, fmt.Errorf("%s has no dbid and userid columns", src.name)
+	if databaseKey(view) == "" || !view["userid"] {
+		return nil, fmt.Errorf("%s has no database and user columns", src.name)
 	}
 	firstAvailable := func(candidates []string) string {
 		for _, name := range candidates {
@@ -469,10 +497,10 @@ func availableTopQueriesColumns(src queryStatsSource, view map[string]bool) ([]p
 		}
 		return ""
 	}
-	totals := make(map[string]string)
+	resolved := make(map[string]string) // column Name -> view column
 	for _, col := range pgAllColumns {
 		if len(col.sources) > 0 {
-			totals[col.Name] = firstAvailable(col.sources)
+			resolved[col.Name] = firstAvailable(col.sources)
 		}
 	}
 
@@ -483,11 +511,13 @@ func availableTopQueriesColumns(src queryStatsSource, view map[string]bool) ([]p
 				continue
 			}
 		}
-		if col.count != "" && !view[col.count] {
-			continue
+		if col.count != "" {
+			if col.countSrc = resolved[col.count]; col.countSrc == "" {
+				continue
+			}
 		}
 		if col.total != "" {
-			if col.totalSrc = totals[col.total]; col.totalSrc == "" {
+			if col.totalSrc = resolved[col.total]; col.totalSrc == "" {
 				continue
 			}
 		}
@@ -520,11 +550,10 @@ func resolveSortColumn(requested string, cols []pgColumn) string {
 // The catalogs are LEFT JOINed: statements of NOLOGIN roles (reached through SET ROLE) and of dropped objects
 // keep their rows. Every column name comes from pgAllColumns and the view's own column list, never from a request.
 func buildTopQueriesSQL(src queryStatsSource, view map[string]bool, cols []pgColumn, sortCol string, limit int) string {
-	var keys []string
-	for _, key := range identityKeys {
-		if view[key] {
-			keys = append(keys, key)
-		}
+	keys := identityKeys(view)
+	dbKey, dbCatalogColumn := keys[0], "oid"
+	if dbKey == "datname" {
+		dbCatalogColumn = "datname"
 	}
 
 	var inner, outer, rowID, groupBy []string
@@ -554,7 +583,7 @@ FROM (
   FROM %s s
   GROUP BY %s
 ) q
-LEFT JOIN pg_catalog.pg_database d ON d.oid = q.k_dbid
+LEFT JOIN pg_catalog.pg_database d ON d.%s = q.k_%s
 LEFT JOIN pg_catalog.pg_roles r ON r.oid = q.k_userid
 ORDER BY q."%s" DESC NULLS LAST
 LIMIT %d
@@ -563,6 +592,7 @@ LIMIT %d
 		strings.Join(inner, ", "),
 		pgx.Identifier{src.schema, string(src.name)}.Sanitize(),
 		strings.Join(groupBy, ", "),
+		dbCatalogColumn, dbKey,
 		sortCol,
 		limit,
 	)
@@ -571,7 +601,7 @@ LIMIT %d
 // aggregateExpr returns the aggregate of a column over the view rows (alias s) of one statement identity.
 func aggregateExpr(col pgColumn, view map[string]bool) string {
 	value := col.wrap("s." + col.src)
-	executed := fmt.Sprintf("s.%s > 0", col.count)
+	executed := fmt.Sprintf("s.%s > 0", col.countSrc)
 	const errored = "s.elevel > 0"
 
 	switch col.agg {
@@ -586,14 +616,14 @@ func aggregateExpr(col pgColumn, view map[string]bool) string {
 	case aggMax:
 		return fmt.Sprintf("max(%s) FILTER (WHERE %s)", value, executed)
 	case aggMean:
-		return fmt.Sprintf("sum(s.%s) / NULLIF(sum(s.%s), 0)::float8", col.totalSrc, col.count)
+		return fmt.Sprintf("sum(s.%s) / NULLIF(sum(s.%s), 0)::float8", col.totalSrc, col.countSrc)
 	case aggStddev:
 		// Pooled population variance: sum(n*stddev^2 + total^2/n)/N - (sum(total)/N)^2, over rows with
 		// executions. A single row keeps its own value, avoiding floating-point cancellation.
 		return fmt.Sprintf("CASE WHEN count(*) FILTER (WHERE %[1]s) <= 1 THEN max(%[2]s) FILTER (WHERE %[1]s) "+
 			"ELSE sqrt(GREATEST(sum(s.%[3]s * %[2]s ^ 2 + s.%[4]s ^ 2 / s.%[3]s) FILTER (WHERE %[1]s) / sum(s.%[3]s)::float8 "+
 			"- (sum(s.%[4]s) / sum(s.%[3]s)::float8) ^ 2, 0)) END",
-			executed, value, col.count, col.totalSrc)
+			executed, value, col.countSrc, col.totalSrc)
 	case aggLatest:
 		return latestExpr(value, "", view)
 	case aggLatestNonEmpty:
