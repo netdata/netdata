@@ -41,6 +41,27 @@ when many opens block on FIFOs. Both call and error rates can then be too low.
 Set `report_errors: true` in the fd job to chart failed opens and closes
 separately. The option defaults to false. Both settings use the same probes.
 
+## Arena drop charts
+
+The shipped `ebpf-go.plugin` defaults to `buffer` for cachestat, dcstat and fd.
+When a job loads an arena object, its `dropped` dimension reports failed
+reservations in that job's PID event queue, in `events/s`. The development
+plugin uses maps and ring buffers, so these optional contexts are absent.
+
+| Job | Shipped arena-only context |
+| --- | --- |
+| cachestat | `ebpf.cachestat_arena_drops` |
+| dcstat | `ebpf.dcstat_arena_drops` |
+| fd | `ebpf.filedescriptor_arena_drops` |
+
+Before production, compare arena and native PID collection on the same hooks
+under a representative workload. Set acceptable limits for PID event loss and
+collector CPU usage first. Check per-process counts against an independent
+reference during bursts and sustained activity. Measure idle collector CPU
+usage and CPU time per million reference events under load, including the CPU
+cost of the probes on the workload. Use those results and the need for loss
+reporting to decide whether to support arena for each job.
+
 ## Install and enable on a development Agent
 
 Use a 64-bit Linux development host with kprobe support, the libelf development
