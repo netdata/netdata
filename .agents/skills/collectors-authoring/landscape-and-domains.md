@@ -123,12 +123,13 @@ historical diff proves today's kernel attachment path. The failure classes below
   `cgroups.plugin` cannot see the collector's config, so anything that changes which charts they may
   create has to travel as an `EBPFGO_SHM_FLAG_*` bit — see `EBPFGO_SHM_FLAG_FD_ERRORS`. A new bit in the
   existing header `flags` word is not a layout change and needs no `_vN` segment rename.
-- **Match the chart algorithm, not the previous module you ported.** The row's `ct` gate makes both
-  shapes possible, so pick per module: dcstat's C charts were `absolute`, so its Go port publishes
-  interval totals; cachestat's and fd's are `incremental`, so their ports publish per-interval deltas
-  and the *consumer* accumulates them into monotonic totals
+- **Match the chart algorithm to the module.** The C dcstat charts use `absolute`, so the Go port publishes
+  interval totals. The cachestat and fd charts use `incremental`. Their ports publish per-interval
+  deltas and the *consumer* accumulates them into monotonic totals
   (`apps_ebpf_accumulate_cachestat` / `apps_ebpf_accumulate_fd`). Getting this backwards silently
-  rescales every existing chart.
+  rescales every existing chart. The shipped base cachestat probe sets `ct` when it creates a PID
+  entry. To recognize a repeated v6 cachestat row, compare both `ct` and the four cumulative
+  counters with the last consumed sample, including after a missing row.
 - **Retain the `enum ebpf_pids_index` slot.** It indexes the legacy ebpf.plugin SHM `threads` bitmask,
   so renumbering changes what every surviving module's bit means. Delete the struct field, keep the slot.
 - **Resolve attach targets in candidate order**, using `ebpf_kallsyms.go` (`selectKallsymsPrefix` for a

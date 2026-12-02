@@ -35,16 +35,6 @@ static inline int64_t apps_ebpf_diff_counters(uint64_t current, uint64_t previou
     return (int64_t)(current - previous);
 }
 
-// A zero timestamp means this row has no sample for the module. Keep the
-// last consumed timestamp across missing rows and shared-memory reconnects.
-static inline bool apps_ebpf_take_cache_sample(uint64_t ct, uint64_t *last_ct)
-{
-    if (!ct || ct == *last_ct)
-        return false;
-    *last_ct = ct;
-    return true;
-}
-
 static inline void apps_ebpf_add_fd_totals(struct target *w, const struct ebpf_publish_fd_stat *fd)
 {
     if (!w)
@@ -84,11 +74,18 @@ void apps_ebpf_accumulate_cachestat(void)
         if (p->ebpf.cachestat.ct > w->cachestat.ct)
             w->cachestat.ct = p->ebpf.cachestat.ct;
 
-        if (apps_ebpf_take_cache_sample(p->ebpf.cachestat.ct, &p->ebpf_cachestat_ct)) {
-            w->cachestat.dirty += p->ebpf.cachestat.dirty;
-            w->cachestat.hit   += p->ebpf.cachestat.hit;
-            w->cachestat.miss  += p->ebpf.cachestat.miss;
-        }
+        // The shipped base probe sets ct only when it creates the map entry.
+        // Its cumulative counters distinguish new intervals with the same ct.
+        if (!p->ebpf.cachestat.ct ||
+            (p->ebpf.cachestat.ct == p->ebpf_cachestat_ct &&
+             memcmp(current, &p->ebpf_cachestat_counters, sizeof(*current)) == 0))
+            continue;
+
+        p->ebpf_cachestat_ct = p->ebpf.cachestat.ct;
+        p->ebpf_cachestat_counters = *current;
+        w->cachestat.dirty += p->ebpf.cachestat.dirty;
+        w->cachestat.hit   += p->ebpf.cachestat.hit;
+        w->cachestat.miss  += p->ebpf.cachestat.miss;
     }
 
     for (struct target *w = apps_groups_root_target; w; w = w->next) {
@@ -162,8 +159,9 @@ void apps_ebpf_accumulate_dcstat(void)
         if (!w)
             continue;
 
-        if (!apps_ebpf_take_cache_sample(p->ebpf.dc.ct, &p->ebpf_dcstat_ct))
+        if (!p->ebpf.dc.ct || p->ebpf.dc.ct == p->ebpf_dcstat_ct)
             continue;
+        p->ebpf_dcstat_ct = p->ebpf.dc.ct;
 
         int64_t reference = apps_ebpf_diff_counters(p->ebpf.dc.curr.cache_access, p->ebpf.dc.prev.cache_access);
         int64_t slow = apps_ebpf_diff_counters(p->ebpf.dc.curr.file_system, p->ebpf.dc.prev.file_system);
