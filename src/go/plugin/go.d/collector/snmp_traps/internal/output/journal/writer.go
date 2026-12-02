@@ -21,8 +21,6 @@ const (
 	writerName = "SNMP trap journal"
 )
 
-var errWriterStopped = errors.New("trap writer has stopped")
-
 // Root returns the journal directory of one job. The caller MUST validate jobName first; it becomes a filesystem path
 // segment.
 func Root(jobName string) string {
@@ -126,8 +124,6 @@ func writerError(err error) error {
 		return output.ErrClosed
 	case eventjournal.ErrNotStarted:
 		return output.ErrNotStarted
-	case eventjournal.ErrStopped:
-		return errWriterStopped
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		errs := joined.Unwrap()

@@ -126,6 +126,45 @@ func (s *blockingSink) writeRaw([][]byte, int, int64, int64) error {
 	return nil
 }
 
+// gatedSink counts writes and syncs. The write of each gated entry index reports the index on entered and waits
+// for its gate.
+type gatedSink struct {
+	discardSink
+	gates   map[int]chan struct{}
+	entered chan int
+
+	mu           sync.Mutex
+	writes       int
+	syncedWrites int
+	closes       int
+}
+
+func (s *gatedSink) writeRaw([][]byte, int, int64, int64) error {
+	s.mu.Lock()
+	idx := s.writes
+	s.writes++
+	s.mu.Unlock()
+	if gate, ok := s.gates[idx]; ok {
+		s.entered <- idx
+		<-gate
+	}
+	return nil
+}
+
+func (s *gatedSink) sync() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.syncedWrites = s.writes
+	return nil
+}
+
+func (s *gatedSink) close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closes++
+	return nil
+}
+
 func newTestWriter(sink journalSink, cfg WriterConfig[*testEvent]) *Writer[*testEvent] {
 	cfg.Encoder = testEncoder{}
 	return newWriter(sink, cfg)
@@ -243,6 +282,81 @@ func TestWriterConcurrentWriteCloseDoesNotPanic(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("writer goroutines did not stop after Close")
 		}
+	}
+}
+
+// TestWriterCloseDuringFlushDrain closes the writer while the worker drains the queue for a Flush. The worker MUST
+// finish as for a plain Close: every entry written and synced, no failure.
+func TestWriterCloseDuringFlushDrain(t *testing.T) {
+	const entries = 100
+	first, last := make(chan struct{}), make(chan struct{})
+	var releaseFirst, releaseLast sync.Once
+	release := func() {
+		releaseFirst.Do(func() { close(first) })
+		releaseLast.Do(func() { close(last) })
+	}
+	t.Cleanup(release)
+
+	sink := &gatedSink{
+		gates:   map[int]chan struct{}{0: first, entries - 1: last},
+		entered: make(chan int, 2),
+	}
+	var mu sync.Mutex
+	var reported []error
+	writer := newTestWriter(sink, WriterConfig[*testEvent]{
+		OnFailure: func(err error) {
+			mu.Lock()
+			defer mu.Unlock()
+			reported = append(reported, err)
+		},
+	})
+	require.NoError(t, writer.Start())
+
+	require.NoError(t, writer.Write(newTestEvent("first")))
+	requireEntered(t, sink.entered, 0)
+	for range entries - 1 {
+		require.NoError(t, writer.Write(newTestEvent("queued")))
+	}
+
+	flushErr := make(chan error, 1)
+	go func() { flushErr <- writer.Flush() }()
+	// Give Flush time to wait for the worker. With entries still queued, the worker almost surely takes the request
+	// before the last entry, so the Flush drain writes that entry.
+	time.Sleep(10 * time.Millisecond)
+	releaseFirst.Do(func() { close(first) })
+	requireEntered(t, sink.entered, entries-1)
+
+	closeErr := make(chan error, 1)
+	go func() { closeErr <- writer.Close() }()
+	require.Eventually(t, func() bool {
+		writer.queueMu.Lock()
+		defer writer.queueMu.Unlock()
+		return writer.closed
+	}, time.Second, time.Millisecond, "Close closes the queue")
+	releaseLast.Do(func() { close(last) })
+
+	require.NoError(t, <-closeErr)
+	if err := <-flushErr; err != nil {
+		require.ErrorIs(t, err, ErrClosed, "a Flush that loses the race to Close")
+	}
+
+	mu.Lock()
+	assert.Empty(t, reported, "no failure")
+	mu.Unlock()
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	assert.Equal(t, entries, sink.writes)
+	assert.Equal(t, entries, sink.syncedWrites, "the last entry is synced")
+	assert.Equal(t, 1, sink.closes)
+}
+
+func requireEntered(t *testing.T, entered <-chan int, want int) {
+	t.Helper()
+	select {
+	case got := <-entered:
+		require.Equal(t, want, got)
+	case <-time.After(time.Second):
+		t.Fatalf("the worker did not reach entry %d", want)
 	}
 }
 

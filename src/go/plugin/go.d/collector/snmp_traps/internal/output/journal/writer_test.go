@@ -161,7 +161,6 @@ func TestWriterError(t *testing.T) {
 		"queue full":  {err: eventjournal.ErrQueueFull, want: output.ErrQueueFull},
 		"closed":      {err: eventjournal.ErrClosed, want: output.ErrClosed},
 		"not started": {err: eventjournal.ErrNotStarted, want: output.ErrNotStarted},
-		"stopped":     {err: eventjournal.ErrStopped, want: errWriterStopped},
 		"other":       {err: other, want: other},
 		"joined": {
 			err:  errors.Join(eventjournal.ErrClosed, other),

@@ -20,12 +20,10 @@ const (
 var (
 	// ErrQueueFull is returned by Write when the queue has no free slot; the entry is not written.
 	ErrQueueFull = errors.New("journal writer queue is full")
-	// ErrClosed is returned after Close.
+	// ErrClosed is returned after Close, and by a Flush that loses a race with Close.
 	ErrClosed = errors.New("journal writer is closed")
 	// ErrNotStarted is returned by Write and Flush before Start.
 	ErrNotStarted = errors.New("journal writer is not started")
-	// ErrStopped is returned by Flush when the worker has exited without a recorded failure.
-	ErrStopped = errors.New("journal writer has stopped")
 )
 
 // Encoder writes one entry's fields and timestamp. The writer calls it from its single worker goroutine, so an
@@ -50,7 +48,8 @@ type WriterConfig[T any] struct {
 	QueueCapacity int
 	// Name prefixes worker failure messages, such as "<Name> writer panic"; empty means "event journal".
 	Name string
-	// OnFailure, if set, receives the first worker failure once. It runs on the worker or the closing goroutine.
+	// OnFailure, if set, receives the first worker failure once. It runs on the worker or the closing goroutine, so
+	// it MUST NOT block or call Close.
 	OnFailure func(error)
 }
 
@@ -189,29 +188,18 @@ func (w *Writer[T]) worker() {
 			}
 
 		case replyCh := <-w.flushCh:
-			err := w.drainForFlush(&flushPending)
+			queueClosed, err := w.drainForFlush(&flushPending)
+			if err == nil && flushPending {
+				err = w.sink.sync()
+				flushPending = false
+			}
 			if err != nil {
 				w.setFailure(err)
 				w.drainAndDiscard()
-				if replyCh != nil {
-					replyCh <- err
-				}
+			}
+			replyCh <- err
+			if err != nil || queueClosed {
 				return
-			}
-			if flushPending {
-				err = w.sink.sync()
-				flushPending = false
-				if err != nil {
-					w.setFailure(err)
-					w.drainAndDiscard()
-					if replyCh != nil {
-						replyCh <- err
-					}
-					return
-				}
-			}
-			if replyCh != nil {
-				replyCh <- err
 			}
 		}
 	}
@@ -260,19 +248,21 @@ func (w *Writer[T]) maybeSweepRetention(now time.Time) error {
 	return w.sink.sweepRetention()
 }
 
-func (w *Writer[T]) drainForFlush(flushPending *bool) error {
+// drainForFlush writes the queued entries. queueClosed reports that Close closed the queue meanwhile: every entry is
+// then written, and the worker finishes as it does for Close.
+func (w *Writer[T]) drainForFlush(flushPending *bool) (queueClosed bool, err error) {
 	for {
 		select {
 		case entry, ok := <-w.queue:
 			if !ok {
-				return ErrClosed
+				return true, nil
 			}
 			if err := w.writeOne(entry); err != nil {
-				return err
+				return false, err
 			}
 			*flushPending = true
 		default:
-			return nil
+			return false, nil
 		}
 	}
 }
@@ -319,11 +309,8 @@ func (w *Writer[T]) Write(entry T) error {
 	if !w.started {
 		return ErrNotStarted
 	}
-	w.failedMu.Lock()
-	failErr := w.failedErr
-	w.failedMu.Unlock()
-	if failErr != nil {
-		return failErr
+	if err := w.failure(); err != nil {
+		return err
 	}
 
 	select {
@@ -339,56 +326,50 @@ func (w *Writer[T]) BinaryEncodedFields() uint64 {
 	return w.sink.binaryFieldCount()
 }
 
-// Flush writes every queued entry and syncs the journal to disk.
+// Flush writes every queued entry and syncs the journal to disk. When Close runs concurrently, Close writes and syncs
+// the entries, and Flush returns nil or ErrClosed.
 func (w *Writer[T]) Flush() error {
 	w.queueMu.Lock()
-	if w.closed {
-		w.queueMu.Unlock()
+	closed, started := w.closed, w.started
+	w.queueMu.Unlock()
+	if closed {
 		return ErrClosed
 	}
-	if !w.started {
-		w.queueMu.Unlock()
+	if !started {
 		return ErrNotStarted
 	}
-
-	w.failedMu.Lock()
-	failErr := w.failedErr
-	w.failedMu.Unlock()
-	if failErr != nil {
-		w.queueMu.Unlock()
-		return failErr
+	if err := w.failure(); err != nil {
+		return err
 	}
 
+	// The handshake runs without queueMu, so Write never waits for the worker.
 	replyCh := make(chan error, 1)
 	select {
 	case w.flushCh <- replyCh:
-		w.queueMu.Unlock()
-		// A worker that panics while draining for this Flush exits without replying.
+	case <-w.doneCh:
+		return w.stoppedErr()
+	}
+	// A worker that panics while draining for this Flush exits without replying.
+	select {
+	case err := <-replyCh:
+		return err
+	case <-w.doneCh:
+		// The worker replies before it exits, so a sent reply is visible here.
 		select {
 		case err := <-replyCh:
 			return err
-		case <-w.doneCh:
-			// The worker replies before it exits, so a sent reply is visible here.
-			select {
-			case err := <-replyCh:
-				return err
-			default:
-				return w.stoppedErr()
-			}
+		default:
+			return w.stoppedErr()
 		}
-	case <-w.doneCh:
-		w.queueMu.Unlock()
-		return w.stoppedErr()
 	}
 }
 
+// stoppedErr explains a worker that exited: its failure, or ErrClosed, because only Close stops a healthy worker.
 func (w *Writer[T]) stoppedErr() error {
-	w.failedMu.Lock()
-	defer w.failedMu.Unlock()
-	if w.failedErr != nil {
-		return w.failedErr
+	if err := w.failure(); err != nil {
+		return err
 	}
-	return ErrStopped
+	return ErrClosed
 }
 
 // Close writes the queued entries, syncs and closes the journal. It returns the first worker failure, if any; later
@@ -397,9 +378,7 @@ func (w *Writer[T]) Close() error {
 	w.queueMu.Lock()
 	if w.closed {
 		w.queueMu.Unlock()
-		w.failedMu.Lock()
-		defer w.failedMu.Unlock()
-		return w.failedErr
+		return w.failure()
 	}
 	w.closed = true
 	started := w.started
@@ -417,10 +396,7 @@ func (w *Writer[T]) Close() error {
 	}
 	<-w.doneCh
 
-	w.failedMu.Lock()
-	workerErr := w.failedErr
-	w.failedMu.Unlock()
-
+	workerErr := w.failure()
 	if err := w.sink.close(); err != nil {
 		w.setFailure(err)
 		if workerErr != nil {
@@ -430,6 +406,12 @@ func (w *Writer[T]) Close() error {
 	}
 
 	return workerErr
+}
+
+func (w *Writer[T]) failure() error {
+	w.failedMu.Lock()
+	defer w.failedMu.Unlock()
+	return w.failedErr
 }
 
 func (w *Writer[T]) setFailure(err error) {
