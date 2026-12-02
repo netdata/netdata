@@ -223,10 +223,13 @@ func (c *Collector) ping(db *sql.DB) error {
 	return db.PingContext(ctx)
 }
 
+// connMaxLifetime is the age at which a pool closes a connection and opens a new one on next use.
+const connMaxLifetime = 10 * time.Minute
+
 func setConnectionLimits(db *sql.DB) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(10 * time.Minute)
+	db.SetConnMaxLifetime(connMaxLifetime)
 }
 
 func (c *Collector) azureADBeforeConnect(ctx context.Context, cfg *pgx.ConnConfig) error {

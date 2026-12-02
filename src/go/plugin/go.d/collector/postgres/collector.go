@@ -93,15 +93,16 @@ type (
 		addWALFilesChartsOnce             *sync.Once
 
 		// db serves metrics and is reopened by collect after a failure. functionDB serves Functions: it is
-		// created in Init, never replaced by a request, and closed (handle kept) in Cleanup, so one side
-		// holding its single connection cannot stall the other. metricsDB publishes db to Function requests,
-		// which share it once the server refuses functionDB a connection (functionDeps.Conn).
-		db                      *sql.DB
-		functionDB              *sql.DB
-		metricsDB               atomic.Pointer[sql.DB]
-		functionsShareMetricsDB atomic.Bool
-		dbConns                 map[string]*dbConn
-		relations               map[*sql.DB]*databaseRelations
+		// created in Init, never replaced by a request, keeps no idle connection, and is closed (handle kept)
+		// in Cleanup, so one side holding its single connection cannot stall the other. metricsDB publishes db
+		// to Function requests, which share it until functionsShareMetricsUntil (Unix nanoseconds) after the
+		// server refuses functionDB a connection (functionDeps.Conn).
+		db                         *sql.DB
+		functionDB                 *sql.DB
+		metricsDB                  atomic.Pointer[sql.DB]
+		functionsShareMetricsUntil atomic.Int64
+		dbConns                    map[string]*dbConn
+		relations                  map[*sql.DB]*databaseRelations
 
 		superUser            *bool
 		canExecutePgLsDir    *bool
@@ -167,6 +168,9 @@ func (c *Collector) Init(context.Context) error {
 	if err != nil {
 		return err
 	}
+	// A Function holds a server session only while its request runs, so on a server or role with few sessions
+	// it cannot keep one that metrics need. Function requests are rare (the UI refreshes them every 10 seconds).
+	functionDB.SetMaxIdleConns(0)
 	c.functionDB = functionDB
 
 	c.funcRouter = pgfunc.NewRouter(functionDeps{collector: c}, pgfunc.Config{

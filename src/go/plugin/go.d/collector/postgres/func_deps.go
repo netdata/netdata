@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -17,22 +18,31 @@ type functionDeps struct{ collector *Collector }
 
 var _ pgfunc.Deps = functionDeps{}
 
+// ownPoolRetryInterval is how long Functions share the metrics connection after the server refuses them their own.
+// It equals the connection lifetime, so a role limited to one connection adds at most one refused connection to
+// the server log per lifetime while Functions are in use.
+const ownPoolRetryInterval = connMaxLifetime
+
 // Conn returns a connection from the Functions' own pool. When the server refuses that pool a connection because of
-// a connection limit (a monitoring role created with CONNECTION LIMIT 1, for example), Functions share the metrics
-// connection for the rest of the job: metrics and Functions wait for each other again, but both work. The switch is
-// not undone, so the server does not log a refused connection on every request.
+// a connection limit (a monitoring role created with CONNECTION LIMIT 1, or a server at max_connections), Functions
+// share the metrics connection for ownPoolRetryInterval: metrics and Functions wait for each other meanwhile, but
+// both work. Then Functions try their own pool again, so a temporary refusal does not last for the rest of the job.
 func (d functionDeps) Conn(ctx context.Context) (*sql.Conn, error) {
 	c := d.collector
 	if c.functionDB == nil {
 		return nil, pgfunc.ErrNotReady
 	}
-	if !c.functionsShareMetricsDB.Load() {
+	if now := time.Now(); now.UnixNano() >= c.functionsShareMetricsUntil.Load() {
 		conn, err := c.functionDB.Conn(ctx)
 		if !connectionLimitReached(err) {
 			return conn, err
 		}
-		if c.functionsShareMetricsDB.CompareAndSwap(false, true) {
-			c.Warningf("Functions share the metrics connection from now on: the server refused them their own (%v)", err)
+		if previous := c.functionsShareMetricsUntil.Swap(now.Add(ownPoolRetryInterval).UnixNano()); previous == 0 {
+			c.Warningf("Functions share the metrics connection: the server refused them their own (%v); "+
+				"they try their own again every %s", err, ownPoolRetryInterval)
+		} else {
+			c.Debugf("Functions share the metrics connection for %s: the server refused them their own (%v)",
+				ownPoolRetryInterval, err)
 		}
 	}
 	db := c.metricsDB.Load()

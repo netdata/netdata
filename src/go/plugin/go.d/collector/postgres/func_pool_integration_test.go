@@ -51,6 +51,33 @@ func TestMetricsDoNotWaitForFunctionsPostgreSQL(t *testing.T) {
 }
 
 func TestFunctionsShareTheOnlyConnectionPostgreSQL(t *testing.T) {
+	c := newOneConnectionCollector(t)
+
+	for range 2 {
+		for _, method := range functionMethods {
+			assert.Equal(t, 200, callFunction(t, c, method), method)
+		}
+		assert.NotNil(t, c.Collect(context.Background()), "metrics keep working")
+	}
+	assert.Greater(t, c.functionsShareMetricsUntil.Load(), time.Now().UnixNano(), "Functions share after a refusal")
+}
+
+func TestMetricsKeepTheOnlyConnectionPostgreSQL(t *testing.T) {
+	c := newOneConnectionCollector(t)
+
+	// The metrics session closes, as when its lifetime ends, and a Function request arrives before metrics reconnect.
+	c.db.SetMaxIdleConns(0)
+	c.db.SetMaxIdleConns(1)
+	require.Zero(t, c.db.Stats().OpenConnections)
+	assert.Equal(t, 200, callFunction(t, c, "running-queries"))
+
+	assert.Zero(t, c.functionDB.Stats().OpenConnections, "Functions keep no idle session")
+	assert.NotNil(t, c.Collect(context.Background()), "metrics get the only session back")
+}
+
+// newOneConnectionCollector returns a collector that has collected once as a role allowed one connection.
+func newOneConnectionCollector(t *testing.T) *Collector {
+	t.Helper()
 	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
 	if dsn == "" {
 		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
@@ -82,20 +109,22 @@ func TestFunctionsShareTheOnlyConnectionPostgreSQL(t *testing.T) {
 	require.NoError(t, c.Init(ctx))
 	t.Cleanup(func() { c.Cleanup(ctx) })
 	require.NotNil(t, c.Collect(ctx))
+	return c
+}
 
-	for range 2 {
-		for _, method := range functionMethods {
-			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			params, err := c.funcRouter.MethodParams(ctx, method)
-			require.NoError(t, err, method)
-			params = funcapi.MergeParamConfigs(methodRequiredParams(method), params)
-			response := c.funcRouter.Handle(ctx, method, funcapi.ResolveParams(params, nil))
-			cancel()
-			assert.Equal(t, 200, response.Status, "%s: %s", method, response.Message)
-		}
-		assert.NotNil(t, c.Collect(ctx), "metrics keep working")
+// callFunction calls a Function in the controller's order and returns the response status.
+func callFunction(t *testing.T, c *Collector, method string) int {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	params, err := c.funcRouter.MethodParams(ctx, method)
+	require.NoError(t, err, method)
+	params = funcapi.MergeParamConfigs(methodRequiredParams(method), params)
+	response := c.funcRouter.Handle(ctx, method, funcapi.ResolveParams(params, nil))
+	if response.Status != 200 {
+		t.Logf("%s: %s", method, response.Message)
 	}
-	assert.True(t, c.functionsShareMetricsDB.Load())
+	return response.Status
 }
 
 func methodRequiredParams(method string) []funcapi.ParamConfig {

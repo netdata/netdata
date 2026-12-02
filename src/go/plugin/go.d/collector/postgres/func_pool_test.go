@@ -109,14 +109,26 @@ func TestPostgresFunctions_ShareMetricsConnectionWhenRefused(t *testing.T) {
 	c.metricsDB.Store(metrics) // as collect does when it connects
 
 	mock.ExpectQuery(`SHOW server_version_num`).WillReturnRows(sqlmock.NewRows([]string{"server_version_num"}).AddRow("170002"))
-	for range 2 {
+	for range 3 {
 		mock.ExpectQuery(`pg_stat_activity`).WillReturnRows(sqlmock.NewRows([]string{"pid"}))
 	}
-	for range 2 {
+	runningQueries := func() {
+		t.Helper()
 		resp := c.funcRouter.Handle(ctx, "running-queries", funcapi.ResolvedParams{})
 		assert.Equal(t, 200, resp.Status, resp.Message)
 	}
-	assert.EqualValues(t, 1, attempts.Load(), "a refused Function connection is not attempted again")
+
+	runningQueries()
+	runningQueries()
+	assert.EqualValues(t, 1, attempts.Load(), "a refused Function connection is not attempted again at once")
+	sharedUntil := time.Unix(0, c.functionsShareMetricsUntil.Load())
+	assert.WithinDuration(t, time.Now().Add(ownPoolRetryInterval), sharedUntil, time.Minute, "sharing ends")
+
+	// The retry interval passes: Functions try their own pool again, and share again when it is still refused.
+	c.functionsShareMetricsUntil.Store(time.Now().Add(-time.Second).UnixNano())
+	runningQueries()
+	assert.EqualValues(t, 2, attempts.Load(), "Functions try their own pool again after the retry interval")
+	assert.Greater(t, c.functionsShareMetricsUntil.Load(), time.Now().UnixNano())
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
