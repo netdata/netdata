@@ -343,13 +343,13 @@ int pid_shm_open(struct pid_shm **out, const char *shm_name, const char *sem_nam
     ctx->shm_name = strdup(shm_name);
     ctx->sem_name = strdup(sem_name);
 
-    const size_t sem_path_size = sizeof("/dev/shm/sem.") + strlen(sem_name + 1);
+    const size_t sem_path_size = sizeof(PID_SHM_SEM_PATH_PREFIX) + strlen(sem_name + 1);
     ctx->sem_path = malloc(sem_path_size);
     if (!ctx->shm_name || !ctx->sem_name || !ctx->sem_path) {
         pid_shm_close(ctx);
         return failure(operation, "allocate v6 PID SHM names", ENOMEM);
     }
-    snprintf(ctx->sem_path, sem_path_size, "/dev/shm/sem.%s", sem_name + 1);
+    snprintf(ctx->sem_path, sem_path_size, PID_SHM_SEM_PATH_PREFIX "%s", sem_name + 1);
 
     int error = create_generation(ctx, operation);
     if (error) {

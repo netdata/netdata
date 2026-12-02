@@ -9,6 +9,13 @@
 
 #define PID_SHM_MAX_ROWS 32768u /* v6 consumers reject larger mappings. */
 
+// glibc prefixes named semaphore files with "sem.". musl uses the name directly.
+#ifdef __GLIBC__
+#define PID_SHM_SEM_PATH_PREFIX "/dev/shm/sem."
+#else
+#define PID_SHM_SEM_PATH_PREFIX "/dev/shm/"
+#endif
+
 struct pid_shm;
 
 // A null name selects the production name. Tests use an isolated pair.

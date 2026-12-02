@@ -74,6 +74,9 @@ producer per context so queries have a single source.
 
 ### Per-process activity
 
+Run the writer with the Agent and apps plugin from the same source installation.
+The shared-memory readers and writer need the same libc convention for named POSIX semaphores.
+
 Set `collect_pids: true` in a `cachestat`, `dcstat` or `fd` job to make its PID
 snapshots available to the installed apps and cgroups collectors. All three jobs
 default to host-only collection. Each publishes at its own `update_every`

@@ -43,7 +43,7 @@ func newTestObjects(t *testing.T) testObjects {
 }
 
 func (n testObjects) shmPath() string { return "/dev/shm" + n.shm }
-func (n testObjects) semPath() string { return "/dev/shm/sem." + strings.TrimPrefix(n.sem, "/") }
+func (n testObjects) semPath() string { return semaphorePathPrefix + strings.TrimPrefix(n.sem, "/") }
 
 func openFixture(t *testing.T, names testObjects) Writer {
 	t.Helper()
