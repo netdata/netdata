@@ -61,9 +61,9 @@ type Collector struct {
 
 	open func() (native.Reader, error)
 
-	mu      sync.RWMutex
-	sample  native.Snapshot
-	hasData bool
+	mu           sync.RWMutex
+	sample       native.Snapshot
+	sampleWindow time.Duration
 }
 
 func (c *Collector) Configuration() any               { return c.Config }
@@ -100,7 +100,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	// Function-only jobs skip Collect. The runner owns both the probes and
 	// the sampling cadence, independently of requests for the latest sample.
 	var prev native.Snapshot
-	havePrevious := false
+	var lastRead time.Time
 	sample := func() {
 		if ctx.Err() != nil {
 			return
@@ -113,17 +113,23 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 			return
 		}
 		if err != nil {
+			c.mu.Lock()
+			c.sampleWindow = 0
+			c.mu.Unlock()
 			c.Limit("socket-read", 1, time.Minute).Warningf("read socket counters: %v", err)
 			return
 		}
+		now := time.Now()
 		var delta native.Snapshot
-		if havePrevious {
+		window := time.Duration(c.UpdateEvery) * time.Second
+		if !lastRead.IsZero() {
 			delta = snapshotDelta(current, prev)
+			window = now.Sub(lastRead)
 		}
-		prev, havePrevious = current, true
+		prev, lastRead = current, now
 
 		c.mu.Lock()
-		c.sample, c.hasData = delta, true
+		c.sample, c.sampleWindow = delta, window
 		c.mu.Unlock()
 	}
 
@@ -140,16 +146,16 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	}
 }
 
-func (c *Collector) LatestSample() (native.Snapshot, int, bool) {
+func (c *Collector) LatestSample() (native.Snapshot, time.Duration, int) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.sample, c.UpdateEvery, c.hasData
+	return c.sample, c.sampleWindow, c.UpdateEvery
 }
 
 func (c *Collector) Cleanup(context.Context) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.sample, c.hasData = native.Snapshot{}, false
+	c.sample, c.sampleWindow = native.Snapshot{}, 0
 }
 
 func snapshotDelta(current, previous native.Snapshot) native.Snapshot {

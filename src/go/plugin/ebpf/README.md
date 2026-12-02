@@ -54,8 +54,9 @@ IPv4-mapped destination counts once. If Linux loads its IPv6 module after
 job startup, collection for those targets begins when the next sample attaches
 their probes. The plugin does not request module loading. The job samples one per-CPU array and
 the Function serves the latest sample. It returns HTTP 503 until the first successful read. That read
-establishes a zero baseline. Subsequent responses are cacheable for one job
-interval. Run a single Linux `network-protocols` provider on the test Agent.
+establishes a zero baseline. After a read fails, fresh requests return HTTP 503 until the next
+successful read. Recovery rates use the time since the previous successful read. Each successful
+response is cacheable for one job interval. Run a single Linux `network-protocols` provider on the test Agent.
 
 ## Arena drop charts
 

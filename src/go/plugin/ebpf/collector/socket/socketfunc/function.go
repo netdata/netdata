@@ -4,6 +4,7 @@ package socketfunc
 
 import (
 	"context"
+	"math"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -31,7 +32,7 @@ func Methods() []funcapi.FunctionConfig {
 }
 
 type Deps interface {
-	LatestSample() (delta native.Snapshot, updateEvery int, ok bool)
+	LatestSample() (delta native.Snapshot, window time.Duration, updateEvery int)
 }
 
 type Handler struct {
@@ -58,8 +59,8 @@ func (h *Handler) HandleRaw(_ context.Context, req funcapi.RawMethodRequest) *fu
 	if req.Method != methodID {
 		return funcapi.NotFoundResponse(req.Method)
 	}
-	delta, updateEvery, ok := h.deps.LatestSample()
-	if !ok {
+	delta, window, updateEvery := h.deps.LatestSample()
+	if window <= 0 {
 		return funcapi.RawResponse(map[string]any{
 			"status":  503,
 			"message": "network-protocols: data not yet available",
@@ -73,7 +74,7 @@ func (h *Handler) HandleRaw(_ context.Context, req funcapi.RawMethodRequest) *fu
 		"update_every":        updateEvery,
 		"has_history":         false,
 		"help":                help,
-		"data":                protocolRows(delta, uint64(updateEvery)),
+		"data":                protocolRows(delta, window),
 		"columns":             protocolColumns,
 		"default_sort_column": "Received",
 		"charts": map[string]funcapi.ChartConfig{
@@ -96,14 +97,10 @@ func (h *Handler) HandleRaw(_ context.Context, req funcapi.RawMethodRequest) *fu
 	return result
 }
 
-func protocolRows(delta native.Snapshot, updateEvery uint64) [][]any {
-	rate := func(v uint64) uint64 {
-		// Round half up so small deltas (e.g. 5 calls in 10 s) remain visible.
-		q, r := v/updateEvery, v%updateEvery
-		if r >= (updateEvery+1)/2 {
-			q++
-		}
-		return q
+func protocolRows(delta native.Snapshot, window time.Duration) [][]any {
+	seconds := window.Seconds()
+	rate := func(v uint64) float64 {
+		return math.Round(float64(v) / seconds)
 	}
 	const zero uint64 = 0 // These counters are unavailable in the socket probes.
 	return [][]any{

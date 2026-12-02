@@ -217,7 +217,11 @@ func TestManagedNetworkProtocols(t *testing.T) {
 				Err: errors.New("socket map read failed"),
 			},
 		)
-		assertShippedTable(t, call(false), shipped)
+		for _, info := range []bool{false, true} {
+			response := call(info)
+			assert.Equal(t, unavailable, response.RawResponse)
+			assert.Zero(t, response.Expiry)
+		}
 
 		third := native.Snapshot{
 			TCPReceived:    4,
@@ -239,7 +243,7 @@ func TestManagedNetworkProtocols(t *testing.T) {
 		assertFunctionRows(
 			t,
 			call(false),
-			`[["TCP","IPv4+IPv6",0,2,0,2,0,1,0,4,0,0],["UDP","IPv4+IPv6",2,0,0,0,0,1,0,0,0,0]]`,
+			`[["TCP","IPv4+IPv6",0,1,0,1,0,1,0,2,0,0],["UDP","IPv4+IPv6",1,0,0,0,0,0,0,0,0,0]]`,
 		)
 
 		third.TCPReceived += 2
