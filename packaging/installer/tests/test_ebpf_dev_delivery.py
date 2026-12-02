@@ -210,7 +210,8 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
                             self.assertEqual(probe_header.exists(), builds_probes)
                             if builds_probes:
                                 elf = probe_object.read_bytes()
-                                self.assertTrue(elf.startswith(b'\x7fELF\x00\xff' + f'-D__TARGET_ARCH_{arch}\n'.encode()))
+                                elf_prefix = b'\x7fELF\x00\xff' + f'-D__TARGET_ARCH_{arch}\n'.encode()
+                                self.assertTrue(elf.startswith(elf_prefix))
                                 header = probe_header.read_text()
                                 self.assertIn(f'static const unsigned char netdata_{name}_elf[] '
                                               '__attribute__((aligned(8)))', header)
