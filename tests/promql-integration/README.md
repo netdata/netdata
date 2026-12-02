@@ -107,9 +107,24 @@ On the one-gauge workload above, the private PromQL reader kept each required DB
 
 The retained reader was 11.62× faster than general PromQL and took 3.85× the native latency by median paired ratio. Native processed 3,600 distinct one-second positions. General PromQL made 775,477 sample deliveries and 1,473 page acquisitions. The retained reader acquired four pages on its forward walk. It delivered 3,600 values for window membership and revisited 16,620 values to find their ranks, with zero new page acquisitions during replay. It also decoded 170,835 preceding positions to reach the requested values within compressed pages.
 
-The simultaneous query-owned and pinned peak fell from 479,211 to 476,427 bytes on first use and from 91,073 to 88,265 bytes on repeat. Both fit the 5% memory band. Admission remains open until a latency target is set for this replay. The trial applies to one gauge on a single tier-0 span. At 20 gauges, PromQL still uses the general path, which took 1,200.76 ms against 7.60 ms native in the separate baseline, about 158× the native latency. Production builds use the general median path at both widths.
+The simultaneous query-owned and pinned peak fell from 479,211 to 476,427 bytes on first use and from 91,073 to 88,265 bytes on repeat. Both fit the 5% memory band. Admission remains open until a latency target is set for this replay. That first experiment admitted one gauge on one tier-0 span. Its twenty-gauge control used the general path and took 1,200.76 ms against 7.60 ms native. Production builds use the general median evaluator.
 
 On first use each PromQL path made three extent-cache lookups and expanded 874,749 compressed bytes. Native made one lookup and expanded 291,583 bytes. The counters identify the byte totals only. The cause of the extra lookups remains open. All three recorded zero datafile reads after catalogue readiness.
+
+### Median on twenty gauges
+
+The private reader checks that every selected series is a gauge with one tier-0 span, then processes one gauge at a time. Native Netdata, general PromQL and retained-page PromQL returned all 95,040 expected values in 144 measured requests on two grids. The PromQL readers also returned identical ordered matrices, including all labels. A selection containing both a gauge and an incremental series went through the general evaluator before emitting any row. [Per-restore measurements and validation](retained-median-roster.json)
+
+| Twenty gauges, adjacent windows | Native repeat HTTP | General PromQL repeat HTTP | Retained PromQL repeat HTTP | Retained / native, paired | First-request RSS increase, native / general / retained |
+|---|---:|---:|---:|---:|---:|
+| One hour, 60 one-minute windows | 7.56 ms | 1,214.63 ms | 99.20 ms | 13.16× | 4.71 / 5.38 / 4.25 MiB |
+| Six hours, 6 one-hour windows | 56.91 ms | 1,221.30 ms | 344.74 ms | 6.08× | 6.84 / 8.70 / 6.89 MiB |
+
+General-to-retained repeat speedups were 12.24× and 3.52× by paired median. On the one-minute windows the simultaneous query-owned and pinned peak fell from 603,253 to 563,570 B cold and from 216,739 to 175,696 B on repeat. On the hourly windows it fell from 800,883 to 763,275 B cold and from 216,745 to 187,078 B on repeat. First-request peak referenced main-cache pages for native and retained were 274.80 and 6.39 KiB on the shorter windows, then 1,372.39 and 15.98 KiB on the longer ones. Each retained request opened 20 readers in sequence. It acquired 89 or 440 pages and acquired zero pages during rank replay.
+
+Three additional restores per grid timed the work inside an isolated executable. All 11,880 diagnostic values matched. On repeat, the minute-window reader spent 46.92 ms skipping preceding values inside compressed pages, 26.79 ms decoding and delivering requested values again during rank passes, 10.55 ms validating and processing those batches in Rust, and 2.49 ms assembling output. The hourly reader spent 25.54, 205.08, 67.31 and 0.61 ms on the same work. The minute and hour grids each expanded zero extents on repeat. On first use they expanded 69 and 420 extents, taking 2.61 and 14.40 ms for decompression inside 12.83 and 78.03 ms of caller wait. Complete timings, remaining work and per-pass prefix counts are in the receipt. Ordinary latency was measured with that instrumentation disabled.
+
+Both shapes passed the PromQL combined-memory comparison. Production admission and its latency target remain open. A copy of one dense window would hold 480 B or 28,800 B of float values for one active series. Its sorting cost and full peak memory still require measurement.
 
 ## Native forward reader on generated storage
 
