@@ -117,17 +117,49 @@ func TestRefusedDatabaseIsCollectedLaterPostgreSQL(t *testing.T) {
 		_, err := admin.ExecContext(ctx, stmt)
 		require.NoError(t, err)
 	}
-	// The metrics session uses the only slot, so the server refuses the database's own pool on every collection.
+	// The metrics session uses the only slot, so the server refuses the database's own pool.
 	c := newOneConnectionCollector(t, "pgplans_one_conn_db")
+	require.Contains(t, c.dbConns, "pgplans_one_conn_db")
+	conn := c.dbConns["pgplans_one_conn_db"]
+	retryAt := conn.retryAt
+	require.True(t, retryAt.After(time.Now()), "a refused database is tried again later")
 	for range 3 {
 		require.NotNil(t, c.Collect(ctx))
 	}
+	assert.Equal(t, retryAt, conn.retryAt, "not before the retry interval")
+	assert.Zero(t, c.functionsShareMetricsUntil.Load(), "a per-database refusal does not make Functions share")
 
 	_, err := admin.ExecContext(ctx, `ALTER ROLE pgplans_one_conn CONNECTION LIMIT 2`)
 	require.NoError(t, err)
+	conn.retryAt = time.Time{} // the retry interval passes
 	require.NotNil(t, c.Collect(ctx))
-	require.Contains(t, c.dbConns, "pgplans_one_conn_db")
-	assert.NotNil(t, c.dbConns["pgplans_one_conn_db"].db, "a database refused for a connection limit is not given up")
+	assert.NotNil(t, conn.db, "a database refused for a connection limit is not given up")
+}
+
+func TestDatabaseLimitKeepsFunctionsOnTheirOwnConnectionPostgreSQL(t *testing.T) {
+	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
+	if dsn == "" {
+		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
+	}
+	ctx := context.Background()
+	admin := openTestDB(t, dsn, "")
+	for _, stmt := range []string{
+		`DROP DATABASE IF EXISTS pgplans_closed_db WITH (FORCE)`,
+		`CREATE DATABASE pgplans_closed_db`,
+		`ALTER DATABASE pgplans_closed_db CONNECTION LIMIT 0`, // as a DBA closes a database to new sessions
+	} {
+		_, err := admin.ExecContext(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+	// A role without a connection limit: only the database refuses it.
+	c := newRoleCollector(t, "pgplans_db_limit", -1, "pgplans_closed_db")
+	require.Contains(t, c.dbConns, "pgplans_closed_db")
+	assert.Nil(t, c.dbConns["pgplans_closed_db"].db)
+
+	for _, method := range functionMethods {
+		assert.Equal(t, 200, callFunction(t, c, method), method)
+	}
+	assert.Zero(t, c.functionsShareMetricsUntil.Load(), "another database's limit does not make Functions share")
 }
 
 // overlapTopQueriesAndCollection starts Top Queries, blocks it on a lock held on the statistics view, starts a metrics
@@ -189,6 +221,13 @@ WHERE usename = 'pgplans_one_conn' AND ($1 = '' OR wait_event_type = $1)`, waitE
 // dbSelector as collect_databases_matching.
 func newOneConnectionCollector(t *testing.T, dbSelector string) *Collector {
 	t.Helper()
+	return newRoleCollector(t, "pgplans_one_conn", 1, dbSelector)
+}
+
+// newRoleCollector returns a collector that has collected once as a new pg_monitor role with the given connection
+// limit (-1 for none), with dbSelector as collect_databases_matching.
+func newRoleCollector(t *testing.T, role string, connLimit int, dbSelector string) *Collector {
+	t.Helper()
 	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
 	if dsn == "" {
 		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
@@ -201,9 +240,9 @@ func newOneConnectionCollector(t *testing.T, dbSelector string) *Collector {
 
 	admin := openTestDB(t, dsn, "")
 	for _, stmt := range []string{
-		`DROP ROLE IF EXISTS pgplans_one_conn`,
-		fmt.Sprintf(`CREATE ROLE pgplans_one_conn LOGIN CONNECTION LIMIT 1 PASSWORD '%s'`, password),
-		`GRANT pg_monitor TO pgplans_one_conn`,
+		fmt.Sprintf(`DROP ROLE IF EXISTS %s`, role),
+		fmt.Sprintf(`CREATE ROLE %s LOGIN CONNECTION LIMIT %d PASSWORD '%s'`, role, connLimit, password),
+		fmt.Sprintf(`GRANT pg_monitor TO %s`, role),
 	} {
 		_, err := admin.ExecContext(ctx, stmt)
 		require.NoError(t, err, "role setup")
@@ -212,7 +251,7 @@ func newOneConnectionCollector(t *testing.T, dbSelector string) *Collector {
 	u, err := url.Parse(dsn)
 	require.NoError(t, err)
 	require.Contains(t, []string{"postgres", "postgresql"}, u.Scheme, "NETDATA_POSTGRES_TEST_DSN must be a URL")
-	u.User = url.UserPassword("pgplans_one_conn", password)
+	u.User = url.UserPassword(role, password)
 
 	c := New()
 	c.DSN = u.String()

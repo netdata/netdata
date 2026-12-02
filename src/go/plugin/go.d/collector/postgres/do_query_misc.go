@@ -5,6 +5,7 @@ package postgres
 import (
 	"database/sql"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5/stdlib"
 )
@@ -112,15 +113,16 @@ func (c *Collector) doQueryQueryableDatabases() error {
 			c.dbConns[dbname] = conn
 		}
 
-		if conn.db != nil || conn.connErrors >= connErrMax {
+		if conn.db != nil || conn.connErrors >= connErrMax || time.Now().Before(conn.retryAt) {
 			continue
 		}
 
 		db, connStr, err := c.openSecondaryConnection(dbname)
 		if err != nil {
 			if connectionLimitReached(err) {
-				// Temporary: other sessions hold the slots. Keep trying the database, warning once in a while.
-				c.Limit("postgres:connect:"+dbname, 1, queryWarningEvery).Warning(err)
+				// A limit of the role, the database or the server, which can lift: try again later, never give up.
+				conn.retryAt = time.Now().Add(refusedConnRetryInterval)
+				c.Warningf("%v; trying again in %s", err, refusedConnRetryInterval)
 				continue
 			}
 			c.Warning(err)

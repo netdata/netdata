@@ -158,23 +158,25 @@ func (c *Collector) newConnectionPool() (*sql.DB, error) {
 		if err != nil {
 			return nil, fmt.Errorf("error on parsing DSN: %v", err)
 		}
-		return c.newAzureADPool(cfg, "Postgres database")
+		connector, err := c.azureADConnector(cfg, "Postgres database")
+		if err != nil {
+			return nil, err
+		}
+		return c.newDSNPool(connector), nil
 	}
 
-	db, err := c.openPool(c.DSN)
+	connector, err := dsnConnector(c.DSN)
 	if err != nil {
 		return nil, fmt.Errorf("error on opening a connection with the Postgres database: %v", err)
 	}
-	return db, nil
+	return c.newDSNPool(connector), nil
 }
 
-// openPool configures a single-connection pool for a DSN or a registered connection config, without dialing.
-func (c *Collector) openPool(dsn string) (*sql.DB, error) {
-	connector, err := stdlib.GetDefaultDriver().(driver.DriverContext).OpenConnector(dsn)
-	if err != nil {
-		return nil, err
-	}
-	return c.newPool(connector), nil
+// newDSNPool opens a pool for the DSN database, which both metrics and Functions connect to. It reports the
+// connections the server refuses because of a connection limit (shareMetricsConnAfterRefusal): a Function session
+// can be what took the slot.
+func (c *Collector) newDSNPool(connector driver.Connector) *sql.DB {
+	return newPool(refusalObserver{Connector: connector, refused: c.shareMetricsConnAfterRefusal})
 }
 
 func (c *Collector) openSecondaryConnection(dbname string) (*sql.DB, string, error) {
@@ -187,10 +189,11 @@ func (c *Collector) openSecondaryConnection(dbname string) (*sql.DB, string, err
 
 	if c.CloudAuth.IsEnabled() {
 		target := fmt.Sprintf("secondary Postgres database [%s]", dbname)
-		db, err := c.newAzureADPool(cfg, target)
+		connector, err := c.azureADConnector(cfg, target)
 		if err != nil {
 			return nil, "", err
 		}
+		db := newPool(connector)
 		if err := c.ping(db); err != nil {
 			_ = db.Close()
 			return nil, "", fmt.Errorf("error on pinging the %s: %w", target, err)
@@ -200,11 +203,12 @@ func (c *Collector) openSecondaryConnection(dbname string) (*sql.DB, string, err
 
 	connStr := stdlib.RegisterConnConfig(cfg)
 
-	db, err := c.openPool(connStr)
+	connector, err := dsnConnector(connStr)
 	if err != nil {
 		stdlib.UnregisterConnConfig(connStr)
 		return nil, "", fmt.Errorf("error on opening a secondary connection with the Postgres database [%s]: %v", dbname, err)
 	}
+	db := newPool(connector)
 
 	if err := c.ping(db); err != nil {
 		stdlib.UnregisterConnConfig(connStr)
@@ -215,12 +219,17 @@ func (c *Collector) openSecondaryConnection(dbname string) (*sql.DB, string, err
 	return db, connStr, nil
 }
 
-// newAzureADPool configures a single-connection pool that authenticates with an Azure AD token, without dialing.
-func (c *Collector) newAzureADPool(cfg *pgx.ConnConfig, target string) (*sql.DB, error) {
+// dsnConnector returns a connector for a DSN or a registered connection config, without dialing.
+func dsnConnector(dsn string) (driver.Connector, error) {
+	return stdlib.GetDefaultDriver().(driver.DriverContext).OpenConnector(dsn)
+}
+
+// azureADConnector returns a connector that authenticates with an Azure AD token, without dialing.
+func (c *Collector) azureADConnector(cfg *pgx.ConnConfig, target string) (driver.Connector, error) {
 	if c.azureTokenProvider == nil {
 		return nil, fmt.Errorf("cloud auth token provider is not initialized for %s", target)
 	}
-	return c.newPool(stdlib.GetConnector(*cfg, stdlib.OptionBeforeConnect(c.azureADBeforeConnect))), nil
+	return stdlib.GetConnector(*cfg, stdlib.OptionBeforeConnect(c.azureADBeforeConnect)), nil
 }
 
 func (c *Collector) ping(db *sql.DB) error {
@@ -232,10 +241,9 @@ func (c *Collector) ping(db *sql.DB) error {
 // connMaxLifetime is the age at which a pool closes a connection and opens a new one on next use.
 const connMaxLifetime = 10 * time.Minute
 
-// newPool opens a single-connection pool over connector, without dialing. Every pool of the job reports the
-// connections the server refuses because of a connection limit (shareMetricsConnAfterRefusal).
-func (c *Collector) newPool(connector driver.Connector) *sql.DB {
-	db := sql.OpenDB(refusalObserver{Connector: connector, refused: c.shareMetricsConnAfterRefusal})
+// newPool opens a single-connection pool over connector, without dialing.
+func newPool(connector driver.Connector) *sql.DB {
+	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(connMaxLifetime)

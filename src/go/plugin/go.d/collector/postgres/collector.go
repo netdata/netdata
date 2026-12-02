@@ -127,6 +127,8 @@ type (
 		db         *sql.DB
 		connStr    string
 		connErrors int
+		// retryAt delays the next connection attempt after the server refused one because of a connection limit.
+		retryAt time.Time
 	}
 )
 

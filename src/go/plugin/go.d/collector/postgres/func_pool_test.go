@@ -103,7 +103,7 @@ func TestPostgresFunctions_ShareMetricsConnectionWhenRefused(t *testing.T) {
 	// The server refuses the Function pool a connection, as for a role created with CONNECTION LIMIT 1.
 	var attempts atomic.Int32
 	require.NoError(t, c.functionDB.Close())
-	c.functionDB = c.newPool(refusedConnector{attempts: &attempts})
+	c.functionDB = c.newDSNPool(refusedConnector{attempts: &attempts})
 	c.functionDB.SetMaxIdleConns(0) // as Init configures the Function pool
 	metrics, mock, err := sqlmock.New()
 	require.NoError(t, err)
@@ -123,7 +123,7 @@ func TestPostgresFunctions_ShareMetricsConnectionWhenRefused(t *testing.T) {
 	runningQueries()
 	runningQueries()
 	assert.EqualValues(t, 1, attempts.Load(), "a refused Function connection is not attempted again at once")
-	assert.WithinDuration(t, time.Now().Add(ownPoolRetryInterval), time.Unix(0, c.functionsShareMetricsUntil.Load()),
+	assert.WithinDuration(t, time.Now().Add(refusedConnRetryInterval), time.Unix(0, c.functionsShareMetricsUntil.Load()),
 		time.Minute, "sharing ends")
 
 	// The retry interval passes: Functions try their own pool again, and share again when it is still refused.
@@ -144,7 +144,7 @@ func TestPostgresFunctions_ConcurrentRequestsShareAfterOneRefusal(t *testing.T) 
 	// Refusing takes a while, as on a real server, so the requests arrive while the first connection is refused.
 	var attempts atomic.Int32
 	require.NoError(t, c.functionDB.Close())
-	c.functionDB = c.newPool(refusedConnector{attempts: &attempts, delay: 50 * time.Millisecond})
+	c.functionDB = c.newDSNPool(refusedConnector{attempts: &attempts, delay: 50 * time.Millisecond})
 	c.functionDB.SetMaxIdleConns(0) // as Init configures the Function pool
 	metrics, _, err := sqlmock.New()
 	require.NoError(t, err)
@@ -180,10 +180,10 @@ func TestPostgresFunctions_UseMetricsPoolWhileItHasNoSession(t *testing.T) {
 
 	var attempts, metricsSessions atomic.Int32
 	require.NoError(t, c.functionDB.Close())
-	c.functionDB = c.newPool(refusedConnector{attempts: &attempts})
+	c.functionDB = c.newDSNPool(refusedConnector{attempts: &attempts})
 	c.functionDB.SetMaxIdleConns(0) // as Init configures the Function pool
 	// The metrics pool has no session, as after its connection lifetime ended and before metrics reconnect.
-	metrics := c.newPool(acceptingConnector{sessions: &metricsSessions})
+	metrics := c.newDSNPool(acceptingConnector{sessions: &metricsSessions})
 	c.db = metrics
 	c.metricsDB.Store(metrics)
 
@@ -204,17 +204,17 @@ func TestPostgresFunctions_ShareAfterMetricsRefused(t *testing.T) {
 
 	var functionAttempts, metricsAttempts, metricsSessions atomic.Int32
 	require.NoError(t, c.functionDB.Close())
-	c.functionDB = c.newPool(refusedConnector{attempts: &functionAttempts})
+	c.functionDB = c.newDSNPool(refusedConnector{attempts: &functionAttempts})
 	c.functionDB.SetMaxIdleConns(0) // as Init configures the Function pool
 
 	// The server refuses metrics a connection, as when a Function holds the only slot while metrics reconnect.
-	refused := c.newPool(refusedConnector{attempts: &metricsAttempts})
+	refused := c.newDSNPool(refusedConnector{attempts: &metricsAttempts})
 	defer func() { _ = refused.Close() }()
 	assert.True(t, connectionLimitReached(refused.PingContext(ctx)))
 	assert.Greater(t, c.functionsShareMetricsUntil.Load(), time.Now().UnixNano(), "a metrics refusal starts sharing")
 
 	// Metrics reconnect; the next Function request shares their session instead of taking the slot again.
-	metrics := c.newPool(acceptingConnector{sessions: &metricsSessions})
+	metrics := c.newDSNPool(acceptingConnector{sessions: &metricsSessions})
 	c.db = metrics
 	c.metricsDB.Store(metrics)
 	require.NoError(t, metrics.PingContext(ctx))
