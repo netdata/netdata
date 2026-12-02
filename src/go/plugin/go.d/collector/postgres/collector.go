@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth/sqladapter"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oldmetrix"
@@ -27,7 +29,7 @@ func init() {
 		JobConfigSchema: configSchema,
 		Create:          func() collectorapi.CollectorV1 { return New() },
 		Config:          func() any { return &Config{} },
-		SharedFunctions: pgMethods,
+		SharedFunctions: pgfunc.Methods,
 		MethodHandler:   pgFunctionHandler,
 	})
 }
@@ -43,8 +45,8 @@ func New() *Collector {
 			// https://discord.com/channels/847502280503590932/1022693928874549368
 			MaxDBTables:  50,
 			MaxDBIndexes: 250,
-			Functions: FunctionsConfig{
-				TopQueries: TopQueriesConfig{
+			Functions: pgfunc.FunctionsConfig{
+				TopQueries: pgfunc.TopQueriesConfig{
 					Limit: 500,
 				},
 			},
@@ -66,42 +68,18 @@ func New() *Collector {
 }
 
 type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty" json:"update_every"`
-	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	DSN                string           `yaml:"dsn" json:"dsn"`
-	Timeout            confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	CloudAuth          cloudauth.Config `yaml:"cloud_auth" json:"cloud_auth"`
-	DBSelector         string           `yaml:"collect_databases_matching,omitempty" json:"collect_databases_matching"`
-	XactTimeHistogram  []float64        `yaml:"transaction_time_histogram,omitempty" json:"transaction_time_histogram"`
-	QueryTimeHistogram []float64        `yaml:"query_time_histogram,omitempty" json:"query_time_histogram"`
-	MaxDBTables        int64            `yaml:"max_db_tables" json:"max_db_tables"`
-	MaxDBIndexes       int64            `yaml:"max_db_indexes" json:"max_db_indexes"`
-	Functions          FunctionsConfig  `yaml:"functions,omitempty" json:"functions"`
-}
-
-type FunctionsConfig struct {
-	TopQueries TopQueriesConfig `yaml:"top_queries,omitempty" json:"top_queries"`
-}
-
-type TopQueriesConfig struct {
-	Disabled bool             `yaml:"disabled" json:"disabled"`
-	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Limit    int              `yaml:"limit,omitempty" json:"limit"`
-}
-
-func (c Config) topQueriesTimeout() time.Duration {
-	if c.Functions.TopQueries.Timeout == 0 {
-		return c.Timeout.Duration()
-	}
-	return c.Functions.TopQueries.Timeout.Duration()
-}
-
-func (c Config) topQueriesLimit() int {
-	if c.Functions.TopQueries.Limit <= 0 {
-		return 500
-	}
-	return c.Functions.TopQueries.Limit
+	Vnode              string                 `yaml:"vnode,omitempty" json:"vnode"`
+	UpdateEvery        int                    `yaml:"update_every,omitempty" json:"update_every"`
+	AutoDetectionRetry int                    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
+	DSN                string                 `yaml:"dsn" json:"dsn"`
+	Timeout            confopt.Duration       `yaml:"timeout,omitempty" json:"timeout"`
+	CloudAuth          cloudauth.Config       `yaml:"cloud_auth" json:"cloud_auth"`
+	DBSelector         string                 `yaml:"collect_databases_matching,omitempty" json:"collect_databases_matching"`
+	XactTimeHistogram  []float64              `yaml:"transaction_time_histogram,omitempty" json:"transaction_time_histogram"`
+	QueryTimeHistogram []float64              `yaml:"query_time_histogram,omitempty" json:"query_time_histogram"`
+	MaxDBTables        int64                  `yaml:"max_db_tables" json:"max_db_tables"`
+	MaxDBIndexes       int64                  `yaml:"max_db_indexes" json:"max_db_indexes"`
+	Functions          pgfunc.FunctionsConfig `yaml:"functions,omitempty" json:"functions"`
 }
 
 type (
@@ -117,27 +95,21 @@ type (
 		dbConns   map[string]*dbConn
 		relations map[*sql.DB]*databaseRelations
 
-		superUser               *bool
-		canExecutePgLsDir       *bool
-		pgIsInRecovery          *bool
-		pgVersion               int
-		pgStatStatementsAvail   bool            // cached positive result only
-		pgStatStatementsColumns map[string]bool // cached column names from pg_stat_statements
-		pgStatMonitorAvail      bool            // cached positive result only
-		pgStatMonitorColumns    map[string]bool // cached column names from pg_stat_monitor
-		queryStatsSource        string          // "pg_stat_monitor" or "pg_stat_statements" (auto-detected)
-		pgStatStatementsMu      sync.RWMutex    // protects pgStatStatements*/pgStatMonitor* fields for concurrent access
-		dbSr                    matcher.Matcher
-		recheckSettingsTime     time.Time
-		recheckSettingsEvery    time.Duration
-		doSlowTime              time.Time
-		doSlowEvery             time.Duration
+		superUser            *bool
+		canExecutePgLsDir    *bool
+		pgIsInRecovery       *bool
+		pgVersion            int
+		dbSr                 matcher.Matcher
+		recheckSettingsTime  time.Time
+		recheckSettingsEvery time.Duration
+		doSlowTime           time.Time
+		doSlowEvery          time.Duration
 
 		azureTokenProvider *cloudauth.TokenProvider
 
 		mx *pgMetrics
 
-		funcRouter *funcRouter
+		funcRouter funcapi.MethodHandler
 	}
 	dbConn struct {
 		db         *sql.DB
@@ -183,7 +155,10 @@ func (c *Collector) Init(context.Context) error {
 	c.mx.xactTimeHist = oldmetrix.NewHistogramWithRangeBuckets(c.XactTimeHistogram)
 	c.mx.queryTimeHist = oldmetrix.NewHistogramWithRangeBuckets(c.QueryTimeHistogram)
 
-	c.funcRouter = newFuncRouter(c)
+	c.funcRouter = pgfunc.NewRouter(functionDeps{collector: c}, pgfunc.Config{
+		Functions: c.Functions,
+		Timeout:   c.Timeout.Duration(),
+	})
 
 	return nil
 }

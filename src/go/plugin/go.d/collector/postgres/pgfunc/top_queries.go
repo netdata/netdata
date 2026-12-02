@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package postgres
+package pgfunc
 
 import (
 	"context"
@@ -27,131 +27,50 @@ const (
 	queryStatsSourceNone             queryStatsSourceName = ""
 )
 
-// getQueryStatsSource detects and returns the best available query stats source.
+// queryStatsSource detects and returns the best available query stats source.
 // Prefers pg_stat_monitor if available, falls back to pg_stat_statements.
-// Result is cached after first detection.
-func (f *funcTopQueries) getQueryStatsSource(ctx context.Context) (queryStatsSourceName, error) {
-	c := f.router.collector
-
-	// Fast path: return cached result
-	c.pgStatStatementsMu.RLock()
-	source := c.queryStatsSource
-	c.pgStatStatementsMu.RUnlock()
-	if source != "" {
-		return queryStatsSourceName(source), nil
+// A detected source is cached; a missing one is checked again on the next call.
+func (r *router) queryStatsSource(ctx context.Context, db Queryer) (queryStatsSourceName, error) {
+	r.mu.RLock()
+	source := r.statsSource
+	r.mu.RUnlock()
+	if source != queryStatsSourceNone {
+		return source, nil
 	}
 
-	// Slow path: detect and cache
-	c.pgStatStatementsMu.Lock()
-	defer c.pgStatStatementsMu.Unlock()
-
-	// Double-check after acquiring write lock
-	if c.queryStatsSource != "" {
-		return queryStatsSourceName(c.queryStatsSource), nil
+	for _, candidate := range []queryStatsSourceName{queryStatsSourcePgStatMonitor, queryStatsSourcePgStatStatements} {
+		var installed bool
+		query := `SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = $1)`
+		if err := db.QueryRowContext(ctx, query, string(candidate)).Scan(&installed); err != nil {
+			return queryStatsSourceNone, fmt.Errorf("failed to check %s: %w", candidate, err)
+		}
+		if installed {
+			r.mu.Lock()
+			r.statsSource = candidate
+			r.mu.Unlock()
+			return candidate, nil
+		}
 	}
-
-	// Check pg_stat_monitor first (preferred)
-	var hasPgStatMonitor bool
-	query := `SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_monitor')`
-	if err := c.db.QueryRowContext(ctx, query).Scan(&hasPgStatMonitor); err != nil {
-		return queryStatsSourceNone, fmt.Errorf("failed to check pg_stat_monitor: %v", err)
-	}
-	if hasPgStatMonitor {
-		c.queryStatsSource = string(queryStatsSourcePgStatMonitor)
-		c.pgStatMonitorAvail = true
-		return queryStatsSourcePgStatMonitor, nil
-	}
-
-	// Fall back to pg_stat_statements
-	var hasPgStatStatements bool
-	query = `SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements')`
-	if err := c.db.QueryRowContext(ctx, query).Scan(&hasPgStatStatements); err != nil {
-		return queryStatsSourceNone, fmt.Errorf("failed to check pg_stat_statements: %v", err)
-	}
-	if hasPgStatStatements {
-		c.queryStatsSource = string(queryStatsSourcePgStatStatements)
-		c.pgStatStatementsAvail = true
-		return queryStatsSourcePgStatStatements, nil
-	}
-
 	return queryStatsSourceNone, nil
 }
 
-// detectPgStatStatementsColumns queries the database to find available columns
-func (f *funcTopQueries) detectPgStatStatementsColumns(ctx context.Context) (map[string]bool, error) {
-	c := f.router.collector
-
-	// Fast path: return cached result
-	c.pgStatStatementsMu.RLock()
-	if c.pgStatStatementsColumns != nil {
-		cols := c.pgStatStatementsColumns
-		c.pgStatStatementsMu.RUnlock()
+// queryStatsColumns returns the column names of the source view, querying them on first use.
+func (r *router) queryStatsColumns(ctx context.Context, db Queryer, source queryStatsSourceName) (map[string]bool, error) {
+	r.mu.RLock()
+	cols := r.statsColumns[source]
+	r.mu.RUnlock()
+	if cols != nil {
 		return cols, nil
 	}
-	c.pgStatStatementsMu.RUnlock()
 
-	// Slow path: query and cache
-	c.pgStatStatementsMu.Lock()
-	defer c.pgStatStatementsMu.Unlock()
-
-	// Double-check after acquiring write lock
-	if c.pgStatStatementsColumns != nil {
-		return c.pgStatStatementsColumns, nil
-	}
-
-	cols, err := sqlquery.FetchTableColumns(
-		ctx,
-		c.db,
-		"public",
-		"pg_stat_statements",
-		sqlquery.PlaceholderDollar,
-		nil,
-	)
+	cols, err := sqlquery.FetchTableColumns(ctx, db, "public", string(source), sqlquery.PlaceholderDollar, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to query columns: %v", err)
+		return nil, fmt.Errorf("failed to query columns: %w", err)
 	}
 
-	// Cache the result
-	c.pgStatStatementsColumns = cols
-	return cols, nil
-}
-
-// detectPgStatMonitorColumns queries the database to find available columns
-func (f *funcTopQueries) detectPgStatMonitorColumns(ctx context.Context) (map[string]bool, error) {
-	c := f.router.collector
-
-	// Fast path: return cached result
-	c.pgStatStatementsMu.RLock()
-	if c.pgStatMonitorColumns != nil {
-		cols := c.pgStatMonitorColumns
-		c.pgStatStatementsMu.RUnlock()
-		return cols, nil
-	}
-	c.pgStatStatementsMu.RUnlock()
-
-	// Slow path: query and cache
-	c.pgStatStatementsMu.Lock()
-	defer c.pgStatStatementsMu.Unlock()
-
-	// Double-check after acquiring write lock
-	if c.pgStatMonitorColumns != nil {
-		return c.pgStatMonitorColumns, nil
-	}
-
-	cols, err := sqlquery.FetchTableColumns(
-		ctx,
-		c.db,
-		"public",
-		"pg_stat_monitor",
-		sqlquery.PlaceholderDollar,
-		nil,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query columns: %v", err)
-	}
-
-	// Cache the result
-	c.pgStatMonitorColumns = cols
+	r.mu.Lock()
+	r.statsColumns[source] = cols
+	r.mu.Unlock()
 	return cols, nil
 }
 
@@ -324,35 +243,37 @@ var _ funcapi.MethodHandler = (*funcTopQueries)(nil)
 
 // funcTopQueries handles the "top-queries" function for PostgreSQL.
 type funcTopQueries struct {
-	router *funcRouter
+	router *router
 }
 
-func newFuncTopQueries(r *funcRouter) *funcTopQueries {
+func newFuncTopQueries(r *router) *funcTopQueries {
 	return &funcTopQueries{router: r}
 }
 
 // MethodParams implements funcapi.MethodHandler.
 func (f *funcTopQueries) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
-	if f.router.collector.Functions.TopQueries.Disabled {
+	if f.router.cfg.Functions.TopQueries.Disabled {
 		return nil, fmt.Errorf("top-queries function disabled in configuration")
 	}
-	if f.router.collector.db == nil {
+	db := f.router.deps.DB()
+	if db == nil {
 		return nil, fmt.Errorf("collector is still initializing")
 	}
-	return f.topQueriesParams(ctx)
+	return f.topQueriesParams(ctx, db)
 }
 
 // Handle implements funcapi.MethodHandler.
 func (f *funcTopQueries) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	if f.router.collector.Functions.TopQueries.Disabled {
+	if f.router.cfg.Functions.TopQueries.Disabled {
 		return funcapi.UnavailableResponse("top-queries function has been disabled in configuration")
 	}
-	if f.router.collector.db == nil {
+	db := f.router.deps.DB()
+	if db == nil {
 		return funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
 	}
-	queryCtx, cancel := context.WithTimeout(ctx, f.router.collector.topQueriesTimeout())
+	queryCtx, cancel := context.WithTimeout(ctx, f.router.cfg.topQueriesTimeout())
 	defer cancel()
-	return f.collectTopQueries(queryCtx, params.Column(paramSort))
+	return f.collectTopQueries(queryCtx, db, params.Column(paramSort))
 }
 
 // buildPgSortOptions builds sort options from pgAllColumns.
@@ -375,11 +296,10 @@ func buildPgSortOptions() []funcapi.ParamOption {
 
 // collectTopQueries queries pg_stat_statements or pg_stat_monitor for top queries.
 // It auto-detects pg_stat_monitor and uses it when available, falling back to pg_stat_statements.
-func (f *funcTopQueries) collectTopQueries(ctx context.Context, sortColumn string) *funcapi.FunctionResponse {
-	c := f.router.collector
+func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, sortColumn string) *funcapi.FunctionResponse {
 
 	// Auto-detect best available query stats source
-	source, err := f.getQueryStatsSource(ctx)
+	source, err := f.router.queryStatsSource(ctx, db)
 	if err != nil {
 		return funcapi.InternalErrorResponse("failed to detect query stats source: %v", err)
 	}
@@ -397,31 +317,30 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, sortColumn strin
 	}
 
 	// Detect available columns based on source
-	var availableCols map[string]bool
-	if source == queryStatsSourcePgStatMonitor {
-		availableCols, err = f.detectPgStatMonitorColumns(ctx)
-	} else {
-		availableCols, err = f.detectPgStatStatementsColumns(ctx)
-	}
+	availableCols, err := f.router.queryStatsColumns(ctx, db, source)
 	if err != nil {
 		return funcapi.InternalErrorResponse("failed to detect available columns: %v", err)
 	}
+	version, err := f.router.version(ctx, db)
+	if err != nil {
+		return funcapi.InternalErrorResponse("failed to detect server version: %v", err)
+	}
 
 	// Build list of columns to query based on what's available and source
-	queryCols := f.buildAvailableColumns(availableCols, source)
+	queryCols := f.buildAvailableColumns(availableCols, source, version)
 	if len(queryCols) == 0 {
 		return funcapi.InternalErrorResponse("no queryable columns found in %s", source)
 	}
 
 	// Map and validate sort column
-	actualSortCol := f.mapAndValidateSortColumn(sortColumn, availableCols, source)
+	actualSortCol := f.mapAndValidateSortColumn(sortColumn, availableCols, source, version)
 
 	// Get query limit (default 500)
-	limit := c.topQueriesLimit()
+	limit := f.router.cfg.topQueriesLimit()
 
 	// Build and execute query
-	query := f.buildDynamicSQL(queryCols, actualSortCol, limit, source)
-	rows, err := c.db.QueryContext(ctx, query)
+	query := f.buildDynamicSQL(queryCols, actualSortCol, limit, source, version)
+	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return funcapi.ErrorResponse(504, "query timed out")
@@ -514,8 +433,7 @@ func decoratePgColumns(cols []pgColumn) []pgColumn {
 }
 
 // buildAvailableColumns returns column metadata for columns that exist in this PG version and source.
-func (f *funcTopQueries) buildAvailableColumns(availableCols map[string]bool, source queryStatsSourceName) []pgColumn {
-	c := f.router.collector
+func (f *funcTopQueries) buildAvailableColumns(availableCols map[string]bool, source queryStatsSourceName, version int) []pgColumn {
 	var result []pgColumn
 	isPgStatMonitor := source == queryStatsSourcePgStatMonitor
 
@@ -551,7 +469,7 @@ func (f *funcTopQueries) buildAvailableColumns(availableCols map[string]bool, so
 		// pg_stat_statements PG 13+ and pg_stat_monitor both use: total_exec_time, mean_exec_time, etc.
 		// pg_stat_statements < PG 13 uses: total_time, mean_time, etc.
 		actualColName := colName
-		if isPgStatMonitor || c.pgVersion >= pgVersion13 {
+		if isPgStatMonitor || version >= pgVersion13 {
 			switch colName {
 			case "total_time":
 				actualColName = "total_exec_time"
@@ -595,8 +513,7 @@ func (f *funcTopQueries) buildAvailableColumns(availableCols map[string]bool, so
 }
 
 // mapAndValidateSortColumn maps the semantic sort column to actual SQL column.
-func (f *funcTopQueries) mapAndValidateSortColumn(sortColumn string, availableCols map[string]bool, source queryStatsSourceName) string {
-	c := f.router.collector
+func (f *funcTopQueries) mapAndValidateSortColumn(sortColumn string, availableCols map[string]bool, source queryStatsSourceName, version int) string {
 	isPgStatMonitor := source == queryStatsSourcePgStatMonitor
 
 	// Map column ID back to DBColumn
@@ -614,7 +531,7 @@ func (f *funcTopQueries) mapAndValidateSortColumn(sortColumn string, availableCo
 			// Handle version-specific mapping for time columns.
 			// pg_stat_statements PG 13+ and pg_stat_monitor both use: total_exec_time, mean_exec_time, etc.
 			// pg_stat_statements < PG 13 uses: total_time, mean_time, etc.
-			if isPgStatMonitor || c.pgVersion >= pgVersion13 {
+			if isPgStatMonitor || version >= pgVersion13 {
 				switch colName {
 				case "total_time":
 					colName = "total_exec_time"
@@ -637,15 +554,14 @@ func (f *funcTopQueries) mapAndValidateSortColumn(sortColumn string, availableCo
 	}
 
 	// Default fallback
-	if isPgStatMonitor || c.pgVersion >= pgVersion13 {
+	if isPgStatMonitor || version >= pgVersion13 {
 		return "total_exec_time"
 	}
 	return "total_time"
 }
 
 // buildDynamicSQL builds the SQL query with only available columns.
-func (f *funcTopQueries) buildDynamicSQL(cols []pgColumn, sortColumn string, limit int, source queryStatsSourceName) string {
-	c := f.router.collector
+func (f *funcTopQueries) buildDynamicSQL(cols []pgColumn, sortColumn string, limit int, source queryStatsSourceName, version int) string {
 	var selectCols []string
 
 	for _, col := range cols {
@@ -654,7 +570,7 @@ func (f *funcTopQueries) buildDynamicSQL(cols []pgColumn, sortColumn string, lim
 		// Handle version-specific column names for time columns.
 		// pg_stat_statements PG 13+ and pg_stat_monitor both use: total_exec_time, mean_exec_time, etc.
 		// pg_stat_statements < PG 13 uses: total_time, mean_time, etc.
-		if source == queryStatsSourcePgStatMonitor || c.pgVersion >= pgVersion13 {
+		if source == queryStatsSourcePgStatMonitor || version >= pgVersion13 {
 			switch {
 			case strings.HasSuffix(colExpr, ".total_time"):
 				colExpr = strings.Replace(colExpr, ".total_time", ".total_exec_time", 1)
@@ -778,9 +694,9 @@ func (f *funcTopQueries) topQueriesSortParam(queryCols []pgColumn) (funcapi.Para
 	return sortParam, sortOptions
 }
 
-func (f *funcTopQueries) topQueriesParams(ctx context.Context) ([]funcapi.ParamConfig, error) {
+func (f *funcTopQueries) topQueriesParams(ctx context.Context, db Queryer) ([]funcapi.ParamConfig, error) {
 	// Auto-detect best available query stats source
-	source, err := f.getQueryStatsSource(ctx)
+	source, err := f.router.queryStatsSource(ctx, db)
 	if err != nil {
 		return nil, err
 	}
@@ -789,17 +705,16 @@ func (f *funcTopQueries) topQueriesParams(ctx context.Context) ([]funcapi.ParamC
 	}
 
 	// Detect available columns based on source
-	var availableCols map[string]bool
-	if source == queryStatsSourcePgStatMonitor {
-		availableCols, err = f.detectPgStatMonitorColumns(ctx)
-	} else {
-		availableCols, err = f.detectPgStatStatementsColumns(ctx)
+	availableCols, err := f.router.queryStatsColumns(ctx, db, source)
+	if err != nil {
+		return nil, err
 	}
+	version, err := f.router.version(ctx, db)
 	if err != nil {
 		return nil, err
 	}
 
-	queryCols := f.buildAvailableColumns(availableCols, source)
+	queryCols := f.buildAvailableColumns(availableCols, source, version)
 	if len(queryCols) == 0 {
 		return nil, fmt.Errorf("no queryable columns found in %s", source)
 	}

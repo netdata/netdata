@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package postgres
+package pgfunc
 
 import (
 	"testing"
@@ -13,7 +13,7 @@ import (
 const pgVersionOld = 12_00_00 // PG 12 - before total_exec_time was introduced
 
 func TestPgMethods(t *testing.T) {
-	methods := pgMethods()
+	methods := Methods()
 
 	require := assert.New(t)
 	require.Len(methods, 2)
@@ -130,10 +130,8 @@ func TestFuncTopQueries_mapAndValidateSortColumn(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := &Collector{pgVersion: tc.pgVersion}
-			r := &funcRouter{collector: c}
-			f := &funcTopQueries{router: r}
-			result := f.mapAndValidateSortColumn(tc.input, tc.availableCols, queryStatsSourcePgStatStatements)
+			f := &funcTopQueries{}
+			result := f.mapAndValidateSortColumn(tc.input, tc.availableCols, queryStatsSourcePgStatStatements, tc.pgVersion)
 			assert.Equal(t, tc.expected, result)
 		})
 	}
@@ -170,10 +168,8 @@ func TestFuncTopQueries_buildAvailableColumns(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := &Collector{pgVersion: tc.pgVersion}
-			r := &funcRouter{collector: c}
-			f := &funcTopQueries{router: r}
-			cols := f.buildAvailableColumns(tc.availableCols, queryStatsSourcePgStatStatements)
+			f := &funcTopQueries{}
+			cols := f.buildAvailableColumns(tc.availableCols, queryStatsSourcePgStatStatements, tc.pgVersion)
 			cs := pgColumnSet(cols)
 
 			for _, id := range tc.expectCols {
@@ -206,9 +202,7 @@ func TestFuncTopQueries_buildDynamicSQL(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := &Collector{pgVersion: tc.pgVersion}
-			r := &funcRouter{collector: c}
-			f := &funcTopQueries{router: r}
+			f := &funcTopQueries{}
 
 			// Build minimal column set for test
 			cols := []pgColumn{
@@ -218,7 +212,7 @@ func TestFuncTopQueries_buildDynamicSQL(t *testing.T) {
 				{ColumnMeta: funcapi.ColumnMeta{Name: "totalTime", Type: funcapi.FieldTypeDuration}, DBColumn: "total_time"},
 			}
 
-			sql := f.buildDynamicSQL(cols, tc.sortColumn, 500, queryStatsSourcePgStatStatements)
+			sql := f.buildDynamicSQL(cols, tc.sortColumn, 500, queryStatsSourcePgStatStatements, tc.pgVersion)
 
 			assert.Contains(t, sql, "pg_stat_statements")
 			assert.Contains(t, sql, tc.sortColumn)
@@ -267,7 +261,7 @@ func TestPgColumnSet_BuildColumns(t *testing.T) {
 
 // Test that method config sort options have valid column references
 func TestPgMethods_SortOptionsHaveLabels(t *testing.T) {
-	methods := pgMethods()
+	methods := Methods()
 
 	for _, method := range methods {
 		var sortParam *funcapi.ParamConfig

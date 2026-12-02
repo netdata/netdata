@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package postgres
+package pgfunc
 
 import (
 	"context"
@@ -104,28 +104,38 @@ var runningQueriesColumns = []runningQueriesColumn{
 
 // funcRunningQueries handles the running-queries function.
 type funcRunningQueries struct {
-	router *funcRouter
+	router *router
 }
 
-func newFuncRunningQueries(r *funcRouter) *funcRunningQueries {
+func newFuncRunningQueries(r *router) *funcRunningQueries {
 	return &funcRunningQueries{router: r}
 }
 
 // Compile-time interface check.
 var _ funcapi.MethodHandler = (*funcRunningQueries)(nil)
 
-func (f *funcRunningQueries) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
-	return []funcapi.ParamConfig{funcapi.BuildSortParam(f.getColumnsForVersion())}, nil
+// MethodParams returns the sort options, which do not depend on the server version.
+func (f *funcRunningQueries) MethodParams(context.Context, string) ([]funcapi.ParamConfig, error) {
+	return []funcapi.ParamConfig{funcapi.BuildSortParam(runningQueriesColumns)}, nil
 }
 
-func (f *funcRunningQueries) Cleanup(ctx context.Context) {}
+func (f *funcRunningQueries) Cleanup(context.Context) {}
 
-func (f *funcRunningQueries) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	if f.router.collector.db == nil {
+func (f *funcRunningQueries) Handle(ctx context.Context, _ string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
+	db := f.router.deps.DB()
+	if db == nil {
 		return funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
 	}
 
-	cols := f.getColumnsForVersion()
+	version, err := f.router.version(ctx, db)
+	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return funcapi.ErrorResponse(504, "query timed out")
+		}
+		return funcapi.InternalErrorResponse("running queries query failed: %v", err)
+	}
+
+	cols := runningQueriesColumnsForVersion(version)
 	sortColumn := f.resolveSortColumn(params.Column("__sort"), cols)
 	if sortColumn == "" {
 		return funcapi.InternalErrorResponse("no sortable columns available")
@@ -134,7 +144,7 @@ func (f *funcRunningQueries) Handle(ctx context.Context, method string, params f
 	// Build the query
 	query := f.buildQuery(cols, sortColumn)
 
-	rows, err := f.router.collector.db.QueryContext(ctx, query)
+	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return funcapi.ErrorResponse(504, "query timed out")
@@ -171,12 +181,7 @@ func (f *funcRunningQueries) Handle(ctx context.Context, method string, params f
 	}
 }
 
-func (f *funcRunningQueries) getColumnsForVersion() []runningQueriesColumn {
-	version := f.router.collector.pgVersion
-	if version == 0 {
-		version = pgVersion14 // Assume recent version if not detected
-	}
-
+func runningQueriesColumnsForVersion(version int) []runningQueriesColumn {
 	var cols []runningQueriesColumn
 	for _, col := range runningQueriesColumns {
 		if col.minVersion == 0 || version >= col.minVersion {
