@@ -50,9 +50,22 @@ The forward reader replayed zero window positions. To reach the requested sample
 
 On twenty metrics, the simultaneous query-owned and pinned peak fell from 797,515 to 787,171 bytes on a first request and from 212,505 to 195,182 bytes on repeat. Separate process-wide page-cache measurements gave first-request referenced peaks of 1,278–1,302 KiB for native and 6.39 KiB for forward PromQL across the two operators. These figures apply to the generated layout and cache history used here.
 
-The initial twenty-gauge comparison also measured `last_over_time`. Its median paired excess over native latest was 792 ms, within 2 ms of both extrema. It still uses the general evaluator. [Selection data and validation](native-extrema-baseline.json)
+The initial twenty-gauge comparison also measured `last_over_time`. At that stage it used the general evaluator, with a median paired excess of 792 ms over native latest. [Selection data and validation](native-extrema-baseline.json)
 
 The final full candidate run evaluated all 287 contracts and matched the 80 historical failure IDs. Every PromQL contract passed. Two earlier candidate runs exposed different failures in the same native latest-value test. Replaying the first request’s absolute cutoff reproduced an empty aligned bucket on both builds. Running the second request one second after a minute boundary reproduced a storage read on both builds where the test requires a cache hit.
+
+### Last value over the same six-hour gauges
+
+For each of 360 adjacent one-minute windows, native `latest` and PromQL `last_over_time` returned the final submitted gauge value at the end of the window. All 544,320 values in 144 measured responses matched the generator, including their series and timestamps. The direct PromQL path keeps one latest present float per series and the end time and starting sample count for each occupied window. A stale marker leaves the latest present value visible until it leaves the explicit window. The generated contract checks both the dotted metric name and its queried alias. Both builds evaluated all 288 corpus contracts and reproduced the same 80 historical failures. Every PromQL contract passed. [Per-restore measurements](native-last-baseline.json) · [Generated contract](../query-corpus/MANIFEST.md)
+
+| Metrics | Repeat HTTP, native / previous PromQL / forward PromQL | Repeat process CPU, native / forward | First-request RSS increase, native / forward | First-request peak referenced main-cache bytes, native / forward |
+|---:|---:|---:|---:|---:|
+| 1 | 1.89 / 41.75 / 3.46 ms | 2.85 / 4.70 ms | 0.14 / 3.64 MiB | 70.3 / 3.2 KiB |
+| 20 | 20.29 / 844.01 / 56.29 ms | 22.47 / 58.88 ms | 7.46 / 6.84 MiB | 1,343.6 / 6.4 KiB |
+
+For twenty gauges, the paired median speedup over previous PromQL was 15.01×. Forward PromQL took 2.78× the native latency. Both APIs visited 432,000 stored positions. Previous PromQL visited 8,140,374. PromQL page acquisitions fell from 15,240 to 440 and cursors from 14,400 to 20. The forward reader replayed zero window positions and decoded 9,201 prefix positions inside compressed pages. Responses at this width were 106 kB on native and 174 kB on PromQL.
+
+The simultaneous PromQL query-owned and pinned peak fell from 797,908 to 787,037 bytes on first use and from 212,967 to 195,080 bytes on repeat. Both PromQL paths released all query-owned bytes and page references in every detailed run. The RSS and referenced-cache columns measure the whole process. First-use RSS includes mapped executable code. Four alternating timing sets used the single-series reader for one gauge and synchronized reading for twenty. CPU pressure at request start ranged from 1.14% to 2.23% (`some avg10`).
 
 ### Median before retained-page optimization
 

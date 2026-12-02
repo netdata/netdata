@@ -238,8 +238,8 @@ Exact `stats=all` adds `data.stats.netdata` to successful query/query_range resp
   Gorilla page. `counterPrefixPoints` counts internal prefix folds needed to reconstruct a native
   counter on a seek. These can overlap. `pinnedReplayPoints` counts positions revisited through a
   retained cache interval. Direct selectors, `rate`, `avg_over_time`, `sum_over_time`,
-  `count_over_time`, `present_over_time`, `stdvar_over_time`, `stddev_over_time`, `min_over_time` and `max_over_time` perform zero
-  pinned replay on the forward path.
+  `count_over_time`, `present_over_time`, `stdvar_over_time`, `stddev_over_time`, `min_over_time`,
+  `max_over_time` and `last_over_time` perform zero pinned replay on the forward path.
 - `selection` counts native provider traversal for this request. Each entry into a context, instance or metric
   increments its visited count. `contextsAdmitted` counts contexts that pass the native prefilter.
   `candidateMetrics` counts metrics that emit a primary series. Their contexts and instances increment
