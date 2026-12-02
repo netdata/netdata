@@ -100,8 +100,9 @@ func (r *router) detectedQueryStats() (queryStatsSource, map[string]bool) {
 	return r.statsSource, r.statsColumns[r.statsSource.name]
 }
 
-// queryStatsColumns returns the column names of the source view, querying them on first use. An empty list (the
-// view is not visible to the monitoring user) is not cached.
+// queryStatsColumns returns the column names of the source view, querying them on first use. An empty list means
+// the monitoring user cannot read the view, or the view is gone: it is not cached, and the next request detects the
+// source again.
 func (r *router) queryStatsColumns(ctx context.Context, db Queryer, src queryStatsSource) (map[string]bool, error) {
 	r.mu.RLock()
 	cols := r.statsColumns[src.name]
@@ -115,11 +116,13 @@ func (r *router) queryStatsColumns(ctx context.Context, db Queryer, src querySta
 		return nil, fmt.Errorf("querying %s columns: %w", src.name, err)
 	}
 
-	if len(cols) > 0 {
-		r.mu.Lock()
-		r.statsColumns[src.name] = cols
-		r.mu.Unlock()
+	if len(cols) == 0 {
+		r.forgetQueryStats()
+		return cols, nil
 	}
+	r.mu.Lock()
+	r.statsColumns[src.name] = cols
+	r.mu.Unlock()
 	return cols, nil
 }
 
@@ -515,10 +518,14 @@ func decoratePgColumns(cols []pgColumn) []pgColumn {
 
 // availableTopQueriesColumns returns the columns the source view can provide, with their view columns resolved.
 func availableTopQueriesColumns(src queryStatsSource, view map[string]bool) ([]pgColumn, error) {
-	if len(view) == 0 {
-		// information_schema lists only the columns the user holds a privilege on.
-		return nil, fmt.Errorf("the monitoring user cannot read %s: grant it SELECT on that view",
+	// information_schema lists only the columns the user holds a privilege on, so a view without any column or
+	// without any statistics column is one the user cannot read.
+	unreadable := func() error {
+		return fmt.Errorf("the monitoring user cannot read %s: grant it SELECT on that view",
 			pgx.Identifier{src.schema, string(src.name)}.Sanitize())
+	}
+	if len(view) == 0 {
+		return nil, unreadable()
 	}
 	if databaseKey(view) == "" || !view["userid"] {
 		return nil, fmt.Errorf("%s has no database and user columns", src.name)
@@ -559,6 +566,9 @@ func availableTopQueriesColumns(src queryStatsSource, view map[string]bool) ([]p
 			continue
 		}
 		cols = append(cols, col)
+	}
+	if resolveSortColumn("", cols) == "" {
+		return nil, unreadable()
 	}
 	return cols, nil
 }

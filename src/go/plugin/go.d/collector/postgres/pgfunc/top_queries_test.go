@@ -292,6 +292,13 @@ func TestAvailableTopQueriesColumns(t *testing.T) {
 			wantErr:   true,
 			wantInErr: `cannot read "extensions"."pg_stat_statements"`,
 		},
+		"only identity columns readable by the monitoring user": {
+			// A column-level GRANT that leaves out every statistics column.
+			src:       pgssSource,
+			view:      viewColumns("dbid userid queryid query toplevel"),
+			wantErr:   true,
+			wantInErr: `cannot read "extensions"."pg_stat_statements"`,
+		},
 		"view without identity columns": {
 			src:     pgssSource,
 			view:    viewColumns("queryid query calls total_exec_time"),
@@ -605,7 +612,21 @@ func TestFuncTopQueries_DetectsAgain(t *testing.T) {
 				expectStatsSource(mock, pgssSource)
 				expectViewColumns(mock, pgssSource, nil)
 			},
-			second:      updated,
+			second: func(mock sqlmock.Sqlmock) {
+				expectStatsSource(mock, pgssSource)
+				updated(mock)
+			},
+			wantInFirst: "cannot read",
+		},
+		"view not visible, then the extension dropped and the other one installed": {
+			first: func(mock sqlmock.Sqlmock) {
+				expectStatsSource(mock, pgsmSource)
+				expectViewColumns(mock, pgsmSource, nil)
+			},
+			second: func(mock sqlmock.Sqlmock) {
+				expectStatsSource(mock, pgssSource)
+				updated(mock)
+			},
 			wantInFirst: "cannot read",
 		},
 	}
