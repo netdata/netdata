@@ -2,11 +2,7 @@
 
 package postgres
 
-import (
-	"strconv"
-
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-)
+import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
 // serverInstruments are the instance-wide metrics, built once in New.
 type serverInstruments struct {
@@ -56,8 +52,8 @@ type serverInstruments struct {
 	relkindCount [len(catalogRelkinds)]metrix.SnapshotGauge
 	relkindSize  [len(catalogRelkinds)]metrix.SnapshotGauge
 
-	xactTimeHist  metrix.SnapshotCounterVec
-	queryTimeHist metrix.SnapshotCounterVec
+	xactTimeHist  metrix.SnapshotHistogram
+	queryTimeHist metrix.SnapshotHistogram
 }
 
 // catalogRelkinds are the pg_class relkind codes in chart dimension order.
@@ -107,8 +103,8 @@ func newServerInstruments(meter metrix.SnapshotMeter) *serverInstruments {
 		autovacuumVacuumFreeze:  meter.Gauge("autovacuum_vacuum_freeze"),
 		autovacuumBrinSummarize: meter.Gauge("autovacuum_brin_summarize"),
 
-		xactTimeHist:  meter.Vec("bucket").Counter("transaction_running_time_hist"),
-		queryTimeHist: meter.Vec("bucket").Counter("query_running_time_hist"),
+		xactTimeHist:  meter.Histogram("transaction_running_time_hist"),
+		queryTimeHist: meter.Histogram("query_running_time_hist"),
 	}
 	for i, kind := range catalogRelkinds {
 		si.relkindCount[i] = meter.Gauge("catalog_relkind_" + kind + "_count")
@@ -116,17 +112,6 @@ func newServerInstruments(meter metrix.SnapshotMeter) *serverInstruments {
 	}
 	return si
 }
-
-// histogramBucketCounters returns one counter per range bucket, labeled like the template's bucket dimensions.
-func histogramBucketCounters(vec metrix.SnapshotCounterVec, buckets int) []metrix.SnapshotCounter {
-	counters := make([]metrix.SnapshotCounter, 0, buckets+1)
-	for i := range buckets {
-		counters = append(counters, vec.WithLabelValues(strconv.Itoa(i+1)))
-	}
-	return append(counters, vec.WithLabelValues(histogramInfBucket))
-}
-
-const histogramInfBucket = "inf"
 
 // lockModes are the pg_locks modes in chart dimension order.
 var lockModes = [...]string{

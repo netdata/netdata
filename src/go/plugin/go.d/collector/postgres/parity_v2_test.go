@@ -6,7 +6,9 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,7 +24,7 @@ func TestChartManifestV2(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			got := runManifestScenario(t, sc, renderManifestCycle(newChartRenderer()))
 
-			want := expectV2Manifest(golden[name])
+			want := expectV2Manifest(t, golden[name])
 			require.Len(t, got, len(want))
 			for i := range want {
 				assertManifestCycle(t, normalizeManifestCycle(want[i]), normalizeManifestCycle(got[i]), i+1)
@@ -41,7 +43,8 @@ func renderManifestCycle(r *chartRenderer) func(t *testing.T, c *Collector) []ma
 }
 
 // expectV2Manifest turns the V1 golden into what V2 must show, applying only the recorded intentional differences.
-func expectV2Manifest(v1 [][]manifestChart) [][]manifestChart {
+func expectV2Manifest(t *testing.T, v1 [][]manifestChart) [][]manifestChart {
+	t.Helper()
 	// Sums of the write_lag column of testdata/v14.4/replication_standby_app_wal_lag.txt. V1 never sent them: it
 	// wrote the value under a key its chart did not read.
 	writeLagTime := map[string]float64{"walreceiver": 2, "phys-standby2": 0}
@@ -53,6 +56,15 @@ func expectV2Manifest(v1 [][]manifestChart) [][]manifestChart {
 		for _, ch := range cycle {
 			ch.Dims = slices.Clone(ch.Dims)
 			switch ch.Context {
+			case "postgres.transactions_duration", "postgres.queries_duration":
+				ch.Type = "heatmap"
+				for i, dim := range ch.Dims {
+					if dim.Name != "+Inf" {
+						bound, err := time.ParseDuration(dim.Name)
+						require.NoError(t, err)
+						ch.Dims[i].Name = strconv.FormatFloat(bound.Seconds(), 'g', -1, 64)
+					}
+				}
 			case "postgres.db_transactions_ratio":
 				// The Agent computed V1's percentage-of-incremental-row; V2 sends the computed percentages.
 				cur := [2]float64{*ch.Dims[0].Value, *ch.Dims[1].Value}

@@ -5,7 +5,9 @@ package postgres
 import (
 	"database/sql"
 	"slices"
-	"time"
+	"sort"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
 type pgMetrics struct {
@@ -285,27 +287,41 @@ func newTableMetrics(owner *sql.DB, oid uint32, name, db, schema string) *tableM
 	}
 }
 
-// runningTimeHistogram counts observed running times per range bucket: bucket i holds values in
-// (bounds[i-1], bounds[i]], the last bucket holds values above every bound. Counts only grow.
+// Each scrape counts observations in disjoint ranges. Only successful collections advance the cumulative point.
 type runningTimeHistogram struct {
-	bounds []float64 // seconds, sorted and unique
-	counts []int64   // len(bounds)+1
+	point  metrix.HistogramPoint
+	counts []uint64 // includes the implicit +Inf range
+	sum    float64
 }
 
 func newRunningTimeHistogram(bounds []float64) *runningTimeHistogram {
 	bounds = slices.Clone(bounds)
 	slices.Sort(bounds)
-	// Two bounds with one name would be two dimensions with one name.
-	bounds = slices.CompactFunc(bounds, func(a, b float64) bool { return bucketName(a) == bucketName(b) })
-	return &runningTimeHistogram{bounds: bounds, counts: make([]int64, len(bounds)+1)}
+	bounds = slices.Compact(bounds)
+	h := &runningTimeHistogram{counts: make([]uint64, len(bounds)+1)}
+	for _, upper := range bounds {
+		h.point.Buckets = append(h.point.Buckets, metrix.BucketPoint{UpperBound: upper})
+	}
+	return h
+}
+
+func (h *runningTimeHistogram) resetSample() {
+	clear(h.counts)
+	h.sum = 0
 }
 
 func (h *runningTimeHistogram) observe(v float64) {
-	i, _ := slices.BinarySearch(h.bounds, v)
+	i := sort.Search(len(h.point.Buckets), func(i int) bool { return h.point.Buckets[i].UpperBound >= v })
 	h.counts[i]++
+	h.sum += v
 }
 
-// bucketName is the dimension name of the bucket bounded by upper seconds.
-func bucketName(upper float64) string {
-	return time.Duration(upper * float64(time.Second)).String()
+func (h *runningTimeHistogram) commitSample() {
+	var count uint64
+	for i := range h.point.Buckets {
+		count += h.counts[i]
+		h.point.Buckets[i].CumulativeCount += float64(count)
+	}
+	h.point.Count += float64(count + h.counts[len(h.point.Buckets)])
+	h.point.Sum += h.sum
 }

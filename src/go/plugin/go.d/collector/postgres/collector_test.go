@@ -9,6 +9,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v2"
 )
 
 var (
@@ -116,6 +118,14 @@ func TestCollector_Init(t *testing.T) {
 			wantFail: true,
 			config:   Config{DSN: ""},
 		},
+		"Fail on a non-finite transaction duration bound": {
+			wantFail: true,
+			config:   Config{DSN: "dbname=test", XactTimeHistogram: []float64{math.NaN()}},
+		},
+		"Fail on a non-finite query duration bound": {
+			wantFail: true,
+			config:   Config{DSN: "dbname=test", QueryTimeHistogram: []float64{math.Inf(1)}},
+		},
 		"Fail on invalid Azure AD configuration": {
 			wantFail: true,
 			config: Config{
@@ -189,18 +199,7 @@ func TestArtifacts(t *testing.T) {
 	health, err := os.ReadFile("../../../../../health/health.d/postgres.conf")
 	require.NoError(t, err)
 
-	module, err := collecttest.DecodeMetadataModule(metadata, "")
-	require.NoError(t, err)
-	charts, err := collecttest.ChartTemplateCharts(templateYAML)
-	require.NoError(t, err)
-	// The bucket dimensions follow the job's histogram configuration, so metadata.yaml describes them in words.
-	for _, context := range []string{"postgres.transactions_duration", "postgres.queries_duration"} {
-		chart, ok := charts[context]
-		require.True(t, ok, context)
-		chart.Dimensions = []charttpl.Dimension{{Selector: chart.Dimensions[0].Selector, NameFromLabel: "bucket"}}
-		charts[context] = chart
-	}
-	assert.NoError(t, collecttest.CheckMetadataMetricsMatchCharts(module.Metrics, charts, nil))
+	assert.NoError(t, collecttest.CheckMetadataDocumentsChartTemplate(metadata, templateYAML, nil))
 
 	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, templateYAML)
 	// Alert lookups and expressions must read documented dimensions or template variables. The alerts' display
@@ -526,13 +525,15 @@ func TestCollector_Collect(t *testing.T) {
 						"oldest_current_xid":                                                                                           9,
 						"percent_towards_emergency_autovacuum":                                                                         0,
 						"percent_towards_wraparound":                                                                                   0,
-						"query_running_time_hist{bucket=\"1\"}":                                                                        1,
-						"query_running_time_hist{bucket=\"2\"}":                                                                        0,
-						"query_running_time_hist{bucket=\"3\"}":                                                                        0,
-						"query_running_time_hist{bucket=\"4\"}":                                                                        0,
-						"query_running_time_hist{bucket=\"5\"}":                                                                        0,
-						"query_running_time_hist{bucket=\"6\"}":                                                                        0,
-						"query_running_time_hist{bucket=\"inf\"}":                                                                      0,
+						"query_running_time_hist_bucket{le=\"0.1\"}":                                                                   1,
+						"query_running_time_hist_bucket{le=\"0.5\"}":                                                                   0,
+						"query_running_time_hist_bucket{le=\"1\"}":                                                                     0,
+						"query_running_time_hist_bucket{le=\"2.5\"}":                                                                   0,
+						"query_running_time_hist_bucket{le=\"5\"}":                                                                     0,
+						"query_running_time_hist_bucket{le=\"10\"}":                                                                    0,
+						"query_running_time_hist_bucket{le=\"+Inf\"}":                                                                  0,
+						"query_running_time_hist_count":                                                                                1,
+						"query_running_time_hist_sum":                                                                                  0,
 						"repl_slot_replslot_files{slot=\"ocean\"}":                                                                     0,
 						"repl_slot_replslot_wal_keep{slot=\"ocean\"}":                                                                  0,
 						"repl_standby_app_wal_flush_lag_size{application=\"phys-standby2\"}":                                           0,
@@ -632,13 +633,15 @@ func TestCollector_Collect(t *testing.T) {
 						"table_total_size{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_branches\"}":       57344,
 						"table_total_size{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_history\"}":        0,
 						"table_total_size{database=\"postgres\",parent_table=\"\",schema=\"public\",table=\"pgbench_tellers\"}":        90112,
-						"transaction_running_time_hist{bucket=\"1\"}":                                                                  1,
-						"transaction_running_time_hist{bucket=\"2\"}":                                                                  0,
-						"transaction_running_time_hist{bucket=\"3\"}":                                                                  0,
-						"transaction_running_time_hist{bucket=\"4\"}":                                                                  0,
-						"transaction_running_time_hist{bucket=\"5\"}":                                                                  0,
-						"transaction_running_time_hist{bucket=\"6\"}":                                                                  0,
-						"transaction_running_time_hist{bucket=\"inf\"}":                                                                7,
+						"transaction_running_time_hist_bucket{le=\"0.1\"}":                                                             1,
+						"transaction_running_time_hist_bucket{le=\"0.5\"}":                                                             0,
+						"transaction_running_time_hist_bucket{le=\"1\"}":                                                               0,
+						"transaction_running_time_hist_bucket{le=\"2.5\"}":                                                             0,
+						"transaction_running_time_hist_bucket{le=\"5\"}":                                                               0,
+						"transaction_running_time_hist_bucket{le=\"10\"}":                                                              0,
+						"transaction_running_time_hist_bucket{le=\"+Inf\"}":                                                            7,
+						"transaction_running_time_hist_count":                                                                          8,
+						"transaction_running_time_hist_sum":                                                                            4022.747327,
 						"wal_archive_files_done_count":                                                                                 1,
 						"wal_archive_files_ready_count":                                                                                1,
 						"wal_recycled_files":                                                                                           0,
@@ -834,33 +837,86 @@ func TestCollector_VanishedEntitiesStopTheirSeries(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestCollector_HistogramBuckets(t *testing.T) {
-	collr := New()
-	// Unsorted, duplicated bounds; 0.25 s and 250 ms name the same bucket.
-	collr.XactTimeHistogram = []float64{2, 0.5, 0.25, 0.5, 0.250}
-	collr.QueryTimeHistogram = nil
-	require.NoError(t, collr.Init(context.Background()))
-	defer collr.Cleanup(context.Background())
-
-	charts, err := collecttest.ChartTemplateCharts(collr.ChartTemplateYAML())
-	require.NoError(t, err)
-	names := func(context string) []string {
-		var out []string
-		for _, dim := range charts[context].Dimensions {
-			out = append(out, dim.Name)
-		}
-		return out
+func TestCollector_DurationHeatmaps(t *testing.T) {
+	tests := map[string]struct {
+		config      string
+		xact, query map[string]float64
+	}{
+		"omitted": {
+			config: "{}",
+			xact:   map[string]float64{"0.1": 1, "0.5": 1, "1": 0, "2.5": 0, "5": 0, "10": 0, "+Inf": 1},
+			query:  map[string]float64{"0.1": 0, "0.5": 1, "1": 0, "2.5": 0, "5": 0, "10": 0, "+Inf": 1},
+		},
+		"custom transactions, empty queries": {
+			config: "transaction_time_histogram: [2, 0.5, 0.5]\nquery_time_histogram: []",
+			xact:   map[string]float64{"0.5": 2, "2": 0, "+Inf": 1},
+			query:  map[string]float64{"+Inf": 2},
+		},
+		"empty transactions, custom queries": {
+			config: "transaction_time_histogram: []\nquery_time_histogram: [0.25, 4]",
+			xact:   map[string]float64{"+Inf": 3},
+			query:  map[string]float64{"0.25": 1, "4": 0, "+Inf": 1},
+		},
 	}
-	assert.Equal(t, []string{"250ms", "500ms", "2s", "+Inf"}, names("postgres.transactions_duration"))
-	assert.Equal(t, []string{"+Inf"}, names("postgres.queries_duration"))
-	assert.Equal(t, []float64{2, 0.5, 0.25, 0.5, 0.250}, collr.XactTimeHistogram, "the configuration is not modified")
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			// A userconfig export marshals the supplied settings before the job loads them over its defaults.
+			cfg := Config{DSN: "dbname=test"}
+			require.NoError(t, yaml.Unmarshal([]byte(tc.config), &cfg))
+			data, err := yaml.Marshal(cfg)
+			require.NoError(t, err)
+			c := New()
+			require.NoError(t, yaml.Unmarshal(data, &c.Config))
+			require.NoError(t, c.Init(context.Background()))
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			c.db, c.pgVersion = db, pgVersion10
+			t.Cleanup(func() {
+				mock.ExpectClose()
+				c.Cleanup(context.Background())
+				assert.NoError(t, mock.ExpectationsWereMet())
+			})
+			renderer := newChartRenderer()
+			columns := []string{"state", "xact_running_time", "query_running_time"}
+			// A failed row scan must not contribute the first row to the next published point.
+			interrupted := errors.New("interrupted scan")
+			partial := sqlmock.NewRows(columns).AddRow("active", "1", "1").AddRow("active", "2", "2").RowError(1, interrupted)
+			mock.ExpectQuery(queryXactQueryRunningTime()).WillReturnRows(partial)
+			require.ErrorIs(t, c.doQueryXactQueryRunningTime(), interrupted)
 
-	for _, v := range []float64{0.1, 0.25, 0.3, 2, 3} {
-		collr.mx.xactTimeHist.observe(v)
-		collr.mx.queryTimeHist.observe(v)
+			for cycle, samples := range []float64{1, 1, 2} {
+				rows := sqlmock.NewRows(columns)
+				if cycle != 1 {
+					rows.AddRow("idle in transaction", "0.1", "3").
+						AddRow("active", "0.5", "0.25").
+						AddRow("active", "12", "11")
+				}
+				mock.ExpectQuery(queryXactQueryRunningTime()).WillReturnRows(rows)
+				c.resetMetrics()
+				require.NoError(t, c.doQueryXactQueryRunningTime())
+				publishCycle(t, c)
+				charts := normalizeManifestCycle(renderer.plan(t, c))
+				for ctx, want := range map[string]map[string]float64{
+					"postgres.transactions_duration": tc.xact,
+					"postgres.queries_duration":      tc.query,
+				} {
+					ch, ok := charts[ctx]
+					require.True(t, ok, ctx)
+					assert.Equal(t, "heatmap", ch.Type, ctx)
+					got := make(map[string]float64)
+					for _, dim := range ch.Dims {
+						assert.Equal(t, "incremental", dim.Algorithm, ctx)
+						got[dim.Name] = *dim.Value
+					}
+					wantTotal := make(map[string]float64)
+					for dim, count := range want {
+						wantTotal[dim] = count * samples
+					}
+					assert.Equal(t, wantTotal, got, "cycle %d, %s", cycle+1, ctx)
+				}
+			}
+		})
 	}
-	assert.Equal(t, []int64{2, 1, 1, 1}, collr.mx.xactTimeHist.counts)
-	assert.Equal(t, []int64{5}, collr.mx.queryTimeHist.counts)
 }
 
 func TestCollector_doQueryReplicationMetrics_replSlotFilesGate(t *testing.T) {

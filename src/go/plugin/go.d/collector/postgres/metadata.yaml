@@ -168,6 +168,17 @@ modules:
               required: false
               group: Limits
 
+            - name: transaction_time_histogram
+              description: Upper bounds in seconds for the running time of transactions. An empty list counts all observations in a single `+Inf` bucket.
+              default_value: "[0.1, 0.5, 1, 2.5, 5, 10]"
+              required: false
+              group: Histograms
+            - name: query_time_histogram
+              description: Upper bounds in seconds for the running time of active queries. An empty list counts all observations in a single `+Inf` bucket.
+              default_value: "[0.1, 0.5, 1, 2.5, 5, 10]"
+              required: false
+              group: Histograms
+
             - name: functions.top_queries.disabled
               description: Disable the [top-queries](#top-queries) function.
               default_value: false
@@ -790,15 +801,15 @@ modules:
             - name: postgres.transactions_duration
               description: Observed transactions time
               unit: transactions/s
-              chart_type: stacked
+              chart_type: heatmap
               dimensions:
-                - name: a dimension per bucket
+                - name: a dimension per upper bound in seconds, plus +Inf
             - name: postgres.queries_duration
               description: Observed active queries time
               unit: queries/s
-              chart_type: stacked
+              chart_type: heatmap
               dimensions:
-                - name: a dimension per bucket
+                - name: a dimension per upper bound in seconds, plus +Inf
             - name: postgres.locks_utilization
               description: Acquired locks utilization
               unit: percentage

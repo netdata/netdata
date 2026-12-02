@@ -265,6 +265,8 @@ func (c *Collector) doQueryAutovacuumWorkers() error {
 }
 
 func (c *Collector) doQueryXactQueryRunningTime() error {
+	c.mx.xactTimeHist.resetSample()
+	c.mx.queryTimeHist.resetSample()
 	q := queryXactQueryRunningTime()
 
 	var state string

@@ -2,8 +2,6 @@
 
 package postgres
 
-import "github.com/netdata/netdata/go/plugins/pkg/metrix"
-
 // writeMetrics writes this cycle's observations into the metric store. A family is written only when this cycle
 // observed it; its charts follow from what is written.
 func (c *Collector) writeMetrics() {
@@ -42,8 +40,8 @@ func (c *Collector) writeServerMetrics() {
 
 	// pg_stat_activity has 'backend_type' since PostgreSQL 10.
 	if c.pgVersion >= pgVersion10 {
-		writeHistogram(c.xactTimeHistCounters, mx.xactTimeHist)
-		writeHistogram(c.queryTimeHistCounters, mx.queryTimeHist)
+		si.xactTimeHist.ObservePoint(mx.xactTimeHist.point)
+		si.queryTimeHist.ObservePoint(mx.queryTimeHist.point)
 	}
 
 	si.uptime.Observe(float64(mx.uptime))
@@ -100,12 +98,6 @@ func (c *Collector) writeServerMetrics() {
 	}
 	si.databasesCount.Observe(float64(len(c.mx.dbs)))
 	si.locksUtilization.Observe(float64(calcPercentage(locksHeld, mx.maxLocksHeld)))
-}
-
-func writeHistogram(counters []metrix.SnapshotCounter, h *runningTimeHistogram) {
-	for i, n := range h.counts {
-		counters[i].ObserveTotal(float64(n))
-	}
 }
 
 func (c *Collector) writeDatabaseMetrics(m *dbMetrics) {

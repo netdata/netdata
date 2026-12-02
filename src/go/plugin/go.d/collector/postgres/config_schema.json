@@ -187,7 +187,7 @@
       },
       "transaction_time_histogram": {
         "title": "Transaction time histogram",
-        "description": "Buckets for transaction time histogram in milliseconds.",
+        "description": "Upper bounds in seconds for the running time of transactions. An empty list counts all observations in a single `+Inf` bucket.",
         "type": [
           "array",
           "null"
@@ -209,7 +209,7 @@
       },
       "query_time_histogram": {
         "title": "Query time histogram",
-        "description": "Buckets for query time histogram in milliseconds.",
+        "description": "Upper bounds in seconds for the running time of active queries. An empty list counts all observations in a single `+Inf` bucket.",
         "type": [
           "array",
           "null"

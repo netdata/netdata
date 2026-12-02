@@ -80,25 +80,26 @@ type Config struct {
 	Timeout            confopt.Duration       `yaml:"timeout,omitempty" json:"timeout"`
 	CloudAuth          cloudauth.Config       `yaml:"cloud_auth" json:"cloud_auth"`
 	DBSelector         string                 `yaml:"collect_databases_matching,omitempty" json:"collect_databases_matching"`
-	XactTimeHistogram  []float64              `yaml:"transaction_time_histogram,omitempty" json:"transaction_time_histogram"`
-	QueryTimeHistogram []float64              `yaml:"query_time_histogram,omitempty" json:"query_time_histogram"`
+	XactTimeHistogram  histogramBounds        `yaml:"transaction_time_histogram,omitempty" json:"transaction_time_histogram"`
+	QueryTimeHistogram histogramBounds        `yaml:"query_time_histogram,omitempty" json:"query_time_histogram"`
 	MaxDBTables        int64                  `yaml:"max_db_tables" json:"max_db_tables"`
 	MaxDBIndexes       int64                  `yaml:"max_db_indexes" json:"max_db_indexes"`
 	Functions          pgfunc.FunctionsConfig `yaml:"functions,omitempty" json:"functions"`
 }
+
+type histogramBounds []float64
+
+// IsZero lets YAML omit an unspecified option while preserving an explicit empty list.
+func (b histogramBounds) IsZero() bool { return b == nil }
 
 type (
 	Collector struct {
 		collectorapi.Base
 		Config `yaml:",inline" json:""`
 
-		store         metrix.CollectorStore
-		meter         metrix.SnapshotMeter
-		srvInst       *serverInstruments
-		chartTemplate string // charts.yaml with this job's histogram buckets
-
-		xactTimeHistCounters  []metrix.SnapshotCounter
-		queryTimeHistCounters []metrix.SnapshotCounter
+		store   metrix.CollectorStore
+		meter   metrix.SnapshotMeter
+		srvInst *serverInstruments
 
 		// db serves metrics and is reopened by collect after a failure. functionDB serves Functions: it is
 		// created in Init, never replaced by a request, keeps no idle connection, and is closed (handle kept)
@@ -175,13 +176,6 @@ func (c *Collector) Init(context.Context) error {
 
 	c.mx.xactTimeHist = newRunningTimeHistogram(c.XactTimeHistogram)
 	c.mx.queryTimeHist = newRunningTimeHistogram(c.QueryTimeHistogram)
-	c.xactTimeHistCounters = histogramBucketCounters(c.srvInst.xactTimeHist, len(c.mx.xactTimeHist.bounds))
-	c.queryTimeHistCounters = histogramBucketCounters(c.srvInst.queryTimeHist, len(c.mx.queryTimeHist.bounds))
-	tmpl, err := buildChartTemplate(c.mx.xactTimeHist.bounds, c.mx.queryTimeHist.bounds)
-	if err != nil {
-		return fmt.Errorf("building the chart template: %v", err)
-	}
-	c.chartTemplate = tmpl
 
 	functionDB, err := c.newConnectionPool()
 	if err != nil {
@@ -216,7 +210,7 @@ func (c *Collector) Collect(context.Context) error {
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
-func (c *Collector) ChartTemplateYAML() string { return c.chartTemplate }
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
 
 func (c *Collector) Cleanup(ctx context.Context) {
 	if c.funcRouter != nil {

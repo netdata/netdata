@@ -11,8 +11,8 @@ groups:
       - server_connections_state_idle_in_transaction_aborted
       - server_connections_state_fastpath_function_call
       - server_connections_state_disabled
-      - transaction_running_time_hist
-      - query_running_time_hist
+      - transaction_running_time_hist_bucket
+      - query_running_time_hist_bucket
       - locks_utilization
       - autovacuum_analyze
       - autovacuum_vacuum_analyze
@@ -102,20 +102,18 @@ groups:
         family: transactions
         context: transactions_duration
         units: transactions/s
-        type: stacked
+        type: heatmap
         priority: 70005
         dimensions:
-          - selector: 'transaction_running_time_hist{bucket="inf"}'
-            name: "+Inf"
+          - selector: transaction_running_time_hist_bucket
       - title: Observed active queries time
         family: queries
         context: queries_duration
         units: queries/s
-        type: stacked
+        type: heatmap
         priority: 70008
         dimensions:
-          - selector: 'query_running_time_hist{bucket="inf"}'
-            name: "+Inf"
+          - selector: query_running_time_hist_bucket
       - title: Acquired locks utilization
         family: locks
         context: locks_utilization
