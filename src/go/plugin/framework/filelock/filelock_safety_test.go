@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"testing"
 
+	"github.com/gofrs/flock"
+
 	"github.com/netdata/netdata/go/plugins/pkg/safefile"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -42,6 +44,29 @@ func TestLockerCrossProcess(t *testing.T) {
 	ok, err = l.Lock("name")
 	require.NoError(t, err)
 	assert.True(t, ok)
+}
+
+func TestLockerInteroperatesWithExistingLockBackend(t *testing.T) {
+	l := New(t.TempDir())
+	t.Cleanup(l.UnlockAll)
+	const owner = "owner"
+	existing := flock.New(l.filename(owner))
+	t.Cleanup(func() { _ = existing.Close() })
+
+	locked, err := existing.TryLock()
+	require.NoError(t, err)
+	require.True(t, locked)
+	locked, err = l.Lock(owner)
+	require.NoError(t, err)
+	require.False(t, locked)
+	require.NoError(t, existing.Close())
+
+	locked, err = l.Lock(owner)
+	require.NoError(t, err)
+	require.True(t, locked)
+	locked, err = existing.TryLock()
+	require.NoError(t, err)
+	require.False(t, locked)
 }
 
 func TestLockerSubprocess(t *testing.T) {
