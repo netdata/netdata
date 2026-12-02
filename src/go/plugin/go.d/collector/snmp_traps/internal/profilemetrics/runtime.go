@@ -33,6 +33,11 @@ type Runtime struct {
 	diagnostics profileMetricDiagnostics
 }
 
+// SetSourceHashSalt binds host identity after preparation and before observations begin.
+func (rt *Runtime) SetSourceHashSalt(salt string) {
+	rt.sourceHashSalt = salt
+}
+
 type profileMetricDiagnostics struct {
 	ruleMissed        uint64
 	extractionFailed  uint64

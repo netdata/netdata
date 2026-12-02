@@ -18,41 +18,26 @@ type preparedOutputs struct {
 	journalHost eventjournal.Host
 }
 
-func (j *Job) prepareOutputs(report output.OutcomeReporter) (*preparedOutputs, error) {
-	prepared := &preparedOutputs{}
+func (j *Job) openJournal(ctx context.Context, prepared *preparedOutputs) error {
 	if !j.policy.journalEnabled {
-		return prepared, nil
+		return nil
 	}
 	if err := journal.ValidateLogRoot(); err != nil {
-		return nil, startupError(err)
+		return err
 	}
 	host, err := j.deps.HostIdentity.Fresh()
 	if err != nil {
-		return nil, startupError(err)
+		return err
 	}
 	prepared.journalHost = host
 	prepared.journal, err = journal.Prepare(
+		ctx,
 		journal.Root(j.policy.jobName),
 		j.policy.journal,
 		host,
-		journal.Options{Report: report},
+		journal.Options{Report: j.reportOutput},
 	)
-	if err != nil {
-		return nil, startupError(err)
-	}
-	return prepared, nil
-}
-
-func (p *preparedOutputs) prepareOTLP(ctx context.Context, jobName string, policy otlp.Policy, report output.OutcomeReporter) error {
-	writer, err := otlp.Prepare(ctx, jobName, policy, otlp.Options{
-		Authoritative: p.journal == nil,
-		Report:        report,
-	})
-	if err != nil {
-		return err
-	}
-	p.otlp = writer
-	return nil
+	return err
 }
 
 func (p *preparedOutputs) coordinator(report output.OutcomeReporter) (output.Writer, telemetry.ErrorKind) {

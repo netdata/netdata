@@ -445,6 +445,7 @@ func BenchmarkFullPacketToJournalProductionQueue(b *testing.B) {
 func newBenchmarkJournalWriter(b *testing.B, dir string) *journal.Writer {
 	b.Helper()
 	writer, err := journal.Prepare(
+		b.Context(),
 		dir,
 		eventjournal.Policy{RotationSize: 200 * 1024 * 1024},
 		newTestJournalHostProvider(),

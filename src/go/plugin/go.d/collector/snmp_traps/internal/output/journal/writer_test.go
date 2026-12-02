@@ -53,6 +53,7 @@ func (p *staticHostProvider) MonotonicUsec() uint64      { return p.nextMono.Add
 func prepareTestWriter(t testing.TB, dir string, report output.OutcomeReporter) *Writer {
 	t.Helper()
 	writer, err := Prepare(
+		t.Context(),
 		dir,
 		eventjournal.Policy{
 			RotationSize: testRotationSize,
@@ -101,7 +102,7 @@ func TestPrepareCreatesTrapJournal(t *testing.T) {
 }
 
 func TestPrepareRequiresHost(t *testing.T) {
-	_, err := Prepare(t.TempDir(), eventjournal.Policy{}, nil, Options{})
+	_, err := Prepare(t.Context(), t.TempDir(), eventjournal.Policy{}, nil, Options{})
 	assert.EqualError(t, err, "missing journal host provider")
 }
 

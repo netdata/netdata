@@ -133,6 +133,7 @@ type gatedSink struct {
 	gates    map[int]chan struct{}
 	entered  chan int
 	writeErr error
+	closeErr error
 
 	mu           sync.Mutex
 	writes       int
@@ -164,7 +165,7 @@ func (s *gatedSink) close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closes++
-	return nil
+	return s.closeErr
 }
 
 func newTestWriter(sink journalSink, cfg WriterConfig[*testEvent]) *Writer[*testEvent] {
@@ -414,6 +415,7 @@ func TestWriterFlushUnderSustainedWrites(t *testing.T) {
 
 func TestWriterSecondCloseWaitsForFirst(t *testing.T) {
 	writeErr := errors.New("write failed")
+	closeErr := errors.New("archive failed")
 	gate := make(chan struct{})
 	var releaseGate sync.Once
 	t.Cleanup(func() { releaseGate.Do(func() { close(gate) }) })
@@ -422,6 +424,7 @@ func TestWriterSecondCloseWaitsForFirst(t *testing.T) {
 		gates:    map[int]chan struct{}{0: gate},
 		entered:  make(chan int, 1),
 		writeErr: writeErr,
+		closeErr: closeErr,
 	}
 	writer := newTestWriter(sink, WriterConfig[*testEvent]{})
 	require.NoError(t, writer.Start())
@@ -445,8 +448,11 @@ func TestWriterSecondCloseWaitsForFirst(t *testing.T) {
 	}
 
 	releaseGate.Do(func() { close(gate) })
-	require.ErrorIs(t, <-firstErr, writeErr)
-	require.ErrorIs(t, <-secondErr, writeErr)
+	first, second := <-firstErr, <-secondErr
+	require.ErrorIs(t, first, writeErr)
+	require.ErrorIs(t, first, closeErr)
+	require.Same(t, first, second)
+	require.Same(t, first, writer.Close())
 	sink.mu.Lock()
 	defer sink.mu.Unlock()
 	assert.Equal(t, 1, sink.closes)

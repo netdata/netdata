@@ -74,17 +74,17 @@ func (l *Locker) Lock(name string) (bool, error) {
 	return ok, err
 }
 
-func (l *Locker) Unlock(name string) {
+// Unlock releases the lock and closes its handle. The lock file remains in place.
+func (l *Locker) Unlock(name string) error {
 	filename := l.filename(name)
 
 	locker, ok := l.locks[filename]
 	if !ok {
-		return
+		return nil
 	}
 
 	delete(l.locks, filename)
-
-	_ = locker.Close()
+	return locker.Close()
 }
 
 func (l *Locker) UnlockAll() {

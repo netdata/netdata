@@ -570,63 +570,24 @@ rule names). Rules come from the profiles (Stage 3) and turn traps into time-ser
 
 ## Startup and Shutdown
 
-### Init: validate purely, then start as a transaction
+### Preflight and activation
 
-`Collector.Init` does nothing fallible before validation completes:
+`Collector.Init` validates the configuration, prepares the profile catalog and chart template, checks the
+Netdata log directory when journaling is enabled, and probes the OTLP target when configured. The framework
+captures profile-derived charts before activation. DynCfg `test` uses `Init` and `Check`. These phases leave
+the listener, journal, and SNMPv3 engine state to the active runtime. Rejected preflight keeps the incumbent
+running.
 
-1. **`validateConfig` is pure** — value receiver, zero mutation, no I/O. Every config rule (listener, versions, USM,
-   CIDRs, dedup, OTLP, retention, overrides, profile-metric selection) fails here as a DynCfg **422 (non-retryable)**.
-2. **`job.Start` acquires everything** in a fixed order, with hand-rolled rollback on every failure path. Failures
-   here are DynCfg **503 (retryable)** — except v3 *preparation* errors that are really config errors, which are
-   re-classified via `receiver.IsConfigPreparationError`. Misclassifying a transient failure as config permanently
-   rejects a config that a retry would accept.
+After the predecessor finishes cleanup, `CollectorV2Runner.Run` binds the UDP endpoints, acquires the job's
+journal and its exclusive lease when enabled, and prepares SNMPv3 engine state. It attaches telemetry, starts
+outputs and dedup, and starts the receiver last. Only then can it signal readiness. An accepted DynCfg update
+returns **202** before activation settles. An activation failure reports **Failed** and uses configured startup
+retries. UDP packets sent between the old and new listeners can be lost.
 
-```mermaid
-flowchart TD
-    Val("validateConfig<br/>pure, no resources")
-    Lease("acquire catalog lease<br/>+ profile metrics runtime")
-    Journal("prepare journal<br/>log root · host identity · open")
-    Bind("bind UDP sockets")
-    V3("prepare v3 state<br/>engine boots · local engine ID")
-    Tel("attach telemetry<br/>replay bind events")
-    OTLP("preflight OTLP<br/>ready + empty export")
-    Wire("coordinator · deduper")
-    Start("start outputs<br/>OTLP then journal")
-    Commit("commit<br/>versions write-back · c.job set")
-    Recv("receiver.Start<br/>packets flow — LAST")
-    Fail("rollback everything acquired<br/>422 config / 503 retryable")
-
-    Val --> Lease --> Journal --> Bind --> V3 --> Tel --> OTLP --> Wire --> Start --> Commit --> Recv
-    Val -->|"invalid"| Fail
-    Lease -->|"error"| Fail
-    Journal -->|"error"| Fail
-    Bind -->|"error"| Fail
-    V3 -->|"error"| Fail
-    OTLP -->|"error"| Fail
-    Start -->|"error"| Fail
-
-    classDef core fill:#fef3c7,stroke:#d97706,color:#0b1021;
-    classDef recv fill:#dcfce7,stroke:#16a34a,color:#0b1021;
-    classDef err fill:#fee2e2,stroke:#dc2626,color:#0b1021;
-    class Val,Lease,Journal,Bind,V3,Tel,OTLP,Wire,Start,Commit core;
-    class Recv recv;
-    class Fail err;
-```
-
-Details that matter:
-
-- **The receiver starts last.** Nothing downstream can be half-built when the first packet arrives. `Bind()` returns
-  its non-fatal events (e.g. a degraded receive buffer) *as values* so they can be replayed into telemetry after it
-  attaches — routing them through the callback would lose them.
-- **The only config write-back** happens inside the commit: normalized `versions` are copied back so DynCfg
-  round-trips show them — but only after a successful start; a failed `Init` leaves the user's raw values intact.
-- **The catalog manager commits on success** (`services.go:catalogCandidate`): a failed `Init` must not freeze bad
-  profile paths into the shared process-wide slot.
-- **`Init` is idempotent** (`c.job != nil` short-circuits); `Check()` is a no-op; `Cleanup` + `Init` is a full fresh
-  start.
-- **Two host-identity accessors are not interchangeable**: the journal writer uses `Fresh()` (reloaded every
-  attempt, so a transient failure recovers on DynCfg retry), while timestamps and the metric hash salt use
-  `CachedFallback()` (`sync.Once` — a first failure is sticky for the process and degrades gracefully).
+`Bind` returns nonfatal buffer events so the job can replay them after attaching telemetry. Once acquisition
+succeeds, the collector commits its catalog manager. It takes the journal's host identity from `Fresh()` at
+each activation and uses its monotonic clock for journal entries. `CachedFallback()` supplies the metric hash
+salt and the monotonic clock when the job has no journal host.
 
 ### Cleanup: reverse the dependencies, in order
 
@@ -635,7 +596,8 @@ Details that matter:
 1. **`receiver.Close()`** — closes sockets and *joins* the read goroutines. After this, no packet is in flight, which
    is what makes the following unsynchronized teardown race-free.
 2. **`deduper.Close()`** — synchronously writes the final dedup summary *through the still-open writer*.
-3. **`writer.Close()`** — drains and closes journal, then OTLP.
+3. **`writer.Close()`** — drains and closes journal, releases its filesystem lease, then closes OTLP. A rejected
+   candidate releases its prepared OTLP connection and catalog lease during cleanup.
 4. **`profileLease.Close()`** — the last lease unloads the catalog epoch (writer closed first, so no in-flight
    serialization can touch a released epoch).
 5. **`journalActivity.Close()`** — decrements the ref-count that keeps the logs Function published.

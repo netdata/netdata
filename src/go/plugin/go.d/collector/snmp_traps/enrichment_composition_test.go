@@ -34,7 +34,7 @@ func TestCollectorsShareBorrowedReverseDNSCacheAcrossCleanup(t *testing.T) {
 	if err := first.Init(context.Background()); err != nil {
 		t.Fatalf("initialize first collector: %v", err)
 	}
-	t.Cleanup(func() { first.Cleanup(context.Background()) })
+	stop := startTestCollector(t, first)
 
 	firstEntry := &model.TrapEntry{SourceIP: "192.0.2.10"}
 	first.services.enricher.Enrich(firstEntry, true)
@@ -42,7 +42,7 @@ func TestCollectorsShareBorrowedReverseDNSCacheAcrossCleanup(t *testing.T) {
 	if first.job == nil {
 		t.Fatal("first collector did not reach a running Job before cleanup")
 	}
-	first.Cleanup(context.Background())
+	stop()
 
 	secondEntry := &model.TrapEntry{SourceIP: "192.0.2.10"}
 	second.services.enricher.Enrich(secondEntry, true)

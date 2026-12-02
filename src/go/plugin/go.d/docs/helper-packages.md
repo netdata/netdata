@@ -521,12 +521,13 @@ it through a logs Function, such as received SNMP traps.
 
 - Layout: one stream per owner (normally a job) under `<log dir>/<namespace>/<owner>`. The owner MUST be a validated
   single path segment.
-- Writing: `OpenWriter` with an `Encoder` that adds the entry's fields and timestamp, then `Start` before the first
-  `Write`. `Write` never blocks; it returns `ErrQueueFull` when the queue is full. Size `QueueCapacity` from the
-  producer's rate and entry size. The first worker failure stops the stream and is reported once. `Close` writes and
-  syncs the queued entries; call it on shutdown and when startup fails after `OpenWriter`.
-- Retention: embed `RetentionConfig` as the `retention` option block and convert it with `Policy(defaultMaxSize)`,
-  where `defaultMaxSize` is a positive byte count.
+- Writing: call `OpenWriter(ctx, cfg)` only when the collector owns its active runtime. For an event receiver,
+  use `CollectorV2Runner.Run` after predecessor cleanup. `OpenWriter` acquires an exclusive filesystem lease for
+  the dedicated owner directory. Call `Start` before `Write` and `Close` on shutdown or a failed startup.
+  A full queue returns `ErrQueueFull`. Size the queue from the producer's rate and entry size.
+- Retention: embed `RetentionConfig` and pass a positive default byte count to `Policy`. The default storage
+  mode covers all machine IDs for an owner. The SNMP traps adapter selects the legacy machine-local mode to
+  preserve existing filename and eviction behavior.
 - Reading: `NewLogsHandler` answers one raw logs method over the namespace directory, with one source per owner.
 - Host identity: open each stream with the host from `HostIdentity.Fresh` and stamp that stream's entries with the
   same host's monotonic clock. Use `HostIdentity.CachedFallback` only when no stream host exists, such as when the

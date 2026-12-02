@@ -3,6 +3,7 @@
 package eventjournal
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -24,6 +25,8 @@ var (
 	ErrClosed = errors.New("journal writer is closed")
 	// ErrNotStarted is returned by Write and Flush before Start.
 	ErrNotStarted = errors.New("journal writer is not started")
+	// ErrStreamBusy is returned when another writer owns the stream directory.
+	ErrStreamBusy = errors.New("journal stream already has a writer")
 )
 
 // Encoder writes one entry's fields and timestamp. The writer calls it from its single worker goroutine, so an
@@ -34,12 +37,14 @@ type Encoder[T any] interface {
 
 // WriterConfig configures one stream.
 type WriterConfig[T any] struct {
-	// Dir is the stream directory, normally StreamDir(namespace, owner).
+	// Dir is the dedicated directory for one stream, normally StreamDir(namespace, owner).
 	Dir string
-	// Source names the journal files: <Source>@....journal.
+	// Source is the prefix of this stream's journal filenames.
 	Source string
 	// Policy is the stream's retention and rotation policy.
 	Policy Policy
+	// RetentionScope selects an on-disk mode. The zero value is owner-wide.
+	RetentionScope RetentionScope
 	// Host supplies the machine and boot IDs. Required.
 	Host Host
 	// Encoder converts entries to fields. Required.
@@ -74,6 +79,7 @@ type Writer[T any] struct {
 	doneCh  chan struct{}
 	// closeDone is closed when the first Close has closed the journal.
 	closeDone chan struct{}
+	closeErr  error // published by closing closeDone
 
 	queueMu   sync.Mutex
 	started   bool
@@ -88,12 +94,12 @@ type Writer[T any] struct {
 	lastRetentionSweep     time.Time
 }
 
-// OpenWriter opens the stream's journal eagerly, creating its directory, and returns a writer that is not started.
-func OpenWriter[T any](cfg WriterConfig[T]) (*Writer[T], error) {
+// OpenWriter acquires the stream lease, opens the journal eagerly and returns a writer that is not started.
+func OpenWriter[T any](ctx context.Context, cfg WriterConfig[T]) (*Writer[T], error) {
 	if cfg.Encoder == nil {
 		return nil, errors.New("eventjournal: nil encoder")
 	}
-	sink, err := openSDKSink(cfg.Dir, cfg.Source, cfg.Policy, cfg.Host)
+	sink, err := openSDKSink(ctx, cfg.Dir, cfg.Source, cfg.Policy, cfg.RetentionScope, cfg.Host)
 	if err != nil {
 		return nil, err
 	}
@@ -361,13 +367,13 @@ func (w *Writer[T]) stoppedErr() error {
 }
 
 // Close writes the queued entries, syncs and closes the journal. It returns the first worker failure, if any. Later
-// calls wait until the journal is closed and return the recorded failure.
+// calls wait for shutdown and return the same result, including any close errors.
 func (w *Writer[T]) Close() error {
 	w.queueMu.Lock()
 	if w.closed {
 		w.queueMu.Unlock()
 		<-w.closeDone
-		return w.failure()
+		return w.closeErr
 	}
 	w.closed = true
 	started := w.started
@@ -377,25 +383,20 @@ func (w *Writer[T]) Close() error {
 	w.queueMu.Unlock()
 	defer close(w.closeDone)
 
-	if !started {
-		if err := w.sink.close(); err != nil {
-			w.setFailure(err)
-			return err
-		}
-		return nil
+	if started {
+		<-w.doneCh
 	}
-	<-w.doneCh
 
-	workerErr := w.failure()
+	w.closeErr = w.failure()
 	if err := w.sink.close(); err != nil {
-		w.setFailure(err)
-		if workerErr != nil {
-			return errors.Join(workerErr, err)
+		if w.closeErr != nil {
+			w.closeErr = errors.Join(w.closeErr, err)
+		} else {
+			w.closeErr = err
 		}
-		return err
+		w.setFailure(err)
 	}
-
-	return workerErr
+	return w.closeErr
 }
 
 func (w *Writer[T]) failure() error {

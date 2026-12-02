@@ -21,6 +21,16 @@ const (
 	bytesPerGB      = 1024 * 1024 * 1024
 )
 
+// RetentionScope selects how a dedicated stream is named and which files its policy covers.
+type RetentionScope uint8
+
+const (
+	// OwnerRetention uses strict active naming and applies one policy across all machine IDs.
+	OwnerRetention RetentionScope = iota
+	// MachineRetention preserves the SDK's legacy chain naming and current-machine policy.
+	MachineRetention
+)
+
 // RetentionConfig is the user-facing `retention` option block of a stream. Sizes accept B, KB, MB and GB suffixes in
 // binary units; durations accept Go durations plus d (day) and w (week) units.
 type RetentionConfig struct {

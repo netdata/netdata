@@ -3,29 +3,80 @@
 package eventjournal
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/filelock"
 )
+
+const streamLockName = "eventjournal"
 
 // sdkSink writes one stream through the journal SDK: eager open, strict identity, compact, uncompressed, unsealed.
 type sdkSink struct {
 	mu                  sync.Mutex
 	log                 *sdkjournal.Log
+	lease               *filelock.Locker
 	host                Host
 	binaryEncodedFields atomic.Uint64
 }
 
-func openSDKSink(dir, source string, policy Policy, host Host) (*sdkSink, error) {
+func openSDKSink(
+	ctx context.Context,
+	dir, source string,
+	policy Policy,
+	scope RetentionScope,
+	host Host,
+) (_ *sdkSink, openErr error) {
 	if host == nil {
 		return nil, errors.New("missing journal host provider")
 	}
 
+	if scope != OwnerRetention && scope != MachineRetention {
+		return nil, fmt.Errorf("eventjournal: invalid retention scope %d", scope)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return nil, fmt.Errorf("create journal stream directory %s: %w", dir, err)
+	}
+	lease := filelock.New(dir)
+	locked, err := lease.Lock(streamLockName)
+	if err != nil {
+		return nil, fmt.Errorf("lock journal stream %s: %w", dir, err)
+	}
+	if !locked {
+		return nil, fmt.Errorf("%w: %s", ErrStreamBusy, dir)
+	}
+	opened := false
+	defer func() {
+		if !opened {
+			if err := lease.Unlock(streamLockName); err != nil {
+				openErr = errors.Join(openErr, fmt.Errorf("release journal stream %s: %w", dir, err))
+			}
+		}
+	}()
+
+	ownerRetention := scope == OwnerRetention
+	if ownerRetention {
+		if err := verifyRecoveredActives(ctx, dir, source); err != nil {
+			return nil, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	logCfg := sdkjournal.LogConfig{
-		Source: source,
+		Source:              source,
+		StrictSystemdNaming: ownerRetention,
+		RootRetention:       ownerRetention,
 		Options: sdkjournal.Options{
 			MachineID:   host.MachineID(),
 			BootID:      host.BootID(),
@@ -44,10 +95,37 @@ func openSDKSink(dir, source string, policy Policy, host Host) (*sdkSink, error)
 		return nil, fmt.Errorf("open journal log %s: %w", dir, err)
 	}
 
+	if ownerRetention {
+		if result, ok := log.LastRootRetentionResult(); ok && result.Err != nil {
+			return nil, errors.Join(fmt.Errorf("enforce journal retention: %w", result.Err), log.CloseWithoutRetention())
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, errors.Join(err, log.CloseWithoutRetention())
+	}
+
+	opened = true
 	return &sdkSink{
-		log:  log,
-		host: host,
+		log:   log,
+		lease: lease,
+		host:  host,
 	}, nil
+}
+
+func verifyRecoveredActives(ctx context.Context, dir, source string) error {
+	inventory, err := sdkjournal.InspectRootRetention(dir, source)
+	if err != nil {
+		return fmt.Errorf("inspect journal stream %s: %w", dir, err)
+	}
+	for _, file := range inventory.Files {
+		if file.Active {
+			if err := sdkjournal.VerifyIndex(ctx, file.Path); err != nil {
+				return fmt.Errorf("verify recovered journal %s: %w", file.Path, err)
+			}
+		}
+	}
+	return nil
 }
 
 func rotationPolicy(p Policy) sdkjournal.RotationPolicy {
@@ -132,5 +210,8 @@ func (s *sdkSink) close() error {
 	}
 	err := s.log.Close()
 	s.log = nil
+	if releaseErr := s.lease.Unlock(streamLockName); releaseErr != nil {
+		return errors.Join(err, fmt.Errorf("release journal stream: %w", releaseErr))
+	}
 	return err
 }

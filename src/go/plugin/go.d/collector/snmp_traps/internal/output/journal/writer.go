@@ -3,6 +3,7 @@
 package journal
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -56,11 +57,12 @@ var (
 )
 
 // Prepare opens the job's journal in dir; the returned writer is not started.
-func Prepare(dir string, policy eventjournal.Policy, host eventjournal.Host, opts Options) (*Writer, error) {
-	return prepare(dir, policy, host, opts, 0)
+func Prepare(ctx context.Context, dir string, policy eventjournal.Policy, host eventjournal.Host, opts Options) (*Writer, error) {
+	return prepare(ctx, dir, policy, host, opts, 0)
 }
 
 func prepare(
+	ctx context.Context,
 	dir string,
 	policy eventjournal.Policy,
 	host eventjournal.Host,
@@ -68,14 +70,15 @@ func prepare(
 	capacity int,
 ) (*Writer, error) {
 	report := opts.Report
-	w, err := eventjournal.OpenWriter(eventjournal.WriterConfig[*model.TrapEntry]{
-		Dir:           dir,
-		Source:        source,
-		Policy:        policy,
-		Host:          host,
-		Encoder:       &hotSerializer{},
-		QueueCapacity: capacity,
-		Name:          writerName,
+	w, err := eventjournal.OpenWriter(ctx, eventjournal.WriterConfig[*model.TrapEntry]{
+		Dir:            dir,
+		Source:         source,
+		Policy:         policy,
+		RetentionScope: eventjournal.MachineRetention,
+		Host:           host,
+		Encoder:        &hotSerializer{},
+		QueueCapacity:  capacity,
+		Name:           writerName,
 		OnFailure: func(err error) {
 			report.Report(output.Outcome{
 				Backend:       output.BackendJournal,

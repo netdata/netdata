@@ -27,6 +27,7 @@ func BenchmarkTrapEncode(b *testing.B) {
 
 func BenchmarkJournalTrapWriterDrain(b *testing.B) {
 	writer, err := prepare(
+		b.Context(),
 		b.TempDir(),
 		eventjournal.Policy{
 			RotationSize: testRotationSize,

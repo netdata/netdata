@@ -4,6 +4,7 @@ package eventjournal
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -31,26 +32,27 @@ var testPolicy = Policy{
 
 func openTestWriter(t *testing.T, dir string) *Writer[*testEvent] {
 	t.Helper()
-	writer, err := OpenWriter(WriterConfig[*testEvent]{
-		Dir:     dir,
-		Source:  testSource,
-		Policy:  testPolicy,
-		Host:    newTestHost(),
-		Encoder: testEncoder{},
+	writer, err := OpenWriter(t.Context(), WriterConfig[*testEvent]{
+		Dir:            dir,
+		Source:         testSource,
+		Policy:         testPolicy,
+		RetentionScope: MachineRetention,
+		Host:           newTestHost(),
+		Encoder:        testEncoder{},
 	})
 	require.NoError(t, err)
 	return writer
 }
 
 func TestOpenWriterRequiresEncoderAndHost(t *testing.T) {
-	_, err := OpenWriter(WriterConfig[*testEvent]{
+	_, err := OpenWriter(t.Context(), WriterConfig[*testEvent]{
 		Dir:    t.TempDir(),
 		Source: testSource,
 		Host:   newTestHost(),
 	})
 	assert.EqualError(t, err, "eventjournal: nil encoder")
 
-	_, err = OpenWriter(WriterConfig[*testEvent]{
+	_, err = OpenWriter(t.Context(), WriterConfig[*testEvent]{
 		Dir:     t.TempDir(),
 		Source:  testSource,
 		Encoder: testEncoder{},
@@ -71,6 +73,140 @@ func TestOpenWriterCreatesJournalEagerly(t *testing.T) {
 	assert.DirExists(t, journalDir)
 	assert.FileExists(t, activePath)
 	assert.True(t, strings.HasPrefix(filepath.Base(activePath), testSource+"@"), "active journal path = %s", activePath)
+}
+
+func TestOpenWriterExcludesCompetingOwners(t *testing.T) {
+	const childPathEnv = "NETDATA_TEST_EVENTJOURNAL_LOCK_DIR"
+	cfg := WriterConfig[*testEvent]{
+		Dir:     os.Getenv(childPathEnv),
+		Source:  testSource,
+		Host:    newTestHost(),
+		Encoder: testEncoder{},
+	}
+	if cfg.Dir != "" {
+		_, err := OpenWriter(t.Context(), cfg)
+		require.ErrorIs(t, err, ErrStreamBusy)
+		return
+	}
+
+	cfg.Dir = t.TempDir()
+	first, err := OpenWriter(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = first.Close() })
+	require.NoError(t, first.Start())
+	require.NoError(t, first.Write(newTestEvent("incumbent event")))
+	require.NoError(t, first.Flush())
+
+	otherHost := newTestHost()
+	otherHost.machineID[0] ^= 0x80
+	conflicting := cfg
+	conflicting.Host = otherHost
+	_, err = OpenWriter(t.Context(), conflicting)
+	require.ErrorIs(t, err, ErrStreamBusy)
+	assert.NoDirExists(t, filepath.Join(cfg.Dir, otherHost.MachineID().String()))
+
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestOpenWriterExcludesCompetingOwners$")
+	cmd.Env = append(os.Environ(), childPathEnv+"="+cfg.Dir)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+
+	other := cfg
+	other.Dir = t.TempDir()
+	independent, err := OpenWriter(t.Context(), other)
+	require.NoError(t, err)
+	require.NoError(t, independent.Close())
+
+	require.NoError(t, first.Close())
+	takeover, err := OpenWriter(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = takeover.Close() })
+	require.NoError(t, takeover.Start())
+	require.NoError(t, takeover.Write(newTestEvent("successor event")))
+	require.NoError(t, takeover.Close())
+
+	inventory, err := sdkjournal.InspectRootRetention(cfg.Dir, testSource)
+	require.NoError(t, err)
+	var entries uint64
+	for _, file := range inventory.Files {
+		entries += file.Entries
+	}
+	require.EqualValues(t, 2, entries, "both writers' flushed data survives sequential takeover")
+}
+
+func TestOpenWriterFailedOpenReleasesOwnership(t *testing.T) {
+	cfg := WriterConfig[*testEvent]{
+		Dir:     t.TempDir(),
+		Source:  testSource,
+		Host:    &testHost{},
+		Encoder: testEncoder{},
+	}
+	_, err := OpenWriter(t.Context(), cfg)
+	require.ErrorContains(t, err, "strict identity requires machine id")
+
+	cfg.Host = newTestHost()
+	writer, err := OpenWriter(t.Context(), cfg)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+}
+
+func TestRetentionScopeAcrossMachineIDs(t *testing.T) {
+	for name, scope := range map[string]RetentionScope{
+		"owner": OwnerRetention, "legacy": MachineRetention,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, limit := range []string{"age", "size"} {
+				t.Run(limit, func(t *testing.T) {
+					cfg := WriterConfig[*testEvent]{
+						Dir:            t.TempDir(),
+						Source:         testSource,
+						Host:           newTestHost(),
+						Encoder:        testEncoder{},
+						RetentionScope: scope,
+					}
+					writer, err := OpenWriter(t.Context(), cfg)
+					require.NoError(t, err)
+					t.Cleanup(func() { _ = writer.Close() })
+					require.NoError(t, writer.Start())
+					event := newTestEvent("prior machine")
+					event.realtime = time.Now().Add(-time.Hour).UnixMicro()
+					require.NoError(t, writer.Write(event))
+					require.NoError(t, writer.Close())
+
+					oldFiles, err := filepath.Glob(filepath.Join(cfg.Dir, cfg.Host.MachineID().String(), "*.journal"))
+					require.NoError(t, err)
+					require.Len(t, oldFiles, 1)
+					if limit == "age" {
+						cfg.Policy.MaxDuration = time.Minute
+					} else {
+						stat, err := os.Stat(oldFiles[0])
+						require.NoError(t, err)
+						cfg.Policy.MaxSize = uint64(stat.Size())
+					}
+					nextHost := newTestHost()
+					nextHost.machineID[0] ^= 0x80
+					cfg.Host = nextHost
+
+					successor, err := OpenWriter(t.Context(), cfg)
+					require.NoError(t, err)
+					t.Cleanup(func() { _ = successor.Close() })
+					require.NoError(t, successor.Start())
+					require.NoError(t, successor.Write(newTestEvent("next machine")))
+					require.NoError(t, successor.Flush())
+
+					if scope == OwnerRetention {
+						require.NoFileExists(t, oldFiles[0])
+					} else {
+						require.FileExists(t, oldFiles[0], "SNMP's legacy scope preserves old-machine history")
+					}
+					require.NoError(t, successor.Close())
+				})
+			}
+		})
+	}
 }
 
 func TestWriterCreatesCompactUnsealedUncompressedJournal(t *testing.T) {

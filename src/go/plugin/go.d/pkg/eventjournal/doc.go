@@ -5,21 +5,29 @@
 //
 // Layout: every consumer owns a namespace directory, and every owner inside it (normally a job) owns one stream:
 //
-//	<log dir>/<namespace>/<owner>/<machine-id>/<source>@<seqnum-id>-<head-seqnum>-<head-realtime>.journal
+//	<log dir>/<namespace>/<owner>/<machine-id>/<source>.journal
+//
+// The strict active filename shown here is used with OwnerRetention. Archived files use
+// <source>@<seqnum-id>-<head-seqnum>-<head-realtime>.journal. MachineRetention also uses that pattern for active
+// files. SNMP traps use MachineRetention to keep the shipped layout.
 //
 // The log directory is NETDATA_LOG_DIR, then the build-time log directory, then /var/log/netdata.
 //
-// Writing: a Writer owns one stream. Write only enqueues; a single worker goroutine encodes each entry through the
-// consumer's Encoder, appends it, syncs pending entries to disk once per second (Flush and Close sync at once), and
-// enforces the stream's retention policy on a schedule derived from it. The first worker error stops the stream
-// permanently and is reported once through WriterConfig.OnFailure; later calls return that error.
+// Writing: one filesystem lease protects each dedicated owner directory across file rotation and machine-ID changes.
+// OpenWriter acquires it before inspecting or opening the journal, and Close releases it after SDK shutdown.
+// Call OpenWriter only during active ownership, after predecessor cleanup in a managed collector.
+// Write enqueues and a single worker encodes and appends entries. The worker periodically syncs pending entries
+// and enforces retention. Flush and Close explicitly sync pending entries. The first worker failure stops the
+// stream and is reported once through WriterConfig.OnFailure. Every Close caller receives the same shutdown result.
 //
 // Reading: a LogsHandler answers the logs Function of one namespace. Each owner directory is a log source, so a
 // stream stays browsable after its job stops. The journal SDK provides facets, histograms, filters and paging.
 //
 // Retention: RetentionConfig is the user-facing `retention` option block (max_size, max_duration, rotation_size,
-// rotation_duration). Each consumer supplies its own positive default max_size; a null or empty max_size also means
-// that default, so size-based eviction cannot be disabled.
+// rotation_duration). Each consumer supplies its own positive default max_size. An omitted, null or empty max_size
+// uses that default. OwnerRetention is the default storage mode. It counts files across machine IDs in one owner
+// directory and uses the newest saved entry to determine a file's age. MachineRetention preserves the earlier
+// machine-local SDK policy.
 //
 // Host identity: HostIdentity loads the machine and boot IDs written into journal headers. Its default state
 // directory is shared by every consumer in the plugin process.
