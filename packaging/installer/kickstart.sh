@@ -415,7 +415,13 @@ trap 'trap_handler 15 0' TERM
 
 # Check if a URL is valid, and ensure it uses one of the specified protocols.
 is_valid_url() {
-  printf "%s\n" "${1}" | grep -qE "^(${2})://([^@\/:[:space:]]+(:[^@\/:[:space:]]*)?@)?(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?(/[-A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=]*)?$" || return 1
+  # Validated URLs end up in files that root-owned shell code sources, so only characters without shell meaning are
+  # allowed; credentials needing others must be percent-encoded. Keep the ERE portable to BSD and BusyBox grep.
+  case "${1}" in
+    *"
+"*) return 1 ;; # grep matches per line, so a second line would bypass the anchors
+  esac
+  printf "%s\n" "${1}" | grep -qE "^(${2})://([A-Za-z0-9._~%-]+(:[A-Za-z0-9._~%-]*)?@)?(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?(/[A-Za-z0-9._~%/:@-]*)?$" || return 1
 }
 
 sanitize_string() {
@@ -3419,7 +3425,7 @@ parse_args() {
             shift 1
             ;;
           proxy)
-            is_valid_url "${2}" "http|https|socks|socks5" || fatal "${2} is not a valid claim proxy URL" F0523
+            is_valid_url "${2}" "http|https|socks|socks5|socks5h" || fatal "${2} is not a valid claim proxy URL. Percent-encode characters other than letters, digits, '.', '_', '~' and '-' in the user name and password." F0523
             NETDATA_CLAIM_PROXY="${2}"
             shift 1
             ;;

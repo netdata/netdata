@@ -275,6 +275,12 @@ jobs:
           sh -n packaging/installer/netdata-support-bundle
           sh packaging/installer/netdata-support-bundle --selftest
           python3 -m unittest discover packaging/installer/tests test_support_bundle.py -v
+      - name: Run kickstart claim URL validation with BSD grep
+        run: |
+          mkdir -p "$RUNNER_TEMP/bsd-grep"
+          ln -sf /usr/bin/grep "$RUNNER_TEMP/bsd-grep/grep"
+          PATH="$RUNNER_TEMP/bsd-grep:$PATH" \
+            python3 -B -m unittest discover -s packaging/installer/tests -p test_kickstart_claim_url.py -v
 
   powershell-core:
     needs: changes
