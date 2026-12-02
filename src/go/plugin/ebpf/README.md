@@ -91,10 +91,15 @@ default to host-only collection. Each publishes at its own `update_every`
 interval. Disabling PID collection in one job withdraws its contribution while
 the other jobs continue publishing.
 
-- **cachestat** tracks up to 32,768 processes on amd64 and arm64. Once a process has a
-  baseline, its workers contribute even if they exit between samples. On other
-  architectures, the released probe tracks up to 32,768 threads and folds
-  verified thread activity into process totals at each sample.
+- **cachestat** counts page-cache events in a kernel map on amd64 and arm64,
+  including on kernels that support ring buffers. Each tracked process has
+  four cumulative counters, so a burst between samples needs no event queue.
+  Once a process has a baseline, its workers contribute even if they exit
+  between samples. If the map reaches 32,768 process IDs, existing entries
+  keep counting. Activity from a new process is missed until it gets a slot
+  and establishes a baseline. On other architectures, the released probe
+  tracks up to 32,768 threads and folds verified thread activity into process
+  totals at each sample.
 - **dcstat** and **fd** continuously drain their own kernel rings when available.
   On kernels without ring buffers, each job samples cumulative counters for up
   to 32,768 processes and reclaims entries for confirmed exits. Both modes
@@ -105,10 +110,11 @@ and systemd services. Switching it off retires those charts when the readers see
 the new mode. Call charts continue collecting. Re-enabling error reporting
 resumes the same charts with their retained history.
 
-In ring-buffer mode, a full ring silently drops events from any process. Both
-dcstat and fd also skip new processes once they are tracking 32,768. In
-hash-map mode, a full map keeps counting existing processes. These limits can
-lower scoped counts and bias directory-cache hit ratios in either direction. Host counters continue counting all observed lookups and calls.
+For dcstat and fd, a full ring can silently drop events from any process. Both jobs
+also skip new processes once they are tracking 32,768. Their hash-map
+fallback keeps counting processes already in the map. Missing PID activity
+can lower scoped counts and skew page-cache or directory-cache hit ratios
+in either direction. All three jobs continue to count host activity.
 
 The first successful PID sample creates the shared v6 segment. It holds up to
 32,768 distinct processes across all three jobs. If a combined snapshot exceeds
