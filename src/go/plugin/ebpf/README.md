@@ -134,8 +134,9 @@ Host charts continue while a job is enabled, regardless of `collect_pids`.
 Newly observed and replaced tasks start with a fresh counter baseline. Both v6
 readers look up rows by numeric PID. A job checks each process in procfs before
 publishing. If cachestat cannot verify a process, it omits that row and keeps
-reporting verified processes. When the same process becomes readable again,
-its next hit, miss and dirty counts cover the gap. Apps and cgroups derive the
+reporting verified processes. On the direct process-map backend, the next
+sample for the same verified process includes activity since its last
+successful publication. Apps and cgroups derive the
 cache hit ratio from the cumulative counters of current members, so the ratio
 can be inaccurate when a row disappears or reappears.
 
