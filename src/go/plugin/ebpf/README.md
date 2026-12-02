@@ -133,7 +133,13 @@ when comparing implementations.
 Host charts continue while a job is enabled, regardless of `collect_pids`.
 Newly observed and replaced tasks start with a fresh counter baseline. Both v6
 readers look up rows by numeric PID. A job checks each process in procfs before
-publishing. If the PID is reused after that check, a reader can attribute the
+publishing. If cachestat cannot verify a process, it omits that row and keeps
+reporting verified processes. When the same process becomes readable again,
+its next hit, miss and dirty counts cover the gap. Apps and cgroups derive the
+cache hit ratio from the cumulative counters of current members, so the ratio
+can be inaccurate when a row disappears or reappears.
+
+If the PID is reused after the identity check, a reader can attribute the
 old row to the replacement. Jobs verify identities at their own intervals. When
 one observes an exit, another job's last sample can still be visible until its
 next scan or expiry. The per-thread cachestat backend can lose activity from workers

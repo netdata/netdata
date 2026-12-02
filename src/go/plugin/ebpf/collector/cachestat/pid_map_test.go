@@ -147,6 +147,45 @@ func TestManagedCachestatPIDMapPreservesV6Rows(t *testing.T) {
 	require.EqualValues(t, 1, reader.CloseCount())
 }
 
+func TestPIDMapSkipsOnlyUnverifiedProcess(t *testing.T) {
+	reader := &testPIDMapReader{counts: map[uint32]native.Snapshot{7: {}, 9: {}}}
+	output := &testPIDOutput{}
+	var identityErr error
+	var stamp uint64
+	tracker := pidtracker.NewMap(reader, output, pidtracker.Sources{
+		Task: func(pid uint32) taskidentity.Stat {
+			if pid == 7 && identityErr != nil {
+				return taskidentity.Stat{Err: identityErr}
+			}
+			return taskidentity.Stat{Start: 1, Present: true}
+		},
+		PublicationTime: func() (uint64, error) {
+			stamp++
+			return stamp, nil
+		},
+	}, cachestatMapRow, pidtracker.AllMapRows)
+	require.NoError(t, tracker.Collect(t.Context()))
+	reader.counts[7] = native.Snapshot{MarkPageAccessed: 100}
+	require.NoError(t, tracker.Collect(t.Context()))
+
+	identityErr = errors.New("cannot verify process")
+	reader.counts[7] = native.Snapshot{MarkPageAccessed: 110}
+	reader.counts[9] = native.Snapshot{MarkPageAccessed: 5}
+	require.ErrorIs(t, tracker.Collect(t.Context()), identityErr)
+	require.Len(t, output.rows, 1)
+	require.EqualValues(t, 9, output.rows[0].PID)
+	require.EqualValues(t, 5, output.rows[0].Hit)
+
+	identityErr = nil
+	require.NoError(t, tracker.Collect(t.Context()))
+	require.Len(t, output.rows, 2)
+	require.EqualValues(t, 7, output.rows[0].PID)
+	require.EqualValues(t, 10, output.rows[0].Hit)
+	require.EqualValues(t, 100, output.rows[0].Previous.MarkPageAccessed)
+	require.EqualValues(t, 110, output.rows[0].Current.MarkPageAccessed)
+	require.Zero(t, output.rows[1].Hit)
+}
+
 type testPIDMapReader struct {
 	*ebpftest.Reader[native.Snapshot]
 	counts map[uint32]native.Snapshot
