@@ -127,12 +127,13 @@ func (f *funcRunningQueries) Handle(ctx context.Context, _ string, params funcap
 		return funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
 	}
 
+	timeout := f.router.cfg.runningQueriesTimeout()
+	ctx, cancel := context.WithTimeout(ctx, timeout.value)
+	defer cancel()
+
 	version, err := f.router.version(ctx, db)
 	if err != nil {
-		if ctx.Err() == context.DeadlineExceeded {
-			return funcapi.ErrorResponse(504, "query timed out")
-		}
-		return funcapi.InternalErrorResponse("running queries query failed: %v", err)
+		return timeout.queryError(ctx, err, "running queries query failed")
 	}
 
 	cols := runningQueriesColumnsForVersion(version)
@@ -146,16 +147,13 @@ func (f *funcRunningQueries) Handle(ctx context.Context, _ string, params funcap
 
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
-		if ctx.Err() == context.DeadlineExceeded {
-			return funcapi.ErrorResponse(504, "query timed out")
-		}
-		return funcapi.InternalErrorResponse("running queries query failed: %v", err)
+		return timeout.queryError(ctx, err, "running queries query failed")
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	data, err := f.scanRows(rows, cols)
 	if err != nil {
-		return funcapi.InternalErrorResponse("%s", err)
+		return timeout.queryError(ctx, err, "running queries query failed")
 	}
 
 	cs := f.columnSet(cols)

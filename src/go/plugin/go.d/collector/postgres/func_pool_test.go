@@ -5,6 +5,7 @@ package postgres
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -39,6 +40,29 @@ func TestCollector_FunctionPoolLifecycle(t *testing.T) {
 		assert.Contains(t, response.Message, "database is closed", method)
 	}
 	assert.Zero(t, db.Stats().OpenConnections, "requests after cleanup must not reopen a pool")
+}
+
+func TestPostgresFunctions_CanceledBeforeFirstConnection(t *testing.T) {
+	for _, method := range functionMethods {
+		t.Run(method, func(t *testing.T) {
+			c := New()
+			c.DSN = "postgres://netdata@127.0.0.1:0/postgres"
+			require.NoError(t, c.Init(context.Background()))
+			defer c.Cleanup(context.Background())
+
+			canceled, cancel := context.WithCancel(context.Background())
+			cancel()
+			expired, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+			defer cancelExpired()
+
+			for ctx, wantStatus := range map[context.Context]int{canceled: 499, expired: 504} {
+				response := c.funcRouter.Handle(ctx, method, funcapi.ResolvedParams{})
+				assert.Equal(t, wantStatus, response.Status, response.Message)
+			}
+			assert.Zero(t, c.functionDB.Stats().OpenConnections)
+			assert.Nil(t, c.db)
+		})
+	}
 }
 
 func TestCollector_CleanupClosesBothPools(t *testing.T) {

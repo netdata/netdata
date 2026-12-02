@@ -319,6 +319,8 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, method string) ([]fun
 	if db == nil {
 		return nil, fmt.Errorf("collector is still initializing")
 	}
+	ctx, cancel := context.WithTimeout(ctx, f.router.cfg.topQueriesTimeout().value)
+	defer cancel()
 	return f.topQueriesParams(ctx, db)
 }
 
@@ -331,9 +333,10 @@ func (f *funcTopQueries) Handle(ctx context.Context, method string, params funca
 	if db == nil {
 		return funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
 	}
-	queryCtx, cancel := context.WithTimeout(ctx, f.router.cfg.topQueriesTimeout())
+	timeout := f.router.cfg.topQueriesTimeout()
+	ctx, cancel := context.WithTimeout(ctx, timeout.value)
 	defer cancel()
-	return f.collectTopQueries(queryCtx, db, params.Column(paramSort))
+	return f.collectTopQueries(ctx, db, timeout, params.Column(paramSort))
 }
 
 // buildPgSortOptions builds sort options from pgAllColumns.
@@ -355,10 +358,10 @@ func buildPgSortOptions() []funcapi.ParamOption {
 }
 
 // collectTopQueries returns one row per statement identity from pg_stat_monitor or pg_stat_statements.
-func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, sortColumn string) *funcapi.FunctionResponse {
+func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, timeout functionTimeout, sortColumn string) *funcapi.FunctionResponse {
 	src, err := f.router.queryStatsSource(ctx, db)
 	if err != nil {
-		return funcapi.InternalErrorResponse("failed to detect query stats source: %v", err)
+		return timeout.queryError(ctx, err, "failed to detect query stats source")
 	}
 	if !src.found() {
 		return funcapi.UnavailableResponse("No query statistics extension is installed in this database. " +
@@ -375,7 +378,7 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, sort
 
 	view, err := f.router.queryStatsColumns(ctx, db, src)
 	if err != nil {
-		return funcapi.InternalErrorResponse("failed to detect available columns: %v", err)
+		return timeout.queryError(ctx, err, "failed to detect available columns")
 	}
 	cols, err := availableTopQueriesColumns(src, view)
 	if err != nil {
@@ -386,19 +389,16 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, sort
 	query := buildTopQueriesSQL(src, view, cols, sortCol, f.router.cfg.topQueriesLimit())
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
-		if ctx.Err() == context.DeadlineExceeded {
-			return funcapi.ErrorResponse(504, "query timed out")
-		}
-		return funcapi.InternalErrorResponse("query failed: %v", err)
+		return timeout.queryError(ctx, err, "query failed")
 	}
 	defer func() { _ = rows.Close() }()
 
 	data, err := f.scanDynamicRows(rows, cols)
 	if err != nil {
-		return funcapi.InternalErrorResponse("%s", err)
+		return timeout.queryError(ctx, err, "query failed")
 	}
 	if err := rows.Err(); err != nil {
-		return funcapi.InternalErrorResponse("rows iteration error: %v", err)
+		return timeout.queryError(ctx, err, "rows iteration error")
 	}
 
 	sortParam, _ := f.topQueriesSortParam(cols)

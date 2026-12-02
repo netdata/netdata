@@ -28,11 +28,21 @@ type Config struct {
 
 const defaultTopQueriesLimit = 500
 
-func (c Config) topQueriesTimeout() time.Duration {
+// functionTimeout bounds one Function request and names the option that sets it.
+type functionTimeout struct {
+	option string
+	value  time.Duration
+}
+
+func (c Config) topQueriesTimeout() functionTimeout {
 	if c.Functions.TopQueries.Timeout == 0 {
-		return c.Timeout
+		return c.runningQueriesTimeout()
 	}
-	return c.Functions.TopQueries.Timeout.Duration()
+	return functionTimeout{option: "functions.top_queries.timeout", value: c.Functions.TopQueries.Timeout.Duration()}
+}
+
+func (c Config) runningQueriesTimeout() functionTimeout {
+	return functionTimeout{option: "timeout", value: c.Timeout}
 }
 
 func (c Config) topQueriesLimit() int {

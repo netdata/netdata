@@ -4,6 +4,7 @@ package pgfunc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"sync"
@@ -95,6 +96,21 @@ func (r *router) version(ctx context.Context, db Queryer) (int, error) {
 	r.serverVersion = v
 	r.mu.Unlock()
 	return v, nil
+}
+
+// queryError maps a failed query to 504 when the Function timeout or the request deadline expired, to 499 when
+// the request was canceled, and to 500 otherwise. Drivers report an interrupted query in their own words, so the
+// request context decides.
+func (t functionTimeout) queryError(ctx context.Context, err error, format string, args ...any) *funcapi.FunctionResponse {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return funcapi.ErrorResponse(504,
+			"query timed out: the Function timeout is %s (%s), but the request deadline may be shorter",
+			t.value, t.option)
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return funcapi.ErrorResponse(499, "query canceled")
+	}
+	return funcapi.InternalErrorResponse("%s: %v", fmt.Sprintf(format, args...), err)
 }
 
 const (
