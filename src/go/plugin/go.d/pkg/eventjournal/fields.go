@@ -28,13 +28,15 @@ type Fields struct {
 	binaryFields int
 	valueStart   int
 	fieldStart   int
+	countBinary  bool
 
 	realtimeUsec  int64
 	monotonicUsec int64
 	timeSet       bool
 }
 
-func (f *Fields) reset() {
+// Reset clears the entry and keeps the buffers for reuse. The writer resets the fields before each Encode call.
+func (f *Fields) Reset() {
 	f.payloads = f.payloads[:0]
 	f.buf = f.buf[:0]
 	f.binaryFields = 0
@@ -51,7 +53,7 @@ func (f *Fields) SetTimestamp(realtimeUsec, monotonicUsec int64) {
 func (f *Fields) AddString(name, value string) {
 	buf := f.Begin(name)
 	buf = append(buf, value...)
-	f.end(buf, name != messageField)
+	f.End(buf)
 }
 
 // AddInt appends a decimal integer field.
@@ -65,6 +67,7 @@ func (f *Fields) AddInt(name string, value int64) {
 // JSON. The caller MUST pass the grown buffer to End before adding another field.
 func (f *Fields) Begin(name string) []byte {
 	f.fieldStart = len(f.buf)
+	f.countBinary = name != messageField
 	f.buf = append(f.buf, name...)
 	f.buf = append(f.buf, '=')
 	f.valueStart = len(f.buf)
@@ -73,12 +76,12 @@ func (f *Fields) Begin(name string) []byte {
 
 // End commits the field started by Begin.
 func (f *Fields) End(buf []byte) {
-	f.end(buf, true)
+	f.end(buf, f.countBinary)
 }
 
 func (f *Fields) end(buf []byte, countBinary bool) {
 	f.buf = buf
-	if countBinary && FieldNeedsBinary(f.buf[f.valueStart:]) {
+	if countBinary && fieldNeedsBinary(f.buf[f.valueStart:]) {
 		f.binaryFields++
 	}
 	f.payloads = append(f.payloads, f.buf[f.fieldStart:])
@@ -90,8 +93,8 @@ func (f *Fields) Payloads() [][]byte { return f.payloads }
 // BinaryFields returns how many of the entry's values (MESSAGE excluded) need binary encoding.
 func (f *Fields) BinaryFields() int { return f.binaryFields }
 
-// FieldNeedsBinary reports whether the journal stores value in binary form instead of text.
-func FieldNeedsBinary(value []byte) bool {
+// fieldNeedsBinary reports whether the journal stores value in binary form instead of text.
+func fieldNeedsBinary(value []byte) bool {
 	if len(value) == 0 {
 		return false
 	}

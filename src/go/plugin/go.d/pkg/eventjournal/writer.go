@@ -218,7 +218,7 @@ func (w *Writer[T]) worker() {
 }
 
 func (w *Writer[T]) writeOne(entry T) error {
-	w.fields.reset()
+	w.fields.Reset()
 	if err := w.encoder.Encode(entry, &w.fields); err != nil {
 		return err
 	}

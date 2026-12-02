@@ -11,6 +11,20 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
+// BenchmarkTrapEncode measures the TRAP_* encoder alone, with fields reused as the writer worker reuses them.
+func BenchmarkTrapEncode(b *testing.B) {
+	var serializer hotSerializer
+	var fields eventjournal.Fields
+	entry := benchmarkEntry()
+	b.ReportAllocs()
+	for b.Loop() {
+		fields.Reset()
+		if err := serializer.Encode(entry, &fields); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkJournalTrapWriterDrain(b *testing.B) {
 	writer, err := prepare(
 		b.TempDir(),

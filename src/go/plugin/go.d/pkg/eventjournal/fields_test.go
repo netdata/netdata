@@ -31,7 +31,7 @@ func TestFieldNeedsBinary(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, FieldNeedsBinary(tc.value))
+			assert.Equal(t, tc.want, fieldNeedsBinary(tc.value))
 		})
 	}
 }
@@ -63,13 +63,34 @@ func TestFieldsBuildEntry(t *testing.T) {
 	assert.Equal(t, int64(1_700_000_000_000_000), f.realtimeUsec)
 	assert.Equal(t, int64(42), f.monotonicUsec)
 
-	f.reset()
+	f.Reset()
 	assert.Empty(t, f.Payloads())
 	assert.Zero(t, f.BinaryFields())
 	assert.False(t, f.timeSet)
 
 	f.AddString("PRIORITY", "6")
 	assert.Equal(t, []string{"PRIORITY=6"}, payloadStrings(f.Payloads()))
+}
+
+func TestFieldsBinaryFieldsSkipsMessage(t *testing.T) {
+	tests := map[string]struct {
+		add  func(f *Fields)
+		want int
+	}{
+		"MESSAGE string":     {add: func(f *Fields) { f.AddString("MESSAGE", "a\nb") }},
+		"MESSAGE built":      {add: func(f *Fields) { f.End(append(f.Begin("MESSAGE"), "a\nb"...)) }},
+		"other string":       {add: func(f *Fields) { f.AddString("EVENT_NOTE", "a\nb") }, want: 1},
+		"other built":        {add: func(f *Fields) { f.End(append(f.Begin("EVENT_PLAN"), "a\nb"...)) }, want: 1},
+		"built after string": {add: func(f *Fields) { f.AddString("MESSAGE", "m"); f.End(append(f.Begin("X"), 0)) }, want: 1},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			var f Fields
+			tc.add(&f)
+			assert.Equal(t, tc.want, f.BinaryFields())
+		})
+	}
 }
 
 func payloadStrings(payloads [][]byte) []string {
