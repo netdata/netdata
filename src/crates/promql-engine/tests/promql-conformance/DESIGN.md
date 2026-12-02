@@ -188,6 +188,56 @@ Original failures remain evidence. [Approved exceptions](contract.json) and
 - **Evidence:** [typed storage](../../src/storage.rs),
   [fold cache](../../src/range_cache.rs), [memory contract](contract.json).
 
+### Shared streaming API for stored and computed series
+
+The target is **one evaluation path for every PromQL expression**. An operator reads the same series API whether
+its input comes from DBengine or from an upstream operator producing samples in RAM. A series has one label set
+and yields samples in time order. A set contains zero or more series. At an evaluation time, a PromQL instant
+vector presents at most one sample from each series, and a range vector presents the samples in a time window
+for each series.
+
+Each independent use of a series has its own reader, reused across evaluation steps. Even when two readers share
+a page, each advances its own anchors. A reader starts empty with both anchors at its first required time.
+
+- `scanned_to` is the latest time the producer has examined, including any gaps. Reading forward advances it.
+- `keep_from` is the earliest time the consumer may still revisit. The consumer advances it as soon as its
+  active calculations have finished using the older samples.
+
+Through that same reader, the consumer can revisit any part of the inclusive interval `[keep_from, scanned_to]`.
+A successful replay yields the same timestamps, sample types, values and gaps in the same order. Both anchors
+stay in place during replay. PromQL selects its own window within those bounds. For example, `m[5m]` at time
+`t` selects samples in `(t - 5m, t]`.
+
+| Source | How it retains the interval | When `keep_from` advances |
+|---|---|---|
+| Stored series | DBengine holds references to all acquired pages intersecting the interval, including the interior pages. Each reference to a shared page pins it in the page cache (PGC). | The reader releases its reference to each page whose last timestamp falls before `keep_from`. |
+| Computed series | The upstream operator produces samples on demand. A RAM buffer charged to the query holds the completed samples its consumer can still revisit. | The reader discards earlier samples and can reuse their space. |
+
+Closing a reader releases its remaining references or buffers, including when a query fails or is cancelled.
+
+In `abs(rate(m[5m]))`, the selector supplies stored counter samples. For each series and evaluation time,
+`rate` can pass its result directly to `abs`. As soon as `abs` consumes it, that intermediate sample can be
+released. A grouped sum can likewise consume each value as it arrives and emit its totals once every input
+series has completed that evaluation time or reached its end.
+
+The following expression uses the same series at three independent positions for a single output.
+
+```promql
+  avg_over_time(m[1h])
++ avg_over_time(m[1h] offset 1w)
++ avg_over_time(m[1h] offset 2w)
+```
+
+At noon UTC on the third Monday, this expression uses the hour ending at noon on each of three Mondays. Each
+matched series has three selector readers. Advancing the graph by one minute advances each reader by one minute
+in its own week. Each retains only its own live interval. Across metrics, readers scanning the same period can
+still progress together so DBengine can unpack a shared extent once.
+
+**Implementation status.** The current storage interface provides `SeriesSelection`, `Series` and `SampleCursor`.
+DBengine already supports retained-window reads. The migration extends the common reader contract to computed
+operator output and retires the separate forward and general evaluation paths once their behavior is covered.
+Operators keep their own numerical algorithms, and the storage layer owns batching. [Current storage interface](../../src/storage.rs)
+
 ### Completed intermediate values and reader progress
 
 - **Choice (70.A):** retain completed grouped Float values and selected evaluated Float points in

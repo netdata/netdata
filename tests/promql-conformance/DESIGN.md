@@ -102,6 +102,11 @@ Alertmanager remains outside this work.
   Counter queries exceeding the short checkpoint prefix can require backing even for a tiny result. This adds
   a reached backing requirement to those queries; short histories remain independent of it.
 
+The target evaluator uses one operator interface for DBengine samples and computed samples held in RAM.
+DBengine's single-series window reader already supplies forward reads, trimming and replay of the retained
+interval. Its synchronized group reader schedules forward reads across metrics so they can share extent
+expansion. [Shared streaming API design](../../src/crates/promql-engine/tests/promql-conformance/DESIGN.md#shared-streaming-api-for-stored-and-computed-series) · [DBengine reader interface](../../src/database/engine/demand.h)
+
 ### Native float range queries
 
 For a direct exact-name selector, `rate(m[r])` or `avg_over_time(m[r])`, the native range endpoint scans one physical series at a time. Equality on `__name__` includes both canonical names and underscore aliases. Other label matchers are applied during normal selection. Offsets, fixed-time modifiers, subqueries and extended selectors use the general evaluator. Conflicting output label keys use its existing duplicate and error-order rules.
