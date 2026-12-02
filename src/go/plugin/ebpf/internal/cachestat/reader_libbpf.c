@@ -61,13 +61,13 @@ struct nd_cachestat_reader {
 #if ND_CACHESTAT_NATIVE
     struct netdata_cachestat *direct;
     struct netdata_cachestat_filtered *filtered;
-    struct bpf_map *pid_map;
 #else
-    struct cachestat_bpf *base;
+    struct bpf_object *base;
     struct nd_cachestat_pid_value *pid_cpu_values;
     struct nd_cachestat_pid_snapshot *pid_items;
 #endif
     struct bpf_map *global;
+    struct bpf_map *pid_map;
     struct bpf_link *links[ND_CACHESTAT_COUNTERS];
     struct nd_percpu_u64_array global_scratch;
 };
@@ -84,7 +84,7 @@ void nd_cachestat_close(struct nd_cachestat_reader *reader)
     netdata_cachestat__destroy(reader->direct);
     netdata_cachestat_filtered__destroy(reader->filtered);
 #else
-    cachestat_bpf__destroy(reader->base);
+    bpf_object__close(reader->base);
     free(reader->pid_cpu_values);
     free(reader->pid_items);
 #endif
@@ -92,8 +92,8 @@ void nd_cachestat_close(struct nd_cachestat_reader *reader)
     free(reader);
 }
 
-static int open_object(struct nd_cachestat_reader *reader, const char *dirty_target,
-                       struct bpf_object_skeleton **skeleton, const char **operation)
+static struct bpf_object *open_object(struct nd_cachestat_reader *reader, const char *dirty_target,
+                                      const char **operation)
 {
     struct bpf_object_open_opts options = {
         .sz = sizeof(options),
@@ -106,18 +106,17 @@ static int open_object(struct nd_cachestat_reader *reader, const char *dirty_tar
         *operation = "open embedded direct-hook object";
         reader->direct = netdata_cachestat__open_opts(&options);
         if (!reader->direct)
-            return -errno;
-        *skeleton = reader->direct->skeleton;
+            return NULL;
         reader->global = reader->direct->maps.cstat_global;
         reader->pid_map = reader->direct->maps.cstat_pid_map;
-        return 0;
+        return reader->direct->obj;
     }
 #endif
 
     *operation = "open /sys/kernel/btf/vmlinux";
     int btf_fd = open(kernel_btf_path, O_RDONLY | O_CLOEXEC);
     if (btf_fd < 0)
-        return -errno;
+        return NULL;
     close(btf_fd);
 
     options.btf_custom_path = kernel_btf_path;
@@ -125,19 +124,24 @@ static int open_object(struct nd_cachestat_reader *reader, const char *dirty_tar
     *operation = "open embedded filtered-hook object";
     reader->filtered = netdata_cachestat_filtered__open_opts(&options);
     if (!reader->filtered)
-        return -errno;
-    *skeleton = reader->filtered->skeleton;
+        return NULL;
     reader->global = reader->filtered->maps.cstat_global;
     reader->pid_map = reader->filtered->maps.cstat_pid_map;
+    return reader->filtered->obj;
 #else
     *operation = "open embedded CO-RE object";
-    reader->base = cachestat_bpf__open_opts(&options);
+    // The released skeleton cannot unwind a partially allocated program table.
+    // We attach links ourselves, so only its embedded ELF is needed.
+    size_t size;
+    const void *elf = cachestat_bpf__elf_bytes(&size);
+    options.object_name = "cachestat_bpf";
+    reader->base = bpf_object__open_mem(elf, size, &options);
     if (!reader->base)
-        return -errno;
-    *skeleton = reader->base->skeleton;
-    reader->global = reader->base->maps.cstat_global;
+        return NULL;
+    reader->global = bpf_object__find_map_by_name(reader->base, "cstat_global");
+    reader->pid_map = bpf_object__find_map_by_name(reader->base, "cstat_pid");
+    return reader->base;
 #endif
-    return 0;
 }
 
 int nd_cachestat_open(struct nd_cachestat_reader **out,
@@ -152,12 +156,13 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
     if (!reader)
         return -ENOMEM;
 
-    struct bpf_object_skeleton *skeleton;
-    int status = open_object(reader, probes[ND_CACHESTAT_ACCOUNT_DIRTIED].target, &skeleton, &failure->operation);
-    if (status)
+    int status;
+    struct bpf_object *object = open_object(reader, probes[ND_CACHESTAT_ACCOUNT_DIRTIED].target, &failure->operation);
+    if (!object) {
+        status = -errno;
         goto fail;
+    }
 
-    struct bpf_object *object = *skeleton->obj;
     struct bpf_program *program;
     failure->operation = "disable autoload of unselected programs";
     bpf_object__for_each_program(program, object) {
@@ -197,8 +202,13 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
     if (status)
         goto fail;
 #else
-    struct bpf_map *pid = reader->base->maps.cstat_pid;
-    struct bpf_map *controller = reader->base->maps.cstat_ctrl;
+    struct bpf_map *pid = reader->pid_map;
+    struct bpf_map *controller = bpf_object__find_map_by_name(object, "cstat_ctrl");
+    if (!pid || !controller) {
+        failure->operation = "find cstat_pid and cstat_ctrl maps";
+        status = -ENOENT;
+        goto fail;
+    }
     if (collect_pids) {
         failure->operation = "validate cstat_pid map";
         if (bpf_map__type(pid) != BPF_MAP_TYPE_PERCPU_HASH ||
@@ -235,7 +245,7 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
 #endif
 
     failure->operation = "load page-cache probes";
-    status = bpf_object__load_skeleton(skeleton);
+    status = bpf_object__load(object);
     if (status)
         goto fail;
 
@@ -335,7 +345,7 @@ int nd_cachestat_read_pids(struct nd_cachestat_reader *reader, struct nd_cachest
     if (!reader->pid_items)
         return -EOPNOTSUPP;
 
-    struct bpf_map *map = reader->base->maps.cstat_pid;
+    struct bpf_map *map = reader->pid_map;
     const uint32_t max_entries = bpf_map__max_entries(map);
     const size_t values_size = (size_t)reader->global_scratch.cpu_count * sizeof(*reader->pid_cpu_values);
     uint32_t current, next;
@@ -379,7 +389,7 @@ int nd_cachestat_delete_tid(struct nd_cachestat_reader *reader, uint32_t tid)
     if (!reader->pid_items)
         return -EOPNOTSUPP;
 
-    int status = bpf_map__delete_elem(reader->base->maps.cstat_pid, &tid, sizeof(tid), 0);
+    int status = bpf_map__delete_elem(reader->pid_map, &tid, sizeof(tid), 0);
     return status == -ENOENT ? 0 : status;
 }
 #endif
