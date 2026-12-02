@@ -48,6 +48,28 @@ func TestFileWorkload(t *testing.T) {
 	}
 }
 
+// TestNoKernelBTF uses the normal reader entry points on an unsupported guest.
+func TestNoKernelBTF(t *testing.T) {
+	if os.Getenv("NETDATA_EBPF_TEST_NO_BTF") != "1" {
+		t.Skip("requires a development VM without running-kernel BTF")
+	}
+	_, err := os.Stat("/sys/kernel/btf/vmlinux")
+	require.ErrorIs(t, err, os.ErrNotExist, "this check requires a kernel without exported BTF")
+	t.Run("cachestat", func(t *testing.T) { checkNoBTF(t, cachestat.Open) })
+	t.Run("dcstat", func(t *testing.T) { checkNoBTF(t, dcstat.Open) })
+	t.Run("fd", func(t *testing.T) { checkNoBTF(t, fd.Open) })
+}
+
+func checkNoBTF[R interface{ Close() }](t *testing.T, open func(bool) (R, error)) {
+	t.Helper()
+	r, err := open(false)
+	if err == nil {
+		r.Close()
+		t.Fatal("reader attached without running-kernel BTF")
+	}
+	require.ErrorContains(t, err, "/sys/kernel/btf/vmlinux")
+}
+
 type counts map[string]uint64
 
 func TestKernelCoverage(t *testing.T) {
