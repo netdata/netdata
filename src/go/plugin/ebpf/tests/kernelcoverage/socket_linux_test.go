@@ -26,10 +26,12 @@ func TestSocketUDP(t *testing.T) {
 		name         string
 		senderFamily int
 		recvFamily   int
+		sendFile     bool
 	}{
-		{"IPv4", unix.AF_INET, unix.AF_INET},
-		{"IPv6", unix.AF_INET6, unix.AF_INET6},
-		{"IPv4-mapped", unix.AF_INET6, unix.AF_INET},
+		{"IPv4", unix.AF_INET, unix.AF_INET, false},
+		{"IPv4-sendfile", unix.AF_INET, unix.AF_INET, true},
+		{"IPv6", unix.AF_INET6, unix.AF_INET6, false},
+		{"IPv4-mapped", unix.AF_INET6, unix.AF_INET, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			receiver := udpSocket(t, tc.recvFamily)
@@ -49,7 +51,20 @@ func TestSocketUDP(t *testing.T) {
 			before, err := reader.Read()
 			require.NoError(t, err)
 			payload := []byte{42}
-			require.NoError(t, unix.Sendto(sender, payload, 0, dest))
+			if tc.sendFile {
+				require.NoError(t, unix.Connect(sender, dest))
+				file, err := os.CreateTemp(t.TempDir(), "udp-sendfile")
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = file.Close() })
+				_, err = file.Write(payload)
+				require.NoError(t, err)
+				var offset int64
+				n, err := unix.Sendfile(sender, int(file.Fd()), &offset, len(payload))
+				require.NoError(t, err)
+				require.Equal(t, len(payload), n)
+			} else {
+				require.NoError(t, unix.Sendto(sender, payload, 0, dest))
+			}
 			var received [1]byte
 			n, _, err := unix.Recvfrom(receiver, received[:], 0)
 			require.NoError(t, err)

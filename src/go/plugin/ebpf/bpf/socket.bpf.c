@@ -21,6 +21,10 @@ struct socket {
     struct sock *sk;
 } __attribute__((preserve_access_index));
 
+struct udp_sock {
+    int pending;
+} __attribute__((preserve_access_index));
+
 enum {
     SOCK_DGRAM = 2,
     IPPROTO_TCP = 6,
@@ -150,6 +154,21 @@ SEC("kprobe")
 int inet6_sendmsg(struct pt_regs *ctx)
 {
     return count_udp_send(ctx);
+}
+
+SEC("kprobe")
+int udp_sendpage(struct pt_regs *ctx)
+{
+    const struct udp_sock *udp = (const struct udp_sock *)probe_first_argument(ctx);
+    if (!bpf_core_field_exists(udp->pending))
+        return 0;
+
+    // Older kernels start a new cork with a direct udp_sendmsg call when
+    // pending is zero. Any subsequent sendmsg through INET is counted there.
+    int pending;
+    if (bpf_probe_read(&pending, sizeof(pending), __builtin_preserve_access_index(&udp->pending)) == 0 && !pending)
+        count_event(&tbl_socket_host, ND_SOCKET_UDP_SENT);
+    return 0;
 }
 
 char LICENSE[] SEC("license") = "GPL";

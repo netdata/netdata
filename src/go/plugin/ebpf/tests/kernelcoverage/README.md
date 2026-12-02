@@ -67,6 +67,8 @@ Use a disposable amd64 or arm64 guest with kernel BTF and both loopback families
 enabled. The test compares exact host counts, so the guest must be free of other
 UDP traffic. A single datagram sent over IPv4, native IPv6 or an IPv4-mapped
 IPv6 destination must increment both the sent and received counters once.
+The IPv4 sendfile case checks the kernel’s direct UDP sendpage path on Fedora
+5.6 and its splice-to-socket path on Debian 6.12.
 
 ```sh
 sudo env NETDATA_EBPF_TEST_SOCKET_UDP=1 ./coverage.test -test.v -test.run '^TestSocketUDP$'

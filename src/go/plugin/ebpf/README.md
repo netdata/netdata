@@ -50,7 +50,9 @@ separately. The option defaults to false. Both settings use the same probes.
 On Linux amd64 and arm64, enable the `socket` job to publish the `network-protocols`
 Function. Signed-in members of the Agent’s Space can read two rows with host TCP
 and UDP rates. The UDP row includes native IPv6 traffic. Sending to an
-IPv4-mapped destination counts once. The job samples one per-CPU array and
+IPv4-mapped destination counts once. If Linux loads its IPv6 module after
+job startup, collection for those targets begins when the next sample attaches
+their probes. The plugin does not request module loading. The job samples one per-CPU array and
 the Function serves the latest sample. It returns HTTP 503 until the first successful read. That read
 establishes a zero baseline. Subsequent responses are cacheable for one job
 interval. Run a single Linux `network-protocols` provider on the test Agent.

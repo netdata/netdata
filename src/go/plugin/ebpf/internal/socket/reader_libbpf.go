@@ -49,7 +49,11 @@ func (r *reader) Read() (Snapshot, error) {
 
 	var snapshot C.struct_nd_socket_snapshot
 	var key C.uint32_t
-	if status := C.nd_socket_read(r.handle, &snapshot, &key); status != 0 {
+	var target *C.char
+	if status := C.nd_socket_read(r.handle, &snapshot, &key, &target); status != 0 {
+		if target != nil {
+			return Snapshot{}, fmt.Errorf("socket: attach IPv6 probe %s: %w", C.GoString(target), syscall.Errno(-status))
+		}
 		return Snapshot{}, fmt.Errorf("socket: read tbl_socket_host key %d: %w", key, syscall.Errno(-status))
 	}
 
