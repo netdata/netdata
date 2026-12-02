@@ -3,7 +3,7 @@
 #ifndef NETDATA_GO_CACHESTAT_COUNTERS_H
 #define NETDATA_GO_CACHESTAT_COUNTERS_H
 
-// Keys in cstat_global for both page-cache objects.
+// Keys in cstat_global for the page-cache probes.
 enum nd_cachestat_counter {
     ND_CACHESTAT_ADDED = 0,
     ND_CACHESTAT_ACCESSED,

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify when the development host is built and staged, independently of the shipped eBPF plugins."""
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -91,10 +92,12 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
         with tempfile.TemporaryDirectory() as temp:
             src = Path(temp)
             ebpf_dir = Path('src/go/plugin/ebpf')
-            probes = [ebpf_dir / 'bpf' / f'{name}.bpf.c' for name in ('cachestat', 'dcstat', 'fd')]
+            probes = [ebpf_dir / 'bpf' / f'{name}.bpf.c'
+                      for name in ('cachestat', 'cachestat_filtered', 'dcstat', 'fd')]
+            probe_inputs = [*probes, ebpf_dir / 'bpf/cachestat.h']
             (src / ebpf_dir / 'bpf').mkdir(parents=True)
-            for probe in probes:
-                shutil.copyfile(ROOT / probe, src / probe)
+            for probe_input in probe_inputs:
+                shutil.copyfile(ROOT / probe_input, src / probe_input)
             shared_headers = [
                 ebpf_dir / 'internal/percpu_array.h',
                 ebpf_dir / 'internal/pidmap/layout.h',
@@ -110,12 +113,18 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
             # Stub compilers to make the chosen architecture and rebuild inputs observable.
             clang = src / 'clang'
             clang.write_text("""#!/usr/bin/env python3
+import re
 import sys
 from pathlib import Path
 assert sys.argv[sys.argv.index('-target') + 1] == 'bpfel'
 assert '-I' not in sys.argv
 arch = next(arg for arg in sys.argv if arg.startswith('-D__TARGET_ARCH_'))
-source = Path(sys.argv[sys.argv.index('-c') + 1]).read_text()
+source_path = Path(sys.argv[sys.argv.index('-c') + 1])
+source = source_path.read_text()
+for header in re.findall(r'^#include "([^"]+)"', source, re.MULTILINE):
+    include = source_path.parent / header
+    if include.is_file():
+        source += include.read_text()
 Path(sys.argv[sys.argv.index('-o') + 1]).write_text(arch + '\\n' + source)
 """)
             clang.chmod(0o755)
@@ -134,7 +143,9 @@ assert os.environ['CGO_ENABLED'] == '1'
 assert 'netdata_ebpf_libbpf' in sys.argv and sys.argv[-1] == './cmd/ebpfplugin'
 assert Path('cmd/ebpfplugin/main.go').is_file()
 assert '-I' not in shlex.split(os.environ['CGO_CFLAGS'])
-Path(sys.argv[sys.argv.index('-o') + 1]).write_text(os.environ['CGO_CFLAGS'] + ' ' + os.environ['CGO_LDFLAGS'])
+Path(sys.argv[sys.argv.index('-o') + 1]).write_text(
+    os.environ['CGO_CFLAGS'] + ' ' + os.environ['CGO_LDFLAGS'] + ' GOARCH=' + os.environ.get('GOARCH', '')
+)
 """)
             go.chmod(0o755)
             (src / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.16...3.30)
@@ -146,10 +157,13 @@ if(ENABLE_PLUGIN_EBPF_DEV)
     set(GO_EXECUTABLE "${CMAKE_SOURCE_DIR}/go")
     set(ebpf-co-re_SOURCE_DIR "${CMAKE_BINARY_DIR}/core")
     set(NETDATA_LIBBPF_INCLUDE_DIRECTORIES "${CMAKE_BINARY_DIR}/libbpf include;;${CMAKE_BINARY_DIR}/libelf;")
-    file(MAKE_DIRECTORY "${ebpf-co-re_SOURCE_DIR}")
-    file(WRITE "${ebpf-co-re_SOURCE_DIR}/cachestat.skel.h" "test skeleton")
+    if(NOT (CPU_X86_64 OR CPU_ARM64))
+        file(MAKE_DIRECTORY "${ebpf-co-re_SOURCE_DIR}")
+        file(WRITE "${ebpf-co-re_SOURCE_DIR}/cachestat.skel.h" "test skeleton")
+    endif()
     file(WRITE "${CMAKE_BINARY_DIR}/libbpf.a" "test archive")
-    add_custom_target(ebpf-co-re)
+    add_custom_target(ebpf-co-re
+        COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_BINARY_DIR}/core-target-ran")
     add_custom_target(libbpf)
     add_library(libbpf_library STATIC IMPORTED)
     set_property(TARGET libbpf_library PROPERTY IMPORTED_LOCATION "${CMAKE_BINARY_DIR}/libbpf.a")
@@ -175,21 +189,37 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
                             return (build / 'ebpf-dev.plugin').read_text()
 
                         first_flags = compile_dev()
-                        self.assertEqual('-lrt' in first_flags.split(), '-DHAVE_LIBRT=ON' in options)
+                        args = shlex.split(first_flags)
+                        self.assertEqual('-lrt' in args, '-DHAVE_LIBRT=ON' in options)
                         builds_probes = '-DCMAKE_SYSTEM_PROCESSOR=riscv64' not in options
                         arch = 'arm64' if '-DCMAKE_SYSTEM_PROCESSOR=aarch64' in options else 'x86'
+                        core_header = build / 'core/cachestat.skel.h'
+                        probe_dir = build / 'ebpf-dev-probes'
+                        self.assertEqual(core_header.exists(), not builds_probes)
+                        self.assertEqual((build / 'core-target-ran').exists(), not builds_probes)
+                        self.assertEqual(f'-I{core_header.parent}' in args, not builds_probes)
+                        self.assertEqual(f'-I{probe_dir}' in args, builds_probes)
+                        if builds_probes:
+                            goarch = 'amd64' if arch == 'x86' else arch
+                            self.assertIn(f'GOARCH={goarch}', args)
                         for probe in probes:
                             name = probe.name.removesuffix('.bpf.c')
-                            skeleton = build / 'ebpf-dev-probes' / f'netdata_{name}.skel.h'
+                            skeleton = probe_dir / f'netdata_{name}.skel.h'
+                            self.assertEqual((probe_dir / f'{name}.bpf.o').exists(), builds_probes)
                             self.assertEqual(skeleton.exists(), builds_probes)
                             if builds_probes:
                                 self.assertEqual(skeleton.read_text().splitlines()[0], f'-D__TARGET_ARCH_{arch}')
                         self.assertEqual(compile_dev(), first_flags)
-                        previous_flags = first_flags
-                        native_inputs = [build / 'core/cachestat.skel.h', build / 'libbpf.a',
-                                         *(src / h for h in shared_headers)]
                         if builds_probes:
-                            native_inputs.extend(src / probe for probe in probes)
+                            core_header.parent.mkdir()
+                            core_header.write_text('unused released skeleton')
+                            self.assertEqual(compile_dev(), first_flags)
+                        previous_flags = first_flags
+                        native_inputs = [build / 'libbpf.a', *(src / h for h in shared_headers)]
+                        if builds_probes:
+                            native_inputs.extend(src / probe_input for probe_input in probe_inputs)
+                        else:
+                            native_inputs.append(core_header)
                         for native_input in native_inputs:
                             native_input.write_text(native_input.read_text() + '\n/* updated input */')
                             flags = compile_dev()

@@ -81,14 +81,7 @@ func resolveTargets(symbols io.Reader) ([4]probe, error) {
 	return targets, nil
 }
 
-func selectDirectPrograms(targets *[4]probe, collectPIDs bool) bool {
-	// Only these dirty hooks count every entry. The released __set_page_dirty
-	// probe must also check page->mapping.
-	switch targets[2].symbol {
-	case "account_page_dirtied", "__folio_mark_dirty":
-	default:
-		return false
-	}
+func selectNativePrograms(targets *[4]probe, collectPIDs bool) {
 	prefix := "cstat_"
 	if collectPIDs {
 		prefix = "cstat_map_"
@@ -96,5 +89,4 @@ func selectDirectPrograms(targets *[4]probe, collectPIDs bool) bool {
 	for i, name := range [...]string{"add", "access", "dirtied", "buffer"} {
 		targets[i].program = prefix + name
 	}
-	return true
 }
