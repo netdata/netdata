@@ -104,6 +104,7 @@ sudo env TMPDIR=/mnt/ext4 NETDATA_EBPF_TEST_KERNEL_COVERAGE=1 \
 
 The six subtests report host deltas and, in PID mode, counts for the workload's
 TGID. Each worker counter must reach its minimum and fit within the host delta.
+For fd, both opens and closes must include at least 256 successes and 128 errors.
 Ring tests stop reading once they have observed enough events. Use the separate
 [ring loss check](../../dcstat-ring-loss.md) to measure delivery loss.
 

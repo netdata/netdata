@@ -92,8 +92,11 @@ func TestKernelCoverage(t *testing.T) {
 			require.NoError(t, err)
 			defer r.Close()
 			exercise(t, r, pids, func(s fd.Snapshot) counts {
-				return counts{"open": s.Open, "open_err": s.OpenErrors, "close": s.Close, "close_err": s.CloseErrors}
-			}, counts{"open": 3 * files, "open_err": files, "close": 3 * files, "close_err": files}, func(c counts, event pidring.Event) {
+				require.LessOrEqual(t, s.OpenErrors, s.Open)
+				require.LessOrEqual(t, s.CloseErrors, s.Close)
+				return counts{"open_ok": s.Open - s.OpenErrors, "open_err": s.OpenErrors,
+					"close_ok": s.Close - s.CloseErrors, "close_err": s.CloseErrors}
+			}, counts{"open_ok": 2 * files, "open_err": files, "close_ok": 2 * files, "close_err": files}, func(c counts, event pidring.Event) {
 				var call string
 				switch event.Action {
 				case fd.PIDOpen:
@@ -103,9 +106,10 @@ func TestKernelCoverage(t *testing.T) {
 				default:
 					return
 				}
-				c[call]++
 				if event.Error {
 					c[call+"_err"]++
+				} else {
+					c[call+"_ok"]++
 				}
 			})
 		})
