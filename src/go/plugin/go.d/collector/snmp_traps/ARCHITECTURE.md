@@ -653,7 +653,7 @@ below). Highlights only — see `config.go` and the schema for the full surface:
 | SNMP | `versions`, `communities`, `usm_users[]`, `engine_id_whitelist`, `local_engine_id`, `dynamic_engine_id_discovery`, `dynamic_engine_id_max_pairs` | Default versions `[v1, v2c]`; empty communities = accept any; whitelist and dynamic discovery are mutually exclusive |
 | Filtering | `allowlist.source_cidrs`, `source.trusted_relays`, `rate_limit.*`, `dedup.*` | Defaults: allow-all CIDRs, no relays, rate limit off, dedup off |
 | Outputs | `journal.enabled`, `otlp.*` | Journal defaults **on** (`*bool`, nil = enabled); at least one backend must be enabled |
-| Storage | `retention.*` | Journal only; tri-state strings (absent = default, `""`/`"null"` = unlimited) |
+| Storage | `retention.*` | Journal only; strings where absent, `null` and `""` all mean the default; `max_size` (10 GB) cannot be disabled |
 | Enrichment | `reverse_dns.enabled`, `overrides[]` | Both off/empty by default |
 | Metrics | `profile_metrics.enabled`, `profile_metrics.include` | `include` must be non-empty when enabled |
 

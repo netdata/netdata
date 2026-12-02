@@ -23,7 +23,8 @@ const (
 // RetentionConfig is the user-facing `retention` option block of a stream. Sizes accept B, KB, MB and GB suffixes in
 // binary units; durations accept Go durations plus d (day) and w (week) units.
 type RetentionConfig struct {
-	// MaxSize is the total size of the stream's journal files. Omitted means the consumer's default.
+	// MaxSize is the total size of the stream's journal files. Omitted, null or empty means the consumer's default:
+	// size-based eviction cannot be disabled.
 	MaxSize *string `yaml:"max_size,omitempty"          json:"max_size"`
 	// MaxDuration is the age after which whole journal files are deleted. Omitted or null disables it.
 	MaxDuration *string `yaml:"max_duration,omitempty"      json:"max_duration"`

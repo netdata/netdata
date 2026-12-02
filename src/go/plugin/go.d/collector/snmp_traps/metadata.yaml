@@ -292,7 +292,7 @@ modules:
               default_value: ""
               required: false
               detailed_description: |
-                - `max_size`: Maximum total bytes across all journal files (default `10GB`). Set `null` to disable size-based eviction.
+                - `max_size`: Maximum total bytes across all journal files (default `10GB`). Size-based eviction is always on: `null` or an empty value keeps the default. Set a larger value, such as `1TB`, to keep more history.
                 - `max_duration`: Maximum age of the oldest journal file before deletion (default `null`, age-based eviction disabled).
                 - `rotation_size`: Maximum size of a single journal file before rotation (default `null` = auto, `max_size/20` clamped 5MB-200MB).
                 - `rotation_duration`: Maximum age of a single journal file before rotation (default `null`, time-based rotation disabled). Set a duration such as `24h` to enable time-based rotation.

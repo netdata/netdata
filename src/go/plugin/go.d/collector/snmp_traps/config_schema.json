@@ -411,7 +411,7 @@
         "properties": {
           "max_size": {
             "title": "Maximum total size",
-            "description": "Maximum total bytes across all journal files for this job. Set to null to disable size-based eviction.",
+            "description": "Maximum total bytes across all journal files for this job. Size-based eviction is always on: null or empty keeps the default (10GB). Set a larger value, such as 1TB, to keep more history.",
             "type": ["string", "null"],
             "default": "10GB"
           },

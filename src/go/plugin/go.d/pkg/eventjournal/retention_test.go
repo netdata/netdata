@@ -3,11 +3,13 @@
 package eventjournal
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v2"
 )
 
 const testDefaultMaxSize = uint64(10 * 1000 * 1000 * 1000)
@@ -204,6 +206,43 @@ func TestRetentionEffectiveRotateSize(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tc.want, tc.rc.effectiveRotateSize())
+		})
+	}
+}
+
+// Size-based eviction cannot be disabled: every way an operator can write an empty or null max_size, in a YAML job
+// file or a JSON DynCfg payload, decodes to the consumer's default.
+func TestRetentionConfigDecodedNullMaxSizeUsesDefault(t *testing.T) {
+	tests := map[string]struct {
+		yaml string
+		json string
+	}{
+		"yaml omitted":       {yaml: "max_duration: 7d\n"},
+		"yaml null":          {yaml: "max_size: null\n"},
+		"yaml tilde":         {yaml: "max_size: ~\n"},
+		"yaml no value":      {yaml: "max_size:\n"},
+		"yaml empty string":  {yaml: "max_size: \"\"\n"},
+		"yaml null string":   {yaml: "max_size: \"null\"\n"},
+		"json omitted":       {json: `{"max_duration":"7d"}`},
+		"json null":          {json: `{"max_size":null}`},
+		"json empty string":  {json: `{"max_size":""}`},
+		"json null string":   {json: `{"max_size":"null"}`},
+		"json all null keys": {json: `{"max_size":null,"max_duration":null,"rotation_size":null}`},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			var cfg RetentionConfig
+			if tc.yaml != "" {
+				require.NoError(t, yaml.Unmarshal([]byte(tc.yaml), &cfg))
+			} else {
+				require.NoError(t, json.Unmarshal([]byte(tc.json), &cfg))
+			}
+
+			policy, err := cfg.Policy(testDefaultMaxSize)
+			require.NoError(t, err)
+			assert.Equal(t, testDefaultMaxSize, policy.MaxSize)
+			assert.Equal(t, uint64(200*bytesPerMB), policy.RotationSize)
 		})
 	}
 }
