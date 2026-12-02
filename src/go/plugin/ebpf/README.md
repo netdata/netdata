@@ -211,3 +211,18 @@ sudo ./ebpf-percpu-array-test
 The test writes known values to every CPU slot in a private dcstat counter map
 and checks the shared reader's totals. It exits with status 77 when all possible
 CPUs are online.
+
+### Test cleanup after a probe attachment fails
+
+On an amd64 or arm64 development VM with a probeable `d_lookup`, run the
+following from the configured development build directory.
+
+```sh
+cmake --build . --target ebpf-reader-cleanup-test
+sudo ./ebpf-reader-cleanup-test
+```
+
+The test opens cachestat, dcstat and fd with PID collection off and on. It
+attaches the probes to `d_lookup` and simulates a missing target on the final
+attachment. It checks the process's descriptor count immediately after the
+failure, then opens and closes the same reader successfully and checks again.

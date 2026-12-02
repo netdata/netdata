@@ -23,6 +23,16 @@ if(OS_LINUX)
         target_include_directories(ebpf-percpu-array-test PRIVATE "${EBPF_DEV_PROBE_DIR}")
         netdata_add_libbpf_to_target(ebpf-percpu-array-test)
         add_dependencies(ebpf-percpu-array-test ebpf-dev-plugin)
+
+        add_executable(ebpf-reader-cleanup-test EXCLUDE_FROM_ALL
+                src/go/plugin/ebpf/tests/test_reader_cleanup.c
+                src/go/plugin/ebpf/internal/cachestat/reader_libbpf.c
+                src/go/plugin/ebpf/internal/dcstat/reader_libbpf.c
+                src/go/plugin/ebpf/internal/fd/reader_libbpf.c)
+        target_include_directories(ebpf-reader-cleanup-test PRIVATE "${EBPF_DEV_PROBE_DIR}")
+        target_link_options(ebpf-reader-cleanup-test PRIVATE -Wl,--wrap=bpf_program__attach_kprobe)
+        netdata_add_libbpf_to_target(ebpf-reader-cleanup-test)
+        add_dependencies(ebpf-reader-cleanup-test ebpf-dev-plugin)
     endif()
 
     foreach(apps_test IN ITEMS stat identity ebpfgo-fd)
