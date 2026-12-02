@@ -38,6 +38,7 @@ permissions:
 env:
   TEST_TARGETS: >-
     apps-stat-test
+    apps-cachestat-test
     apps-identity-test
     apps-cgroups-path-test
     apps-cgroups-enrichment-test

@@ -6,13 +6,13 @@ import (
 	"context"
 	"errors"
 	"math"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/cachestat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidshm"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/taskidentity"
 )
 
 func (p *pidTracker) collectRows(ctx context.Context, samples []native.PIDSnapshot, stamp uint64, discard func(uint32) error) ([]pidshm.CachestatRow, error) {
@@ -26,7 +26,7 @@ func (p *pidTracker) collectRows(ctx context.Context, samples []native.PIDSnapsh
 
 func TestPIDRowsUseFreshDeltasAcrossStableMapEntries(t *testing.T) {
 	p := newPIDTracker()
-	p.task = func(tgid, tid uint32) taskStat { return taskStat{present: true, start: uint64(tid)} }
+	p.task = func(tgid, tid uint32) taskidentity.Stat { return taskidentity.Stat{Present: true, Start: uint64(tid)} }
 	neverDelete := func(uint32) error { t.Fatal("deleted live task"); return nil }
 	samples := []native.PIDSnapshot{
 		{TID: 8, TGID: 8, Created: 1, Comm: "leader", Counters: native.Snapshot{MarkPageAccessed: 100}},
@@ -46,6 +46,7 @@ func TestPIDRowsUseFreshDeltasAcrossStableMapEntries(t *testing.T) {
 	require.EqualValues(t, 8, rows[0].PID)
 	require.Equal(t, "leader", rows[0].Comm)
 	require.EqualValues(t, 2000, rows[0].CT)
+	require.EqualValues(t, 8, rows[0].Start)
 	require.EqualValues(t, 11, rows[0].Hit)
 	require.EqualValues(t, 3, rows[0].Miss)
 	require.EqualValues(t, 1, rows[0].Dirty)
@@ -64,7 +65,7 @@ func TestPIDRowsUseFreshDeltasAcrossStableMapEntries(t *testing.T) {
 
 func TestPIDRowsHandleKernelCounterWrap(t *testing.T) {
 	p := newPIDTracker()
-	p.task = func(uint32, uint32) taskStat { return taskStat{present: true, start: 17} }
+	p.task = func(uint32, uint32) taskidentity.Stat { return taskidentity.Stat{Present: true, Start: 17} }
 	neverDelete := func(uint32) error { t.Fatal("deleted live task"); return nil }
 	samples := []native.PIDSnapshot{{TID: 8, TGID: 8, Created: 1}}
 	// Two CPU slots each contain events. The first wraps while the second
@@ -82,7 +83,7 @@ func TestPIDRowsHandleKernelCounterWrap(t *testing.T) {
 func TestPIDRowsDropReusedTIDAndRetryFailedRemoval(t *testing.T) {
 	p := newPIDTracker()
 	start := uint64(40)
-	p.task = func(tgid, tid uint32) taskStat { return taskStat{present: true, start: start} }
+	p.task = func(tgid, tid uint32) taskidentity.Stat { return taskidentity.Stat{Present: true, Start: start} }
 	samples := []native.PIDSnapshot{{
 		TID: 30, TGID: 30, Created: 2, Counters: native.Snapshot{MarkPageAccessed: 1000},
 	}}
@@ -118,14 +119,14 @@ func TestPIDRowsDropReusedTIDAndRetryFailedRemoval(t *testing.T) {
 
 func TestPIDRowsExcludeUnverifiableTasks(t *testing.T) {
 	p := newPIDTracker()
-	p.task = func(tgid, tid uint32) taskStat {
+	p.task = func(tgid, tid uint32) taskidentity.Stat {
 		switch tid {
 		case 3:
-			return taskStat{gone: true}
+			return taskidentity.Stat{Gone: true}
 		case 5:
-			return taskStat{err: errors.New("procfs access denied")}
+			return taskidentity.Stat{Err: errors.New("procfs access denied")}
 		default:
-			return taskStat{present: true, start: 17}
+			return taskidentity.Stat{Present: true, Start: 17}
 		}
 	}
 	var removed []uint32
@@ -140,20 +141,10 @@ func TestPIDRowsExcludeUnverifiableTasks(t *testing.T) {
 	require.Equal(t, rows[0].CT, rows[1].CT)
 }
 
-func TestProcStatIdentity(t *testing.T) {
-	line := "31 (handler ) (worker)) S " + strings.Repeat("0 ", 18) + "1345 0\n"
-	stat := parseTaskStat([]byte(line))
-	require.NoError(t, stat.err)
-	require.EqualValues(t, 1345, stat.start)
-	require.False(t, stat.gone)
-	require.True(t, parseTaskStat([]byte(strings.Replace(line, ") S ", ") Z ", 1))).gone)
-	require.Error(t, parseTaskStat([]byte("31 (truncated) R 1")).err)
-}
-
 func TestPIDRowsRetryUnpublishedActivityForLiveProcess(t *testing.T) {
 	p := newPIDTracker()
 	start := uint64(17)
-	p.task = func(uint32, uint32) taskStat { return taskStat{present: true, start: start} }
+	p.task = func(uint32, uint32) taskidentity.Stat { return taskidentity.Stat{Present: true, Start: start} }
 	discard := func(uint32) error { return nil }
 	samples := []native.PIDSnapshot{{TID: 8, TGID: 8, Created: 1}, {TID: 9, TGID: 8, Created: 2}}
 	busy := errors.New("publication timed out")
@@ -192,11 +183,11 @@ func TestPIDRowsRetryAfterTheOnlyWorkerExits(t *testing.T) {
 	p := newPIDTracker()
 	p.maxGroups = 1
 	exited := false
-	p.task = func(tgid, tid uint32) taskStat {
+	p.task = func(tgid, tid uint32) taskidentity.Stat {
 		if tid != tgid && exited {
-			return taskStat{gone: true}
+			return taskidentity.Stat{Gone: true}
 		}
-		return taskStat{start: uint64(tid), present: true}
+		return taskidentity.Stat{Start: uint64(tid), Present: true}
 	}
 	var discarded []uint32
 	discard := func(tid uint32) error { discarded = append(discarded, tid); return nil }
@@ -229,11 +220,11 @@ func TestPIDRowsResumeAfterTemporaryProcfsError(t *testing.T) {
 	p := newPIDTracker()
 	denied := errors.New("procfs access denied")
 	var inaccessible bool
-	p.task = func(uint32, uint32) taskStat {
+	p.task = func(uint32, uint32) taskidentity.Stat {
 		if inaccessible {
-			return taskStat{err: denied}
+			return taskidentity.Stat{Err: denied}
 		}
-		return taskStat{start: 71, present: true}
+		return taskidentity.Stat{Start: 71, Present: true}
 	}
 	samples := []native.PIDSnapshot{{TID: 8, TGID: 8, Created: 1}}
 	discard := func(uint32) error { t.Fatal("deleted an unverified task"); return nil }

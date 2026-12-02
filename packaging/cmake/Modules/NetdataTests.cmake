@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Test executables. None is installed or registered with CTest - the project
 # defines no add_test() - but they are NOT all orphans: the topology container
-# tests workflow (.github/workflows/topology-container-tests.yml) builds twelve of
-# these targets by name (plus four more that live beside their plugins, in
-# NetdataPluginLocalListeners.cmake and NetdataPluginNetworkViewer.cmake).
+# tests workflow (.github/workflows/topology-container-tests.yml) builds selected
+# targets by name, including tests defined beside their plugins.
 #
 # include()d from the root file, so paths resolve against the repository and
 # build roots; nothing here may use CMAKE_CURRENT_LIST_DIR.
@@ -78,6 +77,11 @@ if(OS_LINUX)
     add_executable(apps-lookup-netipc-lock-test EXCLUDE_FROM_ALL
             src/collectors/apps.plugin/tests/test_apps_lookup_netipc_lock.c)
     target_link_libraries(apps-lookup-netipc-lock-test libnetdata)
+
+    add_executable(apps-cachestat-test EXCLUDE_FROM_ALL
+            src/collectors/apps.plugin/tests/test_apps_cachestat.c
+            src/collectors/apps.plugin/apps_ebpf_shared_memory.c)
+    target_link_libraries(apps-cachestat-test libnetdata)
 
     add_executable(apps-target-lifecycle-test EXCLUDE_FROM_ALL
             src/collectors/apps.plugin/tests/test_apps_target_lifecycle.c)

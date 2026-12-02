@@ -8,11 +8,12 @@ import (
 
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dcstat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/ebpftest"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/stretchr/testify/require"
 )
 
 func TestManagedUnsupportedArchitecture(t *testing.T) {
-	c := New()
+	c := New(pidpublish.New())
 	job := ebpftest.NewJob[native.Snapshot](t, "dcstat", c, c.UpdateEvery)
 	job.Start()
 	ebpftest.Receive(t, job.Done)

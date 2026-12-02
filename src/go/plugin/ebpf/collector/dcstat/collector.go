@@ -8,11 +8,13 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/cachemetrics"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dcstat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/jobconfig"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -25,23 +27,24 @@ var configSchema string
 const defaultUpdateEvery = 10
 
 type Config struct {
-	UpdateEvery int `yaml:"update_every,omitempty" json:"update_every"`
+	UpdateEvery int  `yaml:"update_every,omitempty" json:"update_every"`
+	CollectPIDs bool `yaml:"collect_pids,omitempty" json:"collect_pids,omitempty"`
 }
 
-func Register(reg collectorapi.Registry) {
+func Register(reg collectorapi.Registry, publisher *pidpublish.Service) {
 	reg.Register("dcstat", collectorapi.Creator{
 		Defaults: collectorapi.Defaults{
 			UpdateEvery: defaultUpdateEvery,
 			Disabled:    true,
 		},
 		InstancePolicy:  collectorapi.InstancePolicySingle,
-		CreateV2:        func() collectorapi.CollectorV2 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New(publisher) },
 		Config:          func() any { return &Config{} },
 		JobConfigSchema: configSchema,
 	})
 }
 
-func New() *Collector {
+func New(publisher *pidpublish.Service) *Collector {
 	store := metrix.NewCollectorStore()
 	meter := store.Write().SnapshotMeter("")
 	return &Collector{
@@ -52,6 +55,9 @@ func New() *Collector {
 		slow:      meter.Gauge("directory_cache_slow_lookups"),
 		miss:      meter.Gauge("directory_cache_misses"),
 		open:      native.Open,
+		startPIDs: func(updateEvery int) (pidOutput, error) {
+			return publisher.StartDCStat(updateEvery)
+		},
 	}
 }
 
@@ -65,9 +71,11 @@ type Collector struct {
 	slow      metrix.SnapshotGauge
 	miss      metrix.SnapshotGauge
 
-	open     func() (native.Reader, error)
-	reader   native.Reader
-	previous native.Snapshot
+	open      func(bool) (native.Reader, error)
+	startPIDs func(int) (pidOutput, error)
+	pids      *pidTracker
+	reader    native.Reader
+	previous  native.Snapshot
 }
 
 func (c *Collector) Configuration() any                 { return c.Config }
@@ -91,7 +99,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	reader, err := c.open()
+	reader, err := c.open(c.CollectPIDs)
 	if err != nil {
 		return fmt.Errorf("attach directory cache probes: %w", err)
 	}
@@ -100,11 +108,42 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		return err
 	}
 
+	var pidReader native.PIDReader
+	if c.CollectPIDs {
+		var ok bool
+		pidReader, ok = reader.(native.PIDReader)
+		if !ok {
+			reader.Close()
+			return errors.New("directory cache reader does not support PID collection")
+		}
+		output, err := c.startPIDs(c.UpdateEvery)
+		if err != nil {
+			reader.Close()
+			return fmt.Errorf("start directory cache PID publication: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			output.Close()
+			reader.Close()
+			return err
+		}
+		c.pids = newPIDTracker(output)
+	}
+
 	// Readiness hands the reader to Collect. Cleanup closes it after the
 	// managed runner and any in-flight collection have exited.
 	c.reader = reader
 	c.previous = native.Snapshot{}
 	ready()
+	if pidReader != nil {
+		err := pidReader.RunPIDs(ctx, c.pids.consume)
+		if ctx.Err() == nil {
+			c.pids.close()
+			if err == nil {
+				err = errors.New("PID event reader stopped")
+			}
+			c.Warningf("collect directory cache PID events: %v", err)
+		}
+	}
 	<-ctx.Done()
 	return ctx.Err()
 }
@@ -116,12 +155,21 @@ func (c *Collector) Collect(ctx context.Context) error {
 	if c.reader == nil {
 		return errors.New("directory cache probes are not attached")
 	}
-	current, err := c.reader.Read()
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return ctxErr
+	current, globalErr := c.reader.Read()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if err != nil {
-		return fmt.Errorf("read directory cache counters: %w", err)
+	if c.pids != nil {
+		pidErr := c.pids.collect(ctx)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if pidErr != nil {
+			c.Limit("dcstat-pids", 1, time.Minute).Warningf("collect directory cache PID data: %v", pidErr)
+		}
+	}
+	if globalErr != nil {
+		return fmt.Errorf("read directory cache counters: %w", globalErr)
 	}
 
 	// The ratio follows the attachment lifetime. Count charts show deltas
@@ -135,6 +183,10 @@ func (c *Collector) Collect(ctx context.Context) error {
 }
 
 func (c *Collector) Cleanup(context.Context) {
+	if c.pids != nil {
+		c.pids.close()
+		c.pids = nil
+	}
 	if c.reader != nil {
 		c.reader.Close()
 		c.reader = nil

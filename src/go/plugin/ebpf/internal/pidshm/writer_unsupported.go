@@ -9,6 +9,6 @@ import "errors"
 // MaxRows is the fixed capacity accepted by the v6 consumers.
 const MaxRows = 32768
 
-func Open(int) (Writer, error) {
+func Open() (Writer, error) {
 	return nil, errors.ErrUnsupported
 }
