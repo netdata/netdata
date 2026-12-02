@@ -318,7 +318,7 @@ func TestRelationDetailsCommitOnlyCompleteQueries(t *testing.T) {
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
-const joinedChartIDLimitation = "V2 chart IDs join by_labels values with \"_\", so these relations share one chart; known limitation, see https://github.com/netdata/netdata/issues/24986"
+const joinedChartIDLimitation = "V2 chart IDs join by_labels values with \"_\", so these relations share one chart; known limitation, see https://github.com/netdata/netdata/issues/25146"
 
 func TestIndexIdentityAmbiguousNames(t *testing.T) {
 	type index struct {
