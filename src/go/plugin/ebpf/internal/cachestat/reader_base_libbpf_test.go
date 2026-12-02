@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +17,31 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
+
+func TestReleasedHostAttachment(t *testing.T) {
+	if os.Getenv("NETDATA_EBPF_TEST_CACHESTAT_ATTACH") != "1" {
+		t.Skip("set NETDATA_EBPF_TEST_CACHESTAT_ATTACH=1 on a disposable VM with an ext4 TMPDIR")
+	}
+	dir := t.TempDir()
+	fdsBefore, err := os.ReadDir("/proc/self/fd")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		fdsAfter, err := os.ReadDir("/proc/self/fd")
+		require.NoError(t, err)
+		assert.Len(t, fdsAfter, len(fdsBefore), "closing the reader must restore the descriptor count")
+	})
+
+	reader, err := Open(false)
+	require.NoError(t, err)
+	defer reader.Close()
+
+	before, err := reader.Read()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pages"), make([]byte, 16*os.Getpagesize()), 0o600))
+	after, err := reader.Read()
+	require.NoError(t, err)
+	require.Greater(t, after.AddToPageCacheLru, before.AddToPageCacheLru)
+}
 
 func TestReleasedThreadCountersWithOfflineCPU(t *testing.T) {
 	target := os.Getenv("NETDATA_EBPF_TEST_OFFLINE_CPU")

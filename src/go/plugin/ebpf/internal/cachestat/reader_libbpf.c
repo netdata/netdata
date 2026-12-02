@@ -117,7 +117,7 @@ static struct bpf_object *open_object(const char *dirty_target, const char **ope
 
 int nd_cachestat_open(struct nd_cachestat_reader **out,
                      const struct nd_cachestat_probe probes[ND_CACHESTAT_COUNTERS],
-                     bool collect_pids,
+                     bool collect_pids, enum nd_cachestat_attach attach,
                      int *counts_fd,
                      struct nd_cachestat_open_error *failure)
 {
@@ -143,18 +143,27 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
             goto fail;
     }
 
-    failure->operation = "select embedded program";
+    const bool fentry = attach == ND_CACHESTAT_FENTRY;
+    const enum bpf_prog_type type = fentry ? BPF_PROG_TYPE_TRACING : BPF_PROG_TYPE_KPROBE;
     struct bpf_program *selected[ND_CACHESTAT_COUNTERS];
     for (int i = 0; i < ND_CACHESTAT_COUNTERS; i++) {
         failure->probe_index = i;
+        failure->operation = "select embedded program";
         selected[i] = bpf_object__find_program_by_name(object, probes[i].program);
-        if (!selected[i] || bpf_program__type(selected[i]) != BPF_PROG_TYPE_KPROBE) {
+        if (!selected[i] || bpf_program__type(selected[i]) != type ||
+            (fentry && bpf_program__expected_attach_type(selected[i]) != BPF_TRACE_FENTRY)) {
             status = -EINVAL;
             goto fail;
         }
         status = bpf_program__set_autoload(selected[i], true);
         if (status)
             goto fail;
+        if (fentry) {
+            failure->operation = "set fentry target";
+            status = bpf_program__set_attach_target(selected[i], 0, probes[i].target);
+            if (status)
+                goto fail;
+        }
     }
 
     failure->probe_index = -1;
@@ -250,13 +259,16 @@ int nd_cachestat_open(struct nd_cachestat_reader **out,
 
 #endif
 
-    failure->operation = "attach kprobe";
+    failure->operation = fentry ? "attach fentry" : "attach kprobe";
     for (int i = 0; i < ND_CACHESTAT_COUNTERS; i++) {
         failure->probe_index = i;
-        struct bpf_link *link = bpf_program__attach_kprobe(selected[i], false, probes[i].target);
+        struct bpf_link *link = fentry ? bpf_program__attach_trace(selected[i]) :
+                                        bpf_program__attach_kprobe(selected[i], false, probes[i].target);
         status = libbpf_get_error(link);
-        if (status)
+        if (status) {
+            failure->kprobe_rejected = !fentry && status == -EINVAL;
             goto fail;
+        }
         reader->links[i] = link;
     }
 

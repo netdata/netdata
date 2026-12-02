@@ -75,7 +75,7 @@ static int open_cachestat(bool pids, const char **operation)
     struct nd_cachestat_reader *reader = NULL;
     struct nd_cachestat_open_error failure;
     int counts;
-    int err = nd_cachestat_open(&reader, probes, pids, &counts, &failure);
+    int err = nd_cachestat_open(&reader, probes, pids, ND_CACHESTAT_KPROBE, &counts, &failure);
     *operation = failure.operation;
     if (!err)
         nd_cachestat_close(reader);
