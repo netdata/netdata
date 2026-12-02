@@ -74,15 +74,13 @@ static __always_inline __u64 *pid_counters(void *map, __u64 *empty, __u32 value_
 
 static __always_inline void emit_pid_event(void *events, unsigned char action, unsigned char error)
 {
-    struct nd_wire_event *event = bpf_ringbuf_reserve(events, sizeof(*event), 0);
+    struct nd_pid_event *event = bpf_ringbuf_reserve(events, sizeof(*event), 0);
     if (!event)
         return;
 
-    __u64 pid_tgid = bpf_get_current_pid_tgid();
     __builtin_memset(event, 0, sizeof(*event));
     event->time = bpf_ktime_get_ns();
-    event->tid = (__u32)pid_tgid;
-    event->tgid = (__u32)(pid_tgid >> 32);
+    event->tgid = (__u32)(bpf_get_current_pid_tgid() >> 32);
     event->action = action;
     event->error = error;
     bpf_ringbuf_submit(event, 0);
