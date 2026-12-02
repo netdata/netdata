@@ -103,9 +103,10 @@ func (j *Job) Prepare(ctx context.Context) error {
 	if j.policy.otlpEnabled {
 		j.warnPlaintextOTLP()
 		writer, err := otlp.Prepare(ctx, j.policy.jobName, j.policy.otlp, otlp.Options{
-			Authoritative:  !j.policy.journalEnabled,
-			Report:         j.reportOutput,
-			ReportShutdown: j.reportOTLPShutdown,
+			Authoritative:    !j.policy.journalEnabled,
+			Report:           j.reportOutput,
+			ReportShutdown:   j.reportOTLPShutdown,
+			ReportDiagnostic: j.reportOTLPDiagnostic,
 		})
 		if err != nil {
 			return startupError(err)
@@ -209,6 +210,12 @@ func (j *Job) reportOTLPShutdown(summary otlp.ShutdownSummary) {
 
 func (j *Job) reportOutput(outcome output.Outcome) {
 	j.handleOutputOutcome(j.telemetry, outcome)
+}
+
+func (j *Job) reportOTLPDiagnostic(rejected uint64) {
+	diagnostic := fmt.Errorf("SNMP trap OTLP collector supplied a diagnostic (rejected %d log records). See collector logs for details", rejected)
+	j.deps.Log.warnLimited("snmp_traps:otlp_diagnostic:"+j.policy.jobName, time.Minute,
+		"%v", dyncfg.NewPublicError(diagnostic.Error(), diagnostic))
 }
 
 func (j *Job) Collect(store metrix.CollectorStore) error {

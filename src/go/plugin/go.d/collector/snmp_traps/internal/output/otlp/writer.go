@@ -75,9 +75,10 @@ type ShutdownSummary struct {
 }
 
 type Options struct {
-	Authoritative  bool
-	Report         output.OutcomeReporter
-	ReportShutdown func(ShutdownSummary)
+	Authoritative    bool
+	Report           output.OutcomeReporter
+	ReportShutdown   func(ShutdownSummary)
+	ReportDiagnostic func(rejected uint64)
 }
 
 type Writer struct {
@@ -88,14 +89,15 @@ type Writer struct {
 	shutdownCh chan struct{}
 	doneCh     chan struct{}
 
-	headers        metadata.MD
-	requestTimeout time.Duration
-	flushInterval  time.Duration
-	batchSize      int
-	jobName        string
-	report         output.OutcomeReporter
-	reportShutdown func(ShutdownSummary)
-	authoritative  bool
+	headers          metadata.MD
+	requestTimeout   time.Duration
+	flushInterval    time.Duration
+	batchSize        int
+	jobName          string
+	report           output.OutcomeReporter
+	reportShutdown   func(ShutdownSummary)
+	reportDiagnostic func(rejected uint64)
+	authoritative    bool
 
 	mu            sync.Mutex
 	started       bool
@@ -108,25 +110,26 @@ type Writer struct {
 var _ output.Writer = (*Writer)(nil)
 
 func Prepare(ctx context.Context, jobName string, policy Policy, opts Options) (*Writer, error) {
-	conn, client, err := newOTLPClient(ctx, policy)
+	conn, client, err := newOTLPClient(ctx, policy, opts.ReportDiagnostic)
 	if err != nil {
 		return nil, err
 	}
 
 	return &Writer{
-		client:         client,
-		conn:           conn,
-		queue:          make(chan *model.TrapEntry, policy.queueCapacity),
-		shutdownCh:     make(chan struct{}),
-		doneCh:         make(chan struct{}),
-		headers:        policy.headers,
-		requestTimeout: policy.requestTimeout,
-		flushInterval:  policy.flushInterval,
-		batchSize:      policy.batchSize,
-		jobName:        jobName,
-		report:         opts.Report,
-		reportShutdown: opts.ReportShutdown,
-		authoritative:  opts.Authoritative,
+		client:           client,
+		conn:             conn,
+		queue:            make(chan *model.TrapEntry, policy.queueCapacity),
+		shutdownCh:       make(chan struct{}),
+		doneCh:           make(chan struct{}),
+		headers:          policy.headers,
+		requestTimeout:   policy.requestTimeout,
+		flushInterval:    policy.flushInterval,
+		batchSize:        policy.batchSize,
+		jobName:          jobName,
+		report:           opts.Report,
+		reportShutdown:   opts.ReportShutdown,
+		reportDiagnostic: opts.ReportDiagnostic,
+		authoritative:    opts.Authoritative,
 	}, nil
 }
 
@@ -309,7 +312,7 @@ func validateOTLPMetadataKey(key string) error {
 	return nil
 }
 
-func newOTLPClient(ctx context.Context, cfg Policy) (*grpc.ClientConn, collogpb.LogsServiceClient, error) {
+func newOTLPClient(ctx context.Context, cfg Policy, reportDiagnostic func(uint64)) (*grpc.ClientConn, collogpb.LogsServiceClient, error) {
 	var creds credentials.TransportCredentials
 	if cfg.insecure {
 		creds = insecure.NewCredentials()
@@ -327,7 +330,7 @@ func newOTLPClient(ctx context.Context, cfg Policy) (*grpc.ClientConn, collogpb.
 	}
 
 	client := collogpb.NewLogsServiceClient(conn)
-	rejected, err := otlpExport(ctx, client, cfg.headers, cfg.requestTimeout, &collogpb.ExportLogsServiceRequest{})
+	rejected, err := otlpExport(ctx, client, cfg.headers, cfg.requestTimeout, &collogpb.ExportLogsServiceRequest{}, reportDiagnostic)
 	if err != nil || rejected != 0 {
 		_ = conn.Close()
 		if err == nil {

@@ -365,8 +365,8 @@ otlp:
 
 On stop or Dynamic Configuration replacement, OTLP has five seconds to finish
 the in-flight request and export buffered records. At expiry Netdata cancels
-the export, reports unsent or unconfirmed records in the Agent log, and
-completes the handoff after the local journal closes.
+the export and reports unsent or unconfirmed records in the Agent log. When
+local journaling is enabled, the handoff completes after the journal closes.
 
 Use `https://` for remote collectors when trap contents should be protected in transit. Plaintext `http://127.0.0.1:4317` is intended for loopback collectors. Netdata logs a startup warning for remote plaintext OTLP targets.
 

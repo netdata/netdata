@@ -464,7 +464,7 @@ func TestOTLPTrapWriterDrainQueueCountsFailuresAfterFirstFailedBatch(t *testing.
 		QueueCapacity:  10,
 	})
 	require.NoError(t, err)
-	conn, client, err := newOTLPClient(t.Context(), policy)
+	conn, client, err := newOTLPClient(t.Context(), policy, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	srv.setExportErr(errors.New("export failed"))
@@ -735,12 +735,41 @@ func TestOTLPShutdownCancelsInflightAndAccountsSealedQueue(t *testing.T) {
 	}
 }
 
+func TestOTLPPreflightReportsWarning(t *testing.T) {
+	server := startOTLPFixture(t, nil)
+	server.setExportHandler(func(context.Context) (*collogpb.ExportLogsServiceResponse, error) {
+		return &collogpb.ExportLogsServiceResponse{
+			PartialSuccess: &collogpb.ExportLogsPartialSuccess{ErrorMessage: "test preflight warning"},
+		}, nil
+	})
+	policy, err := Normalize(Config{Endpoint: server.endpoint})
+	require.NoError(t, err)
+	var diagnostics []uint64
+	writer, err := Prepare(t.Context(), "local", policy, Options{
+		ReportDiagnostic: func(count uint64) { diagnostics = append(diagnostics, count) },
+	})
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	assert.Equal(t, []uint64{0}, diagnostics)
+	assert.Len(t, server.requests(), 1)
+}
+
 func TestOTLPPartialSuccessAcknowledgesBatch(t *testing.T) {
 	for _, rejected := range []int64{0, 1} {
 		t.Run(fmt.Sprintf("rejected=%d", rejected), func(t *testing.T) {
 			server := startOTLPFixture(t, nil)
 			recorder := &outcomeRecorder{}
-			writer := newTestOTLPTrapWriter(t, server, false, recorder.report, "1h")
+			policy, err := Normalize(Config{Endpoint: server.endpoint, FlushInterval: "1h"})
+			require.NoError(t, err)
+			var diagnostics []uint64
+			writer, err := Prepare(t.Context(), "local", policy, Options{
+				Report:           recorder.report,
+				ReportDiagnostic: func(count uint64) { diagnostics = append(diagnostics, count) },
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = writer.Close() })
+			require.NoError(t, writer.Start())
+			require.Empty(t, diagnostics, "empty successful preflight should yield no diagnostic")
 			server.setExportHandler(func(context.Context) (*collogpb.ExportLogsServiceResponse, error) {
 				return &collogpb.ExportLogsServiceResponse{
 					PartialSuccess: &collogpb.ExportLogsPartialSuccess{
@@ -751,13 +780,14 @@ func TestOTLPPartialSuccessAcknowledgesBatch(t *testing.T) {
 			for range 3 {
 				require.NoError(t, writer.Write(testTrapEntry()))
 			}
-			err := writer.Close()
+			err = writer.Close()
 			if rejected > 0 {
 				require.ErrorContains(t, err, "rejected 1 log records")
 			} else {
 				require.NoError(t, err)
 			}
 			assert.Equal(t, uint64(rejected), recorder.failedEntries())
+			assert.Equal(t, []uint64{uint64(rejected)}, diagnostics)
 			assert.Len(t, server.requests(), 2, "an acknowledged request must not be replayed")
 		})
 	}

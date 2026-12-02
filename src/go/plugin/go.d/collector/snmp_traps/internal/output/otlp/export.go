@@ -47,7 +47,7 @@ func (w *Writer) exportBatch(ctx context.Context, batch *pendingBatch, req *coll
 			batch.unconfirmed = uint64(len(batch.entries))
 		}
 	}()
-	return otlpExport(ctx, w.client, w.headers, w.requestTimeout, req)
+	return otlpExport(ctx, w.client, w.headers, w.requestTimeout, req, w.reportDiagnostic)
 }
 
 func otlpExport(
@@ -56,6 +56,7 @@ func otlpExport(
 	headers metadata.MD,
 	timeout time.Duration,
 	req *collogpb.ExportLogsServiceRequest,
+	reportDiagnostic func(uint64),
 ) (uint64, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -69,5 +70,11 @@ func otlpExport(
 	}
 	// Partial success acknowledges the request even when some records were
 	// rejected. Retrying it can duplicate records the server already accepted.
-	return uint64(max(0, resp.GetPartialSuccess().GetRejectedLogRecords())), nil
+	partial := resp.GetPartialSuccess()
+	rejected := uint64(max(0, partial.GetRejectedLogRecords()))
+	// Report the diagnostic without copying server-supplied text, which may contain sensitive values.
+	if reportDiagnostic != nil && partial.GetErrorMessage() != "" {
+		reportDiagnostic(rejected)
+	}
+	return rejected, nil
 }

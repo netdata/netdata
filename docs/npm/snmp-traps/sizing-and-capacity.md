@@ -20,7 +20,7 @@ The trap receiver is designed to receive, decode, enrich, and store traps from *
 
 On a well-provisioned single Agent, the receiver sustains roughly **50,000 traps/s** to durable local storage. Treat that as a planning ceiling, not a guaranteed SLA — it moves with disk speed, packet size, SNMPv3 authentication, and host load.
 
-Decode is not the bottleneck — the receiver decodes traps far faster than it persists them. The limit is the **durable write path**, which appends each trap to the journal and flushes to disk once per second. That has two consequences:
+Decode is not the bottleneck — the receiver decodes traps far faster than it persists them. The limit is the **durable write path**, which appends traps to the journal and syncs them on a one-second timer. That has two consequences:
 
 - **More CPU does not raise the ceiling.** The decode path has headroom to spare; the durable write path is the wall.
 - **The way past the ceiling is more Agents, not a bigger box** — see [Distributed deployment](#distributed-deployment-is-the-scaling-answer).
@@ -72,9 +72,10 @@ Per-trap journal cost depends on varbind count and enrichment, so the reliable w
 A few fixed internal behaviors bound the write path; you cannot tune them and they need no action beyond watching `journal_write_failed`:
 
 - Under sustained overload, when the write path cannot keep up, traps are rejected and counted as `write_failed`.
-- Netdata flushes the local journal once per second. An abrupt power loss or OS
-  crash can lose up to the last second of journal writes. An orderly stop
-  drains and flushes accepted journal records.
+- Netdata tries to sync the local journal once per second. A power loss or OS
+  crash can lose any accepted records still queued or written but not yet
+  synced. A stall in the writer or disk can extend that window. An orderly
+  stop drains and syncs accepted journal records.
 - OTLP has five seconds to finish remote exports during an orderly stop or job
   replacement. Netdata cancels any in-flight export at expiry and logs counts
   of unsent and unconfirmed records.
