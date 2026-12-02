@@ -24,12 +24,12 @@ or a hash map of process counters otherwise.
 The dcstat and fd probes read the return register for their target architecture
 and can run without kernel BTF.
 
-On amd64 and arm64, a host-only cachestat job uses a single per-CPU array
-when it can count dirty pages at the entry to `account_page_dirtied` or
-`__folio_mark_dirty`. When the selected hook is `__set_page_dirty`, the
-job uses the released probe to check that the page still has a mapping.
-This filtered hook, PID-enabled cachestat jobs and cachestat on other
-architectures require kernel BTF at `/sys/kernel/btf/vmlinux`.
+On amd64 and arm64, cachestat can run without kernel BTF when the dirty-page
+hook is `account_page_dirtied` or `__folio_mark_dirty`. A host-only job uses
+one per-CPU array. Enabling `collect_pids` adds a hash map keyed by process ID.
+When the selected hook is `__set_page_dirty`, the released probe checks that
+the page still has a mapping. This hook and cachestat on other architectures
+require kernel BTF at `/sys/kernel/btf/vmlinux`.
 
 The fd job counts successful and failed calls. Opens are measured at the kernel's
 common open helper. An `openat2` request rejected before reaching that helper,
@@ -90,8 +90,10 @@ default to host-only collection. Each publishes at its own `update_every`
 interval. Disabling PID collection in one job withdraws its contribution while
 the other jobs continue publishing.
 
-- **cachestat** allocates a per-CPU map with up to 32,768 thread entries. Each
-  sample checks task identities in `/proc` and folds thread activity into process totals.
+- **cachestat** tracks up to 32,768 processes on the direct dirty-page hooks
+  on amd64 and arm64. Once a process has a baseline, its workers contribute
+  even if they exit between samples. The released probe tracks up to 32,768
+  threads and folds verified thread activity into process totals at each sample.
 - **dcstat** and **fd** continuously drain their own kernel rings when available.
   On kernels without ring buffers, each job samples cumulative counters for up
   to 32,768 processes and reclaims entries for confirmed exits. Both modes
@@ -131,11 +133,18 @@ when comparing implementations.
 Host charts continue while a job is enabled, regardless of `collect_pids`.
 Newly observed and replaced tasks start with a fresh counter baseline. Both v6
 readers look up rows by numeric PID. A job checks each process in procfs before
-publishing. If the PID is reused after that check, a reader can attribute the
+publishing. If cachestat cannot verify a process, it omits that row and keeps
+reporting verified processes. On the direct process-map backend, the next
+sample for the same verified process includes activity since its last
+successful publication. Apps and cgroups derive the
+cache hit ratio from the cumulative counters of current members, so the ratio
+can be inaccurate when a row disappears or reappears.
+
+If the PID is reused after the identity check, a reader can attribute the
 old row to the replacement. Jobs verify identities at their own intervals. When
 one observes an exit, another job's last sample can still be visible until its
-next scan or expiry. Cachestat can lose activity from threads that exit between
-scans. Dcstat and fd attribute worker activity to the process while its
+next scan or expiry. The per-thread cachestat backend can lose activity from workers
+that exit between scans. Dcstat and fd attribute worker activity to the process while its
 verified identity remains live. The current cgroups reader can also count a
 published delta again if the process leaves its cgroup and returns before the
 next publication.

@@ -25,7 +25,16 @@ type mapObservation[C comparable] struct {
 	current C
 }
 
+// MapRows selects which verified processes contribute to a published snapshot.
+type MapRows uint8
+
+const (
+	ChangedMapRows MapRows = iota // Publish new identities and changed counters.
+	AllMapRows                    // Keep idle processes in cumulative group totals.
+)
+
 type mapTracker[C comparable, R any] struct {
+	rowPolicy MapRows
 	reader    pidmap.Source[C]
 	output    Output[R]
 	sources   Sources
@@ -39,11 +48,11 @@ type mapTracker[C comparable, R any] struct {
 // Each module converts those counters to its v6 wire representation.
 // The managed job serializes collection and cleanup.
 func NewMap[C comparable, R any](
-	reader pidmap.Source[C], output Output[R], sources Sources, row func(Row[C], C) R,
+	reader pidmap.Source[C], output Output[R], sources Sources, row func(Row[C], C) R, rowPolicy MapRows,
 ) Collection {
 	return &mapTracker[C, R]{
 		reader: reader, output: output, sources: sources.withDefaults(),
-		row: row, baselines: make(map[uint32]mapBaseline[C]),
+		row: row, rowPolicy: rowPolicy, baselines: make(map[uint32]mapBaseline[C]),
 	}
 }
 
@@ -129,7 +138,7 @@ func (p *mapTracker[C, R]) observe(sample pidmap.Sample[C]) error {
 		p.baselines[pid] = mapBaseline[C]{start: task.Start, origin: origin, previous: origin}
 		obs.current = origin
 	} else {
-		if base.published && base.previous == sample.Counters {
+		if p.rowPolicy == ChangedMapRows && base.published && base.previous == sample.Counters {
 			return nil
 		}
 		obs.current = sample.Counters

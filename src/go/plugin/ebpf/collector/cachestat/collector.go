@@ -13,6 +13,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/cachestat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/jobconfig"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidtracker"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
@@ -46,11 +47,13 @@ func Register(reg collectorapi.Registry, publisher *pidpublish.Service) {
 func New(publisher *pidpublish.Service) *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config:    Config{UpdateEvery: defaultUpdateEvery},
-		store:     store,
-		metrics:   newCollectorMetrics(store.Write().SnapshotMeter("")),
-		open:      native.Open,
-		publisher: publisher,
+		Config:  Config{UpdateEvery: defaultUpdateEvery},
+		store:   store,
+		metrics: newCollectorMetrics(store.Write().SnapshotMeter("")),
+		open:    native.Open,
+		startPIDs: func(updateEvery int) (pidOutput, error) {
+			return publisher.StartCachestat(updateEvery)
+		},
 	}
 }
 
@@ -61,12 +64,12 @@ type Collector struct {
 	store   metrix.CollectorStore
 	metrics collectorMetrics
 
-	publisher    *pidpublish.Service
-	contribution *pidpublish.Cachestat
-	pids         *pidTracker
-	open         func(bool) (native.Reader, error)
-	reader       native.Reader
-	state        cacheActivity
+	open       func(bool) (native.Reader, error)
+	startPIDs  func(int) (pidOutput, error)
+	pidSources pidtracker.Sources
+	pids       pidtracker.Collection
+	reader     native.Reader
+	state      cacheActivity
 }
 
 func (c *Collector) Configuration() any                 { return c.Config }
@@ -100,13 +103,30 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	}
 
 	if c.CollectPIDs {
-		contribution, err := c.publisher.StartCachestat(c.UpdateEvery)
+		processes, _ := reader.(native.PIDMapReader)
+		threads, _ := reader.(native.ThreadReader)
+		if processes == nil && threads == nil {
+			reader.Close()
+			return errors.New("page cache reader does not support PID collection")
+		}
+		output, err := c.startPIDs(c.UpdateEvery)
 		if err != nil {
 			reader.Close()
 			return err
 		}
-		c.contribution = contribution
-		c.pids = newPIDTracker()
+		if err := ctx.Err(); err != nil {
+			output.Close()
+			reader.Close()
+			return err
+		}
+		if processes != nil {
+			c.pids = pidtracker.NewMap(processes, output, c.pidSources, cachestatMapRow, pidtracker.AllMapRows)
+		} else {
+			tracker := newPIDTracker()
+			tracker.reader = threads
+			tracker.output = output
+			c.pids = tracker
+		}
 	}
 
 	// Readiness hands the reader to Collect. Cleanup closes it after both the
@@ -129,8 +149,8 @@ func (c *Collector) Collect(ctx context.Context) error {
 		return err
 	}
 
-	if c.contribution != nil {
-		pidErr := c.collectPIDs(ctx)
+	if c.pids != nil {
+		pidErr := c.pids.Collect(ctx)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -146,9 +166,8 @@ func (c *Collector) Collect(ctx context.Context) error {
 }
 
 func (c *Collector) Cleanup(context.Context) {
-	if c.contribution != nil {
-		c.contribution.Close()
-		c.contribution = nil
+	if c.pids != nil {
+		c.pids.Close()
 		c.pids = nil
 	}
 	if c.reader != nil {
