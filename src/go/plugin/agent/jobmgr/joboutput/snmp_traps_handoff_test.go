@@ -3,15 +3,19 @@
 package joboutput
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/netdata/gosnmp"
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 	"github.com/stretchr/testify/require"
+	collogpb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	"google.golang.org/grpc"
 
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 	"github.com/netdata/netdata/go/plugins/pkg/executable"
@@ -63,9 +67,9 @@ func TestDynCfgSNMPTrapJournalHandoff(t *testing.T) {
 			journalDir := filepath.Join(logDir, "traps", cfg.Name())
 			sendTrapTestPacket(t, oldPort, journalDir, 1)
 
-			applyUpdate := func(port int, versions []string, generation uint64) lifecycle.AppliedResourceTransaction {
+			applyUpdate := func(listen map[string]any, versions []string, generation uint64) lifecycle.AppliedResourceTransaction {
 				payload, err := json.Marshal(map[string]any{
-					"listen": trapTestListenConfig(port), "versions": versions, "communities": []string{"example"},
+					"listen": listen, "versions": versions, "communities": []string{"example"},
 					"update_every": 2,
 				})
 				require.NoError(t, err)
@@ -82,7 +86,7 @@ func TestDynCfgSNMPTrapJournalHandoff(t *testing.T) {
 				require.NoError(t, err)
 				return applied
 			}
-			rejected := applyUpdate(oldPort, []string{"invalid"}, 3)
+			rejected := applyUpdate(trapTestListenConfig(oldPort), []string{"invalid"}, 3)
 			require.Equal(t, 422, rejected.ResultStatus())
 			sendTrapTestPacket(t, oldPort, journalDir, 2)
 
@@ -90,11 +94,22 @@ func TestDynCfgSNMPTrapJournalHandoff(t *testing.T) {
 			if tc.changePort {
 				newPort = trapTestUDPPort(t)
 			}
-			accepted := applyUpdate(newPort, []string{"v2c"}, 4)
+			conflictingListen := trapTestListenConfig(newPort)
+			conflictingListen["endpoints"] = append(conflictingListen["endpoints"].([]any),
+				map[string]any{"protocol": "udp", "address": "0.0.0.0", "port": newPort})
+			conflictConfig, err := cfg.Clone()
+			require.NoError(t, err)
+			require.ErrorContains(t, controller.configModules.Test(t.Context(), conflictConfig.Set("listen", conflictingListen)),
+				"wildcard listen overlap")
+			rejected = applyUpdate(conflictingListen, []string{"v2c"}, 4)
+			require.Equal(t, 422, rejected.ResultStatus())
+			sendTrapTestPacket(t, oldPort, journalDir, 3)
+
+			accepted := applyUpdate(trapTestListenConfig(newPort), []string{"v2c"}, 5)
 			require.Equal(t, 202, accepted.ResultStatus())
 			_, _, current = accepted.Ownership()
 			if current == nil {
-				current = runtimeTestApplyActivation(t, activations, cfg.FullName(), 5)
+				current = runtimeTestApplyActivation(t, activations, cfg.FullName(), 6)
 			}
 			require.NotNil(t, current)
 			current = runtimeTestApplyNotification(t, runtimeTestNotificationPlan(t, commands, "internal/jobs/runtime-ready"), current)
@@ -102,7 +117,7 @@ func TestDynCfgSNMPTrapJournalHandoff(t *testing.T) {
 			record, ok := graph.Lookup(cfg.FullName())
 			require.True(t, ok)
 			require.Equal(t, dyncfg.StatusRunning.String(), record.Status)
-			sendTrapTestPacket(t, newPort, journalDir, 3)
+			sendTrapTestPacket(t, newPort, journalDir, 4)
 		})
 	}
 }
@@ -154,4 +169,111 @@ func sendTrapTestPacket(t *testing.T, port int, journalDir string, wantEntries u
 		}
 		return entries == wantEntries
 	}, 5*time.Second, 25*time.Millisecond, "journal must preserve entries across handoff")
+}
+
+type stalledTrapExporter struct {
+	collogpb.UnimplementedLogsServiceServer
+	requests atomic.Int64
+	started  chan struct{}
+	canceled chan struct{}
+}
+
+func (e *stalledTrapExporter) Export(ctx context.Context, req *collogpb.ExportLogsServiceRequest) (*collogpb.ExportLogsServiceResponse, error) {
+	if len(req.ResourceLogs) == 0 {
+		return &collogpb.ExportLogsServiceResponse{}, nil
+	}
+	if e.requests.Add(1) == 1 {
+		close(e.started)
+		<-ctx.Done()
+		close(e.canceled)
+		return nil, ctx.Err()
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestDynCfgSNMPTrapHandoffBoundsStalledOTLPMirror(t *testing.T) {
+	execDir, err := filepath.Abs("../../../go.d/plugins.d")
+	require.NoError(t, err)
+	oldExecDir, oldCacheDir := executable.Directory, buildinfo.CacheDir
+	executable.Directory, buildinfo.CacheDir = execDir, t.TempDir()
+	t.Cleanup(func() { executable.Directory, buildinfo.CacheDir = oldExecDir, oldCacheDir })
+	t.Setenv("NETDATA_LIB_DIR", t.TempDir())
+	logDir := t.TempDir()
+	t.Setenv("NETDATA_LOG_DIR", logDir)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	grpcServer := grpc.NewServer()
+	mirror := &stalledTrapExporter{started: make(chan struct{}), canceled: make(chan struct{})}
+	collogpb.RegisterLogsServiceServer(grpcServer, mirror)
+	go func() { _ = grpcServer.Serve(listener) }()
+	t.Cleanup(grpcServer.Stop)
+
+	controller, _, _, _, _ := newDynCfgJobTestHarness(t)
+	creator := snmp_traps.Creator(ddsnmp.NewDeviceStore(), snmptopology.NewTrapEnrichmentHandle(), reversedns.New(reversedns.Config{}))
+	creator.AgentFunctions = nil
+	creator.MethodHandler = nil
+	controller.modules["module"] = creator
+
+	oldPort := trapTestUDPPort(t)
+	cfg := factoryTestConfig(false).
+		Set("listen", trapTestListenConfig(oldPort)).
+		Set("versions", []any{"v2c"}).
+		Set("communities", []any{"example"}).
+		Set("dedup", map[string]any{"enabled": false}).
+		Set("otlp", map[string]any{"enabled": true, "endpoint": listener.Addr().String(), "request_timeout": "30s", "batch_size": 1})
+	activations := runtimeTestBindActivations(t, controller)
+	current := runtimeTestStartAndSettle(t, controller, cfg, nil, 1)
+	commands := runtimeTestNotifications(t, controller)
+	require.NotNil(t, current)
+	t.Cleanup(func() {
+		grpcServer.Stop()
+		stopRuntimeTestResource(t, current)
+	})
+
+	const entries = 4
+	journalDir := filepath.Join(logDir, "traps", cfg.Name())
+	for i := 1; i <= entries; i++ {
+		sendTrapTestPacket(t, oldPort, journalDir, uint64(i))
+	}
+	select {
+	case <-mirror.started:
+	case <-time.After(time.Second):
+		t.Fatal("expected a blocked mirror export before updating")
+	}
+
+	newPort := trapTestUDPPort(t)
+	payload, err := json.Marshal(map[string]any{
+		"listen": trapTestListenConfig(newPort), "versions": []string{"v2c"}, "communities": []string{"example"},
+	})
+	require.NoError(t, err)
+	permit, _ := issueTestJobPermit(t, cfg.FullName(), 3)
+	prepared, err := controller.Prepare(t.Context(), DynCfgJobRequest{
+		Args: []string{"go.d:collector:module:job", "update"}, Payload: payload,
+		HasPayload: true, ContentType: "application/json",
+	}, current, lifecycle.ResourceTransactionScope{
+		ID: cfg.FullName(), Current: current.Identity(),
+		Successor: lifecycle.ResourceIdentity{ID: cfg.FullName(), Generation: 3},
+	}, permit)
+	require.NoError(t, err)
+	started := time.Now()
+	applied, err := prepared.Apply(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 202, applied.ResultStatus())
+	select {
+	case <-mirror.canceled:
+	case <-time.After(8 * time.Second):
+		t.Fatal("old mirror RPC was not canceled within the shutdown budget")
+	}
+	_, _, current = applied.Ownership()
+	if current == nil {
+		current = runtimeTestApplyActivation(t, activations, cfg.FullName(), 4)
+	}
+	require.NotNil(t, current)
+	current = runtimeTestApplyNotification(t, runtimeTestNotificationPlan(t, commands, "internal/jobs/runtime-ready"), current)
+	require.NotNil(t, current)
+	require.Less(t, time.Since(started), 9*time.Second, "successor waited for the public 30s timeout")
+	require.Equal(t, int64(1), mirror.requests.Load(), "expiry must stop new RPCs")
+	sendTrapTestPacket(t, newPort, journalDir, entries+1)
 }

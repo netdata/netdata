@@ -97,13 +97,12 @@ flowchart LR
     class Journal out;
 ```
 
-**Framework contract.** `*Collector` implements `collectorapi.CollectorV2` (`collector.go`): `Init`, `Check`,
-`Collect`, `Cleanup`, `Configuration`, `MetricStore`, `ChartTemplateYAML`. Points that differ from a typical poller:
+**Framework contract.** `*Collector` implements `collectorapi.CollectorV2` and `CollectorV2Runner` in `collector.go`. Points that differ from a typical poller:
 
 | Aspect | This collector |
 | --- | --- |
-| Long-running work | Listener goroutines are started inside `Init()` and joined in `Cleanup()`; there is no `Run()` hook |
-| `Check()` | Deliberate no-op — a successful bind in `Init` already proved everything checkable |
+| Long-running work | `Run()` binds the prepared UDP endpoints and starts the listener. `Cleanup()` joins its goroutines. |
+| `Check()` | Checks that `Init()` prepared the candidate. `Run()` owns the actual bind. |
 | `update_every` | Paces `Collect()` snapshots only; packet processing is instant and independent of it |
 | Auto-detection | None. `name` is mandatory; the stock config ships with all jobs commented out |
 | `Collect()` | A pure reader: snapshots atomic counters into `metrix` and sweeps the rate limiter |
@@ -497,7 +496,7 @@ journal store `src/go/plugin/go.d/pkg/eventjournal`, which owns the files, the w
 | Location | `<log-dir>/traps/<job>/<machine-id>/*.journal` — the job name is a filesystem path segment (hence its strict charset) |
 | Writing | Async: bounded queue (10 000), one worker owning the single reusable serializer (the only `AppendRaw` caller), per-entry append, **fsync batched on a 1 s ticker** — there is no flush-per-write and `Flush()` is unused in production |
 | Failure | **Sticky and terminal**: the first write/sync error stops the worker, subsequent writes fail fast, and only a job restart recovers. The terminal outcome is reported once, without double-counting per-entry failures |
-| Retention | `max_size` (default 10 GB), `max_duration`, `rotation_size`, `rotation_duration` — enforced by the SDK deleting archived files; no journald configuration is written |
+| Retention | `max_size` (default 10 GB), `max_duration`, `rotation_size`, `rotation_duration` — enforced on the job's current machine-ID chain. Older machine-ID journals remain readable |
 | Injection defense | Values containing newlines/control bytes/invalid UTF-8 are stored as journald binary fields, so `MESSAGE=real\nFAKE_FIELD=x` cannot be queried as `FAKE_FIELD` (CWE-117); the count of such fields is a telemetry gauge |
 
 **OTLP sink** (`internal/output/otlp/`): OTLP/gRPC logs only (URL paths are rejected — no OTLP/HTTP). The endpoint is
@@ -574,7 +573,9 @@ rule names). Rules come from the profiles (Stage 3) and turn traps into time-ser
 
 `Collector.Init` validates the configuration and SNMPv3 credentials, prepares the profile catalog and chart
 template, checks the Netdata log directory when journaling is enabled, and probes the OTLP target when configured. The framework
-captures profile-derived charts before activation. DynCfg `test` uses `Init` and `Check`. These phases leave
+captures profile-derived charts before activation. DynCfg `test` uses `Init` and `Check`.
+Preflight resolves each UDP endpoint once and rejects duplicates and same-port, same-family unicast overlaps
+with a wildcard. Native binding handles platform-dependent endpoint combinations. These phases leave
 the listener, journal, and SNMPv3 engine state to the active runtime. Rejected preflight keeps the incumbent
 running.
 
@@ -596,8 +597,11 @@ salt and the monotonic clock when the job has no journal host.
 1. **`receiver.Close()`** — closes sockets and *joins* the read goroutines. After this, no packet is in flight, which
    is what makes the following unsynchronized teardown race-free.
 2. **`deduper.Close()`** — synchronously writes the final dedup summary *through the still-open writer*.
-3. **`writer.Close()`** — drains and closes journal, releases its filesystem lease, then closes OTLP. A rejected
-   candidate releases its prepared OTLP connection and catalog lease during cleanup.
+3. **Outputs** — stop OTLP admission and start its five-second remote shutdown budget before closing the journal.
+   The journal drains and releases its filesystem lease. OTLP uses the same budget for the in-flight RPC and
+   any remaining exports, then cancels pending exports and joins the worker. A shutdown warning summarizes
+   rejected, unsent, and unconfirmed records. A rejected candidate releases its prepared OTLP connection and
+   catalog lease during cleanup.
 4. **`profileLease.Close()`** — the last lease unloads the catalog epoch (writer closed first, so no in-flight
    serialization can touch a released epoch).
 5. **`journalActivity.Close()`** — decrements the ref-count that keeps the logs Function published.

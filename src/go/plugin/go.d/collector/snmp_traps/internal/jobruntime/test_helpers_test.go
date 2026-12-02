@@ -190,15 +190,24 @@ func newTestReceiver(j *Job, cfg receiver.PolicyConfig) *receiver.Receiver {
 func bindTestReceiver(t *testing.T, j *Job) *receiver.Receiver {
 	t.Helper()
 	recv := newTestReceiver(j, receiver.PolicyConfig{
-		Listen: receiver.ListenConfig{Endpoints: []receiver.Endpoint{{
-			Protocol: "udp", Address: "127.0.0.1", Port: freeUDPPort(t),
-		}}},
+		Listen: testListenPlan(t, freeUDPPort(t)),
 	})
 	if _, err := recv.Bind(); err != nil {
 		t.Fatalf("bind test receiver: %v", err)
 	}
 	t.Cleanup(recv.Close)
 	return recv
+}
+
+func testListenPlan(t testing.TB, port int) receiver.ListenPlan {
+	t.Helper()
+	plan, err := receiver.PlanListen(receiver.ListenConfig{
+		Endpoints: []receiver.Endpoint{{Protocol: "udp", Address: "127.0.0.1", Port: port}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan
 }
 
 func newDefaultTestV2Job(writer output.Writer, indexes ...*catalog.Epoch) *Job {

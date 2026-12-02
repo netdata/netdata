@@ -544,7 +544,7 @@ func newUDPPacketToJournalBenchmark(b *testing.B) *udpPacketToJournalBenchmark {
 	c := newBenchmarkJob("bench-udp", tw, idx)
 	port := freeUDPPort(b)
 	recv := newTestReceiver(c, receiver.PolicyConfig{
-		Listen:      receiver.ListenConfig{Endpoints: []receiver.Endpoint{{Protocol: "udp", Address: "127.0.0.1", Port: port}}},
+		Listen:      testListenPlan(b, port),
 		Versions:    []string{"v2c"},
 		Communities: []string{"example"},
 	})

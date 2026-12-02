@@ -5,6 +5,7 @@ package otlp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net"
 	"os"
@@ -479,11 +480,9 @@ func TestOTLPTrapWriterDrainQueueCountsFailuresAfterFirstFailedBatch(t *testing.
 		writer.queue <- entry
 	}
 
-	batch := make([]*model.TrapEntry, 0, writer.batchSize)
-	reportedFailed := 0
-	err = writer.drainQueue(&batch, &reportedFailed)
+	batch := pendingBatch{entries: make([]*model.TrapEntry, 0, writer.batchSize)}
+	err = writer.drainQueue(t.Context(), &batch, &ShutdownSummary{})
 	require.Error(t, err)
-	_ = writer.exportPending(&batch, &reportedFailed)
 
 	assert.Equal(t, uint64(5), recorder.failedEntries())
 
@@ -570,7 +569,7 @@ func TestOTLPTrapWriterWorkerPanicFailsClosed(t *testing.T) {
 	writer := &Writer{
 		queue:          make(chan *model.TrapEntry, 1),
 		flushCh:        make(chan chan error),
-		closeCh:        make(chan chan error),
+		shutdownCh:     make(chan struct{}),
 		doneCh:         make(chan struct{}),
 		flushInterval:  time.Hour,
 		batchSize:      1,
@@ -601,7 +600,7 @@ func TestOTLPTrapWriterWorkerPanicUnblocksFlushAndAccountsQueuedEntries(t *testi
 	writer := &Writer{
 		queue:          make(chan *model.TrapEntry, 10),
 		flushCh:        make(chan chan error),
-		closeCh:        make(chan chan error),
+		shutdownCh:     make(chan struct{}),
 		doneCh:         make(chan struct{}),
 		flushInterval:  time.Hour,
 		batchSize:      10,
@@ -673,6 +672,112 @@ func TestOTLPTrapWriterExternalReceiver(t *testing.T) {
 	require.NoError(t, writer.Flush())
 }
 
+func TestOTLPShutdownCancelsInflightAndAccountsSealedQueue(t *testing.T) {
+	for _, authoritative := range []bool{false, true} {
+		t.Run(fmt.Sprintf("authoritative=%v", authoritative), func(t *testing.T) {
+			server := startOTLPFixture(t, nil)
+			policy, err := Normalize(Config{
+				Endpoint: server.endpoint, RequestTimeout: "30s", FlushInterval: "1h",
+				BatchSize: 1, QueueCapacity: 10,
+			})
+			require.NoError(t, err)
+			recorder := &outcomeRecorder{}
+			summaries := make(chan ShutdownSummary, 2)
+			writer, err := Prepare(t.Context(), "local", policy, Options{
+				Authoritative:  authoritative,
+				Report:         recorder.report,
+				ReportShutdown: func(summary ShutdownSummary) { summaries <- summary },
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = writer.Close() })
+			require.NoError(t, writer.Start())
+
+			entered := make(chan struct{}, 1)
+			canceled := make(chan error, 1)
+			server.setExportHandler(func(ctx context.Context) (*collogpb.ExportLogsServiceResponse, error) {
+				entered <- struct{}{}
+				<-ctx.Done()
+				canceled <- ctx.Err()
+				return nil, ctx.Err()
+			})
+			require.NoError(t, writer.Write(testTrapEntry()))
+			select {
+			case <-entered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("export did not start")
+			}
+			for range 3 {
+				require.NoError(t, writer.Write(testTrapEntry()))
+			}
+			flushed := make(chan error, 1)
+			go func() { flushed <- writer.Flush() }()
+			writer.beginShutdown(50 * time.Millisecond)
+			require.ErrorIs(t, writer.Write(testTrapEntry()), output.ErrClosed)
+
+			closed := make(chan error, 2)
+			for range 2 {
+				go func() { closed <- writer.Close() }()
+			}
+			for range 2 {
+				select {
+				case err := <-closed:
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+				case <-time.After(2 * time.Second):
+					t.Fatal("close waited on the export request timeout")
+				}
+			}
+			select {
+			case err := <-canceled:
+				require.ErrorIs(t, err, context.Canceled)
+			case <-time.After(2 * time.Second):
+				t.Fatal("server did not observe cancellation")
+			}
+			select {
+			case err := <-flushed:
+				require.Error(t, err)
+			case <-time.After(time.Second):
+				t.Fatal("flush did not return across concurrent close")
+			}
+			require.Len(t, summaries, 1)
+			assert.Equal(t, ShutdownSummary{Unsent: 3, Unconfirmed: 1}, <-summaries)
+			assert.Len(t, server.requests(), 2, "preflight and one data RPC")
+			assert.Equal(t, uint64(4), recorder.failedEntries())
+			for _, outcome := range recorder.snapshot() {
+				assert.Equal(t, authoritative, outcome.Authoritative)
+			}
+		})
+	}
+}
+
+func TestOTLPPartialSuccessAcknowledgesBatch(t *testing.T) {
+	for _, rejected := range []int64{0, 1} {
+		t.Run(fmt.Sprintf("rejected=%d", rejected), func(t *testing.T) {
+			server := startOTLPFixture(t, nil)
+			recorder := &outcomeRecorder{}
+			writer := newTestOTLPTrapWriter(t, server, false, recorder.report)
+			t.Cleanup(func() { _ = writer.Close() })
+			server.setExportHandler(func(context.Context) (*collogpb.ExportLogsServiceResponse, error) {
+				return &collogpb.ExportLogsServiceResponse{
+					PartialSuccess: &collogpb.ExportLogsPartialSuccess{
+						RejectedLogRecords: rejected, ErrorMessage: "test acknowledgement",
+					},
+				}, nil
+			})
+			for range 3 {
+				require.NoError(t, writer.Write(testTrapEntry()))
+			}
+			if rejected > 0 {
+				require.ErrorContains(t, writer.Flush(), "rejected 1 log records")
+			} else {
+				require.NoError(t, writer.Flush())
+			}
+			require.NoError(t, writer.Close())
+			assert.Equal(t, uint64(rejected), recorder.failedEntries())
+			assert.Len(t, server.requests(), 2, "an acknowledged request must not be replayed")
+		})
+	}
+}
+
 type otlpFixture struct {
 	collogpb.UnimplementedLogsServiceServer
 
@@ -682,6 +787,7 @@ type otlpFixture struct {
 	err      error
 
 	mu       sync.Mutex
+	handler  func(context.Context) (*collogpb.ExportLogsServiceResponse, error)
 	reqs     []*collogpb.ExportLogsServiceRequest
 	incoming []metadata.MD
 }
@@ -772,17 +878,27 @@ func (f *otlpFixture) setExportErr(err error) {
 	f.err = err
 }
 
-func (f *otlpFixture) Export(ctx context.Context, req *collogpb.ExportLogsServiceRequest) (*collogpb.ExportLogsServiceResponse, error) {
+func (f *otlpFixture) setExportHandler(handler func(context.Context) (*collogpb.ExportLogsServiceResponse, error)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.handler = handler
+}
+
+func (f *otlpFixture) Export(ctx context.Context, req *collogpb.ExportLogsServiceRequest) (*collogpb.ExportLogsServiceResponse, error) {
+	f.mu.Lock()
 	f.reqs = append(f.reqs, req)
 	if md, ok := metadata.FromIncomingContext(ctx); ok {
 		f.incoming = append(f.incoming, md.Copy())
 	} else {
 		f.incoming = append(f.incoming, metadata.MD{})
 	}
-	if f.err != nil {
-		return nil, f.err
+	handler, err := f.handler, f.err
+	f.mu.Unlock()
+	if handler != nil {
+		return handler(ctx)
+	}
+	if err != nil {
+		return nil, err
 	}
 	return &collogpb.ExportLogsServiceResponse{}, nil
 }

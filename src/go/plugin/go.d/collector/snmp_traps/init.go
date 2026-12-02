@@ -51,8 +51,8 @@ func validateConfig(c Config) (validatedConfig, error) {
 	if err := validateJobName(c.Name); err != nil {
 		return validated, err
 	}
-	listen := toReceiverListenConfig(c.Listen)
-	if err := receiver.ValidateListen(listen); err != nil {
+	listen, err := receiver.PlanListen(toReceiverListenConfig(c.Listen))
+	if err != nil {
 		return validated, err
 	}
 

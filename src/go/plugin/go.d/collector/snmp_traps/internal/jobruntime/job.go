@@ -42,7 +42,7 @@ type Job struct {
 	profileMetrics   *profilemetrics.Runtime
 	writeFailureDim  telemetry.ErrorKind
 	journalActivity  JournalActivityLease
-	preparedOTLP     *otlp.Writer
+	otlpWriter       *otlp.Writer
 
 	cleanupOnce sync.Once
 }
@@ -101,13 +101,14 @@ func (j *Job) Prepare(ctx context.Context) error {
 	if j.policy.otlpEnabled {
 		j.warnPlaintextOTLP()
 		writer, err := otlp.Prepare(ctx, j.policy.jobName, j.policy.otlp, otlp.Options{
-			Authoritative: !j.policy.journalEnabled,
-			Report:        j.reportOutput,
+			Authoritative:  !j.policy.journalEnabled,
+			Report:         j.reportOutput,
+			ReportShutdown: j.reportOTLPShutdown,
 		})
 		if err != nil {
 			return startupError(err)
 		}
-		j.preparedOTLP = writer
+		j.otlpWriter = writer
 	}
 
 	j.profileLease = lease
@@ -122,8 +123,7 @@ func (j *Job) Start(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	prepared := preparedOutputs{otlp: j.preparedOTLP}
-	j.preparedOTLP = nil
+	prepared := preparedOutputs{otlp: j.otlpWriter}
 	recv := receiver.New(j.policy.receiver, func(event receiver.Event) {
 		j.handleReceiverEvent(j.telemetry, event)
 	})
@@ -133,6 +133,7 @@ func (j *Job) Start(ctx context.Context) error {
 			recv.Close()
 			recv.RollbackPreparedState()
 			prepared.close()
+			j.otlpWriter = nil
 			if j.telemetry != nil {
 				j.telemetry.Detach()
 				j.telemetry = nil
@@ -196,6 +197,11 @@ func (j *Job) Start(ctx context.Context) error {
 	return nil
 }
 
+func (j *Job) reportOTLPShutdown(summary otlp.ShutdownSummary) {
+	j.deps.Log.warningf("SNMP trap OTLP output for job %q stopped with rejected=%d unsent=%d unconfirmed=%d",
+		j.policy.jobName, summary.Rejected, summary.Unsent, summary.Unconfirmed)
+}
+
 func (j *Job) reportOutput(outcome output.Outcome) {
 	j.handleOutputOutcome(j.telemetry, outcome)
 }
@@ -238,14 +244,16 @@ func (j *Job) Cleanup() {
 			j.deduper = nil
 		}
 		j.dedupKeyVarbinds = nil
+		if j.otlpWriter != nil {
+			j.otlpWriter.BeginShutdown()
+		}
 		if j.writer != nil {
 			_ = j.writer.Close()
 			j.writer = nil
+		} else if j.otlpWriter != nil {
+			_ = j.otlpWriter.Close()
 		}
-		if j.preparedOTLP != nil {
-			_ = j.preparedOTLP.Close()
-			j.preparedOTLP = nil
-		}
+		j.otlpWriter = nil
 		j.journalHost = nil
 		if j.profileLease != nil {
 			j.profileLease.Close()
