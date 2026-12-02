@@ -325,6 +325,30 @@ provider and an evicting provider with the same window requests and verify ident
 gaps. Measure memory and I/O under the policy actually used. The existing DBengine pinned-window
 qualification checks one forward acquisition per required position and zero storage refetches during replay.
 
+#### Migration to one evaluator
+
+Build the new core inside the existing crate. Keep the parser, numerical kernels, label and histogram rules,
+resource accounting, DBengine reader and output transaction. Freeze new features on the existing general
+and forward drivers. During qualification, choose the evaluator for the whole request before opening
+storage or beginning output. A failure aborts the request. The frozen evaluator supplies a comparison
+on the same inputs while each part moves.
+
+| Stage | Work and evidence |
+|---|---|
+| 1. First working chain | Run stored and computed series through the same two-anchor interface. Exercise `abs(rate(m[5m]))`, a grouped rate, and a range over computed group output on a separate subquery clock. Check cancellation, late errors, memory release and independent concurrent executions. |
+| 2. Per-series functions | Move scalar, label, range and instant functions onto the scheduler. Check floats, histograms, staleness and replay-dependent functions against the pinned reference. |
+| 3. Grouped reductions | Finish each group when all contributors have passed its evaluation time. Check empty groups, contributor order and the memory cost of many groups. |
+| 4. Independent clocks | Cover offsets, fixed evaluation times, nested subqueries, sparse spans and multiple uses of one metric across retention boundaries. |
+| 5. Cross-series operators | Move vector matching, ranking, sorting, histogram and info joins. Verify labels, diagnostic order and when duplicate matches first become errors. |
+| 6. Whole-engine qualification | Run both conformance profiles, embedding tests, the registered corpus and the 360 dashboard requests. Compare CPU, elapsed time, memory and pins with native Netdata on equivalent queries at the same tier. |
+| 7. Cutover | After rollout approval, connect the ordinary entry points exclusively to the new core. Remove both old drivers, the private selection switch and the superseded replay machinery. Port each behavioral test or record its named successor or the retired mechanism it exercised. |
+
+The first cost check uses a sum of rates over 20 counters and a grouped average over 2,048 gauges. Compare
+exact answers first, then memory, CPU and latency. Repeat the check at high group cardinality after stage 3.
+The initial estimate for one implementer with independent review is 16–26 reviewable changes and 5–9
+five-day working weeks. Re-estimate from those two checkpoints. The first working chain is estimated at
+2–5 working days. The production rollout and the external provider ABI have their own compatibility checks.
+
 ### Completed intermediate values and reader progress
 
 - **Choice (70.A):** retain completed grouped Float values and selected evaluated Float points in
