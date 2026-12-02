@@ -9,7 +9,7 @@ import (
 	"runtime"
 )
 
-// Open attaches the CO-RE directory-cache probes.
+// Open attaches the directory-cache probes.
 func Open(bool) (Reader, error) {
 	if runtime.GOOS != "linux" || (runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") {
 		return nil, fmt.Errorf("dcstat requires Linux amd64 or arm64 (built for %s/%s)", runtime.GOOS, runtime.GOARCH)

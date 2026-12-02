@@ -6,7 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// Keys in tbl_fd_global in the fd CO-RE object.
+// Keys in tbl_fd_global in the fd object.
 enum nd_fd_counter {
     ND_FD_OPEN = 0,
     ND_FD_OPEN_ERRORS,
