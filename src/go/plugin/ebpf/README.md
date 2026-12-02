@@ -194,3 +194,20 @@ sudo -u netdata /usr/libexec/netdata/plugins.d/ebpf-dev.plugin --version
 Use the development option again when reinstalling. The source installer resets plugin
 permissions during updates. If the binary remains in a reused prefix, set `ebpf-dev = no`
 under `[plugins]` in `netdata.conf` to prevent the Agent from starting it.
+
+### Test host counters with an offline CPU
+
+The host readers for cachestat, dcstat and fd sum every possible CPU's slot,
+including activity recorded before a CPU went offline. To test this on an amd64
+or arm64 development VM, use a kernel with at least one offline possible CPU.
+Build the test from the configured development build directory and run it with
+permission to create BPF maps.
+
+```sh
+cmake --build . --target ebpf-percpu-array-test
+sudo ./ebpf-percpu-array-test
+```
+
+The test writes known values to every CPU slot in a private dcstat counter map
+and checks the shared reader's totals. It exits with status 77 when all possible
+CPUs are online.
