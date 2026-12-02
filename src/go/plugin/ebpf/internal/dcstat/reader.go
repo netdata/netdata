@@ -33,7 +33,7 @@ type PIDReader interface {
 	RunPIDs(ctx context.Context, consume func([]PIDEvent)) error
 }
 
-// PIDAction identifies one lookup event in the released wire protocol.
+// PIDAction identifies one lookup event in the PID ring wire protocol.
 type PIDAction = pidring.Action
 
 const (

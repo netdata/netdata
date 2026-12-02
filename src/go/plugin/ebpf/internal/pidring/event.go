@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package pidring reads the process activity records emitted by the released BPF ring probes.
+// Package pidring reads the process activity records emitted by the BPF ring probes.
 package pidring
 
 type Action uint8

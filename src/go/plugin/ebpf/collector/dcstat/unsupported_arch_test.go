@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//go:build linux && !amd64
+//go:build linux && !amd64 && !arm64
 
 package dcstat
 
@@ -17,5 +17,5 @@ func TestManagedUnsupportedArchitecture(t *testing.T) {
 	job := ebpftest.NewJob[native.Snapshot](t, "dcstat", c, c.UpdateEvery)
 	job.Start()
 	ebpftest.Receive(t, job.Done)
-	require.ErrorContains(t, job.Run.StartupErr(), "dcstat requires Linux amd64")
+	require.ErrorContains(t, job.Run.StartupErr(), "dcstat requires Linux amd64 or arm64")
 }

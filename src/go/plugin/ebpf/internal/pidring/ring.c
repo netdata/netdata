@@ -1,29 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//go:build linux && amd64 && cgo && netdata_ebpf_libbpf
+//go:build linux && (amd64 || arm64) && cgo && netdata_ebpf_libbpf
 
 #include <bpf/libbpf.h>
 #include <errno.h>
 #include <poll.h>
-#include <stddef.h>
 #include <stdlib.h>
 
 #include "ring.h"
-
-// Both released probes submit this 48-byte record. Only fd uses the error byte.
-struct nd_wire_event {
-    uint64_t time;
-    uint32_t tid;
-    uint32_t tgid;
-    uint8_t ignored[24];
-    uint8_t action;
-    uint8_t error;
-    uint8_t padding[6];
-};
-_Static_assert(sizeof(struct nd_wire_event) == 48, "PID event payload size");
-_Static_assert(offsetof(struct nd_wire_event, tgid) == 12, "PID TGID offset");
-_Static_assert(offsetof(struct nd_wire_event, action) == 40, "PID action offset");
-
-_Static_assert(offsetof(struct nd_wire_event, error) == 41, "PID error offset");
+#include "wire.h"
 
 struct nd_pid_ring {
     struct ring_buffer *buffer;

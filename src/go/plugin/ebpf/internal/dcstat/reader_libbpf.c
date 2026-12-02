@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//go:build linux && amd64 && cgo && netdata_ebpf_libbpf
+//go:build linux && (amd64 || arm64) && cgo && netdata_ebpf_libbpf
 
 #include <errno.h>
 #include <fcntl.h>
@@ -8,7 +8,7 @@
 #include <unistd.h>
 
 #include <bpf/libbpf.h>
-#include "dc_buffer.skel.h"
+#include "netdata_dcstat.skel.h"
 
 #include "../pidring/maps.h"
 #include "reader_libbpf.h"
@@ -16,7 +16,7 @@
 static const char kernel_btf_path[] = "/sys/kernel/btf/vmlinux";
 
 struct nd_dcstat_reader {
-    struct dc_buffer_bpf *object;
+    struct netdata_dcstat *object;
     struct nd_percpu_u64_array global_scratch;
 };
 
@@ -25,7 +25,7 @@ void nd_dcstat_close(struct nd_dcstat_reader *reader)
     if (!reader)
         return;
 
-    dc_buffer_bpf__destroy(reader->object);
+    netdata_dcstat__destroy(reader->object);
     free(reader->global_scratch.cpu_values);
     free(reader);
 }
@@ -50,14 +50,14 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
         .bpf_token_path = "",
     };
     *operation = "open embedded ring-buffer CO-RE object";
-    reader->object = dc_buffer_bpf__open_opts(&options);
+    reader->object = netdata_dcstat__open_opts(&options);
     int status;
     if (!reader->object) {
         status = -errno;
         goto fail;
     }
 
-    struct dc_buffer_bpf *object = reader->object;
+    struct netdata_dcstat *object = reader->object;
     struct bpf_map *global = object->maps.dcstat_global;
     *operation = "validate dcstat_global map";
     if (!nd_percpu_u64_array_matches(global, ND_DCSTAT_COUNTERS)) {
@@ -76,7 +76,7 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
         goto fail;
 
     *operation = "load embedded ring-buffer CO-RE object";
-    status = dc_buffer_bpf__load(object);
+    status = netdata_dcstat__load(object);
     if (status)
         goto fail;
 
@@ -87,18 +87,18 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
     }
 
     *operation = "attach lookup_fast kprobe";
-    struct bpf_link *link = bpf_program__attach_kprobe(object->progs.netdata_lookup_fast_buffer, false, lookup_fast);
+    struct bpf_link *link = bpf_program__attach_kprobe(object->progs.netdata_lookup_fast, false, lookup_fast);
     status = libbpf_get_error(link);
     if (status)
         goto fail;
-    object->links.netdata_lookup_fast_buffer = link;
+    object->links.netdata_lookup_fast = link;
 
     *operation = "attach d_lookup kretprobe";
-    link = bpf_program__attach_kprobe(object->progs.netdata_d_lookup_buffer, true, "d_lookup");
+    link = bpf_program__attach_kprobe(object->progs.netdata_d_lookup, true, "d_lookup");
     status = libbpf_get_error(link);
     if (status)
         goto fail;
-    object->links.netdata_d_lookup_buffer = link;
+    object->links.netdata_d_lookup = link;
 
     *out = reader;
     return 0;
