@@ -25,6 +25,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/profiletest"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/receiver"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/telemetry"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/reversedns"
 )
 
@@ -445,7 +446,7 @@ func newBenchmarkJournalWriter(b *testing.B, dir string) *journal.Writer {
 	b.Helper()
 	writer, err := journal.Prepare(
 		dir,
-		journal.Config{RotateSize: 200 * 1024 * 1024},
+		eventjournal.Policy{RotationSize: 200 * 1024 * 1024},
 		newTestJournalHostProvider(),
 		journal.Options{},
 	)

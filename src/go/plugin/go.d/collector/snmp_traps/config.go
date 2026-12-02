@@ -2,6 +2,8 @@
 
 package snmp_traps
 
+import "github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
+
 type EndpointConfig struct {
 	Protocol string `yaml:"protocol" json:"protocol"`
 	Address  string `yaml:"address" json:"address"`
@@ -73,27 +75,27 @@ type ProfileMetricsConfig struct {
 }
 
 type Config struct {
-	Name               string               `yaml:"name,omitempty" json:"name"`
-	Vnode              string               `yaml:"vnode,omitempty" json:"vnode"`
-	ReverseDNS         ReverseDNSConfig     `yaml:"reverse_dns,omitempty" json:"reverse_dns"`
-	UpdateEvery        int                  `yaml:"update_every,omitempty" json:"update_every"`
-	Listen             ListenConfig         `yaml:"listen" json:"listen"`
-	Versions           []string             `yaml:"versions,omitempty" json:"versions"`
-	Communities        []string             `yaml:"communities,omitempty" json:"communities"`
-	USMUsers           []USMUserConfig      `yaml:"usm_users,omitempty" json:"usm_users"`
-	EngineIDWhitelist  []string             `yaml:"engine_id_whitelist,omitempty" json:"engine_id_whitelist"`
-	LocalEngineID      string               `yaml:"local_engine_id,omitempty" json:"local_engine_id"`
-	DynamicEngineID    bool                 `yaml:"dynamic_engine_id_discovery,omitempty" json:"dynamic_engine_id_discovery"`
-	DynamicEngineIDMax int                  `yaml:"dynamic_engine_id_max_pairs,omitempty" json:"dynamic_engine_id_max_pairs"`
-	Allowlist          AllowlistConfig      `yaml:"allowlist,omitempty" json:"allowlist"`
-	Source             SourceConfig         `yaml:"source,omitempty" json:"source"`
-	RateLimit          RateLimitConfig      `yaml:"rate_limit,omitempty" json:"rate_limit"`
-	Dedup              DedupConfig          `yaml:"dedup,omitempty" json:"dedup"`
-	Journal            JournalBackendConfig `yaml:"journal,omitempty" json:"journal"`
-	OTLP               OTLPConfig           `yaml:"otlp,omitempty" json:"otlp"`
-	Retention          jsonRetentionConfig  `yaml:"retention,omitempty" json:"retention"`
-	Overrides          []OverrideConfig     `yaml:"overrides,omitempty" json:"overrides"`
-	ProfileMetrics     ProfileMetricsConfig `yaml:"profile_metrics,omitempty" json:"profile_metrics"`
+	Name               string                       `yaml:"name,omitempty" json:"name"`
+	Vnode              string                       `yaml:"vnode,omitempty" json:"vnode"`
+	ReverseDNS         ReverseDNSConfig             `yaml:"reverse_dns,omitempty" json:"reverse_dns"`
+	UpdateEvery        int                          `yaml:"update_every,omitempty" json:"update_every"`
+	Listen             ListenConfig                 `yaml:"listen" json:"listen"`
+	Versions           []string                     `yaml:"versions,omitempty" json:"versions"`
+	Communities        []string                     `yaml:"communities,omitempty" json:"communities"`
+	USMUsers           []USMUserConfig              `yaml:"usm_users,omitempty" json:"usm_users"`
+	EngineIDWhitelist  []string                     `yaml:"engine_id_whitelist,omitempty" json:"engine_id_whitelist"`
+	LocalEngineID      string                       `yaml:"local_engine_id,omitempty" json:"local_engine_id"`
+	DynamicEngineID    bool                         `yaml:"dynamic_engine_id_discovery,omitempty" json:"dynamic_engine_id_discovery"`
+	DynamicEngineIDMax int                          `yaml:"dynamic_engine_id_max_pairs,omitempty" json:"dynamic_engine_id_max_pairs"`
+	Allowlist          AllowlistConfig              `yaml:"allowlist,omitempty" json:"allowlist"`
+	Source             SourceConfig                 `yaml:"source,omitempty" json:"source"`
+	RateLimit          RateLimitConfig              `yaml:"rate_limit,omitempty" json:"rate_limit"`
+	Dedup              DedupConfig                  `yaml:"dedup,omitempty" json:"dedup"`
+	Journal            JournalBackendConfig         `yaml:"journal,omitempty" json:"journal"`
+	OTLP               OTLPConfig                   `yaml:"otlp,omitempty" json:"otlp"`
+	Retention          eventjournal.RetentionConfig `yaml:"retention,omitempty" json:"retention"`
+	Overrides          []OverrideConfig             `yaml:"overrides,omitempty" json:"overrides"`
+	ProfileMetrics     ProfileMetricsConfig         `yaml:"profile_metrics,omitempty" json:"profile_metrics"`
 }
 
 type ListenConfig struct {

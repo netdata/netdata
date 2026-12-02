@@ -33,6 +33,7 @@ already owns the behavior.
 | Command execution | `src/go/plugin/go.d/pkg/ndexec` |
 | Long-running sampling commands | `src/go/plugin/go.d/pkg/streamexec` |
 | Log-file readers/parsers | `src/go/plugin/go.d/pkg/logs` |
+| Journal-backed event history with a logs Function | `src/go/plugin/go.d/pkg/eventjournal` |
 | IP range parsing | `src/go/plugin/go.d/pkg/iprange` |
 | Shared reverse-DNS lookup/cache | `src/go/plugin/go.d/pkg/reversedns` |
 | SQL query/scan helpers | `src/go/plugin/go.d/pkg/sqlquery` |
@@ -512,6 +513,22 @@ Why:
 - `logs.IsParseError` lets collection logic treat malformed rows differently from source failures.
 
 Do not open and seek log files manually unless the collector's source is not a normal file-tail workflow.
+
+## Event Journals
+
+Use `src/go/plugin/go.d/pkg/eventjournal` for a collector that keeps its own event history as journal files and serves
+it through a logs Function, such as received SNMP traps.
+
+- Layout: one stream per owner (normally a job) under `<log dir>/<namespace>/<owner>`. The owner MUST be a validated
+  single path segment.
+- Writing: `OpenWriter` with an `Encoder` that adds the entry's fields and timestamp. `Write` never blocks; it returns
+  `ErrQueueFull` when the queue is full. Size `QueueCapacity` from the producer's rate and entry size. The first worker
+  failure stops the stream and is reported once.
+- Retention: embed `RetentionConfig` as the `retention` option block and convert it with `Policy(defaultMaxSize)`.
+- Reading: `NewLogsHandler` answers one raw logs method over the namespace directory, with one source per owner.
+- Host identity: `HostIdentity.Fresh` when opening a stream, `HostIdentity.CachedFallback` for monotonic timestamps.
+
+The package documentation owns the details.
 
 ## IP Ranges
 

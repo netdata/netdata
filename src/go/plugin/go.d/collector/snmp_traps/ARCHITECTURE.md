@@ -488,7 +488,8 @@ moves the `pipeline_write_failed` funnel counter — a failing OTLP mirror shows
 polluting the pipeline funnel. The `Writer` contract forbids touching an entry after `Write` returns, even on error,
 because the other backend may still hold it.
 
-**Journal sink** (`internal/output/journal/`):
+**Journal sink** (`internal/output/journal/`: the `TRAP_*` encoder and output adapter over the shared go.d event
+journal store `src/go/plugin/go.d/pkg/eventjournal`, which owns the files, the worker, retention and the logs handler):
 
 | Aspect | Behavior |
 | --- | --- |
@@ -554,8 +555,8 @@ rule names). Rules come from the profiles (Stage 3) and turn traps into time-ser
   `source_id` — a salted SHA-256 prefix, never a raw IP. Series labels are always
   `job_name`/`source_id`/`source_kind` (+ `resource_class`/`resource_id` for resource-scoped rules). The hash is
   SHA-256 over `<salt>:<job>:<selected source address>` (the raw UDP peer `ip:port` only as the last resort),
-  truncated to 16 hex characters; the salt is the
-  host's machine-id from `internal/hostidentity` (a fixed string when none is available) and is never emitted
+  truncated to 16 hex characters; the salt is the host's machine-id from the shared `eventjournal.HostIdentity` (a
+  fixed string when none is available) and is never emitted
   (`jobruntime.Job.sourceHashSalt`, `attribution.fallback`). It hides addresses, not identities: a small address
   space can be enumerated, and a machine-id change renames every fallback `source_id`.
 - **Cardinality caps are fixed constants**, not config: 500 rules, 2000 sources, 512 resources per source, 50 000
@@ -623,7 +624,7 @@ Details that matter:
   profile paths into the shared process-wide slot.
 - **`Init` is idempotent** (`c.job != nil` short-circuits); `Check()` is a no-op; `Cleanup` + `Init` is a full fresh
   start.
-- **Two host-identity accessors are not interchangeable**: the journal writer uses `FreshJournal()` (reloaded every
+- **Two host-identity accessors are not interchangeable**: the journal writer uses `Fresh()` (reloaded every
   attempt, so a transient failure recovers on DynCfg retry), while timestamps and the metric hash salt use
   `CachedFallback()` (`sync.Once` — a first failure is sticky for the process and degrades gracefully).
 
@@ -689,8 +690,8 @@ One Function serves the whole module: name `snmp:traps`, single method `logs` (`
 - The backend is the journal SDK's directory query — no journalctl, no journald. Trap-specific defaults: facets
   (`TRAP_CATEGORY`, `TRAP_SEVERITY`, `TRAP_NAME`, `TRAP_SOURCE_IP`, `TRAP_DEVICE_VENDOR`, `TRAP_JOB`, `_HOSTNAME`),
   a 17-column default view, and a histogram bucketed by `TRAP_NAME`.
-- Isolation is structural: `internal/snmptrapsfunc` imports only stdlib, the journal SDK, and `pkg/funcapi` — it
-  cannot see the collector, the model, or the outputs.
+- Isolation is structural: `internal/snmptrapsfunc` imports only `pkg/funcapi`, the journal SDK, and the shared
+  `pkg/eventjournal` logs handler — it cannot see the collector, the model, or the outputs.
 
 ## The Journal Field Contract
 
@@ -752,15 +753,14 @@ OTLP varbind list, and the dedup fingerprint — all routed through the single `
 | `internal/catalog` | Trap profiles: loading (eager user / lazy sha256-pinned stock), the manifest route tables, closed taxonomy, restricted templates, metric-rule DSL parsing and validation, per-job overrides, ref-counted manager |
 | `internal/enrichment` | Registry → varbind-interface → topology → reverse-DNS enrichment with full audit; `netdataadapter` isolates the concrete Netdata dependencies |
 | `internal/attribution` | Metric source identity: vnode host scope vs salted-hash fallback, ambiguity demotion, route-transition tracking |
-| `internal/hostidentity` | Journal host identity (machine-id, boot-id, monotonic clock): fresh-per-bind and cached-fallback accessors |
 | `internal/dedup` | Fingerprinting, windowed suppression, periodic and final summaries, rollback, bounded cache |
 | `internal/output` | Sink coordination (primary/secondary, authority), backend-neutral value/varbind projection |
-| `internal/output/journal` | Pure-Go journal files: async worker, batched fsync, sticky terminal failure, retention, binary-field injection defense, the `TRAP_*` serializer |
+| `internal/output/journal` | The `TRAP_*` serializer as the encoder of the shared `pkg/eventjournal` writer (pure-Go journal files, async worker, batched fsync, sticky terminal failure, retention, binary-field injection defense, host identity), the trap error contract and the `traps` log layout |
 | `internal/output/otlp` | OTLP/gRPC logs: preflight, batching with retry-by-retention, the semconv attribute mapping |
 | `internal/profilemetrics` | Trap-derived time-series: rule compilation, predicates, runtime with fixed cardinality caps, per-cycle collection, chart-template generation |
 | `internal/telemetry` | Self-metrics: 40 atomic counters, identity-aware job handle registry |
 | `internal/snmptrapsfunc` | The `snmp:traps` logs Function over the journal directory tree |
-| `internal/traptest`, `internal/profiletest`, `internal/journaltest` | Test infrastructure: synthetic SNMP packet builders + pcap fixtures, catalog fixtures with real manifest digests, journalctl-backed journal verification |
+| `internal/traptest`, `internal/profiletest` | Test infrastructure: synthetic SNMP packet builders + pcap fixtures, catalog fixtures with real manifest digests; journalctl-backed checks use the shared `pkg/eventjournal/journaltest` |
 
 **Dependency rules.** `internal/model` is the only package everything may import. `internal/receiver` knows nothing
 above it. `internal/jobruntime` composes the siblings and reaches the root only through the interfaces in its own

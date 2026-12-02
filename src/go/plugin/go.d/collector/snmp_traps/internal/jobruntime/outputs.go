@@ -5,17 +5,17 @@ package jobruntime
 import (
 	"context"
 
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/hostidentity"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output/journal"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output/otlp"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/telemetry"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
 type preparedOutputs struct {
 	journal     *journal.Writer
 	otlp        *otlp.Writer
-	journalHost hostidentity.Provider
+	journalHost eventjournal.Host
 }
 
 func (j *Job) prepareOutputs(report output.OutcomeReporter) (*preparedOutputs, error) {
@@ -26,7 +26,7 @@ func (j *Job) prepareOutputs(report output.OutcomeReporter) (*preparedOutputs, e
 	if err := journal.ValidateLogRoot(); err != nil {
 		return nil, startupError(err)
 	}
-	host, err := j.deps.HostIdentity.FreshJournal()
+	host, err := j.deps.HostIdentity.Fresh()
 	if err != nil {
 		return nil, startupError(err)
 	}

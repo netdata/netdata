@@ -25,12 +25,12 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/dedup"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/enrichment"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/enrichment/netdataadapter"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/hostidentity"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/profiletest"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/receiver"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/telemetry"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/traptest"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/reversedns"
 )
 
@@ -162,14 +162,14 @@ func newTestJob(policy Policy, registry *telemetry.Registry, trapEnricher *enric
 }
 
 type staticHostIdentity struct {
-	provider hostidentity.Provider
+	provider eventjournal.Host
 }
 
-func (s staticHostIdentity) FreshJournal() (hostidentity.Provider, error) {
+func (s staticHostIdentity) Fresh() (eventjournal.Host, error) {
 	return s.provider, nil
 }
 
-func (s staticHostIdentity) CachedFallback() (hostidentity.Provider, error) {
+func (s staticHostIdentity) CachedFallback() (eventjournal.Host, error) {
 	return s.provider, nil
 }
 

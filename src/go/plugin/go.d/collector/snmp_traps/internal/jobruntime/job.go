@@ -12,11 +12,11 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/catalog"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/dedup"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/hostidentity"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/profilemetrics"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/receiver"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/telemetry"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
 const (
@@ -30,7 +30,7 @@ type Job struct {
 
 	receiver         *receiver.Receiver
 	writer           output.Writer
-	journalHost      hostidentity.Provider
+	journalHost      eventjournal.Host
 	profileLease     *catalog.Lease
 	profileIndex     *catalog.Epoch
 	telemetry        *telemetry.Job
@@ -259,7 +259,7 @@ func (j *Job) sourceHashSalt() string {
 	return "netdata-agent"
 }
 
-func (j *Job) monotonicUsecWith(provider hostidentity.Provider) int64 {
+func (j *Job) monotonicUsecWith(provider eventjournal.Host) int64 {
 	if provider != nil {
 		return int64(provider.MonotonicUsec())
 	}

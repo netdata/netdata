@@ -9,34 +9,13 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 	"github.com/netdata/netdata/go/plugins/pkg/pluginconfig"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/hostidentity"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
-const (
-	netdataLibDirEnv        = "NETDATA_LIB_DIR"
-	journalHostStateDirName = "systemd-journal-sdk"
-)
+const netdataLibDirEnv = "NETDATA_LIB_DIR"
 
-func newHostIdentityService() *hostidentity.Service {
-	return hostidentity.New(journalHostLoadConfig)
-}
-
-func journalHostLoadConfig() hostidentity.LoadConfig {
-	return hostidentity.LoadConfig{
-		StateDir:             netdataJournalHostStateDir(),
-		HostFilesystemPrefix: netdataHostFilesystemPrefix(),
-	}
-}
-
-func netdataJournalHostStateDir() string {
-	return filepath.Join(netdataLibDir(), journalHostStateDirName)
-}
-
-func netdataHostFilesystemPrefix() string {
-	if dir := strings.TrimSpace(pluginconfig.HostPrefix()); dir != "" {
-		return filepath.Clean(dir)
-	}
-	return ""
+func newHostIdentityService() *eventjournal.HostIdentity {
+	return eventjournal.NewHostIdentity(eventjournal.DefaultHostConfig)
 }
 
 func netdataLibDir() string {

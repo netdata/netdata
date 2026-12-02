@@ -20,11 +20,11 @@ import (
 	snmptopology "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_topology"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/catalog"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/dedup"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/hostidentity"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output/journal"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/receiver"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/telemetry"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	collogpb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
@@ -43,15 +43,15 @@ type collectorOTLPFixture struct {
 }
 
 type testHostIdentity struct {
-	fresh  func() (hostidentity.Provider, error)
-	cached func() (hostidentity.Provider, error)
+	fresh  func() (eventjournal.Host, error)
+	cached func() (eventjournal.Host, error)
 }
 
-func (s testHostIdentity) FreshJournal() (hostidentity.Provider, error) {
+func (s testHostIdentity) Fresh() (eventjournal.Host, error) {
 	return s.fresh()
 }
 
-func (s testHostIdentity) CachedFallback() (hostidentity.Provider, error) {
+func (s testHostIdentity) CachedFallback() (eventjournal.Host, error) {
 	if s.cached != nil {
 		return s.cached()
 	}
@@ -693,7 +693,7 @@ func TestCollectorInit_JournalHostFailureRetriesFreshProvider(t *testing.T) {
 	provider := newTestJournalHostProvider()
 	loadCalls := 0
 	service := testHostIdentity{
-		fresh: func() (hostidentity.Provider, error) {
+		fresh: func() (eventjournal.Host, error) {
 			loadCalls++
 			if loadCalls == 1 {
 				return nil, errors.New("identity unavailable")

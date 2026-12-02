@@ -9,7 +9,17 @@ import (
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/model"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
+
+// serialize encodes entry into fresh fields and returns the payloads and the binary-encoded field count.
+func (s *hotSerializer) serialize(entry *model.TrapEntry) ([][]byte, int, error) {
+	var fields eventjournal.Fields
+	if err := s.Encode(entry, &fields); err != nil {
+		return nil, 0, err
+	}
+	return fields.Payloads(), fields.BinaryFields(), nil
+}
 
 type decodedField struct {
 	Name  string
