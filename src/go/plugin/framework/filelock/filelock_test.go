@@ -3,7 +3,7 @@
 package filelock
 
 import (
-	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -18,6 +18,7 @@ func TestLocker_Lock(t *testing.T) {
 	tests := map[string]func(t *testing.T, dir string){
 		"register a lock": func(t *testing.T, dir string) {
 			reg := New(dir)
+			t.Cleanup(reg.UnlockAll)
 
 			ok, err := reg.Lock("name")
 			assert.True(t, ok)
@@ -25,6 +26,7 @@ func TestLocker_Lock(t *testing.T) {
 		},
 		"register the same lock twice": func(t *testing.T, dir string) {
 			reg := New(dir)
+			t.Cleanup(reg.UnlockAll)
 
 			ok, err := reg.Lock("name")
 			require.True(t, ok)
@@ -37,6 +39,8 @@ func TestLocker_Lock(t *testing.T) {
 		"failed to register locked by other process lock": func(t *testing.T, dir string) {
 			reg1 := New(dir)
 			reg2 := New(dir)
+			t.Cleanup(reg1.UnlockAll)
+			t.Cleanup(reg2.UnlockAll)
 
 			ok, err := reg1.Lock("name")
 			require.True(t, ok)
@@ -47,7 +51,7 @@ func TestLocker_Lock(t *testing.T) {
 			assert.NoError(t, err)
 		},
 		"failed to register because a directory doesnt exist": func(t *testing.T, dir string) {
-			reg := New(dir + dir)
+			reg := New(filepath.Join(dir, "missing"))
 
 			ok, err := reg.Lock("name")
 			assert.False(t, ok)
@@ -57,11 +61,7 @@ func TestLocker_Lock(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			dir, err := os.MkdirTemp(os.TempDir(), "netdata-go-test-file-lock-registry")
-			require.NoError(t, err)
-			defer func() { require.NoError(t, os.RemoveAll(dir)) }()
-
-			test(t, dir)
+			test(t, t.TempDir())
 		})
 	}
 }
@@ -70,6 +70,7 @@ func TestLocker_Unlock(t *testing.T) {
 	tests := map[string]func(t *testing.T, dir string){
 		"unregister a lock": func(t *testing.T, dir string) {
 			reg := New(dir)
+			t.Cleanup(reg.UnlockAll)
 
 			ok, err := reg.Lock("name")
 			require.True(t, ok)
@@ -89,11 +90,7 @@ func TestLocker_Unlock(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			dir, err := os.MkdirTemp(os.TempDir(), "netdata-go-test-file-lock-registry")
-			require.NoError(t, err)
-			defer func() { require.NoError(t, os.RemoveAll(dir)) }()
-
-			test(t, dir)
+			test(t, t.TempDir())
 		})
 	}
 }
@@ -102,6 +99,7 @@ func TestLocker_UnlockAll(t *testing.T) {
 	tests := map[string]func(t *testing.T, dir string){
 		"unlock all": func(t *testing.T, dir string) {
 			reg := New(dir)
+			t.Cleanup(reg.UnlockAll)
 
 			ok, err := reg.Lock("name1")
 			require.True(t, ok)
@@ -120,11 +118,7 @@ func TestLocker_UnlockAll(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			dir, err := os.MkdirTemp(os.TempDir(), "netdata-go-test-file-lock-registry")
-			require.NoError(t, err)
-			defer func() { require.NoError(t, os.RemoveAll(dir)) }()
-
-			test(t, dir)
+			test(t, t.TempDir())
 		})
 	}
 }
