@@ -5916,5 +5916,269 @@
       ]
     },
     "outcome": "All four median RSS and pin comparisons and both receiver-delay comparisons met their allowances on this workload. One individual four-client Agent pair exceeded +5 MiB RSS. Earlier disjoint cold queries and the three-hour Parent exercise different selections or arrival rates and retain their measured overages. The user deferred the reserved-runner 5% cheap-query latency test."
+  },
+  "completeLeafGrid": {
+    "originalSource": "444c61dd0c0d3057d891c48cd0c781f3cd4b5d6d",
+    "candidateSource": "07d477e394631180961581cd5aa2458473e2a759",
+    "originalTimedSha256": "05cb97537882d88fed652b999f58694fd23b24f3682f2174d51f718871e6b037",
+    "originalObservedSha256": "3625293e5d8f9741db0f2e78e9120f786f1195fdde299c5ab7f10af1392ecc79",
+    "candidateSha256": "d0c5bad32152b878bab330b6338f531df6e20b455f7c59d4180b3c6bc3670566",
+    "sealedSerialHistorySha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+    "driverSha256": "886cfd6237604db462a3c5619aa8479b72d6dde7eb9e5816934ae5510f2469ac",
+    "generatedValuesSha256": "30a8d25a0d3cf4ebde9ef172c54a666fc1d239df670ece679240d1dd2244e7ae",
+    "method": "Twenty archived series per request. Each of sixteen new Agents restored the same serial seven-day history, ran the same retention probes, then evaluated the twelve cases in table order on six CPUs with a 25-second native HTTP deadline. Both labels of each calibration pair used the original binary. Four original/candidate timing pairs alternated order with footprint and plan logging disabled. Two additional pairs in opposite order recorded simultaneous request peaks. Prior requests in the same process can warm the shared caches.",
+    "comparison": "The original evaluator reads the finest retained stream. The qualification build enables automatic source resolution, forward evaluation and synchronized reading of eligible series. The sparse weekly selector uses the single-series forward path. Changes include resolution, evaluator and reader. Each ordered result including logical samples and annotations matched the qualified forced stream for its tier. Every timestamp and value was checked independently against the two generator streams.",
+    "measured": {
+      "restores": 16,
+      "successfulRequests": 192,
+      "deadlines": 0,
+      "checkedValues": 977280,
+      "fineGeneratorMaximumUlps": 0,
+      "minuteGeneratorMaximumUlps": 1,
+      "temporaryReadAndWriteBytes": 0
+    },
+    "restoreOrder": [
+      ["calibration", 1, "original-A"],
+      ["calibration", 1, "original-B"],
+      ["calibration", 2, "original-B"],
+      ["calibration", 2, "original-A"],
+      ["timing", 1, "original"],
+      ["timing", 1, "candidate"],
+      ["timing", 2, "candidate"],
+      ["timing", 2, "original"],
+      ["timing", 3, "original"],
+      ["timing", 3, "candidate"],
+      ["timing", 4, "candidate"],
+      ["timing", 4, "original"],
+      ["observed", 1, "original"],
+      ["observed", 1, "candidate"],
+      ["observed", 2, "candidate"],
+      ["observed", 2, "original"]
+    ],
+    "caseOrder": ["selector-900", "rate-900", "average-900", "selector-21600", "rate-21600", "average-21600", "selector-86400", "rate-86400", "average-86400", "selector-604800", "rate-604800", "average-604800"],
+    "peakDefinition": "Peaks are in bytes over the life of one request. Combined counts owned memory and distinct pinned-page bytes at the same instant. All measured requests released their owned and pinned bytes. Memory rows give both individually measured peaks. In the case summary each peak byte count is the larger of the two restores.",
+    "timingDefinition": "HTTP seconds include the complete response body. The speedup is the median of the four original/candidate elapsed-time ratios. The two same-build ratios are original-A/original-B. Every timing, restore order and pressure reading is included. This in-order matrix reports whole-request latency and has a different cache history from the first-request or under-load gates.",
+    "summaryColumns": ["case", "candidateTier", "valuesPerSuccess", "originalMedianSeconds", "candidateMedianSeconds", "medianPairedSpeedup", "originalOwnedPeakBytes", "candidateOwnedPeakBytes", "originalCombinedPeakBytes", "candidateCombinedPeakBytes"],
+    "summary": [
+      ["selector-900", 0, 620, 0.014598147, 0.0099449655, 1.503923, 288187, 289668, 583621, 585022],
+      ["rate-900", 0, 620, 0.1030620255, 0.010778948, 9.466835, 756501, 788357, 756501, 788357],
+      ["average-900", 0, 620, 0.0665344895, 0.005143028500000001, 12.528922, 204007, 193988, 207279, 197260],
+      ["selector-21600", 1, 7220, 0.2197663765, 0.039266809, 5.60407, 784360, 348996, 784360, 364571],
+      ["rate-21600", 0, 7220, 1.5356462735, 0.0847817325, 18.401231, 765258, 791225, 765258, 791225],
+      ["average-21600", 0, 7220, 0.960321303, 0.0855697865, 11.233709, 204007, 788395, 207279, 788395],
+      ["selector-86400", 1, 5780, 0.714803478, 0.036019295, 19.753581, 787063, 348381, 787063, 364708],
+      ["rate-86400", 1, 5780, 1.8405873415, 0.0414636015, 44.58077, 798906, 326021, 798906, 353186],
+      ["average-86400", 1, 5780, 1.0914014125, 0.022681763, 48.180344, 204010, 288623, 207282, 331897],
+      ["selector-604800", 1, 6740, 6.9403784035000005, 0.714784913, 9.89366, 791013, 287510, 791013, 337583],
+      ["rate-604800", 1, 6740, 8.980238207, 0.170808091, 52.436898, 811731, 292984, 811731, 367263],
+      ["average-604800", 1, 6740, 7.983621919500001, 0.05218441, 152.384156, 799292, 288930, 799292, 363520]
+    ],
+    "sameBuildPairRatioRange": [0.946169, 1.242019],
+    "restores": [
+      {
+        "phase": "calibration",
+        "pair": 1,
+        "arm": "original-A",
+        "httpSeconds": [0.015245357, 0.105092843, 0.073807615, 0.243154309, 1.553091445, 0.955245157, 0.814852339, 1.937431556, 1.082004585, 8.983527811, 9.921328268, 8.915497527],
+        "cpuSomeAvg10StartPercent": [1.59, 1.59, 1.59, 1.59, 1.59, 1.3, 1.06, 1.06, 1.78, 1.45, 1.74, 1.68],
+        "cpuSomeAvg10EndPercent": [1.59, 1.59, 1.59, 1.59, 1.3, 1.06, 1.06, 1.78, 1.45, 1.74, 1.68, 1.59]
+      },
+      {
+        "phase": "calibration",
+        "pair": 1,
+        "arm": "original-B",
+        "httpSeconds": [0.014449823, 0.104010642, 0.065208294, 0.22319062, 1.5261589180000001, 1.009592551, 0.728730236, 1.8200593189999998, 1.097113157, 7.233005281, 8.971114159, 7.88105416],
+        "cpuSomeAvg10StartPercent": [1.3, 1.3, 1.3, 1.3, 1.3, 1.07, 2.5, 2.5, 2.05, 1.68, 1.65, 1.9],
+        "cpuSomeAvg10EndPercent": [1.3, 1.3, 1.3, 1.3, 1.07, 2.5, 2.5, 2.05, 1.68, 1.65, 1.9, 1.34]
+      },
+      {
+        "phase": "calibration",
+        "pair": 2,
+        "arm": "original-B",
+        "httpSeconds": [0.015162838, 0.101891659, 0.065184705, 0.217514057, 1.5184817640000001, 0.946382954, 0.717807766, 1.841635041, 1.089389862, 7.5411848, 9.066900163, 7.884162177],
+        "cpuSomeAvg10StartPercent": [2.18, 2.18, 2.18, 2.18, 2.18, 1.78, 1.78, 1.78, 1.46, 2.1, 1.54, 1.17],
+        "cpuSomeAvg10EndPercent": [2.18, 2.18, 2.18, 2.18, 1.78, 1.78, 1.78, 1.46, 2.1, 1.54, 1.17, 1.55]
+      },
+      {
+        "phase": "calibration",
+        "pair": 2,
+        "arm": "original-A",
+        "httpSeconds": [0.016630166, 0.104048422, 0.065691691, 0.222682796, 1.5843606879999999, 0.95967278, 0.713242324, 1.837854687, 1.110828733, 7.504245948, 8.903357975, 7.981751173],
+        "cpuSomeAvg10StartPercent": [1.26, 1.26, 1.26, 1.26, 1.26, 1.76, 1.44, 1.44, 1.18, 1.18, 1.85, 1.28],
+        "cpuSomeAvg10EndPercent": [1.26, 1.26, 1.26, 1.26, 1.76, 1.44, 1.44, 1.18, 1.18, 1.85, 1.28, 1.98]
+      },
+      {
+        "phase": "timing",
+        "pair": 1,
+        "arm": "original",
+        "httpSeconds": [0.014581962, 0.103271189, 0.06456613, 0.217228421, 1.528564612, 0.965203778, 0.724684104, 1.828158519, 1.088810573, 7.086092885, 8.983312694, 8.024857987],
+        "cpuSomeAvg10StartPercent": [1.98, 1.98, 1.62, 1.62, 1.62, 1.62, 1.32, 1.32, 1.99, 1.63, 1.48, 1.56],
+        "cpuSomeAvg10EndPercent": [1.98, 1.62, 1.62, 1.62, 1.62, 1.32, 1.32, 1.99, 1.63, 1.48, 1.56, 1.55]
+      },
+      {
+        "phase": "timing",
+        "pair": 1,
+        "arm": "candidate",
+        "httpSeconds": [0.009139957, 0.010355067, 0.005092819, 0.041536006, 0.083396909, 0.076317145, 0.038374311, 0.041691655, 0.021895534, 0.837633537, 0.208901919, 0.051343337],
+        "cpuSomeAvg10StartPercent": [1.99, 1.99, 1.99, 1.99, 1.99, 1.99, 1.99, 1.99, 1.99, 1.99, 1.99, 1.99],
+        "cpuSomeAvg10EndPercent": [1.99, 1.99, 1.99, 1.99, 1.99, 1.99, 1.99, 1.99, 1.99, 1.99, 1.99, 1.99]
+      },
+      {
+        "phase": "timing",
+        "pair": 2,
+        "arm": "candidate",
+        "httpSeconds": [0.009471944, 0.010661324, 0.00495984, 0.041697994, 0.086053907, 0.092725864, 0.032888365, 0.039954818, 0.021278999, 0.805539526, 0.160673647, 0.05092071],
+        "cpuSomeAvg10StartPercent": [1.63, 1.63, 1.63, 1.63, 1.63, 1.63, 1.63, 1.63, 1.63, 1.63, 1.33, 1.33],
+        "cpuSomeAvg10EndPercent": [1.63, 1.63, 1.63, 1.63, 1.63, 1.63, 1.63, 1.63, 1.63, 1.33, 1.33, 1.33]
+      },
+      {
+        "phase": "timing",
+        "pair": 2,
+        "arm": "original",
+        "httpSeconds": [0.014614332, 0.102852862, 0.071924461, 0.220523085, 1.525211232, 0.951380052, 0.716042156, 1.847235991, 1.093517848, 7.168467952, 8.996735762, 7.942385852],
+        "cpuSomeAvg10StartPercent": [2.0, 2.0, 2.0, 2.0, 2.0, 1.63, 1.63, 1.34, 1.34, 1.82, 1.85, 1.71],
+        "cpuSomeAvg10EndPercent": [2.0, 2.0, 2.0, 2.0, 1.63, 1.63, 1.34, 1.34, 1.82, 1.85, 1.71, 1.66]
+      },
+      {
+        "phase": "timing",
+        "pair": 3,
+        "arm": "original",
+        "httpSeconds": [0.014389384, 0.101189725, 0.064292122, 0.219009668, 1.542727935, 0.963424357, 0.708472739, 1.833938692, 1.094386853, 6.789730065, 8.93464351, 8.387929514],
+        "cpuSomeAvg10StartPercent": [1.36, 1.36, 1.36, 1.36, 1.36, 1.65, 1.35, 1.35, 1.11, 1.11, 1.34, 1.39],
+        "cpuSomeAvg10EndPercent": [1.36, 1.36, 1.36, 1.36, 1.65, 1.35, 1.35, 1.11, 1.11, 1.34, 1.39, 0.87]
+      },
+      {
+        "phase": "timing",
+        "pair": 3,
+        "arm": "candidate",
+        "httpSeconds": [0.010688914, 0.010896572, 0.005193238, 0.036997612, 0.083509558, 0.099364591, 0.036903513, 0.044860239, 0.023467992, 0.571093586, 0.16903659, 0.05723575],
+        "cpuSomeAvg10StartPercent": [1.8, 1.8, 1.8, 1.8, 1.8, 1.8, 1.8, 1.8, 1.8, 1.8, 1.47, 1.47],
+        "cpuSomeAvg10EndPercent": [1.8, 1.8, 1.8, 1.8, 1.8, 1.8, 1.8, 1.8, 1.8, 1.47, 1.47, 1.47]
+      },
+      {
+        "phase": "timing",
+        "pair": 4,
+        "arm": "candidate",
+        "httpSeconds": [0.010417987, 0.012111233, 0.005914912, 0.036740744, 0.086524114, 0.078413709, 0.035135077, 0.041235548, 0.023683309, 0.6240303, 0.172579592, 0.053025483],
+        "cpuSomeAvg10StartPercent": [1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2],
+        "cpuSomeAvg10EndPercent": [1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2]
+      },
+      {
+        "phase": "timing",
+        "pair": 4,
+        "arm": "original",
+        "httpSeconds": [0.015261707, 0.105364593, 0.068502849, 0.228698009, 1.612631127, 0.957218249, 0.7135648, 1.8684664789999998, 1.089284977, 6.794663922, 8.97716372, 7.8898080109999995],
+        "cpuSomeAvg10StartPercent": [2.61, 2.61, 2.61, 2.61, 2.61, 2.14, 1.75, 1.75, 2.16, 1.77, 1.56, 1.18],
+        "cpuSomeAvg10EndPercent": [2.61, 2.61, 2.61, 2.61, 2.14, 1.75, 1.75, 2.16, 1.77, 1.56, 1.18, 1.41]
+      },
+      {
+        "phase": "observed",
+        "pair": 1,
+        "arm": "original",
+        "httpSeconds": [0.015786053, 0.105288493, 0.067961173, 0.227178543, 1.628449833, 0.974964709, 0.738720788, 1.869476825, 1.1277272, 6.528891922, 9.117705797, 8.170239371],
+        "cpuSomeAvg10StartPercent": [1.15, 1.15, 1.15, 1.15, 1.15, 1.3, 1.25, 1.25, 1.02, 1.92, 2.08, 2.41],
+        "cpuSomeAvg10EndPercent": [1.15, 1.15, 1.15, 1.15, 1.3, 1.25, 1.25, 1.02, 1.92, 2.08, 2.41, 3.2]
+      },
+      {
+        "phase": "observed",
+        "pair": 1,
+        "arm": "candidate",
+        "httpSeconds": [0.010650785, 0.011139551, 0.005355607, 0.041904493, 0.088528618, 0.079648169, 0.0348176, 0.043699739, 0.022550928, 0.642048327, 0.189781804, 0.056047109],
+        "cpuSomeAvg10StartPercent": [3.2, 3.2, 3.2, 3.2, 3.2, 3.2, 3.2, 3.2, 3.2, 3.2, 2.62, 2.62],
+        "cpuSomeAvg10EndPercent": [3.2, 3.2, 3.2, 3.2, 3.2, 3.2, 3.2, 3.2, 3.2, 2.62, 2.62, 2.62]
+      },
+      {
+        "phase": "observed",
+        "pair": 2,
+        "arm": "candidate",
+        "httpSeconds": [0.011106851, 0.010870703, 0.005337157, 0.036957253, 0.085602652, 0.078678608, 0.03490106, 0.043159393, 0.022042433, 0.670586748, 0.19644929, 0.061153548],
+        "cpuSomeAvg10StartPercent": [2.14, 2.14, 2.14, 2.14, 2.14, 2.14, 2.14, 2.14, 2.14, 2.14, 2.14, 2.14],
+        "cpuSomeAvg10EndPercent": [2.14, 2.14, 2.14, 2.14, 2.14, 2.14, 2.14, 2.14, 2.14, 2.14, 2.14, 2.14]
+      },
+      {
+        "phase": "observed",
+        "pair": 2,
+        "arm": "original",
+        "httpSeconds": [0.016275929, 0.108829945, 0.06716496, 0.23255742, 1.559069914, 0.9849427, 0.827811494, 1.882249926, 1.113037101, 5.535834541, 8.982592842, 7.982903832],
+        "cpuSomeAvg10StartPercent": [2.66, 2.66, 2.66, 2.66, 2.66, 2.18, 1.78, 1.78, 2.18, 1.79, 1.49, 0.74],
+        "cpuSomeAvg10EndPercent": [2.66, 2.66, 2.66, 2.66, 2.18, 1.78, 1.78, 2.18, 1.79, 1.49, 0.74, 1.47]
+      }
+    ],
+    "observerColumns": ["case", "ownedPeakBytes", "combinedPeakBytes", "maximumDistinctPages", "pointsOnSelectedTier", "pageEncountersOnSelectedTier", "logicalSamples", "workspaceCategoryPeakBytes", "groupExtentCommands", "groupExpansions", "groupFileReads", "answerSha256"],
+    "observerRuns": [
+      {
+        "pair": 1,
+        "arm": "original",
+        "rows": [
+          ["selector-900", 288187, 583621, 2, 48000, 86, 620, 155639, null, null, null, "f4eeaba9a7a138a53f53b091ceb3cbb2b767fecaa06f79aa1d4de07af29beec2"],
+          ["rate-900", 756501, 756501, 2, 477716, 1282, 19220, 623803, null, null, null, "0ccf62947e2d35f5cedd19179ba50b07ceda8b138df58c21dc1e8c0de32bccda"],
+          ["average-900", 204007, 207279, 1, 461088, 1274, 19220, 70703, null, null, null, "421f7a4e4ffe1eaa3f5f60a3c98a374a9f43f79d39c48657f6e4f186767eb908"],
+          ["selector-21600", 784360, 784360, 2, 876000, 894, 7220, 651812, null, null, null, "327ac74e14b58ee2955d03525699adc10fe4db6fa333eb13eb3eb66fc0dc52ac"],
+          ["rate-21600", 765258, 765258, 2, 9013042, 15318, 440420, 631736, null, null, null, "cfb9b3e120c9f55c0cee37456affe65d73e493c78f68326082f95da4b66454d9"],
+          ["average-21600", 204007, 207279, 1, 8178156, 15294, 440420, 70703, null, null, null, "b6adc0b2841f0699fbb9e07b144c20f1f7fa664d579867ad967a05265d753bdd"],
+          ["selector-86400", 787063, 787063, 2, 3468000, 3422, 5780, 654514, null, null, null, "1c0c7b0c5cf173c8617eb2a920d5b98db6a1c1efd0e4ab37630c168e4f18c477"],
+          ["rate-86400", 798906, 798906, 2, 12339582, 14970, 1739780, 661789, null, null, null, "a5b25090d0b9ffba4f7cb88b6da8074157590fae2942c460633ae3ea1ca8eb10"],
+          ["average-86400", 204010, 207282, 1, 9394406, 14956, 1739780, 70703, null, null, null, "c2e6c91d5cbdfd69f9d606de85408a8fcdbfd5885a15be84979434b78d52f86a"],
+          ["selector-604800", 791013, 791013, 2, 10926784, 17418, 6740, 655890, null, null, null, "bd1886647f76a22bfffee6c31efda82b717b8218cbecac629fbd1e15accf4501"],
+          ["rate-604800", 811731, 811731, 2, 38039168, 37242, 12138740, 664944, null, null, null, "657b77ab2aec6c137854c0e0dcbdfb5be0fe2810ddd0c655dbd2937825ef5d76"],
+          ["average-604800", 799235, 799235, 2, 31180366, 37188, 12138740, 664510, null, null, null, "7876991f0671f3a24224b1dcdf17aa1b305d6d6f9be86f84866bf2757d8b89b8"]
+        ]
+      },
+      {
+        "pair": 1,
+        "arm": "candidate",
+        "rows": [
+          ["selector-900", 289668, 585022, 3, 24000, 43, 620, 144016, 20, 20, 0, "f4eeaba9a7a138a53f53b091ceb3cbb2b767fecaa06f79aa1d4de07af29beec2"],
+          ["rate-900", 788357, 788357, 2, 18640, 40, 19220, 642923, 20, 20, 1, "0ccf62947e2d35f5cedd19179ba50b07ceda8b138df58c21dc1e8c0de32bccda"],
+          ["average-900", 193988, 197260, 1, 18620, 37, 19220, 45848, 0, 0, 0, "421f7a4e4ffe1eaa3f5f60a3c98a374a9f43f79d39c48657f6e4f186767eb908"],
+          ["selector-21600", 348996, 364571, 3, 7300, 134, 7220, 202080, 23, 23, 23, "925b89cd52b266a6705783bfc0351a4b3fb8a73279a7df4d7d6f6b4891490b66"],
+          ["rate-21600", 791225, 791225, 3, 433240, 446, 440420, 643919, 24, 24, 4, "cfb9b3e120c9f55c0cee37456affe65d73e493c78f68326082f95da4b66454d9"],
+          ["average-21600", 788395, 788395, 3, 433220, 442, 440420, 641911, 25, 25, 5, "b6adc0b2841f0699fbb9e07b144c20f1f7fa664d579867ad967a05265d753bdd"],
+          ["selector-86400", 348381, 364708, 3, 28900, 462, 5780, 201728, 25, 25, 5, "63a7623408b32635ed86be9424fbf195c792f0afe25efe8e0f669903c8b24486"],
+          ["rate-86400", 326021, 353186, 3, 28940, 806, 34680, 178224, 25, 25, 25, "b27b2f33be71342778c41977cca6acec676ab7e74a5ebe6bf8cf7aeab4a47796"],
+          ["average-86400", 288623, 331897, 2, 28920, 463, 34680, 140976, 1, 1, 0, "ef31277572697fdf8217ed2e6763c571967ca9c1fe3a774ddc51f4a46607b1af"],
+          ["selector-604800", 287510, 337367, 2, 33700, 3069, 6740, 147624, null, null, null, "6447180f69456c598f4d0f2b512e9475996ed03032f4aa5530c12cc5e7395e05"],
+          ["rate-604800", 292984, 367263, 3, 202240, 5518, 208940, 146064, 105, 105, 23, "84dbbe9df1dab4a3ec3b29d640b9d4a8cdab7ef4665864bad1658bd0a2932c6e"],
+          ["average-604800", 288930, 363520, 2, 202220, 3079, 208940, 142416, 10, 10, 0, "4bdc0a0057f23a9eb26ae54c427d5a9bfccad97099f2fe9c0f6c7dcb615f0d3d"]
+        ]
+      },
+      {
+        "pair": 2,
+        "arm": "candidate",
+        "rows": [
+          ["selector-900", 289668, 585022, 3, 24000, 43, 620, 144016, 20, 20, 0, "f4eeaba9a7a138a53f53b091ceb3cbb2b767fecaa06f79aa1d4de07af29beec2"],
+          ["rate-900", 788357, 788357, 2, 18640, 40, 19220, 642923, 20, 20, 1, "0ccf62947e2d35f5cedd19179ba50b07ceda8b138df58c21dc1e8c0de32bccda"],
+          ["average-900", 193988, 197260, 1, 18620, 37, 19220, 45848, 0, 0, 0, "421f7a4e4ffe1eaa3f5f60a3c98a374a9f43f79d39c48657f6e4f186767eb908"],
+          ["selector-21600", 348996, 364571, 3, 7300, 134, 7220, 202080, 23, 23, 23, "925b89cd52b266a6705783bfc0351a4b3fb8a73279a7df4d7d6f6b4891490b66"],
+          ["rate-21600", 791225, 791225, 3, 433240, 446, 440420, 643919, 24, 24, 4, "cfb9b3e120c9f55c0cee37456affe65d73e493c78f68326082f95da4b66454d9"],
+          ["average-21600", 788395, 788395, 3, 433220, 442, 440420, 641911, 25, 25, 5, "b6adc0b2841f0699fbb9e07b144c20f1f7fa664d579867ad967a05265d753bdd"],
+          ["selector-86400", 348381, 364708, 3, 28900, 462, 5780, 201728, 25, 25, 5, "63a7623408b32635ed86be9424fbf195c792f0afe25efe8e0f669903c8b24486"],
+          ["rate-86400", 326021, 353186, 3, 28940, 806, 34680, 178224, 25, 25, 25, "b27b2f33be71342778c41977cca6acec676ab7e74a5ebe6bf8cf7aeab4a47796"],
+          ["average-86400", 288623, 331897, 2, 28920, 463, 34680, 140976, 1, 1, 0, "ef31277572697fdf8217ed2e6763c571967ca9c1fe3a774ddc51f4a46607b1af"],
+          ["selector-604800", 287510, 337583, 2, 33700, 3069, 6740, 147624, null, null, null, "6447180f69456c598f4d0f2b512e9475996ed03032f4aa5530c12cc5e7395e05"],
+          ["rate-604800", 292984, 367263, 3, 202240, 5518, 208940, 146064, 105, 105, 23, "84dbbe9df1dab4a3ec3b29d640b9d4a8cdab7ef4665864bad1658bd0a2932c6e"],
+          ["average-604800", 288930, 363520, 2, 202220, 3079, 208940, 142416, 10, 10, 0, "4bdc0a0057f23a9eb26ae54c427d5a9bfccad97099f2fe9c0f6c7dcb615f0d3d"]
+        ]
+      },
+      {
+        "pair": 2,
+        "arm": "original",
+        "rows": [
+          ["selector-900", 288187, 583621, 2, 48000, 86, 620, 155639, null, null, null, "f4eeaba9a7a138a53f53b091ceb3cbb2b767fecaa06f79aa1d4de07af29beec2"],
+          ["rate-900", 756501, 756501, 2, 477716, 1282, 19220, 623803, null, null, null, "0ccf62947e2d35f5cedd19179ba50b07ceda8b138df58c21dc1e8c0de32bccda"],
+          ["average-900", 204007, 207279, 1, 461088, 1274, 19220, 70703, null, null, null, "421f7a4e4ffe1eaa3f5f60a3c98a374a9f43f79d39c48657f6e4f186767eb908"],
+          ["selector-21600", 784360, 784360, 2, 876000, 894, 7220, 651812, null, null, null, "327ac74e14b58ee2955d03525699adc10fe4db6fa333eb13eb3eb66fc0dc52ac"],
+          ["rate-21600", 765258, 765258, 2, 9013042, 15318, 440420, 631736, null, null, null, "cfb9b3e120c9f55c0cee37456affe65d73e493c78f68326082f95da4b66454d9"],
+          ["average-21600", 204007, 207279, 1, 8178156, 15294, 440420, 70703, null, null, null, "b6adc0b2841f0699fbb9e07b144c20f1f7fa664d579867ad967a05265d753bdd"],
+          ["selector-86400", 787063, 787063, 2, 3468000, 3422, 5780, 654514, null, null, null, "1c0c7b0c5cf173c8617eb2a920d5b98db6a1c1efd0e4ab37630c168e4f18c477"],
+          ["rate-86400", 798906, 798906, 2, 12339582, 14970, 1739780, 661789, null, null, null, "a5b25090d0b9ffba4f7cb88b6da8074157590fae2942c460633ae3ea1ca8eb10"],
+          ["average-86400", 204010, 207282, 1, 9394406, 14956, 1739780, 70703, null, null, null, "c2e6c91d5cbdfd69f9d606de85408a8fcdbfd5885a15be84979434b78d52f86a"],
+          ["selector-604800", 791013, 791013, 2, 10926784, 17418, 6740, 655890, null, null, null, "bd1886647f76a22bfffee6c31efda82b717b8218cbecac629fbd1e15accf4501"],
+          ["rate-604800", 811731, 811731, 2, 38039168, 37242, 12138740, 664944, null, null, null, "657b77ab2aec6c137854c0e0dcbdfb5be0fe2810ddd0c655dbd2937825ef5d76"],
+          ["average-604800", 799292, 799292, 2, 31180366, 37188, 12138740, 664510, null, null, null, "7876991f0671f3a24224b1dcdf17aa1b305d6d6f9be86f84866bf2757d8b89b8"]
+        ]
+      }
+    ],
+    "sixHourAverage": "Both original restores reached 70,703 bytes in the workspace category. Both candidate restores reached 641,911 bytes and expanded 25 fine extents during this average. The preceding selector read fine gauges in the original and minute gauges in the candidate. The fixed order gives the builds different fine-page cache histories. The measurements do not separate the timing or peak contribution of each change."
   }
 }

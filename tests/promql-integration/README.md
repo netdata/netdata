@@ -152,6 +152,29 @@ All four paired medians met the +5 MiB RSS and +64 KiB pin allowances. One four-
 
 Send-to-receiver p95 rose by 2.65 ms on the Agent and about 0.08 ms on the Parent, within the +3 ms allowance. Each p95 was the second-largest of 30 samples. The slowest Parent sample took 2.75 ms on the original build and 6.42 ms on the candidate. All 18,025 responses and 3,282 numbered stream samples matched the generator. Responses reported zero temporary I/O bytes. The stopped stores showed zero seconds with aggressive eviction, severe eviction or critical flushing across 576 observed seconds. The earlier disjoint selections exceeded the pin allowance, the sustained Parent exceeded the RSS allowance, and the 5% cheap-query latency check remains deferred. [Pooled delays, response counts and workload limits](synchronized-reader-qualification.json)
 
+#### All twelve range-query workloads on the same history
+
+Sixteen fresh Agents ran the same twelve requests in the order shown against twenty generated series. All 192 requests finished within the 25-second deadline. Each result matched its forced-tier control, including labels, timestamps, annotations and logical sample counts. Across 977,280 values the maximum difference from the independent generator was zero on fine data and one binary64 ULP on minute data.
+
+The original build used fine data throughout. The candidate combined forward evaluation, automatic tier selection and synchronized reading where eligible. Elapsed times are medians from four alternating pairs. Speedup is the median of the four paired ratios. The two unchanged-build pairs per workload produced ratios from 0.95× to 1.24× across the table. Peak memory is the larger of two separately observed restores per build. Combined memory includes owned bytes and concurrently pinned pages.
+
+| Range / step | Query | Candidate resolution | Elapsed ms, original → candidate | Paired speedup | Owned KiB, original → candidate | Combined KiB, original → candidate |
+|---|---|---|---:|---:|---:|---:|
+| 15 min / 30 s | Selector | fine | 14.6 → 9.9 | 1.50× | 281.4 → 282.9 | 569.9 → 571.3 |
+| 15 min / 30 s | Rate | fine | 103.1 → 10.8 | 9.47× | 738.8 → 769.9 | 738.8 → 769.9 |
+| 15 min / 30 s | Average | fine | 66.5 → 5.1 | 12.53× | 199.2 → 189.4 | 202.4 → 192.6 |
+| 6 h / 60 s | Selector | minute | 219.8 → 39.3 | 5.60× | 766.0 → 340.8 | 766.0 → 356.0 |
+| 6 h / 60 s | Rate | fine | 1,535.6 → 84.8 | 18.40× | 747.3 → 772.7 | 747.3 → 772.7 |
+| 6 h / 60 s | Average | fine | 960.3 → 85.6 | 11.23× | 199.2 → 769.9 | 202.4 → 769.9 |
+| 1 d / 5 min | Selector | minute | 714.8 → 36.0 | 19.75× | 768.6 → 340.2 | 768.6 → 356.2 |
+| 1 d / 5 min | Rate | minute | 1,840.6 → 41.5 | 44.58× | 780.2 → 318.4 | 780.2 → 344.9 |
+| 1 d / 5 min | Average | minute | 1,091.4 → 22.7 | 48.18× | 199.2 → 281.9 | 202.4 → 324.1 |
+| 7 d / 30 min | Selector | minute | 6,940.4 → 714.8 | 9.89× | 772.5 → 280.8 | 772.5 → 329.7 |
+| 7 d / 30 min | Rate | minute | 8,980.2 → 170.8 | 52.44× | 792.7 → 286.1 | 792.7 → 358.7 |
+| 7 d / 30 min | Average | minute | 7,983.6 → 52.2 | 152.38× | 780.6 → 282.2 | 780.6 → 355.0 |
+
+Two averages exceeded the original combined peak by more than 5%. At six hours the query workspace alone peaked at 70,703 original bytes and 641,911 candidate bytes. The preceding selector read fine gauges in the original build and minute gauges in the candidate. The candidate then expanded 25 fine extents during the average. At one day the average rose from 202 to 324 KiB. At seven days all three peaks fell by more than half. Earlier requests warmed the caches on this serial layout. In both observed weekly averages the candidate read 202,220 minute positions and issued zero datafile reads. The first-request and concurrent-load measurements above have their own cache conditions. [All individual times, memory peaks, per-tier reads and pressure readings](synchronized-reader-qualification.json)
+
 ### Native catalogue memory
 
 Sharing chart and host labels across dimensions and reserving retention promises for the host's configured tiers reduced the 2,048-series query's simultaneous peak by **29.8%**. Each case ran as the first measured request on a separate restored Agent. The two runs of each build agreed within three bytes. The table gives decimal MB and the full generated result size in series.
