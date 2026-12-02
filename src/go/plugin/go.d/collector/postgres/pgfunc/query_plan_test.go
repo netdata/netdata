@@ -552,13 +552,15 @@ func TestReplaceUserInSearchPath(t *testing.T) {
 		role string
 		want string
 	}{
-		"default path":       {path: `"$user", public`, role: "app", want: `"app", public`},
-		"unquoted user":      {path: `$user,public`, role: "app", want: `"app", public`},
-		"role needing quote": {path: `"$user", public`, role: `My "Role"`, want: `"My ""Role""", public`},
-		"comma in a schema":  {path: `"a,b", "$user"`, role: "app", want: `"a,b", "app"`},
-		"no user element":    {path: `sales, public`, role: "app", want: `sales, public`},
-		"dropped role":       {path: `"$user", public`, role: "", want: `public`},
-		"empty path":         {path: ``, role: "app", want: ``},
+		"default path":            {path: `"$user", public`, role: "app", want: `"app", public`},
+		"unquoted user":           {path: `$user,public`, role: "app", want: `"app", public`},
+		"unquoted upper user":     {path: `$USER, public`, role: "app", want: `"app", public`},
+		"quoted upper is literal": {path: `"$USER", public`, role: "app", want: `"$USER", public`},
+		"role needing quote":      {path: `"$user", public`, role: `My "Role"`, want: `"My ""Role""", public`},
+		"comma in a schema":       {path: `"a,b", "$user"`, role: "app", want: `"a,b", "app"`},
+		"no user element":         {path: `sales, public`, role: "app", want: `sales, public`},
+		"dropped role":            {path: `"$user", public`, role: "", want: `public`},
+		"empty path":              {path: ``, role: "app", want: ``},
 	}
 
 	for name, tc := range tests {

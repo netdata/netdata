@@ -154,6 +154,10 @@ var (
 	// errQuoteAfterNumber: PostgreSQL 12-14 read 1E'...' as the number 1 followed by an escape string, newer
 	// versions reject it. Such text is not read at all rather than guessed.
 	errQuoteAfterNumber = errors.New("quote right after a number")
+	// errJunkAfterNumber: a letter or digit glued to a number with no separator (1FOR). PostgreSQL 12-14 read it
+	// as the number then a separate token, 15+ reject it; the text is not read rather than lexed as one number
+	// token that could hide a following keyword.
+	errJunkAfterNumber = errors.New("junk right after a number")
 )
 
 // lexStatement splits SQL text into tokens, dropping whitespace and comments. It follows the PostgreSQL lexer
@@ -168,7 +172,8 @@ func lexStatement(s string) (tokens []token, squashedList bool, err error) {
 		case isSpace(c):
 			i++
 		case c == '-' && i+1 < len(s) && s[i+1] == '-':
-			end := strings.IndexByte(s[i:], '\n')
+			// scan.l ends a "--" comment at the first newline, which is "\n" or "\r".
+			end := strings.IndexAny(s[i:], "\n\r")
 			if end < 0 {
 				return tokens, squashedList, nil
 			}
@@ -238,12 +243,16 @@ func lexStatement(s string) (tokens []token, squashedList bool, err error) {
 			i = end
 		case isDigit(c) || (c == '.' && i+1 < len(s) && isDigit(s[i+1])):
 			// A number never holds "$": in 1$a$ the "$a$" starts a dollar quote.
-			end := i + 1
-			for end < len(s) && (isIdentStart(s[end]) || isDigit(s[end]) || s[end] == '.') {
-				end++
-			}
+			end := scanNumber(s, i)
 			if end < len(s) && s[end] == '\'' {
 				return nil, false, errQuoteAfterNumber
+			}
+			// scan.l reads the number, then any letter or digit glued to it with no separator as the start
+			// of a new token (1FOR is 1 then FOR); PostgreSQL 15+ rejects that glued junk. A letter here
+			// would hide a following keyword such as FOR UPDATE if it were read as one number token, so the
+			// text is not explained rather than guessed.
+			if end < len(s) && (isIdentStart(s[end]) || isDigit(s[end])) {
+				return nil, false, errJunkAfterNumber
 			}
 			tokens = append(tokens, token{
 				kind: tokenNumber,
@@ -388,6 +397,58 @@ func isSpace(c byte) bool {
 }
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+// scanNumber returns the offset after the numeric literal that starts at i, following scan.l: a radix-prefixed
+// integer (0x/0o/0b, PostgreSQL 16+), or a decimal with an optional fraction and a signed exponent. "_" may sit
+// between digits (PostgreSQL 16+). The caller has checked that s[i] begins a number, so the returned offset is
+// always past at least one character; any letter or digit glued after it is the caller's junk check.
+func scanNumber(s string, i int) int {
+	n := len(s)
+	j := i
+	if s[j] == '0' && j+1 < n {
+		switch s[j+1] {
+		case 'x', 'X', 'o', 'O', 'b', 'B':
+			k := j + 2
+			for k < n && (isHexDigit(s[k]) || s[k] == '_') {
+				k++
+			}
+			if k > j+2 {
+				return k
+			}
+		}
+	}
+	for j < n && (isDigit(s[j]) || s[j] == '_') {
+		j++
+	}
+	if j < n && s[j] == '.' {
+		j++
+		for j < n && (isDigit(s[j]) || s[j] == '_') {
+			j++
+		}
+	}
+	if j < n && (s[j] == 'e' || s[j] == 'E') {
+		k := j + 1
+		if k < n && (s[k] == '+' || s[k] == '-') {
+			k++
+		}
+		if k < n && isDigit(s[k]) {
+			k++
+			for k < n && (isDigit(s[k]) || s[k] == '_') {
+				k++
+			}
+			j = k
+		}
+	}
+	if j == i {
+		// s[i] was "." with no digits of its own; the caller only reaches "." when a digit follows.
+		return i + 1
+	}
+	return j
+}
+
+func isHexDigit(c byte) bool {
+	return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
 
 // isIdentStart reports an identifier's first byte; bytes of multibyte characters count as letters, as in the
 // PostgreSQL lexer.

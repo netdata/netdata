@@ -555,7 +555,7 @@ func replaceUserInSearchPath(path, role string) string {
 	kept := elems[:0]
 	for _, e := range elems {
 		e = strings.TrimSpace(e)
-		if e == `"$user"` || e == "$user" {
+		if isSearchPathUser(e) {
 			if role == "" {
 				// The role was dropped; PostgreSQL skips "$user" when no schema matches.
 				continue
@@ -565,6 +565,16 @@ func replaceUserInSearchPath(path, role string) string {
 		kept = append(kept, e)
 	}
 	return strings.Join(kept, ", ")
+}
+
+// isSearchPathUser reports whether a search_path element is the special "$user" marker. PostgreSQL downcases an
+// unquoted element before matching, so $USER is the marker too; a quoted "$user" keeps its case and "$USER" is a
+// plain schema name.
+func isSearchPathUser(e string) bool {
+	if len(e) >= 2 && e[0] == '"' && e[len(e)-1] == '"' {
+		return e == `"$user"`
+	}
+	return strings.EqualFold(e, "$user")
 }
 
 // SQLSTATE codes a plan request maps to its own statuses.

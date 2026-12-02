@@ -101,6 +101,13 @@ FROM t`,
 				squashedList: true,
 			},
 		},
+		"numeric literals with exponent, fraction and radix stay numbers": {
+			text: "SELECT 1e+10, 1.5e-3, .5, 0x1F, 1_000 FROM t WHERE x > 2E3",
+			want: statementCheck{
+				text:    "SELECT 1e+10, 1.5e-3, .5, 0x1F, 1_000 FROM t WHERE x > 2E3",
+				command: "SELECT",
+			},
+		},
 
 		// Data-modifying statements.
 		"update": {
@@ -141,6 +148,22 @@ FROM t`,
 				text:    "WITH d AS (/* ' */ UPDATE t SET a = $1 RETURNING *) SELECT * FROM d",
 				command: "WITH",
 				reason:  reasonModifiesData,
+			},
+		},
+		"data-modifying with after a line comment ended by a carriage return": {
+			text: "WITH d AS ( --c\r DELETE FROM t RETURNING *) SELECT * FROM d",
+			want: statementCheck{
+				text:    "WITH d AS ( --c\r DELETE FROM t RETURNING *) SELECT * FROM d",
+				command: "WITH",
+				reason:  reasonModifiesData,
+			},
+		},
+		"select into after a line comment ended by a carriage return": {
+			text: "SELECT 1 --c\r INTO t2",
+			want: statementCheck{
+				text:    "SELECT 1 --c\r INTO t2",
+				command: "SELECT",
+				reason:  reasonCreatesTable,
 			},
 		},
 		"standard string does not treat backslash as an escape": {
@@ -215,6 +238,15 @@ FROM t`,
 				text:    "SELECT * FROM t FOR KEY SHARE",
 				command: "SELECT",
 				reason:  reasonLocksRows,
+			},
+		},
+		"identifier glued to a number is unreadable": {
+			// PostgreSQL before 15 lexes "1FOR" as 1 then FOR; the gate must not read it as one number
+			// token and so miss the FOR SHARE. It is not a valid literal, so the text is not explained.
+			text: "SELECT * FROM t LIMIT 1FOR SHARE",
+			want: statementCheck{
+				text:   "SELECT * FROM t LIMIT 1FOR SHARE",
+				reason: reasonUnreadable,
 			},
 		},
 		"select into": {
