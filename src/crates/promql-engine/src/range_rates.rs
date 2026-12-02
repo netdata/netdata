@@ -812,21 +812,17 @@ impl InstantStep {
         let mut output = RateOutput::default();
         output.value = match (&first.value, last.value) {
             (OwnedValue::Float(first_value), OwnedValue::Float(last_value)) => {
-                let reset = counter
-                    && (last_value < *first_value
-                        || start_timestamp_reset(first.start, first.time, last.start, last.time));
-                let mut value = if reset {
-                    last_value
-                } else {
-                    crate::numerical::source_sub(last_value, *first_value)
+                let left = crate::range_float::Point {
+                    time: first.time,
+                    start: first.start,
+                    value: *first_value,
                 };
-                if counter {
-                    value = crate::numerical::source_div(
-                        value,
-                        crate::numerical::source_div(interval as f64, 1000.0),
-                    );
-                }
-                Some(OwnedValue::Float(value))
+                let right = crate::range_float::Point {
+                    time: last.time,
+                    start: last.start,
+                    value: last_value,
+                };
+                left.instant_value(right, counter).map(OwnedValue::Float)
             }
             (OwnedValue::Histogram(first_value), OwnedValue::Histogram(last_value)) => {
                 let first_h = first_value.as_ref();

@@ -25,6 +25,7 @@ set at the end.
 | PromQL/max | max_over_time returns the largest present generated value in each window and omits empty windows | n/a |  |
 | PromQL/last | last_over_time preserves the selected metric name and returns the latest present value at each evaluation across gaps and overlapping windows | n/a |  |
 | PromQL/rate | rate on the dense generated counters returns the mean of the intervening increments across slope changes and a reset | n/a |  |
+| PromQL/irate | irate returns the last one-second counter increment across resets and overlapping windows | n/a |  |
 | PromQL/counter-level | a plain counter selector reconstructs the generated cumulative level and starts a new level on the flagged reset | n/a |  |
 | PromQL/host-scope | the host-scoped PromQL endpoint returns only the specified generated child with its complete series identity | n/a |  |
 | L0/live-burst | a live BEGIN2/SET2 burst sent without historical spike-3 pre-burst pacing preserves exactly the fixture dimensions, timestamps, storage-number-quantized values, gaps, anomaly rates and annotations after the retention barrier (pins #23096 green) | n/a | #23096 |

@@ -107,6 +107,9 @@ func promExpectedValue(op string, dim fixture.Dimension, i, window int) (float64
 	switch op {
 	case "selector", "host-scope", "identity", "alias-match":
 		return read(i)
+	case "irate":
+		// In this resettable 1 Hz fixture the final stored increment is the instantaneous rate.
+		return read(i)
 	case "counter-level", "rate":
 		var level, firstLevel float64
 		var resetLevels []float64
@@ -327,7 +330,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 		{"min", "min_over_time(" + gauge + "[%ds])", 4},
 		{"max", "max_over_time(" + gauge + "[%ds])", 4},
 		{"last", "last_over_time(" + gauge + "[%ds])", 4},
-		{"rate", "rate(" + counter + "[%ds])", 5}, {"counter-level", counter, 0},
+		{"rate", "rate(" + counter + "[%ds])", 5}, {"irate", "irate(" + counter + "[%ds])", 5}, {"counter-level", counter, 0},
 		{"host-scope", gauge, 0},
 		{"identity", gauge, 0},
 		{"alias-match", `corpus_pressure{netdata_host_name=~"promql-child-[2]",netdata_dimension_id="load"}`, 0},
@@ -413,7 +416,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 						continue
 					}
 					ch := c.gauge
-					if tc.op == "rate" || tc.op == "counter-level" {
+					if tc.op == "rate" || tc.op == "irate" || tc.op == "counter-level" {
 						ch = c.counter
 					}
 					name := ""
@@ -475,7 +478,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 						if stats["samplesFetched"] != float64(wantPositions) {
 							t.Fatalf("%s with step %d fetched %v positions in the same input interval, want %d", tc.op, step, stats["samplesFetched"], wantPositions)
 						}
-						if tc.op == "min" || tc.op == "max" || tc.op == "last" {
+						if tc.op == "min" || tc.op == "max" || tc.op == "last" || tc.op == "irate" {
 							selection := stats["selection"].(map[string]any)
 							pages := selection["acquiredPages"].(float64)
 							if pages == 0 || (firstGridPages != 0 && pages != firstGridPages) || selection["pinnedReplayPoints"] != float64(0) {

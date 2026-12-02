@@ -118,6 +118,14 @@ fn retained_median_replays_exceptional_floats_and_propagates_late_failures() {
 }
 
 fn collect(operator: Operator, samples: &[(i64, f64)]) -> (Vec<(i64, f64, u64)>, WindowWork, u64) {
+    collect_with_start(operator, samples, |_| 0)
+}
+
+fn collect_with_start(
+    operator: Operator,
+    samples: &[(i64, f64)],
+    start_at: impl Fn(i64) -> i64,
+) -> (Vec<(i64, f64, u64)>, WindowWork, u64) {
     let control = Control::default();
     let account = EngineAccounting::default().query();
     let plan = Plan {
@@ -139,13 +147,17 @@ fn collect(operator: Operator, samples: &[(i64, f64)]) -> (Vec<(i64, f64, u64)>,
     let mut captured = crate::statistics::OwnedSamples::new(&account, 0);
     let mut rows = Vec::new();
     let mut emit = |end, value: Option<f64>, n| {
-        rows.push((end, value.unwrap(), n));
+        if let Some(value) = value {
+            rows.push((end, value, n));
+        } else {
+            assert!(matches!(operator, Operator::InstantRate { .. }));
+        }
         Ok(())
     };
     for &(time_ms, value) in samples {
         let sample = SampleRef {
             time_ms,
-            start_time_ms: 0,
+            start_time_ms: start_at(time_ms),
             value: SampleValueRef::Float(value),
         };
         state
@@ -161,14 +173,19 @@ fn collect(operator: Operator, samples: &[(i64, f64)]) -> (Vec<(i64, f64, u64)>,
                 &mut emit,
             )
             .unwrap();
-        if operator == Operator::Last {
-            assert!(captured.units() <= 1);
+        match operator {
+            Operator::Last => assert!(captured.units() <= 1),
+            Operator::InstantRate { .. } => assert!(captured.units() <= 2),
+            _ => {}
         }
     }
     state
         .finish_before(11, plan, 10, &control, &account, &mut captured, &mut emit)
         .unwrap();
-    if matches!(operator, Operator::Extremum(_) | Operator::Last) {
+    if matches!(
+        operator,
+        Operator::Extremum(_) | Operator::Last | Operator::InstantRate { .. }
+    ) {
         assert_eq!(captured.units(), 0);
     }
     state.report_reads(&account);
@@ -177,6 +194,51 @@ fn collect(operator: Operator, samples: &[(i64, f64)]) -> (Vec<(i64, f64, u64)>,
         work,
         account.snapshot().statistics.samples.samples_read,
     )
+}
+
+#[test]
+fn instant_rate_uses_the_two_latest_present_levels_inside_each_window() {
+    let stale = f64::from_bits(crate::value::STALE_NAN_BITS);
+    let inputs = [
+        (0, 10.0),
+        (1, stale),
+        (2, 14.0),
+        (3, 1.0),
+        (4, stale),
+        (5, 9.0),
+        (6, stale),
+        (7, 20.0),
+        (8, 24.0),
+        (9, f64::NAN),
+        (10, 25.0),
+    ];
+    let (rows, work, read) = collect(
+        Operator::InstantRate {
+            start_timestamps: false,
+        },
+        &inputs,
+    );
+    assert_eq!(
+        &rows[..3],
+        &[(2, 2000.0, 2), (4, 1000.0, 2), (8, 4000.0, 2)]
+    );
+    assert_eq!(rows.len(), 4);
+    assert!(rows[3].1.is_nan());
+    assert_eq!((rows[3].0, rows[3].2, read, work.folds), (10, 3, 8, 0));
+}
+
+#[test]
+fn instant_rate_honours_the_query_start_timestamp_option() {
+    for (enabled, expected) in [(false, 2000.0), (true, 7000.0)] {
+        let (rows, _, _) = collect_with_start(
+            Operator::InstantRate {
+                start_timestamps: enabled,
+            },
+            &[(0, 10.0), (2, 14.0)],
+            |time| i64::from(time == 2),
+        );
+        assert_eq!(rows, [(2, expected, 2)]);
+    }
 }
 
 #[test]

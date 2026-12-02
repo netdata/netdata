@@ -56,6 +56,10 @@
     "proves": "rate on the dense generated counters returns the mean of the intervening increments across slope changes and a reset"
   },
   {
+    "name": "PromQL/irate",
+    "proves": "irate returns the last one-second counter increment across resets and overlapping windows"
+  },
+  {
     "name": "PromQL/counter-level",
     "proves": "a plain counter selector reconstructs the generated cumulative level and starts a new level on the flagged reset"
   },

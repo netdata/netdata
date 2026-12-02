@@ -7,7 +7,7 @@ use crate::{
     frontend::ast::MatchType,
     numerical::{source_add, source_mul, source_sub},
     query_scopes::Grid,
-    range_float::{Extrapolation, RateKind, RateWindow, extrapolation_factor},
+    range_float::{Extrapolation, Point as FloatPoint, RateKind, RateWindow, extrapolation_factor},
     range_reduce::{FoldKind, NumericalFold},
     statistics::PrimaryProgress,
     storage::{CursorAction, Interrupted, WalkStart},
@@ -19,6 +19,9 @@ enum Operator {
     Selector,
     Last,
     Rate,
+    InstantRate {
+        start_timestamps: bool,
+    },
     Numeric(FoldKind),
     Extremum(FoldKind),
     Count,
@@ -94,6 +97,9 @@ impl CompiledQuery {
             } => {
                 let operator = match f.name {
                     "rate" => Operator::Rate,
+                    "irate" => Operator::InstantRate {
+                        start_timestamps: self.options.start_timestamps,
+                    },
                     "avg_over_time" => Operator::Numeric(FoldKind::Avg),
                     "sum_over_time" => Operator::Numeric(FoldKind::Sum),
                     "stdvar_over_time" => Operator::Numeric(FoldKind::Stdvar),
@@ -607,6 +613,11 @@ impl<T: Copy> OccupiedWindows<T> {
         self.seen += u64::from(!self.active.is_empty());
         Ok(())
     }
+    fn tail_len(&self, limit: u64) -> u64 {
+        self.active
+            .first()
+            .map_or(0, |(_, before, _)| (self.seen - before).min(limit))
+    }
     fn finish_before(
         &mut self,
         time: i64,
@@ -678,6 +689,11 @@ enum SeriesState {
     Windows(Windows),
     Counts(OccupiedWindows<()>),
     Extrema(OccupiedWindows<f64>),
+    InstantRate {
+        windows: OccupiedWindows<()>,
+        tail: [FloatPoint; 2],
+        start_timestamps: bool,
+    },
 }
 impl SeriesState {
     fn new(plan: Plan, account: &QueryAccounting) -> Self {
@@ -694,6 +710,12 @@ impl SeriesState {
                     }
                 },
             })
+        } else if let Operator::InstantRate { start_timestamps } = plan.operator {
+            Self::InstantRate {
+                windows: OccupiedWindows::new(plan.grid.start_ms, account),
+                tail: [FloatPoint::default(); 2],
+                start_timestamps,
+            }
         } else if matches!(plan.operator, Operator::Count | Operator::Present) {
             Self::Counts(OccupiedWindows::new(plan.grid.start_ms, account))
         } else if matches!(plan.operator, Operator::Extremum(_)) {
@@ -744,6 +766,19 @@ impl SeriesState {
                 };
                 sel.latest = value;
                 captures.resize(u64::from(occupied));
+                return Ok(());
+            }
+            Self::InstantRate {
+                windows,
+                tail,
+                start_timestamps,
+            } => {
+                windows.open_for_sample(s.time_ms, last, plan, (), control, work)?;
+                if !windows.active.is_empty() {
+                    tail[0] = tail[1];
+                    tail[1] = FloatPoint::from_sample(s, value, *start_timestamps);
+                }
+                captures.resize(windows.tail_len(2));
                 return Ok(());
             }
             Self::Counts(counts) => {
@@ -827,6 +862,19 @@ impl SeriesState {
         match self {
             Self::Selector(sel) => sel.flush(until, last, plan, control, account, captures, emit),
             Self::Windows(windows) => windows.finish_before(until, plan, control, emit),
+            Self::InstantRate { windows, tail, .. } => {
+                // All windows ending before the next input share their last two present samples.
+                windows.finish_before(until, control, |end, (), count| {
+                    let value = if count >= 2 {
+                        tail[0].instant_value(tail[1], true)
+                    } else {
+                        None
+                    };
+                    emit(end, value, count)
+                })?;
+                captures.resize(windows.tail_len(2));
+                Ok(())
+            }
             Self::Counts(counts) => counts.finish_before(until, control, |end, (), count| {
                 let value = if plan.operator == Operator::Present {
                     1.0
@@ -845,7 +893,10 @@ impl SeriesState {
     fn report_reads(&self, account: &QueryAccounting) {
         match self {
             Self::Windows(windows) => account.samples_read(windows.seen),
-            Self::Counts(counts) => account.samples_read(counts.seen),
+            Self::Counts(counts)
+            | Self::InstantRate {
+                windows: counts, ..
+            } => account.samples_read(counts.seen),
             Self::Extrema(windows) => account.samples_read(windows.seen),
             Self::Selector(sel) => {
                 if let SelectorSchedule::Range(windows) = &sel.schedule {

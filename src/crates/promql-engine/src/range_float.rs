@@ -68,19 +68,41 @@ pub struct RateResult {
     pub start_time_overlap: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Point {
-    time: i64,
-    start: i64,
-    value: f64,
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Point {
+    pub(crate) time: i64,
+    pub(crate) start: i64,
+    pub(crate) value: f64,
 }
 impl Point {
-    fn from_sample(sample: SampleRef<'_>, value: f64, use_start: bool) -> Self {
+    pub(crate) fn from_sample(sample: SampleRef<'_>, value: f64, use_start: bool) -> Self {
         Self {
             time: sample.time_ms,
             start: if use_start { sample.start_time_ms } else { 0 },
             value,
         }
+    }
+    pub(crate) fn instant_value(self, last: Self, counter: bool) -> Option<f64> {
+        let interval = last.time.wrapping_sub(self.time);
+        if interval == 0 {
+            return None;
+        }
+        let reset = counter
+            && (last.value < self.value
+                || start_timestamp_reset(self.start, self.time, last.start, last.time));
+        let difference = if reset {
+            last.value
+        } else {
+            crate::numerical::source_sub(last.value, self.value)
+        };
+        Some(if counter {
+            crate::numerical::source_div(
+                difference,
+                crate::numerical::source_div(interval as f64, 1000.0),
+            )
+        } else {
+            difference
+        })
     }
 }
 
