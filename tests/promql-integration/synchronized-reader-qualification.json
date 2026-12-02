@@ -5665,6 +5665,38 @@
     },
     "workloadOrder": "Histories are in seconds, in ascending order. Each grid lists the plain selector, rate, and avg_over_time in that order. The per-layout input point and page encounter arrays use the same order. The selector on the seven-day grid has a 1,800-second evaluation step and a 300-second lookback, and uses the sparse single-series forward path for every tier setting.",
     "comparisonScope": "Four private, generated restores and 124 HTTP requests. Every numeric value was checked against the selected stored tier in the independent generator. All positive fine values were bit-exact and the greatest difference on minute values was one ULP. Sequential execution within each process serves correctness and work attribution only.",
+    "counterStartReads": "The weekly minute rate delivered 202,220 counter samples on both layouts and the one-day forced-fine rate delivered 1,734,020. The provider also counts a predecessor read when the first counter sample is inside a page. All 20 streams needed it on the serial layout and 19 on the interleaved layout. A stream starting at the first page slot takes its level from the page anchor. This accounts for the one-point difference in physical input counts and leaves delivered samples and answers identical.",
     "querySampleWork": "peakSamples can grow when the synchronized path keeps several metrics active. The arrays follow the workload order. totalQueryableSamples and every other field under stats.samples agreed between readers in all 31 comparisons on each layout."
+  },
+  "controlledColdDiskReads": {
+    "sourceCommit": "07d477e394631180961581cd5aa2458473e2a759",
+    "originalSourceCommit": "444c61dd0c0d3057d891c48cd0c781f3cd4b5d6d",
+    "referenceSha256": "05cb97537882d88fed652b999f58694fd23b24f3682f2174d51f718871e6b037",
+    "candidateSha256": "d0c5bad32152b878bab330b6338f531df6e20b455f7c59d4180b3c6bc3670566",
+    "goBenchmarkSha256": "f6d8cd9db4362c3893747eb7649eb0aa90a91948379807a361a9baa2caf60edc",
+    "sealedHistorySha256": "f5fd69e6117cf6d823ace1d91b1b09ae57a094f5429772ae72c0ac401578adf6",
+    "methodSha256": "1c791aec8adc1978403db836a16f8d47c7fa07a602c2fa97f31ed86729b2588d",
+    "launcherSha256": "ee5183920a60e8c8ebdea5cc3791a63dae74a71bcb7bfaacbf00ce76acd904c6",
+    "method": "Four alternating pairs on independent fresh ext4 restores of the interleaved history. The first PromQL call was the fine seven-day average over 20 metrics at 1,800-second steps. Both arms used the original generated Go benchmark, identical native readiness probes, six logical CPUs, stock DBengine caches, a 300-second timeout, and no plan or footprint tracing. Only the candidate used the private synchronized reader. Each run checked all 6,740 result values against the generator. The Linux read_bytes delta of the daemon is the scored storage quantity.",
+    "directTierZeroDescriptorsBeforeAndAfter": [21, 21],
+    "preRequestExtentInsertionsEveryLaunch": 7,
+    "preRequestExtentEvictionsEveryLaunch": 0,
+    "preRequestExtentCacheBytesEveryLaunch": 2072515,
+    "correctValuesAcrossAllLaunches": 53920,
+    "columns": ["pair", "reader", "preRequestReferencedMainBytes", "sourcePositionsDelivered", "extentCacheInsertions", "extentCacheEvictions", "processAttributedReadBytes", "processRchar", "decompressionCompressedBytes", "decompressionExpandedBytes", "httpSeconds", "cpuPressureSomeAvg10StartPercent", "cpuPressureSomeAvg10EndPercent"],
+    "launches": [
+      [1, "original", 1980016, 31204742, 11385, 11360, 3405332480, 3463097032, 6189092805, 7102528888, 53.82804, 58.49, 57.75],
+      [1, "synchronized", 1987536, 12132020, 657, 631, 196452352, 208103758, 191784035, 220090768, 9.200472, 57.75, 63.42],
+      [2, "synchronized", 1983024, 12132020, 657, 631, 196448256, 208130250, 191784035, 220090768, 10.306542, 63.42, 58.97],
+      [2, "original", 1983024, 31204742, 11385, 11360, 3404443648, 3461391359, 6185006259, 7097838976, 51.687034, 58.97, 59.69],
+      [3, "original", 1984528, 31204742, 11385, 11359, 3404210176, 3462909813, 6184130882, 7096834056, 54.424494, 59.69, 60.43],
+      [3, "synchronized", 962560, 12132020, 657, 631, 196448256, 207720094, 191784035, 220090768, 9.442758, 60.43, 57.9],
+      [4, "synchronized", 1982272, 12132020, 657, 632, 196456448, 207847214, 191784035, 220090768, 9.605715, 57.9, 57.5],
+      [4, "original", 1981520, 31204742, 11385, 11359, 3404210176, 3462850901, 6182379256, 7094824064, 56.248956, 57.5, 57.99]
+    ],
+    "synchronizedMinusOriginalReadPercentByPair": [-94.231038, -94.229652, -94.229256, -94.229015],
+    "medianPairedChangePercent": -94.229454,
+    "proposedMaxIncreasePercent": 1,
+    "interpretation": "The paired median was 94.23% fewer process-attributed read bytes on this ext4 fixture. The comparison covers both the forward evaluator and synchronized reader. It leaves device-controller caches, journal metadata and other host users uncontrolled. The four contemporaneous pairs measure storage work. Wall times are diagnostic under the recorded CPU pressure."
   }
 }
