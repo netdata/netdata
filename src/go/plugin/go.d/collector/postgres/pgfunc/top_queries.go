@@ -321,7 +321,7 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, method string) ([]fun
 	}
 	ctx, cancel := context.WithTimeout(ctx, f.router.cfg.topQueriesTimeout().value)
 	defer cancel()
-	return f.topQueriesParams(ctx, db)
+	return f.topQueriesParams(ctx, db), nil
 }
 
 // Handle implements funcapi.MethodHandler.
@@ -693,24 +693,24 @@ func (f *funcTopQueries) topQueriesSortParam(queryCols []pgColumn) (funcapi.Para
 	return sortParam, sortOptions
 }
 
-func (f *funcTopQueries) topQueriesParams(ctx context.Context, db Queryer) ([]funcapi.ParamConfig, error) {
+// topQueriesParams returns the sort options of the detected source. When detection does not succeed it returns
+// nil: the declared sort options apply and Handle reports the failure with its own status (the framework turns a
+// MethodParams error into 503, which would hide timeouts, cancellations and the install instructions).
+func (f *funcTopQueries) topQueriesParams(ctx context.Context, db Queryer) []funcapi.ParamConfig {
 	src, err := f.router.queryStatsSource(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-	if !src.found() {
-		return nil, fmt.Errorf("no query statistics extension is installed (pg_stat_monitor or pg_stat_statements)")
+	if err != nil || !src.found() {
+		return nil
 	}
 	view, err := f.router.queryStatsColumns(ctx, db, src)
 	if err != nil {
-		return nil, err
+		return nil
 	}
 	cols, err := availableTopQueriesColumns(src, view)
 	if err != nil {
-		return nil, err
+		return nil
 	}
 	sortParam, _ := f.topQueriesSortParam(cols)
-	return []funcapi.ParamConfig{sortParam}, nil
+	return []funcapi.ParamConfig{sortParam}
 }
 
 // Cleanup implements funcapi.MethodHandler.

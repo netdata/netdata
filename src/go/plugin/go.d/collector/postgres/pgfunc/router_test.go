@@ -59,7 +59,10 @@ func TestFunctions_QueryErrors(t *testing.T) {
 				defer func() { _ = db.Close() }()
 				db.SetMaxOpenConns(1)
 				if tc.queryErr != nil {
-					mock.ExpectQuery(".").WillReturnError(tc.queryErr)
+					// A failed top-queries detection in MethodParams runs again in Handle.
+					for range map[string]int{topQueriesMethodID: 2, runningQueriesMethodID: 1}[method] {
+						mock.ExpectQuery(".").WillReturnError(tc.queryErr)
+					}
 				}
 				if tc.holdConn {
 					conn, err := db.Conn(context.Background())
@@ -71,7 +74,7 @@ func TestFunctions_QueryErrors(t *testing.T) {
 				ctx, cancel := tc.ctx()
 				defer cancel()
 				start := time.Now()
-				resp := r.Handle(ctx, method, funcapi.ResolvedParams{})
+				resp := callInFrameworkOrder(ctx, r, method)
 
 				assert.Equal(t, tc.wantStatus, resp.Status, resp.Message)
 				assert.Contains(t, resp.Message, tc.wantInMsg)
@@ -95,12 +98,54 @@ func TestFunctions_TopQueriesTimeoutOption(t *testing.T) {
 	cfg.Functions.TopQueries.Timeout = confopt.Duration(50 * time.Millisecond)
 	r := newRouter(testDeps{db: db}, cfg)
 
-	resp := r.Handle(context.Background(), topQueriesMethodID, funcapi.ResolvedParams{})
+	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
 	assert.Equal(t, 504, resp.Status, resp.Message)
 	assert.Contains(t, resp.Message, "(functions.top_queries.timeout)")
+}
 
-	_, err = r.MethodParams(context.Background(), topQueriesMethodID)
-	assert.ErrorIs(t, err, context.DeadlineExceeded, "parameter detection is bounded too")
+func TestFunctions_TopQueriesNoExtension(t *testing.T) {
+	r, mock := newMockRouter(t)
+	expectStatsSource(mock) // MethodParams
+	expectStatsSource(mock) // Handle: a negative result is not cached
+
+	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
+
+	assert.Equal(t, 503, resp.Status, resp.Message)
+	assert.Contains(t, resp.Message, "CREATE EXTENSION pg_stat_statements")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestFunctions_TopQueriesParamsAfterDetection(t *testing.T) {
+	r, mock := newMockRouter(t)
+	expectStatsSource(mock, pgssSource)
+	expectViewColumns(mock, pgssSource, pgssColumns111)
+
+	params, err := r.MethodParams(context.Background(), topQueriesMethodID)
+	require.NoError(t, err)
+	require.Len(t, params, 1)
+	assert.Equal(t, paramSort, params[0].ID)
+	var options []string
+	for _, opt := range params[0].Options {
+		options = append(options, opt.ID)
+	}
+	assert.Contains(t, options, "totalTime")
+	assert.NotContains(t, options, "cpuUserTime", "pg_stat_monitor-only sort options are not offered")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// callInFrameworkOrder calls a method the way the jobmgr Functions controller does: a MethodParams error becomes a
+// 503, the declared required params are merged with the returned ones, then Handle runs.
+func callInFrameworkOrder(ctx context.Context, r *router, method string) *funcapi.FunctionResponse {
+	params, err := r.MethodParams(ctx, method)
+	if err != nil {
+		return funcapi.ErrorResponse(503, "method %q cannot provide parameters: %v", method, err)
+	}
+	for _, m := range Methods() {
+		if m.ID == method {
+			params = funcapi.MergeParamConfigs(m.RequiredParams, params)
+		}
+	}
+	return r.Handle(ctx, method, funcapi.ResolveParams(params, nil))
 }
 
 func TestFunctions_BeforePoolExists(t *testing.T) {
