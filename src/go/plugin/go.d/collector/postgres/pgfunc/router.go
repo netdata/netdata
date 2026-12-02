@@ -42,11 +42,13 @@ func newRouter(deps Deps, cfg Config) *router {
 	}
 	r.handlers[topQueriesMethodID] = newFuncTopQueries(r)
 	r.handlers[runningQueriesMethodID] = newFuncRunningQueries(r)
+	r.handlers[queryPlanMethodID] = newFuncQueryPlan(r)
 	return r
 }
 
 // Compile-time interface check.
 var _ funcapi.MethodTimeoutHandler = (*router)(nil)
+var _ funcapi.RawMethodHandler = (*router)(nil)
 
 // MethodTimeout gives each request one budget: the Functions controller runs MethodParams and Handle under one
 // deadline, so the detection in Top Queries MethodParams and the query in Handle share the configured timeout.
@@ -56,6 +58,8 @@ func (r *router) MethodTimeout(method string) time.Duration {
 		return r.cfg.topQueriesTimeout().value
 	case runningQueriesMethodID:
 		return r.cfg.runningQueriesTimeout().value
+	case queryPlanMethodID:
+		return r.cfg.queryPlanTimeout().value
 	}
 	return 0
 }
@@ -74,6 +78,14 @@ func (r *router) Handle(ctx context.Context, method string, params funcapi.Resol
 	return funcapi.NotFoundResponse(method)
 }
 
+// HandleRaw routes a raw request to a handler that takes raw requests.
+func (r *router) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+	if h, ok := r.handlers[req.Method].(funcapi.RawMethodHandler); ok {
+		return h.HandleRaw(ctx, req)
+	}
+	return funcapi.NotFoundResponse(req.Method)
+}
+
 func (r *router) Cleanup(ctx context.Context) {
 	for _, h := range r.handlers {
 		h.Cleanup(ctx)
@@ -85,6 +97,7 @@ func Methods() []funcapi.FunctionConfig {
 	return []funcapi.FunctionConfig{
 		topQueriesFunctionConfig(),
 		runningQueriesFunctionConfig(),
+		queryPlanFunctionConfig(),
 	}
 }
 
@@ -139,7 +152,7 @@ func (r *router) version(ctx context.Context, db Queryer) (int, error) {
 // request reaches a handler only as a cancellation, so a deadline comes from the Function timeout.
 func (t functionTimeout) queryError(ctx context.Context, err error, format string, args ...any) *funcapi.FunctionResponse {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return funcapi.ErrorResponse(504, "query timed out: %s", t)
+		return t.timedOut()
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 		return funcapi.ErrorResponse(499, "query canceled")
@@ -147,8 +160,16 @@ func (t functionTimeout) queryError(ctx context.Context, err error, format strin
 	return funcapi.InternalErrorResponse("%s: %v", fmt.Sprintf(format, args...), err)
 }
 
+// timedOut is the response to a query stopped by the Function timeout or the request deadline.
+func (t functionTimeout) timedOut() *funcapi.FunctionResponse {
+	return funcapi.ErrorResponse(504,
+		"query timed out: the Function timeout is %s (%s), but the request deadline may be shorter", t.value, t.option)
+}
+
 const (
 	pgVersion10 = 10_00_00
+	pgVersion12 = 12_00_00
 	pgVersion13 = 13_00_00
 	pgVersion14 = 14_00_00
+	pgVersion16 = 16_00_00
 )

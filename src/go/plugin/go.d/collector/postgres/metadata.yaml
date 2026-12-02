@@ -207,6 +207,16 @@ modules:
               default_value: 500
               required: false
               group: Functions
+            - name: functions.query_plan.disabled
+              description: Disable the query-plan function.
+              default_value: false
+              required: false
+              group: Functions
+            - name: functions.query_plan.timeout
+              description: Time limit for one plan request in seconds, including the connection to the statement's database. Set to 0 to use the collector's timeout.
+              default_value: ""
+              required: false
+              group: Functions
 
             - name: vnode
               description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
@@ -275,8 +285,62 @@ modules:
                   - name: remote
                     dsn: 'postgresql://netdata@203.0.113.0:5432/postgres'
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "PostgreSQL cannot plan the statement from its text: permission denied for table `table`"
+            when: Query Plan explains a statement.
+            cause: The monitoring user has no `SELECT` privilege on a table the statement reads. PostgreSQL checks table privileges when it plans a statement.
+            fix: |
+              Grant `SELECT` on the statement's schema in its database, as described in the Query Plan prerequisites:
+
+              ```sql
+              GRANT USAGE ON SCHEMA app TO netdata;
+              GRANT SELECT ON ALL TABLES IN SCHEMA app TO netdata;
+              ```
+          - error: "PostgreSQL cannot plan the statement from its text: relation `name` does not exist"
+            when: Query Plan explains a statement that reads a table by its name alone.
+            cause: The monitoring user has no `USAGE` privilege on the table's schema, the statement reads a temporary table, or its application sets `search_path` in its session. Netdata plans with the `search_path` the statement's user gets from `ALTER ROLE` and `ALTER DATABASE` settings, and cannot see temporary tables or session settings.
+            fix: |
+              Grant `USAGE` on the schema as described in the Query Plan prerequisites. For a path set in the session, set it for the application's role so Netdata uses it too, or qualify the table with its schema in the application:
+
+              ```sql
+              ALTER ROLE app_user SET search_path = app, public;
+              ```
+          - error: "PostgreSQL cannot plan the statement from its text: could not determine data type of parameter `$1`"
+            when: Query Plan explains a statement whose parameter type depends on its value, such as `SELECT $1`.
+            cause: The statistics view keeps statements with their constants replaced by parameters, and PostgreSQL cannot infer the type of this one from the text.
+            fix: |
+              Netdata cannot plan this statement. Run `EXPLAIN` on it yourself with a constant or a cast in place of the parameter.
+          - error: "a table the statement reads is locked, for example by a schema change; try again later"
+            when: Query Plan explains a statement while a table it reads is being altered, vacuumed with `VACUUM FULL`, or locked explicitly.
+            cause: Planning waits for a share lock on each table the statement reads, and the wait exceeded half of the plan timeout.
+            fix: |
+              Try again when the operation holding the lock finishes. To wait longer, raise `functions.query_plan.timeout`.
+          - error: "failed to connect to database `database`"
+            when: Query Plan explains a statement of a database other than the one in `dsn`.
+            cause: The server refuses the monitoring user in that database, for example because `pg_hba.conf` allows it only in the `dsn` database, or the `CONNECT` privilege on the database is revoked.
+            fix: |
+              Allow the monitoring user to connect to the statement's database: add a `pg_hba.conf` entry for it and reload PostgreSQL, or grant the privilege:
+
+              ```sql
+              GRANT CONNECT ON DATABASE shop TO netdata;
+              ```
+          - error: "not explained: the monitoring user cannot see its text (grant it pg_read_all_stats)"
+            when: The Query Plan statement selector lists statements of other users as unavailable.
+            cause: Without `pg_read_all_stats`, the statistics view hides the text of other users' statements.
+            fix: |
+              ```sql
+              GRANT pg_read_all_stats TO netdata;
+              ```
+          - error: "not explained: pg_stat_monitor shortened its text (pg_stat_monitor.pgsm_query_max_len)"
+            when: Query Plan lists a long statement from `pg_stat_monitor` as unavailable.
+            cause: pg_stat_monitor keeps statement texts up to `pg_stat_monitor.pgsm_query_max_len` bytes (2048 by default), and a shortened text cannot be planned. Netdata also refuses texts within a few bytes of the limit, because they may have been shortened.
+            fix: |
+              Raise the limit in `postgresql.conf` and restart PostgreSQL:
+
+              ```ini
+              pg_stat_monitor.pgsm_query_max_len = 8192
+              ```
     functions:
       description: |
         This collector exposes real-time functions for interactive troubleshooting in the Live tab.
@@ -775,6 +839,129 @@ modules:
                   Without this role, the user can only see their own sessions.
           availability: |
             Available when:<br/>• The collector has successfully connected to PostgreSQL<br/>• Returns HTTP 503 if collector is still initializing<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out<br/>• Returns HTTP 499 if the request is canceled
+          require_cloud: true
+        - id: query-plan
+          name: Query Plan
+          description: |
+            Shows how PostgreSQL would run a statement from [Top Queries](#top-queries) now: its estimated plan, one row per plan node, with the planner's costs and row counts, without running the statement. Use it to see which scans, joins, and sorts make a slow statement expensive, or whether it uses the index you expect. The plan is the generic plan, made for unknown parameter values (`EXPLAIN (GENERIC_PLAN)` on PostgreSQL 16 and later, a prepared statement planned with `plan_cache_mode = force_generic_plan` on 12 to 15), so an execution with particular values can use another plan. For the actual plans of slow executions, with measured times and rows, enable [auto_explain](https://www.postgresql.org/docs/current/auto-explain.html) on the server, which writes them to the PostgreSQL log.
+          parameters:
+            - id: statement
+              name: Statement
+              description: "The statement to explain. Lists the statements of `pg_stat_statements` or `pg_stat_monitor` by total execution time, up to `functions.top_queries.limit`. Only read statements are explained: statements that change data, lock rows (`FOR UPDATE`, `FOR SHARE`), create tables (`SELECT INTO`), or hold several statements are listed as unavailable, with the reason. The first statement Netdata explains is selected by default."
+              type: select
+              required: true
+              default: ""
+              options: []
+          returns:
+            description: The estimated plan of the selected statement. Each row is one plan node, in the order `EXPLAIN` prints them. The help text names the statement, its database and user, the PostgreSQL version, and the planner settings that differ from their defaults.
+            columns:
+              - name: Row ID
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Position of the node in the plan, in `EXPLAIN` order."
+              - name: Node
+                type: string
+                unit: ""
+                description: "The node as `EXPLAIN` prints it, indented under its parent: the operation, then the index and the relation it reads."
+              - name: Node Type
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Node type as `EXPLAIN (FORMAT JSON)` names it, such as `Seq Scan`, `Hash Join`, or `Aggregate`."
+              - name: Relation
+                type: string
+                unit: ""
+                description: "Table, view, or other relation the node reads, with its schema."
+              - name: Index
+                type: string
+                unit: ""
+                description: "Index the node scans."
+              - name: Startup Cost
+                type: float
+                unit: ""
+                visibility: hidden
+                description: "Estimated cost before the node returns its first row, in planner cost units."
+              - name: Total Cost
+                type: float
+                unit: ""
+                description: "Estimated cost of the node including its children, in planner cost units. Compare costs within one plan, not across servers."
+              - name: Self Cost
+                type: float
+                unit: ""
+                description: "Total Cost minus the Total Cost of the node's children: an estimate of the node's own share. A node that runs a child several times, such as a Nested Loop, counts the repeats as its own."
+              - name: Self Cost %
+                type: float
+                unit: "%"
+                description: "Self Cost as a share of the summed Self Cost of all nodes. The largest values point at the expensive parts of the plan."
+              - name: Rows
+                type: integer
+                unit: ""
+                description: "Estimated number of rows the node returns."
+              - name: Width
+                type: integer
+                unit: "bytes"
+                visibility: hidden
+                description: "Estimated average width of the node's rows."
+              - name: Conditions
+                type: string
+                unit: ""
+                description: "Index conditions, filters, and join conditions of the node."
+              - name: Details
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Other node properties, such as sort and group keys, the join or aggregate strategy, parallel workers, and subplans removed at planning."
+              - name: Output
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Columns and expressions the node returns."
+              - name: Depth
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Depth of the node in the plan; the top node is 0."
+              - name: Parent
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Row ID of the node's parent. Empty for the top node."
+              - name: Relationship
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "How the node feeds its parent (`Outer`, `Inner`, `Member`, `InitPlan`, `SubPlan`), or the name of the subplan it computes."
+          performance: |
+            Plans the statement without running it, on a connection of its own to the statement's database, opened for the request:<br/>• Planning reads table statistics and takes the same share locks on the tables a query takes, so it waits behind a schema change on them<br/>• The wait for a lock is limited to half of `functions.query_plan.timeout` (the collector `timeout` when not set), and planning to all of it<br/>• Listing the statements queries `pg_stat_statements` or `pg_stat_monitor` like Top Queries
+          security: |
+            The response shows the statement text and the plan's conditions, which hold literal values where the statement text does (pg_stat_monitor keeps them unless `pg_stat_monitor.pgsm_normalized_query` is on):<br/>• Plans are made in a read-only transaction; statements that change data, lock rows, or create tables are not planned<br/>• Access should be restricted to authorized personnel only
+          prerequisites:
+            list:
+              - title: Enable pg_stat_statements or pg_stat_monitor
+                description: |
+                  The statements come from the extension [Top Queries](#top-queries) reads; set it up as described there.
+              - title: Grant the monitoring user read access to the planned tables
+                description: |
+                  PostgreSQL checks table privileges when it plans a statement, so the monitoring user needs `SELECT` on the tables the statements read, and must be able to connect to their databases (`pg_hba.conf` and the `CONNECT` privilege).
+
+                  Grant `SELECT` on the schemas whose statements you want to explain, in each database:
+
+                  ```sql
+                  GRANT USAGE ON SCHEMA app TO netdata;
+                  GRANT SELECT ON ALL TABLES IN SCHEMA app TO netdata;
+                  ALTER DEFAULT PRIVILEGES IN SCHEMA app GRANT SELECT ON TABLES TO netdata;
+                  ```
+
+                  To see the text of other users' statements, the user also needs `pg_read_all_stats`, which `pg_monitor` includes.
+
+                  :::caution
+
+                  On PostgreSQL 14 and later, `GRANT pg_read_all_data TO netdata;` covers every table in every database at once, and also lets the monitoring user read all their data. Prefer the per-schema grants when that is too broad.
+
+                  :::
+          availability: |
+            Available when:<br/>• The server runs PostgreSQL 12 or later (HTTP 503 otherwise)<br/>• `pg_stat_statements` or `pg_stat_monitor` is installed in the DSN database (HTTP 503 otherwise)<br/>• Returns HTTP 400 if Netdata does not explain the selected statement, or PostgreSQL cannot plan it from its text (for example, a missing privilege)<br/>• Returns HTTP 404 if the statement is no longer in the statistics view<br/>• Returns HTTP 503 if a table the statement reads is locked<br/>• Returns HTTP 504 if planning times out<br/>• Returns HTTP 500 if a query fails, including the connection to the statement's database<br/>• Returns HTTP 499 if the request is canceled
           require_cloud: true
     metrics:
       folding:

@@ -447,16 +447,7 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, time
 		return timeout.queryError(ctx, err, "failed to detect query stats source")
 	}
 	if !src.found() {
-		return funcapi.UnavailableResponse("No query statistics extension is installed in this database. " +
-			"Install pg_stat_monitor (recommended) or pg_stat_statements:\n\n" +
-			"For pg_stat_monitor:\n" +
-			"  ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_monitor';\n" +
-			"  -- restart PostgreSQL\n" +
-			"  CREATE EXTENSION pg_stat_monitor;\n\n" +
-			"For pg_stat_statements:\n" +
-			"  ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements';\n" +
-			"  -- restart PostgreSQL\n" +
-			"  CREATE EXTENSION pg_stat_statements;")
+		return noQueryStatsResponse()
 	}
 
 	view, err := f.router.queryStatsColumns(ctx, db, src)
@@ -511,6 +502,20 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, time
 		RequiredParams:    []funcapi.ParamConfig{sortParam},
 		ChartingConfig:    cs.BuildCharting(),
 	}
+}
+
+// noQueryStatsResponse says how to install a query statistics extension.
+func noQueryStatsResponse() *funcapi.FunctionResponse {
+	return funcapi.UnavailableResponse("No query statistics extension is installed in this database. " +
+		"Install pg_stat_monitor (recommended) or pg_stat_statements:\n\n" +
+		"For pg_stat_monitor:\n" +
+		"  ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_monitor';\n" +
+		"  -- restart PostgreSQL\n" +
+		"  CREATE EXTENSION pg_stat_monitor;\n\n" +
+		"For pg_stat_statements:\n" +
+		"  ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements';\n" +
+		"  -- restart PostgreSQL\n" +
+		"  CREATE EXTENSION pg_stat_statements;")
 }
 
 // decoratePgColumns adds label and chart metadata to columns for ColumnSet builders.
@@ -623,10 +628,16 @@ func resolveSortColumn(requested string, cols []pgColumn) string {
 	return fallback
 }
 
-// buildTopQueriesSQL aggregates the view rows per statement identity, then resolves database and user names.
-// The catalogs are LEFT JOINed: statements of NOLOGIN roles (reached through SET ROLE) and of dropped objects
-// keep their rows. Every column name comes from pgAllColumns and the view's own column list, never from a request.
+// buildTopQueriesSQL returns the statements with the largest sortCol values.
 func buildTopQueriesSQL(src queryStatsSource, view map[string]bool, cols []pgColumn, sortCol string, limit int) string {
+	return statementsSQL(src, view, cols) + fmt.Sprintf("ORDER BY q.\"%s\" DESC NULLS LAST\nLIMIT %d\n", sortCol, limit)
+}
+
+// statementsSQL aggregates the view rows per statement identity, then resolves database and user names; the inner
+// query is aliased q. The catalogs are LEFT JOINed: statements of NOLOGIN roles (reached through SET ROLE) and of
+// dropped objects keep their rows. Every column name comes from pgAllColumns and the view's own column list, never
+// from a request.
+func statementsSQL(src queryStatsSource, view map[string]bool, cols []pgColumn) string {
 	keys := identityKeys(view)
 	dbKey, dbCatalogColumn := keys[0], "oid"
 	if dbKey == "datname" {
@@ -662,16 +673,12 @@ FROM (
 ) q
 LEFT JOIN pg_catalog.pg_database d ON d.%s = q.k_%s
 LEFT JOIN pg_catalog.pg_roles r ON r.oid = q.k_userid
-ORDER BY q."%s" DESC NULLS LAST
-LIMIT %d
 `,
 		strings.Join(outer, ", "),
 		strings.Join(inner, ", "),
 		pgx.Identifier{src.schema, string(src.name)}.Sanitize(),
 		strings.Join(groupBy, ", "),
 		dbCatalogColumn, dbKey,
-		sortCol,
-		limit,
 	)
 }
 

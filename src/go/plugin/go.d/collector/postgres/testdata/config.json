@@ -21,6 +21,10 @@
       "disabled": true,
       "timeout": 123.123,
       "limit": 123
+    },
+    "query_plan": {
+      "disabled": true,
+      "timeout": 123.123
     }
   }
 }

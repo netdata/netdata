@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -22,12 +23,14 @@ func TestPgMethods(t *testing.T) {
 	methods := Methods()
 
 	require := assert.New(t)
-	require.Len(methods, 2)
+	require.Len(methods, 3)
 	require.Equal("top-queries", methods[0].ID)
 	require.Equal("Top Queries", methods[0].Name)
 	require.NotEmpty(methods[0].RequiredParams)
 	require.Equal("running-queries", methods[1].ID)
 	require.Equal("Running Queries", methods[1].Name)
+	require.Equal("query-plan", methods[2].ID)
+	require.Equal("Query Plan", methods[2].Name)
 
 	// Verify at least one default sort option exists
 	var sortParam *funcapi.ParamConfig
@@ -441,13 +444,23 @@ func TestResolveSortColumn(t *testing.T) {
 	}
 }
 
-type testDeps struct{ db *sql.DB }
+type testDeps struct {
+	db      *sql.DB
+	connect func(ctx context.Context, database string) (PlanConn, error)
+}
 
 func (d testDeps) Conn(ctx context.Context) (*sql.Conn, error) {
 	if d.db == nil {
 		return nil, ErrNotReady
 	}
 	return d.db.Conn(ctx)
+}
+
+func (d testDeps) ConnectDatabase(ctx context.Context, database string) (PlanConn, error) {
+	if d.connect == nil {
+		return nil, errors.New("no plan connection in this test")
+	}
+	return d.connect(ctx, database)
 }
 
 func newMockRouter(t *testing.T) (*router, sqlmock.Sqlmock) {

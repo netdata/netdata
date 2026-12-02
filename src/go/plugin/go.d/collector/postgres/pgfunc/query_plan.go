@@ -1,0 +1,622 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package pgfunc
+
+import (
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
+)
+
+const (
+	queryPlanMethodID = "query-plan"
+	paramStatement    = "statement"
+	// preparedPlanName names the prepared statement of a plan session; the session ends with the request.
+	preparedPlanName = "netdata_query_plan"
+	// maxLabelLength bounds the statement text shown in a selector option.
+	maxLabelLength = 160
+)
+
+const queryPlanHelp = "Estimated generic plan of a statement from the query statistics view: the plan PostgreSQL " +
+	"would choose now for unknown parameter values, without running the statement. Executions can use other plans."
+
+func queryPlanFunctionConfig() funcapi.FunctionConfig {
+	return funcapi.FunctionConfig{
+		ID:             queryPlanMethodID,
+		Name:           "Query Plan",
+		UpdateEvery:    60,
+		Help:           queryPlanHelp,
+		RequireCloud:   true,
+		RawRequest:     true,
+		ManagedInfo:    true,
+		RequiredParams: []funcapi.ParamConfig{statementParam(nil)},
+	}
+}
+
+func statementParam(options []funcapi.ParamOption) funcapi.ParamConfig {
+	return funcapi.ParamConfig{
+		ID:         paramStatement,
+		Name:       "Statement",
+		Help:       "Statements of the query statistics view by total execution time; only read statements are explained",
+		Selection:  funcapi.ParamSelect,
+		Options:    options,
+		UniqueView: true,
+	}
+}
+
+// Reasons a listed statement is not explained, besides those of checkStatement. They are shown to the operator.
+const (
+	reasonHiddenText = "the monitoring user cannot see its text (grant it pg_read_all_stats)"
+	reasonTruncated  = "pg_stat_monitor shortened its text (pg_stat_monitor.pgsm_query_max_len)"
+	reasonNoDatabase = "its database no longer exists"
+)
+
+// insufficientPrivilegeText is what the statistics views show instead of another role's statement text.
+const insufficientPrivilegeText = "<insufficient privilege>"
+
+// planStatement is a statement of the statistics view that a plan request can name.
+type planStatement struct {
+	id       string // the top-queries Row ID
+	text     string
+	database string // "" when the database was dropped
+	user     string // "" when the role was dropped
+	check    statementCheck
+	reason   string // why it is not explained, "" when it is
+}
+
+// statementSource reads statements from the detected statistics view.
+type statementSource struct {
+	src  queryStatsSource
+	view map[string]bool
+	cols []pgColumn // rowId, query, database, user, totalTime
+	// maxTextLen is pg_stat_monitor's text limit in bytes, 0 for pg_stat_statements, which keeps the whole text.
+	maxTextLen int
+}
+
+// statementColumns are the top-queries columns a plan request reads, in scan order.
+var statementColumns = []string{"rowId", "query", "database", "user", "totalTime"}
+
+var _ funcapi.RawMethodHandler = (*funcQueryPlan)(nil)
+
+// funcQueryPlan handles the "query-plan" function: the estimated generic plan of one statement.
+type funcQueryPlan struct {
+	router *router
+}
+
+func newFuncQueryPlan(r *router) *funcQueryPlan {
+	return &funcQueryPlan{
+		router: r,
+	}
+}
+
+func (f *funcQueryPlan) MethodParams(context.Context, string) ([]funcapi.ParamConfig, error) {
+	return nil, nil
+}
+
+func (f *funcQueryPlan) Handle(context.Context, string, funcapi.ResolvedParams) *funcapi.FunctionResponse {
+	return funcapi.InternalErrorResponse("%s takes raw requests only", queryPlanMethodID)
+}
+
+func (f *funcQueryPlan) Cleanup(context.Context) {}
+
+// HandleRaw answers an info request with the statement selector, and a data request with the plan of the selected
+// statement, or of the first explainable one when none is selected.
+func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+	if f.router.cfg.Functions.QueryPlan.Disabled {
+		return funcapi.UnavailableResponse("query-plan function has been disabled in configuration")
+	}
+	db := f.router.deps.DB()
+	if db == nil {
+		return funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
+	}
+	params, err := funcapi.ParseRawParams(req)
+	if err != nil {
+		return funcapi.ErrorResponse(400, "invalid request: %v", err)
+	}
+	requested, err := params.String(paramStatement)
+	if err != nil {
+		return funcapi.ErrorResponse(400, "invalid %s: %v", paramStatement, err)
+	}
+
+	timeout := f.router.cfg.queryPlanTimeout()
+	ctx, cancel := context.WithTimeout(ctx, timeout.value)
+	defer cancel()
+
+	version, err := f.router.version(ctx, db)
+	if err != nil {
+		return timeout.queryError(ctx, err, "failed to query the server version")
+	}
+	if version < pgVersion12 {
+		return funcapi.UnavailableResponse(fmt.Sprintf(
+			"query plans need PostgreSQL 12 or later; this server runs PostgreSQL %d", version/10000))
+	}
+
+	source, resp := f.statementSource(ctx, db, timeout)
+	if resp != nil {
+		return resp
+	}
+	listed, err := source.top(ctx, db, f.router.cfg.topQueriesLimit())
+	if err != nil {
+		if detectionOutdated(err) {
+			f.router.forgetQueryStats()
+		}
+		return timeout.queryError(ctx, err, "failed to list statements")
+	}
+	selector := []funcapi.ParamConfig{statementParam(statementOptions(listed))}
+
+	if req.Info {
+		return &funcapi.FunctionResponse{
+			Status:         200,
+			Help:           queryPlanHelp,
+			RequiredParams: selector,
+		}
+	}
+
+	stmt, resp := f.selectStatement(ctx, db, timeout, source, listed, requested)
+	if resp == nil {
+		resp = f.explain(ctx, timeout, version, stmt)
+	}
+	resp.RequiredParams = selector
+	return resp
+}
+
+// statementSource detects the statistics view, its columns and, for pg_stat_monitor, its text limit.
+func (f *funcQueryPlan) statementSource(
+	ctx context.Context,
+	db Queryer,
+	timeout functionTimeout,
+) (*statementSource, *funcapi.FunctionResponse) {
+	src, err := f.router.queryStatsSource(ctx, db)
+	if err != nil {
+		return nil, timeout.queryError(ctx, err, "failed to detect query stats source")
+	}
+	if !src.found() {
+		return nil, noQueryStatsResponse()
+	}
+	view, err := f.router.queryStatsColumns(ctx, db, src)
+	if err != nil {
+		return nil, timeout.queryError(ctx, err, "failed to detect available columns")
+	}
+	available, err := availableTopQueriesColumns(src, view)
+	if err != nil {
+		return nil, funcapi.InternalErrorResponse("%v", err)
+	}
+	cols := make([]pgColumn, 0, len(statementColumns))
+	for _, name := range statementColumns {
+		for _, col := range available {
+			if col.Name == name {
+				cols = append(cols, col)
+			}
+		}
+	}
+	if len(cols) != len(statementColumns) {
+		return nil, funcapi.InternalErrorResponse("%s lacks the columns a plan request reads", src.name)
+	}
+
+	source := &statementSource{
+		src:  src,
+		view: view,
+		cols: cols,
+	}
+	if src.name == queryStatsSourcePgStatMonitor {
+		limit, err := pgsmTextLimit(ctx, db)
+		if err != nil {
+			return nil, timeout.queryError(ctx, err, "failed to read pg_stat_monitor.pgsm_query_max_len")
+		}
+		source.maxTextLen = limit
+	}
+	return source, nil
+}
+
+// pgsmTextLimit returns pg_stat_monitor's statement text limit in bytes. pg_settings keeps the number of bytes, where
+// current_setting() would answer with a unit, such as "1kB".
+func pgsmTextLimit(ctx context.Context, db Queryer) (int, error) {
+	var limit sql.NullString
+	query := "SELECT setting FROM pg_catalog.pg_settings WHERE name = 'pg_stat_monitor.pgsm_query_max_len'"
+	if err := db.QueryRowContext(ctx, query).Scan(&limit); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	if !limit.Valid {
+		// The library is not loaded, so the view holds no statements.
+		return 0, nil
+	}
+	n, err := strconv.Atoi(limit.String)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("unexpected value %q", limit.String)
+	}
+	return n, nil
+}
+
+// top returns the statements with the largest total execution time.
+func (s *statementSource) top(ctx context.Context, db Queryer, limit int) ([]planStatement, error) {
+	return s.query(ctx, db, buildTopQueriesSQL(s.src, s.view, s.cols, "totalTime", limit))
+}
+
+// byID returns the statement with the given top-queries Row ID, or nil when the view no longer has it.
+func (s *statementSource) byID(ctx context.Context, db Queryer, id string) (*planStatement, error) {
+	query := `SELECT * FROM (` + statementsSQL(s.src, s.view, s.cols) + `) s WHERE s."rowId" = $1`
+	found, err := s.query(ctx, db, query, id)
+	if err != nil || len(found) == 0 {
+		return nil, err
+	}
+	return &found[0], nil
+}
+
+func (s *statementSource) query(ctx context.Context, db Queryer, query string, args ...any) ([]planStatement, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var found []planStatement
+	for rows.Next() {
+		var id string
+		var text, database, user sql.NullString
+		var totalTime sql.NullFloat64
+		if err := rows.Scan(&id, &text, &database, &user, &totalTime); err != nil {
+			return nil, err
+		}
+		found = append(found, s.newStatement(id, text.String, database.String, user.String))
+	}
+	return found, rows.Err()
+}
+
+func (s *statementSource) newStatement(id, text, database, user string) planStatement {
+	stmt := planStatement{
+		id:       id,
+		text:     text,
+		database: database,
+		user:     user,
+		check:    checkStatement(text),
+	}
+	switch {
+	case text == insufficientPrivilegeText:
+		stmt.reason = reasonHiddenText
+	case s.maxTextLen > 0 && len(text) > s.maxTextLen-utf8.UTFMax:
+		// pg_stat_monitor cuts a longer text to the limit on a character boundary, so a text up to a character
+		// shorter than the limit may have been cut.
+		stmt.reason = reasonTruncated
+	case !stmt.check.explainable():
+		stmt.reason = stmt.check.reason
+	case database == "":
+		stmt.reason = reasonNoDatabase
+	}
+	return stmt
+}
+
+// statementOptions lists the statements for the selector, explainable or not; the first explainable one is the
+// default.
+func statementOptions(stmts []planStatement) []funcapi.ParamOption {
+	options := make([]funcapi.ParamOption, 0, len(stmts))
+	hasDefault := false
+	for _, s := range stmts {
+		opt := funcapi.ParamOption{
+			ID:       statementOptionID(s.id),
+			Name:     statementLabel(s),
+			Disabled: s.reason != "",
+		}
+		if !opt.Disabled && !hasDefault {
+			opt.Default, hasDefault = true, true
+		}
+		options = append(options, opt)
+	}
+	return options
+}
+
+// statementOptionID encodes a top-queries Row ID as a selector option ID. Row IDs hold spaces, and the Agent splits
+// the arguments of a function call on spaces.
+func statementOptionID(rowID string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(rowID))
+}
+
+// requestedRowID returns the Row ID a request names: an option ID, or a top-queries Row ID as is.
+func requestedRowID(requested string) (string, bool) {
+	if strings.HasPrefix(requested, "[") {
+		return requested, true
+	}
+	rowID, err := base64.RawURLEncoding.DecodeString(requested)
+	return string(rowID), err == nil
+}
+
+// statementLabel reads "database · user · statement", with the statement on one line and shortened.
+func statementLabel(s planStatement) string {
+	text := strmutil.TruncateText(strings.Join(strings.Fields(s.text), " "), maxLabelLength)
+	label := fmt.Sprintf("%s · %s · %s", orUnknown(s.database), orUnknown(s.user), text)
+	if s.reason != "" {
+		label += " (not explained: " + s.reason + ")"
+	}
+	return label
+}
+
+func orUnknown(name string) string {
+	if name == "" {
+		return "unknown"
+	}
+	return name
+}
+
+// selectStatement finds the requested statement in the listed ones or, failing that, in the whole view.
+func (f *funcQueryPlan) selectStatement(
+	ctx context.Context,
+	db Queryer,
+	timeout functionTimeout,
+	source *statementSource,
+	listed []planStatement,
+	requested string,
+) (*planStatement, *funcapi.FunctionResponse) {
+	var stmt *planStatement
+	if requested == "" {
+		for i := range listed {
+			if listed[i].reason == "" {
+				stmt = &listed[i]
+				break
+			}
+		}
+		if stmt == nil {
+			return nil, funcapi.ErrorResponse(404, "%s lists no statement Netdata explains", source.src.name)
+		}
+		return stmt, nil
+	}
+
+	rowID, ok := requestedRowID(requested)
+	if !ok {
+		return nil, funcapi.ErrorResponse(400, "invalid %s: not a statement ID", paramStatement)
+	}
+	for i := range listed {
+		if listed[i].id == rowID {
+			stmt = &listed[i]
+			break
+		}
+	}
+	if stmt == nil {
+		var err error
+		if stmt, err = source.byID(ctx, db, rowID); err != nil {
+			return nil, timeout.queryError(ctx, err, "failed to look up the statement")
+		}
+	}
+	if stmt == nil {
+		return nil, funcapi.ErrorResponse(404,
+			"the statement is no longer in %s: it was evicted or the statistics were reset", source.src.name)
+	}
+	if stmt.reason != "" {
+		return nil, funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", stmt.reason)
+	}
+	return stmt, nil
+}
+
+// explain plans the statement on a connection to its database, in a read-only transaction that ends with the
+// connection.
+//
+// The simple query protocol runs every statement of a text, and GENERIC_PLAN needs it. So the server checks that
+// the text is one statement first: PostgreSQL 16+ parse PREPARE of it without running it, and 12-15 run PREPARE,
+// both over the extended protocol, which rejects a text holding several statements.
+func (f *funcQueryPlan) explain(
+	ctx context.Context,
+	timeout functionTimeout,
+	version int,
+	stmt *planStatement,
+) *funcapi.FunctionResponse {
+	conn, err := f.router.deps.ConnectDatabase(ctx, stmt.database)
+	if err != nil {
+		return timeout.queryError(ctx, err, "failed to connect to database %q", stmt.database)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+
+	if _, err := conn.SimpleQuery(ctx, "BEGIN READ ONLY"); err != nil {
+		return timeout.queryError(ctx, err, "failed to start a read-only transaction")
+	}
+	searchPath, err := statementSearchPath(ctx, conn, stmt)
+	if err != nil {
+		return timeout.queryError(ctx, err, "failed to read the search_path of role %q", stmt.user)
+	}
+	budget := timeout.value.Milliseconds()
+	_, err = conn.Query(ctx, planSessionSQL,
+		strconv.FormatInt(max(budget, 1), 10), strconv.FormatInt(max(budget/2, 1), 10), searchPath)
+	if err != nil {
+		return timeout.queryError(ctx, err, "failed to configure the plan session")
+	}
+
+	prepare := "PREPARE " + preparedPlanName + " AS " + stmt.check.text
+	var out []string
+	if version >= pgVersion16 {
+		if err := conn.Parse(ctx, prepare); err != nil {
+			return planError(ctx, timeout, err, "failed to parse the statement")
+		}
+		out, err = conn.SimpleQuery(ctx, "EXPLAIN (GENERIC_PLAN, FORMAT JSON, VERBOSE, SETTINGS) "+stmt.check.text)
+	} else {
+		out, err = explainPrepared(ctx, conn, prepare)
+	}
+	if err != nil {
+		return planError(ctx, timeout, err, "failed to plan the statement")
+	}
+	if len(out) != 1 {
+		return funcapi.InternalErrorResponse("EXPLAIN returned %d rows, want 1", len(out))
+	}
+	plan, err := parseExplainJSON([]byte(out[0]))
+	if err != nil {
+		return funcapi.InternalErrorResponse("%v", err)
+	}
+	if plan.root.containsNodeType("ModifyTable") {
+		return funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reasonModifiesData)
+	}
+
+	cs := planColumnSet()
+	return &funcapi.FunctionResponse{
+		Status:            200,
+		Help:              planHelp(version, stmt, searchPath, plan),
+		Columns:           cs.BuildColumns(),
+		Data:              planData(planRows(plan.root)),
+		DefaultSortColumn: "rowId",
+	}
+}
+
+// planSessionSQL configures the plan transaction: the statement and lock timeouts in milliseconds, the statement's
+// search_path, the string syntax the statement check assumes, and generic plans for prepared statements.
+const planSessionSQL = `SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true), ` +
+	`set_config('standard_conforming_strings', 'on', true), set_config('search_path', $3, true), ` +
+	`set_config('plan_cache_mode', 'force_generic_plan', true)`
+
+const preparedParamsSQL = "SELECT cardinality(parameter_types) FROM pg_catalog.pg_prepared_statements WHERE name = $1"
+
+// explainPrepared plans a prepared statement with NULL arguments; plan_cache_mode keeps them out of the plan.
+func explainPrepared(ctx context.Context, conn PlanConn, prepare string) ([]string, error) {
+	if _, err := conn.Query(ctx, prepare); err != nil {
+		return nil, err
+	}
+	out, err := conn.Query(ctx, preparedParamsSQL, preparedPlanName)
+	if err != nil {
+		return nil, err
+	}
+	if len(out) != 1 {
+		return nil, fmt.Errorf("prepared statement %s not found", preparedPlanName)
+	}
+	params, err := strconv.Atoi(out[0])
+	if err != nil {
+		return nil, fmt.Errorf("parsing the parameter count %q: %v", out[0], err)
+	}
+	execute := "EXECUTE " + preparedPlanName
+	if params > 0 {
+		execute += "(" + strings.Repeat("NULL, ", params-1) + "NULL)"
+	}
+	return conn.Query(ctx, "EXPLAIN (FORMAT JSON, VERBOSE, SETTINGS) "+execute)
+}
+
+// searchPathSQL returns the search_path the statement's role gets in its database (ALTER ROLE ... IN DATABASE,
+// then ALTER ROLE, ALTER DATABASE and ALTER ROLE ALL, the order PostgreSQL applies them in), else the plan
+// session's own.
+const searchPathSQL = `
+SELECT COALESCE((
+  SELECT substr(c, strpos(c, '=') + 1)
+  FROM pg_catalog.pg_db_role_setting s, unnest(s.setconfig) AS c
+  WHERE split_part(c, '=', 1) = 'search_path'
+    AND s.setrole IN (0, (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1))
+    AND s.setdatabase IN (0, (SELECT oid FROM pg_catalog.pg_database WHERE datname = $2))
+  ORDER BY (s.setrole <> 0) DESC, (s.setdatabase <> 0) DESC
+  LIMIT 1
+), current_setting('search_path'))`
+
+func statementSearchPath(ctx context.Context, conn PlanConn, stmt *planStatement) (string, error) {
+	out, err := conn.Query(ctx, searchPathSQL, stmt.user, stmt.database)
+	if err != nil {
+		return "", err
+	}
+	if len(out) != 1 {
+		return "", fmt.Errorf("search_path query returned %d rows, want 1", len(out))
+	}
+	return replaceUserInSearchPath(out[0], stmt.user), nil
+}
+
+// replaceUserInSearchPath names the statement role where the path says "$user", which would otherwise resolve to
+// the monitoring role.
+func replaceUserInSearchPath(path, role string) string {
+	var elems []string
+	var cur strings.Builder
+	quoted := false
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		switch {
+		case c == '"':
+			quoted = !quoted
+			cur.WriteByte(c)
+		case c == ',' && !quoted:
+			elems = append(elems, cur.String())
+			cur.Reset()
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	elems = append(elems, cur.String())
+
+	kept := elems[:0]
+	for _, e := range elems {
+		e = strings.TrimSpace(e)
+		if e == `"$user"` || e == "$user" {
+			if role == "" {
+				// The role was dropped; PostgreSQL skips "$user" when no schema matches.
+				continue
+			}
+			e = pgx.Identifier{role}.Sanitize()
+		}
+		kept = append(kept, e)
+	}
+	return strings.Join(kept, ", ")
+}
+
+// SQLSTATE codes a plan request maps to its own statuses.
+const (
+	sqlStateLockNotAvailable = "55P03"
+	sqlStateQueryCanceled    = "57014"
+	sqlStateUnknownDatabase  = "3D000"
+)
+
+// planError maps a failed PREPARE or EXPLAIN of the statement: statement and privilege errors are the statement's
+// (400), a lock wait past lock_timeout is a busy table (503), statement_timeout is a timeout (504); the rest follows
+// queryError.
+func planError(
+	ctx context.Context,
+	timeout functionTimeout,
+	err error,
+	format string,
+	args ...any,
+) *funcapi.FunctionResponse {
+	var pgErr *pgconn.PgError
+	if ctx.Err() != nil || !errors.As(err, &pgErr) {
+		return timeout.queryError(ctx, err, format, args...)
+	}
+	switch {
+	case pgErr.Code == sqlStateLockNotAvailable:
+		return funcapi.ErrorResponse(503,
+			"a table the statement reads is locked, for example by a schema change; try again later")
+	case pgErr.Code == sqlStateQueryCanceled:
+		return timeout.timedOut()
+	case strings.HasPrefix(pgErr.Code, "42"), pgErr.Code == sqlStateUnknownDatabase:
+		return funcapi.ErrorResponse(400, "PostgreSQL cannot plan the statement from its text: %s", pgErr.Message)
+	}
+	return timeout.queryError(ctx, err, format, args...)
+}
+
+// planHelp describes the plan: what it is, the statement, and what it was planned with.
+func planHelp(version int, stmt *planStatement, searchPath string, plan *explainPlan) string {
+	route := "EXPLAIN (GENERIC_PLAN)"
+	if version < pgVersion16 {
+		route = "PREPARE with plan_cache_mode = force_generic_plan"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s Planned with %s on PostgreSQL %d.\n\n", queryPlanHelp, route, version/10000)
+	fmt.Fprintf(
+		&b,
+		"Database: %s. User: %s. search_path: %s.\n",
+		orUnknown(stmt.database),
+		orUnknown(stmt.user),
+		searchPath,
+	)
+
+	// The plan session sets plan_cache_mode and search_path itself; the route and the line above name them.
+	var settings []string
+	for _, s := range plan.settings {
+		if s.key != "plan_cache_mode" && s.key != "search_path" {
+			settings = append(settings, s.key+" = "+formatValue(s.value))
+		}
+	}
+	if len(settings) > 0 {
+		fmt.Fprintf(&b, "Planner settings that differ from their defaults: %s.\n", strings.Join(settings, ", "))
+	}
+	if stmt.check.squashedList {
+		b.WriteString("pg_stat_statements merged a list of constants into one placeholder, so this is the plan " +
+			"for a one-element list.\n")
+	}
+	fmt.Fprintf(&b, "\nStatement: %s", strmutil.TruncateText(stmt.text, maxQueryTextLength))
+	return b.String()
+}
