@@ -266,7 +266,7 @@ modules:
             - **pg_stat_monitor** (Percona): Enhanced statistics with additional columns like application name, client IP, CPU time, error info, and query classification
             - **pg_stat_statements** (standard): Core execution statistics available in all PostgreSQL installations
 
-            Each row is one normalized statement in one database, run by one user, as a top-level or nested statement; with pg_stat_monitor, also from one application and client address. With pg_stat_monitor, the row totals all retained time buckets, so executions drop out as their buckets expire.
+            Each row is one normalized statement in one database, run by one user. Top-level and nested runs of a statement are separate rows where the extension tells them apart (pg_stat_statements 1.9+, PostgreSQL 14+, and pg_stat_monitor). With pg_stat_monitor, rows are also per application and client address, and a row totals all retained time buckets, so executions drop out as their buckets expire.
 
             Statistics include execution counts, timing metrics, I/O operations, and resource consumption. Columns are detected from the extension's view, so they follow your PostgreSQL and extension versions.
 
@@ -286,13 +286,13 @@ modules:
               default: totalTime
               options: []
           returns:
-            description: Aggregated query statistics from `pg_stat_statements` or `pg_stat_monitor`. Each row is one statement per database, user and top-level flag (with pg_stat_monitor, also per application and client address), with cumulative metrics across its executions.
+            description: Aggregated query statistics from `pg_stat_statements` or `pg_stat_monitor`. Each row is one statement per database and user (and per top-level flag where available; with pg_stat_monitor, also per application and client address), with cumulative metrics across its executions.
             columns:
               - name: Row ID
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Unique row identifier: database OID, user OID, query ID and top-level flag (with pg_stat_monitor, also application name and client address) as a JSON array."
+                description: "Unique row identifier: a JSON array of the database, user and query ID, plus the top-level flag where available and, with pg_stat_monitor, the application name and client address. Database and user are OIDs (names with pg_stat_monitor 1.x)."
               - name: Query ID
                 type: string
                 unit: ""
@@ -542,7 +542,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Whether this is a top-level statement (true) or nested inside a function (false). Available with pg_stat_statements on PostgreSQL 14+ and with pg_stat_monitor."
+                description: "Whether this is a top-level statement (true) or nested inside a function (false). Available with pg_stat_statements 1.9+ (PostgreSQL 14+) and with pg_stat_monitor."
               - name: Oldest Bucket Start Time
                 type: string
                 unit: ""
