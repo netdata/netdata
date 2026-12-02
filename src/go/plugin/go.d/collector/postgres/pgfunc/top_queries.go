@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlquery"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
@@ -18,77 +19,142 @@ const (
 	paramSort          = "__sort"
 )
 
-// queryStatsSourceName is the type for query stats source
+// queryStatsSourceName names a supported query statistics view; each extension names its view after itself.
 type queryStatsSourceName string
 
 const (
 	queryStatsSourcePgStatMonitor    queryStatsSourceName = "pg_stat_monitor"
 	queryStatsSourcePgStatStatements queryStatsSourceName = "pg_stat_statements"
-	queryStatsSourceNone             queryStatsSourceName = ""
 )
 
-// queryStatsSource detects and returns the best available query stats source.
-// Prefers pg_stat_monitor if available, falls back to pg_stat_statements.
-// A detected source is cached; a missing one is checked again on the next call.
-func (r *router) queryStatsSource(ctx context.Context, db Queryer) (queryStatsSourceName, error) {
+// queryStatsSource is an installed query statistics extension and the schema holding its view.
+type queryStatsSource struct {
+	name   queryStatsSourceName
+	schema string
+}
+
+func (s queryStatsSource) found() bool { return s.name != "" }
+
+// queryStatsSource detects the best installed query statistics extension in the DSN database, preferring
+// pg_stat_monitor. A detected source is cached; a missing one is checked again on the next call.
+func (r *router) queryStatsSource(ctx context.Context, db Queryer) (queryStatsSource, error) {
 	r.mu.RLock()
-	source := r.statsSource
+	cached := r.statsSource
 	r.mu.RUnlock()
-	if source != queryStatsSourceNone {
-		return source, nil
+	if cached.found() {
+		return cached, nil
 	}
 
-	for _, candidate := range []queryStatsSourceName{queryStatsSourcePgStatMonitor, queryStatsSourcePgStatStatements} {
-		var installed bool
-		query := `SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = $1)`
-		if err := db.QueryRowContext(ctx, query, string(candidate)).Scan(&installed); err != nil {
-			return queryStatsSourceNone, fmt.Errorf("failed to check %s: %w", candidate, err)
+	const query = `
+SELECT e.extname, n.nspname
+FROM pg_catalog.pg_extension e
+JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+WHERE e.extname IN ('pg_stat_monitor', 'pg_stat_statements')`
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return queryStatsSource{}, fmt.Errorf("querying installed extensions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var found queryStatsSource
+	for rows.Next() {
+		var src queryStatsSource
+		if err := rows.Scan(&src.name, &src.schema); err != nil {
+			return queryStatsSource{}, fmt.Errorf("querying installed extensions: %w", err)
 		}
-		if installed {
-			r.mu.Lock()
-			r.statsSource = candidate
-			r.mu.Unlock()
-			return candidate, nil
+		if !found.found() || src.name == queryStatsSourcePgStatMonitor {
+			found = src
 		}
 	}
-	return queryStatsSourceNone, nil
+	if err := rows.Err(); err != nil {
+		return queryStatsSource{}, fmt.Errorf("querying installed extensions: %w", err)
+	}
+
+	if found.found() {
+		r.mu.Lock()
+		r.statsSource = found
+		r.mu.Unlock()
+	}
+	return found, nil
 }
 
 // queryStatsColumns returns the column names of the source view, querying them on first use.
-func (r *router) queryStatsColumns(ctx context.Context, db Queryer, source queryStatsSourceName) (map[string]bool, error) {
+func (r *router) queryStatsColumns(ctx context.Context, db Queryer, src queryStatsSource) (map[string]bool, error) {
 	r.mu.RLock()
-	cols := r.statsColumns[source]
+	cols := r.statsColumns[src.name]
 	r.mu.RUnlock()
 	if cols != nil {
 		return cols, nil
 	}
 
-	cols, err := sqlquery.FetchTableColumns(ctx, db, "public", string(source), sqlquery.PlaceholderDollar, nil)
+	cols, err := sqlquery.FetchTableColumns(ctx, db, src.schema, string(src.name), sqlquery.PlaceholderDollar, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to query columns: %w", err)
+		return nil, fmt.Errorf("querying %s columns: %w", src.name, err)
 	}
 
 	r.mu.Lock()
-	r.statsColumns[source] = cols
+	r.statsColumns[src.name] = cols
 	r.mu.Unlock()
 	return cols, nil
 }
 
-// pgColumn defines metadata for a pg_stat_statements/pg_stat_monitor column.
-// Embeds funcapi.ColumnMeta for UI rendering and adds PG-specific fields.
+// pgAgg says how a column's value is derived from the rows of one statement identity.
+type pgAgg int
+
+const (
+	aggRowID          pgAgg = iota // the identity values as a JSON array
+	aggKey                         // an identity value
+	aggCatalog                     // a name resolved from the system catalogs
+	aggSum                         // sum over the rows
+	aggMin                         // minimum over the rows with executions
+	aggMax                         // maximum over the rows with executions
+	aggMean                        // total over executions
+	aggStddev                      // pooled population standard deviation
+	aggLatest                      // value from the most recent bucket
+	aggLatestNonEmpty              // most recent non-empty value
+	aggErrorLevel                  // most recent error level, 0 when no row recorded an error
+	aggLatestError                 // value from the most recent row that recorded an error
+	aggOldestBucket                // start of the oldest retained bucket
+)
+
+// identityKeys are the view columns that identify a statement, in rowId order. pg_stat_statements keys its rows by
+// (userid, dbid, queryid, toplevel); pg_stat_monitor also keys them by bucket, plan, parent statement, application
+// and client, of which application and client stay in the identity and the rest are aggregated away.
+var identityKeys = []string{"dbid", "userid", "queryid", "toplevel", "application_name", "client_ip"}
+
+// bucketColumn orders pg_stat_monitor rows by time; pg_stat_statements has no buckets.
+const bucketColumn = "bucket_start_time"
+
+// pgColumn defines a top-queries column and how the query derives it from the source view.
 type pgColumn struct {
 	funcapi.ColumnMeta
 
-	// DBColumn is the database column expression (e.g., "s.queryid::text", "d.datname")
-	DBColumn string
-	// IsSortOption indicates whether this column appears in the sort dropdown
-	IsSortOption bool
-	// SortLabel is the label shown in the sort dropdown (if IsSortOption)
-	SortLabel string
-	// IsDefaultSort indicates whether this is the default sort column
+	// sources are the view columns that provide the value, in preference order: PostgreSQL renamed several.
+	sources []string
+	agg     pgAgg
+	// count is the execution counter (calls or plans) that weights means and stddevs and gates min/max.
+	count string
+	// total is the Name of the column whose sum divides by count for a mean or a stddev.
+	total string
+	// format wraps the source value, for example to cast it to text.
+	format string
+	// expr is the catalog expression of an aggCatalog column.
+	expr string
+
+	// src and totalSrc are the view columns resolved for this source.
+	src      string
+	totalSrc string
+
+	IsSortOption  bool
+	SortLabel     string
 	IsDefaultSort bool
-	// OnlyPgStatMonitor indicates this column only exists in pg_stat_monitor
-	OnlyPgStatMonitor bool
+}
+
+func (c pgColumn) wrap(value string) string {
+	if c.format == "" {
+		return value
+	}
+	return fmt.Sprintf(c.format, value)
 }
 
 // pgColumnSet creates a ColumnSet from a slice of pgColumn.
@@ -96,90 +162,84 @@ func pgColumnSet(cols []pgColumn) funcapi.ColumnSet[pgColumn] {
 	return funcapi.Columns(cols, func(c pgColumn) funcapi.ColumnMeta { return c.ColumnMeta })
 }
 
-// pgAllColumns defines ALL possible columns from pg_stat_statements.
-// Order matters - this determines column index in the response.
+// pgAllColumns defines every top-queries column. Order matters: it is the column index in the response.
 var pgAllColumns = []pgColumn{
-	// Core identification columns (always present)
-	{ColumnMeta: funcapi.ColumnMeta{Name: "queryid", Tooltip: "Query ID", Type: funcapi.FieldTypeString, Visible: false, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, UniqueKey: true, Sortable: true}, DBColumn: "s.queryid::text"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "query", Tooltip: "Query", Type: funcapi.FieldTypeString, Visible: true, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Sticky: true, FullWidth: true, Sortable: true}, DBColumn: "s.query"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "database", Tooltip: "Database", Type: funcapi.FieldTypeString, Visible: true, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Sortable: true}, DBColumn: "d.datname"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "user", Tooltip: "User", Type: funcapi.FieldTypeString, Visible: true, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Sortable: true}, DBColumn: "u.usename"},
+	// Identity and names
+	{ColumnMeta: funcapi.ColumnMeta{Name: "rowId", Tooltip: "Row ID", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, UniqueKey: true}, agg: aggRowID},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "queryid", Tooltip: "Query ID", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"queryid"}, agg: aggKey, format: "%s::text"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "query", Tooltip: "Query", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: true, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Sticky: true, FullWidth: true}, sources: []string{"query"}, agg: aggLatest},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "database", Tooltip: "Database", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: true, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, agg: aggCatalog, expr: "d.datname"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "user", Tooltip: "User", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: true, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, agg: aggCatalog, expr: "r.rolname"},
 
-	// Execution count (always present)
-	{ColumnMeta: funcapi.ColumnMeta{Name: "calls", Tooltip: "Calls", Type: funcapi.FieldTypeInteger, Visible: true, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.calls", IsSortOption: true, SortLabel: "Number of Calls"},
+	// Executions
+	{ColumnMeta: funcapi.ColumnMeta{Name: "calls", Tooltip: "Calls", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: true, Summary: funcapi.FieldSummarySum}, sources: []string{"calls"}, agg: aggSum, IsSortOption: true, SortLabel: "Number of Calls"},
 
-	// Execution time columns (names vary by version - detected dynamically)
-	// PG <13: total_time, mean_time, min_time, max_time, stddev_time
-	// PG 13+: total_exec_time, mean_exec_time, min_exec_time, max_exec_time, stddev_exec_time
-	{ColumnMeta: funcapi.ColumnMeta{Name: "totalTime", Tooltip: "Total Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: true, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "total_time", IsSortOption: true, SortLabel: "Total Execution Time", IsDefaultSort: true},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "meanTime", Tooltip: "Mean Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: true, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryMax, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "mean_time", IsSortOption: true, SortLabel: "Average Execution Time"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "minTime", Tooltip: "Min Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryMin, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "min_time"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "maxTime", Tooltip: "Max Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryMax, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "max_time"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "stddevTime", Tooltip: "Stddev Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryMax, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "stddev_time"},
+	// Execution time (pg_stat_statements before 1.8 names them total_time, mean_time, ...)
+	{ColumnMeta: funcapi.ColumnMeta{Name: "totalTime", Tooltip: "Total Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: true, Summary: funcapi.FieldSummarySum}, sources: []string{"total_exec_time", "total_time"}, agg: aggSum, IsSortOption: true, SortLabel: "Total Execution Time", IsDefaultSort: true},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "meanTime", Tooltip: "Mean Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: true, Summary: funcapi.FieldSummaryMax}, agg: aggMean, total: "totalTime", count: "calls", IsSortOption: true, SortLabel: "Average Execution Time"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "minTime", Tooltip: "Min Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryMin}, sources: []string{"min_exec_time", "min_time"}, agg: aggMin, count: "calls"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "maxTime", Tooltip: "Max Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryMax}, sources: []string{"max_exec_time", "max_time"}, agg: aggMax, count: "calls"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "stddevTime", Tooltip: "Stddev Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryMax}, sources: []string{"stddev_exec_time", "stddev_time"}, agg: aggStddev, total: "totalTime", count: "calls"},
 
-	// Planning time columns (PG 13+ only)
-	{ColumnMeta: funcapi.ColumnMeta{Name: "plans", Tooltip: "Plans", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.plans"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "totalPlanTime", Tooltip: "Total Plan Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "total_plan_time"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "meanPlanTime", Tooltip: "Mean Plan Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryMax, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "mean_plan_time"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "minPlanTime", Tooltip: "Min Plan Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryMin, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "min_plan_time"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "maxPlanTime", Tooltip: "Max Plan Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryMax, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "max_plan_time"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "stddevPlanTime", Tooltip: "Stddev Plan Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryMax, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "stddev_plan_time"},
+	// Planning
+	{ColumnMeta: funcapi.ColumnMeta{Name: "plans", Tooltip: "Plans", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"plans"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "totalPlanTime", Tooltip: "Total Plan Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"total_plan_time"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "meanPlanTime", Tooltip: "Mean Plan Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryMax}, agg: aggMean, total: "totalPlanTime", count: "plans"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "minPlanTime", Tooltip: "Min Plan Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryMin}, sources: []string{"min_plan_time"}, agg: aggMin, count: "plans"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "maxPlanTime", Tooltip: "Max Plan Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryMax}, sources: []string{"max_plan_time"}, agg: aggMax, count: "plans"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "stddevPlanTime", Tooltip: "Stddev Plan Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryMax}, sources: []string{"stddev_plan_time"}, agg: aggStddev, total: "totalPlanTime", count: "plans"},
 
-	// Row count (always present)
-	{ColumnMeta: funcapi.ColumnMeta{Name: "rows", Tooltip: "Rows", Type: funcapi.FieldTypeInteger, Visible: true, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.rows", IsSortOption: true, SortLabel: "Rows Returned"},
+	// Rows
+	{ColumnMeta: funcapi.ColumnMeta{Name: "rows", Tooltip: "Rows", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: true, Summary: funcapi.FieldSummarySum}, sources: []string{"rows"}, agg: aggSum, IsSortOption: true, SortLabel: "Rows Returned"},
 
-	// Shared buffer statistics (always present)
-	{ColumnMeta: funcapi.ColumnMeta{Name: "sharedBlksHit", Tooltip: "Shared Blocks Hit", Type: funcapi.FieldTypeInteger, Visible: true, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.shared_blks_hit", IsSortOption: true, SortLabel: "Shared Blocks Hit (Cache)"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "sharedBlksRead", Tooltip: "Shared Blocks Read", Type: funcapi.FieldTypeInteger, Visible: true, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.shared_blks_read", IsSortOption: true, SortLabel: "Shared Blocks Read (Disk I/O)"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "sharedBlksDirtied", Tooltip: "Shared Blocks Dirtied", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.shared_blks_dirtied"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "sharedBlksWritten", Tooltip: "Shared Blocks Written", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.shared_blks_written"},
+	// Buffers
+	{ColumnMeta: funcapi.ColumnMeta{Name: "sharedBlksHit", Tooltip: "Shared Blocks Hit", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: true, Summary: funcapi.FieldSummarySum}, sources: []string{"shared_blks_hit"}, agg: aggSum, IsSortOption: true, SortLabel: "Shared Blocks Hit (Cache)"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "sharedBlksRead", Tooltip: "Shared Blocks Read", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: true, Summary: funcapi.FieldSummarySum}, sources: []string{"shared_blks_read"}, agg: aggSum, IsSortOption: true, SortLabel: "Shared Blocks Read (Disk I/O)"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "sharedBlksDirtied", Tooltip: "Shared Blocks Dirtied", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"shared_blks_dirtied"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "sharedBlksWritten", Tooltip: "Shared Blocks Written", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"shared_blks_written"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "localBlksHit", Tooltip: "Local Blocks Hit", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"local_blks_hit"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "localBlksRead", Tooltip: "Local Blocks Read", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"local_blks_read"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "localBlksDirtied", Tooltip: "Local Blocks Dirtied", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"local_blks_dirtied"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "localBlksWritten", Tooltip: "Local Blocks Written", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"local_blks_written"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "tempBlksRead", Tooltip: "Temp Blocks Read", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: true, Summary: funcapi.FieldSummarySum}, sources: []string{"temp_blks_read"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "tempBlksWritten", Tooltip: "Temp Blocks Written", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: true, Summary: funcapi.FieldSummarySum}, sources: []string{"temp_blks_written"}, agg: aggSum, IsSortOption: true, SortLabel: "Temp Blocks Written"},
 
-	// Local buffer statistics (always present)
-	{ColumnMeta: funcapi.ColumnMeta{Name: "localBlksHit", Tooltip: "Local Blocks Hit", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.local_blks_hit"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "localBlksRead", Tooltip: "Local Blocks Read", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.local_blks_read"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "localBlksDirtied", Tooltip: "Local Blocks Dirtied", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.local_blks_dirtied"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "localBlksWritten", Tooltip: "Local Blocks Written", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.local_blks_written"},
+	// Block I/O time (requires track_io_timing; PostgreSQL 17 renamed blk_*_time to shared_blk_*_time)
+	{ColumnMeta: funcapi.ColumnMeta{Name: "blkReadTime", Tooltip: "Block Read Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: true, Summary: funcapi.FieldSummarySum}, sources: []string{"shared_blk_read_time", "blk_read_time"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "blkWriteTime", Tooltip: "Block Write Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: true, Summary: funcapi.FieldSummarySum}, sources: []string{"shared_blk_write_time", "blk_write_time"}, agg: aggSum},
 
-	// Temp buffer statistics (always present)
-	{ColumnMeta: funcapi.ColumnMeta{Name: "tempBlksRead", Tooltip: "Temp Blocks Read", Type: funcapi.FieldTypeInteger, Visible: true, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.temp_blks_read"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "tempBlksWritten", Tooltip: "Temp Blocks Written", Type: funcapi.FieldTypeInteger, Visible: true, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.temp_blks_written", IsSortOption: true, SortLabel: "Temp Blocks Written"},
+	// WAL
+	{ColumnMeta: funcapi.ColumnMeta{Name: "walRecords", Tooltip: "WAL Records", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"wal_records"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "walFpi", Tooltip: "WAL Full Page Images", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"wal_fpi"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "walBytes", Tooltip: "WAL Bytes", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"wal_bytes"}, agg: aggSum},
 
-	// I/O timing (requires track_io_timing, always present but may be 0)
-	{ColumnMeta: funcapi.ColumnMeta{Name: "blkReadTime", Tooltip: "Block Read Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: true, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.blk_read_time"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "blkWriteTime", Tooltip: "Block Write Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: true, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.blk_write_time"},
+	// JIT
+	{ColumnMeta: funcapi.ColumnMeta{Name: "jitFunctions", Tooltip: "JIT Functions", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"jit_functions"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "jitGenerationTime", Tooltip: "JIT Generation Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"jit_generation_time"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "jitInliningCount", Tooltip: "JIT Inlining Count", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"jit_inlining_count"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "jitInliningTime", Tooltip: "JIT Inlining Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"jit_inlining_time"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "jitOptimizationCount", Tooltip: "JIT Optimization Count", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"jit_optimization_count"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "jitOptimizationTime", Tooltip: "JIT Optimization Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"jit_optimization_time"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "jitEmissionCount", Tooltip: "JIT Emission Count", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"jit_emission_count"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "jitEmissionTime", Tooltip: "JIT Emission Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"jit_emission_time"}, agg: aggSum},
 
-	// WAL statistics (PG 13+ only)
-	{ColumnMeta: funcapi.ColumnMeta{Name: "walRecords", Tooltip: "WAL Records", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.wal_records"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "walFpi", Tooltip: "WAL Full Page Images", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.wal_fpi"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "walBytes", Tooltip: "WAL Bytes", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.wal_bytes"},
+	// Temp file I/O time
+	{ColumnMeta: funcapi.ColumnMeta{Name: "tempBlkReadTime", Tooltip: "Temp Block Read Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"temp_blk_read_time"}, agg: aggSum},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "tempBlkWriteTime", Tooltip: "Temp Block Write Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"temp_blk_write_time"}, agg: aggSum},
 
-	// JIT statistics (PG 15+ only)
-	{ColumnMeta: funcapi.ColumnMeta{Name: "jitFunctions", Tooltip: "JIT Functions", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.jit_functions"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "jitGenerationTime", Tooltip: "JIT Generation Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.jit_generation_time"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "jitInliningCount", Tooltip: "JIT Inlining Count", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.jit_inlining_count"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "jitInliningTime", Tooltip: "JIT Inlining Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.jit_inlining_time"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "jitOptimizationCount", Tooltip: "JIT Optimization Count", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.jit_optimization_count"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "jitOptimizationTime", Tooltip: "JIT Optimization Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.jit_optimization_time"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "jitEmissionCount", Tooltip: "JIT Emission Count", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.jit_emission_count"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "jitEmissionTime", Tooltip: "JIT Emission Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.jit_emission_time"},
-
-	// Temp file statistics (PG 15+ only)
-	{ColumnMeta: funcapi.ColumnMeta{Name: "tempBlkReadTime", Tooltip: "Temp Block Read Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.temp_blk_read_time"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "tempBlkWriteTime", Tooltip: "Temp Block Write Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.temp_blk_write_time"},
-
-	// pg_stat_monitor-specific columns (only available with pg_stat_monitor extension)
-	{ColumnMeta: funcapi.ColumnMeta{Name: "applicationName", Tooltip: "Application Name", Type: funcapi.FieldTypeString, Visible: true, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Sortable: true}, DBColumn: "s.application_name", OnlyPgStatMonitor: true},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "clientIp", Tooltip: "Client IP Address", Type: funcapi.FieldTypeString, Visible: false, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Sortable: true}, DBColumn: "s.client_ip::text", OnlyPgStatMonitor: true},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "cmdType", Tooltip: "Query Type", Type: funcapi.FieldTypeString, Visible: true, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Visualization: funcapi.FieldVisualPill, Sortable: true}, DBColumn: "s.cmd_type_text", OnlyPgStatMonitor: true},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "comments", Tooltip: "Query Comments", Type: funcapi.FieldTypeString, Visible: false, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true}, DBColumn: "s.comments", OnlyPgStatMonitor: true},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "relations", Tooltip: "Involved Tables", Type: funcapi.FieldTypeString, Visible: false, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true}, DBColumn: "array_to_string(s.relations, ', ')", OnlyPgStatMonitor: true},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "cpuUserTime", Tooltip: "User CPU Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.cpu_user_time", IsSortOption: true, SortLabel: "User CPU Time", OnlyPgStatMonitor: true},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "cpuSysTime", Tooltip: "System CPU Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Visible: false, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.cpu_sys_time", IsSortOption: true, SortLabel: "System CPU Time", OnlyPgStatMonitor: true},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "elevel", Tooltip: "Error Level", Type: funcapi.FieldTypeInteger, Visible: false, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummaryMax, Filter: funcapi.FieldFilterRange, Sortable: true}, DBColumn: "s.elevel", OnlyPgStatMonitor: true},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "sqlcode", Tooltip: "SQL Error Code", Type: funcapi.FieldTypeString, Visible: false, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Filter: funcapi.FieldFilterMultiselect, Sortable: true}, DBColumn: "s.sqlcode", OnlyPgStatMonitor: true},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "message", Tooltip: "Error Message", Type: funcapi.FieldTypeString, Visible: false, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, FullWidth: true, Sortable: true}, DBColumn: "s.message", OnlyPgStatMonitor: true},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "toplevel", Tooltip: "Top-level Statement", Type: funcapi.FieldTypeString, Visible: false, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Filter: funcapi.FieldFilterMultiselect, Sortable: true}, DBColumn: "s.toplevel::text", OnlyPgStatMonitor: true},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "bucketStartTime", Tooltip: "Bucket Start Time", Type: funcapi.FieldTypeString, Visible: false, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortDescending, Sortable: true}, DBColumn: "s.bucket_start_time::text", OnlyPgStatMonitor: true},
+	// pg_stat_monitor
+	{ColumnMeta: funcapi.ColumnMeta{Name: "applicationName", Tooltip: "Application Name", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: true, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"application_name"}, agg: aggKey},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "clientIp", Tooltip: "Client IP Address", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"client_ip"}, agg: aggKey, format: "%s::text"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "cmdType", Tooltip: "Query Type", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: true, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Visualization: funcapi.FieldVisualPill}, sources: []string{"cmd_type_text"}, agg: aggLatest},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "comments", Tooltip: "Query Comments", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false}, sources: []string{"comments"}, agg: aggLatestNonEmpty},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "relations", Tooltip: "Involved Tables", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false}, sources: []string{"relations"}, agg: aggLatest, format: "array_to_string(%s, ', ')"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "cpuUserTime", Tooltip: "User CPU Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"cpu_user_time"}, agg: aggSum, IsSortOption: true, SortLabel: "User CPU Time"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "cpuSysTime", Tooltip: "System CPU Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"cpu_sys_time"}, agg: aggSum, IsSortOption: true, SortLabel: "System CPU Time"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "elevel", Tooltip: "Error Level", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryMax}, sources: []string{"elevel"}, agg: aggErrorLevel},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "sqlcode", Tooltip: "SQL Error Code", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"sqlcode"}, agg: aggLatestError},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "message", Tooltip: "Error Message", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, FullWidth: true}, sources: []string{"message"}, agg: aggLatestError},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "toplevel", Tooltip: "Top-level Statement", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"toplevel"}, agg: aggKey, format: "%s::text"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "bucketStartTime", Tooltip: "Oldest Bucket Start Time", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortDescending, Sortable: true, Visible: false}, sources: []string{"bucket_start_time"}, agg: aggOldestBucket},
 }
 
 // pgChartGroupDefs defines chart groupings for columns. These are applied at runtime via decoratePgColumns.
@@ -294,16 +354,13 @@ func buildPgSortOptions() []funcapi.ParamOption {
 	return opts
 }
 
-// collectTopQueries queries pg_stat_statements or pg_stat_monitor for top queries.
-// It auto-detects pg_stat_monitor and uses it when available, falling back to pg_stat_statements.
+// collectTopQueries returns one row per statement identity from pg_stat_monitor or pg_stat_statements.
 func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, sortColumn string) *funcapi.FunctionResponse {
-
-	// Auto-detect best available query stats source
-	source, err := f.router.queryStatsSource(ctx, db)
+	src, err := f.router.queryStatsSource(ctx, db)
 	if err != nil {
 		return funcapi.InternalErrorResponse("failed to detect query stats source: %v", err)
 	}
-	if source == queryStatsSourceNone {
+	if !src.found() {
 		return funcapi.UnavailableResponse("No query statistics extension is installed in this database. " +
 			"Install pg_stat_monitor (recommended) or pg_stat_statements:\n\n" +
 			"For pg_stat_monitor:\n" +
@@ -316,30 +373,17 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, sort
 			"  CREATE EXTENSION pg_stat_statements;")
 	}
 
-	// Detect available columns based on source
-	availableCols, err := f.router.queryStatsColumns(ctx, db, source)
+	view, err := f.router.queryStatsColumns(ctx, db, src)
 	if err != nil {
 		return funcapi.InternalErrorResponse("failed to detect available columns: %v", err)
 	}
-	version, err := f.router.version(ctx, db)
+	cols, err := availableTopQueriesColumns(src, view)
 	if err != nil {
-		return funcapi.InternalErrorResponse("failed to detect server version: %v", err)
+		return funcapi.InternalErrorResponse("%v", err)
 	}
 
-	// Build list of columns to query based on what's available and source
-	queryCols := f.buildAvailableColumns(availableCols, source, version)
-	if len(queryCols) == 0 {
-		return funcapi.InternalErrorResponse("no queryable columns found in %s", source)
-	}
-
-	// Map and validate sort column
-	actualSortCol := f.mapAndValidateSortColumn(sortColumn, availableCols, source, version)
-
-	// Get query limit (default 500)
-	limit := f.router.cfg.topQueriesLimit()
-
-	// Build and execute query
-	query := f.buildDynamicSQL(queryCols, actualSortCol, limit, source, version)
+	sortCol := resolveSortColumn(sortColumn, cols)
+	query := buildTopQueriesSQL(src, view, cols, sortCol, f.router.cfg.topQueriesLimit())
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
@@ -347,41 +391,21 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, sort
 		}
 		return funcapi.InternalErrorResponse("query failed: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
-	// Process rows and build response
-	data, err := f.scanDynamicRows(rows, queryCols)
+	data, err := f.scanDynamicRows(rows, cols)
 	if err != nil {
 		return funcapi.InternalErrorResponse("%s", err)
 	}
-
 	if err := rows.Err(); err != nil {
 		return funcapi.InternalErrorResponse("rows iteration error: %v", err)
 	}
 
-	// Build dynamic sort options from available columns (only those actually detected)
-	sortParam, sortOptions := f.topQueriesSortParam(queryCols)
+	sortParam, _ := f.topQueriesSortParam(cols)
+	cs := pgColumnSet(decoratePgColumns(cols))
 
-	// Find default sort column from metadata
-	defaultSort := ""
-	for _, col := range queryCols {
-		if col.IsDefaultSort && col.IsSortOption {
-			defaultSort = col.Name
-			break
-		}
-	}
-	// Fallback to first sort option if no default
-	if defaultSort == "" && len(sortOptions) > 0 {
-		defaultSort = sortOptions[0].ID
-	}
-
-	// Decorate columns with chart/label metadata and build using ColumnSet
-	annotatedCols := decoratePgColumns(queryCols)
-	cs := pgColumnSet(annotatedCols)
-
-	// Build help message based on source
 	helpMsg := "Top SQL queries from pg_stat_statements"
-	if source == queryStatsSourcePgStatMonitor {
+	if src.name == queryStatsSourcePgStatMonitor {
 		helpMsg = "Top SQL queries from pg_stat_monitor (includes application, client IP, CPU time, and error info)"
 	}
 
@@ -390,7 +414,7 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, sort
 		Help:              helpMsg,
 		Columns:           cs.BuildColumns(),
 		Data:              data,
-		DefaultSortColumn: defaultSort,
+		DefaultSortColumn: resolveSortColumn("", cols),
 		RequiredParams:    []funcapi.ParamConfig{sortParam},
 		ChartingConfig:    cs.BuildCharting(),
 	}
@@ -432,195 +456,170 @@ func decoratePgColumns(cols []pgColumn) []pgColumn {
 	return out
 }
 
-// buildAvailableColumns returns column metadata for columns that exist in this PG version and source.
-func (f *funcTopQueries) buildAvailableColumns(availableCols map[string]bool, source queryStatsSourceName, version int) []pgColumn {
-	var result []pgColumn
-	isPgStatMonitor := source == queryStatsSourcePgStatMonitor
-
+// availableTopQueriesColumns returns the columns the source view can provide, with their view columns resolved.
+func availableTopQueriesColumns(src queryStatsSource, view map[string]bool) ([]pgColumn, error) {
+	if !view["dbid"] || !view["userid"] {
+		return nil, fmt.Errorf("%s has no dbid and userid columns", src.name)
+	}
+	firstAvailable := func(candidates []string) string {
+		for _, name := range candidates {
+			if view[name] {
+				return name
+			}
+		}
+		return ""
+	}
+	totals := make(map[string]string)
 	for _, col := range pgAllColumns {
-		// Skip pg_stat_monitor-only columns when using pg_stat_statements
-		if col.OnlyPgStatMonitor && !isPgStatMonitor {
+		if len(col.sources) > 0 {
+			totals[col.Name] = firstAvailable(col.sources)
+		}
+	}
+
+	var cols []pgColumn
+	for _, col := range pgAllColumns {
+		if len(col.sources) > 0 {
+			if col.src = firstAvailable(col.sources); col.src == "" {
+				continue
+			}
+		}
+		if col.count != "" && !view[col.count] {
 			continue
 		}
-
-		// Extract the actual column name for availability check
-		colName := col.DBColumn
-
-		// Strip array_to_string wrapper FIRST (before table prefix removal)
-		// e.g., "array_to_string(s.relations, ', ')" -> "s.relations"
-		if after, ok := strings.CutPrefix(colName, "array_to_string("); ok {
-			colName = after
-			if idx := strings.Index(colName, ","); idx != -1 {
-				colName = colName[:idx]
+		if col.total != "" {
+			if col.totalSrc = totals[col.total]; col.totalSrc == "" {
+				continue
 			}
 		}
-
-		// Remove table prefix (e.g., "s.relations" -> "relations")
-		if idx := strings.LastIndex(colName, "."); idx != -1 {
-			colName = colName[idx+1:]
+		if (col.agg == aggErrorLevel || col.agg == aggLatestError) && !view["elevel"] {
+			continue
 		}
-
-		// Remove PostgreSQL type cast suffix (e.g., "queryid::text" -> "queryid")
-		if idx := strings.Index(colName, "::"); idx != -1 {
-			colName = colName[:idx]
-		}
-
-		// Handle version-specific column names for time columns.
-		// pg_stat_statements PG 13+ and pg_stat_monitor both use: total_exec_time, mean_exec_time, etc.
-		// pg_stat_statements < PG 13 uses: total_time, mean_time, etc.
-		actualColName := colName
-		if isPgStatMonitor || version >= pgVersion13 {
-			switch colName {
-			case "total_time":
-				actualColName = "total_exec_time"
-			case "mean_time":
-				actualColName = "mean_exec_time"
-			case "min_time":
-				actualColName = "min_exec_time"
-			case "max_time":
-				actualColName = "max_exec_time"
-			case "stddev_time":
-				actualColName = "stddev_exec_time"
-			}
-		}
-
-		// Check if column exists (either directly or via join)
-		// Join columns (database, user) come from other tables (d.datname, u.usename)
-		// pg_stat_monitor has datname directly, pg_stat_statements needs join
-		isJoinCol := col.Name == "database" || col.Name == "user"
-		if isPgStatMonitor && col.Name == "database" {
-			// pg_stat_monitor has datname directly
-			isJoinCol = false
-		}
-		if isJoinCol || availableCols[actualColName] {
-			// Create a copy with the actual column name for this version
-			colCopy := col
-			if actualColName != colName {
-				// Update DBColumn to use the version-specific name with alias
-				if strings.HasPrefix(col.DBColumn, "s.") {
-					colCopy.DBColumn = "s." + actualColName
-				}
-			}
-			// For pg_stat_monitor, database comes from s.datname directly
-			if isPgStatMonitor && col.Name == "database" {
-				colCopy.DBColumn = "s.datname"
-			}
-			result = append(result, colCopy)
-		}
+		cols = append(cols, col)
 	}
-
-	return result
+	return cols, nil
 }
 
-// mapAndValidateSortColumn maps the semantic sort column to actual SQL column.
-func (f *funcTopQueries) mapAndValidateSortColumn(sortColumn string, availableCols map[string]bool, source queryStatsSourceName, version int) string {
-	isPgStatMonitor := source == queryStatsSourcePgStatMonitor
-
-	// Map column ID back to DBColumn
-	for _, col := range pgAllColumns {
-		if col.Name == sortColumn || col.DBColumn == sortColumn {
-			// Get actual column name (strip table prefix and type cast)
-			colName := col.DBColumn
-			if idx := strings.LastIndex(colName, "."); idx != -1 {
-				colName = colName[idx+1:]
-			}
-			if idx := strings.Index(colName, "::"); idx != -1 {
-				colName = colName[:idx]
-			}
-
-			// Handle version-specific mapping for time columns.
-			// pg_stat_statements PG 13+ and pg_stat_monitor both use: total_exec_time, mean_exec_time, etc.
-			// pg_stat_statements < PG 13 uses: total_time, mean_time, etc.
-			if isPgStatMonitor || version >= pgVersion13 {
-				switch colName {
-				case "total_time":
-					colName = "total_exec_time"
-				case "mean_time":
-					colName = "mean_exec_time"
-				case "min_time":
-					colName = "min_exec_time"
-				case "max_time":
-					colName = "max_exec_time"
-				case "stddev_time":
-					colName = "stddev_exec_time"
-				}
-			}
-
-			// Validate column exists
-			if availableCols[colName] {
-				return colName
-			}
-		}
-	}
-
-	// Default fallback
-	if isPgStatMonitor || version >= pgVersion13 {
-		return "total_exec_time"
-	}
-	return "total_time"
-}
-
-// buildDynamicSQL builds the SQL query with only available columns.
-func (f *funcTopQueries) buildDynamicSQL(cols []pgColumn, sortColumn string, limit int, source queryStatsSourceName, version int) string {
-	var selectCols []string
-
+// resolveSortColumn returns the requested sort option when available, else the default one.
+func resolveSortColumn(requested string, cols []pgColumn) string {
+	var fallback string
 	for _, col := range cols {
-		colExpr := col.DBColumn
-
-		// Handle version-specific column names for time columns.
-		// pg_stat_statements PG 13+ and pg_stat_monitor both use: total_exec_time, mean_exec_time, etc.
-		// pg_stat_statements < PG 13 uses: total_time, mean_time, etc.
-		if source == queryStatsSourcePgStatMonitor || version >= pgVersion13 {
-			switch {
-			case strings.HasSuffix(colExpr, ".total_time"):
-				colExpr = strings.Replace(colExpr, ".total_time", ".total_exec_time", 1)
-			case strings.HasSuffix(colExpr, ".mean_time"):
-				colExpr = strings.Replace(colExpr, ".mean_time", ".mean_exec_time", 1)
-			case strings.HasSuffix(colExpr, ".min_time"):
-				colExpr = strings.Replace(colExpr, ".min_time", ".min_exec_time", 1)
-			case strings.HasSuffix(colExpr, ".max_time"):
-				colExpr = strings.Replace(colExpr, ".max_time", ".max_exec_time", 1)
-			case strings.HasSuffix(colExpr, ".stddev_time"):
-				colExpr = strings.Replace(colExpr, ".stddev_time", ".stddev_exec_time", 1)
-			case colExpr == "total_time":
-				colExpr = "total_exec_time"
-			case colExpr == "mean_time":
-				colExpr = "mean_exec_time"
-			case colExpr == "min_time":
-				colExpr = "min_exec_time"
-			case colExpr == "max_time":
-				colExpr = "max_exec_time"
-			case colExpr == "stddev_time":
-				colExpr = "stddev_exec_time"
-			}
+		if !col.IsSortOption {
+			continue
 		}
+		if col.Name == requested {
+			return col.Name
+		}
+		if fallback == "" || col.IsDefaultSort {
+			fallback = col.Name
+		}
+	}
+	return fallback
+}
 
-		// Use column ID as the SQL alias for consistent naming
-		// Use double quotes to handle reserved keywords like "database", "user"
-		selectCols = append(selectCols, fmt.Sprintf("%s AS \"%s\"", colExpr, col.Name))
+// buildTopQueriesSQL aggregates the view rows per statement identity, then resolves database and user names.
+// The catalogs are LEFT JOINed: statements of NOLOGIN roles (reached through SET ROLE) and of dropped objects
+// keep their rows. Every column name comes from pgAllColumns and the view's own column list, never from a request.
+func buildTopQueriesSQL(src queryStatsSource, view map[string]bool, cols []pgColumn, sortCol string, limit int) string {
+	var keys []string
+	for _, key := range identityKeys {
+		if view[key] {
+			keys = append(keys, key)
+		}
 	}
 
-	// Build query based on source
-	if source == queryStatsSourcePgStatMonitor {
-		// pg_stat_monitor has datname and username columns directly
-		return fmt.Sprintf(`
-SELECT %s
-FROM pg_stat_monitor s
-JOIN pg_user u ON s.userid = u.usesysid
-ORDER BY "%s" DESC
-LIMIT %d
-`, strings.Join(selectCols, ", "), sortColumn, limit)
+	var inner, outer, rowID, groupBy []string
+	for _, key := range keys {
+		inner = append(inner, fmt.Sprintf("s.%s AS k_%s", key, key))
+		groupBy = append(groupBy, "s."+key)
+		rowID = append(rowID, "q.k_"+key)
+	}
+	for _, col := range cols {
+		switch col.agg {
+		case aggRowID:
+			outer = append(outer, fmt.Sprintf(`json_build_array(%s)::text AS "%s"`, strings.Join(rowID, ", "), col.Name))
+		case aggKey:
+			outer = append(outer, fmt.Sprintf(`%s AS "%s"`, col.wrap("q.k_"+col.src), col.Name))
+		case aggCatalog:
+			outer = append(outer, fmt.Sprintf(`%s AS "%s"`, col.expr, col.Name))
+		default:
+			inner = append(inner, fmt.Sprintf(`%s AS "%s"`, aggregateExpr(col, view), col.Name))
+			outer = append(outer, fmt.Sprintf(`q."%s"`, col.Name))
+		}
 	}
 
-	// pg_stat_statements needs joins for database and user names
 	return fmt.Sprintf(`
 SELECT %s
-FROM pg_stat_statements s
-JOIN pg_database d ON s.dbid = d.oid
-JOIN pg_user u ON s.userid = u.usesysid
-ORDER BY "%s" DESC
+FROM (
+  SELECT %s
+  FROM %s s
+  GROUP BY %s
+) q
+LEFT JOIN pg_catalog.pg_database d ON d.oid = q.k_dbid
+LEFT JOIN pg_catalog.pg_roles r ON r.oid = q.k_userid
+ORDER BY q."%s" DESC NULLS LAST
 LIMIT %d
-`, strings.Join(selectCols, ", "), sortColumn, limit)
+`,
+		strings.Join(outer, ", "),
+		strings.Join(inner, ", "),
+		pgx.Identifier{src.schema, string(src.name)}.Sanitize(),
+		strings.Join(groupBy, ", "),
+		sortCol,
+		limit,
+	)
+}
+
+// aggregateExpr returns the aggregate of a column over the view rows (alias s) of one statement identity.
+func aggregateExpr(col pgColumn, view map[string]bool) string {
+	value := col.wrap("s." + col.src)
+	executed := fmt.Sprintf("s.%s > 0", col.count)
+	const errored = "s.elevel > 0"
+
+	switch col.agg {
+	case aggSum:
+		sqlType := "float8"
+		if col.Type == funcapi.FieldTypeInteger {
+			sqlType = "bigint"
+		}
+		return fmt.Sprintf("sum(%s)::%s", value, sqlType)
+	case aggMin:
+		return fmt.Sprintf("min(%s) FILTER (WHERE %s)", value, executed)
+	case aggMax:
+		return fmt.Sprintf("max(%s) FILTER (WHERE %s)", value, executed)
+	case aggMean:
+		return fmt.Sprintf("sum(s.%s) / NULLIF(sum(s.%s), 0)::float8", col.totalSrc, col.count)
+	case aggStddev:
+		// Pooled population variance: sum(n*stddev^2 + total^2/n)/N - (sum(total)/N)^2, over rows with
+		// executions. A single row keeps its own value, avoiding floating-point cancellation.
+		return fmt.Sprintf("CASE WHEN count(*) FILTER (WHERE %[1]s) <= 1 THEN max(%[2]s) FILTER (WHERE %[1]s) "+
+			"ELSE sqrt(GREATEST(sum(s.%[3]s * %[2]s ^ 2 + s.%[4]s ^ 2 / s.%[3]s) FILTER (WHERE %[1]s) / sum(s.%[3]s)::float8 "+
+			"- (sum(s.%[4]s) / sum(s.%[3]s)::float8) ^ 2, 0)) END",
+			executed, value, col.count, col.totalSrc)
+	case aggLatest:
+		return latestExpr(value, "", view)
+	case aggLatestNonEmpty:
+		return latestExpr(value, value+" <> ''", view)
+	case aggErrorLevel:
+		return fmt.Sprintf("COALESCE(%s, 0)", latestExpr(value, errored, view))
+	case aggLatestError:
+		return latestExpr(value, errored, view)
+	case aggOldestBucket:
+		return fmt.Sprintf("min(%s)::text", value)
+	default:
+		panic(fmt.Sprintf("column %s: aggregate %d has no view expression", col.Name, col.agg))
+	}
+}
+
+// latestExpr picks the value of the most recent bucket among the rows matching filter. Without buckets
+// (pg_stat_statements) the rows of one identity carry one statement, so any value will do.
+func latestExpr(value, filter string, view map[string]bool) string {
+	var where string
+	if filter != "" {
+		where = " FILTER (WHERE " + filter + ")"
+	}
+	if !view[bucketColumn] {
+		return fmt.Sprintf("max(%s)%s", value, where)
+	}
+	return fmt.Sprintf("(array_agg(%s ORDER BY s.%s DESC)%s)[1]", value, bucketColumn, where)
 }
 
 // scanDynamicRows scans rows into the data array based on column types.
@@ -695,32 +694,22 @@ func (f *funcTopQueries) topQueriesSortParam(queryCols []pgColumn) (funcapi.Para
 }
 
 func (f *funcTopQueries) topQueriesParams(ctx context.Context, db Queryer) ([]funcapi.ParamConfig, error) {
-	// Auto-detect best available query stats source
-	source, err := f.router.queryStatsSource(ctx, db)
+	src, err := f.router.queryStatsSource(ctx, db)
 	if err != nil {
 		return nil, err
 	}
-	if source == queryStatsSourceNone {
+	if !src.found() {
 		return nil, fmt.Errorf("no query statistics extension is installed (pg_stat_monitor or pg_stat_statements)")
 	}
-
-	// Detect available columns based on source
-	availableCols, err := f.router.queryStatsColumns(ctx, db, source)
+	view, err := f.router.queryStatsColumns(ctx, db, src)
 	if err != nil {
 		return nil, err
 	}
-	version, err := f.router.version(ctx, db)
+	cols, err := availableTopQueriesColumns(src, view)
 	if err != nil {
 		return nil, err
 	}
-
-	queryCols := f.buildAvailableColumns(availableCols, source, version)
-	if len(queryCols) == 0 {
-		return nil, fmt.Errorf("no queryable columns found in %s", source)
-	}
-
-	sortParam, _ := f.topQueriesSortParam(queryCols)
-
+	sortParam, _ := f.topQueriesSortParam(cols)
 	return []funcapi.ParamConfig{sortParam}, nil
 }
 
