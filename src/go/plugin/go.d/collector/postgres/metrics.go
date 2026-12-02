@@ -87,8 +87,8 @@ type dbMetrics struct {
 	inst *dbInstruments
 	name string
 
-	updated bool
-	sampled bool // the previous cycle observed this database, so incDelta prev values are baselines
+	updated   bool
+	ratioSent bool // a transactions ratio was sent, so the next one is a share of the increase since then
 
 	numBackends  int64
 	datConnLimit int64

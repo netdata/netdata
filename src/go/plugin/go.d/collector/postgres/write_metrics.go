@@ -124,6 +124,7 @@ func (c *Collector) writeDatabaseMetrics(m *dbMetrics) {
 	di.xactRollback.ObserveTotal(float64(m.xactRollback.last))
 	di.xactCommitPerc.Observe(m.xactCommitPerc)
 	di.xactRollbackPerc.Observe(m.xactRollbackPerc)
+	m.ratioSent = true
 	di.blksRead.ObserveTotal(float64(m.blksRead.last))
 	di.blksHit.ObserveTotal(float64(m.blksHit.last))
 	di.blksReadPerc.Observe(float64(m.blksReadPerc))

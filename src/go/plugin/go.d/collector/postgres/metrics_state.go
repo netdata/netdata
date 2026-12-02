@@ -13,7 +13,7 @@ func (c *Collector) resetMetrics() {
 		c.mx.dbs[name] = &dbMetrics{
 			inst:         m.inst,
 			name:         m.name,
-			sampled:      m.sampled,
+			ratioSent:    m.ratioSent,
 			xactCommit:   incDelta{prev: m.xactCommit.prev},
 			xactRollback: incDelta{prev: m.xactRollback.prev},
 			blksRead:     incDelta{prev: m.blksRead.prev},
@@ -44,7 +44,8 @@ func (c *Collector) resetMetrics() {
 
 // deriveMetrics computes the values that need the previous cycle's observation, advances those baselines and drops
 // databases, standby applications and slots this cycle did not observe. It ends every successful collection,
-// Check included, so the first Collect after Check measures deltas from Check's observation.
+// Check included, so the first Collect after Check measures deltas from Check's observation; the transactions ratio
+// instead follows what was sent (ratioSent), as the Agent's percentage-of-incremental-row algorithm did.
 func (c *Collector) deriveMetrics() {
 	for name, m := range c.mx.dbs {
 		if !m.updated {
@@ -53,11 +54,10 @@ func (c *Collector) deriveMetrics() {
 		}
 		m.blksReadPerc = calcDeltaPercentage(m.blksRead, m.blksHit)
 		m.tupFetchedPerc = calcPercentage(m.tupFetched.delta(), m.tupReturned.delta())
-		m.xactCommitPerc, m.xactRollbackPerc = rowPercentages(m.sampled, m.xactCommit, m.xactRollback)
+		m.xactCommitPerc, m.xactRollbackPerc = rowPercentages(m.ratioSent, m.xactCommit, m.xactRollback)
 		m.blksRead.prev, m.blksHit.prev = m.blksRead.last, m.blksHit.last
 		m.tupReturned.prev, m.tupFetched.prev = m.tupReturned.last, m.tupFetched.last
 		m.xactCommit.prev, m.xactRollback.prev = m.xactCommit.last, m.xactRollback.last
-		m.sampled = true
 	}
 
 	for _, m := range c.mx.tables {
@@ -123,10 +123,10 @@ func deriveIOPair(read, hit *incDelta, sampled bool) derivedPerc {
 }
 
 // rowPercentages returns each counter's share of the pair's increase since the previous observation, as the Agent
-// computes a percentage-of-incremental-row chart: 0 on the first observation and when neither increased; a counter
+// computes a percentage-of-incremental-row chart: 0 for the first sample sent and when neither increased; a counter
 // that went backwards (a statistics reset) counts as no increase.
-func rowPercentages(sampled bool, a, b incDelta) (float64, float64) {
-	if !sampled {
+func rowPercentages(sent bool, a, b incDelta) (float64, float64) {
+	if !sent {
 		return 0, 0
 	}
 	da, db := max(a.delta(), 0), max(b.delta(), 0)

@@ -752,6 +752,38 @@ func TestCollector_ChartCoverage(t *testing.T) {
 	})
 }
 
+// The Agent's percentage-of-incremental-row algorithm sends 0 for the first sample it receives; Check's collection is
+// never sent, so the first Collect after Check still sends 0 and only the next one a ratio.
+func TestCollector_TransactionsRatioFirstSample(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	collr := New()
+	collr.db = db
+	collr.MaxDBTables, collr.MaxDBIndexes = 0, 0
+	require.NoError(t, collr.Init(context.Background()))
+	collr.dbSr = matcher.TRUE()
+
+	sc := manifestScenarios["superuser standby with replication, three cycles"]
+	sc.cycles[0](t, mock)
+	require.NoError(t, collr.Check(context.Background()))
+
+	commit, rollback := `db_xact_commit_perc{database="postgres"}`, `db_xact_rollback_perc{database="postgres"}`
+	sc.cycles[1](t, mock)
+	require.NoError(t, collectCycle(t, collr))
+	mx := committedSeries(collr)
+	assert.Equal(t, map[string]float64{commit: 0, rollback: 0}, map[string]float64{commit: mx[commit], rollback: mx[rollback]})
+
+	// The second Collect: 100 commits and 3 rollbacks since the first.
+	sc.cycles[2](t, mock)
+	require.NoError(t, collectCycle(t, collr))
+	mx = committedSeries(collr)
+	assert.InDelta(t, 100*100.0/103, mx[commit], 1e-9)
+	assert.InDelta(t, 100*3.0/103, mx[rollback], 1e-9)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestCollector_HistogramBuckets(t *testing.T) {
 	collr := New()
 	// Unsorted, duplicated bounds; 0.25 s and 250 ms name the same bucket.
