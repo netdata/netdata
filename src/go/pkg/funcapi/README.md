@@ -154,6 +154,13 @@ an error fails the metadata request. This exposes the handler's existing discove
 or a guarantee that the source is ready to return data. Data requests continue to discover and validate parameters
 normally.
 
+A handler whose `MethodParams` queries the source MAY implement `MethodTimeoutHandler`. The controller then runs
+`MethodParams`, parameter validation and `Handle` (`HandleRaw` for raw-request methods) under one deadline: the
+method's timeout or the request's own deadline, whichever ends first. A request is validated against the parameters
+the source reported, and discovering them does not add a second timeout to the request. When discovery fails because
+that deadline expired or the request was canceled, `MethodParams` SHOULD return nil rather than an error, so the
+request ends in `Handle` with its timeout (504) or cancellation (499) status instead of 503.
+
 Clients SHOULD request scoped info when the selected job changes and reconcile dependent selections before querying
 data. The JSON schema and transport are unchanged. Unselected multi-job bootstrap remains declaration-only;
 opted-in bound info may include additional cached choices without a new client request. Older agents may return

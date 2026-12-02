@@ -295,10 +295,12 @@ func CheckMetadataDocumentsFunctions(metadataYAML []byte, check MetadataFunction
 
 // implementedFunction mirrors the framework's parameter resolution: static
 // FunctionConfig.RequiredParams, overridden by the handler's MethodParams and
-// then by the response's RequiredParams. Raw-request methods use the static
-// parameters and their accepted inputs, and are asked for a table only with
-// RawTables.
+// then by the response's RequiredParams, all under the method's request
+// timeout. Raw-request methods use the static parameters and their accepted
+// inputs, and are asked for a table only with RawTables.
 func implementedFunction(ctx context.Context, method funcapi.FunctionConfig, check MetadataFunctionsCheck) (ImplementedFunction, error) {
+	ctx, cancel := funcapi.WithMethodTimeout(ctx, check.Handler, method.ID)
+	defer cancel()
 	function := ImplementedFunction{ID: method.ID, Parameters: method.RequiredParams, RawRequest: method.RawRequest}
 	if check.Module != "" {
 		function.PublicName = funcapi.FunctionName(check.Module, method)

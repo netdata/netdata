@@ -171,6 +171,8 @@ func (mg *methodGeneration) invokeResolved(
 	if job != nil && !job.IsRunning() {
 		return functionErrorResult(503, "job %q is not running", jobName)
 	}
+	ctx, cancel := funcapi.WithMethodTimeout(ctx, handler, method.ID)
+	defer cancel()
 	if method.RawRequest {
 		raw, ok := handler.(funcapi.RawMethodHandler)
 		if !ok {

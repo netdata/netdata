@@ -5,6 +5,7 @@ package collecttest
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -343,4 +344,46 @@ modules:
 	require.ErrorContains(t, err, "inventory: 3 columns documented, 2 returned")
 	err = CheckMetadataDocumentsFunctions([]byte(metadata), MetadataFunctionsCheck{Methods: raw, Handler: noDynamic, RawTables: true})
 	require.ErrorContains(t, err, "inventory: raw-request method without a raw handler")
+}
+
+func TestImplementedFunctionAppliesMethodTimeout(t *testing.T) {
+	var deadlines []time.Time
+	handler := timeoutFunctionHandler{
+		testFunctionHandler: testFunctionHandler{
+			params:  testImplementedFunction().Parameters,
+			columns: []funcapi.ColumnMeta{{Name: "Key", Type: funcapi.FieldTypeString, UniqueKey: true}},
+		},
+		deadlines: &deadlines,
+	}
+
+	_, err := implementedFunction(context.Background(), funcapi.FunctionConfig{ID: "inventory"},
+		MetadataFunctionsCheck{Handler: handler})
+	require.NoError(t, err)
+
+	require.Len(t, deadlines, 2, "MethodParams and Handle")
+	assert.WithinDuration(t, time.Now().Add(time.Minute), deadlines[0], 10*time.Second)
+	assert.Equal(t, deadlines[0], deadlines[1], "one deadline for the request, as in the framework")
+}
+
+// timeoutFunctionHandler declares a one-minute request timeout and records the deadline each call sees.
+type timeoutFunctionHandler struct {
+	testFunctionHandler
+	deadlines *[]time.Time
+}
+
+func (timeoutFunctionHandler) MethodTimeout(string) time.Duration { return time.Minute }
+
+func (h timeoutFunctionHandler) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
+	h.record(ctx)
+	return h.testFunctionHandler.MethodParams(ctx, method)
+}
+
+func (h timeoutFunctionHandler) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
+	h.record(ctx)
+	return h.testFunctionHandler.Handle(ctx, method, params)
+}
+
+func (h timeoutFunctionHandler) record(ctx context.Context) {
+	deadline, _ := ctx.Deadline()
+	*h.deadlines = append(*h.deadlines, deadline)
 }
