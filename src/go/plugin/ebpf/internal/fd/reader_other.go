@@ -10,7 +10,7 @@ import (
 )
 
 // Open attaches the CO-RE file descriptor probes.
-func Open() (Reader, error) {
+func Open(bool) (Reader, error) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		return nil, fmt.Errorf(
 			"fd requires Linux amd64 for the released ring-buffer probes (built for %s/%s)",

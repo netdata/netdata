@@ -14,6 +14,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/cachemetrics"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dcstat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/jobconfig"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidtracker"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
@@ -71,11 +72,12 @@ type Collector struct {
 	slow      metrix.SnapshotGauge
 	miss      metrix.SnapshotGauge
 
-	open      func(bool) (native.Reader, error)
-	startPIDs func(int) (pidOutput, error)
-	pids      *pidTracker
-	reader    native.Reader
-	previous  native.Snapshot
+	open       func(bool) (native.Reader, error)
+	startPIDs  func(int) (pidOutput, error)
+	pidSources pidtracker.Sources
+	pids       *pidTracker
+	reader     native.Reader
+	previous   native.Snapshot
 }
 
 func (c *Collector) Configuration() any                 { return c.Config }
@@ -126,7 +128,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 			reader.Close()
 			return err
 		}
-		c.pids = newPIDTracker(output)
+		c.pids = newPIDTracker(output, c.pidSources)
 	}
 
 	// Readiness hands the reader to Collect. Cleanup closes it after the
@@ -135,9 +137,9 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	c.previous = native.Snapshot{}
 	ready()
 	if pidReader != nil {
-		err := pidReader.RunPIDs(ctx, c.pids.consume)
+		err := pidReader.RunPIDs(ctx, c.pids.Consume)
 		if ctx.Err() == nil {
-			c.pids.close()
+			c.pids.Close()
 			if err == nil {
 				err = errors.New("PID event reader stopped")
 			}
@@ -160,7 +162,7 @@ func (c *Collector) Collect(ctx context.Context) error {
 		return err
 	}
 	if c.pids != nil {
-		pidErr := c.pids.collect(ctx)
+		pidErr := c.pids.Collect(ctx)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -184,7 +186,7 @@ func (c *Collector) Collect(ctx context.Context) error {
 
 func (c *Collector) Cleanup(context.Context) {
 	if c.pids != nil {
-		c.pids.close()
+		c.pids.Close()
 		c.pids = nil
 	}
 	if c.reader != nil {

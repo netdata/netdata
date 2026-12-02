@@ -21,7 +21,8 @@ struct nd_fd_snapshot {
     uint64_t counters[ND_FD_COUNTERS];
 };
 
-int nd_fd_open(struct nd_fd_reader **out, const char *open_target, bool compat_close, const char **operation);
+int nd_fd_open(struct nd_fd_reader **out, const char *open_target, bool compat_close, bool collect_pids,
+               int *events_fd, const char **operation);
 int nd_fd_read(struct nd_fd_reader *reader, struct nd_fd_snapshot *out, uint32_t *failed_key);
 void nd_fd_close(struct nd_fd_reader *reader);
 

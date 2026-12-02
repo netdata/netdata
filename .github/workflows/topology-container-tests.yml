@@ -46,9 +46,11 @@ env:
     apps-lookup-netipc-lock-test
     apps-cgroups-lookup-client-abort-test
     apps-target-lifecycle-test
+    apps-ebpfgo-fd-test
     cgroup-lookup-netipc-test
     cgroup-orchestrator-test
     cgroup-name-config-test
+    cgroup-ebpfgo-fd-rate-test
     cgroups-plugin-labels-test
     local-sockets-mnl-test
     local-sockets-namespaces-test

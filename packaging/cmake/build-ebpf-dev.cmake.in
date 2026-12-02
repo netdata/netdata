@@ -2,6 +2,7 @@
 # cgo does not track headers or archives outside its package directory.
 foreach(input IN ITEMS
         "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/percpu_array.h"
+        "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/pidring/maps.h"
         "@ebpf-co-re_SOURCE_DIR@/cachestat.skel.h"
         "@ebpf-co-re_SOURCE_DIR@/dc_buffer.skel.h"
         "@ebpf-co-re_SOURCE_DIR@/fd_buffer.skel.h"

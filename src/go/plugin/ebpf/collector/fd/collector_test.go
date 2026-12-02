@@ -12,6 +12,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/ebpftest"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/fd"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
@@ -28,7 +29,7 @@ type readResult = ebpftest.ReadResult[native.Snapshot]
 
 func TestConfiguration(t *testing.T) {
 	reg := collectorapi.Registry{}
-	Register(reg)
+	Register(reg, pidpublish.New())
 	creator, ok := reg.Lookup("fd")
 	require.True(t, ok)
 	assert.Equal(t, collectorapi.InstancePolicySingle, creator.InstancePolicy)
@@ -39,16 +40,16 @@ func TestConfiguration(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, Config{UpdateEvery: 10}, c.Configuration())
 	collecttest.TestConfigurationSerialize(t, c, []byte(`{"update_every":10}`), []byte("update_every: 10\n"))
-	require.NoError(t, yaml.Unmarshal([]byte("update_every: 3\nreport_errors: true\n"), c))
+	require.NoError(t, yaml.Unmarshal([]byte("update_every: 3\ncollect_pids: true\nreport_errors: true\n"), c))
 	collecttest.TestConfigurationSerialize(t, c,
-		[]byte(`{"update_every":3,"report_errors":true}`),
-		[]byte("update_every: 3\nreport_errors: true\n"),
+		[]byte(`{"update_every":3,"collect_pids":true,"report_errors":true}`),
+		[]byte("update_every: 3\ncollect_pids: true\nreport_errors: true\n"),
 	)
 	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
 
 	require.ErrorContains(t, yaml.Unmarshal([]byte("vnode: remote-node\nupdate_every: 8\n"), c),
 		"collects only from the local host")
-	assert.Equal(t, Config{UpdateEvery: 3, ReportErrors: true}, c.Configuration())
+	assert.Equal(t, Config{UpdateEvery: 3, CollectPIDs: true, ReportErrors: true}, c.Configuration())
 	require.NoError(t, yaml.Unmarshal([]byte("vnode: ''\nupdate_every: 0\n"), c))
 	require.ErrorContains(t, c.Init(t.Context()), "update_every must be positive")
 }
@@ -58,15 +59,20 @@ func TestManagedFD(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			reader := ebpftest.NewReader[native.Snapshot](t.Context())
 			acquiring, acquired := make(chan struct{}), make(chan struct{})
-			c := New()
+			c := New(pidpublish.New())
 			c.ReportErrors = reportErrors
-			c.open = func() (native.Reader, error) {
+			c.open = func(bool) (native.Reader, error) {
 				t.Fatal("preflight attached file descriptor probes")
 				return nil, nil
 			}
 			job := ebpftest.NewJob[native.Snapshot](t, "fd", c, c.UpdateEvery)
-			c.open = func() (native.Reader, error) {
+			c.open = func(collectPIDs bool) (native.Reader, error) {
+				assert.False(t, collectPIDs)
 				return ebpftest.WaitForAttach(t.Context(), reader, acquiring, acquired)
+			}
+			c.startPIDs = func(int, bool) (pidOutput, error) {
+				t.Error("host-only job started PID publication")
+				return nil, errors.New("unexpected PID publication")
 			}
 			job.Start()
 			ebpftest.Receive(t, acquiring)
@@ -82,10 +88,10 @@ func TestManagedFD(t *testing.T) {
 
 			first := native.Snapshot{Open: 120, OpenErrors: 11, Close: 80, CloseErrors: 3}
 			wire := job.Collect(reader, readResult{Snapshot: first})
-			callsID := assertChartDefinition(t, wire, callsContext, "Open and close calls", 2195)
+			callsID := assertChartDefinition(t, wire, callsContext, "Open and close calls", 2195, c.UpdateEvery)
 			var errorsID string
 			if reportErrors {
-				errorsID = assertChartDefinition(t, wire, errorsContext, "Failed open and close calls", 2196)
+				errorsID = assertChartDefinition(t, wire, errorsContext, "Failed open and close calls", 2196, c.UpdateEvery)
 			}
 			assertSnapshot(t, wire, callsID, errorsID, first)
 			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
@@ -132,9 +138,9 @@ func TestManagedFD(t *testing.T) {
 }
 
 func TestManagedFDStartupFailure(t *testing.T) {
-	c := New()
+	c := New(pidpublish.New())
 	attachErr := errors.New("native attach failed")
-	c.open = func() (native.Reader, error) { return nil, attachErr }
+	c.open = func(bool) (native.Reader, error) { return nil, attachErr }
 	job := ebpftest.NewJob[native.Snapshot](t, "fd", c, c.UpdateEvery)
 	job.Start()
 	ebpftest.Receive(t, job.Done)
@@ -149,8 +155,8 @@ func TestManagedFDStartupFailure(t *testing.T) {
 func TestManagedFDCanceledDuringAttach(t *testing.T) {
 	reader := ebpftest.NewReader[native.Snapshot](t.Context())
 	acquiring, acquired := make(chan struct{}), make(chan struct{})
-	c := New()
-	c.open = func() (native.Reader, error) {
+	c := New(pidpublish.New())
+	c.open = func(bool) (native.Reader, error) {
 		return ebpftest.WaitForAttach(t.Context(), reader, acquiring, acquired)
 	}
 	job := ebpftest.NewJob[native.Snapshot](t, "fd", c, c.UpdateEvery)
@@ -169,11 +175,11 @@ func TestManagedFDCanceledDuringAttach(t *testing.T) {
 
 // Contexts, units, dimensions and priorities come from the shipped fd charts.
 // Discover chart IDs from the emitted headers because the framework owns them.
-func assertChartDefinition(t *testing.T, wire, chartContext, title string, priority int) string {
+func assertChartDefinition(t *testing.T, wire, chartContext, title string, priority, updateEvery int) string {
 	t.Helper()
 	header := regexp.MustCompile(fmt.Sprintf(
-		`(?m)^CHART '([^']+)' '' '%s' 'calls/s' 'file_access' '%s' 'line' '%d' '10'[^\n]*\n(?:CLABEL[^\n]*\n)*(?:DIMENSION[^\n]*\n)+`,
-		regexp.QuoteMeta(title), regexp.QuoteMeta(chartContext), priority,
+		`(?m)^CHART '([^']+)' '' '%s' 'calls/s' 'file_access' '%s' 'line' '%d' '%d'[^\n]*\n(?:CLABEL[^\n]*\n)*(?:DIMENSION[^\n]*\n)+`,
+		regexp.QuoteMeta(title), regexp.QuoteMeta(chartContext), priority, updateEvery,
 	))
 	match := header.FindStringSubmatch(wire)
 	require.Len(t, match, 2, "missing chart %s in %s", chartContext, wire)

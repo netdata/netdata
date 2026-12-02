@@ -50,9 +50,21 @@ func Read(tgid, tid uint32) Stat {
 	return Stat{Err: fmt.Errorf("cannot verify task %d in process %d", tid, tgid)}
 }
 
+// PublicationTime returns CLOCK_BOOTTIME nanoseconds for the v6 freshness
+// token. It includes suspend time and shares the shipped writer's clock.
 func PublicationTime() (uint64, error) {
+	return clockTime(unix.CLOCK_BOOTTIME)
+}
+
+// EventTime returns CLOCK_MONOTONIC nanoseconds in the same clock domain
+// as the timestamps in BPF ring events.
+func EventTime() (uint64, error) {
+	return clockTime(unix.CLOCK_MONOTONIC)
+}
+
+func clockTime(clockID int32) (uint64, error) {
 	var ts unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
+	if err := unix.ClockGettime(clockID, &ts); err != nil {
 		return 0, err
 	}
 	return uint64(ts.Nano()), nil

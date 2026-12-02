@@ -251,6 +251,91 @@ func TestV6MixedSnapshotAndDCStatWithdrawal(t *testing.T) {
 	}
 }
 
+func TestV6FDAndCacheModuleCombinations(t *testing.T) {
+	if strconv.IntSize != 64 {
+		t.Skip("v6 offset assertions below describe the 64-bit C ABI")
+	}
+	names := newTestObjects(t)
+	writer := openFixture(t, names)
+	shmStat := namedFile(t, names.shmPath())
+	file := openSnapshot(t, names)
+	cache := CachestatRow{PID: 20, Start: 100, Comm: "cache", CT: 31, Hit: 50}
+	dc := DCStatRow{PID: 20, Start: 100, Comm: "dc", CT: 41}
+	fd := FDRow{PID: 20, Start: 100, Comm: "fd", CT: 51, Open: 4, Close: 8, OpenErrors: 11, CloseErrors: 12}
+	for _, tc := range []struct {
+		name        string
+		flags       uint32
+		interval    uint32
+		cache       bool
+		dc          bool
+		fd          bool
+		reportError bool
+	}{
+		{name: "fd errors on", flags: 0x18, interval: 3, fd: true, reportError: true},
+		{name: "fd errors off", flags: 0x08, interval: 3, fd: true},
+		{name: "all errors on", flags: 0x1d, interval: 7, cache: true, dc: true, fd: true, reportError: true},
+		{name: "all errors off", flags: 0x0d, interval: 7, cache: true, dc: true, fd: true},
+		{name: "cache and fd", flags: 0x09, interval: 3, cache: true, fd: true},
+		{name: "dc and fd", flags: 0x1c, interval: 7, dc: true, fd: true, reportError: true},
+		{name: "cache and dc", flags: 0x05, interval: 7, cache: true, dc: true, reportError: true},
+		{name: "cache", flags: 0x01, interval: 2, cache: true},
+		{name: "dc", flags: 0x04, interval: 7, dc: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := Snapshot{FDReportErrors: tc.reportError}
+			var row Row
+			want := make([]byte, rowSize64)
+			put32, put64 := binary.NativeEndian.PutUint32, binary.NativeEndian.PutUint64
+			put32(want, 20)
+			comm := cache.Comm
+			if tc.cache {
+				row.Cachestat, snapshot.CachestatInterval = &cache, 2
+				put64(want[104:], cache.CT)
+				put64(want[128:], uint64(cache.Hit))
+			}
+			if tc.dc {
+				row.DCStat, snapshot.DCStatInterval = &dc, 7
+				comm = dc.Comm
+				put64(want[176:], dc.CT)
+				put32(want[248:], 7)
+			}
+			if tc.fd {
+				row.FD, snapshot.FDInterval = &fd, 3
+				comm = fd.Comm
+				put64(want[256:], fd.CT)
+				put32(want[264:], fd.Open)
+				put32(want[268:], fd.Close)
+				if tc.reportError {
+					put32(want[272:], fd.OpenErrors)
+					put32(want[276:], fd.CloseErrors)
+				}
+				put32(want[280:], 3)
+			}
+			copy(want[4:100], comm)
+			snapshot.Rows = []Row{row}
+			publish(t, writer, snapshot)
+			data := readPrefix(t, file, headerSize+rowSize64)
+			read32, read64 := binary.NativeEndian.Uint32, binary.NativeEndian.Uint64
+			if read32(data) != tc.flags || read32(data[4:]) != tc.interval || read64(data[8:]) == 0 ||
+				read32(data[16:]) != 1 || read32(data[20:]) != uint32(os.Getpid()) {
+				t.Fatalf("unexpected v6 header %x", data[:headerSize])
+			}
+			if !bytes.Equal(data[headerSize:], want) {
+				t.Fatalf("unexpected v6 row %x", data[headerSize:headerSize+288])
+			}
+		})
+	}
+	publish(t, writer, Snapshot{FDInterval: 3, FDReportErrors: true})
+	data := readPrefix(t, file, headerSize+rowSize64)
+	if binary.NativeEndian.Uint32(data) != 0x18 || binary.NativeEndian.Uint32(data[16:]) != 0 ||
+		!bytes.Equal(data[headerSize:], make([]byte, rowSize64)) {
+		t.Fatal("empty FD sample should stay live and clear the previous row")
+	}
+	if !os.SameFile(shmStat, namedFile(t, names.shmPath())) {
+		t.Fatal("updating the active contributions replaced the shared mapping")
+	}
+}
+
 func TestLivePublisherIsUntouched(t *testing.T) {
 	names := newTestObjects(t)
 	writer := openFixture(t, names)

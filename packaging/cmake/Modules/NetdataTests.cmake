@@ -17,9 +17,10 @@ if(ENABLE_CGROUPS_LOOKUP_TEST_CLIENT)
 endif()
 
 if(OS_LINUX)
-    foreach(apps_test IN ITEMS stat identity)
+    foreach(apps_test IN ITEMS stat identity ebpfgo-fd)
+        string(REPLACE "-" "_" apps_source "${apps_test}")
         add_executable(apps-${apps_test}-test EXCLUDE_FROM_ALL
-                src/collectors/apps.plugin/tests/test_apps_${apps_test}.c)
+                src/collectors/apps.plugin/tests/test_apps_${apps_source}.c)
         target_compile_options(apps-${apps_test}-test PRIVATE -ffunction-sections -fdata-sections)
         target_link_options(apps-${apps_test}-test PRIVATE -Wl,--no-export-dynamic -Wl,--gc-sections)
         # apps_plugin.c (included by the identity test) calls libcap when HAVE_CAPABILITY is set.
@@ -32,6 +33,7 @@ if(OS_LINUX)
 
     add_executable(cgroup-ebpfgo-fd-rate-test EXCLUDE_FROM_ALL
             src/collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_fd_rate.c)
+    target_link_libraries(cgroup-ebpfgo-fd-rate-test libnetdata)
 
     add_executable(cgroup-orchestrator-test EXCLUDE_FROM_ALL
             src/collectors/cgroups.plugin/tests/test_cgroup_orchestrator.c

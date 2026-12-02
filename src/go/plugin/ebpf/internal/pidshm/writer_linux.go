@@ -69,6 +69,12 @@ func (w *linuxWriter) Publish(snapshot Snapshot) error {
 	if snapshot.DCStatInterval > 0 {
 		flags |= C.EBPFGO_SHM_FLAG_DCSTAT
 	}
+	if snapshot.FDInterval > 0 {
+		flags |= C.EBPFGO_SHM_FLAG_FD
+		if snapshot.FDReportErrors {
+			flags |= C.EBPFGO_SHM_FLAG_FD_ERRORS
+		}
+	}
 	if flags == 0 {
 		return fmt.Errorf("v6 PID SHM snapshot has no live contributors")
 	}
@@ -82,9 +88,10 @@ func (w *linuxWriter) Publish(snapshot Snapshot) error {
 	for i, sample := range rows {
 		var pid uint32
 		var comm string
+		var commCT uint64
 		var row C.struct_ebpf_pid_stat
 		if cache := sample.Cachestat; cache != nil {
-			pid, comm = cache.PID, cache.Comm
+			pid, comm, commCT = cache.PID, cache.Comm, cache.CT
 			row.cachestat = C.struct_ebpf_publish_cachestat{
 				ct:      C.uint64_t(cache.CT),
 				ratio:   C.int64_t(cache.Ratio),
@@ -97,10 +104,17 @@ func (w *linuxWriter) Publish(snapshot Snapshot) error {
 		}
 		if dc := sample.DCStat; dc != nil {
 			pid = dc.PID
-			if sample.Cachestat == nil || comm == "" || (dc.Comm != "" && dc.CT >= sample.Cachestat.CT) {
-				comm = dc.Comm
+			if dc.Comm != "" && (comm == "" || dc.CT >= commCT) {
+				comm, commCT = dc.Comm, dc.CT
 			}
 			row.dc = nativeDCStat(dc, snapshot.DCStatInterval)
+		}
+		if fd := sample.FD; fd != nil {
+			pid = fd.PID
+			if fd.Comm != "" && (comm == "" || fd.CT >= commCT) {
+				comm = fd.Comm
+			}
+			row.fd = nativeFD(fd, snapshot.FDInterval, flags&C.EBPFGO_SHM_FLAG_FD_ERRORS != 0)
 		}
 		if pid <= previousPID {
 			return fmt.Errorf("v6 PID SHM rows must have positive, strictly ascending PIDs")
@@ -113,7 +127,7 @@ func (w *linuxWriter) Publish(snapshot Snapshot) error {
 	}
 
 	// Give a slower live contributor its full stale window if the faster job stalls.
-	interval := C.uint32_t(max(snapshot.CachestatInterval, snapshot.DCStatInterval))
+	interval := C.uint32_t(max(snapshot.CachestatInterval, snapshot.DCStatInterval, snapshot.FDInterval))
 	var operation *C.char
 	if result := C.pid_shm_publish(w.native, unsafe.SliceData(w.rows), C.size_t(len(w.rows)), flags, interval, &operation); result != 0 {
 		return fmt.Errorf("%s: %w", C.GoString(operation), syscall.Errno(result))
@@ -141,6 +155,20 @@ func nativeDCStatCounters(c DCStatCounters) C.struct_ebpf_publish_dcstat_pid {
 		file_system:  C.uint64_t(c.Slow),
 		not_found:    C.uint64_t(c.Miss),
 	}
+}
+
+func nativeFD(row *FDRow, interval uint32, reportErrors bool) C.struct_ebpf_publish_fd_stat {
+	fd := C.struct_ebpf_publish_fd_stat{
+		ct:                C.uint64_t(row.CT),
+		open_call:         C.uint32_t(row.Open),
+		close_call:        C.uint32_t(row.Close),
+		fd_update_every_s: C.uint32_t(interval),
+	}
+	if reportErrors {
+		fd.open_err = C.uint32_t(row.OpenErrors)
+		fd.close_err = C.uint32_t(row.CloseErrors)
+	}
+	return fd
 }
 
 func nativeCounters(c Counters) C.struct_ebpf_cachestat {

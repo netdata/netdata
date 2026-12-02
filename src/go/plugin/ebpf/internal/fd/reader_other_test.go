@@ -12,7 +12,7 @@ import (
 )
 
 func TestOpenUnsupportedBuild(t *testing.T) {
-	r, err := Open()
+	r, err := Open(false)
 	assert.Nil(t, r)
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		require.ErrorContains(t, err, "fd requires Linux amd64")
