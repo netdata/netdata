@@ -137,6 +137,21 @@ The private synchronized reader completed **44.86 queries/s** and peaked at **23
 
 Across the four runs, all 744,390 measured responses and all 50,068 numbered stream samples matched the generator. Every extent buffer was returned. The fixed-arrival 5% cheap-query p95 test still needs a reserved 16-core runner. [Verified counts](synchronized-reader-qualification.json) · [Latency calibration and runner requirements](#generated-ingestion-under-query-load)
 
+#### Matched Agent and Parent resource checks
+
+The original evaluator and reader ran against the private forward evaluator on three fresh pairs per profile. All clients in a window queried the same selection. The two-CPU Agent queried one archived metric through the single-series path. The eight-CPU Parent read twenty archived metrics together. Each pair matched ingestion age, minute phase and load order.
+
+| Profile | Concurrent day queries | Change in peak RSS | Change in pinned main-cache bytes above idle |
+|---|---:|---:|---:|
+| Agent | 4 | +4.38 MiB | +22.90 KiB |
+| Agent | 8 | +1.21 MiB | +11.01 KiB |
+| Parent | 4 | +2.64 MiB | −7.69 KiB |
+| Parent | 8 | +2.81 MiB | −17.58 KiB |
+
+All four paired medians met the +5 MiB RSS and +64 KiB pin allowances. One four-client Agent pair reached +5.69 MiB RSS. At equal scheduled arrival counts the median RSS changes were +1.09 MiB on the Agent and +2.43 MiB on the Parent. Two opening RSS readings exceeded the terminal high-water in the original Parent. Including those readings in the comparison left every median unchanged. [Per-window readings and sensitivity check](synchronized-reader-qualification.json)
+
+Send-to-receiver p95 rose by 2.65 ms on the Agent and 0.084 ms on the Parent, within the +3 ms allowance. All 18,025 responses and 3,282 numbered stream samples matched the generator. Responses reported zero temporary I/O bytes. The stopped stores showed zero seconds with aggressive eviction, severe eviction or critical flushing across 576 observed seconds. The earlier disjoint selections exceeded the pin allowance, the sustained Parent exceeded the RSS allowance, and the 5% cheap-query latency check remains deferred. [Pooled delays, response counts and workload limits](synchronized-reader-qualification.json)
+
 ### Native catalogue memory
 
 Sharing chart and host labels across dimensions and reserving retention promises for the host's configured tiers reduced the 2,048-series query's simultaneous peak by **29.8%**. Each case ran as the first measured request on a separate restored Agent. The two runs of each build agreed within three bytes. The table gives decimal MB and the full generated result size in series.

@@ -5568,7 +5568,7 @@
       "bothReferencesFitTheirSpreads": true,
       "synchronizedChangesFitReferenceSpreads": true,
       "fiveMiBStabilization": "Unresolved. Both unchanged-reference tolerances exceed 5 MiB.",
-      "absoluteLoadedRss": "The sampled synchronized three-hour peak exceeded each single-reader peak by more than 5 MiB on this eight-client Parent workload. The formal matched four- and eight-client operating comparison remains open.",
+      "absoluteLoadedRss": "The sampled synchronized three-hour peak exceeded each single-reader peak by more than 5 MiB on this eight-client Parent workload. The separate matched four- and eight-client results on shared selections are recorded under matchedOperatingProfiles.",
       "correctQueryResponsesExcludingWarmups": 744390,
       "correctQueryValuesExcludingWarmups": 2581544520,
       "correctNumberedStoredSamples": 50068,
@@ -5698,5 +5698,223 @@
     "medianPairedChangePercent": -94.229454,
     "proposedMaxIncreasePercent": 1,
     "interpretation": "The paired median was 94.23% fewer process-attributed read bytes on this ext4 fixture. The comparison covers both the forward evaluator and synchronized reader. It leaves device-controller caches, journal metadata and other host users uncontrolled. The four contemporaneous pairs measure storage work. Wall times are diagnostic under the recorded CPU pressure."
+  },
+  "matchedOperatingProfiles": {
+    "sourceCommit": "07d477e394631180961581cd5aa2458473e2a759",
+    "originalSourceCommit": "444c61dd0c0d3057d891c48cd0c781f3cd4b5d6d",
+    "originalObservedBinarySha256": "a90c0f817577a2efe710f57cbbf3b32c138a2036d0b3133c7806a84095eabbf7",
+    "candidateObservedBinarySha256": "7eaa5461ef1c044b030666822db94e3128df3a89e3ce6a28e77f67bbdd3c3efc",
+    "observerSourceSha256": {
+      "src/database/engine/cache.c": "9e4fa620c180325cfc8e6f3799d4ff489d2d859fb923ce1aca154cfc4b0985c4",
+      "src/plugins.d/pluginsd_parser.c": "0f580a9b8a3f5711db6df7ae06a43da38c101e01bfe8703ced78e5b01aa1e1e2"
+    },
+    "generatedStreamDriverSha256": "db585d844b1ea3f3b9c867e3ef7b0eccb54d03d118f166a7cbcb0850e6365fe3",
+    "sealedHistorySha256": "d36c19e57584c7bfb6fa205f77756a0635adc91941fc8a13561c327a36fc58f2",
+    "stoppedStoreReadbackBinarySha256": "c923d57bd5ed26a00a6c9bba4e61a4d6518d88774240aeef01b04918f6d431bc",
+    "methodSha256": {
+      "campaign.py": "5e2e5e02e114952e0d3de398a088f151a078f53f20cafa84d2eb2a4e1ea6eaa1",
+      "matched.py": "5df6e56ae4a15e0ea1ca3e8e1a75841c8b695475b961deaeb2a5e1692cd950ff",
+      "readback.py": "8d8342a95a7d34522763d8de77a03c9c3766e57847e84a98303972bf86b33062",
+      "verify.py": "406bd0317a0a3bcf9af738473572d518d77b10ee837548f0120b25e7809fe08c",
+      "verify_recovered.py": "51d6e0e79c906b79125f6e90a04c68b9fba8b55dbe332a493b8058a66a8c12eb"
+    },
+    "rawRestoreFileHashMapSha256": "8ddfdf2faf9c96533aebfd1a5765e9b85cdce15feb30c967773f09d687b10682",
+    "comparison": "Original evaluator and reader against the private forward evaluator with synchronized reading enabled. Both binaries carry identical global PGC event and stream-receive observation hooks. Each day query used only tier 0. The two-CPU Agent queried one archived metric and used the single-series forward path. The eight-CPU Parent queried twenty archived metrics together. All four or eight clients in a window queried the same selection. The generated feed had one or twenty children, each with 64 dimensions.",
+    "protocol": "Three independent pairs per profile in original-first, synchronized-first, original-first order. Both legs matched the calendar second of the first send, elapsed ingestion time and order of the four- and eight-client windows. Admission required both RSS and referenced main-cache bytes to vary by at most 3% in the eleven seconds before the idle window. Every pair qualified on the first attempt. Each run had twelve seconds of idle observation, an unscored warm-up, two twelve-second windows with fixed concurrency, and a final twelve-second observation with ten seconds of fixed arrivals. The day query requested 289 evaluations of avg_over_time over 301 seconds at five-minute steps. Its offered work in the concurrency windows depended on completions.",
+    "score": "For each profile and concurrency use the median of three paired changes. RSS uses the absolute terminal Linux VmHWM after a reset at each window start. Pinned main-cache bytes use the event peak during load minus the same process's idle peak, then subtract the corresponding original change. For receiver delay, pool ten numbered samples from each fixed-arrival window, use nearest-rank p95 of 30 samples in each arm, then subtract the original p95. The resource allowances are +5 MiB RSS, +64 KiB pinned bytes and +3 ms receiver delay.",
+    "scoredCells": [
+      {
+        "profile": "agent",
+        "simultaneousQueries": 4,
+        "rssDifferencesBytes": [4595712, -585728, 5967872],
+        "medianRssDifferenceBytes": 4595712,
+        "rssWithinFiveMiB": true,
+        "pinDifferencesBytes": [2928, 23448, 59840],
+        "medianPinIncreaseBytes": 23448,
+        "pinsWithin64KiB": true
+      },
+      {
+        "profile": "agent",
+        "simultaneousQueries": 8,
+        "rssDifferencesBytes": [3215360, 634880, 1273856],
+        "medianRssDifferenceBytes": 1273856,
+        "rssWithinFiveMiB": true,
+        "pinDifferencesBytes": [-2440, 11272, 17104],
+        "medianPinIncreaseBytes": 11272,
+        "pinsWithin64KiB": true
+      },
+      {
+        "profile": "parent",
+        "simultaneousQueries": 4,
+        "rssDifferencesBytes": [-462848, 3366912, 2768896],
+        "medianRssDifferenceBytes": 2768896,
+        "rssWithinFiveMiB": true,
+        "pinDifferencesBytes": [-27728, 10296, -7872],
+        "medianPinIncreaseBytes": -7872,
+        "pinsWithin64KiB": true
+      },
+      {
+        "profile": "parent",
+        "simultaneousQueries": 8,
+        "rssDifferencesBytes": [-1372160, 2949120, 3072000],
+        "medianRssDifferenceBytes": 2949120,
+        "rssWithinFiveMiB": true,
+        "pinDifferencesBytes": [-33576, 30328, -18000],
+        "medianPinIncreaseBytes": -18000,
+        "pinsWithin64KiB": true
+      }
+    ],
+    "receiver": [
+      {
+        "profile": "agent",
+        "samplesPerReader": 30,
+        "originalP95Ms": 4.070066,
+        "synchronizedP95Ms": 6.718825,
+        "differenceMs": 2.648759,
+        "withinThreeMs": true
+      },
+      {
+        "profile": "parent",
+        "samplesPerReader": 30,
+        "originalP95Ms": 2.346035,
+        "synchronizedP95Ms": 2.429689,
+        "differenceMs": 0.083654,
+        "withinThreeMs": true
+      }
+    ],
+    "totals": {
+      "restores": 12,
+      "windows": 48,
+      "checkedHttpResponses": 18025,
+      "pulseValues": 3282,
+      "storedSentinels": 3282,
+      "pressureSeconds": 576,
+      "temporaryBytesRead": 0,
+      "temporaryBytesWritten": 0,
+      "dayResponses": 15625,
+      "cheapResponses": 2400,
+      "verifiedOutputValues": 15851449,
+      "positivePressureSeconds": {
+        "evictions aggressive": 0,
+        "evictions critical": 0,
+        "flushes critical": 0
+      }
+    },
+    "readback": "The stored numbered values were checked against the generator during each launch. Independently reopening copies of all twelve stopped stores reproduced every one-second main-cache referenced-byte sample. All rates for aggressive eviction, severe eviction and critical flushing were zero in the measured windows. The run did not induce cache pressure.",
+    "restoreColumns": ["profile", "pair", "reader", "secondsIngestingBeforeIdle", "firstSendSecondOfMinute", "processAgeSecondsAtIdle", "preWindowRssRangePercent", "preWindowPinRangePercent", "storedNumberedSamples", "checkedOutputValues"],
+    "restores": [
+      ["agent", 1, "original", 78, 57, 104.847, 0.14278, 0.0, 238, 165797],
+      ["agent", 1, "synchronized", 78, 57, 105.907, 0.20356, 0.01588, 238, 1199261],
+      ["parent", 1, "original", 133, 2, 161.307, 0.06629, 0.34869, 293, 607100],
+      ["parent", 1, "synchronized", 133, 2, 160.387, 0.43659, 0.32071, 293, 2034760],
+      ["agent", 2, "synchronized", 132, 3, 158.907, 0.174, 0.39758, 292, 779633],
+      ["agent", 2, "original", 132, 3, 159.867, 0.33215, 0.35119, 292, 214927],
+      ["parent", 2, "synchronized", 133, 2, 161.437, 0.03298, 0.32597, 293, 3341040],
+      ["parent", 2, "original", 133, 2, 160.857, 0.03461, 0.32122, 293, 514620],
+      ["agent", 3, "original", 77, 58, 104.357, 0.27259, 0.03205, 237, 179958],
+      ["agent", 3, "synchronized", 77, 58, 105.067, 0.49332, 0.0388, 237, 1380753],
+      ["parent", 3, "original", 128, 7, 156.417, 0.01741, 0.18077, 288, 612880],
+      ["parent", 3, "synchronized", 128, 7, 156.477, 0.01392, 0.19067, 288, 4820720]
+    ],
+    "windowColumns": ["profile", "pair", "reader", "window", "openingRssBytes", "closingRssBytes", "terminalVmHwmBytes", "mainCacheEventPeakBytes", "dayResponses", "cheapResponses", "startCpuSomeAvg10Percent", "endCpuSomeAvg10Percent"],
+    "windowsInLaunchOrder": [
+      ["agent", 1, "original", "idle", 109187072, 109441024, 109441024, 7571296, 0, 0, 32.25, 30.68],
+      ["agent", 1, "original", "four", 114761728, 119255040, 119255040, 7763712, 199, 0, 25.3, 26.03],
+      ["agent", 1, "original", "eight", 120229888, 123432960, 123535360, 7945040, 354, 0, 3.45, 5.94],
+      ["agent", 1, "original", "arrivals", 123432960, 123441152, 124383232, 7935536, 20, 200, 2.83, 2.23],
+      ["agent", 1, "synchronized", "idle", 108838912, 109096960, 109096960, 7711768, 0, 0, 33.76, 32.25],
+      ["agent", 1, "synchronized", "four", 116965376, 123850752, 123850752, 7907112, 1866, 0, 15.82, 25.64],
+      ["agent", 1, "synchronized", "eight", 124055552, 126750720, 126750720, 8083072, 2263, 0, 2.0, 6.3],
+      ["agent", 1, "synchronized", "arrivals", 126754816, 126758912, 126758912, 8073168, 20, 200, 4.09, 2.7],
+      ["parent", 1, "original", "idle", 123609088, 123637760, 123637760, 10949400, 0, 0, 17.91, 10.54],
+      ["parent", 1, "original", "eight", 141430784, 147419136, 147419136, 11222128, 64, 0, 1.27, 4.28],
+      ["parent", 1, "original", "four", 148209664, 147947520, 147947520, 11896008, 34, 0, 2.31, 3.72],
+      ["parent", 1, "original", "arrivals", 147984384, 147312640, 147312640, 11909120, 7, 200, 6.34, 7.42],
+      ["parent", 1, "synchronized", "idle", 119615488, 120406016, 120406016, 10923600, 0, 0, 44.76, 56.71],
+      ["parent", 1, "synchronized", "eight", 141938688, 146046976, 146046976, 11162752, 148, 0, 59.01, 54.59],
+      ["parent", 1, "synchronized", "four", 146759680, 147484672, 147484672, 11842480, 197, 0, 35.7, 33.12],
+      ["parent", 1, "synchronized", "arrivals", 147505152, 147701760, 147701760, 11865120, 7, 200, 31.45, 32.21],
+      ["agent", 2, "synchronized", "idle", 110661632, 110854144, 110854144, 7692024, 0, 0, 32.12, 42.75],
+      ["agent", 2, "synchronized", "eight", 116588544, 123248640, 123248640, 7961400, 886, 0, 59.85, 57.38],
+      ["agent", 2, "synchronized", "four", 123334656, 124821504, 124821504, 7997216, 1791, 0, 37.33, 38.53],
+      ["agent", 2, "synchronized", "arrivals", 124846080, 124862464, 124862464, 8021392, 20, 200, 36.87, 38.67],
+      ["agent", 2, "original", "idle", 113373184, 113405952, 113405952, 7597336, 0, 0, 1.25, 2.2],
+      ["agent", 2, "original", "eight", 118890496, 122613760, 122613760, 7855440, 367, 0, 1.12, 7.57],
+      ["agent", 2, "original", "four", 122658816, 125407232, 125407232, 7879080, 356, 0, 1.86, 3.99],
+      ["agent", 2, "original", "arrivals", 125427712, 125464576, 125464576, 7904680, 20, 200, 2.55, 1.99],
+      ["parent", 2, "synchronized", "idle", 124231680, 124260352, 124260352, 11108056, 0, 0, 1.3, 1.97],
+      ["parent", 2, "synchronized", "four", 139395072, 142438400, 142438400, 11340128, 208, 0, 4.85, 13.16],
+      ["parent", 2, "synchronized", "eight", 143142912, 147439616, 147439616, 12062352, 363, 0, 33.41, 34.91],
+      ["parent", 2, "synchronized", "arrivals", 147423232, 147722240, 147722240, 12071392, 7, 200, 32.46, 32.81],
+      ["parent", 2, "original", "idle", 118370304, 118448128, 118448128, 10805784, 0, 0, 27.96, 29.26],
+      ["parent", 2, "original", "four", 136826880, 139071488, 139071488, 11027560, 31, 0, 27.03, 29.22],
+      ["parent", 2, "original", "eight", 139726848, 144490496, 144490496, 11729752, 51, 0, 27.12, 28.8],
+      ["parent", 2, "original", "arrivals", 143585280, 143990784, 143990784, 11736232, 7, 200, 30.94, 31.51],
+      ["agent", 3, "original", "idle", 105226240, 105783296, 105783296, 7641392, 0, 0, 40.25, 39.48],
+      ["agent", 3, "original", "four", 115281920, 118755328, 118755328, 7789792, 256, 0, 24.12, 29.29],
+      ["agent", 3, "original", "eight", 119554048, 125689856, 125689856, 7982936, 346, 0, 28.9, 13.69],
+      ["agent", 3, "original", "arrivals", 125710336, 125833216, 125833216, 7982248, 20, 200, 4.88, 2.15],
+      ["agent", 3, "synchronized", "idle", 103137280, 104349696, 104349696, 7631608, 0, 0, 1.05, 1.33],
+      ["agent", 3, "synchronized", "four", 112291840, 124723200, 124723200, 7839848, 2355, 0, 2.02, 7.62],
+      ["agent", 3, "synchronized", "eight", 124944384, 126963712, 126963712, 7990256, 2402, 0, 1.66, 18.64],
+      ["agent", 3, "synchronized", "arrivals", 126976000, 126980096, 126980096, 7979840, 20, 200, 6.34, 2.66],
+      ["parent", 3, "original", "idle", 117682176, 117706752, 117706752, 10752280, 0, 0, 1.95, 1.97],
+      ["parent", 3, "original", "eight", 133955584, 139173888, 139173888, 11003976, 56, 0, 1.89, 3.36],
+      ["parent", 3, "original", "four", 140267520, 140722176, 140722176, 11695528, 43, 0, 1.73, 1.53],
+      ["parent", 3, "original", "arrivals", 140632064, 141144064, 141144064, 11709352, 7, 200, 1.02, 0.99],
+      ["parent", 3, "synchronized", "idle", 117751808, 117776384, 117776384, 11165600, 0, 0, 1.27, 2.3],
+      ["parent", 3, "synchronized", "eight", 132841472, 142245888, 142245888, 11399296, 530, 0, 1.01, 5.12],
+      ["parent", 3, "synchronized", "four", 142835712, 143491072, 143491072, 12100976, 297, 0, 1.79, 1.87],
+      ["parent", 3, "synchronized", "arrivals", 143503360, 143691776, 143691776, 12115424, 7, 200, 1.69, 1.51]
+    ],
+    "receiverDelayRowFormat": "Profile, pair, reader, then send-to-receiver milliseconds for ten consecutive numbered samples measured on the same host clock.",
+    "receiverDelayRows": [
+      ["agent", 1, "original", 0.067596, 3.014686, 1.434703, 0.084368, 2.201527, 0.083131, 2.533746, 0.230571, 0.170603, 1.888628],
+      ["agent", 1, "synchronized", 0.035698, 0.125919, 0.345631, 0.087443, 0.062225, 1.119719, 5.873064, 0.222129, 1.635276, 0.085359],
+      ["parent", 1, "original", 0.103526, 1.647232, 2.346035, 0.859473, 0.043896, 1.132357, 0.880017, 2.751179, 0.673155, 0.879525],
+      ["parent", 1, "synchronized", 0.551403, 0.879035, 2.429689, 0.619486, 0.044825, 0.706667, 1.258144, 0.864762, 0.049725, 0.577796],
+      ["agent", 2, "synchronized", 0.206397, 0.104324, 0.182319, 0.197152, 3.512986, 2.421433, 7.454451, 6.718825, 2.419422, 0.303553],
+      ["agent", 2, "original", 0.427533, 0.141108, 0.490949, 0.258394, 4.33794, 2.312139, 0.10255, 2.562654, 0.073566, 2.041987],
+      ["parent", 2, "synchronized", 0.05502, 0.054468, 0.234098, 0.046258, 0.162202, 0.132504, 0.221788, 0.759918, 0.064564, 6.41648],
+      ["parent", 2, "original", 0.643202, 0.880344, 2.038509, 0.050653, 1.848413, 0.407221, 0.249514, 0.083703, 1.377782, 0.465055],
+      ["agent", 3, "original", 0.106166, 0.154102, 3.126029, 2.26187, 0.110653, 0.123469, 0.102259, 0.086077, 0.272124, 4.070066],
+      ["agent", 3, "synchronized", 0.043797, 2.047099, 0.066349, 0.131997, 0.341122, 0.558837, 0.041873, 2.089949, 0.138702, 0.070593],
+      ["parent", 3, "original", 0.479884, 0.379556, 0.31105, 0.231862, 0.167538, 0.798067, 1.701658, 2.306106, 0.665883, 0.150887],
+      ["parent", 3, "synchronized", 0.043013, 0.33053, 0.279825, 0.136874, 0.191495, 0.781453, 0.025938, 0.042947, 0.031626, 0.390348]
+    ],
+    "fixedArrivalRss": {
+      "scope": "Each arm received 600 cheap requests and 60 day requests across the Agent's three runs, or 600 cheap and 21 day requests on the Parent. The RSS comparison at these equal arrival counts is diagnostic. The cheap-query latency protocol requires separate runner calibration.",
+      "cells": [
+        {
+          "profile": "agent",
+          "rssPairedDifferencesBytes": [2375680, -602112, 1146880],
+          "medianRssDifferenceBytes": 1146880
+        },
+        {
+          "profile": "parent",
+          "rssPairedDifferencesBytes": [389120, 3731456, 2547712],
+          "medianRssDifferenceBytes": 2547712
+        }
+      ]
+    },
+    "rssVerification": {
+      "finding": "The first offline verifier required the final VmHWM to cover both independently sampled RSS endpoints. Opening RSS exceeded terminal VmHWM in two windows of the first original Parent. Every terminal VmHWM covered its closing RSS. The original process runs and all stopped-store readings completed. The registered comparison uses the unchanged terminal VmHWM values from every original run.",
+      "exceptionColumns": ["profile", "pair", "reader", "window", "openingRssBytes", "closingRssBytes", "terminalVmHwmBytes"],
+      "exceptions": [
+        ["parent", 1, "original", "four", 148209664, 147947520, 147947520],
+        ["parent", 1, "original", "arrivals", 147984384, 147312640, 147312640]
+      ],
+      "endpointSensitivity": "Using the largest of the opening RSS, closing RSS and terminal VmHWM for each arm produced the following paired RSS deltas in bytes. All four scored medians and both fixed-arrival medians stayed the same.",
+      "sensitivityColumns": ["profile", "window", "pair1", "pair2", "pair3", "median"],
+      "sensitivityRows": [
+        ["agent", "four", 4595712, -585728, 5967872, 4595712],
+        ["agent", "eight", 3215360, 634880, 1273856, 1273856],
+        ["agent", "arrivals", 2375680, -602112, 1146880, 1146880],
+        ["parent", "four", -724992, 3366912, 2768896, 2768896],
+        ["parent", "eight", -1372160, 2949120, 3072000, 2949120],
+        ["parent", "arrivals", -282624, 3731456, 2547712, 2547712]
+      ]
+    },
+    "outcome": "All four median RSS and pin comparisons and both receiver-delay comparisons met their allowances on this workload. One individual four-client Agent pair exceeded +5 MiB RSS. Earlier disjoint cold queries and the three-hour Parent exercise different selections or arrival rates and retain their measured overages. The user deferred the reserved-runner 5% cheap-query latency test."
   }
 }
