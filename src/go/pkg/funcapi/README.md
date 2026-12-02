@@ -160,8 +160,8 @@ or earlier, when the request ends; a raw-request method runs only `HandleRaw` un
 does not add a second timeout to the request. If the method's timeout passes while `MethodParams` runs, the
 controller answers 504 without answering `info`, validating the request or calling `Handle`, and adds the error
 `MethodParams` returned, if any, to the message; that error SHOULD name the setting that controls the timeout. A
-request that ends before its handler returns, at its deadline or by cancellation, is answered by the controller with
-503 whatever the handler returns.
+request whose own deadline passes, or which is cancelled, before its handler returns gets 504 (`Deadline exceeded.`)
+or 499 (`Request cancelled.`), whatever the handler returns.
 
 Clients SHOULD request scoped info when the selected job changes and reconcile dependent selections before querying
 data. The JSON schema and transport are unchanged. Unselected multi-job bootstrap remains declaration-only;
