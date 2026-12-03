@@ -246,7 +246,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 		markSeriesSeen(series, successSeq)
 	}
 
-	refreshCommittedHostScopes(oldSnap, next, commitHostScopes)
+	c.core.refreshCommittedHostScopes(oldSnap, next, commitHostScopes)
 	applyCollectorRetention(next.series, c.core.retention, successSeq)
 
 	// Canonicalize the published snapshot in one pass, after retention: every surviving
@@ -260,25 +260,39 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 	// liveNames is collected here (folded into the existing scan) and consumed by the
 	// descriptor-universe sweep below, so the sweep needs no separate pass over next.series.
 	liveNames := make(map[string]struct{}, len(c.core.instruments))
-	for key := range next.series {
-		series := next.series[key]
+	// settledDescs holds the descriptors whose name work is done: the name is live, and a
+	// series holding the descriptor already has the one its name publishes. The per-name work
+	// therefore runs once per descriptor; every other series costs one pointer-keyed lookup.
+	// This relies on a descriptor belonging to one name: desc.name is set when a descriptor is
+	// built, copies and merges keep it, and a series of name N is only ever given a descriptor
+	// of name N (its staged desc, canonicalFor(N), or instruments[N]).
+	settledDescs := make(map[*instrumentDescriptor]struct{}, len(c.core.instruments))
+	for key, series := range next.series {
+		if _, ok := settledDescs[series.desc]; ok {
+			continue
+		}
 		liveNames[series.name] = struct{}{}
 		canonical, ok := resolution.canonicalFor(series.name)
 		if !ok {
 			if _, exists := c.core.instruments[series.name]; !exists {
 				c.core.instruments[series.name] = series.desc
 			}
+			if series.desc != nil {
+				settledDescs[series.desc] = struct{}{}
+			}
 			continue
 		}
-		// This pass scans every live series (O(live-series)), but only clones/rewrites a
-		// series whose descriptor actually changes. With a no-op merge canonical == the
-		// committed descriptor, so unchanged retained series are skipped: the clone/allocation
-		// work stays O(touched), not O(retained).
+		// Only a series whose descriptor actually changes is cloned. With a no-op merge
+		// canonical == the committed descriptor, so unchanged retained series are skipped:
+		// the clone/allocation work stays O(touched), not O(retained).
 		if series.desc != canonical {
 			ensureCommitSeriesMutable(oldSnap, next, key).desc = canonical
 		}
 		if c.core.instruments[series.name] != canonical {
 			c.core.instruments[series.name] = canonical
+		}
+		if canonical != nil {
+			settledDescs[canonical] = struct{}{}
 		}
 	}
 

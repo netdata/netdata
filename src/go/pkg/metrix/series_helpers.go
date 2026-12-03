@@ -74,13 +74,28 @@ func getOrCreateCommitHistogramSeries(old, next *readSnapshot, key, name, hostSc
 	return series
 }
 
-func refreshCommittedHostScopes(old, next *readSnapshot, scopes map[string]HostScope) {
-	if len(scopes) == 0 {
+// refreshCommittedHostScopes gives every series of a host scope written this cycle that
+// scope's metadata. A series created this cycle already carries it, so only series of a
+// written scope that is not settled, or whose metadata changed, need the walk over all series;
+// otherwise the commit costs O(written scopes).
+//
+// The walk leaves every series of one scope with the same metadata: a written scope's series
+// are refreshed, and series of an unwritten scope keep what the last commit writing it gave
+// them all. So the walk can rebuild settledHostScopes from the series it visits.
+func (c *storeCore) refreshCommittedHostScopes(old, next *readSnapshot, scopes map[string]HostScope) {
+	if c.hostScopesSettled(scopes) {
 		return
 	}
+	settled := make(map[string]HostScope, len(c.settledHostScopes)+len(scopes))
 	for key, series := range next.series {
-		scope, ok := scopes[series.hostScopeKey]
-		if !ok || hostScopeEqual(series.hostScope, scope) {
+		scope, written := scopes[series.hostScopeKey]
+		if !written {
+			if _, ok := settled[series.hostScopeKey]; !ok {
+				settled[series.hostScopeKey] = cloneHostScope(series.hostScope)
+			}
+			continue
+		}
+		if hostScopeEqual(series.hostScope, scope) {
 			continue
 		}
 		series = ensureCommitSeriesMutable(old, next, key)
@@ -89,6 +104,21 @@ func refreshCommittedHostScopes(old, next *readSnapshot, scopes map[string]HostS
 		}
 		series.hostScope = cloneHostScope(scope)
 	}
+	for key, scope := range scopes {
+		settled[key] = cloneHostScope(scope)
+	}
+	c.settledHostScopes = settled
+}
+
+// hostScopesSettled reports whether every written scope is settled with its written metadata.
+func (c *storeCore) hostScopesSettled(scopes map[string]HostScope) bool {
+	for key, scope := range scopes {
+		settled, ok := c.settledHostScopes[key]
+		if !ok || !hostScopeEqual(settled, scope) {
+			return false
+		}
+	}
+	return true
 }
 
 func markSeriesSeen(series *committedSeries, successSeq uint64) {

@@ -326,6 +326,10 @@ type storeCore struct {
 	// with a live series has no entry.
 	instrumentZeroSince map[string]uint64
 	retention           collectorRetentionPolicy
+	// settledHostScopes maps a host scope key to the metadata every committed series of that
+	// scope holds. It lists the scopes of the series live at the last commit that walked all
+	// series (see refreshCommittedHostScopes), so it never outgrows the store.
+	settledHostScopes map[string]HostScope
 
 	snapshot atomic.Pointer[readSnapshot] // atomically swapped immutable read view
 }
