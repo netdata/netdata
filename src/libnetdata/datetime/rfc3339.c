@@ -160,7 +160,19 @@ size_t rfc3339_datetime_ut(char *buffer, size_t len, usec_t now_ut, size_t fract
         long offset = tmbuf.tm_gmtoff;
 #elif defined(OS_WINDOWS)
         struct tm tmp_gm = tmbuf;
-        long offset = (long)(_mkgmtime(&tmp_gm) - t);
+        time_t gm = _mkgmtime(&tmp_gm);
+        long offset;
+        if (gm == (time_t)-1) {
+            // _mkgmtime() rejects fields before 1970-01-01 (t near the epoch in
+            // a negative-offset zone): use the CRT timezone and DST bias.
+            long tz = 0, dst = 0;
+            _get_timezone(&tz);
+            if (tmbuf.tm_isdst > 0)
+                _get_dstbias(&dst);
+            offset = -(tz + dst);
+        }
+        else
+            offset = (long)(gm - t);
 #else
         struct tm tmp_gm;
         if (!gmtime_r(&t, &tmp_gm)) {
