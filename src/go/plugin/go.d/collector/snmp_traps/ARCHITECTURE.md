@@ -97,13 +97,12 @@ flowchart LR
     class Journal out;
 ```
 
-**Framework contract.** `*Collector` implements `collectorapi.CollectorV2` (`collector.go`): `Init`, `Check`,
-`Collect`, `Cleanup`, `Configuration`, `MetricStore`, `ChartTemplateYAML`. Points that differ from a typical poller:
+**Framework contract.** `*Collector` implements `collectorapi.CollectorV2` and `CollectorV2Runner` in `collector.go`. Points that differ from a typical poller:
 
 | Aspect | This collector |
 | --- | --- |
-| Long-running work | Listener goroutines are started inside `Init()` and joined in `Cleanup()`; there is no `Run()` hook |
-| `Check()` | Deliberate no-op — a successful bind in `Init` already proved everything checkable |
+| Long-running work | `Run()` binds the prepared UDP endpoints and starts the listener. `Cleanup()` joins its goroutines. |
+| `Check()` | Checks that `Init()` prepared the candidate. `Run()` owns the actual bind. |
 | `update_every` | Paces `Collect()` snapshots only; packet processing is instant and independent of it |
 | Auto-detection | None. `name` is mandatory; the stock config ships with all jobs commented out |
 | `Collect()` | A pure reader: snapshots atomic counters into `metrix` and sweeps the rate limiter |
@@ -488,15 +487,16 @@ moves the `pipeline_write_failed` funnel counter — a failing OTLP mirror shows
 polluting the pipeline funnel. The `Writer` contract forbids touching an entry after `Write` returns, even on error,
 because the other backend may still hold it.
 
-**Journal sink** (`internal/output/journal/`):
+**Journal sink** (`internal/output/journal/`: the `TRAP_*` encoder and output adapter over the shared go.d event
+journal store `src/go/plugin/go.d/pkg/eventjournal`, which owns the files, the worker, retention and the logs handler):
 
 | Aspect | Behavior |
 | --- | --- |
 | Format | Pure-Go systemd journal *files* via `systemd-journal-sdk` — no journald, no sockets, works on any platform; a missing log root is a startup error, not a silent fallback (the SDK is opened with `LogOpenEager` and `LogIdentityStrict`; both are required). Writing files directly is what lets the entry carry the *device* as `_HOSTNAME`: journald (`sd_journal_sendv`) would stamp the agent host instead |
 | Location | `<log-dir>/traps/<job>/<machine-id>/*.journal` — the job name is a filesystem path segment (hence its strict charset) |
-| Writing | Async: bounded queue (10 000), one worker owning the single reusable serializer (the only `AppendRaw` caller), per-entry append, **fsync batched on a 1 s ticker** — there is no flush-per-write and `Flush()` is unused in production |
+| Writing | Async: bounded queue (10 000), one worker owning the single reusable serializer (the only `AppendRaw` caller), per-entry append, **fsync batched on a 1 s ticker** and pending entries are synced on close |
 | Failure | **Sticky and terminal**: the first write/sync error stops the worker, subsequent writes fail fast, and only a job restart recovers. The terminal outcome is reported once, without double-counting per-entry failures |
-| Retention | `max_size` (default 10 GB), `max_duration`, `rotation_size`, `rotation_duration` — enforced by the SDK deleting archived files; no journald configuration is written |
+| Retention | `max_size` (default 10 GB), `max_duration`, `rotation_size`, `rotation_duration` — enforced on the job's current machine-ID chain. Older machine-ID journals remain readable |
 | Injection defense | Values containing newlines/control bytes/invalid UTF-8 are stored as journald binary fields, so `MESSAGE=real\nFAKE_FIELD=x` cannot be queried as `FAKE_FIELD` (CWE-117); the count of such fields is a telemetry gauge |
 
 **OTLP sink** (`internal/output/otlp/`): OTLP/gRPC logs only (URL paths are rejected — no OTLP/HTTP). The endpoint is
@@ -554,8 +554,8 @@ rule names). Rules come from the profiles (Stage 3) and turn traps into time-ser
   `source_id` — a salted SHA-256 prefix, never a raw IP. Series labels are always
   `job_name`/`source_id`/`source_kind` (+ `resource_class`/`resource_id` for resource-scoped rules). The hash is
   SHA-256 over `<salt>:<job>:<selected source address>` (the raw UDP peer `ip:port` only as the last resort),
-  truncated to 16 hex characters; the salt is the
-  host's machine-id from `internal/hostidentity` (a fixed string when none is available) and is never emitted
+  truncated to 16 hex characters; the salt is the host's machine-id from the shared `eventjournal.HostIdentity` (a
+  fixed string when none is available) and is never emitted
   (`jobruntime.Job.sourceHashSalt`, `attribution.fallback`). It hides addresses, not identities: a small address
   space can be enumerated, and a machine-id change renames every fallback `source_id`.
 - **Cardinality caps are fixed constants**, not config: 500 rules, 2000 sources, 512 resources per source, 50 000
@@ -569,63 +569,26 @@ rule names). Rules come from the profiles (Stage 3) and turn traps into time-ser
 
 ## Startup and Shutdown
 
-### Init: validate purely, then start as a transaction
+### Preflight and activation
 
-`Collector.Init` does nothing fallible before validation completes:
+`Collector.Init` validates the configuration and SNMPv3 credentials, prepares the profile catalog and chart
+template, checks the Netdata log directory when journaling is enabled, and probes the OTLP target when configured. The framework
+captures profile-derived charts before activation. DynCfg `test` uses `Init` and `Check`.
+Preflight resolves each UDP endpoint once and rejects duplicates and same-port, same-family unicast overlaps
+with a wildcard. Native binding handles platform-dependent endpoint combinations. These phases leave
+the listener, journal, and SNMPv3 engine state to the active runtime. Rejected preflight keeps the incumbent
+running.
 
-1. **`validateConfig` is pure** — value receiver, zero mutation, no I/O. Every config rule (listener, versions, USM,
-   CIDRs, dedup, OTLP, retention, overrides, profile-metric selection) fails here as a DynCfg **422 (non-retryable)**.
-2. **`job.Start` acquires everything** in a fixed order, with hand-rolled rollback on every failure path. Failures
-   here are DynCfg **503 (retryable)** — except v3 *preparation* errors that are really config errors, which are
-   re-classified via `receiver.IsConfigPreparationError`. Misclassifying a transient failure as config permanently
-   rejects a config that a retry would accept.
+After the predecessor finishes cleanup, `CollectorV2Runner.Run` binds the UDP endpoints, acquires the job's
+journal and its exclusive lease when enabled, and prepares SNMPv3 engine state. It attaches telemetry, starts
+outputs and dedup, and starts the receiver last. Only then can it signal readiness. An accepted DynCfg update
+returns **202** before activation settles. An activation failure reports **Failed** and uses configured startup
+retries. UDP packets sent between the old and new listeners can be lost.
 
-```mermaid
-flowchart TD
-    Val("validateConfig<br/>pure, no resources")
-    Lease("acquire catalog lease<br/>+ profile metrics runtime")
-    Journal("prepare journal<br/>log root · host identity · open")
-    Bind("bind UDP sockets")
-    V3("prepare v3 state<br/>engine boots · local engine ID")
-    Tel("attach telemetry<br/>replay bind events")
-    OTLP("preflight OTLP<br/>ready + empty export")
-    Wire("coordinator · deduper")
-    Start("start outputs<br/>OTLP then journal")
-    Commit("commit<br/>versions write-back · c.job set")
-    Recv("receiver.Start<br/>packets flow — LAST")
-    Fail("rollback everything acquired<br/>422 config / 503 retryable")
-
-    Val --> Lease --> Journal --> Bind --> V3 --> Tel --> OTLP --> Wire --> Start --> Commit --> Recv
-    Val -->|"invalid"| Fail
-    Lease -->|"error"| Fail
-    Journal -->|"error"| Fail
-    Bind -->|"error"| Fail
-    V3 -->|"error"| Fail
-    OTLP -->|"error"| Fail
-    Start -->|"error"| Fail
-
-    classDef core fill:#fef3c7,stroke:#d97706,color:#0b1021;
-    classDef recv fill:#dcfce7,stroke:#16a34a,color:#0b1021;
-    classDef err fill:#fee2e2,stroke:#dc2626,color:#0b1021;
-    class Val,Lease,Journal,Bind,V3,Tel,OTLP,Wire,Start,Commit core;
-    class Recv recv;
-    class Fail err;
-```
-
-Details that matter:
-
-- **The receiver starts last.** Nothing downstream can be half-built when the first packet arrives. `Bind()` returns
-  its non-fatal events (e.g. a degraded receive buffer) *as values* so they can be replayed into telemetry after it
-  attaches — routing them through the callback would lose them.
-- **The only config write-back** happens inside the commit: normalized `versions` are copied back so DynCfg
-  round-trips show them — but only after a successful start; a failed `Init` leaves the user's raw values intact.
-- **The catalog manager commits on success** (`services.go:catalogCandidate`): a failed `Init` must not freeze bad
-  profile paths into the shared process-wide slot.
-- **`Init` is idempotent** (`c.job != nil` short-circuits); `Check()` is a no-op; `Cleanup` + `Init` is a full fresh
-  start.
-- **Two host-identity accessors are not interchangeable**: the journal writer uses `FreshJournal()` (reloaded every
-  attempt, so a transient failure recovers on DynCfg retry), while timestamps and the metric hash salt use
-  `CachedFallback()` (`sync.Once` — a first failure is sticky for the process and degrades gracefully).
+`Bind` returns nonfatal buffer events so the job can replay them after attaching telemetry. Once acquisition
+succeeds, the collector commits its catalog manager. It takes the journal's host identity from `Fresh()` at
+each activation and uses its monotonic clock for journal entries. `CachedFallback()` supplies the metric hash
+salt and the monotonic clock when the job has no journal host.
 
 ### Cleanup: reverse the dependencies, in order
 
@@ -634,7 +597,11 @@ Details that matter:
 1. **`receiver.Close()`** — closes sockets and *joins* the read goroutines. After this, no packet is in flight, which
    is what makes the following unsynchronized teardown race-free.
 2. **`deduper.Close()`** — synchronously writes the final dedup summary *through the still-open writer*.
-3. **`writer.Close()`** — drains and closes journal, then OTLP.
+3. **Outputs** — stop OTLP admission and start its five-second remote shutdown budget before closing the journal.
+   The journal drains and releases its filesystem lease. OTLP uses the same budget for the in-flight RPC and
+   any remaining exports, then cancels pending exports and joins the worker. A shutdown warning summarizes
+   rejected, unsent, and unconfirmed records. A rejected candidate releases its prepared OTLP connection and
+   catalog lease during cleanup.
 4. **`profileLease.Close()`** — the last lease unloads the catalog epoch (writer closed first, so no in-flight
    serialization can touch a released epoch).
 5. **`journalActivity.Close()`** — decrements the ref-count that keeps the logs Function published.
@@ -652,7 +619,7 @@ below). Highlights only — see `config.go` and the schema for the full surface:
 | SNMP | `versions`, `communities`, `usm_users[]`, `engine_id_whitelist`, `local_engine_id`, `dynamic_engine_id_discovery`, `dynamic_engine_id_max_pairs` | Default versions `[v1, v2c]`; empty communities = accept any; whitelist and dynamic discovery are mutually exclusive |
 | Filtering | `allowlist.source_cidrs`, `source.trusted_relays`, `rate_limit.*`, `dedup.*` | Defaults: allow-all CIDRs, no relays, rate limit off, dedup off |
 | Outputs | `journal.enabled`, `otlp.*` | Journal defaults **on** (`*bool`, nil = enabled); at least one backend must be enabled |
-| Storage | `retention.*` | Journal only; tri-state strings (absent = default, `""`/`"null"` = unlimited) |
+| Storage | `retention.*` | Journal only; strings where absent, `null` and `""` all mean the default; `max_size` (10 GB) cannot be disabled |
 | Enrichment | `reverse_dns.enabled`, `overrides[]` | Both off/empty by default |
 | Metrics | `profile_metrics.enabled`, `profile_metrics.include` | `include` must be non-empty when enabled |
 
@@ -689,8 +656,8 @@ One Function serves the whole module: name `snmp:traps`, single method `logs` (`
 - The backend is the journal SDK's directory query — no journalctl, no journald. Trap-specific defaults: facets
   (`TRAP_CATEGORY`, `TRAP_SEVERITY`, `TRAP_NAME`, `TRAP_SOURCE_IP`, `TRAP_DEVICE_VENDOR`, `TRAP_JOB`, `_HOSTNAME`),
   a 17-column default view, and a histogram bucketed by `TRAP_NAME`.
-- Isolation is structural: `internal/snmptrapsfunc` imports only stdlib, the journal SDK, and `pkg/funcapi` — it
-  cannot see the collector, the model, or the outputs.
+- Isolation is structural: `internal/snmptrapsfunc` imports only `pkg/funcapi`, the journal SDK, and the shared
+  `pkg/eventjournal` logs handler — it cannot see the collector, the model, or the outputs.
 
 ## The Journal Field Contract
 
@@ -752,15 +719,14 @@ OTLP varbind list, and the dedup fingerprint — all routed through the single `
 | `internal/catalog` | Trap profiles: loading (eager user / lazy sha256-pinned stock), the manifest route tables, closed taxonomy, restricted templates, metric-rule DSL parsing and validation, per-job overrides, ref-counted manager |
 | `internal/enrichment` | Registry → varbind-interface → topology → reverse-DNS enrichment with full audit; `netdataadapter` isolates the concrete Netdata dependencies |
 | `internal/attribution` | Metric source identity: vnode host scope vs salted-hash fallback, ambiguity demotion, route-transition tracking |
-| `internal/hostidentity` | Journal host identity (machine-id, boot-id, monotonic clock): fresh-per-bind and cached-fallback accessors |
 | `internal/dedup` | Fingerprinting, windowed suppression, periodic and final summaries, rollback, bounded cache |
 | `internal/output` | Sink coordination (primary/secondary, authority), backend-neutral value/varbind projection |
-| `internal/output/journal` | Pure-Go journal files: async worker, batched fsync, sticky terminal failure, retention, binary-field injection defense, the `TRAP_*` serializer |
+| `internal/output/journal` | The `TRAP_*` serializer as the encoder of the shared `pkg/eventjournal` writer (pure-Go journal files, async worker, batched fsync, sticky terminal failure, retention, binary-field injection defense, host identity), the trap error contract and the `traps` log layout |
 | `internal/output/otlp` | OTLP/gRPC logs: preflight, batching with retry-by-retention, the semconv attribute mapping |
 | `internal/profilemetrics` | Trap-derived time-series: rule compilation, predicates, runtime with fixed cardinality caps, per-cycle collection, chart-template generation |
 | `internal/telemetry` | Self-metrics: 40 atomic counters, identity-aware job handle registry |
 | `internal/snmptrapsfunc` | The `snmp:traps` logs Function over the journal directory tree |
-| `internal/traptest`, `internal/profiletest`, `internal/journaltest` | Test infrastructure: synthetic SNMP packet builders + pcap fixtures, catalog fixtures with real manifest digests, journalctl-backed journal verification |
+| `internal/traptest`, `internal/profiletest` | Test infrastructure: synthetic SNMP packet builders + pcap fixtures, catalog fixtures with real manifest digests; journalctl-backed checks use the shared `pkg/eventjournal/journaltest` |
 
 **Dependency rules.** `internal/model` is the only package everything may import. `internal/receiver` knows nothing
 above it. `internal/jobruntime` composes the siblings and reaches the root only through the interfaces in its own

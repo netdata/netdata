@@ -35,7 +35,6 @@ func assertSeverityCounters(t *testing.T, job *telemetry.Job, jobName string, wa
 type panicTrapWriter struct{}
 
 func (panicTrapWriter) Write(*model.TrapEntry) error { panic("trap writer panic") }
-func (panicTrapWriter) Flush() error                 { return nil }
 func (panicTrapWriter) Close() error                 { return nil }
 
 func TestJobHandleDatagramWritesProfileResolvedTrapEntry(t *testing.T) {

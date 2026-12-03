@@ -66,57 +66,70 @@ type otlpEndpoint struct {
 	insecure bool
 }
 
+const remoteShutdownBudget = 5 * time.Second
+
+type ShutdownSummary struct {
+	Rejected    uint64
+	Unsent      uint64
+	Unconfirmed uint64
+}
+
 type Options struct {
-	Authoritative bool
-	Report        output.OutcomeReporter
+	Authoritative    bool
+	Report           output.OutcomeReporter
+	ReportShutdown   func(ShutdownSummary)
+	ReportDiagnostic func(rejected uint64)
 }
 
 type Writer struct {
 	client collogpb.LogsServiceClient
 	conn   *grpc.ClientConn
 
-	queue   chan *model.TrapEntry
-	flushCh chan chan error
-	closeCh chan chan error
-	doneCh  chan struct{}
+	queue      chan *model.TrapEntry
+	shutdownCh chan struct{}
+	doneCh     chan struct{}
 
-	headers        metadata.MD
-	requestTimeout time.Duration
-	flushInterval  time.Duration
-	batchSize      int
-	jobName        string
-	report         output.OutcomeReporter
-	authoritative  bool
+	headers          metadata.MD
+	requestTimeout   time.Duration
+	flushInterval    time.Duration
+	batchSize        int
+	jobName          string
+	report           output.OutcomeReporter
+	reportShutdown   func(ShutdownSummary)
+	reportDiagnostic func(rejected uint64)
+	authoritative    bool
 
-	mu       sync.Mutex
-	started  bool
-	closed   bool
-	lastErr  error
-	lastErrM sync.Mutex
+	mu            sync.Mutex
+	started       bool
+	closed        bool
+	cancelExport  context.CancelCauseFunc
+	shutdownTimer *time.Timer
+	closeErr      error
 }
 
 var _ output.Writer = (*Writer)(nil)
 
 func Prepare(ctx context.Context, jobName string, policy Policy, opts Options) (*Writer, error) {
-	conn, client, err := newOTLPClient(ctx, policy)
+	conn, client, err := newOTLPClient(ctx, policy, opts.ReportDiagnostic)
 	if err != nil {
 		return nil, err
 	}
 
 	return &Writer{
-		client:         client,
-		conn:           conn,
-		queue:          make(chan *model.TrapEntry, policy.queueCapacity),
-		flushCh:        make(chan chan error),
-		closeCh:        make(chan chan error),
-		doneCh:         make(chan struct{}),
-		headers:        policy.headers,
-		requestTimeout: policy.requestTimeout,
-		flushInterval:  policy.flushInterval,
-		batchSize:      policy.batchSize,
-		jobName:        jobName,
-		report:         opts.Report,
-		authoritative:  opts.Authoritative,
+		client:           client,
+		conn:             conn,
+		queue:            make(chan *model.TrapEntry, policy.queueCapacity),
+		shutdownCh:       make(chan struct{}),
+		doneCh:           make(chan struct{}),
+		headers:          policy.headers,
+		requestTimeout:   policy.requestTimeout,
+		flushInterval:    policy.flushInterval,
+		batchSize:        policy.batchSize,
+		jobName:          jobName,
+		report:           opts.Report,
+		reportShutdown:   opts.ReportShutdown,
+		reportDiagnostic: opts.ReportDiagnostic,
+		authoritative:    opts.Authoritative,
 	}, nil
 }
 
@@ -130,7 +143,9 @@ func (w *Writer) Start() error {
 		return nil
 	}
 	w.started = true
-	go w.worker()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	w.cancelExport = cancel
+	go w.worker(ctx)
 	return nil
 }
 
@@ -297,7 +312,7 @@ func validateOTLPMetadataKey(key string) error {
 	return nil
 }
 
-func newOTLPClient(ctx context.Context, cfg Policy) (*grpc.ClientConn, collogpb.LogsServiceClient, error) {
+func newOTLPClient(ctx context.Context, cfg Policy, reportDiagnostic func(uint64)) (*grpc.ClientConn, collogpb.LogsServiceClient, error) {
 	var creds credentials.TransportCredentials
 	if cfg.insecure {
 		creds = insecure.NewCredentials()
@@ -305,7 +320,7 @@ func newOTLPClient(ctx context.Context, cfg Policy) (*grpc.ClientConn, collogpb.
 		creds = credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
 	}
 
-	conn, err := grpc.NewClient(cfg.target, grpc.WithTransportCredentials(creds))
+	conn, err := grpc.NewClient(cfg.target, grpc.WithTransportCredentials(creds), grpc.WithStatsHandler(exportStatsHandler{}))
 	if err != nil {
 		return nil, nil, fmt.Errorf("create OTLP gRPC client: %w", err)
 	}
@@ -315,8 +330,12 @@ func newOTLPClient(ctx context.Context, cfg Policy) (*grpc.ClientConn, collogpb.
 	}
 
 	client := collogpb.NewLogsServiceClient(conn)
-	if err := otlpExport(ctx, client, cfg.headers, cfg.requestTimeout, &collogpb.ExportLogsServiceRequest{}); err != nil {
+	rejected, err := otlpExport(ctx, client, cfg.headers, cfg.requestTimeout, &collogpb.ExportLogsServiceRequest{}, reportDiagnostic)
+	if err != nil || rejected != 0 {
 		_ = conn.Close()
+		if err == nil {
+			err = fmt.Errorf("unexpected OTLP preflight rejection count %d", rejected)
+		}
 		return nil, nil, fmt.Errorf("OTLP preflight export: %w", err)
 	}
 	return conn, client, nil
@@ -341,83 +360,64 @@ func waitForOTLPReady(ctx context.Context, conn *grpc.ClientConn, timeout time.D
 	}
 }
 
-func otlpExport(ctx context.Context, client collogpb.LogsServiceClient, headers metadata.MD, timeout time.Duration, req *collogpb.ExportLogsServiceRequest) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	if len(headers) > 0 {
-		ctx = metadata.NewOutgoingContext(ctx, headers.Copy())
-	}
-
-	resp, err := client.Export(ctx, req)
-	if err != nil {
-		return err
-	}
-	if ps := resp.GetPartialSuccess(); ps != nil {
-		if ps.GetRejectedLogRecords() > 0 || ps.GetErrorMessage() != "" {
-			return fmt.Errorf("OTLP partial success rejected=%d message=%q", ps.GetRejectedLogRecords(), ps.GetErrorMessage())
-		}
-	}
-	return nil
+type pendingBatch struct {
+	entries     []*model.TrapEntry
+	reported    uint64
+	unconfirmed uint64
 }
 
-func (w *Writer) worker() {
-	batch := make([]*model.TrapEntry, 0, w.batchSize)
-	reportedFailed := 0
-	var activeReplyCh chan error
+func (b *pendingBatch) reset() {
+	clear(b.entries)
+	b.entries = b.entries[:0]
+	b.reported = 0
+	b.unconfirmed = 0
+}
+
+func (w *Writer) worker(ctx context.Context) {
+	var batch pendingBatch
+	var summary ShutdownSummary
+	var closeErr error
 
 	defer func() {
 		if v := recover(); v != nil {
-			err := fmt.Errorf("SNMP trap OTLP writer panic: %v", v)
-			w.setClosedWithError(err)
-			w.accountWorkerPanicFailures(batch, reportedFailed, err)
-			if w.conn != nil {
-				_ = w.conn.Close()
-			}
-			if activeReplyCh != nil {
-				activeReplyCh <- err
-			}
+			closeErr = fmt.Errorf("SNMP trap OTLP writer panic: %v", v)
+			w.mu.Lock()
+			w.closed = true
+			w.mu.Unlock()
+			w.abandonPending(&batch, &summary, output.StageWorker, closeErr)
 		}
-		close(w.doneCh)
+		w.finish(closeErr, summary)
 	}()
 
+	// The configured limit is a ceiling. Grow the batch as records arrive.
+	batch.entries = make([]*model.TrapEntry, 0, min(w.batchSize, defaultOTLPBatchSize))
 	ticker := time.NewTicker(w.flushInterval)
 	defer ticker.Stop()
 
-	for {
+	for !w.shuttingDown() {
 		queueCh := w.queue
-		if len(batch) >= w.batchSize {
+		if len(batch.entries) >= w.batchSize {
 			queueCh = nil
 		}
 
 		select {
 		case entry := <-queueCh:
-			batch = append(batch, entry)
-			if len(batch) >= w.batchSize {
-				_ = w.exportPending(&batch, &reportedFailed)
+			batch.entries = append(batch.entries, entry)
+			if len(batch.entries) >= w.batchSize {
+				_ = w.exportPending(ctx, &batch, &summary, false)
 			}
-
 		case <-ticker.C:
-			_ = w.exportPending(&batch, &reportedFailed)
-
-		case replyCh := <-w.flushCh:
-			activeReplyCh = replyCh
-			err := w.drainQueue(&batch, &reportedFailed)
-			if exportErr := w.exportPending(&batch, &reportedFailed); err == nil {
-				err = exportErr
-			}
-			replyCh <- err
-			activeReplyCh = nil
-
-		case replyCh := <-w.closeCh:
-			activeReplyCh = replyCh
-			err := w.drainQueue(&batch, &reportedFailed)
-			if exportErr := w.exportPending(&batch, &reportedFailed); err == nil {
-				err = exportErr
-			}
-			replyCh <- err
-			activeReplyCh = nil
-			return
+			_ = w.exportPending(ctx, &batch, &summary, false)
+		case <-w.shutdownCh:
 		}
+	}
+
+	closeErr = w.drainQueue(ctx, &batch, &summary)
+	if cause := context.Cause(ctx); cause != nil {
+		closeErr = cause
+	}
+	if len(batch.entries) != 0 || len(w.queue) != 0 {
+		w.abandonPending(&batch, &summary, output.StageExport, closeErr)
 	}
 }
 
@@ -438,164 +438,155 @@ func (w *Writer) Write(entry *model.TrapEntry) error {
 	}
 }
 
-func (w *Writer) Flush() error {
+// BeginShutdown seals admission and starts the remote budget. Close joins the
+// worker, so a coordinator can finish the local journal during the same budget.
+func (w *Writer) BeginShutdown() {
+	w.beginShutdown(remoteShutdownBudget)
+}
+
+func (w *Writer) beginShutdown(budget time.Duration) {
 	w.mu.Lock()
 	if w.closed {
 		w.mu.Unlock()
-		return output.ErrClosed
+		return
 	}
-	if !w.started {
-		w.mu.Unlock()
-		return output.ErrNotStarted
+	w.closed = true
+	if w.started {
+		cancel := w.cancelExport
+		w.shutdownTimer = time.AfterFunc(budget, func() { cancel(context.DeadlineExceeded) })
 	}
-
-	replyCh := make(chan error, 1)
-	select {
-	case w.flushCh <- replyCh:
-		w.mu.Unlock()
-	case <-w.doneCh:
-		w.mu.Unlock()
-		return output.ErrClosed
+	close(w.shutdownCh)
+	started := w.started
+	w.mu.Unlock()
+	if !started {
+		w.finish(nil, ShutdownSummary{})
 	}
-	return <-replyCh
 }
 
 func (w *Writer) Close() error {
-	w.mu.Lock()
-	if w.closed {
-		w.mu.Unlock()
-		w.lastErrM.Lock()
-		defer w.lastErrM.Unlock()
-		return w.lastErr
-	}
-	w.closed = true
-	if !w.started {
-		w.mu.Unlock()
-		var err error
-		if w.conn != nil {
-			err = w.conn.Close()
-		}
-		if err != nil {
-			w.setLastErr(err)
-		}
-		return err
-	}
-
-	replyCh := make(chan error, 1)
-	select {
-	case w.closeCh <- replyCh:
-		w.mu.Unlock()
-	case <-w.doneCh:
-		w.mu.Unlock()
-		w.lastErrM.Lock()
-		defer w.lastErrM.Unlock()
-		return w.lastErr
-	}
-	err := <-replyCh
+	w.BeginShutdown()
 	<-w.doneCh
+	return w.closeErr
+}
+
+func (w *Writer) finish(err error, summary ShutdownSummary) {
 	if w.conn != nil {
 		if closeErr := w.conn.Close(); err == nil {
 			err = closeErr
 		}
 	}
-	if err != nil {
-		w.setLastErr(err)
+	w.mu.Lock()
+	if w.shutdownTimer != nil {
+		w.shutdownTimer.Stop()
+	}
+	if w.cancelExport != nil {
+		w.cancelExport(nil)
+	}
+	w.queue = nil
+	w.closeErr = err
+	w.mu.Unlock()
+	defer close(w.doneCh)
+	if w.reportShutdown != nil && summary != (ShutdownSummary{}) {
+		w.reportShutdown(summary)
+	}
+}
+
+func (w *Writer) shuttingDown() bool {
+	select {
+	case <-w.shutdownCh:
+		return true
+	default:
+		return false
+	}
+}
+
+func (w *Writer) drainQueue(ctx context.Context, batch *pendingBatch, summary *ShutdownSummary) error {
+	var firstErr error
+	for ctx.Err() == nil {
+		if len(batch.entries) >= w.batchSize {
+			if err := w.exportPending(ctx, batch, summary, true); firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		select {
+		case entry := <-w.queue:
+			batch.entries = append(batch.entries, entry)
+		default:
+			err := w.exportPending(ctx, batch, summary, true)
+			if firstErr == nil {
+				firstErr = err
+			}
+			return firstErr
+		}
+	}
+	return context.Cause(ctx)
+}
+
+func (w *Writer) exportPending(
+	ctx context.Context,
+	batch *pendingBatch,
+	summary *ShutdownSummary,
+	discardOnError bool,
+) error {
+	count := uint64(len(batch.entries))
+	if count == 0 {
+		return nil
+	}
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	req, err := buildOTLPExportRequest(w.jobName, batch.entries)
+	if err == nil {
+		if err := context.Cause(ctx); err != nil {
+			return err
+		}
+		var rejected uint64
+		rejected, err = w.exportBatch(ctx, batch, req)
+		if err == nil {
+			rejected = min(rejected, count)
+			if rejected != 0 {
+				err = fmt.Errorf("OTLP rejected %d log records", rejected)
+				w.reportFailures(rejected-min(rejected, batch.reported), output.StageExport, err)
+				if w.shuttingDown() {
+					summary.Rejected += rejected
+				}
+			}
+			batch.reset()
+			return err
+		}
+	}
+
+	w.reportFailures(count-batch.reported, output.StageExport, err)
+	batch.reported = count
+	if discardOnError || w.shuttingDown() && ctx.Err() != nil {
+		if w.shuttingDown() {
+			summary.Unconfirmed += batch.unconfirmed
+			summary.Unsent += count - batch.unconfirmed
+		}
+		batch.reset()
 	}
 	return err
 }
 
-func (w *Writer) drainQueue(batch *[]*model.TrapEntry, reportedFailed *int) error {
-	var firstErr error
-	for {
-		select {
-		case entry := <-w.queue:
-			*batch = append(*batch, entry)
-			if len(*batch) >= w.batchSize {
-				if err := w.exportPending(batch, reportedFailed); err != nil {
-					if firstErr == nil {
-						firstErr = err
-					}
-					// During explicit flush/close drains, every queued entry must
-					// be accounted for. Keep draining in bounded chunks after a
-					// failed export instead of carrying an oversized failed batch.
-					*batch = (*batch)[:0]
-					*reportedFailed = 0
-				}
-			}
-		default:
-			return firstErr
-		}
-	}
+func (w *Writer) abandonPending(batch *pendingBatch, summary *ShutdownSummary, stage output.Stage, err error) {
+	pending := uint64(len(batch.entries)) + uint64(len(w.queue))
+	w.reportFailures(pending-batch.reported, stage, err)
+	summary.Unconfirmed += batch.unconfirmed
+	summary.Unsent += pending - batch.unconfirmed
 }
 
-func (w *Writer) exportPending(batch *[]*model.TrapEntry, reportedFailed *int) error {
-	if len(*batch) == 0 {
-		return nil
-	}
-	req, err := buildOTLPExportRequest(w.jobName, *batch)
-	if err != nil {
-		w.reportNewOTLPExportFailures(*batch, reportedFailed, output.StageExport, err)
-		w.setLastErr(err)
-		return err
-	}
-	if err := otlpExport(context.Background(), w.client, w.headers, w.requestTimeout, req); err != nil {
-		w.reportNewOTLPExportFailures(*batch, reportedFailed, output.StageExport, err)
-		w.setLastErr(err)
-		return err
-	}
-	*batch = (*batch)[:0]
-	*reportedFailed = 0
-	return nil
-}
-
-func (w *Writer) reportNewOTLPExportFailures(batch []*model.TrapEntry, reportedFailed *int, stage output.Stage, err error) {
-	if len(batch) <= *reportedFailed {
+func (w *Writer) reportFailures(count uint64, stage output.Stage, err error) {
+	if count == 0 {
 		return
 	}
-	newFailures := uint64(len(batch) - *reportedFailed)
 	w.report.Report(output.Outcome{
 		Backend:       output.BackendOTLP,
 		Stage:         stage,
-		FailedEntries: newFailures,
+		FailedEntries: count,
 		Err:           err,
 		Authoritative: w.authoritative,
 	})
-	*reportedFailed = len(batch)
-}
-
-func (w *Writer) accountWorkerPanicFailures(batch []*model.TrapEntry, reportedFailed int, err error) {
-	if reportedFailed < 0 {
-		reportedFailed = 0
-	}
-	pending := make([]*model.TrapEntry, 0, len(batch)-min(reportedFailed, len(batch))+len(w.queue))
-	if reportedFailed < len(batch) {
-		pending = append(pending, batch[reportedFailed:]...)
-	}
-	for {
-		select {
-		case entry := <-w.queue:
-			pending = append(pending, entry)
-		default:
-			reported := 0
-			w.reportNewOTLPExportFailures(pending, &reported, output.StageWorker, err)
-			return
-		}
-	}
-}
-
-func (w *Writer) setLastErr(err error) {
-	w.lastErrM.Lock()
-	if w.lastErr == nil {
-		w.lastErr = err
-	}
-	w.lastErrM.Unlock()
-}
-
-func (w *Writer) setClosedWithError(err error) {
-	w.setLastErr(err)
-	w.mu.Lock()
-	w.closed = true
-	w.mu.Unlock()
 }
 
 func buildOTLPExportRequest(jobName string, entries []*model.TrapEntry) (*collogpb.ExportLogsServiceRequest, error) {

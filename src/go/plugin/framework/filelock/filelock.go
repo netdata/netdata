@@ -4,27 +4,25 @@ package filelock
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"github.com/netdata/netdata/go/plugins/pkg/safefile"
-
-	"github.com/gofrs/flock"
 )
 
 func New(dir string) *Locker {
 	return &Locker{
 		suffix: ".collector.lock",
 		dir:    dir,
-		locks:  make(map[string]*flock.Flock),
+		locks:  make(map[string]io.Closer),
 	}
 }
 
 type Locker struct {
 	suffix string
 	dir    string
-	locks  map[string]*flock.Flock
+	locks  map[string]io.Closer
 }
 
 func (l *Locker) Lock(name string) (bool, error) {
@@ -41,56 +39,32 @@ func (l *Locker) Lock(name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	flags |= os.O_CREATE
-	// Preserve flock's access-mode requirements and network-filesystem retry behavior.
-	switch runtime.GOOS {
-	case "aix", "solaris", "illumos":
-		flags |= os.O_RDWR
+	locker, err := tryLockFile(filename, flags|os.O_CREATE)
+	if locker == nil {
+		return false, err
 	}
-	locker := flock.New(filename, flock.SetFlag(flags))
-
-	ok, err := locker.TryLock()
-	if ok {
-		// With a held lock Stat inspects the library's descriptor, not the pathname.
-		info, statErr := locker.Stat()
-		if statErr == nil && !info.Mode().IsRegular() {
-			statErr = &os.PathError{
-				Op:   "lock",
-				Path: filename,
-				Err:  safefile.ErrNotRegular,
-			}
-		}
-		if statErr != nil {
-			_ = locker.Close()
-			return false, statErr
-		}
-	}
-	if ok {
-		l.locks[filename] = locker
-	} else {
-		_ = locker.Close()
-	}
-
-	return ok, err
+	l.locks[filename] = locker
+	return true, nil
 }
 
-func (l *Locker) Unlock(name string) {
+// Unlock releases the lock and closes its handle. The lock file remains in place.
+func (l *Locker) Unlock(name string) error {
 	filename := l.filename(name)
 
 	locker, ok := l.locks[filename]
 	if !ok {
-		return
+		return nil
 	}
 
+	err := locker.Close()
 	delete(l.locks, filename)
-
-	_ = locker.Close()
+	return err
 }
 
 func (l *Locker) UnlockAll() {
 	for key, locker := range l.locks {
-		delete(l.locks, key)
 		_ = locker.Close()
+		delete(l.locks, key)
 	}
 }
 

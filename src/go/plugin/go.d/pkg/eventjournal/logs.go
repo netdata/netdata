@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package eventjournal
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+)
+
+// LogsConfig configures the logs Function of one namespace.
+type LogsConfig struct {
+	// Dir is the namespace directory, normally NamespaceDir(namespace). Each subdirectory is one log source.
+	Dir string
+	// Method is the method ID the handler answers.
+	Method string
+	// FunctionName is the public Function name.
+	FunctionName string
+	// SourceSelectorName and SourceSelectorHelp label the source (owner) selector.
+	SourceSelectorName string
+	SourceSelectorHelp string
+	// DefaultFacets are used when a request omits facets or sends an empty list.
+	DefaultFacets []string
+	// DefaultViewKeys are the columns shown by default.
+	DefaultViewKeys []string
+	// DefaultHistogram is the field the histogram groups by.
+	DefaultHistogram string
+	// VisibleColumns are columns forced visible in data responses.
+	VisibleColumns []string
+	// Subject starts error messages, such as "<Subject> logs query failed".
+	Subject string
+}
+
+// JournalFunction returns the journal SDK Function the handler runs.
+func (c LogsConfig) JournalFunction() sdkjournal.NetdataJournalFunction {
+	cfg := sdkjournal.SystemdJournalNetdataFunctionConfig()
+	cfg.FunctionName = c.FunctionName
+	cfg.SourceSelectorName = c.SourceSelectorName
+	cfg.SourceSelectorHelp = c.SourceSelectorHelp
+	cfg.DefaultFacets = c.DefaultFacets
+	cfg.DefaultViewKeys = c.DefaultViewKeys
+	cfg.DefaultHistogram = c.DefaultHistogram
+	return sdkjournal.NewNetdataJournalFunction(cfg, sdkjournal.SystemdJournalProfile{})
+}
+
+// LogsHandler answers raw logs Function requests over one namespace directory.
+type LogsHandler struct {
+	cfg  LogsConfig
+	logs sdkjournal.NetdataJournalFunction
+}
+
+var _ funcapi.RawMethodHandler = (*LogsHandler)(nil)
+
+func NewLogsHandler(cfg LogsConfig) *LogsHandler {
+	return &LogsHandler{
+		cfg:  cfg,
+		logs: cfg.JournalFunction(),
+	}
+}
+
+func (h *LogsHandler) MethodParams(context.Context, string) ([]funcapi.ParamConfig, error) {
+	return nil, nil
+}
+
+func (h *LogsHandler) Handle(_ context.Context, method string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
+	return funcapi.NotFoundResponse(method)
+}
+
+func (h *LogsHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+	if req.Method != h.cfg.Method {
+		return funcapi.NotFoundResponse(req.Method)
+	}
+	root := h.cfg.Dir
+	if err := h.validateRoot(root); err != nil {
+		return funcapi.UnavailableResponse(err.Error())
+	}
+	payload := h.requestPayload(req)
+	if err := validateRequestPayload(payload); err != nil {
+		return funcapi.ErrorResponse(400, "%s logs query failed: %v", h.cfg.Subject, err)
+	}
+
+	resp, err := h.logs.RunDirectoryRequestBytesWithOptions(root, payload, runOptions(ctx, req.Timeout, root))
+	if err != nil {
+		return funcapi.ErrorResponse(400, "%s logs query failed: %v", h.cfg.Subject, err)
+	}
+	for _, key := range h.cfg.VisibleColumns {
+		setColumnVisible(resp, key)
+	}
+	return funcapi.RawResponse(resp)
+}
+
+func (h *LogsHandler) Cleanup(context.Context) {
+	// No owned resources: the SDK journal function is stateless between calls.
+}
+
+func (h *LogsHandler) requestPayload(req funcapi.RawMethodRequest) []byte {
+	if req.Info {
+		return []byte(`{"info":true}`)
+	}
+	if len(bytes.TrimSpace(req.Payload)) == 0 {
+		return []byte(`{}`)
+	}
+	return h.withDefaultFacets(req.Payload)
+}
+
+// withDefaultFacets replaces an explicitly empty facets list with the defaults. Anything it cannot rewrite is passed
+// through for the SDK to accept or reject.
+func (h *LogsHandler) withDefaultFacets(payload []byte) []byte {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &object); err != nil {
+		return payload
+	}
+	facetsRaw, ok := object["facets"]
+	if !ok {
+		return payload
+	}
+	var facets []json.RawMessage
+	if err := json.Unmarshal(facetsRaw, &facets); err != nil || len(facets) != 0 {
+		return payload
+	}
+	defaultFacets, err := json.Marshal(h.cfg.DefaultFacets)
+	if err != nil {
+		return payload
+	}
+	object["facets"] = defaultFacets
+	normalized, err := json.Marshal(object)
+	if err != nil {
+		return payload
+	}
+	return normalized
+}
+
+func setColumnVisible(resp map[string]any, key string) {
+	columns, ok := resp["columns"].(map[string]any)
+	if !ok {
+		return
+	}
+	column, ok := columns[key].(map[string]any)
+	if !ok {
+		return
+	}
+	column["visible"] = true
+}
+
+func runOptions(ctx context.Context, timeout time.Duration, root string) sdkjournal.NetdataFunctionRunOptions {
+	opts := sdkjournal.DefaultNetdataFunctionRunOptions()
+	if timeout > 0 {
+		opts.Timeout = &timeout
+	}
+	opts.State = sourceState{
+		root: root,
+	}
+	opts.CancellationCallback = func() bool {
+		return ctx.Err() != nil
+	}
+	return opts
+}
+
+func (h *LogsHandler) validateRoot(root string) error {
+	info, err := os.Stat(root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New(h.cfg.Subject + " direct journal output has no sources")
+		}
+		return errors.New(h.cfg.Subject + " direct journal output is unavailable: " + err.Error())
+	}
+	if !info.IsDir() {
+		return errors.New(h.cfg.Subject + " direct journal output path is not a directory")
+	}
+	return nil
+}
+
+func validateRequestPayload(payload []byte) error {
+	var value any
+	if err := json.Unmarshal(payload, &value); err != nil {
+		return err
+	}
+	if _, ok := value.(map[string]any); !ok {
+		return errors.New("Netdata function request must be a JSON object")
+	}
+	return nil
+}
+
+// sourceState names each journal file's source after its owner directory: the first path segment under root.
+type sourceState struct {
+	root string
+}
+
+func (s sourceState) FileMetadata(path string) *sdkjournal.NetdataJournalFileMetadata {
+	rel, err := filepath.Rel(s.root, path)
+	if err != nil {
+		return nil
+	}
+	rel = filepath.Clean(rel)
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return nil
+	}
+
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		return nil
+	}
+
+	sourceType := uint64(sdkjournal.NetdataSourceTypeAll)
+	return &sdkjournal.NetdataJournalFileMetadata{
+		SourceType: &sourceType,
+		SourceName: parts[0],
+	}
+}
+
+func (s sourceState) UpdateFileJournalVsRealtimeDeltaUsec(string, uint64) {
+	// Per-file reader lag metrics are not published.
+}

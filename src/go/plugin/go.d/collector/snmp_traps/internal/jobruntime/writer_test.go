@@ -14,7 +14,6 @@ var _ output.Writer = (*mockTrapWriter)(nil)
 type mockTrapWriter struct {
 	mu                  sync.Mutex
 	entries             []*model.TrapEntry
-	flushes             int
 	closeAttempts       int
 	closed              bool
 	err                 error
@@ -28,16 +27,6 @@ func (m *mockTrapWriter) Write(entry *model.TrapEntry) error {
 		return m.err
 	}
 	m.entries = append(m.entries, entry)
-	return nil
-}
-
-func (m *mockTrapWriter) Flush() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.err != nil {
-		return m.err
-	}
-	m.flushes++
 	return nil
 }
 

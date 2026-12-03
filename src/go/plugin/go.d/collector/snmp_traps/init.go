@@ -17,6 +17,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/output/otlp"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/profilemetrics"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/receiver"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
 const (
@@ -50,8 +51,8 @@ func validateConfig(c Config) (validatedConfig, error) {
 	if err := validateJobName(c.Name); err != nil {
 		return validated, err
 	}
-	listen := toReceiverListenConfig(c.Listen)
-	if err := receiver.ValidateListen(listen); err != nil {
+	listen, err := receiver.PlanListen(toReceiverListenConfig(c.Listen))
+	if err != nil {
 		return validated, err
 	}
 
@@ -124,9 +125,9 @@ func validateConfig(c Config) (validatedConfig, error) {
 		return validated, err
 	}
 
-	var retention journal.Retention
+	var journalPolicy eventjournal.Policy
 	if journalEnabled {
-		retention, err = parseRetentionConfig(c.Retention)
+		journalPolicy, err = c.Retention.Policy(journal.DefaultMaxSize)
 		if err != nil {
 			return validated, err
 		}
@@ -162,7 +163,7 @@ func validateConfig(c Config) (validatedConfig, error) {
 		JobName:               c.Name,
 		Receiver:              receiverPolicy,
 		JournalEnabled:        journalEnabled,
-		Journal:               retention.Config(),
+		Journal:               journalPolicy,
 		OTLPEnabled:           c.OTLP.Enabled,
 		OTLP:                  otlpPolicy,
 		Dedup:                 dedupPolicy,

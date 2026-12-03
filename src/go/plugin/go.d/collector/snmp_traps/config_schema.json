@@ -411,13 +411,13 @@
         "properties": {
           "max_size": {
             "title": "Maximum total size",
-            "description": "Maximum total bytes across all journal files for this job. Set to null to disable size-based eviction.",
+            "description": "Maximum total bytes in this job's current machine-ID journal chain. Null or empty keeps the 10 GB default. Journals from previous machine IDs remain readable.",
             "type": ["string", "null"],
             "default": "10GB"
           },
           "max_duration": {
             "title": "Maximum age",
-            "description": "Maximum age of the oldest journal file before deletion. Set to null to disable age-based eviction.",
+            "description": "Maximum age of journal files in this job's current machine-ID chain. Null disables age-based eviction.",
             "type": ["string", "null"],
             "default": null
           },

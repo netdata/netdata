@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/hostidentity"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/receiver"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
 func TestDecodeErrorRealtimeSurvivesCachedHostIdentityFailure(t *testing.T) {
@@ -32,5 +32,5 @@ func TestDecodeErrorRealtimeSurvivesCachedHostIdentityFailure(t *testing.T) {
 
 type failingHostIdentity struct{ err error }
 
-func (f failingHostIdentity) FreshJournal() (hostidentity.Provider, error)   { return nil, f.err }
-func (f failingHostIdentity) CachedFallback() (hostidentity.Provider, error) { return nil, f.err }
+func (f failingHostIdentity) Fresh() (eventjournal.Host, error)          { return nil, f.err }
+func (f failingHostIdentity) CachedFallback() (eventjournal.Host, error) { return nil, f.err }

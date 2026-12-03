@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestValidateListen(t *testing.T) {
+func TestPlanListen(t *testing.T) {
 	tests := map[string]struct {
 		endpoints []Endpoint
 		wantErr   string
@@ -18,6 +18,32 @@ func TestValidateListen(t *testing.T) {
 		"valid multiple endpoints": {endpoints: []Endpoint{
 			{Protocol: "udp", Address: "0.0.0.0", Port: 162},
 			{Protocol: "udp", Address: "::1", Port: 3162},
+		}},
+		"IPv4 wildcard first": {endpoints: []Endpoint{
+			{Protocol: "udp", Address: "0.0.0.0", Port: 162},
+			{Protocol: "udp", Address: "::ffff:127.0.0.1", Port: 162},
+		}, wantErr: "wildcard listen overlap"},
+		"IPv4 wildcard last": {endpoints: []Endpoint{
+			{Protocol: "udp", Address: "127.0.0.1", Port: 162},
+			{Protocol: "udp", Address: "0.0.0.0", Port: 162},
+		}, wantErr: "wildcard listen overlap"},
+		"IPv4 wildcard and link-local": {endpoints: []Endpoint{
+			{Protocol: "udp", Address: "169.254.10.11", Port: 162},
+			{Protocol: "udp", Address: "0.0.0.0", Port: 162},
+		}, wantErr: "wildcard listen overlap"},
+		"IPv6 wildcard": {endpoints: []Endpoint{
+			{Protocol: "udp", Address: "::", Port: 162},
+			{Protocol: "udp", Address: "::1", Port: 162},
+		}, wantErr: "wildcard listen overlap"},
+		"distinct unicast addresses": {endpoints: []Endpoint{
+			{Protocol: "udp", Address: "127.0.0.1", Port: 162},
+			{Protocol: "udp", Address: "::1", Port: 162},
+			{Protocol: "udp", Address: "127.0.0.2", Port: 162},
+		}},
+		"platform-dependent binds": {endpoints: []Endpoint{
+			{Protocol: "udp", Address: "0.0.0.0", Port: 162},
+			{Protocol: "udp", Address: "224.0.0.254", Port: 162},
+			{Protocol: "udp", Address: "::1", Port: 162},
 		}},
 		"duplicate endpoint": {endpoints: []Endpoint{
 			{Protocol: "udp", Address: "127.0.0.1", Port: 162},
@@ -33,10 +59,10 @@ func TestValidateListen(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			err := ValidateListen(ListenConfig{Endpoints: tc.endpoints})
+			_, err := PlanListen(ListenConfig{Endpoints: tc.endpoints})
 			if tc.wantErr == "" {
 				if err != nil {
-					t.Fatalf("ValidateListen failed: %v", err)
+					t.Fatalf("PlanListen failed: %v", err)
 				}
 				return
 			}

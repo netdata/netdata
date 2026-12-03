@@ -25,6 +25,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/profiletest"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/receiver"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/telemetry"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/reversedns"
 )
 
@@ -83,7 +84,6 @@ func (w *countingWriter) Write(entry *model.TrapEntry) error {
 	return nil
 }
 
-func (w *countingWriter) Flush() error   { return nil }
 func (w *countingWriter) Close() error   { atomic.StoreInt32(&w.closed, 1); return nil }
 func (w *countingWriter) Written() int64 { return atomic.LoadInt64(&w.count) }
 
@@ -420,16 +420,12 @@ func BenchmarkFullPacketToJournalProductionQueue(b *testing.B) {
 		copy(pkt, data)
 		c.handleDatagram(testDatagram(pkt, peer, nil, nil))
 	}
-	if err := tw.Flush(); err != nil {
-		b.Fatalf("Flush: %v", err)
-	}
-	b.StopTimer()
-
-	journalDir := dir
 	if err := tw.Close(); err != nil {
 		b.Fatalf("Close: %v", err)
 	}
-	rows := countJournalRowsBenchmark(b, journalDir, "TRAP_CATEGORY=security")
+	b.StopTimer()
+
+	rows := countJournalRowsBenchmark(b, dir, "TRAP_CATEGORY=security")
 	if rows == 0 {
 		b.Fatal("expected queryable journal rows, got 0")
 	}
@@ -444,8 +440,9 @@ func BenchmarkFullPacketToJournalProductionQueue(b *testing.B) {
 func newBenchmarkJournalWriter(b *testing.B, dir string) *journal.Writer {
 	b.Helper()
 	writer, err := journal.Prepare(
+		b.Context(),
 		dir,
-		journal.Config{RotateSize: 200 * 1024 * 1024},
+		eventjournal.Policy{RotationSize: 200 * 1024 * 1024},
 		newTestJournalHostProvider(),
 		journal.Options{},
 	)
@@ -542,7 +539,7 @@ func newUDPPacketToJournalBenchmark(b *testing.B) *udpPacketToJournalBenchmark {
 	c := newBenchmarkJob("bench-udp", tw, idx)
 	port := freeUDPPort(b)
 	recv := newTestReceiver(c, receiver.PolicyConfig{
-		Listen:      receiver.ListenConfig{Endpoints: []receiver.Endpoint{{Protocol: "udp", Address: "127.0.0.1", Port: port}}},
+		Listen:      testListenPlan(b, port),
 		Versions:    []string{"v2c"},
 		Communities: []string{"example"},
 	})
@@ -586,14 +583,10 @@ func (h *udpPacketToJournalBenchmark) finish(b *testing.B, sent int64) {
 
 	deliveredCount := waitForBenchmarkDeliveries(b, &h.delivered, sent, 250*time.Millisecond)
 	h.receiver.Close()
-	if err := h.writer.Flush(); err != nil {
-		b.Fatalf("Flush: %v", err)
-	}
-	b.StopTimer()
-
 	if err := h.writer.Close(); err != nil {
 		b.Fatalf("Close: %v", err)
 	}
+	b.StopTimer()
 	rows := countJournalRowsBenchmark(b, h.journalDir, "TRAP_CATEGORY=security")
 	reportDrops(b, sent, rows)
 	elapsed := b.Elapsed().Seconds()

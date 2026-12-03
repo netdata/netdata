@@ -5,7 +5,7 @@ package snmp_traps
 import (
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/journaltest"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal/journaltest"
 )
 
 func requireJournalctl(t testing.TB) {

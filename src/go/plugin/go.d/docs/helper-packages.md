@@ -33,6 +33,7 @@ already owns the behavior.
 | Command execution | `src/go/plugin/go.d/pkg/ndexec` |
 | Long-running sampling commands | `src/go/plugin/go.d/pkg/streamexec` |
 | Log-file readers/parsers | `src/go/plugin/go.d/pkg/logs` |
+| Journal-backed event history with a logs Function | `src/go/plugin/go.d/pkg/eventjournal` |
 | IP range parsing | `src/go/plugin/go.d/pkg/iprange` |
 | Shared reverse-DNS lookup/cache | `src/go/plugin/go.d/pkg/reversedns` |
 | SQL query/scan helpers | `src/go/plugin/go.d/pkg/sqlquery` |
@@ -512,6 +513,27 @@ Why:
 - `logs.IsParseError` lets collection logic treat malformed rows differently from source failures.
 
 Do not open and seek log files manually unless the collector's source is not a normal file-tail workflow.
+
+## Event Journals
+
+Use `src/go/plugin/go.d/pkg/eventjournal` for a collector that keeps its own event history as journal files and serves
+it through a logs Function, such as received SNMP traps.
+
+- Layout: one stream per owner (normally a job) under `<log dir>/<namespace>/<owner>`. The owner MUST be a validated
+  single path segment.
+- Writing: call `OpenWriter(ctx, cfg)` only when the collector owns its active runtime. For an event receiver,
+  use `CollectorV2Runner.Run` after predecessor cleanup. `OpenWriter` acquires an exclusive filesystem lease for
+  the dedicated owner directory. Call `Start` before `Write` and `Close` on shutdown or a failed startup.
+  A full queue returns `ErrQueueFull`. Size the queue from the producer's rate and entry size.
+- Retention: embed `RetentionConfig` and pass a positive default byte count to `Policy`. The default storage
+  mode covers all machine IDs for an owner. The SNMP traps adapter selects the legacy machine-local mode to
+  preserve existing filename and eviction behavior.
+- Reading: `NewLogsHandler` answers one raw logs method over the namespace directory, with one source per owner.
+- Host identity: open each stream with the host from `HostIdentity.Fresh` and stamp that stream's entries with the
+  same host's monotonic clock. Use `HostIdentity.CachedFallback` only when no stream host exists, such as when the
+  journal is disabled.
+
+The package documentation owns the details.
 
 ## IP Ranges
 
