@@ -48,6 +48,128 @@ fn floats(series: &crate::result::ResultSeries) -> Vec<(i64, u64)> {
 }
 
 #[test]
+fn a_stored_window_counts_completed_members_and_stages_only_productive_values() {
+    fn mixed(i: usize) -> Sample {
+        let value = match i {
+            0 => SampleValue::Float(99.), // Excluded left endpoint.
+            1 => SampleValue::Float(9.),
+            2 => SampleValue::FloatHistogram(Default::default()),
+            _ => SampleValue::Float(7.),
+        };
+        Sample {
+            value,
+            ..crate::test_storage::counter(i)
+        }
+    }
+    let engine = Engine::default();
+    let control = Control::default();
+    for (fixed, request, ticks) in [
+        (false, QueryRequest::Instant { time_ms: 4000 }, 1),
+        (true, range(6000, 9000, 1000), 4),
+    ] {
+        let source = if fixed {
+            "max_over_time(counter_total[3s] @ 4)"
+        } else {
+            "max_over_time(counter_total[3s])"
+        };
+        let query = engine
+            .compile(source.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        for fail_second in [false, true] {
+            let mut provider = FixtureProvider::new(4, 1, 2);
+            provider.series[0].source.sample = mixed;
+            provider.series[1].source.fail_page = fail_second.then_some(0);
+            let account = EngineAccounting::default().query();
+            let report = query.collect_request_reported_in(
+                &provider,
+                request.into(),
+                &control,
+                &account,
+                Driver::Streaming,
+            );
+            let counts = &provider.series[0].source.counters;
+            assert_eq!(counts.opened.load(Ordering::Relaxed), 2);
+            assert_eq!(counts.peak.load(Ordering::Relaxed), 1);
+            let samples = report.observations.statistics.samples;
+            if fail_second {
+                assert!(report.result.is_err());
+                assert!(report.annotations.is_empty());
+                assert_eq!(report.observations.output_samples, 0);
+                let complete = if fixed { 0 } else { 13 };
+                assert_eq!(
+                    (samples.total_queryable_samples, samples.samples_read),
+                    (complete, complete)
+                );
+            } else {
+                let answer = report.result.as_ref().unwrap();
+                assert_eq!(answer.series.len(), 2);
+                for (series, value) in answer.series.iter().zip([9.0_f64, 4.0]) {
+                    assert_eq!(series.points.len(), ticks);
+                    for p in &series.points {
+                        assert!(
+                            matches!(p.value, OwnedValue::Float(f) if f.to_bits() == value.to_bits())
+                        );
+                    }
+                }
+                assert_eq!(
+                    answer.annotations.iter().next().unwrap().kind,
+                    AnnotationKind::HistogramIgnoredInMixedRange
+                );
+                assert_eq!(
+                    (samples.total_queryable_samples, samples.samples_read),
+                    (16 * ticks as u64, 16)
+                );
+            }
+            provider.assert_closed();
+            drop(report);
+            account.snapshot().assert_memory_released();
+        }
+    }
+}
+
+#[test]
+fn failed_single_window_arithmetic_keeps_reads_and_stops_before_the_next_member() {
+    let control = Control::default();
+    let mut options = EngineOptions::default();
+    options.parser.experimental_functions = true;
+    let query = Engine::default()
+        .compile(
+            b"double_exponential_smoothing(counter_total[3s], 0, 0.5)",
+            options,
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(4, 1, 2);
+    provider.series[1].source.fail_page = Some(0);
+    let request = QueryRequest::Instant { time_ms: 4000 };
+    let account = EngineAccounting::default().query();
+    let report = query.collect_request_reported_in(
+        &provider,
+        request.into(),
+        &control,
+        &account,
+        Driver::Streaming,
+    );
+    assert!(matches!(&report.result,
+        Err(ExecutionError::Evaluation(EvaluationError::Runtime(message)))
+        if message.starts_with(b"invalid smoothing factor")));
+    let stats = report.observations.statistics.samples;
+    assert_eq!((stats.samples_read, stats.total_queryable_samples), (3, 0));
+    assert_eq!(report.observations.output_samples, 0);
+    assert_eq!(
+        provider.series[0]
+            .source
+            .counters
+            .opened
+            .load(Ordering::Relaxed),
+        1
+    );
+    provider.assert_closed();
+    drop(report);
+    account.snapshot().assert_memory_released();
+}
+
+#[test]
 fn median_counts_overlap_once_per_window_and_opens_one_cursor_per_series() {
     let control = Control::default();
     let compiled = Engine::default()

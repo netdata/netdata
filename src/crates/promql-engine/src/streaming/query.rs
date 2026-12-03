@@ -24,6 +24,12 @@ mod numeric;
 use numeric::NumericWindow;
 #[path = "selection.rs"]
 mod selection;
+#[path = "stored_window.rs"]
+mod stored_window;
+use stored_window::StoredWindow;
+#[path = "staged.rs"]
+mod staged;
+use staged::ProductiveTick;
 #[path = "subquery.rs"]
 mod subquery;
 
@@ -83,8 +89,43 @@ impl<'q> PreparedQuery<'q> {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Operator {
+    Single(StoredWindow),
     Window(WindowOperator),
     Numeric(NumericWindow),
+}
+
+impl Operator {
+    fn moving(function: RangeFunction, parameters: [f64; 2]) -> Option<Self> {
+        let operator = match function {
+            RangeFunction::Numeric(kind) => {
+                return Some(Self::Numeric(NumericWindow { kind, parameters }));
+            }
+            RangeFunction::Rate(RateFunction::Extrapolated(kind)) => {
+                WindowOperator::Rolling(RollingOperator::Extrapolated(kind))
+            }
+            RangeFunction::Rate(RateFunction::Instant { counter }) => WindowOperator::Instant {
+                counter,
+                start_timestamps: false,
+            },
+            RangeFunction::Fold(
+                kind @ (FoldKind::Avg | FoldKind::Sum | FoldKind::Stdvar | FoldKind::Stddev),
+            ) => WindowOperator::Rolling(RollingOperator::Numeric(kind)),
+            RangeFunction::Fold(kind @ (FoldKind::First | FoldKind::Min | FoldKind::Max)) => {
+                WindowOperator::Select(kind)
+            }
+            RangeFunction::Fold(kind @ (FoldKind::Changes | FoldKind::Resets)) => {
+                WindowOperator::Transitions {
+                    kind,
+                    start_timestamps: false,
+                }
+            }
+            RangeFunction::Fold(FoldKind::Count) => WindowOperator::Count,
+            RangeFunction::Fold(FoldKind::Last) => WindowOperator::Last,
+            RangeFunction::Fold(FoldKind::Present) => WindowOperator::Present,
+            RangeFunction::Fold(_) => return None,
+        };
+        Some(Self::Window(operator))
+    }
 }
 
 pub(super) struct Plan {
@@ -112,10 +153,10 @@ struct FoldRun<'a> {
 }
 
 impl FoldRun<'_> {
-    fn numeric_annotations(
+    fn annotations(
         &mut self,
         result: &crate::range_step::Output,
-        window: NumericWindow,
+        quantile: f64,
         metric: &[u8],
     ) -> Result<(), ExecutionError> {
         if !result.invalid_quantile && result.annotations.iter().all(Option::is_none) {
@@ -135,7 +176,7 @@ impl FoldRun<'_> {
         let span = expression.arena[id].span;
         if result.invalid_quantile {
             self.notes.add_invalid_quantile(
-                window.parameters[0],
+                quantile,
                 span,
                 &expression.source,
                 self.control,
@@ -210,9 +251,11 @@ impl Plan {
         let unsupported =
             || EvaluationError::Unsupported("streaming evaluator does not cover this expression");
         let grid = Grid::from(prepared.evaluator_header());
-        if prepared.header.value_type != ValueType::Matrix
-            || grid.interval_ms != prepared.header.step_ms
-            || !grid.forward_without_wrap()
+        let instant = prepared.header.step_ms == 0;
+        if !grid.forward_without_wrap()
+            || (!instant
+                && (prepared.header.value_type != ValueType::Matrix
+                    || grid.interval_ms != prepared.header.step_ms))
         {
             return Err(unsupported().into());
         }
@@ -271,7 +314,7 @@ impl Plan {
             return Err(unsupported().into());
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
-        let (operator, argument) = loop {
+        let (function, parameters, argument) = loop {
             let Expr::Call {
                 function: Some(function),
                 arguments,
@@ -279,87 +322,51 @@ impl Plan {
             else {
                 return Err(unsupported().into());
             };
-            if let Some(RangeFunction::Numeric(kind)) = RangeFunction::parse(function.name) {
-                if aggregate.is_some() {
+            if let Some(map) = FloatFunction::parse(function.name) {
+                let [arg] = &arguments[..] else {
                     return Err(unsupported().into());
-                }
-                let (matrix, parameters) = if kind == NumericRangeFunction::Quantile {
+                };
+                maps.push(map);
+                node = arena.unparenthesized(*arg, control, account)?;
+                continue;
+            }
+            if function.name == "absent_over_time" {
+                return Err(unsupported().into());
+            }
+            let function = RangeFunction::parse(function.name).ok_or_else(unsupported)?;
+            let (matrix, parameters) =
+                if function == RangeFunction::Numeric(NumericRangeFunction::Quantile) {
                     arguments.split_last()
                 } else {
                     arguments.split_first()
                 }
                 .ok_or_else(unsupported)?;
-                if parameters.len() != kind.parameters() {
-                    return Err(unsupported().into());
-                }
-                let mut values = [0.; 2];
-                for (slot, &parameter) in values.iter_mut().zip(parameters) {
-                    let id = arena.unparenthesized(parameter, control, account)?;
-                    let Expr::Number {
-                        value,
-                        duration: false,
-                    } = arena[id].expression
-                    else {
-                        return Err(unsupported().into());
-                    };
-                    *slot = value;
-                }
-                break (
-                    Operator::Numeric(NumericWindow {
-                        kind,
-                        parameters: values,
-                    }),
-                    arena.unparenthesized(*matrix, control, account)?,
-                );
-            }
-            let [arg] = &arguments[..] else {
+            let count = match function {
+                RangeFunction::Numeric(kind) if aggregate.is_none() => kind.parameters(),
+                RangeFunction::Numeric(_) => return Err(unsupported().into()),
+                _ => 0,
+            };
+            if parameters.len() != count {
                 return Err(unsupported().into());
-            };
-            let arg = arena.unparenthesized(*arg, control, account)?;
-            if let Some(map) = FloatFunction::parse(function.name) {
-                maps.push(map);
-                node = arg;
-                continue;
             }
-            let operator = match RangeFunction::parse(function.name) {
-                Some(RangeFunction::Rate(RateFunction::Extrapolated(kind))) => {
-                    WindowOperator::Rolling(RollingOperator::Extrapolated(kind))
-                }
-                Some(RangeFunction::Rate(RateFunction::Instant { counter })) => {
-                    WindowOperator::Instant {
-                        counter,
-                        start_timestamps: false,
-                    }
-                }
-                Some(RangeFunction::Fold(
-                    kind @ (FoldKind::Avg | FoldKind::Sum | FoldKind::Stdvar | FoldKind::Stddev),
-                )) => WindowOperator::Rolling(RollingOperator::Numeric(kind)),
-                Some(RangeFunction::Fold(
-                    kind @ (FoldKind::First | FoldKind::Min | FoldKind::Max),
-                )) => WindowOperator::Select(kind),
-                Some(RangeFunction::Fold(kind @ (FoldKind::Changes | FoldKind::Resets))) => {
-                    WindowOperator::Transitions {
-                        kind,
-                        start_timestamps: false,
-                    }
-                }
-                Some(RangeFunction::Fold(FoldKind::Count)) => WindowOperator::Count,
-                Some(RangeFunction::Fold(FoldKind::Last)) => WindowOperator::Last,
-                Some(RangeFunction::Fold(FoldKind::Present))
-                    if function.name == "present_over_time" =>
-                {
-                    WindowOperator::Present
-                }
-                _ => return Err(unsupported().into()),
-            };
-            break (Operator::Window(operator), arg);
+            let mut values = [0.; 2];
+            for (slot, &parameter) in values.iter_mut().zip(parameters) {
+                let id = arena.unparenthesized(parameter, control, account)?;
+                let Expr::Number {
+                    value,
+                    duration: false,
+                } = arena[id].expression
+                else {
+                    return Err(unsupported().into());
+                };
+                *slot = value;
+            }
+            break (
+                function,
+                values,
+                arena.unparenthesized(*matrix, control, account)?,
+            );
         };
-        // A terminal numeric window consumes no source start time and projects labels at the root.
-        if (query.options.start_timestamps || query.options.delayed_name_removal)
-            && !(matches!(operator, Operator::Numeric(_)) && maps.is_empty())
-        {
-            return Err(unsupported().into());
-        }
         let Expr::Matrix {
             selector,
             range: range_ns,
@@ -371,16 +378,63 @@ impl Plan {
         let Expr::Selector(s) = &arena[selector].expression else {
             return Err(unsupported().into());
         };
-        let (schedule, last) = window_schedule(inner_grid, range_ns).ok_or_else(unsupported)?;
-        if s.anchored
-            || s.smoothed
-            || !plain_time(&s.modifiers)
-            || !s.matchers.iter().flatten().any(|m| {
-                m.kind == MatchType::Equal && &*m.name == b"__name__" && !m.value.is_empty()
-            })
-        {
+        if s.anchored || s.smoothed {
             return Err(unsupported().into());
         }
+        let fixed = prepared.timestamp(selector, &s.modifiers).is_some();
+        let operator = if instant || fixed {
+            if aggregate.is_some()
+                || outer.is_some()
+                || !maps.is_empty()
+                || s.modifiers.original_offset_expression.is_some()
+                || s.modifiers.original_offset % 1_000_000 != 0
+                || range_ns <= 0
+                || range_ns % 1_000_000 != 0
+                || s.modifiers.start_or_end.is_some() && !fixed
+                || fixed && !prepared.flags().invariants[query.expression.root.0]
+                || !grid.steps().is_ok_and(|steps| steps > 0)
+                || !StoredWindow::one_pass(function)
+            {
+                return Err(unsupported().into());
+            }
+            let header = prepared.evaluator_header();
+            inner_grid = Grid::from(prepared.scope_header(selector, header));
+            if inner_grid.start_ms != inner_grid.end_ms
+                || !crate::evaluator::supports_selector_schedule(
+                    selector,
+                    s,
+                    prepared,
+                    false,
+                    range_ns / 1_000_000,
+                    inner_grid,
+                )
+            {
+                return Err(unsupported().into());
+            }
+            let offset =
+                prepared.adjusted_offset(selector, &s.modifiers, inner_grid.start_ms) / 1_000_000;
+            Operator::Single(StoredWindow {
+                function,
+                parameters,
+                output: grid,
+                invariant: fixed,
+                value_time_ms: prepared.scope_header(node, header).start_ms,
+                source_end_ms: inner_grid.start_ms - offset,
+            })
+        } else {
+            // Moving typed numeric windows project labels at the root and ignore source start times.
+            if ((query.options.start_timestamps || query.options.delayed_name_removal)
+                && !(matches!(function, RangeFunction::Numeric(_)) && maps.is_empty()))
+                || !plain_time(&s.modifiers)
+                || !s.matchers.iter().flatten().any(|m| {
+                    m.kind == MatchType::Equal && &*m.name == b"__name__" && !m.value.is_empty()
+                })
+            {
+                return Err(unsupported().into());
+            }
+            Operator::moving(function, parameters).ok_or_else(unsupported)?
+        };
+        let (schedule, last) = window_schedule(inner_grid, range_ns).ok_or_else(unsupported)?;
         Ok(Self {
             selector,
             argument,
@@ -428,6 +482,11 @@ impl Plan {
                     "streaming output has overlapping label keys",
                 )
                 .into());
+            }
+            if let Operator::Single(window) = self.operator {
+                return self.run_stored_window(
+                    window, compiled, catalog, scope, control, account, sink, &mut notes,
+                );
             }
             if self.first > self.last {
                 return Ok(());
@@ -503,6 +562,9 @@ impl Plan {
                                 };
                             let mut work = WindowWork::default();
                             let result = match self.operator {
+                                Operator::Single(_) => {
+                                    unreachable!("single window already evaluated")
+                                }
                                 Operator::Window(window) => self.scan_series(
                                     window,
                                     series,
@@ -521,7 +583,7 @@ impl Plan {
                                     account,
                                     &mut work,
                                     &mut |tick, result, units| {
-                                        run.numeric_annotations(&result, window, name)?;
+                                        run.annotations(&result, window.parameters[0], name)?;
                                         if result.nonempty {
                                             let value = result.value.map(|v| match v {
                                                 crate::result::OwnedValue::Float(f) => f,
@@ -553,12 +615,17 @@ impl Plan {
             }
             Ok(())
         })();
-        *annotations = notes.finish();
+        if result.is_ok() || !matches!(self.operator, Operator::Single(_)) {
+            *annotations = notes.finish();
+        }
         result
     }
 
     fn label_projection(&self) -> LabelProjection {
         let preserves_name = match self.operator {
+            Operator::Single(window) => {
+                matches!(window.function, RangeFunction::Fold(kind) if kind.preserves_name())
+            }
             Operator::Window(WindowOperator::Select(kind)) => kind.preserves_name(),
             Operator::Window(WindowOperator::Last) => true,
             _ => false,

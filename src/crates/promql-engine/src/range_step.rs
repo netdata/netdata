@@ -7,7 +7,7 @@ use crate::{
     mad,
     range_numeric::{NumericRangeFunction, NumericRangeOutput, NumericStep},
     range_rates,
-    range_reduce::{FoldError, FoldKind, FoldStep},
+    range_reduce::{FoldError, FoldKind, FoldStep, RangeFunction},
     result::OwnedValue,
     storage::Control,
     temporal_quantile,
@@ -47,6 +47,22 @@ pub(crate) enum Kernel {
     Quantile(temporal_quantile::Step),
 }
 impl Kernel {
+    pub(crate) fn new(
+        function: RangeFunction,
+        parameters: [f64; 2],
+        time_ms: i64,
+        input: crate::range_float::RateInput,
+        account: &QueryAccounting,
+    ) -> Self {
+        match function {
+            RangeFunction::Fold(kind) => {
+                Self::Fold(FoldStep::new(kind, input.window.start_timestamps))
+            }
+            RangeFunction::Rate(kind) => Self::Rate(range_rates::Step::new(input, kind)),
+            RangeFunction::Numeric(kind) => Self::numeric(kind, parameters, time_ms, account),
+        }
+    }
+
     pub(crate) fn numeric(
         function: NumericRangeFunction,
         parameters: [f64; 2],

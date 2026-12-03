@@ -39,15 +39,6 @@ struct MapFailure {
     error: ExecutionError,
 }
 
-// The map owns a complete vector at this tick. Delayed cleanup owns the final output.
-struct ProductiveTick {
-    before_output: Option<LabelProjection>,
-    during_output: bool,
-    delayed: bool,
-    values: AccountedVec<(usize, OwnedValue)>,
-    floats: OwnedSamples,
-}
-
 impl<S: OutputSink> SelectionOutput<'_, S> {
     fn emit(
         &mut self,
@@ -80,10 +71,7 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
                 )?,
                 SelectorValue::Owned(value) => value.value,
             };
-            if matches!(value, OwnedValue::Float(_)) {
-                tick.floats.add(1);
-            }
-            tick.values.push((ordinal, value));
+            tick.push(ordinal, value);
             return Ok(());
         }
         scheduled_output::emit_point(
@@ -106,26 +94,11 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
         if let Some(failure) = self.map_failure {
             return Err(failure.error);
         }
-        let Some(mut tick) = self.tick else {
+        let Some(tick) = self.tick else {
             return Ok(());
         };
         let (control, account) = (self.control, self.account);
-        let selector = self.plan.selector;
-        if let Some(projection) = tick.before_output {
-            let mut seen = crate::evaluator::UniqueKinds::new(account);
-            for &(ordinal, _) in &tick.values {
-                control.check()?;
-                let key = catalog
-                    .with_series(selector, ordinal, |series| {
-                        projected_hash(series, projection, control, account)
-                    })
-                    .expect("expanded selector series")?;
-                seen.insert((key, 1), account, control)?;
-            }
-        }
-        let mut cleaned = tick
-            .during_output
-            .then(|| crate::evaluator::UniqueKinds::new(account));
+        tick.check_before(catalog, self.plan.selector, control, account)?;
         let first = self.plan.schedule.start_ms + self.plan.offset_ms;
         let grid = self.plan.invariant_output.unwrap_or(Grid {
             start_ms: first,
@@ -140,46 +113,15 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
                 account,
             ));
         }
-        for (position, (ordinal, value)) in tick.values.into_iter().enumerate() {
-            control.check()?;
-            catalog
-                .with_series(selector, ordinal, |series| {
-                    let (_, labels) = projected_labels(series, self.plan.labels, control, account)?;
-                    if let Some(seen) = &mut cleaned {
-                        let key = crate::label_hash::full_views(
-                            labels.iter().copied(),
-                            control,
-                            account,
-                        )?;
-                        seen.insert((key, 1), account, control)?;
-                    }
-                    let id = if tick.delayed { position } else { ordinal };
-                    let mut clock = Traversal::new(grid, true);
-                    while let Some((time_ms, _)) = clock.current() {
-                        control.check()?;
-                        scheduled_output::emit_point(
-                            self.sink,
-                            id,
-                            &labels,
-                            SampleRef {
-                                time_ms,
-                                start_time_ms: 0,
-                                value: value.as_ref(),
-                            },
-                            control,
-                            account,
-                        )?;
-                        account.output(1);
-                        clock.advance();
-                    }
-                    Ok::<(), ExecutionError>(())
-                })
-                .expect("expanded selector series")?;
-            if matches!(value, OwnedValue::Float(_)) {
-                tick.floats.resize(tick.floats.units() - 1);
-            }
-        }
-        Ok(())
+        tick.publish(
+            catalog,
+            self.plan.selector,
+            self.plan.labels,
+            grid,
+            self.sink,
+            control,
+            account,
+        )
     }
 }
 
@@ -665,13 +607,12 @@ impl SelectionPlan {
         } else {
             output_collision.then_some(self.labels)
         };
-        Ok(Some(ProductiveTick {
+        Ok(Some(ProductiveTick::new(
             before_output,
-            during_output: delayed && output_collision,
+            delayed && output_collision,
             delayed,
-            values: AccountedVec::new(account, MemoryKind::Workspace),
-            floats: OwnedSamples::new(account, 0),
-        }))
+            account,
+        )))
     }
 }
 

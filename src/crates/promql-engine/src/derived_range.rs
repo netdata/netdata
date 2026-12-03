@@ -9,8 +9,7 @@ use crate::{
     frontend::ast::NodeId,
     query_scopes::Grid,
     range_float::{RateInput, RateWindow},
-    range_rates,
-    range_reduce::{FoldStep, RangeFunction},
+    range_reduce::RangeFunction,
     range_step::{Kernel, Output, Pass},
     result::OwnedValue,
     storage::Control,
@@ -107,17 +106,13 @@ impl Input {
 
 impl Kernel {
     fn for_derived(input: Input, account: &QueryAccounting) -> Self {
-        match input.function {
-            RangeFunction::Fold(kind) => {
-                Self::Fold(FoldStep::new(kind, input.options.start_timestamps))
-            }
-            RangeFunction::Rate(kind) => {
-                Self::Rate(range_rates::Step::new(input.rate_input(), kind))
-            }
-            RangeFunction::Numeric(kind) => {
-                Self::numeric(kind, input.parameters, input.options.time_ms, account)
-            }
-        }
+        Self::new(
+            input.function,
+            input.parameters,
+            input.options.time_ms,
+            input.rate_input(),
+            account,
+        )
     }
     fn visit(
         &mut self,
