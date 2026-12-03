@@ -3208,8 +3208,10 @@ static int test_inicfg_section_reload(void) {
     // the OS temporary directory; P_tmpdir is the drive root on UCRT64
     char tmpdir[FILENAME_MAX + 1];
     size_t tmpdir_length = sizeof(tmpdir);
-    if(uv_os_tmpdir(tmpdir, &tmpdir_length) != 0 || !tmpdir_length)
-        snprintfz(tmpdir, sizeof(tmpdir), "/tmp");
+    if(uv_os_tmpdir(tmpdir, &tmpdir_length) != 0) {
+        fprintf(stderr, "%s: cannot get the temporary directory\n", __FUNCTION__);
+        return 1;
+    }
 
     char filename[FILENAME_MAX + 1];
     snprintfz(filename, sizeof(filename), "%s/netdata-unittest-inicfg-XXXXXX", tmpdir);
