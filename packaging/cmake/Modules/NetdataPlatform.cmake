@@ -8,6 +8,8 @@ include_guard()
 macro(_nd_windows_config)
   set(OS_WINDOWS True)
 
+  # The MSI is staged from <build>/stage/opt/netdata (build.ps1 and compile-on-windows.sh
+  # force this prefix) and WiX embeds that layout, so the prefix must end in /opt/netdata.
   if(NOT "${CMAKE_INSTALL_PREFIX}" MATCHES "[/\\\\]opt[/\\\\]netdata$")
     message(FATAL_ERROR "CMAKE_INSTALL_PREFIX must end with /opt/netdata, but it is set to ${CMAKE_INSTALL_PREFIX}")
   endif()
