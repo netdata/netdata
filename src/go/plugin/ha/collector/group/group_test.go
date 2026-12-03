@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"net"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/memberlist"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -301,4 +303,25 @@ func TestGroupTakeover(t *testing.T) {
 
 func collectSeries(tc *testCluster, id string) (map[string]metrix.SampleValue, error) {
 	return collecttest.CollectScalarSeries(tc.running[id].collector, metrix.ReadFlatten())
+}
+
+// Once the listener runs, the local member's row shows it listening, at the address its peers use rather than a
+// wildcard listen address, also in a group no peer event reaches.
+func TestGroupLocalRowShowsTheAdvertisedAddress(t *testing.T) {
+	tc := newTestCluster(t, "a")
+	loopback := tc.addrs["a"]
+	_, port, err := net.SplitHostPort(loopback)
+	require.NoError(t, err)
+	c := tc.collector("a")
+	c.Listen = net.JoinHostPort("0.0.0.0", port)
+	// The transport binds the loopback address, so memberlist advertises it in place of a private address.
+	c.newTransport = func(string) func() (memberlist.NodeAwareTransport, error) { return tc.net.Transport(loopback) }
+	r, err := startGroup(t, c)
+	require.NoError(t, err)
+	tc.running["a"] = r
+
+	m, ok := tc.local("a")
+	require.True(t, ok)
+	assert.Equal(t, loopback, m.Address)
+	assert.Equal(t, statusListening, m.Status)
 }

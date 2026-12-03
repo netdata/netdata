@@ -205,6 +205,7 @@ type Membership struct {
 	lists     map[string]heldList
 	resolved  map[string][]string // configured entry -> ip:port addresses
 	self      map[string]bool     // ip:port addresses of this member
+	address   string              // the address this member advertises
 	stopped   bool
 	publishCh chan struct{}
 	sendCh    chan struct{}
@@ -272,16 +273,30 @@ func (m *Membership) Start() error {
 	if err != nil {
 		return fmt.Errorf("open the peer listener on %s: %w", m.cfg.Listen, err)
 	}
+	// memberlist calls the delegates holding its node lock, and they take mu, so its node is read before mu.
+	local := ml.LocalNode()
 	ctx, cancel := context.WithCancel(context.Background())
 	m.mu.Lock()
 	m.ml = ml
 	m.cancel = cancel
-	m.self = selfAddresses(ml.LocalNode(), m.cfg.Listen)
+	m.self = selfAddresses(local, m.cfg.Listen)
+	m.address = net.JoinHostPort(local.Addr.String(), strconv.Itoa(int(local.Port)))
 	m.mu.Unlock()
 
 	go m.rejoinLoop(ctx)
 	go m.publishLoop(ctx)
 	return nil
+}
+
+// Address returns the address this member advertises to its peers, or empty before the listener runs. With a
+// wildcard listen address and no advertise address, memberlist chooses it among the host's private addresses.
+func (m *Membership) Address() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped {
+		return ""
+	}
+	return m.address
 }
 
 // Stop ends the membership. A graceful stop first tells the peers that this member leaves, for at most a second.

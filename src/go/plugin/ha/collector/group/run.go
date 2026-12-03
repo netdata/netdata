@@ -78,6 +78,13 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		return err
 	}
 	retry := r.startNetwork()
+	if r.membership != nil {
+		// Publish the listener status and the advertised address; the decision does not change.
+		if err := r.evaluate(); err != nil {
+			r.membership.Stop(true)
+			return err
+		}
+	}
 	ready()
 
 	timer := time.NewTimer(0)
@@ -216,7 +223,14 @@ func (r *groupRuntime) stop() {
 
 func (r *groupRuntime) rows(view peer.View) []status.MemberState {
 	c := r.c
-	address := c.Advertise
+	// The address peers use once the listener runs; before that, the configured one.
+	var address string
+	if r.membership != nil {
+		address = r.membership.Address()
+	}
+	if address == "" {
+		address = c.Advertise
+	}
 	if address == "" {
 		address = c.Listen
 	}

@@ -58,7 +58,8 @@ The Functions are process Function providers, so the plugin runs, and answers th
 - `Run` claims the port, reads the group's state file, and starts the decision core: resumed from the hand-off
   registry when the previous runtime of the group stopped within the carry-over lifetime, `pending` otherwise. A
   group without a listener promotes itself at once. `Run` makes the first decision, persisting a new epoch first,
-  publishes the group, opens the listener, and only then signals readiness.
+  publishes the group, opens the listener, publishes again with the listener's status and advertised address, and
+  only then signals readiness.
 - `Run` then evaluates the core on every view change, at the core's next deadline and on a takeover request; a new
   takeover epoch is written durably before it is advertised or reported.
 - A listener that cannot be opened (for example the port is taken by another process) does not end `Run`: the
@@ -185,7 +186,9 @@ The framework's `update_every` and `autodetection_retry` apply as for any module
 memberlist knows, and every configured peer never reached. memberlist keeps a member that failed or left for 30 s;
 after that a configured peer is shown by its address as never reached (`failed`) and any other member is dropped, so
 `ha.members` stops counting a decommissioned member that nobody configured. Columns: `Key` (hidden: `<group>/<member ID>`, or
-`<group>/<address>` for a peer never reached), `Group`, `Member`, `Member ID` (hidden), `Address`, `Local`,
+`<group>/<address>` for a peer never reached), `Group`, `Member`, `Member ID` (hidden), `Address` (for the local
+member, the address it advertises: with a wildcard `listen` and no `advertise`, the private address memberlist chose),
+`Local`,
 `Membership` (`alive`, `failed`, `left`), `Role` (as advertised; empty unless alive), `Takeover Epoch`,
 `Time In Role`, `Role Since` (hidden) and `Status` (local row: `no listener`, `listening` or the listener error). A
 split shows as two `active` rows. A group whose runtime is not running is not listed.
