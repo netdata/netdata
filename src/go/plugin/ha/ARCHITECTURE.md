@@ -167,7 +167,7 @@ member declares a silent member failed within it, for every group size.
 | Option | Default | Bounds | Meaning |
 |---|---|---|---|
 | `listen` | empty | IP literal and port (decimal, no leading zero) | The group's listener, UDP and TCP. Empty: no network, a group of one. |
-| `advertise` | empty | IP literal and port | The address peers use to reach this member, when it differs from `listen`. A wildcard `listen` with no `advertise` advertises a private address of the host. |
+| `advertise` | empty | IP literal and port | The address peers use to reach this member, when it differs from `listen`. A wildcard `listen` with no `advertise` advertises one of the host's private addresses (memberlist accepts any forwardable RFC 6890 special-purpose address, such as RFC 1918 and 100.64.0.0/10); on a host with only public addresses the listener fails ("no private IP address found") until `advertise` is set. |
 | `peers` | empty | `host` or `host:port`; port defaults to the `listen` port | Members to join and rejoin. This member's own address is skipped, so every member can carry one list. Requires `listen`. |
 | `key` | empty | base64 of 32 bytes | The group key. Required with `listen`. |
 | `hold_down` | 10 s | 2 s to 10 min | How long no active member must be visible before this member takes over. |
@@ -187,7 +187,7 @@ memberlist knows, and every configured peer never reached. memberlist keeps a me
 after that a configured peer is shown by its address as never reached (`failed`) and any other member is dropped, so
 `ha.members` stops counting a decommissioned member that nobody configured. Columns: `Key` (hidden: `<group>/<member ID>`, or
 `<group>/<address>` for a peer never reached), `Group`, `Member`, `Member ID` (hidden), `Address` (for the local
-member, the address it advertises: with a wildcard `listen` and no `advertise`, the private address memberlist chose),
+member, the address it advertises: with a wildcard `listen` and no `advertise`, the address memberlist chose),
 `Local`,
 `Membership` (`alive`, `failed`, `left`), `Role` (as advertised; empty unless alive), `Takeover Epoch`,
 `Time In Role`, `Role Since` (hidden) and `Status` (local row: `no listener`, `listening` or the listener error). A

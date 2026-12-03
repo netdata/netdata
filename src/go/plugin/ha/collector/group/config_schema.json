@@ -74,7 +74,7 @@
     },
     "advertise": {
       "ui:placeholder": "192.0.2.10:7950",
-      "ui:help": "Set it when the listen address is a wildcard on a host with several addresses, or with no private address, or behind address translation."
+      "ui:help": "Set it when the listen address is a wildcard on a host with several addresses or with only public addresses, or behind address translation."
     },
     "key": {
       "ui:widget": "password",
