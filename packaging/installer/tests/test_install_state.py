@@ -15,87 +15,6 @@ FUNCTIONS = ROOT / 'packaging/installer/functions.sh'
 INVENTORY_JOB = ROOT / 'packaging/makeself/jobs/97-create-package-manifest.sh'
 
 
-class LegacyIOPingCleanupTests(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='netdata ioping upgrade ')
-        self.addCleanup(temporary.cleanup)
-        self.prefix = Path(temporary.name)
-        self.plugins = self.prefix / 'usr/libexec/netdata/plugins.d'
-        self.plugins.mkdir(parents=True)
-        self.stock = self.prefix / 'usr/lib/netdata/conf.d'
-        self.stock.parent.mkdir(parents=True)
-        self.user = self.prefix / 'etc/netdata'
-        self.user.mkdir(parents=True)
-        self.user_config = self.user / 'ioping.conf'
-        self.user_config.write_text('existing user config\n')
-        self.user_config.chmod(0o600)
-
-    def remove_legacy_ioping(self):
-        result = subprocess.run(
-            ['sh', '-ec', '. "$1"; remove_legacy_ioping "$2"', 'ioping-upgrade',
-             str(FUNCTIONS), str(self.prefix)],
-            capture_output=True, text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.user_config.read_text(), 'existing user config\n')
-        self.assertEqual(stat.S_IMODE(self.user_config.stat().st_mode), 0o600)
-
-    def test_removes_only_legacy_delivery_paths_and_can_retry(self):
-        helper = self.plugins / 'ioping'
-        helper.write_text('legacy helper\n')
-        helper.chmod(0o4750)
-        launcher = self.plugins / 'ioping.plugin'
-        launcher.symlink_to('old-launcher')
-        self.stock.mkdir()
-        stock_config = self.stock / 'ioping.conf'
-        stock_config.write_text('modified legacy stock config\n')
-        user_alias = self.user / 'ioping-from-stock.conf'
-        user_alias.symlink_to(stock_config)
-        replacement = self.stock / 'go.d/ioping.conf'
-        replacement.parent.mkdir()
-        replacement.write_text('new stock config\n')
-        external_ioping = self.prefix / 'usr/libexec/ioping'
-        external_ioping.write_text('external executable\n')
-
-        self.remove_legacy_ioping()
-        self.remove_legacy_ioping()
-
-        self.assertFalse(helper.exists())
-        self.assertFalse(launcher.is_symlink())
-        self.assertTrue(user_alias.is_symlink())
-        self.assertEqual(user_alias.read_text(), 'modified legacy stock config\n')
-        self.assertEqual(replacement.read_text(), 'new stock config\n')
-        self.assertEqual(external_ioping.read_text(), 'external executable\n')
-
-    def test_preserves_configuration_when_stock_directory_aliases_user_directory(self):
-        self.stock.symlink_to(self.user, target_is_directory=True)
-        self.remove_legacy_ioping()
-
-    @unittest.skipUnless(shutil.which('cmake'), 'CMake is required')
-    def test_cpack_keeps_old_ioping_config_as_optional_rpm_metadata(self):
-        for name in ('LICENSE', 'README.md'):
-            (self.prefix / name).symlink_to(ROOT / name)
-        (self.prefix / 'CMakeLists.txt').write_text(f'''cmake_minimum_required(VERSION 3.16...3.30)
-project(IOPingDelivery NONE)
-list(APPEND CMAKE_MODULE_PATH "{ROOT}/packaging/cmake/Modules")
-set(NETDATA_PACKAGE_VERSION 1.2.3)
-set(PKG_FILES_PATH "{ROOT}/packaging/cmake/pkg-files")
-include(NetdataUtil)
-include(Packaging)
-''')
-        build = self.prefix / 'build'
-        result = subprocess.run(
-            ['cmake', '-S', str(self.prefix), '-B', str(build)],
-            capture_output=True, text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        config = (build / 'CPackConfig.cmake').read_text()
-        main_files = next(line for line in config.splitlines()
-                          if line.startswith('set(CPACK_RPM_NETDATA_USER_FILELIST '))
-        self.assertIn('%ghost %config(noreplace,missingok) %verify(not mode user group) '
-                      '/usr/lib/netdata/conf.d/ioping.conf', main_files)
-
-
 @unittest.skipUnless(sys.platform == 'linux', 'Linux installer permission semantics')
 class InstallStateTests(unittest.TestCase):
     def setUp(self):
@@ -379,23 +298,7 @@ install_netdata_dirs
 
     def test_actual_archive_overlay_preserves_state(self):
         paths = self.state_fixture()
-        user_config = self.prefix / 'etc/netdata/ioping.conf'
-        user_config.parent.mkdir(parents=True)
-        user_config.write_text('existing ioping user config\n')
-        paths.append(user_config)
         before = self.snapshot(paths)
-        retired = [self.prefix / relative for relative in (
-            'usr/libexec/netdata/plugins.d/ioping.plugin',
-            'usr/libexec/netdata/plugins.d/ioping',
-        )]
-        for path in retired:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text('old ioping payload\n')
-        stock_config = self.prefix / 'usr/lib/netdata/conf.d/ioping.conf'
-        stock_config.parent.mkdir(parents=True)
-        stock_config.write_text('modified legacy stock config\n')
-        user_alias = user_config.with_name('ioping-from-stock.conf')
-        user_alias.symlink_to(stock_config)
         payload = self.base / 'payload'
         (payload / 'system').mkdir(parents=True)
         shutil.copyfile(self.script, payload / 'system/setup.sh')
@@ -417,10 +320,6 @@ install_netdata_dirs
                                 capture_output=True, text=True)
         self.assertEqual(update.returncode, 0, update.stdout + update.stderr)
         self.assertEqual(self.snapshot(paths), before)
-        for path in retired:
-            self.assertFalse(path.exists(), path)
-        self.assertTrue(user_alias.is_symlink())
-        self.assertEqual(user_alias.read_text(), 'modified legacy stock config\n')
         self.assertEqual(stat.S_IMODE((self.prefix / 'usr/libexec/netdata').stat().st_mode) & 0o055, 0o055)
 
 

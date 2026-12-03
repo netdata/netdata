@@ -298,7 +298,6 @@ list(JOIN _main_deps ", " CPACK_DEBIAN_NETDATA_PACKAGE_DEPENDS)
 
 set(CPACK_DEBIAN_NETDATA_PACKAGE_CONTROL_EXTRA
 	  "${PKG_FILES_PATH}/deb/netdata/conffiles;"
-	  "${PKG_FILES_PATH}/deb/netdata/preinst"
 	  "${PKG_FILES_PATH}/deb/netdata/postinst"
 	  "${PKG_FILES_PATH}/deb/netdata/prerm"
 	  "${PKG_FILES_PATH}/deb/netdata/postrm")
@@ -407,9 +406,6 @@ set(CPACK_RPM_NETDATA_USER_FILELIST
     "%dir /usr/libexec/netdata/plugins.d"
     "%dir /usr/lib/netdata"
     "%dir /usr/lib/netdata/conf.d"
-    # Retain this legacy config in the RPM database so upgrades preserve any
-    # existing file and its aliases. The package supplies no file contents.
-    "%ghost %config(noreplace,missingok) %verify(not mode user group) /usr/lib/netdata/conf.d/ioping.conf"
     "%config(noreplace) /etc/netdata/netdata.conf"
     "%config(noreplace) /etc/netdata/netdata-updater.conf"
     "%config(noreplace) /etc/logrotate.d/netdata"

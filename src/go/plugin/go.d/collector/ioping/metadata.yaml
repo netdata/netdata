@@ -84,24 +84,27 @@ modules:
         list:
           - title: Migrate jobs from the standalone IOPing plugin
             description: |
-              Only when you upgrade an Agent that ran the standalone IOPing plugin (`ioping.plugin`): the upgrade
-              removes that plugin and its `ioping` executable, so its destinations are not probed until you add jobs
-              here. The standalone plugin's `ioping.conf` stays in place for reference; nothing reads it.
+              Only when you upgrade an Agent that ran the standalone IOPing plugin (`ioping.plugin`). The upgrade does
+              not migrate its jobs. Native packages remove the plugin, so its destinations are not probed until you
+              add jobs here. Static and source installs keep the old plugin, and it keeps running until you delete it.
 
-              1. Create a job with a unique name in `go.d/ioping.conf` and copy the `destination` from `ioping.conf`.
+              1. Create a job with a unique name in `go.d/ioping.conf` and copy the `destination` from your
+                 `ioping.conf` in the Netdata config directory.
               2. Convert `request_size` to a byte count or a size with a unit, such as `4 KiB` for `4k`, and the
                  interval to whole seconds, such as `update_every: 1` for `1s`.
               3. For a directory probed with `-W` in `ioping_opts`, set `mode: write`. Check any other `ioping_opts`
                  flags against the options below.
-              4. Repeat for each copy of the launcher you installed as `<name>.plugin`, using its `<name>.conf`. Then
-                 delete the copy, or set `<name> = no` under `[plugins]` in `netdata.conf`.
-              5. Restart the Agent and check that the new jobs report latency.
+              4. Repeat for each copy of the launcher you installed as `<name>.plugin`, using its `<name>.conf`.
+              5. Delete whatever remains of `ioping.plugin`, its `<name>.plugin` copies and the `ioping` executable
+                 in the plugins directory: `/usr/libexec/netdata/plugins.d`, or
+                 `/opt/netdata/usr/libexec/netdata/plugins.d` on static installs.
+              6. Restart the Agent and check that the new jobs report latency.
 
               The jobs chart under the `ioping.read_latency` and `ioping.write_latency` contexts, in seconds, with the
-              `ioping_read_latency` and `ioping_write_latency` alerts. The `ioping.latency` context and its
-              `ioping_disk_latency` alert no longer exist: update dashboards and custom alerts that use them. If you
-              edited `health.d/ioping.conf`, your copy replaces the stock file and the new alerts do not load: delete
-              it, or copy the new alerts into it.
+              `ioping_read_latency` and `ioping_write_latency` alerts. They do not produce the old `ioping.latency`
+              context, and its `ioping_disk_latency` alert is removed: update dashboards and custom alerts that use
+              them. If you edited `health.d/ioping.conf`, your copy replaces the stock file and the new alerts do not
+              load: delete it, or copy the new alerts into it.
       configuration:
         file:
           name: go.d/ioping.conf

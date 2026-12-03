@@ -220,8 +220,6 @@ if [ -d "${NETDATA_LOG_DIR}/otel" ]; then
   run chown -R ${NETDATA_USER}:${NETDATA_GROUP} "${NETDATA_LOG_DIR}/otel"
 fi
 
-remove_legacy_ioping "${NETDATA_PREFIX}" || exit 1
-
 # The Go helper replaces the old Bash artifact. Remove leftovers from an
 # overlay upgrade so persisted defaults cannot keep executing stale code.
 if [ -e "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/cgroup-name.sh" ] ||

@@ -33,31 +33,6 @@ case "$1" in
     ;;
 esac
 
-if [ "$1" = "configure" ] && [ -n "${2:-}" ]; then
-    # Unpack has finished removing the old stock file.
-    ioping_config="${DPKG_ROOT:-}/usr/lib/netdata/conf.d/ioping.conf"
-    ioping_backup_dir="${ioping_config}.netdata-upgrade"
-    ioping_backup="$ioping_backup_dir/ioping.conf"
-    if [ ! -L "$ioping_backup_dir" ] && [ -f "$ioping_backup_dir/.netdata-ioping-upgrade" ]; then
-        if [ -e "$ioping_backup" ] || [ -L "$ioping_backup" ]; then
-            if [ ! -e "$ioping_config" ] && [ ! -L "$ioping_config" ]; then
-                mv -nT -- "$ioping_backup" "$ioping_config" || exit 1
-            elif [ "$(stat -c '%d:%i' -- "$ioping_config")" = "$(stat -c '%d:%i' -- "$ioping_backup")" ]; then
-                rm -f -- "$ioping_backup" || exit 1
-            else
-                printf '%s\n' "netdata: preserved the old $ioping_config at $ioping_backup because the original path is occupied" >&2
-            fi
-        fi
-        if [ ! -e "$ioping_backup" ] && [ ! -L "$ioping_backup" ]; then
-            rm -f -- "$ioping_backup_dir/.netdata-ioping-upgrade" || exit 1
-            rmdir -- "$ioping_backup_dir" || exit 1
-        fi
-    fi
-
-    # The retired launcher could install this helper outside the package payload.
-    rm -f "${DPKG_ROOT:-}/usr/libexec/netdata/plugins.d/ioping"
-fi
-
 if [ "$1" = "configure" ] || [ "$1" = "abort-upgrade" ] || [ "$1" = "abort-deconfigure" ] || [ "$1" = "abort-remove" ] ; then
     deb-systemd-helper unmask 'netdata.service' >/dev/null || true
 

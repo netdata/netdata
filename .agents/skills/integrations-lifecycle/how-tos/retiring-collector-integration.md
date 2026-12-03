@@ -44,17 +44,18 @@ dedicated rule; changing its `module` can create two replacement jobs for one en
 
 Validate the rendered stock configuration for a representative target and require exactly the intended replacement job.
 
-## 4. Clean installed stock artifacts safely
+## 4. Stop shipping; leave upgrades alone by default
 
-Stopping shipment of a stock file does not guarantee that overlay/tarball upgrades remove an existing copy. Check every
-packaging path:
+Retiring a plugin removes it from every packaging path (install rules, RPM filelists, DEB scriptlet lists, static
+build jobs, permission loops). By default it SHOULD NOT add upgrade cleanup: no installer function, package scriptlet,
+or `%ghost` entry that deletes or preserves the retired plugin's files. The fping (`4322b1973d`) and HAProxy
+(`0b15f38ac5`) retirements only removed list entries. Static-upgrade cleanup, as for `otel-signal-viewer`
+(`723b3adc44`), is a user decision.
 
-- native package managers normally remove files no longer owned by the new package;
-- overlay/static installers may need an explicit retired-artifact cleanup;
-- cleanup MUST target only the installed stock path;
-- cleanup MUST NOT delete `/etc/netdata` or another user-owned configuration path.
-
-Use the installer's existing traced command wrapper for destructive file operations.
+- Native packages remove the files the new package no longer owns; user copies in `/etc/netdata` stay.
+- Static and source installs overlay the new files and keep the old plugin, which keeps running.
+- The replacement's migration prerequisite MUST say what each install type leaves behind and which files the operator
+  deletes.
 
 ## 5. Handle metadata and generated outputs by ownership
 

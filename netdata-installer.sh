@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Next unused error code: I001A
+# Next unused error code: I0019
 
 export PATH="${PATH}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 uniquepath() {
@@ -974,9 +974,6 @@ if [ ! -d "${NETDATA_RUN_DIR}" ]; then
     warning "Failed to create ${NETDATA_RUN_DIR}, it must becreated by hand or the Netdata Agent will not be able to be started."
   fi
 fi
-
-remove_legacy_ioping "${DESTDIR:-}${NETDATA_PREFIX}" ||
-  fatal "Failed to remove legacy Netdata ioping files." I0019
 
 # --- stock conf dir ----
 
