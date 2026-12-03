@@ -572,7 +572,8 @@ func (f *funcQueryPlan) explain(
 	if resp := authorizePlanRole(ctx, conn, timeout, version, f.router.cfg.Functions.QueryPlan.PlanAllStatements, stmt); resp != nil {
 		return resp
 	}
-	path, resp := statementSearchPath(ctx, conn, timeout, stmt, planSearchPath{value: startup[1], source: startup[2]}, startup[3])
+	startupPath := planSearchPath{value: startup[1], source: startup[2]}
+	path, resp := statementSearchPath(ctx, conn, timeout, stmt, version, startupPath, startup[3])
 	if resp != nil {
 		return resp
 	}

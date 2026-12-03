@@ -395,6 +395,7 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 
 func TestFuncQueryPlan_SearchPath(t *testing.T) {
 	for name, tc := range map[string]struct {
+		version string
 		startup []string
 		setting []string
 		role    string
@@ -402,6 +403,8 @@ func TestFuncQueryPlan_SearchPath(t *testing.T) {
 		source  string
 		refusal string
 	}{
+		"vertical tab in PostgreSQL 16 identifier": {version: "160000", startup: []string{"$user\v,public", "default", "netdata"}, path: "$user\v,public", source: "server default"},
+		"vertical tab after PostgreSQL 17 marker":  {version: "170000", startup: []string{"$user\v,public", "default", "netdata"}, path: "\"app\"\v,public", source: "server default"},
 		"shared file":        {startup: []string{"public", "configuration file", "netdata"}, path: "public", source: "server configuration file"},
 		"server argument":    {startup: []string{"public", "command line", "netdata"}, path: "public", source: "server command line"},
 		"empty default":      {startup: []string{"", "default", "netdata"}, path: "(empty)", source: "server default"},
@@ -416,6 +419,9 @@ func TestFuncQueryPlan_SearchPath(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			pt := newPlanTest(t, Config{})
 			pt.conn.startup, pt.conn.pathRow = tc.startup, tc.setting
+			if tc.version != "" {
+				pt.conn.version = tc.version
+			}
 			if tc.role != "" {
 				pt.conn.roleRow[1] = tc.role
 			}
@@ -1239,7 +1245,7 @@ func TestReplaceUserInSearchPath(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, ok := replaceUserInSearchPath(tc.path, tc.role, "netdata")
+			got, ok := replaceUserInSearchPath(tc.path, tc.role, "netdata", pgVersion17)
 			require.True(t, ok)
 			assert.Equal(t, tc.want, got)
 		})

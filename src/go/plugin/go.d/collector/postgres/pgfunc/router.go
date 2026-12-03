@@ -175,4 +175,5 @@ const (
 	pgVersion13 = 13_00_00
 	pgVersion14 = 14_00_00
 	pgVersion16 = 16_00_00
+	pgVersion17 = 17_00_00
 )

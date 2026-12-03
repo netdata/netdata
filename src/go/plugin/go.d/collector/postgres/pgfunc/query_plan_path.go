@@ -43,7 +43,8 @@ LIMIT 1`
 const effectiveSchemasSQL = `SELECT pg_catalog.array_to_json(pg_catalog.current_schemas(true))::pg_catalog.text`
 
 func statementSearchPath(
-	ctx context.Context, conn PlanConn, timeout functionTimeout, stmt *planStatement, startup planSearchPath, monitor string,
+	ctx context.Context, conn PlanConn, timeout functionTimeout, stmt *planStatement,
+	version int, startup planSearchPath, monitor string,
 ) (planSearchPath, *funcapi.FunctionResponse) {
 	var path planSearchPath
 	row, err := conn.QueryRow(ctx, searchPathSQL, strconv.FormatUint(uint64(stmt.roleOID), 10))
@@ -64,7 +65,7 @@ func statementSearchPath(
 		path = planSearchPath{value: row[0], source: row[1]}
 	}
 
-	expanded, ok := replaceUserInSearchPath(path.value, stmt.user, monitor)
+	expanded, ok := replaceUserInSearchPath(path.value, stmt.user, monitor, version)
 	if !ok {
 		return path, funcapi.ErrorResponse(400, "cannot expand $user for role %q on the planning connection. "+
 			"Set an explicit search_path for the application role", stmt.user)
@@ -75,11 +76,21 @@ func statementSearchPath(
 
 // PostgreSQL has already validated this identifier list. Quoted elements can contain commas or doubled
 // quotes, and unquoted elements end at a comma or ASCII whitespace.
-var searchPathIdentifier = regexp.MustCompile(`"([^"]|"")*"|[^,[:space:]]+`)
+// PostgreSQL 17 added vertical tab to scanner_isspace.
+const quotedPathIdentifier = `"([^"]|"")*"|`
 
-func replaceUserInSearchPath(path, role, monitor string) (string, bool) {
+var (
+	searchPathIdentifier        = regexp.MustCompile(quotedPathIdentifier + `[^,[:space:]]+`)
+	searchPathIdentifierPrePG17 = regexp.MustCompile(quotedPathIdentifier + `[^, \t\n\r\f]+`)
+)
+
+func replaceUserInSearchPath(path, role, monitor string, version int) (string, bool) {
+	identifier := searchPathIdentifier
+	if version < pgVersion17 {
+		identifier = searchPathIdentifierPrePG17
+	}
 	ok := true
-	expanded := searchPathIdentifier.ReplaceAllStringFunc(path, func(ident string) string {
+	expanded := identifier.ReplaceAllStringFunc(path, func(ident string) string {
 		if ident != `"$user"` && !(len(ident) == len("$user") && strings.EqualFold(ident, "$user")) {
 			return ident
 		}
