@@ -76,8 +76,10 @@ Set `collect_pids: false` to collect host protocol rates on that kernel.
 
 Activity is grouped by the process doing the I/O, including loopback and unconnected UDP.
 Asynchronous work executed by kernel workers is excluded from process counts. TCP byte counters
-use the byte count each successful send, receive or splice returns. For `TCP_ZEROCOPY_RECEIVE`, the job counts bytes
-TCP actually mapped or copied when the socket option succeeds. Peeking at the same bytes twice
+use the byte count each successful send, receive or splice returns. For `TCP_ZEROCOPY_RECEIVE`,
+the job counts bytes TCP mapped or copied when the socket option succeeds. If the kernel
+cannot allocate the per-task state for a zero-copy receive, that call contributes no bytes.
+Peeking at the same bytes twice
 counts both reads. Errors and reads from the socket error queue add no bytes. The TCP receive
 call chart counts attributable `tcp_cleanup_rbuf` calls and can differ from the number of reads.
 In `network-connections`, the eBPF columns show rates for the process associated with a connection.

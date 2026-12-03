@@ -123,8 +123,9 @@ sudo env NETDATA_EBPF_TEST_SOCKET_NO_COMPLETION=1 \
 ```
 
 On a kernel that has the length tracepoints and still provides `kernel_sendpage`, set
-`NETDATA_EBPF_TEST_SOCKET_NO_COMPLETION=sendpage` for the same test. On Fedora 6.3,
-a Kernel Connection Multiplexor (KCM) send delivered 137 bytes over its TCP socket.
+`NETDATA_EBPF_TEST_SOCKET_NO_COMPLETION=sendpage` for the same test. In a separate
+manual workload on Fedora 6.3, a Kernel Connection Multiplexor (KCM) send delivered
+137 bytes over its TCP socket.
 The kernel emitted only the outer KCM length event. On Debian 6.12, the same transfer
 also emitted the TCP event and the sender's PID row credited exactly 137 bytes.
 
