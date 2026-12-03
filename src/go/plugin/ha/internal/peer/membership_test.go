@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
 	"strconv"
 	"sync"
 	"testing"
@@ -261,11 +262,14 @@ func TestForeignTrafficIsRefused(t *testing.T) {
 	}
 }
 
-// A configured peer that matches no member is listed once, however often the configuration repeats it.
+// A configured peer that matches no member is listed once, however often or in whatever spelling the configuration
+// repeats it.
 func TestUnreachedPeers(t *testing.T) {
 	g := newTestGroup(t, "g", "a")
 	absent := peertest.FreeAddr(t)
-	g.cfgs["a"].Peers = append(g.cfgs["a"].Peers, absent, absent)
+	host, port, err := net.SplitHostPort(absent)
+	require.NoError(t, err)
+	g.cfgs["a"].Peers = append(g.cfgs["a"].Peers, absent, absent, "["+host+"]:"+port)
 	g.startAll(t)
 	assert.Equal(t, []string{absent}, g.members["a"].View().Unreached)
 }

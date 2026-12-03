@@ -233,10 +233,16 @@ func New(cfg Config) (*Membership, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	// A repeated entry is one peer, joined and listed once.
+	// Entries that name one address, in any spelling, are one peer, joined and listed once by the first spelling.
 	var peers []string
+	seen := make(map[string]bool)
 	for _, entry := range cfg.Peers {
-		if !slices.Contains(peers, entry) {
+		key := entry
+		if addr, err := cfg.peerAddress(entry); err == nil {
+			key = addr
+		}
+		if !seen[key] {
+			seen[key] = true
 			peers = append(peers, entry)
 		}
 	}
