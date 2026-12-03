@@ -236,8 +236,8 @@ void operator delete(void *ptr, std::align_val_t /*al*/) noexcept
 #else
         pulse_ml_memory_freed(0);
 #endif
-        workers_memory_call(WORKERS_MEMORY_CALL_LIBC_POSIX_MEMALIGN_FREE);
-        free(ptr);
+        // _aligned_free() on Windows, where posix_memalign() is _aligned_malloc()
+        posix_memalign_freez(ptr);
     }
 }
 
@@ -249,8 +249,8 @@ void operator delete[](void *ptr, std::align_val_t /*al*/) noexcept
 #else
         pulse_ml_memory_freed(0);
 #endif
-        workers_memory_call(WORKERS_MEMORY_CALL_LIBC_POSIX_MEMALIGN_FREE);
-        free(ptr);
+        // _aligned_free() on Windows, where posix_memalign() is _aligned_malloc()
+        posix_memalign_freez(ptr);
     }
 }
 
@@ -262,8 +262,8 @@ void operator delete(void *ptr, [[maybe_unused]] size_t size, std::align_val_t /
 #else
         pulse_ml_memory_freed(size);
 #endif
-        workers_memory_call(WORKERS_MEMORY_CALL_LIBC_POSIX_MEMALIGN_FREE);
-        free(ptr);
+        // _aligned_free() on Windows, where posix_memalign() is _aligned_malloc()
+        posix_memalign_freez(ptr);
     }
 }
 
@@ -275,8 +275,8 @@ void operator delete[](void *ptr, [[maybe_unused]] size_t size, std::align_val_t
 #else
         pulse_ml_memory_freed(size);
 #endif
-        workers_memory_call(WORKERS_MEMORY_CALL_LIBC_POSIX_MEMALIGN_FREE);
-        free(ptr);
+        // _aligned_free() on Windows, where posix_memalign() is _aligned_malloc()
+        posix_memalign_freez(ptr);
     }
 }
 
