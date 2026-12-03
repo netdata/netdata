@@ -11,10 +11,11 @@ reader must also attribute it to the worker.
 | Kernel | Architecture | Result |
 | --- | --- | --- |
 | Debian 6.1.0-57 | amd64 | All six file workloads passed. |
-| Debian 6.12.111 | amd64 | All four host UDP and seven per-process socket cases passed, as did kernel TLS transfers, isolated retransmission, and TCP zero-copy receive. |
-| Debian 6.12.117+deb13-cloud | arm64 | All six file workloads, four host UDP cases, seven per-process socket cases, and TCP zero-copy receive passed. |
-| Fedora 5.6.6-300.fc32 | amd64 | All six file workloads, four host UDP cases, seven per-process socket cases, and legacy TCP zero-copy receive passed. The file readers used process maps on this ringless kernel. |
-| Ubuntu 5.4.0-216 | arm64 | All four host UDP and seven per-process socket cases passed. The native syscall wrapper accounted for legacy TCP zero-copy receive and its final copyout error. |
+| Debian 6.12.111 | amd64 | Host UDP, per-process socket activity, concurrent reads and splice, receive result handling, kernel TLS, retransmission and TCP zero-copy receive passed. |
+| Debian 6.12.117+deb13-cloud | arm64 | The six file workloads, host UDP, per-process socket activity, concurrent reads and splice, receive result handling and TCP zero-copy receive passed. |
+| Fedora 6.3.12-200.fc38 | amd64 | Per-process socket activity, concurrent reads and splice, and receive result handling passed. TCP sendfile and pipe-to-socket splice each counted the transferred bytes once. |
+| Fedora 5.6.6-300.fc32 | amd64 | The six file workloads passed using process maps on this ringless kernel. Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
+| Ubuntu 5.4.0-216 | arm64 | Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
 | Ubuntu 4.15.0-20 | amd64 | All three readers reported the missing kernel BTF. |
 | Ubuntu 4.15.0-213 | arm64 | All three readers reported the missing kernel BTF. |
 
@@ -78,7 +79,7 @@ sudo env NETDATA_EBPF_TEST_SOCKET_UDP=1 ./coverage.test -test.v -test.run '^Test
 ## Check per-process socket accounting
 
 Run the same test binary in a privileged BTF-enabled amd64 or arm64 guest with
-both loopback families up and an ordinary writable temporary directory for
+socket completion hooks, both loopback families up and a writable temporary directory for
 sendfile. Each sender and receiver runs in a separate process and issues its
 socket calls on a non-leader thread. The test checks the issuing TGIDs and
 verifies that the parent process has no row.
@@ -96,6 +97,29 @@ verifies that retired rows can be removed.
 ```sh
 sudo env NETDATA_EBPF_TEST_SOCKET_PIDS=1 \
     ./coverage.test -test.v -test.run '^TestSocketPIDs$'
+```
+
+### Concurrent TCP transfers and receive results
+
+Use a two-vCPU guest with procfs mounted. The worker starts 32 reads on separate
+TCP sockets. The test verifies that all 32 threads are blocked before it sends
+128 bytes on each connection. The worker must receive all 4,096 bytes and its
+PID row must credit exactly that amount. The same test runs with socket-to-pipe
+splice. A second workload checks batched receives, repeated reads with
+`MSG_PEEK`, socket error-queue reads and raw sockets using the TCP protocol number.
+
+```sh
+sudo env NETDATA_EBPF_TEST_SOCKET_COMPLETION=1 \
+    ./coverage.test -test.v -test.run '^TestSocket(ConcurrentReceive|ReceiveResults)$'
+```
+
+On a BTF-enabled guest without the socket length tracepoints, run the following
+check instead. PID startup must name a missing hook, and host-only collection
+must still report TCP traffic.
+
+```sh
+sudo env NETDATA_EBPF_TEST_SOCKET_NO_COMPLETION=1 \
+    ./coverage.test -test.v -test.run '^TestSocketNoCompletionHooks$'
 ```
 
 ### Kernel TLS and retransmission workloads
@@ -144,8 +168,8 @@ sudo env NETDATA_EBPF_TEST_SOCKET_ZEROCOPY=1 NETDATA_EBPF_TEST_SOCKET_ZEROCOPY_M
     ./coverage.test -test.v -test.run '^TestSocketZeroCopyReceive$'
 ```
 
-For kernels such as Linux 5.6 that only support the original 16-byte option
-structure, select the legacy mapped-page success and copyout-failure cases.
+To exercise applications using the original 16-byte option structure on a
+supported kernel, select the legacy mapped-page success and copyout-failure cases.
 
 ```sh
 sudo env NETDATA_EBPF_TEST_SOCKET_ZEROCOPY=1 NETDATA_EBPF_TEST_SOCKET_ZEROCOPY_MMAP=1 \

@@ -19,7 +19,10 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/socket"
 )
 
-const socketPIDWorker = "NETDATA_EBPF_TEST_SOCKET_PID_WORKER"
+const (
+	socketPIDWorker        = "NETDATA_EBPF_TEST_SOCKET_PID_WORKER"
+	socketPIDWorkerFirstFD = 3 // First inherited descriptor from exec.Cmd.ExtraFiles.
+)
 
 var socketPIDCases = []struct {
 	name       string
@@ -142,16 +145,22 @@ func TestSocketPIDs(t *testing.T) {
 
 func runSocketPIDWorker(t *testing.T, mode string, files ...*os.File) uint32 {
 	t.Helper()
-	exe, err := os.Executable()
-	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSocketPIDWorker$")
-	cmd.Env = append(os.Environ(), socketPIDWorker+"="+mode)
-	cmd.ExtraFiles = files
+	cmd := socketPIDWorkerCommand(t, ctx, mode, files...)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	return uint32(cmd.Process.Pid)
+}
+
+func socketPIDWorkerCommand(t *testing.T, ctx context.Context, mode string, files ...*os.File) *exec.Cmd {
+	t.Helper()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSocketPIDWorker$")
+	cmd.Env = append(os.Environ(), socketPIDWorker+"="+mode)
+	cmd.ExtraFiles = files
+	return cmd
 }
 
 func TestSocketPIDWorker(t *testing.T) {
@@ -164,8 +173,14 @@ func TestSocketPIDWorker(t *testing.T) {
 	require.NotEqual(t, os.Getpid(), unix.Gettid(), "the worker must issue I/O on a non-leader thread")
 
 	name, role, _ := strings.Cut(mode, "/")
-	const receiver = 3 // First inherited descriptor from exec.Cmd.ExtraFiles.
+	const receiver = socketPIDWorkerFirstFD
 	switch name {
+	case "concurrent-receive":
+		receiveConcurrentSockets(t, receiver, role == "splice")
+		return
+	case "receive-results":
+		receiveSocketResults(t, receiver, role)
+		return
 	case "TLS", "TLS-splice":
 		runSocketTLSWorker(t, receiver, role, name == "TLS-splice")
 		return
