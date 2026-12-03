@@ -1289,8 +1289,49 @@ can include samples already consumed. The failed HTTP response returns the
 error and omits the Prometheus statistics object.
 [Signed source, error-order controls and sample accounting](streaming-moving-numeric-endpoint-qualification.json)
 
+#### Moving resets across floats and histograms
+
+The series-major reader uses the stored evaluator's reset comparison on the
+two successive samples. It preserves explicit reset hints, type changes and
+the optional source start timestamp. Each open window holds its ending tick,
+its starting change count and its starting sample weight in 32 B. The moving
+state stays at 160 B per series. If a checked comparison fails, one accounted
+slot holds its error until the earliest affected window completes. A provider
+fault or cancellation required before that boundary takes precedence.
+
+Streaming completed **11,467 of 21,442** queries, including 18 new
+upstream-tests cases. All 197,346 earlier response records matched. Both
+optimized builds passed 1,218 unit tests with two ignored. The public C
+provider passed 240 lifecycle checks and 72 additional overlap and disjoint
+window checks. In the exact-interior failure, both Prometheus and streaming
+reported 172 logical units and 72 reads. In the gapped failure, streaming
+consumed one extra histogram of weight 13. Both failures discarded all nine
+provisional points. Native histogram behavior was tested through the C
+provider. The live DBengine comparison used a float gauge.
+
+Each isolated one-second unit pulse returned to zero inside a 30-second
+bucket. Every bucket started and ended at zero, so native SUM and PromQL
+`resets()` returned the same count at all 120 ticks. Shifting the grid two
+seconds broke the equivalence in 112 buckets. All 7,560 benchmark and
+control values were checked.
+
+| Evaluator | First / repeat HTTP | First / repeat process CPU | Tier-zero positions | Request pins first / repeat |
+|---|---:|---:|---:|---:|
+| Native Netdata | 2.49 / 1.25 ms | 4.05 / 2.17 ms | 3,600 | Process observer only |
+| Frozen PromQL | 23.44 / 21.01 ms | 26.69 / 22.43 ms | 224,196 | 3,585 / 2,760 B |
+| Streaming PromQL | 4.64 / 2.99 ms | 5.75 / 4.35 ms | 3,600 | 3,585 / 2,760 B |
+
+The median paired repeat was 2.36× native wall time and 0.125× frozen.
+Streaming opened one cursor and decoded 30 prefix positions. Frozen opened
+480 and decoded 211,448. Streaming peak query-owned memory was
+175,547 / 79,835 B on first use and repeat, down 16 B in each phase from
+the previous streaming reader. Frozen used 179,745 / 84,145 B. All query
+memory and request pins were released. The four-pair result includes a
+23.26 ms streaming first request that used 8.24 ms of process CPU.
+[Signed source, histogram checks and matched native costs](streaming-moving-resets-qualification.json)
+
 The private moving evaluator can still decline after reading a histogram in
-rate, increase, delta, sum, average, instantaneous rate or delta, and
+rate, increase, delta, sum, average, instantaneous rate or delta, and grouped
 resets. For first- and last-value results, two cases remain open. A
 group can require a histogram in its pending output, and a trim with a scalar
 on the left can require a diagnostic chosen across contributors at each tick.
