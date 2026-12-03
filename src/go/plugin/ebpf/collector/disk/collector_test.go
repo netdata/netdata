@@ -3,6 +3,7 @@
 package disk
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	probe "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/disk"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
@@ -43,13 +45,15 @@ func TestRegistration(t *testing.T) {
 }
 
 type testReader struct {
-	snapshots map[probe.Device]probe.Snapshot
-	failRead  probe.Device
-	closed    bool
+	snapshots  map[probe.Device]probe.Snapshot
+	reads      int
+	failOnRead int
+	closed     bool
 }
 
 func (r *testReader) Read(id probe.Device) (probe.Snapshot, error) {
-	if id == r.failRead {
+	r.reads++
+	if r.reads == r.failOnRead {
 		return probe.Snapshot{}, errors.New("map read failed")
 	}
 	s := r.snapshots[id]
@@ -143,10 +147,16 @@ func TestHistogramAndDeviceLifetime(t *testing.T) {
 	assert.Zero(t, idle.Count)
 
 	// A failed sample retains its enrollment and can recover all measured requests.
-	r.failRead = second
+	var warnings bytes.Buffer
+	c.Logger = logger.NewWithWriter(&warnings)
+	for id, s := range r.snapshots {
+		s.Dropped = 5
+		r.snapshots[id] = s
+	}
+	r.failOnRead = r.reads + 2
 	_, err = collecttest.CollectScalarSeries(c)
 	require.ErrorContains(t, err, "map read failed")
-	r.failRead = probe.Device{}
+	require.Contains(t, warnings.String(), "missed the first dispatch of 5 completed disk requests")
 	collect()
 	h, ok = hist("disk.a", first)
 	require.True(t, ok)

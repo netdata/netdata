@@ -58,7 +58,9 @@ Ring tests stop reading once they have observed enough events. Use the separate
 On a quiet disposable BTF-enabled amd64 or arm64 guest with disk sequence
 numbers, set `NETDATA_EBPF_TEST_DISK=1` and pass two idle whole scratch disks in
 `NETDATA_EBPF_TEST_DISK_DEVICES` (colon-separated paths). The test runs direct
-reads, compares the histogram to block tracepoints, and checks idle devices and
+64 KiB reads. Each disk, including the optional NVMe disk, must accept an aligned
+64 KiB read as one request before any injected short transfer. The test
+compares the histogram to block tracepoints and checks idle devices and
 re-enrollment. Mount tracefs at `/sys/kernel/tracing`.
 
 To exercise a partial completion and retry, create two scratch SCSI disks with
@@ -89,7 +91,9 @@ sudo env NETDATA_EBPF_TEST_DISK_FLUSH=1 ./coverage.test -test.v -test.run '^Test
 ```
 
 To check a request-based device-mapper multipath target, supply its whole
-device and sole backing disk in that order. The test reads 64 KiB, checks
+device and sole backing disk in that order. Both queues must accept a single
+64 KiB request. The fixture must separate the all-bytes and final completions
+by enough time to distinguish them in the trace and histogram. The test checks
 the upper disk's all-bytes and final completion events in tracefs, and compares
 both disks' histograms and drop counts with that trace.
 

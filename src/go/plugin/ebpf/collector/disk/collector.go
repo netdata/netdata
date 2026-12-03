@@ -129,6 +129,12 @@ func (c *Collector) sample(ctx context.Context, publish bool) error {
 		}
 	}
 	var unmatched uint64
+	// A later disk read can fail after we advance an earlier disk's baseline.
+	defer func() {
+		if unmatched > 0 {
+			c.Limit("disk-unmatched", 1, time.Minute).Warningf("missed the first dispatch of %d completed disk requests since the previous sample", unmatched)
+		}
+	}()
 	for seq, disk := range devices {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -148,9 +154,6 @@ func (c *Collector) sample(ctx context.Context, publish bool) error {
 			)
 			c.latency.ObservePoint(histogramPoint(s), labels)
 		}
-	}
-	if unmatched > 0 {
-		c.Limit("disk-unmatched", 1, time.Minute).Warningf("missed the first dispatch of %d completed disk requests since the previous sample", unmatched)
 	}
 	return nil
 }

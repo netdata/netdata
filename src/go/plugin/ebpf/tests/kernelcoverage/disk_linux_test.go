@@ -115,8 +115,20 @@ func TestDiskLatency(t *testing.T) {
 			require.Greater(t, durations[1], durations[0]*3/2, "configure the test fixture with a stable service delay")
 		}
 		if i == 2 {
-			require.Regexp(t, `blk_mq_end_request_batch <-nvme_irq[^\n]*\n[^\n]*block_rq_complete: `+
-				fmt.Sprintf("%d,%d ", fixture.device.Major, fixture.device.Minor), string(trace))
+			batchCompletion := regexp.MustCompile(`blk_mq_end_request_batch <-nvme_irq[^\n]*\n[^\n]*block_rq_complete: ` +
+				fmt.Sprintf("%d,%d ", fixture.device.Major, fixture.device.Minor))
+			traces, err := filepath.Glob(filepath.Join(traceDir, "per_cpu", "cpu*", "trace"))
+			require.NoError(t, err)
+			var found bool
+			for _, path := range traces {
+				cpuTrace, err := os.ReadFile(path)
+				require.NoError(t, err)
+				if batchCompletion.Match(cpuTrace) {
+					found = true
+					break
+				}
+			}
+			require.True(t, found, "expected the NVMe batch and device completion on the same CPU: %s", trace)
 		}
 		require.Len(t, durations, wantCounts[i], "%s", trace)
 		after, readErr := reader.Read(fixture.device)
@@ -481,7 +493,7 @@ func TestDiskMultipath(t *testing.T) {
 	require.NoError(t, err)
 	finished, err := strconv.ParseFloat(events[2][1], 64)
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, finished, full)
+	allBytesDuration := time.Duration((full - issued) * float64(time.Second))
 	upperDuration := time.Duration((finished - issued) * float64(time.Second))
 
 	lowerDurations, lowerRequeues, lowerIssues := diskTraceDurations(t, string(trace), lower.device)
@@ -493,9 +505,13 @@ func TestDiskMultipath(t *testing.T) {
 	require.NoError(t, err)
 	afterLower, err := reader.Read(lower.device)
 	require.NoError(t, err)
-	t.Logf("%d:%d all bytes at %s, final at %s, probe sum delta %dns, dropped delta %d",
-		upper.device.Major, upper.device.Minor, time.Duration((full-issued)*float64(time.Second)),
-		upperDuration, afterUpper.SumNanoseconds-beforeUpper.SumNanoseconds, afterUpper.Dropped-beforeUpper.Dropped)
+	measured := time.Duration(afterUpper.SumNanoseconds - beforeUpper.SumNanoseconds)
+	t.Logf("%d:%d all bytes at %s, final at %s, probe sum delta %s, dropped delta %d",
+		upper.device.Major, upper.device.Minor, allBytesDuration, upperDuration, measured, afterUpper.Dropped-beforeUpper.Dropped)
 	checkDiskTiming(t, beforeUpper, afterUpper, []time.Duration{upperDuration})
+	// The two events can fall in the same bucket and within the general timing tolerance.
+	gap := upperDuration - allBytesDuration
+	require.Greater(t, gap, 2*time.Microsecond, "the fixture must separate the events beyond ftrace timestamp precision")
+	require.Less(t, (measured - upperDuration).Abs(), gap/2, "the upper histogram must resolve the final completion")
 	checkDiskTiming(t, beforeLower, afterLower, lowerDurations)
 }
