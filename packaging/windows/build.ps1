@@ -72,6 +72,8 @@ if ($buildExitCode -ne 0) {
 $agent = Join-Path $buildDir 'netdata.exe'
 if (-not (Test-Path $agent)) { throw "Build returned success but $agent was not produced." }
 
+# Diagnostic only: prints the feature set. It runs from the unstaged build dir, so a
+# failure here can be environmental; the packaging and installer tests are the start gate.
 $stdout = Join-Path $buildDir 'netdata-buildinfo.out'
 $stderr = Join-Path $buildDir 'netdata-buildinfo.err'
 $process = Start-Process -FilePath $agent -ArgumentList @('-W', 'buildinfo') -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
