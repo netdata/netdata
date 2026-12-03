@@ -8,16 +8,18 @@ import (
 
 func newCommittedSeries(key, name, hostScopeKey string, hostScope HostScope, labels []Label, labelsKey string, desc *instrumentDescriptor) *committedSeries {
 	return &committedSeries{
-		id:           SeriesID(key),
-		hash64:       seriesIDHash(SeriesID(key)),
-		key:          key,
-		name:         name,
-		hostScopeKey: hostScopeKey,
-		hostScope:    cloneHostScope(hostScope),
-		labels:       append([]Label(nil), labels...),
-		labelsKey:    labelsKey,
-		desc:         desc,
-		meta:         baseSeriesMeta(desc),
+		seriesIdentity: &seriesIdentity{
+			id:           SeriesID(key),
+			hash64:       seriesIDHash(SeriesID(key)),
+			key:          key,
+			name:         name,
+			hostScopeKey: hostScopeKey,
+			hostScope:    cloneHostScope(hostScope),
+			labels:       append([]Label(nil), labels...),
+			labelsKey:    labelsKey,
+		},
+		desc: desc,
+		meta: baseSeriesMeta(desc),
 	}
 }
 
@@ -102,7 +104,10 @@ func (c *storeCore) refreshCommittedHostScopes(old, next *readSnapshot, scopes m
 		if series == nil {
 			continue
 		}
-		series.hostScope = cloneHostScope(scope)
+		// Published generations share the identity: replace it, never edit it.
+		identity := *series.seriesIdentity
+		identity.hostScope = cloneHostScope(scope)
+		series.seriesIdentity = &identity
 	}
 	for key, scope := range scopes {
 		settled[key] = cloneHostScope(scope)
@@ -197,11 +202,9 @@ func cloneCommittedSeriesBaseWithoutQuantiles(s *committedSeries) committedSerie
 }
 
 func cloneCommittedSeriesBaseWith(s *committedSeries, copyQuantiles bool) committedSeries {
+	// cp shares the immutable identity (key, labels, host scope) with s.
 	cp := *s
 	ensureSeriesMeta(cp.desc, &cp.meta)
-	cp.hostScope = cloneHostScope(s.hostScope)
-	// cp.labels intentionally reuses the original immutable label slice.
-	// Label identity is part of the series key and is never mutated after publish.
 	if s.stateSetValues != nil {
 		cp.stateSetValues = cloneStateMap(s.stateSetValues)
 	}

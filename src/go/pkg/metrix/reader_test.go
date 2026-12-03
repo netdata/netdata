@@ -17,8 +17,7 @@ func TestFlattenSnapshotScenarios(t *testing.T) {
 				src := &readSnapshot{
 					series: map[string]*committedSeries{
 						"svc.latency": {
-							key:                 "svc.latency",
-							name:                "svc.latency",
+							seriesIdentity:      &seriesIdentity{key: "svc.latency", name: "svc.latency"},
 							desc:                &instrumentDescriptor{name: "svc.latency", kind: kindHistogram, mode: modeSnapshot, freshness: FreshnessCycle, histogram: &histogramSchema{bounds: []float64{1, 2}}},
 							meta:                SeriesMeta{LastSeenSuccessSeq: 1},
 							value:               0,
@@ -45,11 +44,10 @@ func TestFlattenSnapshotScenarios(t *testing.T) {
 				src := &readSnapshot{
 					series: map[string]*committedSeries{
 						"svc.latency": {
-							key:   "svc.latency",
-							name:  "svc.latency",
-							desc:  &instrumentDescriptor{name: "svc.latency", kind: kindSummary, mode: modeSnapshot, freshness: FreshnessCycle, summary: &summarySchema{quantiles: []float64{0.5, 0.9}}},
-							meta:  SeriesMeta{LastSeenSuccessSeq: 1},
-							value: 0,
+							seriesIdentity: &seriesIdentity{key: "svc.latency", name: "svc.latency"},
+							desc:           &instrumentDescriptor{name: "svc.latency", kind: kindSummary, mode: modeSnapshot, freshness: FreshnessCycle, summary: &summarySchema{quantiles: []float64{0.5, 0.9}}},
+							meta:           SeriesMeta{LastSeenSuccessSeq: 1},
+							value:          0,
 
 							summaryCount:     2,
 							summarySum:       1.2,
@@ -74,11 +72,10 @@ func TestFlattenSnapshotScenarios(t *testing.T) {
 				src := &readSnapshot{
 					series: map[string]*committedSeries{
 						"svc.latency": {
-							key:   "svc.latency",
-							name:  "svc.latency",
-							desc:  &instrumentDescriptor{name: "svc.latency", kind: kindSummary, mode: modeSnapshot, freshness: FreshnessCycle, summary: &summarySchema{}},
-							meta:  SeriesMeta{LastSeenSuccessSeq: 1},
-							value: 0,
+							seriesIdentity: &seriesIdentity{key: "svc.latency", name: "svc.latency"},
+							desc:           &instrumentDescriptor{name: "svc.latency", kind: kindSummary, mode: modeSnapshot, freshness: FreshnessCycle, summary: &summarySchema{}},
+							meta:           SeriesMeta{LastSeenSuccessSeq: 1},
+							value:          0,
 
 							summaryCount:     2,
 							summarySum:       1.2,

@@ -8,19 +8,26 @@ import (
 	"sync/atomic"
 )
 
-type committedSeries struct {
+// seriesIdentity is what names a series and places it on a host. It is immutable after
+// publish, so every committed generation of a series shares one identity; a host scope
+// refresh gives the series a new identity rather than editing the shared one.
+type seriesIdentity struct {
 	id     SeriesID
 	hash64 uint64
 	key    string
 	name   string
-	// hostScope is immutable after publish and partitions otherwise-identical series.
+	// hostScope partitions otherwise-identical series.
 	hostScopeKey string
 	hostScope    HostScope
-	// labels are immutable after series publish and can be safely shared across snapshots.
-	labels    []Label
-	labelsKey string
-	desc      *instrumentDescriptor
-	value     SampleValue // last committed sample value
+	labels       []Label
+	labelsKey    string
+}
+
+type committedSeries struct {
+	// seriesIdentity is never nil.
+	*seriesIdentity
+	desc  *instrumentDescriptor
+	value SampleValue // last committed sample value
 	// Internal runtime clock (unix nanos) used only by runtime retention.
 	runtimeLastSeenUnixNano int64
 
