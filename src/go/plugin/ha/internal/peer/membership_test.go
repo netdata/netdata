@@ -1,0 +1,533 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package peer
+
+import (
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"net"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/hashicorp/memberlist"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/decision"
+)
+
+const (
+	testFailureTimeout = 1500 * time.Millisecond
+	// testSlack absorbs scheduling delays of a loaded test machine on top of a protocol bound.
+	testSlack = 750 * time.Millisecond
+	testWait  = 10 * time.Second
+	testPoll  = 10 * time.Millisecond
+)
+
+var testKey = bytes.Repeat([]byte{7}, KeySize)
+
+func TestConfigValidate(t *testing.T) {
+	valid := Config{
+		Group:          "g",
+		ID:             "a",
+		Listen:         "127.0.0.1:7946",
+		Peers:          []string{"10.0.0.2", "10.0.0.3:7000", "db.example:7946", "fe80::1", "[fe80::2]:7000"},
+		Key:            testKey,
+		FailureTimeout: time.Second,
+	}
+	tests := map[string]struct {
+		change  func(*Config)
+		wantErr bool
+	}{
+		"valid":                         {change: func(*Config) {}},
+		"advertise":                     {change: func(c *Config) { c.Advertise = "10.0.0.1:7946" }},
+		"empty ID":                      {change: func(c *Config) { c.ID = "" }, wantErr: true},
+		"listen without port":           {change: func(c *Config) { c.Listen = "127.0.0.1" }, wantErr: true},
+		"listen host name":              {change: func(c *Config) { c.Listen = "localhost:7946" }, wantErr: true},
+		"listen port zero":              {change: func(c *Config) { c.Listen = "127.0.0.1:0" }, wantErr: true},
+		"advertise host name":           {change: func(c *Config) { c.Advertise = "host:7946" }, wantErr: true},
+		"peer with bad port":            {change: func(c *Config) { c.Peers = []string{"10.0.0.2:x"} }, wantErr: true},
+		"empty peer":                    {change: func(c *Config) { c.Peers = []string{""} }, wantErr: true},
+		"short key":                     {change: func(c *Config) { c.Key = testKey[:16] }, wantErr: true},
+		"no failure timeout":            {change: func(c *Config) { c.FailureTimeout = 0 }, wantErr: true},
+		"group name too long for label": {change: func(c *Config) { c.Group = string(bytes.Repeat([]byte{'g'}, 250)) }, wantErr: true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cfg := valid
+			cfg.Peers = append([]string(nil), valid.Peers...)
+			tc.change(&cfg)
+			if tc.wantErr {
+				assert.Error(t, cfg.Validate())
+			} else {
+				assert.NoError(t, cfg.Validate())
+			}
+		})
+	}
+}
+
+func TestProbeIntervalBoundsFailureDetection(t *testing.T) {
+	for _, size := range []int{2, 3, 4, 9, 10, 50} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			cfg := Config{
+				Peers:          make([]string, size-1),
+				FailureTimeout: 5 * time.Second,
+			}
+			n := float64(size)
+			probe := cfg.ProbeInterval()
+			// Worst case for one member: wait for the next probe, the probe itself, then the suspicion.
+			suspicion := time.Duration(suspicionMult * max(1, math.Log10(n)) * float64(probe))
+			worst := time.Duration(2*size-3)*probe + probe + suspicion
+			assert.LessOrEqual(t, worst, cfg.FailureTimeout)
+			assert.Greater(t, worst, cfg.FailureTimeout*9/10)
+		})
+	}
+}
+
+func TestGroupMembership(t *testing.T) {
+	g := newTestGroup(t, "g", "a", "b", "c")
+	g.startAll(t)
+	g.waitFormed(t)
+
+	units := []decision.HeldUnit{{ID: "u1", Collecting: true}, {ID: "u2"}}
+	require.NoError(t, g.members["b"].Advertise(decision.Member{
+		ID:    "b",
+		State: decision.StateActive,
+		Epoch: 3,
+		Units: units,
+	}))
+	g.waitView(t, "the advertisement reaches the others", func(id string, v View) bool {
+		if id == "b" {
+			return true
+		}
+		p, ok := peerByID(v, "b")
+		return ok && p.UnitsCurrent && p.Advertised.State == decision.StateActive && p.Advertised.Epoch == 3
+	})
+	p, _ := peerByID(g.members["a"].View(), "b")
+	assert.Equal(t, decision.Member{
+		ID:    "b",
+		State: decision.StateActive,
+		Epoch: 3,
+		Units: units,
+	}, p.Advertised)
+	assert.Equal(t, "host-b", p.Name)
+}
+
+func TestFailureDetectedWithinTimeout(t *testing.T) {
+	g := newTestGroup(t, "g", "a", "b", "c")
+	g.startAll(t)
+	g.waitFormed(t)
+
+	stopped := time.Now()
+	g.members["c"].Stop(false)
+	g.waitViewOf(t, []string{"a", "b"}, "c failed", testFailureTimeout+testSlack, func(_ string, v View) bool {
+		p, ok := peerByID(v, "c")
+		return ok && p.State == Failed
+	})
+	t.Logf("failure detected after %v (bound %v)", time.Since(stopped), testFailureTimeout)
+}
+
+func TestGracefulLeaveAndRejoin(t *testing.T) {
+	g := newTestGroup(t, "g", "a", "b")
+	g.startAll(t)
+	g.waitFormed(t)
+
+	g.members["b"].Stop(true)
+	g.waitViewOf(t, []string{"a"}, "b left", testWait, func(_ string, v View) bool {
+		p, ok := peerByID(v, "b")
+		return ok && p.State == Left
+	})
+
+	g.restart(t, "b")
+	g.waitView(t, "b back", func(_ string, v View) bool { return allState(v, Alive) && len(v.Peers) == 1 })
+}
+
+func TestPartitionAndHeal(t *testing.T) {
+	g := newTestGroup(t, "g", "a", "b", "c", "d")
+	g.startAll(t)
+	g.waitFormed(t)
+
+	g.net.isolate(g.addrs["d"], g.allAddrs())
+	cut := time.Now()
+	g.waitViewOf(t, []string{"a", "b", "c"}, "the majority sees d failed", testFailureTimeout+testSlack,
+		func(_ string, v View) bool {
+			p, ok := peerByID(v, "d")
+			return ok && p.State == Failed
+		})
+	g.waitViewOf(t, []string{"d"}, "d sees every other member failed", testFailureTimeout+testSlack,
+		func(_ string, v View) bool { return allState(v, Failed) })
+	t.Logf("partition seen by both sides after %v (bound %v)", time.Since(cut), testFailureTimeout)
+
+	g.net.heal()
+	g.waitView(t, "the partition heals", func(_ string, v View) bool { return len(v.Peers) == 3 && allState(v, Alive) })
+}
+
+func TestForeignTrafficIsRefused(t *testing.T) {
+	tests := map[string]struct {
+		group string
+		key   []byte
+	}{
+		"another key":   {group: "g", key: bytes.Repeat([]byte{8}, KeySize)},
+		"another group": {group: "other", key: testKey},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			var logs syncBuffer
+			logger.Level.Set(slog.LevelDebug)
+			t.Cleanup(func() { logger.Level.Set(slog.LevelInfo) })
+
+			g := newTestGroup(t, "g", "a", "b")
+			g.logger = logger.NewWithWriter(&logs)
+			g.startAll(t)
+			g.waitFormed(t)
+
+			intruder := g.add(t, "x", tc.group, tc.key, g.addrs["a"])
+			require.NoError(t, intruder.Start())
+			t.Cleanup(func() { intruder.Stop(false) })
+
+			// Several join attempts and probe rounds pass without either side admitting the other.
+			time.Sleep(3 * testFailureTimeout)
+			for _, id := range []string{"a", "b"} {
+				_, ok := peerByID(g.members[id].View(), "x")
+				assert.False(t, ok, "member %s admitted the intruder", id)
+			}
+			assert.Empty(t, intruder.View().Peers)
+
+			out := logs.String()
+			for _, key := range [][]byte{testKey, tc.key} {
+				assert.NotContains(t, out, string(key))
+				assert.NotContains(t, out, base64.StdEncoding.EncodeToString(key))
+				assert.NotContains(t, out, fmt.Sprintf("%x", key))
+			}
+		})
+	}
+}
+
+func TestUnreachedPeers(t *testing.T) {
+	g := newTestGroup(t, "g", "a")
+	absent := "127.0.0.1:" + strconv.Itoa(freePort(t))
+	g.cfgs["a"].Peers = append(g.cfgs["a"].Peers, absent)
+	g.startAll(t)
+	assert.Equal(t, []string{absent}, g.members["a"].View().Unreached)
+}
+
+func TestStopWithoutStart(t *testing.T) {
+	m, err := New(Config{
+		Group:          "g",
+		ID:             "a",
+		Listen:         "127.0.0.1:7946",
+		Key:            testKey,
+		FailureTimeout: time.Second,
+	})
+	require.NoError(t, err)
+	m.Stop(true)
+	m.Stop(false)
+}
+
+func TestSplitLevel(t *testing.T) {
+	tests := map[string]struct {
+		line      string
+		wantLevel string
+		wantMsg   string
+	}{
+		"warning":      {line: "[WARN] memberlist: Refuting a suspect message", wantLevel: "WARN", wantMsg: "Refuting a suspect message"},
+		"error":        {line: "[ERR] memberlist: Failed to send", wantLevel: "ERR", wantMsg: "Failed to send"},
+		"no level":     {line: "plain text", wantMsg: "plain text"},
+		"open bracket": {line: "[WARN no close", wantMsg: "[WARN no close"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			level, msg := splitLevel(tc.line)
+			assert.Equal(t, tc.wantLevel, level)
+			assert.Equal(t, tc.wantMsg, msg)
+		})
+	}
+}
+
+// testGroup runs members of one group on loopback, each on its own port, over a network that can drop traffic.
+type testGroup struct {
+	group   string
+	net     *testNetwork
+	logger  *logger.Logger
+	ids     []string
+	addrs   map[string]string
+	cfgs    map[string]*Config
+	members map[string]*Membership
+}
+
+func newTestGroup(t *testing.T, group string, ids ...string) *testGroup {
+	g := &testGroup{
+		group:   group,
+		net:     &testNetwork{blocked: make(map[[2]string]bool)},
+		ids:     ids,
+		addrs:   make(map[string]string),
+		cfgs:    make(map[string]*Config),
+		members: make(map[string]*Membership),
+	}
+	for _, id := range ids {
+		g.addrs[id] = "127.0.0.1:" + strconv.Itoa(freePort(t))
+	}
+	for _, id := range ids {
+		var peers []string
+		for _, other := range ids {
+			if other != id {
+				peers = append(peers, g.addrs[other])
+			}
+		}
+		g.cfgs[id] = g.config(id, group, testKey, peers)
+	}
+	t.Cleanup(func() {
+		for _, m := range g.members {
+			m.Stop(false)
+		}
+	})
+	return g
+}
+
+func (g *testGroup) config(id, group string, key []byte, peers []string) *Config {
+	return &Config{
+		Group:          group,
+		ID:             id,
+		Name:           "host-" + id,
+		Peers:          peers,
+		Key:            key,
+		FailureTimeout: testFailureTimeout,
+	}
+}
+
+func (g *testGroup) startAll(t *testing.T) {
+	for _, id := range g.ids {
+		g.start(t, id)
+	}
+}
+
+func (g *testGroup) start(t *testing.T, id string) {
+	cfg := *g.cfgs[id]
+	cfg.Listen = g.addrs[id]
+	cfg.Logger = g.logger
+	cfg.NewTransport = g.net.transport(cfg.Listen)
+	m, err := New(cfg)
+	require.NoError(t, err)
+	require.NoError(t, m.Start())
+	g.members[id] = m
+}
+
+func (g *testGroup) restart(t *testing.T, id string) {
+	g.members[id].Stop(false)
+	// The port is free once the listener is shut down.
+	require.Eventually(t, func() bool {
+		cfg := *g.cfgs[id]
+		cfg.Listen = g.addrs[id]
+		cfg.Logger = g.logger
+		cfg.NewTransport = g.net.transport(cfg.Listen)
+		m, err := New(cfg)
+		require.NoError(t, err)
+		if m.Start() != nil {
+			return false
+		}
+		g.members[id] = m
+		return true
+	}, testWait, 50*time.Millisecond)
+}
+
+// add creates a member that is not part of the group's configuration.
+func (g *testGroup) add(t *testing.T, id, group string, key []byte, peers ...string) *Membership {
+	cfg := g.config(id, group, key, peers)
+	cfg.Listen = "127.0.0.1:" + strconv.Itoa(freePort(t))
+	cfg.Logger = g.logger
+	cfg.NewTransport = g.net.transport(cfg.Listen)
+	m, err := New(*cfg)
+	require.NoError(t, err)
+	return m
+}
+
+func (g *testGroup) allAddrs() []string {
+	var addrs []string
+	for _, id := range g.ids {
+		addrs = append(addrs, g.addrs[id])
+	}
+	return addrs
+}
+
+// waitFormed waits until every member sees every other member alive and no configured peer unreached.
+func (g *testGroup) waitFormed(t *testing.T) {
+	t.Helper()
+	g.waitView(t, "group formed", func(_ string, v View) bool {
+		return len(v.Peers) == len(g.ids)-1 && allState(v, Alive) && len(v.Unreached) == 0
+	})
+}
+
+func (g *testGroup) waitView(t *testing.T, what string, ok func(id string, v View) bool) {
+	t.Helper()
+	g.waitViewOf(t, g.ids, what, testWait, ok)
+}
+
+func (g *testGroup) waitViewOf(t *testing.T, ids []string, what string, within time.Duration, ok func(id string, v View) bool) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for {
+		all := true
+		for _, id := range ids {
+			if !ok(id, g.members[id].View()) {
+				all = false
+				break
+			}
+		}
+		if all {
+			return
+		}
+		if time.Now().After(deadline) {
+			for _, id := range ids {
+				t.Logf("view of %s: %+v", id, g.members[id].View())
+			}
+			t.Fatalf("%s: not reached within %v", what, within)
+		}
+		time.Sleep(testPoll)
+	}
+}
+
+func peerByID(v View, id string) (Peer, bool) {
+	for _, p := range v.Peers {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return Peer{}, false
+}
+
+func allState(v View, s MemberState) bool {
+	for _, p := range v.Peers {
+		if p.State != s {
+			return false
+		}
+	}
+	return true
+}
+
+// testNetwork drops traffic between blocked address pairs. Every member's transport drops its own outbound traffic
+// to a blocked address, so a cut stops traffic both ways.
+type testNetwork struct {
+	mu      sync.Mutex
+	blocked map[[2]string]bool
+}
+
+func (n *testNetwork) isolate(addr string, others []string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, o := range others {
+		if o != addr {
+			n.blocked[[2]string{addr, o}] = true
+			n.blocked[[2]string{o, addr}] = true
+		}
+	}
+}
+
+func (n *testNetwork) heal() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	clear(n.blocked)
+}
+
+func (n *testNetwork) isBlocked(from, to string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.blocked[[2]string{from, to}]
+}
+
+func (n *testNetwork) transport(listen string) func() (memberlist.NodeAwareTransport, error) {
+	return func() (memberlist.NodeAwareTransport, error) {
+		host, port, err := net.SplitHostPort(listen)
+		if err != nil {
+			return nil, err
+		}
+		p, err := strconv.Atoi(port)
+		if err != nil {
+			return nil, err
+		}
+		t, err := memberlist.NewNetTransport(&memberlist.NetTransportConfig{
+			BindAddrs: []string{host},
+			BindPort:  p,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &filterTransport{
+			NetTransport: t,
+			self:         listen,
+			net:          n,
+		}, nil
+	}
+}
+
+type filterTransport struct {
+	*memberlist.NetTransport
+	self string
+	net  *testNetwork
+}
+
+var errBlocked = errors.New("blocked by the test network")
+
+func (t *filterTransport) WriteTo(b []byte, addr string) (time.Time, error) {
+	if t.net.isBlocked(t.self, addr) {
+		return time.Now(), nil
+	}
+	return t.NetTransport.WriteTo(b, addr)
+}
+
+func (t *filterTransport) WriteToAddress(b []byte, a memberlist.Address) (time.Time, error) {
+	return t.WriteTo(b, a.Addr)
+}
+
+func (t *filterTransport) DialTimeout(addr string, timeout time.Duration) (net.Conn, error) {
+	if t.net.isBlocked(t.self, addr) {
+		return nil, errBlocked
+	}
+	return t.NetTransport.DialTimeout(addr, timeout)
+}
+
+func (t *filterTransport) DialAddressTimeout(a memberlist.Address, timeout time.Duration) (net.Conn, error) {
+	return t.DialTimeout(a.Addr, timeout)
+}
+
+// freePort returns a loopback port that is free for both TCP and UDP at the time of the call.
+func freePort(t *testing.T) int {
+	t.Helper()
+	for range 20 {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		port := l.Addr().(*net.TCPAddr).Port
+		u, err := net.ListenPacket("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		_ = l.Close()
+		if err != nil {
+			continue
+		}
+		_ = u.Close()
+		return port
+	}
+	t.Fatal("no free loopback port")
+	return 0
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
