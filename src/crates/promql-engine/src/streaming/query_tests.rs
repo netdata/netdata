@@ -185,6 +185,85 @@ fn a_fixed_histogram_sum_replays_one_handle_and_publishes_once_per_tick() {
 }
 
 #[test]
+fn histogram_count_over_rate_preserves_bucket_resets_before_projection() {
+    use crate::histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span};
+
+    fn sample<const RESET: bool>(index: usize) -> Sample {
+        let (time_ms, buckets, sum) = [
+            (500, [30., 40.], 190.),
+            (1000, [15., 20.], 95.), // Excluded left endpoint.
+            (2000, [1., 2.], 9.),
+            (2250, [0.1, 0.2], f64::from_bits(STALE_NAN_BITS)),
+            (3000, if RESET { [0.5, 4.5] } else { [1.5, 3.5] }, 14.),
+            (4000, [3., 6.], 27.),
+        ][index];
+        Sample {
+            time_ms,
+            start_time_ms: 0,
+            value: SampleValue::FloatHistogram(FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                count: buckets.iter().sum(),
+                sum,
+                positive_spans: Some(
+                    vec![Span {
+                        offset: 1,
+                        length: 2,
+                    }]
+                    .into(),
+                ),
+                positive_buckets: Some(buckets.to_vec().into()),
+                custom_values: Some(vec![0., 2., 6.].into()),
+                ..Default::default()
+            }),
+        }
+    }
+
+    let control = Control::default();
+    for (expression, request, ticks) in [
+        (
+            "abs(histogram_count(rate(counter_total[3s])))",
+            QueryRequest::Instant { time_ms: 4000 },
+            1,
+        ),
+        (
+            "abs(histogram_count(rate(counter_total[3s] @ 4)))",
+            range(6000, 9000, 1000),
+            4,
+        ),
+    ] {
+        let query = Engine::default()
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(6, 1, 2);
+        provider.series[0].source.sample = sample::<true>;
+        provider.series[1].source.sample = sample::<false>;
+        let (answer, work) = collect(&query, &provider, request, true);
+        assert_eq!(answer.series.len(), 2);
+        for (row, expected) in answer.series.iter().zip([4.0_f64, 3.0]) {
+            assert_eq!(row.points.len(), ticks);
+            assert!(
+                floats(row)
+                    .iter()
+                    .all(|&(_, bits)| bits == expected.to_bits())
+            );
+        }
+        assert_eq!(work.statistics.samples.samples_read, 66);
+        assert_eq!(
+            work.statistics.samples.total_queryable_samples,
+            66 * ticks as u64
+        );
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .peak
+                .load(Ordering::Relaxed),
+            1
+        );
+    }
+}
+
+#[test]
 fn failed_single_window_arithmetic_keeps_reads_and_stops_before_the_next_member() {
     let control = Control::default();
     let mut options = EngineOptions::default();

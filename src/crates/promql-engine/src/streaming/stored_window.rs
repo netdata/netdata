@@ -4,7 +4,8 @@ use super::*;
 use crate::{
     range_float::RateWindow,
     range_step::Kernel,
-    statistics::{add_units, repeated_units, weight},
+    statistics::{ValueParts, add_units, repeated_units, weight},
+    streaming::selector::{SelectorPoint, SelectorValue},
     streaming::{MatrixStream, Read, SeriesSource, open_matrix},
 };
 
@@ -12,10 +13,22 @@ use crate::{
 pub(super) struct StoredWindow {
     pub(super) function: RangeFunction,
     pub(super) parameters: [f64; 2],
+    pub(super) statistics_only: bool,
+    pub(super) delayed_names: bool,
     pub(super) output: Grid,
     pub(super) invariant: bool,
     pub(super) value_time_ms: i64,
     pub(super) source_end_ms: i64,
+}
+
+impl StoredWindow {
+    pub(super) fn labels(self) -> LabelProjection {
+        if matches!(self.function, RangeFunction::Fold(kind) if kind.preserves_name()) {
+            LabelProjection::All
+        } else {
+            LabelProjection::DropReserved
+        }
+    }
 }
 
 impl Plan {
@@ -41,6 +54,7 @@ impl Plan {
         let projection = self.label_projection();
         let mut tick =
             ProductiveTick::new(None, false, compiled.options.delayed_name_removal, account);
+        let mut map_failure = None;
         let progress = PrimaryProgress::new(account, 0, !window.invariant);
         let mut run = FoldRun {
             plan: self,
@@ -59,15 +73,34 @@ impl Plan {
                     self.selector,
                     ordinal,
                     |series| -> Result<(), ExecutionError> {
-                        if let Some(value) =
+                        let Some(value) =
                             run.stored_value(window, physical, series, catalog.query())?
-                        {
-                            tick.push(ordinal, value);
+                        else {
+                            return Ok(());
+                        };
+                        let sample = SelectorPoint {
+                            time_ms: window.value_time_ms,
+                            start_time_ms: 0,
+                            value: SelectorValue::Owned(value),
+                        };
+                        if let Some(value) = apply_maps(
+                            &self.maps,
+                            sample,
+                            window.value_time_ms,
+                            ordinal,
+                            &mut map_failure,
+                            control,
+                            account,
+                        )? {
+                            tick.push(ordinal, value.into_owned(control, account)?);
                         }
                         Ok(())
                     },
                 )
                 .expect("expanded range-function roster")?;
+        }
+        if let Some(failure) = map_failure {
+            return Err(failure.error);
         }
         if window.invariant {
             let copies = window
@@ -96,7 +129,7 @@ impl FoldRun<'_> {
         physical: RateWindow,
         series: &impl Series,
         query: &impl QueryProvider,
-    ) -> Result<Option<crate::result::OwnedValue>, ExecutionError> {
+    ) -> Result<Option<ValueParts>, ExecutionError> {
         let bounds = self.scope.data_bounds;
         #[cfg(feature = "qualification")]
         if query.has_retained_gauge()
@@ -149,8 +182,9 @@ impl FoldRun<'_> {
         physical: RateWindow,
         series: &impl Series,
         query: &impl QueryProvider,
-        mut reader: MatrixStream<'_, impl SeriesSource>,
-    ) -> Result<Option<crate::result::OwnedValue>, ExecutionError> {
+        reader: MatrixStream<'_, impl SeriesSource>,
+    ) -> Result<Option<ValueParts>, ExecutionError> {
+        let mut reader = reader.with_statistics(window.statistics_only);
         let (control, account) = (self.control, self.account);
         let mut kernel = Kernel::new(
             window.function,
@@ -211,12 +245,14 @@ impl FoldRun<'_> {
             self.annotations(&result, window.parameters[0], name)?;
         }
         if let Some(value) = result.value {
-            if self.plan.label_projection() != LabelProjection::All {
+            if window.labels() != LabelProjection::All {
                 let first = (series.label_count() != 0).then(|| series.label(0).name);
                 crate::evaluator::check_reserved_name(first, account, control)?;
             }
-            drop(result.float_samples);
-            return Ok(Some(value));
+            return Ok(Some(ValueParts {
+                value,
+                float_samples: result.float_samples,
+            }));
         }
         Ok(None)
     }

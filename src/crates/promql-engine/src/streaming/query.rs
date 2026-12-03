@@ -3,8 +3,8 @@
 use super::*;
 use crate::{
     annotations::AnnotationKind,
-    float_functions::FloatFunction,
     frontend::ast::MatchType,
+    pointwise::PointwiseFunction,
     query_scopes::Grid,
     range_numeric::NumericRangeFunction,
     range_rates::RateFunction,
@@ -17,8 +17,11 @@ use crate::{
 
 #[path = "group.rs"]
 mod group;
+#[path = "maps.rs"]
+mod maps;
 #[path = "matrix.rs"]
 mod matrix;
+use maps::{Map, MapFailure, apply_maps, map_labels};
 #[path = "numeric.rs"]
 mod numeric;
 use numeric::NumericWindow;
@@ -133,7 +136,7 @@ pub(super) struct Plan {
     argument: NodeId,
     fold: NodeId,
     operator: Operator,
-    maps: AccountedVec<FloatFunction>,
+    maps: AccountedVec<Map>,
     aggregate: Option<NodeId>,
     outer: Option<subquery::Average>,
     schedule: WindowSchedule,
@@ -231,10 +234,13 @@ impl FoldRun<'_> {
                 self.account,
             )?;
         }
-        for function in self.plan.maps.iter().rev() {
+        for map in self.plan.maps.iter().rev() {
             self.control.check()?;
+            let Map::Function(PointwiseFunction::Float(function, parameters)) = map else {
+                unreachable!("moving float window consumer")
+            };
             value = function
-                .apply(value, FloatFunction::DEFAULT_PARAMETERS)
+                .apply(value, *parameters)
                 .expect("validated single-argument float function");
         }
         Ok(Some(value))
@@ -322,11 +328,18 @@ impl Plan {
             else {
                 return Err(unsupported().into());
             };
-            if let Some(map) = FloatFunction::parse(function.name) {
+            if let Some(map) = PointwiseFunction::parse(function.name) {
+                if matches!(
+                    map,
+                    PointwiseFunction::Timestamp | PointwiseFunction::StartTimestamp { .. }
+                ) || function.arguments.first() != Some(&ValueType::Vector)
+                {
+                    return Err(unsupported().into());
+                }
                 let [arg] = &arguments[..] else {
                     return Err(unsupported().into());
                 };
-                maps.push(map);
+                maps.push(Map::Function(map));
                 node = arena.unparenthesized(*arg, control, account)?;
                 continue;
             }
@@ -385,7 +398,6 @@ impl Plan {
         let operator = if instant || fixed {
             if aggregate.is_some()
                 || outer.is_some()
-                || !maps.is_empty()
                 || s.modifiers.original_offset_expression.is_some()
                 || s.modifiers.original_offset % 1_000_000 != 0
                 || range_ns <= 0
@@ -415,6 +427,8 @@ impl Plan {
             Operator::Single(StoredWindow {
                 function,
                 parameters,
+                statistics_only: s.skip_histogram_buckets,
+                delayed_names: query.options.delayed_name_removal,
                 output: grid,
                 invariant: fixed,
                 value_time_ms: prepared.scope_header(node, header).start_ms,
@@ -424,6 +438,9 @@ impl Plan {
             // Moving typed numeric windows project labels at the root and ignore source start times.
             if ((query.options.start_timestamps || query.options.delayed_name_removal)
                 && !(matches!(function, RangeFunction::Numeric(_)) && maps.is_empty()))
+                || !maps
+                    .iter()
+                    .all(|map| matches!(map, Map::Function(PointwiseFunction::Float(..))))
                 || !plain_time(&s.modifiers)
                 || !s.matchers.iter().flatten().any(|m| {
                     m.kind == MatchType::Equal && &*m.name == b"__name__" && !m.value.is_empty()
@@ -470,13 +487,7 @@ impl Plan {
             })?;
         let result = (|| {
             let rows = catalog.len(self.selector);
-            if projected_keys_collide(
-                catalog,
-                self.selector,
-                self.label_projection(),
-                control,
-                account,
-            )? {
+            if self.keys_collide(catalog, control, account)? {
                 return Err(EvaluationError::Unsupported(
                     "streaming output has overlapping label keys",
                 )
@@ -623,7 +634,7 @@ impl Plan {
     fn label_projection(&self) -> LabelProjection {
         let preserves_name = match self.operator {
             Operator::Single(window) => {
-                matches!(window.function, RangeFunction::Fold(kind) if kind.preserves_name())
+                return map_labels(&self.maps, window.labels(), window.delayed_names);
             }
             Operator::Window(WindowOperator::Select(kind)) => kind.preserves_name(),
             Operator::Window(WindowOperator::Last) => true,
@@ -634,6 +645,41 @@ impl Plan {
         } else {
             LabelProjection::DropReserved
         }
+    }
+
+    fn keys_collide<Q: QueryProvider>(
+        &self,
+        catalog: &Catalog<'_, Q>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<bool, ExecutionError> {
+        let collides =
+            |labels| projected_keys_collide(catalog, self.selector, labels, control, account);
+        if let Operator::Single(window) = self.operator
+            && !self.maps.is_empty()
+        {
+            // Each immediate call checks its own label set before an outer map may filter values.
+            let mut labels = if window.delayed_names {
+                LabelProjection::All
+            } else {
+                window.labels()
+            };
+            if collides(labels)? {
+                return Ok(true);
+            }
+            if !window.delayed_names {
+                for map in self.maps.iter().rev() {
+                    let next = map.projects(labels);
+                    if next != labels && collides(next)? {
+                        return Ok(true);
+                    }
+                    labels = next;
+                }
+            }
+            let output = self.label_projection();
+            return Ok(output != labels && collides(output)?);
+        }
+        collides(self.label_projection())
     }
 
     fn receive(

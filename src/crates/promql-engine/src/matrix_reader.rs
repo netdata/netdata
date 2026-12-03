@@ -268,14 +268,16 @@ impl Replay {
         visit: &mut impl for<'a> FnMut(SampleRef<'a>) -> Result<(), E>,
     ) -> Result<(), E> {
         let projection = if self.window.statistics {
-            Some(self.decoder.project(sample.value, control, account)?)
+            Some(
+                self.decoder
+                    .project_accounted(sample.value, control, account)?,
+            )
         } else {
             None
         };
-        let _projection_samples = projection.map(|value| {
-            crate::statistics::OwnedSamples::new(account, crate::statistics::weight(value.as_ref()))
-        });
-        let value = projection.map_or(sample.value, |value| value.as_ref());
+        let value = projection
+            .as_ref()
+            .map_or(sample.value, |(value, _)| value.as_ref());
         if !admit {
             return Ok(());
         }

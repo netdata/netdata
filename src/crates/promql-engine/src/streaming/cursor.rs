@@ -138,6 +138,7 @@ pub(crate) struct MatrixStream<'a, S> {
     stream: SeriesReader<'a, S>,
     lower_ms: i64,
     end_ms: i64,
+    statistics_only: bool,
 }
 
 impl<'a, S: SeriesSource> MatrixStream<'a, S> {
@@ -146,7 +147,13 @@ impl<'a, S: SeriesSource> MatrixStream<'a, S> {
             stream,
             lower_ms,
             end_ms,
+            statistics_only: false,
         }
+    }
+
+    pub(crate) fn with_statistics(mut self, enabled: bool) -> Self {
+        self.statistics_only = enabled;
+        self
     }
 
     pub(crate) fn visit(
@@ -162,9 +169,23 @@ impl<'a, S: SeriesSource> MatrixStream<'a, S> {
         } else {
             Stop::Exhaust
         };
+        let account = self.stream.account;
+        // A new matrix pass starts a new statistics-decoder seek epoch.
+        let mut decoder = self
+            .statistics_only
+            .then(crate::histogram_stats::StatisticsDecoder::default);
         let receive = |sample: SampleRef<'_>, _: i64| {
-            if self.lower_ms < sample.time_ms && sample.time_ms <= self.end_ms {
-                consume(sample)?;
+            if sample.time_ms <= self.end_ms {
+                let projected = if let Some(decoder) = &mut decoder {
+                    decoder.moved();
+                    Some(decoder.project_accounted(sample.value, control, account)?)
+                } else {
+                    None
+                };
+                if self.lower_ms < sample.time_ms {
+                    let value = projected.as_ref().map_or(sample.value, |(v, _)| v.as_ref());
+                    consume(SampleRef { value, ..sample })?;
+                }
             }
             Ok(())
         };

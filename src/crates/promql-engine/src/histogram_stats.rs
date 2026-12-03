@@ -102,6 +102,20 @@ pub(crate) struct StatisticsDecoder {
     last_is_current: bool,
 }
 impl StatisticsDecoder {
+    pub(crate) fn project_accounted(
+        &mut self,
+        value: SampleValueRef<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(Projection, crate::statistics::OwnedSamples), StorageError> {
+        let value = self.project(value, control, account)?;
+        let samples = crate::statistics::OwnedSamples::new(
+            account,
+            crate::statistics::weight(value.as_ref()),
+        );
+        Ok((value, samples))
+    }
+
     pub(crate) fn moved(&mut self) {
         self.last_is_current = false;
     }
