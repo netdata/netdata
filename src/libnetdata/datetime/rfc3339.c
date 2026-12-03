@@ -73,6 +73,44 @@ static inline size_t print_fraction(char *buffer, size_t size, usec_t fraction, 
     return digits;
 }
 
+// The UTC offset, in seconds east of UTC, of the local time `local` that
+// localtime_r() returned for `t`. Returns false when it cannot be computed.
+bool nd_local_utc_offset(time_t t, const struct tm *local, long *offset) {
+#ifdef HAVE_TM_GMTOFF
+    (void)t;
+    *offset = local->tm_gmtoff;
+    return true;
+#elif defined(OS_WINDOWS)
+    // _mkgmtime() treats the local fields as UTC; the difference to t is the offset.
+    struct tm tmp_gm = *local;
+    time_t gm = _mkgmtime(&tmp_gm);
+    if (gm == (time_t)-1) {
+        // _mkgmtime() rejects fields before 1970-01-01 (t near the epoch in
+        // a negative-offset zone): use the CRT timezone and DST bias.
+        long tz = 0, dst = 0;
+        _get_timezone(&tz);
+        if (local->tm_isdst > 0)
+            _get_dstbias(&dst);
+        *offset = -(tz + dst);
+    }
+    else
+        *offset = (long)(gm - t);
+    return true;
+#else
+    struct tm tmp_gm;
+    if (!gmtime_r(&t, &tmp_gm))
+        return false;
+    // Interpret the UTC fields as local time using the local DST state at
+    // this instant; the epoch difference is the UTC offset.
+    tmp_gm.tm_isdst = local->tm_isdst;
+    time_t local_epoch = mktime(&tmp_gm);
+    if (local_epoch == (time_t)-1 && t != (time_t)-1)
+        return false;
+    *offset = (long)difftime(t, local_epoch);
+    return true;
+#endif
+}
+
 size_t rfc3339_datetime_ut(char *buffer, size_t len, usec_t now_ut, size_t fractional_digits, bool utc) {
     if (!buffer || len < 20) // Minimum size for YYYY-MM-DDThh:mm:ss plus terminator
         return 0;
@@ -156,39 +194,11 @@ size_t rfc3339_datetime_ut(char *buffer, size_t len, usec_t now_ut, size_t fract
         buffer[pos++] = 'Z';
     }
     else {
-#ifdef HAVE_TM_GMTOFF
-        long offset = tmbuf.tm_gmtoff;
-#elif defined(OS_WINDOWS)
-        struct tm tmp_gm = tmbuf;
-        time_t gm = _mkgmtime(&tmp_gm);
         long offset;
-        if (gm == (time_t)-1) {
-            // _mkgmtime() rejects fields before 1970-01-01 (t near the epoch in
-            // a negative-offset zone): use the CRT timezone and DST bias.
-            long tz = 0, dst = 0;
-            _get_timezone(&tz);
-            if (tmbuf.tm_isdst > 0)
-                _get_dstbias(&dst);
-            offset = -(tz + dst);
-        }
-        else
-            offset = (long)(gm - t);
-#else
-        struct tm tmp_gm;
-        if (!gmtime_r(&t, &tmp_gm)) {
+        if (!nd_local_utc_offset(t, &tmbuf, &offset)) {
             buffer[0] = '\0';
             return 0;
         }
-        // Interpret the UTC fields as local time using the local DST state at
-        // this instant; the epoch difference is the UTC offset.
-        tmp_gm.tm_isdst = tmbuf.tm_isdst;
-        time_t local_epoch = mktime(&tmp_gm);
-        if (local_epoch == (time_t)-1 && t != (time_t)-1) {
-            buffer[0] = '\0';
-            return 0;
-        }
-        long offset = (long)difftime(t, local_epoch);
-#endif
         int hours = (int)(offset / 3600);
         int minutes = abs((int)((offset % 3600) / 60));
 
