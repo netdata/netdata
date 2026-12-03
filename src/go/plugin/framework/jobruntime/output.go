@@ -18,6 +18,9 @@ type outputPoisoner interface {
 // path.
 type OutputStateTransaction = hostoutput.Transaction
 
+// outputBuilder commits a payload it builds on demand. The built payload is borrowed:
+// it is valid only until the call returns, because a job reuses its output block in the
+// next cycle. An implementation that keeps the bytes must copy them.
 type outputBuilder interface {
 	CommitBuiltJobOutput(func() ([]byte, error), OutputStateTransaction) error
 }
@@ -38,6 +41,8 @@ func commitHostOutput(
 	return publication, commitJobOutputTransaction(writer, payload, publication)
 }
 
+// outputTransaction commits a payload with its state. The payload is borrowed under the
+// same rule as outputBuilder's.
 type outputTransaction interface {
 	CommitJobOutput([]byte, OutputStateTransaction) error
 }
