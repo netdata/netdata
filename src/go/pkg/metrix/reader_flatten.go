@@ -46,7 +46,7 @@ func flattenSnapshot(src *readSnapshot) *readSnapshot {
 		}
 	}
 
-	dst.index = buildSnapshotSeriesIndex(dst.series, dst.collectMeta)
+	dst.index = buildSnapshotSeriesIndex(dst.series, dst.collectMeta, nil)
 	return dst
 }
 
@@ -60,12 +60,18 @@ func flattenSnapshot(src *readSnapshot) *readSnapshot {
 // series: a retained ID pins only its own series' text. Bucket and quantile label
 // values come from the descriptor schema.
 type flattenBlock struct {
-	dst    *readSnapshot
-	src    *committedSeries
-	series []committedSeries
-	descs  []instrumentDescriptor
-	labels []Label
-	text   strings.Builder
+	dst      *readSnapshot
+	src      *committedSeries
+	children []flattenedChild
+	descs    []instrumentDescriptor
+	labels   []Label
+	text     strings.Builder
+}
+
+// flattenedChild keeps a flattened series and its identity in one block entry.
+type flattenedChild struct {
+	series   committedSeries
+	identity seriesIdentity
 }
 
 // flattenSize counts what a structured family's children occupy: shared block
@@ -88,7 +94,7 @@ func (b *flattenBlock) init(dst *readSnapshot, need flattenSize) {
 	if need.children == 0 {
 		return
 	}
-	b.series = make([]committedSeries, 0, need.children)
+	b.children = make([]flattenedChild, 0, need.children)
 	b.descs = make([]instrumentDescriptor, 0, need.descs)
 	if need.labels > 0 {
 		b.labels = make([]Label, 0, need.labels)
@@ -214,20 +220,26 @@ func (b *flattenBlock) child(
 	labelsKey, key string,
 	desc *instrumentDescriptor,
 ) *committedSeries {
-	b.series = append(b.series, committedSeries{
-		id:           SeriesID(key),
-		hash64:       seriesIDHash(SeriesID(key)),
-		key:          key,
-		name:         name,
-		hostScopeKey: b.src.hostScopeKey,
-		hostScope:    b.src.hostScope,
-		labels:       labels,
-		labelsKey:    labelsKey,
-		desc:         desc,
+	b.children = append(b.children, flattenedChild{
+		identity: seriesIdentity{
+			id:           SeriesID(key),
+			hash64:       seriesIDHash(SeriesID(key)),
+			key:          key,
+			name:         name,
+			hostScopeKey: b.src.hostScopeKey,
+			hostScope:    b.src.hostScope,
+			labels:       labels,
+			labelsKey:    labelsKey,
+		},
 	})
-	series := &b.series[len(b.series)-1]
-	b.dst.series[key] = series
-	return series
+	child := &b.children[len(b.children)-1]
+	child.series = committedSeries{
+		seriesIdentity:   &child.identity,
+		seriesAggregates: noSeriesAggregates,
+		desc:             desc,
+	}
+	b.dst.series[key] = &child.series
+	return &child.series
 }
 
 func histogramFlattenable(src *committedSeries) bool {

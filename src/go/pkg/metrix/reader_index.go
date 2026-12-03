@@ -16,6 +16,10 @@ type snapshotSeriesIndex struct {
 	defaultScope           snapshotScopeIndex
 	hasDefaultScope        bool
 	byScope                map[string]*snapshotScopeIndex
+	// scalars lists the indexed scalar series in iteration order (scope, name, labels key);
+	// every scope's names and per-name slices are carved from it. The snapshot that replaces
+	// this one starts its own index from it (see attachCollectorSnapshot).
+	scalars []*committedSeries
 	// singleHostScope backs the common unscoped catalog without a slice allocation.
 	singleHostScope [1]HostScope
 }
@@ -52,27 +56,67 @@ func (lazy *retryableLazyPointer[T]) get(build func() *T) *T {
 	return value
 }
 
-func attachCollectorSnapshot(snapshot *readSnapshot) *readSnapshot {
-	snapshot.collector = &collectorSnapshotState{}
+// attachCollectorSnapshot gives a collector snapshot its lazy read state just before it is
+// published. previous is the snapshot it replaces: if a reader already built previous's
+// index, its scalar order becomes this snapshot's ordering hint. An order that was never
+// built is not looked for further back, so a hint keeps the series of at most the one
+// snapshot before the one holding it. The index is loaded atomically, so a reader still
+// building previous's index only means no hint.
+func attachCollectorSnapshot(snapshot, previous *readSnapshot) *readSnapshot {
+	state := &collectorSnapshotState{}
+	if previous != nil && previous.collector != nil {
+		if index := previous.collector.index.value.Load(); index != nil {
+			state.scalarOrderHint = index.scalars
+		}
+	}
+	snapshot.collector = state
 	return snapshot
 }
 
 func (snapshot *readSnapshot) collectorFlattenedSnapshot() *readSnapshot {
 	return snapshot.collector.flattened.get(func() *readSnapshot {
-		return attachCollectorSnapshot(flattenSnapshot(snapshot))
+		if scalarOnlySeries(snapshot.series) {
+			// Flattening keeps gauge and counter series as they are and rewrites only the
+			// other kinds, so a snapshot holding nothing else is its own flattened view:
+			// same series, collect meta and index.
+			return snapshot
+		}
+		return attachCollectorSnapshot(flattenSnapshot(snapshot), nil)
 	})
+}
+
+// scalarOnlySeries reports whether every series is a gauge or a counter. A series without a
+// descriptor counts as not scalar: flattening drops it.
+func scalarOnlySeries(series map[string]*committedSeries) bool {
+	for _, s := range series {
+		if s.desc == nil || !isScalarKind(s.desc.kind) {
+			return false
+		}
+	}
+	return true
 }
 
 func (snapshot *readSnapshot) seriesIndex() *snapshotSeriesIndex {
 	if snapshot.index != nil {
 		return snapshot.index
 	}
-	return snapshot.collector.index.get(func() *snapshotSeriesIndex {
-		return buildSnapshotSeriesIndex(snapshot.series, snapshot.collectMeta)
+	state := snapshot.collector
+	return state.index.get(func() *snapshotSeriesIndex {
+		index := buildSnapshotSeriesIndex(snapshot.series, snapshot.collectMeta, state.scalarOrderHint)
+		// The index has its own order now; dropping the hint releases the previous snapshot's series.
+		state.scalarOrderHint = nil
+		return index
 	})
 }
 
-func buildSnapshotSeriesIndex(series map[string]*committedSeries, meta CollectMeta) *snapshotSeriesIndex {
+// buildSnapshotSeriesIndex indexes series. scalarOrderHint, if not nil, is an earlier
+// snapshot's index order (snapshotSeriesIndex.scalars); it is used only if it proves to be
+// this snapshot's order too (see orderScalarsByHint).
+func buildSnapshotSeriesIndex(
+	series map[string]*committedSeries,
+	meta CollectMeta,
+	scalarOrderHint []*committedSeries,
+) *snapshotSeriesIndex {
 	index := &snapshotSeriesIndex{}
 	var (
 		defaultHostScope indexedHostScope
@@ -112,7 +156,7 @@ func buildSnapshotSeriesIndex(series map[string]*committedSeries, meta CollectMe
 		}
 		scalars = append(scalars, item)
 	}
-	indexScalarSeries(index, scalars)
+	indexScalarSeries(index, scalars, series, scalarOrderHint)
 
 	totalScopes := len(hostScopes)
 	freshScopes := 0
@@ -166,19 +210,43 @@ func buildSnapshotSeriesIndex(series map[string]*committedSeries, meta CollectMe
 	return index
 }
 
-// indexScalarSeries sorts scalars by scope, name and labels key and carves each
-// scope's names and per-name series from the sorted slice. Keys are unique per
-// series, so the order is total.
-func indexScalarSeries(index *snapshotSeriesIndex, scalars []*committedSeries) {
-	slices.SortFunc(scalars, func(a, b *committedSeries) int {
-		if c := strings.Compare(a.hostScopeKey, b.hostScopeKey); c != 0 {
-			return c
+// indexScalarSeries puts scalars in index order, by scope, name and labels key, and carves
+// each scope's names and per-name series from the ordered slice. Keys are unique per series,
+// so the order is total. scalars are all the scalar series of series, in any order.
+func indexScalarSeries(
+	index *snapshotSeriesIndex,
+	scalars []*committedSeries,
+	series map[string]*committedSeries,
+	hint []*committedSeries,
+) {
+	if len(scalars) == 0 {
+		return
+	}
+	ordered := false
+	if len(hint) >= len(scalars) {
+		ordered = orderScalarsByHint(scalars, series, hint)
+		if !ordered {
+			// The failed attempt may have overwritten scalars.
+			scalars = scalars[:0]
+			for _, s := range series {
+				if s.desc != nil && isScalarKind(s.desc.kind) {
+					scalars = append(scalars, s)
+				}
+			}
 		}
-		if c := strings.Compare(a.name, b.name); c != 0 {
-			return c
-		}
-		return strings.Compare(a.labelsKey, b.labelsKey)
-	})
+	}
+	if !ordered {
+		slices.SortFunc(scalars, func(a, b *committedSeries) int {
+			if c := strings.Compare(a.hostScopeKey, b.hostScopeKey); c != 0 {
+				return c
+			}
+			if c := strings.Compare(a.name, b.name); c != 0 {
+				return c
+			}
+			return strings.Compare(a.labelsKey, b.labelsKey)
+		})
+	}
+	index.scalars = scalars
 	for start := 0; start < len(scalars); {
 		scopeKey := scalars[start].hostScopeKey
 		end := start
@@ -203,6 +271,49 @@ func indexScalarSeries(index *snapshotSeriesIndex, scalars []*committedSeries) {
 		}
 		start = end
 	}
+}
+
+// orderScalarsByHint writes into scalars, in hint order, the series of series that hint
+// names, and reports whether that is this snapshot's index order. On false, scalars may have
+// been partly overwritten.
+//
+// hint is an earlier snapshot's index order: its entries are in index order and their keys
+// are distinct (one entry per key of that snapshot); hint is trusted for nothing else. Each
+// entry is resolved by key in this snapshot and accepted only if the series found is a scalar
+// that sorts to the entry's position, that is, has its scope, name and labels key. The
+// identity pointer settles that in the common case; a series whose host scope was refreshed,
+// or that was re-created under the same key, has a new identity with the same order fields.
+// Accepted series are therefore distinct scalars of this snapshot, in index order, and
+// len(scalars) of them are all of them. Entries that resolve to nothing, to a non-scalar or to
+// a series sorting elsewhere are skipped: a subsequence of an index order is still ordered.
+// The check costs one map lookup per hint entry and allocates nothing; it stops at the first
+// skip beyond len(hint)-len(scalars), which already rules out naming every scalar.
+func orderScalarsByHint(scalars []*committedSeries, series map[string]*committedSeries, hint []*committedSeries) bool {
+	spare := len(hint) - len(scalars)
+	n := 0
+	for _, prev := range hint {
+		s := series[prev.key]
+		if s == nil || s.desc == nil || !isScalarKind(s.desc.kind) || !sameIndexPosition(s, prev) {
+			if spare--; spare < 0 {
+				return false
+			}
+			continue
+		}
+		if n == len(scalars) {
+			return false
+		}
+		scalars[n] = s
+		n++
+	}
+	return n == len(scalars)
+}
+
+// sameIndexPosition reports whether a and b sort to the same index position.
+func sameIndexPosition(a, b *committedSeries) bool {
+	if a.seriesIdentity == b.seriesIdentity {
+		return true
+	}
+	return a.hostScopeKey == b.hostScopeKey && a.name == b.name && a.labelsKey == b.labelsKey
 }
 
 func (index *snapshotSeriesIndex) ensureScope(scopeKey string) *snapshotScopeIndex {

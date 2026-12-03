@@ -30,7 +30,7 @@ func NewCollectorStore(opts ...CollectorStoreOption) CollectorStore {
 	core.snapshot.Store(attachCollectorSnapshot(&readSnapshot{
 		collectMeta: CollectMeta{LastAttemptStatus: CollectStatusUnknown},
 		series:      make(map[string]*committedSeries),
-	}))
+	}, nil))
 	return &storeView{core: core}
 }
 

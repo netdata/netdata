@@ -132,13 +132,16 @@ func (e *Engine) PreparePlanWithOptions(reader metrix.Reader, opts PlanOptions) 
 		return PlanAttempt{}, ErrOutstandingPlanAttempt
 	}
 
+	if e.state.scratch == nil {
+		e.state.scratch = &buildScratch{}
+	}
 	view, transition, retired, err := e.prepareTemplateTransition(opts)
 	if err != nil {
 		return PlanAttempt{}, err
 	}
 	e.state.buildToken++
 	state := &planAttemptState{
-		journal: newPlanJournal(e.state.buildToken, e.state.hints.journal),
+		journal: newScratchPlanJournal(e.state.buildToken, e.state.hints.journal, e.state.scratch),
 	}
 	journal := &state.journal
 	// Until the attempt is reserved nothing owns the staged changes, so any exit
@@ -219,6 +222,7 @@ func (e *Engine) commitAttempt(
 	e.state.commitSeq++
 	e.state.outstanding = 0
 	e.commitContextLimits(journal.contextCounts, resetMaterialized)
+	journal.releaseRecords()
 	return nil
 }
 

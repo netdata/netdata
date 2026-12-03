@@ -506,6 +506,7 @@ once per cycle; when the store implements `metrix.RuntimeBatchWriter`, a flush p
 | Route cache        | Series identity + revision keyed authored/autogen discovery; autogen validates current metadata and kinds; retained by successful sequence, pruned on each build                                               |
 | Materialized state | Tracks existing chart/dimension instances for incremental create/update/remove decisions; persists across cycles; direct Load resets it, active sets preserve unchanged entries |
 | Attempt staging    | A build stages lifecycle changes in the materialized state in place and records the committed values it overwrites in the attempt's journal; Commit keeps the changes, Abort (or a failed build) replays the journal, so later plans only ever start from committed state. After a commit, a chart, dimension or scratch map whose deletions since its last rebuild exceed its live size is rebuilt, so capacity follows live cardinality after a spike |
+| Build scratch      | The chart state map and block, the materialization order and the journal's record slices are owned by the engine under `Engine.mu` (shared with a candidate view). When a build ends, including failure or panic, it returns reusable chart scratch emptied and refreshes the next build's sizing hint. The journal gives its slices back on commit or rollback. Nothing a plan, an attempt or committed state holds points into returned scratch. At 1024 entries or more, scratch is dropped when the build uses less than a quarter of the retained size. For chart scratch, the retained size accounts for slice capacity and map growth, including candidates pruned before materialization |
 | Determinism        | Sorted chart IDs and inferred dimensions provide stable action ordering                                                                     |
 
 ## Performance Validation
@@ -515,11 +516,11 @@ sequence intentionally deduplicates its updates, so a repeated-snapshot benchmar
 Benchmarks should verify emitted chart/dimension counts and values after warmup.
 
 Planning work is O(scanned series + retained charts); allocations follow what changed and the plan output. An
-unchanged chart allocates only its boxed update action: per-build chart state and update values come from blocks sized
-by the previous build, and the abort journal records only sequence stamps and scratch values of observed charts
-(transient per attempt). New or changed charts, labels and dimensions additionally allocate their definitions. Each
-plan also pays a small constant setup (build context and its maps and blocks, the attempt with its inline journal, one
-callback per series pass). `TestAutogenWarmPlanAllocationEnvelope` guards the steady envelope and
+unchanged chart allocates only its boxed update action: per-build chart state and the journal's record slices are
+engine scratch reused between builds, update values come from a block sized by the previous build, and the abort journal
+records only sequence stamps and scratch values of observed charts (transient per attempt). New or changed charts,
+labels and dimensions additionally allocate their definitions. Each plan also pays a small constant setup (build
+context, the attempt with its inline journal, one callback per series pass). `TestAutogenWarmPlanAllocationEnvelope` guards the steady envelope and
 `TestPlanAbortRestoresCommittedState` the abort contract.
 
 `BenchmarkAutogenMixedChurn` measures a bounded population with stable, partially replaced, or fully replaced

@@ -16,6 +16,9 @@ import (
 // Scoped lookup: 226.5 -> 225.8 ns/op (not significant), unchanged 376 B / 5 allocations.
 // Cache population, 100/1000 series: 51.00/644.6 -> 37.05/396.9 KiB/op, unchanged 931/9042 allocations.
 // Population time: 28.86/324.6 -> 26.61/291.5 us/op. Timings are local trends, not CI gates.
+// Bound scalar writes with a reused cycle frame (2026-12-03, same machine, six alternating 200ms runs):
+// vec_10/100_series 76/622 -> 48/408 allocations, 5.01/46.5 -> 4.14/38.5 us/op;
+// with_labels_10/100_series 166/1522 -> 148/1408 allocations, 7.44/70.4 -> 7.04/65.7 us/op.
 // Command: go test ./pkg/metrix -run '^$' -bench 'VecScopedLookup|VecVsWithLabelsSnapshotGauge|VecCachePopulate' -benchmem
 // Keep this block updated when changing vec or label-merging write paths.
 func BenchmarkVecVsWithLabelsSnapshotGauge(b *testing.B) {

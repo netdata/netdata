@@ -165,8 +165,9 @@ type JobV2 struct {
 	buf        *bytes.Buffer
 	api        *netdataapi.API
 
-	// lastOutputBytes sizes the next cycle's scope output block.
-	lastOutputBytes int
+	// outputs is the block the scope outputs of one cycle share. Writers only
+	// borrow a payload for the commit call, so the next cycle reuses the block.
+	outputs []byte
 
 	stopCtrl stopController
 
@@ -276,6 +277,7 @@ func (j *JobV2) CleanupRejected() {
 }
 
 func (j *JobV2) cleanup(emit bool) {
+	j.outputs = nil
 	defer func() { j.releaseAllScopeOwners(); j.clearAllScopeStateAfterCleanup() }()
 	defer j.selfMetrics.clear()
 	j.buf.Reset()
@@ -639,7 +641,8 @@ func (j *JobV2) collectAndEmit(sample netdataapi.SampleTime) (prepared jobV2Prep
 	work := j.scopeWork()
 	prepared.scopes = make([]jobV2PreparedScopeEmission, 0, len(work))
 	// Scope outputs share one block per cycle; each scope's output is capped at its own end.
-	outputs := make([]byte, 0, j.lastOutputBytes)
+	// Truncating on take keeps bytes of an earlier cycle, failed or panicked, out of this one.
+	outputs := j.outputs[:0]
 	for _, item := range work {
 		scopePrepared, scopeOK := j.prepareScopeEmission(item.scope, item.live, sample, candidate, &outputs)
 		if !scopeOK {
@@ -648,12 +651,31 @@ func (j *JobV2) collectAndEmit(sample netdataapi.SampleTime) (prepared jobV2Prep
 		}
 		prepared.scopes = append(prepared.scopes, scopePrepared)
 	}
-	j.lastOutputBytes = len(outputs)
+	j.outputs = recycleOutputBlock(outputs)
 	j.Debugf("v2 scope count: %d", len(j.scopeStates))
 	if len(prepared.scopes) == 0 && prepared.scopeFailure {
 		return prepared, false
 	}
 	return prepared, true
+}
+
+const (
+	// A reused output block keeps the capacity its largest cycle grew, so it is
+	// replaced once a cycle fills less than 1/outputBlockShrinkRatio of it: retained
+	// capacity stays within 4x of the current cycle's output.
+	outputBlockShrinkRatio = 4
+	// outputBlockShrinkMinCap exempts small blocks, which are cheaper to keep than to
+	// replace.
+	outputBlockShrinkMinCap = 64 << 10
+)
+
+// recycleOutputBlock returns the block the next cycle reuses. A block sized by a past
+// burst is replaced by one that fits the cycle that just ran.
+func recycleOutputBlock(block []byte) []byte {
+	if cap(block) >= outputBlockShrinkMinCap && len(block)*outputBlockShrinkRatio < cap(block) {
+		return make([]byte, 0, len(block))
+	}
+	return block
 }
 
 func (j *JobV2) finishPreparedEmission(prepared jobV2PreparedEmission) error {

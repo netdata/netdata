@@ -8,6 +8,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestStructuredOnlyIndexKeepsNoScalarStorage(t *testing.T) {
+	s := NewCollectorStore()
+	cc := cycleController(t, s)
+	histogram := s.Write().SnapshotMeter("svc").Histogram("latency", WithHistogramBounds(1))
+
+	cc.BeginCycle()
+	point := HistogramPoint{
+		Count:   1,
+		Sum:     1,
+		Buckets: []BucketPoint{{UpperBound: 1, CumulativeCount: 1}},
+	}
+	histogram.ObservePoint(point)
+	require.NoError(t, cc.CommitCycleSuccess())
+
+	reader := s.Read().(*collectorReader)
+	_, ok := reader.MetricMeta("svc.latency")
+	require.True(t, ok)
+	got, ok := reader.Histogram("svc.latency", nil)
+	require.True(t, ok)
+	require.Equal(t, point, got)
+	require.Zero(t, cap(reader.snapshotIndex().scalars))
+}
+
 func TestFlattenSnapshotScenarios(t *testing.T) {
 	tests := map[string]struct {
 		run func(t *testing.T)
@@ -17,14 +40,15 @@ func TestFlattenSnapshotScenarios(t *testing.T) {
 				src := &readSnapshot{
 					series: map[string]*committedSeries{
 						"svc.latency": {
-							key:                 "svc.latency",
-							name:                "svc.latency",
-							desc:                &instrumentDescriptor{name: "svc.latency", kind: kindHistogram, mode: modeSnapshot, freshness: FreshnessCycle, histogram: &histogramSchema{bounds: []float64{1, 2}}},
-							meta:                SeriesMeta{LastSeenSuccessSeq: 1},
-							value:               0,
-							histogramCount:      2,
-							histogramSum:        3,
-							histogramCumulative: []SampleValue{1}, // malformed: len 1, bounds len 2
+							seriesIdentity: &seriesIdentity{key: "svc.latency", name: "svc.latency"},
+							desc:           &instrumentDescriptor{name: "svc.latency", kind: kindHistogram, mode: modeSnapshot, freshness: FreshnessCycle, histogram: &histogramSchema{bounds: []float64{1, 2}}},
+							meta:           SeriesMeta{LastSeenSuccessSeq: 1},
+							value:          0,
+							seriesAggregates: &seriesAggregates{
+								histogramCount:      2,
+								histogramSum:        3,
+								histogramCumulative: []SampleValue{1}, // malformed: len 1, bounds len 2
+							},
 						},
 					},
 				}
@@ -45,15 +69,15 @@ func TestFlattenSnapshotScenarios(t *testing.T) {
 				src := &readSnapshot{
 					series: map[string]*committedSeries{
 						"svc.latency": {
-							key:   "svc.latency",
-							name:  "svc.latency",
-							desc:  &instrumentDescriptor{name: "svc.latency", kind: kindSummary, mode: modeSnapshot, freshness: FreshnessCycle, summary: &summarySchema{quantiles: []float64{0.5, 0.9}}},
-							meta:  SeriesMeta{LastSeenSuccessSeq: 1},
-							value: 0,
-
-							summaryCount:     2,
-							summarySum:       1.2,
-							summaryQuantiles: []SampleValue{0.4}, // malformed: len 1, quantiles len 2
+							seriesIdentity: &seriesIdentity{key: "svc.latency", name: "svc.latency"},
+							desc:           &instrumentDescriptor{name: "svc.latency", kind: kindSummary, mode: modeSnapshot, freshness: FreshnessCycle, summary: &summarySchema{quantiles: []float64{0.5, 0.9}}},
+							meta:           SeriesMeta{LastSeenSuccessSeq: 1},
+							value:          0,
+							seriesAggregates: &seriesAggregates{
+								summaryCount:     2,
+								summarySum:       1.2,
+								summaryQuantiles: []SampleValue{0.4}, // malformed: len 1, quantiles len 2
+							},
 						},
 					},
 				}
@@ -74,15 +98,15 @@ func TestFlattenSnapshotScenarios(t *testing.T) {
 				src := &readSnapshot{
 					series: map[string]*committedSeries{
 						"svc.latency": {
-							key:   "svc.latency",
-							name:  "svc.latency",
-							desc:  &instrumentDescriptor{name: "svc.latency", kind: kindSummary, mode: modeSnapshot, freshness: FreshnessCycle, summary: &summarySchema{}},
-							meta:  SeriesMeta{LastSeenSuccessSeq: 1},
-							value: 0,
-
-							summaryCount:     2,
-							summarySum:       1.2,
-							summaryQuantiles: []SampleValue{0.4}, // malformed: no quantiles configured
+							seriesIdentity: &seriesIdentity{key: "svc.latency", name: "svc.latency"},
+							desc:           &instrumentDescriptor{name: "svc.latency", kind: kindSummary, mode: modeSnapshot, freshness: FreshnessCycle, summary: &summarySchema{}},
+							meta:           SeriesMeta{LastSeenSuccessSeq: 1},
+							value:          0,
+							seriesAggregates: &seriesAggregates{
+								summaryCount:     2,
+								summarySum:       1.2,
+								summaryQuantiles: []SampleValue{0.4}, // malformed: no quantiles configured
+							},
 						},
 					},
 				}

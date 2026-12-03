@@ -59,10 +59,10 @@ func InspectPlan(plan Plan, env EmitEnv) (PlanInspection, error) {
 	if err := validateEmitEnv(env); err != nil {
 		return PlanInspection{}, err
 	}
-	actions := normalizeActions(plan.Actions)
-	if err := validateTypeIDBudget(env.TypeID, actions); err != nil {
+	if err := validateTypeIDBudget(env.TypeID, plan.Actions); err != nil {
 		return PlanInspection{}, err
 	}
+	actions := normalizeActions(plan.Actions)
 
 	var out PlanInspection
 	visitor := inspectionDefinitionVisitor{out: &out, env: env}

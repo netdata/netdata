@@ -80,12 +80,15 @@ func BenchmarkRuntimeStoreSingleWriteAtCardinality(b *testing.B) {
 
 // This guards the sparse-commit envelope at retained cardinality. Commit time and bytes are
 // intentionally O(live-series + touched + distinct-authorities): every commit copies the
-// series map and scans live series for retention, host-scope refresh, canonicalization, and
-// the descriptor-universe sweep. With the same retained population, refactors must not add
-// extra work or allocation counts.
-// Latest corrected parent/current check (developer laptop, -benchtime=20x):
-// s100/t5 ~24us/40allocs, s1000/t5 ~180us/42allocs, s5000/t10 ~660us/72allocs,
-// s50000/t10 ~6.0ms/184allocs, s100000/t20 ~15.5ms/344allocs.
+// series map and scans live series for retention and canonicalization (one pointer-keyed
+// lookup per series; per-name work runs once per descriptor), and the descriptor-universe
+// sweep visits every descriptor. The host-scope walk over all series runs only when a written
+// scope is new or its metadata changed, which this benchmark's single scope never does after
+// the first commit. With the same retained population, refactors must not add extra work or
+// allocation counts.
+// Latest check (developer laptop trend, not a gate; -benchtime=100ms):
+// s100/t5 ~4us/13allocs, s1000/t5 ~38us/15allocs, s5000/t10 ~180us/32allocs,
+// s50000/t10 ~2ms/144allocs, s100000/t20 ~5-7ms/282allocs.
 // The benchmark sets expiry beyond b.N and asserts retained raw cardinality after the timed
 // loop so calibrated runs cannot silently measure an expired, shrunken store.
 //
