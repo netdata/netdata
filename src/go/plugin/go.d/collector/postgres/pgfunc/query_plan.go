@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,6 +77,7 @@ type planStatement struct {
 	id          string // the top-queries Row ID
 	text        string
 	database    string           // "" when the database was dropped
+	startupName string           // opaque database name used by StartupMessage and pgpass
 	databaseOID uint32           // OID of the joined database, zero when unavailable
 	user        string           // "" when the role was dropped
 	roleOID     uint32           // effective role recorded by the provider, zero when unavailable
@@ -266,7 +268,7 @@ func (f *funcQueryPlan) statementSource(
 	if err != nil {
 		return nil, funcapi.UnavailableResponse(err.Error())
 	}
-	cols := make([]pgColumn, 0, len(statementColumns)+2)
+	cols := make([]pgColumn, 0, len(statementColumns)+4)
 	for _, name := range statementColumns {
 		for _, col := range available {
 			if col.Name == name {
@@ -282,6 +284,7 @@ func (f *funcQueryPlan) statementSource(
 	cols = append(cols,
 		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "roleOID"}, agg: aggKey, src: "userid"},
 		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "databaseOID"}, agg: aggCatalog, expr: "d.oid"},
+		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "startupName"}, agg: aggCatalog, expr: databaseStartupBytesSQL},
 	)
 	source := &statementSource{
 		tx:      tx,
@@ -382,7 +385,7 @@ func (s *statementSource) query(ctx context.Context, inner string, listing bool,
 	}
 	query := verifiedStatsReadSQL + ", " + monitorRolesCTE + ` SELECT s."rowId", p.text, s."database", s."user", pg_catalog.octet_length(s."query"),
 		` + planRoleDecisionSQL(s.version, s.planAll) + `,
-		s."roleOID", s."databaseOID", verified.ok, s."unsupportedEncoding", ` + previewOnly + `
+		s."roleOID", s."databaseOID", s."startupName", verified.ok, s."unsupportedEncoding", ` + previewOnly + `
 		FROM verified LEFT JOIN (` + inner + `) s ON verified.ok LEFT JOIN monitor m ON true
 		CROSS JOIN LATERAL (SELECT CASE WHEN s."databaseOID" IS NOT NULL AND s."unsupportedEncoding" IS NULL THEN ` + textExpr + ` END AS text) p` + orderBy
 	args := append([]any{s.src.extensionOID, s.src.viewOID}, lookupArgs...)
@@ -394,13 +397,13 @@ func (s *statementSource) query(ctx context.Context, inner string, listing bool,
 
 	var found []planStatement
 	for rows.Next() {
-		var id, text, database, user, unsupportedEncoding sql.NullString
+		var id, text, database, startupName, user, unsupportedEncoding sql.NullString
 		var partial sql.NullBool
 		var verified bool
 		var sourceBytes sql.NullInt64
 		var decision planRoleDecision
 		var roleOID, databaseOID sql.Null[uint32]
-		if err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &decision, &roleOID, &databaseOID, &verified, &unsupportedEncoding, &partial); err != nil {
+		if err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &decision, &roleOID, &databaseOID, &startupName, &verified, &unsupportedEncoding, &partial); err != nil {
 			return nil, err
 		}
 		if !verified {
@@ -410,7 +413,8 @@ func (s *statementSource) query(ctx context.Context, inner string, listing bool,
 			continue
 		}
 		stmt := planStatement{
-			id: id.String, text: text.String, database: database.String, databaseOID: databaseOID.V,
+			id: id.String, text: text.String, database: database.String,
+			databaseOID: databaseOID.V, startupName: startupName.String,
 			user: user.String, roleOID: roleOID.V,
 			rolePreview: decision,
 			previewOnly: partial.Bool,
@@ -583,7 +587,7 @@ func (f *funcQueryPlan) explain(
 	timeout functionTimeout,
 	stmt *planStatement,
 ) *funcapi.FunctionResponse {
-	conn, err := f.router.deps.ConnectDatabase(ctx, stmt.database)
+	conn, err := f.router.deps.ConnectDatabase(ctx, stmt.startupName)
 	if err != nil {
 		return timeout.targetAcquisitionError(ctx, err, stmt.database, "failed to connect to database")
 	}
@@ -601,7 +605,7 @@ func (f *funcQueryPlan) explain(
 	if err != nil {
 		return timeout.verificationError(ctx, err, "failed to verify the planning connection for database %q (OID %d)", stmt.database, stmt.databaseOID)
 	}
-	if len(startup) != 6 || startup[2] == "" || startup[3] == "" || startup[4] == "" || startup[5] == "" {
+	if len(startup) != 7 || startup[2] == "" || startup[3] == "" || startup[4] == "" || startup[5] == "" || startup[6] == "" {
 		return funcapi.ErrorResponse(503, "incomplete startup information on the planning connection for database %q (OID %d)", stmt.database, stmt.databaseOID)
 	}
 	targetDatabase, targetOID := startup[4], startup[5]
@@ -609,7 +613,11 @@ func (f *funcQueryPlan) explain(
 		return funcapi.ErrorResponse(503, "expected database %q (OID %d) but the planning connection reached %q (OID %s)",
 			stmt.database, stmt.databaseOID, targetDatabase, targetOID)
 	}
-	stmt.database = targetDatabase
+	// A shared catalog name may render differently in two database encodings. Keep its listing
+	// label unless the database was renamed or only the target can supply a UTF8 label.
+	if startup[6] != hex.EncodeToString([]byte(stmt.startupName)) || !utf8.ValidString(stmt.database) {
+		stmt.database = targetDatabase
+	}
 	version, err := strconv.Atoi(startup[0])
 	if err != nil {
 		return funcapi.InternalErrorResponse("invalid plan server version %q", startup[0])

@@ -16,7 +16,7 @@ func TestPlanConnConfig(t *testing.T) {
 	dir := t.TempDir()
 	passfile := filepath.Join(dir, "pgpass")
 	servicefile := filepath.Join(dir, "pg_service.conf")
-	database := `shop +'\&=?`
+	database := "caf\xe9" + ` +'\&=?` // Database startup names and passfile entries are byte-exact.
 	passfileDatabase := strings.ReplaceAll(database, `\`, `\\`)
 	require.NoError(t, os.WriteFile(passfile, []byte(
 		"127.0.0.1:5432:metrics:netdata:metrics-password\n"+

@@ -1000,6 +1000,8 @@ modules:
 
                   Query Plan reads and sends statement text using UTF8. With `pg_stat_statements`, PostgreSQL can convert between different database encodings when the text is representable. With `pg_stat_monitor`, the statement's database must use the same encoding as the listing database. Query Plan requires both databases to have a declared encoding and declines `SQL_ASCII`.
 
+                  A database name created under another encoding can display differently in the selector. Query Plan uses the original catalog name bytes to connect and verifies the database OID.
+
                   Query Plan omits `pg_stat_monitor` diagnostic entries with an unknown command type. These entries can contain the surrounding statement's text.
               - title: Grant the monitoring user read access to the planned tables
                 description: |

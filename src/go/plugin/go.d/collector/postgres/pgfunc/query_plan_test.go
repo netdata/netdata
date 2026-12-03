@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/hex"
 	"errors"
 	"maps"
 	"net"
@@ -140,7 +141,7 @@ func newPlanTest(t *testing.T, cfg Config) *planTest {
 			params:   "0",
 			roleRow:  []string{"allowed", "app"},
 			startup:  []string{planTestStartupPath, "default", "netdata"},
-			database: []string{"shop", "16384"},
+			database: []string{"shop", "16384", "73686f70"},
 			schemas:  `["pg_catalog","app","public"]`,
 		},
 	}
@@ -253,11 +254,11 @@ func (pt *planTest) expectStatements(stmts ...[]any) {
 }
 
 func newStatementRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleDecision", "roleOID", "databaseOID", "verified", "unsupportedEncoding", "previewOnly"})
+	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleDecision", "roleOID", "databaseOID", "startupName", "verified", "unsupportedEncoding", "previewOnly"})
 }
 
 func emptyStatementRows(verified bool) *sqlmock.Rows {
-	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, nil, verified, nil, nil)
+	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, nil, nil, verified, nil, nil)
 }
 
 // statementRows scripts the provider's Row ID, text, database, user, optional role decision and optional raw role OID.
@@ -281,7 +282,7 @@ func statementRows(stmts ...[]any) *sqlmock.Rows {
 			databaseOID = 16384
 		}
 		partial := len(s) > 6 && s[6].(bool)
-		rows.AddRow(s[0], s[1], s[2], s[3], len(text), decision, roleOID, databaseOID, true, nil, partial)
+		rows.AddRow(s[0], s[1], s[2], s[3], len(text), decision, roleOID, databaseOID, s[2], true, nil, partial)
 	}
 	return rows
 }
@@ -520,6 +521,33 @@ func TestFuncQueryPlan_RefreshListingVersion(t *testing.T) {
 	require.Equal(t, 200, resp.Status, resp.Message)
 }
 
+func TestFuncQueryPlan_DatabaseStartupName(t *testing.T) {
+	const latin1 = "caf\xe9"
+	for _, tc := range []struct {
+		name, listing, startup, target, targetStartup, wantLabel string
+	}{
+		{"same name rendered in different encodings", "café", latin1, latin1, latin1, "café"},
+		{"name only legible on target", latin1, latin1, "café", latin1, "café"},
+		{"database renamed with the same OID", "café", latin1, "newname", "newname", "newname"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.expectVersion("170002")
+			pt.expectVerifiedProvider(pgssSource, pgssColumns111)
+			rows := newStatementRows().AddRow("[1]", "SELECT 1", tc.listing, "app", 8,
+				"allowed", 10, 16384, []byte(tc.startup), true, nil, false)
+			pt.expectRankedRead(500).WillReturnRows(rows)
+			pt.mock.ExpectRollback()
+			pt.conn.database = []string{tc.target, "16384", hex.EncodeToString([]byte(tc.targetStartup))}
+			resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:[1]"}})
+			require.Equal(t, 200, resp.Status, resp.Message)
+			assert.Equal(t, []string{tc.startup}, pt.databases)
+			assert.Contains(t, resp.Help, "Database: "+tc.wantLabel+".")
+			assert.Contains(t, selectorOptions(t, resp)[0].Name, tc.wantLabel+" · app")
+		})
+	}
+}
+
 func TestFuncQueryPlan_TargetDatabaseMismatch(t *testing.T) {
 	for _, tc := range []struct {
 		name, version, database string
@@ -537,7 +565,7 @@ func TestFuncQueryPlan_TargetDatabaseMismatch(t *testing.T) {
 			pt.expectVersion(tc.version)
 			pt.expectStatements(stmtJoin)
 			pt.conn.version = tc.version
-			pt.conn.database = []string{tc.database, "20000"}
+			pt.conn.database = []string{tc.database, "20000", hex.EncodeToString([]byte(tc.database))}
 
 			resp := pt.handle(funcapi.RawMethodRequest{})
 			require.Equal(t, 503, resp.Status, resp.Message)
@@ -843,7 +871,7 @@ func TestFuncQueryPlan_RefusesUnsupportedRecordedEncoding(t *testing.T) {
 			pt.expectVersion("170002")
 			pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
 			pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
-			rows := newStatementRows().AddRow("[1]", nil, "shop", "app", 50, "allowed", 10, 16384, true, encoding, nil)
+			rows := newStatementRows().AddRow("[1]", nil, "shop", "app", 50, "allowed", 10, 16384, "shop", true, encoding, nil)
 			pt.expectRankedRead(500).WillReturnRows(rows)
 			pt.mock.ExpectRollback()
 			resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:[1]"}})
