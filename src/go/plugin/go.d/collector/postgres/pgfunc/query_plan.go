@@ -51,7 +51,7 @@ func statementParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 	return funcapi.ParamConfig{
 		ID:   paramStatement,
 		Name: "Statement",
-		Help: "Supply a nonempty statement ID, or omit the statement field to select the first eligible read statement by total execution time. " +
+		Help: "Supply a nonempty statement ID, or omit the statement field to select the first eligible read statement in the ranked list, ordered by total execution time. " +
 			"The selector lists up to functions.top_queries.limit ranked statements, plus the displayed statement if it falls outside that list.",
 		Selection:  funcapi.ParamSelect,
 		Options:    options,
@@ -226,18 +226,17 @@ func (f *funcQueryPlan) findTarget(
 	if err != nil {
 		return nil, source.readError(ctx, timeout, err, "failed to list statements")
 	}
-	var stmt *planStatement
+	target := &planTarget{ranked: make([]funcapi.ParamOption, len(listed))}
+	for i, s := range listed {
+		target.ranked[i] = s.option(s.listingReason())
+	}
 	if !info {
-		stmt, resp = f.selectStatement(ctx, timeout, source, listed, rowID)
+		target.stmt, resp = target.selectStatement(ctx, timeout, source, listed, rowID)
 		if resp != nil {
 			return nil, resp
 		}
 	}
-	ranked := make([]funcapi.ParamOption, len(listed))
-	for i, s := range listed {
-		ranked[i] = s.option(s.listingReason())
-	}
-	return &planTarget{ranked: ranked, stmt: stmt}, nil
+	return target, nil
 }
 
 func unsupportedPlanVersion(version int) *funcapi.FunctionResponse {
@@ -530,7 +529,7 @@ func orUnknown(name string) string {
 }
 
 // selectStatement finds the requested statement in the listed ones or, failing that, in the whole view.
-func (f *funcQueryPlan) selectStatement(
+func (t *planTarget) selectStatement(
 	ctx context.Context,
 	timeout functionTimeout,
 	source *statementSource,
@@ -547,6 +546,11 @@ func (f *funcQueryPlan) selectStatement(
 			if err != nil {
 				return nil, source.readError(ctx, timeout, err, "failed to look up the statement")
 			}
+			if full == nil {
+				t.ranked[i] = stmt.option("it is no longer in the statistics view")
+			} else {
+				t.ranked[i] = full.option(full.listingReason())
+			}
 			stmt = full
 		}
 		if rowID != "" {
@@ -557,7 +561,7 @@ func (f *funcQueryPlan) selectStatement(
 		}
 	}
 	if rowID == "" {
-		return nil, funcapi.ErrorResponse(404, "%s lists no statement Netdata explains", source.src.name)
+		return nil, funcapi.ErrorResponse(404, "the ranked list from %s contains no statement Netdata can explain", source.src.name)
 	}
 	stmt, err := source.byID(ctx, rowID)
 	if err != nil {

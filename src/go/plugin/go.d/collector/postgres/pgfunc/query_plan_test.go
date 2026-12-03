@@ -983,6 +983,7 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 		{name: "locking suffix refuses before target dial", suffix: "id FROM orders FOR SHARE", wantStatus: 400},
 		{name: "negative role preview with row locking in full text", negativeRole: true, suffix: "id FROM orders FOR SHARE", wantStatus: 400},
 		{name: "automatic selection skips a refused candidate", auto: true, suffix: "id FROM orders FOR SHARE", wantStatus: 200},
+		{name: "automatic selection skips an evicted candidate", auto: true, wantStatus: 200},
 		{name: "candidate evicted before selection", wantStatus: 404},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1026,6 +1027,17 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 				expectedText := prefix + tc.suffix
 				if tc.auto {
 					expectedText = strings.TrimSuffix(stmtJoin[1].(string), ";")
+					options := resp.RequiredParams[0].RequiredParam()["options"].([]map[string]any)
+					require.Len(t, options, 2)
+					assert.Equal(t, true, options[0]["disabled"])
+					assert.NotContains(t, options[0], "defaultSelected")
+					if tc.suffix == "" {
+						assert.Contains(t, options[0]["name"], "no longer in the statistics view")
+					} else {
+						assert.Contains(t, options[0]["name"], reasonLocksRows)
+					}
+					assert.Equal(t, statementOptionID(stmtJoin[0].(string)), options[1]["id"])
+					assert.Equal(t, true, options[1]["defaultSelected"])
 				} else {
 					assert.Equal(t, funcapi.ParamOption{
 						ID: statementOptionID(id), Name: "shop · app · SELECT ...",

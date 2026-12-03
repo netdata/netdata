@@ -75,6 +75,11 @@ func TestSecondaryDatabasePassfilePostgreSQL(t *testing.T) {
 	if password == "" {
 		t.Skip("set NETDATA_POSTGRES_PASSFILE_TEST_PASSWORD for the isolated password-authenticated fixture")
 	}
+	for _, key := range []string{"PGHOST", "PGPORT", "PGUSER"} {
+		if os.Getenv(key) == "" {
+			t.Skipf("set %s for the isolated password-authenticated fixture", key)
+		}
+	}
 	passfile := filepath.Join(t.TempDir(), "pgpass")
 	t.Setenv("PGPASSFILE", passfile)
 	t.Setenv("PGPASSWORD", "")
