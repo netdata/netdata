@@ -232,6 +232,18 @@ finish:
     return pos;
 }
 
+#if !defined(HAVE_TIMEGM)
+// Days since 1970-01-01 of the proleptic Gregorian date y-m-d (m is 1..12).
+static int64_t days_from_civil(int64_t y, unsigned m, unsigned d) {
+    y -= m <= 2;
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = (unsigned)(y - era * 400);                     // [0, 399]
+    const unsigned doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1; // [0, 365]
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;         // [0, 146096]
+    return era * 146097 + (int64_t)doe - 719468;
+}
+#endif
+
 bool rfc3339_parse_ut(const char *rfc3339, usec_t *timestamp_ut, char **endptr) {
     struct tm tm = { 0 };
     int tz_hours = 0, tz_mins = 0;
@@ -321,49 +333,14 @@ bool rfc3339_parse_ut(const char *rfc3339, usec_t *timestamp_ut, char **endptr) 
         return false; // Error in time conversion
     errno = saved_errno;
 #else
-    // Use mktime(), which assumes tm is local time, then adjust.
-    epoch_s = mktime(&tm);
-    if (epoch_s == -1)
-        return false; // Error in time conversion
+    // No timegm() (UCRT64): compute the UTC epoch directly from the calendar
+    // fields. mktime() would read them as local time and need a correction
+    // that depends on the timezone, DST and the year boundary.
+    if (tm.tm_mon < 0 || tm.tm_mon > 11 || tm.tm_mday < 1)
+        return false;
 
-#  if defined(HAVE_TM_GMTOFF)
-    // tm.tm_gmtoff is the offset (in seconds) of local time from UTC.
-    epoch_s -= tm.tm_gmtoff;
-#  else
-    // Fallback: compute the difference between localtime and gmtime.
-    {
-        struct tm local_tm, utc_tm;
-#if defined(_POSIX_THREAD_SAFE_FUNCTIONS) && !defined(__APPLE__)
-        localtime_r(&epoch_s, &local_tm);
-        gmtime_r(&epoch_s, &utc_tm);
-#else
-        // localtime() and gmtime() may share static storage; serialize and copy immediately.
-        static SPINLOCK time_static_buffer_spinlock = SPINLOCK_INITIALIZER;
-        spinlock_lock(&time_static_buffer_spinlock);
-
-        struct tm *lt = localtime(&epoch_s);
-        if (!lt) {
-            spinlock_unlock(&time_static_buffer_spinlock);
-            return false;
-        }
-        local_tm = *lt;
-
-        struct tm *gt = gmtime(&epoch_s);
-        if (!gt) {
-            spinlock_unlock(&time_static_buffer_spinlock);
-            return false;
-        }
-        utc_tm   = *gt;
-
-        spinlock_unlock(&time_static_buffer_spinlock);
-#endif
-        int local_offset = (local_tm.tm_hour - utc_tm.tm_hour) * 3600 +
-                           (local_tm.tm_min  - utc_tm.tm_min)  * 60;
-        int day_diff = local_tm.tm_yday - utc_tm.tm_yday;
-        local_offset += day_diff * 86400;
-        epoch_s -= local_offset;
-    }
-#  endif
+    epoch_s = (time_t)(days_from_civil((int64_t)tm.tm_year + 1900, (unsigned)tm.tm_mon + 1, (unsigned)tm.tm_mday) * 86400 +
+                       tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec);
 #endif
 
     // Combine seconds with fractional microseconds, then adjust for the RFC 3339 timezone.
