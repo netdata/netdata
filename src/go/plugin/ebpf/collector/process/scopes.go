@@ -47,26 +47,36 @@ type scopeTotals struct {
 	active      bool
 	outstanding int
 	dirty       bool
+	unseenScans int
 }
 
 // Release can run after removal or reclassification of the original scope.
 // Keep exactly the references needed until that task is freed.
+type appImage struct {
+	process    native.ProcessIdentity
+	generation uint64
+}
+
+func imageOf(e native.Event) appImage { return appImage{e.Process, e.ImageID} }
+
 type exitGroups struct{ app, cg *scopeTotals }
 
 type scopedCounts struct {
-	series      map[scopeKey]*scopeTotals
-	cgroups     map[uint64]*scopeTotals
-	apps        map[native.ProcessIdentity]*scopeTotals
-	exits       map[native.ExitIdentity]exitGroups
-	reader      native.ProcReader
-	witness     map[uint32][]native.Event
-	pending     []native.Event
-	previousEnd uint64
+	series         map[scopeKey]*scopeTotals
+	cgroups        map[uint64]*scopeTotals
+	apps           map[appImage]*scopeTotals
+	exits          map[native.ExitIdentity]exitGroups
+	reader         native.ProcReader
+	witness        map[uint32][]native.Event
+	pending        []native.Event
+	previousEnd    uint64
+	cgroupOverflow bool
 }
 
 func newScopedCounts() *scopedCounts {
 	return &scopedCounts{
 		series:  make(map[scopeKey]*scopeTotals),
+		cgroups: make(map[uint64]*scopeTotals),
 		exits:   make(map[native.ExitIdentity]exitGroups),
 		witness: make(map[uint32][]native.Event),
 	}
@@ -83,29 +93,86 @@ func (s *scopedCounts) group(key scopeKey, labels map[string]string) *scopeTotal
 }
 
 func (s *scopedCounts) setCgroups(rows []cgroupRow) {
-	for _, g := range s.cgroups {
-		g.active = false
-	}
-	next := make(map[uint64]*scopeTotals, len(rows))
-	for _, row := range rows {
+	// Reject ambiguous aliases before exposing any of their measurements.
+	indexes := make(map[uint64]int, len(rows))
+	for i, row := range rows {
 		if row.Cgroup == 0 || row.ID == "" {
 			continue
 		}
-		if old, ok := next[row.Cgroup]; ok {
-			// An aliased directory cannot identify two distinct chart targets.
-			if old != nil && (old.key.id != row.ID || (old.key.class == service) != row.Service) {
-				old.active = false
-				next[row.Cgroup] = nil
+		if j, ok := indexes[row.Cgroup]; ok {
+			if j >= 0 && (rows[j].ID != row.ID || rows[j].Service != row.Service) {
+				indexes[row.Cgroup] = -1
 			}
+		} else {
+			indexes[row.Cgroup] = i
+		}
+	}
+	next := make(map[uint64]*scopeTotals, len(indexes))
+	for id, g := range s.cgroups {
+		if g == nil {
 			continue
 		}
+		g.active = false
+		// Directory creation can race the discovery walk. Keep unmatched IDs
+		// through a second complete snapshot; filtered directories never emit.
+		if _, found := indexes[id]; !found && g.key.id == "" && g.unseenScans == 0 {
+			g.unseenScans++
+			next[id] = g
+		}
+	}
+	for id, i := range indexes {
+		if i < 0 {
+			next[id] = nil
+			continue
+		}
+		row := rows[i]
 		class := cgroup
 		if row.Service {
 			class = service
 		}
-		next[row.Cgroup] = s.group(scopeKey{class: class, id: row.ID, cgroupID: row.Cgroup}, row.Labels)
+		key := scopeKey{class: class, id: row.ID, cgroupID: id}
+		if before := s.cgroups[id]; before != nil && before.key.id == "" {
+			// Preserve observed exits as well as counts: their release may
+			// arrive after this first discovered directory disappears again.
+			if existing := s.series[key]; existing != nil {
+				for i, n := range before.counts {
+					existing.counts[i] += n
+				}
+				existing.dirty = existing.dirty || before.dirty
+				existing.outstanding += before.outstanding
+				for id, pair := range s.exits {
+					if pair.cg == before {
+						pair.cg = existing
+						s.exits[id] = pair
+					}
+				}
+			} else {
+				before.key = key
+				s.series[key] = before
+			}
+		}
+		next[id] = s.group(key, row.Labels)
 	}
 	s.cgroups = next
+}
+
+func (s *scopedCounts) chargeCgroup(e native.Event, pin bool) {
+	if e.CgroupID == 0 {
+		return
+	}
+	g, found := s.cgroups[e.CgroupID]
+	if !found {
+		if len(s.cgroups) >= maxScopeEntries {
+			s.cgroupOverflow = true
+		} else {
+			g = &scopeTotals{}
+			s.cgroups[e.CgroupID] = g
+		}
+	}
+	if !pin && e.Kind == native.TaskExit {
+		e.ExitID = native.ExitIdentity{}
+	}
+	s.charge(e, g, false)
 }
 
 func countIndex(kind native.EventKind) int {
@@ -167,7 +234,7 @@ func (s *scopedCounts) receive(e native.Event) {
 		}
 		return
 	}
-	s.charge(e, s.cgroups[e.CgroupID], false)
+	s.chargeCgroup(e, true)
 	if s.reader != (native.ProcReader{}) {
 		s.pending = append(s.pending, e)
 	} else if e.Kind == native.TaskRelease {
@@ -179,7 +246,17 @@ func (s *scopedCounts) receive(e native.Event) {
 func (s *scopedCounts) finishReader() {
 	sort.SliceStable(s.pending, func(i, j int) bool { return s.pending[i].TimeNS < s.pending[j].TimeNS })
 	for _, e := range s.pending {
-		s.charge(e, s.apps[e.Process], true)
+		s.charge(e, s.apps[imageOf(e)], true)
+	}
+}
+
+// A release paired with a previously verified exit is independent of every
+// in-flight app scan. Consume it before throwing away uncertain assignments.
+func (s *scopedCounts) finishVerifiedReleases() {
+	for _, e := range s.pending {
+		if e.Kind == native.TaskRelease && s.exits[e.ExitID].app != nil {
+			s.charge(e, nil, true)
+		}
 	}
 }
 
@@ -199,33 +276,44 @@ type observedApp struct {
 	at    uint64
 }
 
+// The two stat reads bracket every input used to classify the worker. Reject
+// a switch of executable or a partially committed exec during that window.
+func verifiedImage(events []native.Event, row appRow) (native.Event, bool) {
+	var match native.Event
+	matches := 0
+	for _, w := range events {
+		if w.TimeNS < row.From || w.TimeNS > row.To {
+			continue
+		}
+		if w.Process.TGID == 0 || (matches != 0 && imageOf(match) != imageOf(w)) {
+			return native.Event{}, false
+		}
+		match = w
+		matches++
+	}
+	return match, matches >= 2
+}
+
 func (s *scopedCounts) setApps(rows []appRow, end uint64) {
 	for _, g := range s.apps {
 		g.active = false
 	}
-	observed := make(map[native.ProcessIdentity]observedApp, len(rows))
-	next := make(map[native.ProcessIdentity]*scopeTotals, len(rows))
+	observed := make(map[appImage]observedApp, len(rows))
+	next := make(map[appImage]*scopeTotals, len(rows))
+	byLifetime := make(map[native.ProcessIdentity]*scopeTotals, len(rows))
 	for _, row := range rows {
 		if row.ID == "" || row.Name == "" || row.From > row.To || row.To > end {
 			continue
 		}
-		var match native.Event
-		for _, w := range s.witness[row.PID] {
-			if w.TimeNS < row.From || w.TimeNS > row.To {
-				continue
-			}
-			if match.Process.TGID != 0 && match.Process != w.Process {
-				match = native.Event{}
-				break
-			}
-			match = w
-		}
-		if match.Process.TGID == 0 {
+		match, ok := verifiedImage(s.witness[row.PID], row)
+		if !ok {
 			continue
 		}
 		g := s.group(scopeKey{class: application, id: row.ID, name: row.Name}, nil)
-		observed[match.Process] = observedApp{g, match.TimeNS}
-		next[match.Process] = g
+		image := imageOf(match)
+		observed[image] = observedApp{g, match.TimeNS}
+		next[image] = g
+		byLifetime[match.Process] = g
 	}
 	// Ring reservations on different CPUs can be committed in a different
 	// order from the timestamps. Process each exit before its release.
@@ -236,9 +324,14 @@ func (s *scopedCounts) setApps(rows []appRow, end uint64) {
 			keep = append(keep, e)
 			continue
 		}
-		g := s.apps[e.Process]
-		if obs, ok := observed[e.Process]; ok && (g == nil || e.TimeNS >= obs.at) {
+		g := s.apps[imageOf(e)]
+		if obs, ok := observed[imageOf(e)]; ok && (g == nil || e.TimeNS >= obs.at) {
 			g = obs.group
+		}
+		// A fork followed by exec normally gets its first app assignment in
+		// the new image. Only the process start follows that first assignment.
+		if g == nil && e.Kind == native.ProcessStart {
+			g = byLifetime[e.Process]
 		}
 		// An event can follow this PID's position in the directory scan. Give
 		// the next complete scan a chance to identify that same worker.

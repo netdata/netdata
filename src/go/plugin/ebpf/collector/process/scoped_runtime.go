@@ -29,17 +29,20 @@ type scopedRuntime struct {
 	reportedLoss, reportedWitnessLoss uint64
 	appGap                            bool
 	unreadable                        bool
+	recovering                        bool
+	recoveryEnd                       uint64
 	witnessCount                      int
 }
 
 func (s *scopedRuntime) clearApps() {
+	s.counts.finishVerifiedReleases()
 	s.counts.setReader(s.counts.reader)
 	s.witnessCount = 0
 }
 
-// A failed ring read can consume a batch before reporting the failure. Old
-// exit references can then wait for a release which has already been lost.
-func (s *scopedRuntime) resetAttribution() {
+// A release may have been lost for any outstanding exit. Keep the known pairs
+// until all records already queued at the loss observation have been consumed.
+func (s *scopedRuntime) endRecovery() {
 	for _, p := range s.counts.exits {
 		if p.app != nil {
 			p.app.outstanding--
@@ -49,8 +52,7 @@ func (s *scopedRuntime) resetAttribution() {
 		}
 	}
 	clear(s.counts.exits)
-	s.clearApps()
-	s.appGap = true
+	s.recovering = false
 }
 
 func (s *scopedRuntime) drain() (native.Batch, error) {
@@ -60,25 +62,29 @@ func (s *scopedRuntime) drain() (native.Batch, error) {
 	if err != nil {
 		if !s.unreadable {
 			s.warn("reading scoped process events: %v", err)
-			s.resetAttribution()
+			s.clearApps()
+			s.appGap = true
 		}
 		s.unreadable = true
 		return b, err
 	}
-	s.unreadable = false
-	if b.Loss != s.lost {
+	if b.Loss != s.lost || s.unreadable {
 		s.lost = b.Loss
-		s.resetAttribution()
+		s.recovering = true
+		s.recoveryEnd = b.Produced
+		s.clearApps()
+		s.appGap = true
 	}
+	s.unreadable = false
 	if b.WitnessLoss != s.lostWitness {
 		s.lostWitness = b.WitnessLoss
 		s.clearApps()
 		s.appGap = true
 	}
 	for _, e := range b.Events {
-		if s.appGap {
+		if s.appGap || s.recovering {
 			if e.Kind != native.ProcWitness {
-				s.counts.charge(e, s.counts.cgroups[e.CgroupID], false)
+				s.counts.chargeCgroup(e, !s.recovering)
 				if e.Kind == native.TaskRelease {
 					s.counts.charge(e, nil, true)
 				}
@@ -89,6 +95,9 @@ func (s *scopedRuntime) drain() (native.Batch, error) {
 		if e.Kind == native.ProcWitness {
 			s.witnessCount++
 		}
+	}
+	if s.recovering && b.Consumed >= s.recoveryEnd {
+		s.endRecovery()
 	}
 	if len(s.counts.pending)+s.witnessCount > maxScopeEntries {
 		s.warn("apps process classification scan exceeded %d pending observations; restarting app attribution", maxScopeEntries)
@@ -141,9 +150,9 @@ func (s *scopedRuntime) classify(ctx context.Context, m classification) {
 		s.appGap = false
 		return
 	}
-	if !complete || s.appGap {
+	if !complete || s.appGap || s.recovering {
 		s.clearApps()
-		s.appGap = false
+		s.appGap = s.recovering
 		return
 	}
 	s.counts.setApps(m.apps, m.end)
@@ -179,6 +188,10 @@ func (s *scopedRuntime) run(ctx context.Context) error {
 
 func (c *Collector) observeScopes() {
 	s := c.scoped
+	if s.counts.cgroupOverflow {
+		s.warn("process scope discovery exceeded %d directory IDs; unclassified cgroup rates may undercount", maxScopeEntries)
+		s.counts.cgroupOverflow = false
+	}
 	// Report once per sampling interval, even if a sustained burst fills the
 	// ring on every drain.
 	if s.lost != s.reportedLoss || s.lostWitness != s.reportedWitnessLoss {

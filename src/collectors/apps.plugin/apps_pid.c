@@ -537,8 +537,9 @@ void update_pid_cmdline(struct pid_stat *p, const char *cmdline) {
     invalidate_pid_identity(p);
 }
 
-void update_pid_comm(struct pid_stat *p, const char *comm) {
+static bool update_pid_comm_and_cmdline(struct pid_stat *p, const char *comm, bool force_cmdline __maybe_unused) {
     bool changed = !p->comm_collected || string_strcmp(p->comm_orig, comm) != 0;
+    bool cmdline_ok = true;
     if(changed) {
         STRING *new_comm = string_strdupz(comm);
         string_freez(p->comm_orig);
@@ -550,20 +551,32 @@ void update_pid_comm(struct pid_stat *p, const char *comm) {
 #if (PROCESSES_HAVE_CMDLINE == 1)
     // Spread periodic reads (including retries) over 30 collection iterations.
     if(proc_pid_cmdline_is_needed &&
-       (changed || global_iterations_counter % 30 == (size_t)p->pid % 30)) {
-        int ok = read_proc_pid_cmdline(p);
+       (force_cmdline || changed || global_iterations_counter % 30 == (size_t)p->pid % 30)) {
+        cmdline_ok = read_proc_pid_cmdline(p);
 
         // A failed read keeps the cached cmdline, unless the process name changed: then it belonged to the old program.
-        if(!ok && changed)
+        if(!cmdline_ok && changed)
             update_pid_cmdline(p, NULL);
 
-        managed_log(p, PID_LOG_CMDLINE, ok);
+        managed_log(p, PID_LOG_CMDLINE, cmdline_ok);
     }
 #endif
 
     if(changed)
         rebuild_pid_identity(p);
+
+    return cmdline_ok;
 }
+
+void update_pid_comm(struct pid_stat *p, const char *comm) {
+    (void)update_pid_comm_and_cmdline(p, comm, false);
+}
+
+#if defined(ENABLE_PLUGIN_EBPF_DEV) && defined(OS_LINUX)
+bool apps_update_scoped_pid_comm(struct pid_stat *p, const char *comm) {
+    return update_pid_comm_and_cmdline(p, comm, true);
+}
+#endif
 
 // --------------------------------------------------------------------------------------------------------------------
 

@@ -183,6 +183,14 @@ C process job. Both collectors publish the same scoped contexts.
 | Application (`app.ebpf_*`) | The app group assigned by apps.plugin to the worker. The collector verifies which process apps.plugin read, including when apps.plugin reads a host-mounted `/proc`. A process that lives entirely between two scans can contribute to the host without appearing in any app total. |
 | Cgroup (`cgroup.*`) or service (`systemd.service.*`) | The worker's unified cgroup at the kernel event. The Agent supplies the discovered identity and chart labels. Two directories created successively at the same path have separate identities. Hosts with v1 or hybrid cgroups still get host and app metrics. |
 
+The classifier brackets its process-name and command-line reads with two kernel
+observations. Both must identify the same process and executable. After exec,
+calls wait for a verified assignment for the new image. A child that forks and
+then execs can receive its process start under its first verified app group.
+New cgroup IDs can accumulate events through the next two discovery snapshots
+while the Agent identifies the directory. As with other incremental charts, the
+first cumulative sample establishes the rate baseline.
+
 A start belongs to the new worker, including a child created directly in another
 cgroup. A failed create belongs to the caller. A release belongs to the workload
 at exit, even if a thread's app group later changes or the cgroup disappears

@@ -282,11 +282,11 @@ static void cgroup_scope_format_row(BUFFER *row, const CGROUP_SNAPSHOT_ENTRY *en
     buffer_json_finalize(row);
 }
 
-static bool cgroup_scope_format_batch(
+static int cgroup_scope_format_batch(
     BUFFER *packet, BUFFER *row, uint64_t generation, size_t *next, bool *complete) {
     static const char prefix[] = "{\"type\":\"cgroups\",\"rows\":[";
     static const char suffix[] = "]}";
-    bool valid = true;
+    int status = 0;
 
     buffer_flush(packet);
     buffer_fast_strcat(packet, prefix, sizeof(prefix) - 1);
@@ -294,7 +294,7 @@ static bool cgroup_scope_format_batch(
     const CGROUP_SNAPSHOT_STORE *store = cgroup_snapshot_store_acquire();
     if (cgroup_snapshot_store_generation(store) != generation) {
         cgroup_snapshot_store_release();
-        return false;
+        return ESTALE;
     }
 
     size_t count = cgroup_snapshot_store_count(store);
@@ -306,7 +306,7 @@ static bool cgroup_scope_format_batch(
         cgroup_scope_format_row(row, entry);
         size_t row_size = buffer_strlen(row);
         if (row_size > EBPF_SCOPE_PACKET_MAX - (sizeof(prefix) - 1) - (sizeof(suffix) - 1)) {
-            valid = false;
+            status = EMSGSIZE;
             break;
         }
 
@@ -321,34 +321,42 @@ static bool cgroup_scope_format_batch(
     *complete = *next == count;
     cgroup_snapshot_store_release();
     buffer_fast_strcat(packet, suffix, sizeof(suffix) - 1);
-    return valid;
+    return status;
 }
 
-static bool cgroup_scope_send_packet(
+static int cgroup_scope_send_packet(
     struct ebpf_scope_peer *peer, const char *packet, size_t length, usec_t deadline) {
     while (!nd_thread_signaled_to_cancel()) {
         if (ebpf_scope_send(peer, packet, length))
-            return true;
-        if (peer->fd < 0 || (errno != EAGAIN && errno != EWOULDBLOCK) || now_monotonic_usec() >= deadline)
-            return false;
+            return 0;
+        int error = errno;
+        if (peer->fd < 0 || (error != EAGAIN && error != EWOULDBLOCK))
+            return error;
+        if (now_monotonic_usec() >= deadline)
+            return ETIMEDOUT;
 
         struct pollfd ready = { .fd = peer->fd, .events = POLLOUT };
         int rc = poll(&ready, 1, 50);
-        if ((rc < 0 && errno != EINTR) || (ready.revents & (POLLERR | POLLHUP | POLLNVAL)))
-            return false;
+        if (rc < 0 && errno != EINTR)
+            return errno;
+        if (ready.revents & (POLLERR | POLLHUP | POLLNVAL))
+            return EPIPE;
     }
-    return false;
+    return ECANCELED;
 }
 
-static bool cgroup_scope_send_snapshot(
+static int cgroup_scope_send_snapshot(
     struct ebpf_scope_peer *peer, uint64_t generation, BUFFER *packet, BUFFER *row) {
     usec_t deadline = now_monotonic_usec() + USEC_PER_SEC;
     size_t next = 0;
     bool complete = false;
     while (!complete) {
-        if (!cgroup_scope_format_batch(packet, row, generation, &next, &complete) ||
-            !cgroup_scope_send_packet(peer, buffer_tostring(packet), buffer_strlen(packet), deadline))
-            return false;
+        int status = cgroup_scope_format_batch(packet, row, generation, &next, &complete);
+        if (status)
+            return status;
+        status = cgroup_scope_send_packet(peer, buffer_tostring(packet), buffer_strlen(packet), deadline);
+        if (status)
+            return status;
     }
 
     static const char end[] = "{\"type\":\"end\"}";
@@ -357,6 +365,12 @@ static bool cgroup_scope_send_snapshot(
 
 static void cgroup_scope_publish(void *arg __maybe_unused) {
     struct ebpf_scope_peer peer = EBPF_SCOPE_PEER_INITIALIZER;
+    const time_t log_interval = 60;
+    ERROR_LIMIT scope_send_errors = {
+        .spinlock = SPINLOCK_INITIALIZER,
+        .log_every = log_interval,
+        .last_logged = now_boottime_sec() - log_interval,
+    };
     uint64_t sent_peer = 0;
     uint64_t sent_generation = 0;
     BUFFER *packet = buffer_create(EBPF_SCOPE_PACKET_MAX, NULL);
@@ -371,13 +385,20 @@ static void cgroup_scope_publish(void *arg __maybe_unused) {
             cgroup_snapshot_store_release();
 
             if (generation && (sent_peer != peer.generation || sent_generation != generation)) {
-                if (cgroup_scope_send_snapshot(&peer, generation, packet, row)) {
+                int status = cgroup_scope_send_snapshot(&peer, generation, packet, row);
+                if (!status) {
                     sent_peer = peer.generation;
                     sent_generation = generation;
                 }
                 else {
                     // Dropping the connection discards any staged batches.
                     ebpf_scope_disconnect(&peer);
+                    if (status != ESTALE && status != ECANCELED && !nd_thread_signaled_to_cancel()) {
+                        errno_clear();
+                        nd_log_limit(&scope_send_errors, NDLS_COLLECTORS, NDLP_WARNING,
+                                     "CGROUP: process scope snapshot generation=%" PRIu64 " discarded: %s",
+                                     generation, strerror(status));
+                    }
                 }
             }
         }

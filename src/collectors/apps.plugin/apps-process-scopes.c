@@ -124,13 +124,31 @@ static bool send_rows(BUFFER *packet) {
     return ebpf_scope_send(&scope_peer, buffer_tostring(packet), buffer_strlen(packet));
 }
 
+static void discard_scan(int error) {
+    ebpf_scope_disconnect(&scope_peer);
+    if(error == EPIPE || error == ECONNRESET || error == ENOTCONN)
+        return;
+
+    enum { log_interval_seconds = 60 };
+    static ERROR_LIMIT loss_log = {
+        .spinlock = SPINLOCK_INITIALIZER,
+        .log_every = log_interval_seconds,
+        .last_logged = -log_interval_seconds,
+    };
+
+    errno = error;
+    nd_log_limit(&loss_log, NDLS_COLLECTORS, NDLP_WARNING, "%s",
+                 error ? "Discarded eBPF application classification scan after batch publication failed" :
+                         "Discarded eBPF application classification scan because its completion time was unavailable");
+}
+
 // No reconnect occurs after begin(). A failed send closes the connection so a
 // new scan cannot accidentally complete the partial batch on this connection.
 void apps_process_scope_publish(uint64_t generation, uint64_t completed) {
     if(!generation || scope_peer.generation != generation || scope_peer.fd < 0)
         return;
     if(!completed) {
-        ebpf_scope_disconnect(&scope_peer);
+        discard_scan(0);
         return;
     }
 
@@ -154,8 +172,10 @@ void apps_process_scope_publish(uint64_t generation, uint64_t completed) {
 
         size_t row_len = buffer_strlen(row);
         size_t framing = sizeof(apps_packet_prefix) + sizeof(apps_packet_suffix) - 2;
-        if(row_len > EBPF_SCOPE_PACKET_MAX - framing)
+        if(row_len > EBPF_SCOPE_PACKET_MAX - framing) {
+            errno = EMSGSIZE;
             goto failed;
+        }
 
         if(buffer_strlen(packet) + (size_t)have_rows + row_len + sizeof(apps_packet_suffix) - 1 >
            EBPF_SCOPE_PACKET_MAX) {
@@ -185,8 +205,8 @@ void apps_process_scope_publish(uint64_t generation, uint64_t completed) {
     return;
 
 failed:
+    discard_scan(errno);
     buffer_free(row);
     buffer_free(packet);
-    ebpf_scope_disconnect(&scope_peer);
 }
 #endif

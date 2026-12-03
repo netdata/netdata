@@ -1074,6 +1074,20 @@ static bool scoped_stat_keeps_identity(const struct pid_stat *p, const struct st
            p->scope_proc_device == identity->st_dev && p->scope_proc_inode == identity->st_ino &&
            p->starttime == birth;
 }
+
+static uint64_t verify_scoped_stat(int dir) {
+    int fd = openat(dir, "stat", procfile_open_flags | O_CLOEXEC);
+    if(fd == -1)
+        return 0;
+
+    char buf[4096];
+    ssize_t bytes = read(fd, buf, sizeof(buf) - 1);
+    uint64_t end = 0;
+    if(bytes > 0 && (size_t)bytes < sizeof(buf) - 1 && buf[bytes - 1] == '\n')
+        end = apps_process_scope_monotonic_ns();
+    close(fd);
+    return end;
+}
 #endif
 
 bool apps_os_read_pid_stat_linux(struct pid_stat *p, void *ptr __maybe_unused) {
@@ -1090,7 +1104,7 @@ bool apps_os_read_pid_stat_linux(struct pid_stat *p, void *ptr __maybe_unused) {
 #if defined(ENABLE_PLUGIN_EBPF_DEV)
     int scope_dir = -1;
     struct stat scope_identity;
-    uint64_t scope_from = 0, scope_to = 0, scope_boot_ticks = 0;
+    uint64_t scope_from = 0, scope_boot_ticks = 0;
     if(unlikely(apps_process_scope_generation))
         fd = open_scoped_stat(p, &scope_dir, &scope_identity);
 #endif
@@ -1112,10 +1126,6 @@ bool apps_os_read_pid_stat_linux(struct pid_stat *p, void *ptr __maybe_unused) {
         bytes = read(fd, buf, sizeof(buf) - 1);
     } while(bytes == -1 && errno == EINTR);
     int read_errno = errno;
-#if defined(ENABLE_PLUGIN_EBPF_DEV)
-    if(unlikely(scope_dir != -1 && bytes > 0))
-        scope_to = apps_process_scope_monotonic_ns();
-#endif
     close(fd);
     errno = read_errno;
     if(bytes <= 0 || (size_t)bytes == sizeof(buf) - 1) goto cleanup;
@@ -1140,18 +1150,22 @@ bool apps_os_read_pid_stat_linux(struct pid_stat *p, void *ptr __maybe_unused) {
         p->scope_proc_inode = scope_identity.st_ino;
         p->scope_birth_tick_elapsed = scope_boot_ticks > birth;
         p->scope_from = scope_from;
-        p->scope_to = scope_to;
         scoped_cmdline_dir = scope_dir;
-    }
-    else if(unlikely(p->scope_generation))
-        p->scope_generation = 0;
-#endif
-    update_pid_comm(p, comm);
-#if defined(ENABLE_PLUGIN_EBPF_DEV)
-    if(unlikely(scope_dir != -1)) {
+        bool cmdline_ok = apps_update_scoped_pid_comm(p, comm);
         scoped_cmdline_dir = -1;
+
+        // A second witness lets the consumer detect an exec between the
+        // first stat read and the command line read on the same proc inode.
+        p->scope_to = cmdline_ok && scope_from ? verify_scoped_stat(scope_dir) : 0;
         close(scope_dir);
     }
+    else {
+        if(unlikely(p->scope_generation))
+            p->scope_generation = 0;
+        update_pid_comm(p, comm);
+    }
+#else
+    update_pid_comm(p, comm);
 #endif
 
     pid_incremental_rate(stat, PDF_MINFLT,  str2kernel_uint_t(fields[9]));

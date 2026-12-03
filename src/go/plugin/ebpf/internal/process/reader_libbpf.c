@@ -209,7 +209,6 @@ int nd_process_drain(struct nd_process_reader *reader, const struct nd_process_e
         return -ENOTSUP;
 
     const struct ring *ring = ring_buffer__ring(reader->events, 0);
-    *produced = ring__producer_pos(ring);
     reader->event_count = 0;
     int status = ring_buffer__consume_n(reader->events, ND_PROCESS_BATCH_SIZE);
     if (status < 0)
@@ -224,7 +223,10 @@ int nd_process_drain(struct nd_process_reader *reader, const struct nd_process_e
     *loss = totals[ND_PROCESS_SCOPE_LOSS];
     *witness_loss = totals[ND_PROCESS_WITNESS_LOSS];
     *consumed = ring__consumer_pos(ring);
-    *more = *consumed != ring__producer_pos(ring);
+    // A seen loss can follow an exit record whose release was dropped.
+    // Include all such earlier reservations in this drain's fence.
+    *produced = ring__producer_pos(ring);
+    *more = *consumed != *produced;
     *events = reader->batch;
     return (int)reader->event_count;
 }

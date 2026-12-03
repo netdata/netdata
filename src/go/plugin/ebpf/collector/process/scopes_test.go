@@ -24,6 +24,7 @@ func TestAttributionAcrossExitAndPIDReuse(t *testing.T) {
 	exit := native.ExitIdentity{CPU: 1, Sequence: 17}
 	witness := func(at uint64, p native.ProcessIdentity) {
 		s.receive(native.Event{Kind: native.ProcWitness, TimeNS: at, Reader: reader, SubjectPID: 7, Process: p})
+		s.receive(native.Event{Kind: native.ProcWitness, TimeNS: at + 1, Reader: reader, SubjectPID: 7, Process: p})
 	}
 	row := func(at uint64, id string) []appRow {
 		return []appRow{{PID: 7, From: at - 1, To: at + 1, ID: id, Name: id}}
@@ -121,7 +122,7 @@ func TestScopedChartsFromManagedJob(t *testing.T) {
 	send(classification{role: "apps", readerPIDNS: reader.PIDNamespace, readerTID: reader.TID})
 	send(classification{role: "cgroups", cgroups: []cgroupRow{{Cgroup: 12, ID: "cgroup_test", Labels: map[string]string{"container_name": "worker"}}, {Cgroup: 13, ID: "systemd_test", Service: true}}})
 	r.mu.Lock()
-	r.events = []native.Event{{Kind: native.ProcWitness, TimeNS: 3, Process: p, SubjectPID: 7, Reader: reader}, {Kind: native.ThreadStart, Process: p, TimeNS: 5, CgroupID: 12}, {Kind: native.TaskExit, TimeNS: 8, CgroupID: 13, Process: p, ExitID: native.ExitIdentity{Sequence: 1}}}
+	r.events = []native.Event{{Kind: native.ProcWitness, TimeNS: 2, Process: p, SubjectPID: 7, Reader: reader}, {Kind: native.ProcWitness, TimeNS: 3, Process: p, SubjectPID: 7, Reader: reader}, {Kind: native.ThreadStart, Process: p, TimeNS: 5, CgroupID: 12}, {Kind: native.TaskExit, TimeNS: 8, CgroupID: 13, Process: p, ExitID: native.ExitIdentity{Sequence: 1}}}
 	r.mu.Unlock()
 	send(classification{role: "apps", apps: []appRow{{PID: 7, From: 1, To: 4, ID: "test", Name: "Test Worker"}}, end: 9})
 	// Receiving the next message establishes that the preceding scan committed.
@@ -155,7 +156,7 @@ func TestOverloadKeepsVerifiedCgroupEventsAndInvalidatesApps(t *testing.T) {
 	state := &scopedRuntime{reader: r, counts: newScopedCounts(), warn: t.Logf}
 	state.counts.setReader(observer)
 	state.counts.setCgroups([]cgroupRow{{Cgroup: 19, ID: "worker"}})
-	r.batch = native.Batch{Events: []native.Event{witness}}
+	r.batch = native.Batch{Events: []native.Event{witness, witness}}
 	_, err := state.drain()
 	require.NoError(t, err)
 	incomplete := classification{role: "apps", end: 10, apps: []appRow{{PID: 42, From: 1, To: 3, ID: "app", Name: "App"}}}
@@ -164,9 +165,9 @@ func TestOverloadKeepsVerifiedCgroupEventsAndInvalidatesApps(t *testing.T) {
 	require.Empty(t, state.counts.apps)
 	require.EqualValues(t, 1, state.counts.cgroups[19].counts[0])
 	witness.TimeNS = 12
-	r.batch = native.Batch{Loss: 1, Events: []native.Event{witness}}
+	r.batch = native.Batch{Loss: 1, Events: []native.Event{witness, witness}}
 	state.classify(t.Context(), classification{role: "apps", end: 20, apps: []appRow{{PID: 42, From: 11, To: 13, ID: "app", Name: "App"}}})
-	require.NotNil(t, state.counts.apps[worker])
+	require.NotNil(t, state.counts.apps[appImage{process: worker}])
 	r.err = errors.New("scoped map read failed after ring consumption")
 	_, err = state.drain()
 	require.ErrorIs(t, err, r.err)
@@ -185,4 +186,97 @@ func TestScopeListenerFailureClosesReader(t *testing.T) {
 	err := c.Run(t.Context(), func() { t.Fatal("ready after listen failed") })
 	require.ErrorContains(t, err, "address busy")
 	require.EqualValues(t, 1, r.CloseCount())
+}
+
+func TestDirectoryAliasAndStartBeforeDiscovery(t *testing.T) {
+	s := newScopedCounts()
+	s.receive(native.Event{Kind: native.ProcessStart, CgroupID: 80})
+	s.setCgroups([]cgroupRow{{Cgroup: 80, ID: "systemd_late", Service: true}})
+	require.EqualValues(t, 1, s.cgroups[80].counts[0], "the child started before the first directory snapshot")
+	s.setCgroups([]cgroupRow{{Cgroup: 80, ID: "a"}, {Cgroup: 80, ID: "b"}})
+	require.Nil(t, s.cgroups[80])
+	s.setCgroups(nil)
+}
+
+func TestWithdrawingAmbiguousSnapshot(t *testing.T) {
+	s := newScopedCounts()
+	s.setCgroups([]cgroupRow{{Cgroup: 80, ID: "a"}, {Cgroup: 80, ID: "b"}})
+	s.setCgroups(nil)
+}
+
+func TestWitnessLossPreservesAlreadyVerifiedRelease(t *testing.T) {
+	r := &batchReader{}
+	s := &scopedRuntime{reader: r, counts: newScopedCounts(), warn: t.Logf}
+	worker := native.ProcessIdentity{TGID: 42, StartBootNS: 800}
+	observer := native.ProcReader{PIDNamespace: 1, TID: 99}
+	pair := native.ExitIdentity{Sequence: 5}
+	s.counts.setReader(observer)
+	s.counts.receive(native.Event{Kind: native.ProcWitness, Process: worker, SubjectPID: 42, Reader: observer, TimeNS: 2})
+	s.counts.receive(native.Event{Kind: native.ProcWitness, Process: worker, SubjectPID: 42, Reader: observer, TimeNS: 3})
+	s.counts.setApps([]appRow{{PID: 42, ID: "x", Name: "x", From: 1, To: 3}}, 4)
+	group := s.counts.apps[appImage{process: worker}]
+	s.counts.receive(native.Event{Kind: native.TaskExit, Process: worker, ExitID: pair, TimeNS: 5})
+	s.counts.setApps(nil, 6)
+	s.counts.receive(native.Event{Kind: native.TaskRelease, Process: worker, ExitID: pair, TimeNS: 8})
+	r.batch = native.Batch{WitnessLoss: 1}
+	_, err := s.drain()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, group.counts[3])
+	require.Zero(t, group.outstanding)
+	require.Empty(t, s.counts.exits)
+}
+
+func TestExecRequiresClassificationOfTheNewImage(t *testing.T) {
+	s := newScopedCounts()
+	reader := native.ProcReader{PIDNamespace: 10, TID: 20}
+	s.setReader(reader)
+	worker := native.ProcessIdentity{TGID: 7, StartBootNS: 100}
+	row := func(id string, at uint64) []appRow { return []appRow{{PID: 7, From: at, To: at + 3, ID: id, Name: id}} }
+	observe := func(at, image uint64) {
+		s.receive(native.Event{Kind: native.ProcWitness, TimeNS: at, Process: worker, ImageID: image, Reader: reader, SubjectPID: 7})
+	}
+	activity := func(at, image uint64, kind native.EventKind) {
+		s.receive(native.Event{Kind: kind, TimeNS: at, Process: worker, ImageID: image})
+	}
+	// The child's first classification follows a normal fork/exec. It claims
+	// its start; subsequent calls belong to the image that actually made them.
+	activity(1, 1, native.ProcessStart)
+	observe(4, 2)
+	observe(5, 2)
+	s.setApps(row("A", 3), 7)
+	activity(9, 3, native.FailedCreate)
+	observe(11, 3)
+	observe(12, 3)
+	s.setApps(row("B", 10), 14)
+	activity(16, 4, native.FailedCreate)
+	observe(18, 4)
+	observe(19, 5)
+	s.setApps(row("mixed", 17), 21)
+	s.setApps(nil, 24)
+	require.Equal(t, [5]uint64{1, 0, 0, 0, 0}, s.series[scopeKey{class: application, id: "A", name: "A"}].counts)
+	require.Equal(t, [5]uint64{0, 0, 0, 0, 1}, s.series[scopeKey{class: application, id: "B", name: "B"}].counts)
+	require.Nil(t, s.series[scopeKey{class: application, id: "mixed", name: "mixed"}])
+}
+
+func TestReleaseLossWhileAnOlderExitIsStillQueued(t *testing.T) {
+	r := &batchReader{}
+	s := &scopedRuntime{reader: r, counts: newScopedCounts(), warn: t.Logf}
+	s.counts.setCgroups([]cgroupRow{{Cgroup: 19, ID: "worker"}})
+	group := s.counts.cgroups[19]
+	r.batch = native.Batch{Loss: 1, Produced: 200, Consumed: 80, More: true}
+	_, err := s.drain()
+	require.NoError(t, err)
+	r.batch = native.Batch{Loss: 1, Produced: 240, Consumed: 160, More: true, Events: []native.Event{{Kind: native.TaskExit, CgroupID: 19, ExitID: native.ExitIdentity{Sequence: 5}}}}
+	_, err = s.drain()
+	require.NoError(t, err)
+	r.batch = native.Batch{Loss: 1, Produced: 240, Consumed: 240}
+	_, err = s.drain()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, group.counts[2])
+	require.Zero(t, group.outstanding)
+	require.Empty(t, s.counts.exits)
+	r.batch = native.Batch{Loss: 1, Produced: 300, Consumed: 300, Events: []native.Event{{Kind: native.TaskExit, CgroupID: 19, ExitID: native.ExitIdentity{Sequence: 6}}}}
+	_, err = s.drain()
+	require.NoError(t, err)
+	require.Equal(t, 1, group.outstanding)
 }

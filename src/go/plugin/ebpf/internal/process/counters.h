@@ -32,6 +32,7 @@ enum nd_process_scoped_counter {
 struct nd_process_event {
     unsigned long long time_ns;
     unsigned long long group_birth_ns;
+    unsigned long long image_id;
     unsigned long long cgroup_id;
     unsigned long long exit_sequence;
     unsigned int kind;

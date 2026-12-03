@@ -112,6 +112,7 @@ func (r *reader) Drain() (Batch, error) {
 				TGID:        uint32(record.tgid),
 				StartBootNS: uint64(record.group_birth_ns),
 			},
+			ImageID:  uint64(record.image_id),
 			CgroupID: uint64(record.cgroup_id),
 			ExitID: ExitIdentity{
 				CPU:      uint32(record.exit_cpu),

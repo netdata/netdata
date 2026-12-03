@@ -50,8 +50,9 @@ type ProcReader struct {
 
 type Event struct {
 	Kind       EventKind
-	TimeNS     uint64 // initial time namespace CLOCK_MONOTONIC
-	Process    ProcessIdentity
+	TimeNS     uint64          // initial time namespace CLOCK_MONOTONIC
+	Process    ProcessIdentity // a witness with a zero TGID is invalid
+	ImageID    uint64          // process exec generation, frozen at exit for a paired release
 	CgroupID   uint64
 	ExitID     ExitIdentity
 	Reader     ProcReader // ProcWitness only
@@ -63,7 +64,7 @@ type Batch struct {
 	Loss        uint64 // cumulative lifecycle capture failures
 	WitnessLoss uint64 // cumulative proc witness capture failures
 
-	Produced uint64 // ring producer position sampled before this drain
+	Produced uint64 // ring producer position sampled after the loss counters
 	Consumed uint64 // ring consumer position after this drain
 	More     bool   // unconsumed reservations remained after this drain
 }
@@ -74,7 +75,8 @@ type ScopedReader interface {
 	// Drain copies one bounded chunk without waiting. An empty chunk may
 	// still be blocked by an uncommitted reservation. After receiving an
 	// apps scan, drain through the first batch's Produced position to see
-	// every witness committed before that scan completed.
+	// every witness committed before that scan completed. This fence also
+	// covers records reserved before losses already reported by the batch.
 	Drain() (Batch, error)
 
 	// SetWitnessReader selects the apps collection thread. Pass a zero

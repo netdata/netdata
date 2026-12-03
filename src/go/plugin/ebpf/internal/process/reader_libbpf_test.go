@@ -45,9 +45,12 @@ func TestScopedNativeLifecycle(t *testing.T) {
 	require.True(t, output.Scan(), "clone3 worker did not report its child PID")
 	childPID, err := strconv.Atoi(output.Text())
 	require.NoError(t, err)
+	proc := fmt.Sprintf("/proc/%d", childPID)
+	comm, err := os.ReadFile(filepath.Join(proc, "comm"))
+	require.NoError(t, err)
 	var start, end unix.Timespec
 	require.NoError(t, unix.ClockGettime(unix.CLOCK_MONOTONIC, &start))
-	_, err = os.ReadFile(fmt.Sprintf("/proc/%d/stat", childPID))
+	_, err = os.ReadFile(filepath.Join(proc, "stat"))
 	require.NoError(t, err)
 	require.NoError(t, unix.ClockGettime(unix.CLOCK_MONOTONIC, &end))
 
@@ -63,6 +66,7 @@ func TestScopedNativeLifecycle(t *testing.T) {
 	starts := eventsOf(observed, ProcessStart, uint32(childPID))
 	require.Len(t, starts, 1)
 	require.Equal(t, witness.Process, starts[0].Process)
+	require.Equal(t, witness.ImageID, starts[0].ImageID)
 	require.Equal(t, inode(t, initial), starts[0].CgroupID)
 	failed := eventsOf(observed, FailedCreate, uint32(cmd.Process.Pid))
 	require.Len(t, failed, 1)
@@ -72,6 +76,15 @@ func TestScopedNativeLifecycle(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(final, "cgroup.procs"), []byte(strconv.Itoa(childPID)), 0))
 	_, err = stdin.Write([]byte("x"))
 	require.NoError(t, err)
+	require.True(t, output.Scan(), "new image did not reach user space")
+	require.Equal(t, "exec-ready", output.Text())
+	newComm, err := os.ReadFile(filepath.Join(proc, "comm"))
+	require.NoError(t, err)
+	require.Equal(t, comm, newComm)
+	_, err = os.ReadFile(filepath.Join(proc, "stat"))
+	require.NoError(t, err)
+	_, err = stdin.Write([]byte("y"))
+	require.NoError(t, err)
 	require.True(t, output.Scan(), "exec worker did not leave its child as a zombie")
 	require.Equal(t, "zombie", output.Text())
 	observed = drainUntil(t, reader, func(events []Event) bool {
@@ -79,8 +92,14 @@ func TestScopedNativeLifecycle(t *testing.T) {
 	})
 	exits := eventsOf(observed, TaskExit, uint32(childPID))
 	threads := eventsOf(observed, ThreadStart, uint32(childPID))
+	observation := eventsOf(observed, ProcWitness, uint32(childPID))
+	require.NotEmpty(t, observation)
+	newImage := observation[0]
+	require.Equal(t, witness.Process, newImage.Process)
+	require.Equal(t, witness.ImageID+1, newImage.ImageID)
 	require.Len(t, threads, 1)
 	require.Equal(t, witness.Process, threads[0].Process)
+	require.Equal(t, witness.ImageID, threads[0].ImageID)
 	require.Equal(t, finalID, threads[0].CgroupID)
 	require.NotEqual(t, exits[0].ExitID, exits[1].ExitID)
 	for _, event := range exits {
@@ -88,6 +107,7 @@ func TestScopedNativeLifecycle(t *testing.T) {
 		require.NotZero(t, event.ExitID.Sequence)
 		require.Equal(t, finalID, event.CgroupID)
 	}
+	require.ElementsMatch(t, []uint64{witness.ImageID, newImage.ImageID}, []uint64{exits[0].ImageID, exits[1].ImageID})
 	releases := eventsOf(observed, TaskRelease, uint32(childPID))
 	require.LessOrEqual(t, len(releases), 1)
 
@@ -100,9 +120,11 @@ func TestScopedNativeLifecycle(t *testing.T) {
 		return len(releases)+len(eventsOf(events, TaskRelease, uint32(childPID))) == 2
 	})
 	releases = append(releases, eventsOf(observed, TaskRelease, uint32(childPID))...)
+	images := map[ExitIdentity]uint64{exits[0].ExitID: exits[0].ImageID, exits[1].ExitID: exits[1].ImageID}
 	for _, event := range releases {
 		require.Equal(t, finalID, event.CgroupID)
 		require.Equal(t, witness.Process, event.Process)
+		require.Equal(t, images[event.ExitID], event.ImageID)
 	}
 	require.ElementsMatch(t, []ExitIdentity{exits[0].ExitID, exits[1].ExitID},
 		[]ExitIdentity{releases[0].ExitID, releases[1].ExitID})
@@ -114,6 +136,7 @@ func TestScopedNativeLifecycle(t *testing.T) {
 	require.GreaterOrEqual(t, after.Exited-before.Exited, uint64(2))
 	require.GreaterOrEqual(t, after.Released-before.Released, uint64(2))
 	require.GreaterOrEqual(t, after.Failed-before.Failed, uint64(1))
+	checkExecutingProcWitness(t, reader, worker)
 	reader.Close()
 
 	host, err := Open(true)
@@ -125,6 +148,30 @@ func TestScopedNativeLifecycle(t *testing.T) {
 	after, err = host.Read()
 	require.NoError(t, err)
 	require.Greater(t, after.Processes, before.Processes)
+}
+
+func checkExecutingProcWitness(t *testing.T, reader ScopedReader, worker string) {
+	t.Helper()
+	cmd, stdin, output := startScopeWorker(t, worker, "trace-exec", nil)
+	require.True(t, output.Scan(), "waiting for the ptrace exec stop")
+	pid, err := strconv.Atoi(output.Text())
+	require.NoError(t, err)
+	_, err = os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	require.NoError(t, err)
+	var observation Event
+	drainUntil(t, reader, func(events []Event) bool {
+		for _, event := range events {
+			if event.Kind == ProcWitness && event.SubjectPID == uint32(pid) {
+				observation = event
+				return true
+			}
+		}
+		return false
+	})
+	require.Zero(t, observation.Process.TGID)
+	_, err = stdin.Write([]byte("x"))
+	require.NoError(t, err)
+	require.NoError(t, cmd.Wait())
 }
 
 func TestScopedNativePIDNamespaceAndReuse(t *testing.T) {
@@ -214,7 +261,7 @@ func TestScopedNativeRingLoss(t *testing.T) {
 	var pidns unix.Stat_t
 	require.NoError(t, unix.Stat("/proc/thread-self/ns/pid", &pidns))
 	require.NoError(t, reader.SetWitnessReader(ProcReader{PIDNamespace: uint32(pidns.Ino), TID: uint32(unix.Gettid())}))
-	const burst = 20_000 // 64 bytes per record exceed the 1 MiB ring without draining.
+	const burst = 20_000 // This burst exceeds the 1 MiB ring without draining.
 	for i := 0; i < burst; i++ {
 		if _, err := os.ReadFile("/proc/self/stat"); err != nil {
 			t.Fatal(err)

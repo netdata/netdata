@@ -826,6 +826,7 @@ void update_pid_cmdline(struct pid_stat *p, const char *cmdline);
 #if defined(ENABLE_PLUGIN_EBPF_DEV) && defined(OS_LINUX)
 extern uint64_t apps_process_scope_generation;
 void apps_reset_pid_identity(struct pid_stat *p);
+bool apps_update_scoped_pid_comm(struct pid_stat *p, const char *comm);
 uint64_t apps_process_scope_begin(void);
 uint64_t apps_process_scope_monotonic_ns(void);
 void apps_process_scope_publish(uint64_t generation, uint64_t completed);

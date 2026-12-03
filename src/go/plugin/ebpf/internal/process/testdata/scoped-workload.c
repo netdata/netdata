@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/ptrace.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -22,9 +23,46 @@ static const char *executable;
 
 static void *exec_from_thread(void *arg)
 {
-    (void)arg;
-    execl(executable, executable, "exit", (char *)NULL);
+    char fd[24];
+    snprintf(fd, sizeof(fd), "%d", *(int *)arg);
+    execl(executable, executable, "exec-wait", fd, (char *)NULL);
     _exit(10);
+}
+
+static int wait_after_exec(const char *fd)
+{
+    puts("exec-ready");
+    fflush(stdout);
+    char go;
+    return read(atoi(fd), &go, 1) == 1 && go == 'y' ? 0 : 22;
+}
+
+static int observe_while_execing(void)
+{
+    pid_t child = fork();
+    if (child < 0)
+        return 23;
+    if (!child) {
+        if (ptrace(PTRACE_TRACEME, 0, NULL, NULL))
+            _exit(24);
+        raise(SIGSTOP);
+        execl(executable, executable, "exit", (char *)NULL);
+        _exit(25);
+    }
+    int status;
+    if (waitpid(child, &status, 0) != child || !WIFSTOPPED(status) ||
+        ptrace(PTRACE_SETOPTIONS, child, NULL, (void *)(PTRACE_O_TRACEEXEC | PTRACE_O_EXITKILL)) ||
+        ptrace(PTRACE_CONT, child, NULL, NULL) || waitpid(child, &status, 0) != child ||
+        !WIFSTOPPED(status) || (unsigned int)status >> 16 != PTRACE_EVENT_EXEC)
+        return 26;
+
+    // PTRACE_EVENT_EXEC stops the new image before the kernel clears in_execve.
+    printf("%d\n", child);
+    fflush(stdout);
+    if (getchar() != 'x' || ptrace(PTRACE_CONT, child, NULL, NULL) ||
+        waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status))
+        return 27;
+    return 0;
 }
 
 static int observe_in_pid_namespace(void)
@@ -82,15 +120,19 @@ static int reuse_pid(void)
 
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[1], "exec-wait"))
+        return wait_after_exec(argv[2]);
     if (argc != 2)
         return 2;
+    executable = argv[0];
     if (!strcmp(argv[1], "exit"))
         return 0;
     if (!strcmp(argv[1], "namespace"))
         return observe_in_pid_namespace();
     if (!strcmp(argv[1], "reuse"))
         return reuse_pid();
-    executable = argv[0];
+    if (!strcmp(argv[1], "trace-exec"))
+        return observe_while_execing();
 
     int start[2];
     if (pipe(start))
@@ -119,7 +161,7 @@ int main(int argc, char **argv)
         if (read(start[0], &go, 1) != 1)
             _exit(7);
         pthread_t thread;
-        if (pthread_create(&thread, NULL, exec_from_thread, NULL))
+        if (pthread_create(&thread, NULL, exec_from_thread, &start[0]))
             _exit(8);
         pthread_join(thread, NULL);
         _exit(9);
@@ -129,6 +171,8 @@ int main(int argc, char **argv)
     fflush(stdout);
     if (getchar() != 'x' || write(start[1], "x", 1) != 1)
         return 11;
+    if (getchar() != 'y' || write(start[1], "y", 1) != 1)
+        return 28;
 
     siginfo_t status;
     if (waitid(P_PID, child, &status, WEXITED | WNOWAIT) || status.si_code != CLD_EXITED || status.si_status)

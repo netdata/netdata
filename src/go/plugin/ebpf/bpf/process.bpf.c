@@ -40,9 +40,11 @@ struct task_struct {
     int pid;
     int tgid;
     __u64 start_boottime;
+    __u64 self_exec_id;
     struct task_struct *group_leader;
     struct pid *thread_pid;
     struct css_set *cgroups;
+    unsigned int in_execve : 1;
 } __attribute__((preserve_access_index));
 
 struct {
@@ -74,6 +76,7 @@ struct {
 
 struct process_exit_identity {
     __u64 group_birth_ns;
+    __u64 image_id;
     __u64 cgroup_id;
     __u64 sequence;
     __u32 tgid;
@@ -94,10 +97,27 @@ struct {
     __type(value, __u64);
 } process_reader_filter SEC(".maps");
 
+static __always_inline int process_group_identity(const struct task_struct *leader, struct nd_process_event *event)
+{
+    if (!leader || BPF_CORE_READ_INTO(&event->group_birth_ns, leader, start_boottime))
+        return -1;
+
+    // Older kernels used a 32-bit exec generation. Threads inherit their
+    // group's generation and the execing thread increments it after de_thread.
+    if (bpf_core_field_size(leader->self_exec_id) == sizeof(__u32)) {
+        __u32 image;
+        int status = BPF_CORE_READ_INTO(&image, leader, self_exec_id);
+        if (!status)
+            event->image_id = image;
+        return status;
+    }
+    return BPF_CORE_READ_INTO(&event->image_id, leader, self_exec_id);
+}
+
 static __always_inline int process_identity(const struct task_struct *task, struct nd_process_event *event)
 {
     return BPF_CORE_READ_INTO(&event->tgid, task, tgid) ||
-           BPF_CORE_READ_INTO(&event->group_birth_ns, task, group_leader, start_boottime);
+           process_group_identity(BPF_CORE_READ(task, group_leader), event);
 }
 
 static __always_inline void process_cgroup(const struct task_struct *task, struct nd_process_event *event)
@@ -130,7 +150,7 @@ static __always_inline int process_start_event(const struct task_struct *task, i
             .kind = pid == tgid ? ND_PROCESS_EVENT_START : ND_PROCESS_EVENT_THREAD_START,
             .tgid = tgid,
         };
-        if (BPF_CORE_READ_INTO(&event.group_birth_ns, task, group_leader, start_boottime))
+        if (process_group_identity(BPF_CORE_READ(task, group_leader), &event))
             count_event(&process_scoped_counts, ND_PROCESS_SCOPE_LOSS);
         process_cgroup(task, &event);
         emit_process_event(&event, ND_PROCESS_SCOPE_LOSS);
@@ -187,6 +207,7 @@ int BPF_PROG(process_scoped_exit, struct task_struct *task)
     if (exit) {
         *exit = (struct process_exit_identity){
             .group_birth_ns = event.group_birth_ns,
+            .image_id = event.image_id,
             .cgroup_id = event.cgroup_id,
             .sequence = event.exit_sequence,
             .tgid = event.tgid,
@@ -207,6 +228,7 @@ int BPF_PROG(process_scoped_release, struct task_struct *task)
     const struct process_exit_identity *exit = bpf_task_storage_get(&process_exits, task, 0, 0);
     if (exit) {
         event.group_birth_ns = exit->group_birth_ns;
+        event.image_id = exit->image_id;
         event.cgroup_id = exit->cgroup_id;
         event.exit_sequence = exit->sequence;
         event.tgid = exit->tgid;
@@ -228,6 +250,40 @@ static __always_inline const struct upid *pid_at_level(const struct pid *pid, __
         return 0;
     return (const void *)pid + bpf_core_field_offset(struct pid, numbers) +
            level * bpf_core_type_size(struct upid);
+}
+
+static __always_inline int process_exec_in_progress(const struct task_struct *leader)
+{
+    if (!bpf_core_field_exists(leader->in_execve))
+        return 1;
+
+    // The usual CO-RE bitfield macro discards the read status. A witness
+    // must distinguish an unreadable flag from a settled exec generation.
+    __u64 bits = 0;
+    int status = bpf_probe_read_kernel(&bits, bpf_core_field_size(leader->in_execve),
+                                       (const void *)leader + bpf_core_field_offset(leader->in_execve));
+    if (status)
+        return -1;
+    bits <<= __builtin_preserve_field_info(leader->in_execve, BPF_FIELD_LSHIFT_U64);
+    bits >>= __builtin_preserve_field_info(leader->in_execve, BPF_FIELD_RSHIFT_U64);
+    return bits != 0;
+}
+
+static __always_inline int process_witness_identity(const struct task_struct *subject, struct nd_process_event *event)
+{
+    struct task_struct *leader = BPF_CORE_READ(subject, group_leader);
+    if (!leader)
+        return -1;
+    int exec = process_exec_in_progress(leader);
+    if (exec)
+        return exec;
+
+    struct task_struct *after;
+    if (BPF_CORE_READ_INTO(&event->tgid, subject, tgid) || process_group_identity(leader, event) ||
+        BPF_CORE_READ_INTO(&after, subject, group_leader))
+        return -1;
+
+    return after != leader ? 1 : process_exec_in_progress(leader);
 }
 
 SEC("fentry/proc_tgid_stat")
@@ -264,9 +320,17 @@ int BPF_PROG(process_proc_witness, void *seq, const struct pid_namespace *proc_n
     __u32 proc_level = BPF_CORE_READ(proc_ns, level);
     const struct upid *subject_upid = pid_at_level(subject_pid, proc_level);
     if (!subject_upid || BPF_CORE_READ_INTO(&event.subject_pid, subject_upid, nr) ||
-        !event.subject_pid || process_identity(subject, &event)) {
+        !event.subject_pid) {
         count_event(&process_scoped_counts, ND_PROCESS_WITNESS_LOSS);
         return 0;
+    }
+    int identity = process_witness_identity(subject, &event);
+    if (identity) {
+        event.tgid = 0;
+        event.group_birth_ns = 0;
+        event.image_id = 0;
+        if (identity < 0)
+            count_event(&process_scoped_counts, ND_PROCESS_WITNESS_LOSS);
     }
     emit_process_event(&event, ND_PROCESS_WITNESS_LOSS);
     return 0;
