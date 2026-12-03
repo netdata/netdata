@@ -550,6 +550,17 @@ static void collect_judy_stats(Word_t idx, perfLibRegistryEntry *entry, void *da
 }
 
 // Unit test for perflib-names functionality
+// Empty the registry between isolated tests. The hashtable points at the
+// entries, so it is dropped with them; freeing only the entries leaves it
+// pointing at freed memory for the next lookup.
+static void perflib_names_test_reset_unsafe(void) {
+    simple_hashtable_destroy_PERFLIB(&names_globals.hashtable);
+    PERFLIB_ENTRIES_FREE(&names_globals.registry_entries, free_registry_entry, NULL);
+    free_retired_strings_unsafe();
+    simple_hashtable_init_PERFLIB(&names_globals.hashtable, 20000);
+    PERFLIB_ENTRIES_INIT(&names_globals.registry_entries);
+}
+
 int perflibnamestest_main(void) {
     fprintf(stderr, "Running perflib-names unit tests...\n");
     
@@ -759,8 +770,7 @@ int perflibnamestest_main(void) {
     spinlock_lock(&names_globals.spinlock);
     
     // Delete all entries by freeing and reinitializing
-    PERFLIB_ENTRIES_FREE(&names_globals.registry_entries, free_registry_entry, NULL);
-    PERFLIB_ENTRIES_INIT(&names_globals.registry_entries);
+    perflib_names_test_reset_unsafe();
     
     // Now add the updated entry
     RegistrySetData_unsafe(update_test_id, update_test_key, update_test_help_updated);
@@ -815,8 +825,7 @@ int perflibnamestest_main(void) {
     
     // First, we need to ensure this entry doesn't exist
     spinlock_lock(&names_globals.spinlock);
-    PERFLIB_ENTRIES_FREE(&names_globals.registry_entries, free_registry_entry, NULL);
-    PERFLIB_ENTRIES_INIT(&names_globals.registry_entries);
+    perflib_names_test_reset_unsafe();
     spinlock_unlock(&names_globals.spinlock);
     
     // Verify it doesn't exist before adding
@@ -841,8 +850,7 @@ int perflibnamestest_main(void) {
     
     // Cleanup for next test
     spinlock_lock(&names_globals.spinlock);
-    PERFLIB_ENTRIES_FREE(&names_globals.registry_entries, free_registry_entry, NULL);
-    PERFLIB_ENTRIES_INIT(&names_globals.registry_entries);
+    perflib_names_test_reset_unsafe();
     spinlock_unlock(&names_globals.spinlock);
     
     // Test 10: Test registry malformed data handling
@@ -850,8 +858,7 @@ int perflibnamestest_main(void) {
     
     // Reset registry for this test
     spinlock_lock(&names_globals.spinlock);
-    PERFLIB_ENTRIES_FREE(&names_globals.registry_entries, free_registry_entry, NULL);
-    PERFLIB_ENTRIES_INIT(&names_globals.registry_entries);
+    perflib_names_test_reset_unsafe();
     spinlock_unlock(&names_globals.spinlock);
     
     // Create a registry entry with key but no help
@@ -897,8 +904,7 @@ int perflibnamestest_main(void) {
     
     // Reset registry for this test
     spinlock_lock(&names_globals.spinlock);
-    PERFLIB_ENTRIES_FREE(&names_globals.registry_entries, free_registry_entry, NULL);
-    PERFLIB_ENTRIES_INIT(&names_globals.registry_entries);
+    perflib_names_test_reset_unsafe();
     spinlock_unlock(&names_globals.spinlock);
     
     // This test doesn't directly invoke the readRegistryKeys_unsafe function
