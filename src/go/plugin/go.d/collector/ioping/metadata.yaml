@@ -23,6 +23,10 @@ modules:
           Netdata creates and initializes a private 1 MiB probe file in that directory. With write mode enabled, the job measures
           a write followed by a sync of that file. Linux uses `fdatasync`. macOS and FreeBSD use `fsync`. Netdata opens
           existing file and disk-device destinations read-only.
+
+          On Linux, Netdata asks the kernel to evict the pages before each read. A page can stay cached, for example
+          when another process has the file mapped. In that case the reported latency includes a read from memory
+          and can be lower than a read from the device.
       supported_platforms:
         include: [Linux, macOS, FreeBSD]
         exclude: []
@@ -40,7 +44,10 @@ modules:
         auto_detection:
           description: The collector runs only for explicitly configured destinations.
         limits:
-          description: Each job probes one destination. Add a job with a unique name for each destination you want to measure.
+          description: |
+            Each job probes one destination. Add a job with a unique name for each destination you want to measure.
+            If the filesystem or device stalls during I/O, the job can stop reporting samples. Stopping the job
+            can also be delayed until the kernel returns from the I/O request.
         performance_impact:
           description: |
             Each job issues one I/O request per interval. Write mode also syncs after every write. Increase the collection

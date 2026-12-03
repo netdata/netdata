@@ -21,7 +21,7 @@
         "title": "Request size",
         "description": "Amount of data transferred per probe, in bytes or with a unit such as KiB. The maximum is 1 MiB.",
         "type": "string",
-        "minLength": 1,
+        "pattern": "^\\s*\\+?[0-9]+(?:\\.[0-9]+)?\\s*(?:[kKmMgGtTpPeE][iI]?[bB]|[bB])?\\s*$",
         "default": "4 KiB"
       },
       "update_every": {

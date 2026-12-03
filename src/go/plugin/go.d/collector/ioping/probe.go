@@ -13,6 +13,7 @@ import (
 	"io"
 	mathrand "math/rand/v2"
 	"os"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -85,7 +86,7 @@ func acquireProbe(ctx context.Context, destination string, requestSize int, mode
 	targetFD := fd
 	if directory {
 		// Pin the directory so its identity cannot be reused while the file is open.
-		fd, err = createProbeFile(targetFD)
+		fd, err = createProbeFile(targetFD, destination)
 		if err != nil {
 			_ = unix.Close(targetFD)
 			return nil, err
@@ -136,7 +137,7 @@ func sameTarget(a, b *unix.Stat_t) bool {
 	return a.Dev == b.Dev && a.Ino == b.Ino && a.Rdev == b.Rdev && a.Mode&unix.S_IFMT == b.Mode&unix.S_IFMT
 }
 
-func createProbeFile(dirFD int) (int, error) {
+func createProbeFile(dirFD int, directory string) (int, error) {
 	var token [16]byte
 	rand.Read(token[:])
 	name := "netdata-ioping-" + hex.EncodeToString(token[:])
@@ -149,7 +150,8 @@ func createProbeFile(dirFD int) (int, error) {
 	// Remove the created name before use. NFS can defer deletion until close.
 	if err := unix.Unlinkat(dirFD, name, 0); err != nil {
 		_ = unix.Close(fd)
-		return -1, fmt.Errorf("unlink private probe file: %w", err)
+		path := strings.TrimSuffix(directory, "/") + "/" + name
+		return -1, fmt.Errorf("unlink private probe file %q: %w", path, err)
 	}
 	return fd, nil
 }
