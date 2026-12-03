@@ -16,6 +16,8 @@ use crate::{
 
 #[path = "group.rs"]
 mod group;
+#[path = "quantile.rs"]
+mod quantile;
 #[path = "subquery.rs"]
 mod subquery;
 
@@ -23,11 +25,17 @@ mod subquery;
 #[path = "query_tests.rs"]
 mod tests;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Operator {
+    Window(WindowOperator),
+    Median,
+}
+
 pub(super) struct Plan {
     selector: NodeId,
     argument: NodeId,
     fold: NodeId,
-    operator: WindowOperator,
+    operator: Operator,
     maps: AccountedVec<FloatFunction>,
     aggregate: Option<NodeId>,
     outer: Option<subquery::Average>,
@@ -69,7 +77,8 @@ impl FoldRun<'_> {
         if self.plan.drops_metadata() {
             crate::evaluator::check_reserved_name(first_label, self.account, self.control)?;
         }
-        if let WindowOperator::Rolling(RollingOperator::Extrapolated(kind)) = self.plan.operator
+        if let Operator::Window(WindowOperator::Rolling(RollingOperator::Extrapolated(kind))) =
+            self.plan.operator
             && RateFunction::Extrapolated(kind).checks_counter_name()
             && crate::range_rates::possible_non_counter_name(name)
         {
@@ -173,6 +182,22 @@ impl Plan {
             else {
                 return Err(unsupported().into());
             };
+            if function.name == "quantile_over_time"
+                && aggregate.is_none()
+                && let [q, arg] = &arguments[..]
+                && matches!(
+                    arena[arena.unparenthesized(*q, control, account)?].expression,
+                    Expr::Number {
+                        value: 0.5,
+                        duration: false
+                    }
+                )
+            {
+                break (
+                    Operator::Median,
+                    arena.unparenthesized(*arg, control, account)?,
+                );
+            }
             let [arg] = &arguments[..] else {
                 return Err(unsupported().into());
             };
@@ -207,7 +232,7 @@ impl Plan {
                 }
                 _ => return Err(unsupported().into()),
             };
-            break (operator, arg);
+            break (Operator::Window(operator), arg);
         };
         let Expr::Matrix {
             selector,
@@ -279,10 +304,10 @@ impl Plan {
             if bounds.start_ms > bounds.end_ms {
                 return Ok(());
             }
-            if let Some(root) = self.aggregate {
+            if let (Some(root), Operator::Window(window)) = (self.aggregate, self.operator) {
                 return self.run_group(
-                    root, compiled, catalog, scope, bounds, control, account, sink, &progress,
-                    &mut notes,
+                    root, window, compiled, catalog, scope, bounds, control, account, sink,
+                    &progress, &mut notes,
                 );
             }
             for ordinal in 0..rows {
@@ -330,14 +355,28 @@ impl Plan {
                                     Ok(())
                                 };
                             let mut work = WindowWork::default();
-                            let result = self.scan_series(
-                                series,
-                                bounds,
-                                control,
-                                account,
-                                &mut work,
-                                &mut output,
-                            );
+                            let result = match self.operator {
+                                Operator::Window(window) => self.scan_series(
+                                    window,
+                                    series,
+                                    bounds,
+                                    control,
+                                    account,
+                                    &mut work,
+                                    &mut output,
+                                ),
+                                Operator::Median => {
+                                    work.max_windows = 1;
+                                    self.scan_median(
+                                        catalog.query(),
+                                        series,
+                                        bounds,
+                                        control,
+                                        account,
+                                        &mut output,
+                                    )
+                                }
+                            };
                             catalog.query().forward_range_work(
                                 work.folds,
                                 work.max_windows,
@@ -355,7 +394,7 @@ impl Plan {
     }
 
     fn drops_metadata(&self) -> bool {
-        self.operator != WindowOperator::Last || !self.maps.is_empty()
+        self.operator != Operator::Window(WindowOperator::Last) || !self.maps.is_empty()
     }
 
     fn check_output_keys<Q: QueryProvider>(
@@ -440,8 +479,10 @@ impl Plan {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn scan_series(
         &self,
+        operator: WindowOperator,
         series: &impl Series,
         bounds: TimeBounds,
         control: &Control,
@@ -450,7 +491,7 @@ impl Plan {
         output: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let mut input = crate::streaming::open_cursor(series, bounds, control, account)?;
-        let mut windows = self.operator.open(self.first, account);
+        let mut windows = operator.open(self.first, account);
         let mut captures = OwnedSamples::new(account, 0);
         // Finish each evaluation as samples pass it, including several ticks inside one page.
         let scanned = input.advance_to(bounds.end_ms, control, |s, _| {

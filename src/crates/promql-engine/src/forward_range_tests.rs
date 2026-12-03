@@ -30,23 +30,43 @@ fn retained_median_replays_exceptional_floats_and_propagates_late_failures() {
         expire: bool,
     }
     impl RetainedGauge for Window {
-        fn visit(
+        fn max_page_samples(&self) -> usize {
+            1
+        }
+        fn resources(&self) -> crate::storage::ProviderResources {
+            Default::default()
+        }
+        fn release_through(&mut self, _: i64, control: &Control) -> Result<(), StorageError> {
+            Ok(control.check()?)
+        }
+        fn visit_pages(
             &mut self,
+            _: crate::streaming::Read,
+            _: i64,
             bounds: TimeBounds,
             control: &Control,
-            receive: &mut dyn FnMut(SampleRef<'_>) -> Result<(), StorageError>,
+            receive: &mut dyn FnMut(crate::storage::SamplePage<'_>) -> std::ops::ControlFlow<()>,
         ) -> Result<(), StorageError> {
             self.passes += 1;
-            if self.passes == 2 && self.expire {
-                return Err(StorageError::Invalid("expired test window"));
-            }
             for i in 0..32 {
                 let sample = input(i);
+                if self.passes == 2 && i == 8 && self.expire {
+                    return Err(StorageError::Invalid("expired test window"));
+                }
                 if self.passes == 2 && i == 8 && self.interrupt {
                     control.cancellation.cancel();
                 }
                 if (bounds.start_ms..=bounds.end_ms).contains(&sample.time_ms) {
-                    receive(sample.as_ref())?;
+                    if receive(crate::storage::SamplePage {
+                        samples: crate::storage::PageSamples::Samples(std::slice::from_ref(
+                            &sample,
+                        )),
+                        resources: Default::default(),
+                    })
+                    .is_break()
+                    {
+                        break;
+                    }
                 }
             }
             Ok(())

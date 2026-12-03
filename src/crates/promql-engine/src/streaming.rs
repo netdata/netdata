@@ -16,6 +16,51 @@ pub use cursor::open_cursor;
 mod computed;
 pub use computed::computed_floats;
 
+/// DBengine owns the retained pages. The lower anchor is independent of each visit's start.
+#[cfg(feature = "qualification")]
+pub(crate) struct RetainedSource<'a> {
+    reader: &'a mut dyn crate::storage::RetainedGauge,
+    keep_from_ms: i64,
+}
+
+#[cfg(feature = "qualification")]
+impl<'a> RetainedSource<'a> {
+    pub(crate) fn new(reader: &'a mut dyn crate::storage::RetainedGauge, first_ms: i64) -> Self {
+        Self {
+            reader,
+            keep_from_ms: first_ms,
+        }
+    }
+}
+
+#[cfg(feature = "qualification")]
+impl SeriesSource for RetainedSource<'_> {
+    fn resources(&self) -> ProviderResources {
+        self.reader.resources()
+    }
+    fn max_page_samples(&self) -> usize {
+        self.reader.max_page_samples()
+    }
+    fn visit(
+        &mut self,
+        read: Read,
+        bounds: TimeBounds,
+        control: &Control,
+        mut receive: impl FnMut(Batch<'_>) -> ControlFlow<()>,
+    ) -> Result<(), ExecutionError> {
+        self.reader
+            .visit_pages(read, self.keep_from_ms, bounds, control, &mut |page| {
+                receive(Batch::Page(page))
+            })?;
+        Ok(())
+    }
+    fn release_through(&mut self, time_ms: i64, control: &Control) -> Result<(), ExecutionError> {
+        self.reader.release_through(time_ms, control)?;
+        self.keep_from_ms = time_ms.saturating_add(1);
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Read {
     Forward,

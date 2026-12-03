@@ -384,7 +384,10 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
     hooks.page_interval = NULL;
 #ifdef NETDATA_PROMQL_QUALIFICATION
     const char *streaming = getenv("PROMQL_QUALIFICATION_STREAMING");
-    if(streaming && !strcmp(streaming, "1")) execute_range = netdata_promql_execute_streaming_range;
+    if(streaming && !strcmp(streaming, "1")) {
+        execute_range = netdata_promql_execute_streaming_range;
+        hooks.window = promql_native_range.window;
+    }
     const char *grouped = getenv("PROMQL_QUALIFICATION_GROUP_READ");
     if(grouped && !strcmp(grouped, "1")) hooks.group = promql_native_range.group;
     const char *window = getenv("PROMQL_QUALIFICATION_MEDIAN_WINDOW");

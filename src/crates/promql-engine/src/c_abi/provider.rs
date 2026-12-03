@@ -61,12 +61,21 @@ pub struct WindowCallbacks {
         *mut c_void,
         types::Bounds,
         i64,
+        i64,
+        bool,
         *const types::CallbackControl,
         *mut types::Page,
         *mut types::Bytes,
     ) -> u32,
+    #[cfg(feature = "qualification")]
+    release: unsafe extern "C" fn(
+        *mut c_void,
+        i64,
+        *const types::CallbackControl,
+        *mut types::Bytes,
+    ) -> u32,
     #[cfg(not(feature = "qualification"))]
-    _unused: [unsafe extern "C" fn(); 2],
+    _unused: [unsafe extern "C" fn(); 3],
 }
 
 // The table is process-static. A successful open owns its cursors until close.
@@ -923,11 +932,19 @@ impl Drop for Cursor<'_> {
 }
 #[cfg(feature = "qualification")]
 impl storage::RetainedGauge for Cursor<'_> {
-    fn visit(
+    fn max_page_samples(&self) -> usize {
+        self.maximum
+    }
+    fn resources(&self) -> ProviderResources {
+        self.owner.resources()
+    }
+    fn visit_pages(
         &mut self,
+        read: crate::streaming::Read,
+        keep_from_ms: i64,
         range: TimeBounds,
         control: &Control,
-        receive: &mut dyn FnMut(SampleRef<'_>) -> Result<(), StorageError>,
+        receive: &mut dyn FnMut(SamplePage<'_>) -> std::ops::ControlFlow<()>,
     ) -> Result<(), StorageError> {
         let provider = self.owner.provider;
         let window = provider
@@ -947,6 +964,8 @@ impl storage::RetainedGauge for Cursor<'_> {
                     self.owner.handle,
                     bounds(range),
                     resume,
+                    keep_from_ms,
+                    read == crate::streaming::Read::Replay,
                     callback.as_ptr(),
                     &mut raw,
                     &mut error,
@@ -956,25 +975,46 @@ impl storage::RetainedGauge for Cursor<'_> {
                 break;
             }
             unsafe { provider.status(status, error) }?;
-            let page = self.validated_page(raw, 0, control, ProviderResources::default())?;
+            let snapshot = self.owner.resources();
+            let page = self.validated_page(raw, 0, control, snapshot)?;
+            let mut last = None;
             for index in 0..page.samples.len() {
                 let sample = page.samples.sample(index);
                 if sample.time_ms < resume
                     || sample.time_ms > range.end_ms
+                    || last.is_some_and(|t| sample.time_ms <= t)
                     || !matches!(sample.value, SampleValueRef::Float(_))
                 {
                     return Err(StorageError::Invalid(
                         "invalid sample in native gauge window",
                     ));
                 }
-                receive(sample)?;
-                let Some(next) = sample.time_ms.checked_add(1) else {
-                    return Ok(());
-                };
-                resume = next;
+                last = Some(sample.time_ms);
             }
+            if receive(page).is_break() {
+                break;
+            }
+            let Some(next) = last.expect("validated nonempty page").checked_add(1) else {
+                break;
+            };
+            resume = next;
         }
         Ok(())
+    }
+    fn release_through(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError> {
+        self.invalidate();
+        let provider = self.owner.provider;
+        let window = provider
+            .forward_range
+            .and_then(|hooks| hooks.window)
+            .ok_or(StorageError::Invalid("missing retained-window callbacks"))?;
+        control.check()?;
+        let callback = checked::Callback::new(control, provider.account);
+        provider.account.provider_call();
+        let mut error = types::Bytes::default();
+        let status =
+            unsafe { (window.release)(self.owner.handle, time_ms, callback.as_ptr(), &mut error) };
+        unsafe { provider.status(status, error) }
     }
 }
 

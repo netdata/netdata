@@ -18,7 +18,8 @@ from query import checked_candidate_packets, dataset_hex, request_hex
 HERE = Path(__file__).resolve().parent
 CRATE = HERE.parents[1]
 SOURCES = ("src/lib.rs", "src/streaming/query_tests.rs", "src/streaming.rs", "src/streaming/cursor.rs", "src/streaming/computed.rs",
-           "src/streaming/query.rs", "src/streaming/group.rs", "src/streaming/subquery.rs", "src/aggregation.rs",
+           "src/streaming/query.rs", "src/streaming/group.rs", "src/streaming/subquery.rs", "src/streaming/quantile.rs",
+           "src/temporal_quantile.rs", "src/temporary_float_bits.rs", "src/storage.rs", "src/c_abi/provider.rs", "src/aggregation.rs",
            "src/range_rolling.rs", "src/range_windows.rs", "src/range_float.rs", "src/range_rates.rs",
            "src/forward_range.rs", "src/range_reduce.rs", "src/float_functions.rs", "src/evaluator.rs", "src/execution.rs",
            "src/bin/query_fixture.rs")
@@ -59,6 +60,12 @@ COUNTER_GRID = {
     "irate": [8., 4., 4., None, None, 6., None],
 }
 
+MEDIAN_CASES = [
+    ("quantile_over_time(0.5,median_g[4s])", 4000, 12000, 4000, [2.5, 6.5, 10.5]),
+    ("quantile_over_time(0.5,median_g[4s])", 4000, 12000, 2000, [2.5, 4.5, 6.5, 8.5, 10.5]),
+    ("abs(quantile_over_time(0.5,median_g[4s]))", -2000, 3000, 1000, [1., 1.5, 2.]),
+    ("quantile_over_time(0.5,median_edge[13s])", 13000, 13000, 1000, ["7ff80000000fc009"]),
+]
 
 def window_inputs():
     definitions = [
@@ -166,6 +173,10 @@ def cases():
     rows.append(series({"__name__": "map_probe"},
                        [(i * 1000, v, "float") for i, v in enumerate(map_values, 1)]))
     rows.extend(window_inputs())
+    rows.append(series({"__name__": "median_g"}, [(i * 1000, i, "float") for i in range(1, 13)]))
+    rows.append(series({"__name__": "median_edge"},
+                       [(i * 1000, f"{0x7ff80000000fc000 + i:016x}" if i % 2 else i, "float")
+                        for i in range(1, 14)]))
     nested = "avg_over_time((sum by (job) (rate(%s[2s])))[4s:2s])"
     requests = []
     for expression, first, last, step in [
@@ -189,6 +200,7 @@ def cases():
         *((f"{name}(avg_over_time(map_probe[1s]))", 1000, 9000, 1000) for name in FLOAT_MAPS),
         ("sum by (job) (ceil(sqrt(abs(sum_over_time(numeric[3s])))))", 3000, 15_000, 2000),
         *((q, start, end, step) for q, start, end, step, _, _ in window_cases()),
+        *((q, start, end, step) for q, start, end, step, _ in MEDIAN_CASES),
     ]:
         requests.append({"id": f"stream-{len(requests)}", "query": expression,
                          "profile": "server-default", "mode": "range", "start_ms": first,
@@ -216,7 +228,7 @@ def qualify(oracle, binaries, output):
     chain_counts = [82, 82, 82, 82, 2, 0, 0, 41, 41, 3, 1, 2, 3, 2, 1, 0]
     function_counts = [7] * len(NUMERIC_FOLDS) + [9] * len(FLOAT_MAPS) + [7]
     window_counts = [outputs for *_, outputs, _ in window_cases()]
-    if point_counts != chain_counts + function_counts + window_counts:
+    if point_counts != chain_counts + function_counts + window_counts + [len(case[-1]) for case in MEDIAN_CASES]:
         raise ValueError(f"reference output counts changed: {point_counts}")
     if expected["results"][6]["infos"]:
         raise ValueError("the reference reported a counter-name note for a one-sample window")
@@ -233,6 +245,11 @@ def qualify(oracle, binaries, output):
         raise ValueError("the cropped subquery must exclude the only productive non-counter rate")
     by_query = {req["query"]: result for req, result in zip(group["requests"], expected["results"], strict=True)}
     check_window_results(by_query)
+    for result, case in zip(expected["results"][-len(MEDIAN_CASES):], MEDIAN_CASES, strict=True):
+        row, = result["rows"]
+        bits = [value if isinstance(value, str) else struct.pack(">d", value).hex() for value in case[-1]]
+        if [p["float"] for p in row["points"]] != bits:
+            raise ValueError(f"{case[:4]} differs from its fixture median")
     for expression, tick, wanted in [
         ("increase(m[4s])", 4000, 4. / 3.),
         ("increase(m[4s])", 5000, 1.5),
@@ -285,8 +302,16 @@ def qualify(oracle, binaries, output):
             # Two dense series each cover 900 seconds. The sparse interval excludes its point at zero.
             chain_reads = [1800, 1800, 1800, 1800, 6, 0, 1, 1800, 1800, 11, 3, 6, 14, 8, 2, 0]
             function_reads = [11] * len(NUMERIC_FOLDS) + [9] * len(FLOAT_MAPS) + [11]
-            if fetched != chain_reads + function_reads + [case[-1] for case in window_cases()]:
+            if fetched[:-len(MEDIAN_CASES)] != chain_reads + function_reads + [case[-1] for case in window_cases()]:
                 raise ValueError(f"source positions per query changed: {fetched}; evidence in {task}")
+            if not all(fetched[-len(MEDIAN_CASES):]):
+                raise ValueError(f"median did not read its data: {task}")
+            for result, case in zip(responses[-len(MEDIAN_CASES):], MEDIAN_CASES, strict=True):
+                temporary = result["observations"]["temporary_storage"]
+                expected_peak = 13 * 8 if "median_edge" in case[0] else 0
+                if (temporary["extent"]["peak"] != expected_peak or temporary["extent"]["current"]
+                        or temporary["stores"]["current"]):
+                    raise ValueError(f"unexpected median backing for {case[0]}: {temporary}")
             report = compare(expected, actual, contracts)
             if not report["bitwise_pass"]:
                 raise ValueError(f"{binary.name} page size {page_size}: {report}; evidence in {task}")

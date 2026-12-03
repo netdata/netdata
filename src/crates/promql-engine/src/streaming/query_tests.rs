@@ -48,6 +48,45 @@ fn floats(series: &crate::result::ResultSeries) -> Vec<(i64, u64)> {
 }
 
 #[test]
+fn median_counts_overlap_once_per_window_and_opens_one_cursor_per_series() {
+    let control = Control::default();
+    let compiled = Engine::default()
+        .compile(
+            b"quantile_over_time(0.5,counter_total[4s])",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    for (step, units) in [(4000, 12), (2000, 20)] {
+        let mut provider = FixtureProvider::new(12, 3, 1);
+        provider.series[0].source.sample = |i| Sample {
+            time_ms: (i as i64 + 1) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(i as f64 + 1.),
+        };
+        let (actual, stats) = collect(&compiled, &provider, range(4000, 12000, step), true);
+        assert_eq!(
+            floats(&actual.series[0]),
+            (4000..=12000)
+                .step_by(step as usize)
+                .map(|t| (t, (t as f64 / 1000. - 1.5).to_bits()))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            1
+        );
+        assert_eq!(stats.statistics.samples.total_queryable_samples, units);
+        assert_eq!(stats.statistics.samples.samples_read, 12);
+        stats.assert_memory_released();
+    }
+}
+
+#[test]
 fn parsed_range_folds_and_maps_scan_each_physical_input_once() {
     let engine = Engine::default();
     let control = Control::default();

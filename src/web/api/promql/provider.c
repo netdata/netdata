@@ -459,6 +459,7 @@ static bool window_point(void *context, const STORAGE_POINT *point) {
 }
 
 static uint32_t window_next(void *handle, netdata_promql_bounds_t bounds, int64_t resume_ms,
+                            int64_t keep_from_ms, bool replay,
                             const netdata_promql_callback_control_t *control, netdata_promql_page_t *out,
                             netdata_promql_bytes_t *error) {
     PROMQL_CURSOR *cursor = handle;
@@ -473,10 +474,12 @@ static uint32_t window_next(void *handle, netdata_promql_bounds_t bounds, int64_
         return reader_error(cursor, &frame, (RRDENG_READ_ERROR){.code = RRDENG_READ_EXPIRED}, error);
     const time_t first = MAX(p->spans[0].first, cursor->wanted);
     const time_t last = MIN(p->spans[0].last, cursor->last);
-    int64_t keep = MAX((int64_t)first, promql_ceil_seconds(bounds.start_ms));
-    int64_t at = MAX(keep, promql_ceil_seconds(resume_ms));
+    int64_t keep = MAX((int64_t)first, promql_ceil_seconds(keep_from_ms));
+    int64_t at = MAX((int64_t)first, promql_ceil_seconds(MAX(bounds.start_ms, resume_ms)));
     int64_t end = MIN((int64_t)last, promql_floor_seconds(bounds.end_ms));
     if(cursor->ended || at > end) return NETDATA_PROMQL_END;
+    if(at < keep || (replay && (!cursor->reader || cursor->page.last < end)))
+        return promql_provider_error(owner, "sample window outside retained input", error);
     RRDENG_READ_ERROR failure = {0};
     if(!cursor->reader) {
         if(!rrdeng_reader_open(p->metrics[0], &p->promises[0], first, last, &op, &cursor->reader, &failure))
@@ -484,8 +487,8 @@ static uint32_t window_next(void *handle, netdata_promql_bounds_t bounds, int64_
         cursor->reader_span = 0;
         if(owner->selection_stats) promql_provider_count(owner, &owner->selection_stats->readers_opened, 1);
     }
-    // The next rank pass can start at keep even after several delivery batches.
-    rrdeng_reader_window_trim(cursor->reader, keep);
+    RRDENG_READER_WORK initial = rrdeng_reader_work(cursor->reader);
+    if(!replay) rrdeng_reader_window_trim(cursor->reader, keep);
     while(cursor->page.last < end) {
         RRDENG_DEMAND_PAGE page;
         RRDENG_DEMAND_STATUS status = rrdeng_reader_window_next(cursor->reader, keep, &op, &page, &failure);
@@ -498,7 +501,8 @@ static uint32_t window_next(void *handle, netdata_promql_bounds_t bounds, int64_
     if(!rrdeng_reader_window_visit(cursor->reader, at, end, window_point, &batch, &op, &failure))
         return reader_error(cursor, &frame, failure, error);
     RRDENG_READER_WORK after = rrdeng_reader_work(cursor->reader);
-    if(before.pages != after.pages || before.main_lookups != after.main_lookups)
+    const RRDENG_READER_WORK *baseline = replay ? &initial : &before;
+    if(baseline->pages != after.pages || baseline->main_lookups != after.main_lookups)
         return promql_provider_error(owner, "retained window reacquired storage during replay", error);
     if(!batch.count) return NETDATA_PROMQL_END;
     promql_provider_count(owner, &owner->storage_points[0], batch.count);
@@ -507,8 +511,10 @@ static uint32_t window_next(void *handle, netdata_promql_bounds_t bounds, int64_
         uuid_unparse_lower(p->uuid, metric);
         promql_qualification_record("PROMQL_WINDOW_VISIT {\"transaction\":\"%s\",\"metric\":\"%s\","
             "\"start\":%" PRId64 ",\"end\":%" PRId64 ",\"resume\":%" PRId64
+            ",\"keep\":%" PRId64 ",\"replay\":%s,\"acquired\":%" PRIu64 ",\"lookups\":%" PRIu64
             ",\"points\":%zu,\"prefix\":%" PRIu64 "}\n",
             owner->trace_transaction, metric, bounds.start_ms, bounds.end_ms, resume_ms,
+            keep_from_ms, replay ? "true" : "false", after.pages - initial.pages, after.main_lookups - initial.main_lookups,
             batch.count, after.codec_prefix - before.codec_prefix);
         for(size_t i = 0; i < batch.count; i++) {
             int64_t t = cursor->samples[i].time_ms;
@@ -522,7 +528,33 @@ static uint32_t window_next(void *handle, netdata_promql_bounds_t bounds, int64_
     return NETDATA_PROMQL_OK;
 }
 
-static const PROMQL_WINDOW_CALLBACKS window_callbacks = {.open = window_open, .next = window_next};
+static uint32_t window_release(void *handle, int64_t through_ms, const netdata_promql_callback_control_t *control,
+                               netdata_promql_bytes_t *error) {
+    PROMQL_CURSOR *cursor = handle;
+    PROMQL_READ_FRAME frame;
+    RRDENG_READ_OPERATION op = promql_read_operation(&frame, control);
+    if(!promql_read_poll(&frame)) return frame.interrupted;
+    if(cursor->error_status) return cursor->error_status;
+    if(!rrdeng_read_promise_valid(&cursor->physical->promises[0]))
+        return reader_error(cursor, &frame, (RRDENG_READ_ERROR){.code = RRDENG_READ_EXPIRED}, error);
+    // An inclusive release at an exact second also releases that second.
+    int64_t keep = promql_floor_seconds(through_ms) + 1;
+    if(cursor->reader) {
+        time_t last = MIN(cursor->last, cursor->physical->spans[0].last);
+        if(keep > last) close_reader(cursor, &op);
+        else rrdeng_reader_window_trim(cursor->reader, (time_t)MAX(keep, INT64_C(1)));
+    }
+    PROMQL_PROVIDER_CONTEXT *owner = cursor->physical->query->context;
+    if(owner->trace_transaction[0]) {
+        char metric[UUID_STR_LEN];
+        uuid_unparse_lower(cursor->physical->uuid, metric);
+        promql_qualification_record("PROMQL_WINDOW_RELEASE {\"transaction\":\"%s\",\"metric\":\"%s\","
+            "\"through\":%" PRId64 ",\"keepSecond\":%" PRId64 "}\n", owner->trace_transaction, metric, through_ms, keep);
+    }
+    return NETDATA_PROMQL_OK;
+}
+
+static const PROMQL_WINDOW_CALLBACKS window_callbacks = {.open = window_open, .next = window_next, .release = window_release};
 #endif
 
 // Advance the delivery interval without seeking backwards. Counters still fold any intervening history.

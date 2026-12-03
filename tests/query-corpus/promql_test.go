@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/url"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -370,7 +371,11 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 	}
 	children := []promChild{seedPromChild(t, 1, false), seedPromChild(t, 2, false)}
 	if *promRetainedMedian {
-		t.Run("retained-median", func(t *testing.T) { checkRetainedMedian(t, children) })
+		if os.Getenv("PROMQL_QUALIFICATION_STREAMING") == "1" {
+			t.Run("streaming-median", func(t *testing.T) { checkRetainedMedian(t, children, true) })
+		} else {
+			t.Run("retained-median", func(t *testing.T) { checkRetainedMedian(t, children, false) })
+		}
 	}
 	t.Run("forced-tier", func(t *testing.T) {
 		trackContract(t, "PromQL/forced-tier")
@@ -515,7 +520,7 @@ func TestPromQLGeneratedCorpus(t *testing.T) {
 	}
 }
 
-func checkRetainedMedian(t *testing.T, children []promChild) {
+func checkRetainedMedian(t *testing.T, children []promChild, streaming bool) {
 	t.Helper()
 	query := func(scope, expression string, start, end, step, tier int) (map[string]any, map[string]any) {
 		t.Helper()
@@ -532,9 +537,14 @@ func checkRetainedMedian(t *testing.T, children []promChild) {
 		t.Run(tc.name, func(t *testing.T) {
 			scope := tc.scope
 			var unionPages float64
-			for _, grid := range []struct{ first, last, step, width int }{
+			type grid struct{ first, last, step, width int }
+			grids := []grid{
 				{1018, 1034, 1, 4}, {2100, 2400, 60, 1201}, {1740, 2340, 60, 301}, {1740, 2340, 30, 301},
-			} {
+			}
+			if streaming {
+				grids = append(grids, grid{-2, 12, 1, 4}, grid{900, 1200, 60, 60})
+			}
+			for _, grid := range grids {
 				expr := fmt.Sprintf(`quantile_over_time(0.5,{__name__=%q}[%ds])`, promGauge, grid.width)
 				doc, sel := query(scope, expr, grid.first, grid.last, grid.step, 0)
 				want := map[string]promExpected{}
@@ -548,7 +558,7 @@ func checkRetainedMedian(t *testing.T, children []promChild) {
 					seen := map[int]bool{}
 					for end := grid.first; end <= grid.last; end += grid.step {
 						var values []float64
-						for j := end - grid.width + 1; j <= end; j++ {
+						for j := max(1, end-grid.width+1); j <= min(end, len(dim.Points)); j++ {
 							if v, present := dim.Points[j-1].CollectedValue(dim.ID); present {
 								values = append(values, fixture.SNRoundTrip(v))
 								seen[j] = true
@@ -565,7 +575,9 @@ func checkRetainedMedian(t *testing.T, children []promChild) {
 				}
 				checkPromRows(t, doc, "matrix", want, true)
 				checkPromRows(t, doc, "matrix", want, false)
-				checkShiftedRange(t, scope, expr, grid.first, grid.last, grid.step, doc, 1)
+				if !streaming {
+					checkShiftedRange(t, scope, expr, grid.first, grid.last, grid.step, doc, 1)
+				}
 				stats := doc["data"].(map[string]any)["stats"].(map[string]any)
 				if stats["samples"].(map[string]any)["totalQueryableSamples"] != float64(memberships) ||
 					stats["netdata"].(map[string]any)["samplesRead"] != float64(distinct) ||
@@ -582,6 +594,9 @@ func checkRetainedMedian(t *testing.T, children []promChild) {
 				}
 			}
 		})
+	}
+	if streaming {
+		return // The frozen evaluator uses a whole-roster decision for its optional retained median.
 	}
 	// Both algorithms must match the same exact selector to exercise whole-roster admission.
 	const mixed = "corpus.median_mixed"

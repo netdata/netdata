@@ -57,8 +57,9 @@ typedef struct {
 typedef struct {
     uint32_t (*open)(void *, const PROMQL_GROUP_MEMBER *, const netdata_promql_callback_control_t *,
                      netdata_promql_cursor_open_t *, netdata_promql_bytes_t *);
-    uint32_t (*next)(void *, netdata_promql_bounds_t, int64_t, const netdata_promql_callback_control_t *,
+    uint32_t (*next)(void *, netdata_promql_bounds_t, int64_t, int64_t, bool, const netdata_promql_callback_control_t *,
                      netdata_promql_page_t *, netdata_promql_bytes_t *);
+    uint32_t (*release)(void *, int64_t, const netdata_promql_callback_control_t *, netdata_promql_bytes_t *);
 } PROMQL_WINDOW_CALLBACKS;
 typedef struct {
     void (*select)(void *, int64_t, int64_t, int64_t);

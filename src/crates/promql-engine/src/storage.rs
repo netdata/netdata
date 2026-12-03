@@ -343,12 +343,44 @@ pub struct NativeReadMember {
 #[cfg(feature = "qualification")]
 #[doc(hidden)]
 pub trait RetainedGauge {
+    fn max_page_samples(&self) -> usize;
+    fn resources(&self) -> ProviderResources;
+    fn visit_pages(
+        &mut self,
+        read: crate::streaming::Read,
+        keep_from_ms: i64,
+        bounds: TimeBounds,
+        control: &Control,
+        receive: &mut dyn FnMut(SamplePage<'_>) -> std::ops::ControlFlow<()>,
+    ) -> Result<(), StorageError>;
+    fn release_through(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError>;
+
+    /// The frozen driver requests a whole window on each pass.
     fn visit(
         &mut self,
         bounds: TimeBounds,
         control: &Control,
         receive: &mut dyn FnMut(SampleRef<'_>) -> Result<(), StorageError>,
-    ) -> Result<(), StorageError>;
+    ) -> Result<(), StorageError> {
+        use std::ops::ControlFlow;
+        let mut failure = None;
+        let result = self.visit_pages(
+            crate::streaming::Read::Forward,
+            bounds.start_ms,
+            bounds,
+            control,
+            &mut |page| {
+                for i in 0..page.samples.len() {
+                    if let Err(error) = receive(page.samples.sample(i)) {
+                        failure = Some(error);
+                        return ControlFlow::Break(());
+                    }
+                }
+                ControlFlow::Continue(())
+            },
+        );
+        failure.map_or(result, Err)
+    }
 }
 pub trait QueryProvider {
     #[doc(hidden)]

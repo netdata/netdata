@@ -173,6 +173,7 @@ impl Plan {
     pub(super) fn run_group<Q: QueryProvider, S: OutputSink>(
         &self,
         root: NodeId,
+        window: WindowOperator,
         compiled: &CompiledQuery,
         catalog: &Catalog<'_, Q>,
         scope: EvaluationScope<'_>,
@@ -291,7 +292,7 @@ impl Plan {
                     name,
                     first_label: (series.label_count() > 0).then(|| series.label(0).name),
                     through: None,
-                    windows: self.operator.open(self.first, account),
+                    windows: window.open(self.first, account),
                     captures: OwnedSamples::new(account, 0),
                     pending: AccountedVec::new(account, MemoryKind::Workspace),
                     head: 0,
