@@ -268,7 +268,6 @@ plugins.d/freeipmi.plugin
 plugins.d/ipmi.plugin
 plugins.d/go.d.plugin
 plugins.d/snmp-trap-profile-gen
-plugins.d/ioping.plugin
 plugins.d/local-listeners
 plugins.d/ndsudo
 plugins.d/network-viewer.plugin

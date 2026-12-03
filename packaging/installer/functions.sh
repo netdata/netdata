@@ -833,6 +833,14 @@ install_netdata_snmp_trap_log_dir() {
   return 0
 }
 
+# Retire the overlay executables while keeping the legacy shell configuration
+# available at its existing path for manual migration.
+remove_legacy_ioping() {
+  local plugin_dir="$1/usr/libexec/netdata/plugins.d"
+
+  run rm -f "${plugin_dir}/ioping.plugin" "${plugin_dir}/ioping"
+}
+
 install_netdata_dirs() {
   _DIRS_INSTALLED=0
   if install_netdata_tmpfiles && command -v systemd-tmpfiles >/dev/null 2>&1 ; then

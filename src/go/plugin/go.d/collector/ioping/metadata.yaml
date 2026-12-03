@@ -4,7 +4,7 @@ modules:
       plugin_name: go.d.plugin
       module_name: ioping
       monitored_instance:
-        name: IOPing (Go)
+        name: IOPing
         link: ""
         categories:
           - data-collection.synthetic-testing
@@ -82,20 +82,24 @@ modules:
     setup:
       prerequisites:
         list:
-          - title: Disable the standalone IOPing plugin for a migrated destination
+          - title: Migrate jobs from the standalone IOPing plugin
             description: |
-              Only when the standalone IOPing plugin (`ioping.plugin`, configured in `ioping.conf`) already probes
-              the destination:
+              Only when you upgrade an Agent that ran the standalone IOPing plugin (`ioping.plugin`): the upgrade
+              removes that plugin and its `ioping` executable, so its destinations are not probed until you add jobs
+              here. The old `ioping.conf` stays in place for reference; nothing reads it.
 
-              1. Create a job for the destination in `go.d/ioping.conf`. For a directory job that uses `-W`, set
-                 `mode: write`.
-              2. Disable the standalone launcher under `[plugins]` in `netdata.conf`: `ioping = no` for
-                 `ioping.plugin`, or `<name> = no` for a launcher installed as `<name>.plugin`.
-              3. Restart the Agent.
+              1. For each `destination` in `ioping.conf`, create a job with a unique name in `go.d/ioping.conf`.
+              2. Convert `request_size` to a byte count or a size with a unit, such as `4 KiB` for `4k`, and an
+                 interval such as `1s` to `update_every: 1`.
+              3. For a directory probed with `-W` in `ioping_opts`, set `mode: write`. Check any other `ioping_opts`
+                 flags against the options below.
+              4. Repeat for each copy of the launcher you installed as `<name>.plugin`, using its `<name>.conf`. Then
+                 delete the copy, or set `<name> = no` under `[plugins]` in `netdata.conf`.
+              5. Restart the Agent and check that the new jobs report latency.
 
-              The Go job starts its own chart history under the `ioping.read_latency` and `ioping.write_latency`
-              contexts, in seconds, with their own stock alerts. Update dashboards and custom alerts that use
-              `ioping.latency`.
+              The jobs chart under the `ioping.read_latency` and `ioping.write_latency` contexts, in seconds, with the
+              `ioping_read_latency` and `ioping_write_latency` alerts. The `ioping.latency` context and its
+              `ioping_disk_latency` alert no longer exist: update dashboards and custom alerts that use them.
       configuration:
         file:
           name: go.d/ioping.conf

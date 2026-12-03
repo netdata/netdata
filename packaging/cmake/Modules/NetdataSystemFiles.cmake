@@ -158,14 +158,6 @@ install(FILES
         DESTINATION ${LIBCONFIG_DEST})
 
 #
-# ioping.plugin
-#
-install(FILES
-        src/collectors/ioping.plugin/ioping.conf
-        COMPONENT netdata
-        DESTINATION ${LIBCONFIG_DEST})
-
-#
 # streaming
 #
 install(FILES
@@ -620,14 +612,6 @@ if(ENABLE_PLUGIN_PYTHON)
 
   netdata_add_deb_copyright(plugin-pythond netdata-plugin-pythond)
 endif()
-
-#
-# ioping.plugin
-#
-configure_file(src/collectors/ioping.plugin/ioping.plugin.in src/collectors/ioping.plugin/ioping.plugin @ONLY)
-install(PROGRAMS ${CMAKE_BINARY_DIR}/src/collectors/ioping.plugin/ioping.plugin
-        COMPONENT netdata
-        DESTINATION ${PLUGINS_DEST})
 
 #
 # go.d.plugin
