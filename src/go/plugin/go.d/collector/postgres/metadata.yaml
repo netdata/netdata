@@ -306,12 +306,21 @@ modules:
               ```
           - error: "PostgreSQL cannot plan the statement from its text: relation `name` does not exist"
             when: Query Plan explains a statement that reads a table by its name alone.
-            cause: The monitoring user has no `USAGE` privilege on the table's schema, the statement reads a temporary table, or its application sets `search_path` in its session. Netdata plans with the `search_path` the statement's user gets from `ALTER ROLE` and `ALTER DATABASE` settings, and cannot see temporary tables or session settings.
+            cause: The monitoring user has no `USAGE` privilege on the table's schema, the statement reads a temporary table, or its application sets `search_path` in its session. The statistics view omits session settings, and each plan uses a fresh connection.
             fix: |
               Grant `USAGE` on the schema as described in the Query Plan prerequisites. For a path set in the session, set it for the application's role so Netdata uses it too, or qualify the table with its schema in the application:
 
               ```sql
               ALTER ROLE app_user SET search_path = app, public;
+              ```
+          - error: "cannot determine the search_path for role `role` in database `database` from shared defaults"
+            when: Query Plan opens a connection to plan the selected statement.
+            cause: The target has no applicable role or database default, and the monitoring connection supplies its own search path.
+            fix: |
+              Set the intended path for the application role in the target database. For example, for a role named `app_user` in database `shop`, use:
+
+              ```sql
+              ALTER ROLE app_user IN DATABASE shop SET search_path = app, public;
               ```
           - error: "PostgreSQL cannot plan the statement from its text: could not determine data type of parameter `$1`"
             when: Query Plan explains a statement such as `SELECT $1 IS NULL`.
@@ -885,7 +894,7 @@ modules:
               default: ""
               options: []
           returns:
-            description: The estimated plan of the selected statement. Each row is one plan node, in the order `EXPLAIN` prints them. The help text names the statement, its database and user, the PostgreSQL version, and the planner settings that differ from their defaults.
+            description: The estimated plan of the selected statement. Each row is one plan node, in the order `EXPLAIN` prints them. The help text identifies the statement, its database and user, the PostgreSQL version, and any non-default planner settings. It shows where the search path came from and lists the schemas PostgreSQL searched in order. The estimate uses the recorded role’s current role and database defaults, or a shared server default. Application-session overrides are absent from the statistics view. The monitoring role’s schema privileges determine which schemas the plan can use.
             columns:
               - name: Row ID
                 type: integer
@@ -1014,7 +1023,7 @@ modules:
 
                   :::
           availability: |
-            Available when:<br/>• The function is not turned off with `functions.query_plan.disabled` (HTTP 503 otherwise; it is on by default)<br/>• The server runs PostgreSQL 12 or later (HTTP 503 otherwise)<br/>• The preferred statistics extension is installed in the DSN database and the monitoring role has view-level `SELECT` on its statistics view (HTTP 503 otherwise)<br/>• Returns HTTP 400 if the selected statement fails the default role check, its recorded role is missing, or PostgreSQL cannot plan it from its text<br/>• Returns HTTP 503 if the target cannot verify the monitoring identities or a widened request fails the privilege check<br/>• Returns HTTP 404 if the statement is no longer in the statistics view. To reload the statement selector, request `info` with `__job` set to the same collector instance<br/>• Returns HTTP 503 if a table the statement reads is locked, or the server refuses the plan connection because of a connection limit<br/>• Returns HTTP 504 if planning times out<br/>• Returns HTTP 500 if a query fails, including the connection to the statement's database<br/>• Returns HTTP 499 if the request is canceled
+            Available when:<br/>• The function is not turned off with `functions.query_plan.disabled` (HTTP 503 otherwise; it is on by default)<br/>• The server runs PostgreSQL 12 or later (HTTP 503 otherwise)<br/>• The preferred statistics extension is installed in the DSN database and the monitoring role has view-level `SELECT` on its statistics view (HTTP 503 otherwise)<br/>• Returns HTTP 400 if the selected statement fails the default role check, its recorded role is missing, its search path cannot be reconstructed, or PostgreSQL cannot plan it from its text<br/>• Returns HTTP 503 if the target cannot verify the monitoring identities or a widened request fails the privilege check<br/>• Returns HTTP 404 if the statement is no longer in the statistics view. To reload the statement selector, request `info` with `__job` set to the same collector instance<br/>• Returns HTTP 503 if a table the statement reads is locked, or the server refuses the plan connection because of a connection limit<br/>• Returns HTTP 504 if planning times out<br/>• Returns HTTP 500 if a query fails, including the connection to the statement's database<br/>• Returns HTTP 499 if the request is canceled
           require_cloud: true
     metrics:
       folding:

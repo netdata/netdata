@@ -39,32 +39,40 @@ type fakePlanConn struct {
 	params  string           // the parameter count of the prepared statement
 	roleRow []string         // the target role decision and the current recorded role name
 	roleErr error
+	startup []string // path, source and effective role
+	pathRow []string // optional catalog setting and its scope
+	schemas string   // effective PostgreSQL schema list
 	closed  bool
 }
 
-func (c *fakePlanConn) do(kind, sql string, args []string) ([]string, error) {
+func (c *fakePlanConn) do(kind, query string, args []string) ([]string, error) {
 	c.calls = append(c.calls, planCall{
 		kind: kind,
-		sql:  sql,
+		sql:  query,
 		args: args,
 	})
 	for prefix, err := range c.fail {
-		if strings.HasPrefix(sql, prefix) {
+		if strings.HasPrefix(query, prefix) {
 			return nil, err
 		}
 	}
 	switch {
-	case sql == planStartupSQL:
-		return []string{c.version, planTestStartupPath, "default"}, nil
-	case strings.Contains(sql, "pg_has_role"):
+	case query == planStartupSQL:
+		return append([]string{c.version}, c.startup...), nil
+	case strings.Contains(query, "pg_has_role"):
 		return c.roleRow, c.roleErr
-	case strings.HasPrefix(sql, "EXPLAIN"):
+	case strings.HasPrefix(query, "EXPLAIN"):
 		return []string{c.plan}, nil
-	case strings.Contains(sql, "pg_db_role_setting"):
-		return []string{`"$user", public`}, nil
-	case strings.Contains(sql, "cardinality(parameter_types)"):
+	case query == searchPathSQL:
+		if c.pathRow == nil {
+			return nil, sql.ErrNoRows
+		}
+		return c.pathRow, nil
+	case query == effectiveSchemasSQL:
+		return []string{c.schemas}, nil
+	case strings.Contains(query, "cardinality(parameter_types)"):
 		return []string{c.params}, nil
-	case sql == planSessionSQL:
+	case query == planSessionSQL:
 		return []string{"1000"}, nil
 	}
 	return nil, nil
@@ -124,6 +132,8 @@ func newPlanTest(t *testing.T, cfg Config) *planTest {
 			plan:    readPlanJSON(t, "pg17_generic_join.json"),
 			params:  "0",
 			roleRow: []string{"allowed", "app"},
+			startup: []string{planTestStartupPath, "default", "netdata"},
+			schemas: `["pg_catalog","app","public"]`,
 		},
 	}
 	deps := testDeps{
@@ -330,8 +340,9 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			version: "170002",
 			fixture: "pg17_generic_join.json",
 			wantCalls: append(targetRoleCalls(170002, false, "10"), []planCall{
-				{kind: "query", sql: searchPathSQL, args: []string{"10", "shop", planTestStartupPath}},
+				{kind: "row", sql: searchPathSQL, args: []string{"10"}},
 				{kind: "query", sql: planSessionSQL, args: []string{"1000", "500", `"app", public`}},
+				{kind: "row", sql: effectiveSchemasSQL},
 				{kind: "parse", sql: "PREPARE netdata_query_plan AS " + joinText},
 				{kind: "simple", sql: "EXPLAIN (GENERIC_PLAN, FORMAT JSON, VERBOSE, SETTINGS) " + joinText},
 			}...),
@@ -342,8 +353,9 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			fixture: "pg13_prepare_join.json",
 			params:  "2",
 			wantCalls: append(targetRoleCalls(130016, false, "10"), []planCall{
-				{kind: "query", sql: searchPathSQL, args: []string{"10", "shop", planTestStartupPath}},
+				{kind: "row", sql: searchPathSQL, args: []string{"10"}},
 				{kind: "query", sql: planSessionSQL, args: []string{"1000", "500", `"app", public`}},
+				{kind: "row", sql: effectiveSchemasSQL},
 				{kind: "query", sql: "PREPARE netdata_query_plan AS " + joinText},
 				{kind: "query", sql: preparedParamsSQL, args: []string{"netdata_query_plan"}},
 				{kind: "query", sql: "EXPLAIN (FORMAT JSON, VERBOSE, SETTINGS) EXECUTE netdata_query_plan(NULL, NULL)"},
@@ -376,6 +388,49 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			assert.Contains(t, resp.Help, tc.wantHelp)
 			assert.Contains(t, resp.Help, `Database: shop. User: app. search_path: "app", public.`)
 			assert.Len(t, selectorOptions(t, resp), 2)
+			require.NoError(t, pt.mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestFuncQueryPlan_SearchPath(t *testing.T) {
+	for name, tc := range map[string]struct {
+		startup []string
+		setting []string
+		role    string
+		path    string
+		source  string
+		refusal string
+	}{
+		"shared file":        {startup: []string{"public", "configuration file", "netdata"}, path: "public", source: "server configuration file"},
+		"server argument":    {startup: []string{"public", "command line", "netdata"}, path: "public", source: "server command line"},
+		"empty default":      {startup: []string{"", "default", "netdata"}, path: "(empty)", source: "server default"},
+		"client override":    {startup: []string{"public", "client", "netdata"}, refusal: "Set search_path for the application role or database"},
+		"unknown source":     {startup: []string{"public", "unknown", "netdata"}, refusal: "Set search_path for the application role or database"},
+		"stale db setting":   {startup: []string{"public", "database", "netdata"}, refusal: "Set search_path for the application role or database"},
+		"empty role setting": {startup: []string{"public", "user", "netdata"}, setting: []string{"", "role"}, path: "(empty)", source: "role"},
+		"all roles":          {startup: []string{"public", "client", "netdata"}, setting: []string{"sales", "all roles"}, path: "sales", source: "all roles"},
+		"role named $user":   {startup: []string{planTestStartupPath, "default", "netdata"}, role: "$user", refusal: "Set an explicit search_path"},
+		"own $user role":     {startup: []string{planTestStartupPath, "default", "$user"}, role: "$user", path: planTestStartupPath, source: "server default"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.conn.startup, pt.conn.pathRow = tc.startup, tc.setting
+			if tc.role != "" {
+				pt.conn.roleRow[1] = tc.role
+			}
+			pt.expectVersion("170002")
+			pt.expectStatements(stmtJoin)
+			resp := pt.handle(funcapi.RawMethodRequest{})
+			if tc.refusal != "" {
+				require.Equal(t, 400, resp.Status, resp.Message)
+				assert.Contains(t, resp.Message, tc.refusal)
+				assert.Empty(t, resp.Data)
+				assert.Equal(t, append(targetRoleCalls(170002, false, "10"), planCall{kind: "row", sql: searchPathSQL, args: []string{"10"}}), pt.conn.calls)
+			} else {
+				require.Equal(t, 200, resp.Status, resp.Message)
+				assert.Contains(t, resp.Help, "search_path: "+tc.path+". Source: "+tc.source+".")
+			}
 			require.NoError(t, pt.mock.ExpectationsWereMet())
 		})
 	}
@@ -1158,8 +1213,8 @@ func TestPlanHelp_Settings(t *testing.T) {
 		user:     "app",
 	}
 
-	help := planHelp(170002, stmt, `"app", public`, plan)
-	assert.Contains(t, help, "search_path: \"app\", public.")
+	help := planHelp(170002, stmt, planSearchPath{value: `"app", public`, source: "role"}, `["pg_catalog","app","public"]`, plan)
+	assert.Contains(t, help, `search_path: "app", public. Source: role. Effective schemas: ["pg_catalog","app","public"].`)
 	assert.Contains(t, help, "Planner settings that differ from their defaults: work_mem = 64MB.")
 }
 
@@ -1170,19 +1225,23 @@ func TestReplaceUserInSearchPath(t *testing.T) {
 		want string
 	}{
 		"default path":            {path: `"$user", public`, role: "app", want: `"app", public`},
-		"unquoted user":           {path: `$user,public`, role: "app", want: `"app", public`},
+		"unquoted user":           {path: `$user,public`, role: "app", want: `"app",public`},
 		"unquoted upper user":     {path: `$USER, public`, role: "app", want: `"app", public`},
 		"quoted upper is literal": {path: `"$USER", public`, role: "app", want: `"$USER", public`},
 		"role needing quote":      {path: `"$user", public`, role: `My "Role"`, want: `"My ""Role""", public`},
 		"comma in a schema":       {path: `"a,b", "$user"`, role: "app", want: `"a,b", "app"`},
 		"no user element":         {path: `sales, public`, role: "app", want: `sales, public`},
-		"dropped role":            {path: `"$user", public`, role: "", want: `public`},
+		"quote in unquoted name":  {path: `a"b,$USER`, role: "app", want: `a"b,"app"`},
+		"doubled quote and comma": {path: `"a"",b",$user`, role: "app", want: `"a"",b","app"`},
+		"unicode identifiers":     {path: "\u00a0$user,$uſer", role: "app", want: "\u00a0$user,$uſer"},
 		"empty path":              {path: ``, role: "app", want: ``},
 	}
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, replaceUserInSearchPath(tc.path, tc.role))
+			got, ok := replaceUserInSearchPath(tc.path, tc.role, "netdata")
+			require.True(t, ok)
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }

@@ -556,7 +556,7 @@ func (f *funcQueryPlan) explain(
 	if err != nil {
 		return timeout.queryError(ctx, err, "failed to read the plan server version and startup search_path")
 	}
-	if len(startup) != 3 || startup[2] == "" {
+	if len(startup) != 4 || startup[2] == "" || startup[3] == "" {
 		return funcapi.UnavailableResponse("could not determine the plan server version and startup search_path setting and source")
 	}
 	version, err := strconv.Atoi(startup[0])
@@ -572,15 +572,23 @@ func (f *funcQueryPlan) explain(
 	if resp := authorizePlanRole(ctx, conn, timeout, version, f.router.cfg.Functions.QueryPlan.PlanAllStatements, stmt); resp != nil {
 		return resp
 	}
-	searchPath, err := statementSearchPath(ctx, conn, stmt, startup[1])
-	if err != nil {
-		return timeout.queryError(ctx, err, "failed to read the search_path of role %q", stmt.user)
+	path, resp := statementSearchPath(ctx, conn, timeout, stmt, planSearchPath{value: startup[1], source: startup[2]}, startup[3])
+	if resp != nil {
+		return resp
 	}
 	budget := timeout.value.Milliseconds()
 	_, err = conn.Query(ctx, planSessionSQL,
-		strconv.FormatInt(max(budget, 1), 10), strconv.FormatInt(max(budget/2, 1), 10), searchPath)
+		strconv.FormatInt(max(budget, 1), 10), strconv.FormatInt(max(budget/2, 1), 10), path.value)
 	if err != nil {
 		return timeout.queryError(ctx, err, "failed to configure the plan session")
+	}
+
+	schemas, err := conn.QueryRow(ctx, effectiveSchemasSQL)
+	if err != nil {
+		return timeout.queryError(ctx, err, "failed to read the plan session's effective schemas")
+	}
+	if len(schemas) != 1 || schemas[0] == "" {
+		return funcapi.InternalErrorResponse("could not determine the plan session's effective schemas")
 	}
 
 	prepare := "PREPARE " + preparedPlanName + " AS " + stmt.check.text
@@ -614,7 +622,7 @@ func (f *funcQueryPlan) explain(
 	cs := planColumnSet()
 	return &funcapi.FunctionResponse{
 		Status:            200,
-		Help:              planHelp(version, stmt, searchPath, plan),
+		Help:              planHelp(version, stmt, path, schemas[0], plan),
 		Columns:           cs.BuildColumns(),
 		Data:              planData(planRows(plan.root)),
 		DefaultSortColumn: "rowId",
@@ -627,7 +635,9 @@ const planSessionSQL = `SELECT pg_catalog.set_config('statement_timeout', $1, tr
 	`pg_catalog.set_config('standard_conforming_strings', 'on', true), pg_catalog.set_config('search_path', $3, true), ` +
 	`pg_catalog.set_config('plan_cache_mode', 'force_generic_plan', true)`
 
-const preparedParamsSQL = "SELECT cardinality(parameter_types) FROM pg_catalog.pg_prepared_statements WHERE name = $1"
+// The statement's search_path is active here.
+const preparedParamsSQL = `SELECT pg_catalog.cardinality(parameter_types) FROM pg_catalog.pg_prepared_statements
+WHERE name OPERATOR(pg_catalog.=) $1::pg_catalog.text`
 
 // explainPrepared plans a prepared statement with NULL arguments; plan_cache_mode keeps them out of the plan.
 func explainPrepared(ctx context.Context, conn PlanConn, prepare string) ([]string, error) {
@@ -656,82 +666,6 @@ func explainPrepared(ctx context.Context, conn PlanConn, prepare string) ([]stri
 		return nil, fmt.Errorf("%w: %w", errLegacyPlanConstraint, err)
 	}
 	return out, err
-}
-
-// This query runs under the startup path. Bind the comparison and its argument to catalog objects.
-const planStartupSQL = `SELECT pg_catalog.current_setting('server_version_num'::pg_catalog.text), setting, source
-FROM pg_catalog.pg_settings
-WHERE name OPERATOR(pg_catalog.=) 'search_path'::pg_catalog.text`
-
-// searchPathSQL returns the search_path the statement's role gets in its database (ALTER ROLE ... IN DATABASE,
-// then ALTER ROLE, ALTER DATABASE and ALTER ROLE ALL, the order PostgreSQL applies them in), else the plan
-// session's own.
-const searchPathSQL = `
-SELECT COALESCE((
-  SELECT substr(c, strpos(c, '=') + 1)
-  FROM pg_catalog.pg_db_role_setting s, unnest(s.setconfig) AS c
-  WHERE split_part(c, '=', 1) = 'search_path'
-    AND s.setrole IN (0, $1::pg_catalog.oid)
-    AND s.setdatabase IN (0, (SELECT oid FROM pg_catalog.pg_database WHERE datname = $2))
-  ORDER BY (s.setrole <> 0) DESC, (s.setdatabase <> 0) DESC
-  LIMIT 1
-), $3::pg_catalog.text)`
-
-func statementSearchPath(ctx context.Context, conn PlanConn, stmt *planStatement, startupPath string) (string, error) {
-	out, err := conn.Query(ctx, searchPathSQL, strconv.FormatUint(uint64(stmt.roleOID), 10), stmt.database, startupPath)
-	if err != nil {
-		return "", err
-	}
-	if len(out) != 1 {
-		return "", fmt.Errorf("search_path query returned %d rows, want 1", len(out))
-	}
-	return replaceUserInSearchPath(out[0], stmt.user), nil
-}
-
-// replaceUserInSearchPath names the statement role where the path says "$user", which would otherwise resolve to
-// the monitoring role.
-func replaceUserInSearchPath(path, role string) string {
-	var elems []string
-	var cur strings.Builder
-	quoted := false
-	for i := 0; i < len(path); i++ {
-		c := path[i]
-		switch {
-		case c == '"':
-			quoted = !quoted
-			cur.WriteByte(c)
-		case c == ',' && !quoted:
-			elems = append(elems, cur.String())
-			cur.Reset()
-		default:
-			cur.WriteByte(c)
-		}
-	}
-	elems = append(elems, cur.String())
-
-	kept := elems[:0]
-	for _, e := range elems {
-		e = strings.TrimSpace(e)
-		if isSearchPathUser(e) {
-			if role == "" {
-				// The role was dropped; PostgreSQL skips "$user" when no schema matches.
-				continue
-			}
-			e = pgx.Identifier{role}.Sanitize()
-		}
-		kept = append(kept, e)
-	}
-	return strings.Join(kept, ", ")
-}
-
-// isSearchPathUser reports whether a search_path element is the special "$user" marker. PostgreSQL downcases an
-// unquoted element before matching, so $USER is the marker too; a quoted "$user" keeps its case and "$USER" is a
-// plain schema name.
-func isSearchPathUser(e string) bool {
-	if len(e) >= 2 && e[0] == '"' && e[len(e)-1] == '"' {
-		return e == `"$user"`
-	}
-	return strings.EqualFold(e, "$user")
 }
 
 // Legacy EXPLAIN EXECUTE can fail a domain constraint when it supplies NULL for a parameter.
@@ -781,20 +715,20 @@ func connectionLimitReached(err error) bool {
 }
 
 // planHelp describes the plan: what it is, the statement, and what it was planned with.
-func planHelp(version int, stmt *planStatement, searchPath string, plan *explainPlan) string {
+func planHelp(version int, stmt *planStatement, path planSearchPath, schemas string, plan *explainPlan) string {
 	route := "EXPLAIN (GENERIC_PLAN)"
 	if version < pgVersion16 {
 		route = "PREPARE with plan_cache_mode = force_generic_plan"
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s Planned with %s on PostgreSQL %d.\n\n", queryPlanHelp, route, version/10000)
-	fmt.Fprintf(
-		&b,
-		"Database: %s. User: %s. search_path: %s.\n",
-		orUnknown(stmt.database),
-		orUnknown(stmt.user),
-		searchPath,
-	)
+	value := path.value
+	if value == "" {
+		value = "(empty)"
+	}
+	fmt.Fprintf(&b, "Database: %s. User: %s. search_path: %s. Source: %s. Effective schemas: %s.\n",
+		orUnknown(stmt.database), orUnknown(stmt.user), value, path.source, schemas)
+	b.WriteString("The search path uses current defaults. The statistics view omits application-session overrides.\n")
 
 	// The plan session sets plan_cache_mode and search_path itself; the route and the line above name them.
 	var settings []string

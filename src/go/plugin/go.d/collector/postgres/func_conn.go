@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -60,10 +61,13 @@ func (p planConn) Query(ctx context.Context, sql string, args ...string) ([]stri
 	return firstColumn(res.Rows), nil
 }
 
-func (p planConn) QueryRow(ctx context.Context, sql string, args ...string) ([]string, error) {
-	res := p.execParams(ctx, sql, args)
+func (p planConn) QueryRow(ctx context.Context, query string, args ...string) ([]string, error) {
+	res := p.execParams(ctx, query, args)
 	if res.Err != nil {
 		return nil, res.Err
+	}
+	if len(res.Rows) == 0 {
+		return nil, sql.ErrNoRows
 	}
 	if len(res.Rows) != 1 {
 		return nil, fmt.Errorf("query returned %d rows, want 1", len(res.Rows))
