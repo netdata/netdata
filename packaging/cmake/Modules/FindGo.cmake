@@ -67,13 +67,15 @@ else()
   set(_go_executable_name "go")
 endif()
 
+# Re-probe PATH on every configure instead of reusing a cached candidate.
+unset(_go_path_candidate CACHE)
+
 if(DEFINED ENV{GOROOT} AND NOT "$ENV{GOROOT}" STREQUAL "")
   set(_go_explicit_root TRUE)
   set(_go_candidates "$ENV{GOROOT}/bin/${_go_executable_name}")
   # MSYS2's native UCRT Go package keeps GOROOT under lib/go while placing
   # go.exe in the UCRT64 bin directory. Honor GOROOT, but also probe PATH for
   # that package layout.
-  unset(_go_path_candidate CACHE)
   find_program(_go_path_candidate "${_go_executable_name}")
   if(_go_path_candidate)
     list(APPEND _go_candidates "${_go_path_candidate}")
