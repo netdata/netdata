@@ -447,7 +447,7 @@ pub trait QueryProvider {
         &self,
         _members: &[NativeReadMember],
         _control: &Control,
-        _visit: impl FnMut(usize, Option<PageSamples<'_>>, i64) -> Result<(), E>,
+        _visit: impl FnMut(usize, Option<PageSamples<'_>>, i64) -> Result<std::ops::ControlFlow<()>, E>,
     ) -> Result<bool, E> {
         Ok(false)
     }

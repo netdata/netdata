@@ -81,12 +81,22 @@ impl<'q> PreparedQuery<'q> {
         sink: &mut S,
         notes: &mut Annotations,
     ) -> Result<(), ExecutionError> {
-        match &mut self {
+        let result = match &mut self {
             Self::Scalar(plan) => plan.run(scope, control, account, sink),
             Self::Selector(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
             Self::Matrix(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
             Self::Windows(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
+        };
+        // A failed sample read discards this evaluation's notes. Expansion errors carry their own.
+        if matches!(
+            &result,
+            Err(ExecutionError::Evaluation(EvaluationError::Storage(
+                StorageError::Provider(_)
+            )))
+        ) {
+            *notes = Annotations::default();
         }
+        result
     }
 }
 
@@ -505,9 +515,9 @@ impl Plan {
             let progress = PrimaryProgress::new(account, 0, self.outer.is_none());
             let bounds = TimeBounds {
                 start_ms: (self.first - self.schedule.width + 1).max(scope.data_bounds.start_ms),
-                end_ms: self.last.min(scope.data_bounds.end_ms),
+                end_ms: scope.data_bounds.end_ms,
             };
-            if bounds.start_ms > bounds.end_ms {
+            if bounds.start_ms > bounds.end_ms.min(self.last) {
                 return Ok(());
             }
             if let (Some(root), Operator::Window(window)) = (self.aggregate, self.operator) {
@@ -625,7 +635,10 @@ impl Plan {
             }
             Ok(())
         })();
-        if result.is_ok() || !matches!(self.operator, Operator::Single(_)) {
+        if result.is_ok()
+            || matches!(&result, Err(ExecutionError::Sink(_)))
+            || !matches!(self.operator, Operator::Single(_))
+        {
             *annotations = notes.finish();
         }
         result
@@ -724,13 +737,13 @@ impl Plan {
         let mut windows = operator.open(self.first, account);
         let mut captures = OwnedSamples::new(account, 0);
         // Finish each evaluation as samples pass it, including several ticks inside one page.
-        let scanned = input.advance_to(bounds.end_ms, control, |s, _| {
+        let scanned = input.advance_window(self.last, control, |s, _| {
             windows.finish_before(s.time_ms, self.schedule, control, &mut captures, output)?;
             self.receive(&mut windows, s, control, &mut captures, work)
         });
         account.samples_read(windows.seen());
         scanned?;
-        input.release_through(bounds.end_ms, control)?;
+        input.release_through(self.last.min(bounds.end_ms), control)?;
         drop(input);
         windows.finish_before(self.last + 1, self.schedule, control, &mut captures, output)
     }

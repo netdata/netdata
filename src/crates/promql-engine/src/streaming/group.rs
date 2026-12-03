@@ -352,7 +352,9 @@ impl Plan {
                     for (member, reader) in members.iter_mut().zip(readers.iter_mut()) {
                         while member.through.is_none_or(|t| t < time) {
                             let through =
-                                reader.advance_page(control, |s, _| member.receive(s, &mut run))?;
+                                reader.advance_window_page(self.last, control, |s, _| {
+                                    member.receive(s, &mut run)
+                                })?;
                             reader.release_through(through, control)?;
                             member.examined(
                                 if through == bounds.end_ms {
@@ -402,7 +404,9 @@ impl Plan {
         run: &mut FoldRun<'_>,
         sink: &mut O,
     ) -> Result<bool, ExecutionError> {
-        if roster.len() < 2 || !query.has_forward_group() {
+        // A native group drains a fixed interval for every member. A trailing partial step
+        // needs each member to stop at its own exact sample or first successor.
+        if roster.len() < 2 || !query.has_forward_group() || bounds.end_ms != self.last {
             return Ok(false);
         }
         let mut requests = AccountedVec::new(run.account, MemoryKind::Workspace);
@@ -429,7 +433,7 @@ impl Plan {
         let walked = query.walk_forward_group(
             &requests,
             run.control,
-            |index, page, through| -> Result<(), ExecutionError> {
+            |index, page, through| -> Result<_, ExecutionError> {
                 let member = &mut members[index];
                 if let Some(page) = page {
                     let mut stride = crate::storage::ControlStride::new(run.control);
@@ -466,7 +470,11 @@ impl Plan {
                 if index == reduction.waiting {
                     reduction.ready(members, run, sink)?;
                 }
-                Ok(())
+                Ok(if reduction.next_tick.is_none() {
+                    std::ops::ControlFlow::Break(())
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                })
             },
         );
         query.set_forward_range(0, 0, 0);

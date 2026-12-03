@@ -163,12 +163,6 @@ impl<'a, S: SeriesSource> MatrixStream<'a, S> {
         mut consume: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let bounds = self.stream.bounds;
-        let through = self.end_ms.clamp(bounds.start_ms, bounds.end_ms);
-        let stop = if self.end_ms <= bounds.end_ms {
-            Stop::AtEndpoint
-        } else {
-            Stop::Exhaust
-        };
         let account = self.stream.account;
         // A new matrix pass starts a new statistics-decoder seek epoch.
         let mut decoder = self
@@ -190,19 +184,11 @@ impl<'a, S: SeriesSource> MatrixStream<'a, S> {
             Ok(())
         };
         match read {
-            Read::Forward => self
-                .stream
-                .advance(through, stop, control, receive)
-                .map(|_| ()),
-            Read::Replay => self.stream.revisit(
-                TimeBounds {
-                    start_ms: bounds.start_ms,
-                    end_ms: through,
-                },
-                control,
-                stop,
-                receive,
-            ),
+            Read::Forward => self.stream.advance_window(self.end_ms, control, receive),
+            Read::Replay => {
+                self.stream
+                    .replay_window(bounds.start_ms, self.end_ms, control, receive)
+            }
         }
     }
 

@@ -705,7 +705,7 @@ fn scan_group<Q: QueryProvider>(
         .query()
         .walk_forward_group(&members, control, |index, page, _| {
             let Some(page) = page else {
-                return Ok(());
+                return Ok(std::ops::ControlFlow::Continue(()));
             };
             let (state, captures, bounds, previous) = &mut states[index];
             catalog
@@ -735,7 +735,7 @@ fn scan_group<Q: QueryProvider>(
                             &mut |t, v, n| emit(index, name, &labels, t, v, n),
                         )?;
                     }
-                    Ok::<_, ExecutionError>(())
+                    Ok::<_, ExecutionError>(std::ops::ControlFlow::Continue(()))
                 })
                 .expect("expanded native series")
         });

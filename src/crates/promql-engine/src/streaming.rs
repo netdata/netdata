@@ -24,14 +24,22 @@ pub(crate) mod selector;
 pub(crate) struct RetainedSource<'a> {
     reader: &'a mut dyn crate::storage::RetainedGauge,
     keep_from_ms: i64,
+    last_tick: i64,
+    end_ms: i64,
 }
 
 #[cfg(feature = "qualification")]
 impl<'a> RetainedSource<'a> {
-    pub(crate) fn new(reader: &'a mut dyn crate::storage::RetainedGauge, first_ms: i64) -> Self {
+    pub(crate) fn new(
+        reader: &'a mut dyn crate::storage::RetainedGauge,
+        bounds: TimeBounds,
+        last_tick: i64,
+    ) -> Self {
         Self {
             reader,
-            keep_from_ms: first_ms,
+            keep_from_ms: bounds.start_ms,
+            last_tick,
+            end_ms: bounds.end_ms,
         }
     }
 }
@@ -51,10 +59,34 @@ impl SeriesSource for RetainedSource<'_> {
         control: &Control,
         mut receive: impl FnMut(Batch<'_>) -> ControlFlow<()>,
     ) -> Result<(), ExecutionError> {
+        let mut stopped = false;
         self.reader
             .visit_pages(read, self.keep_from_ms, bounds, control, &mut |page| {
-                receive(Batch::Page(page))
+                let result = receive(Batch::Page(page));
+                stopped = result.is_break();
+                result
             })?;
+        // A bounded native visit can end in a gap while the original selection still has data.
+        // Only the forward pass needs the successor. Replays use the already examined window.
+        if read == Read::Forward
+            && !stopped
+            && bounds.end_ms == self.last_tick
+            && self.last_tick < self.end_ms
+        {
+            self.reader.visit_pages(
+                read,
+                self.keep_from_ms,
+                TimeBounds {
+                    start_ms: self.last_tick + 1,
+                    end_ms: self.end_ms,
+                },
+                control,
+                &mut |page| {
+                    let _ = receive(Batch::Page(page));
+                    ControlFlow::Break(())
+                },
+            )?;
+        }
         Ok(())
     }
     fn release_through(&mut self, time_ms: i64, control: &Control) -> Result<(), ExecutionError> {
@@ -85,7 +117,7 @@ pub struct CurrentPage<'a> {
 #[derive(Clone, Copy, PartialEq)]
 enum Stop {
     Exhaust,
-    AfterPage,
+    AfterPage { stop_at_end: bool },
     AtEndpoint,
 }
 
@@ -192,6 +224,36 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         self.advance(end_ms, Stop::AtEndpoint, control, visit)
     }
 
+    fn window_end(&self, end_ms: i64) -> (i64, Stop) {
+        if end_ms <= self.bounds.end_ms {
+            (end_ms.max(self.bounds.start_ms), Stop::AtEndpoint)
+        } else {
+            (self.bounds.end_ms, Stop::Exhaust)
+        }
+    }
+
+    /// Stop at an exact right endpoint or its first successor. A clipped window needs EOF.
+    pub(crate) fn advance_window(
+        &mut self,
+        end_ms: i64,
+        control: &Control,
+        visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        let (through, stop) = self.window_end(end_ms);
+        self.advance(through, stop, control, visit).map(|_| ())
+    }
+
+    pub(crate) fn replay_window(
+        &mut self,
+        start_ms: i64,
+        end_ms: i64,
+        control: &Control,
+        visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        let (end_ms, stop) = self.window_end(end_ms);
+        self.revisit(TimeBounds { start_ms, end_ms }, control, stop, visit)
+    }
+
     fn check_forward(&mut self, end_ms: i64, control: &Control) -> Result<(), ExecutionError> {
         self.check(control)?;
         if end_ms < self.bounds.start_ms
@@ -237,26 +299,26 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         })
     }
 
-    /// Yield after one full stored page so other consumers can advance on the same clock.
-    /// A final read through the opening end also observes terminal provider errors.
-    pub(crate) fn advance_page(
+    /// Yield after one stored page so other windows can advance on the same clock.
+    pub(crate) fn advance_window_page(
         &mut self,
+        end_ms: i64,
         control: &Control,
         visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<i64, ExecutionError> {
         self.check(control)?;
-        if self.scanned_to == Some(self.bounds.end_ms) {
-            return Ok(self.bounds.end_ms);
+        let (end_ms, stop) = self.window_end(end_ms);
+        if self.scanned_to == Some(end_ms) {
+            return Ok(end_ms);
         }
         let start_ms = self.scanned_to.map_or(self.bounds.start_ms, |t| t + 1);
         let (through, _) = self.visit(
             Read::Forward,
-            TimeBounds {
-                start_ms,
-                end_ms: self.bounds.end_ms,
-            },
+            TimeBounds { start_ms, end_ms },
             control,
-            Stop::AfterPage,
+            Stop::AfterPage {
+                stop_at_end: stop == Stop::AtEndpoint,
+            },
             visit,
         )?;
         self.scanned_to = Some(through);
@@ -391,7 +453,9 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
                 consumer_error = receive(batch).err();
                 yielded = match stop {
                     Stop::Exhaust => None,
-                    Stop::AfterPage => last.filter(|t| *t < bounds.end_ms),
+                    Stop::AfterPage { stop_at_end } => last
+                        .filter(|t| stop_at_end || *t < bounds.end_ms)
+                        .map(|t| t.min(bounds.end_ms)),
                     Stop::AtEndpoint => last.filter(|t| *t >= bounds.end_ms).map(|_| bounds.end_ms),
                 };
             }

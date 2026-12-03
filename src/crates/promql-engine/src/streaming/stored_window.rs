@@ -148,7 +148,7 @@ impl FoldRun<'_> {
             };
             let mut value = None;
             if query.with_retained_gauge(&member, self.control, |native| {
-                let source = crate::streaming::RetainedSource::new(native, bounds.start_ms);
+                let source = crate::streaming::RetainedSource::new(native, bounds, physical.end_ms);
                 let reader = crate::streaming::SeriesReader::new(source, bounds, self.account)?;
                 value = self.evaluate_stored(
                     window,

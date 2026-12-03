@@ -49,7 +49,7 @@ impl Plan {
                 end_ms: bounds.end_ms,
             };
             if query.with_retained_gauge(&member, control, |native| {
-                let source = crate::streaming::RetainedSource::new(native, bounds.start_ms);
+                let source = crate::streaming::RetainedSource::new(native, bounds, self.last);
                 let reader = SeriesReader::new(source, bounds, account)?;
                 self.rank_windows(window, reader, query, bounds, control, account, work, emit)
             })? {
@@ -74,7 +74,7 @@ impl Plan {
         let mut active = AccountedVec::new(account, MemoryKind::Workspace);
         let mut next = self.first;
         let mut distinct = 0;
-        let scanned = reader.advance_to(bounds.end_ms, control, |sample, _| {
+        let scanned = reader.advance_window(self.last, control, |sample, _| {
             finish_before(&mut active, sample.time_ms, control, account, emit)?;
             if sample.value.is_stale() {
                 return Ok(());
@@ -113,7 +113,7 @@ impl Plan {
         });
         account.samples_read(distinct);
         scanned?;
-        reader.release_through(bounds.end_ms, control)?;
+        reader.release_through(self.last.min(bounds.end_ms), control)?;
         drop(reader);
         finish_before(&mut active, self.last + 1, control, account, emit)
     }
@@ -224,21 +224,21 @@ fn ranked_window(
     };
     // Visit the previous window's suffix before reading new positions: ranks depend on source order.
     if let Some(last) = scanned.filter(|&last| last >= range.start_ms) {
-        reader.replay(
-            TimeBounds {
-                end_ms: last.min(range.end_ms),
-                ..range
-            },
+        reader.replay_window(
+            range.start_ms,
+            if last < range.end_ms { last } else { tick },
             control,
             &mut member,
         )?;
     }
     if scanned.is_none_or(|last| last < range.end_ms) {
-        reader.advance_to(range.end_ms, control, member)?;
+        reader.advance_window(tick, control, member)?;
     }
     account.samples_read(distinct);
     let output = finish_window(&mut step, query, control, account, work, |visit| {
-        reader.replay(range, control, |sample, _| visit(at_tick(sample, tick)))
+        reader.replay_window(range.start_ms, tick, control, |sample, _| {
+            visit(at_tick(sample, tick))
+        })
     })?;
     Ok((output, units))
 }

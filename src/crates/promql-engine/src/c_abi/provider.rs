@@ -568,7 +568,11 @@ impl storage::QueryProvider for Query<'_> {
         &self,
         members: &[storage::NativeReadMember],
         control: &Control,
-        mut visit: impl FnMut(usize, Option<PageSamples<'_>>, i64) -> Result<(), E>,
+        mut visit: impl FnMut(
+            usize,
+            Option<PageSamples<'_>>,
+            i64,
+        ) -> Result<std::ops::ControlFlow<()>, E>,
     ) -> Result<bool, E> {
         let provider = self.owner.provider;
         let Some(group) = provider.forward_range.and_then(|hooks| hooks.group) else {
@@ -644,7 +648,9 @@ impl storage::QueryProvider for Query<'_> {
                         .samples,
                 )
             };
-            visit(member, page, through_ms.min(members[member].end_ms))?;
+            if visit(member, page, through_ms.min(members[member].end_ms))?.is_break() {
+                return Ok(true);
+            }
         }
     }
 

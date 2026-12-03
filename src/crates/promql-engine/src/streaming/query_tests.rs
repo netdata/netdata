@@ -48,6 +48,63 @@ fn floats(series: &crate::result::ResultSeries) -> Vec<(i64, u64)> {
 }
 
 #[test]
+fn moving_windows_read_only_as_far_as_the_final_tick_requires() {
+    fn exact(i: usize) -> Sample {
+        Sample {
+            time_ms: (i as i64 + 1) * 60_000,
+            ..crate::test_storage::counter(i)
+        }
+    }
+    fn with_successor(i: usize) -> Sample {
+        let mut sample = exact(i);
+        if i == 9 {
+            sample.time_ms = 570_000;
+        } else if i == 10 {
+            sample.time_ms = 610_000;
+            sample.value = SampleValue::Float(999.);
+        }
+        sample
+    }
+    let control = Control::default();
+    let engine = Engine::default();
+    for expr in [
+        "rate(counter_total[5m])",
+        "max_over_time(counter_total[5m])",
+    ] {
+        let query = engine
+            .compile(expr.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let cases: [(fn(usize) -> Sample, usize, i64, usize, bool); 5] = [
+            (exact, 10, 600_000, 10, true),
+            (with_successor, 11, 625_000, 11, true),
+            (with_successor, 11, 625_000, 10, false),
+            (with_successor, 10, 625_000, 10, false),
+            (with_successor, 11, 605_000, 10, false),
+        ];
+        for (samples, count, end, fail_page, succeeds) in cases {
+            let mut provider = FixtureProvider::new(count, 1, 1);
+            provider.series[0].source.sample = samples;
+            provider.series[0].source.fail_page = Some(fail_page);
+            let report =
+                query.collect_streaming_reported(&provider, range(300_000, end, 60_000), &control);
+            if succeeds {
+                let answer = report.result.unwrap();
+                let last = answer.series[0].points.last().unwrap();
+                assert_eq!(last.time_ms, 600_000);
+                if expr.starts_with("max") {
+                    assert!(matches!(last.value, OwnedValue::Float(10.0)));
+                }
+            } else {
+                assert!(matches!(report.result, Err(ExecutionError::Evaluation(
+                    EvaluationError::Storage(StorageError::Provider(ref message))
+                )) if &message[..] == b"injected page failure"));
+            }
+            provider.assert_closed();
+        }
+    }
+}
+
+#[test]
 fn a_stored_window_counts_completed_members_and_stages_only_productive_values() {
     fn mixed(i: usize) -> Sample {
         let value = match i {

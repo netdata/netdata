@@ -160,7 +160,7 @@ impl<Q: QueryProvider> QueryProvider for ObservedQuery<Q> {
         &self,
         members: &[NativeReadMember],
         control: &Control,
-        visit: impl FnMut(usize, Option<PageSamples<'_>>, i64) -> Result<(), E>,
+        visit: impl FnMut(usize, Option<PageSamples<'_>>, i64) -> Result<std::ops::ControlFlow<()>, E>,
     ) -> Result<bool, E> {
         self.value.walk_forward_group(members, control, visit)
     }
