@@ -38,6 +38,10 @@ const (
 	flagCollecting byte = 1
 
 	maxString = 255
+	// maxUnits bounds a unit list at the design target of units per group. A member never holds more units than its
+	// group, and the bound keeps the cost of decoding and evaluating a peer's list proportional to that target
+	// rather than to memberlist's 20 MB message limit.
+	maxUnits = 10000
 	// metaFixedSize is the metadata before the name.
 	metaFixedSize = 1 + 1 + 8 + 4 + 8
 	// MaxMetaSize is the largest metadata this codec produces: the fixed part and the longest name.
@@ -109,8 +113,8 @@ func EncodeUnitList(l UnitList) (data []byte, count uint32, digest uint64, err e
 	if err := checkID(l.Member); err != nil {
 		return nil, 0, 0, fmt.Errorf("member ID: %w", err)
 	}
-	if uint64(len(l.Units)) > uint64(^uint32(0)) {
-		return nil, 0, 0, errors.New("too many units")
+	if len(l.Units) > maxUnits {
+		return nil, 0, 0, fmt.Errorf("%d units, more than %d", len(l.Units), maxUnits)
 	}
 	b := []byte{formatVersion, kindUnitList}
 	b = appendString(b, l.Member)
@@ -149,6 +153,9 @@ func DecodeUnitList(b []byte) (UnitList, uint64, error) {
 	}
 	if err := checkID(member); err != nil {
 		return UnitList{}, 0, fmt.Errorf("unit list: member ID: %w", err)
+	}
+	if count > maxUnits {
+		return UnitList{}, 0, fmt.Errorf("unit list: %d units, more than %d", count, maxUnits)
 	}
 	// Every unit takes at least three bytes, so a count the message cannot hold is refused before allocating.
 	if uint64(count)*3 > uint64(len(b)-r.off) {

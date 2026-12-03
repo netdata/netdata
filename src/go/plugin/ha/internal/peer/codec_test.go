@@ -140,10 +140,10 @@ func TestUnitListDigestFollowsUnits(t *testing.T) {
 	assert.NotEqual(t, base, encode("a"))
 }
 
-// The largest unit list the wire allows for a group of 10,000 units of the longest IDs stays far below memberlist's
-// 20 MB limit for push/pull state and user messages.
+// The largest unit list the wire allows, maxUnits units of the longest IDs, stays far below memberlist's 20 MB limit
+// for push/pull state and user messages.
 func TestLargestUnitList(t *testing.T) {
-	const units = 10000
+	const units = maxUnits
 	l := UnitList{Member: strings.Repeat("m", maxString)}
 	for i := range units {
 		id := fmt.Sprintf("%05d", i)
@@ -172,6 +172,13 @@ func TestEncodeUnitListRejects(t *testing.T) {
 		"invalid UTF-8 unit": {Member: "a", Units: []decision.HeldUnit{{ID: "\xff"}}},
 		"control in member":  {Member: "a\tb"},
 		"member over 255 B":  {Member: strings.Repeat("m", maxString+1)},
+		"over the unit limit": func() UnitList {
+			l := UnitList{Member: "a"}
+			for i := range maxUnits + 1 {
+				l.Units = append(l.Units, decision.HeldUnit{ID: fmt.Sprintf("%05d", i)})
+			}
+			return l
+		}(),
 	}
 	for name, l := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -196,6 +203,15 @@ func TestDecodeUnitListRejects(t *testing.T) {
 		"trailing bytes":         append(clone(valid), 0),
 		"count over the message": binary.BigEndian.AppendUint32(clone(valid[:4]), 1<<30),
 		"count under the units":  append(binary.BigEndian.AppendUint32(clone(valid[:4]), 0), valid[8:]...),
+		// Valid units, sorted and unique: only the unit limit refuses them.
+		"count over the unit limit": func() []byte {
+			b := binary.BigEndian.AppendUint32(clone(valid[:4]), maxUnits+1)
+			for i := range maxUnits + 1 {
+				b = append(append(b, 5), fmt.Sprintf("%05d", i)...)
+				b = append(b, 0)
+			}
+			return b
+		}(),
 		"unsorted units": func() []byte {
 			b := binary.BigEndian.AppendUint32(clone(valid[:4]), 2)
 			b = append(b, 1, 'b', 0, 1, 'a', 0)

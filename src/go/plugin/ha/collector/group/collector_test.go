@@ -416,6 +416,11 @@ func TestInitNetworkOptions(t *testing.T) {
 			otherHeld: true,
 			wantError: true,
 		},
+		"port held by another group, spelled with a leading zero": {
+			modify:    func(c *Collector) { c.Listen, c.Key = "127.0.0.1:07946", key },
+			otherHeld: true,
+			wantError: true,
+		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

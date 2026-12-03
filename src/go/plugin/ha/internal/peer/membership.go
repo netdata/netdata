@@ -803,9 +803,11 @@ func splitIPPort(s string) (net.IP, int, error) {
 	return ip, p, nil
 }
 
+// parsePort accepts only the canonical decimal form, so one port has one spelling: the process registry of
+// listener ports compares them as text.
 func parsePort(s string) (int, error) {
 	p, err := strconv.Atoi(s)
-	if err != nil || p < 1 || p > 65535 {
+	if err != nil || p < 1 || p > 65535 || strconv.Itoa(p) != s {
 		return 0, fmt.Errorf("invalid port %q", s)
 	}
 	return p, nil

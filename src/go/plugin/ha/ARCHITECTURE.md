@@ -111,8 +111,10 @@ process. Without carry-over the active member would start `pending` and stop its
 - Metadata, gossiped with every alive message (at most 279 bytes, under memberlist's 512): format version, state,
   takeover epoch, size and digest of the unit list, and the host name.
 - Unit list, sent by state exchange (on join and push/pull every 30 s) and by a reliable message when it changes or a
-  member becomes alive: member ID and, per unit, its ID (1 to 255 bytes) and a collecting bit. 10,000 units of the
-  longest IDs take about 2.6 MB, under memberlist's 20 MB limit. Units stay empty until the ownership service exists.
+  member becomes alive: member ID and, per unit, its ID (1 to 255 bytes) and a collecting bit. A list holds at most
+  10,000 units, the design target of units per group, so decoding and evaluating a peer's list stays proportional to
+  it; the longest such list takes about 2.6 MB, under memberlist's 20 MB limit. Units stay empty until the ownership
+  service exists.
 - Leaving notice, sent best effort right before a graceful leave. memberlist reports a leave and a failure alike, so
   this notice is what shows the member as `left`; if it is lost, peers show it `failed`.
 - Decoding is strict: another version or kind, an unknown state or flag, a malformed or oversized string, units out
@@ -128,6 +130,11 @@ process. Without carry-over the active member would start `pending` and stop its
   group or another key fails authentication and is discarded.
 - Trust boundary: holding the key under the group's label. A key holder not in a member's `peers` list can still join
   through another member; the status shows every member.
+- A key holder is trusted with the group's role. It can advertise any state and epoch, and messages are not bound to
+  their sender, so it can also replace another member's unit list or mark it as leaving. One consequence outlives
+  it: by advertising an epoch at or one below the maximum it makes the next takeover exhaust the epoch, and the group
+  job of every member that would take over fails with "takeover epoch is exhausted". Recovery: stop the group on
+  every member, remove its state files (`ha/<group>.json`), rotate the key, and start the group again.
 - The key never appears in logs, errors or Function output. A secret reference in `key` (`${store:...}`,
   `${file:...}`, `${env:...}`) is resolved by the framework before `Init`; DynCfg `get` returns the reference, not
   the key. A key typed literally is stored and returned as typed, so the docs recommend a reference.
@@ -158,7 +165,7 @@ member declares a silent member failed within it, for every group size.
 
 | Option | Default | Bounds | Meaning |
 |---|---|---|---|
-| `listen` | empty | IP literal and port | The group's listener, UDP and TCP. Empty: no network, a group of one. |
+| `listen` | empty | IP literal and port (decimal, no leading zero) | The group's listener, UDP and TCP. Empty: no network, a group of one. |
 | `advertise` | empty | IP literal and port | The address peers use to reach this member, when it differs from `listen`. A wildcard `listen` with no `advertise` advertises a private address of the host. |
 | `peers` | empty | `host` or `host:port`; port defaults to the `listen` port | Members to join and rejoin. This member's own address is skipped, so every member can carry one list. Requires `listen`. |
 | `key` | empty | base64 of 32 bytes | The group key. Required with `listen`. |
@@ -203,7 +210,7 @@ measured yet.
 
 ## Tests
 
-- `internal/peer`: codec round trips, rejections, the largest unit list, fuzz targets; loopback groups of 2 to 4 with
+- `internal/peer`: codec round trips, rejections, the largest unit list and the unit limit, fuzz targets; loopback groups of 2 to 4 with
   a fault-injecting transport (`peertest`): formation, advertisement exchange, failure within the timeout, graceful
   leave and rejoin, a member of four isolated (both sides checked against the bound) and healed, another key or group
   refused with the key absent from logs.
