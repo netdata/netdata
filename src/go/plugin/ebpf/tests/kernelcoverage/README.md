@@ -61,7 +61,9 @@ runs four concurrent workers on an isolated temporary file, and checks the
 change in each operation's histogram. Repeat with ext4, XFS, Btrfs, NFS
 and ZFS on guests that expose traceable BTF for the driver methods. For NFS,
 both protocol versions use `NETDATA_EBPF_TEST_FILESYSTEM=nfs`. The workload
-forces an attribute refresh. Its NFSv4 opens can finish during lookup.
+forces an attribute refresh and reopens the existing file. Use an NFSv4 fixture
+where those reopens reach its file-open method so the test exercises that
+histogram too.
 On a guest whose loaded filesystem module lacks BTF, add
 `NETDATA_EBPF_TEST_FILESYSTEM_NO_MODULE_BTF=1` to check that the workload
 succeeds and the unavailable methods produce no histograms.

@@ -76,7 +76,9 @@ by `+Inf`. Two mounts of the same type share a heatmap.
 The optional `filesystems` list defaults to `[ext4, xfs, btrfs, nfs, zfs]`.
 At each job interval, the collector discovers the selected types in
 `/proc/self/mountinfo`. The first visible mount of a type enables its driver
-probes. While attached, the probes measure calls to those methods host-wide,
+probes. With no selected type mounted, the job waits for discovery. It tests
+actual fentry/fexit attachment when the target appears. While attached, the
+probes measure calls to those methods host-wide,
 including calls from other mount namespaces. After the last visible mount of
 that type disappears, the job detaches its probes on the next sample.
 

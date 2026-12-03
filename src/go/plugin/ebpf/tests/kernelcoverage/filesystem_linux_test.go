@@ -98,11 +98,6 @@ func TestFilesystemLatency(t *testing.T) {
 		for op, count := range after {
 			delta := count - before[op]
 			t.Logf("%s %s completed methods %.0f", fs, op, delta)
-			// NFSv4 can complete an open in lookup/create without entering its
-			// file-open callback. The other operations must reach the driver.
-			if fs == "nfs" && op == "open" {
-				continue
-			}
 			require.GreaterOrEqual(t, delta, float64(workers*iterations))
 		}
 		cancel()

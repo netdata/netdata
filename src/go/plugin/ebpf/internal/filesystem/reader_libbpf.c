@@ -56,7 +56,7 @@ int nd_filesystem_open(struct nd_filesystem_reader **out, const char **operation
         goto fail;
     }
 
-    *operation = "probe BPF fentry/fexit support and tracing permissions";
+    *operation = "probe BPF tracing program type support and permissions";
     status = libbpf_probe_bpf_prog_type(BPF_PROG_TYPE_TRACING, NULL);
     if (status <= 0) {
         if (!status)
@@ -103,7 +103,10 @@ void nd_filesystem_detach(struct nd_filesystem_link *link)
 
 static bool target_unavailable(int status)
 {
-    return status == -ENOENT || status == -ESRCH || status == -ENXIO || status == -EOPNOTSUPP;
+    // The trampoline can return the kernel's ENOTSUPP, which differs from libc's EOPNOTSUPP.
+    enum { ND_LINUX_ENOTSUPP = 524 };
+    return status == -ENOENT || status == -ESRCH || status == -ENXIO ||
+           status == -EOPNOTSUPP || status == -ND_LINUX_ENOTSUPP;
 }
 
 int nd_filesystem_attach(struct nd_filesystem_reader *reader, const char *target, unsigned int slot,
