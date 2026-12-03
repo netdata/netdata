@@ -20,12 +20,18 @@ import (
 const syscallWorkload = "NETDATA_EBPF_TEST_SYSCALL_WORKLOAD"
 
 func TestMountSync(t *testing.T) {
-	if os.Getenv("NETDATA_EBPF_TEST_MOUNT_SYNC") != "1" {
+	mode := os.Getenv("NETDATA_EBPF_TEST_MOUNT_SYNC")
+	if mode != "1" && mode != "no-fexit" {
 		t.Skip("requires a quiet, privileged disposable development VM")
 	}
 
 	t.Run("mount", func(t *testing.T) {
 		reader, err := syscalls.OpenMount()
+		if mode == "no-fexit" {
+			require.ErrorContains(t, err, "requires fexit")
+			require.Nil(t, reader)
+			return
+		}
 		require.NoError(t, err)
 		defer reader.Close()
 		checkSyscallWorkload(t, reader, "mount", syscalls.Snapshot{

@@ -2,6 +2,7 @@
 // Syscall entry and negative-return counters follow netdata/ebpf-co-re v1.8.0.3.
 
 #include "probe.h"
+#include <bpf/bpf_tracing.h>
 #include "../internal/syscalls/counters.h"
 
 struct {
@@ -28,18 +29,25 @@ COUNT_CALL(fsync, ND_FSYNC)
 COUNT_CALL(fdatasync, ND_FDATASYNC)
 COUNT_CALL(sync_file_range, ND_SYNC_FILE_RANGE)
 
-SEC("kretsyscall/mount")
-int exit_mount(struct pt_regs *ctx)
+// Native syscall wrappers take one pt_regs argument and return a signed long.
+#if defined(__TARGET_ARCH_x86)
+#define SYSCALL_PREFIX "__x64_sys_"
+#else
+#define SYSCALL_PREFIX "__arm64_sys_"
+#endif
+
+SEC("fexit/" SYSCALL_PREFIX "mount")
+int BPF_PROG(exit_mount, const struct pt_regs *regs, long result)
 {
-    if ((__s64)probe_return_value(ctx) < 0)
+    if (result < 0)
         count_event(&syscall_counts, ND_MOUNT_ERRORS);
     return 0;
 }
 
-SEC("kretsyscall/umount")
-int exit_umount(struct pt_regs *ctx)
+SEC("fexit/" SYSCALL_PREFIX "umount")
+int BPF_PROG(exit_umount, const struct pt_regs *regs, long result)
 {
-    if ((__s64)probe_return_value(ctx) < 0)
+    if (result < 0)
         count_event(&syscall_counts, ND_UMOUNT_ERRORS);
     return 0;
 }

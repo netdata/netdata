@@ -78,7 +78,9 @@ int nd_syscall_open(struct nd_syscall_reader **out, uint32_t wanted, uint32_t *a
     if (status)
         goto fail;
 
-    *operation = "load syscall probes";
+    *operation = (wanted & (1U << ND_MOUNT_ERRORS))
+        ? "load mount probes (requires fexit on native mount and umount)"
+        : "load sync probes";
     status = bpf_object__load(reader->object);
     if (status)
         goto fail;
@@ -93,6 +95,10 @@ int nd_syscall_open(struct nd_syscall_reader **out, uint32_t wanted, uint32_t *a
         struct bpf_link *link = bpf_program__attach(progs[i]);
         status = (int)libbpf_get_error(link);
         if (status) {
+            if (i == ND_MOUNT_ERRORS)
+                *operation = "attach mount error probe (requires fexit on native mount)";
+            if (i == ND_UMOUNT_ERRORS)
+                *operation = "attach unmount error probe (requires fexit on native umount)";
             // Sync can report the remaining calls when a selected target is absent.
             if (i >= ND_SYNC && status == -ENOENT)
                 continue;

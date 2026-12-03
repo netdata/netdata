@@ -14,8 +14,8 @@ reader must also attribute it to the worker.
 | Debian 6.12.111 | amd64 | Mount and sync syscall accounting, host UDP, per-process socket activity, concurrent reads and splice, receive result handling, kernel TLS, retransmission and TCP zero-copy receive passed. |
 | Debian 6.12.117+deb13-cloud | arm64 | Mount and sync syscall accounting, the six file workloads, host UDP, per-process socket activity, concurrent reads and splice, receive result handling and TCP zero-copy receive passed. |
 | Fedora 6.3.12-200.fc38 | amd64 | Socket PID startup identified the legacy `kernel_sendpage` path. Host socket collection passed. |
-| Fedora 5.6.6-300.fc32 | amd64 | The six file workloads passed using process maps on this ringless kernel. Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
-| Ubuntu 5.4.0-216 | arm64 | Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
+| Fedora 5.6.6-300.fc32 | amd64 | Mount and sync syscall accounting passed. The six file workloads passed using process maps on this ringless kernel. Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
+| Ubuntu 5.4.0-216 | arm64 | Mount reported the fexit requirement. All six sync calls and the sync-only selection passed. Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
 | Ubuntu 4.15.0-20 | amd64 | All three readers reported the missing kernel BTF. |
 | Ubuntu 4.15.0-213 | arm64 | All three readers reported the missing kernel BTF. |
 
@@ -75,6 +75,14 @@ key even when the worker still issues all six calls.
 sudo env NETDATA_EBPF_TEST_MOUNT_SYNC=1 \
     ./coverage.test -test.v -test.run '^TestMountSync$'
 ```
+
+On a BTF-enabled guest without mount fexit, set `NETDATA_EBPF_TEST_MOUNT_SYNC=no-fexit`
+for the same command. Mount must report its fexit requirement and both sync workloads must pass.
+
+A separate concurrency check on a four-CPU Debian 6.12 guest held 64 mount calls
+in FUSE path lookup, then issued one more failing mount. All 65 calls returned
+`ENOENT`. The fexit probe counted the additional error while the first 64 calls
+were blocked and all 65 errors after they returned.
 
 To generate a workload against an installed Agent, run `^TestSyscallWorkload$`
 with `NETDATA_EBPF_TEST_SYSCALL_WORKLOAD=mount` or `sync`.

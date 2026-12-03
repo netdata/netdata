@@ -49,7 +49,10 @@ separately. The option defaults to false. Both settings use the same probes.
 ## Mount and synchronization calls
 
 The `mount` job counts calls to the native `mount` and `umount2` syscalls and
-their negative returns. The charts use the dimension names `mount` and `umount`.
+their negative returns. Call counts advance at entry, even while a mount is blocked.
+Error counts require kernel support for BPF fexit on both native syscall wrappers.
+If either hook is unavailable, the mount job reports a startup error. The charts
+use the dimension names `mount` and `umount`.
 The newer mount API, including `fsopen` and `move_mount`, uses different syscalls.
 
 The `sync` job counts entries to `sync`, `syncfs`, `msync`, `fsync`, `fdatasync`
@@ -58,6 +61,11 @@ and `sync_file_range`. To collect a subset, set the job's `syscalls` list, for e
 stock `sync_freq` alarm can use `mem.sync` even with `syncfs` disabled. An absent
 selected kernel target is omitted and logged. Startup requires at least one selected
 sync target. Both jobs attach to the native syscall wrappers on Linux amd64 and arm64.
+
+The sync job uses entry hooks and runs independently of mount fexit support. When
+a live configuration update removes a syscall, its samples stop immediately. If
+another selection keeps the same chart active, the Agent can still list the removed
+dimension with empty values. Enabling the syscall again resumes sampling on that chart.
 
 `sync_freq` evaluates each chart with the `mem.sync` context. For a comparison run
 with both producers enabled, the Agent creates an alert for each producer's chart.
