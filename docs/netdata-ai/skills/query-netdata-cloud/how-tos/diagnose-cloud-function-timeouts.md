@@ -27,6 +27,8 @@ How can an operator distinguish a slow Windows Function from an ACLK/Cloud trans
        AGENT_TARGET="${AGENT_HOST:-127.0.0.1}"
        case "$AGENT_TARGET" in
            \[*\]) AGENT_TARGET="${AGENT_TARGET}:${AGENT_PORT:-19999}" ;;
+           \[*\]:*) : ;; # Bracketed IPv6 with a port.
+           *:*:*) AGENT_TARGET="[${AGENT_TARGET}]:${AGENT_PORT:-19999}" ;; # Bare IPv6.
            *:*) : ;; # Preserve an already supplied port.
            *) AGENT_TARGET="${AGENT_TARGET}:${AGENT_PORT:-19999}" ;;
        esac

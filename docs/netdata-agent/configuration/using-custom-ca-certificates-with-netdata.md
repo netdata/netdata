@@ -111,14 +111,15 @@ the certificate must be in PEM or DER format with a `.crt` extension.
 
 ## Using custom certificates on Windows
 
-Netdata's Windows TLS clients that use native Windows trust load certificates from the Windows certificate
-stores. To make a custom CA available to the Windows service, import it into **Local Computer → Trusted Root
+The Netdata Cloud connection (claiming and ACLK) and `go.d.plugin` (jobs without `tls_ca`) trust the Windows
+certificate stores. To make a custom CA available to the Windows service, import it into **Local Computer → Trusted Root
 Certification Authorities**. For an interactive agent running as the current user, import it into **Current User
 → Trusted Root Certification Authorities**. Use the Certificates MMC snap-in (`certlm.msc` for the local
 computer store or `certmgr.msc` for the current user store), or import the certificate with the Windows
 certificate-management tools.
 
 Streaming connections to a parent use OpenSSL's CA file and directory settings instead of the Windows stores.
+Exporting connections do not load the Windows stores either.
 Configure `[stream]` `CAfile` or `CApath` in `stream.conf` to trust a private CA for streaming. For example:
 
 ```ini
