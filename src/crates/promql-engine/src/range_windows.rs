@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! State owned by one chronological float range function for one series.
+//! State owned by one chronological range function with float output.
 use crate::{
     accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    evaluator::EvaluationError,
     execution::ExecutionError,
+    matrix_reader::window_value,
     range_float::Point,
     range_reduce::FoldKind,
     range_rolling::{RollingOperator, WindowSchedule, WindowWork, Windows},
-    statistics::OwnedSamples,
+    statistics::{OwnedSamples, weight},
     storage::{Control, ControlStride, Interrupted},
-    value::SampleRef,
+    value::{SampleRef, SampleValueRef},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -28,7 +30,7 @@ pub(crate) enum WindowOperator {
     },
 }
 
-// A count needs only its end and initial stream position. An extremum also keeps one float.
+// Each occupied window records its first stream position and the operator's initial state.
 pub(crate) struct OccupiedWindows<T> {
     active: AccountedVec<(i64, u64, T)>,
     seen: u64,
@@ -83,7 +85,8 @@ impl<T: Copy> OccupiedWindows<T> {
 pub(crate) enum FloatWindows {
     Rolling(Windows, RollingOperator),
     Counts {
-        windows: OccupiedWindows<()>,
+        windows: OccupiedWindows<u128>,
+        read_units: u128,
         present: bool,
     },
     Last {
@@ -115,6 +118,7 @@ impl WindowOperator {
             Self::Rolling(kind) => FloatWindows::Rolling(Windows::new(first, account), kind),
             Self::Count | Self::Present => FloatWindows::Counts {
                 windows: OccupiedWindows::new(first, account),
+                read_units: 0,
                 present: self == Self::Present,
             },
             Self::Last => FloatWindows::Last {
@@ -153,32 +157,48 @@ impl FloatWindows {
     pub(crate) fn receive(
         &mut self,
         sample: SampleRef<'_>,
-        value: f64,
         last: i64,
         schedule: WindowSchedule,
         control: &Control,
         captures: &mut OwnedSamples,
         work: &mut WindowWork,
     ) -> Result<(), ExecutionError> {
+        if sample.value.is_stale() {
+            return Ok(());
+        }
         let time = sample.time_ms;
-        match self {
-            Self::Rolling(w, kind) => {
+        match (self, sample.value) {
+            (Self::Rolling(w, kind), SampleValueRef::Float(value)) => {
                 w.receive(time, value, last, schedule, *kind, control, captures, work)?
             }
-            Self::Counts { windows, .. } => {
-                windows.open_for_sample(time, last, schedule, (), control, work)?
+            (
+                Self::Counts {
+                    windows,
+                    read_units,
+                    ..
+                },
+                value,
+            ) => {
+                windows.open_for_sample(time, last, schedule, *read_units, control, work)?;
+                if let Some(&(end, _, _)) = windows.active.first() {
+                    // The reference keeps the representation first admitted to overlapping windows.
+                    *read_units += u128::from(weight(window_value(value, time, end)));
+                }
             }
-            Self::Last { windows, latest } => {
+            (Self::Last { windows, latest }, SampleValueRef::Float(value)) => {
                 windows.open_for_sample(time, last, schedule, (), control, work)?;
                 *latest = value;
                 captures.resize(windows.tail_len(1));
             }
-            Self::Instant {
-                windows,
-                tail,
-                start_timestamps,
-                ..
-            } => {
+            (
+                Self::Instant {
+                    windows,
+                    tail,
+                    start_timestamps,
+                    ..
+                },
+                SampleValueRef::Float(value),
+            ) => {
                 windows.open_for_sample(time, last, schedule, (), control, work)?;
                 if !windows.active.is_empty() {
                     tail[0] = tail[1];
@@ -186,7 +206,7 @@ impl FloatWindows {
                 }
                 captures.resize(windows.tail_len(2));
             }
-            Self::Select { windows, kind } => {
+            (Self::Select { windows, kind }, SampleValueRef::Float(value)) => {
                 if *kind != FoldKind::First {
                     let mut stride = ControlStride::new(control);
                     for (_, _, current) in windows.active.iter_mut() {
@@ -203,13 +223,16 @@ impl FloatWindows {
                     work.folds = work.folds.saturating_add(windows.active.len() as u64);
                 }
             }
-            Self::Transitions {
-                windows,
-                previous,
-                total,
-                kind,
-                start_timestamps,
-            } => {
+            (
+                Self::Transitions {
+                    windows,
+                    previous,
+                    total,
+                    kind,
+                    start_timestamps,
+                },
+                SampleValueRef::Float(value),
+            ) => {
                 let current = Point::from_sample(sample, value, *start_timestamps);
                 if let Some(old) = *previous {
                     *total = total.wrapping_add(i64::from(kind.float_transition(old, current)));
@@ -219,6 +242,11 @@ impl FloatWindows {
                 windows.open_for_sample(time, last, schedule, *total, control, work)?;
                 *previous = (!windows.active.is_empty()).then_some(current);
                 captures.resize(u64::from(previous.is_some()));
+            }
+            _ => {
+                return Err(
+                    EvaluationError::Unsupported("streaming range needs a float series").into(),
+                );
             }
         }
         Ok(())
@@ -236,11 +264,14 @@ impl FloatWindows {
             Self::Rolling(w, kind) => {
                 w.finish_before(time, schedule, *kind, control, captures, emit)
             }
-            Self::Counts { windows, present } => {
-                windows.finish_before(time, control, |end, (), count| {
-                    emit(end, Some(if *present { 1. } else { count as f64 }), count)
-                })
-            }
+            Self::Counts {
+                windows,
+                read_units,
+                present,
+            } => windows.finish_before(time, control, |end, before, count| {
+                let units = report_units(*read_units - before, captures.accounting());
+                emit(end, Some(if *present { 1. } else { count as f64 }), units)
+            }),
             Self::Last { windows, latest } => {
                 windows.finish_before(time, control, |end, (), count| {
                     emit(end, Some(*latest), count)
@@ -291,16 +322,23 @@ impl FloatWindows {
         }
     }
 
-    pub(crate) fn seen(&self) -> u64 {
+    pub(crate) fn read_units(&self, account: &QueryAccounting) -> u64 {
         match self {
             Self::Rolling(w, _) => w.seen,
-            Self::Counts { windows, .. }
-            | Self::Last { windows, .. }
-            | Self::Instant { windows, .. } => windows.seen,
+            Self::Counts { read_units, .. } => report_units(*read_units, account),
+            Self::Last { windows, .. } | Self::Instant { windows, .. } => windows.seen,
             Self::Select { windows, .. } => windows.seen,
             Self::Transitions { windows, .. } => windows.seen,
         }
     }
+}
+
+// Subtract wide stream positions before narrowing so a later short window keeps its own weight.
+fn report_units(units: u128, account: &QueryAccounting) -> u64 {
+    u64::try_from(units).unwrap_or_else(|_| {
+        account.statistics_overflow();
+        u64::MAX
+    })
 }
 
 #[cfg(test)]
@@ -348,15 +386,7 @@ mod tests {
                     value: SampleValueRef::Float(4.),
                 };
                 windows
-                    .receive(
-                        sample,
-                        4.,
-                        9000,
-                        schedule,
-                        &control,
-                        &mut captures,
-                        &mut work,
-                    )
+                    .receive(sample, 9000, schedule, &control, &mut captures, &mut work)
                     .unwrap();
                 assert_eq!(captures.units(), 1);
             }

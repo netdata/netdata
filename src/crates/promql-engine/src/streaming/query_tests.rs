@@ -735,6 +735,61 @@ fn parsed_rate_preserves_reset_order_gaps_and_non_counter_info() {
 }
 
 #[test]
+fn moving_counts_keep_cardinality_and_histogram_weight_across_windows() {
+    fn sample(index: usize) -> Sample {
+        use crate::histogram::{FloatHistogram, IntegerHistogram};
+        let value = match index {
+            // These unused bounds survive at an exact endpoint in the reference iterator.
+            0 => SampleValue::FloatHistogram(FloatHistogram {
+                custom_values: Some(vec![1., 2., 3., 4.].into()),
+                ..Default::default()
+            }),
+            1 => SampleValue::IntegerHistogram(IntegerHistogram::default()),
+            2 => SampleValue::Float(f64::NAN),
+            _ => SampleValue::FloatHistogram(FloatHistogram {
+                sum: f64::from_bits(STALE_NAN_BITS),
+                ..Default::default()
+            }),
+        };
+        Sample {
+            time_ms: (index as i64 + 2) * 1000,
+            start_time_ms: 0,
+            value,
+        }
+    }
+
+    for (function, values) in [
+        ("count_over_time", [1., 2., 3., 2., 1.]),
+        ("present_over_time", [1.; 5]),
+    ] {
+        let control = Control::default();
+        let query = Engine::default()
+            .compile(
+                format!("{function}(counter_total[3s])").as_bytes(),
+                EngineOptions::default(),
+                &control,
+            )
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 1);
+        provider.series[0].source.sample = sample;
+        let (answer, stats) = collect(&query, &provider, range(2000, 7000, 1000), true);
+        let expected: Vec<_> = (2_i64..=6)
+            .zip(values)
+            .map(|(s, value): (_, f64)| (s * 1000, value.to_bits()))
+            .collect();
+        assert_eq!(floats(&answer.series[0]), expected);
+        assert!(answer.annotations.is_empty());
+        let samples = stats.statistics.samples;
+        // The two histograms weigh 13 and 11. The ordinary NaN weighs one.
+        assert_eq!(
+            (samples.total_queryable_samples, samples.samples_read),
+            (75, 25)
+        );
+        stats.assert_memory_released();
+    }
+}
+
+#[test]
 fn singletons_and_stale_points_have_separate_membership_and_read_counts() {
     fn counter(i: usize) -> Sample {
         let (time, value) = [

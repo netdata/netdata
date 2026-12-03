@@ -544,7 +544,7 @@ impl SeriesState {
             return Err(StorageError::Invalid("non-float native series").into());
         };
         match self {
-            Self::Range(w) => w.receive(s, value, last, plan.schedule(), control, captures, work),
+            Self::Range(w) => w.receive(s, last, plan.schedule(), control, captures, work),
             Self::Selector {
                 source,
                 used,
@@ -597,7 +597,7 @@ impl SeriesState {
 
     fn report_reads(&self, account: &QueryAccounting) {
         if let Self::Range(w) = self {
-            account.samples_read(w.seen());
+            account.samples_read(w.read_units(account));
         }
     }
 }

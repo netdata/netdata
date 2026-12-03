@@ -53,9 +53,10 @@ impl Member<'_> {
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         self.finish_before(ordinal, sample.time_ms, run)?;
-        run.plan.receive(
-            &mut self.windows,
+        self.windows.receive(
             sample,
+            run.plan.last,
+            run.plan.schedule,
             run.control,
             &mut self.captures,
             &mut run.work,
@@ -367,7 +368,7 @@ impl Plan {
                 Ok(())
             })();
             for member in members.iter() {
-                account.samples_read(member.windows.seen());
+                account.samples_read(member.windows.read_units(account));
             }
             catalog.query().forward_range_work(
                 run.work.folds,

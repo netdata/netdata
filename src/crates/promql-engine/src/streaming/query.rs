@@ -717,33 +717,6 @@ impl Plan {
         Ok(keys.input || keys.intermediate || keys.output)
     }
 
-    fn receive(
-        &self,
-        windows: &mut FloatWindows,
-        sample: SampleRef<'_>,
-        control: &Control,
-        captures: &mut OwnedSamples,
-        work: &mut WindowWork,
-    ) -> Result<(), ExecutionError> {
-        if sample.value.is_stale() {
-            return Ok(());
-        }
-        let SampleValueRef::Float(value) = sample.value else {
-            return Err(
-                EvaluationError::Unsupported("streaming range needs a float series").into(),
-            );
-        };
-        windows.receive(
-            sample,
-            value,
-            self.last,
-            self.schedule,
-            control,
-            captures,
-            work,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn scan_series(
         &self,
@@ -761,9 +734,9 @@ impl Plan {
         // Finish each evaluation as samples pass it, including several ticks inside one page.
         let scanned = input.advance_window(self.last, control, |s, _| {
             windows.finish_before(s.time_ms, self.schedule, control, &mut captures, output)?;
-            self.receive(&mut windows, s, control, &mut captures, work)
+            windows.receive(s, self.last, self.schedule, control, &mut captures, work)
         });
-        account.samples_read(windows.seen());
+        account.samples_read(windows.read_units(account));
         scanned?;
         input.release_through(self.last.min(bounds.end_ms), control)?;
         drop(input);
