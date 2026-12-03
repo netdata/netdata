@@ -74,6 +74,7 @@ type planStatement struct {
 	id          string // the top-queries Row ID
 	text        string
 	database    string           // "" when the database was dropped
+	databaseOID uint32           // OID of the joined database, zero when unavailable
 	user        string           // "" when the role was dropped
 	roleOID     uint32           // effective role recorded by the provider, zero when unavailable
 	previewOnly bool             // the selector has only a prefix and must fetch the selected row again
@@ -245,7 +246,7 @@ func (f *funcQueryPlan) statementSource(
 	if err != nil {
 		return nil, funcapi.UnavailableResponse(err.Error())
 	}
-	cols := make([]pgColumn, 0, len(statementColumns)+1)
+	cols := make([]pgColumn, 0, len(statementColumns)+2)
 	for _, name := range statementColumns {
 		for _, col := range available {
 			if col.Name == name {
@@ -257,12 +258,11 @@ func (f *funcQueryPlan) statementSource(
 		return nil, funcapi.InternalErrorResponse("%s lacks the columns a plan request reads", src.name)
 	}
 
-	// Carry the recorded role independently of the public Top Queries row ID.
-	cols = append(cols, pgColumn{
-		ColumnMeta: funcapi.ColumnMeta{Name: "roleOID"},
-		agg:        aggKey,
-		src:        "userid",
-	})
+	// Target verification uses private catalog identities independently of the public Top Queries row ID.
+	cols = append(cols,
+		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "roleOID"}, agg: aggKey, src: "userid"},
+		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "databaseOID"}, agg: aggCatalog, expr: "d.oid"},
+	)
 	source := &statementSource{
 		tx:      tx,
 		src:     locked,
@@ -353,7 +353,7 @@ func (s *statementSource) query(ctx context.Context, inner string, listing bool,
 	}
 	query := verifiedStatsReadSQL + ", " + monitorRolesCTE + ` SELECT s."rowId", ` + textExpr + `, s."database", s."user", pg_catalog.octet_length(s."query"),
 		` + planRoleDecisionSQL(s.version, s.planAll) + `,
-		s."roleOID", verified.ok FROM verified LEFT JOIN (` + inner + `) s ON verified.ok LEFT JOIN monitor m ON true` + orderBy
+		s."roleOID", s."databaseOID", verified.ok FROM verified LEFT JOIN (` + inner + `) s ON verified.ok LEFT JOIN monitor m ON true` + orderBy
 	args := append([]any{s.src.extensionOID, s.src.viewOID}, lookupArgs...)
 	rows, err := s.tx.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -367,8 +367,8 @@ func (s *statementSource) query(ctx context.Context, inner string, listing bool,
 		var verified bool
 		var sourceBytes sql.NullInt64
 		var decision planRoleDecision
-		var roleOID sql.Null[uint32]
-		if err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &decision, &roleOID, &verified); err != nil {
+		var roleOID, databaseOID sql.Null[uint32]
+		if err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &decision, &roleOID, &databaseOID, &verified); err != nil {
 			return nil, err
 		}
 		if !verified {
@@ -378,7 +378,8 @@ func (s *statementSource) query(ctx context.Context, inner string, listing bool,
 			continue
 		}
 		stmt := planStatement{
-			id: id.String, text: text.String, database: database.String, user: user.String, roleOID: roleOID.V,
+			id: id.String, text: text.String, database: database.String, databaseOID: databaseOID.V,
+			user: user.String, roleOID: roleOID.V,
 			rolePreview: decision,
 			previewOnly: listing && utf8.RuneCountInString(text.String) > maxQueryTextLength,
 		}
@@ -410,7 +411,7 @@ func (s *statementSource) check(ctx context.Context, stmt *planStatement, source
 		return err
 	case !stmt.check.explainable():
 		stmt.reason = stmt.check.reason
-	case stmt.database == "":
+	case stmt.database == "" || stmt.databaseOID == 0:
 		stmt.reason = reasonNoDatabase
 	case stmt.roleOID == 0:
 		stmt.reason = reasonMissingPlanRole
@@ -568,14 +569,20 @@ func (f *funcQueryPlan) explain(
 	if _, err := conn.SimpleQuery(ctx, "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"); err != nil {
 		return timeout.queryError(ctx, err, "failed to start a read-only transaction")
 	}
-	// Capture the original fallback before pinning the catalog path for collector-owned SQL.
+	// Verify the database route and capture the original search_path before changing session settings.
 	startup, err := conn.QueryRow(ctx, planStartupSQL)
 	if err != nil {
-		return timeout.queryError(ctx, err, "failed to read the plan server version and startup search_path")
+		return timeout.verificationError(ctx, err, "failed to verify the planning connection for database %q (OID %d)", stmt.database, stmt.databaseOID)
 	}
-	if len(startup) != 4 || startup[2] == "" || startup[3] == "" {
-		return funcapi.UnavailableResponse("could not determine the plan server version and startup search_path setting and source")
+	if len(startup) != 6 || startup[2] == "" || startup[3] == "" || startup[4] == "" || startup[5] == "" {
+		return funcapi.ErrorResponse(503, "incomplete startup information on the planning connection for database %q (OID %d)", stmt.database, stmt.databaseOID)
 	}
+	targetDatabase, targetOID := startup[4], startup[5]
+	if targetOID != strconv.FormatUint(uint64(stmt.databaseOID), 10) {
+		return funcapi.ErrorResponse(503, "expected database %q (OID %d) but the planning connection reached %q (OID %s)",
+			stmt.database, stmt.databaseOID, targetDatabase, targetOID)
+	}
+	stmt.database = targetDatabase
 	version, err := strconv.Atoi(startup[0])
 	if err != nil {
 		return funcapi.InternalErrorResponse("invalid plan server version %q", startup[0])
@@ -684,6 +691,15 @@ func explainPrepared(ctx context.Context, conn PlanConn, prepare string) ([]stri
 
 // Legacy EXPLAIN EXECUTE can fail a domain constraint when it supplies NULL for a parameter.
 var errLegacyPlanConstraint = errors.New("PostgreSQL reported a domain constraint while planning with NULL parameter values")
+
+// An unverifiable target is unavailable. Preserve the shared cancellation and timeout responses.
+func (t functionTimeout) verificationError(ctx context.Context, err error, format string, args ...any) *funcapi.FunctionResponse {
+	resp := t.queryError(ctx, err, format, args...)
+	if resp.Status == 500 {
+		resp.Status = 503
+	}
+	return resp
+}
 
 // SQLSTATE codes a plan request maps to its own statuses.
 const (

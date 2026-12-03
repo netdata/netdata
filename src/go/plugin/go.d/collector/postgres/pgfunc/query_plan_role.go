@@ -80,11 +80,7 @@ LEFT JOIN monitor m ON true`
 func authorizePlanRole(ctx context.Context, conn PlanConn, timeout functionTimeout, version int, widen bool, stmt *planStatement) *funcapi.FunctionResponse {
 	row, err := conn.QueryRow(ctx, targetRoleSQL(version, widen), strconv.FormatUint(uint64(stmt.roleOID), 10))
 	if err != nil {
-		resp := timeout.queryError(ctx, err, "failed to verify roles on the planning connection")
-		if resp.Status == 500 {
-			resp.Status = 503
-		}
-		return resp
+		return timeout.verificationError(ctx, err, "failed to verify roles on the planning connection")
 	}
 	if len(row) != 2 {
 		return funcapi.UnavailableResponse("the planning connection returned an incomplete role check")

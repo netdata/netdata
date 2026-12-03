@@ -33,17 +33,18 @@ type planCall struct {
 
 // fakePlanConn answers plan requests like a server would, recording each one.
 type fakePlanConn struct {
-	version string
-	calls   []planCall
-	fail    map[string]error // a call whose SQL starts with the key fails with the error
-	plan    string           // the EXPLAIN output
-	params  string           // the parameter count of the prepared statement
-	roleRow []string         // the target role decision and the current recorded role name
-	roleErr error
-	startup []string // path, source and effective role
-	pathRow []string // optional catalog setting and its scope
-	schemas string   // effective PostgreSQL schema list
-	closed  bool
+	version  string
+	calls    []planCall
+	fail     map[string]error // a call whose SQL starts with the key fails with the error
+	plan     string           // the EXPLAIN output
+	params   string           // the parameter count of the prepared statement
+	roleRow  []string         // the target role decision and the current recorded role name
+	roleErr  error
+	startup  []string // path, source and effective role
+	database []string // name and OID reported by the target
+	pathRow  []string // optional catalog setting and its scope
+	schemas  string   // effective PostgreSQL schema list
+	closed   bool
 }
 
 func (c *fakePlanConn) do(kind, query string, args []string) ([]string, error) {
@@ -59,7 +60,8 @@ func (c *fakePlanConn) do(kind, query string, args []string) ([]string, error) {
 	}
 	switch {
 	case query == planStartupSQL:
-		return append([]string{c.version}, c.startup...), nil
+		row := append([]string{c.version}, c.startup...)
+		return append(row, c.database...), nil
 	case strings.Contains(query, "pg_has_role"):
 		return c.roleRow, c.roleErr
 	case strings.HasPrefix(query, "EXPLAIN"):
@@ -132,12 +134,13 @@ func newPlanTest(t *testing.T, cfg Config) *planTest {
 		db:   db,
 		mock: mock,
 		conn: &fakePlanConn{
-			version: "170002",
-			plan:    readPlanJSON(t, "pg17_generic_join.json"),
-			params:  "0",
-			roleRow: []string{"allowed", "app"},
-			startup: []string{planTestStartupPath, "default", "netdata"},
-			schemas: `["pg_catalog","app","public"]`,
+			version:  "170002",
+			plan:     readPlanJSON(t, "pg17_generic_join.json"),
+			params:   "0",
+			roleRow:  []string{"allowed", "app"},
+			startup:  []string{planTestStartupPath, "default", "netdata"},
+			database: []string{"shop", "16384"},
+			schemas:  `["pg_catalog","app","public"]`,
 		},
 	}
 	deps := testDeps{
@@ -186,7 +189,7 @@ const planStatementReadVerificationPattern = `^WITH verified AS MATERIALIZED \(.
 	preferredStatsProviderPattern + planProviderMembershipPattern +
 	`.*p\.oid = \$1 AND p\.view_oid = \$2 AND p\.can_select.*AS ok`
 
-const planStatementDataJoinPattern = `.*verified\.ok(?: AS [a-z_]+)? FROM verified LEFT JOIN \(.*`
+const planStatementDataJoinPattern = `.*s\."databaseOID", verified\.ok(?: AS [a-z_]+)? FROM verified LEFT JOIN \(.*d\.oid AS "databaseOID".*`
 const planStatementListPattern = `pg_catalog\.left\(s\."query", 4097\)` + planStatementDataJoinPattern +
 	`ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT 500`
 const planStatementByIDPattern = `SELECT s\."rowId", s\."query"` + planStatementDataJoinPattern +
@@ -240,11 +243,11 @@ func (pt *planTest) expectStatements(stmts ...[]any) {
 }
 
 func newStatementRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleDecision", "roleOID", "verified"})
+	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleDecision", "roleOID", "databaseOID", "verified"})
 }
 
 func emptyStatementRows(verified bool) *sqlmock.Rows {
-	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, verified)
+	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, nil, verified)
 }
 
 // statementRows scripts the provider's Row ID, text, database, user, optional role decision and optional raw role OID.
@@ -263,7 +266,11 @@ func statementRows(stmts ...[]any) *sqlmock.Rows {
 			roleOID = s[5].(int)
 		}
 		text, _ := s[1].(string)
-		rows.AddRow(s[0], s[1], s[2], s[3], len(text), decision, roleOID, true)
+		var databaseOID driver.Value
+		if s[2] != nil {
+			databaseOID = 16384
+		}
+		rows.AddRow(s[0], s[1], s[2], s[3], len(text), decision, roleOID, databaseOID, true)
 	}
 	return rows
 }
@@ -468,6 +475,68 @@ func TestFuncQueryPlan_RefreshListingVersion(t *testing.T) {
 	pt.expectStatements(stmtJoin)
 	resp := pt.handle(req)
 	require.Equal(t, 200, resp.Status, resp.Message)
+}
+
+func TestFuncQueryPlan_TargetDatabaseMismatch(t *testing.T) {
+	for _, tc := range []struct {
+		name, version, database string
+		widen                   bool
+	}{
+		{"legacy route", "120000", "warehouse", false},
+		{"legacy route after database recreation", "150000", "shop", true},
+		{"native route after database recreation", "160000", "shop", false},
+		{"native route with widening", "170000", "warehouse", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg Config
+			cfg.Functions.QueryPlan.PlanAllStatements = tc.widen
+			pt := newPlanTest(t, cfg)
+			pt.expectVersion(tc.version)
+			pt.expectStatements(stmtJoin)
+			pt.conn.version = tc.version
+			pt.conn.database = []string{tc.database, "20000"}
+
+			resp := pt.handle(funcapi.RawMethodRequest{})
+			require.Equal(t, 503, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, `"shop" (OID 16384)`)
+			assert.Contains(t, resp.Message, strconv.Quote(tc.database)+" (OID 20000)")
+			assert.Empty(t, resp.Data)
+			assert.Equal(t, []planCall{
+				{kind: "simple", sql: "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"},
+				{kind: "row", sql: planStartupSQL},
+			}, pt.conn.calls)
+			assert.True(t, pt.conn.closed)
+		})
+	}
+}
+
+func TestFuncQueryPlan_TargetDatabaseReadError(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{sql.ErrNoRows, 503},
+		{context.Canceled, 499},
+		{context.DeadlineExceeded, 504},
+	} {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.expectVersion("170002")
+			pt.expectStatements(stmtJoin)
+			pt.conn.fail = map[string]error{planStartupSQL: tc.err}
+			resp := pt.handle(funcapi.RawMethodRequest{})
+			require.Equal(t, tc.status, resp.Status, resp.Message)
+			if tc.status == 503 {
+				assert.Contains(t, resp.Message, `"shop"`)
+				assert.Contains(t, resp.Message, "16384")
+			}
+			assert.Equal(t, []planCall{
+				{kind: "simple", sql: "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"},
+				{kind: "row", sql: planStartupSQL},
+			}, pt.conn.calls)
+			assert.True(t, pt.conn.closed)
+		})
+	}
 }
 
 func TestFuncQueryPlan_TargetBelowMinimum(t *testing.T) {
