@@ -138,3 +138,31 @@ func TestResumeKeepsHighestEpochSeen(t *testing.T) {
 	assert.Equal(t, uint64(10), d.Self.Epoch)
 	assert.True(t, d.PersistEpoch)
 }
+
+// A resumed pending member waits a full hold-down from its resume: its first evaluation comes before it sees any
+// peer, so the time it waited before the stop cannot let it take over blind.
+func TestResumedPendingMemberWaitsAgain(t *testing.T) {
+	cfg := Config{
+		Self:     "a",
+		HoldDown: testHoldDown,
+		LeaseTTL: time.Minute,
+	}
+	core, err := New(cfg, 4, testStart)
+	require.NoError(t, err)
+	stop := testStart.Add(testHoldDown - time.Millisecond)
+	require.Equal(t, StatePending, core.Evaluate(stop, nil).Self.State)
+	snapshot := core.Snapshot(stop)
+
+	resume := stop.Add(10 * time.Millisecond)
+	resumed, err := Resume(cfg, snapshot, resume)
+	require.NoError(t, err)
+	assert.Equal(t, Decision{
+		Self: Member{
+			ID:    "a",
+			State: StatePending,
+			Epoch: 4,
+		},
+		Units:          []Unit{},
+		NextEvaluation: resume.Add(testHoldDown),
+	}, resumed.Evaluate(resume, nil))
+}

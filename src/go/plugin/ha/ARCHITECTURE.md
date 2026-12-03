@@ -81,8 +81,8 @@ process. Without carry-over the active member would start `pending` and stop its
   decision state (state, epochs, claims, leases) and the time it took its role, keyed by group and member ID. The
   next runtime of that group takes it, if its epoch is the persisted one.
 - Within the carry-over lifetime, half the shorter of the two runtimes' hold-downs after the stop, the new runtime
-  resumes: an active member stays active with the same epoch, and `Time In Role` continues. Later it starts
-  `pending`, with its epochs.
+  resumes: an active member stays active with the same epoch, and `Time In Role` continues; a `pending` member waits
+  a full hold-down again, as it has not seen any peer yet. Later it starts `pending`, with its epochs.
 - Margin: peers start their hold-down no earlier than they see the member leave, so with equal hold-downs a resumed
   member has at least half a hold-down to rejoin and advertise before any peer can take over. Members of a group
   SHOULD use the same `hold_down`. A replacement that takes longer starts `pending` and turns `standby` under the

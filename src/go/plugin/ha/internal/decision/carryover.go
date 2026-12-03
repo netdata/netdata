@@ -15,27 +15,25 @@ type Snapshot struct {
 	holdDown time.Duration
 	taken    time.Time
 
-	state         State
-	epoch         uint64
-	maxSeen       uint64
-	noActiveSince time.Time
-	leases        map[string]time.Time
-	collecting    map[string]bool
+	state      State
+	epoch      uint64
+	maxSeen    uint64
+	leases     map[string]time.Time
+	collecting map[string]bool
 }
 
 // Snapshot returns the core's state at now, for a successor runtime of this member. The caller takes it after its
 // last evaluation, before it tells its peers that it stops.
 func (c *Core) Snapshot(now time.Time) Snapshot {
 	return Snapshot{
-		self:          c.cfg.Self,
-		holdDown:      c.cfg.HoldDown,
-		taken:         now,
-		state:         c.state,
-		epoch:         c.epoch,
-		maxSeen:       c.maxSeen,
-		noActiveSince: c.noActiveSince,
-		leases:        maps.Clone(c.leases),
-		collecting:    maps.Clone(c.collecting),
+		self:       c.cfg.Self,
+		holdDown:   c.cfg.HoldDown,
+		taken:      now,
+		state:      c.state,
+		epoch:      c.epoch,
+		maxSeen:    c.maxSeen,
+		leases:     maps.Clone(c.leases),
+		collecting: maps.Clone(c.collecting),
 	}
 }
 
@@ -55,7 +53,8 @@ func CarryOverLifetime(s Snapshot, cfg Config) time.Duration {
 // Resume returns the core of a member that continues from a snapshot of its previous runtime at now.
 //
 // Within the carry-over lifetime, the member continues in the snapshot's state, with its epochs, claims and leases:
-// an active member stays active with the same epoch. After it, the member starts pending as New does, with the
+// an active member stays active with the same epoch. A pending member waits a full hold-down from now, as its first
+// evaluation comes before it sees any peer. After the lifetime, the member starts pending as New does, with the
 // snapshot's epochs and leases but no claims. The snapshot MUST belong to the same member.
 func Resume(cfg Config, s Snapshot, now time.Time) (*Core, error) {
 	if s.self != cfg.Self {
@@ -71,7 +70,6 @@ func Resume(cfg Config, s Snapshot, now time.Time) (*Core, error) {
 		return c, nil
 	}
 	c.state = s.state
-	c.noActiveSince = s.noActiveSince
 	maps.Copy(c.collecting, s.collecting)
 	return c, nil
 }

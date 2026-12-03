@@ -102,8 +102,9 @@ runtime's state instead of `pending`.
 6. A promoted member takes over at its next evaluation, unless it is already active.
 7. A runtime that replaces a stopped runtime of the same member in the same process (a configuration change)
    resumes its state, epochs, claims and leases when it starts within the carry-over lifetime: half the shorter of
-   the two runtimes' hold-downs after the snapshot. Later, it starts `pending` with the snapshot's epochs and leases
-   and no claims. Peers start their hold-down no earlier than they see the stopped runtime leave, so with equal
+   the two runtimes' hold-downs after the snapshot. A resumed `pending` member waits a full hold-down from its
+   resume, as it has not seen any peer yet. Later, it starts `pending` with the snapshot's epochs and leases and no
+   claims. Peers start their hold-down no earlier than they see the stopped runtime leave, so with equal
    hold-downs a resumed member has at least half a hold-down to rejoin and advertise its state before any peer can
    take over; members of a group SHOULD share one hold-down.
 
