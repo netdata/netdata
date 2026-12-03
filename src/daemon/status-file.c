@@ -1105,8 +1105,8 @@ static bool daemon_status_file_refresh(DAEMON_STATUS status) {
     // hold rrd_wrlock() loading metadata after rrd_init.  Restrict to background
     // refreshes only (status == DAEMON_STATUS_NONE): status transitions — including
     // the RUNNING transition at the end of netdata_main() — must never block here
-    // because line 897 above already updated session_status.status before this
-    // guard runs, so checking session_status.status alone is insufficient.
+    // because the `session_status.status = status` assignment above already ran
+    // before this guard, so checking session_status.status alone is insufficient.
     // Also skip when still initializing or during shutdown.
     if(
 #if defined(OS_WINDOWS)

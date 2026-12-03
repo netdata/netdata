@@ -441,7 +441,7 @@ void socket_listen_main_static_threaded_worker(void *ptr) {
     // actually entered the poll loop. Without this the absence of any WEB
     // log line is hard to distinguish from a worker that never started.
     nd_log(NDLS_DAEMON, NDLP_INFO,
-           "WEB: worker %u entered static-threaded poll loop, max_sockets=%zu, listen_socket_count=%zu",
+           "WEB: worker %u starting static-threaded poll loop, max_sockets=%zu, listen_socket_count=%zu",
            worker_private->id, worker_private->max_sockets, api_sockets.opened);
     worker_register_job_name(WORKER_JOB_ADD_CONNECTION, "connect");
     worker_register_job_name(WORKER_JOB_DEL_COLLECTION, "disconnect");
@@ -485,7 +485,7 @@ void socket_listen_main_static_threaded_worker(void *ptr) {
     else
         nd_log(NDLS_DAEMON, NDLP_ERR,
                "WEB: worker %u exited poll loop UNEXPECTEDLY while service is still running. "
-               "The web server listener has died -- the dashboard will not refresh.",
+               "This worker no longer serves requests; the other web workers may still do.",
                worker_private->id);
 }
 
