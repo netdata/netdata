@@ -60,6 +60,20 @@ func TestProcessLifecycle(t *testing.T) {
 			defer reader.Close()
 			want, initialRunnerThreads := processSnapshot(t, reader)
 
+			sample := func(phase string, waitForRelease bool) (process.Snapshot, int) {
+				t.Helper()
+				got, runnerThreads := processSnapshot(t, reader)
+				if waitForRelease && got.Released < want.Released {
+					// sched_process_free can run after waitpid or pthread_join returns.
+					t.Logf("%s: waiting for deferred release (%d of %d observed)", phase, got.Released, want.Released)
+					deadline := time.Now().Add(5 * time.Second)
+					for got.Released < want.Released && time.Now().Before(deadline) {
+						time.Sleep(10 * time.Millisecond)
+						got, runnerThreads = processSnapshot(t, reader)
+					}
+				}
+				return got, runnerThreads
+			}
 			step := func(command string, waitForRelease bool) {
 				t.Helper()
 				_, err := input.Write([]byte(command + "\n"))
@@ -68,21 +82,7 @@ func TestProcessLifecycle(t *testing.T) {
 				require.NoError(t, err, "%s", command)
 				require.Equal(t, command+"\n", response)
 
-				var got process.Snapshot
-				var runnerThreads int
-				read := func() bool {
-					got, runnerThreads = processSnapshot(t, reader)
-					return got.Released >= want.Released
-				}
-				if waitForRelease {
-					// sched_process_free can run after waitpid or pthread_join returns.
-					deadline := time.Now().Add(5 * time.Second)
-					for !read() && time.Now().Before(deadline) {
-						time.Sleep(10 * time.Millisecond)
-					}
-				} else {
-					read()
-				}
+				got, runnerThreads := sample(command, waitForRelease)
 				require.GreaterOrEqual(t, runnerThreads, initialRunnerThreads, "test runner lost a thread")
 				started := uint64(runnerThreads - initialRunnerThreads)
 				require.GreaterOrEqual(t, got.Threads, started)
@@ -119,11 +119,15 @@ func TestProcessLifecycle(t *testing.T) {
 			step("handler-errors", false)
 			step("seccomp-denial", false)
 
-			reader.Close()
 			require.NoError(t, input.Close())
 			err = cmd.Wait()
 			waited = true
 			require.NoError(t, err)
+			// Account for the worker's own release before attaching the next reader.
+			want.Released++
+			got, _ := sample("workload-exit", true)
+			require.Equal(t, want.Released, got.Released, "workload-exit; host totals require a quiet guest")
+			t.Logf("workload-exit: deferred releases reached %d", got.Released)
 		})
 	}
 }
