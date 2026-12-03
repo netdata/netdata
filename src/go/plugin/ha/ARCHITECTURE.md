@@ -109,7 +109,7 @@ process. Without carry-over the active member would start `pending` and stop its
 
 - One memberlist instance per group, bound to `listen` (UDP for probes and gossip, TCP for state exchange and joins).
   memberlist is `hashicorp/memberlist` v0.7.0 (MPL-2.0).
-- Metadata, gossiped with every alive message (at most 279 bytes, under memberlist's 512): format version, state,
+- Metadata, gossiped with every alive message (at most 278 bytes, under memberlist's 512): format version, state,
   takeover epoch, size and digest of the unit list, and the host name.
 - Unit list, sent by state exchange (on join and push/pull every 30 s) and by a reliable message when it changes or a
   member becomes alive: member ID and, per unit, its ID (1 to 255 bytes) and a collecting bit. A list holds at most
