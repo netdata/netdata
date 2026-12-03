@@ -253,7 +253,8 @@ func TestScenarios(t *testing.T) {
 					"b": {State: StateStandby, Active: "a", Owned: []string{"ub", "x"}},
 				}},
 				{do: setUnits("a", "s", "ua", "x"), run: time.Second, want: map[string]memberView{
-					// b has not seen a's new list yet: both own x for one round.
+					// The one move without a failure: the active member starts to have a unit another member
+					// collects. b has not seen a's new list yet, so both own x for one round.
 					"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"s", "ua", "x"}},
 					"b": {State: StateStandby, Active: "a", Owned: []string{"ub", "x"}},
 				}},
@@ -287,11 +288,12 @@ func TestScenarios(t *testing.T) {
 				}},
 			},
 		},
-		"unit the active member lacks goes to the first-ranked candidate": {
+		"unit the active member lacks stays with its collector when a higher-ranked holder returns": {
 			epochs: map[string]uint64{"a": 0, "b": 0, "c": 0},
 			units:  map[string][]string{"a": {"s"}, "b": {"s", "bc"}, "c": {"s", "bc"}},
 			steps: []scenarioStep{
 				{run: 6 * time.Second, want: map[string]memberView{
+					// Nobody collects bc yet, so the first-ranked holder takes it.
 					"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
 					"b": {State: StateStandby, Active: "a", Owned: []string{"bc"}},
 					"c": {State: StateStandby, Active: "a"},
@@ -301,13 +303,58 @@ func TestScenarios(t *testing.T) {
 					"c": {State: StateStandby, Active: "a", Owned: []string{"bc"}},
 				}},
 				{do: restart("b"), run: 2 * time.Second, want: map[string]memberView{
-					// The owner of a unit the active member lacks follows rank, so it moves back.
+					// b ranks above c but takes nothing back: c collects bc.
 					"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
-					"b": {State: StateStandby, Active: "a", Owned: []string{"bc"}},
-					"c": {State: StateStandby, Active: "a"},
+					"b": {State: StateStandby, Active: "a"},
+					"c": {State: StateStandby, Active: "a", Owned: []string{"bc"}},
+				}},
+				{run: quiet, want: map[string]memberView{
+					"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
+					"b": {State: StateStandby, Active: "a"},
+					"c": {State: StateStandby, Active: "a", Owned: []string{"bc"}},
 				}},
 			},
 			noDoubleActive: true,
+		},
+		"two collectors of one unit after a heal: the first-ranked keeps it": {
+			// x is on b and d only. The partition {a, b} | {c, d} gives each side its own collector of x.
+			epochs: map[string]uint64{"a": 0, "b": 0, "c": 0, "d": 0},
+			units:  map[string][]string{"a": {"s"}, "b": {"s", "x"}, "c": {"s"}, "d": {"s", "x"}},
+			steps: []scenarioStep{
+				{run: 6 * time.Second, want: map[string]memberView{
+					"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
+					"b": {State: StateStandby, Active: "a", Owned: []string{"x"}},
+					"c": {State: StateStandby, Active: "a"},
+					"d": {State: StateStandby, Active: "a"},
+				}},
+				{
+					do:  actions(cutLink("a", "c"), cutLink("a", "d"), cutLink("b", "c"), cutLink("b", "d")),
+					run: 7 * time.Second,
+					want: map[string]memberView{
+						"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"s"}},
+						"b": {State: StateStandby, Active: "a", Owned: []string{"x"}},
+						"c": {State: StateActive, Epoch: 2, Active: "c", Owned: []string{"s"}},
+						"d": {State: StateStandby, Active: "c", Owned: []string{"x"}},
+					},
+				},
+				{
+					do:  actions(healLink("a", "c"), healLink("a", "d"), healLink("b", "c"), healLink("b", "d")),
+					run: 2 * time.Second,
+					want: map[string]memberView{
+						// b and d both claimed x; b ranks first, so d lets it go.
+						"a": {State: StateStandby, Epoch: 1, Active: "c"},
+						"b": {State: StateStandby, Active: "c", Owned: []string{"x"}},
+						"c": {State: StateActive, Epoch: 2, Active: "c", Owned: []string{"s"}},
+						"d": {State: StateStandby, Active: "c"},
+					},
+				},
+				{run: quiet, want: map[string]memberView{
+					"a": {State: StateStandby, Epoch: 1, Active: "c"},
+					"b": {State: StateStandby, Active: "c", Owned: []string{"x"}},
+					"c": {State: StateActive, Epoch: 2, Active: "c", Owned: []string{"s"}},
+					"d": {State: StateStandby, Active: "c"},
+				}},
+			},
 		},
 		"member that sees only a standby peer takes over after the hold-down": {
 			epochs: map[string]uint64{"a": 0, "b": 0, "c": 5},

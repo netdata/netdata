@@ -28,8 +28,8 @@ type Core struct {
 
 	// leases maps a unit to the time of its last local renewal.
 	leases map[string]time.Time
-	// settledOwners holds the owners decided by the last evaluation that saw an active member.
-	settledOwners map[string]string
+	// collecting holds the units this member owned by its previous decision: what it advertised as collected.
+	collecting map[string]bool
 }
 
 // New returns the core of one member that starts at now with its persisted takeover epoch. The member starts
@@ -51,7 +51,7 @@ func New(cfg Config, epoch uint64, now time.Time) (*Core, error) {
 		maxSeen:       epoch,
 		noActiveSince: now,
 		leases:        make(map[string]time.Time),
-		settledOwners: make(map[string]string),
+		collecting:    make(map[string]bool),
 	}, nil
 }
 
@@ -85,11 +85,17 @@ func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
 
 	c.updateState(now, view)
 
+	// This member takes part in the decision with the claims of its previous decision, as its peers do.
 	self := Member{
 		ID:    c.cfg.Self,
 		State: c.state,
 		Epoch: c.epoch,
-		Units: slices.Sorted(maps.Keys(c.leases)),
+	}
+	for _, id := range slices.Sorted(maps.Keys(c.leases)) {
+		self.Units = append(self.Units, HeldUnit{
+			ID:         id,
+			Collecting: c.collecting[id],
+		})
 	}
 	members := append(view, self)
 
@@ -98,11 +104,21 @@ func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
 		Self:           self,
 		PersistEpoch:   c.epochChanged,
 		ActiveMembers:  actives,
-		Units:          c.decideUnits(members, actives),
+		Units:          decideUnits(members, actives),
 		NextEvaluation: c.nextEvaluation(now),
 	}
 	if len(actives) > 0 {
 		d.Active = actives[0]
+	}
+
+	// The advertisement follows the new decision.
+	clear(c.collecting)
+	for i, u := range d.Self.Units {
+		owns := d.Owns(u.ID)
+		d.Self.Units[i].Collecting = owns
+		if owns {
+			c.collecting[u.ID] = true
+		}
 	}
 	c.epochChanged = false
 	return d
@@ -175,26 +191,36 @@ func (c *Core) takeOver() {
 	c.state = StateActive
 }
 
+// holder is a member that has a unit, with its claim on it.
+type holder struct {
+	member     Member
+	collecting bool
+}
+
 // decideUnits builds the candidates and owner of every unit known to this member or a visible peer.
-func (c *Core) decideUnits(members []Member, actives []string) []Unit {
-	holders := make(map[string][]Member)
+func decideUnits(members []Member, actives []string) []Unit {
+	holders := make(map[string][]holder)
 	for _, m := range members {
 		for _, u := range m.Units {
-			if u == "" {
+			if u.ID == "" {
 				continue
 			}
 			// Members are visited one at a time, so a unit repeated in one list shows up as a repeated last holder.
-			if hs := holders[u]; len(hs) > 0 && hs[len(hs)-1].ID == m.ID {
+			hs := holders[u.ID]
+			if last := len(hs) - 1; last >= 0 && hs[last].member.ID == m.ID {
+				hs[last].collecting = hs[last].collecting || u.Collecting
 				continue
 			}
-			holders[u] = append(holders[u], m)
+			holders[u.ID] = append(hs, holder{
+				member:     m,
+				collecting: u.Collecting,
+			})
 		}
 	}
 
-	settled := len(actives) > 0
-	var owners map[string]string
-	if settled {
-		owners = make(map[string]string, len(holders))
+	var active string
+	if len(actives) > 0 {
+		active = actives[0]
 	}
 
 	units := make([]Unit, 0, len(holders))
@@ -202,36 +228,39 @@ func (c *Core) decideUnits(members []Member, actives []string) []Unit {
 		hs := holders[id]
 		candidates := make([]string, len(hs))
 		for i, h := range hs {
-			candidates[i] = h.ID
+			candidates[i] = h.member.ID
 		}
 		slices.Sort(candidates)
-
-		var owner string
-		if settled {
-			owner = chooseOwner(actives[0], hs, candidates)
-			owners[id] = owner
-		} else if prev := c.settledOwners[id]; slices.Contains(candidates, prev) {
-			owner = prev
-		}
 		units = append(units, Unit{
 			ID:         id,
-			Owner:      owner,
+			Owner:      chooseOwner(active, hs),
 			Candidates: candidates,
 		})
-	}
-
-	if settled {
-		c.settledOwners = owners
 	}
 	return units
 }
 
-// chooseOwner prefers the group's active member and otherwise takes the first-ranked holder.
-func chooseOwner(active string, holders []Member, candidates []string) string {
-	if slices.Contains(candidates, active) {
+// chooseOwner applies the unit rules: the group's active member if it has the unit; else the member that collects
+// it, the first-ranked if several claim it; else, while an active member is visible, the first-ranked holder. With
+// no active member visible, nothing new is claimed.
+func chooseOwner(active string, hs []holder) string {
+	if active != "" && slices.ContainsFunc(hs, func(h holder) bool { return h.member.ID == active }) {
 		return active
 	}
-	return slices.MinFunc(holders, compareRank).ID
+	var claimant *Member
+	for i := range hs {
+		if hs[i].collecting && (claimant == nil || compareRank(hs[i].member, *claimant) < 0) {
+			claimant = &hs[i].member
+		}
+	}
+	switch {
+	case claimant != nil:
+		return claimant.ID
+	case active != "":
+		return slices.MinFunc(hs, func(a, b holder) int { return compareRank(a.member, b.member) }).member.ID
+	default:
+		return ""
+	}
 }
 
 func (c *Core) nextEvaluation(now time.Time) time.Time {

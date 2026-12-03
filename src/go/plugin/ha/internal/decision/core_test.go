@@ -81,7 +81,7 @@ func TestEvaluate(t *testing.T) {
 				Self: Member{
 					ID:    "a",
 					State: StatePending,
-					Units: []string{"u"},
+					Units: []HeldUnit{{ID: "u"}},
 				},
 				Units:          []Unit{{ID: "u", Candidates: []string{"a"}}},
 				NextEvaluation: at(3 * time.Second),
@@ -119,8 +119,8 @@ func TestEvaluate(t *testing.T) {
 			peers: []Member{
 				{ID: "", State: StateActive, Epoch: 9},
 				{ID: "a", State: StateActive, Epoch: 9},
-				{ID: "b", State: StateStandby, Epoch: 1, Units: []string{"x", "x", ""}},
-				{ID: "b", State: StateActive, Epoch: 3, Units: []string{"y"}},
+				{ID: "b", State: StateStandby, Epoch: 1, Units: []HeldUnit{{ID: "x"}, {ID: "x"}, {ID: ""}}},
+				{ID: "b", State: StateActive, Epoch: 3, Units: []HeldUnit{{ID: "y"}}},
 			},
 			want: Decision{
 				Self: Member{
@@ -130,6 +130,84 @@ func TestEvaluate(t *testing.T) {
 				Active:        "b",
 				ActiveMembers: []string{"b"},
 				Units:         []Unit{{ID: "y", Owner: "b", Candidates: []string{"b"}}},
+			},
+		},
+		"a unit the active member lacks goes to its first-ranked collector, not its first-ranked holder": {
+			now: at(time.Second),
+			peers: []Member{
+				{ID: "b", State: StateActive, Epoch: 1, Units: []HeldUnit{{ID: "s", Collecting: true}}},
+				{ID: "c", State: StateStandby, Units: []HeldUnit{{ID: "x"}}},
+				{ID: "d", State: StateStandby, Units: []HeldUnit{{ID: "x", Collecting: true}}},
+				{ID: "e", State: StateStandby, Units: []HeldUnit{{ID: "x", Collecting: true}}},
+			},
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateStandby,
+				},
+				Active:        "b",
+				ActiveMembers: []string{"b"},
+				Units: []Unit{
+					{ID: "s", Owner: "b", Candidates: []string{"b"}},
+					{ID: "x", Owner: "d", Candidates: []string{"c", "d", "e"}},
+				},
+			},
+		},
+		"the active member owns a unit it has, whoever collects it": {
+			now: at(time.Second),
+			peers: []Member{
+				{ID: "b", State: StateActive, Epoch: 1, Units: []HeldUnit{{ID: "x"}}},
+				{ID: "c", State: StateStandby, Units: []HeldUnit{{ID: "x", Collecting: true}}},
+			},
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateStandby,
+				},
+				Active:        "b",
+				ActiveMembers: []string{"b"},
+				Units:         []Unit{{ID: "x", Owner: "b", Candidates: []string{"b", "c"}}},
+			},
+		},
+		"with no collector the first-ranked holder owns the unit and advertises it": {
+			leases: []string{"x"},
+			now:    at(time.Second),
+			peers: []Member{
+				{ID: "b", State: StateActive, Epoch: 1},
+				{ID: "c", State: StateStandby, Units: []HeldUnit{{ID: "x"}}},
+			},
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateStandby,
+					Units: []HeldUnit{{ID: "x", Collecting: true}},
+				},
+				Active:         "b",
+				ActiveMembers:  []string{"b"},
+				Units:          []Unit{{ID: "x", Owner: "a", Candidates: []string{"a", "c"}}},
+				NextEvaluation: at(3 * time.Second),
+			},
+		},
+		"with no active member visible a member keeps what it collects and claims nothing new": {
+			leases: []string{"u"},
+			prep: func(c *Core) {
+				c.Evaluate(at(time.Second), []Member{{ID: "b", State: StateActive, Epoch: 1}})
+				c.Lease("w", at(time.Second))
+			},
+			now:   at(2 * time.Second),
+			peers: []Member{{ID: "c", Units: []HeldUnit{{ID: "v", Collecting: true}}}},
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StatePending,
+					Units: []HeldUnit{{ID: "u", Collecting: true}, {ID: "w"}},
+				},
+				Units: []Unit{
+					{ID: "u", Owner: "a", Candidates: []string{"a"}},
+					{ID: "v", Owner: "c", Candidates: []string{"c"}},
+					{ID: "w", Candidates: []string{"a"}},
+				},
+				NextEvaluation: at(3 * time.Second),
 			},
 		},
 		"takeover epoch is above every epoch seen": {
@@ -239,7 +317,7 @@ func TestEvaluate(t *testing.T) {
 				Self: Member{
 					ID:    "a",
 					State: StatePending,
-					Units: []string{"v"},
+					Units: []HeldUnit{{ID: "v"}},
 				},
 				Units:          []Unit{{ID: "v", Candidates: []string{"a"}}},
 				NextEvaluation: at(5 * time.Second),

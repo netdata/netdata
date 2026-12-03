@@ -45,7 +45,15 @@ type Member struct {
 	ID    string
 	State State
 	Epoch uint64
-	Units []string
+	Units []HeldUnit
+}
+
+// HeldUnit is one unit in a member's advertisement.
+type HeldUnit struct {
+	// ID is the opaque unit identifier.
+	ID string
+	// Collecting is true when the member owns the unit by its own latest decision.
+	Collecting bool
 }
 
 // Config configures one group's core.
@@ -75,7 +83,8 @@ func (u Unit) SingleCandidate() bool {
 
 // Decision is the result of one evaluation.
 type Decision struct {
-	// Self is what this member advertises to its peers now, its state included. Units is sorted.
+	// Self is what this member advertises to its peers now, its state and the units it owns included. Units is
+	// sorted by ID.
 	Self Member
 	// PersistEpoch is true when Self.Epoch changed since the previous decision. The caller MUST persist it before it
 	// publishes Self.
