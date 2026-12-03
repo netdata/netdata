@@ -365,6 +365,16 @@ func (c *storeCore) prepareHostScopeForWriteLocked(scope HostScope) (HostScope, 
 	if c.active == nil {
 		return scope, true
 	}
+	// The common case, a scope already staged this cycle, is resolved here without a call.
+	if existing, ok := c.active.hostScopes[scope.ScopeKey]; ok && hostScopeEqual(existing, scope) {
+		return existing, true
+	}
+	return c.stageHostScopeLocked(scope)
+}
+
+// stageHostScopeLocked is prepareHostScopeForWriteLocked for an already normalized scope and
+// an active cycle.
+func (c *storeCore) stageHostScopeLocked(scope HostScope) (HostScope, bool) {
 	if existing, ok := c.active.hostScopes[scope.ScopeKey]; ok {
 		if hostScopeEqual(existing, scope) {
 			return existing, true

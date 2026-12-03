@@ -188,7 +188,7 @@ func (f *cycleFrame) recycle() bool {
 		len(f.measureSetGauges) + len(f.measureSetCounters)
 	f.peakStaged = max(f.peakStaged, staged)
 
-	// Zeroed slabs reference nothing, whether the frame is reused or dropped.
+	// Zero the slabs even when the frame is dropped: a boundSeries may still point into them.
 	f.gaugeSlab.reset()
 	f.counterSlab.reset()
 	if f.peakStaged >= frameShrinkMinPeak && staged*frameShrinkRatio < f.peakStaged {
@@ -257,6 +257,46 @@ func (s *stagedSlab[T]) reset() {
 		clear(s.chunks[s.chunk][:s.used])
 	}
 	s.chunk, s.used, s.total = 0, 0, 0
+}
+
+// boundSeries remembers, for a gauge or counter handle written without call-site labels, what
+// each such write resolves to: the handle's labels and series key, and the entry the handle
+// staged in the current cycle. The store mutex guards it.
+//
+// entry is valid while seq is the active cycle's sequence (sequences start at 1, so the zero
+// value never matches) and entry.desc is the handle's descriptor; a compatible same-key write
+// by another handle merges a new descriptor into the entry, which sends this handle back
+// through reconciliation. A staged entry is never replaced in its frame map, and is removed only
+// by the commit that ends its cycle, so a valid entry is the key's entry. A stale entry pointer
+// can keep one slab chunk of a dropped frame (at most stagedSlabMaxChunk zeroed entries) alive
+// until the handle stages a new entry or is garbage collected.
+type boundSeries[T any] struct {
+	resolved  bool
+	labels    []Label
+	labelsKey string
+	key       string
+	seq       uint64
+	entry     *T
+}
+
+// prepare resolves the handle's labels and series key on its first write and stages its host
+// scope in the active cycle. Handle scopes are normalized when the handle is created.
+func (b *boundSeries[T]) prepare(
+	c *storeCore,
+	desc *instrumentDescriptor,
+	scope HostScope,
+	sets []LabelSet,
+) (HostScope, bool) {
+	if !b.resolved {
+		labels, labelsKey, err := labelsFromSet(sets, c)
+		if err != nil {
+			panic(err)
+		}
+		b.labels, b.labelsKey = labels, labelsKey
+		b.key = makeSeriesKey(scope.ScopeKey, desc.name, labelsKey)
+		b.resolved = true
+	}
+	return c.stageHostScopeLocked(scope)
 }
 
 // stageEntry stores v in a frame map, creating the map on the kind's first write so a
