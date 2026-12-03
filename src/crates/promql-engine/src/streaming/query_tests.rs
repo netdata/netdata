@@ -309,6 +309,69 @@ fn parsed_rate_preserves_reset_order_gaps_and_non_counter_info() {
     }
 }
 
+#[test]
+fn singletons_and_stale_points_have_separate_membership_and_read_counts() {
+    fn counter(i: usize) -> Sample {
+        let (time, value) = [
+            (500, 10.),
+            (1000, 14.),
+            (1500, 2.),
+            (2000, f64::from_bits(STALE_NAN_BITS)),
+            (2500, 6.),
+            (5000, 12.),
+            (5500, 15.),
+        ][i];
+        Sample {
+            time_ms: time,
+            start_time_ms: 0,
+            value: SampleValue::Float(value),
+        }
+    }
+    let engine = Engine::default();
+    for function in [
+        "min_over_time",
+        "max_over_time",
+        "count_over_time",
+        "present_over_time",
+        "last_over_time",
+        "increase",
+        "delta",
+        "irate",
+    ] {
+        let q = engine
+            .compile(
+                format!("{function}(counter_total[2s])").as_bytes(),
+                EngineOptions::default(),
+                &Control::default(),
+            )
+            .unwrap();
+        let mut p = FixtureProvider::new(7, 1, 1);
+        p.series[0].source.sample = counter;
+        let (answer, stats) = collect(&q, &p, range(1000, 7000, 1000), true);
+        let samples = stats.statistics.samples;
+        assert_eq!(
+            (samples.total_queryable_samples, samples.samples_read),
+            (12, 6),
+            "{function}"
+        );
+        assert_eq!(
+            p.series[0]
+                .source
+                .counters
+                .samples_returned
+                .load(Ordering::Relaxed),
+            7
+        );
+        let endpoints = matches!(function, "increase" | "delta" | "irate");
+        assert_eq!(
+            answer.series[0].points.len(),
+            if endpoints { 4 } else { 7 },
+            "{function}"
+        );
+        stats.assert_memory_released();
+    }
+}
+
 #[derive(Default)]
 struct Transaction {
     begins: usize,
@@ -557,24 +620,25 @@ fn private_execution_declines_before_open_and_aborts_late_failures_once() {
     let control = Control::default();
     let request = range(4000, 10_000, 1000);
     let mut p = FixtureProvider::new(12, 1, 1);
-    let q = engine
-        .compile(
-            b"sort(rate(counter_total[4s]))",
-            EngineOptions::default(),
-            &control,
-        )
-        .unwrap();
-    let mut sink = Transaction::default();
-    let report = q.execute_streaming_reported(&p, request, &control, &mut sink);
-    assert!(matches!(
-        report.result,
-        Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
-    ));
-    assert_eq!(
-        (sink.begins, sink.points, sink.commits, sink.aborts),
-        (0, 0, 0, 1)
-    );
-    assert_eq!(p.counts.scopes_opened.load(Ordering::Relaxed), 0);
+    for expression in [
+        "sort(rate(counter_total[4s]))",
+        "absent_over_time(counter_total[4s])",
+    ] {
+        let q = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut sink = Transaction::default();
+        let report = q.execute_streaming_reported(&p, request, &control, &mut sink);
+        assert!(matches!(
+            report.result,
+            Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
+        ));
+        assert_eq!(
+            (sink.begins, sink.points, sink.commits, sink.aborts),
+            (0, 0, 0, 1)
+        );
+        assert_eq!(p.counts.scopes_opened.load(Ordering::Relaxed), 0);
+    }
 
     let fold = engine
         .compile(

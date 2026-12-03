@@ -17,9 +17,10 @@ from query import checked_candidate_packets, dataset_hex, request_hex
 
 HERE = Path(__file__).resolve().parent
 CRATE = HERE.parents[1]
-SOURCES = ("src/streaming.rs", "src/streaming/cursor.rs", "src/streaming/computed.rs",
+SOURCES = ("src/lib.rs", "src/streaming/query_tests.rs", "src/streaming.rs", "src/streaming/cursor.rs", "src/streaming/computed.rs",
            "src/streaming/query.rs", "src/streaming/group.rs", "src/streaming/subquery.rs", "src/aggregation.rs",
-           "src/range_rolling.rs", "src/range_reduce.rs", "src/float_functions.rs", "src/evaluator.rs", "src/execution.rs",
+           "src/range_rolling.rs", "src/range_windows.rs", "src/range_float.rs", "src/range_rates.rs",
+           "src/forward_range.rs", "src/range_reduce.rs", "src/float_functions.rs", "src/evaluator.rs", "src/execution.rs",
            "src/bin/query_fixture.rs")
 
 
@@ -39,6 +40,82 @@ FLOAT_MAPS = (
     "rad deg sgn round days_in_month day_of_month day_of_week day_of_year hour minute month year"
 ).split()
 NUMERIC_FOLDS = ("sum_over_time", "avg_over_time", "stdvar_over_time", "stddev_over_time")
+
+
+# Window membership is (tick - 2s, tick]. The gauge has a zero tie, a valued NaN,
+# a missing tick, and a late decrease. The counter resets between its second and third levels.
+STALE = "7ff0000000000002"
+QUIET_NAN = "7ff8000000000042"
+GAUGE_GRID = {
+    "min_over_time": [-0., -0., QUIET_NAN, None, -4., -4., None],
+    "max_over_time": [-0., -0., QUIET_NAN, None, 3., 3., None],
+    "count_over_time": [2., 3., 1., None, 2., 2., None],
+    "present_over_time": [1., 1., 1., None, 1., 1., None],
+    "last_over_time": [0., QUIET_NAN, QUIET_NAN, None, -4., -4., None],
+}
+COUNTER_GRID = {
+    "increase": [6., 12., 8., None, None, 7.5, None],
+    "delta": [6., -16., 8., None, None, 7.5, None],
+    "irate": [8., 4., 4., None, None, 6., None],
+}
+
+
+def window_inputs():
+    definitions = [
+        ("window_g", "a", [(-1000, 99.), (500, -0.), (1000, 0.), (1500, QUIET_NAN),
+                           (2000, STALE), (4500, 3.), (5000, -4.), (5500, STALE)]),
+        ("window_g", "b", [(5000, 6.)]),
+        ("window_total", "a", [(500, 10.), (1000, 14.), (1500, 2.), (2000, STALE),
+                               (2500, 6.), (5000, 12.), (5500, 15.)]),
+        ("window_total", "b", [(5000, 10.), (5500, 14.)]),
+        ("zero_probe", "a", [(2000, 0.), (3000, 4.)]),
+        ("uneven_total", "a", [(1000, 100.), (2500, 12.), (3000, STALE), (4000, 3.)]),
+    ]
+    return [series({"__name__": metric, "__type__": "counter" if metric.endswith("_total") else "gauge",
+                    "__unit__": "seconds", "instance": instance, "job": "worker"},
+                   [(time, value, "float") for time, value in samples])
+            for metric, instance, samples in definitions] + [
+        series({"__name__": "window_units", "__unit__": unit}, [(1000, v, "float")])
+        for unit, v in (("bytes", 1.), ("seconds", 2.))]
+
+
+def window_cases():
+    # Each row binds the expected number of outputs and physical positions for every page size.
+    grid = (1000, 7000, 1000)
+    cases = []
+    for metric, functions, group_reads in [("window_g", GAUGE_GRID, 8), ("window_total", COUNTER_GRID, 9)]:
+        for name, points in functions.items():
+            n = sum(value is not None for value in points)
+            cases.append((f'{name}({metric}{{instance="a"}}[2s])', *grid, n, 7))
+            cases.append((f"sum by (job) ({name}({metric}[2s]))", *grid, n, group_reads))
+    return cases + [
+        ('abs(abs(last_over_time(window_g{instance="a"}[2s])))', *grid, 5, 7),
+        ('abs(abs(delta(window_total{instance="a"}[2s])))', *grid, 4, 7),
+        ("sum by (__name__,job) (last_over_time(window_g[2s]))", *grid, 5, 8),
+        ("sum by (__name__,job) (abs(last_over_time(window_g[2s])))", *grid, 5, 8),
+        ("avg_over_time((sum by (__name__,job) (last_over_time(window_g[2s])))[2s:1s])", *grid, 7, 9),
+        ("increase(m[4s])", 4000, 5000, 1000, 2, 5),
+        ("delta(m[4s])", 4000, 5000, 1000, 2, 5),
+        ("irate(m[4s])", 4000, 5000, 1000, 2, 5),
+        ("sum by (__unit__) (last_over_time(window_units[2s]))", 1000, 1000, 1000, 2, 2),
+        ("delta(zero_probe[4s])", 4000, 4000, 1000, 1, 2),
+        ("irate(uneven_total[4s])", 4500, 9500, 2500, 1, 4),
+    ]
+
+
+def check_window_results(by_query):
+    for metric, functions in [("window_g", GAUGE_GRID), ("window_total", COUNTER_GRID)]:
+        for name, points in functions.items():
+            expression = f'{name}({metric}{{instance="a"}}[2s])'
+            row, = by_query[expression]["rows"]
+            wanted = [(t * 1000, v if isinstance(v, str) else struct.pack(">d", v).hex())
+                      for t, v in enumerate(points, 1) if v is not None]
+            if [(p["time_ms"], p["float"]) for p in row["points"]] != wanted:
+                raise ValueError(f"{expression} disagrees with the hand-checked window")
+    for name in COUNTER_GRID:
+        infos = by_query[f"{name}(m[4s])"]["infos"]
+        if len(infos) != int(name == "increase"):
+            raise ValueError(f"unexpected counter-name diagnostic for {name}")
 
 
 def cases():
@@ -88,6 +165,7 @@ def cases():
     map_values = [-1.5, -.5, -0., .5, 1.5, float("inf"), float("-inf"), "7ff8000000000042", 951782400.]
     rows.append(series({"__name__": "map_probe"},
                        [(i * 1000, v, "float") for i, v in enumerate(map_values, 1)]))
+    rows.extend(window_inputs())
     nested = "avg_over_time((sum by (job) (rate(%s[2s])))[4s:2s])"
     requests = []
     for expression, first, last, step in [
@@ -110,6 +188,7 @@ def cases():
         *((f"{name}(numeric[3s])", 3000, 15_000, 2000) for name in NUMERIC_FOLDS),
         *((f"{name}(avg_over_time(map_probe[1s]))", 1000, 9000, 1000) for name in FLOAT_MAPS),
         ("sum by (job) (ceil(sqrt(abs(sum_over_time(numeric[3s])))))", 3000, 15_000, 2000),
+        *((q, start, end, step) for q, start, end, step, _, _ in window_cases()),
     ]:
         requests.append({"id": f"stream-{len(requests)}", "query": expression,
                          "profile": "server-default", "mode": "range", "start_ms": first,
@@ -136,7 +215,8 @@ def qualify(oracle, binaries, output):
                     for result in expected["results"]]
     chain_counts = [82, 82, 82, 82, 2, 0, 0, 41, 41, 3, 1, 2, 3, 2, 1, 0]
     function_counts = [7] * len(NUMERIC_FOLDS) + [9] * len(FLOAT_MAPS) + [7]
-    if point_counts != chain_counts + function_counts:
+    window_counts = [outputs for *_, outputs, _ in window_cases()]
+    if point_counts != chain_counts + function_counts + window_counts:
         raise ValueError(f"reference output counts changed: {point_counts}")
     if expected["results"][6]["infos"]:
         raise ValueError("the reference reported a counter-name note for a one-sample window")
@@ -152,7 +232,14 @@ def qualify(oracle, binaries, output):
     if len(expected["results"][14]["infos"]) != 1 or expected["results"][15]["infos"]:
         raise ValueError("the cropped subquery must exclude the only productive non-counter rate")
     by_query = {req["query"]: result for req, result in zip(group["requests"], expected["results"], strict=True)}
+    check_window_results(by_query)
     for expression, tick, wanted in [
+        ("increase(m[4s])", 4000, 4. / 3.),
+        ("increase(m[4s])", 5000, 1.5),
+        ("delta(zero_probe[4s])", 4000, 10.),
+        ("irate(uneven_total[4s])", 4500, 2.),
+        ("sum by (__name__,job) (last_over_time(window_g[2s]))", 5000, 2.),
+        ("sum by (__name__,job) (abs(last_over_time(window_g[2s])))", 5000, 10.),
         ("sum_over_time(numeric[3s])", 3000, 1.),
         ("stdvar_over_time(numeric[3s])", 7000, 1. / 96.),
         ("round(avg_over_time(map_probe[1s]))", 1000, -1.),
@@ -178,16 +265,27 @@ def qualify(oracle, binaries, output):
                         "dataset": dataset_hex(group["dataset"])}]
             packets.extend(request_hex(req, group["id"]) | {"evaluator": "streaming"}
                            for req in group["requests"])
+            # Both source units survive the group. The outer average would collapse them to one key.
+            collision = group["requests"][-1] | {
+                "id": "window-outer-collision", "start_ms": 1000, "end_ms": 2000, "step_ms": 1000,
+                "query": "avg_over_time((sum by (__unit__) (last_over_time(window_units[2s])))[2s:1s])",
+            }
+            packets.append(request_hex(collision, group["id"]) | {"evaluator": "streaming"})
             encoded = "".join(json.dumps(p) + "\n" for p in packets).encode()
             raw = subprocess.run([binary], input=encoded, capture_output=True, check=True, timeout=600).stdout
             (task / f"candidate-{index}-{page_size}.jsonl").write_bytes(raw)
             responses = [json.loads(s) for s in raw.splitlines()]
+            collision = responses.pop()
+            if (collision["id"] != "window-outer-collision" or "unsupported" not in collision
+                    or bytes.fromhex(collision["unsupported"]) != b"streaming groups have overlapping output labels"
+                    or collision["observations"]["samples_fetched"]):
+                raise ValueError(f"unresolved outer collision reached storage or had the wrong diagnostic: {task}")
             actual = checked_candidate_packets(responses, [group])
             fetched = [response["observations"]["samples_fetched"] for response in responses[1:]]
             # Two dense series each cover 900 seconds. The sparse interval excludes its point at zero.
             chain_reads = [1800, 1800, 1800, 1800, 6, 0, 1, 1800, 1800, 11, 3, 6, 14, 8, 2, 0]
             function_reads = [11] * len(NUMERIC_FOLDS) + [9] * len(FLOAT_MAPS) + [11]
-            if fetched != chain_reads + function_reads:
+            if fetched != chain_reads + function_reads + [case[-1] for case in window_cases()]:
                 raise ValueError(f"source positions per query changed: {fetched}; evidence in {task}")
             report = compare(expected, actual, contracts)
             if not report["bitwise_pass"]:

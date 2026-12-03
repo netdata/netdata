@@ -21,6 +21,7 @@ pub(super) struct Average {
 struct Row<'a, S> {
     input: SeriesReader<'a, S>,
     labels: SampleLabels<'a>,
+    projected: bool,
     windows: Windows,
     captures: OwnedSamples,
 }
@@ -61,6 +62,7 @@ impl Average {
             rows.push(Row {
                 input,
                 labels: SampleLabels::aggregate(&group.labels, account, control)?,
+                projected: false,
                 windows: Windows::new(self.first, account),
                 captures: OwnedSamples::new(account, 0),
             });
@@ -130,6 +132,11 @@ impl<S: SeriesSource> Consumer<'_, S> {
                             self.control,
                             self.account,
                         )?;
+                        if !row.projected {
+                            row.labels
+                                .drop_reserved(false, self.account, self.control)?;
+                            row.projected = true;
+                        }
                         let labels = row
                             .labels
                             .as_ref()

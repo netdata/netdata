@@ -6,11 +6,12 @@ use crate::{
     evaluator::metadata,
     frontend::ast::MatchType,
     query_scopes::Grid,
-    range_float::Point as FloatPoint,
+    range_float::RateKind,
     range_reduce::FoldKind,
-    range_rolling::{RollingOperator, WindowSchedule, WindowWork, Windows},
+    range_rolling::{RollingOperator, WindowSchedule, WindowWork},
+    range_windows::{FloatWindows, WindowOperator},
     statistics::PrimaryProgress,
-    storage::{CursorAction, Interrupted, WalkStart},
+    storage::{CursorAction, WalkStart},
     value::SampleValueRef,
 };
 
@@ -56,14 +57,6 @@ impl Plan {
             width: self.width,
             range_ns: self.range_ns,
             max_windows: self.max_windows,
-        }
-    }
-
-    fn rolling(self) -> RollingOperator {
-        match self.operator {
-            Operator::Rate => RollingOperator::Rate,
-            Operator::Numeric(kind) => RollingOperator::Numeric(kind),
-            _ => unreachable!("expected a rolling fold"),
         }
     }
 }
@@ -487,156 +480,49 @@ fn output_labels<'a>(
     Ok((name, labels))
 }
 
-// A count needs only its end and initial stream position. An extremum also keeps one float.
-struct OccupiedWindows<T> {
-    active: AccountedVec<(i64, u64, T)>,
-    seen: u64,
-    next: i64,
-}
-
-impl<T: Copy> OccupiedWindows<T> {
-    fn new(first: i64, account: &QueryAccounting) -> Self {
-        Self {
-            active: AccountedVec::new(account, MemoryKind::Workspace),
-            seen: 0,
-            next: first,
-        }
-    }
-    fn open_for_sample(
-        &mut self,
-        time: i64,
-        last: i64,
-        plan: Plan,
-        initial: T,
-        control: &Control,
-        work: &mut WindowWork,
-    ) -> Result<(), Interrupted> {
-        plan.schedule()
-            .open_for_sample(time, &mut self.next, last, control, |end| {
-                self.active
-                    .push_with_capacity_hint((end, self.seen, initial), plan.max_windows);
-            })?;
-        work.max_windows = work.max_windows.max(self.active.len() as u64);
-        self.seen += u64::from(!self.active.is_empty());
-        Ok(())
-    }
-    fn tail_len(&self, limit: u64) -> u64 {
-        self.active
-            .first()
-            .map_or(0, |(_, before, _)| (self.seen - before).min(limit))
-    }
-    fn finish_before(
-        &mut self,
-        time: i64,
-        control: &Control,
-        mut emit: impl FnMut(i64, T, u64) -> Result<(), ExecutionError>,
-    ) -> Result<(), ExecutionError> {
-        let expired = self.active.partition_point(|(end, _, _)| *end < time);
-        for (end, before, value) in self.active.drain(..expired) {
-            control.check()?;
-            emit(end, value, self.seen - before)?;
-        }
-        Ok(())
-    }
-}
-
-enum SelectorSchedule {
-    Lookback {
+enum SeriesState {
+    Selector {
         tick: i64,
         source: Option<(i64, i64)>,
         used: bool,
+        latest: f64,
     },
-    Range(OccupiedWindows<()>),
+    Range(FloatWindows),
 }
 
-struct SelectorState {
-    latest: f64,
-    schedule: SelectorSchedule,
-}
-impl SelectorState {
-    #[allow(clippy::too_many_arguments)]
-    fn flush(
-        &mut self,
-        until: i64,
-        last: i64,
-        plan: Plan,
-        control: &Control,
-        account: &QueryAccounting,
-        captures: &mut crate::statistics::OwnedSamples,
-        emit: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
-    ) -> Result<(), ExecutionError> {
-        match &mut self.schedule {
-            SelectorSchedule::Lookback { tick, source, used } => {
-                while *tick < until && *tick <= last {
-                    control.check()?;
-                    if source.is_some_and(|(t, age)| t > tick.saturating_sub(age)) {
-                        if !*used {
-                            account.samples_read(1);
-                            *used = true;
-                        }
-                        emit(*tick, Some(self.latest), 1)?;
-                    }
-                    *tick += plan.grid.interval_ms;
-                }
-            }
-            SelectorSchedule::Range(windows) => {
-                // Before the next sample arrives, every occupied window ends with the same float.
-                windows.finish_before(until, control, |end, (), count| {
-                    emit(end, Some(self.latest), count)
-                })?;
-                captures.resize(u64::from(!windows.active.is_empty()));
-            }
-        }
-        Ok(())
-    }
-}
-
-enum SeriesState {
-    Selector(SelectorState),
-    Windows(Windows),
-    Counts(OccupiedWindows<()>),
-    Extrema(OccupiedWindows<f64>),
-    Instant {
-        windows: OccupiedWindows<()>,
-        tail: [FloatPoint; 2],
-        counter: bool,
-        start_timestamps: bool,
-    },
-}
 impl SeriesState {
     fn new(plan: Plan, account: &QueryAccounting) -> Self {
-        if matches!(plan.operator, Operator::Selector | Operator::Last) {
-            Self::Selector(SelectorState {
-                latest: 0.0,
-                schedule: if plan.operator == Operator::Last {
-                    SelectorSchedule::Range(OccupiedWindows::new(plan.grid.start_ms, account))
-                } else {
-                    SelectorSchedule::Lookback {
-                        tick: plan.grid.start_ms,
-                        source: None,
-                        used: false,
-                    }
-                },
-            })
-        } else if let Operator::Instant {
-            counter,
-            start_timestamps,
-        } = plan.operator
-        {
-            Self::Instant {
-                windows: OccupiedWindows::new(plan.grid.start_ms, account),
-                tail: [FloatPoint::default(); 2],
+        let first = plan.grid.start_ms;
+        let operator = match plan.operator {
+            Operator::Selector => {
+                return Self::Selector {
+                    tick: first,
+                    source: None,
+                    used: false,
+                    latest: 0.,
+                };
+            }
+            Operator::Last => WindowOperator::Last,
+            Operator::Rate => {
+                WindowOperator::Rolling(RollingOperator::Extrapolated(RateKind::Rate))
+            }
+            Operator::Instant {
                 counter,
                 start_timestamps,
-            }
-        } else if matches!(plan.operator, Operator::Count | Operator::Present) {
-            Self::Counts(OccupiedWindows::new(plan.grid.start_ms, account))
-        } else if matches!(plan.operator, Operator::Extremum(_)) {
-            Self::Extrema(OccupiedWindows::new(plan.grid.start_ms, account))
-        } else {
-            Self::Windows(Windows::new(plan.grid.start_ms, account))
-        }
+            } => WindowOperator::Instant {
+                counter,
+                start_timestamps,
+            },
+            Operator::Count => WindowOperator::Count,
+            Operator::Present => WindowOperator::Present,
+            Operator::Extremum(kind) => WindowOperator::Extremum(kind),
+            Operator::Numeric(kind) => WindowOperator::Rolling(RollingOperator::Numeric(kind)),
+            #[cfg(feature = "qualification")]
+            Operator::Median => unreachable!("median uses its retained reader"),
+        };
+        Self::Range(operator.open(first, account))
     }
+
     #[allow(clippy::too_many_arguments)]
     fn accept(
         &mut self,
@@ -657,72 +543,23 @@ impl SeriesState {
         let SampleValueRef::Float(value) = s.value else {
             return Err(StorageError::Invalid("non-float native series").into());
         };
-        let windows = match self {
-            Self::Selector(sel) => {
-                let occupied = match &mut sel.schedule {
-                    SelectorSchedule::Lookback { source, used, .. } => {
-                        *source = (!s.value.is_stale())
-                            .then_some((s.time_ms, plan.width.max(interval_ms)));
-                        *used = false;
-                        source.is_some()
-                    }
-                    SelectorSchedule::Range(windows) => {
-                        windows.open_for_sample(s.time_ms, last, plan, (), control, work)?;
-                        !windows.active.is_empty()
-                    }
-                };
-                sel.latest = value;
-                captures.resize(u64::from(occupied));
-                return Ok(());
-            }
-            Self::Instant {
-                windows,
-                tail,
-                start_timestamps,
+        match self {
+            Self::Range(w) => w.receive(s, value, last, plan.schedule(), control, captures, work),
+            Self::Selector {
+                source,
+                used,
+                latest,
                 ..
             } => {
-                windows.open_for_sample(s.time_ms, last, plan, (), control, work)?;
-                if !windows.active.is_empty() {
-                    tail[0] = tail[1];
-                    tail[1] = FloatPoint::from_sample(s, value, *start_timestamps);
-                }
-                captures.resize(windows.tail_len(2));
-                return Ok(());
+                *source = (!s.value.is_stale()).then_some((s.time_ms, plan.width.max(interval_ms)));
+                *used = false;
+                *latest = value;
+                captures.resize(u64::from(source.is_some()));
+                Ok(())
             }
-            Self::Counts(counts) => {
-                counts.open_for_sample(s.time_ms, last, plan, (), control, work)?;
-                return Ok(());
-            }
-            Self::Extrema(windows) => {
-                let Operator::Extremum(kind) = plan.operator else {
-                    unreachable!("extremum window")
-                };
-                let mut stride = crate::storage::ControlStride::new(control);
-                for (_, _, current) in windows.active.iter_mut() {
-                    stride.tick()?;
-                    if kind.replaces_extremum(*current, value) {
-                        *current = value;
-                    }
-                }
-                let opened = windows.open_for_sample(s.time_ms, last, plan, value, control, work);
-                captures.resize(windows.active.len() as u64);
-                opened?;
-                work.folds = work.folds.saturating_add(windows.active.len() as u64);
-                return Ok(());
-            }
-            Self::Windows(windows) => windows,
-        };
-        windows.receive(
-            s.time_ms,
-            value,
-            last,
-            plan.schedule(),
-            plan.rolling(),
-            control,
-            captures,
-            work,
-        )
+        }
     }
+
     #[allow(clippy::too_many_arguments)]
     fn finish_before(
         &mut self,
@@ -735,61 +572,32 @@ impl SeriesState {
         emit: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         match self {
-            Self::Selector(sel) => sel.flush(until, last, plan, control, account, captures, emit),
-            Self::Windows(windows) => windows.finish_before(
-                until,
-                plan.schedule(),
-                plan.rolling(),
-                control,
-                captures,
-                emit,
-            ),
-            Self::Instant {
-                windows,
-                tail,
-                counter,
-                ..
+            Self::Range(w) => w.finish_before(until, plan.schedule(), control, captures, emit),
+            Self::Selector {
+                tick,
+                source,
+                used,
+                latest,
             } => {
-                // All windows ending before the next input share their last two present samples.
-                windows.finish_before(until, control, |end, (), count| {
-                    let value = if count >= 2 {
-                        tail[0].instant_value(tail[1], *counter)
-                    } else {
-                        None
-                    };
-                    emit(end, value, count)
-                })?;
-                captures.resize(windows.tail_len(2));
+                while *tick < until && *tick <= last {
+                    control.check()?;
+                    if source.is_some_and(|(t, age)| t > tick.saturating_sub(age)) {
+                        if !*used {
+                            account.samples_read(1);
+                            *used = true;
+                        }
+                        emit(*tick, Some(*latest), 1)?;
+                    }
+                    *tick += plan.grid.interval_ms;
+                }
                 Ok(())
             }
-            Self::Counts(counts) => counts.finish_before(until, control, |end, (), count| {
-                let value = if plan.operator == Operator::Present {
-                    1.0
-                } else {
-                    count as f64
-                };
-                emit(end, Some(value), count)
-            }),
-            Self::Extrema(windows) => windows.finish_before(until, control, |end, value, count| {
-                emit(end, Some(value), count)?;
-                captures.resize(captures.units() - 1);
-                Ok(())
-            }),
         }
     }
+
     fn report_reads(&self, account: &QueryAccounting) {
-        match self {
-            Self::Windows(windows) => account.samples_read(windows.seen),
-            Self::Counts(counts)
-            | Self::Instant {
-                windows: counts, ..
-            } => account.samples_read(counts.seen),
-            Self::Extrema(windows) => account.samples_read(windows.seen),
-            Self::Selector(sel) => {
-                if let SelectorSchedule::Range(windows) = &sel.schedule {
-                    account.samples_read(windows.seen);
-                }
-            }
+        if let Self::Range(w) = self {
+            account.samples_read(w.seen());
         }
     }
 }

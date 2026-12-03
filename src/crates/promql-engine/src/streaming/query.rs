@@ -6,10 +6,10 @@ use crate::{
     float_functions::FloatFunction,
     frontend::ast::MatchType,
     query_scopes::Grid,
-    range_float::RateKind,
     range_rates::RateFunction,
     range_reduce::FoldKind,
     range_rolling::{RollingOperator, WindowSchedule, WindowWork, Windows},
+    range_windows::{FloatWindows, WindowOperator},
     statistics::{OwnedSamples, PrimaryProgress},
     value::SampleValueRef,
 };
@@ -27,7 +27,7 @@ pub(super) struct Plan {
     selector: NodeId,
     argument: NodeId,
     fold: NodeId,
-    operator: RollingOperator,
+    operator: WindowOperator,
     maps: AccountedVec<FloatFunction>,
     aggregate: Option<NodeId>,
     outer: Option<subquery::Average>,
@@ -66,8 +66,11 @@ impl FoldRun<'_> {
         let Some(mut value) = value else {
             return Ok(None);
         };
-        crate::evaluator::check_reserved_name(first_label, self.account, self.control)?;
-        if self.plan.operator == RollingOperator::Rate
+        if self.plan.drops_metadata() {
+            crate::evaluator::check_reserved_name(first_label, self.account, self.control)?;
+        }
+        if let WindowOperator::Rolling(RollingOperator::Extrapolated(kind)) = self.plan.operator
+            && RateFunction::Extrapolated(kind).checks_counter_name()
             && crate::range_rates::possible_non_counter_name(name)
         {
             self.notes.add(
@@ -180,12 +183,28 @@ impl Plan {
                 continue;
             }
             let operator = match RangeFunction::parse(function.name) {
-                Some(RangeFunction::Rate(RateFunction::Extrapolated(RateKind::Rate))) => {
-                    RollingOperator::Rate
+                Some(RangeFunction::Rate(RateFunction::Extrapolated(kind))) => {
+                    WindowOperator::Rolling(RollingOperator::Extrapolated(kind))
+                }
+                Some(RangeFunction::Rate(RateFunction::Instant { counter: true })) => {
+                    WindowOperator::Instant {
+                        counter: true,
+                        start_timestamps: false,
+                    }
                 }
                 Some(RangeFunction::Fold(
                     kind @ (FoldKind::Avg | FoldKind::Sum | FoldKind::Stdvar | FoldKind::Stddev),
-                )) => RollingOperator::Numeric(kind),
+                )) => WindowOperator::Rolling(RollingOperator::Numeric(kind)),
+                Some(RangeFunction::Fold(kind @ (FoldKind::Min | FoldKind::Max))) => {
+                    WindowOperator::Extremum(kind)
+                }
+                Some(RangeFunction::Fold(FoldKind::Count)) => WindowOperator::Count,
+                Some(RangeFunction::Fold(FoldKind::Last)) => WindowOperator::Last,
+                Some(RangeFunction::Fold(FoldKind::Present))
+                    if function.name == "present_over_time" =>
+                {
+                    WindowOperator::Present
+                }
                 _ => return Err(unsupported().into()),
             };
             break (operator, arg);
@@ -273,7 +292,8 @@ impl Plan {
                         self.selector,
                         ordinal,
                         |series| -> Result<(), ExecutionError> {
-                            let (name, labels) = projected_labels(series, control, account)?;
+                            let (name, labels) =
+                                projected_labels(series, self.drops_metadata(), control, account)?;
                             let first_label =
                                 (series.label_count() != 0).then(|| series.label(0).name);
                             let mut run = FoldRun {
@@ -334,6 +354,10 @@ impl Plan {
         result
     }
 
+    fn drops_metadata(&self) -> bool {
+        self.operator != WindowOperator::Last || !self.maps.is_empty()
+    }
+
     fn check_output_keys<Q: QueryProvider>(
         &self,
         catalog: &Catalog<'_, Q>,
@@ -350,7 +374,9 @@ impl Plan {
                         (0..s.label_count()).map(|i| s.label(i)),
                         control,
                         account,
-                        |label| Ok(!crate::evaluator::metadata(label.name)),
+                        |label| {
+                            Ok(!self.drops_metadata() || !crate::evaluator::metadata(label.name))
+                        },
                     )
                 })
                 .expect("expanded roster")?;
@@ -364,7 +390,13 @@ impl Plan {
                         .with_series(self.selector, ordinal, |left| {
                             catalog
                                 .with_series(self.selector, other, |right| {
-                                    same_output_labels(left, right, control, account)
+                                    same_output_labels(
+                                        left,
+                                        right,
+                                        self.drops_metadata(),
+                                        control,
+                                        account,
+                                    )
                                 })
                                 .expect("expanded roster")
                         })
@@ -383,7 +415,7 @@ impl Plan {
 
     fn receive(
         &self,
-        windows: &mut Windows,
+        windows: &mut FloatWindows,
         sample: SampleRef<'_>,
         control: &Control,
         captures: &mut OwnedSamples,
@@ -398,11 +430,10 @@ impl Plan {
             );
         };
         windows.receive(
-            sample.time_ms,
+            sample,
             value,
             self.last,
             self.schedule,
-            self.operator,
             control,
             captures,
             work,
@@ -419,32 +450,18 @@ impl Plan {
         output: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let mut input = crate::streaming::open_cursor(series, bounds, control, account)?;
-        let mut windows = Windows::new(self.first, account);
+        let mut windows = self.operator.open(self.first, account);
         let mut captures = OwnedSamples::new(account, 0);
         // Finish each evaluation as samples pass it, including several ticks inside one page.
         let scanned = input.advance_to(bounds.end_ms, control, |s, _| {
-            windows.finish_before(
-                s.time_ms,
-                self.schedule,
-                self.operator,
-                control,
-                &mut captures,
-                output,
-            )?;
+            windows.finish_before(s.time_ms, self.schedule, control, &mut captures, output)?;
             self.receive(&mut windows, s, control, &mut captures, work)
         });
-        account.samples_read(windows.seen);
+        account.samples_read(windows.seen());
         scanned?;
         input.release_through(bounds.end_ms, control)?;
         drop(input);
-        windows.finish_before(
-            self.last + 1,
-            self.schedule,
-            self.operator,
-            control,
-            &mut captures,
-            output,
-        )
+        windows.finish_before(self.last + 1, self.schedule, control, &mut captures, output)
     }
 }
 
@@ -482,10 +499,13 @@ fn window_schedule(grid: Grid, range_ns: i64) -> Option<(WindowSchedule, i64)> {
 fn same_output_labels(
     left: &impl Series,
     right: &impl Series,
+    drop_metadata: bool,
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<bool, ExecutionError> {
-    let projected = |label: &crate::storage::LabelRef<'_>| !crate::evaluator::metadata(label.name);
+    let projected = |label: &crate::storage::LabelRef<'_>| {
+        !drop_metadata || !crate::evaluator::metadata(label.name)
+    };
     let mut left = (0..left.label_count())
         .map(|i| left.label(i))
         .filter(projected);
@@ -510,6 +530,7 @@ fn same_output_labels(
 
 fn projected_labels<'a>(
     series: &'a impl Series,
+    drop_metadata: bool,
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<(&'a [u8], AccountedVec<crate::storage::LabelRef<'a>>), ExecutionError> {
@@ -521,7 +542,7 @@ fn projected_labels<'a>(
         if label.name == b"__name__" {
             name = label.value;
         }
-        if !crate::evaluator::metadata(label.name) {
+        if !drop_metadata || !crate::evaluator::metadata(label.name) {
             labels.push(label);
         }
     }

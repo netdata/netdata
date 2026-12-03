@@ -13,7 +13,7 @@ struct Member<'a> {
     name: &'a [u8],
     first_label: Option<&'a [u8]>,
     through: Option<i64>,
-    windows: Windows,
+    windows: FloatWindows,
     captures: OwnedSamples,
     pending: AccountedVec<(i64, f64)>,
     head: usize,
@@ -26,7 +26,6 @@ impl Member<'_> {
         self.windows.finish_before(
             time,
             plan.schedule,
-            plan.operator,
             run.control,
             &mut self.captures,
             &mut |t, v, units| {
@@ -113,7 +112,7 @@ impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
                     self.groups[member.group].add(
                         self.operator,
                         &OwnedValue::Float(value),
-                        true,
+                        run.plan.drops_metadata(),
                         run.control,
                         run.account,
                     )?;
@@ -212,7 +211,8 @@ impl Plan {
             for row in roster {
                 control.check()?;
                 let series = &row.value;
-                let (name, labels) = projected_labels(series, control, account)?;
+                let (name, labels) =
+                    projected_labels(series, self.drops_metadata(), control, account)?;
                 let hash = group_hash_refs(&labels, grouping.as_deref(), false, control, account)?;
                 projected.clear();
                 for label in &*labels {
@@ -255,8 +255,13 @@ impl Plan {
                         // Empty label values normalize at output. Defer ambiguous identities until their diagnostic timing is migrated.
                         for existing in descriptors.iter() {
                             control.check()?;
-                            let mut a = existing.labels.0.iter().filter(|l| !l.value.is_empty());
-                            let mut b = projected.iter().filter(|l| !l.value.is_empty());
+                            let keep = |name: &[u8], value: &[u8]| {
+                                !value.is_empty()
+                                    && (self.outer.is_none() || !crate::evaluator::metadata(name))
+                            };
+                            let mut a =
+                                existing.labels.0.iter().filter(|l| keep(&l.name, &l.value));
+                            let mut b = projected.iter().filter(|l| keep(l.name, l.value));
                             if a.by_ref()
                                 .map(|l| (&*l.name, &*l.value))
                                 .eq(b.by_ref().map(|l| (l.name, l.value)))
@@ -286,7 +291,7 @@ impl Plan {
                     name,
                     first_label: (series.label_count() > 0).then(|| series.label(0).name),
                     through: None,
-                    windows: Windows::new(self.first, account),
+                    windows: self.operator.open(self.first, account),
                     captures: OwnedSamples::new(account, 0),
                     pending: AccountedVec::new(account, MemoryKind::Workspace),
                     head: 0,
@@ -363,7 +368,7 @@ impl Plan {
                 Ok(())
             })();
             for member in members.iter() {
-                account.samples_read(member.windows.seen);
+                account.samples_read(member.windows.seen());
             }
             catalog.query().forward_range_work(
                 run.work.folds,
