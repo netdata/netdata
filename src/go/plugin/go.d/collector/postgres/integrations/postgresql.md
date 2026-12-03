@@ -24,10 +24,23 @@ Module: postgres
 
 This collector monitors the activity and performance of Postgres servers, collects replication statistics, metrics for each database, table and index, and more.
 
+Database load charts show how many sessions are running a statement and what they are waiting for, across the server and in each non-template database. Sessions in template databases count toward the server total only.
+
 
 It establishes a connection to the Postgres instance via a TCP or UNIX socket.
 To collect metrics for database tables and indexes, it establishes an additional connection for each discovered database; when the server refuses one because of a connection limit, it tries that database again every 10 minutes.
 The Top Queries and Running Queries Functions open one more connection to the DSN database for each request and close it when the request ends, so they do not wait for metric collection and metric collection does not wait for them. They use the metrics connection instead, and the two wait for each other, in two cases: for 10 minutes after the server refuses a metrics or Function connection because of a connection limit (for example, a monitoring role created with `CONNECTION LIMIT 1`), and for a request that arrives while the metrics connection is closed between its 10-minute reconnects. On a server or role that allows one connection, a collection can still fail at most once in 10 minutes, when metrics reconnect during a Function request.
+
+Database load (PostgreSQL 10 and later) is one `pg_stat_activity` sample per update interval: the client sessions, and the parallel workers of their queries, that are running a statement at that moment, by `wait_event_type`:
+
+- `cpu` counts active sessions with no reported wait event. Use it as an estimate of sessions running or ready to run on CPU.
+- `buffer`: `BufferPin`, or `Buffer` on PostgreSQL 19, which also reports the buffer content-lock waits that earlier versions report as `lwlock`.
+- `other`: wait event types the collector does not know.
+- Every other dimension is the wait event type of the same name.
+
+The sample excludes the connection taking it, autovacuum workers and replication processes. PostgreSQL 10 reports parallel workers as background workers, so only their leader counts. A Function query counts if it is active on a separate connection when the sample is taken.
+
+Averaging the samples estimates the average number of active sessions. Longer update intervals can miss short bursts. If a workload repeats in step with the sampling interval, the estimate can stay too high or too low.
 
 
 This collector is supported on all platforms.
@@ -99,7 +112,7 @@ UI configuration requires paid Netdata Cloud plan.
 #### Create netdata user
 
 Create a user with granted `pg_monitor`
-or `pg_read_all_stat` [built-in role](https://www.postgresql.org/docs/current/predefined-roles.html).
+or `pg_read_all_stats` [built-in role](https://www.postgresql.org/docs/current/predefined-roles.html).
 
 To create the `netdata` user with these permissions, execute the following in the psql session, as a user with CREATEROLE privileges:
 
@@ -140,6 +153,8 @@ The following options can be defined globally: update_every, autodetection_retry
 | **Filters** | collect_databases_matching | Select additional databases for table/index metrics. The DSN database is always included; an empty selector disables additional connections. Server and database-level metrics remain available. Uses [simple patterns](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#simple-patterns-matcher). |  | no |
 | **Limits** | max_db_tables | Maximum tables monitored per database, including the DSN database. Above the limit, select TOP tables by recent row activity (0 = no limit). | 50 | no |
 |  | max_db_indexes | Maximum indexes monitored per database, including the DSN database. Above the limit, select indexes by size, independently of tables; a selected index stays until another is more than twice as large (0 = no limit). | 250 | no |
+| **Histograms** | transaction_time_histogram | Upper bounds in seconds for the running time of transactions. An empty list counts all observations in a single `+Inf` bucket. | [0.1, 0.5, 1, 2.5, 5, 10] | no |
+|  | query_time_histogram | Upper bounds in seconds for the running time of active queries. An empty list counts all observations in a single `+Inf` bucket. | [0.1, 0.5, 1, 2.5, 5, 10] | no |
 | **Functions** | functions.top_queries.disabled | Disable the [top-queries](#top-queries) function. | no | no |
 |  | functions.top_queries.timeout | Query timeout (seconds). Uses collector timeout if not set. |  | no |
 |  | functions.top_queries.limit | Maximum number of queries to return. | 500 | no |
@@ -331,17 +346,18 @@ Metrics:
 |:------|:------------|:----------|:----|
 | postgres.connections_utilization | Connections utilization | used | percentage |
 | postgres.connections_usage | Connections usage | available, used | connections |
-| postgres.connections_state_count | Connections in each state | active, idle, idle_in_transaction, idle_in_transaction_aborted, disabled | connections |
-| postgres.transactions_duration | Observed transactions time | a dimension per bucket | transactions/s |
-| postgres.queries_duration | Observed active queries time | a dimension per bucket | queries/s |
+| postgres.connections_state_count | Connections in each state | active, idle, idle_in_transaction, idle_in_transaction_aborted, fastpath_function_call, disabled | connections |
+| postgres.active_sessions | Active sessions by wait event type | cpu, io, lock, lwlock, buffer, ipc, client, timeout, extension, other | sessions |
+| postgres.transactions_duration | Observed transactions time | a dimension per upper bound in seconds, plus +Inf | transactions/s |
+| postgres.queries_duration | Observed active queries time | a dimension per upper bound in seconds, plus +Inf | queries/s |
 | postgres.locks_utilization | Acquired locks utilization | used | percentage |
 | postgres.checkpoints_rate | Checkpoints | scheduled, requested | checkpoints/s |
 | postgres.checkpoints_time | Checkpoint time | write, sync | milliseconds |
-| postgres.bgwriter_halts_rate | Background writer scan halts | maxwritten | events/s |
+| postgres.bgwriter_halts_rate | Background writer scan halts | maxwritten | halts/s |
 | postgres.buffers_io_rate | Buffers written rate | checkpoint, backend, bgwriter | B/s |
 | postgres.buffers_backend_fsync_rate | Backend fsync calls | fsync | calls/s |
 | postgres.buffers_allocated_rate | Buffers allocated | allocated | B/s |
-| postgres.wal_io_rate | Write-Ahead Log writes | write | B/s |
+| postgres.wal_io_rate | Write-Ahead Log writes | written | B/s |
 | postgres.wal_files_count | Write-Ahead Log files | written, recycled | files |
 | postgres.wal_archiving_files_count | Write-Ahead Log archived files | ready, done | files/s |
 | postgres.autovacuum_workers_count | Autovacuum workers | analyze, vacuum_analyze, vacuum, vacuum_freeze, brin_summarize | workers |
@@ -407,6 +423,7 @@ Metrics:
 | postgres.db_transactions_rate | Database transactions | committed, rollback | transactions/s |
 | postgres.db_connections_utilization | Database connections utilization | used | percentage |
 | postgres.db_connections_count | Database connections | connections | connections |
+| postgres.db_active_sessions | Database active sessions by wait event type | cpu, io, lock, lwlock, buffer, ipc, client, timeout, extension, other | sessions |
 | postgres.db_cache_io_ratio | Database buffer cache miss ratio | miss | percentage |
 | postgres.db_io_rate | Database reads | memory, disk | B/s |
 | postgres.db_ops_fetched_rows_ratio | Database rows fetched ratio | fetched | percentage |
@@ -439,7 +456,7 @@ Metrics:
 
 | Metric | Description | Dimensions | Unit |
 |:------|:------------|:----------|:----|
-| postgres.table_rows_dead_ratio | Table dead rows | dead | percentage |
+| postgres.table_rows_dead_ratio | Table dead rows | dead | % |
 | postgres.table_rows_count | Table total rows | live, dead | rows |
 | postgres.table_ops_rows_rate | Table throughput | inserted, deleted, updated | rows/s |
 | postgres.table_ops_rows_hot_ratio | Table HOT updates ratio | hot | percentage |
@@ -458,8 +475,8 @@ Metrics:
 | postgres.table_vacuum_since_time | Table time since last manual VACUUM | time | seconds |
 | postgres.table_autoanalyze_since_time | Table time since last auto ANALYZE | time | seconds |
 | postgres.table_analyze_since_time | Table time since last manual ANALYZE | time | seconds |
-| postgres.table_null_columns | Table null columns | null | columns |
-| postgres.table_size | Table total size | size | B |
+| postgres.table_null_columns_count | Table null columns | null | columns |
+| postgres.table_total_size | Table total size | size | B |
 | postgres.table_bloat_size_perc | Table bloat size percentage | bloat | percentage |
 | postgres.table_bloat_size | Table bloat size | bloat | B |
 
