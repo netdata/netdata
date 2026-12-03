@@ -787,6 +787,50 @@ overflow or a temporary response-backing error can produce HTTP 500. The
 result-count limit produces its truncation warning at commit.
 [Endpoint controls, per-restore timings and reader costs](streaming-moving-endpoint-qualification.json)
 
+#### Literal arithmetic and the identity of a series
+
+A vector and one literal number can share the pointwise map used by selectors
+and stored windows. On an instant query the map runs once for each productive
+series. With a fixed source time, the result repeats on the requested grid.
+A filtering comparison keeps the vector's value and labels. Arithmetic and
+`bool` comparisons apply the binary operator's label rules. The two operand
+orders also share the typed arithmetic used by the shipping evaluator.
+
+Each operator owns its output labels. For instance, an aggregate can keep
+`__type__` in its grouping, and an outer range function can then remove it.
+Two distinct groups may therefore become one output identity. Preparation
+checks the input, intermediate and final projections at the operators that own
+them. Where duplicates depend on which series produce values, an unqualified
+shape stops before its first sample read. The checks cover eight moving-window
+cases that previously returned two series from the private evaluator where
+Prometheus returned a duplicate-label error, as well as a computed window over
+an aggregate. The shipping evaluator returned the pinned error in those eight cases.
+
+Streaming matched **7,922 of 21,442** queries in each complete reference panel
+(36.95%), adding 1,947 and losing zero. After the computed-window correction,
+all 176,184 completed records across both optimized builds, all three page sizes
+and both evaluators remained identical. Each optimized build passed 1,202 unit
+tests with two ignored. A separate 120-query suite checks where labels change
+across selectors, maps, windows, groups and subqueries. Each streaming cell
+matched 55 pinned outcomes and declined 65 before reading a sample. The shipping
+evaluator matched all 120. Run this suite alongside the full panels through stages
+2 and 3. [Repeatable identity checks](streaming_identity_calls.py)
+
+| One gauge, tier zero | Native Netdata first / repeat | Frozen first / repeat | Streaming first / repeat |
+|---|---:|---:|---:|
+| Current observation multiplied by one | 4.13 / 1.70 ms | 5.84 / 2.62 ms | 5.34 / 2.79 ms |
+| Same observation at four fixed output times | — | 5.98 / 2.58 ms | 5.86 / 2.50 ms |
+
+Native latest and both PromQL evaluators returned the generated value of
+2,132,184. The fixed range repeated it at all four ticks. Streaming opened one
+cursor and visited one stored position in either request. Frozen opened three
+and four cursors respectively. Warm query-owned peaks fell from 85,539 to
+77,560 bytes on the instant query and from 91,138 to 79,902 on the fixed range.
+Both readers released all query memory and pins. Across four paired restores,
+streaming took 1.80× native latency on the instant repeat and 1.10× frozen.
+The fixed-range repeat took 1.13× frozen by paired ratio. One first request
+took 29.13 ms. [Source revisions, pinned comparisons and native measurements](streaming-literal-vector-qualification.json)
+
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
 [Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
