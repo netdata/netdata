@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! State owned by one chronological range function with float output.
+#[cfg(any(test, feature = "qualification"))]
+use crate::{
+    accounting::{AccountedBox, AllocationContext},
+    annotations::AnnotationKind,
+};
 use crate::{
     accounting::{AccountedVec, MemoryKind, QueryAccounting},
     evaluator::EvaluationError,
@@ -82,11 +87,54 @@ impl<T: Copy> OccupiedWindows<T> {
     }
 }
 
+pub(crate) struct WeightedWindows {
+    windows: OccupiedWindows<u128>,
+    units: u128,
+}
+
+impl WeightedWindows {
+    fn new(first: i64, account: &QueryAccounting) -> Self {
+        Self {
+            windows: OccupiedWindows::new(first, account),
+            units: 0,
+        }
+    }
+
+    fn receive(
+        &mut self,
+        sample: SampleRef<'_>,
+        last: i64,
+        schedule: WindowSchedule,
+        control: &Control,
+        work: &mut WindowWork,
+    ) -> Result<(), Interrupted> {
+        self.windows
+            .open_for_sample(sample.time_ms, last, schedule, self.units, control, work)?;
+        if let Some(&(end, _, _)) = self.windows.active.first() {
+            // Overlapping windows retain the histogram representation from its first admission.
+            self.units += u128::from(weight(window_value(sample.value, sample.time_ms, end)));
+        }
+        Ok(())
+    }
+
+    fn drain_before(&mut self, time: i64) -> impl Iterator<Item = (i64, u64, u128)> + '_ {
+        let expired = self
+            .windows
+            .active
+            .partition_point(|(end, _, _)| *end < time);
+        let seen = self.windows.seen;
+        let units = self.units;
+        self.windows
+            .active
+            .drain(..expired)
+            .map(move |(end, start, before)| (end, seen - start, units - before))
+    }
+}
+
 pub(crate) enum FloatWindows {
     Rolling(Windows, RollingOperator),
     Counts {
-        windows: OccupiedWindows<u128>,
-        read_units: u128,
+        windows: WeightedWindows,
         present: bool,
     },
     Last {
@@ -117,8 +165,7 @@ impl WindowOperator {
         match self {
             Self::Rolling(kind) => FloatWindows::Rolling(Windows::new(first, account), kind),
             Self::Count | Self::Present => FloatWindows::Counts {
-                windows: OccupiedWindows::new(first, account),
-                read_units: 0,
+                windows: WeightedWindows::new(first, account),
                 present: self == Self::Present,
             },
             Self::Last => FloatWindows::Last {
@@ -171,19 +218,8 @@ impl FloatWindows {
             (Self::Rolling(w, kind), SampleValueRef::Float(value)) => {
                 w.receive(time, value, last, schedule, *kind, control, captures, work)?
             }
-            (
-                Self::Counts {
-                    windows,
-                    read_units,
-                    ..
-                },
-                value,
-            ) => {
-                windows.open_for_sample(time, last, schedule, *read_units, control, work)?;
-                if let Some(&(end, _, _)) = windows.active.first() {
-                    // The reference keeps the representation first admitted to overlapping windows.
-                    *read_units += u128::from(weight(window_value(value, time, end)));
-                }
+            (Self::Counts { windows, .. }, _) => {
+                windows.receive(sample, last, schedule, control, work)?
             }
             (Self::Last { windows, latest }, SampleValueRef::Float(value)) => {
                 windows.open_for_sample(time, last, schedule, (), control, work)?;
@@ -264,14 +300,14 @@ impl FloatWindows {
             Self::Rolling(w, kind) => {
                 w.finish_before(time, schedule, *kind, control, captures, emit)
             }
-            Self::Counts {
-                windows,
-                read_units,
-                present,
-            } => windows.finish_before(time, control, |end, before, count| {
-                let units = report_units(*read_units - before, captures.accounting());
-                emit(end, Some(if *present { 1. } else { count as f64 }), units)
-            }),
+            Self::Counts { windows, present } => {
+                for (end, count, units) in windows.drain_before(time) {
+                    control.check()?;
+                    let value = if *present { 1. } else { count as f64 };
+                    emit(end, Some(value), report_units(units, captures.accounting()))?;
+                }
+                Ok(())
+            }
             Self::Last { windows, latest } => {
                 windows.finish_before(time, control, |end, (), count| {
                     emit(end, Some(*latest), count)
@@ -325,11 +361,134 @@ impl FloatWindows {
     pub(crate) fn read_units(&self, account: &QueryAccounting) -> u64 {
         match self {
             Self::Rolling(w, _) => w.seen,
-            Self::Counts { read_units, .. } => report_units(*read_units, account),
+            Self::Counts { windows, .. } => report_units(windows.units, account),
             Self::Last { windows, .. } | Self::Instant { windows, .. } => windows.seen,
             Self::Select { windows, .. } => windows.seen,
             Self::Transitions { windows, .. } => windows.seen,
         }
+    }
+}
+
+/// Float-valued range functions can count ignored histograms without retaining their payloads.
+#[cfg(any(test, feature = "qualification"))]
+pub(crate) struct MovingWindows {
+    values: FloatWindows,
+    histograms: Option<AccountedBox<WeightedWindows>>,
+    first: i64,
+}
+
+#[cfg(any(test, feature = "qualification"))]
+impl MovingWindows {
+    pub(crate) fn new(operator: WindowOperator, first: i64, account: &QueryAccounting) -> Self {
+        Self {
+            values: operator.open(first, account),
+            histograms: None,
+            first,
+        }
+    }
+
+    pub(crate) fn receive(
+        &mut self,
+        sample: SampleRef<'_>,
+        last: i64,
+        schedule: WindowSchedule,
+        control: &Control,
+        captures: &mut OwnedSamples,
+        work: &mut WindowWork,
+    ) -> Result<(), ExecutionError> {
+        if !matches!(sample.value, SampleValueRef::Float(_))
+            && matches!(
+                self.values,
+                FloatWindows::Select {
+                    kind: FoldKind::Min | FoldKind::Max,
+                    ..
+                } | FloatWindows::Rolling(
+                    _,
+                    RollingOperator::Numeric(FoldKind::Stdvar | FoldKind::Stddev)
+                )
+            )
+        {
+            if !sample.value.is_stale() && sample.time_ms <= last {
+                let windows = self.histograms.get_or_insert_with(|| {
+                    // Skip grid ticks already examined before this series first supplied a histogram.
+                    let first = crate::range_rolling::first_window_tick(
+                        sample.time_ms,
+                        self.first,
+                        last,
+                        schedule.step_ms,
+                    );
+                    let account = captures.accounting();
+                    AccountedBox::new(
+                        WeightedWindows::new(first, account),
+                        &AllocationContext::new(account, MemoryKind::Workspace),
+                    )
+                });
+                windows.receive(sample, last, schedule, control, work)?;
+            }
+            return Ok(());
+        }
+        self.values
+            .receive(sample, last, schedule, control, captures, work)
+    }
+
+    pub(crate) fn finish_before(
+        &mut self,
+        time: i64,
+        schedule: WindowSchedule,
+        control: &Control,
+        captures: &mut OwnedSamples,
+        account: &QueryAccounting,
+        emit: &mut impl FnMut(
+            i64,
+            Option<f64>,
+            u64,
+            Option<AnnotationKind>,
+        ) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        let Some(histograms) = &mut self.histograms else {
+            return self.values.finish_before(
+                time,
+                schedule,
+                control,
+                captures,
+                &mut |end, value, units| emit(end, value, units, None),
+            );
+        };
+        let mut histograms = histograms.drain_before(time).peekable();
+        self.values.finish_before(
+            time,
+            schedule,
+            control,
+            captures,
+            &mut |end, value, units| {
+                while let Some((tick, _, weight)) = histograms.next_if(|(tick, _, _)| *tick < end) {
+                    control.check()?;
+                    emit(tick, None, report_units(weight, account), None)?;
+                }
+                if let Some((_, _, weight)) = histograms.next_if(|(tick, _, _)| *tick == end) {
+                    emit(
+                        end,
+                        value,
+                        report_units(u128::from(units) + weight, account),
+                        Some(AnnotationKind::HistogramIgnoredInMixedRange),
+                    )
+                } else {
+                    emit(end, value, units, None)
+                }
+            },
+        )?;
+        for (tick, _, weight) in histograms {
+            control.check()?;
+            emit(tick, None, report_units(weight, account), None)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_units(&self, account: &QueryAccounting) -> u64 {
+        let units = self.values.read_units(account);
+        self.histograms.as_ref().map_or(units, |histograms| {
+            report_units(u128::from(units) + histograms.units, account)
+        })
     }
 }
 

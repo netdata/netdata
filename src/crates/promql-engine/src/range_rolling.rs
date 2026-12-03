@@ -24,6 +24,17 @@ pub(crate) struct WindowSchedule {
     pub(crate) max_windows: usize,
 }
 
+/// Earliest tick at or after a sample on the prepared grid from `first` through `last`.
+#[cfg(any(test, feature = "qualification"))]
+pub(crate) fn first_window_tick(time: i64, first: i64, last: i64, step: i64) -> i64 {
+    debug_assert!(step > 0 && first <= last && time <= last);
+    if time <= first {
+        first
+    } else {
+        time + (last - time) % step
+    }
+}
+
 impl WindowSchedule {
     // A window (end - width, end] is allocated only after its first present sample.
     pub(crate) fn open_for_sample(

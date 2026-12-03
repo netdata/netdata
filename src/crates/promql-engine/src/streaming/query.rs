@@ -10,7 +10,7 @@ use crate::{
     range_rates::RateFunction,
     range_reduce::FoldKind,
     range_rolling::{RollingOperator, WindowSchedule, WindowWork, Windows},
-    range_windows::{FloatWindows, WindowOperator},
+    range_windows::{MovingWindows, WindowOperator},
     statistics::{OwnedSamples, PrimaryProgress},
     value::SampleValueRef,
 };
@@ -167,6 +167,24 @@ struct FoldRun<'a> {
 }
 
 impl FoldRun<'_> {
+    fn window_note(
+        &mut self,
+        kind: Option<AnnotationKind>,
+        metric: &[u8],
+    ) -> Result<(), ExecutionError> {
+        if let Some(kind) = kind {
+            self.notes.add(
+                kind,
+                metric,
+                self.compiled.expression.arena[self.plan.argument].span,
+                &self.compiled.expression.source,
+                self.control,
+                self.account,
+            )?;
+        }
+        Ok(())
+    }
+
     fn annotations(
         &mut self,
         result: &crate::range_step::Output,
@@ -237,14 +255,7 @@ impl FoldRun<'_> {
             && RateFunction::Extrapolated(kind).checks_counter_name()
             && crate::range_rates::possible_non_counter_name(name)
         {
-            self.notes.add(
-                AnnotationKind::PossibleNonCounter,
-                name,
-                self.compiled.expression.arena[self.plan.argument].span,
-                &self.compiled.expression.source,
-                self.control,
-                self.account,
-            )?;
+            self.window_note(Some(AnnotationKind::PossibleNonCounter), name)?;
         }
         if self.plan.maps.is_empty() {
             return Ok(Some(value));
@@ -622,7 +633,10 @@ impl Plan {
                                     control,
                                     account,
                                     &mut work,
-                                    &mut |t, v, units| output(&mut run, t, v, units, None),
+                                    &mut |t, v, units, note| {
+                                        run.window_note(note, name)?;
+                                        output(&mut run, t, v, units, None)
+                                    },
                                 ),
                                 Operator::Numeric(window) => self.scan_numeric(
                                     window,
@@ -724,21 +738,40 @@ impl Plan {
         control: &Control,
         account: &QueryAccounting,
         work: &mut WindowWork,
-        output: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
+        output: &mut impl FnMut(
+            i64,
+            Option<f64>,
+            u64,
+            Option<AnnotationKind>,
+        ) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let mut input = crate::streaming::open_cursor(series, bounds, control, account)?;
-        let mut windows = operator.open(self.first, account);
+        let mut windows = MovingWindows::new(operator, self.first, account);
         let mut captures = OwnedSamples::new(account, 0);
         // Finish each evaluation as samples pass it, including several ticks inside one page.
         let scanned = input.advance_window(self.last, control, |s, _| {
-            windows.finish_before(s.time_ms, self.schedule, control, &mut captures, output)?;
+            windows.finish_before(
+                s.time_ms,
+                self.schedule,
+                control,
+                &mut captures,
+                account,
+                output,
+            )?;
             windows.receive(s, self.last, self.schedule, control, &mut captures, work)
         });
         account.samples_read(windows.read_units(account));
         scanned?;
         input.release_through(self.last.min(bounds.end_ms), control)?;
         drop(input);
-        windows.finish_before(self.last + 1, self.schedule, control, &mut captures, output)
+        windows.finish_before(
+            self.last + 1,
+            self.schedule,
+            control,
+            &mut captures,
+            account,
+            output,
+        )
     }
 }
 

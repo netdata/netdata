@@ -207,12 +207,12 @@ fn first_window_view(sample: SampleRef<'_>, grid: Grid) -> SampleRef<'_> {
         return sample;
     }
     // A replay sees the representation retained at the first evaluation that admitted this point.
-    let time = sample.time_ms;
-    let first_tick = if time <= grid.start_ms {
-        grid.start_ms
-    } else {
-        time + (grid.end_ms - time) % grid.interval_ms
-    };
+    let first_tick = crate::range_rolling::first_window_tick(
+        sample.time_ms,
+        grid.start_ms,
+        grid.end_ms,
+        grid.interval_ms,
+    );
     at_tick(sample, first_tick)
 }
 

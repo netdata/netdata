@@ -13,7 +13,7 @@ struct Member<'a> {
     name: &'a [u8],
     first_label: Option<&'a [u8]>,
     through: Option<i64>,
-    windows: FloatWindows,
+    windows: MovingWindows,
     captures: OwnedSamples,
     pending: AccountedVec<(i64, f64)>,
     head: usize,
@@ -33,7 +33,9 @@ impl Member<'_> {
             plan.schedule,
             run.control,
             &mut self.captures,
-            &mut |t, v, units| {
+            run.account,
+            &mut |t, v, units, note| {
+                run.window_note(note, self.name)?;
                 let Some(value) = run.value(ordinal, t, v, units, self.name, self.first_label)?
                 else {
                     return Ok(());
@@ -286,7 +288,7 @@ impl Plan {
                     name,
                     first_label: (series.label_count() > 0).then(|| series.label(0).name),
                     through: None,
-                    windows: window.open(self.first, account),
+                    windows: MovingWindows::new(window, self.first, account),
                     captures: OwnedSamples::new(account, 0),
                     pending: AccountedVec::new(account, MemoryKind::Workspace),
                     head: 0,

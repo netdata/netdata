@@ -774,6 +774,72 @@ fn literal_map_parameters_apply_after_the_window_is_evaluated() {
 }
 
 #[test]
+fn mixed_moving_float_reductions_credit_histogram_only_ticks() {
+    fn sample(index: usize) -> Sample {
+        let value = match index {
+            1 => SampleValue::Float(3.),
+            4 => SampleValue::Float(-1.),
+            5 => SampleValue::Float(7.),
+            _ => SampleValue::FloatHistogram(Default::default()),
+        };
+        Sample {
+            value,
+            ..crate::test_storage::counter(index)
+        }
+    }
+
+    let control = Control::default();
+    for (name, expected) in [
+        ("min_over_time", [3., 3., -1., -1.]),
+        ("max_over_time", [3., 3., -1., 7.]),
+        ("stdvar_over_time", [0., 0., 0., 16.]),
+        ("stddev_over_time", [0., 0., 0., 4.]),
+    ] {
+        let query = Engine::default()
+            .compile(
+                format!("{name}(counter_total[2s])").as_bytes(),
+                EngineOptions::default(),
+                &control,
+            )
+            .unwrap();
+        let mut provider = FixtureProvider::new(6, 1, 1);
+        provider.series[0].source.sample = sample;
+        let account = EngineAccounting::default().query();
+        let report = query.collect_request_reported_in(
+            &provider,
+            range(2000, 6000, 1000).into(),
+            &control,
+            &account,
+            Driver::Streaming,
+        );
+        let answer = report.result.as_ref().unwrap();
+        let points: Vec<_> = [2000, 3000, 5000, 6000]
+            .into_iter()
+            .zip(expected)
+            .map(|(tick, value): (_, f64)| (tick, value.to_bits()))
+            .collect();
+        assert_eq!(floats(&answer.series[0]), points, "{name}");
+        assert_eq!(
+            answer
+                .annotations
+                .iter()
+                .map(|note| note.kind)
+                .collect::<Vec<_>>(),
+            [AnnotationKind::HistogramIgnoredInMixedRange]
+        );
+        let samples = report.observations.statistics.samples;
+        // The histogram-only tick at 4000 contributes 22 units without an output point.
+        assert_eq!(
+            (samples.total_queryable_samples, samples.samples_read),
+            (60, 36)
+        );
+        provider.assert_closed();
+        drop(report);
+        account.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
 fn moving_counts_keep_cardinality_and_histogram_weight_across_windows() {
     fn sample(index: usize) -> Sample {
         use crate::histogram::{FloatHistogram, IntegerHistogram};
