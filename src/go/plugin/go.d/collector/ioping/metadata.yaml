@@ -86,11 +86,11 @@ modules:
             description: |
               Only when you upgrade an Agent that ran the standalone IOPing plugin (`ioping.plugin`): the upgrade
               removes that plugin and its `ioping` executable, so its destinations are not probed until you add jobs
-              here. The old `ioping.conf` stays in place for reference; nothing reads it.
+              here. The standalone plugin's `ioping.conf` stays in place for reference; nothing reads it.
 
-              1. For each `destination` in `ioping.conf`, create a job with a unique name in `go.d/ioping.conf`.
-              2. Convert `request_size` to a byte count or a size with a unit, such as `4 KiB` for `4k`, and an
-                 interval such as `1s` to `update_every: 1`.
+              1. Create a job with a unique name in `go.d/ioping.conf` and copy the `destination` from `ioping.conf`.
+              2. Convert `request_size` to a byte count or a size with a unit, such as `4 KiB` for `4k`, and the
+                 interval to whole seconds, such as `update_every: 1` for `1s`.
               3. For a directory probed with `-W` in `ioping_opts`, set `mode: write`. Check any other `ioping_opts`
                  flags against the options below.
               4. Repeat for each copy of the launcher you installed as `<name>.plugin`, using its `<name>.conf`. Then
@@ -99,7 +99,9 @@ modules:
 
               The jobs chart under the `ioping.read_latency` and `ioping.write_latency` contexts, in seconds, with the
               `ioping_read_latency` and `ioping_write_latency` alerts. The `ioping.latency` context and its
-              `ioping_disk_latency` alert no longer exist: update dashboards and custom alerts that use them.
+              `ioping_disk_latency` alert no longer exist: update dashboards and custom alerts that use them. If you
+              edited `health.d/ioping.conf`, your copy replaces the stock file and the new alerts do not load: delete
+              it, or copy the new alerts into it.
       configuration:
         file:
           name: go.d/ioping.conf
