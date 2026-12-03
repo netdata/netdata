@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package status holds the in-memory state every running group publishes for the
-// plugin's status Function. The binary owns one Registry and passes it to every
-// group job and to the Function; nothing in it is package-global.
+// plugin's Functions: the member rows the status Function shows, and the promotion
+// the takeover Function requests. The binary owns one Registry and passes it to
+// every group job and to the Functions; nothing in it is package-global.
 package status
 
 import (
@@ -24,6 +25,21 @@ const (
 // Roles lists every role a member can report, in a fixed order.
 var Roles = []Role{RoleActive, RolePending, RoleStandby}
 
+// Membership is whether a member is part of its group as the local member sees it.
+type Membership string
+
+const (
+	// MembershipAlive means the member answers. A member that falls silent stays alive until it is declared failed.
+	MembershipAlive Membership = "alive"
+	// MembershipFailed means the member stopped answering, or a configured peer was never reached.
+	MembershipFailed Membership = "failed"
+	// MembershipLeft means the member left the group.
+	MembershipLeft Membership = "left"
+)
+
+// Memberships lists every membership value, in a fixed order.
+var Memberships = []Membership{MembershipAlive, MembershipFailed, MembershipLeft}
+
 // Member identifies one coordinator: the Agent's machine GUID and its host name.
 type Member struct {
 	ID   string
@@ -32,11 +48,20 @@ type Member struct {
 
 // MemberState is what a group knows about one of its members.
 type MemberState struct {
+	// Member is empty but for the name of a configured peer that was never reached.
 	Member
+	// Address is the member's peer address, or the configured entry of a peer never reached.
+	Address string
+	// Local is true for the local member.
+	Local      bool
+	Membership Membership
+	// Role and Epoch are what the member last advertised; Role is empty unless the member is alive.
 	Role  Role
 	Epoch uint64
-	// Since is when the member entered Role.
+	// Since is when the member entered Role or, when it is not alive, its membership.
 	Since time.Time
+	// Status is the local member's network status; empty for peers.
+	Status string
 }
 
 // Group is a snapshot of one running group and its members.
@@ -55,6 +80,7 @@ type Registry struct {
 type published struct {
 	token   uint64
 	members []MemberState
+	promote func()
 }
 
 func NewRegistry() *Registry {
@@ -63,7 +89,7 @@ func NewRegistry() *Registry {
 	}
 }
 
-// Publication is one group's entry in the registry. Close removes it.
+// Publication is one group's entry in the registry. Update replaces its rows; Close removes it.
 type Publication struct {
 	registry *Registry
 	group    string
@@ -71,20 +97,33 @@ type Publication struct {
 	once     sync.Once
 }
 
-// Publish adds or replaces the group's entry. A replaced publication's Close
-// leaves its successor in place.
-func (r *Registry) Publish(group string, members []MemberState) *Publication {
+// Publish adds or replaces the group's entry. promote, when set, asks the group's
+// runtime to take the active role; it MUST NOT block. A replaced publication's
+// Update and Close leave its successor in place.
+func (r *Registry) Publish(group string, members []MemberState, promote func()) *Publication {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.next++
 	r.groups[group] = published{
 		token:   r.next,
 		members: slices.Clone(members),
+		promote: promote,
 	}
 	return &Publication{
 		registry: r,
 		group:    group,
 		token:    r.next,
+	}
+}
+
+// Update replaces the group's rows, unless a successor replaced the publication.
+func (p *Publication) Update(members []MemberState) {
+	r := p.registry
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if entry, ok := r.groups[p.group]; ok && entry.token == p.token {
+		entry.members = slices.Clone(members)
+		r.groups[p.group] = entry
 	}
 }
 
@@ -112,4 +151,17 @@ func (r *Registry) Groups() []Group {
 	}
 	slices.SortFunc(groups, func(a, b Group) int { return strings.Compare(a.Name, b.Name) })
 	return groups
+}
+
+// Promote asks the running group to take the active role on this member. It
+// reports false when no such group runs or the group cannot be promoted.
+func (r *Registry) Promote(group string) bool {
+	r.mu.Lock()
+	entry, ok := r.groups[group]
+	r.mu.Unlock()
+	if !ok || entry.promote == nil {
+		return false
+	}
+	entry.promote()
+	return true
 }

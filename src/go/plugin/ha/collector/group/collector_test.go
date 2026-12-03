@@ -3,12 +3,15 @@
 package group
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
@@ -28,6 +31,8 @@ func testDeps(t *testing.T) Dependencies {
 			ID:   testMemberID,
 			Name: "poller-a",
 		},
+		Listeners: NewListeners(),
+		Handoffs:  NewHandoffs(),
 	}
 }
 
@@ -119,8 +124,9 @@ func TestInitCheck(t *testing.T) {
 
 // startGroup starts Run and waits for readiness or a startup failure.
 type runningGroup struct {
-	cancel context.CancelFunc
-	done   chan error
+	collector *Collector
+	cancel    context.CancelFunc
+	done      chan error
 }
 
 func startGroup(t *testing.T, c *Collector) (*runningGroup, error) {
@@ -129,8 +135,9 @@ func startGroup(t *testing.T, c *Collector) (*runningGroup, error) {
 	require.NoError(t, c.Check(context.Background()))
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &runningGroup{
-		cancel: cancel,
-		done:   make(chan error, 1),
+		collector: c,
+		cancel:    cancel,
+		done:      make(chan error, 1),
 	}
 	ready := make(chan struct{})
 	go func() { r.done <- c.Run(ctx, func() { close(ready) }) }()
@@ -163,11 +170,15 @@ func (r *runningGroup) stop(t *testing.T) {
 	}
 }
 
+// A group without a listener has nobody to wait for: it takes the active role at
+// every process start, with a higher epoch.
 func TestRunTakesOverWithAHigherEpochOnEveryStart(t *testing.T) {
 	deps := testDeps(t)
 	since := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
 	for wantEpoch := uint64(1); wantEpoch <= 3; wantEpoch++ {
+		// A process start: no state is carried over from the previous runtime.
+		deps.Handoffs = NewHandoffs()
 		c := newGroup(deps, "pollers")
 		c.now = func() time.Time { return since }
 		r, err := startGroup(t, c)
@@ -181,10 +192,13 @@ func TestRunTakesOverWithAHigherEpochOnEveryStart(t *testing.T) {
 		assert.Equal(t, []status.Group{{
 			Name: "pollers",
 			Members: []status.MemberState{{
-				Member: deps.Member,
-				Role:   status.RoleActive,
-				Epoch:  wantEpoch,
-				Since:  since,
+				Member:     deps.Member,
+				Local:      true,
+				Membership: status.MembershipAlive,
+				Role:       status.RoleActive,
+				Epoch:      wantEpoch,
+				Since:      since,
+				Status:     statusNoListener,
 			}},
 		}}, deps.Registry.Groups())
 
@@ -202,6 +216,7 @@ func TestRunGroupsAreIndependent(t *testing.T) {
 	b, err := startGroup(t, newGroup(deps, "b"))
 	require.NoError(t, err)
 	b.stop(t)
+	deps.Handoffs = NewHandoffs()
 	_, err = startGroup(t, newGroup(deps, "b"))
 	require.NoError(t, err)
 
@@ -313,6 +328,10 @@ func TestCollect(t *testing.T) {
 		`role_state{role_state="pending"}`: 0,
 		`role_state{role_state="standby"}`: 0,
 		"takeover_epoch":                   1,
+		"members_alive":                    1,
+		"members_failed":                   0,
+		"members_left":                     0,
+		"active_members":                   1,
 	}, got)
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 
@@ -320,4 +339,102 @@ func TestCollect(t *testing.T) {
 	r.stop(t)
 	_, err = collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
 	require.Error(t, err, "no samples once the runtime has given up its role")
+}
+
+// A runtime that replaces the previous one within the carry-over lifetime keeps
+// its role and epoch; after it, a group without a listener takes over again.
+func TestRunCarriesOverTheRole(t *testing.T) {
+	deps := testDeps(t)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	clock := func() time.Time { return now }
+	lifetime := defaultHoldDown / 2
+
+	tests := []struct {
+		after     time.Duration
+		wantEpoch uint64
+	}{
+		{after: 0, wantEpoch: 1},
+		{after: lifetime - time.Millisecond, wantEpoch: 1},
+		{after: lifetime, wantEpoch: 2},
+	}
+	for _, test := range tests {
+		now = now.Add(test.after)
+		c := newGroup(deps, "pollers")
+		c.now = clock
+		r, err := startGroup(t, c)
+		require.NoError(t, err)
+		local, ok := c.localState()
+		require.True(t, ok)
+		assert.Equal(t, status.RoleActive, local.role, "after %v", test.after)
+		assert.Equal(t, test.wantEpoch, local.epoch, "after %v", test.after)
+		r.stop(t)
+	}
+}
+
+func TestInitNetworkOptions(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
+	shortKey := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 16))
+	tests := map[string]struct {
+		modify    func(*Collector)
+		otherHeld bool
+		wantError bool
+	}{
+		"no network":     {modify: func(*Collector) {}},
+		"listen and key": {modify: func(c *Collector) { c.Listen, c.Key = "127.0.0.1:7946", key }},
+		"wildcard listen with peers and advertise": {modify: func(c *Collector) {
+			c.Listen, c.Key, c.Advertise = "0.0.0.0:7946", key, "10.0.0.1:7946"
+			c.Peers = []string{"10.0.0.2", "db.example:7000"}
+		}},
+		"listen without key":    {modify: func(c *Collector) { c.Listen = "127.0.0.1:7946" }, wantError: true},
+		"key is not base64":     {modify: func(c *Collector) { c.Listen, c.Key = "127.0.0.1:7946", "not base64!" }, wantError: true},
+		"key of 16 bytes":       {modify: func(c *Collector) { c.Listen, c.Key = "127.0.0.1:7946", shortKey }, wantError: true},
+		"listen without port":   {modify: func(c *Collector) { c.Listen, c.Key = "127.0.0.1", key }, wantError: true},
+		"listen with host name": {modify: func(c *Collector) { c.Listen, c.Key = "localhost:7946", key }, wantError: true},
+		"peers without listen":  {modify: func(c *Collector) { c.Peers = []string{"10.0.0.2"} }, wantError: true},
+		"advertise without listen": {
+			modify:    func(c *Collector) { c.Advertise = "10.0.0.1:7946" },
+			wantError: true,
+		},
+		"hold-down below the bound": {
+			modify:    func(c *Collector) { c.HoldDown = confopt.Duration(time.Second) },
+			wantError: true,
+		},
+		"hold-down above the bound": {
+			modify:    func(c *Collector) { c.HoldDown = confopt.Duration(11 * time.Minute) },
+			wantError: true,
+		},
+		"failure timeout below the bound": {
+			modify:    func(c *Collector) { c.FailureTimeout = confopt.Duration(time.Second) },
+			wantError: true,
+		},
+		"failure timeout above the bound": {
+			modify:    func(c *Collector) { c.FailureTimeout = confopt.Duration(2 * time.Minute) },
+			wantError: true,
+		},
+		"port held by another group": {
+			modify:    func(c *Collector) { c.Listen, c.Key = "127.0.0.1:7946", key },
+			otherHeld: true,
+			wantError: true,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			deps := testDeps(t)
+			if test.otherHeld {
+				// Any address on the same port conflicts.
+				require.NoError(t, deps.Listeners.Claim("10.0.0.9:7946", "other"))
+			}
+			c := newGroup(deps, "pollers")
+			test.modify(c)
+			err := c.Init(context.Background())
+			if !test.wantError {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Equal(t, collectorapi.LifecycleErrorPermanent, collectorapi.ClassifyLifecycleError(err))
+			assert.NotContains(t, err.Error(), key)
+			assert.NotContains(t, err.Error(), shortKey)
+		})
+	}
 }

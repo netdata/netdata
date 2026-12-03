@@ -5,22 +5,20 @@ package peer
 import (
 	"bytes"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
-	"net"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/hashicorp/memberlist"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/decision"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer/peertest"
 )
 
 const (
@@ -154,7 +152,7 @@ func TestPartitionAndHeal(t *testing.T) {
 	g.startAll(t)
 	g.waitFormed(t)
 
-	g.net.isolate(g.addrs["d"], g.allAddrs())
+	g.net.Isolate(g.addrs["d"], g.allAddrs())
 	cut := time.Now()
 	g.waitViewOf(t, []string{"a", "b", "c"}, "the majority sees d failed", testFailureTimeout+testSlack,
 		func(_ string, v View) bool {
@@ -165,7 +163,7 @@ func TestPartitionAndHeal(t *testing.T) {
 		func(_ string, v View) bool { return allState(v, Failed) })
 	t.Logf("partition seen by both sides after %v (bound %v)", time.Since(cut), testFailureTimeout)
 
-	g.net.heal()
+	g.net.Heal()
 	g.waitView(t, "the partition heals", func(_ string, v View) bool { return len(v.Peers) == 3 && allState(v, Alive) })
 }
 
@@ -212,7 +210,7 @@ func TestForeignTrafficIsRefused(t *testing.T) {
 
 func TestUnreachedPeers(t *testing.T) {
 	g := newTestGroup(t, "g", "a")
-	absent := "127.0.0.1:" + strconv.Itoa(freePort(t))
+	absent := peertest.FreeAddr(t)
 	g.cfgs["a"].Peers = append(g.cfgs["a"].Peers, absent)
 	g.startAll(t)
 	assert.Equal(t, []string{absent}, g.members["a"].View().Unreached)
@@ -254,7 +252,7 @@ func TestSplitLevel(t *testing.T) {
 // testGroup runs members of one group on loopback, each on its own port, over a network that can drop traffic.
 type testGroup struct {
 	group   string
-	net     *testNetwork
+	net     *peertest.Network
 	logger  *logger.Logger
 	ids     []string
 	addrs   map[string]string
@@ -265,14 +263,14 @@ type testGroup struct {
 func newTestGroup(t *testing.T, group string, ids ...string) *testGroup {
 	g := &testGroup{
 		group:   group,
-		net:     &testNetwork{blocked: make(map[[2]string]bool)},
+		net:     peertest.NewNetwork(),
 		ids:     ids,
 		addrs:   make(map[string]string),
 		cfgs:    make(map[string]*Config),
 		members: make(map[string]*Membership),
 	}
 	for _, id := range ids {
-		g.addrs[id] = "127.0.0.1:" + strconv.Itoa(freePort(t))
+		g.addrs[id] = peertest.FreeAddr(t)
 	}
 	for _, id := range ids {
 		var peers []string
@@ -312,7 +310,7 @@ func (g *testGroup) start(t *testing.T, id string) {
 	cfg := *g.cfgs[id]
 	cfg.Listen = g.addrs[id]
 	cfg.Logger = g.logger
-	cfg.NewTransport = g.net.transport(cfg.Listen)
+	cfg.NewTransport = g.net.Transport(cfg.Listen)
 	m, err := New(cfg)
 	require.NoError(t, err)
 	require.NoError(t, m.Start())
@@ -326,7 +324,7 @@ func (g *testGroup) restart(t *testing.T, id string) {
 		cfg := *g.cfgs[id]
 		cfg.Listen = g.addrs[id]
 		cfg.Logger = g.logger
-		cfg.NewTransport = g.net.transport(cfg.Listen)
+		cfg.NewTransport = g.net.Transport(cfg.Listen)
 		m, err := New(cfg)
 		require.NoError(t, err)
 		if m.Start() != nil {
@@ -340,9 +338,9 @@ func (g *testGroup) restart(t *testing.T, id string) {
 // add creates a member that is not part of the group's configuration.
 func (g *testGroup) add(t *testing.T, id, group string, key []byte, peers ...string) *Membership {
 	cfg := g.config(id, group, key, peers)
-	cfg.Listen = "127.0.0.1:" + strconv.Itoa(freePort(t))
+	cfg.Listen = peertest.FreeAddr(t)
 	cfg.Logger = g.logger
-	cfg.NewTransport = g.net.transport(cfg.Listen)
+	cfg.NewTransport = g.net.Transport(cfg.Listen)
 	m, err := New(*cfg)
 	require.NoError(t, err)
 	return m
@@ -409,110 +407,6 @@ func allState(v View, s MemberState) bool {
 		}
 	}
 	return true
-}
-
-// testNetwork drops traffic between blocked address pairs. Every member's transport drops its own outbound traffic
-// to a blocked address, so a cut stops traffic both ways.
-type testNetwork struct {
-	mu      sync.Mutex
-	blocked map[[2]string]bool
-}
-
-func (n *testNetwork) isolate(addr string, others []string) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	for _, o := range others {
-		if o != addr {
-			n.blocked[[2]string{addr, o}] = true
-			n.blocked[[2]string{o, addr}] = true
-		}
-	}
-}
-
-func (n *testNetwork) heal() {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	clear(n.blocked)
-}
-
-func (n *testNetwork) isBlocked(from, to string) bool {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.blocked[[2]string{from, to}]
-}
-
-func (n *testNetwork) transport(listen string) func() (memberlist.NodeAwareTransport, error) {
-	return func() (memberlist.NodeAwareTransport, error) {
-		host, port, err := net.SplitHostPort(listen)
-		if err != nil {
-			return nil, err
-		}
-		p, err := strconv.Atoi(port)
-		if err != nil {
-			return nil, err
-		}
-		t, err := memberlist.NewNetTransport(&memberlist.NetTransportConfig{
-			BindAddrs: []string{host},
-			BindPort:  p,
-		})
-		if err != nil {
-			return nil, err
-		}
-		return &filterTransport{
-			NetTransport: t,
-			self:         listen,
-			net:          n,
-		}, nil
-	}
-}
-
-type filterTransport struct {
-	*memberlist.NetTransport
-	self string
-	net  *testNetwork
-}
-
-var errBlocked = errors.New("blocked by the test network")
-
-func (t *filterTransport) WriteTo(b []byte, addr string) (time.Time, error) {
-	if t.net.isBlocked(t.self, addr) {
-		return time.Now(), nil
-	}
-	return t.NetTransport.WriteTo(b, addr)
-}
-
-func (t *filterTransport) WriteToAddress(b []byte, a memberlist.Address) (time.Time, error) {
-	return t.WriteTo(b, a.Addr)
-}
-
-func (t *filterTransport) DialTimeout(addr string, timeout time.Duration) (net.Conn, error) {
-	if t.net.isBlocked(t.self, addr) {
-		return nil, errBlocked
-	}
-	return t.NetTransport.DialTimeout(addr, timeout)
-}
-
-func (t *filterTransport) DialAddressTimeout(a memberlist.Address, timeout time.Duration) (net.Conn, error) {
-	return t.DialTimeout(a.Addr, timeout)
-}
-
-// freePort returns a loopback port that is free for both TCP and UDP at the time of the call.
-func freePort(t *testing.T) int {
-	t.Helper()
-	for range 20 {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		require.NoError(t, err)
-		port := l.Addr().(*net.TCPAddr).Port
-		u, err := net.ListenPacket("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-		_ = l.Close()
-		if err != nil {
-			continue
-		}
-		_ = u.Close()
-		return port
-	}
-	t.Fatal("no free loopback port")
-	return 0
 }
 
 type syncBuffer struct {
