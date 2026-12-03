@@ -232,6 +232,8 @@ USAGE: ${PROGRAM} [options]
   --disable-plugin-dem       Explicitly disable the DEM plugin.
   --enable-plugin-statsd     Enable the experimental Go StatsD plugin. Default: disabled.
   --disable-plugin-statsd    Explicitly disable the Go StatsD plugin.
+  --enable-plugin-ha         Enable the experimental high availability coordinator plugin. Default: disabled.
+  --disable-plugin-ha        Explicitly disable the high availability coordinator plugin.
   --enable-plugin-wmi        Enable the remote Windows WMI plugin. Default: enabled on Linux.
   --disable-plugin-wmi       Explicitly disable the remote Windows WMI plugin.
   --enable-plugin-ipmi       Enable the Go IPMI plugin (Linux). Default: enabled on Linux.
@@ -284,6 +286,7 @@ ENABLE_OTEL=""
 ENABLE_IBM=0
 ENABLE_SCRIPTS=1
 ENABLE_STATSD=0
+ENABLE_HA=0
 ENABLE_WMI=0
 [ "$(uname -s)" = "Linux" ] && ENABLE_WMI=1
 ENABLE_IPMI=0
@@ -326,6 +329,7 @@ while [ -n "${1}" ]; do
       ENABLE_IBM=0
       ENABLE_SCRIPTS=0
       ENABLE_STATSD=0
+      ENABLE_HA=0
       ENABLE_WMI=0
       ENABLE_IPMI=0
       ENABLE_DEM=0
@@ -353,6 +357,8 @@ while [ -n "${1}" ]; do
     "--disable-plugin-dem") ENABLE_DEM=0 ;;
     "--enable-plugin-statsd") ENABLE_STATSD=1 ;;
     "--disable-plugin-statsd") ENABLE_STATSD=0 ;;
+    "--enable-plugin-ha") ENABLE_HA=1 ;;
+    "--disable-plugin-ha") ENABLE_HA=0 ;;
     "--enable-plugin-wmi") ENABLE_WMI=1 ;;
     "--disable-plugin-wmi") ENABLE_WMI=0 ;;
     "--enable-plugin-ipmi") ENABLE_IPMI=1 ;;
@@ -617,7 +623,7 @@ trap build_error EXIT
 # -----------------------------------------------------------------------------
 # If we’re building any Go-based component, ensure a working Go toolchain exists.
 NEED_GO_TOOLCHAIN=0
-if [ "${ENABLE_GO}" -eq 1 ] || [ "${ENABLE_IBM}" -eq 1 ] || [ "${ENABLE_SCRIPTS}" -eq 1 ] || [ "${ENABLE_STATSD}" -eq 1 ] || [ "${ENABLE_WMI}" -eq 1 ] || [ "${ENABLE_IPMI}" -eq 1 ] || [ "${ENABLE_DEM}" -eq 1 ] || [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
+if [ "${ENABLE_GO}" -eq 1 ] || [ "${ENABLE_IBM}" -eq 1 ] || [ "${ENABLE_SCRIPTS}" -eq 1 ] || [ "${ENABLE_STATSD}" -eq 1 ] || [ "${ENABLE_HA}" -eq 1 ] || [ "${ENABLE_WMI}" -eq 1 ] || [ "${ENABLE_IPMI}" -eq 1 ] || [ "${ENABLE_DEM}" -eq 1 ] || [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
   NEED_GO_TOOLCHAIN=1
 fi
 
@@ -636,11 +642,12 @@ if [ "${NEED_GO_TOOLCHAIN}" -eq 1 ]; then
       trap - EXIT
       fatal "The explicitly enabled ebpf-dev.plugin requires Go ${GOLANG_MIN_VERSION}: ${GOLANG_FAILURE_REASON}." I0016
     fi
-    warning "Go ${GOLANG_MIN_VERSION} needed to build Go-based plugins (go.d, scripts.d, Go StatsD, Go IPMI, WMI, DEM, IBM), but could not find or install a usable toolchain: ${GOLANG_FAILURE_REASON}. Disabling those components."
+    warning "Go ${GOLANG_MIN_VERSION} needed to build Go-based plugins (go.d, scripts.d, Go StatsD, HA, Go IPMI, WMI, DEM, IBM), but could not find or install a usable toolchain: ${GOLANG_FAILURE_REASON}. Disabling those components."
     ENABLE_GO=0
     ENABLE_IBM=0
     ENABLE_SCRIPTS=0
     ENABLE_STATSD=0
+    ENABLE_HA=0
     ENABLE_WMI=0
     ENABLE_IPMI=0
     ENABLE_DEM=0
