@@ -59,7 +59,7 @@ impl Member<'_> {
     ) -> Result<(), ExecutionError> {
         self.finish_before(ordinal, sample.time_ms, run)?;
         self.windows.receive(
-            sample,
+            &sample,
             run.plan.tick_bounds(),
             run.plan.schedule,
             run.control,

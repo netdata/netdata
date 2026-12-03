@@ -307,7 +307,7 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<i64, ExecutionError> {
         self.advance_window_until(end_ms, true, control, |s, interval| {
-            visit(s, interval)?;
+            visit(*s, interval)?;
             Ok(ControlFlow::Continue(()))
         })
     }
@@ -318,7 +318,7 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         end_ms: i64,
         yield_page: bool,
         control: &Control,
-        visit: impl FnMut(SampleRef<'_>, i64) -> Result<ControlFlow<i64>, ExecutionError>,
+        visit: impl FnMut(&SampleRef<'_>, i64) -> Result<ControlFlow<i64>, ExecutionError>,
     ) -> Result<i64, ExecutionError> {
         self.check(control)?;
         let (end_ms, stop) = self.window_end(end_ms);
@@ -402,7 +402,7 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<(i64, Endpoint), ExecutionError> {
         self.visit_until(read, bounds, control, stop, |s, interval| {
-            visit(s, interval)?;
+            visit(*s, interval)?;
             Ok(ControlFlow::Continue(()))
         })
     }
@@ -413,7 +413,7 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         bounds: TimeBounds,
         control: &Control,
         stop: Stop,
-        mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<ControlFlow<i64>, ExecutionError>,
+        mut visit: impl FnMut(&SampleRef<'_>, i64) -> Result<ControlFlow<i64>, ExecutionError>,
     ) -> Result<(i64, Endpoint), ExecutionError> {
         let source = self.source.as_mut().expect("checked stream");
         let maximum = source.value.max_page_samples();
@@ -425,9 +425,9 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         let mut previous = None;
         let mut next_sample_ms = None;
         let mut stride = ControlStride::new(control);
-        let mut deliver = |sample: SampleRef<'_>, interval_ms, allowed| {
+        let mut deliver = |sample: &SampleRef<'_>, interval_ms, allowed| {
             validate_walk_sample::<ExecutionError>(
-                sample,
+                *sample,
                 allowed,
                 bounds.start_ms,
                 None,
@@ -450,7 +450,7 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         };
         let mut receive = |batch: Batch<'_>| -> Result<ControlFlow<i64>, ExecutionError> {
             let (samples, range) = match batch {
-                Batch::Computed(sample) => return deliver(sample, 0, bounds),
+                Batch::Computed(sample) => return deliver(&sample, 0, bounds),
                 Batch::Page(page) => {
                     source.lease.update(page.resources);
                     if page.samples.is_empty() || page.samples.len() > maximum {
@@ -469,7 +469,7 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
             let interval_ms = samples.rollup_interval_ms();
             for index in range {
                 if let ControlFlow::Break(through) =
-                    deliver(samples.sample(index), interval_ms, physical)?
+                    deliver(&samples.sample(index), interval_ms, physical)?
                 {
                     return Ok(ControlFlow::Break(through));
                 }

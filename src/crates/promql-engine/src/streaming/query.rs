@@ -900,9 +900,12 @@ impl Plan {
                                 .as_mut()
                                 .map(|d| d.next_accounted(s.value, control, account))
                                 .transpose()?;
-                            let value = projected.as_ref().map_or(s.value, |(v, _)| v.as_ref());
+                            let projected_sample = projected.as_ref().map(|(value, _)| SampleRef {
+                                value: value.as_ref(),
+                                ..*s
+                            });
                             windows.receive(
-                                SampleRef { value, ..s },
+                                projected_sample.as_ref().unwrap_or(s),
                                 self.tick_bounds(),
                                 self.schedule,
                                 control,

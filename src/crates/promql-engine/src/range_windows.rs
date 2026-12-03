@@ -225,7 +225,7 @@ impl FloatWindows {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn receive(
         &mut self,
-        sample: SampleRef<'_>,
+        sample: &SampleRef<'_>,
         ticks: TimeBounds,
         schedule: WindowSchedule,
         control: &Control,
@@ -247,7 +247,7 @@ impl FloatWindows {
                     }
                 );
                 w.receive(
-                    Point::from_sample(sample, value, enabled),
+                    Point::from_sample(*sample, value, enabled),
                     ticks,
                     schedule,
                     *kind,
@@ -257,7 +257,7 @@ impl FloatWindows {
                 )?
             }
             (Self::Counts { windows, .. }, _) => {
-                windows.receive(sample, last, schedule, control, work)?
+                windows.receive(*sample, last, schedule, control, work)?
             }
             (Self::Last { windows, latest }, SampleValueRef::Float(value)) => {
                 windows.open_for_sample(time, last, schedule, (), control, work)?;
@@ -276,7 +276,7 @@ impl FloatWindows {
                 windows.open_for_sample(time, last, schedule, (), control, work)?;
                 if !windows.active.is_empty() {
                     tail[0] = tail[1];
-                    tail[1] = Point::from_sample(sample, value, *start_timestamps);
+                    tail[1] = Point::from_sample(*sample, value, *start_timestamps);
                 }
                 captures.resize(windows.tail_len(2));
             }
@@ -335,7 +335,7 @@ impl FloatWindows {
                     }
                     match Previous::advance(
                         previous,
-                        SampleRef { value, ..sample },
+                        SampleRef { value, ..*sample },
                         *kind,
                         *start_timestamps,
                         control,
@@ -570,7 +570,7 @@ impl MovingWindows {
 
     pub(crate) fn receive(
         &mut self,
-        sample: SampleRef<'_>,
+        sample: &SampleRef<'_>,
         ticks: crate::storage::TimeBounds,
         schedule: WindowSchedule,
         control: &Control,
@@ -604,11 +604,16 @@ impl MovingWindows {
                 windows, values, ..
             } => {
                 let occupied = windows.windows.active.len();
-                windows.receive(sample, last, schedule, control, work)?;
+                windows.receive(*sample, last, schedule, control, work)?;
                 if let Some(&(last_tick, _, _)) = windows.windows.active.last() {
                     match values {
                         EndpointValues::Last(value) => {
-                            value.update(FoldKind::Last, sample, control, captures.accounting())?;
+                            value.update(
+                                FoldKind::Last,
+                                *sample,
+                                control,
+                                captures.accounting(),
+                            )?;
                         }
                         EndpointValues::First { runs, .. }
                             if windows.windows.active.len() > occupied =>
@@ -617,7 +622,7 @@ impl MovingWindows {
                             let mut value = SelectedEndpoint::default();
                             value.update(
                                 FoldKind::First,
-                                sample,
+                                *sample,
                                 control,
                                 captures.accounting(),
                             )?;
@@ -634,7 +639,7 @@ impl MovingWindows {
                 start_timestamps,
                 ..
             } => {
-                windows.receive(sample, last, schedule, control, work)?;
+                windows.receive(*sample, last, schedule, control, work)?;
                 if let Some(&(end, _, _)) = windows.windows.active.first() {
                     let expired = pair[0].take();
                     pair[0] = pair[1].take();
@@ -642,7 +647,7 @@ impl MovingWindows {
                     captures.resize(retained);
                     let value = window_value(sample.value, sample.time_ms, end);
                     let latest = InstantPoint::capture(
-                        SampleRef { value, ..sample },
+                        SampleRef { value, ..*sample },
                         *start_timestamps,
                         expired,
                         control,
@@ -688,7 +693,7 @@ impl MovingWindows {
                 windows.latest = (sample.time_ms, sample.start_time_ms);
                 windows
                     .memberships
-                    .receive(sample, last, schedule, control, work)?;
+                    .receive(*sample, last, schedule, control, work)?;
             }
             return Ok(());
         }
@@ -1011,7 +1016,7 @@ mod tests {
                 };
                 windows
                     .receive(
-                        sample,
+                        &sample,
                         TimeBounds {
                             start_ms: 2000,
                             end_ms: 5000,
@@ -1063,7 +1068,7 @@ mod tests {
         for time_ms in [1000, 1500] {
             windows
                 .receive(
-                    SampleRef {
+                    &SampleRef {
                         time_ms,
                         start_time_ms: 0,
                         value: SampleValueRef::Float(1.),
@@ -1150,7 +1155,7 @@ mod tests {
                 };
                 windows
                     .receive(
-                        sample,
+                        &sample,
                         TimeBounds {
                             start_ms: 2000,
                             end_ms: 9000,

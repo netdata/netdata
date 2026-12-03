@@ -546,7 +546,7 @@ impl SeriesState {
         };
         match self {
             Self::Range(w) => w.receive(
-                s,
+                &s,
                 TimeBounds {
                     start_ms: plan.grid.start_ms,
                     end_ms: last,
