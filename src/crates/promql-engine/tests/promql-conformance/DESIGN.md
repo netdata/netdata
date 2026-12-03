@@ -395,6 +395,23 @@ Replaying the compressed pages still decoded 188,825 prefix positions for 3,600 
 The production replay latency target remains open.
 [Median qualification and native comparison](streaming-median-qualification.json)
 
+For `first_over_time`, the streaming evaluator retains the first float in each occupied window.
+For `changes` and `resets`, the series holds one previous sample and a running transition count.
+Each window records that count after receiving its first sample. Subtraction at the window end
+therefore counts only transitions with both samples inside it. `idelta` shares the two-sample
+instantaneous difference with the frozen evaluator. The four functions matched the pinned
+reference on signed zeros, distinct NaNs, stale points and sparse windows. Both evaluators
+matched all 10,080 generated values on DBengine, for individual series and for group sums.
+
+On 20 dense gauges, the native `incremental_sum` took 7.94 ms on first use and 1.91 ms on
+repeat. Streaming `idelta` took 19.29 and 6.11 ms. The frozen evaluator took 15.55 and 4.79 ms.
+Both PromQL evaluators consumed 1,220 distinct positions for 2,400 window memberships, with
+20 cursors and zero replay. In the matched pairs, streaming took 3.20× native time on repeat
+and 1.28× frozen time. The first-request RSS increases were 8.67 MiB native and 4.19 MiB
+streaming. Streaming's traced repeat peak of query-owned and pinned memory was 170,969 bytes,
+compared with 195,489 bytes for frozen. Each ended with zero query-owned bytes and request pins.
+[Transition functions and native instantaneous differences](streaming-transitions-qualification.json)
+
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
 [Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
