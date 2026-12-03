@@ -35,22 +35,24 @@ var testKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))
 
 // testCluster runs one member per simulated process over loopback, on a network that can cut members off.
 type testCluster struct {
-	t       *testing.T
-	net     *peertest.Network
-	ids     []string
-	addrs   map[string]string
-	deps    map[string]Dependencies
-	running map[string]*runningGroup
+	t        *testing.T
+	holdDown time.Duration
+	net      *peertest.Network
+	ids      []string
+	addrs    map[string]string
+	deps     map[string]Dependencies
+	running  map[string]*runningGroup
 }
 
 func newTestCluster(t *testing.T, ids ...string) *testCluster {
 	tc := &testCluster{
-		t:       t,
-		net:     peertest.NewNetwork(),
-		ids:     ids,
-		addrs:   make(map[string]string),
-		deps:    make(map[string]Dependencies),
-		running: make(map[string]*runningGroup),
+		t:        t,
+		holdDown: testHoldDown,
+		net:      peertest.NewNetwork(),
+		ids:      ids,
+		addrs:    make(map[string]string),
+		deps:     make(map[string]Dependencies),
+		running:  make(map[string]*runningGroup),
 	}
 	for _, id := range ids {
 		tc.addrs[id] = peertest.FreeAddr(t)
@@ -72,7 +74,7 @@ func (tc *testCluster) collector(id string) *Collector {
 	c := newGroup(tc.deps[id], testGroup)
 	c.Listen = tc.addrs[id]
 	c.Key = testKey
-	c.HoldDown = confopt.Duration(testHoldDown)
+	c.HoldDown = confopt.Duration(tc.holdDown)
 	c.FailureTimeout = confopt.Duration(testFailureTimeout)
 	for _, other := range tc.ids {
 		if other != id {
@@ -138,15 +140,20 @@ func (tc *testCluster) waitOneActive(within time.Duration, ids ...string) string
 	tc.t.Helper()
 	var active string
 	tc.wait(within, "one active member among "+fmt.Sprint(ids), func() bool {
+		// One observation of every member's role, so the result never mixes two moments.
 		roles := tc.roles()
-		actives := tc.activeMembers(ids...)
-		if len(actives) != 1 {
-			return false
-		}
+		var actives []string
 		for _, id := range ids {
-			if id != actives[0] && roles[id] != status.RoleStandby {
+			switch roles[id] {
+			case status.RoleActive:
+				actives = append(actives, id)
+			case status.RoleStandby:
+			default:
 				return false
 			}
+		}
+		if len(actives) != 1 {
+			return false
 		}
 		active = actives[0]
 		return true
@@ -254,8 +261,10 @@ func TestGroupGracefulStopHandsOver(t *testing.T) {
 func TestGroupReplacementKeepsRole(t *testing.T) {
 	ids := []string{"a", "b"}
 	tc := newTestCluster(t, ids...)
+	// The lifetime, half the hold-down, must outlast the graceful leave (up to a second) between stop and start.
+	tc.holdDown = 2 * testHoldDown
 	tc.startAll()
-	old := tc.waitOneActive(2*testHoldDown+testSlack, ids...)
+	old := tc.waitOneActive(2*tc.holdDown+testSlack, ids...)
 	before, _ := tc.local(old)
 
 	tc.stop(old)
@@ -263,7 +272,8 @@ func TestGroupReplacementKeepsRole(t *testing.T) {
 	after, _ := tc.local(old)
 	assert.Equal(t, status.RoleActive, after.Role)
 	assert.Equal(t, before.Epoch, after.Epoch)
-	assert.Equal(t, []string{old}, tc.watch(testHoldDown+testSlack, ids...), "no peer takes over")
+	assert.Equal(t, before.Since, after.Since, "the replacement keeps the time it took the role")
+	assert.Equal(t, []string{old}, tc.watch(tc.holdDown+testSlack, ids...), "no peer takes over")
 }
 
 // A runtime replaced after the carry-over lifetime starts pending and does not fight the member that took over.
@@ -276,11 +286,10 @@ func TestGroupExpiredReplacementDoesNotFight(t *testing.T) {
 
 	tc.stop(old)
 	tc.waitOneActive(testHoldDown+testSlack, next)
+	// It starts pending (TestResume in internal/decision), and may already show standby if it joined quickly.
 	tc.start(old)
-	m, _ := tc.local(old)
-	assert.Equal(t, status.RolePending, m.Role, "an expired carry-over starts pending")
 	assert.Equal(t, []string{next}, tc.watch(testHoldDown+testSlack, ids...), "it never takes the role back")
-	m, _ = tc.local(old)
+	m, _ := tc.local(old)
 	assert.Equal(t, status.RoleStandby, m.Role)
 }
 
