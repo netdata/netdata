@@ -194,17 +194,37 @@ func (n *planNode) flag(key string) bool {
 	return b
 }
 
-// containsNodeType reports whether the node or any node below it has the given type.
-func (n *planNode) containsNodeType(nodeType string) bool {
-	if n.text("Node Type") == nodeType {
-		return true
-	}
-	for _, c := range n.children {
-		if c.containsNodeType(nodeType) {
-			return true
+// refusalReason checks the decoded plan before any rows or self costs are produced.
+func (p *explainPlan) refusalReason(version int) string {
+	var modifiesData, locksRows, prunedPartitions bool
+	var visit func(*planNode)
+	visit = func(n *planNode) {
+		switch n.text("Node Type") {
+		case "ModifyTable":
+			modifiesData = true
+		case "LockRows":
+			locksRows = true
+		case "Append", "Merge Append":
+			if version < pgVersion16 && n.number("Subplans Removed") > 0 {
+				prunedPartitions = true
+			}
+		}
+		for _, child := range n.children {
+			visit(child)
 		}
 	}
-	return false
+	visit(p.root)
+
+	switch {
+	case modifiesData:
+		return reasonModifiesData
+	case locksRows:
+		return reasonLocksRows
+	case prunedPartitions:
+		return "PostgreSQL omitted partition scans during initialization, so the complete generic plan is unavailable"
+	default:
+		return ""
+	}
 }
 
 // planRow is one plan node as a table row.

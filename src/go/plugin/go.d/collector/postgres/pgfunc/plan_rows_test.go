@@ -157,11 +157,10 @@ var joinPlanRows = []planRow{
 
 func TestParseExplainJSON(t *testing.T) {
 	tests := map[string]struct {
-		fixture        string
-		wantSettings   []planField
-		wantQueryID    string
-		wantModifyNode bool
-		wantRows       []planRow
+		fixture      string
+		wantSettings []planField
+		wantQueryID  string
+		wantRows     []planRow
 	}{
 		"generic plan, PostgreSQL 17": {
 			fixture:      "pg17_generic_join.json",
@@ -175,8 +174,7 @@ func TestParseExplainJSON(t *testing.T) {
 			wantRows:     joinPlanRows,
 		},
 		"data-modifying plan": {
-			fixture:        "pg17_update.json",
-			wantModifyNode: true,
+			fixture: "pg17_update.json",
 			wantRows: []planRow{
 				{
 					id:          1,
@@ -217,7 +215,6 @@ func TestParseExplainJSON(t *testing.T) {
 
 			assert.Equal(t, tc.wantSettings, plan.settings)
 			assert.Equal(t, tc.wantQueryID, plan.queryID)
-			assert.Equal(t, tc.wantModifyNode, plan.root.containsNodeType("ModifyTable"))
 			assert.Equal(t, tc.wantRows, planRows(plan.root))
 		})
 	}

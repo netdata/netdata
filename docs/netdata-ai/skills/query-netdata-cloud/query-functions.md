@@ -258,9 +258,10 @@ when active: `<collector>:top-queries`, `<collector>:running-queries`,
 `<collector>:deadlock-info`, `<collector>:error-info` -- e.g.
 `postgres:top-queries`, `mysql:top-queries`, `mssql:deadlock-info`.
 The listing endpoint reports them when the collector is enabled.
-`postgres:query-plan` returns the estimated plan of one statement;
-its `info` response lists the top statements as the options of its
-`statement` parameter, with the ones it does not explain disabled.
+`postgres:query-plan` returns the estimated plan of one statement. Its
+`info` response lists candidates for the `statement` parameter and disables
+known ineligible choices. If a selected statement returns HTTP 400, read
+the response message for the reason.
 
 ---
 

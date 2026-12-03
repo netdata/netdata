@@ -327,6 +327,10 @@ modules:
             cause: The statistics view keeps statements with their constants replaced by parameters, and PostgreSQL cannot infer the type of this one from the text.
             fix: |
               Netdata cannot plan this statement. Run `EXPLAIN` on it yourself with a constant or a cast in place of the parameter.
+          - error: "Netdata does not explain this statement: PostgreSQL omitted partition scans during initialization, so the complete generic plan is unavailable"
+            when: Query Plan explains a statement that reads a partitioned table on PostgreSQL 12 to 15.
+            cause: PostgreSQL removed one or more scans when it initialized the prepared plan. Those scans are missing from the result.
+            fix: Run `EXPLAIN` with a representative partition key to inspect the plan for that value. PostgreSQL 16 and later can show a generic plan directly.
           - error: "a table the statement reads is locked, for example by a schema change; try again later"
             when: Query Plan explains a statement while a table it reads is being altered, vacuumed with `VACUUM FULL`, or locked explicitly.
             cause: Planning waits for a share lock on each table the statement reads, and the wait exceeded half of the plan timeout.
@@ -884,7 +888,11 @@ modules:
         - id: query-plan
           name: Query Plan
           description: |
-            Shows how PostgreSQL would run a statement from [Top Queries](#top-queries) now: its estimated plan, one row per plan node, with the planner's costs and row counts, without running the statement. Use it to see which scans, joins, and sorts make a slow statement expensive, or whether it uses the index you expect. The plan is the generic plan, made for unknown parameter values (`EXPLAIN (GENERIC_PLAN)` on PostgreSQL 16 and later, a prepared statement planned with `plan_cache_mode = force_generic_plan` on 12 to 15), so an execution with particular values can use another plan. On PostgreSQL 12 to 15, Query Plan supplies `NULL` for the prepared parameters. Plans are unavailable if a domain parameter rejects `NULL`. For the actual plans of slow executions, with measured times and rows, enable [auto_explain](https://www.postgresql.org/docs/current/auto-explain.html) on the server, which writes them to the PostgreSQL log.
+            Shows how PostgreSQL would run a statement from [Top Queries](#top-queries) now: its estimated plan, one row per plan node, with the planner's costs and row counts, without running the statement. Use it to see which scans, joins, and sorts make a slow statement expensive, or whether it uses the index you expect.
+
+            The plan is the generic plan, made for unknown parameter values (`EXPLAIN (GENERIC_PLAN)` on PostgreSQL 16 and later, a prepared statement planned with `plan_cache_mode = force_generic_plan` on 12 to 15), so an execution with particular values can use another plan. On PostgreSQL 12 to 15, Query Plan supplies `NULL` for the prepared parameters. It returns HTTP 400 if a domain parameter rejects `NULL` or if PostgreSQL omits partition scans when initializing the plan.
+
+            For the actual plans of slow executions, with measured times and rows, enable [auto_explain](https://www.postgresql.org/docs/current/auto-explain.html) on the server, which writes them to the PostgreSQL log.
           parameters:
             - id: statement
               name: Statement
@@ -1023,7 +1031,7 @@ modules:
 
                   :::
           availability: |
-            Available when:<br/>• The function is not turned off with `functions.query_plan.disabled` (HTTP 503 otherwise; it is on by default)<br/>• The server runs PostgreSQL 12 or later (HTTP 503 otherwise)<br/>• The preferred statistics extension is installed in the DSN database and the monitoring role has view-level `SELECT` on its statistics view (HTTP 503 otherwise)<br/>• Returns HTTP 400 if the selected statement fails the default role check, its recorded role is missing, its search path cannot be reconstructed, or PostgreSQL cannot plan it from its text<br/>• Returns HTTP 503 if the target cannot verify the monitoring identities or a widened request fails the privilege check<br/>• Returns HTTP 404 if the statement is no longer in the statistics view. To reload the statement selector, request `info` with `__job` set to the same collector instance<br/>• Returns HTTP 503 if a table the statement reads is locked, or the server refuses the plan connection because of a connection limit<br/>• Returns HTTP 504 if planning times out<br/>• Returns HTTP 500 if a query fails, including the connection to the statement's database<br/>• Returns HTTP 499 if the request is canceled
+            Available when:<br/>• The function is not turned off with `functions.query_plan.disabled` (HTTP 503 otherwise; it is on by default)<br/>• The server runs PostgreSQL 12 or later (HTTP 503 otherwise)<br/>• The preferred statistics extension is installed in the DSN database and the monitoring role has view-level `SELECT` on its statistics view (HTTP 503 otherwise)<br/>• Returns HTTP 400 if the selected statement fails the default role check, its recorded role is missing, its search path cannot be reconstructed, or PostgreSQL cannot plan it from its text<br/>• On PostgreSQL 12 to 15, returns HTTP 400 if the prepared plan omits partition scans during initialization<br/>• Returns HTTP 503 if the target cannot verify the monitoring identities or a widened request fails the privilege check<br/>• Returns HTTP 404 if the statement is no longer in the statistics view. To reload the statement selector, request `info` with `__job` set to the same collector instance<br/>• Returns HTTP 503 if a table the statement reads is locked, or the server refuses the plan connection because of a connection limit<br/>• Returns HTTP 504 if planning times out<br/>• Returns HTTP 500 if a query fails, including the connection to the statement's database<br/>• Returns HTTP 499 if the request is canceled
           require_cloud: true
     metrics:
       folding:

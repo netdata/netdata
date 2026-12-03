@@ -478,6 +478,41 @@ func TestFuncQueryPlan_RewrittenRowLock(t *testing.T) {
 	assert.Empty(t, resp.Data)
 }
 
+func TestFuncQueryPlan_PartitionPruning(t *testing.T) {
+	const pruned = `{"Node Type":"Append","Subplans Removed":2}`
+	for name, tc := range map[string]struct {
+		version string
+		root    string
+		refused bool
+	}{
+		"legacy append":              {version: "120000", root: pruned, refused: true},
+		"nested legacy merge append": {version: "150000", root: `{"Node Type":"Sort","Plans":[{"Node Type":"Merge Append","Subplans Removed":1},{"Node Type":"Append","Subplans Removed":0}]}`, refused: true},
+		"zero removed":               {version: "150000", root: `{"Node Type":"Append","Subplans Removed":0}`},
+		"no count":                   {version: "150000", root: `{"Node Type":"Merge Append"}`},
+		"another node type":          {version: "150000", root: `{"Node Type":"Custom Scan","Subplans Removed":1}`},
+		"native route":               {version: "160000", root: pruned},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.conn.version, pt.conn.params = tc.version, "1"
+			pt.conn.plan = `[{"Plan":` + tc.root + `}]`
+			pt.expectVersion("170002")
+			pt.expectStatements([]any{"partition-id", "SELECT id FROM readings WHERE id = $1", "shop", "app"})
+			resp := pt.handle(funcapi.RawMethodRequest{})
+			if tc.refused {
+				require.Equal(t, 400, resp.Status, resp.Message)
+				assert.Contains(t, resp.Message, "omitted partition scans")
+				assert.Contains(t, resp.Message, "complete generic plan")
+				assert.Nil(t, resp.Data)
+			} else {
+				require.Equal(t, 200, resp.Status, resp.Message)
+				assert.NotEmpty(t, resp.Data)
+			}
+			require.NoError(t, pt.mock.ExpectationsWereMet())
+		})
+	}
+}
+
 func TestFuncQueryPlan_LegacyNullDomain(t *testing.T) {
 	for _, code := range []string{"23502", "23514"} {
 		t.Run(code, func(t *testing.T) {

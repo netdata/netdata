@@ -612,12 +612,8 @@ func (f *funcQueryPlan) explain(
 	if err != nil {
 		return funcapi.InternalErrorResponse("%v", err)
 	}
-	if plan.root.containsNodeType("ModifyTable") {
-		return funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reasonModifiesData)
-	}
-
-	if plan.root.containsNodeType("LockRows") {
-		return funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reasonLocksRows)
+	if reason := plan.refusalReason(version); reason != "" {
+		return funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reason)
 	}
 
 	cs := planColumnSet()

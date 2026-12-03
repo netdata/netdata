@@ -305,11 +305,16 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 	table := schema + ".readings"
 	view := schema + ".locked_readings"
 	domain := schema + ".required_reading"
+	partitioned := schema + ".partitioned_readings"
 	for _, stmt := range []string{
 		"CREATE TABLE " + table + " (update integer)",
 		"INSERT INTO " + table + " VALUES (4)",
 		"CREATE VIEW " + view + " AS SELECT update FROM " + table + " FOR SHARE",
 		"CREATE DOMAIN " + domain + " AS integer NOT NULL",
+		"CREATE TABLE " + partitioned + " (value integer) PARTITION BY RANGE (value)",
+		"CREATE TABLE " + schema + ".lower_readings PARTITION OF " + partitioned + " FOR VALUES FROM (0) TO (10)",
+		"CREATE TABLE " + schema + ".upper_readings PARTITION OF " + partitioned + " FOR VALUES FROM (10) TO (20)",
+		"INSERT INTO " + partitioned + " VALUES (4), (14)",
 	} {
 		_, err := db.ExecContext(ctx, stmt)
 		require.NoError(t, err, stmt)
@@ -321,6 +326,10 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 		require.NoError(t, db.QueryRowContext(ctx, stmt).Scan(&value))
 		require.Equal(t, 4, value)
 	}
+	partitionRead := "SELECT value FROM " + partitioned + " WHERE value = $1"
+	var value int
+	require.NoError(t, db.QueryRowContext(ctx, partitionRead, 4).Scan(&value))
+	require.Equal(t, 4, value)
 
 	c := New()
 	c.DSN = dsn
@@ -377,6 +386,22 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 			return
 		}
 		assert.NotEmpty(t, functionRows(t, resp))
+	})
+	t.Run("partition bound parameter", func(t *testing.T) {
+		resp := explain(findOption(t, partitionRead).ID)
+		if version < 160000 {
+			assert.Equal(t, 400, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, "omitted partition scans")
+			assert.Nil(t, resp.Data)
+			return
+		}
+		var scanned []string
+		for _, row := range functionRows(t, resp) {
+			if relation, ok := row["relation"].(string); ok && relation != "" {
+				scanned = append(scanned, relation)
+			}
+		}
+		assert.ElementsMatch(t, []string{role + ".lower_readings", role + ".upper_readings"}, scanned)
 	})
 }
 
