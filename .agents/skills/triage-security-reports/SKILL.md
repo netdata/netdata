@@ -38,8 +38,9 @@ See `AGENTS.md#sensitive-data-in-durable-artifacts`. A triage request authorizes
 
 ### No concrete remedy yet
 
-Identify the protection at stake and the legitimate operation users should retain. The recommendation can end with
-the evidence check needed to choose a remedy.
+Identify the protection at stake and the legitimate operation users should retain. Give each established exposure
+a disposition even while the fix is being chosen. For an unresolved claim, the recommendation can end with the
+evidence check needed to settle that claim.
 
 ### A concrete remedy is available
 
