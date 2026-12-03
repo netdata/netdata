@@ -908,6 +908,34 @@ resets. A literal wrapper can reach the same limitation, for example
 `clamp_max(last_over_time(nh[3s]), 5)`. These inputs need typed execution or
 an eligibility decision before storage work at cutover.
 
+#### Literal parameters on vector functions
+
+Selectors and range functions use the same prepared arguments for `round`,
+`clamp`, `clamp_min` and `clamp_max`. The inner window runs exactly once
+per evaluation time. A reversed clamp drops its value and retains the child's
+sample counts, annotations and errors. The focused panel exercised 252 cases
+in each release profile at page sizes 1, 17 and 1,024. Streaming gained 130
+cases per configuration. Each configuration matched 142 successful results,
+ten execution errors and nine construction errors. Ninety cases declined
+before a read. Moving `clamp_max(last_over_time(nh[3s]), 5)` reached its
+histogram-valued input and declined there. All 180 C provider checks passed.
+Both optimized profiles passed 1,206 unit tests with two ignored.
+
+| Rounded sum over one tier-zero gauge | Native sum | Frozen PromQL | Streaming PromQL |
+|---|---:|---:|---:|
+| First request / repeat | 1.99 / 1.77 ms | 21.69 / 17.89 ms | 3.08 / 2.04 ms |
+| Decoded positions | 3,600 | 179,457 | 3,600 |
+| PromQL cursors opened | — | 360 | 1 |
+| Warm query-owned bytes | — | 89,922 | 81,930 |
+
+Each thirty-second bucket held thirty samples of one. Native sum and
+`round(sum_over_time(ones[30s]), 0.5)` returned exactly 30 in all 6,840
+comparisons. Streaming took 1.20× native latency and 0.115× frozen latency
+on the median paired repeat. Both PromQL arms released all query memory and
+pins. The complete reference panel held at 8,148 of 21,442 queries. The
+focused cases exercise the new parameter combinations.
+[Source revisions, pinned comparisons and native measurements](streaming-window-parameter-qualification.json)
+
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
 [Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
