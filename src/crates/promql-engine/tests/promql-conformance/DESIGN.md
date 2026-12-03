@@ -1747,6 +1747,72 @@ performed zero disk reads and decompressions. First requests read
 
 [Signed sources, instruction counts and matched native requests](streaming-borrowed-window-samples-qualification.json)
 
+#### Direct label joins and replacements
+
+Consecutive literal `label_join` and `label_replace` calls now use the stored
+selector's reader on moving, instant and fixed `@` clocks. Literal arguments
+are checked from the outside inward before selector expansion. Each member's
+labels are rewritten from the inside outward. Preparation hashes the original
+key and the result of each call. A potential merger or an overlength field
+can depend on whether a member produces a value, so either condition defers
+this shape before sample reads. If both apply, the private eligibility reason
+can change with the first condition encountered.
+
+The first implementation kept every rewritten label set until publication.
+On 2,048 real DBengine gauges this added 3,969,906 B to the bare selector's
+peak request-owned memory on repeat. Preparation now keeps one temporary
+label set and one 64-bit hash per member per call depth. It frees all hashes
+before opening a reader. A productive member's labels are rebuilt once and
+used for all its output ticks.
+
+| 10,000 series, public C provider | Workspace at first read, retained / rebuilt | Peak workspace, retained / rebuilt | CPU for 10,000 output rows, retained / rebuilt |
+|---|---:|---:|---:|
+| Bare selector | 6.80 / 6.80 MB | 7.80 / 7.80 MB | 30.21 / 32.41 ms |
+| Label join | 27.86 / 6.80 MB | 28.05 / 7.80 MB | 98.84 / 106.58 ms |
+| Capture replacement | 27.50 / 6.80 MB | 27.69 / 7.80 MB | 172.44 / 276.65 ms |
+
+At the first read the join used 880 B more than the bare selector and the
+replacement used 1,012 B more. The public provider held a separate 10.88 MB. Each
+member had 394 bytes of label names and values. The empty and productive
+queries had the same streaming workspace peaks. Capture replacement pays
+for a second regex execution only on productive members. In the oversized
+empty-member controls, checking the generated field length before allocation
+reduced the initial join workspace from 92.28 to 8.39 MB and replacement
+from 92.28 to 33.56 MB.
+
+Native Netdata `latest` supplied the value and timestamp comparison on
+dense tier-zero gauges. The fixture separately verified the added PromQL
+labels. The first matched campaign used
+four fresh restores per arm for timing.
+
+| 3,600 one-second ticks per gauge | Native latest, first / repeat | Frozen join, first / repeat | Streaming join with retained rows, first / repeat |
+|---|---:|---:|---:|
+| One gauge | 10.02 / 4.47 ms | 53.66 / 54.25 ms | 18.17 / 12.62 ms |
+| Twenty gauges | 24.55 / 13.88 ms | 770.30 / 767.78 ms | 227.47 / 203.93 ms |
+
+With twenty gauges the native and retained streaming responses occupied
+about 923 KB and 1,665 KB respectively. First-process RSS medians were
+73.75 and 69.17 MiB. The follow-up alternated both streaming revisions,
+each with a bare control.
+On 2,048 gauges and four ticks, repeat peak owned bytes fell from 8,885,896
+to 4,920,351. The bare selector used 4,915,990 B. The paired repeat join
+was 1.083× the retained version's wall time and 1.094× its CPU, or 1.030×
+and 1.039× after normalizing each pair to its bare control. The cold wall
+ratio was 0.874× with substantial variation. All four arms read 8,192
+positions, pinned 208,301 B on first use and 2,248 B on repeat, and released
+all owned and pinned bytes. On twenty gauges and 3,600 ticks the revised
+join took 260.38 / 207.50 ms first / repeat, with paired repeat wall time
+0.985× the retained version. This follow-up compared 6,094,592 exact values.
+
+Direct labels added 52 vectors, 52 matrices and eight reference errors.
+The streaming panel passes 11,942 of 21,442 cases in both profiles at pages
+1, 17 and 1,024. The memory correction preserved all 200,304 previously
+completed records across twelve cells. Both optimized suites pass 1,228
+unit tests with two ignored. The 520 public C checks and 80 before-and-after
+prefix and cancellation controls cover both productive and aborted output.
+
+[Signed sources, native requests and roster memory](streaming-direct-labels-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
