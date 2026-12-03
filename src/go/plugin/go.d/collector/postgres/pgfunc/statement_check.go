@@ -3,7 +3,7 @@
 package pgfunc
 
 import (
-	"errors"
+	"context"
 	"strings"
 )
 
@@ -11,8 +11,7 @@ import (
 //
 // EXPLAIN without ANALYZE plans a data-modifying statement even in a read-only transaction and on a standby, and
 // then takes write locks and checks write privileges, so this check is what keeps such statements away from
-// EXPLAIN. It reads the text the way the server does with standard_conforming_strings on (the plan session sets
-// it): comments, string literals, dollar quotes and quoted identifiers never count as keywords or separators.
+// EXPLAIN. The plan session uses standard_conforming_strings=on. The scanner follows those quoting rules.
 type statementCheck struct {
 	// text is the statement to explain, without a trailing semicolon.
 	text string
@@ -28,7 +27,8 @@ func (c statementCheck) explainable() bool { return c.reason == "" }
 
 // Reasons a statement is not explained. They are shown to the operator.
 const (
-	reasonUnreadable   = "Netdata could not read the statement text (an unterminated quote or comment, or a quote right after a number)"
+	reasonUnreadable   = "Netdata could not read the statement text (an unterminated quote or comment, or junk after a number)"
+	reasonStructure    = "Netdata could not identify the query commands"
 	reasonMultiple     = "the text holds more than one statement"
 	reasonModifiesData = "it modifies data"
 	reasonLocksRows    = "it locks rows (FOR UPDATE or FOR SHARE)"
@@ -36,87 +36,325 @@ const (
 	reasonNotRead      = "only SELECT, VALUES, TABLE and WITH statements are explained"
 )
 
-// readCommands are the leading keywords of statements that read without modifying data.
-var readCommands = map[string]bool{"SELECT": true, "VALUES": true, "TABLE": true, "WITH": true}
-
-// modifyingKeywords start a data-modifying statement or a data-modifying part of WITH. They are unreserved
-// keywords, so a column may be named after one; such statements are rejected too.
-var modifyingKeywords = map[string]bool{"INSERT": true, "UPDATE": true, "DELETE": true, "MERGE": true}
-
 // squashedListComment is how pg_stat_statements 1.12 (PostgreSQL 18) writes a list of constants it squashed into
 // one placeholder.
 const squashedListComment = "/*, ... */"
 
-func checkStatement(text string) statementCheck {
-	tokens, squashed, err := lexStatement(text)
-	if err != nil {
-		return statementCheck{
-			text:   text,
-			reason: reasonUnreadable,
-		}
-	}
-	check := statementCheck{
-		text:         text,
-		squashedList: squashed,
-	}
-
-	for i, tok := range tokens {
-		if tok.kind != tokenSemicolon {
-			continue
-		}
-		if i != len(tokens)-1 {
-			check.command = leadingCommand(tokens)
-			check.reason = reasonMultiple
-			return check
-		}
-		check.text = strings.TrimSpace(text[:tok.pos])
-		tokens = tokens[:i]
-	}
-
-	check.command = leadingCommand(tokens)
-	switch {
-	case modifyingKeywords[check.command]:
-		check.reason = reasonModifiesData
-		return check
-	case !readCommands[check.command]:
-		check.reason = reasonNotRead
-		return check
-	}
-
-	var prev string
-	for _, tok := range tokens {
-		if tok.kind != tokenWord {
-			prev = ""
-			continue
-		}
-		word := strings.ToUpper(tok.text)
-		switch {
-		case (word == "UPDATE" || word == "SHARE") && (prev == "FOR" || prev == "KEY"):
-			check.reason = reasonLocksRows
-			return check
-		case modifyingKeywords[word]:
-			check.reason = reasonModifiesData
-			return check
-		case word == "INTO":
-			check.reason = reasonCreatesTable
-			return check
-		}
-		prev = word
-	}
-	return check
+func checkStatementContext(ctx context.Context, text string) (statementCheck, error) {
+	return classifyStatement(ctx, text, false)
 }
 
-// leadingCommand returns the first keyword after any opening parentheses, in upper case, or "" when the statement
-// does not start with a plain word.
-func leadingCommand(tokens []token) string {
-	for _, tok := range tokens {
-		if tok.kind == tokenPunct && tok.text == "(" {
+// checkStatementPrefix returns only the leading command and a definitive reason for refusal, if any.
+// The last token might continue beyond the prefix. A prefix cannot establish eligibility for planning.
+func checkStatementPrefix(ctx context.Context, text string) (command, reason string, err error) {
+	check, err := classifyStatement(ctx, text, true)
+	switch check.command {
+	case "SELECT", "VALUES", "TABLE", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE":
+		return check.command, check.reason, err
+	default:
+		return "", check.reason, err
+	}
+}
+
+func classifyStatement(ctx context.Context, text string, prefix bool) (statementCheck, error) {
+	c := statementClassifier{
+		statementCheck: statementCheck{text: text},
+		scanner: statementScanner{
+			ctx:    ctx,
+			text:   text,
+			prefix: prefix,
+		},
+	}
+	c.run()
+	if err := ctx.Err(); err != nil {
+		return statementCheck{}, err
+	}
+	if c.scanner.unreadable && !prefix {
+		return statementCheck{text: text, reason: reasonUnreadable}, nil
+	}
+	c.squashedList = c.scanner.squashedList
+	return c.statementCheck, nil
+}
+
+type statementClassifier struct {
+	statementCheck
+	scanner statementScanner
+	current token
+	depth   int
+	lock    string
+}
+
+func (c *statementClassifier) run() {
+	c.advance()
+	c.openParens()
+	c.command = c.current.command()
+	if c.current.kind == tokenEnd {
+		if !c.scanner.prefix && c.reason == "" {
+			c.reason = reasonNotRead
+		}
+		return
+	}
+
+	// Track the opening depth of just the active CTE bodies. A closing parenthesis at that depth
+	// leads to the next CTE or the outer command. Ordinary read expressions only need a depth counter.
+	var bodies []int
+	for c.reason == "" && c.current.kind != tokenEnd {
+		c.openParens()
+		switch c.current.command() {
+		case "INSERT", "UPDATE", "DELETE", "MERGE":
+			c.reason = reasonModifiesData
+			return
+		case "WITH":
+			c.advance()
+			if !c.cteHeader(true) {
+				c.invalidStructure()
+				return
+			}
+			bodies = append(bodies, c.depth)
 			continue
+		case "SELECT", "VALUES", "TABLE":
+			// The contents of read commands are opaque except for nested WITH, locks and INTO.
+		default:
+			if !c.scanner.prefix || c.current.kind == tokenWord {
+				c.reason = reasonNotRead
+			}
+			return
 		}
-		if tok.kind != tokenWord || !isASCIIWord(tok.text) {
-			return ""
+
+		for c.reason == "" {
+			afterOpening := c.current.is("(")
+			c.advance()
+			switch {
+			case c.current.kind == tokenEnd:
+				if len(bodies) > 0 {
+					c.invalidStructure()
+				}
+				return
+			case afterOpening && c.current.is("WITH"):
+				// SQL subqueries begin after an opening parenthesis.
+			case len(bodies) > 0 && c.current.is(")") && c.depth == bodies[len(bodies)-1]-1:
+				c.advance()
+				if !c.cteTrailer() {
+					c.invalidStructure()
+					return
+				}
+				if c.take(",") {
+					if !c.cteHeader(false) {
+						c.invalidStructure()
+						return
+					}
+				} else {
+					bodies = bodies[:len(bodies)-1]
+					if c.current.kind == tokenEnd {
+						c.invalidStructure()
+						return
+					}
+				}
+			default:
+				continue
+			}
+			break
 		}
-		return strings.ToUpper(tok.text)
+	}
+}
+
+// cteHeader consumes the CTE name, optional column list and materialization clause. It leaves the opening
+// parenthesis of the body current so the caller can track the body's depth.
+func (c *statementClassifier) cteHeader(first bool) bool {
+	// RECURSIVE is also a valid name. AS or a column list means the name was consumed.
+	nameConsumed := first && c.take("RECURSIVE") && (c.current.is("AS") || c.current.is("("))
+	if !nameConsumed && !c.identifier() {
+		return false
+	}
+	if c.take("(") && (!c.columns() || !c.take(")")) {
+		return false
+	}
+	if !c.take("AS") {
+		return false
+	}
+	if c.take("NOT") && !c.current.is("MATERIALIZED") {
+		return false
+	}
+	c.take("MATERIALIZED")
+	return c.current.is("(")
+}
+
+func (c *statementClassifier) cteTrailer() bool {
+	if c.take("SEARCH") {
+		if (!c.take("DEPTH") && !c.take("BREADTH")) || !c.take("FIRST") || !c.take("BY") ||
+			!c.columns() || !c.take("SET") || !c.identifier() {
+			return false
+		}
+	}
+	if c.take("CYCLE") {
+		if !c.columns() || !c.take("SET") || !c.identifier() {
+			return false
+		}
+		if c.take("TO") {
+			if !c.cycleValue("DEFAULT") || !c.cycleValue("USING") {
+				return false
+			}
+		} else if !c.take("USING") {
+			return false
+		}
+		return c.identifier()
+	}
+	return true
+}
+
+// cycleValue consumes a cycle mark constant through the word that follows it. A typed constant
+// can have a parenthesized type modifier, so only consider the delimiter at the CTE's depth.
+func (c *statementClassifier) cycleValue(delimiter string) bool {
+	depth := c.depth
+	if c.current.is("(") {
+		depth--
+	}
+	if c.current.kind == tokenEnd || c.current.is(delimiter) {
+		return false
+	}
+	for c.reason == "" && c.current.kind != tokenEnd && c.depth >= depth {
+		if c.depth == depth && c.take(delimiter) {
+			return true
+		}
+		afterOpening := c.current.is("(")
+		c.advance()
+		if afterOpening && c.current.is("WITH") {
+			return false
+		}
+	}
+	return false
+}
+
+func (c *statementClassifier) columns() bool {
+	for {
+		if !c.identifier() {
+			return false
+		}
+		if !c.take(",") {
+			return true
+		}
+	}
+}
+
+func (c *statementClassifier) identifier() bool {
+	switch c.current.kind {
+	case tokenWord, tokenQuoted:
+		c.advance()
+		return true
+	case tokenUnicodeIdent:
+		c.advance()
+		if c.take("UESCAPE") {
+			if c.current.kind != tokenString {
+				return false
+			}
+			c.advance()
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *statementClassifier) invalidStructure() {
+	if c.reason == "" && !c.scanner.prefix {
+		c.reason = reasonStructure
+	}
+}
+
+func (c *statementClassifier) take(text string) bool {
+	if !c.current.is(text) {
+		return false
+	}
+	c.advance()
+	return true
+}
+
+func (c *statementClassifier) openParens() {
+	for c.current.is("(") {
+		c.advance()
+	}
+}
+
+func (c *statementClassifier) advance() {
+	if c.reason != "" {
+		c.current = token{}
+		return
+	}
+	c.current = c.scanner.next()
+	switch {
+	case c.current.is("("):
+		c.depth++
+	case c.current.is(")"):
+		c.depth--
+	case c.current.is(";"):
+		end := c.scanner.pos - 1
+		c.scanner.skipTrivia()
+		if c.scanner.pos < len(c.scanner.text) {
+			// A lone dash or slash at the cutoff could start a trailing comment.
+			rest := c.scanner.text[c.scanner.pos:]
+			if !c.scanner.prefix || rest != "-" && rest != "/" {
+				c.reason = reasonMultiple
+			}
+		} else {
+			c.text = c.text[:end]
+		}
+		c.current = token{}
+	case c.current.is("INTO"):
+		c.reason = reasonCreatesTable
+	}
+
+	// Match the four row-lock strengths described in SELECT's FOR clause.
+	switch {
+	case c.current.is("FOR"):
+		c.lock = "FOR"
+	case c.lock == "FOR" && c.current.is("NO"):
+		c.lock = "FOR NO"
+	case c.lock == "FOR" && c.current.is("KEY"):
+		c.lock = "FOR KEY"
+	case c.lock == "FOR NO" && c.current.is("KEY"):
+		c.lock = "FOR NO KEY"
+	case c.lock == "FOR" && (c.current.is("UPDATE") || c.current.is("SHARE")),
+		c.lock == "FOR KEY" && c.current.is("SHARE"), c.lock == "FOR NO KEY" && c.current.is("UPDATE"):
+		c.reason = reasonLocksRows
+	default:
+		c.lock = ""
+	}
+}
+
+type tokenKind uint8
+
+const (
+	tokenEnd tokenKind = iota
+	tokenWord
+	tokenQuoted
+	tokenUnicodeIdent
+	tokenString
+	tokenNumber
+	tokenParam
+	tokenPunct
+)
+
+type token struct {
+	kind tokenKind
+	text string
+}
+
+func (t token) is(text string) bool {
+	switch t.kind {
+	case tokenWord:
+		return len(t.text) == len(text) && strings.EqualFold(t.text, text) && isASCIIWord(t.text)
+	case tokenPunct:
+		return t.text == text
+	default:
+		return false
+	}
+}
+
+func (t token) command() string {
+	// PostgreSQL command keywords fit well within this bound. Never copy an arbitrarily large identifier
+	// into a refused statement's label.
+	if t.kind == tokenWord && len(t.text) <= 32 && isASCIIWord(t.text) {
+		return strings.ToUpper(t.text)
 	}
 	return ""
 }
@@ -131,220 +369,175 @@ func isASCIIWord(s string) bool {
 	return s != ""
 }
 
-type tokenKind int
-
-const (
-	tokenWord      tokenKind = iota // keyword or identifier
-	tokenQuoted                     // quoted identifier
-	tokenString                     // string literal, including dollar-quoted and prefixed forms
-	tokenParam                      // positional parameter such as $1
-	tokenNumber                     // numeric literal
-	tokenSemicolon                  // statement separator
-	tokenPunct                      // any other character
-)
-
-type token struct {
-	kind tokenKind
-	text string
-	pos  int
+// statementScanner reads one token at a time, following the PostgreSQL lexer (src/backend/parser/scan.l) where
+// quoting, comments or token boundaries affect the classifier.
+type statementScanner struct {
+	ctx          context.Context
+	text         string
+	prefix       bool
+	pos          int
+	nextCheck    int
+	cancelled    bool
+	unreadable   bool
+	squashedList bool
 }
 
-var (
-	errUnterminated = errors.New("unterminated quote or comment")
-	// errQuoteAfterNumber: PostgreSQL 12-14 read 1E'...' as the number 1 followed by an escape string, newer
-	// versions reject it. Such text is not read at all rather than guessed.
-	errQuoteAfterNumber = errors.New("quote right after a number")
-	// errJunkAfterNumber: a letter or digit glued to a number with no separator (1FOR). PostgreSQL 12-14 read it
-	// as the number then a separate token, 15+ reject it; the text is not read rather than lexed as one number
-	// token that could hide a following keyword.
-	errJunkAfterNumber = errors.New("junk right after a number")
-)
+const statementScanCheckInterval = 4096
 
-// lexStatement splits SQL text into tokens, dropping whitespace and comments. It follows the PostgreSQL lexer
-// (src/backend/parser/scan.l) where that matters for finding keywords and statement separators: nested block
-// comments, "--" comments even inside operators, doubled quotes, E'...' escape strings, string continuation across
-// newlines, dollar quotes, and "$" inside identifiers. It also reports whether pg_stat_statements squashed a constant
-// list.
-func lexStatement(s string) (tokens []token, squashedList bool, err error) {
-	for i := 0; i < len(s); {
-		c := s[i]
-		switch {
-		case isSpace(c):
-			i++
-		case c == '-' && i+1 < len(s) && s[i+1] == '-':
-			// scan.l ends a "--" comment at the first newline, which is "\n" or "\r".
-			end := strings.IndexAny(s[i:], "\n\r")
-			if end < 0 {
-				return tokens, squashedList, nil
-			}
-			i += end + 1
-		case c == '/' && i+1 < len(s) && s[i+1] == '*':
-			end, ok := blockCommentEnd(s, i)
-			if !ok {
-				return nil, false, errUnterminated
-			}
-			if s[i:end] == squashedListComment {
-				squashedList = true
-			}
-			i = end
-		case c == '\'':
-			end, ok := quotedEnd(s, i, '\'', false)
-			if !ok {
-				return nil, false, errUnterminated
-			}
-			tokens = append(tokens, token{
-				kind: tokenString,
-				text: s[i:end],
-				pos:  i,
-			})
-			i = end
-		case c == '"':
-			end, ok := quotedEnd(s, i, '"', false)
-			if !ok {
-				return nil, false, errUnterminated
-			}
-			tokens = append(tokens, token{
-				kind: tokenQuoted,
-				text: s[i:end],
-				pos:  i,
-			})
-			i = end
-		case c == '$':
-			tok, end, err := lexDollar(s, i)
-			if err != nil {
-				return nil, false, err
-			}
-			tokens = append(tokens, tok)
-			i = end
-		case isIdentStart(c):
-			end := i + 1
-			for end < len(s) && isIdentCont(s[end]) {
-				end++
-			}
-			// E'...' is an escape string: a backslash escapes the next character, a quote included.
-			if end-i == 1 && (c == 'E' || c == 'e') && end < len(s) && s[end] == '\'' {
-				strEnd, ok := quotedEnd(s, end, '\'', true)
-				if !ok {
-					return nil, false, errUnterminated
-				}
-				tokens = append(tokens, token{
-					kind: tokenString,
-					text: s[i:strEnd],
-					pos:  i,
-				})
-				i = strEnd
-				continue
-			}
-			tokens = append(tokens, token{
-				kind: tokenWord,
-				text: s[i:end],
-				pos:  i,
-			})
-			i = end
-		case isDigit(c) || (c == '.' && i+1 < len(s) && isDigit(s[i+1])):
-			// A number never holds "$": in 1$a$ the "$a$" starts a dollar quote.
-			end := scanNumber(s, i)
-			if end < len(s) && s[end] == '\'' {
-				return nil, false, errQuoteAfterNumber
-			}
-			// scan.l reads the number, then any letter or digit glued to it with no separator as the start
-			// of a new token (1FOR is 1 then FOR); PostgreSQL 15+ rejects that glued junk. A letter here
-			// would hide a following keyword such as FOR UPDATE if it were read as one number token, so the
-			// text is not explained rather than guessed.
-			if end < len(s) && (isIdentStart(s[end]) || isDigit(s[end])) {
-				return nil, false, errJunkAfterNumber
-			}
-			tokens = append(tokens, token{
-				kind: tokenNumber,
-				text: s[i:end],
-				pos:  i,
-			})
-			i = end
-		case c == ';':
-			tokens = append(tokens, token{
-				kind: tokenSemicolon,
-				text: ";",
-				pos:  i,
-			})
-			i++
-		default:
-			tokens = append(tokens, token{
-				kind: tokenPunct,
-				text: s[i : i+1],
-				pos:  i,
-			})
+func (s *statementScanner) more(i int) bool {
+	if i >= s.nextCheck && !s.cancelled {
+		s.cancelled = s.ctx.Err() != nil
+		s.nextCheck = i + statementScanCheckInterval
+	}
+	return !s.cancelled && i < len(s.text)
+}
+
+func (s *statementScanner) next() token {
+	// String continuation and dollar tags can look ahead and then leave bytes unread.
+	if s.nextCheck-s.pos > statementScanCheckInterval {
+		s.nextCheck = s.pos
+	}
+	s.skipTrivia()
+	start := s.pos
+	if s.unreadable || !s.more(start) {
+		return token{}
+	}
+	text := s.text
+	i := start + 1
+	kind := tokenPunct
+	switch c := text[start]; {
+	case c == '\'':
+		i, kind = s.quotedEnd(start, '\'', false), tokenString
+	case c == '"':
+		i, kind = s.quotedEnd(start, '"', false), tokenQuoted
+	case c == '$':
+		i, kind = s.dollarEnd(start)
+	case isIdentStart(c):
+		kind = tokenWord
+		for s.more(i) && isIdentCont(text[i]) {
 			i++
 		}
+		if i-start == 1 {
+			switch {
+			case (c == 'E' || c == 'e') && i < len(text) && text[i] == '\'':
+				i, kind = s.quotedEnd(i, '\'', true), tokenString
+			case (c == 'U' || c == 'u') && i+1 < len(text) && text[i] == '&':
+				switch text[i+1] {
+				case '"':
+					i, kind = s.quotedEnd(i+1, '"', false), tokenUnicodeIdent
+				case '\'':
+					i, kind = s.quotedEnd(i+1, '\'', false), tokenString
+				}
+			}
+		}
+	case isDigit(c) || c == '.' && i < len(text) && isDigit(text[i]):
+		i, kind = s.numberEnd(start), tokenNumber
+		// Older PostgreSQL lexers can split glued junk into another token. Decline rather than guessing.
+		if i < len(text) && (text[i] == '\'' || isIdentStart(text[i]) || isDigit(text[i])) {
+			s.unreadable = true
+		}
 	}
-	return tokens, squashedList, nil
+	if s.unreadable || s.cancelled {
+		return token{}
+	}
+	s.pos = i
+	if s.prefix && i == len(text) {
+		return token{}
+	}
+	return token{kind: kind, text: text[start:i]}
 }
 
-// blockCommentEnd returns the offset after the block comment starting at i; block comments nest.
-func blockCommentEnd(s string, i int) (int, bool) {
-	depth := 0
-	for j := i; j+1 < len(s); {
+func (s *statementScanner) skipTrivia() {
+	for s.more(s.pos) {
+		i := s.pos
 		switch {
-		case s[j] == '/' && s[j+1] == '*':
+		case isSpace(s.text[i]):
+			s.pos++
+		case strings.HasPrefix(s.text[i:], "--"):
+			s.pos = s.lineCommentEnd(i + 2)
+		case strings.HasPrefix(s.text[i:], "/*"):
+			end := s.blockCommentEnd(i)
+			if s.unreadable || s.cancelled {
+				s.pos = len(s.text)
+				return
+			}
+			if s.text[i:end] == squashedListComment {
+				s.squashedList = true
+			}
+			s.pos = end
+		default:
+			return
+		}
+	}
+}
+
+func (s *statementScanner) lineCommentEnd(i int) int {
+	for s.more(i) && s.text[i] != '\n' && s.text[i] != '\r' {
+		i++
+	}
+	return i
+}
+
+func (s *statementScanner) blockCommentEnd(i int) int {
+	depth := 1
+	for j := i + 2; s.more(j) && j+1 < len(s.text); {
+		switch {
+		case strings.HasPrefix(s.text[j:], "/*"):
 			depth++
 			j += 2
-		case s[j] == '*' && s[j+1] == '/':
+		case strings.HasPrefix(s.text[j:], "*/"):
 			depth--
 			j += 2
 			if depth == 0 {
-				return j, true
+				return j
 			}
 		default:
 			j++
 		}
 	}
-	return 0, false
+	s.unreadable = true
+	return 0
 }
 
-// quotedEnd returns the offset after the quoted text starting at i. A doubled quote stands for one quote; with
-// backslashEscapes a backslash also escapes the next character. A string literal continues, with the same escape
-// rules, when its closing quote is followed by whitespace holding a newline and another quote.
-func quotedEnd(s string, i int, quote byte, backslashEscapes bool) (int, bool) {
-	for j := i + 1; j < len(s); j++ {
+// quotedEnd handles doubled delimiters and escape strings. Only string literals continue after newlines.
+func (s *statementScanner) quotedEnd(i int, quote byte, backslashEscapes bool) int {
+	for j := i + 1; s.more(j); j++ {
 		switch {
-		case backslashEscapes && s[j] == '\\':
+		case backslashEscapes && s.text[j] == '\\':
 			j++
-		case s[j] == quote:
-			if j+1 < len(s) && s[j+1] == quote {
+		case s.text[j] == quote:
+			if j+1 < len(s.text) && s.text[j+1] == quote {
 				j++
 				continue
 			}
 			if quote == '\'' {
-				if next, ok := stringContinuation(s, j+1); ok {
+				if next, ok := s.stringContinuation(j + 1); ok {
 					j = next // the loop increment steps past the reopening quote
 					continue
 				}
 			}
-			return j + 1, true
+			return j + 1
 		}
 	}
-	return 0, false
+	s.unreadable = true
+	return 0
 }
 
-// stringContinuation reports whether s continues a string literal at offset k, and where the reopening quote is.
-// It matches the lexer's {whitespace_with_newline}{quote}: spaces and "--" comments, at least one newline, and
-// after the first newline any whitespace or comments that end in a newline.
-func stringContinuation(s string, k int) (int, bool) {
-	sawNewline := false
-	for k < len(s) {
-		switch c := s[k]; {
+// stringContinuation matches the lexer's whitespace with a newline and a reopening single quote.
+// Line comments can intervene; block comments cannot.
+func (s *statementScanner) stringContinuation(i int) (int, bool) {
+	newline := false
+	for s.more(i) {
+		switch c := s.text[i]; {
 		case c == '\n' || c == '\r':
-			sawNewline = true
-			k++
+			newline = true
+			i++
 		case isSpace(c):
-			k++
-		case c == '-' && k+1 < len(s) && s[k+1] == '-':
-			end := strings.IndexAny(s[k:], "\n\r")
-			if end < 0 {
-				return 0, false
-			}
-			k += end
+			i++
+		case strings.HasPrefix(s.text[i:], "--"):
+			i = s.lineCommentEnd(i + 2)
 		case c == '\'':
-			return k, sawNewline
+			return i, newline
 		default:
 			return 0, false
 		}
@@ -352,44 +545,40 @@ func stringContinuation(s string, k int) (int, bool) {
 	return 0, false
 }
 
-// lexDollar reads a token starting with "$": a positional parameter ($1), a dollar-quoted string ($$...$$ or
-// $tag$...$tag$), or a lone "$" character.
-func lexDollar(s string, i int) (token, int, error) {
+func (s *statementScanner) dollarEnd(i int) (int, tokenKind) {
 	j := i + 1
-	if j < len(s) && isDigit(s[j]) {
-		for j < len(s) && isDigit(s[j]) {
+	if j < len(s.text) && isDigit(s.text[j]) {
+		for s.more(j) && isDigit(s.text[j]) {
 			j++
 		}
-		return token{
-			kind: tokenParam,
-			text: s[i:j],
-			pos:  i,
-		}, j, nil
+		return j, tokenParam
 	}
-	// A dollar-quote tag follows identifier rules but cannot contain "$".
-	if j < len(s) && isIdentStart(s[j]) {
-		for j < len(s) && (isIdentStart(s[j]) || isDigit(s[j])) {
+	if j < len(s.text) && isIdentStart(s.text[j]) {
+		for s.more(j) && (isIdentStart(s.text[j]) || isDigit(s.text[j])) {
 			j++
 		}
 	}
-	if j >= len(s) || s[j] != '$' {
-		return token{
-			kind: tokenPunct,
-			text: "$",
-			pos:  i,
-		}, i + 1, nil
+	if j >= len(s.text) || s.text[j] != '$' {
+		return i + 1, tokenPunct
 	}
-	delim := s[i : j+1]
-	end := strings.Index(s[j+1:], delim)
-	if end < 0 {
-		return token{}, 0, errUnterminated
+	delim := s.text[i : j+1]
+	matched := 0
+	for j++; s.more(j); j++ {
+		if s.text[j] == delim[matched] {
+			matched++
+			if matched == len(delim) {
+				return j + 1, tokenString
+			}
+		} else {
+			matched = 0
+			// Dollar delimiters contain no inner dollar, so only this byte can start another match.
+			if s.text[j] == '$' {
+				matched = 1
+			}
+		}
 	}
-	end += j + 1 + len(delim)
-	return token{
-		kind: tokenString,
-		text: s[i:end],
-		pos:  i,
-	}, end, nil
+	s.unreadable = true
+	return 0, tokenEnd
 }
 
 func isSpace(c byte) bool {
@@ -398,18 +587,17 @@ func isSpace(c byte) bool {
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
-// scanNumber returns the offset after the numeric literal that starts at i, following scan.l: a radix-prefixed
-// integer (0x/0o/0b, PostgreSQL 16+), or a decimal with an optional fraction and a signed exponent. "_" may sit
-// between digits (PostgreSQL 16+). The caller has checked that s[i] begins a number, so the returned offset is
-// always past at least one character; any letter or digit glued after it is the caller's junk check.
-func scanNumber(s string, i int) int {
-	n := len(s)
+// numberEnd follows scan.l for a radix-prefixed integer or a decimal with optional fraction and exponent.
+// Underscores between digits and the radix prefixes were introduced in PostgreSQL 16.
+func (s *statementScanner) numberEnd(i int) int {
+	text := s.text
+	n := len(text)
 	j := i
-	if s[j] == '0' && j+1 < n {
-		switch s[j+1] {
+	if text[j] == '0' && j+1 < n {
+		switch text[j+1] {
 		case 'x', 'X', 'o', 'O', 'b', 'B':
 			k := j + 2
-			for k < n && (isHexDigit(s[k]) || s[k] == '_') {
+			for s.more(k) && (isHexDigit(text[k]) || text[k] == '_') {
 				k++
 			}
 			if k > j+2 {
@@ -417,31 +605,27 @@ func scanNumber(s string, i int) int {
 			}
 		}
 	}
-	for j < n && (isDigit(s[j]) || s[j] == '_') {
+	for s.more(j) && (isDigit(text[j]) || text[j] == '_') {
 		j++
 	}
-	if j < n && s[j] == '.' {
+	if j < n && text[j] == '.' {
 		j++
-		for j < n && (isDigit(s[j]) || s[j] == '_') {
+		for s.more(j) && (isDigit(text[j]) || text[j] == '_') {
 			j++
 		}
 	}
-	if j < n && (s[j] == 'e' || s[j] == 'E') {
+	if j < n && (text[j] == 'e' || text[j] == 'E') {
 		k := j + 1
-		if k < n && (s[k] == '+' || s[k] == '-') {
+		if k < n && (text[k] == '+' || text[k] == '-') {
 			k++
 		}
-		if k < n && isDigit(s[k]) {
+		if k < n && isDigit(text[k]) {
 			k++
-			for k < n && (isDigit(s[k]) || s[k] == '_') {
+			for s.more(k) && (isDigit(text[k]) || text[k] == '_') {
 				k++
 			}
 			j = k
 		}
-	}
-	if j == i {
-		// s[i] was "." with no digits of its own; the caller only reaches "." when a digit follows.
-		return i + 1
 	}
 	return j
 }
@@ -450,8 +634,7 @@ func isHexDigit(c byte) bool {
 	return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
-// isIdentStart reports an identifier's first byte; bytes of multibyte characters count as letters, as in the
-// PostgreSQL lexer.
+// Bytes of multibyte characters count as identifier letters, as in the PostgreSQL lexer.
 func isIdentStart(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= 0x80
 }

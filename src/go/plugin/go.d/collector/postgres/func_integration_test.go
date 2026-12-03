@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -263,6 +264,119 @@ WHERE name = 'pg_stat_statements' AND version IN ('1.10', '1.11')`).Scan(&availa
 	rows := functionRows(t, resp)
 	assert.NotEmpty(t, rows)
 	assert.Contains(t, resp.Columns, "blkReadTime")
+}
+
+func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
+	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
+	if dsn == "" {
+		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated pg_stat_statements test cluster")
+	}
+	ctx := context.Background()
+	admin := openTestDB(t, dsn, "")
+	var database string
+	var version int
+	require.NoError(t, admin.QueryRowContext(ctx,
+		`SELECT current_database(), current_setting('server_version_num')::int`).Scan(&database, &version))
+	if version < 120000 {
+		t.Skip("Query Plan requires PostgreSQL 12 or later")
+	}
+
+	role := "qp_review_" + strings.ToLower(rand.Text())
+	schema := pgx.Identifier{role}.Sanitize()
+	password := rand.Text()
+	_, err := admin.ExecContext(ctx, fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD '%s'", schema, password))
+	require.NoError(t, err, "create the test role")
+	t.Cleanup(func() {
+		_, err := admin.ExecContext(ctx, "DROP ROLE "+schema)
+		assert.NoError(t, err)
+	})
+	_, err = admin.ExecContext(ctx, "CREATE SCHEMA "+schema+" AUTHORIZATION "+schema)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := admin.ExecContext(ctx, "DROP SCHEMA "+schema+" CASCADE")
+		assert.NoError(t, err)
+	})
+
+	u, err := url.Parse(dsn)
+	require.NoError(t, err)
+	require.Contains(t, []string{"postgres", "postgresql"}, u.Scheme, "NETDATA_POSTGRES_TEST_DSN must be a URL")
+	u.User = url.UserPassword(role, password)
+	dsn = u.String()
+	db := openTestDB(t, dsn, "")
+	table := schema + ".readings"
+	view := schema + ".locked_readings"
+	domain := schema + ".required_reading"
+	for _, stmt := range []string{
+		"CREATE TABLE " + table + " (update integer)",
+		"INSERT INTO " + table + " VALUES (4)",
+		"CREATE VIEW " + view + " AS SELECT update FROM " + table + " FOR SHARE",
+		"CREATE DOMAIN " + domain + " AS integer NOT NULL",
+	} {
+		_, err := db.ExecContext(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+	longPrefix := "SELECT update\n  /* source layout "
+	longRead := longPrefix + strings.Repeat("x", 5_000) + " */\nFROM " + table
+	for _, stmt := range []string{longRead, "SELECT update FROM " + view, "SELECT 4::" + domain} {
+		var value int
+		require.NoError(t, db.QueryRowContext(ctx, stmt).Scan(&value))
+		require.Equal(t, 4, value)
+	}
+
+	c := New()
+	c.DSN = dsn
+	require.NoError(t, c.Init(ctx))
+	t.Cleanup(func() { c.Cleanup(ctx) })
+	router, ok := c.funcRouter.(funcapi.RawMethodHandler)
+	require.True(t, ok)
+	info := router.HandleRaw(ctx, funcapi.RawMethodRequest{Method: "query-plan", Info: true})
+	require.Equal(t, 200, info.Status, info.Message)
+	require.Len(t, info.RequiredParams, 1)
+	require.Equal(t, "statement", info.RequiredParams[0].ID)
+	findOption := func(t *testing.T, name string) funcapi.ParamOption {
+		t.Helper()
+		for _, option := range info.RequiredParams[0].Options {
+			if strings.Contains(option.Name, name) {
+				require.False(t, option.Disabled, option.Name)
+				require.NotEmpty(t, option.ID)
+				return option
+			}
+		}
+		t.Fatalf("no statement option matching %q", name)
+		return funcapi.ParamOption{}
+	}
+	explain := func(id string) *funcapi.FunctionResponse {
+		return router.HandleRaw(ctx, funcapi.RawMethodRequest{
+			Method: "query-plan", Args: []string{"statement:" + id},
+		})
+	}
+
+	t.Run("long read by selector ID", func(t *testing.T) {
+		name := database + " · " + role + " · SELECT (full text checked on selection)"
+		option := findOption(t, name)
+		assert.Equal(t, name, option.Name)
+		resp := explain(option.ID)
+		rows := functionRows(t, resp)
+		require.NotEmpty(t, rows)
+		assert.Equal(t, role+".readings", rows[0]["relation"], "the table is beyond the selector preview")
+		assert.Contains(t, resp.Help, "Statement: "+longPrefix)
+	})
+	t.Run("view with rewritten row locking", func(t *testing.T) {
+		resp := explain(findOption(t, "SELECT update FROM "+view).ID)
+		assert.Equal(t, 400, resp.Status, resp.Message)
+		assert.Contains(t, resp.Message, "locks rows")
+		assert.Nil(t, resp.Data)
+	})
+	t.Run("domain parameter", func(t *testing.T) {
+		resp := explain(findOption(t, "SELECT $1::"+domain).ID)
+		if version < 160000 {
+			assert.Equal(t, 400, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, "NULL parameter values")
+			assert.Nil(t, resp.Data)
+			return
+		}
+		assert.NotEmpty(t, functionRows(t, resp))
+	})
 }
 
 func TestTopQueriesPgStatMonitorAggregation(t *testing.T) {

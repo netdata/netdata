@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strconv"
 	"sync"
 	"time"
 
@@ -132,19 +131,23 @@ func (r *router) version(ctx context.Context, db Queryer) (int, error) {
 		return v, nil
 	}
 
-	var s string
-	if err := db.QueryRowContext(ctx, "SHOW server_version_num").Scan(&s); err != nil {
-		return 0, fmt.Errorf("querying server version: %w", err)
-	}
-	v, err := strconv.Atoi(s)
+	v, err := readServerVersion(ctx, db)
 	if err != nil {
-		return 0, fmt.Errorf("parsing server version %q: %v", s, err)
+		return 0, err
 	}
 
 	r.mu.Lock()
 	r.serverVersion = v
 	r.mu.Unlock()
 	return v, nil
+}
+
+const serverVersionSQL = "SHOW server_version_num"
+
+func readServerVersion(ctx context.Context, db Queryer) (int, error) {
+	var version int
+	err := db.QueryRowContext(ctx, serverVersionSQL).Scan(&version)
+	return version, err
 }
 
 // queryError maps a failed query to 504 when the Function timeout passed, to 499 when the request was canceled, and

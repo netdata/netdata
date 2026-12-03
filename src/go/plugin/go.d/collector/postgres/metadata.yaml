@@ -314,7 +314,7 @@ modules:
               ALTER ROLE app_user SET search_path = app, public;
               ```
           - error: "PostgreSQL cannot plan the statement from its text: could not determine data type of parameter `$1`"
-            when: Query Plan explains a statement whose parameter type depends on its value, such as `SELECT $1`.
+            when: Query Plan explains a statement such as `SELECT $1 IS NULL`.
             cause: The statistics view keeps statements with their constants replaced by parameters, and PostgreSQL cannot infer the type of this one from the text.
             fix: |
               Netdata cannot plan this statement. Run `EXPLAIN` on it yourself with a constant or a cast in place of the parameter.
@@ -871,11 +871,11 @@ modules:
         - id: query-plan
           name: Query Plan
           description: |
-            Shows how PostgreSQL would run a statement from [Top Queries](#top-queries) now: its estimated plan, one row per plan node, with the planner's costs and row counts, without running the statement. Use it to see which scans, joins, and sorts make a slow statement expensive, or whether it uses the index you expect. The plan is the generic plan, made for unknown parameter values (`EXPLAIN (GENERIC_PLAN)` on PostgreSQL 16 and later, a prepared statement planned with `plan_cache_mode = force_generic_plan` on 12 to 15), so an execution with particular values can use another plan. For the actual plans of slow executions, with measured times and rows, enable [auto_explain](https://www.postgresql.org/docs/current/auto-explain.html) on the server, which writes them to the PostgreSQL log.
+            Shows how PostgreSQL would run a statement from [Top Queries](#top-queries) now: its estimated plan, one row per plan node, with the planner's costs and row counts, without running the statement. Use it to see which scans, joins, and sorts make a slow statement expensive, or whether it uses the index you expect. The plan is the generic plan, made for unknown parameter values (`EXPLAIN (GENERIC_PLAN)` on PostgreSQL 16 and later, a prepared statement planned with `plan_cache_mode = force_generic_plan` on 12 to 15), so an execution with particular values can use another plan. On PostgreSQL 12 to 15, Query Plan supplies `NULL` for the prepared parameters. Plans are unavailable if a domain parameter rejects `NULL`. For the actual plans of slow executions, with measured times and rows, enable [auto_explain](https://www.postgresql.org/docs/current/auto-explain.html) on the server, which writes them to the PostgreSQL log.
           parameters:
             - id: statement
               name: Statement
-              description: "The statement to explain. Lists the statements of `pg_stat_statements` or `pg_stat_monitor` by total execution time, up to `functions.top_queries.limit`. Only read statements are explained: statements that change data, lock rows (`FOR UPDATE`, `FOR SHARE`), create tables (`SELECT INTO`), or hold several statements are listed as unavailable by their command keyword, with the reason. The first statement Netdata explains is selected by default."
+              description: "The statement to explain. Lists the statements of `pg_stat_statements` or `pg_stat_monitor` by total execution time, up to `functions.top_queries.limit`. Netdata lists write statements, explicit row-locking queries such as `SELECT ... FOR UPDATE` or `SELECT ... FOR SHARE`, `SELECT INTO` queries, and multi-statement entries as unavailable. Each unavailable entry shows its command keyword and the reason. Long statements whose preview cannot establish eligibility are labeled ‘full text checked on selection’. Selecting one checks the entire statement. With no selection, Netdata checks candidates in order."
               type: select
               required: true
               default: ""
@@ -963,7 +963,7 @@ modules:
           performance: |
             Plans the statement without running it, on a connection of its own to the statement's database, opened for the request:<br/>• Planning reads table statistics and takes the same share locks on the tables a query takes, so it waits behind a schema change on them<br/>• The wait for a lock is limited to half of `functions.query_plan.timeout` (the collector `timeout` when not set), and planning to all of it<br/>• Listing the statements queries `pg_stat_statements` or `pg_stat_monitor` like Top Queries
           security: |
-            The query-plan function is on by default. By default it plans a statement only when the statement's role can already act as the monitoring role, so planning its functions (EXPLAIN constant-folds immutable functions and evaluates stable ones while planning, as the monitoring role) grants no privileges the statement did not already have.<br/>• `functions.query_plan.plan_all_statements` widens planning to every top statement regardless of its role. With it on, planning can run functions defined in a monitored database with the monitoring role's privileges, so anyone who can create functions or views there can read whatever that role can read: grant the role only what you would trust those authors with, and never use a superuser<br/>• plan_all_statements takes effect only when the monitoring role is safe; Netdata checks the role on the connection that would plan, before any EXPLAIN, and will not widen to such a role, refusing (HTTP 503) when it is a superuser, a member of a superuser role, or a member of `pg_execute_server_program`, `pg_write_server_files`, or `pg_read_server_files`<br/>• Plans are made in a read-only transaction; statements that change data, lock rows, or create tables are not planned<br/>• The response shows the statement text and the plan's conditions, which hold literal values where the statement text does (pg_stat_monitor keeps them unless `pg_stat_monitor.pgsm_normalized_query` is on)<br/>• Turn the function off with `functions.query_plan.disabled`; restrict access to authorized personnel only
+            The query-plan function is on by default. By default it plans a statement only when the statement's role can already act as the monitoring role, so planning its functions (EXPLAIN constant-folds immutable functions and evaluates stable ones while planning, as the monitoring role) grants no privileges the statement did not already have.<br/>• `functions.query_plan.plan_all_statements` widens planning to every top statement regardless of its role. With it on, planning can run functions defined in a monitored database with the monitoring role's privileges, so anyone who can create functions or views there can read whatever that role can read: grant the role only what you would trust those authors with, and never use a superuser<br/>• plan_all_statements takes effect only when the monitoring role is safe; Netdata checks the role on the connection that would plan, before any EXPLAIN, and will not widen to such a role, refusing (HTTP 503) when it is a superuser, a member of a superuser role, or a member of `pg_execute_server_program`, `pg_write_server_files`, or `pg_read_server_files`<br/>• Netdata plans in a read-only transaction. It rejects explicit row-locking clauses before planning and withholds plans that contain a row-locking node after PostgreSQL rewrites the statement, for example when it expands a view<br/>• The response shows the statement text and the plan's conditions, which hold literal values where the statement text does (pg_stat_monitor keeps them unless `pg_stat_monitor.pgsm_normalized_query` is on)<br/>• Turn the function off with `functions.query_plan.disabled`; restrict access to authorized personnel only
           prerequisites:
             list:
               - title: Use a non-superuser monitoring role
@@ -976,12 +976,17 @@ modules:
                 description: |
                   PostgreSQL checks table privileges when it plans a statement, so the monitoring user needs `SELECT` on the tables the statements read, and must be able to connect to their databases (`pg_hba.conf` and the `CONNECT` privilege).
 
-                  Grant `SELECT` on the schemas whose statements you want to explain, in each database:
+                  In each database, grant schema access and `SELECT` on existing tables you want to explain.
 
                   ```sql
                   GRANT USAGE ON SCHEMA app TO netdata;
                   GRANT SELECT ON ALL TABLES IN SCHEMA app TO netdata;
-                  ALTER DEFAULT PRIVILEGES IN SCHEMA app GRANT SELECT ON TABLES TO netdata;
+                  ```
+
+                  For future tables, set default privileges for every role that creates tables in the schema. This example covers tables created by `app_owner`.
+
+                  ```sql
+                  ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA app GRANT SELECT ON TABLES TO netdata;
                   ```
 
                   To see the text of other users' statements, the user also needs `pg_read_all_stats`, which `pg_monitor` includes.
@@ -992,7 +997,7 @@ modules:
 
                   :::
           availability: |
-            Available when:<br/>• The function is not turned off with `functions.query_plan.disabled` (HTTP 503 otherwise; it is on by default)<br/>• The server runs PostgreSQL 12 or later (HTTP 503 otherwise)<br/>• `pg_stat_statements` or `pg_stat_monitor` is installed in the DSN database (HTTP 503 otherwise)<br/>• Returns HTTP 400 if Netdata does not explain the selected statement (for example, its role cannot act as the monitoring role while `plan_all_statements` is off or the monitoring role is unsafe), or PostgreSQL cannot plan it from its text (for example, a missing privilege)<br/>• Returns HTTP 503 if a widened plan request finds the monitoring role is a superuser or can run server programs or read or write server files, so planning could run a statement's functions with those privileges<br/>• Returns HTTP 404 if the statement is no longer in the statistics view<br/>• Returns HTTP 503 if a table the statement reads is locked, or the server refuses the plan connection because of a connection limit<br/>• Returns HTTP 504 if planning times out<br/>• Returns HTTP 500 if a query fails, including the connection to the statement's database<br/>• Returns HTTP 499 if the request is canceled
+            Available when:<br/>• The function is not turned off with `functions.query_plan.disabled` (HTTP 503 otherwise; it is on by default)<br/>• The server runs PostgreSQL 12 or later (HTTP 503 otherwise)<br/>• `pg_stat_statements` or `pg_stat_monitor` is installed in the DSN database (HTTP 503 otherwise)<br/>• Returns HTTP 400 if Netdata does not explain the selected statement (for example, its role cannot act as the monitoring role while `plan_all_statements` is off or the monitoring role is unsafe), or PostgreSQL cannot plan it from its text (for example, a missing privilege)<br/>• Returns HTTP 503 if a widened plan request finds the monitoring role is a superuser or can run server programs or read or write server files, so planning could run a statement's functions with those privileges<br/>• Returns HTTP 404 if the statement is no longer in the statistics view. To reload the statement selector, request `info` with `__job` set to the same collector instance<br/>• Returns HTTP 503 if a table the statement reads is locked, or the server refuses the plan connection because of a connection limit<br/>• Returns HTTP 504 if planning times out<br/>• Returns HTTP 500 if a query fails, including the connection to the statement's database<br/>• Returns HTTP 499 if the request is canceled
           require_cloud: true
     metrics:
       folding:

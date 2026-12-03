@@ -27,6 +27,7 @@ type planCall struct {
 
 // fakePlanConn answers plan requests like a server would, recording each one.
 type fakePlanConn struct {
+	version   string
 	calls     []planCall
 	fail      map[string]error // a call whose SQL starts with the key fails with the error
 	plan      string           // the EXPLAIN output
@@ -47,6 +48,8 @@ func (c *fakePlanConn) do(kind, sql string, args []string) ([]string, error) {
 		}
 	}
 	switch {
+	case sql == "SHOW server_version_num":
+		return []string{c.version}, nil
 	case strings.Contains(sql, "pg_has_role"):
 		return []string{c.roleGuard}, nil
 	case strings.HasPrefix(sql, "EXPLAIN"):
@@ -105,8 +108,9 @@ func newPlanTest(t *testing.T, cfg Config) *planTest {
 	pt := &planTest{
 		mock: mock,
 		conn: &fakePlanConn{
-			plan:   readPlanJSON(t, "pg17_generic_join.json"),
-			params: "0",
+			version: "170002",
+			plan:    readPlanJSON(t, "pg17_generic_join.json"),
+			params:  "0",
 		},
 	}
 	deps := testDeps{
@@ -152,13 +156,14 @@ func (pt *planTest) expectStatementsRoleChecked(unsafeRole string, stmts ...[]an
 // statementRows scripts the list query output. A statement tuple is Row ID, text, database, user and an optional fifth
 // element (a bool) for the roleAssumable column; it defaults to true.
 func statementRows(stmts ...[]any) *sqlmock.Rows {
-	rows := sqlmock.NewRows(append(append([]string{}, statementColumns...), "roleAssumable"))
+	rows := sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleAssumable"})
 	for _, s := range stmts {
 		assumable := true
 		if len(s) > 4 {
 			assumable = s[4].(bool)
 		}
-		rows.AddRow(s[0], s[1], s[2], s[3], 1.5, assumable)
+		text, _ := s[1].(string)
+		rows.AddRow(s[0], s[1], s[2], s[3], len(text), assumable)
 	}
 	return rows
 }
@@ -244,6 +249,7 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			fixture: "pg17_generic_join.json",
 			wantCalls: []planCall{
 				{kind: "simple", sql: "BEGIN READ ONLY"},
+				{kind: "query", sql: "SHOW server_version_num"},
 				{kind: "query", sql: searchPathSQL, args: []string{"app", "shop"}},
 				{kind: "query", sql: planSessionSQL, args: []string{"1000", "500", `"app", public`}},
 				{kind: "parse", sql: "PREPARE netdata_query_plan AS " + joinText},
@@ -257,6 +263,7 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			params:  "2",
 			wantCalls: []planCall{
 				{kind: "simple", sql: "BEGIN READ ONLY"},
+				{kind: "query", sql: "SHOW server_version_num"},
 				{kind: "query", sql: searchPathSQL, args: []string{"app", "shop"}},
 				{kind: "query", sql: planSessionSQL, args: []string{"1000", "500", `"app", public`}},
 				{kind: "query", sql: "PREPARE netdata_query_plan AS " + joinText},
@@ -271,7 +278,12 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			pt := newPlanTest(t, Config{})
 			pt.conn.plan, pt.conn.params = readPlanJSON(t, tc.fixture), tc.params
-			pt.expectVersion(tc.version)
+			pt.conn.version = tc.version
+			listingVersion := "130016"
+			if tc.version == "130016" {
+				listingVersion = "170002"
+			}
+			pt.expectVersion(listingVersion)
 			pt.expectStatements(stmtUpdate, stmtJoin)
 
 			resp := pt.handle(funcapi.RawMethodRequest{})
@@ -287,6 +299,57 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			assert.Contains(t, resp.Help, `Database: shop. User: app. search_path: "app", public.`)
 			assert.Len(t, selectorOptions(t, resp), 2)
 			require.NoError(t, pt.mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestFuncQueryPlan_RefreshListingVersion(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	req := funcapi.RawMethodRequest{Info: true}
+	pt.expectVersion("110022")
+	require.Equal(t, 503, pt.handle(req).Status)
+	pt.expectVersion("170002")
+	pt.expectStatements(stmtJoin)
+	resp := pt.handle(req)
+	require.Equal(t, 200, resp.Status, resp.Message)
+	require.NoError(t, pt.mock.ExpectationsWereMet())
+}
+
+func TestFuncQueryPlan_TargetBelowMinimum(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	pt.expectVersion("170002")
+	pt.conn.version = "110022"
+	pt.expectStatements(stmtJoin)
+	resp := pt.handle(funcapi.RawMethodRequest{})
+	require.Equal(t, 503, resp.Status, resp.Message)
+	require.Contains(t, resp.Message, "PostgreSQL 11")
+	require.Len(t, pt.conn.calls, 2)
+	require.True(t, pt.conn.closed)
+}
+
+func TestFuncQueryPlan_RewrittenRowLock(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	pt.expectVersion("170002")
+	pt.expectStatements([]any{"view-id", "SELECT id FROM reserved_orders", "shop", "app"})
+	pt.conn.plan = `[{"Plan":{"Node Type":"Limit","Plans":[{"Node Type":"LockRows"}]}}]`
+	resp := pt.handle(funcapi.RawMethodRequest{})
+	require.Equal(t, 400, resp.Status, resp.Message)
+	assert.Contains(t, resp.Message, "locks rows")
+	assert.Empty(t, resp.Data)
+}
+
+func TestFuncQueryPlan_LegacyNullDomain(t *testing.T) {
+	for _, code := range []string{"23502", "23514"} {
+		t.Run(code, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.expectVersion("130016")
+			pt.conn.version, pt.conn.params = "130016", "1"
+			pt.conn.fail = map[string]error{"EXPLAIN": &pgconn.PgError{Code: code, Message: "domain constraint violation"}}
+			pt.expectStatements([]any{"domain-id", "SELECT $1::app.order_id", "shop", "app"})
+			resp := pt.handle(funcapi.RawMethodRequest{})
+			require.Equal(t, 400, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, "NULL")
+			assert.Empty(t, resp.Data)
 		})
 	}
 }
@@ -360,9 +423,66 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 			resp := pt.handle(tc.req)
 			require.Equal(t, tc.wantStatus, resp.Status, resp.Message)
 			assert.Contains(t, resp.Message, tc.wantMsg)
-			assert.Len(t, selectorOptions(t, resp), 2, "every data response carries the selector")
-			if tc.wantStatus != 200 {
+			if tc.wantStatus == 200 {
+				assert.Len(t, selectorOptions(t, resp), 2)
+			} else {
+				assert.Empty(t, resp.RequiredParams)
 				assert.Empty(t, pt.conn.calls)
+			}
+			require.NoError(t, pt.mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
+	id := `[5, 10, "301", true]`
+	// The first result contains only the prefix returned by the listing query.
+	prefix := "SELECT " + strings.Repeat(" ", maxQueryTextLength+1-len("SELECT "))
+	row := func(sql string) []any { return []any{id, sql, "shop", "app"} }
+	for _, tc := range []struct {
+		name, suffix string
+		info, auto   bool
+		wantStatus   int
+	}{
+		{name: "info does not fetch full text", info: true, wantStatus: 200},
+		{name: "selected candidate uses whole query", suffix: "id FROM orders", wantStatus: 200},
+		{name: "locking suffix refuses before target dial", suffix: "id FROM orders FOR SHARE", wantStatus: 400},
+		{name: "automatic selection skips a refused candidate", auto: true, suffix: "id FROM orders FOR SHARE", wantStatus: 200},
+		{name: "candidate evicted before selection", wantStatus: 404},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.expectVersion("170002")
+			expectStatsSource(pt.mock, pgssSource)
+			expectViewColumns(pt.mock, pgssSource, pgssColumns111)
+			pt.mock.ExpectQuery(`pg_catalog.left\(s\."query", 4097\)`).WillReturnRows(statementRows(row(prefix), stmtJoin))
+			req := funcapi.RawMethodRequest{Info: tc.info}
+			if !tc.info {
+				full := statementRows()
+				if tc.suffix != "" {
+					full = statementRows(row(prefix + tc.suffix))
+				}
+				pt.mock.ExpectQuery(`SELECT s\."rowId", s\."query".*WHERE s\."rowId" = \$1`).WithArgs(id).WillReturnRows(full)
+				if !tc.auto {
+					req.Args = []string{"statement:" + statementOptionID(id)}
+				}
+			}
+			resp := pt.handle(req)
+			require.Equal(t, tc.wantStatus, resp.Status, resp.Message)
+			switch {
+			case tc.info:
+				opt := selectorOptions(t, resp)[0]
+				assert.False(t, opt.Disabled)
+				assert.Contains(t, opt.Name, "full text checked on selection")
+				assert.Empty(t, pt.databases)
+			case tc.wantStatus != 200:
+				assert.Empty(t, pt.databases)
+			default:
+				expectedText := prefix + tc.suffix
+				if tc.auto {
+					expectedText = strings.TrimSuffix(stmtJoin[1].(string), ";")
+				}
+				assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " + expectedText})
 			}
 			require.NoError(t, pt.mock.ExpectationsWereMet())
 		})
@@ -404,14 +524,21 @@ func TestFuncQueryPlan_RolePrivilege(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cfg := Config{}
 			cfg.Functions.QueryPlan.PlanAllStatements = tc.planAll
-			pt := newPlanTest(t, cfg)
-			pt.expectVersion("170002")
-			if tc.planAll {
-				pt.expectStatementsRoleChecked(tc.unsafeRole, stmtJoin, stmtOtherRole)
-			} else {
-				pt.expectStatements(stmtJoin, stmtOtherRole)
+			setup := func() *planTest {
+				pt := newPlanTest(t, cfg)
+				pt.expectVersion("170002")
+				if tc.planAll {
+					pt.expectStatementsRoleChecked(tc.unsafeRole, stmtJoin, stmtOtherRole)
+				} else {
+					pt.expectStatements(stmtJoin, stmtOtherRole)
+				}
+				return pt
 			}
-
+			infoTest := setup()
+			info := infoTest.handle(funcapi.RawMethodRequest{Info: true})
+			require.Equal(t, 200, info.Status, info.Message)
+			require.NoError(t, infoTest.mock.ExpectationsWereMet())
+			pt := setup()
 			reqID := statementOptionID(tc.request[0].(string))
 			resp := pt.handle(funcapi.RawMethodRequest{
 				Args: []string{"statement:" + reqID},
@@ -419,9 +546,10 @@ func TestFuncQueryPlan_RolePrivilege(t *testing.T) {
 			require.Equal(t, tc.wantStatus, resp.Status, resp.Message)
 
 			var opt *funcapi.ParamOption
-			for i, o := range selectorOptions(t, resp) {
+			options := selectorOptions(t, info)
+			for i, o := range options {
 				if o.ID == reqID {
-					opt = &selectorOptions(t, resp)[i]
+					opt = &options[i]
 				}
 			}
 			require.NotNil(t, opt, "the requested statement is listed")
@@ -674,7 +802,6 @@ func TestPlanHelp_Settings(t *testing.T) {
 		text:     "SELECT 1",
 		database: "shop",
 		user:     "app",
-		check:    checkStatement("SELECT 1"),
 	}
 
 	help := planHelp(170002, stmt, `"app", public`, plan)

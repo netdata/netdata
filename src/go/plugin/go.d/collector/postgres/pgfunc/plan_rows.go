@@ -221,7 +221,7 @@ type planRow struct {
 	totalCost    float64
 	selfCost     float64
 	selfCostPct  float64
-	rows         int64
+	rows         json.Number // EXPLAIN estimates can exceed int64
 	width        int64
 	conditions   string
 	details      string
@@ -237,6 +237,10 @@ func planRows(root *planNode) []planRow {
 	var rows []planRow
 	var walk func(n *planNode, parent, depth int)
 	walk = func(n *planNode, parent, depth int) {
+		estimate, ok := n.value("Plan Rows").(json.Number)
+		if !ok {
+			estimate = "0"
+		}
 		row := planRow{
 			id:           len(rows) + 1,
 			parent:       parent,
@@ -248,7 +252,7 @@ func planRows(root *planNode) []planRow {
 			index:        n.text("Index Name"),
 			startupCost:  n.number("Startup Cost"),
 			totalCost:    n.number("Total Cost"),
-			rows:         int64(math.Round(n.number("Plan Rows"))),
+			rows:         estimate,
 			width:        int64(math.Round(n.number("Plan Width"))),
 			conditions:   joinFields(n, isConditionKey),
 			details:      joinFields(n, isDetailKey),

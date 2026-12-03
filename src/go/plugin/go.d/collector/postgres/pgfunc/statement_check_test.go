@@ -3,9 +3,12 @@
 package pgfunc
 
 import (
+	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCheckStatement(t *testing.T) {
@@ -57,9 +60,9 @@ func TestCheckStatement(t *testing.T) {
 			},
 		},
 		"trailing semicolon is dropped": {
-			text: "SELECT 1 ; -- done",
+			text: "  SELECT 1 -- note\n ; -- done",
 			want: statementCheck{
-				text:    "SELECT 1",
+				text:    "  SELECT 1 -- note\n ",
 				command: "SELECT",
 			},
 		},
@@ -106,6 +109,60 @@ FROM t`,
 			want: statementCheck{
 				text:    "SELECT 1e+10, 1.5e-3, .5, 0x1F, 1_000 FROM t WHERE x > 2E3",
 				command: "SELECT",
+			},
+		},
+
+		"columns named after modifying keywords": {
+			text: "SELECT insert, update, delete, merge FROM t",
+			want: statementCheck{
+				text:    "SELECT insert, update, delete, merge FROM t",
+				command: "SELECT",
+			},
+		},
+		"with keyword identifiers": {
+			text: "WITH update(delete) AS NOT MATERIALIZED (SELECT 1), merge(insert) AS (TABLE update) SELECT insert FROM merge",
+			want: statementCheck{
+				text:    "WITH update(delete) AS NOT MATERIALIZED (SELECT 1), merge(insert) AS (TABLE update) SELECT insert FROM merge",
+				command: "WITH",
+			},
+		},
+		"recursive is a cte name": {
+			text: "WITH recursive(update) AS (SELECT 1) SELECT update FROM recursive",
+			want: statementCheck{
+				text:    "WITH recursive(update) AS (SELECT 1) SELECT update FROM recursive",
+				command: "WITH",
+			},
+		},
+		"with unicode identifiers": {
+			text: `WITH U&"update" UESCAPE '!' (U&"delete") AS (SELECT 1) SELECT delete FROM update`,
+			want: statementCheck{
+				text:    `WITH U&"update" UESCAPE '!' (U&"delete") AS (SELECT 1) SELECT delete FROM update`,
+				command: "WITH",
+			},
+		},
+		"nested with": {
+			text: "SELECT * FROM (WITH update(delete) AS ((SELECT 1)) SELECT delete FROM update) q",
+			want: statementCheck{
+				text:    "SELECT * FROM (WITH update(delete) AS ((SELECT 1)) SELECT delete FROM update) q",
+				command: "SELECT",
+			},
+		},
+		"recursive with search and cycle": {
+			text: "WITH RECURSIVE tree(update) AS (SELECT 1 UNION ALL SELECT update + 1 FROM tree WHERE update < 3) " +
+				"SEARCH DEPTH FIRST BY update SET delete CYCLE update SET merge USING insert SELECT insert FROM tree",
+			want: statementCheck{
+				text: "WITH RECURSIVE tree(update) AS (SELECT 1 UNION ALL SELECT update + 1 FROM tree WHERE update < 3) " +
+					"SEARCH DEPTH FIRST BY update SET delete CYCLE update SET merge USING insert SELECT insert FROM tree",
+				command: "WITH",
+			},
+		},
+		"recursive with typed cycle values": {
+			text: "WITH RECURSIVE tree(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM tree WHERE id < 3) " +
+				"CYCLE id SET is_cycle TO character(1) 'Y' DEFAULT character(1) 'N' USING path SELECT id FROM tree",
+			want: statementCheck{
+				text: "WITH RECURSIVE tree(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM tree WHERE id < 3) " +
+					"CYCLE id SET is_cycle TO character(1) 'Y' DEFAULT character(1) 'N' USING path SELECT id FROM tree",
+				command: "WITH",
 			},
 		},
 
@@ -204,14 +261,6 @@ FROM t`,
 				text:    "SELECT 1$a$ ' $a$; DELETE FROM t; --'",
 				command: "SELECT",
 				reason:  reasonMultiple,
-			},
-		},
-		"column named after a keyword": {
-			text: "SELECT update FROM t",
-			want: statementCheck{
-				text:    "SELECT update FROM t",
-				command: "SELECT",
-				reason:  reasonModifiesData,
 			},
 		},
 
@@ -363,7 +412,82 @@ FROM t`,
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, checkStatement(tc.text))
+			got, err := checkStatementContext(context.Background(), tc.text)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestCheckStatementPrefix(t *testing.T) {
+	tests := map[string]struct {
+		text    string
+		command string
+		reason  string
+	}{
+		"complete leading read command": {"SELECT ", "SELECT", ""},
+		"unknown word stays private":    {"identifier argument", "", reasonNotRead},
+		"word at cutoff":                {"UPDATE", "", ""},
+		"complete modifying command":    {"UPDATE t", "UPDATE", reasonModifiesData},
+		"cut quoted text":               {"SELECT 'text", "SELECT", ""},
+		"cut comment after semicolon":   {"SELECT 1; /", "SELECT", ""},
+		"more than one statement":       {"SELECT 1; SELECT 2", "SELECT", reasonMultiple},
+		"cut locking clause":            {"SELECT * FROM t FOR UPDATE", "SELECT", ""},
+		"complete locking clause":       {"SELECT * FROM t FOR UPDATE ", "SELECT", reasonLocksRows},
+		"cut with clause":               {"WITH t AS (SELECT 1)", "WITH", ""},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			command, reason, err := checkStatementPrefix(context.Background(), tc.text)
+			require.NoError(t, err)
+			assert.Equal(t, tc.command, command)
+			assert.Equal(t, tc.reason, reason)
+		})
+	}
+}
+
+func TestCheckStatementCancellation(t *testing.T) {
+	long := strings.Repeat("a", statementScanCheckInterval*4)
+	continued := strings.Repeat(" ", statementScanCheckInterval*4)
+	for name, text := range map[string]string{
+		"identifier":          "SELECT " + long,
+		"number":              "SELECT " + strings.Repeat("1", len(long)),
+		"string":              "SELECT '" + long + "'",
+		"dollar tag":          "SELECT $" + long + "$value$" + long + "$",
+		"dollar body":         "SELECT $$" + long + "$$",
+		"block comment":       "SELECT /* " + long + " */ 1",
+		"line comment":        "SELECT -- " + long + "\n1",
+		"string continuation": "SELECT 'left'\n" + continued + "'right'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			scanCtx := &statementCancellationContext{Context: ctx, cancel: cancel, remainingChecks: 3}
+			_, err := checkStatementContext(scanCtx, text)
+			require.ErrorIs(t, err, context.Canceled)
+		})
+	}
+
+	t.Run("a definitive refusal leaves the rest unread", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		scanCtx := &statementCancellationContext{Context: ctx, cancel: cancel, remainingChecks: 3}
+		check, err := checkStatementContext(scanCtx, "UPDATE t SET a = 1 /* "+long+" */")
+		require.NoError(t, err)
+		assert.Equal(t, reasonModifiesData, check.reason)
+	})
+}
+
+type statementCancellationContext struct {
+	context.Context
+	cancel          context.CancelFunc
+	remainingChecks int
+}
+
+func (c *statementCancellationContext) Err() error {
+	c.remainingChecks--
+	if c.remainingChecks == 0 {
+		c.cancel()
+	}
+	return c.Context.Err()
 }

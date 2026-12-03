@@ -69,13 +69,14 @@ const insufficientPrivilegeText = "<insufficient privilege>"
 
 // planStatement is a statement of the statistics view that a plan request can name.
 type planStatement struct {
-	id        string // the top-queries Row ID
-	text      string
-	database  string // "" when the database was dropped
-	user      string // "" when the role was dropped
-	assumable bool   // its role can act as the monitoring role, so the default mode explains it without widening
-	check     statementCheck
-	reason    string // why it is not explained, "" when it is
+	id          string // the top-queries Row ID
+	text        string
+	database    string // "" when the database was dropped
+	user        string // "" when the role was dropped
+	previewOnly bool   // the selector has only a prefix and must fetch the selected row again
+	assumable   bool   // its role can act as the monitoring role, so the default mode explains it without widening
+	check       statementCheck
+	reason      string // why it is not explained, "" when it is
 }
 
 // statementSource reads statements from the detected statistics view.
@@ -147,15 +148,16 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 			RequiredParams: target.selector,
 		}
 	case resp == nil:
-		resp = f.explain(ctx, timeout, target.version, target.stmt)
+		resp = f.explain(ctx, timeout, target.stmt)
 	}
-	resp.RequiredParams = target.selector
+	if resp.Status < 400 {
+		resp.RequiredParams = target.selector
+	}
 	return resp
 }
 
 // planTarget is what a request reads from the statistics view: the selector and the statement to plan.
 type planTarget struct {
-	version  int
 	selector []funcapi.ParamConfig
 	stmt     *planStatement
 }
@@ -177,13 +179,12 @@ func (f *funcQueryPlan) findTarget(
 	}
 	defer func() { _ = conn.Close() }()
 
-	version, err := f.router.version(ctx, conn)
+	version, err := readServerVersion(ctx, conn)
 	if err != nil {
 		return nil, timeout.queryError(ctx, err, "failed to query the server version")
 	}
-	if version < pgVersion12 {
-		return nil, funcapi.UnavailableResponse(fmt.Sprintf(
-			"query plans need PostgreSQL 12 or later; this server runs PostgreSQL %d", version/10000))
+	if resp := unsupportedPlanVersion(version); resp != nil {
+		return nil, resp
 	}
 
 	source, resp := f.statementSource(ctx, conn, timeout)
@@ -198,7 +199,6 @@ func (f *funcQueryPlan) findTarget(
 		return nil, timeout.queryError(ctx, err, "failed to list statements")
 	}
 	target := &planTarget{
-		version:  version,
 		selector: []funcapi.ParamConfig{statementParam(statementOptions(listed))},
 	}
 	if info {
@@ -206,6 +206,14 @@ func (f *funcQueryPlan) findTarget(
 	}
 	target.stmt, resp = f.selectStatement(ctx, conn, timeout, source, listed, requested)
 	return target, resp
+}
+
+func unsupportedPlanVersion(version int) *funcapi.FunctionResponse {
+	if version >= pgVersion12 {
+		return nil
+	}
+	return funcapi.UnavailableResponse(fmt.Sprintf(
+		"query plans need PostgreSQL 12 or later; this server runs PostgreSQL %d", version/10000))
 }
 
 // statementSource detects the statistics view, its columns and, for pg_stat_monitor, its text limit.
@@ -290,35 +298,32 @@ func pgsmTextLimit(ctx context.Context, db Queryer) (int, error) {
 // top returns the statements with the largest total execution time.
 func (s *statementSource) top(ctx context.Context, db Queryer, limit int) ([]planStatement, error) {
 	// The role-guard join may reorder the limited rows, so re-apply the total-time order on the outer query.
-	query := withRoleGuard(buildTopQueriesSQL(s.src, s.view, s.cols, "totalTime", limit)) +
-		`ORDER BY s."totalTime" DESC NULLS LAST`
-	return s.query(ctx, db, query)
+	return s.query(ctx, db, buildTopQueriesSQL(s.src, s.view, s.cols, "totalTime", limit), true)
 }
 
 // byID returns the statement with the given top-queries Row ID, or nil when the view no longer has it.
 func (s *statementSource) byID(ctx context.Context, db Queryer, id string) (*planStatement, error) {
-	query := withRoleGuard(`SELECT * FROM (` + statementsSQL(s.src, s.view, s.cols) + `) s WHERE s."rowId" = $1`)
-	found, err := s.query(ctx, db, query, id)
+	inner := `SELECT * FROM (` + statementsSQL(s.src, s.view, s.cols) + `) s WHERE s."rowId" = $1`
+	found, err := s.query(ctx, db, inner, false, id)
 	if err != nil || len(found) == 0 {
 		return nil, err
 	}
 	return &found[0], nil
 }
 
-// withRoleGuard adds a "roleAssumable" column to a statement query: whether the statement's role can act as the
-// monitoring role (current_user), from pg_has_role(<statement role>, current_user, 'USAGE'). EXPLAIN constant-folds an
-// IMMUTABLE function and evaluates STABLE functions as the current role while planning, before the permission check, so
-// a statement whose role cannot already act as the monitoring role is explained only when plan_all_statements widens
-// to it. A dropped role (no catalog row) is treated as not assumable. The query runs as the monitoring role, so
-// current_user is it.
-func withRoleGuard(inner string) string {
-	return `SELECT s.*, CASE WHEN ra.oid IS NULL THEN false ` +
-		`ELSE pg_catalog.pg_has_role(ra.oid, current_user, 'USAGE') END AS "roleAssumable"` + "\n" +
-		`FROM (` + inner + `) s` + "\n" +
-		`LEFT JOIN pg_catalog.pg_roles ra ON ra.rolname = s."user"` + "\n"
-}
-
-func (s *statementSource) query(ctx context.Context, db Queryer, query string, args ...any) ([]planStatement, error) {
+// query returns a bounded text preview for a list, or the complete text for a selected Row ID.
+// One extra character distinguishes a potentially incomplete prefix. The provider's byte length is
+// used independently to detect pg_stat_monitor truncation, including on non-UTF8 servers.
+func (s *statementSource) query(ctx context.Context, db Queryer, inner string, listing bool, args ...any) ([]planStatement, error) {
+	textExpr := `s."query"`
+	orderBy := ""
+	if listing {
+		textExpr = fmt.Sprintf(`pg_catalog.left(s."query", %d)`, maxQueryTextLength+1)
+		orderBy = ` ORDER BY s."totalTime" DESC NULLS LAST`
+	}
+	query := `SELECT s."rowId", ` + textExpr + `, s."database", s."user", pg_catalog.octet_length(s."query"),
+		CASE WHEN ra.oid IS NULL THEN false ELSE pg_catalog.pg_has_role(ra.oid, current_user, 'USAGE') END
+		FROM (` + inner + `) s LEFT JOIN pg_catalog.pg_roles ra ON ra.rolname = s."user"` + orderBy
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -329,53 +334,57 @@ func (s *statementSource) query(ctx context.Context, db Queryer, query string, a
 	for rows.Next() {
 		var id string
 		var text, database, user sql.NullString
-		var totalTime sql.NullFloat64
+		var sourceBytes sql.NullInt64
 		var assumable sql.NullBool
-		if err := rows.Scan(&id, &text, &database, &user, &totalTime, &assumable); err != nil {
+		if err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &assumable); err != nil {
 			return nil, err
 		}
-		found = append(
-			found,
-			s.newStatement(id, text.String, database.String, user.String, assumable.Valid && assumable.Bool),
-		)
+		stmt := planStatement{
+			id: id, text: text.String, database: database.String, user: user.String,
+			assumable:   assumable.Valid && assumable.Bool,
+			previewOnly: listing && utf8.RuneCountInString(text.String) > maxQueryTextLength,
+		}
+		if err := s.check(ctx, &stmt, sourceBytes.Int64); err != nil {
+			return nil, err
+		}
+		found = append(found, stmt)
 	}
 	return found, rows.Err()
 }
 
-func (s *statementSource) newStatement(id, text, database, user string, assumable bool) planStatement {
-	stmt := planStatement{
-		id:        id,
-		text:      text,
-		database:  database,
-		user:      user,
-		assumable: assumable,
-		check:     checkStatement(text),
+func (s *statementSource) check(ctx context.Context, stmt *planStatement, sourceBytes int64) error {
+	var err error
+	switch {
+	case stmt.text == insufficientPrivilegeText:
+		stmt.reason = reasonHiddenText
+		return nil
+	case s.maxTextLen > 0 && sourceBytes > int64(s.maxTextLen-utf8.UTFMax):
+		// pg_stat_monitor cuts text on a character boundary.
+		stmt.reason = reasonTruncated
+		return nil
+	case stmt.previewOnly:
+		stmt.check.command, stmt.check.reason, err = checkStatementPrefix(ctx, stmt.text)
+	default:
+		stmt.check, err = checkStatementContext(ctx, stmt.text)
 	}
 	switch {
-	case text == insufficientPrivilegeText:
-		stmt.reason = reasonHiddenText
-	case s.maxTextLen > 0 && len(text) > s.maxTextLen-utf8.UTFMax:
-		// pg_stat_monitor cuts a longer text to the limit on a character boundary, so a text up to a character
-		// shorter than the limit may have been cut.
-		stmt.reason = reasonTruncated
+	case err != nil:
+		return err
 	case !stmt.check.explainable():
 		stmt.reason = stmt.check.reason
-	case database == "":
+	case stmt.database == "":
 		stmt.reason = reasonNoDatabase
-	case !assumable && !(s.planAll && s.roleSafe):
-		// The default mode explains a statement only when its role can act as the monitoring role.
-		// plan_all_statements widens this to any role, but only when the monitoring role itself is safe.
+	case !stmt.assumable && !(s.planAll && s.roleSafe):
 		if s.planAll {
 			stmt.reason = reasonPlanAllRole
 		} else {
 			stmt.reason = reasonRolePrivilege
 		}
 	}
-	return stmt
+	return nil
 }
 
-// statementOptions lists the statements for the selector, explainable or not; the first explainable one is the
-// default.
+// statementOptions marks the first candidate as the selector default. Long previews can still be refused on selection.
 func statementOptions(stmts []planStatement) []funcapi.ParamOption {
 	options := make([]funcapi.ParamOption, 0, len(stmts))
 	hasDefault := false
@@ -421,6 +430,13 @@ func statementLabel(s planStatement) string {
 		return fmt.Sprintf("%s · %s · %s (not explained: %s)", orUnknown(s.database), orUnknown(s.user), command,
 			s.reason)
 	}
+	if s.previewOnly {
+		command := s.check.command
+		if command == "" {
+			command = "statement"
+		}
+		return fmt.Sprintf("%s · %s · %s (full text checked on selection)", orUnknown(s.database), orUnknown(s.user), command)
+	}
 	text := strmutil.TruncateText(strings.Join(strings.Fields(s.text), " "), maxLabelLength)
 	return fmt.Sprintf("%s · %s · %s", orUnknown(s.database), orUnknown(s.user), text)
 }
@@ -441,39 +457,46 @@ func (f *funcQueryPlan) selectStatement(
 	listed []planStatement,
 	requested string,
 ) (*planStatement, *funcapi.FunctionResponse) {
-	var stmt *planStatement
-	if requested == "" {
-		for i := range listed {
-			if listed[i].reason == "" {
-				stmt = &listed[i]
-				break
-			}
+	var rowID string
+	if requested != "" {
+		var ok bool
+		if rowID, ok = requestedRowID(requested); !ok {
+			return nil, funcapi.ErrorResponse(400, "invalid %s: not a statement ID", paramStatement)
 		}
-		if stmt == nil {
-			return nil, funcapi.ErrorResponse(404, "%s lists no statement Netdata explains", source.src.name)
-		}
-		return stmt, nil
-	}
-
-	rowID, ok := requestedRowID(requested)
-	if !ok {
-		return nil, funcapi.ErrorResponse(400, "invalid %s: not a statement ID", paramStatement)
 	}
 	for i := range listed {
-		if listed[i].id == rowID {
-			stmt = &listed[i]
-			break
+		stmt := &listed[i]
+		if requested != "" && stmt.id != rowID {
+			continue
+		}
+		if stmt.previewOnly && stmt.reason == "" {
+			full, err := source.byID(ctx, db, stmt.id)
+			if err != nil {
+				return nil, timeout.queryError(ctx, err, "failed to look up the statement")
+			}
+			stmt = full
+		}
+		if requested != "" {
+			return selectedStatement(stmt, source.src.name)
+		}
+		if stmt != nil && stmt.reason == "" {
+			return stmt, nil
 		}
 	}
-	if stmt == nil {
-		var err error
-		if stmt, err = source.byID(ctx, db, rowID); err != nil {
-			return nil, timeout.queryError(ctx, err, "failed to look up the statement")
-		}
+	if requested == "" {
+		return nil, funcapi.ErrorResponse(404, "%s lists no statement Netdata explains", source.src.name)
 	}
+	stmt, err := source.byID(ctx, db, rowID)
+	if err != nil {
+		return nil, timeout.queryError(ctx, err, "failed to look up the statement")
+	}
+	return selectedStatement(stmt, source.src.name)
+}
+
+func selectedStatement(stmt *planStatement, provider queryStatsSourceName) (*planStatement, *funcapi.FunctionResponse) {
 	if stmt == nil {
 		return nil, funcapi.ErrorResponse(404,
-			"the statement is no longer in %s: it was evicted or the statistics were reset", source.src.name)
+			"the statement is no longer in %s. Request info again to refresh the statement choices.", provider)
 	}
 	if stmt.reason != "" {
 		return nil, funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", stmt.reason)
@@ -542,7 +565,6 @@ func roleUnsafeToPlan(ctx context.Context, db Queryer) (string, error) {
 func (f *funcQueryPlan) explain(
 	ctx context.Context,
 	timeout functionTimeout,
-	version int,
 	stmt *planStatement,
 ) *funcapi.FunctionResponse {
 	conn, err := f.router.deps.ConnectDatabase(ctx, stmt.database)
@@ -569,6 +591,20 @@ func (f *funcQueryPlan) explain(
 
 	if _, err := conn.SimpleQuery(ctx, "BEGIN READ ONLY"); err != nil {
 		return timeout.queryError(ctx, err, "failed to start a read-only transaction")
+	}
+	versionRows, err := conn.Query(ctx, serverVersionSQL)
+	if err != nil {
+		return timeout.queryError(ctx, err, "failed to query the plan server version")
+	}
+	if len(versionRows) != 1 {
+		return funcapi.InternalErrorResponse("server version query returned %d rows, want 1", len(versionRows))
+	}
+	version, err := strconv.Atoi(versionRows[0])
+	if err != nil {
+		return funcapi.InternalErrorResponse("invalid plan server version %q", versionRows[0])
+	}
+	if resp := unsupportedPlanVersion(version); resp != nil {
+		return resp
 	}
 	searchPath, err := statementSearchPath(ctx, conn, stmt)
 	if err != nil {
@@ -603,6 +639,10 @@ func (f *funcQueryPlan) explain(
 	}
 	if plan.root.containsNodeType("ModifyTable") {
 		return funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reasonModifiesData)
+	}
+
+	if plan.root.containsNodeType("LockRows") {
+		return funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reasonLocksRows)
 	}
 
 	cs := planColumnSet()
@@ -643,7 +683,12 @@ func explainPrepared(ctx context.Context, conn PlanConn, prepare string) ([]stri
 	if params > 0 {
 		execute += "(" + strings.Repeat("NULL, ", params-1) + "NULL)"
 	}
-	return conn.Query(ctx, "EXPLAIN (FORMAT JSON, VERBOSE, SETTINGS) "+execute)
+	out, err = conn.Query(ctx, "EXPLAIN (FORMAT JSON, VERBOSE, SETTINGS) "+execute)
+	var pgErr *pgconn.PgError
+	if params > 0 && errors.As(err, &pgErr) && (pgErr.Code == "23502" || pgErr.Code == "23514") {
+		return nil, fmt.Errorf("%w: %w", errLegacyPlanConstraint, err)
+	}
+	return out, err
 }
 
 // searchPathSQL returns the search_path the statement's role gets in its database (ALTER ROLE ... IN DATABASE,
@@ -717,6 +762,9 @@ func isSearchPathUser(e string) bool {
 	return strings.EqualFold(e, "$user")
 }
 
+// Legacy EXPLAIN EXECUTE can fail a domain constraint when it supplies NULL for a parameter.
+var errLegacyPlanConstraint = errors.New("PostgreSQL could not plan this statement with NULL parameter values")
+
 // SQLSTATE codes a plan request maps to its own statuses.
 const (
 	sqlStateTooManyConnections = "53300"
@@ -740,6 +788,8 @@ func planError(
 		return timeout.queryError(ctx, err, format, args...)
 	}
 	switch {
+	case errors.Is(err, errLegacyPlanConstraint):
+		return funcapi.ErrorResponse(400, "%s: %s", errLegacyPlanConstraint, pgErr.Message)
 	case pgErr.Code == sqlStateLockNotAvailable:
 		return funcapi.ErrorResponse(503,
 			"a table the statement reads is locked, for example by a schema change; try again later")

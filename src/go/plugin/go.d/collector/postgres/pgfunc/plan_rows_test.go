@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
 func readPlanFixture(t *testing.T, name string) *explainPlan {
@@ -34,7 +36,7 @@ var joinPlanRows = []planRow{
 		totalCost:   969.83,
 		selfCost:    0,
 		selfCostPct: 0,
-		rows:        1,
+		rows:        "1",
 		width:       43,
 		output:      "c.region, (count(*)), (sum(o.total))",
 	},
@@ -49,7 +51,7 @@ var joinPlanRows = []planRow{
 		totalCost:    969.84,
 		selfCost:     0.02,
 		selfCostPct:  0,
-		rows:         2,
+		rows:         "2",
 		width:        43,
 		details:      "Sort Key: (count(*)) DESC",
 		output:       "c.region, (count(*)), (sum(o.total))",
@@ -65,7 +67,7 @@ var joinPlanRows = []planRow{
 		totalCost:    969.82,
 		selfCost:     62.52,
 		selfCostPct:  6.45,
-		rows:         2,
+		rows:         "2",
 		width:        43,
 		details:      "Group Key: c.region; Planned Partitions: 0",
 		output:       "c.region, count(*), sum(o.total)",
@@ -81,7 +83,7 @@ var joinPlanRows = []planRow{
 		totalCost:    907.3,
 		selfCost:     46.92,
 		selfCostPct:  4.84,
-		rows:         8333,
+		rows:         "8333",
 		width:        7,
 		conditions:   "Hash Cond: (o.customer_id = c.id)",
 		details:      "Inner Unique: true",
@@ -99,7 +101,7 @@ var joinPlanRows = []planRow{
 		totalCost:    829.38,
 		selfCost:     620.09,
 		selfCostPct:  63.94,
-		rows:         8333,
+		rows:         "8333",
 		width:        8,
 		conditions:   "Recheck Cond: (o.customer_id > $2); Filter: (o.status = $1)",
 		output:       "o.id, o.customer_id, o.status, o.total, o.created",
@@ -116,7 +118,7 @@ var joinPlanRows = []planRow{
 		totalCost:    209.29,
 		selfCost:     209.29,
 		selfCostPct:  21.58,
-		rows:         16667,
+		rows:         "16667",
 		width:        0,
 		conditions:   "Index Cond: (o.customer_id > $2)",
 	},
@@ -131,7 +133,7 @@ var joinPlanRows = []planRow{
 		totalCost:    31,
 		selfCost:     0,
 		selfCostPct:  0,
-		rows:         2000,
+		rows:         "2000",
 		width:        7,
 		output:       "c.region, c.id",
 	},
@@ -147,7 +149,7 @@ var joinPlanRows = []planRow{
 		totalCost:    31,
 		selfCost:     31,
 		selfCostPct:  3.2,
-		rows:         2000,
+		rows:         "2000",
 		width:        7,
 		output:       "c.region, c.id",
 	},
@@ -185,7 +187,7 @@ func TestParseExplainJSON(t *testing.T) {
 					totalCost:   8.31,
 					selfCost:    0,
 					selfCostPct: 0,
-					rows:        0,
+					rows:        "0",
 					width:       0,
 				},
 				{
@@ -201,7 +203,7 @@ func TestParseExplainJSON(t *testing.T) {
 					totalCost:    8.31,
 					selfCost:     8.31,
 					selfCostPct:  100,
-					rows:         1,
+					rows:         "1",
 					width:        38,
 					conditions:   "Index Cond: (id = 1)",
 				},
@@ -219,6 +221,38 @@ func TestParseExplainJSON(t *testing.T) {
 			assert.Equal(t, tc.wantRows, planRows(plan.root))
 		})
 	}
+}
+
+func TestPlanRows_ExactJSONNumbers(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	pt.conn.version = "170002"
+	pt.conn.plan = `[{"Plan":{"Node Type":"Result","Plan Rows":9223372036854775808,"Plans":[
+		{"Node Type":"Result","Plan Rows":9007199254740993},
+		{"Node Type":"Result","Plan Rows":0}
+	]}}]`
+	pt.expectVersion("170002")
+	pt.expectStatements(stmtJoin)
+
+	resp := pt.handle(funcapi.RawMethodRequest{})
+	require.Equal(t, 200, resp.Status, resp.Message)
+	require.NoError(t, pt.mock.ExpectationsWereMet())
+
+	// The managed Function response puts these values in a JSON object and marshals it with encoding/json.
+	data, err := json.Marshal(map[string]any{"columns": resp.Columns, "data": resp.Data})
+	require.NoError(t, err)
+	var wire struct {
+		Columns map[string]struct {
+			Index int `json:"index"`
+		} `json:"columns"`
+		Data [][]json.RawMessage `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(data, &wire))
+	require.Contains(t, wire.Columns, "rows")
+	require.Len(t, wire.Data, 3)
+	col := wire.Columns["rows"].Index
+	assert.Equal(t, "9223372036854775808", string(wire.Data[0][col]))
+	assert.Equal(t, "9007199254740993", string(wire.Data[1][col]))
+	assert.Equal(t, "0", string(wire.Data[2][col]))
 }
 
 func TestPlanRows_TreeShape(t *testing.T) {
