@@ -276,14 +276,14 @@ impl SelectionPlan {
             account.work(1);
             match &arena[node].expression {
                 Expr::Selector(selector) => {
+                    let fixed = prepared.timestamp(node, &selector.modifiers).is_some();
                     if selector.anchored
                         || selector.smoothed
-                        || selector.modifiers.start_or_end.is_some()
+                        || (!fixed && selector.modifiers.start_or_end.is_some())
                         || selector.modifiers.original_offset_expression.is_some()
                     {
                         return Ok(None);
                     }
-                    let fixed = selector.modifiers.timestamp.is_some();
                     let lookup = if fixed {
                         let source = Grid::from(prepared.scope_header(node, header));
                         if !prepared.flags().invariants[expression.root.0]
@@ -756,6 +756,63 @@ mod tests {
         );
         provider.assert_closed();
         report.observations.assert_memory_released();
+    }
+
+    #[test]
+    fn a_fixed_request_boundary_uses_the_requested_time_even_between_output_ticks() {
+        fn sample(i: usize) -> Sample {
+            Sample {
+                time_ms: [1000, 2000, 3000, 4000, 4250][i],
+                ..counter(i)
+            }
+        }
+        let control = Control::default();
+        let engine = Engine::default();
+        let request = QueryRequest::Range {
+            start_ms: 1000,
+            end_ms: 4250,
+            step_ms: 1000,
+        };
+        for (reference, expected) in [
+            ("start()", 1.0_f64),
+            ("end()", 5.0),
+            ("end() offset 250ms", 4.0),
+        ] {
+            let query = engine
+                .compile(
+                    format!("abs(counter_total @ {reference})").as_bytes(),
+                    EngineOptions::default(),
+                    &control,
+                )
+                .unwrap();
+            let mut provider = FixtureProvider::new(5, 1, 1);
+            provider.series[0].source.sample = sample;
+            let mut sink = Sink::default();
+            let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+            report.result.unwrap();
+            assert_eq!(
+                sink.points,
+                [1000, 2000, 3000, 4000].map(|t| (t, expected.to_bits()))
+            );
+            assert_eq!(
+                report
+                    .observations
+                    .statistics
+                    .samples
+                    .total_queryable_samples,
+                4
+            );
+            assert_eq!(
+                provider.series[0]
+                    .source
+                    .counters
+                    .opened
+                    .load(Ordering::Relaxed),
+                1
+            );
+            provider.assert_closed();
+            report.observations.assert_memory_released();
+        }
     }
 
     #[test]
