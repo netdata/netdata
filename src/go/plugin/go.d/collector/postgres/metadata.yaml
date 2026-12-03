@@ -960,7 +960,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Other node properties, such as sort and group keys, the join or aggregate strategy, parallel workers, and subplans removed at planning."
+                description: "Other node properties, such as sort and group keys, the join or aggregate strategy, parallel workers, and the number of subplans PostgreSQL removed during initialization."
               - name: Output
                 type: string
                 unit: ""

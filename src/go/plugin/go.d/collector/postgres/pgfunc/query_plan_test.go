@@ -877,6 +877,28 @@ func TestFuncQueryPlan_Disabled(t *testing.T) {
 	require.NoError(t, pt.mock.ExpectationsWereMet(), "a disabled Function runs no query")
 }
 
+func TestFuncQueryPlan_CanceledBeforeListing(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer stop()
+
+	for _, tc := range []struct {
+		ctx    context.Context
+		status int
+	}{
+		{canceled, 499},
+		{expired, 504},
+	} {
+		resp := pt.router.HandleRaw(tc.ctx, funcapi.RawMethodRequest{Method: queryPlanMethodID})
+		require.Equal(t, tc.status, resp.Status, resp.Message)
+		assert.Nil(t, resp.Data)
+	}
+	assert.Empty(t, pt.databases)
+	require.NoError(t, pt.mock.ExpectationsWereMet())
+}
+
 func TestFuncQueryPlan_Errors(t *testing.T) {
 	tests := map[string]struct {
 		connectErr error
