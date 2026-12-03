@@ -597,6 +597,50 @@ values. Streaming used 20 cursor opens and decoded 9,489 positions before its se
 samples. Frozen used 40 opens and decoded 18,978 such positions. The native timing
 comparison covers the singleton. [Source-bound panel, provider and Netdata results](streaming-fixed-selector-qualification.json)
 
+#### Single-window range functions at an instant or a fixed time
+
+The range-function plan accepts 19 one-pass functions over a stored matrix at an
+instant or an invariant `@` time. Each member finishes reading its left-open window
+before its function can fail. The next member opens only after the current member
+succeeds. The evaluator stages one productive value per member and publishes after
+the full vector succeeds. This preserves the first error and bounds the scan to one
+open cursor. A fixed window repeats on the requested output clock. With 19 weighted
+inputs and four ticks, it reports 19 reads and 76 logical sample units.
+
+The moving float algorithm updates overlapping windows incrementally. The typed
+single-window kernel handles float and histogram inputs and is shared with computed
+windows. Both algorithms are retained at cutover and qualified against the pinned
+reference. For a populated instant with invalid smoothing parameters, Go and the
+public Netdata provider report zero logical units. The provider also reports its
+three actual reads. Standard HTTP errors contain no Prometheus sample statistics.
+Requesting `stats=all` exposes the separate Netdata resource observation. The exact
+smoothing check ran through ABI4. A populated many-to-many error verified the HTTP
+envelope on a live private daemon.
+
+| Five-minute maximum over one nonnegative tier-0 gauge | First HTTP request | Repeat | First peak RSS | Process-wide peak pinned bytes |
+|---|---:|---:|---:|---:|
+| Native Netdata | 3.90 ms | 1.21 ms | 66.87 MiB | 6,544 |
+| Frozen PromQL | 5.35 ms | 2.15 ms | 66.49 MiB | 3,272 |
+| Streaming PromQL | 4.30 ms | 1.62 ms | 65.72 MiB | 3,272 |
+
+The four matched restores gave median streaming/native latency ratios of 1.16× on
+first use and 1.34× on repeat. All 84 singleton measurements returned the generated
+maximum. Including the excluded left endpoint changed the expected value from
+2161598 to 2162328. Native maximum compares magnitudes, so this comparison uses a
+verified nonnegative gauge. At 20 metrics, native, frozen and streaming visited 6,000,
+22,628 and 11,314 stored positions. Both PromQL arms produced 20 exact maxima per
+request and released all request-owned and pinned bytes.
+
+Streaming now matches 3,870 of 21,442 pinned query variants (18.05%) in each of six
+configurations. This adds 1,407 and preserves every earlier result. Both optimized
+profiles passed 1,195 unit tests with two ignored. All 1,644 public C controls
+passed, including a rejected first output chunk and a later source failure.
+The first frozen fixture run lacked its private temporary-store directory and
+reported that error on 388 cases. Both evaluators reran from their first request
+with the directory present, using the same inputs and binaries. All 21,442 frozen
+cases then matched in each configuration.
+[Source-bound conformance, matched native restores and resource observations](streaming-stored-window-qualification.json)
+
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
 [Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
