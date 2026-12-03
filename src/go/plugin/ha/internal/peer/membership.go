@@ -736,7 +736,8 @@ func (m *Membership) nodeAlive(n *memberlist.Node) {
 	notify(m.changes)
 }
 
-// receiveLeaving marks a known member as leaving.
+// receiveLeaving marks a known member as leaving. A notice that arrives after memberlist reported the member
+// failed turns it left.
 func (m *Membership) receiveLeaving(b []byte) {
 	member, err := DecodeLeaving(b)
 	if err != nil {
@@ -744,10 +745,19 @@ func (m *Membership) receiveLeaving(b []byte) {
 		return
 	}
 	m.mu.Lock()
-	if r, ok := m.records[member]; ok {
+	r, ok := m.records[member]
+	changed := ok && r.state == Failed
+	if ok {
 		r.leaving = true
 	}
+	if changed {
+		r.state = Left
+		r.since = m.now()
+	}
 	m.mu.Unlock()
+	if changed {
+		notify(m.changes)
+	}
 }
 
 // receiveUnits stores a member's unit list. It keeps lists only of known members.

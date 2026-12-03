@@ -268,6 +268,63 @@ func TestStopWithoutStart(t *testing.T) {
 	m.Stop(false)
 }
 
+// A leaving notice shows the member as left whether it arrives before or after the member is reported departed;
+// a notice for a member still alive only marks it, as the departure is yet to be reported.
+func TestLeavingNotice(t *testing.T) {
+	departed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	noticed := departed.Add(time.Second)
+	tests := map[string]struct {
+		state     MemberState
+		wantState MemberState
+		wantSince time.Time
+	}{
+		"alive member": {
+			state:     Alive,
+			wantState: Alive,
+			wantSince: departed,
+		},
+		"member already reported failed": {
+			state:     Failed,
+			wantState: Left,
+			wantSince: noticed,
+		},
+		"member already left": {
+			state:     Left,
+			wantState: Left,
+			wantSince: departed,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			m, err := New(Config{
+				Group:          "g",
+				ID:             "a",
+				Listen:         "127.0.0.1:7946",
+				Key:            testKey,
+				FailureTimeout: time.Second,
+			})
+			require.NoError(t, err)
+			m.now = func() time.Time { return noticed }
+			m.records["b"] = &record{
+				id:      "b",
+				address: "127.0.0.2:7946",
+				state:   tc.state,
+				since:   departed,
+			}
+			msg, err := EncodeLeaving("b")
+			require.NoError(t, err)
+
+			m.receiveLeaving(msg)
+
+			p, ok := peerByID(m.View(), "b")
+			require.True(t, ok)
+			assert.Equal(t, tc.wantState, p.State)
+			assert.Equal(t, tc.wantSince, p.Since)
+			assert.True(t, m.records["b"].leaving)
+		})
+	}
+}
+
 func TestSplitLevel(t *testing.T) {
 	tests := map[string]struct {
 		line      string
