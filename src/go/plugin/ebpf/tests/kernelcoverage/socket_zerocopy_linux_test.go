@@ -58,14 +58,11 @@ func TestSocketZeroCopyReceive(t *testing.T) {
 			}
 			pid := runSocketPIDWorker(t, "zerocopy/"+mode, server)
 			got, err := pids.ReadPID(pid)
+			require.NoError(t, err, "TCP_ZEROCOPY_RECEIVE worker TGID %d", pid)
 			wantBytes := size
 			if strings.HasSuffix(mode, "copyout-failure") {
-				if err != nil {
-					require.ErrorIs(t, err, unix.ENOENT, "TCP_ZEROCOPY_RECEIVE worker TGID %d", pid)
-				}
+				require.Positive(t, got.TCPReceived, "the failed copyout follows TCP receive cleanup")
 				wantBytes = 0
-			} else {
-				require.NoError(t, err, "TCP_ZEROCOPY_RECEIVE worker TGID %d", pid)
 			}
 			t.Logf("TCP_ZEROCOPY_RECEIVE worker TGID %d: %+v", pid, got)
 			require.EqualValues(t, wantBytes, got.BytesReceived)

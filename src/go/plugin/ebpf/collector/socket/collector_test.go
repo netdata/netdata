@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -61,6 +62,19 @@ func TestConfiguration(t *testing.T) {
 	}, c.Configuration())
 	require.NoError(t, yaml.Unmarshal([]byte("vnode: ''\nupdate_every: 0\n"), c))
 	require.ErrorContains(t, c.Init(t.Context()), "update_every must be between 1 and")
+}
+
+func TestSocketPIDUpdateEveryLimit(t *testing.T) {
+	if strconv.IntSize < 64 {
+		t.Skip("the wire limit exceeds the platform int range")
+	}
+	c := New(pidpublish.New())
+	require.NoError(t, yaml.Unmarshal([]byte("update_every: 4294967296\n"), c))
+	require.NoError(t, c.Init(t.Context()))
+	c.CollectPIDs = true
+	require.ErrorContains(t, c.Init(t.Context()), "4294967295")
+	c.UpdateEvery--
+	require.NoError(t, c.Init(t.Context()))
 }
 
 func TestManagedNetworkProtocols(t *testing.T) {

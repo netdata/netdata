@@ -81,8 +81,12 @@ func (c *Collector) UnmarshalYAML(decode func(any) error) error {
 }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if c.UpdateEvery <= 0 || uint64(c.UpdateEvery) > uint64(math.MaxInt64/time.Second) {
-		return fmt.Errorf("update_every must be between 1 and %d seconds", math.MaxInt64/time.Second)
+	maxSeconds := uint64(math.MaxInt64 / time.Second)
+	if c.CollectPIDs {
+		maxSeconds = math.MaxUint32 // v6 shared-memory freshness interval
+	}
+	if c.UpdateEvery <= 0 || uint64(c.UpdateEvery) > maxSeconds {
+		return fmt.Errorf("update_every must be between 1 and %d seconds", maxSeconds)
 	}
 	return ctx.Err()
 }

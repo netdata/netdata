@@ -18,6 +18,17 @@
         "type": "boolean",
         "default": false
       }
+    },
+    "if": {
+      "properties": {
+        "collect_pids": { "const": true }
+      },
+      "required": ["collect_pids"]
+    },
+    "then": {
+      "properties": {
+        "update_every": { "maximum": 4294967295 }
+      }
     }
   },
   "uiSchema": {}
