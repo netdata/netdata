@@ -16,7 +16,7 @@ struct ComputedFloats<P> {
 }
 
 /// The producer receives the next interval and publishes (time, start time, value).
-/// Only forward reads run the producer. Replays use the already computed values.
+/// Retained forward reads leave values for replay. Consuming reads never store them.
 pub fn computed_floats<'a, P>(
     bounds: TimeBounds,
     account: &'a QueryAccounting,
@@ -45,6 +45,42 @@ fn sample(point: Point) -> SampleRef<'static> {
     }
 }
 
+impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionError>>
+    ComputedFloats<P>
+{
+    fn forward(
+        &mut self,
+        bounds: TimeBounds,
+        control: &Control,
+        retain_for_replay: bool,
+        mut emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
+    ) -> Result<(), ExecutionError> {
+        let mut stopped = false;
+        (self.produce)(bounds, control, &mut |time, start, value| {
+            // The reader owns the original error. Unwind any upstream operators.
+            if stopped {
+                return Err(ExecutionError::Internal);
+            }
+            let point = Point { time, start, value };
+            if retain_for_replay {
+                let capacity = self.values.capacity();
+                self.values.push_back(point);
+                if self.values.capacity() != capacity {
+                    self.bytes
+                        .resize((self.values.capacity() * size_of::<Point>()) as u64);
+                }
+                self.samples.resize(self.values.len() as u64);
+            }
+            stopped = emit(Batch::Computed(sample(point))).is_break();
+            if stopped {
+                Err(ExecutionError::Internal)
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
 impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionError>> SeriesSource
     for ComputedFloats<P>
 {
@@ -60,27 +96,7 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
         mut emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
     ) -> Result<(), ExecutionError> {
         if read == Read::Forward {
-            let mut stopped = false;
-            return (self.produce)(bounds, control, &mut |time, start, value| {
-                // The consumer owns the original error. Unwind any upstream operators.
-                if stopped {
-                    return Err(ExecutionError::Internal);
-                }
-                let point = Point { time, start, value };
-                let capacity = self.values.capacity();
-                self.values.push_back(point);
-                if self.values.capacity() != capacity {
-                    self.bytes
-                        .resize((self.values.capacity() * size_of::<Point>()) as u64);
-                }
-                self.samples.resize(self.values.len() as u64);
-                stopped = emit(Batch::Computed(sample(point))).is_break();
-                if stopped {
-                    Err(ExecutionError::Internal)
-                } else {
-                    Ok(())
-                }
-            });
+            return self.forward(bounds, control, true, emit);
         }
         let first = self
             .values
@@ -95,6 +111,15 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
             }
         }
         Ok(())
+    }
+
+    fn visit_consuming(
+        &mut self,
+        bounds: TimeBounds,
+        control: &Control,
+        emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
+    ) -> Result<(), ExecutionError> {
+        self.forward(bounds, control, false, emit)
     }
 
     fn release_through(&mut self, time_ms: i64, _: &Control) -> Result<(), ExecutionError> {

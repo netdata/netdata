@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Private execution of a prepared float range fold and its pointwise consumers.
+//! Plan and execute typed operators on the prepared query clock.
 use super::*;
 use crate::{
     annotations::AnnotationKind,
@@ -17,15 +17,69 @@ use crate::{
 
 #[path = "group.rs"]
 mod group;
+#[path = "matrix.rs"]
+mod matrix;
 #[path = "numeric.rs"]
 mod numeric;
 use numeric::NumericWindow;
+#[path = "selection.rs"]
+mod selection;
 #[path = "subquery.rs"]
 mod subquery;
 
 #[cfg(test)]
 #[path = "query_tests.rs"]
 mod tests;
+
+pub(super) enum PreparedQuery<'q> {
+    Scalar(streaming_scalar::ScalarPlan<'q>),
+    Selector(selection::SelectionPlan),
+    Matrix(matrix::MatrixPlan),
+    Windows(Plan),
+}
+
+impl<'q> PreparedQuery<'q> {
+    pub(super) fn prepare(
+        query: &'q CompiledQuery,
+        prepared: &Prepared<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
+        if let Some(plan) =
+            streaming_scalar::ScalarPlan::prepare(query, prepared, control, account)?
+        {
+            return Ok(Self::Scalar(plan));
+        }
+        if let Some(plan) = selection::SelectionPlan::prepare(query, prepared, control, account)? {
+            return Ok(Self::Selector(plan));
+        }
+        if let Some(plan) = matrix::MatrixPlan::prepare(query, prepared, control, account)? {
+            return Ok(Self::Matrix(plan));
+        }
+        Ok(Self::Windows(Plan::prepare(
+            query, prepared, control, account,
+        )?))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run<Q: QueryProvider, S: OutputSink>(
+        mut self,
+        query: &CompiledQuery,
+        catalog: &Catalog<'_, Q>,
+        scope: EvaluationScope<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+        sink: &mut S,
+        notes: &mut Annotations,
+    ) -> Result<(), ExecutionError> {
+        match &mut self {
+            Self::Scalar(plan) => plan.run(scope, control, account, sink),
+            Self::Selector(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
+            Self::Matrix(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
+            Self::Windows(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Operator {

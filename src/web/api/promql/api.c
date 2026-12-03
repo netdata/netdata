@@ -375,7 +375,7 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
     request->request.kind = range ? NETDATA_PROMQL_REQUEST_RANGE : NETDATA_PROMQL_REQUEST_INSTANT;
     report = NULL;
     request->execution_started = true;
-    __typeof__(&netdata_promql_execute_native_range) execute_range = netdata_promql_execute_native_range;
+    __typeof__(&netdata_promql_execute_native_range) execute_with_reader = range ? netdata_promql_execute_native_range : NULL;
     PROMQL_NATIVE_RANGE hooks = promql_native_range;
     hooks.window = NULL;
     hooks.group = NULL;
@@ -385,7 +385,7 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
 #ifdef NETDATA_PROMQL_QUALIFICATION
     const char *streaming = getenv("PROMQL_QUALIFICATION_STREAMING");
     if(streaming && !strcmp(streaming, "1")) {
-        execute_range = netdata_promql_execute_streaming_range;
+        execute_with_reader = netdata_promql_execute_streaming_precise;
         hooks.window = promql_native_range.window;
     }
     const char *grouped = getenv("PROMQL_QUALIFICATION_GROUP_READ");
@@ -393,7 +393,7 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
     const char *window = getenv("PROMQL_QUALIFICATION_MEDIAN_WINDOW");
     if(window && !strcmp(window, "1")) hooks.window = promql_native_range.window;
     const char *automatic = getenv("PROMQL_QUALIFICATION_AUTO_TIERS");
-    if(!request->context.tier_forced && automatic && (!strcmp(automatic, "1") || !strcmp(automatic, "lookback"))) {
+    if(range && !request->context.tier_forced && automatic && (!strcmp(automatic, "1") || !strcmp(automatic, "lookback"))) {
         hooks.resolution = promql_native_range.resolution;
         if(!strcmp(automatic, "lookback") && lookback <= 0) {
             hooks.selector_span = promql_native_range.selector_span;
@@ -401,7 +401,7 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
         }
     }
 #endif
-    status = range ? execute_range(request->query, &provider, &request->request,
+    status = execute_with_reader ? execute_with_reader(request->query, &provider, &request->request,
                         hooks, request->operation.control, &output, &report) :
                      netdata_promql_execute_precise(request->query, &provider, &request->request,
                         request->operation.control, &output, &report);

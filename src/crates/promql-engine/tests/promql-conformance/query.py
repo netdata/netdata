@@ -228,9 +228,11 @@ def numeric_contracts(entries, oracle, task):
         entry["exact_numeric"] = row["exact_numeric"]
 
 
-def qualify(capture, upstream, oracle, binary=None, page_size=1024):
+def qualify(capture, upstream, oracle, binary=None, page_size=1024, evaluator="current"):
     if type(page_size) is not int or page_size < 1:
         raise ValueError("fixture page size must be positive")
+    if evaluator not in ("current", "streaming"):
+        raise ValueError("unknown query evaluator")
     capture, upstream, hashes, entries, counts = load(capture, upstream)
     oracle = Path(oracle).expanduser().resolve(strict=True)
     binary = Path(binary).expanduser().resolve(strict=True) if binary else build().with_name("promql-query-fixture")
@@ -246,7 +248,10 @@ def qualify(capture, upstream, oracle, binary=None, page_size=1024):
             stream.write(json.dumps({"op": "dataset", "dataset_id": ident, "page_size": page_size,
                                      "dataset": dataset_hex(dataset)}, separators=(",", ":")) + "\n")
             for entry in group:
-                stream.write(json.dumps(request_hex(entry["request"], ident), separators=(",", ":")) + "\n")
+                packet = request_hex(entry["request"], ident)
+                if evaluator == "streaming":
+                    packet["evaluator"] = evaluator
+                stream.write(json.dumps(packet, separators=(",", ":")) + "\n")
     with (task / "requests.jsonl").open("rb") as inputs, (task / "candidate.jsonl").open("wb") as output, \
             (task / "candidate.stderr").open("wb") as errors:
         process = subprocess.run([str(binary)], stdin=inputs, stdout=output, stderr=errors, timeout=600, check=False)
@@ -259,7 +264,7 @@ def qualify(capture, upstream, oracle, binary=None, page_size=1024):
     report, actual = qualify_outputs(entries, [row for row in responses if "dataset_id" not in row])
     if verify_facade(upstream, capture / "reference") != hashes:
         raise ValueError("reference source changed during expression qualification")
-    report.update(page_size=page_size, counts=counts, binary_sha256=digest(binary),
+    report.update(evaluator=evaluator, page_size=page_size, counts=counts, binary_sha256=digest(binary),
                   oracle_sha256=digest(oracle), exact_numeric_cases=sum(entry["exact_numeric"] for entry in entries),
                   numeric_request_sha256=digest(task / "numeric-requests.json"),
                   numeric_reference_sha256=digest(task / "numeric-reference.json"),
@@ -281,8 +286,10 @@ if __name__ == "__main__":
     parser.add_argument("--upstream", required=True, help="existing pinned Prometheus module source")
     parser.add_argument("--oracle", required=True, help="built pinned Go reference with numeric-contract analysis")
     parser.add_argument("--binary", help="existing Rust query fixture binary")
+    parser.add_argument("--evaluator", choices=["current", "streaming"], default="current",
+                        help="select one evaluator for all captured requests, preserving their original profiles")
     parser.add_argument("--page-size", type=int, default=1024, help="test provider page size, independent of query limits")
     parser.add_argument("--strict-bits", action="store_true", help="also fail every paired candidate binary64 difference")
     args = parser.parse_args()
-    report = qualify(args.capture, args.upstream, args.oracle, args.binary, args.page_size)
+    report = qualify(args.capture, args.upstream, args.oracle, args.binary, args.page_size, args.evaluator)
     raise SystemExit(not report["bitwise_pass" if args.strict_bits else "semantic_pass"])

@@ -493,7 +493,7 @@ export! {
 
 #[cfg(all(feature = "netdata-provider", feature = "qualification"))]
 export! {
-    fn netdata_promql_execute_streaming_range(query: *const types::Query, raw_provider: *const types::Provider, raw_request: *const types::PreciseRequest, forward_range: provider::NativeRange, raw_control: *const types::Control, raw_output: *const types::Output, out_report: *mut *mut types::Report) {
+    fn netdata_promql_execute_streaming_precise(query: *const types::Query, raw_provider: *const types::Provider, raw_request: *const types::PreciseRequest, forward_range: provider::NativeRange, raw_control: *const types::Control, raw_output: *const types::Output, out_report: *mut *mut types::Report) {
         unsafe { execute(query, raw_provider, RawRequest::Precise(raw_request), Some(forward_range), crate::execution::Driver::Streaming, raw_control, raw_output, out_report) }
     }
 }

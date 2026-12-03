@@ -74,7 +74,7 @@ uint32_t netdata_promql_execute_native_range(const netdata_promql_query_t *, con
     const netdata_promql_precise_request_t *, PROMQL_NATIVE_RANGE, const netdata_promql_control_t *,
     const netdata_promql_output_t *, netdata_promql_report_t **);
 #ifdef NETDATA_PROMQL_QUALIFICATION
-uint32_t netdata_promql_execute_streaming_range(const netdata_promql_query_t *, const netdata_promql_provider_t *,
+uint32_t netdata_promql_execute_streaming_precise(const netdata_promql_query_t *, const netdata_promql_provider_t *,
     const netdata_promql_precise_request_t *, PROMQL_NATIVE_RANGE, const netdata_promql_control_t *,
     const netdata_promql_output_t *, netdata_promql_report_t **);
 #endif

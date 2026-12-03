@@ -13,8 +13,10 @@ use std::ops::ControlFlow;
 
 mod cursor;
 pub use cursor::open_cursor;
+pub(crate) use cursor::read_matrix;
 mod computed;
 pub use computed::computed_floats;
+pub(crate) mod selector;
 
 /// DBengine owns the retained pages. The lower anchor is independent of each visit's start.
 #[cfg(feature = "qualification")]
@@ -72,12 +74,30 @@ pub enum Batch<'a> {
     Computed(SampleRef<'a>),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Stop {
+    Exhaust,
+    AfterPage,
+    AtEndpoint,
+    Consume,
+}
+
+#[derive(Default)]
+pub(crate) struct Endpoint {
+    pub(crate) next_sample_ms: Option<i64>,
+    pub(crate) exhausted: bool,
+}
+
 /// A successful visit examines the entire inclusive interval, including gaps.
 /// A borrowed page may extend past the requested endpoint within the opening
 /// bounds. The consumer charges the whole page and visits its requested prefix.
 /// A break ends delivery immediately. The reader owns the consumer's error.
 pub trait SeriesSource {
     fn resources(&self) -> ProviderResources;
+    /// True when the current position has reached the end of the opening bounds.
+    fn exhausted(&self) -> bool {
+        false
+    }
     fn max_page_samples(&self) -> usize {
         1
     }
@@ -88,6 +108,15 @@ pub trait SeriesSource {
         control: &Control,
         emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
     ) -> Result<(), ExecutionError>;
+    /// The consumer advances both anchors together and will never replay this interval.
+    fn visit_consuming(
+        &mut self,
+        bounds: TimeBounds,
+        control: &Control,
+        emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
+    ) -> Result<(), ExecutionError> {
+        self.visit(Read::Forward, bounds, control, emit)
+    }
     /// The consumer permanently releases positions through this timestamp, inclusively.
     fn release_through(&mut self, time_ms: i64, control: &Control) -> Result<(), ExecutionError>;
 }
@@ -137,6 +166,45 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         control: &Control,
         visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
+        self.advance(end_ms, Stop::Exhaust, control, visit)
+            .map(|_| ())
+    }
+
+    /// Once the endpoint has been examined, a selector has no reason to poll its successor.
+    pub(crate) fn advance_to_endpoint(
+        &mut self,
+        end_ms: i64,
+        control: &Control,
+        visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
+    ) -> Result<Endpoint, ExecutionError> {
+        self.advance(end_ms, Stop::AtEndpoint, control, visit)
+    }
+
+    pub(crate) fn consume_to_endpoint(
+        &mut self,
+        end_ms: i64,
+        control: &Control,
+        mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        self.check_forward(end_ms, control)?;
+        while self.scanned_to != Some(end_ms) {
+            let start_ms = self
+                .scanned_to
+                .map_or(self.bounds.start_ms, |last| last + 1);
+            let (through, _) = self.visit(
+                Read::Forward,
+                TimeBounds { start_ms, end_ms },
+                control,
+                Stop::Consume,
+                &mut visit,
+            )?;
+            self.scanned_to = Some(through);
+            self.release_through(through, control)?;
+        }
+        self.release_through(end_ms, control)
+    }
+
+    fn check_forward(&mut self, end_ms: i64, control: &Control) -> Result<(), ExecutionError> {
         self.check(control)?;
         if end_ms < self.bounds.start_ms
             || end_ms > self.bounds.end_ms
@@ -144,21 +212,41 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         {
             return Err(StorageError::Invalid("forward time outside stream bounds").into());
         }
+        Ok(())
+    }
+
+    fn advance(
+        &mut self,
+        end_ms: i64,
+        stop: Stop,
+        control: &Control,
+        visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
+    ) -> Result<Endpoint, ExecutionError> {
+        self.check_forward(end_ms, control)?;
         if self.scanned_to != Some(end_ms) {
             // A previous endpoint is strictly less than end_ms, even at i64::MAX.
             let start_ms = self
                 .scanned_to
                 .map_or(self.bounds.start_ms, |last| last + 1);
-            self.visit(
+            let (_, endpoint) = self.visit(
                 Read::Forward,
                 TimeBounds { start_ms, end_ms },
                 control,
-                false,
+                stop,
                 visit,
             )?;
             self.scanned_to = Some(end_ms);
+            return Ok(endpoint);
         }
-        Ok(())
+        Ok(Endpoint {
+            next_sample_ms: None,
+            exhausted: self
+                .source
+                .as_ref()
+                .expect("checked stream")
+                .value
+                .exhausted(),
+        })
     }
 
     /// Yield after one full stored page so other consumers can advance on the same clock.
@@ -173,14 +261,14 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
             return Ok(self.bounds.end_ms);
         }
         let start_ms = self.scanned_to.map_or(self.bounds.start_ms, |t| t + 1);
-        let through = self.visit(
+        let (through, _) = self.visit(
             Read::Forward,
             TimeBounds {
                 start_ms,
                 end_ms: self.bounds.end_ms,
             },
             control,
-            true,
+            Stop::AfterPage,
             visit,
         )?;
         self.scanned_to = Some(through);
@@ -200,7 +288,7 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         {
             return Err(StorageError::Invalid("replay outside retained stream interval").into());
         }
-        self.visit(Read::Replay, bounds, control, false, visit)
+        self.visit(Read::Replay, bounds, control, Stop::Exhaust, visit)
             .map(|_| ())
     }
 
@@ -231,9 +319,9 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         read: Read,
         bounds: TimeBounds,
         control: &Control,
-        one_page: bool,
+        stop: Stop,
         mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
-    ) -> Result<i64, ExecutionError> {
+    ) -> Result<(i64, Endpoint), ExecutionError> {
         let source = self.source.as_mut().expect("checked stream");
         let maximum = source.value.max_page_samples();
         let account = self.account;
@@ -242,6 +330,7 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
             end_ms: self.bounds.end_ms,
         };
         let mut previous = None;
+        let mut next_sample_ms = None;
         let mut stride = ControlStride::new(control);
         let mut deliver = |sample: SampleRef<'_>, interval_ms, allowed| {
             validate_walk_sample::<ExecutionError>(
@@ -255,6 +344,8 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
             )?;
             if sample.time_ms <= bounds.end_ms {
                 visit(sample, interval_ms)?;
+            } else if stop == Stop::AtEndpoint && next_sample_ms.is_none() {
+                next_sample_ms = Some(sample.time_ms);
             }
             Ok(())
         };
@@ -281,28 +372,47 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         };
         let mut yielded = None;
         let mut consumer_error = None;
-        let result = source.value.visit(read, bounds, control, |batch| {
+        let dispatch = |batch: Batch<'_>| {
             if consumer_error.is_none() && yielded.is_none() {
                 let last = match &batch {
                     Batch::Page(p)
-                        if one_page && !p.samples.is_empty() && p.samples.len() <= maximum =>
+                        if stop != Stop::Exhaust
+                            && !p.samples.is_empty()
+                            && p.samples.len() <= maximum =>
                     {
                         Some(p.samples.sample(p.samples.len() - 1).time_ms)
                     }
                     _ => None,
                 };
                 consumer_error = receive(batch).err();
-                yielded = last.filter(|t| *t < bounds.end_ms);
+                yielded = match stop {
+                    Stop::Exhaust => None,
+                    Stop::AfterPage => last.filter(|t| *t < bounds.end_ms),
+                    Stop::AtEndpoint => last.filter(|t| *t >= bounds.end_ms).map(|_| bounds.end_ms),
+                    Stop::Consume => last.map(|t| t.min(bounds.end_ms)),
+                };
             }
             if consumer_error.is_some() || yielded.is_some() {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())
             }
-        });
+        };
+        let result = if stop == Stop::Consume {
+            source.value.visit_consuming(bounds, control, dispatch)
+        } else {
+            source.value.visit(read, bounds, control, dispatch)
+        };
+        let exhausted = stop == Stop::AtEndpoint && source.value.exhausted();
         source.lease.update(source.value.resources());
         self.finish(consumer_error.map_or(result, Err), control)?;
-        Ok(yielded.unwrap_or(bounds.end_ms))
+        Ok((
+            yielded.unwrap_or(bounds.end_ms),
+            Endpoint {
+                next_sample_ms,
+                exhausted,
+            },
+        ))
     }
 
     fn check(&mut self, control: &Control) -> Result<(), ExecutionError> {

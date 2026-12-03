@@ -638,6 +638,10 @@ fn evaluate(provider: &FixtureProvider, request: &Value) -> Result<Value, Error>
         (Some(mode), None) if mode.as_str() == Some("streaming") => {
             query.collect_streaming_reported(provider, query_request, &control)
         }
+        #[cfg(feature = "qualification")]
+        (Some(mode), Some(precise)) if mode.as_str() == Some("streaming") => {
+            query.collect_streaming_precise_reported(provider, precise, &control)
+        }
         _ => return Err("unsupported evaluator or precision in fixture request".into()),
     };
     let observed = observations(&report.observations);

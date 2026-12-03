@@ -49,6 +49,10 @@ mod scheduled_output;
 #[path = "streaming/query.rs"]
 mod streaming_query;
 
+#[cfg(any(test, feature = "qualification"))]
+#[path = "streaming/scalar.rs"]
+mod streaming_scalar;
+
 #[derive(Clone, Copy)]
 pub(crate) enum Driver {
     Current,
@@ -592,6 +596,23 @@ impl CompiledQuery {
             Driver::Streaming,
         )
     }
+    #[cfg(any(test, feature = "qualification"))]
+    #[doc(hidden)]
+    pub fn collect_streaming_precise_reported<P: Provider>(
+        &self,
+        provider: &P,
+        request: PreciseQueryRequest,
+        control: &Control,
+    ) -> ExecutionReport<CollectedResult> {
+        let account = self.execution_accounting();
+        self.collect_request_reported_in(
+            provider,
+            request.into(),
+            control,
+            &account,
+            Driver::Streaming,
+        )
+    }
     fn collect_request_reported_in<P: Provider>(
         &self,
         provider: &P,
@@ -664,7 +685,7 @@ impl CompiledQuery {
             #[cfg(any(test, feature = "qualification"))]
             let streaming = match driver {
                 Driver::Current => None,
-                Driver::Streaming => Some(streaming_query::Plan::prepare(
+                Driver::Streaming => Some(streaming_query::PreparedQuery::prepare(
                     self, &prepared, control, account,
                 )?),
             };
