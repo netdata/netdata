@@ -94,6 +94,7 @@ func startTestJob(t *testing.T, c collectorapi.CollectorV2, out io.Writer) (*job
 }
 
 func tickUntil(t *testing.T, job *jobruntime.JobV2, condition func() bool) {
+	t.Helper()
 	tickUntilWithin(t, job, 3*time.Second, condition)
 }
 

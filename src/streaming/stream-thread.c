@@ -509,7 +509,10 @@ void stream_thread(void *ptr) {
         return;
     }
 #if defined(OS_WINDOWS)
-    if (sock_setnonblock(sth->pipe.fds[PIPE_READ], true) != 1) {
+    // Both ends non-blocking: a full wakeup socket must not block the sender
+    // (stream_thread_send_pipe_signal() treats WSAEWOULDBLOCK as delivered).
+    if (sock_setnonblock(sth->pipe.fds[PIPE_READ], true) != 1 ||
+        sock_setnonblock(sth->pipe.fds[PIPE_WRITE], true) != 1) {
         sock_close(sth->pipe.fds[PIPE_READ]);
         sock_close(sth->pipe.fds[PIPE_WRITE]);
         sth->pipe.fds[PIPE_READ] = -1;
