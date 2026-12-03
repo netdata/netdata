@@ -6,20 +6,20 @@
     "properties": {
       "destination": {
         "title": "Destination",
-        "description": "Absolute path to a directory, regular file, or raw disk device on the node running the job.",
+        "description": "Absolute path to the directory, regular file, or disk device to probe on this host.",
         "type": "string",
         "pattern": "^/"
       },
       "mode": {
         "title": "Probe mode",
-        "description": "Choose which latency to measure. Write and Both require a directory.",
+        "description": "Operations to measure: read, write, or both. Write and both require a directory.",
         "type": "string",
         "enum": ["read", "write", "both"],
         "default": "read"
       },
       "request_size": {
         "title": "Request size",
-        "description": "Amount of data transferred per probe, in bytes or with a unit such as KiB. The maximum is 1 MiB.",
+        "description": "Bytes transferred by each request, as a byte count or with a unit such as KiB. The maximum is 1 MiB.",
         "type": "string",
         "pattern": "^\\s*\\+?[0-9]+(?:\\.[0-9]+)?\\s*(?:[kKmMgGtTpPeE][iI]?[bB]|[bB])?\\s*$",
         "default": "4 KiB"
@@ -42,7 +42,7 @@
   "uiSchema": {
     "destination": {
       "ui:placeholder": "/mnt/data",
-      "ui:help": "For a directory, Netdata creates and initializes its own temporary probe file. The Agent needs permission to create files in the directory in either mode."
+      "ui:help": "A directory works in every mode: Netdata writes a private 1 MiB file there for each operation and removes its name right away, so the Agent must be able to create and delete files in it.\n\nA regular file or a disk device works only in read mode and is opened read-only. On macOS, use the raw disk path, such as `/dev/rdisk2`."
     },
     "mode": {
       "ui:widget": "radio",
@@ -50,7 +50,10 @@
         "inline": true,
         "enumNames": ["Read", "Write", "Both"]
       },
-      "ui:help": "Read measures a random read. Write measures a write and sync. Both runs one of each per interval and reports their latencies separately."
+      "ui:help": "Read times one read at a random offset. Write times one write together with the sync that makes it durable. Both does one of each every interval, on separate private files, and charts them separately."
+    },
+    "request_size": {
+      "ui:help": "For an existing file, use a size no larger than the file. For a disk device on macOS or FreeBSD, use a multiple of the device's sector size; the default works for 512-byte and 4 KiB sectors."
     },
     "vnode": {
       "ui:placeholder": "example-vnode",

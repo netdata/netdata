@@ -5,7 +5,6 @@
 package ioping
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -13,108 +12,131 @@ import (
 	"io"
 	mathrand "math/rand/v2"
 	"os"
-	"strings"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
+// operation is the I/O request a probe times.
+type operation string
+
 const (
-	maxRequestSize   = 1 << 20
-	probeWorkingSize = 1 << 20
+	opRead  operation = modeRead
+	opWrite operation = modeWrite
 )
 
-type probe struct {
-	fd          int
-	targetFD    int
+// privateFileSize is the size of the file a directory probe creates; requests land at random offsets within it.
+const privateFileSize = int64(maxRequestSize)
+
+type destinationKind int
+
+const (
+	directoryDestination destinationKind = iota
+	fileDestination
+	diskDestination
+)
+
+// probeSpec describes one operation on the configured destination.
+type probeSpec struct {
+	destination      string
+	requestSize      int
+	op               operation
+	requireDirectory bool
+}
+
+// probeHandle is an open probe: its descriptors, the verified destination identity and the request buffer.
+type probeHandle struct {
 	destination string
-	target      unix.Stat_t
+	identity    unix.Stat_t // destination identity, verified before every request
+	fd          int         // descriptor the requests use: the private file or the destination itself
+	dirFD       int         // directory kept open while its private file exists, otherwise -1
+	op          operation
+	offsets     int64 // number of request-aligned offsets a request can start at
 	buf         []byte
-	slots       int64
-	write       bool
 }
 
-type probeTarget struct {
-	destination   string
-	requestSize   int
-	operation     string
-	directoryOnly bool
-}
-
-func (t probeTarget) check(ctx context.Context) error {
-	p, err := t.open(ctx, false)
+// check verifies that the destination accepts the operation without initializing a private file.
+func (s probeSpec) check() error {
+	h, err := s.openDestination()
 	if err != nil {
 		return err
 	}
-	return p.close()
+	return h.close()
 }
 
-func (t probeTarget) open(ctx context.Context, initialize bool) (*probe, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if t.requestSize < 1 || t.requestSize > maxRequestSize {
-		return nil, fmt.Errorf("request size must be between 1 and %d bytes", maxRequestSize)
-	}
-	write := t.operation == modeWrite
-	if !write && t.operation != modeRead {
-		return nil, fmt.Errorf("unsupported probe operation %q", t.operation)
-	}
-
-	var info unix.Stat_t
-	if err := unix.Stat(t.destination, &info); err != nil {
-		return nil, fmt.Errorf("stat probe destination: %w", err)
-	}
-	kind := uint32(info.Mode & unix.S_IFMT)
-	directory := kind == unix.S_IFDIR
-	disk := isDiskDevice(kind)
-	if (write || t.directoryOnly) && !directory {
-		return nil, errors.New("write and both modes require a directory")
-	}
-	if !directory && !disk && kind != unix.S_IFREG {
-		return nil, errors.New("probe destination must be a directory, regular file, or supported disk device")
-	}
-	if kind == unix.S_IFREG && info.Size < int64(t.requestSize) {
-		return nil, fmt.Errorf("regular-file destination is smaller than the %d-byte request", t.requestSize)
-	}
-
-	flags := unix.O_RDONLY
-	if directory {
-		flags = dirSearchFlag | unix.O_DIRECTORY
-	}
-	fd, err := openVerified(t.destination, &info, flags)
+// open returns a handle ready to measure.
+func (s probeSpec) open() (*probeHandle, error) {
+	h, err := s.openDestination()
 	if err != nil {
 		return nil, err
 	}
-	targetFD := fd
-	if directory {
-		// Pin the directory so its identity cannot be reused while the file is open.
-		fd, err = createProbeFile(targetFD, t.destination)
-		if err != nil {
-			_ = unix.Close(targetFD)
+	if h.dirFD >= 0 {
+		if err := fillPrivateFile(h.fd); err != nil {
+			_ = h.close()
 			return nil, err
 		}
 	}
-
-	p := &probe{
-		fd:          fd,
-		targetFD:    targetFD,
-		destination: t.destination,
-		target:      info,
-		write:       write,
+	if s.op == opWrite {
+		h.buf = make([]byte, s.requestSize)
+	} else {
+		h.buf = makeReadBuffer(s.requestSize)
 	}
-	if err := p.prepare(ctx, int64(t.requestSize), info.Size, directory, disk, initialize); err != nil {
-		_ = p.close()
+	return h, nil
+}
+
+func (s probeSpec) openDestination() (*probeHandle, error) {
+	var info unix.Stat_t
+	if err := unix.Stat(s.destination, &info); err != nil {
+		return nil, fmt.Errorf("stat probe destination: %w", err)
+	}
+	kind, err := s.destinationKind(&info)
+	if err != nil {
 		return nil, err
 	}
-	if initialize {
-		if write {
-			p.buf = make([]byte, t.requestSize)
-		} else {
-			p.buf = makeReadBuffer(t.requestSize)
-		}
+
+	h := &probeHandle{
+		destination: s.destination,
+		op:          s.op,
+		fd:          -1,
+		dirFD:       -1,
 	}
-	return p, nil
+	if kind == directoryDestination {
+		if h.dirFD, err = openVerified(s.destination, &info, dirSearchFlag|unix.O_DIRECTORY); err != nil {
+			return nil, err
+		}
+		// Keep the directory open so its identity cannot be reused while the private file exists.
+		if h.fd, err = createPrivateFile(h.dirFD, s.destination); err != nil {
+			_ = h.close()
+			return nil, err
+		}
+	} else if h.fd, err = openVerified(s.destination, &info, unix.O_RDONLY); err != nil {
+		return nil, err
+	}
+	h.identity = info
+
+	if err := h.setup(kind, int64(s.requestSize), info.Size); err != nil {
+		_ = h.close()
+		return nil, err
+	}
+	return h, nil
+}
+
+// destinationKind classifies the destination and rejects one the operation cannot use.
+func (s probeSpec) destinationKind(info *unix.Stat_t) (destinationKind, error) {
+	mode := uint32(info.Mode & unix.S_IFMT)
+	if mode != unix.S_IFDIR && (s.op == opWrite || s.requireDirectory) {
+		return 0, errors.New("write and both modes require a directory")
+	}
+	switch {
+	case mode == unix.S_IFDIR:
+		return directoryDestination, nil
+	case mode == unix.S_IFREG:
+		return fileDestination, nil
+	case isDiskDevice(mode):
+		return diskDestination, nil
+	}
+	return 0, errors.New("probe destination must be a directory, regular file, or supported disk device")
 }
 
 func openVerified(destination string, expected *unix.Stat_t, flags int) (int, error) {
@@ -128,7 +150,7 @@ func openVerified(destination string, expected *unix.Stat_t, flags int) (int, er
 		_ = unix.Close(fd)
 		return -1, fmt.Errorf("stat opened probe destination: %w", err)
 	}
-	if !sameTarget(&actual, expected) {
+	if !sameFile(&actual, expected) {
 		_ = unix.Close(fd)
 		return -1, errors.New("probe destination changed while opening")
 	}
@@ -136,46 +158,37 @@ func openVerified(destination string, expected *unix.Stat_t, flags int) (int, er
 	return fd, nil
 }
 
-func sameTarget(a, b *unix.Stat_t) bool {
+func sameFile(a, b *unix.Stat_t) bool {
 	return a.Dev == b.Dev && a.Ino == b.Ino && a.Rdev == b.Rdev && a.Mode&unix.S_IFMT == b.Mode&unix.S_IFMT
 }
 
-func createProbeFile(dirFD int, directory string) (int, error) {
+func createPrivateFile(dirFD int, directory string) (int, error) {
 	var token [16]byte
 	rand.Read(token[:])
 	name := "netdata-ioping-" + hex.EncodeToString(token[:])
-	flags := unix.O_RDWR | unix.O_CREAT | unix.O_EXCL | unix.O_CLOEXEC
-	fd, err := unix.Openat(dirFD, name, flags, 0o600)
+	fd, err := unix.Openat(dirFD, name, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return -1, fmt.Errorf("create private probe file: %w", err)
 	}
 
-	// Remove the created name before use. NFS can defer deletion until close.
+	// Remove the name before use. NFS can defer the deletion until close.
 	if err := unix.Unlinkat(dirFD, name, 0); err != nil {
 		_ = unix.Close(fd)
-		path := strings.TrimSuffix(directory, "/") + "/" + name
-		return -1, fmt.Errorf("unlink private probe file %q: %w", path, err)
+		return -1, fmt.Errorf("unlink private probe file %q: %w", filepath.Join(directory, name), err)
 	}
 	return fd, nil
 }
 
-func (p *probe) prepare(ctx context.Context, requestSize, size int64, directory, disk, initialize bool) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	switch {
-	case directory:
-		size = max(probeWorkingSize, requestSize)
-		if initialize {
-			if err := initializeProbeFile(p.fd, size); err != nil {
-				return err
-			}
-		}
-	case disk:
+// setup sizes the request space and configures read caching.
+func (h *probeHandle) setup(kind destinationKind, requestSize, fileSize int64) error {
+	size := fileSize
+	switch kind {
+	case directoryDestination:
+		size = privateFileSize
+	case diskDestination:
 		var blockSize int64
 		var err error
-		size, blockSize, err = diskGeometry(p.fd)
-		if err != nil {
+		if size, blockSize, err = diskGeometry(h.fd); err != nil {
 			return fmt.Errorf("read disk device geometry: %w", err)
 		}
 		if blockSize < 1 {
@@ -188,20 +201,21 @@ func (p *probe) prepare(ctx context.Context, requestSize, size int64, directory,
 	if size < requestSize {
 		return fmt.Errorf("probe destination is smaller than the %d-byte request", requestSize)
 	}
-	p.slots = size / requestSize
-	if !p.write {
-		if err := setupRead(p.fd, disk); err != nil {
+	h.offsets = size / requestSize
+
+	if h.op == opRead {
+		if err := configureReadCaching(h.fd, kind == diskDestination); err != nil {
 			return fmt.Errorf("configure probe read caching: %w", err)
 		}
 	}
-	return ctx.Err()
+	return nil
 }
 
-func initializeProbeFile(fd int, size int64) error {
-	// Incompressible data allocates actual storage on compressed filesystems.
-	data := make([]byte, size)
+func fillPrivateFile(fd int) error {
+	// Incompressible data allocates real storage on compressed filesystems.
+	data := make([]byte, privateFileSize)
 	rand.Read(data)
-	if err := writeProbeAt(fd, data, 0); err != nil {
+	if err := pwriteFull(fd, data, 0); err != nil {
 		return fmt.Errorf("initialize private probe file: %w", err)
 	}
 	if err := unix.Fsync(fd); err != nil {
@@ -210,66 +224,56 @@ func initializeProbeFile(fd int, size int64) error {
 	return nil
 }
 
-func (p *probe) measure(ctx context.Context) (time.Duration, error) {
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	if p.fd < 0 {
+// measure times one request at a random request-aligned offset.
+func (h *probeHandle) measure() (time.Duration, error) {
+	if h.fd < 0 {
 		return 0, os.ErrClosed
 	}
-	var current unix.Stat_t
-	if err := unix.Stat(p.destination, &current); err != nil {
-		return 0, fmt.Errorf("recheck probe destination: %w", err)
-	}
-	if !sameTarget(&current, &p.target) {
-		return 0, errors.New("probe destination changed")
-	}
-	size := int64(len(p.buf))
-	offset := mathrand.Int64N(p.slots) * size
-	if p.write {
-		rand.Read(p.buf)
-	} else if err := prepareRead(p.fd, offset, size); err != nil {
-		return 0, fmt.Errorf("prepare probe read: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
+	if err := h.verifyIdentity(); err != nil {
 		return 0, err
 	}
-
-	var elapsed time.Duration
-	var err error
-	if p.write {
-		elapsed, err = p.measureWrite(offset)
-	} else {
-		elapsed, err = p.measureRead(offset)
+	offset := mathrand.Int64N(h.offsets) * int64(len(h.buf))
+	if h.op == opWrite {
+		return h.measureWrite(offset)
 	}
-	if err != nil {
-		return 0, err
-	}
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	return elapsed, nil
+	return h.measureRead(offset)
 }
 
-func (p *probe) measureRead(offset int64) (time.Duration, error) {
+func (h *probeHandle) verifyIdentity() error {
+	var current unix.Stat_t
+	if err := unix.Stat(h.destination, &current); err != nil {
+		return fmt.Errorf("recheck probe destination: %w", err)
+	}
+	if !sameFile(&current, &h.identity) {
+		return errors.New("probe destination changed")
+	}
+	return nil
+}
+
+func (h *probeHandle) measureRead(offset int64) (time.Duration, error) {
+	if err := evictCachedRange(h.fd, offset, int64(len(h.buf))); err != nil {
+		return 0, fmt.Errorf("prepare probe read: %w", err)
+	}
 	start := time.Now()
-	n, err := unix.Pread(p.fd, p.buf, offset)
+	n, err := unix.Pread(h.fd, h.buf, offset)
 	elapsed := time.Since(start)
 	if err != nil {
 		return 0, fmt.Errorf("read probe destination: %w", err)
 	}
-	if n != len(p.buf) {
-		return 0, fmt.Errorf("read probe destination: %w (%d of %d bytes)", io.ErrUnexpectedEOF, n, len(p.buf))
+	if n != len(h.buf) {
+		return 0, fmt.Errorf("read probe destination: %w (%d of %d bytes)", io.ErrUnexpectedEOF, n, len(h.buf))
 	}
 	return elapsed, nil
 }
 
-func (p *probe) measureWrite(offset int64) (time.Duration, error) {
+func (h *probeHandle) measureWrite(offset int64) (time.Duration, error) {
+	// Fresh random data keeps compression and deduplication from skipping the write.
+	rand.Read(h.buf)
 	start := time.Now()
-	if err := writeProbeAt(p.fd, p.buf, offset); err != nil {
+	if err := pwriteFull(h.fd, h.buf, offset); err != nil {
 		return 0, fmt.Errorf("write probe file: %w", err)
 	}
-	err := syncProbeWrite(p.fd)
+	err := syncWrite(h.fd)
 	elapsed := time.Since(start)
 	if err != nil {
 		return 0, fmt.Errorf("sync probe file: %w", err)
@@ -277,7 +281,7 @@ func (p *probe) measureWrite(offset int64) (time.Duration, error) {
 	return elapsed, nil
 }
 
-func writeProbeAt(fd int, data []byte, offset int64) error {
+func pwriteFull(fd int, data []byte, offset int64) error {
 	n, err := unix.Pwrite(fd, data, offset)
 	if err != nil {
 		return err
@@ -288,15 +292,16 @@ func writeProbeAt(fd int, data []byte, offset int64) error {
 	return nil
 }
 
-func (p *probe) close() error {
-	if p.fd < 0 {
-		return nil
+// close releases the descriptors. Closing a closed handle does nothing.
+func (h *probeHandle) close() error {
+	var err error
+	if h.fd >= 0 {
+		err = unix.Close(h.fd)
+		h.fd = -1
 	}
-	fd := p.fd
-	p.fd = -1
-	err := unix.Close(fd)
-	if p.targetFD != fd {
-		return errors.Join(err, unix.Close(p.targetFD))
+	if h.dirFD >= 0 {
+		err = errors.Join(err, unix.Close(h.dirFD))
+		h.dirFD = -1
 	}
 	return err
 }

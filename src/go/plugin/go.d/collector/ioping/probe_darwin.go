@@ -30,7 +30,8 @@ func diskGeometry(fd int) (size, blockSize int64, err error) {
 	return int64(count) * int64(sector), int64(sector), nil
 }
 
-func setupRead(fd int, disk bool) error {
+// configureReadCaching disables read-ahead and caching for file reads. Raw disks bypass the buffer cache.
+func configureReadCaching(fd int, disk bool) error {
 	if disk {
 		return nil
 	}

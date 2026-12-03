@@ -32,11 +32,12 @@ func diskGeometry(fd int) (size, blockSize int64, err error) {
 	return int64(bytes), 1, nil
 }
 
-func setupRead(fd int, _ bool) error {
+// configureReadCaching disables read-ahead; evictCachedRange drops the requested pages before each read.
+func configureReadCaching(fd int, _ bool) error {
 	return unix.Fadvise(fd, 0, 0, unix.FADV_RANDOM)
 }
 
-func prepareRead(fd int, offset, size int64) error {
+func evictCachedRange(fd int, offset, size int64) error {
 	start, length := coveringPages(offset, size, int64(os.Getpagesize()))
 	return unix.Fadvise(fd, start, length, unix.FADV_DONTNEED)
 }
@@ -47,6 +48,6 @@ func coveringPages(offset, size, pageSize int64) (start, length int64) {
 	return offset - inPage, (inPage + size + pageSize - 1) / pageSize * pageSize
 }
 
-func syncProbeWrite(fd int) error {
+func syncWrite(fd int) error {
 	return unix.Fdatasync(fd)
 }

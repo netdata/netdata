@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestProbeCacheAdviceCoversWholePages(t *testing.T) {
+func TestProbe_CacheEvictionCoversWholePages(t *testing.T) {
 	type region struct {
 		offset, size int64
 	}

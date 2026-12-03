@@ -5,7 +5,6 @@
 package ioping
 
 import (
-	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -18,50 +17,57 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestProbePrivateFile(t *testing.T) {
-	for _, mode := range []string{"read", "write"} {
-		t.Run(mode, func(t *testing.T) {
+func TestProbe_PrivateFile(t *testing.T) {
+	for _, op := range []operation{opRead, opWrite} {
+		t.Run(string(op), func(t *testing.T) {
 			dir := t.TempDir()
-			ctx := context.Background()
-			const request = 1 << 20 // A single possible offset lets the test verify a full overwrite.
-			target := probeTarget{destination: dir, requestSize: request, operation: mode}
-			require.NoError(t, target.check(ctx))
-			p, err := target.open(ctx, true)
+			const request = int(maxRequestSize) // A single possible offset lets the test verify a full overwrite.
+			spec := probeSpec{
+				destination: dir,
+				requestSize: request,
+				op:          op,
+			}
+			require.NoError(t, spec.check())
+			h, err := spec.open()
 			require.NoError(t, err)
-			t.Cleanup(func() { _ = p.close() })
+			t.Cleanup(func() { _ = h.close() })
 
 			entries, err := os.ReadDir(dir)
 			require.NoError(t, err)
 			for _, entry := range entries {
-				assert.False(t, strings.HasPrefix(entry.Name(), "netdata-ioping-"), "probe name remains visible: %s", entry.Name())
+				assert.False(
+					t,
+					strings.HasPrefix(entry.Name(), "netdata-ioping-"),
+					"probe name remains visible: %s",
+					entry.Name(),
+				)
 			}
 			var info unix.Stat_t
-			require.NoError(t, unix.Fstat(p.fd, &info))
+			require.NoError(t, unix.Fstat(h.fd, &info))
 			assert.Zero(t, info.Mode&0o077)
 			assert.EqualValues(t, request, info.Size)
 			assert.Positive(t, info.Blocks)
 
 			var before []byte
-			if mode == "write" {
-				before = readProbeContents(t, p.fd, request)
+			if op == opWrite {
+				before = readProbeContents(t, h.fd, request)
 			}
-			elapsed, err := p.measure(ctx)
+			elapsed, err := h.measure()
 			require.NoError(t, err)
 			assert.Greater(t, elapsed, time.Duration(0))
-			if mode == "write" {
-				assert.NotEqual(t, before, readProbeContents(t, p.fd, request))
+			if op == opWrite {
+				assert.NotEqual(t, before, readProbeContents(t, h.fd, request))
 			}
 
-			require.NoError(t, p.close())
-			require.NoError(t, p.close())
-			_, err = p.measure(ctx)
+			require.NoError(t, h.close())
+			require.NoError(t, h.close())
+			_, err = h.measure()
 			require.ErrorIs(t, err, os.ErrClosed)
 		})
 	}
 }
 
-func TestProbeReadsExistingFile(t *testing.T) {
-	ctx := context.Background()
+func TestProbe_ReadsExistingFile(t *testing.T) {
 	const request = 4096
 	data := make([]byte, request)
 	dir := t.TempDir()
@@ -69,23 +75,27 @@ func TestProbeReadsExistingFile(t *testing.T) {
 	link := filepath.Join(dir, "link")
 	require.NoError(t, os.WriteFile(file, data, 0o600))
 	require.NoError(t, os.Symlink(file, link))
-	target := probeTarget{destination: link, requestSize: request, operation: "read"}
-	require.NoError(t, target.check(ctx))
+	spec := probeSpec{
+		destination: link,
+		requestSize: request,
+		op:          opRead,
+	}
+	require.NoError(t, spec.check())
 
-	p, err := target.open(ctx, true)
+	h, err := spec.open()
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = p.close() })
-	_, err = p.measure(ctx)
+	t.Cleanup(func() { _ = h.close() })
+	_, err = h.measure()
 	require.NoError(t, err)
 
 	// A successful open cannot authorize publishing a later partial request.
 	require.NoError(t, os.Truncate(file, request/2))
-	elapsed, err := p.measure(ctx)
+	elapsed, err := h.measure()
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 	assert.Zero(t, elapsed)
 }
 
-func TestProbeRejectsInappropriateTargets(t *testing.T) {
+func TestProbe_RejectsInappropriateDestinations(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "file")
 	link := filepath.Join(dir, "symlink")
@@ -95,24 +105,19 @@ func TestProbeRejectsInappropriateTargets(t *testing.T) {
 	require.NoError(t, os.Symlink(file, link))
 	require.NoError(t, unix.Mkfifo(fifo, 0o600))
 
-	for name, tc := range map[string]struct {
-		destination string
-		size        int
-		mode        string
-	}{
-		"existing file in write mode": {file, len(data), "write"},
-		"symlink to existing file":    {link, len(data), "write"},
-		"file shorter than request":   {file, len(data) + 1, "read"},
-		"named pipe":                  {fifo, len(data), "read"},
-		"non-disk character device":   {"/dev/null", len(data), "read"},
-		"oversized request":           {dir, (1 << 20) + 1, "read"},
-		"unknown mode":                {dir, len(data), "unknown"},
+	for name, spec := range map[string]probeSpec{
+		"existing file in write mode":    {destination: file, requestSize: len(data), op: opWrite},
+		"symlink to existing file":       {destination: link, requestSize: len(data), op: opWrite},
+		"existing file in both mode":     {destination: file, requestSize: len(data), op: opRead, requireDirectory: true},
+		"file shorter than request":      {destination: file, requestSize: len(data) + 1, op: opRead},
+		"named pipe":                     {destination: fifo, requestSize: len(data), op: opRead},
+		"non-disk character device":      {destination: "/dev/null", requestSize: len(data), op: opRead},
+		"missing destination":            {destination: filepath.Join(dir, "missing"), requestSize: len(data), op: opRead},
+		"directory shorter than request": {destination: dir, requestSize: int(maxRequestSize) + 1, op: opRead},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
-			target := probeTarget{destination: tc.destination, requestSize: tc.size, operation: tc.mode}
-			require.Error(t, target.check(ctx))
-			_, err := target.open(ctx, true)
+			require.Error(t, spec.check())
+			_, err := spec.open()
 			require.Error(t, err)
 		})
 	}
@@ -121,7 +126,7 @@ func TestProbeRejectsInappropriateTargets(t *testing.T) {
 	assert.Equal(t, data, got)
 }
 
-func TestProbeRejectsTargetReplacedDuringOpen(t *testing.T) {
+func TestProbe_RejectsDestinationReplacedDuringOpen(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "file")
 	require.NoError(t, os.WriteFile(file, []byte("original"), 0o600))
@@ -135,18 +140,17 @@ func TestProbeRejectsTargetReplacedDuringOpen(t *testing.T) {
 	require.ErrorContains(t, err, "destination changed while opening")
 }
 
-func TestProbeRejectsReplacedDestination(t *testing.T) {
+func TestProbe_RejectsReplacedDestination(t *testing.T) {
 	for name, tc := range map[string]struct {
-		mode      string
+		op        operation
 		directory bool
 		symlink   bool
 	}{
-		"file":             {mode: "read"},
-		"symlink chain":    {mode: "read", symlink: true},
-		"directory writes": {mode: "write", directory: true},
+		"file":             {op: opRead},
+		"symlink chain":    {op: opRead, symlink: true},
+		"directory writes": {op: opWrite, directory: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
 			const request = 4096
 			root := t.TempDir()
 			current := filepath.Join(root, "current")
@@ -170,44 +174,32 @@ func TestProbeRejectsReplacedDestination(t *testing.T) {
 				require.NoError(t, os.WriteFile(replacement, make([]byte, request), 0o600))
 			}
 
-			target := probeTarget{destination: destination, requestSize: request, operation: tc.mode}
-			p, err := target.open(ctx, true)
+			spec := probeSpec{
+				destination: destination,
+				requestSize: request,
+				op:          tc.op,
+			}
+			h, err := spec.open()
 			require.NoError(t, err)
-			t.Cleanup(func() { _ = p.close() })
-			_, err = p.measure(ctx)
+			t.Cleanup(func() { _ = h.close() })
+			_, err = h.measure()
 			require.NoError(t, err)
 
 			require.NoError(t, os.Rename(current, filepath.Join(root, "previous")))
 			require.NoError(t, os.Rename(replacement, current))
 
-			elapsed, err := p.measure(ctx)
+			elapsed, err := h.measure()
 			require.ErrorContains(t, err, "probe destination changed")
 			assert.Zero(t, elapsed)
-			require.NoError(t, p.close())
+			require.NoError(t, h.close())
 
-			reopened, err := target.open(ctx, true)
+			reopened, err := spec.open()
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = reopened.close() })
-			_, err = reopened.measure(ctx)
+			_, err = reopened.measure()
 			require.NoError(t, err)
 		})
 	}
-}
-
-func TestProbeCancellation(t *testing.T) {
-	dir := t.TempDir()
-	target := probeTarget{destination: dir, requestSize: 4096, operation: modeRead}
-	p, err := target.open(context.Background(), true)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = p.close() })
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, err = target.open(ctx, true)
-	require.ErrorIs(t, err, context.Canceled)
-	elapsed, err := p.measure(ctx)
-	require.ErrorIs(t, err, context.Canceled)
-	assert.Zero(t, elapsed)
 }
 
 func readProbeContents(t *testing.T, fd, size int) []byte {

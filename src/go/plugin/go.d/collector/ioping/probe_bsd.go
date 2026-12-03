@@ -28,12 +28,12 @@ func makeReadBuffer(size int) []byte {
 	return data[:size:size]
 }
 
-// BSD files use descriptor-level cache controls, and raw disks bypass the file cache.
-func prepareRead(_ int, _, _ int64) error {
+// evictCachedRange does nothing: BSD files use descriptor-level cache controls, and raw disks bypass the file cache.
+func evictCachedRange(int, int64, int64) error {
 	return nil
 }
 
-// The legacy probe used fsync on both macOS and FreeBSD.
-func syncProbeWrite(fd int) error {
+// syncWrite uses fsync: x/sys/unix provides no fdatasync on macOS or FreeBSD.
+func syncWrite(fd int) error {
 	return unix.Fsync(fd)
 }

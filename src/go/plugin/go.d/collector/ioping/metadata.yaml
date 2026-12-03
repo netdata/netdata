@@ -9,7 +9,7 @@ modules:
         categories:
           - data-collection.synthetic-testing
         icon_filename: syslog.png
-      keywords: [storage, disk, filesystem, latency, ioping]
+      keywords: [ioping, storage, disk, filesystem, latency]
       related_resources:
         integrations:
           list: []
@@ -17,80 +17,107 @@ modules:
         description: ""
     overview:
       data_collection:
-        metrics_description: Monitor storage I/O latency with probes against filesystems, files, and disk devices.
-        method_description: |
-          Each job measures one random read per collection interval by default. To probe a filesystem, select a directory on it.
-          For each enabled operation, Netdata creates a private 1 MiB file in that directory. Write latency includes the
-          write and its sync (`fdatasync` on Linux, `fsync` on macOS and FreeBSD). In `both` mode, the job measures
-          a read and then a write using separate files and publishes a latency chart for each. Existing files and
-          disk devices support read mode only.
+        metrics_description: |
+          Monitor storage I/O latency with active read and write probes against filesystems, files, and disk devices.
 
-          On Linux, Netdata asks the kernel to evict the pages before each read. A page can stay cached, for example
-          when another process has the file mapped. In that case the reported latency includes a read from memory
-          and can be lower than a read from the device.
+          Each job probes one destination and charts how long a read takes, how long a durable write takes, or both,
+          so you see storage slowing down as your applications experience it.
+        method_description: |
+          Every collection interval, the job times one request of `request_size` bytes at a random offset for each
+          operation its `mode` enables. A write is timed together with the sync that makes it durable (`fdatasync` on
+          Linux, `fsync` on macOS and FreeBSD).
+
+          | Destination | Modes | What Netdata touches |
+          |---|---|---|
+          | Directory | `read`, `write`, `both` | A private 1 MiB file per operation, filled with random data when the job starts. Netdata removes its name right away, so it does not appear in the directory, and its space is freed when the job stops. |
+          | Regular file | `read` | The file, opened read-only. |
+          | Disk device | `read` | The device, opened read-only: a Linux block device, a macOS raw disk (`/dev/rdiskN`), or a FreeBSD GEOM disk. |
+
+          On Linux, Netdata asks the kernel to evict the requested pages before each read. A page can stay cached, for
+          example when another process has the file mapped; that read is served from memory and reports a lower
+          latency than the device.
       supported_platforms:
         include: [Linux, macOS, FreeBSD]
         exclude: []
       multi_instance: true
       additional_permissions:
         description: |
-          Probes run with the effective permissions of `go.d.plugin`. The plugin needs read access to existing files
-          and devices, and permission to create files in a directory selected for a probe.
+          Probes run with the effective permissions of `go.d.plugin`.
 
-          Linux DEB and RPM packages normally grant the plugin `CAP_DAC_READ_SEARCH`, which bypasses file read and
-          directory search permission checks. DEB, source, and static installations can fall back to setuid root. The
-          stock Docker image uses setuid root for the plugin. When Netdata runs in a container, expose the destination
-          inside the container and make sure its device permissions allow access to any raw disk device you select.
+          | Destination | Required access |
+          |---|---|
+          | Directory | Permission to create and delete files in the directory, in every mode. |
+          | Regular file | Read access to the file. |
+          | Disk device | Read access to the device node. |
+
+          On Linux, DEB and RPM packages normally grant `go.d.plugin` the `CAP_DAC_READ_SEARCH` capability, which
+          bypasses file read and directory search permission checks. DEB, source, and static installations can fall
+          back to running the plugin setuid root, and the stock Docker image always does. In a container, also expose
+          the destination inside the container and allow access to any disk device you select.
       default_behavior:
         auto_detection:
-          description: The collector runs only for explicitly configured destinations.
+          description: No jobs run by default. The collector probes only the destinations you configure.
         limits:
           description: |
-            Each job probes one destination. Add a job with a unique name for each destination you want to measure.
-            If the filesystem or device stalls during I/O, the job can stop reporting samples. Stopping the job
-            can also be delayed until the kernel returns from the I/O request.
+            Each job probes one destination; add a job with a unique name for each destination you want to measure.
+
+            If the filesystem or device stalls during a request, the job reports no samples until the request
+            returns, and stopping or restarting the job waits for it too.
         performance_impact:
           description: |
-            Each interval includes one request per enabled operation and a sync after each write. Increase the collection
-            interval if the probes add too much load to the filesystem or disk.
+            Each interval issues one request per enabled operation, and each write adds a sync that flushes it to
+            stable storage. With the defaults, that is one 4 KiB read per second. A directory probe also writes its
+            1 MiB private file once when the job starts and keeps that space until the job stops.
+
+            Increase `update_every` if the probes add noticeable load to the filesystem or disk.
     setup:
       prerequisites:
         list:
-          - title: Switch a destination from the standalone IOPing plugin
+          - title: Disable the standalone IOPing plugin for a migrated destination
             description: |
-              The standalone plugin reads `ioping.conf`. To switch a destination, create a job for it in
-              `go.d/ioping.conf`. For a directory job that uses `-W`, set `mode: write`.
+              Only when the standalone IOPing plugin (`ioping.plugin`, configured in `ioping.conf`) already probes
+              the destination:
 
-              To avoid probing the same destination twice, disable its standalone launcher under `[plugins]`
-              in `netdata.conf` before restarting the Agent. Set `ioping = no` for `ioping.plugin`, or
-              `<name> = no` for a launcher installed as `<name>.plugin`.
+              1. Create a job for the destination in `go.d/ioping.conf`. For a directory job that uses `-W`, set
+                 `mode: write`.
+              2. Disable the standalone launcher under `[plugins]` in `netdata.conf`: `ioping = no` for
+                 `ioping.plugin`, or `<name> = no` for a launcher installed as `<name>.plugin`.
+              3. Restart the Agent.
 
-              The Go job starts its own chart history. Use `ioping.read_latency` and `ioping.write_latency` for
-              dashboards and alerts. Both contexts report seconds and have separate stock alerts.
+              The Go job starts its own chart history under the `ioping.read_latency` and `ioping.write_latency`
+              contexts, in seconds, with their own stock alerts. Update dashboards and custom alerts that use
+              `ioping.latency`.
       configuration:
         file:
           name: go.d/ioping.conf
         options:
-          description: Set the destination, probe mode, request size, and collection interval for each job.
+          description: |
+            The following options can be defined globally: update_every.
           folding:
             title: Config options
             enabled: false
           list:
             - name: destination
-              description: Absolute path to a directory, regular file, or raw disk device on the node running the job.
+              description: Absolute path to the directory, regular file, or disk device to probe on this host.
               default_value: ""
               required: true
             - name: mode
-              description: Choose which latency to measure. Write and Both require a directory.
+              description: "Operations to measure: read, write, or both. Write and both require a directory."
               default_value: read
               required: false
+              detailed_description: |
+                | Mode | Each interval measures |
+                |---|---|
+                | `read` | One read. |
+                | `write` | One write and its sync. |
+                | `both` | One read, then one write and its sync, each on its own private file. |
             - name: request_size
-              description: Amount of data transferred per probe, in bytes or with a unit such as KiB. The maximum is 1 MiB.
+              description: Bytes transferred by each request, as a byte count or with a unit such as KiB. The maximum is 1 MiB.
               default_value: 4 KiB
               required: false
               detailed_description: |
-                For an existing file, choose a request size no larger than the file. For a raw disk device on macOS
-                or FreeBSD, use a multiple of the device's logical sector size.
+                For an existing file, use a size no larger than the file. For a disk device on macOS or FreeBSD, use a
+                multiple of the device's sector size; the default works for 512-byte and 4 KiB sectors.
             - name: update_every
               description: Data collection interval, in seconds.
               default_value: 1
@@ -105,51 +132,98 @@ modules:
             enabled: false
           list:
             - name: Filesystem read latency
-              description: Replace the directory with a writable directory on the filesystem you want to probe.
+              description: Probe reads on the filesystem that holds the directory. The directory must be writable by the Agent.
               config: |
                 jobs:
-                  - name: data-read
+                  - name: data
                     destination: /mnt/data
-            - name: Raw disk read latency
-              description: Use the device path for your disk. This example uses a Linux block device. On macOS, use the raw device path (such as `/dev/rdisk2`). On FreeBSD, use the disk's GEOM device path (such as `/dev/ada1`).
-              config: |
-                jobs:
-                  - name: disk-read
-                    destination: /dev/sdb
             - name: Filesystem read and write latency
               description: Measure a read and a synced write every interval on the same filesystem.
               config: |
                 jobs:
-                  - name: data-io
+                  - name: data
                     destination: /mnt/data
                     mode: both
+            - name: Disk device read latency
+              description: |
+                Probe reads on a disk device. This example uses a Linux block device; on macOS, use the raw disk (such
+                as `/dev/rdisk2`), and on FreeBSD, the GEOM disk (such as `/dev/ada1`).
+              config: |
+                jobs:
+                  - name: disk
+                    destination: /dev/sdb
+            - name: Multi-instance
+              description: One job per destination.
+              config: |
+                jobs:
+                  - name: data
+                    destination: /mnt/data
+
+                  - name: backup
+                    destination: /mnt/backup
+                    mode: both
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "stat probe destination: no such file or directory"
+            cause: The `destination` path does not exist on the host running the Agent, or a containerized Agent cannot see it.
+            fix: Set `destination` to an existing absolute path. For a containerized Agent, mount the path into the container.
+          - error: "write and both modes require a directory"
+            cause: The `destination` of a `write` or `both` job is a file or a device. Netdata writes only to its own private files, which it creates in a directory.
+            fix: "Set `destination` to a directory on the filesystem you want to measure, or set `mode: read` to measure reads of the existing file or device."
+          - error: "probe destination must be a directory, regular file, or supported disk device"
+            cause: The `destination` is another kind of file, such as a named pipe, a socket, a character device on Linux, or a macOS block disk (`/dev/diskN`) instead of its raw disk.
+            fix: Point `destination` at a directory, a regular file, or a disk device. On macOS, use the raw disk path, such as `/dev/rdisk2`.
+          - error: "open probe destination: permission denied"
+            cause: The Agent cannot read the existing file or disk device, usually because `go.d.plugin` runs without `CAP_DAC_READ_SEARCH` or setuid root.
+            fix: Grant the `netdata` user read access to the file or device, or restore the plugin's capabilities by reinstalling the Netdata package.
+          - error: "create private probe file: permission denied"
+            cause: The Agent cannot create files in the `destination` directory. Every directory job, including `read` mode, needs its own private file.
+            fix: Grant the `netdata` user permission to create and delete files in the directory, or choose a directory it can write to on the same filesystem.
+          - error: "create private probe file: read-only file system"
+            cause: The `destination` directory is on a read-only filesystem, so Netdata cannot create its private file.
+            fix: "To measure reads on that filesystem, set `destination` to an existing file on it, with `mode: read`."
+          - error: "probe destination is smaller than the `N`-byte request"
+            cause: The existing file or disk device is smaller than `request_size`.
+            fix: Lower `request_size` to at most the size of the file or device.
+          - error: "request size must be a multiple of the disk device block size (`N` bytes)"
+            when: The `destination` is a disk device on macOS or FreeBSD.
+            cause: These systems accept raw disk reads only in whole sectors.
+            fix: Set `request_size` to a multiple of the reported block size, such as `4 KiB`.
+          - error: "unlink private probe file `path`: `error`"
+            cause: Netdata created its private file but could not remove the file's name, so the file stays in the directory.
+            fix: Delete the reported file and grant the `netdata` user permission to delete files in the directory.
+          - error: "probe destination changed"
+            cause: The `destination` path now leads to a different file, directory, or device than when the probe opened it, for example after a remount, a rename, or a symlink change.
+            fix: No action is needed for an intended change; the job opens the new destination on the next collection. If the message repeats, point `destination` at a path that stays stable.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
-      availability: []
+      description: |
+        A failed request leaves a gap in its chart, never a zero latency. In `both` mode, a failure of one operation
+        does not stop the other operation's samples.
+      availability: [read mode, write mode, both mode]
       scopes:
         - name: destination
-          description: Latency of the configured probe.
+          description: The directory, file, or disk device that one job probes.
           labels:
             - name: destination
-              description: Configured path to the directory, file, or disk device.
+              description: Configured path of the directory, file, or disk device.
             - name: request_size
-              description: Configured transfer size per probe.
+              description: Configured bytes per request, such as `4KiB`.
           metrics:
             - name: ioping.read_latency
-              description: Time to complete one read
+              description: Read Latency
               unit: seconds
               chart_type: line
+              availability: [read mode, both mode]
               dimensions:
                 - name: latency
             - name: ioping.write_latency
-              description: Time to complete one write and sync
+              description: Write and Sync Latency
               unit: seconds
               chart_type: line
+              availability: [write mode, both mode]
               dimensions:
                 - name: latency
