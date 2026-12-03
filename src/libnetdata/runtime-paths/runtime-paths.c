@@ -189,12 +189,13 @@ void nd_windows_detect_prefix_and_override_paths(void) {
     // directly without POSIX translation, so the path must be in a form
     // that UCRT64's CRT handles natively (C:/... works; /c/... does not).
     // NOSONAR (c:S5813) — install_prefix is bounded by FILENAME_MAX; not user-controlled.
-    size_t run_parent_size = strlen(install_prefix) + sizeof("/run"); // NOSONAR (c:S5813)
-    size_t run_dir_size = strlen(install_prefix) + sizeof("/run/netdata"); // NOSONAR (c:S5813)
+    // The MSI ships this directory as <prefix>/var/run/netdata (RUN_DEST).
+    size_t run_parent_size = strlen(install_prefix) + sizeof("/var/run"); // NOSONAR (c:S5813)
+    size_t run_dir_size = strlen(install_prefix) + sizeof("/var/run/netdata"); // NOSONAR (c:S5813)
     CLEAN_CHAR_P *run_parent = mallocz(run_parent_size);
     CLEAN_CHAR_P *run_dir = mallocz(run_dir_size);
-    snprintfz(run_parent, run_parent_size, "%s/run", install_prefix);
-    snprintfz(run_dir, run_dir_size, "%s/run/netdata", install_prefix);
+    snprintfz(run_parent, run_parent_size, "%s/var/run", install_prefix);
+    snprintfz(run_dir, run_dir_size, "%s/var/run/netdata", install_prefix);
     (void)mkdir(run_parent, 0755);
     (void)mkdir(run_dir,    0755);
 
