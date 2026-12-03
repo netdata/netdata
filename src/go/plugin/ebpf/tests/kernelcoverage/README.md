@@ -11,8 +11,8 @@ reader must also attribute it to the worker.
 | Kernel | Architecture | Result |
 | --- | --- | --- |
 | Debian 6.1.0-57 | amd64 | All six file workloads passed. |
-| Debian 6.12.111 | amd64 | Mount and sync syscall accounting, host UDP, per-process socket activity, concurrent reads and splice, receive result handling, kernel TLS, retransmission and TCP zero-copy receive passed. |
-| Debian 6.12.117+deb13-cloud | arm64 | Mount and sync syscall accounting, the six file workloads, host UDP, per-process socket activity, concurrent reads and splice, receive result handling and TCP zero-copy receive passed. |
+| Debian 6.12.111 | amd64 | Hardware and software IRQ timing, including a shared device IRQ and the local timer, passed. Mount and sync syscall accounting, host UDP, per-process socket activity, concurrent reads and splice, receive result handling, kernel TLS, retransmission and TCP zero-copy receive passed. |
+| Debian 6.12.117+deb13-cloud | arm64 | Hardware and software IRQ timing passed. Mount and sync syscall accounting, the six file workloads, host UDP, per-process socket activity, concurrent reads and splice, receive result handling and TCP zero-copy receive passed. |
 | Fedora 6.3.12-200.fc38 | amd64 | Socket PID startup identified the legacy `kernel_sendpage` path. Host socket collection passed. |
 | Fedora 5.6.6-300.fc32 | amd64 | Mount and sync syscall accounting passed. The six file workloads passed using process maps on this ringless kernel. Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
 | Ubuntu 5.4.0-216 | arm64 | Mount reported the fexit requirement. All six sync calls and the sync-only selection passed. Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |

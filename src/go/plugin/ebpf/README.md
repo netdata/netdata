@@ -2,8 +2,8 @@
 
 `ebpf-dev.plugin` collects Linux page-cache activity (`cachestat`), directory-cache
 activity (`dcstat`), file opens and closes (`fd`), mount operations (`mount`),
-filesystem synchronization calls (`sync`), TCP and UDP activity (`socket`), and DNS
-queries (`dns`) through the shared Go Agent.
+filesystem synchronization calls (`sync`), interrupt handler time (`softirq`, `hardirq`),
+TCP and UDP activity (`socket`), and DNS queries (`dns`) through the shared Go Agent.
 Each collector runs as a singleton job with its own update interval. All jobs
 require the running kernel to expose readable BTF at `/sys/kernel/btf/vmlinux`.
 An enabled job reports a startup error if it cannot use kernel BTF. The shipped
@@ -25,6 +25,8 @@ An enabled job reports a startup error if it cannot use kernel BTF. The shipped
 | `mem.memory_map` | `msync` | `calls/s` |
 | `mem.sync` | `sync`, `syncfs` | `calls/s` |
 | `mem.file_segment` | `sync_file_range` | `calls/s` |
+| `system.softirq_time` | `HI`, `TIMER`, `NET_TX`, `NET_RX`, `BLOCK`, `IRQ_POLL`, `TASKLET`, `SCHED`, `HRTIMER`, `RCU` | `milliseconds/s` |
+| `system.hardirq_time` | `time`, one chart per IRQ source | `milliseconds/s` |
 
 The directory-cache hit ratio covers all lookups since the job attached its probes.
 The three lookup counts cover activity since the previous successful sample.
@@ -75,6 +77,36 @@ dimension with empty values. Enabling the syscall again resumes sampling on that
 
 `sync_freq` evaluates each chart with the `mem.sync` context. For a comparison run
 with both producers enabled, the Agent creates an alert for each producer's chart.
+
+## Interrupt handler time
+
+The `softirq` and `hardirq` jobs measure elapsed time from handler entry to exit
+on Linux amd64 and arm64. The Agent sums time across CPUs and divides by elapsed
+wall time. For example, 40 milliseconds of handler work across two CPUs in a
+10-second interval produces 4 milliseconds/s. Overlapping handlers on different
+CPUs each contribute their full time. Work that interrupts a measured handler
+also contributes to its elapsed time.
+
+`softirq` reports all ten Linux software interrupt vectors, including idle ones.
+`hardirq` publishes a chart for each measured source. A device chart's `irq`
+label is its Linux IRQ number from `/proc/interrupts`. Its `handlers` label
+lists the registered primary handlers when sysfs exposes their names. For
+example, if `virtio0` and `virtio1` share IRQ 21, the `time` dimension on
+the chart for `irq=21` sums both handlers and the label reads
+`virtio0 + virtio1`. Standard Agent chart-label length and character limits
+apply. The kernel's original list is in `/sys/kernel/irq/21/actions`.
+Deferred work performed later by
+an IRQ thread falls outside the measured interval. On amd64, the job also
+measures architecture vectors when the kernel exposes both their entry and
+exit tracepoints. For these charts the `irq` label is the vector name, such
+as `local_timer`.
+
+The hardware job tracks up to 4,096 numbered IRQs in a per-CPU map and logs
+missed entries if the map fills. It checks the device inventory at every sample
+and checks sysfs before releasing counters for retired IRQs. The chart follows
+the IRQ number. A change to the observed device descriptor starts a new timing
+baseline and updates the handler names. A device that disappears and returns
+with the same number and descriptor entirely between samples can look continuous.
 
 ## Host network protocols
 
@@ -221,7 +253,9 @@ modules:
   dcstat: yes
   dns: yes
   fd: yes
+  hardirq: yes
   mount: yes
+  softirq: yes
   socket: yes
   sync: yes
 ```
@@ -337,7 +371,7 @@ under `[plugins]` in `netdata.conf` to prevent the Agent from starting it.
 ### Test host and per-process collection
 
 The [kernel workload checks](tests/kernelcoverage/README.md) exercise cachestat,
-dcstat, fd and socket on a BTF-enabled host. Socket workloads cover host and per-process counts,
+dcstat, fd, interrupt handler time and socket on a BTF-enabled host. Socket workloads cover host and per-process counts,
 IPv4 and IPv6, sendfile and splice. The guide also includes kernel TLS and controlled TCP
 retransmission checks. A separate check verifies the startup diagnostic on hosts without kernel BTF.
 

@@ -30,8 +30,12 @@ static __always_inline void finish(struct nd_irq_timing *value)
 {
     __u64 started = value->started;
     value->started = 0;
-    if (started)
-        value->total += bpf_ktime_get_ns() - started;
+    if (started) {
+        __u64 now = bpf_ktime_get_ns();
+        // The kernel's fast monotonic clock can step back during a clock update.
+        if (now >= started)
+            value->total += now - started;
+    }
 }
 
 static __always_inline void vector_exit(__u32 key)
