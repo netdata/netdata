@@ -6,6 +6,7 @@ use crate::{
     float_functions::FloatFunction,
     frontend::ast::MatchType,
     query_scopes::Grid,
+    range_numeric::NumericRangeFunction,
     range_rates::RateFunction,
     range_reduce::FoldKind,
     range_rolling::{RollingOperator, WindowSchedule, WindowWork, Windows},
@@ -16,8 +17,9 @@ use crate::{
 
 #[path = "group.rs"]
 mod group;
-#[path = "quantile.rs"]
-mod quantile;
+#[path = "numeric.rs"]
+mod numeric;
+use numeric::NumericWindow;
 #[path = "subquery.rs"]
 mod subquery;
 
@@ -28,7 +30,7 @@ mod tests;
 #[derive(Clone, Copy, PartialEq)]
 enum Operator {
     Window(WindowOperator),
-    Median,
+    Numeric(NumericWindow),
 }
 
 pub(super) struct Plan {
@@ -56,6 +58,49 @@ struct FoldRun<'a> {
 }
 
 impl FoldRun<'_> {
+    fn numeric_annotations(
+        &mut self,
+        result: &crate::range_step::Output,
+        window: NumericWindow,
+        metric: &[u8],
+    ) -> Result<(), ExecutionError> {
+        if !result.invalid_quantile && result.annotations.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        let expression = &self.compiled.expression;
+        let Expr::Call { arguments, .. } = &expression.arena[self.plan.fold].expression else {
+            unreachable!("numeric range call")
+        };
+        let id = self.scope.prepared.preprocessing.child(
+            expression,
+            self.plan.fold,
+            arguments[0],
+            self.control,
+            self.account,
+        )?;
+        let span = expression.arena[id].span;
+        if result.invalid_quantile {
+            self.notes.add_invalid_quantile(
+                window.parameters[0],
+                span,
+                &expression.source,
+                self.control,
+                self.account,
+            )?;
+        }
+        for kind in result.annotations.into_iter().flatten() {
+            self.notes.add(
+                kind,
+                metric,
+                span,
+                &expression.source,
+                self.control,
+                self.account,
+            )?;
+        }
+        Ok(())
+    }
+
     fn value(
         &mut self,
         time: i64,
@@ -114,8 +159,6 @@ impl Plan {
         if prepared.header.value_type != ValueType::Matrix
             || grid.interval_ms != prepared.header.step_ms
             || !grid.forward_without_wrap()
-            || query.options.start_timestamps
-            || query.options.delayed_name_removal
         {
             return Err(unsupported().into());
         }
@@ -182,20 +225,37 @@ impl Plan {
             else {
                 return Err(unsupported().into());
             };
-            if function.name == "quantile_over_time"
-                && aggregate.is_none()
-                && let [q, arg] = &arguments[..]
-                && matches!(
-                    arena[arena.unparenthesized(*q, control, account)?].expression,
-                    Expr::Number {
-                        value: 0.5,
-                        duration: false
-                    }
-                )
-            {
+            if let Some(RangeFunction::Numeric(kind)) = RangeFunction::parse(function.name) {
+                if aggregate.is_some() {
+                    return Err(unsupported().into());
+                }
+                let (matrix, parameters) = if kind == NumericRangeFunction::Quantile {
+                    arguments.split_last()
+                } else {
+                    arguments.split_first()
+                }
+                .ok_or_else(unsupported)?;
+                if parameters.len() != kind.parameters() {
+                    return Err(unsupported().into());
+                }
+                let mut values = [0.; 2];
+                for (slot, &parameter) in values.iter_mut().zip(parameters) {
+                    let id = arena.unparenthesized(parameter, control, account)?;
+                    let Expr::Number {
+                        value,
+                        duration: false,
+                    } = arena[id].expression
+                    else {
+                        return Err(unsupported().into());
+                    };
+                    *slot = value;
+                }
                 break (
-                    Operator::Median,
-                    arena.unparenthesized(*arg, control, account)?,
+                    Operator::Numeric(NumericWindow {
+                        kind,
+                        parameters: values,
+                    }),
+                    arena.unparenthesized(*matrix, control, account)?,
                 );
             }
             let [arg] = &arguments[..] else {
@@ -240,6 +300,12 @@ impl Plan {
             };
             break (Operator::Window(operator), arg);
         };
+        // A terminal numeric window consumes no source start time and projects labels at the root.
+        if (query.options.start_timestamps || query.options.delayed_name_removal)
+            && !(matches!(operator, Operator::Numeric(_)) && maps.is_empty())
+        {
+            return Err(unsupported().into());
+        }
         let Expr::Matrix {
             selector,
             range: range_ns,
@@ -338,13 +404,19 @@ impl Plan {
                                 work: WindowWork::default(),
                             };
                             let mut output =
-                                |time, value: Option<f64>, units| -> Result<(), ExecutionError> {
+                                |run: &mut FoldRun<'_>,
+                                 time,
+                                 value: Option<f64>,
+                                 units,
+                                 samples: Option<OwnedSamples>|
+                                 -> Result<(), ExecutionError> {
                                     let Some(value) =
                                         run.value(time, value, units, name, first_label)?
                                     else {
                                         return Ok(());
                                     };
-                                    let _sample = OwnedSamples::new(account, 1);
+                                    let _sample =
+                                        samples.unwrap_or_else(|| OwnedSamples::new(account, 1));
                                     scheduled_output::emit_point(
                                         sink,
                                         ordinal,
@@ -369,19 +441,36 @@ impl Plan {
                                     control,
                                     account,
                                     &mut work,
-                                    &mut output,
+                                    &mut |t, v, units| output(&mut run, t, v, units, None),
                                 ),
-                                Operator::Median => {
-                                    work.max_windows = 1;
-                                    self.scan_median(
-                                        catalog.query(),
-                                        series,
-                                        bounds,
-                                        control,
-                                        account,
-                                        &mut output,
-                                    )
-                                }
+                                Operator::Numeric(window) => self.scan_numeric(
+                                    window,
+                                    catalog.query(),
+                                    series,
+                                    bounds,
+                                    control,
+                                    account,
+                                    &mut work,
+                                    &mut |tick, result, units| {
+                                        run.numeric_annotations(&result, window, name)?;
+                                        if result.nonempty {
+                                            let value = result.value.map(|v| match v {
+                                                crate::result::OwnedValue::Float(f) => f,
+                                                _ => unreachable!(
+                                                    "numeric range functions return floats"
+                                                ),
+                                            });
+                                            output(
+                                                &mut run,
+                                                tick,
+                                                value,
+                                                units,
+                                                result.float_samples,
+                                            )?;
+                                        }
+                                        Ok(())
+                                    },
+                                ),
                             };
                             catalog.query().forward_range_work(
                                 work.folds,

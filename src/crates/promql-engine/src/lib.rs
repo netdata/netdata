@@ -101,6 +101,7 @@ mod range_quantile_rank;
 mod range_rates;
 mod range_reduce;
 mod range_rolling;
+mod range_step;
 mod range_windows;
 pub mod result;
 mod sample_labels;

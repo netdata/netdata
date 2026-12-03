@@ -7,12 +7,11 @@ use crate::{
     evaluator::{EvaluatedSample, EvaluationError, EvaluationOptions, RowFilter, drop_reserved},
     evaluator_roster::Descriptor,
     frontend::ast::NodeId,
-    mad,
     query_scopes::Grid,
     range_float::{RateInput, RateWindow},
-    range_numeric::{NumericRangeFunction, NumericStep},
     range_rates,
-    range_reduce::{FoldError, FoldKind, FoldStep, RangeFunction},
+    range_reduce::{FoldStep, RangeFunction},
+    range_step::{Kernel, Output, Pass},
     result::OwnedValue,
     storage::Control,
     temporal_quantile,
@@ -106,28 +105,8 @@ impl Input {
     }
 }
 
-#[derive(Default)]
-struct Output {
-    float_samples: Option<crate::statistics::OwnedSamples>,
-    value: Option<OwnedValue>,
-    invalid_quantile: bool,
-    annotations: [Option<AnnotationKind>; 6],
-    nonempty: bool,
-}
-enum Pass {
-    Replay,
-    Complete(Output),
-    Backing(temporal_quantile::Backing),
-}
-enum Kernel {
-    Fold(FoldStep),
-    Rate(range_rates::Step),
-    Numeric(Option<NumericStep>),
-    Mad(mad::Step),
-    Quantile(temporal_quantile::Step),
-}
 impl Kernel {
-    fn new(input: Input, account: &QueryAccounting) -> Self {
+    fn for_derived(input: Input, account: &QueryAccounting) -> Self {
         match input.function {
             RangeFunction::Fold(kind) => {
                 Self::Fold(FoldStep::new(kind, input.options.start_timestamps))
@@ -135,16 +114,9 @@ impl Kernel {
             RangeFunction::Rate(kind) => {
                 Self::Rate(range_rates::Step::new(input.rate_input(), kind))
             }
-            RangeFunction::Numeric(NumericRangeFunction::Mad) => Self::Mad(mad::Step::default()),
-            RangeFunction::Numeric(NumericRangeFunction::Quantile) => {
-                Self::Quantile(temporal_quantile::Step::new(input.parameters[0], account))
+            RangeFunction::Numeric(kind) => {
+                Self::numeric(kind, input.parameters, input.options.time_ms, account)
             }
-            RangeFunction::Numeric(kind) => Self::Numeric(Some(NumericStep::new(
-                kind,
-                input.parameters,
-                input.options.time_ms,
-                account,
-            ))),
         }
     }
     fn visit(
@@ -165,99 +137,6 @@ impl Kernel {
         // Derived points have no raw-walk stride; kernels only observe cancellation per sample.
         control.check()?;
         self.receive(sample, control, account)
-    }
-
-    fn receive(
-        &mut self,
-        sample: SampleRef<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        match self {
-            Self::Fold(step) => step.receive(sample, control, account).map_err(fold_error),
-            Self::Rate(step) => step.receive(sample, control, account).map_err(Into::into),
-            Self::Numeric(step) => step
-                .as_mut()
-                .expect("numeric pass")
-                .receive(sample, control, account)
-                .map_err(Into::into),
-            Self::Mad(step) => step.receive(sample, control, account).map_err(Into::into),
-            Self::Quantile(step) => step.receive(sample, control, account).map_err(Into::into),
-        }
-    }
-    fn finish_pass(
-        &mut self,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Pass, EvaluationError> {
-        let mut output = Output::default();
-        match self {
-            Self::Fold(step) => {
-                let Some(result) = step.finish_pass(control, account).map_err(fold_error)? else {
-                    return Ok(Pass::Replay);
-                };
-                output.float_samples = result.float_samples;
-                output.value = result.value;
-                output.annotations[..2].copy_from_slice(&result.annotations);
-                output.nonempty = result.nonempty;
-            }
-            Self::Rate(step) => {
-                let Some(result) = step.finish_pass(control, account)? else {
-                    return Ok(Pass::Replay);
-                };
-                output.float_samples = result.float_samples;
-                output.value = result.value;
-                output.annotations = result.annotations;
-                output.nonempty = result.nonempty;
-            }
-            Self::Numeric(step) => {
-                let result = step
-                    .take()
-                    .expect("numeric pass")
-                    .finish(account)
-                    .map_err(|error| crate::evaluator::numeric_range_error(error, account))?;
-                output.float_samples = result.float_samples;
-                output.value = result.value.map(OwnedValue::Float);
-                output.annotations[0] = result.annotation;
-                output.nonempty = result.nonempty;
-            }
-            Self::Mad(step) => {
-                let Some(result) = step.finish_pass(control, account)? else {
-                    return Ok(Pass::Replay);
-                };
-                output.float_samples = result.float_samples;
-                output.value = result.value.map(OwnedValue::Float);
-                output.annotations[0] = result.annotation;
-                output.nonempty = result.nonempty;
-            }
-            Self::Quantile(step) => {
-                let result = match step.finish_pass(control, account)? {
-                    temporal_quantile::Pass::Replay => return Ok(Pass::Replay),
-                    temporal_quantile::Pass::Backing(backing) => return Ok(Pass::Backing(backing)),
-                    temporal_quantile::Pass::Complete(result) => result,
-                };
-                output.float_samples = result.float_samples;
-                output.value = result.value.map(OwnedValue::Float);
-                output.invalid_quantile = result.invalid_quantile;
-                output.annotations[0] = result.annotation;
-                output.nonempty = result.nonempty;
-            }
-        }
-        Ok(Pass::Complete(output))
-    }
-}
-
-fn fold_error(error: FoldError) -> EvaluationError {
-    match error {
-        FoldError::Interrupted(error) => error.into(),
-        FoldError::Storage(error) => error.into(),
-        FoldError::NonAdvancingMerge { kind, .. } => EvaluationError::Invalid(match kind {
-            FoldKind::Changes => {
-                "changes() cannot advance past equal float and histogram timestamps"
-            }
-            FoldKind::Resets => "resets() cannot advance past equal float and histogram timestamps",
-            _ => unreachable!("typed nonadvancing merge"),
-        }),
     }
 }
 
@@ -427,7 +306,7 @@ impl<'a> Step<'a> {
             filter,
             position: 0,
             reader: Reader::new(input.grid, input.window()),
-            kernel: Kernel::new(input, account),
+            kernel: Kernel::for_derived(input, account),
             dry: true,
             scheduled_complete: false,
             backed: None,
@@ -482,17 +361,7 @@ impl<'a> Step<'a> {
     }
 
     pub(crate) fn receive_backed(&mut self, value: f64, account: &QueryAccounting) {
-        let Kernel::Quantile(step) = &self.kernel else {
-            unreachable!("backed quantile continuation")
-        };
-        let result = step.backed_output(value, account);
-        self.backed = Some(Output {
-            float_samples: result.float_samples,
-            value: result.value.map(OwnedValue::Float),
-            invalid_quantile: result.invalid_quantile,
-            annotations: [result.annotation, None, None, None, None, None],
-            nonempty: result.nonempty,
-        });
+        self.backed = Some(self.kernel.backed_output(value, account));
     }
 
     #[cfg(test)]
@@ -615,7 +484,7 @@ impl<'a> Step<'a> {
             None
         };
         self.position += 1;
-        self.kernel = Kernel::new(self.input, account);
+        self.kernel = Kernel::for_derived(self.input, account);
         self.dry = true;
         let sample_units = std::mem::take(&mut self.sample_units);
         self.count_window = true;
@@ -788,6 +657,7 @@ mod tests {
         storage::{Interrupted, StorageError, TimeBounds},
         test_storage::{GeneratedSeries, counter},
     };
+    use crate::{range_numeric::NumericRangeFunction, range_reduce::FoldKind};
     use std::sync::atomic::Ordering;
 
     type ScheduledVisitor<'a> = dyn for<'sample> FnMut(i64, Option<SampleRef<'sample>>) -> Result<bool, EvaluationError>

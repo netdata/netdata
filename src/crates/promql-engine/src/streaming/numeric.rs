@@ -1,0 +1,623 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use crate::{
+    matrix_reader::window_value,
+    range_numeric::NumericStep,
+    range_step::{Kernel, Output, Pass},
+    statistics::{add_units, weight},
+    storage::ControlStride,
+    streaming::{SeriesReader, SeriesSource},
+};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct NumericWindow {
+    pub(super) kind: NumericRangeFunction,
+    pub(super) parameters: [f64; 2],
+}
+
+struct ActiveWindow {
+    tick: i64,
+    units: u64,
+    step: NumericStep,
+}
+
+impl Plan {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn scan_numeric(
+        &self,
+        window: NumericWindow,
+        query: &impl QueryProvider,
+        series: &impl Series,
+        bounds: TimeBounds,
+        control: &Control,
+        account: &QueryAccounting,
+        work: &mut WindowWork,
+        emit: &mut impl FnMut(i64, Output, u64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        if !matches!(
+            window.kind,
+            NumericRangeFunction::Mad | NumericRangeFunction::Quantile
+        ) {
+            let reader = crate::streaming::open_cursor(series, bounds, control, account)?;
+            return self.reduce_windows(window, reader, bounds, control, account, work, emit);
+        }
+        #[cfg(feature = "qualification")]
+        if query.has_retained_gauge() {
+            let member = crate::storage::NativeReadMember {
+                series: series.qualification_handle(),
+                start_ms: bounds.start_ms,
+                end_ms: bounds.end_ms,
+            };
+            if query.with_retained_gauge(&member, control, |native| {
+                let source = crate::streaming::RetainedSource::new(native, bounds.start_ms);
+                let reader = SeriesReader::new(source, bounds, account)?;
+                self.rank_windows(window, reader, query, bounds, control, account, work, emit)
+            })? {
+                return Ok(());
+            }
+        }
+        let reader = crate::streaming::open_cursor(series, bounds, control, account)?;
+        self.rank_windows(window, reader, query, bounds, control, account, work, emit)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reduce_windows(
+        &self,
+        window: NumericWindow,
+        mut reader: SeriesReader<'_, impl SeriesSource>,
+        bounds: TimeBounds,
+        control: &Control,
+        account: &QueryAccounting,
+        work: &mut WindowWork,
+        emit: &mut impl FnMut(i64, Output, u64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        let mut active = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut next = self.first;
+        let mut distinct = 0;
+        let scanned = reader.advance_to(bounds.end_ms, control, |sample, _| {
+            finish_before(&mut active, sample.time_ms, control, account, emit)?;
+            if sample.value.is_stale() {
+                return Ok(());
+            }
+            self.schedule.open_for_sample(
+                sample.time_ms,
+                &mut next,
+                self.last,
+                control,
+                |tick| {
+                    active.push_with_capacity_hint(
+                        ActiveWindow {
+                            tick,
+                            units: 0,
+                            step: NumericStep::new(window.kind, window.parameters, tick, account),
+                        },
+                        self.schedule.max_windows,
+                    );
+                },
+            )?;
+            work.max_windows = work.max_windows.max(active.len() as u64);
+            let mut stride = ControlStride::new(control);
+            for (index, window) in active.iter_mut().enumerate() {
+                stride.tick()?;
+                let sample = at_tick(sample, window.tick);
+                let units = weight(sample.value);
+                add_units(&mut window.units, units, account);
+                if index == 0 {
+                    // Attribute each useful source read at its first occupied tick.
+                    add_units(&mut distinct, units, account);
+                }
+                window.step.receive(sample, control, account)?;
+                work.folds = work.folds.saturating_add(1);
+            }
+            Ok(())
+        });
+        account.samples_read(distinct);
+        scanned?;
+        reader.release_through(bounds.end_ms, control)?;
+        drop(reader);
+        finish_before(&mut active, self.last + 1, control, account, emit)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rank_windows(
+        &self,
+        window: NumericWindow,
+        mut reader: SeriesReader<'_, impl SeriesSource>,
+        query: &impl QueryProvider,
+        bounds: TimeBounds,
+        control: &Control,
+        account: &QueryAccounting,
+        work: &mut WindowWork,
+        emit: &mut impl FnMut(i64, Output, u64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        let mut tick = self.first;
+        loop {
+            control.check()?;
+            let range = TimeBounds {
+                start_ms: (tick - self.schedule.width + 1).max(bounds.start_ms),
+                end_ms: tick.min(bounds.end_ms),
+            };
+            if range.start_ms <= range.end_ms {
+                let (result, units) = ranked_window(
+                    window,
+                    &mut reader,
+                    query,
+                    tick,
+                    range,
+                    control,
+                    account,
+                    work,
+                )?;
+                emit(tick, result, units)?;
+            }
+            let next = tick
+                .checked_add(self.schedule.step_ms)
+                .filter(|&t| t <= self.last);
+            if let Some(scanned) = reader.scanned_to() {
+                let through = next.map_or(scanned, |t| (t - self.schedule.width).min(scanned));
+                if reader.keep_from().is_some_and(|first| first <= through) {
+                    reader.release_through(through, control)?;
+                }
+            }
+            let Some(t) = next else {
+                break;
+            };
+            tick = t;
+        }
+        Ok(())
+    }
+}
+
+fn finish_before(
+    active: &mut AccountedVec<ActiveWindow>,
+    time: i64,
+    control: &Control,
+    account: &QueryAccounting,
+    emit: &mut impl FnMut(i64, Output, u64) -> Result<(), ExecutionError>,
+) -> Result<(), ExecutionError> {
+    let expired = active.partition_point(|window| window.tick < time);
+    for window in active.drain(..expired) {
+        control.check()?;
+        let result = window
+            .step
+            .finish(account)
+            .map_err(|error| crate::evaluator::numeric_range_error(error, account))?;
+        emit(window.tick, result.into(), window.units)?;
+    }
+    Ok(())
+}
+
+fn at_tick(sample: SampleRef<'_>, tick: i64) -> SampleRef<'_> {
+    SampleRef {
+        value: window_value(sample.value, sample.time_ms, tick),
+        ..sample
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ranked_window(
+    window: NumericWindow,
+    reader: &mut SeriesReader<'_, impl SeriesSource>,
+    query: &impl QueryProvider,
+    tick: i64,
+    range: TimeBounds,
+    control: &Control,
+    account: &QueryAccounting,
+    work: &mut WindowWork,
+) -> Result<(Output, u64), ExecutionError> {
+    let mut step = Kernel::numeric(window.kind, window.parameters, tick, account);
+    let mut units = 0;
+    let mut distinct = 0;
+    let scanned = reader.scanned_to();
+    let mut member = |sample: SampleRef<'_>, _: i64| -> Result<(), ExecutionError> {
+        let sample = at_tick(sample, tick);
+        if !sample.value.is_stale() {
+            let weight = weight(sample.value);
+            add_units(&mut units, weight, account);
+            if scanned.is_none_or(|last| sample.time_ms > last) {
+                add_units(&mut distinct, weight, account);
+            }
+            work.max_windows = work.max_windows.max(1);
+            work.folds = work.folds.saturating_add(1);
+        }
+        Ok(step.receive(sample, control, account)?)
+    };
+    // Visit the previous window's suffix before reading new positions: ranks depend on source order.
+    if let Some(last) = scanned.filter(|&last| last >= range.start_ms) {
+        reader.replay(
+            TimeBounds {
+                end_ms: last.min(range.end_ms),
+                ..range
+            },
+            control,
+            &mut member,
+        )?;
+    }
+    if scanned.is_none_or(|last| last < range.end_ms) {
+        reader.advance_to(range.end_ms, control, member)?;
+    }
+    account.samples_read(distinct);
+    loop {
+        match step.finish_pass(control, account)? {
+            Pass::Complete(result) => return Ok((result, units)),
+            Pass::Replay => reader.replay(range, control, |sample, _| {
+                work.folds = work
+                    .folds
+                    .saturating_add(u64::from(!sample.value.is_stale()));
+                Ok(step.receive(at_tick(sample, tick), control, account)?)
+            })?,
+            Pass::Backing(backing) => {
+                let value = crate::temporary_float_bits::quantile(
+                    query,
+                    backing.count,
+                    backing.plan,
+                    control,
+                    account,
+                    |writer| {
+                        reader.replay(range, control, |sample, _| {
+                            if let SampleValueRef::Float(value) = sample.value
+                                && !sample.value.is_stale()
+                            {
+                                writer.push(value.to_bits())?;
+                            }
+                            Ok(())
+                        })
+                    },
+                )?;
+                return Ok((step.backed_output(value, account), units));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        annotations::AnnotationKind,
+        histogram::FloatHistogram,
+        result::OwnedValue,
+        storage::{Interrupted, ProviderResources},
+        streaming::{Batch, Read},
+        test_storage::{GeneratedSeries, NoTemporary},
+        value::{Sample, SampleValue},
+    };
+    use std::{cell::Cell, ops::ControlFlow, sync::atomic::Ordering};
+
+    const MEDIAN: NumericWindow = NumericWindow {
+        kind: NumericRangeFunction::Quantile,
+        parameters: [0.5, 0.],
+    };
+
+    fn plan(window: NumericWindow, first: i64, last: i64, account: &QueryAccounting) -> Plan {
+        Plan {
+            selector: NodeId(0),
+            argument: NodeId(0),
+            fold: NodeId(0),
+            operator: Operator::Numeric(window),
+            maps: AccountedVec::new(account, MemoryKind::Workspace),
+            aggregate: None,
+            outer: None,
+            schedule: WindowSchedule {
+                step_ms: 1000,
+                width: 3000,
+                range_ns: 3_000_000_000,
+                max_windows: 3,
+            },
+            first,
+            last,
+        }
+    }
+
+    fn linear(index: usize) -> Sample {
+        Sample {
+            time_ms: (index as i64 + 1) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(9. + index as f64 * 2.),
+        }
+    }
+
+    #[test]
+    fn overlapping_numeric_windows_keep_tick_local_results_and_unique_reads() {
+        fn sample(index: usize) -> Sample {
+            if index < 3 {
+                linear(index)
+            } else {
+                Sample {
+                    value: SampleValue::Float(f64::from_bits(crate::value::STALE_NAN_BITS)),
+                    ..linear(index)
+                }
+            }
+        }
+        for (kind, parameters, values, replay) in [
+            (
+                NumericRangeFunction::Quantile,
+                [0.25, 0.],
+                [10., 11.5],
+                true,
+            ),
+            (
+                NumericRangeFunction::Quantile,
+                [0.75, 0.],
+                [12., 12.5],
+                true,
+            ),
+            (NumericRangeFunction::Mad, [0.; 2], [2., 1.], true),
+            (NumericRangeFunction::Deriv, [0.; 2], [2., 2.], false),
+            (
+                NumericRangeFunction::PredictLinear,
+                [15., 0.],
+                [43., 45.],
+                false,
+            ),
+            (NumericRangeFunction::Smoothing, [0.5; 2], [13., 13.], false),
+        ] {
+            for page in [1, 17, 1024] {
+                let account = EngineAccounting::default().query();
+                let window = NumericWindow { kind, parameters };
+                let source = GeneratedSeries::new(4, page, sample);
+                let mut work = WindowWork::default();
+                let mut actual = Vec::new();
+                plan(window, 3000, 4000, &account)
+                    .scan_numeric(
+                        window,
+                        &NoTemporary,
+                        &source,
+                        TimeBounds {
+                            start_ms: 1,
+                            end_ms: 4000,
+                        },
+                        &Control::default(),
+                        &account,
+                        &mut work,
+                        &mut |tick, result, units| {
+                            let Some(OwnedValue::Float(value)) = result.value else {
+                                panic!("expected numeric window result");
+                            };
+                            assert_eq!(result.float_samples.unwrap().units(), 1);
+                            assert!(result.annotations.iter().all(Option::is_none));
+                            actual.push((tick, value, units));
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(actual, [(3000, values[0], 3), (4000, values[1], 2)]);
+                assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
+                assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
+                if !replay {
+                    assert_eq!(source.counters.samples_returned.load(Ordering::Relaxed), 4);
+                    assert_eq!(work.folds, 5);
+                    assert_eq!(work.max_windows, 2);
+                }
+                let snapshot = account.snapshot();
+                assert_eq!(snapshot.statistics.samples.samples_read, 3);
+                assert_eq!(account.current_samples(), 0);
+                snapshot.assert_memory_released();
+            }
+        }
+    }
+
+    #[test]
+    fn exact_tick_and_historical_histograms_keep_mixed_effects_and_distinct_weights() {
+        fn mixed(index: usize) -> Sample {
+            if index == 1 {
+                Sample {
+                    value: SampleValue::FloatHistogram(FloatHistogram {
+                        custom_values: Some(vec![1., 2., 3., 4.].into()),
+                        ..FloatHistogram::default()
+                    }),
+                    ..linear(index)
+                }
+            } else {
+                linear(index)
+            }
+        }
+        for (kind, values) in [
+            (NumericRangeFunction::Mad, [Some(0.), Some(2.)]),
+            (NumericRangeFunction::Deriv, [None, Some(2.)]),
+        ] {
+            let account = EngineAccounting::default().query();
+            let window = NumericWindow {
+                kind,
+                parameters: [0.; 2],
+            };
+            let source = GeneratedSeries::new(3, 1, mixed);
+            let mut actual = Vec::new();
+            plan(window, 2000, 3000, &account)
+                .scan_numeric(
+                    window,
+                    &NoTemporary,
+                    &source,
+                    TimeBounds {
+                        start_ms: 1,
+                        end_ms: 3000,
+                    },
+                    &Control::default(),
+                    &account,
+                    &mut WindowWork::default(),
+                    &mut |tick, result, units| {
+                        let value = result.value.map(|value| match value {
+                            OwnedValue::Float(value) => value,
+                            _ => panic!("expected numeric window result"),
+                        });
+                        assert_eq!(
+                            result.annotations.into_iter().flatten().collect::<Vec<_>>(),
+                            [AnnotationKind::HistogramIgnoredInMixedRange]
+                        );
+                        actual.push((tick, value, units));
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            assert_eq!(actual, [(2000, values[0], 14), (3000, values[1], 13)]);
+            assert_eq!(account.snapshot().statistics.samples.samples_read, 15);
+            account.snapshot().assert_memory_released();
+        }
+    }
+
+    #[test]
+    fn a_terminal_source_failure_precedes_the_unfinished_smoothing_factor_error() {
+        let account = EngineAccounting::default().query();
+        let window = NumericWindow {
+            kind: NumericRangeFunction::Smoothing,
+            parameters: [-0., 0.5],
+        };
+        let mut source = GeneratedSeries::new(3, 1, linear);
+        source.fail_page = Some(3);
+        let result = plan(window, 3000, 3000, &account).scan_numeric(
+            window,
+            &NoTemporary,
+            &source,
+            TimeBounds {
+                start_ms: 1,
+                end_ms: 3000,
+            },
+            &Control::default(),
+            &account,
+            &mut WindowWork::default(),
+            &mut |_, _, _| panic!("the unfinished window emitted"),
+        );
+        assert!(matches!(
+            result,
+            Err(ExecutionError::Evaluation(EvaluationError::Storage(
+                StorageError::Provider(_)
+            )))
+        ));
+        drop(result);
+        assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
+        assert_eq!(account.current_samples(), 0);
+        account.snapshot().assert_memory_released();
+    }
+
+    #[test]
+    fn a_partial_rank_replay_closes_the_failed_source() {
+        struct InterruptedRank<'a> {
+            cancelled: bool,
+            replayed: &'a Cell<usize>,
+        }
+        impl SeriesSource for InterruptedRank<'_> {
+            fn resources(&self) -> ProviderResources {
+                ProviderResources {
+                    held_bytes: 32,
+                    shared_cache_bytes: 4096,
+                }
+            }
+            fn visit(
+                &mut self,
+                read: Read,
+                bounds: TimeBounds,
+                control: &Control,
+                mut emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
+            ) -> Result<(), ExecutionError> {
+                for t in bounds.start_ms..=bounds.end_ms {
+                    if emit(Batch::Computed(SampleRef {
+                        time_ms: t,
+                        start_time_ms: 0,
+                        value: SampleValueRef::Float(t as f64),
+                    }))
+                    .is_break()
+                    {
+                        break;
+                    }
+                    if read == Read::Replay {
+                        self.replayed.set(self.replayed.get() + 1);
+                        if self.cancelled {
+                            control.cancellation.cancel();
+                            control.check()?;
+                        }
+                        return Err(StorageError::Invalid("retained promise expired").into());
+                    }
+                }
+                Ok(())
+            }
+            fn release_through(&mut self, _: i64, _: &Control) -> Result<(), ExecutionError> {
+                Ok(())
+            }
+        }
+        for cancelled in [false, true] {
+            let account = EngineAccounting::default().query();
+            let control = Control::default();
+            let replayed = Cell::new(0);
+            let bounds = TimeBounds {
+                start_ms: 1,
+                end_ms: 13,
+            };
+            let mut reader = SeriesReader::new(
+                InterruptedRank {
+                    cancelled,
+                    replayed: &replayed,
+                },
+                bounds,
+                &account,
+            )
+            .unwrap();
+            let result = ranked_window(
+                MEDIAN,
+                &mut reader,
+                &NoTemporary,
+                bounds.end_ms,
+                bounds,
+                &control,
+                &account,
+                &mut WindowWork::default(),
+            );
+            let expected = if cancelled {
+                EvaluationError::Interrupted(Interrupted::Cancelled)
+            } else {
+                EvaluationError::Storage(StorageError::Invalid("retained promise expired"))
+            };
+            assert!(matches!(result, Err(ExecutionError::Evaluation(e)) if e == expected));
+            assert_eq!(replayed.get(), 1);
+            assert!(matches!(
+                reader.replay(bounds, &Control::default(), |_, _| Ok(())),
+                Err(ExecutionError::Evaluation(EvaluationError::Storage(
+                    StorageError::Invalid("stream closed after failure")
+                )))
+            ));
+            account.snapshot().assert_memory_released();
+        }
+    }
+
+    #[test]
+    fn an_exceptional_window_reports_unavailable_backing_and_closes_its_only_cursor() {
+        let account = EngineAccounting::default().query();
+        let control = Control::default();
+        let bounds = TimeBounds {
+            start_ms: 1,
+            end_ms: 13,
+        };
+        let input = GeneratedSeries::new(13, 3, |i| {
+            let t = i as i64 + 1;
+            let v = if t % 2 == 0 {
+                t as f64
+            } else {
+                f64::from_bits(0x7ff8_0000_000f_c000 + t as u64)
+            };
+            Sample {
+                time_ms: t,
+                start_time_ms: 0,
+                value: SampleValue::Float(v),
+            }
+        });
+        let mut reader = crate::streaming::open_cursor(&input, bounds, &control, &account).unwrap();
+        let result = ranked_window(
+            MEDIAN,
+            &mut reader,
+            &NoTemporary,
+            bounds.end_ms,
+            bounds,
+            &control,
+            &account,
+            &mut WindowWork::default(),
+        );
+        assert!(
+            matches!(result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(ref message))))
+            if &message[..] == b"temporary float storage unavailable")
+        );
+        drop(result);
+        drop(reader);
+        assert_eq!(input.counters.opened.load(Ordering::Relaxed), 1);
+        assert_eq!(input.counters.active.load(Ordering::Relaxed), 0);
+        account.snapshot().assert_memory_released();
+    }
+}

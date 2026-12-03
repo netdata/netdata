@@ -10,6 +10,28 @@ use crate::{
     value::{SampleRef, SampleValueRef},
 };
 
+/// A point copied into the historical ring exposes only the fields of its bucket layout.
+pub(crate) fn window_value(
+    value: SampleValueRef<'_>,
+    time_ms: i64,
+    end_ms: i64,
+) -> SampleValueRef<'_> {
+    match value {
+        SampleValueRef::FloatHistogram(mut histogram) if time_ms < end_ms => {
+            if histogram.schema == crate::histogram::CUSTOM_BUCKETS_SCHEMA {
+                histogram.zero_threshold = 0.0;
+                histogram.zero_count = 0.0;
+                histogram.negative_spans = None;
+                histogram.negative_buckets = None;
+            } else {
+                histogram.custom_values = None;
+            }
+            SampleValueRef::FloatHistogram(histogram)
+        }
+        value => value,
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MatrixWindow {
     pub(crate) first_end_ms: i64,
@@ -274,21 +296,7 @@ impl Replay {
             sample.time_ms >= bounds.start_ms && sample.time_ms <= bounds.end_ms
         }) && self.emitted.is_none_or(|time| sample.time_ms > time)
         {
-            // Ring CopyTo precedes the consumer; exact current points retain provider fields.
-            let value = match value {
-                SampleValueRef::FloatHistogram(mut histogram) if sample.time_ms < self.end_ms => {
-                    if histogram.schema == crate::histogram::CUSTOM_BUCKETS_SCHEMA {
-                        histogram.zero_threshold = 0.0;
-                        histogram.zero_count = 0.0;
-                        histogram.negative_spans = None;
-                        histogram.negative_buckets = None;
-                    } else {
-                        histogram.custom_values = None;
-                    }
-                    SampleValueRef::FloatHistogram(histogram)
-                }
-                value => value,
-            };
+            let value = window_value(value, sample.time_ms, self.end_ms);
             let units = crate::statistics::weight(value);
             crate::statistics::add_units(&mut self.sample_units, units, account);
             if self.consuming {
