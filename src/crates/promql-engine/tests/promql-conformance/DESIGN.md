@@ -831,6 +831,37 @@ streaming took 1.80× native latency on the instant repeat and 1.10× frozen.
 The fixed-range repeat took 1.13× frozen by paired ratio. One first request
 took 29.13 ms. [Source revisions, pinned comparisons and native measurements](streaming-literal-vector-qualification.json)
 
+#### Literal arithmetic on a moving query clock
+
+A selector or moving range function can now apply the same literal arithmetic
+at each evaluation time. A filter such as `sum by (job) (rate(m[5m]) > 0)`
+admits only the members that pass at that tick. The range function still counts
+all its inputs and reports its own annotations. A later storage error aborts
+the result, including any points already sent to the provisional output sink.
+
+Streaming matched **8,148 of 21,442** queries in each complete reference
+panel (38.00%). It gained 226 and preserved all 176,184 previously completed
+records across the twelve cells. Both optimized builds passed 1,203 unit tests
+with two ignored. The 438-query arithmetic comparison, the standing series
+identity suite and separate grouped and subquery checks matched the reference
+on their admitted cases. In the C provider checks a failure after five
+provisional points left zero committed points.
+
+| One gauge, 3,600 one-second ticks at tier zero | Native Netdata latest | Frozen PromQL `m * 1` | Streaming PromQL `m * 1` |
+|---|---:|---:|---:|
+| First request / repeat | 4.23 / 2.36 ms | 84.43 / 75.89 ms | 16.54 / 10.77 ms |
+| Decoded positions | 3,600 | 10,800 | 3,600 |
+| Peak resident memory on first request | 67.64 MiB | 67.21 MiB | 65.91 MiB |
+| Warm query-owned bytes | — | 87,781 | 79,970 |
+| Response bytes | 226,468 | 83,242 | 83,242 |
+
+All 205,200 values from the 57 requests matched the generator. Streaming opened
+one cursor and acquired four pages. Frozen opened three cursors and acquired
+twelve pages. Both PromQL arms peaked at 3,272 request-pinned bytes on repeat
+and released all request pins and owned bytes. The median of the four paired
+repeat ratios was 0.145× frozen latency and 4.02× native latency. These timings
+measure an entire HTTP response on one dense gauge. [Source, checks and matched restores](streaming-moving-literal-qualification.json)
+
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
 [Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
