@@ -437,7 +437,7 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, time
 		// The request was validated against the declared options because MethodParams could not detect the view.
 		return funcapi.ErrorResponse(400, "parameter %q option %q is not supported by %s", paramSort, sortColumn, src.name)
 	}
-	query := buildTopQueriesSQL(src, view, cols, sortCol, f.router.cfg.topQueriesLimit())
+	query := rankStatementsSQL(statementsSQL(src, view, cols, ""), sortCol, f.router.cfg.topQueriesLimit())
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		if detectionOutdated(err) {
@@ -592,9 +592,9 @@ func resolveSortColumn(requested string, cols []pgColumn) string {
 	return fallback
 }
 
-// buildTopQueriesSQL returns the statements with the largest sortCol values.
-func buildTopQueriesSQL(src queryStatsSource, view map[string]bool, cols []pgColumn, sortCol string, limit int) string {
-	return statementsSQL(src, view, cols) + fmt.Sprintf("ORDER BY q.\"%s\" DESC NULLS LAST\nLIMIT %d\n", sortCol, limit)
+// rankStatementsSQL returns the statements with the largest sortCol values.
+func rankStatementsSQL(statements, sortCol string, limit int) string {
+	return statements + fmt.Sprintf("ORDER BY q.\"%s\" DESC NULLS LAST\nLIMIT %d\n", sortCol, limit)
 }
 
 // statementsSQL aggregates the view rows per statement identity, then resolves database and user names; the inner
@@ -602,7 +602,7 @@ func buildTopQueriesSQL(src queryStatsSource, view map[string]bool, cols []pgCol
 // qualifies its built-in functions, types and operators independently of the connection's search_path. The catalogs are LEFT JOINed: statements of NOLOGIN roles (reached through SET ROLE) and of
 // dropped objects keep their rows. Every column name comes from pgAllColumns and the view's own column list, never
 // from a request.
-func statementsSQL(src queryStatsSource, view map[string]bool, cols []pgColumn) string {
+func statementsSQL(src queryStatsSource, view map[string]bool, cols []pgColumn, where string) string {
 	keys := identityKeys(view)
 	dbKey, dbCatalogColumn := keys[0], "oid"
 	if dbKey == "datname" {
@@ -634,6 +634,7 @@ SELECT %s
 FROM (
   SELECT %s
   FROM %s s
+  %s
   GROUP BY %s
 ) q
 LEFT JOIN pg_catalog.pg_database d ON d.%s OPERATOR(pg_catalog.=) q.k_%s
@@ -642,6 +643,7 @@ LEFT JOIN pg_catalog.pg_roles r ON r.oid OPERATOR(pg_catalog.=) q.k_userid
 		strings.Join(outer, ", "),
 		strings.Join(inner, ", "),
 		pgx.Identifier{src.schema, string(src.name)}.Sanitize(),
+		where,
 		strings.Join(groupBy, ", "),
 		dbCatalogColumn, dbKey,
 	)

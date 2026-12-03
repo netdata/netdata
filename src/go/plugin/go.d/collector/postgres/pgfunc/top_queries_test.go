@@ -384,7 +384,7 @@ func TestBuildTopQueriesSQL(t *testing.T) {
 				`q.k_client_ip::pg_catalog.text AS "clientIp"`,
 				`ORDER BY q."totalTime" DESC NULLS LAST`,
 			},
-			notContains: []string{"pg_user", "s.planid", "s.bucket,", "s.datname"},
+			notContains: []string{"pg_user", "s.planid", "s.bucket,", "s.datname", "WHERE s.cmd_type"},
 		},
 		"pg_stat_monitor 1.1 identifies the database by name": {
 			src:  pgsmSource,
@@ -408,7 +408,7 @@ func TestBuildTopQueriesSQL(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cols, err := availableTopQueriesColumns(tc.src, tc.view)
 			require.NoError(t, err)
-			query := buildTopQueriesSQL(tc.src, tc.view, cols, tc.sort, 7)
+			query := rankStatementsSQL(statementsSQL(tc.src, tc.view, cols, ""), tc.sort, 7)
 			for _, want := range tc.contains {
 				assert.Contains(t, query, want)
 			}

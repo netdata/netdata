@@ -988,7 +988,9 @@ modules:
                   GRANT SELECT ON extensions.pg_stat_statements TO netdata;
                   ```
 
-                  Substitute the installed schema and view name. If both extensions are installed, Query Plan uses `pg_stat_monitor`.
+                  Substitute the installed schema and view name. If both extensions are installed, Query Plan uses `pg_stat_monitor`. It requires version 2.4 or later of the extension in the listing database to associate statement text with the recorded role. Older versions still serve Top Queries. After installing a newer library, update the extension in that database with `ALTER EXTENSION pg_stat_monitor UPDATE`.
+
+                  Query Plan omits `pg_stat_monitor` diagnostic entries with an unknown command type. These entries can contain the surrounding statement's text.
               - title: Grant the monitoring user read access to the planned tables
                 description: |
                   PostgreSQL checks table privileges when it plans a statement, so the monitoring user needs `SELECT` on the tables the statements read, and must be able to connect to their databases (`pg_hba.conf` and the `CONNECT` privilege).

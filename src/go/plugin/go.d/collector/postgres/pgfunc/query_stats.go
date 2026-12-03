@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/blang/semver/v4"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -30,7 +31,7 @@ func (s queryStatsSource) found() bool { return s.name != "" }
 
 // Choose the installed provider before testing its view. An unusable preferred provider must be reported.
 const preferredStatsProviderSQL = `
-SELECT e.oid, e.extname, e.extnamespace, n.nspname
+SELECT e.oid, e.extname, e.extversion, e.extnamespace, n.nspname
 FROM pg_catalog.pg_extension e
 JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) e.extnamespace
 WHERE e.extname OPERATOR(pg_catalog.=) ANY (ARRAY['pg_stat_monitor', 'pg_stat_statements']::pg_catalog.name[])
@@ -73,11 +74,12 @@ type statsViewIdentity struct {
 	extensionOID uint32
 	viewOID      uint32
 	canSelect    bool
+	extVersion   string
 }
 
 const statsViewIdentitySQL = `
 SELECT p.oid, p.extname, p.nspname, COALESCE(c.oid, 0::oid) AS view_oid,
-       COALESCE(has_table_privilege(c.oid, 'SELECT'), false) AS can_select
+       COALESCE(has_table_privilege(c.oid, 'SELECT'), false) AS can_select, p.extversion
 FROM (` + preferredStatsProviderSQL + `) p
 LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = p.extnamespace AND c.relname = p.extname AND c.relkind = 'v'
  AND EXISTS (
@@ -99,7 +101,7 @@ const verifiedStatsReadSQL = `WITH verified AS MATERIALIZED (
 
 func readStatsViewIdentity(ctx context.Context, tx *sql.Tx) (statsViewIdentity, error) {
 	var v statsViewIdentity
-	err := tx.QueryRowContext(ctx, statsViewIdentitySQL).Scan(&v.extensionOID, &v.name, &v.schema, &v.viewOID, &v.canSelect)
+	err := tx.QueryRowContext(ctx, statsViewIdentitySQL).Scan(&v.extensionOID, &v.name, &v.schema, &v.viewOID, &v.canSelect, &v.extVersion)
 	return v, err
 }
 
@@ -140,6 +142,13 @@ func lockStatsView(ctx context.Context, tx *sql.Tx, timeout functionTimeout) (st
 	}
 	if locked != view {
 		return statsViewIdentity{}, funcapi.ErrorResponse(503, "The statistics view %s changed during discovery. Retry after extension maintenance", qualified)
+	}
+	if locked.name == queryStatsSourcePgStatMonitor {
+		// Earlier SQL interfaces can associate representative text with a different role.
+		version, err := semver.ParseTolerant(locked.extVersion)
+		if err != nil || version.LT(semver.Version{Major: 2, Minor: 4}) {
+			return statsViewIdentity{}, funcapi.ErrorResponse(503, "Query Plan requires pg_stat_monitor 2.4 or later to identify the statement's recorded role. The installed extension version in this database is %q", locked.extVersion)
+		}
 	}
 	return locked, nil
 }

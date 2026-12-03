@@ -28,6 +28,7 @@ import (
 // These tests run against isolated clusters: they create roles, databases and schemas, and reset statistics.
 // NETDATA_POSTGRES_TEST_DSN names a superuser on a cluster with pg_stat_statements loaded and created in the DSN
 // database; NETDATA_POSTGRES_PGSM_TEST_DSN names a superuser on a cluster with pg_stat_monitor loaded and created.
+// The co-installation case also needs pg_stat_statements preloaded on the pg_stat_monitor cluster.
 
 func TestTopQueriesRowIdentityPostgreSQL(t *testing.T) {
 	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
@@ -406,21 +407,37 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 }
 
 func TestQueryPlanStatisticsViewPostgreSQL(t *testing.T) {
-	for provider, env := range map[string]string{
-		"pg_stat_statements": "NETDATA_POSTGRES_TEST_DSN",
-		"pg_stat_monitor":    "NETDATA_POSTGRES_PGSM_TEST_DSN",
+	for name, tc := range map[string]struct {
+		provider string
+		env      string
+		version  string
+	}{
+		"pg_stat_statements": {
+			provider: "pg_stat_statements",
+			env:      "NETDATA_POSTGRES_TEST_DSN",
+		},
+		"pg_stat_monitor": {
+			provider: "pg_stat_monitor",
+			env:      "NETDATA_POSTGRES_PGSM_TEST_DSN",
+			version:  "2.4",
+		},
+		"pg_stat_monitor_2.3": {
+			provider: "pg_stat_monitor",
+			env:      "NETDATA_POSTGRES_PGSM_TEST_DSN",
+			version:  "2.3",
+		},
 	} {
-		t.Run(provider, func(t *testing.T) {
-			dsn := os.Getenv(env)
+		t.Run(name, func(t *testing.T) {
+			dsn := os.Getenv(tc.env)
 			if dsn == "" {
-				t.Skip(env + " must name an isolated test cluster")
+				t.Skip(tc.env + " must name an isolated test cluster")
 			}
-			testQueryPlanStatisticsView(t, dsn, provider)
+			testQueryPlanStatisticsView(t, dsn, tc.provider, tc.version)
 		})
 	}
 }
 
-func testQueryPlanStatisticsView(t *testing.T, dsn, provider string) {
+func testQueryPlanStatisticsView(t *testing.T, dsn, provider, apiVersion string) {
 	t.Helper()
 	ctx := context.Background()
 	admin := openTestDB(t, dsn, "")
@@ -428,6 +445,27 @@ func testQueryPlanStatisticsView(t *testing.T, dsn, provider string) {
 	require.NoError(t, admin.QueryRowContext(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&version))
 	if version < 120000 {
 		t.Skip("Query Plan requires PostgreSQL 12 or later")
+	}
+
+	olderAPI := apiVersion == "2.3"
+	createProvider := "CREATE EXTENSION " + provider + " SCHEMA stats"
+	if apiVersion != "" {
+		var available bool
+		require.NoError(t, admin.QueryRowContext(ctx, `
+SELECT EXISTS (SELECT 1 FROM pg_available_extension_versions WHERE name = $1 AND version = $2)`,
+			provider, apiVersion).Scan(&available))
+		if !available {
+			t.Skipf("needs the %s %s SQL interface", provider, apiVersion)
+		}
+		createProvider += " VERSION '" + apiVersion + "'"
+	}
+	if olderAPI {
+		var preloaded bool
+		require.NoError(t, admin.QueryRowContext(ctx,
+			`SELECT current_setting('pg_stat_statements.max', true) IS NOT NULL`).Scan(&preloaded))
+		if !preloaded {
+			t.Skip("the co-installed provider test needs pg_stat_statements preloaded")
+		}
 	}
 
 	name := "qp_listing_" + strings.ToLower(rand.Text())
@@ -454,7 +492,7 @@ func testQueryPlanStatisticsView(t *testing.T, dsn, provider string) {
 	}
 	for _, stmt := range []string{
 		"CREATE SCHEMA stats",
-		"CREATE EXTENSION " + provider + " SCHEMA stats",
+		createProvider,
 		"CREATE SCHEMA moved_stats",
 		"GRANT USAGE ON SCHEMA stats, moved_stats TO " + ident,
 		"GRANT SELECT ON stats." + provider + " TO " + ident,
@@ -467,11 +505,16 @@ func testQueryPlanStatisticsView(t *testing.T, dsn, provider string) {
 	} {
 		exec(t, stmt)
 	}
+	if olderAPI {
+		exec(t, "CREATE EXTENSION pg_stat_statements SCHEMA stats")
+	}
 
+	const relation = "sample.readings"
+	const statement = "SELECT value FROM " + relation
 	roleDSN := queryPlanTestRoleDSN(t, dsn, name, name, password)
 	workload := openTestDB(t, roleDSN, "")
 	var value int
-	require.NoError(t, workload.QueryRowContext(ctx, "SELECT value FROM sample.readings").Scan(&value))
+	require.NoError(t, workload.QueryRowContext(ctx, statement).Scan(&value))
 	require.Equal(t, 7, value)
 
 	c := New()
@@ -499,28 +542,33 @@ func testQueryPlanStatisticsView(t *testing.T, dsn, provider string) {
 	info := func() *funcapi.FunctionResponse {
 		return raw.HandleRaw(ctx, funcapi.RawMethodRequest{Method: "query-plan", Info: true})
 	}
-	topQueryID := func(t *testing.T) string {
+	topQuery := func(t *testing.T, role, text string) (rowID, queryID string) {
 		t.Helper()
-		rows := functionRows(t, callTopQueries(t, c, "calls"))
+		resp := callTopQueries(t, c, "calls")
+		rows := functionRows(t, resp)
+		if provider == "pg_stat_monitor" {
+			assert.Contains(t, resp.Columns, "cpuUserTime", "Top Queries uses pg_stat_monitor")
+		}
 		for _, row := range rows {
-			if row["query"] == "SELECT value FROM sample.readings" && row["user"] == name {
+			if row["query"] == text && row["user"] == role && row["database"] == name {
 				id, ok := row["rowId"].(string)
 				require.True(t, ok)
 				require.NotEmpty(t, id)
-				return id
+				queryID, _ := row["queryid"].(string)
+				return id, queryID
 			}
 		}
-		t.Fatal("Top Queries did not list the recorded statement")
-		return ""
+		t.Fatalf("Top Queries did not attribute %q to %s in %s", text, role, name)
+		return "", ""
 	}
-	checkPlan := func(t *testing.T, id string) {
+	checkPlan := func(t *testing.T, role, text, id string) {
 		t.Helper()
 		resp := info()
 		require.Equal(t, 200, resp.Status, resp.Message)
 		require.Len(t, resp.RequiredParams, 1)
 		var selected string
 		for _, option := range resp.RequiredParams[0].Options {
-			if strings.Contains(option.Name, "SELECT value FROM sample.readings") {
+			if option.Name == name+" · "+role+" · "+text {
 				assert.False(t, option.Disabled, option.Name)
 				selected = option.ID
 				break
@@ -531,19 +579,66 @@ func testQueryPlanStatisticsView(t *testing.T, dsn, provider string) {
 		resp = raw.HandleRaw(ctx, funcapi.RawMethodRequest{Method: "query-plan", Args: []string{"statement:" + selected}})
 		rows := functionRows(t, resp)
 		require.NotEmpty(t, rows)
-		assert.Equal(t, "sample.readings", rows[0]["relation"])
+		assert.Equal(t, relation, rows[0]["relation"])
+		assert.Contains(t, resp.Help, "Recorded role: "+role+". Planning role: "+name+".")
+		assert.True(t, strings.HasSuffix(resp.Help, "\nStatement: "+text), resp.Help)
 		assert.Equal(t, original, readSession(t), "successful requests restore the same pooled session")
 	}
 
-	id := topQueryID(t)
-	checkPlan(t, id)
-	if provider != "pg_stat_statements" {
+	id, queryID := topQuery(t, name, statement)
+	if olderAPI {
+		for name, req := range map[string]funcapi.RawMethodRequest{
+			"info":     {Method: "query-plan", Info: true},
+			"explicit": {Method: "query-plan", Args: []string{"statement:" + id}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				resp := raw.HandleRaw(ctx, req)
+				assert.Equal(t, 503, resp.Status, resp.Message)
+				assert.Contains(t, resp.Message, "pg_stat_monitor")
+				assert.Contains(t, resp.Message, "2.4")
+				assert.Nil(t, resp.Data)
+			})
+		}
+		afterID, _ := topQuery(t, name, statement)
+		assert.Equal(t, id, afterID, "Top Queries keeps the preferred provider's Row ID")
+		return
+	}
+	if provider == "pg_stat_monitor" {
+		otherRole := name + "_app"
+		otherIdent := pgx.Identifier{otherRole}.Sanitize()
+		exec(t, "CREATE ROLE "+otherIdent)
+		t.Cleanup(func() {
+			_, err := admin.ExecContext(ctx, "DROP ROLE "+otherIdent)
+			assert.NoError(t, err)
+		})
+		exec(t, "GRANT pg_read_all_stats TO "+ident)
+		exec(t, "GRANT "+ident+" TO "+otherIdent)
+		exec(t, "ALTER ROLE "+otherIdent+" IN DATABASE "+ident+" SET search_path = sample, public")
+
+		// Different text with the same PostgreSQL query ID makes each role's source SQL distinguishable.
+		const otherStatement = "select value FROM " + relation
+		tx, err := db.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		_, err = tx.ExecContext(ctx, "SET LOCAL ROLE "+otherIdent)
+		require.NoError(t, err)
+		require.NoError(t, tx.QueryRowContext(ctx, otherStatement).Scan(&value))
+		require.Equal(t, 7, value)
+		require.NoError(t, tx.Commit())
+
+		otherID, otherQueryID := topQuery(t, otherRole, otherStatement)
+		require.NotEmpty(t, queryID)
+		assert.Equal(t, queryID, otherQueryID)
+		assert.NotEqual(t, id, otherID)
+		checkPlan(t, name, statement, id)
+		checkPlan(t, otherRole, otherStatement, otherID)
 		return
 	}
 
+	checkPlan(t, name, statement, id)
 	t.Run("extension relocation with warm Top Queries cache", func(t *testing.T) {
 		exec(t, "ALTER EXTENSION pg_stat_statements SET SCHEMA moved_stats")
-		checkPlan(t, id)
+		checkPlan(t, name, statement, id)
 	})
 	exec(t, "ALTER EXTENSION pg_stat_statements SET SCHEMA stats")
 
@@ -583,7 +678,7 @@ LIMIT 1`).Scan(&timeColumn))
 		}
 
 		exec(t, "GRANT SELECT ON stats.pg_stat_statements TO "+ident)
-		checkPlan(t, id)
+		checkPlan(t, name, statement, id)
 	})
 }
 

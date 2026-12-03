@@ -84,10 +84,9 @@ type planStatement struct {
 
 // statementSource reads the verified view using the transaction that holds its lock.
 type statementSource struct {
-	tx   *sql.Tx
-	src  statsViewIdentity
-	view map[string]bool
-	cols []pgColumn
+	tx         *sql.Tx
+	src        statsViewIdentity
+	statements string // grouped source rows used by both ranking and ID lookup
 	// maxTextLen is pg_stat_monitor's text limit in bytes, 0 for pg_stat_statements, which keeps the whole text.
 	maxTextLen int
 	version    int
@@ -258,29 +257,32 @@ func (f *funcQueryPlan) statementSource(
 		return nil, funcapi.InternalErrorResponse("%s lacks the columns a plan request reads", src.name)
 	}
 
-	// The provider key also feeds the public Row ID, where older pg_stat_monitor uses regrole's text.
-	// Keep its numeric form separate for role checks.
+	// Carry the recorded role independently of the public Top Queries row ID.
 	cols = append(cols, pgColumn{
 		ColumnMeta: funcapi.ColumnMeta{Name: "roleOID"},
 		agg:        aggKey,
 		src:        "userid",
-		format:     "%s::pg_catalog.oid",
 	})
 	source := &statementSource{
 		tx:      tx,
 		src:     locked,
-		view:    view,
-		cols:    cols,
 		version: version,
 		planAll: f.router.cfg.Functions.QueryPlan.PlanAllStatements,
 	}
+	var where string
 	if src.name == queryStatsSourcePgStatMonitor {
+		if !view["dbid"] || !view["queryid"] || !view["cmd_type"] {
+			return nil, funcapi.UnavailableResponse("Query Plan requires dbid, queryid and cmd_type in the pg_stat_monitor view")
+		}
+		// Diagnostic rows can contain the outer session's SQL. Exclude them before choosing a group's text.
+		where = "WHERE s.cmd_type OPERATOR(pg_catalog.<>) 0"
 		limit, err := pgsmTextLimit(ctx, tx)
 		if err != nil {
 			return nil, timeout.queryError(ctx, err, "failed to read pg_stat_monitor.pgsm_query_max_len")
 		}
 		source.maxTextLen = limit
 	}
+	source.statements = statementsSQL(src, view, cols, where)
 	return source, nil
 }
 
@@ -305,12 +307,12 @@ func pgsmTextLimit(ctx context.Context, db Queryer) (int, error) {
 
 // top returns the statements with the largest total execution time.
 func (s *statementSource) top(ctx context.Context, limit int) ([]planStatement, error) {
-	return s.query(ctx, buildTopQueriesSQL(s.src.queryStatsSource, s.view, s.cols, "totalTime", limit), true)
+	return s.query(ctx, rankStatementsSQL(s.statements, "totalTime", limit), true)
 }
 
 // byID returns the statement with the given top-queries Row ID, or nil when the view no longer has it.
 func (s *statementSource) byID(ctx context.Context, id string) (*planStatement, error) {
-	inner := `SELECT * FROM (` + statementsSQL(s.src.queryStatsSource, s.view, s.cols) + `) s WHERE s."rowId" = $3`
+	inner := `SELECT * FROM (` + s.statements + `) s WHERE s."rowId" = $3`
 	found, err := s.query(ctx, inner, false, id)
 	if err != nil || len(found) == 0 {
 		return nil, err

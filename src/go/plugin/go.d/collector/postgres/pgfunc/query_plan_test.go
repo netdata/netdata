@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -196,10 +197,10 @@ func (pt *planTest) expectStatementRead(statementPattern string, args ...driver.
 	return pt.mock.ExpectQuery(query).WithArgs(append([]driver.Value{planProviderExtensionOID, planProviderViewOID}, args...)...)
 }
 
-func (pt *planTest) expectProvider(src queryStatsSource, extensionOID, viewOID int, selectable bool) {
-	rows := sqlmock.NewRows([]string{"extension_oid", "extname", "nspname", "view_oid", "can_select"})
+func (pt *planTest) expectProvider(src queryStatsSource, extensionOID, viewOID int, selectable bool, version string) {
+	rows := sqlmock.NewRows([]string{"extension_oid", "extname", "nspname", "view_oid", "can_select", "extversion"})
 	if src.found() {
-		rows.AddRow(extensionOID, string(src.name), src.schema, viewOID, selectable)
+		rows.AddRow(extensionOID, string(src.name), src.schema, viewOID, selectable, version)
 	}
 	pt.mock.ExpectQuery(preferredStatsProviderPattern + planProviderMembershipPattern).
 		WillReturnRows(rows).RowsWillBeClosed()
@@ -211,9 +212,13 @@ func (pt *planTest) expectProviderLock(src queryStatsSource) {
 }
 
 func (pt *planTest) expectVerifiedProvider(src queryStatsSource, view map[string]bool) {
-	pt.expectProvider(src, planProviderExtensionOID, planProviderViewOID, true)
+	version := "1.11"
+	if src.name == queryStatsSourcePgStatMonitor {
+		version = "2.4"
+	}
+	pt.expectProvider(src, planProviderExtensionOID, planProviderViewOID, true, version)
 	pt.expectProviderLock(src)
-	pt.expectProvider(src, planProviderExtensionOID, planProviderViewOID, true)
+	pt.expectProvider(src, planProviderExtensionOID, planProviderViewOID, true, version)
 
 	rows := sqlmock.NewRows([]string{"attname"})
 	for name := range view {
@@ -1075,7 +1080,7 @@ func TestFuncQueryPlan_Unavailable(t *testing.T) {
 		"no statistics extension": {
 			prepare: func(pt *planTest) {
 				pt.expectVersion("170002")
-				pt.expectProvider(queryStatsSource{}, 0, 0, false)
+				pt.expectProvider(queryStatsSource{}, 0, 0, false, "")
 				pt.mock.ExpectRollback()
 			},
 			wantMsg: "No query statistics extension",
@@ -1145,10 +1150,10 @@ func TestFuncQueryPlan_RefusesUnverifiedProvider(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pt := newPlanTest(t, Config{})
 			pt.expectVersion("170002")
-			pt.expectProvider(pgssSource, planProviderExtensionOID, tc.beforeOID, tc.beforeACL)
+			pt.expectProvider(pgssSource, planProviderExtensionOID, tc.beforeOID, tc.beforeACL, "1.11")
 			if tc.recheck != nil {
 				pt.expectProviderLock(pgssSource)
-				pt.expectProvider(pgssSource, tc.recheck.extensionOID, tc.recheck.viewOID, tc.recheck.selectable)
+				pt.expectProvider(pgssSource, tc.recheck.extensionOID, tc.recheck.viewOID, tc.recheck.selectable, "1.11")
 			}
 			pt.mock.ExpectRollback()
 
@@ -1238,7 +1243,7 @@ func TestFuncQueryPlan_DiscoversProviderIndependentlyOfTopQueries(t *testing.T) 
 	// The catalog now reports a preferred provider whose view cannot be verified.
 	for _, info := range []bool{true, false} {
 		pt.expectVersion("170002")
-		pt.expectProvider(pgsmSource, planProviderExtensionOID, 0, false)
+		pt.expectProvider(pgsmSource, planProviderExtensionOID, 0, false, "2.4")
 		pt.mock.ExpectRollback()
 
 		resp := pt.handle(funcapi.RawMethodRequest{Info: info})
@@ -1249,26 +1254,65 @@ func TestFuncQueryPlan_DiscoversProviderIndependentlyOfTopQueries(t *testing.T) 
 	}
 }
 
-func TestFuncQueryPlan_LegacyPgStatMonitorRoleOID(t *testing.T) {
-	pt := newPlanTest(t, Config{})
-	pt.expectVersion("130016")
-	pt.expectVerifiedProvider(pgsmSource, pgsmColumns11)
-	pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+func TestFuncQueryPlan_UnsupportedPgStatMonitor(t *testing.T) {
+	for _, version := range []string{"1.1", "2.3", "unknown"} {
+		for _, widen := range []bool{false, true} {
+			for name, req := range map[string]funcapi.RawMethodRequest{
+				"info": {Info: true}, "automatic": {}, "by ID": {Args: []string{"statement:[1]"}},
+			} {
+				t.Run(version+"/widen="+strconv.FormatBool(widen)+"/"+name, func(t *testing.T) {
+					cfg := Config{}
+					cfg.Functions.QueryPlan.PlanAllStatements = widen
+					pt := newPlanTest(t, cfg)
+					pt.expectVersion("170002")
+					pt.expectProvider(pgsmSource, planProviderExtensionOID, planProviderViewOID, true, version)
+					pt.expectProviderLock(pgsmSource)
+					pt.expectProvider(pgsmSource, planProviderExtensionOID, planProviderViewOID, true, version)
+					pt.mock.ExpectRollback()
 
-	const id = `["shop", "app", "-42", true, "client", "127.0.0.1"]`
-	const querySQL = `pg_catalog\.pg_has_role\(s\."roleOID", m\.effective_oid, 'MEMBER'\)` +
-		planStatementDataJoinPattern + `json_build_array\(q\.k_datname, q\.k_userid, q\.k_queryid, q\.k_toplevel, ` +
-		`q\.k_application_name, q\.k_client_ip\)::pg_catalog\.text AS "rowId".*q\.k_userid::pg_catalog\.oid AS "roleOID"`
-	pt.expectStatementRead(querySQL).WillReturnRows(statementRows([]any{id, "SELECT 1", "shop", "app", "allowed", 17123}))
+					resp := pt.handle(req)
+					require.Equal(t, 503, resp.Status, resp.Message)
+					assert.Contains(t, resp.Message, "pg_stat_monitor 2.4")
+					assert.Contains(t, resp.Message, version)
+					assert.Empty(t, pt.databases)
+				})
+			}
+		}
+	}
+}
+
+func TestFuncQueryPlan_PgStatMonitorProvenance(t *testing.T) {
+	const id = `[5, 10, "7", true, "client", "127.0.0.1"]`
+	const classifiedRows = `FROM "public"\."pg_stat_monitor" s WHERE s\.cmd_type OPERATOR\(pg_catalog\.<>\) 0 GROUP BY`
+	pt := newPlanTest(t, Config{})
+	pt.expectVersion("170002")
+	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
+	pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+	pt.expectStatementRead(classifiedRows + `.*ORDER BY q\."totalTime"`).WillReturnRows(emptyStatementRows(true))
+	pt.expectStatementRead(classifiedRows+`.*WHERE s\."rowId" = \$3`, id).WillReturnRows(emptyStatementRows(true))
 	pt.mock.ExpectRollback()
 
-	resp := pt.handle(funcapi.RawMethodRequest{Info: true})
-	require.Equal(t, 200, resp.Status, resp.Message)
-	options := selectorOptions(t, resp)
-	require.Len(t, options, 1)
-	assert.Equal(t, statementOptionID(id), options[0].ID)
-	assert.False(t, options[0].Disabled)
-	assert.Zero(t, pt.db.Stats().InUse)
+	resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:" + id}})
+	require.Equal(t, 404, resp.Status, resp.Message)
+	assert.Empty(t, pt.databases)
+}
+
+func TestFuncQueryPlan_PgStatMonitorMissingIdentityColumn(t *testing.T) {
+	for _, column := range []string{"dbid", "queryid", "cmd_type"} {
+		t.Run(column, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.expectVersion("170002")
+			view := maps.Clone(pgsmColumns24)
+			delete(view, column)
+			pt.expectVerifiedProvider(pgsmSource, view)
+			pt.mock.ExpectRollback()
+
+			resp := pt.handle(funcapi.RawMethodRequest{Info: true})
+			require.Equal(t, 503, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, column)
+			assert.Empty(t, pt.databases)
+		})
+	}
 }
 
 func TestFuncQueryPlan_PgStatMonitorTruncation(t *testing.T) {
