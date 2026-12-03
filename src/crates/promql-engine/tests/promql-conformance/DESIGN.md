@@ -1044,6 +1044,48 @@ The live gauge comparison prices float execution. The C provider verifies
 histogram execution.
 [Source revisions, reference cases and aligned native measurements](streaming-moving-typed-first-qualification.json)
 
+#### Bare moving windows with optional engine flags
+
+The prepared evaluator admits count, presence, minimum, maximum, variance,
+standard deviation, first and last at the root of a moving range query with
+either start timestamps or delayed metric-name removal enabled. Their kernels
+use sample values and evaluation times. First and last preserve the input
+labels. The other six use the shared output-label projection. The catalog
+validates names before opening a sample cursor, and these operators only keep
+or remove labels. A malformed label fails during expansion. With valid labels,
+a later sample failure reaches the caller. The implementation adds no state
+per member or window. Operators that create labels still need their own checks.
+
+Each of the six streaming panels reached 8,186 of 21,442 queries, up from
+8,148. The 38 additions belong to the bundled upstream-tests profile. The
+static estimate of 37 missed `stddev_over_time((metric[2m]))`. Twenty-nine
+queries returned 112 values and nine returned an empty matrix. All 177,540
+previously completed records across both evaluators matched byte for byte.
+Both optimized builds passed 1,210 units. The standing output-identity cohort
+gained six cases that check the labels preserved by `last_over_time`
+under this profile, reaching 61 of 120 on the streaming evaluator.
+
+The public C fixture exercised all four flag combinations. Across 1,056
+executions, streaming gained 288 successful responses and reached 48 expected
+provider errors. All 816 successful responses across both evaluators matched
+the reference logical sample counts. The 144 streaming controls with a map,
+group or offset still declined before a sample read. The existing numeric
+window rule also kept its prior behavior under these options.
+
+| Tier-zero maximum with both flags enabled | Native Netdata | Frozen PromQL | Streaming PromQL |
+|---|---:|---:|---:|
+| First request / repeat | 3.62 / 1.43 ms | 4.05 / 2.19 ms | 3.73 / 2.59 ms |
+| Decoded positions | 3,600 | 3,600 | 3,600 |
+| Warm query-owned bytes | — | 79,982 | 79,878 |
+| Warm request-pinned bytes | — | 8,392 | 8,392 |
+
+All 6,840 measured values matched. Across four restores, the median paired
+repeat took 1.81× native wall time and 1.23× frozen wall time. The streaming
+and frozen readers each opened one cursor and acquired five pages. First and
+repeat measurements are recorded separately. This live fixture exercises
+floats. The public C fixture supplies the histogram inputs.
+[Signed source, profile controls and native cost](streaming-moving-fold-profiles-qualification.json)
+
 The private moving evaluator can still decline after reading a histogram in
 rate, increase, delta, sum, average, instantaneous rate or delta, changes
 and resets. For first- and last-value results, two cases remain open. A
