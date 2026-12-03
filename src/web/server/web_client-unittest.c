@@ -1010,7 +1010,7 @@ int web_client_static_redirect_unittest(void)
 
     // the response headers are sent to one end and read back from the other
     int sv[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
+    if (!sock_create_loopback_pair(sv)) {
         fprintf(stderr, "  FAILED: cannot create a socket pair: %s\n", strerror(errno));
         web_client_test_remove_web_dir(web_dir);
         return 1;
@@ -1102,8 +1102,8 @@ int web_client_static_redirect_unittest(void)
     WEB_CLIENT_TEST(memory_accounting == 0, "web client leaked %zu accounted bytes", memory_accounting);
 
     netdata_configured_web_dir = saved_web_dir;
-    close(sv[0]);
-    close(sv[1]);
+    sock_close(sv[0]);
+    sock_close(sv[1]);
     web_client_test_remove_web_dir(web_dir);
 
     if (errors)
