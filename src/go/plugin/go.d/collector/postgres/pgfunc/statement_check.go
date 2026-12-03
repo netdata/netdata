@@ -78,10 +78,12 @@ func classifyStatement(ctx context.Context, text string, prefix bool) (statement
 
 type statementClassifier struct {
 	statementCheck
-	scanner statementScanner
-	current token
-	depth   int
-	lock    string
+	scanner    statementScanner
+	current    token
+	depth      int
+	lock       string
+	afterAS    bool // AS introducing a label, including a label that is itself a keyword
+	intoTarget bool // preceding INTO may introduce a destination relation
 }
 
 func (c *statementClassifier) run() {
@@ -212,10 +214,12 @@ func (c *statementClassifier) cycleValue(delimiter string) bool {
 	if c.current.kind == tokenEnd || c.current.is(delimiter) {
 		return false
 	}
+	afterDot := false
 	for c.reason == "" && c.current.kind != tokenEnd && c.depth >= depth {
-		if c.depth == depth && c.take(delimiter) {
+		if !afterDot && c.depth == depth && c.take(delimiter) {
 			return true
 		}
+		afterDot = c.current.is(".")
 		afterOpening := c.current.is("(")
 		c.advance()
 		if afterOpening && c.current.is("WITH") {
@@ -280,7 +284,17 @@ func (c *statementClassifier) advance() {
 		c.current = token{}
 		return
 	}
+	previous := c.current
 	c.current = c.scanner.next()
+	// SELECT INTO is followed by a relation name or a table modifier. INTO is also a valid
+	// target label and field name, and XML constructors accept NAME into before a comma or ')'.
+	if c.intoTarget && (c.current.kind == tokenWord || c.current.kind == tokenQuoted || c.current.kind == tokenUnicodeIdent) {
+		c.reason = reasonCreatesTable
+		return
+	}
+	isName := c.afterAS || previous.is(".")
+	c.afterAS = c.current.is("AS") && !isName
+	c.intoTarget = c.current.is("INTO") && !isName
 	switch {
 	case c.current.is("("):
 		c.depth++
@@ -299,8 +313,6 @@ func (c *statementClassifier) advance() {
 			c.text = c.text[:end]
 		}
 		c.current = token{}
-	case c.current.is("INTO"):
-		c.reason = reasonCreatesTable
 	}
 
 	// Match the four row-lock strengths described in SELECT's FOR clause.

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -297,11 +298,19 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
-	u, err := url.Parse(dsn)
-	require.NoError(t, err)
-	require.Contains(t, []string{"postgres", "postgresql"}, u.Scheme, "NETDATA_POSTGRES_TEST_DSN must be a URL")
-	u.User = url.UserPassword(role, password)
-	dsn = u.String()
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		require.NoError(t, err)
+		u.User = url.UserPassword(role, password)
+		query := u.Query()
+		query.Del("user")
+		query.Del("password")
+		u.RawQuery = query.Encode()
+		dsn = u.String()
+	} else {
+		// The generated role and password consist solely of identifier-safe characters.
+		dsn += " user=" + role + " password=" + password
+	}
 	db := openTestDB(t, dsn, "")
 	table := schema + ".readings"
 	view := schema + ".locked_readings"
@@ -352,9 +361,11 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 	}
 
 	t.Run("long read by selector ID", func(t *testing.T) {
-		name := database + " · " + role + " · SELECT (full text checked on selection)"
-		option := findOption(t, name)
-		assert.Equal(t, name, option.Name)
+		prefix := database + " · " + role + " · SELECT · "
+		option := findOption(t, prefix)
+		rowID, err := base64.RawURLEncoding.DecodeString(option.ID)
+		require.NoError(t, err)
+		assert.Equal(t, prefix+string(rowID)+" (full text checked on selection)", option.Name)
 		resp := explain(option.ID)
 		rows := functionRows(t, resp)
 		require.NotEmpty(t, rows)

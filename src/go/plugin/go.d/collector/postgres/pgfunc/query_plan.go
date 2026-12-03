@@ -435,7 +435,7 @@ func statementLabel(s planStatement) string {
 		if command == "" {
 			command = "statement"
 		}
-		return fmt.Sprintf("%s · %s · %s (full text checked on selection)", orUnknown(s.database), orUnknown(s.user), command)
+		return fmt.Sprintf("%s · %s · %s · %s (full text checked on selection)", orUnknown(s.database), orUnknown(s.user), command, s.id)
 	}
 	text := strmutil.TruncateText(strings.Join(strings.Fields(s.text), " "), maxLabelLength)
 	return fmt.Sprintf("%s · %s · %s", orUnknown(s.database), orUnknown(s.user), text)
@@ -685,7 +685,8 @@ func explainPrepared(ctx context.Context, conn PlanConn, prepare string) ([]stri
 	}
 	out, err = conn.Query(ctx, "EXPLAIN (FORMAT JSON, VERBOSE, SETTINGS) "+execute)
 	var pgErr *pgconn.PgError
-	if params > 0 && errors.As(err, &pgErr) && (pgErr.Code == "23502" || pgErr.Code == "23514") {
+	if params > 0 && errors.As(err, &pgErr) && pgErr.SchemaName != "" && pgErr.DataTypeName != "" &&
+		(pgErr.Code == "23502" || pgErr.Code == "23514") {
 		return nil, fmt.Errorf("%w: %w", errLegacyPlanConstraint, err)
 	}
 	return out, err
@@ -763,7 +764,7 @@ func isSearchPathUser(e string) bool {
 }
 
 // Legacy EXPLAIN EXECUTE can fail a domain constraint when it supplies NULL for a parameter.
-var errLegacyPlanConstraint = errors.New("PostgreSQL could not plan this statement with NULL parameter values")
+var errLegacyPlanConstraint = errors.New("PostgreSQL reported a domain constraint while planning with NULL parameter values")
 
 // SQLSTATE codes a plan request maps to its own statuses.
 const (

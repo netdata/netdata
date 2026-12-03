@@ -344,7 +344,7 @@ func TestFuncQueryPlan_LegacyNullDomain(t *testing.T) {
 			pt := newPlanTest(t, Config{})
 			pt.expectVersion("130016")
 			pt.conn.version, pt.conn.params = "130016", "1"
-			pt.conn.fail = map[string]error{"EXPLAIN": &pgconn.PgError{Code: code, Message: "domain constraint violation"}}
+			pt.conn.fail = map[string]error{"EXPLAIN": &pgconn.PgError{Code: code, SchemaName: "app", DataTypeName: "order_id", Message: "domain constraint violation"}}
 			pt.expectStatements([]any{"domain-id", "SELECT $1::app.order_id", "shop", "app"})
 			resp := pt.handle(funcapi.RawMethodRequest{})
 			require.Equal(t, 400, resp.Status, resp.Message)
@@ -352,6 +352,18 @@ func TestFuncQueryPlan_LegacyNullDomain(t *testing.T) {
 			assert.Empty(t, resp.Data)
 		})
 	}
+}
+
+func TestFuncQueryPlan_LegacyConstraintWithoutDomain(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	pt.expectVersion("130016")
+	pt.conn.version, pt.conn.params = "130016", "1"
+	pt.conn.fail = map[string]error{"EXPLAIN": &pgconn.PgError{Code: "23514", Message: "application constraint"}}
+	pt.expectStatements(stmtJoin)
+	resp := pt.handle(funcapi.RawMethodRequest{})
+	require.Equal(t, 500, resp.Status, resp.Message)
+	assert.Contains(t, resp.Message, "application constraint")
+	assert.NotContains(t, resp.Message, "NULL parameter")
 }
 
 func TestFuncQueryPlan_SelectStatement(t *testing.T) {
@@ -474,6 +486,7 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 				opt := selectorOptions(t, resp)[0]
 				assert.False(t, opt.Disabled)
 				assert.Contains(t, opt.Name, "full text checked on selection")
+				assert.Contains(t, opt.Name, id)
 				assert.Empty(t, pt.databases)
 			case tc.wantStatus != 200:
 				assert.Empty(t, pt.databases)

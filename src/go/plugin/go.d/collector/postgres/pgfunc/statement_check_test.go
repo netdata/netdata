@@ -59,6 +59,22 @@ func TestCheckStatement(t *testing.T) {
 				command: "WITH",
 			},
 		},
+		"into as a target label or field": {
+			text: "SELECT t.into AS into FROM (SELECT 1 AS into) AS t",
+			want: statementCheck{text: "SELECT t.into AS into FROM (SELECT 1 AS into) AS t", command: "SELECT"},
+		},
+		"into as an XML element name": {
+			text: "SELECT xmlelement(NAME into), xmlpi(NAME into, 'text')",
+			want: statementCheck{text: "SELECT xmlelement(NAME into), xmlpi(NAME into, 'text')", command: "SELECT"},
+		},
+		"select into after a field named into": {
+			text: "SELECT t.into INTO subtotal FROM t",
+			want: statementCheck{text: "SELECT t.into INTO subtotal FROM t", command: "SELECT", reason: reasonCreatesTable},
+		},
+		"cycle mark with a qualified type name": {
+			text: "WITH RECURSIVE t(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM t WHERE n<3) CYCLE n SET flag TO app.using 'Y' DEFAULT app.using 'N' USING path SELECT * FROM t",
+			want: statementCheck{text: "WITH RECURSIVE t(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM t WHERE n<3) CYCLE n SET flag TO app.using 'Y' DEFAULT app.using 'N' USING path SELECT * FROM t", command: "WITH"},
+		},
 		"trailing semicolon is dropped": {
 			text: "  SELECT 1 -- note\n ; -- done",
 			want: statementCheck{
