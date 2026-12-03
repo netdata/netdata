@@ -4924,11 +4924,7 @@ impl CompiledQuery {
             self.statistics_total(node, prepared, rosters, local_units, control, account)?;
         let copies = self.finish_invariant(call, prepared, rosters, units, control, account)?;
         if let Some(copies) = copies {
-            let multiplied = units.checked_mul(copies.max(0) as u64);
-            units = multiplied.unwrap_or(u64::MAX);
-            if multiplied.is_none() {
-                account.statistics_overflow();
-            }
+            units = crate::statistics::repeated_units(units, copies, account);
         }
         rosters.finish_statistics(node, units, children, account);
         Ok(copies)

@@ -18,6 +18,47 @@ pub(crate) struct SelectorSchedule {
     pub(crate) lookback_ms: i64,
 }
 
+pub(crate) enum SelectorValue<'a> {
+    Borrowed(crate::value::SampleValueRef<'a>),
+    Owned(ValueParts),
+}
+
+impl SelectorValue<'_> {
+    pub(crate) fn as_ref(&self) -> crate::value::SampleValueRef<'_> {
+        match self {
+            Self::Borrowed(value) => *value,
+            Self::Owned(value) => value.value.as_ref(),
+        }
+    }
+}
+
+pub(crate) struct SelectorPoint<'a> {
+    pub(crate) time_ms: i64,
+    pub(crate) start_time_ms: i64,
+    pub(crate) value: SelectorValue<'a>,
+}
+
+impl<'a> From<SampleRef<'a>> for SelectorPoint<'a> {
+    fn from(point: SampleRef<'a>) -> Self {
+        Self {
+            time_ms: point.time_ms,
+            start_time_ms: point.start_time_ms,
+            value: SelectorValue::Borrowed(point.value),
+        }
+    }
+}
+
+#[cfg(test)]
+impl SelectorPoint<'_> {
+    fn as_ref(&self) -> SampleRef<'_> {
+        SampleRef {
+            time_ms: self.time_ms,
+            start_time_ms: self.start_time_ms,
+            value: self.value.as_ref(),
+        }
+    }
+}
+
 struct FullValue;
 
 impl crate::instant_select::Projector for FullValue {
@@ -47,7 +88,7 @@ pub(crate) fn scan_projected<S: SeriesSource>(
     statistics_only: bool,
     control: &Control,
     account: &QueryAccounting,
-    mut emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
+    mut emit: impl FnMut(i64, SelectorPoint<'_>, u64) -> Result<(), ExecutionError>,
 ) -> Result<(), ExecutionError> {
     schedule.validate()?;
     let _observation = control.observe(account);
@@ -75,10 +116,10 @@ pub(crate) fn scan_projected<S: SeriesSource>(
         if let Some((time_ms, start_time_ms, value)) = point {
             emit(
                 tick,
-                SampleRef {
+                SelectorPoint {
                     time_ms,
                     start_time_ms,
-                    value,
+                    value: SelectorValue::Borrowed(value),
                 },
                 statistics::weight(value),
             )?;
@@ -111,11 +152,19 @@ pub(crate) fn scan_projected<S: SeriesSource>(
             next,
             |time, point| earlier(time, point.map(|(t, st, value)| (t, st, value.as_ref()))),
         )?;
-        selected(
-            schedule.end_ms,
-            last.as_ref()
-                .map(|(t, st, value)| (*t, *st, value.as_ref())),
-        )?;
+        if let Some((time_ms, start_time_ms, value)) = last {
+            let units = statistics::weight(value.value.as_ref());
+            // Transfer the final projection to its consumer once the input has succeeded.
+            emit(
+                schedule.end_ms,
+                SelectorPoint {
+                    time_ms,
+                    start_time_ms,
+                    value: SelectorValue::Owned(value),
+                },
+                units,
+            )?;
+        }
     }
     control.check()?;
     Ok(())
@@ -274,7 +323,7 @@ mod tests {
         schedule: SelectorSchedule,
         control: &Control,
         account: &QueryAccounting,
-        emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
+        mut emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         scan_projected(
             open_cursor(series, bounds, control, account)?,
@@ -283,7 +332,7 @@ mod tests {
             false,
             control,
             account,
-            emit,
+            |tick, point, units| emit(tick, point.as_ref(), units),
         )
     }
 
@@ -292,7 +341,7 @@ mod tests {
         control: &Control,
         account: &'a QueryAccounting,
         open: impl FnOnce() -> Result<SeriesReader<'a, S>, StorageError>,
-        emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
+        mut emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         scan_projected(
             open()?,
@@ -301,7 +350,7 @@ mod tests {
             false,
             control,
             account,
-            emit,
+            |tick, point, units| emit(tick, point.as_ref(), units),
         )
     }
 
@@ -444,7 +493,7 @@ mod tests {
             &Control::default(),
             &account,
             |tick, point, units| {
-                selected.push((tick, point.time_ms, units));
+                selected.push((tick, point.as_ref().time_ms, units));
                 Ok(())
             },
         )

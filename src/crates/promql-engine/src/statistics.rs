@@ -122,6 +122,12 @@ pub(crate) fn add_units(total: &mut u64, units: u64, account: &QueryAccounting) 
         account.statistics_overflow();
     }
 }
+pub(crate) fn repeated_units(units: u64, copies: i64, account: &QueryAccounting) -> u64 {
+    units.checked_mul(copies.max(0) as u64).unwrap_or_else(|| {
+        account.statistics_overflow();
+        u64::MAX
+    })
+}
 
 #[derive(Debug)]
 pub(crate) struct OwnedSamples {

@@ -8,12 +8,15 @@ use crate::{
     result::OwnedValue,
     statistics::ValueParts,
     storage::LabelsRef,
-    streaming::selector::{SelectorSchedule, open_clock_member, scan_projected},
+    streaming::selector::{
+        SelectorPoint, SelectorSchedule, SelectorValue, open_clock_member, scan_projected,
+    },
 };
 
 pub(in crate::execution) struct SelectionPlan {
     selector: NodeId,
     schedule: SelectorSchedule,
+    invariant_output: Option<Grid>,
     offset_ms: i64,
     clock_values: bool,
     labels: LabelProjection,
@@ -41,8 +44,8 @@ struct ProductiveTick {
     before_output: Option<LabelProjection>,
     during_output: bool,
     delayed: bool,
-    values: AccountedVec<(usize, f64)>,
-    samples: OwnedSamples,
+    values: AccountedVec<(usize, OwnedValue)>,
+    floats: OwnedSamples,
 }
 
 impl<S: OutputSink> SelectionOutput<'_, S> {
@@ -51,7 +54,7 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
         ordinal: usize,
         labels: LabelsRef<'_>,
         lookup_ms: i64,
-        sample: SampleRef<'_>,
+        sample: SelectorPoint<'_>,
         units: u64,
     ) -> Result<(), ExecutionError> {
         self.progress.add(units);
@@ -68,12 +71,19 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
             return Ok(());
         };
         if let Some(tick) = &mut self.tick {
-            let SampleValueRef::Float(number) = value.as_ref() else {
-                unreachable!("pointwise functions produce floats");
+            let value = match value {
+                SelectorValue::Borrowed(value) => OwnedValue::from_sample_checked(
+                    value,
+                    self.control,
+                    self.account,
+                    MemoryKind::Workspace,
+                )?,
+                SelectorValue::Owned(value) => value.value,
             };
-            drop(value);
-            tick.values.push((ordinal, number));
-            tick.samples.add(1);
+            if matches!(value, OwnedValue::Float(_)) {
+                tick.floats.add(1);
+            }
+            tick.values.push((ordinal, value));
             return Ok(());
         }
         scheduled_output::emit_point(
@@ -96,7 +106,7 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
         if let Some(failure) = self.map_failure {
             return Err(failure.error);
         }
-        let Some(tick) = self.tick else {
+        let Some(mut tick) = self.tick else {
             return Ok(());
         };
         let (control, account) = (self.control, self.account);
@@ -116,8 +126,21 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
         let mut cleaned = tick
             .during_output
             .then(|| crate::evaluator::UniqueKinds::new(account));
-        let time_ms = self.plan.schedule.start_ms + self.plan.offset_ms;
-        for (position, &(ordinal, number)) in tick.values.iter().enumerate() {
+        let first = self.plan.schedule.start_ms + self.plan.offset_ms;
+        let grid = self.plan.invariant_output.unwrap_or(Grid {
+            start_ms: first,
+            end_ms: first,
+            interval_ms: self.plan.schedule.step_ms,
+        });
+        if self.plan.invariant_output.is_some() {
+            let copies = grid.steps().expect("activated output grid");
+            account.queryable_samples(crate::statistics::repeated_units(
+                self.progress.units(),
+                copies,
+                account,
+            ));
+        }
+        for (position, (ordinal, value)) in tick.values.into_iter().enumerate() {
             control.check()?;
             catalog
                 .with_series(selector, ordinal, |series| {
@@ -131,22 +154,30 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
                         seen.insert((key, 1), account, control)?;
                     }
                     let id = if tick.delayed { position } else { ordinal };
-                    scheduled_output::emit_point(
-                        self.sink,
-                        id,
-                        &labels,
-                        SampleRef {
-                            time_ms,
-                            start_time_ms: 0,
-                            value: SampleValueRef::Float(number),
-                        },
-                        control,
-                        account,
-                    )?;
-                    account.output(1);
+                    let mut clock = Traversal::new(grid, true);
+                    while let Some((time_ms, _)) = clock.current() {
+                        control.check()?;
+                        scheduled_output::emit_point(
+                            self.sink,
+                            id,
+                            &labels,
+                            SampleRef {
+                                time_ms,
+                                start_time_ms: 0,
+                                value: value.as_ref(),
+                            },
+                            control,
+                            account,
+                        )?;
+                        account.output(1);
+                        clock.advance();
+                    }
                     Ok::<(), ExecutionError>(())
                 })
                 .expect("expanded selector series")?;
+            if matches!(value, OwnedValue::Float(_)) {
+                tick.floats.resize(tick.floats.units() - 1);
+            }
         }
         Ok(())
     }
@@ -161,12 +192,12 @@ enum Map {
 impl Map {
     fn apply<'a>(
         self,
-        value: Value<'a>,
+        value: SelectorValue<'a>,
         time_ms: i64,
         start_time_ms: i64,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Option<Value<'a>>, ExecutionError> {
+    ) -> Result<Option<SelectorValue<'a>>, ExecutionError> {
         match self {
             Self::Negate => value.negate(control, account).map(Some),
             Self::Function(function) => {
@@ -177,25 +208,13 @@ impl Map {
                 };
                 Ok(function
                     .apply(argument, account, control)?
-                    .map(|number| Value::float(number, account)))
+                    .map(|number| SelectorValue::float(number, account)))
             }
         }
     }
 }
 
-enum Value<'a> {
-    Borrowed(SampleValueRef<'a>),
-    Owned(ValueParts),
-}
-
-impl Value<'_> {
-    fn as_ref(&self) -> SampleValueRef<'_> {
-        match self {
-            Self::Borrowed(value) => *value,
-            Self::Owned(value) => value.value.as_ref(),
-        }
-    }
-
+impl SelectorValue<'_> {
     fn negate(self, control: &Control, account: &QueryAccounting) -> Result<Self, ExecutionError> {
         if let SampleValueRef::Float(value) = self.as_ref() {
             return Ok(Self::float(crate::numerical::source_neg(value), account));
@@ -236,7 +255,12 @@ impl SelectionPlan {
         }
         let header = prepared.evaluator_header();
         let grid = Grid::from(header);
-        if !grid.forward_without_wrap() || grid.start_ms > grid.end_ms {
+        if !grid.forward_without_wrap()
+            || grid
+                .end_ms
+                .checked_sub(grid.start_ms)
+                .is_none_or(|span| span < 0)
+        {
             return Ok(None);
         }
         let lookback_ms = prepared.lookback_ms(query.options.lookback_ms);
@@ -254,19 +278,50 @@ impl SelectionPlan {
                 Expr::Selector(selector) => {
                     if selector.anchored
                         || selector.smoothed
-                        || selector.modifiers.timestamp.is_some()
                         || selector.modifiers.start_or_end.is_some()
                         || selector.modifiers.original_offset_expression.is_some()
                     {
                         return Ok(None);
                     }
+                    let fixed = selector.modifiers.timestamp.is_some();
+                    let lookup = if fixed {
+                        let source = Grid::from(prepared.scope_header(node, header));
+                        if !prepared.flags().invariants[expression.root.0]
+                            || source.start_ms != source.end_ms
+                            || !grid.steps().is_ok_and(|steps| steps > 0)
+                            || selector.modifiers.original_offset % 1_000_000 != 0
+                            || maps.iter().any(|map| {
+                                matches!(
+                                    map,
+                                    Map::Function(
+                                        PointwiseFunction::Timestamp
+                                            | PointwiseFunction::StartTimestamp { .. }
+                                    )
+                                )
+                            })
+                            || !crate::evaluator::supports_selector_schedule(
+                                node,
+                                selector,
+                                prepared,
+                                false,
+                                lookback_ms,
+                                source,
+                            )
+                        {
+                            return Ok(None);
+                        }
+                        source
+                    } else {
+                        grid
+                    };
                     let offset_ms =
-                        prepared.adjusted_offset(node, &selector.modifiers, grid.start_ms)
+                        prepared.adjusted_offset(node, &selector.modifiers, lookup.start_ms)
                             / 1_000_000;
-                    let Some(start_ms) = grid.start_ms.checked_sub(offset_ms) else {
+                    let Some(start_ms) = lookup.start_ms.checked_sub(offset_ms) else {
                         return Ok(None);
                     };
-                    let last = grid.end_ms - (grid.end_ms - grid.start_ms) % grid.interval_ms;
+                    let last =
+                        lookup.end_ms - (lookup.end_ms - lookup.start_ms) % lookup.interval_ms;
                     let Some(end_ms) = last.checked_sub(offset_ms) else {
                         return Ok(None);
                     };
@@ -290,9 +345,10 @@ impl SelectionPlan {
                         schedule: SelectorSchedule {
                             start_ms,
                             end_ms,
-                            step_ms: grid.interval_ms,
+                            step_ms: lookup.interval_ms,
                             lookback_ms,
                         },
+                        invariant_output: fixed.then_some(grid),
                         offset_ms,
                         clock_values: query.timestamp_selectors[node.0],
                         labels,
@@ -396,7 +452,7 @@ impl SelectionPlan {
         let _inner = account.phase(crate::statistics::Phase::Inner);
         let mut output = SelectionOutput {
             plan: self,
-            progress: PrimaryProgress::new(account, 0, true),
+            progress: PrimaryProgress::new(account, 0, self.invariant_output.is_none()),
             control,
             account,
             sink,
@@ -426,7 +482,12 @@ impl SelectionPlan {
                         );
                         width = scan_width;
                     }
-                    let (_, labels) = projected_labels(series, self.labels, control, account)?;
+                    // Staged values project their labels at publication.
+                    let labels = if output.tick.is_some() {
+                        AccountedVec::new(account, MemoryKind::Workspace)
+                    } else {
+                        projected_labels(series, self.labels, control, account)?.1
+                    };
                     let input = crate::streaming::open_cursor(series, bounds, control, account)?;
                     scan_projected(
                         input,
@@ -491,7 +552,7 @@ impl SelectionPlan {
                 account.work(1);
                 for (ordinal, labels, member) in &mut *members {
                     member.visit(tick, control, |time_ms, point, units| {
-                        output.emit(*ordinal, labels, time_ms, point, units)
+                        output.emit(*ordinal, labels, time_ms, point.into(), units)
                     })?;
                 }
                 clock.advance();
@@ -502,20 +563,20 @@ impl SelectionPlan {
 
     fn map<'a>(
         &self,
-        sample: SampleRef<'a>,
+        sample: SelectorPoint<'a>,
         time_ms: i64,
         ordinal: usize,
         failure: &mut Option<MapFailure>,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Option<Value<'a>>, ExecutionError> {
-        let mut value = Value::Borrowed(sample.value);
+    ) -> Result<Option<SelectorValue<'a>>, ExecutionError> {
         let mut source_ms = if self.clock_values {
             sample.time_ms
         } else {
             time_ms
         };
         let mut start_time_ms = sample.start_time_ms;
+        let mut value = sample.value;
         for (depth, map) in self.maps.iter().rev().enumerate() {
             control.check()?;
             account.work(1);
@@ -557,11 +618,13 @@ impl SelectionPlan {
         account: &QueryAccounting,
     ) -> Result<Option<ProductiveTick>, ExecutionError> {
         let delayed = query.options.delayed_name_removal;
-        let output_collision = (self.labels != LabelProjection::All || delayed)
+        let fixed = self.invariant_output.is_some();
+        let output_collision = (fixed || self.labels != LabelProjection::All || delayed)
             && projected_keys_collide(catalog, self.selector, self.labels, control, account)?;
         let header = prepared.evaluator_header();
         // rangeEval checks the original hash before delayed cleanup on an uncollapsed clock.
-        let raw_collision = delayed
+        let raw_collision = !fixed
+            && delayed
             && !self.maps.is_empty()
             && header.start_ms != header.end_ms
             && projected_keys_collide(
@@ -571,11 +634,26 @@ impl SelectionPlan {
                 control,
                 account,
             )?;
-        if !output_collision && !raw_collision {
+        if !output_collision && !raw_collision && !fixed {
             return Ok(None);
         }
-        if self.schedule.start_ms != self.schedule.end_ms
-            || !matches!(&*self.maps, [Map::Function(_)])
+        // A histogram map may drop only the name before an outer map drops all reserved labels.
+        let inner_collision = fixed
+            && !delayed
+            && self.labels == LabelProjection::DropReserved
+            && matches!(self.maps.last(), Some(Map::Function(f)) if !f.drops_metadata())
+            && projected_keys_collide(
+                catalog,
+                self.selector,
+                LabelProjection::DropName,
+                control,
+                account,
+            )?;
+        if inner_collision
+            || (output_collision || raw_collision)
+                && (fixed
+                    || self.schedule.start_ms != self.schedule.end_ms
+                    || !matches!(&*self.maps, [Map::Function(_)]))
         {
             return Err(EvaluationError::Unsupported(
                 "streaming selector output keys require a productive merger",
@@ -585,14 +663,14 @@ impl SelectionPlan {
         let before_output = if delayed {
             raw_collision.then_some(LabelProjection::All)
         } else {
-            Some(self.labels)
+            output_collision.then_some(self.labels)
         };
         Ok(Some(ProductiveTick {
             before_output,
             during_output: delayed && output_collision,
             delayed,
             values: AccountedVec::new(account, MemoryKind::Workspace),
-            samples: OwnedSamples::new(account, 0),
+            floats: OwnedSamples::new(account, 0),
         }))
     }
 }
@@ -639,6 +717,126 @@ mod tests {
         fn abort(&mut self) {
             self.aborted = true;
         }
+    }
+
+    #[test]
+    fn a_fixed_value_map_reads_each_member_once_and_uses_the_request_output_clock() {
+        let control = Control::default();
+        let query = Engine::default()
+            .compile(
+                b"abs(counter_total @ 2 offset 500ms)",
+                EngineOptions::default(),
+                &control,
+            )
+            .unwrap();
+        let request = QueryRequest::Range {
+            start_ms: 6000,
+            end_ms: 8399,
+            step_ms: 750,
+        };
+        let provider = FixtureProvider::new(8, 1, 2);
+        let mut sink = Sink::default();
+        let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+        report.result.unwrap();
+        assert!(sink.committed);
+        let row = [6000, 6750, 7500, 8250].map(|t| (t, 1.0_f64.to_bits()));
+        assert_eq!(sink.points, row.repeat(2));
+        let samples = report.observations.statistics.samples;
+        assert_eq!(
+            (samples.samples_read, samples.total_queryable_samples),
+            (2, 8)
+        );
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            2
+        );
+        provider.assert_closed();
+        report.observations.assert_memory_released();
+    }
+
+    #[test]
+    fn a_fixed_histogram_has_the_same_retained_cost_for_four_and_four_hundred_ticks() {
+        use crate::histogram::{FloatHistogram, Span};
+        use crate::value::SampleValue;
+        fn histogram(i: usize) -> Sample {
+            Sample {
+                value: SampleValue::FloatHistogram(FloatHistogram {
+                    schema: 0,
+                    count: 6.0,
+                    sum: 9.0,
+                    positive_spans: Some(
+                        vec![Span {
+                            offset: 0,
+                            length: 3,
+                        }]
+                        .into(),
+                    ),
+                    positive_buckets: Some(vec![1.0, 2.0, 3.0].into()),
+                    ..Default::default()
+                }),
+                ..counter(i)
+            }
+        }
+        struct HistogramSink(i64);
+        impl OutputSink for HistogramSink {
+            fn begin(&mut self, _: OutputHeader) -> Result<(), AccountedVec<u8>> {
+                Ok(())
+            }
+            fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), AccountedVec<u8>> {
+                if let OutputChunk::Series { labels, points, .. } = chunk {
+                    assert!(labels.iter().any(|label| label.name == b"__name__"));
+                    for point in points {
+                        assert_eq!(point.time_ms, 9000 + self.0 * 1000);
+                        let SampleValueRef::FloatHistogram(h) = point.value else {
+                            panic!("expected histogram")
+                        };
+                        assert_eq!(h.positive_buckets, Some(&[1.0, 2.0, 3.0][..]));
+                        self.0 += 1;
+                    }
+                }
+                Ok(())
+            }
+            fn commit(&mut self, _: &QueryObservations) -> Result<(), AccountedVec<u8>> {
+                Ok(())
+            }
+            fn abort(&mut self) {
+                panic!("fixed histogram aborted")
+            }
+        }
+        let control = Control::default();
+        let query = Engine::default()
+            .compile(b"counter_total @ 1", EngineOptions::default(), &control)
+            .unwrap();
+        let peaks = [4, 400].map(|ticks| {
+            let mut provider = FixtureProvider::new(1, 1, 1);
+            provider.series[0].source.sample = histogram;
+            // The chosen sample is exact. A fault on the following page must remain unreachable.
+            provider.series[0].source.fail_page = Some(1);
+            let mut sink = HistogramSink(0);
+            let request = QueryRequest::Range {
+                start_ms: 9000,
+                end_ms: 9000 + (ticks - 1) * 1000,
+                step_ms: 1000,
+            };
+            let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+            report.result.unwrap();
+            assert_eq!(sink.0, ticks);
+            let samples = report.observations.statistics.samples;
+            assert_eq!(samples.samples_read, 13);
+            assert_eq!(samples.total_queryable_samples, 13 * ticks as u64);
+            assert_eq!(report.observations.samples_fetched, 1);
+            provider.assert_closed();
+            report.observations.assert_memory_released();
+            (
+                samples.peak_samples,
+                report.observations.memory[MemoryKind::Workspace as usize].peak,
+            )
+        });
+        assert_eq!(peaks[0], peaks[1]);
     }
 
     #[test]
