@@ -370,15 +370,9 @@ typedef struct J__UDY_BRANCH_UNCOMPRESSED
 
 // Produce 1-digit mask at specified state:
 
-// Windows uses LLP64, where long remains 32 bits in 64-bit builds. Keep the
-// original expression for Unix-like platforms and promote the mask before a
-// shift that can reach bit 56 on Windows. This vendor source cannot use
-// Netdata's OS_WINDOWS macro, so use the compiler-provided _WIN32 guard.
-#ifdef _WIN32
+// Typed shift: `long` is 32 bits on LLP64 (Windows) and 0xffL << 56 overflows a
+// signed long on LP64; Word_t gives the same bits everywhere.
 #define cJU_MASKATSTATE(State)  ((Word_t)0xff << (((State) - 1) * cJU_BITSPERBYTE))
-#else
-#define cJU_MASKATSTATE(State)  (0xffL << (((State) - 1) * cJU_BITSPERBYTE))
-#endif
 
 // Get byte (digit) from Index at the specified state, right justified:
 //
