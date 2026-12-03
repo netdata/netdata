@@ -3,7 +3,8 @@
 `ebpf-dev.plugin` collects Linux page-cache activity (`cachestat`), directory-cache
 activity (`dcstat`), file opens and closes (`fd`), mount operations (`mount`),
 filesystem synchronization calls (`sync`), MD array flush requests (`mdflush`),
-block request latency (`disk`), interrupt handler time (`softirq`, `hardirq`),
+block request latency (`disk`), filesystem method latency (`filesystem`),
+interrupt handler time (`softirq`, `hardirq`),
 TCP and UDP activity (`socket`), and DNS queries (`dns`) through the shared Go Agent.
 Each collector runs as a singleton job with its own update interval. All jobs
 require the running kernel to expose readable BTF at `/sys/kernel/btf/vmlinux`.
@@ -20,6 +21,8 @@ An enabled job reports a startup error if it cannot use kernel BTF. The shipped
 | `filesystem.dc_reference` | `reference`, `slow`, `miss` | `files` |
 | `filesystem.file_descriptor` | `open`, `close` | `calls/s` |
 | `filesystem.file_error` (when `report_errors: true`) | `open`, `close` | `calls/s` |
+| `filesystem.read_latency`, `filesystem.write_latency`, `filesystem.open_latency` | Inclusive latency bounds in microseconds, one heatmap per filesystem type | `calls/s` |
+| `filesystem.sync_latency` (ext4, XFS, Btrfs, ZFS), `filesystem.getattr_latency` (NFS) | Inclusive latency bounds in microseconds, one heatmap per filesystem type | `calls/s` |
 | `disk.io_request_latency` | Inclusive latency bounds in microseconds, one heatmap per disk | `requests/s` |
 | `md.flush_requests` | `flushes`, one chart per MD array | `flushes/s` |
 | `mount_points.call` | `mount`, `umount` | `calls/s` |
@@ -56,6 +59,35 @@ The kernel can miss returns when many calls are in flight at once, for example
 when many opens block on FIFOs. Both call and error rates can then be too low.
 Set `report_errors: true` in the fd job to chart failed opens and closes
 separately. The option defaults to false. Both settings use the same probes.
+
+## Filesystem method latency
+
+The `filesystem` job measures time spent inside the driver's read, write and
+open methods. It also measures fsync on ext4, XFS, Btrfs and ZFS, and getattr
+on NFS. A method that returns an error still contributes one observation. For
+asynchronous I/O, timing ends when the method returns to its caller. NFSv3 and
+NFSv4 share the `filesystem=nfs` label. An NFSv4 open handled in lookup or
+create can bypass the file-open method.
+
+Each heatmap shows completed calls per second. Its dimensions are inclusive
+upper bounds in microseconds, from 2 through 8,388,608 in powers of two, followed
+by `+Inf`. Two mounts of the same type share a heatmap.
+
+The optional `filesystems` list defaults to `[ext4, xfs, btrfs, nfs, zfs]`.
+At each job interval, the collector discovers the selected types in
+`/proc/self/mountinfo`. The first visible mount of a type enables its driver
+probes. While attached, the probes measure calls to those methods host-wide,
+including calls from other mount namespaces. After the last visible mount of
+that type disappears, the job detaches its probes on the next sample.
+
+On amd64 and arm64 the job uses fentry/fexit and BPF task storage to pair
+method calls across threads and CPU migration. A driver built as a module must
+expose traceable function BTF. The job logs an unavailable method, retries it
+after one minute and continues to report methods it can trace. If only one NFS open callback is available,
+the NFS open heatmap includes calls to that callback. Each thread retains up to
+eight nested starts per method. If nesting exceeds that limit, the oldest
+unmatched start is evicted. Calls in flight when tracing attaches, detaches
+or the kernel replaces a tracing trampoline can be missed.
 
 ## Block request latency
 
@@ -319,6 +351,7 @@ modules:
   disk: yes
   dns: yes
   fd: yes
+  filesystem: yes
   hardirq: yes
   mdflush: yes
   mount: yes

@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/kernelbtf"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/latency"
 )
 
 var errClosed = errors.New("disk latency reader is closed")
@@ -22,7 +23,7 @@ type reader struct {
 	handle *C.struct_nd_disk_reader
 }
 
-var _ [BucketCount]struct{} = [C.ND_DISK_BUCKET_COUNT]struct{}{}
+var _ [latency.BucketCount]struct{} = [C.ND_LATENCY_BUCKET_COUNT]struct{}{}
 
 // Open attaches both block request latency probes.
 func Open() (Reader, error) {

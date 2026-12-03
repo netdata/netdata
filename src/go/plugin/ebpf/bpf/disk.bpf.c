@@ -155,8 +155,8 @@ static __always_inline int record_completion(const struct request *rq, __u64 req
     }
 
     __u64 elapsed_ns = now - saved.started_ns;
-    unsigned int bucket = nd_disk_bucket(elapsed_ns);
-    if (bucket < ND_DISK_BUCKET_COUNT) {
+    unsigned int bucket = nd_latency_bucket(elapsed_ns);
+    if (bucket < ND_LATENCY_BUCKET_COUNT) {
         __sync_fetch_and_add(&histogram->sum_nanoseconds, elapsed_ns);
         __sync_fetch_and_add(&histogram->buckets[bucket], 1);
     }

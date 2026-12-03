@@ -271,7 +271,7 @@ int nd_disk_read(struct nd_disk_reader *reader, unsigned long long sequence, str
         const struct nd_disk_snapshot *value = &reader->cpu_values[cpu];
         snapshot->sum_nanoseconds += value->sum_nanoseconds;
         snapshot->dropped += value->dropped;
-        for (size_t bucket = 0; bucket < ND_DISK_BUCKET_COUNT; bucket++)
+        for (size_t bucket = 0; bucket < ND_LATENCY_BUCKET_COUNT; bucket++)
             snapshot->buckets[bucket] += value->buckets[bucket];
     }
     return 0;

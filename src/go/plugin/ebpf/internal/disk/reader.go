@@ -3,19 +3,18 @@
 // Package disk reads whole-device Linux block request latency histograms.
 package disk
 
+import "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/latency"
+
 // Device identifies a whole disk and its current kernel disk sequence.
 type Device struct {
 	Major, Minor uint32
 	Sequence     uint64
 }
 
-// BucketCount includes the power-of-two microsecond bounds and the overflow bucket.
-const BucketCount = 24
-
 type Snapshot struct {
 	// Buckets contains each request in exactly one bucket. The finite upper
 	// bounds are inclusive and range from 2 to 8388608 microseconds.
-	Buckets        [BucketCount]uint64
+	Buckets        [latency.BucketCount]uint64
 	SumNanoseconds uint64
 	// Dropped counts terminal completions for which a first issue cannot be
 	// matched, including requests already issued when the device was enrolled.
