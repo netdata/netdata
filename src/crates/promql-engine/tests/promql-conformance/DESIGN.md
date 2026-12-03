@@ -862,6 +862,52 @@ and released all request pins and owned bytes. The median of the four paired
 repeat ratios was 0.145× frozen latency and 4.02× native latency. These timings
 measure an entire HTTP response on one dense gauge. [Source, checks and matched restores](streaming-moving-literal-qualification.json)
 
+#### Moving count and presence on histogram inputs
+
+`count_over_time` counts every live float or histogram as one sample, and
+`present_over_time` returns one for each occupied window. Both skip stale
+markers. Each series has one reader. A window records the cardinality and
+weighted sample position at its opening. Subtracting these positions at the end
+gives both the function result and its share of `totalQueryableSamples`.
+The operator retains zero histogram payloads.
+
+The public C provider and pinned Prometheus agreed on 28 of 60 focused cases
+admitted per build and page size, including 24 newly supported cases. The
+other 32 declined before any read. One mixed series used 39 distinct sample
+units across 92 window memberships. A two-series group used 65 across 158.
+The complete suite stayed at 8,148 of 21,442 queries, with all 177,540 earlier
+completed responses intact across both evaluators, builds and page sizes.
+
+Four moving functions had undercounted a histogram that first entered exactly
+on an evaluation tick. `deriv`, `predict_linear`, `quantile_over_time` and
+`mad_over_time` now retain its first weight across overlapping windows,
+including replays. In the affected cases `stats=all` now reports 52 logical
+sample units, up from 50, with the same 20 distinct units read. All 288 C
+comparisons preserved output values, errors, annotations and physical work.
+
+| One tier-zero gauge, 120 thirty-second windows | Native first / repeat | Frozen first / repeat | Streaming first / repeat | Streaming / native paired repeat |
+|---|---:|---:|---:|---:|
+| Count | 2.36 / 1.32 ms | 2.69 / 1.66 ms | 2.41 / 1.74 ms | 1.40× |
+| Presence | 2.62 / 1.43 ms | 2.75 / 1.79 ms | 16.75 / 1.79 ms | 1.24× |
+
+The gauge held one at every second, so native sum and latest provided exact
+comparators for count and presence. A second gauge verified the bucket
+boundaries. All 13,680 returned values matched. Each observed arm decoded
+3,600 positions. Streaming and frozen both peaked at 712 request-pinned bytes
+on repeat and released their pins. Warm query-owned memory fell by 104 bytes
+for both operators, to 79,870 bytes for count and 79,874 for presence.
+Two first-use streaming presence requests took 27.82 and 54.95 ms. Host I/O
+pressure varied during those restores. The timing data do not establish the
+cause. DBengine supplied the floats. The C provider supplied the histograms.
+[Source revisions, pinned comparisons and native measurements](streaming-moving-typed-window-qualification.json)
+
+The private moving evaluator can still decline after encountering a native
+histogram in rate, increase, delta, sum, average, standard variance, standard
+deviation, min, max, first, last, instantaneous rate or delta, changes and
+resets. A literal wrapper can reach the same limitation, for example
+`clamp_max(last_over_time(nh[3s]), 5)`. These inputs need typed execution or
+an eligibility decision before storage work at cutover.
+
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
 [Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
