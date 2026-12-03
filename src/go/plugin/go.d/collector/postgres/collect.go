@@ -169,10 +169,12 @@ func (c *Collector) newDSNPool(connector driver.Connector) *sql.DB {
 }
 
 func (c *Collector) openSecondaryConnection(dbname string) (*sql.DB, string, error) {
-	cfg, err := c.databaseConnConfig(dbname)
+	// Secondary metrics reuse the job's credentials. Let pgx match the job database in the passfile first.
+	cfg, err := pgx.ParseConfig(c.DSN)
 	if err != nil {
-		return nil, "", err
+		return nil, "", errTargetConfig
 	}
+	cfg.Database = dbname
 
 	if c.CloudAuth.IsEnabled() {
 		target := fmt.Sprintf("secondary Postgres database [%s]", dbname)

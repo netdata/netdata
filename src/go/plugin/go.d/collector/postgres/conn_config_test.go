@@ -8,10 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 )
 
-func TestDatabaseConnConfig(t *testing.T) {
+func TestPlanConnConfig(t *testing.T) {
 	dir := t.TempDir()
 	passfile := filepath.Join(dir, "pgpass")
 	servicefile := filepath.Join(dir, "pg_service.conf")
@@ -51,8 +52,7 @@ func TestDatabaseConnConfig(t *testing.T) {
 			if tt.dsn == "service=netdata" {
 				t.Setenv("PGPASSFILE", filepath.Join(dir, "absent"))
 			}
-			collector := &Collector{Config: Config{DSN: tt.dsn}}
-			cfg, err := collector.databaseConnConfig(database)
+			cfg, err := planConnConfig(tt.dsn, database)
 			require.NoError(t, err)
 			require.Equal(t, database, cfg.Database)
 			require.Equal(t, tt.password, cfg.Password)
@@ -63,6 +63,58 @@ func TestDatabaseConnConfig(t *testing.T) {
 
 func TestDatabaseConnConfigError(t *testing.T) {
 	collector := &Collector{Config: Config{DSN: "password = 'example' port=bad"}}
-	_, err := collector.databaseConnConfig("shop")
+	_, _, err := collector.openSecondaryConnection("shop")
 	require.EqualError(t, err, errTargetConfig.Error())
+	_, err = (functionDeps{collector: collector}).ConnectDatabase(t.Context(), "shop")
+	require.EqualError(t, err, errTargetConfig.Error())
+}
+
+// Use PGHOST, PGPORT and PGUSER for a password-authenticated login with CONNECT on metrics and shop.
+func TestSecondaryDatabasePassfilePostgreSQL(t *testing.T) {
+	password := os.Getenv("NETDATA_POSTGRES_PASSFILE_TEST_PASSWORD")
+	if password == "" {
+		t.Skip("set NETDATA_POSTGRES_PASSFILE_TEST_PASSWORD for the isolated password-authenticated fixture")
+	}
+	passfile := filepath.Join(t.TempDir(), "pgpass")
+	t.Setenv("PGPASSFILE", passfile)
+	t.Setenv("PGPASSWORD", "")
+	t.Setenv("PGSERVICE", "")
+	writeEntry := func(t *testing.T, database string) {
+		t.Helper()
+		escaped := strings.NewReplacer(`\`, `\\`, ":", `\:`).Replace(password)
+		require.NoError(t, os.WriteFile(passfile, []byte("*:*:"+database+":*:"+escaped+"\n"), 0600))
+	}
+	writeEntry(t, "metrics")
+	c := New()
+	c.DSN = "dbname=metrics"
+	ctx := t.Context()
+	t.Run("secondary metrics with only the job entry", func(t *testing.T) {
+		db, registration, err := c.openSecondaryConnection("shop")
+		require.NoError(t, err)
+		defer closeDBAndUnregisterConnConfig(db, registration)
+		var database string
+		require.NoError(t, db.QueryRowContext(ctx, "SELECT current_database()").Scan(&database))
+		require.Equal(t, "shop", database)
+	})
+	deps := functionDeps{collector: c}
+	t.Run("Query Plan with only the job entry", func(t *testing.T) {
+		conn, err := deps.ConnectDatabase(ctx, "shop")
+		if conn != nil {
+			defer func() { _ = conn.Close(ctx) }()
+		}
+		var pgErr *pgconn.PgError
+		require.ErrorAs(t, err, &pgErr)
+		require.Equal(t, "28P01", pgErr.Code)
+	})
+	for _, entry := range []string{"shop", "*"} {
+		t.Run("Query Plan with entry "+entry, func(t *testing.T) {
+			writeEntry(t, entry)
+			conn, err := deps.ConnectDatabase(ctx, "shop")
+			require.NoError(t, err)
+			defer func() { _ = conn.Close(ctx) }()
+			row, err := conn.QueryRow(ctx, "SELECT current_database()")
+			require.NoError(t, err)
+			require.Equal(t, []string{"shop"}, row)
+		})
+	}
 }

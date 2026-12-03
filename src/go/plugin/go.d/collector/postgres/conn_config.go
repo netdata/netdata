@@ -10,11 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A pgx parse error can contain the job DSN. This error can reach a Function caller.
+// A pgx parse error can expose the job DSN in collector logs or a Function response.
 var errTargetConfig = errors.New("cannot parse the PostgreSQL connection settings for the target database")
 
-func (c *Collector) databaseConnConfig(database string) (*pgx.ConnConfig, error) {
-	dsn := c.DSN
+func planConnConfig(dsn, database string) (*pgx.ConnConfig, error) {
 	switch {
 	case strings.HasPrefix(dsn, "postgres://"), strings.HasPrefix(dsn, "postgresql://"):
 		dsn = databaseURI(dsn, database)

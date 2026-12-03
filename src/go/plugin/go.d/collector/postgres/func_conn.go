@@ -17,7 +17,7 @@ import (
 // and authentication. It never shares a connection with metric collection.
 func (d functionDeps) ConnectDatabase(ctx context.Context, database string) (pgfunc.PlanConn, error) {
 	c := d.collector
-	cfg, err := c.databaseConnConfig(database)
+	cfg, err := planConnConfig(c.DSN, database)
 	if err != nil {
 		return nil, err
 	}

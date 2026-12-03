@@ -338,9 +338,11 @@ modules:
               Try again when the operation holding the lock finishes. To wait longer, raise `functions.query_plan.timeout`.
           - error: "failed to connect to database `database`"
             when: Query Plan explains a statement of a database other than the one in `dsn`.
-            cause: The server refuses the monitoring user in that database, for example because `pg_hba.conf` allows it only in the `dsn` database, or the `CONNECT` privilege on the database is revoked.
+            cause: PostgreSQL may deny the connection through `pg_hba.conf` or because the monitoring user lacks `CONNECT`. When the job uses a password file, secondary metrics use the entry for the `dsn` database. Query Plan looks up the statement's database instead.
             fix: |
-              Allow the monitoring user to connect to the statement's database: add a `pg_hba.conf` entry for it and reload PostgreSQL, or grant the privilege:
+              For password-file authentication, add or correct the entry for the host, port, target database, and monitoring user. An existing entry with `*` in the database field also matches.
+
+              For an access refusal, allow the monitoring user in `pg_hba.conf` and reload PostgreSQL, or grant the missing privilege:
 
               ```sql
               GRANT CONNECT ON DATABASE shop TO netdata;
