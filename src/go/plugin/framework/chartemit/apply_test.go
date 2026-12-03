@@ -4,7 +4,9 @@ package chartemit
 
 import (
 	"bytes"
+	"io"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
@@ -585,6 +587,18 @@ func TestPrepareHostInfoScenarios(t *testing.T) {
 	}
 }
 
+func TestApplyPlanValueUpdatesAllocs(t *testing.T) {
+	plan := benchmarkChartValuePlan(100)
+	api := netdataapi.New(io.Discard)
+	env := EmitEnv{TypeID: "job", CollectedAt: testSample}
+	var err error
+	allocs := testing.AllocsPerRun(100, func() {
+		err = ApplyPlan(api, plan, env)
+	})
+	require.NoError(t, err)
+	assert.Zero(t, allocs)
+}
+
 func TestNormalizeActionsOrderingDeterminism(t *testing.T) {
 	meta := chartengine.ChartMeta{
 		Title:     "Requests",
@@ -603,9 +617,6 @@ func TestNormalizeActionsOrderingDeterminism(t *testing.T) {
 				chartengine.UpdateChartAction{
 					ChartID: "chart_b",
 				},
-				chartengine.UpdateChartAction{
-					ChartID: "chart_a",
-				},
 				chartengine.RemoveDimensionAction{
 					ChartID:   "chart_b",
 					Name:      "dim_b",
@@ -642,6 +653,8 @@ func TestNormalizeActionsOrderingDeterminism(t *testing.T) {
 					ChartID: "chart_a",
 					Meta:    meta,
 				},
+				&chartengine.UpdateChartAction{ChartID: "ignored_pointer"},
+				chartengine.UpdateChartAction{ChartID: "chart_a"},
 			},
 		},
 	}
@@ -650,9 +663,16 @@ func TestNormalizeActionsOrderingDeterminism(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			normalized := normalizeActions(tc.actions)
 
-			require.Len(t, normalized.updateCharts, 2)
-			assert.Equal(t, "chart_b", normalized.updateCharts[0].ChartID)
-			assert.Equal(t, "chart_a", normalized.updateCharts[1].ChartID)
+			var wire bytes.Buffer
+			env := EmitEnv{TypeID: "job", CollectedAt: testSample}
+			require.NoError(t, ApplyPlan(netdataapi.New(&wire), Plan{Actions: tc.actions}, env))
+			var updates []string
+			for line := range strings.SplitSeq(wire.String(), "\n") {
+				if strings.HasPrefix(line, "BEGIN ") {
+					updates = append(updates, line)
+				}
+			}
+			assert.Equal(t, []string{"BEGIN 'job.chart_b'", "BEGIN 'job.chart_a'"}, updates)
 
 			require.Len(t, normalized.removeDimensions, 2)
 			assert.Equal(t, "chart_b", normalized.removeDimensions[0].ChartID)

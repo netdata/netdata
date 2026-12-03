@@ -31,7 +31,7 @@ type normalizedActions struct {
 	createCharts     map[string]CreateChartAction
 	createDimsByID   map[string][]CreateDimensionAction
 	updateLabels     []UpdateChartLabelsAction
-	updateCharts     []UpdateChartAction
+	hasUpdates       bool
 	removeDimensions []RemoveDimensionAction
 	removeCharts     []RemoveChartAction
 }
@@ -98,7 +98,7 @@ func ApplyPlan(api *netdataapi.API, plan Plan, env EmitEnv) error {
 		return err
 	}
 	normalized := normalizeActions(plan.Actions)
-	if len(normalized.updateCharts) > 0 && env.CollectedAt.IsZero() {
+	if normalized.hasUpdates && env.CollectedAt.IsZero() {
 		return fmt.Errorf("chartemit: emit env collection time is required for chart updates")
 	}
 	if !hasEmissions(normalized) {
@@ -113,7 +113,9 @@ func ApplyPlan(api *netdataapi.API, plan Plan, env EmitEnv) error {
 	}
 	visitCreatePhase(visitor, normalized)
 	visitLabelUpdatePhase(visitor, normalized.updateLabels)
-	emitUpdatePhase(api, env, normalized.updateCharts)
+	if normalized.hasUpdates {
+		emitUpdatePhase(api, env, plan.Actions)
+	}
 	visitRemovePhase(visitor, normalized)
 	return nil
 }
@@ -129,7 +131,7 @@ func hasEmissions(actions normalizedActions) bool {
 	return len(actions.createCharts) > 0 ||
 		len(actions.createDimsByID) > 0 ||
 		len(actions.updateLabels) > 0 ||
-		len(actions.updateCharts) > 0 ||
+		actions.hasUpdates ||
 		len(actions.removeDimensions) > 0 ||
 		len(actions.removeCharts) > 0
 }
@@ -210,11 +212,8 @@ func normalizeActions(actions []EngineAction) normalizedActions {
 		case UpdateChartLabelsAction:
 			out.updateLabels = append(out.updateLabels, v)
 		case UpdateChartAction:
-			if out.updateCharts == nil {
-				// Steady plans are mostly value updates; one block avoids append growth.
-				out.updateCharts = make([]UpdateChartAction, 0, len(actions))
-			}
-			out.updateCharts = append(out.updateCharts, v)
+			// Updates are emitted in plan order, directly from the original action list.
+			out.hasUpdates = true
 		case RemoveDimensionAction:
 			out.removeDimensions = append(out.removeDimensions, v)
 		case RemoveChartAction:
@@ -289,8 +288,12 @@ func visitLabelUpdatePhase[V definitionVisitor](visitor V, updates []UpdateChart
 	}
 }
 
-func emitUpdatePhase(api *netdataapi.API, env EmitEnv, updates []UpdateChartAction) {
-	for _, update := range updates {
+func emitUpdatePhase(api *netdataapi.API, env EmitEnv, actions []EngineAction) {
+	for _, action := range actions {
+		update, ok := action.(UpdateChartAction)
+		if !ok {
+			continue
+		}
 		api.BEGIN(sanitizeWireID(env.TypeID), sanitizeWireID(update.ChartID))
 		for _, dim := range update.Values {
 			if dim.IsEmpty {

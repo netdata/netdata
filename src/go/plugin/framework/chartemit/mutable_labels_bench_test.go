@@ -42,6 +42,17 @@ func BenchmarkApplyPlanChartUpdateLabels(b *testing.B) {
 	}
 }
 
+func BenchmarkApplyPlanChartLabelsAndValues(b *testing.B) {
+	const charts, labels = 1000, 4
+	values := benchmarkChartValuePlan(charts)
+	labelUpdates := benchmarkChartLabelUpdatePlan(charts, labels)
+	plan := Plan{Actions: make([]EngineAction, 0, 2*charts)}
+	for i, value := range values.Actions {
+		plan.Actions = append(plan.Actions, value, labelUpdates.Actions[i])
+	}
+	benchmarkApplyChartLabels(b, plan, charts, labels)
+}
+
 func benchmarkApplyChartLabels(b *testing.B, plan Plan, chartCount, labelCount int) {
 	b.Helper()
 	writer := &benchmarkByteCounter{}
