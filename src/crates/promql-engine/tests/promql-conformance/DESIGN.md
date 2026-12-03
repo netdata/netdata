@@ -862,6 +862,49 @@ and released all request pins and owned bytes. The median of the four paired
 repeat ratios was 0.145× frozen latency and 4.02× native latency. These timings
 measure an entire HTTP response on one dense gauge. [Source, checks and matched restores](streaming-moving-literal-qualification.json)
 
+#### Nested operations with literal scalars
+
+A selector or window can pass its result through several literal scalar
+operations in one scan. When an operation rejects a sample type, that
+operation keeps the last incompatible pair that reached it. Child
+diagnostics merge before their parents. A filtering operation can leave
+an outer operation with no input. The first diagnostic triggers allocation
+of the per-operation slots. A float-only chain with ordinary arithmetic
+needs none.
+
+The streaming evaluator completed **11,742 of 21,442** queries in each
+reference panel (54.8%), adding 156 selector and 44 stored-window cases.
+All 197,904 previously completed response records stayed identical.
+Both optimized builds passed 1,224 unit tests with two ignored. For 344
+focused expressions across the six build and page-size configurations,
+streaming matched 1,686 pinned outcomes. Of the 378 expected declines,
+282 required no provider call and 96 stopped after checking catalog labels,
+before fetching samples. The separate public C fixture passed all 492
+checks, including two distinct diagnostic spans, a later provider fault,
+cancellation, and final release of every owned byte and pin.
+
+The matched DBengine query `(m * 2) / 2` and native latest returned the
+same exactly representable gauge value at each of 3,600 one-second ticks.
+All 205,200 values matched across 57 requests. The preceding streaming
+build declined this expression before opening storage.
+
+| Evaluator | First / repeat HTTP | First / repeat process CPU | Delivered positions | Cursors opened |
+|---|---:|---:|---:|---:|
+| Native Netdata | 4.70 / 2.29 ms | 6.14 / 3.21 ms | 3,600 | — |
+| Frozen PromQL | 276.04 / 268.89 ms | 282.74 / 277.91 ms | 21,600 | 6 |
+| Streaming PromQL | 12.20 / 8.99 ms | 11.95 / 9.64 ms | 3,600 | 1 |
+
+Across four paired restores, streaming took 2.61× native HTTP time on first
+use and 3.83× on repeat. Its repeat HTTP time was 0.033× frozen. Streaming
+owned 676,121 / 81,606 B on first use and repeat, compared with frozen's
+681,960 / 96,053 B. The two PromQL engines had identical request pin peaks
+of 299,489 / 3,272 B. All engines read 598,016 process-attributed bytes
+on the first request and zero on repeat. Native produced a 226,468 B
+response and PromQL produced 83,242 B. The native timing gap remains
+part of the stage 3 evaluator and output cost check.
+
+[Signed source, exact outcomes, resources and matched native requests](streaming-nested-literal-vectors-qualification.json)
+
 #### Moving count and presence on histogram inputs
 
 `count_over_time` counts every live float or histogram as one sample, and
