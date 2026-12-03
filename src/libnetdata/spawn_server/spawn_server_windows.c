@@ -691,4 +691,9 @@ int spawn_server_exec_wait(SPAWN_SERVER *server, SPAWN_INSTANCE *si) {
     return spawn_server_exec_reap(server, si, false);
 }
 
+// Output-draining shutdown is implemented by the nofork backend.
+int spawn_server_exec_shutdown(SPAWN_SERVER *server, SPAWN_INSTANCE *si, int timeout_ms) {
+    return spawn_server_exec_kill(server, si, timeout_ms);
+}
+
 #endif
