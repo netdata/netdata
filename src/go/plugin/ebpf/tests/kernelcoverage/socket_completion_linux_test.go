@@ -184,9 +184,15 @@ func receiveConcurrentSocket(fd int, want []byte, splice bool) error {
 		}
 		defer unix.Close(pipe[0])
 		defer unix.Close(pipe[1])
-		n, err := unix.Splice(fd, nil, pipe[1], nil, len(want), 0)
-		if err != nil || int(n) != len(want) {
-			return fmt.Errorf("splice fd %d delivered %d of %d bytes: %v", fd, n, len(want), err)
+		for moved := 0; moved < len(want); {
+			n, err := unix.Splice(fd, nil, pipe[1], nil, len(want)-moved, 0)
+			if err != nil {
+				return fmt.Errorf("splice fd %d after %d bytes: %w", fd, moved, err)
+			}
+			if n == 0 {
+				return fmt.Errorf("splice fd %d ended after %d of %d bytes", fd, moved, len(want))
+			}
+			moved += int(n)
 		}
 		fd = pipe[0]
 	}
