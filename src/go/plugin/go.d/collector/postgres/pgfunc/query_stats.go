@@ -37,6 +37,8 @@ WHERE e.extname IN ('pg_stat_monitor', 'pg_stat_statements')
 ORDER BY (e.extname = 'pg_stat_monitor') DESC
 LIMIT 1`
 
+const catalogSearchPathSQL = "SET LOCAL search_path TO pg_catalog, pg_temp"
+
 type statsRead struct {
 	conn *sql.Conn
 	tx   *sql.Tx
@@ -54,7 +56,7 @@ func (r *router) beginStatsRead(ctx context.Context, timeout functionTimeout) (*
 		return nil, timeout.queryError(ctx, err, "starting the query statistics transaction")
 	}
 	read := &statsRead{conn: conn, tx: tx}
-	if _, err := tx.ExecContext(ctx, "SET LOCAL search_path TO pg_catalog, pg_temp"); err != nil {
+	if _, err := tx.ExecContext(ctx, catalogSearchPathSQL); err != nil {
 		read.close()
 		return nil, timeout.queryError(ctx, err, "setting the query statistics search path")
 	}

@@ -53,15 +53,37 @@ func (p planConn) SimpleQuery(ctx context.Context, sql string) ([]string, error)
 }
 
 func (p planConn) Query(ctx context.Context, sql string, args ...string) ([]string, error) {
-	params := make([][]byte, len(args))
-	for i, a := range args {
-		params[i] = []byte(a)
-	}
-	res := p.conn.ExecParams(ctx, sql, params, nil, nil, nil).Read()
+	res := p.execParams(ctx, sql, args)
 	if res.Err != nil {
 		return nil, res.Err
 	}
 	return firstColumn(res.Rows), nil
+}
+
+func (p planConn) QueryRow(ctx context.Context, sql string, args ...string) ([]string, error) {
+	res := p.execParams(ctx, sql, args)
+	if res.Err != nil {
+		return nil, res.Err
+	}
+	if len(res.Rows) != 1 {
+		return nil, fmt.Errorf("query returned %d rows, want 1", len(res.Rows))
+	}
+	row := make([]string, len(res.Rows[0]))
+	for i, field := range res.Rows[0] {
+		if field == nil {
+			return nil, fmt.Errorf("unexpected NULL in column %d", i+1)
+		}
+		row[i] = string(field)
+	}
+	return row, nil
+}
+
+func (p planConn) execParams(ctx context.Context, sql string, args []string) *pgconn.Result {
+	params := make([][]byte, len(args))
+	for i, a := range args {
+		params[i] = []byte(a)
+	}
+	return p.conn.ExecParams(ctx, sql, params, nil, nil, nil).Read()
 }
 
 func (p planConn) Parse(ctx context.Context, sql string) error {

@@ -26,12 +26,14 @@ type Deps interface {
 	ConnectDatabase(ctx context.Context, database string) (PlanConn, error)
 }
 
-// PlanConn is a connection opened for one query-plan request. Rows come back as the text of their first column.
+// PlanConn is a connection opened for one query-plan request. Query and SimpleQuery return the text of the first column of each row.
 type PlanConn interface {
 	// SimpleQuery runs sql over the simple query protocol, which runs every statement the text holds.
 	SimpleQuery(ctx context.Context, sql string) ([]string, error)
 	// Query runs one statement over the extended query protocol, where the server rejects a text holding several.
 	Query(ctx context.Context, sql string, args ...string) ([]string, error)
+	// QueryRow returns all text fields of exactly one row. A SQL NULL is an error.
+	QueryRow(ctx context.Context, sql string, args ...string) ([]string, error)
 	// Parse makes the server parse sql over the extended query protocol without running it.
 	Parse(ctx context.Context, sql string) error
 	Close(ctx context.Context) error

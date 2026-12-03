@@ -71,13 +71,13 @@ const insufficientPrivilegeText = "<insufficient privilege>"
 type planStatement struct {
 	id          string // the top-queries Row ID
 	text        string
-	database    string // "" when the database was dropped
-	user        string // "" when the role was dropped
-	roleOID     uint32 // effective role recorded by the provider, zero when unavailable
-	previewOnly bool   // the selector has only a prefix and must fetch the selected row again
-	assumable   bool   // its role can act as the monitoring role, so the default mode explains it without widening
+	database    string           // "" when the database was dropped
+	user        string           // "" when the role was dropped
+	roleOID     uint32           // effective role recorded by the provider, zero when unavailable
+	previewOnly bool             // the selector has only a prefix and must fetch the selected row again
+	rolePreview planRoleDecision // the listing server's estimate for the selector
 	check       statementCheck
-	reason      string // why it is not explained, "" when it is
+	reason      string // text, database or provenance refusal, independent of the role preview
 }
 
 // statementSource reads the verified view using the transaction that holds its lock.
@@ -88,10 +88,8 @@ type statementSource struct {
 	cols []pgColumn
 	// maxTextLen is pg_stat_monitor's text limit in bytes, 0 for pg_stat_statements, which keeps the whole text.
 	maxTextLen int
-	// planAll is functions.query_plan.plan_all_statements. roleSafe is whether the monitoring role is safe to widen
-	// planning to, read once when planAll is on; it is unused when planAll is off.
-	planAll  bool
-	roleSafe bool
+	version    int
+	planAll    bool
 }
 
 // statementColumns are the top-queries columns a plan request reads, in scan order.
@@ -189,7 +187,7 @@ func (f *funcQueryPlan) findTarget(
 		return nil, resp
 	}
 
-	source, resp := f.statementSource(ctx, read.tx, timeout)
+	source, resp := f.statementSource(ctx, read.tx, timeout, version)
 	if resp != nil {
 		return nil, resp
 	}
@@ -220,6 +218,7 @@ func (f *funcQueryPlan) statementSource(
 	ctx context.Context,
 	tx *sql.Tx,
 	timeout functionTimeout,
+	version int,
 ) (*statementSource, *funcapi.FunctionResponse) {
 	locked, resp := lockStatsView(ctx, tx, timeout)
 	if resp != nil {
@@ -259,16 +258,8 @@ func (f *funcQueryPlan) statementSource(
 		src:     locked,
 		view:    view,
 		cols:    cols,
+		version: version,
 		planAll: f.router.cfg.Functions.QueryPlan.PlanAllStatements,
-	}
-	if source.planAll {
-		// Decide once whether the monitoring role is safe to widen planning to; the plan connection re-checks it
-		// before any EXPLAIN. When it is unsafe, plan_all_statements falls back to the per-statement default mode.
-		unsafeRole, err := roleUnsafeToPlan(ctx, tx)
-		if err != nil {
-			return nil, timeout.queryError(ctx, err, "failed to check the monitoring role's privileges")
-		}
-		source.roleSafe = unsafeRole == ""
 	}
 	if src.name == queryStatsSourcePgStatMonitor {
 		limit, err := pgsmTextLimit(ctx, tx)
@@ -340,9 +331,9 @@ func (s *statementSource) query(ctx context.Context, inner string, listing bool,
 		textExpr = fmt.Sprintf(`pg_catalog.left(s."query", %d)`, maxQueryTextLength+1)
 		orderBy = ` ORDER BY s."totalTime" DESC NULLS LAST`
 	}
-	query := verifiedStatsReadSQL + `SELECT s."rowId", ` + textExpr + `, s."database", s."user", pg_catalog.octet_length(s."query"),
-		CASE WHEN s."user" IS NULL THEN false ELSE pg_catalog.pg_has_role(s."roleOID", current_user, 'USAGE') END,
-		s."roleOID", verified.ok FROM verified LEFT JOIN (` + inner + `) s ON verified.ok` + orderBy
+	query := verifiedStatsReadSQL + ", " + monitorRolesCTE + ` SELECT s."rowId", ` + textExpr + `, s."database", s."user", pg_catalog.octet_length(s."query"),
+		` + planRoleDecisionSQL(s.version, s.planAll) + `,
+		s."roleOID", verified.ok FROM verified LEFT JOIN (` + inner + `) s ON verified.ok LEFT JOIN monitor m ON true` + orderBy
 	args := append([]any{s.src.extensionOID, s.src.viewOID}, lookupArgs...)
 	rows, err := s.tx.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -355,9 +346,9 @@ func (s *statementSource) query(ctx context.Context, inner string, listing bool,
 		var id, text, database, user sql.NullString
 		var verified bool
 		var sourceBytes sql.NullInt64
-		var assumable sql.NullBool
+		var decision planRoleDecision
 		var roleOID sql.Null[uint32]
-		if err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &assumable, &roleOID, &verified); err != nil {
+		if err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &decision, &roleOID, &verified); err != nil {
 			return nil, err
 		}
 		if !verified {
@@ -368,7 +359,7 @@ func (s *statementSource) query(ctx context.Context, inner string, listing bool,
 		}
 		stmt := planStatement{
 			id: id.String, text: text.String, database: database.String, user: user.String, roleOID: roleOID.V,
-			assumable:   assumable.Valid && assumable.Bool,
+			rolePreview: decision,
 			previewOnly: listing && utf8.RuneCountInString(text.String) > maxQueryTextLength,
 		}
 		if err := s.check(ctx, &stmt, sourceBytes.Int64); err != nil {
@@ -401,12 +392,8 @@ func (s *statementSource) check(ctx context.Context, stmt *planStatement, source
 		stmt.reason = stmt.check.reason
 	case stmt.database == "":
 		stmt.reason = reasonNoDatabase
-	case !stmt.assumable && !(s.planAll && s.roleSafe):
-		if s.planAll {
-			stmt.reason = reasonPlanAllRole
-		} else {
-			stmt.reason = reasonRolePrivilege
-		}
+	case stmt.roleOID == 0:
+		stmt.reason = reasonMissingPlanRole
 	}
 	return nil
 }
@@ -419,7 +406,7 @@ func statementOptions(stmts []planStatement) []funcapi.ParamOption {
 		opt := funcapi.ParamOption{
 			ID:       statementOptionID(s.id),
 			Name:     statementLabel(s),
-			Disabled: s.reason != "",
+			Disabled: s.listingReason() != "",
 		}
 		if !opt.Disabled && !hasDefault {
 			opt.Default, hasDefault = true, true
@@ -444,18 +431,25 @@ func requestedRowID(requested string) (string, bool) {
 	return string(rowID), err == nil
 }
 
+func (s planStatement) listingReason() string {
+	if s.reason != "" {
+		return s.reason
+	}
+	return s.rolePreview.reason()
+}
+
 // statementLabel reads "database · user · statement", with the statement on one line and shortened. A statement
 // Netdata does not explain shows its command keyword and the reason instead.
 func statementLabel(s planStatement) string {
-	if s.reason != "" {
+	if reason := s.listingReason(); reason != "" {
 		// Only the command keyword: pg_stat_statements keeps the literals of utility statements, such as
 		// CREATE ROLE ... PASSWORD, and the reason is all the operator can act on.
 		command := s.check.command
-		if command == "" || s.reason == reasonHiddenText {
+		if command == "" || reason == reasonHiddenText {
 			command = "statement"
 		}
 		return fmt.Sprintf("%s · %s · %s (not explained: %s)", orUnknown(s.database), orUnknown(s.user), command,
-			s.reason)
+			reason)
 	}
 	if s.previewOnly {
 		command := s.check.command
@@ -495,7 +489,7 @@ func (f *funcQueryPlan) selectStatement(
 		if requested != "" && stmt.id != rowID {
 			continue
 		}
-		if stmt.previewOnly && stmt.reason == "" {
+		if stmt.previewOnly && stmt.reason == "" && (requested != "" || stmt.listingReason() == "") {
 			full, err := source.byID(ctx, stmt.id)
 			if err != nil {
 				return nil, source.readError(ctx, timeout, err, "failed to look up the statement")
@@ -505,7 +499,7 @@ func (f *funcQueryPlan) selectStatement(
 		if requested != "" {
 			return selectedStatement(stmt, source.src.name)
 		}
-		if stmt != nil && stmt.reason == "" {
+		if stmt != nil && stmt.listingReason() == "" {
 			return stmt, nil
 		}
 	}
@@ -528,58 +522,6 @@ func selectedStatement(stmt *planStatement, provider queryStatsSourceName) (*pla
 		return nil, funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", stmt.reason)
 	}
 	return stmt, nil
-}
-
-// planRoleGuardSQL returns the monitoring role name when it is unsafe to plan as, or the empty string when it is safe.
-// Unsafe means the role is a superuser, or a member (direct or indirect, including NOINHERIT grants reached with SET
-// ROLE) of a superuser role or of a role that can run server programs or read or write server files. EXPLAIN runs the
-// statement's IMMUTABLE and STABLE functions as this role while planning, so such a role turns planning into a
-// privilege escalation. Membership is tested with MEMBER, not USAGE, because a NOINHERIT member can still SET ROLE. It
-// runs as the monitoring role, so current_user is it. The named predefined roles exist on PostgreSQL 11+, and this
-// Function needs 12+, so they are always present.
-const planRoleGuardSQL = `
-SELECT CASE WHEN
-  (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user)
-  OR EXISTS (
-    SELECT 1 FROM pg_catalog.pg_roles r
-    WHERE (r.rolsuper
-        OR r.rolname IN ('pg_execute_server_program', 'pg_write_server_files', 'pg_read_server_files'))
-      AND pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER')
-  )
-THEN current_user::text ELSE '' END`
-
-// refusePlanRole refuses to plan when the monitoring role could escalate privileges while planning, checked on the
-// connection that would plan. A nil response means the role is safe. It fails closed: any error or unexpected result
-// returns a response, so the caller never reaches EXPLAIN.
-func refusePlanRole(ctx context.Context, timeout functionTimeout, conn PlanConn) *funcapi.FunctionResponse {
-	out, err := conn.Query(ctx, planRoleGuardSQL)
-	if err != nil {
-		return timeout.queryError(ctx, err, "failed to check the monitoring role's privileges")
-	}
-	if len(out) != 1 {
-		return funcapi.InternalErrorResponse("role-privilege check returned %d rows, want 1", len(out))
-	}
-	role := out[0]
-	if role == "" {
-		return nil
-	}
-	// 503, not 403: the Agent reserves 403 for caller access control, and this is a deployment-configuration
-	// condition, like the other unavailable states of this Function.
-	return funcapi.ErrorResponse(503,
-		"refusing to plan: the monitoring role %q is a superuser or can run server programs or read or write server "+
-			"files, so planning a statement could run its functions with those privileges. Use a dedicated "+
-			"non-superuser role for query plans; see the collector's setup documentation.", role)
-}
-
-// roleUnsafeToPlan returns the monitoring role name when it is unsafe to widen planning to statements of any role, or
-// the empty string when it is safe. It runs on the listing connection, so plan_all_statements can show which
-// statements it widens to; the plan connection re-checks the role before any EXPLAIN. See planRoleGuardSQL.
-func roleUnsafeToPlan(ctx context.Context, db Queryer) (string, error) {
-	var role sql.NullString
-	if err := db.QueryRowContext(ctx, planRoleGuardSQL).Scan(&role); err != nil {
-		return "", err
-	}
-	return role.String, nil
 }
 
 // explain plans the statement on a connection to its database, in a read-only transaction that ends with the
@@ -605,34 +547,31 @@ func (f *funcQueryPlan) explain(
 	}
 	defer func() { _ = conn.Close(ctx) }()
 
-	// A statement plan_all_statements widened to (its role cannot act as the monitoring role) is safe only while the
-	// monitoring role itself is safe, so confirm it on the connection that will plan, before any EXPLAIN runs its
-	// functions. A statement the default mode already allows (assumable) needs no such check: its role already has the
-	// monitoring role's privileges.
-	if !stmt.assumable {
-		if resp := refusePlanRole(ctx, timeout, conn); resp != nil {
-			return resp
-		}
-	}
-
 	if _, err := conn.SimpleQuery(ctx, "BEGIN READ ONLY"); err != nil {
 		return timeout.queryError(ctx, err, "failed to start a read-only transaction")
 	}
-	versionRows, err := conn.Query(ctx, serverVersionSQL)
+	// Capture the original fallback before pinning the catalog path for collector-owned SQL.
+	startup, err := conn.QueryRow(ctx, planStartupSQL)
 	if err != nil {
-		return timeout.queryError(ctx, err, "failed to query the plan server version")
+		return timeout.queryError(ctx, err, "failed to read the plan server version and startup search_path")
 	}
-	if len(versionRows) != 1 {
-		return funcapi.InternalErrorResponse("server version query returned %d rows, want 1", len(versionRows))
+	if len(startup) != 3 || startup[2] == "" {
+		return funcapi.UnavailableResponse("could not determine the plan server version and startup search_path setting and source")
 	}
-	version, err := strconv.Atoi(versionRows[0])
+	version, err := strconv.Atoi(startup[0])
 	if err != nil {
-		return funcapi.InternalErrorResponse("invalid plan server version %q", versionRows[0])
+		return funcapi.InternalErrorResponse("invalid plan server version %q", startup[0])
 	}
 	if resp := unsupportedPlanVersion(version); resp != nil {
 		return resp
 	}
-	searchPath, err := statementSearchPath(ctx, conn, stmt)
+	if _, err := conn.SimpleQuery(ctx, catalogSearchPathSQL); err != nil {
+		return timeout.queryError(ctx, err, "failed to set the plan connection's catalog search path")
+	}
+	if resp := authorizePlanRole(ctx, conn, timeout, version, f.router.cfg.Functions.QueryPlan.PlanAllStatements, stmt); resp != nil {
+		return resp
+	}
+	searchPath, err := statementSearchPath(ctx, conn, stmt, startup[1])
 	if err != nil {
 		return timeout.queryError(ctx, err, "failed to read the search_path of role %q", stmt.user)
 	}
@@ -683,9 +622,9 @@ func (f *funcQueryPlan) explain(
 
 // planSessionSQL configures the plan transaction: the statement and lock timeouts in milliseconds, the statement's
 // search_path, the string syntax the statement check assumes, and generic plans for prepared statements.
-const planSessionSQL = `SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true), ` +
-	`set_config('standard_conforming_strings', 'on', true), set_config('search_path', $3, true), ` +
-	`set_config('plan_cache_mode', 'force_generic_plan', true)`
+const planSessionSQL = `SELECT pg_catalog.set_config('statement_timeout', $1, true), pg_catalog.set_config('lock_timeout', $2, true), ` +
+	`pg_catalog.set_config('standard_conforming_strings', 'on', true), pg_catalog.set_config('search_path', $3, true), ` +
+	`pg_catalog.set_config('plan_cache_mode', 'force_generic_plan', true)`
 
 const preparedParamsSQL = "SELECT cardinality(parameter_types) FROM pg_catalog.pg_prepared_statements WHERE name = $1"
 
@@ -718,6 +657,11 @@ func explainPrepared(ctx context.Context, conn PlanConn, prepare string) ([]stri
 	return out, err
 }
 
+// This query runs under the startup path. Bind the comparison and its argument to catalog objects.
+const planStartupSQL = `SELECT pg_catalog.current_setting('server_version_num'::pg_catalog.text), setting, source
+FROM pg_catalog.pg_settings
+WHERE name OPERATOR(pg_catalog.=) 'search_path'::pg_catalog.text`
+
 // searchPathSQL returns the search_path the statement's role gets in its database (ALTER ROLE ... IN DATABASE,
 // then ALTER ROLE, ALTER DATABASE and ALTER ROLE ALL, the order PostgreSQL applies them in), else the plan
 // session's own.
@@ -726,14 +670,14 @@ SELECT COALESCE((
   SELECT substr(c, strpos(c, '=') + 1)
   FROM pg_catalog.pg_db_role_setting s, unnest(s.setconfig) AS c
   WHERE split_part(c, '=', 1) = 'search_path'
-    AND s.setrole IN (0, (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1))
+    AND s.setrole IN (0, $1::pg_catalog.oid)
     AND s.setdatabase IN (0, (SELECT oid FROM pg_catalog.pg_database WHERE datname = $2))
   ORDER BY (s.setrole <> 0) DESC, (s.setdatabase <> 0) DESC
   LIMIT 1
-), current_setting('search_path'))`
+), $3::pg_catalog.text)`
 
-func statementSearchPath(ctx context.Context, conn PlanConn, stmt *planStatement) (string, error) {
-	out, err := conn.Query(ctx, searchPathSQL, stmt.user, stmt.database)
+func statementSearchPath(ctx context.Context, conn PlanConn, stmt *planStatement, startupPath string) (string, error) {
+	out, err := conn.Query(ctx, searchPathSQL, strconv.FormatUint(uint64(stmt.roleOID), 10), stmt.database, startupPath)
 	if err != nil {
 		return "", err
 	}

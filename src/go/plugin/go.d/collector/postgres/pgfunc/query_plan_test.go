@@ -6,9 +6,11 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,20 +25,21 @@ import (
 
 // planCall is one request a plan connection received.
 type planCall struct {
-	kind string // "simple", "query" or "parse"
+	kind string // "simple", "query", "row" or "parse"
 	sql  string
 	args []string
 }
 
 // fakePlanConn answers plan requests like a server would, recording each one.
 type fakePlanConn struct {
-	version   string
-	calls     []planCall
-	fail      map[string]error // a call whose SQL starts with the key fails with the error
-	plan      string           // the EXPLAIN output
-	params    string           // the parameter count of the prepared statement
-	roleGuard string           // the monitoring role name the privilege guard reports; "" means the role is safe
-	closed    bool
+	version string
+	calls   []planCall
+	fail    map[string]error // a call whose SQL starts with the key fails with the error
+	plan    string           // the EXPLAIN output
+	params  string           // the parameter count of the prepared statement
+	roleRow []string         // the target role decision and the current recorded role name
+	roleErr error
+	closed  bool
 }
 
 func (c *fakePlanConn) do(kind, sql string, args []string) ([]string, error) {
@@ -51,17 +54,17 @@ func (c *fakePlanConn) do(kind, sql string, args []string) ([]string, error) {
 		}
 	}
 	switch {
-	case sql == "SHOW server_version_num":
-		return []string{c.version}, nil
+	case sql == planStartupSQL:
+		return []string{c.version, planTestStartupPath, "default"}, nil
 	case strings.Contains(sql, "pg_has_role"):
-		return []string{c.roleGuard}, nil
+		return c.roleRow, c.roleErr
 	case strings.HasPrefix(sql, "EXPLAIN"):
 		return []string{c.plan}, nil
 	case strings.Contains(sql, "pg_db_role_setting"):
 		return []string{`"$user", public`}, nil
 	case strings.Contains(sql, "cardinality(parameter_types)"):
 		return []string{c.params}, nil
-	case strings.HasPrefix(sql, "SELECT set_config"):
+	case sql == planSessionSQL:
 		return []string{"1000"}, nil
 	}
 	return nil, nil
@@ -73,6 +76,10 @@ func (c *fakePlanConn) SimpleQuery(_ context.Context, sql string) ([]string, err
 
 func (c *fakePlanConn) Query(_ context.Context, sql string, args ...string) ([]string, error) {
 	return c.do("query", sql, args)
+}
+
+func (c *fakePlanConn) QueryRow(_ context.Context, sql string, args ...string) ([]string, error) {
+	return c.do("row", sql, args)
 }
 
 func (c *fakePlanConn) Parse(_ context.Context, sql string) error {
@@ -116,6 +123,7 @@ func newPlanTest(t *testing.T, cfg Config) *planTest {
 			version: "170002",
 			plan:    readPlanJSON(t, "pg17_generic_join.json"),
 			params:  "0",
+			roleRow: []string{"allowed", "app"},
 		},
 	}
 	deps := testDeps{
@@ -142,6 +150,8 @@ func (pt *planTest) expectVersion(version string) {
 		WillReturnRows(sqlmock.NewRows([]string{"server_version_num"}).AddRow(version))
 }
 
+const planTestStartupPath = `"$user", public`
+
 const (
 	planProviderExtensionOID = 47000
 	planProviderViewOID      = 48000
@@ -162,7 +172,7 @@ const planStatementByIDPattern = `SELECT s\."rowId", s\."query"` + planStatement
 	`WHERE s\."rowId" = \$3`
 
 func (pt *planTest) expectStatementRead(statementPattern string, args ...driver.Value) *sqlmock.ExpectedQuery {
-	query := planStatementReadVerificationPattern + `.*` + statementPattern + `.* ON verified\.ok`
+	query := planStatementReadVerificationPattern + `.*` + statementPattern + `.* ON verified\.ok LEFT JOIN monitor m ON true`
 	return pt.mock.ExpectQuery(query).WithArgs(append([]driver.Value{planProviderExtensionOID, planProviderViewOID}, args...)...)
 }
 
@@ -204,42 +214,31 @@ func (pt *planTest) expectStatements(stmts ...[]any) {
 	pt.mock.ExpectRollback()
 }
 
-// expectStatementsRoleChecked is expectStatements for plan_all_statements: between the view detection and the list it
-// scripts the role-safety check, which reports unsafeRole ("" means the monitoring role is safe to widen to).
-func (pt *planTest) expectStatementsRoleChecked(unsafeRole string, stmts ...[]any) {
-	pt.expectVerifiedProvider(pgssSource, pgssColumns111)
-	pt.mock.ExpectQuery(`pg_has_role\(current_user`).
-		WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow(unsafeRole))
-	pt.expectStatementRead(planStatementListPattern).WillReturnRows(statementRows(stmts...)).RowsWillBeClosed()
-	pt.mock.ExpectRollback()
-}
-
 func newStatementRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleAssumable", "roleOID", "verified"})
+	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleDecision", "roleOID", "verified"})
 }
 
 func emptyStatementRows(verified bool) *sqlmock.Rows {
-	return newStatementRows().AddRow(nil, nil, nil, nil, nil, false, nil, verified)
+	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, verified)
 }
 
-// statementRows scripts the list query output. A statement tuple is Row ID, text, database, user and an optional fifth
-// element (a bool) for the roleAssumable column and sixth element (an int) for the raw role OID.
+// statementRows scripts the provider's Row ID, text, database, user, optional role decision and optional raw role OID.
 func statementRows(stmts ...[]any) *sqlmock.Rows {
 	if len(stmts) == 0 {
 		return emptyStatementRows(true)
 	}
 	rows := newStatementRows()
 	for _, s := range stmts {
-		assumable := true
+		decision := "allowed"
 		if len(s) > 4 {
-			assumable = s[4].(bool)
+			decision = s[4].(string)
 		}
 		roleOID := 10
 		if len(s) > 5 {
 			roleOID = s[5].(int)
 		}
 		text, _ := s[1].(string)
-		rows.AddRow(s[0], s[1], s[2], s[3], len(text), assumable, roleOID, true)
+		rows.AddRow(s[0], s[1], s[2], s[3], len(text), decision, roleOID, true)
 	}
 	return rows
 }
@@ -255,13 +254,10 @@ var (
 		"SELECT c.region, count(*), sum(o.total) FROM orders o JOIN customers c ON c.id = o.customer_id " +
 			"WHERE o.status = $1 GROUP BY c.region ORDER BY 2 DESC LIMIT $2;", "shop", "app"}
 	stmtUpdate = []any{"[16384, 10, \"7\", true]", "UPDATE orders SET status = $1 WHERE id = $2", "shop", "app"}
-	stmtHidden = []any{"[16384, 11, \"8\", true]", "<insufficient privilege>", "shop", "other", true, 11}
+	stmtHidden = []any{"[16384, 11, \"8\", true]", "<insufficient privilege>", "shop", "other", "denied", 11}
 	stmtNoDB   = []any{"[1, 10, \"9\", true]", "SELECT 1", nil, "app"}
 	// pg_stat_statements keeps the literals of utility statements.
 	stmtUtility = []any{"[16384, 10, \"5\", true]", "CREATE ROLE r PASSWORD 'secret'", "shop", "app"}
-	// stmtOtherRole is a read statement whose role cannot act as the monitoring role (roleAssumable = false). The
-	// default mode does not explain it; plan_all_statements widens to it only under a safe role.
-	stmtOtherRole = []any{"[16384, 12, \"-7\", true]", stmtJoin[1], "shop", "other", false, 12}
 )
 
 func selectorOptions(t *testing.T, resp *funcapi.FunctionResponse) []funcapi.ParamOption {
@@ -312,6 +308,15 @@ func TestFuncQueryPlan_Info(t *testing.T) {
 	require.NoError(t, pt.mock.ExpectationsWereMet())
 }
 
+func targetRoleCalls(version int, widen bool, roleOID string) []planCall {
+	return []planCall{
+		{kind: "simple", sql: "BEGIN READ ONLY"},
+		{kind: "row", sql: planStartupSQL},
+		{kind: "simple", sql: catalogSearchPathSQL},
+		{kind: "row", sql: targetRoleSQL(version, widen), args: []string{roleOID}},
+	}
+}
+
 func TestFuncQueryPlan_Routes(t *testing.T) {
 	joinText := strings.TrimSuffix(stmtJoin[1].(string), ";")
 	tests := map[string]struct {
@@ -324,29 +329,25 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 		"PostgreSQL 16+ parses PREPARE, then explains with GENERIC_PLAN": {
 			version: "170002",
 			fixture: "pg17_generic_join.json",
-			wantCalls: []planCall{
-				{kind: "simple", sql: "BEGIN READ ONLY"},
-				{kind: "query", sql: "SHOW server_version_num"},
-				{kind: "query", sql: searchPathSQL, args: []string{"app", "shop"}},
+			wantCalls: append(targetRoleCalls(170002, false, "10"), []planCall{
+				{kind: "query", sql: searchPathSQL, args: []string{"10", "shop", planTestStartupPath}},
 				{kind: "query", sql: planSessionSQL, args: []string{"1000", "500", `"app", public`}},
 				{kind: "parse", sql: "PREPARE netdata_query_plan AS " + joinText},
 				{kind: "simple", sql: "EXPLAIN (GENERIC_PLAN, FORMAT JSON, VERBOSE, SETTINGS) " + joinText},
-			},
+			}...),
 			wantHelp: "Planned with EXPLAIN (GENERIC_PLAN) on PostgreSQL 17.",
 		},
 		"PostgreSQL 12-15 prepare the statement and explain EXECUTE with NULL arguments": {
 			version: "130016",
 			fixture: "pg13_prepare_join.json",
 			params:  "2",
-			wantCalls: []planCall{
-				{kind: "simple", sql: "BEGIN READ ONLY"},
-				{kind: "query", sql: "SHOW server_version_num"},
-				{kind: "query", sql: searchPathSQL, args: []string{"app", "shop"}},
+			wantCalls: append(targetRoleCalls(130016, false, "10"), []planCall{
+				{kind: "query", sql: searchPathSQL, args: []string{"10", "shop", planTestStartupPath}},
 				{kind: "query", sql: planSessionSQL, args: []string{"1000", "500", `"app", public`}},
 				{kind: "query", sql: "PREPARE netdata_query_plan AS " + joinText},
 				{kind: "query", sql: preparedParamsSQL, args: []string{"netdata_query_plan"}},
 				{kind: "query", sql: "EXPLAIN (FORMAT JSON, VERBOSE, SETTINGS) EXECUTE netdata_query_plan(NULL, NULL)"},
-			},
+			}...),
 			wantHelp: "Planned with PREPARE with plan_cache_mode = force_generic_plan on PostgreSQL 13.",
 		},
 	}
@@ -465,11 +466,11 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 			},
 			wantStatus: 200,
 		},
-		"statement outside the list": {
+		"statement outside the list with a negative role preview": {
 			req: funcapi.RawMethodRequest{
 				Args: []string{"statement:" + statementOptionID(`[5, 10, "1", true]`)},
 			},
-			lookup:     []any{`[5, 10, "1", true]`, "SELECT * FROM orders", "shop", "app"},
+			lookup:     []any{`[5, 10, "1", true]`, "SELECT * FROM orders", "shop", "app", "denied"},
 			wantStatus: 200,
 		},
 		"statement no longer in the view": {
@@ -487,6 +488,27 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 			wantStatus: 400,
 			wantMsg:    reasonModifiesData,
 		},
+		"statement text is hidden": {
+			req: funcapi.RawMethodRequest{
+				Args: []string{"statement:" + statementOptionID(stmtHidden[0].(string))},
+			},
+			wantStatus: 400,
+			wantMsg:    reasonHiddenText,
+		},
+		"statement database no longer exists": {
+			req: funcapi.RawMethodRequest{
+				Args: []string{"statement:" + statementOptionID(stmtNoDB[0].(string))},
+			},
+			wantStatus: 400,
+			wantMsg:    reasonNoDatabase,
+		},
+		"statement has no recorded role OID": {
+			req: funcapi.RawMethodRequest{
+				Args: []string{"statement:" + statementOptionID(`[5, 0, "0", true]`)},
+			},
+			lookup:     []any{`[5, 0, "0", true]`, "SELECT 0", "shop", "app", "missing", 0},
+			wantStatus: 400,
+		},
 		"invalid ID": {
 			req: funcapi.RawMethodRequest{
 				Args: []string{"statement:not*base64"},
@@ -500,7 +522,7 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			pt := newPlanTest(t, Config{})
 			pt.expectVersion("170002")
-			pt.expectStatementList(stmtUpdate, stmtJoin)
+			pt.expectStatementList(stmtUpdate, stmtJoin, stmtHidden, stmtNoDB)
 			switch {
 			case tc.lookup != nil:
 				pt.expectStatementRead(planStatementByIDPattern, tc.lookup[0]).
@@ -516,10 +538,11 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 			assert.Contains(t, resp.Message, tc.wantMsg)
 			assert.Zero(t, pt.db.Stats().InUse)
 			if tc.wantStatus == 200 {
-				assert.Len(t, selectorOptions(t, resp), 2)
+				assert.Len(t, selectorOptions(t, resp), 4)
 				assert.Equal(t, []int{0}, pt.poolInUse, "the listing transaction releases its connection before the target dial")
 			} else {
 				assert.Empty(t, resp.RequiredParams)
+				assert.Empty(t, pt.databases)
 				assert.Empty(t, pt.conn.calls)
 			}
 			require.NoError(t, pt.mock.ExpectationsWereMet())
@@ -531,15 +554,17 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 	id := `[5, 10, "301", true]`
 	// The first result contains only the prefix returned by the listing query.
 	prefix := "SELECT " + strings.Repeat(" ", maxQueryTextLength+1-len("SELECT "))
-	row := func(sql string) []any { return []any{id, sql, "shop", "app"} }
 	for _, tc := range []struct {
 		name, suffix string
 		info, auto   bool
+		negativeRole bool
 		wantStatus   int
 	}{
 		{name: "info does not fetch full text", info: true, wantStatus: 200},
 		{name: "selected candidate uses whole query", suffix: "id FROM orders", wantStatus: 200},
+		{name: "negative role preview checks the full statement", negativeRole: true, suffix: "id FROM orders", wantStatus: 200},
 		{name: "locking suffix refuses before target dial", suffix: "id FROM orders FOR SHARE", wantStatus: 400},
+		{name: "negative role preview with row locking in full text", negativeRole: true, suffix: "id FROM orders FOR SHARE", wantStatus: 400},
 		{name: "automatic selection skips a refused candidate", auto: true, suffix: "id FROM orders FOR SHARE", wantStatus: 200},
 		{name: "candidate evicted before selection", wantStatus: 404},
 	} {
@@ -547,6 +572,11 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 			pt := newPlanTest(t, Config{})
 			pt.expectVersion("170002")
 			pt.expectVerifiedProvider(pgssSource, pgssColumns111)
+			decision := "allowed"
+			if tc.negativeRole {
+				decision = "denied"
+			}
+			row := func(sql string) []any { return []any{id, sql, "shop", "app", decision} }
 			pt.expectStatementRead(planStatementListPattern).WillReturnRows(statementRows(row(prefix), stmtJoin))
 			req := funcapi.RawMethodRequest{Info: tc.info}
 			if !tc.info {
@@ -572,6 +602,9 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 				assert.Empty(t, pt.databases)
 			case tc.wantStatus != 200:
 				assert.Empty(t, pt.databases)
+				if strings.HasSuffix(tc.suffix, "FOR SHARE") {
+					assert.Contains(t, resp.Message, reasonLocksRows)
+				}
 			default:
 				expectedText := prefix + tc.suffix
 				if tc.auto {
@@ -585,107 +618,150 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 }
 
 func TestFuncQueryPlan_RolePrivilege(t *testing.T) {
-	// EXPLAIN constant-folds IMMUTABLE functions and evaluates STABLE ones as the monitoring role while planning, before
-	// the permission check. The default mode explains a statement only when its role can act as the monitoring role.
-	// plan_all_statements widens this to any role, but only when the monitoring role itself is safe; when it is not, it
-	// falls back to the default mode. The widening path re-checks the role on the plan connection before any EXPLAIN.
-	tests := map[string]struct {
-		planAll    bool
-		unsafeRole string // the role-safety check result on the listing connection ("" means safe); scripted when planAll
-		request    []any  // the statement a request names
-		wantStatus int
-		wantReason string // the reason on the requested statement's option; "" means it is selectable
-		wantGuard  bool   // the plan connection runs the role guard before EXPLAIN
-		wantPlan   bool   // a plan connection opens
+	const rowID = `[16384, 12, "-7", true]`
+	const subject = "SELECT 12 AS role_check_subject"
+	tests := []struct {
+		name            string
+		widen           bool
+		previewDecision string
+		previewReason   string
+		targetRow       []string
+		targetErr       error
+		wantStatus      int
 	}{
-		"default mode does not explain a non-assumable statement": {
-			request: stmtOtherRole, wantStatus: 400, wantReason: reasonRolePrivilege,
+		{
+			name: "safe widening stays allowed on target", widen: true,
+			previewDecision: "allowed", targetRow: []string{"allowed", "app"}, wantStatus: 200,
 		},
-		"plan_all widens to a non-assumable statement under a safe role": {
-			planAll: true, unsafeRole: "", request: stmtOtherRole,
-			wantStatus: 200, wantReason: "", wantGuard: true, wantPlan: true,
+		{
+			name:            "default permission revoked on target",
+			previewDecision: "allowed", targetRow: []string{"denied", "app"}, wantStatus: 400,
 		},
-		"plan_all falls back to the default mode under an unsafe role": {
-			planAll: true, unsafeRole: "netdata", request: stmtOtherRole,
-			wantStatus: 400, wantReason: reasonPlanAllRole,
+		{
+			name: "widening allowed on listing and refused on target", widen: true,
+			previewDecision: "allowed", targetRow: []string{"unsafe", "app"}, wantStatus: 503,
 		},
-		"an assumable statement still plans under an unsafe role": {
-			planAll: true, unsafeRole: "netdata", request: stmtJoin,
-			wantStatus: 200, wantReason: "", wantGuard: false, wantPlan: true,
+		{
+			name: "negative preview checks target and refuses", previewReason: reasonRolePrivilege,
+			previewDecision: "denied", targetRow: []string{"denied", "app"}, wantStatus: 400,
+		},
+		{
+			name: "negative preview checks target and can plan", previewReason: reasonRolePrivilege,
+			previewDecision: "denied", targetRow: []string{"allowed", "renamed"}, wantStatus: 200,
+		},
+		{
+			name: "unsafe preview checks target and can plan", widen: true, previewReason: reasonPlanAllRole,
+			previewDecision: "unsafe", targetRow: []string{"allowed", "app"}, wantStatus: 200,
+		},
+		{
+			name:            "role missing on target",
+			previewDecision: "allowed", targetRow: []string{"missing", ""}, wantStatus: 400,
+		},
+		{
+			name:            "unknown decision refuses",
+			previewDecision: "allowed", targetRow: []string{"unexpected", "app"}, wantStatus: 503,
+		},
+		{
+			name:            "allowed requires a role name",
+			previewDecision: "allowed", targetRow: []string{"allowed", ""}, wantStatus: 503,
+		},
+		{
+			name:            "malformed decision refuses",
+			previewDecision: "allowed", targetRow: []string{"allowed"}, wantStatus: 503,
+		},
+		{
+			name:            "role query error refuses",
+			previewDecision: "allowed", targetErr: errors.New("role query result is ambiguous"), wantStatus: 503,
 		},
 	}
+	for _, version := range []int{130016, 170002} {
+		t.Run(strconv.Itoa(version), func(t *testing.T) {
+			parseKind := "parse"
+			roleOption := "SET"
+			if version < 160000 {
+				parseKind = "query"
+				roleOption = "MEMBER"
+			}
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					cfg := Config{}
+					cfg.Functions.QueryPlan.PlanAllStatements = tc.widen
+					row := []any{rowID, subject, "shop", "app", tc.previewDecision, 12}
+					setup := func() *planTest {
+						pt := newPlanTest(t, cfg)
+						pt.expectVersion("170002")
+						pt.expectStatements(row)
+						return pt
+					}
 
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			cfg := Config{}
-			cfg.Functions.QueryPlan.PlanAllStatements = tc.planAll
-			setup := func() *planTest {
-				pt := newPlanTest(t, cfg)
-				pt.expectVersion("170002")
-				if tc.planAll {
-					pt.expectStatementsRoleChecked(tc.unsafeRole, stmtJoin, stmtOtherRole)
-				} else {
-					pt.expectStatements(stmtJoin, stmtOtherRole)
-				}
-				return pt
-			}
-			infoTest := setup()
-			info := infoTest.handle(funcapi.RawMethodRequest{Info: true})
-			require.Equal(t, 200, info.Status, info.Message)
-			require.NoError(t, infoTest.mock.ExpectationsWereMet())
-			pt := setup()
-			reqID := statementOptionID(tc.request[0].(string))
-			resp := pt.handle(funcapi.RawMethodRequest{
-				Args: []string{"statement:" + reqID},
-			})
-			require.Equal(t, tc.wantStatus, resp.Status, resp.Message)
+					infoTest := setup()
+					info := infoTest.handle(funcapi.RawMethodRequest{Info: true})
+					require.Equal(t, 200, info.Status, info.Message)
+					options := selectorOptions(t, info)
+					require.Len(t, options, 1)
+					assert.Equal(t, statementOptionID(rowID), options[0].ID)
+					assert.Equal(t, tc.previewReason != "", options[0].Disabled)
+					if tc.previewReason != "" {
+						assert.Contains(t, options[0].Name, tc.previewReason)
+					}
+					assert.Empty(t, infoTest.databases)
+					require.NoError(t, infoTest.mock.ExpectationsWereMet())
 
-			var opt *funcapi.ParamOption
-			options := selectorOptions(t, info)
-			for i, o := range options {
-				if o.ID == reqID {
-					opt = &options[i]
-				}
+					pt := setup()
+					pt.conn.version = strconv.Itoa(version)
+					pt.conn.roleRow, pt.conn.roleErr = tc.targetRow, tc.targetErr
+					resp := pt.handle(funcapi.RawMethodRequest{
+						Args: []string{"statement:" + statementOptionID(rowID)},
+					})
+					require.Equal(t, tc.wantStatus, resp.Status, resp.Message)
+					assert.Equal(t, []string{"shop"}, pt.databases)
+					assert.Equal(t, []int{0}, pt.poolInUse)
+					assert.True(t, pt.conn.closed)
+					wantSetup := targetRoleCalls(version, tc.widen, "12")
+					require.GreaterOrEqual(t, len(pt.conn.calls), len(wantSetup))
+					beforeDecision := pt.conn.calls[:len(wantSetup)]
+					assert.Equal(t, wantSetup, beforeDecision)
+					assert.Contains(t, beforeDecision[len(beforeDecision)-1].sql,
+						`pg_catalog.pg_has_role(s."roleOID", m.effective_oid, '`+roleOption+`')`)
+					for _, call := range beforeDecision {
+						assert.NotEqual(t, "parse", call.kind)
+						assert.NotContains(t, call.sql, "role_check_subject")
+						for _, arg := range call.args {
+							assert.NotContains(t, arg, "role_check_subject")
+						}
+					}
+					if tc.wantStatus == 200 {
+						assert.Contains(t, pt.conn.calls[len(wantSetup):],
+							planCall{kind: parseKind, sql: "PREPARE netdata_query_plan AS " + subject})
+						assert.Contains(t, resp.Help, `search_path: "`+tc.targetRow[1]+`", public.`)
+					} else {
+						assert.Len(t, pt.conn.calls, len(wantSetup), "no operations follow a target role refusal")
+						assert.Empty(t, resp.Data)
+					}
+					require.NoError(t, pt.mock.ExpectationsWereMet())
+				})
 			}
-			require.NotNil(t, opt, "the requested statement is listed")
-			assert.Equal(t, tc.wantReason != "", opt.Disabled)
-			if tc.wantReason != "" {
-				assert.Contains(t, opt.Name, tc.wantReason)
-			}
-
-			if !tc.wantPlan {
-				assert.Empty(t, pt.conn.calls, "a refused statement opens no plan connection")
-			} else {
-				require.NotEmpty(t, pt.conn.calls)
-				assert.True(t, pt.conn.closed)
-				assert.Equal(t, tc.wantGuard, pt.conn.calls[0].sql == planRoleGuardSQL,
-					"the role guard runs on the plan connection only for a widened statement")
-				assert.Contains(t, pt.conn.calls[len(pt.conn.calls)-1].sql, "EXPLAIN")
-			}
-			require.NoError(t, pt.mock.ExpectationsWereMet())
 		})
 	}
 }
 
-func TestFuncQueryPlan_WidenedStatementRefusedWhenRoleTurnsUnsafe(t *testing.T) {
-	// A race: a statement is widened at listing time (the role was safe), but the role is unsafe by the time the plan
-	// connection re-checks it. The plan connection, not the listing, is authoritative, so it refuses before any EXPLAIN.
-	cfg := Config{}
-	cfg.Functions.QueryPlan.PlanAllStatements = true
-	pt := newPlanTest(t, cfg)
-	pt.conn.roleGuard = "netdata" // the plan connection reports the role as unsafe
+func TestFuncQueryPlan_AutomaticSelectionUsesRolePreview(t *testing.T) {
+	pt := newPlanTest(t, Config{})
 	pt.expectVersion("170002")
-	pt.expectStatementsRoleChecked("", stmtOtherRole) // safe at listing time
+	pt.expectStatements(
+		[]any{"[7]", "SELECT 7 AS negative_role_preview", "skipme", "other", "denied", 12},
+		stmtJoin,
+	)
 
-	resp := pt.handle(funcapi.RawMethodRequest{
-		Args: []string{"statement:" + statementOptionID(stmtOtherRole[0].(string))},
-	})
-
-	require.Equal(t, 503, resp.Status, resp.Message)
-	assert.Contains(t, resp.Message, "refusing to plan")
-	require.Len(t, pt.conn.calls, 1, "only the role guard runs; no statement is planned")
-	assert.Equal(t, planRoleGuardSQL, pt.conn.calls[0].sql)
-	assert.True(t, pt.conn.closed)
+	resp := pt.handle(funcapi.RawMethodRequest{})
+	require.Equal(t, 200, resp.Status, resp.Message)
+	options := selectorOptions(t, resp)
+	require.Len(t, options, 2)
+	assert.True(t, options[0].Disabled)
+	assert.True(t, options[1].Default)
+	assert.Equal(t, []string{"shop"}, pt.databases)
+	assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " +
+		strings.TrimSuffix(stmtJoin[1].(string), ";")})
 	require.NoError(t, pt.mock.ExpectationsWereMet())
 }
 
@@ -1007,10 +1083,10 @@ func TestFuncQueryPlan_LegacyPgStatMonitorRoleOID(t *testing.T) {
 	pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
 
 	const id = `["shop", "app", "-42", true, "client", "127.0.0.1"]`
-	const querySQL = `pg_catalog\.pg_has_role\(s\."roleOID", current_user, 'USAGE'\)` +
+	const querySQL = `pg_catalog\.pg_has_role\(s\."roleOID", m\.effective_oid, 'MEMBER'\)` +
 		planStatementDataJoinPattern + `json_build_array\(q\.k_datname, q\.k_userid, q\.k_queryid, q\.k_toplevel, ` +
 		`q\.k_application_name, q\.k_client_ip\)::text AS "rowId".*q\.k_userid::pg_catalog\.oid AS "roleOID"`
-	pt.expectStatementRead(querySQL).WillReturnRows(statementRows([]any{id, "SELECT 1", "shop", "app", true, 17123}))
+	pt.expectStatementRead(querySQL).WillReturnRows(statementRows([]any{id, "SELECT 1", "shop", "app", "allowed", 17123}))
 	pt.mock.ExpectRollback()
 
 	resp := pt.handle(funcapi.RawMethodRequest{Info: true})
