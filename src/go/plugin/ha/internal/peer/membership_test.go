@@ -170,6 +170,42 @@ func TestPartitionAndHeal(t *testing.T) {
 	g.waitView(t, "the partition heals", func(_ string, v View) bool { return len(v.Peers) == 3 && allState(v, Alive) })
 }
 
+// A departed member is forgotten when memberlist forgets it: a member nobody configured leaves the view, and a
+// configured peer is shown by its address as never reached.
+func TestDepartedMembersAreForgotten(t *testing.T) {
+	const forgetAfter = 2 * testFailureTimeout
+	g := newTestGroup(t, "g", "a", "b", "c")
+	for _, id := range g.ids {
+		g.cfgs[id].forgetAfter = forgetAfter
+	}
+	g.startAll(t)
+	g.waitFormed(t)
+
+	x := g.add(t, "x", "g", testKey, g.addrs["a"])
+	x.cfg.forgetAfter = forgetAfter
+	require.NoError(t, x.Start())
+	g.waitViewOf(t, []string{"a", "b"}, "x joined", testWait, func(_ string, v View) bool {
+		p, ok := peerByID(v, "x")
+		return ok && p.State == Alive
+	})
+
+	x.Stop(false)
+	g.members["c"].Stop(false)
+	g.waitViewOf(t, []string{"a", "b"}, "x and c failed", testFailureTimeout+testSlack, func(_ string, v View) bool {
+		px, okx := peerByID(v, "x")
+		pc, okc := peerByID(v, "c")
+		return okx && okc && px.State == Failed && pc.State == Failed
+	})
+	// Forgotten within the retention plus one rejoin round.
+	g.waitViewOf(t, []string{"a", "b"}, "x and c forgotten", forgetAfter+testFailureTimeout+testSlack,
+		func(_ string, v View) bool {
+			_, okx := peerByID(v, "x")
+			_, okc := peerByID(v, "c")
+			return !okx && !okc
+		})
+	assert.Equal(t, []string{g.addrs["c"]}, g.members["a"].View().Unreached)
+}
+
 func TestForeignTrafficIsRefused(t *testing.T) {
 	tests := map[string]struct {
 		group string

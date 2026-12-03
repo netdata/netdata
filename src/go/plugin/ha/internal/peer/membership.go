@@ -41,9 +41,11 @@ const (
 	suspicionMult     = 4
 	maxGossipInterval = 200 * time.Millisecond
 	pushPullInterval  = 30 * time.Second
-	leaveTimeout      = time.Second
-	labelPrefix       = "netdata-ha:"
-	logLimitWindow    = time.Minute
+	// gossipToTheDeadTime is how long memberlist keeps a dead node; a departed member stays in the view as long.
+	gossipToTheDeadTime = pushPullInterval
+	leaveTimeout        = time.Second
+	labelPrefix         = "netdata-ha:"
+	logLimitWindow      = time.Minute
 )
 
 // Config configures the membership of one member in one group.
@@ -69,6 +71,9 @@ type Config struct {
 	Logger *logger.Logger
 	// NewTransport, when set, creates the transport instead of binding Listen. Tests use it to inject faults.
 	NewTransport func() (memberlist.NodeAwareTransport, error)
+
+	// forgetAfter, when set, replaces how long a departed member stays in the view; tests shorten it.
+	forgetAfter time.Duration
 }
 
 // Validate checks the configuration without touching the network.
@@ -421,7 +426,7 @@ func (m *Membership) memberlistConfig() (*memberlist.Config, error) {
 	conf.GossipInterval = min(maxGossipInterval, probe/4)
 	conf.TCPTimeout = m.cfg.FailureTimeout
 	conf.PushPullInterval = pushPullInterval
-	conf.GossipToTheDeadTime = pushPullInterval
+	conf.GossipToTheDeadTime = gossipToTheDeadTime
 	// A failed member may come back from another address, for example after an address change.
 	conf.DeadNodeReclaimTime = m.cfg.FailureTimeout
 
@@ -443,11 +448,12 @@ func (m *Membership) memberlistConfig() (*memberlist.Config, error) {
 
 // rejoinLoop joins every configured peer that is not a known alive member, at start and then once per failure
 // timeout. memberlist itself stops contacting a failed member after a while, so this loop is what heals a
-// partition.
+// partition. Each round also forgets the members that departed long enough ago.
 func (m *Membership) rejoinLoop(ctx context.Context) {
 	ticker := time.NewTicker(m.cfg.FailureTimeout)
 	defer ticker.Stop()
 	for {
+		m.forgetDeparted()
 		m.rejoin(ctx)
 		select {
 		case <-ctx.Done():
@@ -484,6 +490,30 @@ func (m *Membership) rejoin(ctx context.Context) {
 		if _, err := ml.Join([]string{addr}); err != nil {
 			m.log.Limit("ha-peer-join:"+entry, 1, logLimitWindow).Debugf("join peer %s: %v", entry, err)
 		}
+		notify(m.changes)
+	}
+}
+
+// forgetDeparted drops the members that failed or left longer ago than memberlist keeps a dead node
+// (GossipToTheDeadTime), so the view holds the members memberlist knows: a departed member nobody configured leaves
+// the view, and a configured peer is shown by its address as never reached.
+func (m *Membership) forgetDeparted() {
+	after := m.cfg.forgetAfter
+	if after == 0 {
+		after = gossipToTheDeadTime
+	}
+	now := m.now()
+	m.mu.Lock()
+	var forgot bool
+	for id, r := range m.records {
+		if r.state != Alive && now.Sub(r.since) >= after {
+			delete(m.records, id)
+			delete(m.lists, id)
+			forgot = true
+		}
+	}
+	m.mu.Unlock()
+	if forgot {
 		notify(m.changes)
 	}
 }

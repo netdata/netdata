@@ -182,7 +182,9 @@ The framework's `update_every` and `autodetection_retry` apply as for any module
 | `ha.active_members` | `active` | members | Active members this member sees, itself included: 0 none, 1 normal, 2 or more a split |
 
 `ha-status` returns one row per member of every running group as the local member sees it: itself, every peer
-memberlist knows, and every configured peer never reached. Columns: `Key` (hidden: `<group>/<member ID>`, or
+memberlist knows, and every configured peer never reached. memberlist keeps a member that failed or left for 30 s;
+after that a configured peer is shown by its address as never reached (`failed`) and any other member is dropped, so
+`ha.members` stops counting a decommissioned member that nobody configured. Columns: `Key` (hidden: `<group>/<member ID>`, or
 `<group>/<address>` for a peer never reached), `Group`, `Member`, `Member ID` (hidden), `Address`, `Local`,
 `Membership` (`alive`, `failed`, `left`), `Role` (as advertised; empty unless alive), `Takeover Epoch`,
 `Time In Role`, `Role Since` (hidden) and `Status` (local row: `no listener`, `listening` or the listener error). A
@@ -213,7 +215,7 @@ measured yet.
 - `internal/peer`: codec round trips, rejections, the largest unit list and the unit limit, fuzz targets; loopback groups of 2 to 4 with
   a fault-injecting transport (`peertest`): formation, advertisement exchange, failure within the timeout, graceful
   leave and rejoin, a member of four isolated (both sides checked against the bound) and healed, another key or group
-  refused with the key absent from logs.
+  refused with the key absent from logs; departed members forgotten after the retention.
 - `collector/group`: options and their validation, takeover and epoch persistence, untrusted state, cancellation,
   collection, carry-over within and after its lifetime; loopback groups of 2 and 3 electing one active member,
   failover and heal without flapping, graceful hand-over, a replacement keeping the role and an expired one not
