@@ -140,6 +140,8 @@ cmake_args=(
     '-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -g1 -DNDEBUG'
     -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld
     -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld
+    # Passed as a cache entry, not CFLAGS, so a reconfigure with another build type updates it.
+    "-DCMAKE_C_FLAGS=${build_cflags}"
 )
 if [[ -n "${windows_path_prefix}" ]]; then
     cmake_args+=("-DNETDATA_WINDOWS_PATH_PREFIX=${windows_path_prefix}")
@@ -150,7 +152,7 @@ fi
 # WiX embeds this configure-time prefix, so caller options must not redirect it.
 cmake_args+=("-DCMAKE_INSTALL_PREFIX=${install_prefix_win}")
 
-CFLAGS="${build_cflags}" /ucrt64/bin/cmake.exe "${cmake_args[@]}"
+/ucrt64/bin/cmake.exe "${cmake_args[@]}"
 /ucrt64/bin/cmake.exe --build "${build_win}"
 if [[ ! -x "${build}/netdata.exe" ]]; then
     echo "Build returned success but ${build}/netdata.exe was not produced." >&2
