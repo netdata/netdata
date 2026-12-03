@@ -191,13 +191,17 @@ const planStatementReadVerificationPattern = `^WITH verified AS MATERIALIZED \(.
 
 const planStatementDataJoinPattern = `.*s\."databaseOID", verified\.ok(?: AS [a-z_]+)? FROM verified LEFT JOIN \(.*d\.oid AS "databaseOID".*`
 const planStatementListPattern = `pg_catalog\.left\(s\."query", 4097\)` + planStatementDataJoinPattern +
-	`ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT 500`
+	`ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT `
 const planStatementByIDPattern = `SELECT s\."rowId", s\."query"` + planStatementDataJoinPattern +
 	`WHERE s\."rowId" = \$3`
 
 func (pt *planTest) expectStatementRead(statementPattern string, args ...driver.Value) *sqlmock.ExpectedQuery {
 	query := planStatementReadVerificationPattern + `.*` + statementPattern + `.* ON verified\.ok LEFT JOIN monitor m ON true`
 	return pt.mock.ExpectQuery(query).WithArgs(append([]driver.Value{planProviderExtensionOID, planProviderViewOID}, args...)...)
+}
+
+func (pt *planTest) expectRankedRead(limit int) *sqlmock.ExpectedQuery {
+	return pt.expectStatementRead(planStatementListPattern + strconv.Itoa(limit) + `\b`)
 }
 
 func (pt *planTest) expectProvider(src queryStatsSource, extensionOID, viewOID int, selectable bool, version string) {
@@ -234,7 +238,7 @@ func (pt *planTest) expectVerifiedProvider(src queryStatsSource, view map[string
 // expectStatementList scripts provider verification and the statement list, which may be followed by a by-ID lookup.
 func (pt *planTest) expectStatementList(stmts ...[]any) {
 	pt.expectVerifiedProvider(pgssSource, pgssColumns111)
-	pt.expectStatementRead(planStatementListPattern).WillReturnRows(statementRows(stmts...)).RowsWillBeClosed()
+	pt.expectRankedRead(500).WillReturnRows(statementRows(stmts...)).RowsWillBeClosed()
 }
 
 func (pt *planTest) expectStatements(stmts ...[]any) {
@@ -653,13 +657,6 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 			},
 			wantStatus: 200,
 		},
-		"statement outside the list with a negative role preview": {
-			req: funcapi.RawMethodRequest{
-				Args: []string{"statement:" + statementOptionID(`[5, 10, "1", true]`)},
-			},
-			lookup:     []any{`[5, 10, "1", true]`, "SELECT * FROM orders", "shop", "app", "denied"},
-			wantStatus: 200,
-		},
 		"statement no longer in the view": {
 			req: funcapi.RawMethodRequest{
 				Args:    []string{"statement=" + statementOptionID(`[5, 10, "1", true]`)},
@@ -728,6 +725,65 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFuncQueryPlan_RefreshDisplayedStatement(t *testing.T) {
+	var cfg Config
+	cfg.Functions.TopQueries.Limit = 2
+	pt := newPlanTest(t, cfg)
+	const rawID = `[16384, 10, "1", true]`
+	const subject = "SELECT * FROM orders"
+	a := []any{rawID, subject, "shop", "app", "denied"}
+	b := []any{"[2]", "SELECT * FROM customers", "shop", "app"}
+	c := []any{"[3]", "SELECT * FROM suppliers", "shop", "app"}
+	rank := func(first, second []any) {
+		pt.expectVersion("170002")
+		pt.expectVerifiedProvider(pgssSource, pgssColumns111)
+		pt.expectRankedRead(2).WillReturnRows(statementRows(first, second))
+	}
+	selectID := func(id string) *funcapi.FunctionResponse {
+		return pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:" + id}})
+	}
+
+	rank(a, b)
+	pt.mock.ExpectRollback()
+	resp := selectID(rawID)
+	require.Equal(t, 200, resp.Status, resp.Message)
+	displayed := funcapi.ParamOption{ID: statementOptionID(rawID), Name: "shop · app · " + subject, Default: true}
+	customers := funcapi.ParamOption{ID: statementOptionID("[2]"), Name: "shop · app · SELECT * FROM customers"}
+	options := selectorOptions(t, resp)
+	require.Equal(t, []funcapi.ParamOption{displayed, customers}, options)
+	activeID := options[0].ID
+
+	// The dashboard sends its current option ID on each refresh, even as the ranking changes.
+	displayed.Default, customers.Default = false, true
+	suppliers := funcapi.ParamOption{ID: statementOptionID("[3]"), Name: "shop · app · SELECT * FROM suppliers"}
+	for range 2 {
+		rank(b, c)
+		pt.expectStatementRead(planStatementByIDPattern, rawID).WillReturnRows(statementRows(a))
+		pt.mock.ExpectRollback()
+		resp = selectID(activeID)
+		require.Equal(t, 200, resp.Status, resp.Message)
+		require.Contains(t, resp.Help, "Statement: "+subject)
+		require.Equal(t, "EXPLAIN (GENERIC_PLAN, FORMAT JSON, VERBOSE, SETTINGS) "+subject, pt.conn.calls[len(pt.conn.calls)-1].sql)
+		options = selectorOptions(t, resp)
+		require.Equal(t, []funcapi.ParamOption{customers, suppliers, displayed}, options)
+		activeID = options[2].ID
+	}
+
+	rank(b, c)
+	pt.mock.ExpectRollback()
+	info := pt.handle(funcapi.RawMethodRequest{Info: true, Args: []string{"statement:" + activeID}})
+	require.Equal(t, 200, info.Status, info.Message)
+	assert.Equal(t, []funcapi.ParamOption{customers, suppliers}, selectorOptions(t, info))
+
+	rank(b, c)
+	pt.expectStatementRead(planStatementByIDPattern, rawID).WillReturnRows(statementRows())
+	pt.mock.ExpectRollback()
+	resp = selectID(activeID)
+	require.Equal(t, 404, resp.Status, resp.Message)
+	assert.Empty(t, resp.RequiredParams)
+	assert.Len(t, pt.databases, 3, "eviction opens no target connection")
 }
 
 func TestFuncQueryPlan_ListingSetupError(t *testing.T) {
@@ -842,7 +898,7 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 				decision = "denied"
 			}
 			row := func(sql string) []any { return []any{id, sql, "shop", "app", decision} }
-			pt.expectStatementRead(planStatementListPattern).WillReturnRows(statementRows(row(prefix), stmtJoin))
+			pt.expectRankedRead(500).WillReturnRows(statementRows(row(prefix), stmtJoin))
 			req := funcapi.RawMethodRequest{Info: tc.info}
 			if !tc.info {
 				full := statementRows()
@@ -874,6 +930,10 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 				expectedText := prefix + tc.suffix
 				if tc.auto {
 					expectedText = strings.TrimSuffix(stmtJoin[1].(string), ";")
+				} else {
+					assert.Equal(t, funcapi.ParamOption{
+						ID: statementOptionID(id), Name: "shop · app · SELECT ...", Default: true,
+					}, selectorOptions(t, resp)[0])
 				}
 				assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " + expectedText})
 			}
@@ -997,6 +1057,9 @@ func TestFuncQueryPlan_RolePrivilege(t *testing.T) {
 						assert.Contains(t, pt.conn.calls[len(wantSetup):],
 							planCall{kind: parseKind, sql: "PREPARE netdata_query_plan AS " + subject})
 						assert.Contains(t, resp.Help, `search_path: "`+tc.targetRow[1]+`", public.`)
+						assert.Equal(t, []funcapi.ParamOption{{
+							ID: statementOptionID(rowID), Name: "shop · " + tc.targetRow[1] + " · " + subject, Default: true,
+						}}, selectorOptions(t, resp))
 					} else {
 						assert.Len(t, pt.conn.calls, len(wantSetup), "no operations follow a target role refusal")
 						assert.Empty(t, resp.Data)
@@ -1309,7 +1372,7 @@ func TestFuncQueryPlan_RefusesProviderInvalidAtStatementRead(t *testing.T) {
 				} else {
 					pt.expectVerifiedProvider(pgssSource, pgssColumns111)
 					req.Info = true
-					read = pt.expectStatementRead(planStatementListPattern)
+					read = pt.expectRankedRead(500)
 				}
 				if tc.err != nil {
 					read.WillReturnError(tc.err)
@@ -1428,7 +1491,7 @@ func TestFuncQueryPlan_PgStatMonitorTruncation(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("40"))
 	// A text of the given length in bytes.
 	text := func(n int) string { return "SELECT " + strings.Repeat("x", n-len("SELECT ")) }
-	pt.expectStatementRead(planStatementListPattern).WillReturnRows(statementRows(
+	pt.expectRankedRead(500).WillReturnRows(statementRows(
 		[]any{"[1]", text(40), "shop", "app"}, // at the limit
 		[]any{"[2]", text(37), "shop", "app"}, // cut before a 4-byte character
 		[]any{"[3]", text(36), "shop", "app"}, // shorter than any cut text

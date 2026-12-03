@@ -48,9 +48,10 @@ func queryPlanFunctionConfig() funcapi.FunctionConfig {
 
 func statementParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 	return funcapi.ParamConfig{
-		ID:         paramStatement,
-		Name:       "Statement",
-		Help:       "Supply a nonempty statement ID, or omit the statement field to select the first eligible read statement by total execution time.",
+		ID:   paramStatement,
+		Name: "Statement",
+		Help: "Supply a nonempty statement ID, or omit the statement field to select the first eligible read statement by total execution time. " +
+			"The selector lists up to functions.top_queries.limit ranked statements, plus the displayed statement if it falls outside that list.",
 		Selection:  funcapi.ParamSelect,
 		Options:    options,
 		UniqueView: true,
@@ -152,24 +153,42 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 		return resp
 	}
 	if req.Info {
-		return &funcapi.FunctionResponse{
-			Status:         200,
-			Help:           queryPlanHelp,
-			RequiredParams: target.selector,
+		resp = &funcapi.FunctionResponse{Status: 200, Help: queryPlanHelp}
+	} else {
+		resp = f.explain(ctx, timeout, target.stmt)
+		if resp.Status != 200 {
+			return resp
 		}
 	}
-	resp = f.explain(ctx, timeout, target.stmt)
-	if resp.Status < 400 {
-		// The dashboard replaces its selector options on each table response, including refreshes.
-		resp.RequiredParams = target.selector
-	}
+	resp.RequiredParams = target.selector()
 	return resp
 }
 
-// planTarget is what a request reads from the statistics view: the selector and the statement to plan.
+// planTarget holds the ranked previews and, for a data request, the statement to plan.
 type planTarget struct {
-	selector []funcapi.ParamConfig
-	stmt     *planStatement
+	ranked []funcapi.ParamOption
+	stmt   *planStatement
+}
+
+// The dashboard replaces its options on every successful response and needs the displayed ID for its next refresh.
+func (t planTarget) selector() []funcapi.ParamConfig {
+	options := t.ranked
+	if t.stmt != nil {
+		displayed := t.stmt.option("") // The target authorized and planned this statement.
+		i := slices.IndexFunc(options, func(opt funcapi.ParamOption) bool { return opt.ID == displayed.ID })
+		if i >= 0 {
+			options[i] = displayed
+		} else {
+			options = append(options, displayed)
+		}
+	}
+	for i := range options {
+		if !options[i].Disabled {
+			options[i].Default = true
+			break
+		}
+	}
+	return []funcapi.ParamConfig{statementParam(options)}
 }
 
 // findTarget reads the server version, the statement selector and, for a data request, the requested statement. It
@@ -212,10 +231,11 @@ func (f *funcQueryPlan) findTarget(
 			return nil, resp
 		}
 	}
-	return &planTarget{
-		stmt:     stmt,
-		selector: []funcapi.ParamConfig{statementParam(statementOptions(listed))},
-	}, nil
+	ranked := make([]funcapi.ParamOption, len(listed))
+	for i, s := range listed {
+		ranked[i] = s.option(s.listingReason())
+	}
+	return &planTarget{ranked: ranked, stmt: stmt}, nil
 }
 
 func unsupportedPlanVersion(version int) *funcapi.FunctionResponse {
@@ -419,22 +439,12 @@ func (s *statementSource) check(ctx context.Context, stmt *planStatement, source
 	return nil
 }
 
-// statementOptions marks the first candidate as the selector default. Long previews can still be refused on selection.
-func statementOptions(stmts []planStatement) []funcapi.ParamOption {
-	options := make([]funcapi.ParamOption, 0, len(stmts))
-	hasDefault := false
-	for _, s := range stmts {
-		opt := funcapi.ParamOption{
-			ID:       statementOptionID(s.id),
-			Name:     statementLabel(s),
-			Disabled: s.listingReason() != "",
-		}
-		if !opt.Disabled && !hasDefault {
-			opt.Default, hasDefault = true, true
-		}
-		options = append(options, opt)
+func (s planStatement) option(reason string) funcapi.ParamOption {
+	return funcapi.ParamOption{
+		ID:       statementOptionID(s.id),
+		Name:     s.label(reason),
+		Disabled: reason != "",
 	}
-	return options
 }
 
 // statementOptionID encodes a top-queries Row ID as a selector option ID. Row IDs hold spaces, and the Agent splits
@@ -463,10 +473,10 @@ func (s planStatement) listingReason() string {
 	return s.rolePreview.reason()
 }
 
-// statementLabel reads "database · user · statement", with the statement on one line and shortened. A statement
+// The label reads "database · user · statement", with the statement on one line and shortened. A statement
 // Netdata does not explain shows its command keyword and the reason instead.
-func statementLabel(s planStatement) string {
-	if reason := s.listingReason(); reason != "" {
+func (s planStatement) label(reason string) string {
+	if reason != "" {
 		// Only the command keyword: pg_stat_statements keeps the literals of utility statements, such as
 		// CREATE ROLE ... PASSWORD, and the reason is all the operator can act on.
 		command := s.check.command
@@ -483,7 +493,9 @@ func statementLabel(s planStatement) string {
 		}
 		return fmt.Sprintf("%s · %s · %s · %s (full text checked on selection)", orUnknown(s.database), orUnknown(s.user), command, s.id)
 	}
-	text := strmutil.TruncateText(strings.Join(strings.Fields(s.text), " "), maxLabelLength)
+	// A direct lookup can return the full statement. Bound the text before normalizing whitespace.
+	preview := strmutil.TruncateText(s.text, maxQueryTextLength)
+	text := strmutil.TruncateText(strings.Join(strings.Fields(preview), " "), maxLabelLength)
 	return fmt.Sprintf("%s · %s · %s", orUnknown(s.database), orUnknown(s.user), text)
 }
 
