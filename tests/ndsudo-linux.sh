@@ -41,7 +41,16 @@ ndsudo="$1"
 tools=(arcconf chronyc dmsetup ethtool exim fail2ban-client intel_gpu_top lvs 'megacli|MegaCli|MegaCli64' nsd-control
        nvme smartctl smbstatus ssacli storcli varnishadm varnishstat)
 ndsudo_path=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin
-stub_marker='# ndsudo-linux.sh argv stub'
+
+# The stub: prints each argument it receives as [arg]. --exec runs only files with exactly this content.
+# shellcheck disable=SC2016 # the stub's own "$@" and "$a", expanded when the stub runs
+stub_content='#!/bin/sh
+# ndsudo-linux.sh argv stub
+for a in "$@"; do printf "[%s]" "$a"; done
+echo'
+is_stub() {
+    [[ -f "$1" && "$(cat -- "$1" 2>/dev/null)" == "${stub_content}" ]]
+}
 
 # The executable ndsudo would pick for a tools entry, or nothing. Same search as ndsudo: names in order,
 # each over the fixed PATH, first entry that passes access(X_OK).
@@ -75,9 +84,7 @@ if [[ "${install_stubs}" -eq 1 ]]; then
         resolve_tool "${t}" >/dev/null && continue
         stub="/usr/local/bin/${t%%|*}"
         # noclobber: never replace an existing file, including one that appears after resolve_tool
-        # shellcheck disable=SC2016 # the stub's own "$@" and "$a", expanded when the stub runs
-        if ! (set -C; printf '#!/bin/sh\n%s\nfor a in "$@"; do printf "[%%s]" "$a"; done\necho\n' \
-                "${stub_marker}" > "${stub}") 2>/dev/null; then
+        if ! (set -C; printf '%s\n' "${stub_content}" > "${stub}") 2>/dev/null; then
             echo "${RED}[ERROR]${NC} '${stub}' exists and is not an executable tool; not overwriting it" >&2
             exit 1
         fi
@@ -92,7 +99,7 @@ for t in "${tools[@]}"; do
         exit 1
     fi
     # --exec really runs the commands: never let it reach a real tool
-    if [[ "${exec_cases}" -eq 1 ]] && ! grep -qF "${stub_marker}" "${exe}" 2>/dev/null; then
+    if [[ "${exec_cases}" -eq 1 ]] && ! is_stub "${exe}"; then
         echo "${RED}[ERROR]${NC} --exec needs every tool to be a stub, but '${exe}' is not" >&2
         exit 1
     fi
@@ -168,7 +175,7 @@ expect_args() {
 
     if [[ "${exec_cases}" -eq 1 ]]; then
         # never run a real tool: the executable ndsudo selected (it searches as root) must be a stub
-        if ! grep -qF "${stub_marker}" "${exe}" 2>/dev/null; then
+        if ! is_stub "${exe}"; then
             fail "--exec: ndsudo selected '${exe}', which is not a stub; not running it"
             return
         fi
