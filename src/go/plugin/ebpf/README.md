@@ -19,6 +19,12 @@ An enabled job reports a startup error if it cannot use kernel BTF. The shipped
 | `filesystem.dc_reference` | `reference`, `slow`, `miss` | `files` |
 | `filesystem.file_descriptor` | `open`, `close` | `calls/s` |
 | `filesystem.file_error` (when `report_errors: true`) | `open`, `close` | `calls/s` |
+| `mount_points.call` | `mount`, `umount` | `calls/s` |
+| `mount_points.error` | `mount`, `umount` | `calls/s` |
+| `mem.file_sync` | `fsync`, `fdatasync` | `calls/s` |
+| `mem.memory_map` | `msync` | `calls/s` |
+| `mem.sync` | `sync`, `syncfs` | `calls/s` |
+| `mem.file_segment` | `sync_file_range` | `calls/s` |
 
 The directory-cache hit ratio covers all lookups since the job attached its probes.
 The three lookup counts cover activity since the previous successful sample.

@@ -176,6 +176,7 @@ func TestSync(t *testing.T) {
 
 	t.Run("startup failure", func(t *testing.T) {
 		c := New()
+		c.Syscalls = []string{"syncfs", "fdatasync"}
 		attachErr := errors.New("none of the requested synchronization probes attached")
 		c.open = func([]string) (syscalls.Reader, error) { return nil, attachErr }
 		job := ebpftest.NewJob[syscalls.Snapshot](t, "sync", c, c.UpdateEvery)
@@ -183,7 +184,7 @@ func TestSync(t *testing.T) {
 		ebpftest.Receive(t, job.Done)
 
 		require.ErrorIs(t, job.Run.StartupErr(), attachErr)
-		require.ErrorContains(t, job.Run.StartupErr(), "attach synchronization probes")
+		require.ErrorContains(t, job.Run.StartupErr(), "attach synchronization probes for syncfs, fdatasync")
 		require.NotNil(t, job.Run.Failure())
 		assert.False(t, job.Run.Failure().AfterReady())
 		assert.Empty(t, job.Output)

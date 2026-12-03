@@ -103,7 +103,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	}
 	reader, err := c.open(c.Syscalls)
 	if err != nil {
-		return fmt.Errorf("attach synchronization probes: %w", err)
+		return fmt.Errorf("attach synchronization probes for %s: %w", strings.Join(c.Syscalls, ", "), err)
 	}
 	if err := ctx.Err(); err != nil {
 		reader.Close()
