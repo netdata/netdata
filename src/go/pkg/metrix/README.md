@@ -451,7 +451,13 @@ Eviction and drop activity is exposed as cumulative counters on the per-snapshot
 | --- | --- |
 | `EvictedDescriptors` | Descriptors removed by the universe sweep (idle past grace). |
 | `DroppedNames` | Names dropped for a cycle as ambiguous multi-kind conflicts. |
-| `LastAttemptSeq` / `LastAttemptStatus` / `LastSuccessSeq` | Last cycle attempt sequence, status, and last success. |
+| `LastAttemptSeq` / `LastAttemptStatus` | Sequence number and status of the most recent collection attempt. |
+| `LastSuccessSeq` | Number of successful collector commits, including empty collections. Failed attempts preserve this count. |
+
+On a collector store, `SeriesMeta.LastSeenSuccessSeq` identifies the successful commit that last wrote the series.
+For example, after a success, a failure, and another success, the latest attempt is 3 and the latest success is 2.
+Counter deltas still require consecutive attempts. On a runtime store, both snapshot sequences and each series' stamp
+use the runtime write sequence.
 
 ## Usage Snippets
 

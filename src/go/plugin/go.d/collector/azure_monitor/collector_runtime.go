@@ -3,6 +3,7 @@
 package azure_monitor
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -11,6 +12,7 @@ import (
 )
 
 type collectorRuntime struct {
+	DiscoveryScope         azureprofiles.DiscoveryScope
 	Profiles               []*profileRuntime
 	ChartTemplateYAML      string
 	WorkloadResourceTagKey string
@@ -19,10 +21,12 @@ type collectorRuntime struct {
 type profileRuntime struct {
 	Name            string
 	DisplayName     string
+	Reader          string
 	ResourceType    string
 	MetricNamespace string
+	namespaceKey    string
 	Filters         *ResourceFiltersConfig
-	Metrics         []*metricRuntime
+	chunks          []*metricChunk
 	ResourceLabels  []azureprofiles.ResourceLabel
 	ResourceStates  []*resourceStateRuntime
 	Template        charttpl.Group
@@ -35,15 +39,23 @@ type resourceStateRuntime struct {
 	Values   map[string]string
 }
 
-type metricRuntime struct {
-	ID             string
-	AzureName      string
-	TimeGrain      string
-	TimeGrainEvery time.Duration
-	Series         []*seriesRuntime
+type metricQueryGroup struct {
+	TimeGrain   string
+	Aggregation string
 }
 
-type seriesRuntime struct {
+// Compiled once per profile. Masks are local to this immutable metric ordering.
+type metricChunk struct {
+	profile *profileRuntime
+	metricQueryGroup
+	metrics []*metricRuntime
+	names   []string
+}
+
+// A query series requests exactly one aggregation of one Azure metric.
+type metricRuntime struct {
+	ID          string
+	AzureName   string
 	Aggregation string
 	Kind        string
 	Instrument  string
@@ -67,6 +79,7 @@ type resourceTag struct {
 }
 
 type resourceInfo struct {
+	idKey          string
 	SubscriptionID string
 	ID             string
 	UID            string
@@ -79,16 +92,21 @@ type resourceInfo struct {
 	HostScope      metrix.HostScope
 }
 
-func (r resourceInfo) String() string {
-	return r.Name + " (" + r.Type + ")"
+// Limit examples in each diagnostic category independently of inventory size.
+const diagnosticExampleLimit = 3
+
+func (r resourceInfo) diagnosticName() string {
+	return fmt.Sprintf("%.80q[%s]", r.Name, r.UID)
 }
 
 type queryBatch struct {
+	chunk          *metricChunk
+	mask           uint32 // Selected names in the original metric chunk.
 	SubscriptionID string
 	Profile        *profileRuntime
 	Metrics        []*metricRuntime
 	MetricNames    []string
-	Aggregations   []string
+	Aggregation    string
 	TimeGrain      string
 	TimeGrainEvery time.Duration
 	Region         string
@@ -102,6 +120,13 @@ type metricSample struct {
 }
 
 type queryBatchResult struct {
-	Samples []metricSample
-	Err     error
+	incompatible map[string]uint32
+	metricErrors map[string]uint32
+	Diagnostics  *batchDiagnostics
+	Samples      []metricSample
+	Err          error
+}
+
+func (r resourceInfo) definitionKey(profile *profileRuntime) definitionKey {
+	return definitionKey{r.idKey, profile.namespaceKey}
 }

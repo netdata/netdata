@@ -1,6 +1,6 @@
 ---
 name: packaging-installers
-description: Change, review or troubleshoot Netdata kickstart, source installer, updater, Docker deployment helpers, or shared service and logrotate integration. Covers install/update/removal, persistent state and real lifecycle validation. Native package metadata and scriptlets use packaging-native-packages; static builds use packaging-static-installer; publication uses packaging-component-releases.
+description: Change, review or troubleshoot Netdata kickstart, source installer, updater, Docker deployment or Docker base and builder inputs, Windows MSI, or shared service and logrotate integration. Covers install/update/removal and persistent state. Native packages use packaging-native-packages. Static builds use packaging-static-installer. Publication uses packaging-component-releases.
 ---
 
 # Installer and deployment lifecycle
@@ -17,7 +17,9 @@ run the installation procedures in linked operator docs. Action boundaries remai
 | Scheduled/manual Agent updates | `packaging/installer/netdata-updater.sh` and the installer or package manager it invokes |
 | Optional DEM pairing, offline inputs or repair | `packaging/installer/netdata-dem-pair.sh`, `packaging/installer/DEM-RUNTIME.md#paired-agent-updates` |
 | Docker entrypoint, host setup or image replacement | `packaging/docker/run.sh`, `packaging/docker/README.md#update-your-netdata-docker-container`, `packaging/installer/DEM-RUNTIME.md#docker-host-preparation` |
+| Agent Docker base or builder image | `packaging/docker/Dockerfile` selects the stages and `.github/workflows/docker.yml` owns Agent builds and smoke checks. For the input images, use the [helper-images maintainer instructions](https://github.com/netdata/helper-images/blob/master/AGENTS.md). |
 | Shared service, IPC or log rotation | `system/systemd/`, `system/logrotate/`, `system/install-service.sh.in`, `docs/netdata-agent/start-stop-restart.md#unix` |
+| Windows MSI contents or service | `packaging/windows/package-windows.sh` (installs every CMake component into `/opt/netdata`), `packaging/windows/netdata.wxs.in` (harvests that tree; the service runs as LocalSystem), `windows-build` and `windows-test` in `.github/workflows/build.yml` |
 | DEB/RPM dependencies or package hooks | `.agents/skills/packaging-native-packages/SKILL.md`; this skill covers their shared installer/service callers |
 | Static build, ELF checks or makeself artifact production | `.agents/skills/packaging-static-installer/SKILL.md`; this skill covers installation/update callers |
 | Release identity, signing or public transport | `.agents/skills/packaging-component-releases/SKILL.md`; this skill covers installed lifecycle |
@@ -55,6 +57,9 @@ run the installation procedures in linked operator docs. Action boundaries remai
   `packaging/installer/tests/test_updater_dem.py`, `packaging/installer/tests/test_updater_artifacts.py`, or
   `packaging/installer/tests/test_dem_runtime_host.py`. Do not recreate the installer in a test or claim a fixture
   establishes a full package transaction or real service restart.
+- Kickstart runs on macOS and FreeBSD (BSD grep/sh) and BusyBox hosts, but most kickstart fixtures run only on
+  Linux. Keep `grep -E`/`sed` expressions POSIX (inside brackets `\` is literal: put `]` first and `-` last) and
+  run validator fixtures under each grep, as `test_kickstart_claim_url.py` does in the `macos-posix` CI job.
 - For an authorized lifecycle test, use a disposable target with the relevant kernel/service policy. Record exact
   artifact identities and distinguish public artifacts from locally modified candidates. Pin Docker image digests
   when tags may move. Follow the user's normal installation/update entrypoint and retain its prerequisites.
@@ -62,6 +67,10 @@ run the installation procedures in linked operator docs. Action boundaries remai
   removal/reinstallation. Check configuration/history and ordinary monitoring as well as the optional component.
   A successful installer exit or active service is not sufficient: run a fresh workload through the installed
   service account, and inspect errors during the observation window instead of waiting only for eventual success.
+- Windows MSI: a PR that touches build files uploads an unsigned `windows-x86_64-installer` artifact from
+  `windows-build`. Read its File table, or install it on a disposable Windows host with
+  `msiexec /qn /i netdata-x64.msi NDDRVINST=0`, then check the service account, the installed tree and the
+  `Netdata/Collectors` event channel. No CI job runs Go tests on Windows.
 - For plugin shutdown/drain checks, reproduce the deployment's signal delivery. `systemctl stop` can signal the
   whole control group and hide a defect in Agent-owned child cleanup; Docker normally signals the main process.
   Prove queued data was absent before stopping and persisted before the next periodic flush, then verify it after

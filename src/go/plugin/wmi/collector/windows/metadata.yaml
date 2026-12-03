@@ -1,0 +1,1277 @@
+plugin_name: wmi.plugin
+modules:
+  - meta:
+      id: collector-wmi.plugin-windows
+      plugin_name: wmi.plugin
+      module_name: windows
+      monitored_instance:
+        name: Windows (WMI)
+        link: https://learn.microsoft.com/en-us/windows/win32/wmisdk/wmi-start-page
+        icon_filename: windows.svg
+        categories:
+          - data-collection.operating-systems
+      keywords:
+        - windows
+        - windows server
+        - wmi
+        - windows management instrumentation
+        - terminal services
+        - remote desktop services
+        - wql
+        - dcom
+        - winrm
+        - agentless
+      related_resources:
+        integrations:
+          list: []
+      info_provided_to_referring_integrations:
+        description: ''
+    overview:
+      data_collection:
+        metrics_description: |
+          Monitor Windows hosts remotely over WMI without installing anything on them: CPU, memory, processes, RDP sessions, network, disks, SMB, time sync and ping.
+
+          A Netdata Agent on another machine, the *poller*, reads each host's built-in Windows Management Instrumentation (WMI) data. Use it where the Netdata Agent cannot be installed on the Windows hosts themselves.
+
+          | Area | What you get for each host |
+          |---|---|
+          | CPU | Utilization by mode, in total and per logical processor |
+          | Memory | Physical, available and committed memory, paging, page faults, kernel pools, system cache, paging files, NUMA nodes |
+          | System | Processes, threads, context switches, processor queue, uptime, Remote Desktop sessions |
+          | Network | Traffic, packets, errors, drops, speed and queue per interface; TCP and UDP packets, connections, failures, resets, retransmissions and errors |
+          | Disks | Space per fixed drive; bandwidth, operations, latency, utilization and queue per physical disk |
+          | SMB file server | Traffic, sessions, logons, open files, requests and errors, server-wide and per share |
+          | Time | Clock offset from the poller; the Windows Time service's offset from its source, NTP round trip and time sources |
+          | Ping (optional) | Round-trip time and packet loss from the poller |
+
+          Each host becomes a node of its own in Netdata, named after its Windows computer name, labeled with its Windows version and hardware, and kept through address changes. When the poller can no longer collect from a host, its node turns Stale, which Netdata Cloud's node notifications report when the poller is connected to Cloud.
+
+          The charts use the contexts of the Netdata Agent running on Windows, so the Windows dashboards and stock alerts treat these hosts like Windows hosts that run the Agent. The ping charts use the contexts and stock alerts of Netdata's Ping collector.
+        method_description: |
+          Every `update_every` seconds (30 by default), `wmi.plugin` on the poller connects to each configured Windows host, runs read-only WQL queries in the `root\cimv2` namespace, and disconnects. With `ping: true`, it also sends three ICMP echo requests per collection. It changes nothing on the host and opens no shell.
+
+          | Transport | Ports on the Windows host | Authentication | Protection |
+          |---|---|---|---|
+          | DCOM (default) | TCP 135 and the WMI service's dynamic RPC port | NTLMv2 or Kerberos | RPC packet privacy (encrypted) |
+          | WinRM | TCP 5986 (HTTPS listener) | NTLMv2 | TLS; the poller verifies the listener certificate |
+
+          With Kerberos, the poller also gets a ticket for the host from a domain controller on TCP 88, which proves the host's identity too.
+
+          <details><summary>WMI classes it reads, for audits and access reviews</summary>
+
+          | Data | WMI classes |
+          |---|---|
+          | CPU | `Win32_PerfRawData_Counters_ProcessorInformation` |
+          | Memory | `Win32_OperatingSystem`, `Win32_PerfRawData_PerfOS_Memory`, `Win32_PerfRawData_PerfOS_PagingFile`, `Win32_PerfRawData_PerfOS_NUMANodeMemory` |
+          | System | `Win32_PerfRawData_PerfOS_System`, `Win32_PerfRawData_LocalSessionManager_TerminalServices` |
+          | Network | `Win32_PerfRawData_Tcpip_NetworkInterface`, `Win32_PerfRawData_Tcpip_NetworkAdapter`, `Win32_PerfRawData_Tcpip_TCPv4`, `Win32_PerfRawData_Tcpip_TCPv6`, `Win32_PerfRawData_Tcpip_UDPv4`, `Win32_PerfRawData_Tcpip_UDPv6` |
+          | Disk | `Win32_LogicalDisk`, `Win32_PerfRawData_PerfDisk_PhysicalDisk`, `Win32_DiskDrive` |
+          | SMB | `Win32_PerfRawData_PerfNet_Server`, `Win32_PerfRawData_Counters_SMBServerShares` |
+          | Time synchronization | `Win32_PerfRawData_MicrosoftWindowsW32TimePerf_WindowsTimeService` |
+          | Node identity | `Win32_ComputerSystemProduct` |
+          | Node labels | `Win32_OperatingSystem`, `Win32_ComputerSystem`, `Win32_Processor`, `Win32_PhysicalMemory`, `Win32_LogicalDiskToPartition`, `Win32_IP4RouteTable`, `Win32_NetworkAdapter`, `Win32_NetworkAdapterConfiguration` |
+
+          </details>
+      supported_platforms:
+        include: [Linux, Windows]
+        exclude: []
+      multi_instance: true
+      additional_permissions:
+        description: |
+          The Windows account needs remote read access to WMI on each monitored host. A domain account in the host's local Administrators group has it, and so does the built-in Administrator account. For any other account, grant:
+
+          | Permission | Needed when |
+          |---|---|
+          | **Enable Account** and **Remote Enable** on the `root\cimv2` WMI namespace | Always |
+          | Membership in the local **Performance Monitor Users** group | Always |
+          | Membership in the local **Distributed COM Users** group | `transport: dcom` |
+          | Membership in the local **Remote Management Users** group | `transport: winrm` |
+
+          The plugin only reads: do not grant **Execute Methods**, write or full-control permissions. See [Securing a remote WMI connection](https://learn.microsoft.com/en-us/windows/win32/wmisdk/securing-a-remote-wmi-connection).
+
+          Jobs with `ping: true` need the privilege to send ICMP echo requests from the poller:
+
+          - Linux: Netdata packages and installers give `wmi.plugin` the `CAP_NET_RAW` capability and no other privilege. In the Netdata Docker image the plugin is setuid root instead, and ping needs the container's `NET_RAW` capability, which Docker grants by default.
+          - Windows: the Netdata service runs as LocalSystem, which has it; nothing needs granting.
+      default_behavior:
+        auto_detection:
+          description: The plugin does not discover Windows hosts. The stock configuration has no jobs, so it contacts no host until you add one.
+        limits:
+          description: |
+            **Authentication**
+
+            - WinRM supports NTLMv2 only. For a host or domain that refuses NTLM, use DCOM with `auth: kerberos` and an account of the host's own domain; the poller does not follow referrals to other domains.
+            - A wrong password, for example after the account's password changed, adds a failed logon on every collection and every `autodetection_retry` attempt, which can lock the account under an account lockout policy.
+            - A Kerberos job reuses its ticket for up to 10 hours (the Active Directory default) or until it restarts, so disabling the account or changing its password or groups can take that long to affect it.
+            - A WinRM listener with `CbtHardeningLevel` set to `Strict` rejects the plugin, which sends no channel binding token.
+
+            **What is charted**
+
+            - Disk space covers fixed drives with a drive letter; folder-mounted volumes, removable and network drives are left out.
+            - Every SMB share gets seven charts, including the hidden administrative shares (`C$` and one per other drive, `ADMIN$`, `IPC$`): 200 shares make 1,400 charts.
+            - Time synchronization needs Windows Server 2016 or later, and charts the Windows Time service only, not another NTP client on the host.
+            - After a host restarts, a 32-bit counter such as context switches can show one spike if it was close to its maximum.
+            - Some stock packet alerts assume one-second collection. At the default `update_every` of 30, `10s_received_packets_storm` cannot reach its thresholds, `net_interface_inbound_packets` and `net_interface_outbound_packets` show packets divided by `update_every`, and the drop-ratio alerts report 0 below about 500 received or 50 sent packets per second.
+
+            **Availability and ping**
+
+            - Define one job per host: two jobs that reach the same machine, for example by IP address and by DNS name, share its node and show each chart twice.
+            - A node turns Stale when no collection succeeds for `3 × update_every + timeout` seconds (105 by default); the Agent can take up to twice that to notice. On the poller, the job's `plugin_data_collection_status` alert, which notifies nobody, is raised while its collections fail.
+            - A host back from a long outage can take up to 10 minutes beyond `update_every` to turn live, because the job retries less often after five failed collections in a row; `system_reboot_detection` can miss a reboot during the outage.
+            - A host unreachable when its job starts gets no node, so nothing reports it as Stale, until the job connects; set `autodetection_retry` so the job keeps trying.
+            - Stopping or removing a job leaves its charts on the host's node, which turns Stale.
+            - On a Windows poller, do not add a job for the poller itself: its own Agent already monitors it, and the job would make a second node for the same machine.
+            - Ping is disabled by default. Set `ping: true` on existing jobs to keep their ping charts and alerts. With ping enabled, a host that blocks ICMP echo requests shows 100% packet loss and raises `ping_host_reachable`.
+            - A host that is down leaves gaps in every chart, ping included, so the ping alerts stay quiet; its Stale node reports it.
+        performance_impact:
+          description: |
+            On the poller the cost is small: a few short-lived connections per job and collection. The plugin runs on every Agent that has it installed, even without jobs, using about 25 MB of memory on Linux and 55 MB on Windows, and almost no CPU; set `wmi = no` in the `[plugins]` section of `netdata.conf` to stop it.
+
+            On each Windows host:
+
+            | Load | Amount |
+            |---|---|
+            | WMI queries, run by the WMI provider host process (`WmiPrvSE.exe`) | Up to 19 per collection, one more when a new physical disk appears |
+            | Connections | Per collection: two authenticated TCP connections with DCOM, one authenticated HTTPS connection with WinRM |
+            | ICMP | Three echo requests per collection with `ping: true` |
+            | Node labels | Up to eight small queries every five minutes |
+            | Kerberos (domain controller) | Three requests per new ticket: about every 10 hours, and in every collection while the login fails or the host refuses the session |
+
+            To reduce the load, raise `update_every`.
+    setup:
+      prerequisites:
+        list:
+          - title: Install the plugin
+            description: |
+              Netdata on Linux includes `wmi.plugin`: static installations, Docker images and source builds contain it, and the `netdata` DEB and RPM packages recommend the `netdata-plugin-wmi` package. Install that package on the poller if your package manager skips recommended packages, or if Netdata was installed before the plugin shipped:
+
+              ```bash
+              sudo apt install netdata-plugin-wmi    # Debian, Ubuntu
+              sudo dnf install netdata-plugin-wmi    # Fedora, RHEL and derivatives
+              sudo zypper install netdata-plugin-wmi # openSUSE
+              ```
+
+              Installation gives `wmi.plugin` the `CAP_NET_RAW` capability, which ping needs. When it cannot, for example because the `setcap` tool is missing, it prints a warning and the plugin collects without ping charts (see `ICMP ping disabled` under Troubleshooting).
+
+              Netdata for Windows includes `wmi.plugin` in its installer (MSI), so a Windows poller needs nothing more.
+          - title: Allow the poller through the Windows firewall
+            description: |
+              On each Windows host, allow inbound connections from the poller for the transport you use. Run these in PowerShell as Administrator, with the poller's address instead of `192.0.2.10`.
+
+              DCOM: enable the built-in WMI rules and limit them to the poller.
+
+              ```powershell
+              Enable-NetFirewallRule -DisplayGroup "Windows Management Instrumentation (WMI)"
+              Set-NetFirewallRule -DisplayGroup "Windows Management Instrumentation (WMI)" -RemoteAddress 192.0.2.10
+              ```
+
+              WinRM: allow the HTTPS listener port.
+
+              ```powershell
+              New-NetFirewallRule -DisplayName "WinRM HTTPS from Netdata" -Direction Inbound -Protocol TCP -LocalPort 5986 -RemoteAddress 192.0.2.10 -Action Allow
+              ```
+
+              For jobs with `ping: true`, allow ICMP echo requests. For a host monitored over IPv6, use `-Protocol ICMPv6 -IcmpType 128`.
+
+              ```powershell
+              New-NetFirewallRule -DisplayName "ICMP echo from Netdata" -Direction Inbound -Protocol ICMPv4 -IcmpType 8 -RemoteAddress 192.0.2.10 -Action Allow
+              ```
+
+              Network firewalls between the poller and the host must allow the same ports and, for jobs with ping enabled, ICMP echo. DCOM's WMI port is dynamic, by default in the TCP range 49152-65535.
+          - title: Grant the monitoring account access to WMI
+            description: |
+              Skip this step for a domain account in the host's local Administrators group and for the built-in Administrator account. Other local accounts get a filtered token for remote connections even when they are administrators (remote UAC), so grant them the permissions listed under Overview, as for any non-administrator account:
+
+              1. Add the account to the local groups, for example for DCOM:
+
+                 ```powershell
+                 Add-LocalGroupMember -Group "Distributed COM Users" -Member 'EXAMPLE\monitor'
+                 Add-LocalGroupMember -Group "Performance Monitor Users" -Member 'EXAMPLE\monitor'
+                 ```
+
+                 For WinRM, use the group `Remote Management Users` instead of `Distributed COM Users`.
+              2. Run `wmimgmt.msc`, open the properties of **WMI Control**, and on the **Security** tab select `Root\CIMV2`. Click **Security**, add the account, and allow **Enable Account** and **Remote Enable**.
+          - title: Create a WinRM HTTPS listener
+            description: |
+              WinRM only. The host needs a server authentication certificate in the computer's Personal certificate store, whose subject or subject alternative name matches the `host` you configure. Then create the listener in PowerShell as Administrator:
+
+              ```powershell
+              winrm quickconfig -transport:https
+              ```
+
+              If a private CA issued the certificate, copy the CA certificate in PEM format to the poller and set `tls_ca` to its path. See [Configure WinRM for HTTPS](https://learn.microsoft.com/en-us/troubleshoot/windows-client/system-management-components/configure-winrm-for-https).
+          - title: Prepare the poller for Kerberos
+            description: |
+              Kerberos only (`auth: kerberos`, DCOM). The monitoring account must be a domain account, and the poller needs:
+
+              - The host's DNS name as Active Directory knows it, such as `fileserver.ad.example.com`, resolvable on the poller. Kerberos cannot authenticate to an IP address.
+              - TCP 88 to the domain controllers. Without `kdc`, the poller finds every domain controller of the domain in DNS, so its DNS server must answer for the domain.
+              - A clock within five minutes of the domain controller's, for example synchronized with NTP to the domain controllers. A Windows poller that is a member of the domain synchronizes with them by default.
+
+              Check both on the poller, with your domain: the first command lists the domain controllers, the second shows whether the clock is synchronized. On Linux:
+
+              ```bash
+              dig +short SRV _kerberos._tcp.ad.example.com
+              timedatectl
+              ```
+
+              On Windows, in PowerShell:
+
+              ```powershell
+              Resolve-DnsName -Type SRV _kerberos._tcp.ad.example.com
+              w32tm /query /status
+              ```
+      configuration:
+        file:
+          name: wmi/windows.conf
+          description: Define one job per Windows host.
+        options:
+          description: Each job monitors one Windows host. Set `update_every` or `autodetection_retry` at the top of the file to apply them to every job.
+          folding:
+            title: Options
+            enabled: false
+          list:
+            - name: host
+              description: "Hostname or IP address of the Windows host. Kerberos needs the host's DNS name."
+              default_value: ''
+              required: true
+              group: Connection
+            - name: transport
+              description: "Protocol that carries the WMI queries. DCOM uses TCP 135 and a dynamic RPC port; WinRM uses HTTPS on TCP 5986."
+              default_value: dcom
+              required: false
+              group: Connection
+            - name: tls_ca
+              description: "Path on the poller to the PEM file of the CA that issued the WinRM listener certificate. Leave empty to use the system trust store."
+              default_value: ''
+              required: false
+              group: Connection
+              detailed_description: |
+                On a Windows poller, write a Windows path such as `C:\Program Files\Netdata\etc\netdata\ssl\windows-ca.pem` (forward slashes work too). An MSYS-style path such as `/etc/netdata/ssl/windows-ca.pem` is not found.
+            - name: auth
+              description: Uses NTLMv2 by default. Choose Kerberos for a domain account over DCOM.
+              default_value: ntlm
+              required: false
+              group: Connection
+            - name: username
+              description: "Windows account that reads WMI on the host, as `DOMAIN\\user`, `user@domain` or a local account name. Kerberos needs `user@domain`, with the Active Directory DNS domain."
+              default_value: ''
+              required: true
+              group: Connection
+            - name: password
+              description: "Password of the Windows account."
+              default_value: ''
+              required: true
+              group: Connection
+              detailed_description: |
+                Keep the password out of the configuration file with a secret reference, for example `${env:WMI_PASSWORD}` with the variable set in the Netdata service environment. See [secrets management](/src/collectors/SECRETS.md).
+
+                On a Windows poller, every local user can read the configuration file and the Netdata service's registry key, which holds its environment. Keep the password in a file that only SYSTEM and Administrators can read instead. In PowerShell as Administrator, create the file empty, restrict it, and only then write the password:
+
+                ```powershell
+                $f = 'C:\Program Files\Netdata\etc\netdata\wmi-password.txt'
+                Remove-Item -Path $f -ErrorAction SilentlyContinue
+                New-Item -ItemType File -Path $f | Out-Null
+                icacls $f /inheritance:r /grant:r '*S-1-5-18:R' '*S-1-5-32-544:F'
+                if ($LASTEXITCODE -ne 0) { throw 'icacls failed: the file is still readable by other users' }
+                [IO.File]::WriteAllText($f, '...')
+                ```
+
+                `WriteAllText` stores the password as UTF-8 without a byte order mark, which the plugin expects; `Set-Content` in Windows PowerShell would change any non-ASCII character.
+
+                Then reference it with `password: '${file:C:\Program Files\Netdata\etc\netdata\wmi-password.txt}'`.
+            - name: kdc
+              description: "Domain controllers that issue the Kerberos tickets, as host names or IP addresses with an optional port. Leave empty to find them in DNS."
+              default_value: ''
+              required: false
+              group: Connection
+              detailed_description: |
+                Kerberos only. List the domain controllers of the account's domain, such as `[dc1.ad.example.com, dc2.ad.example.com:88]`; the port defaults to 88. When the list is empty, the poller uses every domain controller the domain's `_kerberos._tcp` DNS SRV records name. Each one it cannot reach delays a login by seconds, and several can make collections exceed `timeout`, so list the reachable ones when a firewall blocks some.
+            - name: update_every
+              description: "Data collection interval, in seconds."
+              default_value: 30
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries."
+              default_value: 0
+              required: false
+              group: Collection
+            - name: timeout
+              description: "Time limit for one collection, including the connection and every query, in seconds."
+              default_value: 15
+              required: false
+              group: Collection
+            - name: ping
+              description: Measures round-trip time and packet loss from the poller to the Windows host. Disabled by default.
+              default_value: false
+              required: false
+              group: Collection
+            - name: vnode
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
+              default_value: ''
+              required: false
+              group: Virtual Node
+              detailed_description: |
+                Leave `vnode` empty and the job creates a node for the Windows host:
+
+                - It is identified by the host's SMBIOS system UUID, so it keeps its history when the address, `host` or the computer name changes. A host without a usable UUID is identified by `host`, and changing `host` then creates a new node.
+                - It is named after the Windows computer name, has `host` in its `address` label, and carries Windows version, hardware and network labels, refreshed every five minutes.
+                - It turns Stale after about three missed collections, or when `host` reaches a machine with another system UUID (see Troubleshooting), unless both report no usable UUID.
+
+                <details><summary>Labels of the generated node</summary>
+
+                A label is left out when Windows does not report its value unambiguously.
+
+                | Labels | Meaning |
+                |---|---|
+                | `_os_name`, `_os_version`, `_os_marketing_version`, `_os_edition`, `_kernel_version` | Windows product, edition, version and build |
+                | `_hw_sys_vendor`, `_hw_product_name`, `_virtualization`, `_virt_detection`, `_hw_product_type` | Manufacturer, model, and the platform of a recognized virtual machine |
+                | `_system_cores`, `_architecture`, `_system_cpu_model`, `_system_cpu_freq` | Logical processors, architecture, processor model and clock in Hz |
+                | `_system_ram_total` | Sum of the installed memory modules, in bytes |
+                | `_system_disk_space` | Total partition size of the fixed drives, in bytes |
+                | `_net_default_iface`, `_net_default_iface_ip`, `_net_default_iface_detection` | Interface and IPv4 address of the default route |
+
+                </details>
+
+                Set `vnode` to a virtual node defined in `vnodes.conf` to use its name and labels instead, and collect from whichever machine answers at `host`. Use it for:
+
+                - an address that moves between machines, such as a failover cluster's name;
+                - machines that report the same system UUID, such as copied virtual machines, which otherwise share one node.
+
+                Give that node the label `_os: windows` so the stock Windows alerts apply. It turns Stale only after its own `stale_after` time (or `_node_stale_after_seconds` label); without one it stays live, with gaps, while the host is down.
+        examples:
+          folding:
+            title: Configuration example
+            enabled: false
+          list:
+            - name: Basic
+              description: Monitor one Windows host over DCOM with default NTLMv2 authentication. The password comes from the `WMI_PASSWORD` environment variable of the Netdata service. On a Windows poller, local users can read the service environment, so keep the password in a file as the `password` option describes.
+              config: |
+                jobs:
+                  - name: fileserver
+                    host: fileserver.example.com
+                    username: 'EXAMPLE\monitor'
+                    password: '${env:WMI_PASSWORD}'
+            - name: Kerberos with a domain account
+              description: Monitor a domain member over DCOM where the domain refuses NTLM. `host` is the host's DNS name, and the poller finds the domain controllers in DNS.
+              config: |
+                jobs:
+                  - name: fileserver
+                    host: fileserver.ad.example.com
+                    auth: kerberos
+                    username: 'monitor@ad.example.com'
+                    password: '${env:WMI_PASSWORD}'
+            - name: WinRM over HTTPS with a private CA
+              description: Use the host's WinRM HTTPS listener instead of DCOM, trusting the CA that issued its certificate.
+              config: |
+                jobs:
+                  - name: fileserver
+                    host: fileserver.example.com
+                    transport: winrm
+                    tls_ca: /etc/netdata/ssl/windows-ca.pem
+                    auth: ntlm
+                    username: 'EXAMPLE\monitor'
+                    password: '${env:WMI_PASSWORD}'
+            - name: Multi-instance
+              description: Monitor several Windows hosts with one account. Each job creates its own node.
+              config: |
+                jobs:
+                  - name: fileserver
+                    host: fileserver.example.com
+                    auth: ntlm
+                    username: 'EXAMPLE\monitor'
+                    password: '${env:WMI_PASSWORD}'
+
+                  - name: sqlserver
+                    host: sql01.example.com
+                    auth: ntlm
+                    username: 'EXAMPLE\monitor'
+                    password: '${env:WMI_PASSWORD}'
+    troubleshooting:
+      errors:
+        list:
+          - error: 'secret resolver: provider failure: job output: collector lifecycle failed; resolved configuration details redacted'
+            when: An option, usually `password`, is a secret reference such as `${env:WMI_PASSWORD}`.
+            cause: The Agent could not resolve the reference, for example an environment variable the Netdata service does not have. It hides the details, which can contain resolved values; the plugin's own messages below still appear.
+            fix: Set the variable in the Netdata service environment, or correct the reference; see [secrets management](/src/collectors/SECRETS.md#troubleshooting).
+          - error: 'auth must be ntlm or kerberos'
+            cause: The job sets an unsupported authentication method.
+            fix: 'Omit `auth` to use NTLMv2, or set `auth: kerberos` for a domain account over DCOM.'
+          - error: 'auth kerberos requires the dcom transport'
+            cause: 'The job sets `auth: kerberos` with `transport: winrm`; WinRM supports NTLMv2 only.'
+            fix: 'Remove `transport` to use DCOM, or set `auth: ntlm` to keep WinRM.'
+          - error: 'auth kerberos requires host to be the Windows host''s DNS name, not an IP address'
+            cause: '`host` is an IP address, and Active Directory issues Kerberos tickets for host names only.'
+            fix: Set `host` to the host's DNS name, such as `fileserver.ad.example.com`. A host that reports a system UUID keeps its node.
+          - error: 'auth kerberos requires username as user@domain, with the Active Directory DNS domain'
+            cause: '`username` is a `DOMAIN\user` or local account name, or its domain part is not a DNS name.'
+            fix: Write the account as its logon name and the domain's DNS name, such as `monitor@ad.example.com`.
+          - error: 'kdc requires auth kerberos'
+            cause: 'The job sets `kdc` without `auth: kerberos`.'
+            fix: 'Set `auth: kerberos`, or remove `kdc`.'
+          - error: 'kdc entries must be host names or IP addresses, each with an optional port'
+            cause: An entry of `kdc` is empty, is a URL, or has a port outside 1-65535.
+            fix: List each domain controller as `dc1.ad.example.com` or `dc1.ad.example.com:88`.
+          - error: 'transport must be dcom or winrm'
+            cause: '`transport` has a value other than `dcom` or `winrm`.'
+            fix: 'Set `transport: winrm` for the WinRM HTTPS listener, or remove `transport` to use DCOM.'
+          - error: 'tls_ca requires the winrm transport'
+            cause: 'The job sets `tls_ca` without `transport: winrm`; DCOM does not use TLS.'
+            fix: 'Add `transport: winrm`, or remove `tls_ca` to keep DCOM.'
+          - error: 'could not load tls_ca: could not read certificate `"/etc/netdata/ssl/windows-ca.pem"`: open `"/etc/netdata/ssl/windows-ca.pem"`: no such file or directory'
+            when: '`tls_ca` is set. Jobs that use secret references show only `could not load tls_ca`.'
+            cause: The file does not exist, the `netdata` user cannot read it, or on a Windows poller the path is MSYS-style, such as `/etc/netdata/...`.
+            fix: Set `tls_ca` to the absolute path of the CA certificate on the poller, in a file the `netdata` user can read. On Windows, use a Windows path such as `C:\Program Files\Netdata\etc\netdata\ssl\windows-ca.pem`.
+          - error: 'could not load tls_ca: could not parse any PEM certificates `"/etc/netdata/ssl/windows-ca.pem"`'
+            when: '`tls_ca` is set. Jobs that use secret references show only `could not load tls_ca`.'
+            cause: The file holds no certificate in PEM format, for example one exported in DER format.
+            fix: 'Convert it, for example with `openssl x509 -inform der -in ca.cer -out ca.pem`, and point `tls_ca` at the result.'
+          - error: 'host must be a Windows hostname or IP address without a URL or port'
+            cause: '`host` is empty or contains a scheme, path, port or other characters that are not part of a hostname.'
+            fix: Set the bare name or address, such as `fileserver.example.com` instead of `https://fileserver.example.com:5986`.
+          - error: 'username is required'
+            cause: '`username` is empty, or names a domain with nothing after the backslash.'
+            fix: Set the full account name, such as `EXAMPLE\monitor` or `monitor@example.com`.
+          - error: 'password is required'
+            cause: '`password` is empty, or its secret reference resolved to an empty value.'
+            fix: Set the password, or give the referenced variable a value in the Netdata service environment.
+          - error: 'timeout must be positive'
+            cause: '`timeout` is zero or negative.'
+            fix: Remove `timeout` to use the default of 15 seconds, or set a positive number of seconds.
+          - error: 'failed to open WMI session: open DCOM object resolver interface: connection refused'
+            when: '`transport: dcom`'
+            cause: Nothing accepts connections on TCP 135 at `host`, or a firewall rejects them.
+            fix: Enable the WMI firewall rules for the poller (see Prerequisites), and check that `host` points at the Windows host.
+          - error: 'failed to open WMI session: open DCOM object resolver interface: could not resolve the WMI host'
+            when: '`transport: dcom`'
+            cause: The poller cannot resolve the `host` name.
+            fix: Use a name the poller resolves, such as the host's fully qualified domain name, or its IP address.
+          - error: 'failed to open WMI session: Kerberos login failed: DNS has no KDC (_kerberos._tcp SRV record) for the realm'
+            when: '`auth: kerberos` without `kdc`'
+            cause: The poller's DNS server has no `_kerberos._tcp` SRV records for the domain in `username`, because it does not serve that domain or the domain part is not the Active Directory DNS domain.
+            fix: Point the poller at a DNS server that answers for the domain, or list the domain controllers in `kdc`.
+          - error: 'failed to open WMI session: Kerberos login failed: could not reach a KDC'
+            when: '`auth: kerberos`'
+            cause: No domain controller accepted a connection on TCP 88, or the poller could not resolve its name.
+            fix: Allow TCP 88 from the poller to the domain controllers, and check the names in `kdc` or the domain's SRV records.
+          - error: 'failed to open WMI session: Kerberos login failed: the KDC''s reply was incomplete or too large'
+            when: '`auth: kerberos`'
+            cause: The connection to the domain controller broke during its reply, or something other than a domain controller answered on the port.
+            fix: Check that `kdc`, or the domain's SRV records, name domain controllers and their Kerberos port, 88 by default.
+          - error: 'failed to open WMI session: Kerberos login failed: the KDC proposed key parameters the poller rejects (not AES, or excessive key derivation)'
+            when: '`auth: kerberos`'
+            cause: What answered as the domain controller proposed a key that is not AES, or an excessive number of key derivation iterations. Active Directory never does, because the poller asks for AES only.
+            fix: Check that `kdc`, or the domain's SRV records, name your domain controllers and nothing else.
+          - error: 'failed to open WMI session: Kerberos login failed: wrong password (KDC_ERR_PREAUTH_FAILED)'
+            when: '`auth: kerberos`'
+            cause: The domain controller rejected the password of the account in `username`, and logged event 4771 in its Security log.
+            fix: Correct `password` promptly, or disable the job, because every collection retries the login and counts toward account lockout.
+          - error: 'failed to open WMI session: Kerberos login failed: the KDC''s reply could not be verified (wrong password, or the clocks differ by over five minutes)'
+            when: '`auth: kerberos`, with an account that does not require Kerberos preauthentication'
+            cause: The password is wrong, or the poller's clock is more than five minutes off the domain controller's.
+            fix: Correct `password`, and synchronize the poller's clock with NTP.
+          - error: 'failed to open WMI session: Kerberos login failed: the clocks of the poller and the KDC differ by more than the domain allows (KRB_AP_ERR_SKEW)'
+            when: '`auth: kerberos`'
+            cause: The poller's clock is further off the domain controller's than the domain allows, five minutes by default.
+            fix: Synchronize the poller's clock with NTP, for example to the domain controllers, and check it with `timedatectl` on Linux or `w32tm /query /status` on Windows.
+          - error: 'failed to open WMI session: Kerberos login failed: the account does not exist in the realm (KDC_ERR_C_PRINCIPAL_UNKNOWN)'
+            when: '`auth: kerberos`'
+            cause: No account of the domain has the logon name in `username`. The part before `@` must be the logon (pre-Windows 2000) name, which can differ from the user principal name.
+            fix: Set `username` to the logon name and the Active Directory DNS domain, such as `monitor@ad.example.com`.
+          - error: 'failed to open WMI session: Kerberos login failed: the account is disabled, locked out or expired (KDC_ERR_CLIENT_REVOKED)'
+            when: '`auth: kerberos`'
+            cause: The domain refuses logons by the account in `username`.
+            fix: Enable or unlock the account in Active Directory, or extend its expiration date.
+          - error: 'failed to open WMI session: Kerberos login failed: the account''s password has expired (KDC_ERR_KEY_EXPIRED)'
+            when: '`auth: kerberos`'
+            cause: The password of the account in `username` has expired.
+            fix: Set a new password and update `password`. Consider a password policy that does not expire monitoring accounts.
+          - error: 'failed to open WMI session: Kerberos login failed: no AES encryption type in common (KDC_ERR_ETYPE_NOSUPP)'
+            when: '`auth: kerberos`'
+            cause: The account has no AES Kerberos keys, because its password was last set before the domain supported AES. The poller uses AES only.
+            fix: Reset the account's password, which creates its AES keys.
+          - error: 'failed to open WMI session: Kerberos service ticket request failed: could not reach a KDC'
+            when: '`auth: kerberos`'
+            cause: The domain controller that accepted the login stopped accepting connections before the poller requested the ticket for the host.
+            fix: Check that domain controller and the network path to it; the next collection logs in again.
+          - error: 'failed to open WMI session: Kerberos service ticket request failed: the KDC''s reply was incomplete or too large'
+            when: '`auth: kerberos`'
+            cause: The connection to the domain controller broke while it sent the ticket for the host.
+            fix: Check that domain controller and the network path to it; the next collection requests the ticket again.
+          - error: 'failed to open WMI session: Kerberos service ticket request failed: the KDC''s reply could not be verified, or its referral to another domain could not be followed'
+            when: '`auth: kerberos`'
+            cause: The host is in another domain of the forest than the account in `username`, and the poller does not follow referrals to other domains; or a domain controller sent an invalid reply.
+            fix: 'Set `username` to an account of the host''s own domain, or use `auth: ntlm`.'
+          - error: 'failed to open WMI session: Kerberos service ticket request failed: no AES encryption type in common (KDC_ERR_ETYPE_NOSUPP)'
+            when: '`auth: kerberos`'
+            cause: The host's computer account does not allow AES for Kerberos, for example because its `msDS-SupportedEncryptionTypes` attribute lists only RC4. The poller uses AES only.
+            fix: 'Allow AES for the computer account, for example with `Set-ADComputer` and `-KerberosEncryptionType AES128,AES256` in PowerShell on a domain controller.'
+          - error: 'failed to open WMI session: Kerberos service ticket request failed: the realm has no service principal for the host name (KDC_ERR_S_PRINCIPAL_UNKNOWN)'
+            when: '`auth: kerberos`'
+            cause: Active Directory has no computer with the name in `host`, for example because `host` is a DNS alias or a name outside the domain.
+            fix: Set `host` to the computer's own DNS name, the name `setspn -L` lists for the computer account.
+          - error: 'failed to open WMI session: read DCOM server version: ERROR_ACCESS_DENIED (0x00000005)'
+            when: '`transport: dcom`'
+            cause: The host rejected the login, because the username or password is wrong or the host does not accept NTLMv2. Its Security log records each rejection as event 4625 from the poller's address.
+            fix: Correct `username`, including its domain part, or `password` promptly, because every collection retries the login and counts toward account lockout. Check that the host's network security policy allows NTLMv2.
+          - error: 'failed to open WMI session: activate WMI: E_ACCESSDENIED (0x80070005)'
+            when: '`transport: dcom`, with a non-administrator account'
+            cause: The account may log in but is not allowed to start WMI remotely over DCOM.
+            fix: Add the account to the host's local **Distributed COM Users** group.
+          - error: 'failed to open WMI session: open WMI root/cimv2 namespace: StatusAccessDenied (0x80041003)'
+            when: '`transport: dcom`, with a non-administrator account'
+            cause: The account lacks the **Enable Account** or **Remote Enable** permission on the `root\cimv2` WMI namespace.
+            fix: Grant both permissions in `wmimgmt.msc` (see Prerequisites).
+          - error: 'WMI collection did not finish within the timeout of `duration`'
+            cause: The host did not answer within `timeout`, so the collection left a gap in every chart of the host. With DCOM, a firewall often allows TCP 135 but blocks the WMI service's dynamic RPC port, or `host` is not reachable at all.
+            fix: Allow the poller through to the WMI service (see Prerequisites). For a host that is reachable but slow, raise `timeout`.
+          - error: 'failed to open WMI session: WinRM returned HTTP 401'
+            when: '`transport: winrm`'
+            cause: The listener rejected the login, because the username or password is wrong or the account may not use WinRM. The host's Security log records each rejection as event 4625 from the poller's address.
+            fix: Correct `username` or `password` promptly, because every collection retries the login and counts toward account lockout. Add a non-administrator account to the host's local **Remote Management Users** group.
+          - error: 'failed to open WMI session: WinRM server certificate verification failed'
+            when: '`transport: winrm`'
+            cause: The poller does not trust the listener certificate, or the certificate does not match `host`.
+            fix: Set `tls_ca` to the PEM file of the CA that issued the listener certificate, and `host` to a name in the certificate.
+          - error: 'failed to open WMI session: WinRM request failed: connection refused'
+            when: '`transport: winrm`'
+            cause: Nothing accepts connections on TCP 5986 at `host`, or a firewall rejects them.
+            fix: Create the HTTPS listener and allow TCP 5986 from the poller (see Prerequisites).
+          - error: 'failed to open WMI session: WinRM request failed: could not resolve the WMI host'
+            when: '`transport: winrm`'
+            cause: The poller cannot resolve the `host` name.
+            fix: Use a name the poller resolves and the listener certificate contains, such as the host's fully qualified domain name.
+          - error: 'ICMP ping disabled: the plugin may not open raw ICMP sockets, which requires the CAP_NET_RAW capability on Linux and an administrator account on Windows'
+            cause: '`wmi.plugin` may not open raw ICMP sockets on the poller. On Linux it lacks the `CAP_NET_RAW` capability: the installation could not set it (no `setcap` tool, or a source install inside a container), or the plugin''s container drops `NET_RAW`. On Windows, the Netdata service runs under an account that is not an administrator. The job logs this once and collects without ping charts.'
+            fix: |
+              It depends on where the plugin runs:
+
+              - **Windows poller**: run the Netdata service as LocalSystem, its default, or as another administrator account, then restart it.
+              - **Netdata Docker image**: the plugin is setuid root and needs no `setcap`. Keep the container's `NET_RAW` capability (`--cap-add NET_RAW` if your container runtime drops it) and recreate the container.
+              - **Any other Linux installation on a host**: run the command below (static installations keep the plugin in `/opt/netdata/usr/libexec/netdata/plugins.d/`), then restart the Netdata service. If `getcap` already shows `cap_net_raw=ep`, the plugin started before the grant, for example during an upgrade: only the restart is missing.
+              - **Any other Linux installation inside a container**: run it only when `capsh --print` lists `cap_net_raw` in the container's `Bounding set`; otherwise the plugin cannot start at all (see the next entry).
+
+              ```bash
+              sudo setcap cap_net_raw+ep /usr/libexec/netdata/plugins.d/wmi.plugin
+              ```
+          - error: '`wmi.plugin` does not start in a container, and no WMI job collects'
+            when: Netdata from a native package or static installation runs in a container that drops the `NET_RAW` capability.
+            cause: The plugin carries the `CAP_NET_RAW` file capability, which such a container does not allow, so the plugin cannot run.
+            fix: 'Remove the capability with `sudo setcap -r` on the plugin and restart the Netdata service to collect without ping, or run the Netdata Docker image, whose plugin starts without `NET_RAW`.'
+          - error: 'ICMP ping failed: could not resolve the host'
+            cause: The poller could not resolve `host` for the ping, while the WMI queries of that collection succeeded. DNS failed briefly, or did not answer within the ping's limit of up to 3 seconds.
+            fix: Use a name the poller resolves reliably, such as the host's fully qualified domain name, or its IP address.
+          - error: 'ICMP ping failed: `reason`'
+            cause: The poller could not send the echo requests, for example because its firewall rejects outgoing ICMP (`operation not permitted`) or it has no route to the host (`no route to host`).
+            fix: Allow outgoing ICMP echo requests from the poller to the host, and check the poller's route to the host's address.
+          - error: 'Ping packet loss stays at 100% while the other charts update'
+            cause: The host, or a firewall on the way, drops ICMP echo requests or their replies. Windows Firewall blocks inbound echo requests unless a rule allows them.
+            fix: 'Allow ICMP echo requests from the poller (see Prerequisites). If ICMP must stay blocked, set `ping: false` on the job.'
+          - error: 'system UUID WMI query failed: `reason`'
+            when: The job starts. In later collections the same message is a warning, and the collection continues.
+            cause: 'The host refused or failed the query of `Win32_ComputerSystemProduct`, whose UUID identifies the host''s node, so the job does not start. With WinRM, a refused query ends in `WinRM returned a WS-Management fault`.'
+            fix: 'Grant the WMI permissions (see Prerequisites), and check the class on the host with `Get-CimInstance Win32_ComputerSystemProduct | Select-Object UUID`. Set `autodetection_retry` so that a job whose host fails the query only briefly starts later.'
+          - error: 'system UUID WMI query did not return one instance'
+            cause: 'WMI returned no `Win32_ComputerSystemProduct` instance, or more than one, so the job cannot tell which machine it reached and does not start.'
+            fix: 'Check the class with `Get-CimInstance Win32_ComputerSystemProduct`; when it returns nothing, check the WMI repository with `winmgmt /verifyrepository`.'
+          - error: 'host system UUID differs from the one read when the job started'
+            cause: 'The address now reaches another machine: it was reassigned, a failover cluster''s name moved to another node, or the firmware or motherboard was replaced. The job publishes nothing, so the node turns Stale.'
+            fix: 'Restart the job or the Agent to monitor the machine now at the address on a node of its own; the old node keeps its history. Without a restart, collection resumes when the original machine answers again. For an address that moves between machines on purpose, set `vnode`.'
+          - error: 'host reports no usable system UUID: its node is identified by the configured host'
+            cause: 'A warning when the job starts: the firmware reports no UUID that identifies the host (empty, all zeros, all F''s or a known placeholder). The job collects normally, but its node follows `host` instead of the machine.'
+            fix: 'For a virtual machine, give it a unique UUID in the hypervisor and restart the job; the host then gets a new node. Otherwise keep `host` unchanged, because changing it creates a new node.'
+          - error: 'conflicting vnode metadata for guid `"guid"`'
+            cause: 'Two jobs publish the same node with different addresses or names: they reach the same machine, for example by IP address and by DNS name, or two machines report the same system UUID, such as copies of one virtual machine.'
+            fix: 'Keep one job per machine. Give copied virtual machines their own UUIDs in the hypervisor, or set `vnode` on their jobs.'
+          - error: 'The host''s node is Stale'
+            cause: No collection from the host succeeded for about three collection intervals. The host is down or unreachable, or it rejects the login; the job logs the reason with every failed collection.
+            fix: Fix the cause the job logs, one of the errors above. The next successful collection makes the node live again.
+          - error: 'The `wmi_host_clock_offset` alert is raised'
+            cause: Over the last 5 minutes the host's clock was on average more than 60 seconds off the poller's. Its Windows Time service is stopped or cannot reach its time source, or, when every host of the poller shows a similar offset, the poller's clock is wrong.
+            fix: On the host, check `w32tm /query /status` and resynchronize with `w32tm /resync`; `wmi.clock_sync_sources` at 0 means no time source answers. When every host of the poller shows a similar offset, fix the poller's clock instead.
+          - error: 'The `wmi_host_time_sources` alert is raised'
+            cause: No time server answered the host's Windows Time service in the last hour, so its clock drifts on its own. The time source cannot be resolved or reached, or the host keeps time without NTP, such as through Hyper-V time synchronization or as a forest-root domain controller. The alert notifies nobody; `wmi_host_clock_offset` does when the drift grows.
+            fix: On the host, check `w32tm /query /peers`, `w32tm /query /status`, and System log events 47 (no answer from the time source) and 134 (its name cannot be resolved). A host that keeps time without NTP needs no fix.
+          - error: 'time service WMI query failed: read WMI query results: StatusInvalidClass (0x80041010)'
+            when: '`transport: dcom`; with `transport: winrm` the message ends in `WinRM returned a WS-Management fault`'
+            cause: The host has no Windows Time service counters, because it runs a Windows version older than Windows Server 2016. The other charts keep updating.
+            fix: Nothing to change; time synchronization charts need Windows Server 2016 or later. The job looks for the counters again once an hour and logs this warning while they are missing.
+          - error: '`group` WMI query failed: WinRM returned a WS-Management fault'
+            when: '`transport: winrm`'
+            cause: The listener accepted the login but refused the query, most often because the account lacks permissions on the `root\cimv2` WMI namespace.
+            fix: Grant **Enable Account** and **Remote Enable** on `root\cimv2` in `wmimgmt.msc` (see Prerequisites).
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: |
+        - Charts belong to the Windows host's node, not to the poller.
+        - CPU utilization and rates, such as traffic, packets, errors and page faults, are averages over each collection interval, so a short spike counts toward its interval. Memory sizes, counts and queue lengths are values at the moment of the collection.
+        - A metric group whose query fails leaves a gap for that collection while the others continue; a zero is always a reported value. A WMI class the host does not have is queried again only once an hour.
+        - Exceptions to the Windows Agent contexts: TCP connection, open, failure, reset and retransmission charts, UDP errors and the time service's offset from its source use the contexts of the Netdata Agent on Linux, because the Agent on Windows does not chart them, and the Linux TCP and UDP alerts do not apply to them. `wmi.*` charts are specific to this plugin.
+
+        <details><summary>How to read specific charts</summary>
+
+        | Chart | How to read it |
+        |---|---|
+        | `system.cpu`, `cpu.cpu` | Each mode's share of all mode time in the interval. Privileged time (`system`) already includes `irq` and `dpc`. |
+        | `system.processes` | Counts every process as `running`, as on the Agent on Windows. |
+        | `mem.swap`, `mem.committed` | Commit charge against the commit limit, which counts physical memory and all paging files. `mem.pagefile_usage` shows how full each paging file is. |
+        | `mem.system_pool_allocs` | How fast outstanding pool allocations grow; 0 while they shrink. |
+        | `disk.util` | The share of the interval the disk was not idle. |
+        | `disk.await`, `disk.svctm`, `disk.avgsz` | Averages of the operations completed in the interval; 0 when none completed. |
+        | `disk.busy` | Windows' % Disk Time, which adds up concurrent operations, so it can exceed 1000 ms per second. |
+        | `ip.*`, `ipv4.*`, `ipv6.*` | `ip.*` TCP charts add up IPv4 and IPv6 and need both queries; `ipv4.*` and `ipv6.*` show one version. Charts with Linux contexts have only the dimensions Windows counts: no `OutRsts` or `SynRetrans` in `ip.tcphandshake`, only `RetransSegs` in `ip.tcperrors`, only `InErrors` and `NoPorts` in the `udperrors` charts. |
+        | `ping.host_packet_loss`, `ping.host_rtt` | Loss is the share of the three echo requests without a reply; a collection without replies has no round-trip time. |
+        | `terminal_services.sessions` | `active` sessions have a connected user; `inactive` ones do not (disconnected sessions, the services session, the console's logon screen), so even an idle host has some. |
+        | `wmi.clock_offset` | The host's clock minus the poller's: positive means the host is ahead. It includes the poller's own clock error with the opposite sign, so keep the poller synchronized. Accurate to about half the query time, usually tens of milliseconds; missing when the query takes over a second. |
+        | `system.clock_sync_offset` | How far the host's clock is from its own time source, per the Windows Time service. Never negative, because Windows reports only its size. It only falls between NTP answers, so it misses the drift of a host whose source stopped answering; `wmi.clock_offset` shows it. |
+        | `wmi.clock_sync_roundtrip_delay`, `wmi.clock_sync_sources` | Round trip of the latest NTP request, which changes only with the next one; number of time servers that answer, 0 on a host that keeps time without NTP. |
+        | `wmi.smb_server_*`, `smb.server_shares_*` | The whole SMB file service and each share. `wmi.smb_server_logons` counts failed attempts too. Access errors: `logon` failed logons, `access_permissions` file opens denied, `granted_access` denied access to open files. Resource errors: `system` internal errors, `work_item_shortages` and `blocking_requests_rejected` requests without a free work item, `paged_pool_failures` and `nonpaged_pool_failures` failed kernel memory allocations. |
+
+        </details>
+      availability: []
+      scopes:
+        - name: global
+          description: The monitored Windows host.
+          labels: []
+          metrics:
+            - name: system.cpu
+              description: Total CPU Utilization
+              unit: percentage
+              chart_type: stacked
+              dimensions:
+                - name: irq
+                - name: user
+                - name: system
+                - name: dpc
+                - name: idle
+            - name: system.ram
+              description: System RAM
+              unit: MiB
+              chart_type: stacked
+              dimensions:
+                - name: free
+                - name: used
+            - name: mem.available
+              description: Available RAM for applications
+              unit: MiB
+              chart_type: area
+              dimensions:
+                - name: avail
+            - name: mem.swap
+              description: System Swap
+              unit: MiB
+              chart_type: stacked
+              dimensions:
+                - name: free
+                - name: used
+            - name: mem.swap_iops
+              description: Swap Operations
+              unit: operations/s
+              chart_type: stacked
+              dimensions:
+                - name: read
+                - name: write
+            - name: mem.swapio
+              description: Swap I/O
+              unit: KiB/s
+              chart_type: area
+              dimensions:
+                - name: in
+                - name: out
+            - name: mem.committed
+              description: Committed Memory
+              unit: bytes
+              chart_type: line
+              dimensions:
+                - name: committed
+                - name: limit
+            - name: mem.system_cache
+              description: System Cache Memory
+              unit: bytes
+              chart_type: line
+              dimensions:
+                - name: cache
+                - name: peak
+                - name: resident
+            - name: mem.page_lists
+              description: Memory Page Lists
+              unit: bytes
+              chart_type: stacked
+              dimensions:
+                - name: free
+                - name: modified
+                - name: standby_core
+                - name: standby_normal
+                - name: standby_reserve
+            - name: mem.system_pool_size
+              description: System Memory Pool
+              unit: bytes
+              chart_type: stacked
+              dimensions:
+                - name: paged
+                - name: non-paged
+            - name: mem.system_pool_paged
+              description: Paged System Memory Pool
+              unit: bytes
+              chart_type: line
+              dimensions:
+                - name: resident
+            - name: mem.system_pool_allocs
+              description: System Pool Allocations
+              unit: allocations/s
+              chart_type: line
+              dimensions:
+                - name: paged
+                - name: non-paged
+            - name: mem.system_page_table_entries
+              description: Unused page table entries.
+              unit: pages
+              chart_type: line
+              dimensions:
+                - name: free
+            - name: mem.system_code
+              description: System Code Memory
+              unit: bytes
+              chart_type: line
+              dimensions:
+                - name: resident
+                - name: total
+            - name: mem.system_drivers
+              description: System Driver Memory
+              unit: bytes
+              chart_type: line
+              dimensions:
+                - name: resident
+                - name: total
+            - name: mem.pgfaults
+              description: Memory Page Faults
+              unit: faults/s
+              chart_type: line
+              dimensions:
+                - name: minor
+                - name: major
+            - name: mem.page_faults_breakdown
+              description: Memory Page Fault Breakdown
+              unit: faults/s
+              chart_type: line
+              dimensions:
+                - name: cache
+                - name: demand_zero
+                - name: transition
+                - name: write_copies
+            - name: mem.transition_repurposed
+              description: Transition Pages Repurposed
+              unit: pages/s
+              chart_type: line
+              dimensions:
+                - name: repurposed
+            - name: system.processes
+              description: System Processes
+              unit: processes
+              chart_type: line
+              dimensions:
+                - name: running
+            - name: system.threads
+              description: Threads
+              unit: threads
+              chart_type: line
+              dimensions:
+                - name: threads
+            - name: system.ctxt
+              description: CPU Context Switches
+              unit: context switches/s
+              chart_type: line
+              dimensions:
+                - name: switches
+            - name: system.processor_queue_length
+              description: The number of threads in the processor queue.
+              unit: threads
+              chart_type: line
+              dimensions:
+                - name: threads
+            - name: system.uptime
+              description: System Uptime
+              unit: seconds
+              chart_type: line
+              dimensions:
+                - name: uptime
+            - name: terminal_services.sessions
+              description: Terminal Services sessions
+              unit: sessions
+              chart_type: stacked
+              dimensions:
+                - name: active
+                - name: inactive
+            - name: wmi.clock_offset
+              description: Clock Offset From the Collecting Agent
+              unit: milliseconds
+              chart_type: line
+              dimensions:
+                - name: offset
+            - name: wmi.clock_sync_roundtrip_delay
+              description: NTP Round-Trip Delay
+              unit: milliseconds
+              chart_type: line
+              dimensions:
+                - name: delay
+            - name: wmi.clock_sync_sources
+              description: Active NTP Time Sources
+              unit: sources
+              chart_type: line
+              dimensions:
+                - name: active
+            - name: system.clock_sync_offset
+              description: Computed Time Offset Between Local System and Reference Clock
+              unit: milliseconds
+              chart_type: line
+              dimensions:
+                - name: offset
+            - name: system.io
+              description: Disk I/O
+              unit: KiB/s
+              chart_type: area
+              dimensions:
+                - name: reads
+                - name: writes
+            - name: system.net
+              description: Physical Network Interfaces Aggregated Bandwidth
+              unit: kilobits/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+            - name: ip.tcppackets
+              description: TCP Packets
+              unit: packets/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+            - name: ip.tcpsock
+              description: TCP Connections
+              unit: active connections
+              chart_type: line
+              dimensions:
+                - name: connections
+            - name: ip.tcpopens
+              description: TCP Opens
+              unit: connections/s
+              chart_type: line
+              dimensions:
+                - name: active
+                - name: passive
+            - name: ip.tcphandshake
+              description: TCP Handshake Issues
+              unit: events/s
+              chart_type: line
+              dimensions:
+                - name: EstabResets
+                - name: AttemptFails
+            - name: ip.tcperrors
+              description: TCP Errors
+              unit: packets/s
+              chart_type: line
+              dimensions:
+                - name: RetransSegs
+            - name: ipv4.tcppackets
+              description: IPv4 TCP Packets
+              unit: packets/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+            - name: ipv6.tcppackets
+              description: IPv6 TCP Packets
+              unit: packets/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+            - name: ipv4.udppackets
+              description: IPv4 UDP Packets
+              unit: packets/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+            - name: ipv4.udperrors
+              description: IPv4 UDP Errors
+              unit: events/s
+              chart_type: line
+              dimensions:
+                - name: InErrors
+                - name: NoPorts
+            - name: ipv6.udppackets
+              description: IPv6 UDP Packets
+              unit: packets/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+            - name: ipv6.udperrors
+              description: IPv6 UDP Errors
+              unit: events/s
+              chart_type: line
+              dimensions:
+                - name: InErrors
+                - name: NoPorts
+            - name: wmi.smb_server_traffic
+              description: SMB Server Traffic
+              unit: bytes/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+            - name: wmi.smb_server_sessions
+              description: SMB Server Sessions
+              unit: sessions
+              chart_type: line
+              dimensions:
+                - name: active
+            - name: wmi.smb_server_sessions_ended
+              description: SMB Server Sessions Ended
+              unit: sessions/s
+              chart_type: line
+              dimensions:
+                - name: logged_off
+                - name: timed_out
+                - name: errored_out
+                - name: forced_off
+            - name: wmi.smb_server_logons
+              description: SMB Server Logons
+              unit: logons/s
+              chart_type: line
+              dimensions:
+                - name: logons
+            - name: wmi.smb_server_access_errors
+              description: SMB Server Logon and Access Errors
+              unit: errors/s
+              chart_type: line
+              dimensions:
+                - name: logon
+                - name: access_permissions
+                - name: granted_access
+            - name: wmi.smb_server_open_files
+              description: SMB Server Open Files
+              unit: files
+              chart_type: line
+              dimensions:
+                - name: open
+            - name: wmi.smb_server_files_opened
+              description: SMB Server Files Opened
+              unit: files/s
+              chart_type: line
+              dimensions:
+                - name: opened
+            - name: wmi.smb_server_resource_errors
+              description: SMB Server Internal Errors and Resource Shortages
+              unit: events/s
+              chart_type: line
+              dimensions:
+                - name: system
+                - name: work_item_shortages
+                - name: blocking_requests_rejected
+                - name: paged_pool_failures
+                - name: nonpaged_pool_failures
+        - name: paging file
+          description: A paging file of the host. Windows creates one, `C:\pagefile.sys`, by default.
+          labels:
+            - name: pagefile
+              description: Path of the paging file, for example `C:/pagefile.sys`. Backslashes are shown as forward slashes.
+          metrics:
+            - name: mem.pagefile_usage
+              description: Paging file usage
+              unit: bytes
+              chart_type: stacked
+              dimensions:
+                - name: free
+                - name: used
+        - name: NUMA node
+          description: A NUMA node of the host, a group of processors and the memory attached to them. Most virtual machines and single-socket servers have one.
+          labels:
+            - name: node
+              description: Number of the NUMA node, for example `0`.
+          metrics:
+            - name: mem.numa_node_mem_usage
+              description: NUMA Node Memory Usage
+              unit: bytes
+              chart_type: line
+              dimensions:
+                - name: free
+                - name: standby
+        - name: logical processor
+          description: A logical processor of the host.
+          labels:
+            - name: cpu
+              description: Logical processor as `cpuN`, numbered through the host's NUMA nodes in order, for example `cpu0`.
+          metrics:
+            - name: cpu.cpu
+              description: Core Utilization
+              unit: percentage
+              chart_type: stacked
+              dimensions:
+                - name: irq
+                - name: user
+                - name: system
+                - name: dpc
+                - name: idle
+        - name: network interface
+          description: A network interface or adapter as Windows performance counters list it, including virtual and tunnel adapters, that has sent or received traffic since its counters started.
+          labels:
+            - name: device
+              description: Performance counter name of the interface, for example `Intel[R] PRO_1000 MT Network Connection`. Windows writes parentheses as square brackets and `#` or `/` as underscores.
+            - name: interface_type
+              description: '`real` for an interface of the Network Interface counters, `virtual` for an adapter that only the Network Adapter counters list, as the Netdata Agent on Windows labels them.'
+          metrics:
+            - name: net.net
+              description: Bandwidth
+              unit: kilobits/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+            - name: net.packets
+              description: Packets
+              unit: packets/s
+              chart_type: line
+              dimensions:
+                - name: received
+                - name: sent
+            - name: net.speed
+              description: Interface Speed
+              unit: kilobits/s
+              chart_type: line
+              dimensions:
+                - name: speed
+            - name: net.errors
+              description: Interface Errors
+              unit: errors/s
+              chart_type: line
+              dimensions:
+                - name: inbound
+                - name: outbound
+            - name: net.drops
+              description: Interface Drops
+              unit: drops/s
+              chart_type: line
+              dimensions:
+                - name: inbound
+                - name: outbound
+            - name: net.queue_length
+              description: Interface Output Queue Length
+              unit: packets
+              chart_type: line
+              dimensions:
+                - name: length
+            - name: net.rsc_connections
+              description: Active TCP Connections Offloaded by RSC
+              unit: connections
+              chart_type: line
+              dimensions:
+                - name: connections
+            - name: net.rsc_packets
+              description: TCP RSC Coalesced Packets
+              unit: packets/s
+              chart_type: line
+              dimensions:
+                - name: packets
+            - name: net.rsc_exceptions
+              description: TCP RSC Exceptions
+              unit: exceptions/s
+              chart_type: line
+              dimensions:
+                - name: exceptions
+            - name: net.rsc_average_packet_size
+              description: TCP RSC Average Packet Size
+              unit: bytes
+              chart_type: line
+              dimensions:
+                - name: average
+            - name: net.chimney_connections
+              description: Active TCP Connections Offloaded with Chimney
+              unit: connections
+              chart_type: line
+              dimensions:
+                - name: connections
+            - name: net.unknown_protocol_packets
+              description: Packets Received with Unknown Protocol
+              unit: packets/s
+              chart_type: line
+              dimensions:
+                - name: inbound
+        - name: drive
+          description: A fixed drive with a drive letter that Windows does not report as read-only.
+          labels:
+            - name: mount_point
+              description: Drive letter, for example `C:`.
+            - name: drive_type
+              description: Always `fixed`, the only drive type the plugin reads.
+            - name: filesystem
+              description: File system of the drive, for example `NTFS`, or `unknown` when Windows reports none.
+            - name: rw_mode
+              description: Always `rw`, because read-only drives are not charted.
+            - name: serial_number
+              description: Volume serial number in hexadecimal, for example `0x1A2B3C4D`, or `0x0` when Windows reports none.
+          metrics:
+            - name: disk.space
+              description: Disk Space Usage
+              unit: GiB
+              chart_type: stacked
+              dimensions:
+                - name: avail
+                - name: used
+        - name: physical disk
+          description: A physical disk as Windows performance counters list it, including a virtual machine's virtual disks and the volumes a storage array presents as disks.
+          labels:
+            - name: device
+              description: Disk number, for example `Disk 0`.
+            - name: mount_point
+              description: "Drive letters of the disk's volumes, for example `C:` or `C: D:`. Left out for a disk without a volume that has a drive letter."
+            - name: model
+              description: Model of the disk, for example `QEMU HARDDISK`. Left out when Windows does not list the disk among its disk drives.
+            - name: device_id
+              description: Device path of the disk, for example `//./PHYSICALDRIVE0`. Backslashes are shown as forward slashes. Left out when Windows does not list the disk among its disk drives.
+          metrics:
+            - name: disk.io
+              description: Disk I/O Bandwidth
+              unit: KiB/s
+              chart_type: area
+              dimensions:
+                - name: reads
+                - name: writes
+            - name: disk.avgsz
+              description: Average Completed I/O Operation Bandwidth
+              unit: KiB/operation
+              chart_type: area
+              dimensions:
+                - name: reads
+                - name: writes
+            - name: disk.ops
+              description: Disk Completed I/O Operations
+              unit: operations/s
+              chart_type: line
+              dimensions:
+                - name: reads
+                - name: writes
+            - name: disk.qops
+              description: Disk Current I/O Operations
+              unit: operations
+              chart_type: line
+              dimensions:
+                - name: operations
+            - name: disk.util
+              description: Disk Utilization Time
+              unit: '% of time working'
+              chart_type: area
+              dimensions:
+                - name: utilization
+            - name: disk.busy
+              description: Disk Busy Time
+              unit: milliseconds
+              chart_type: area
+              dimensions:
+                - name: busy
+            - name: disk.iotime
+              description: Disk Total I/O Time
+              unit: milliseconds/s
+              chart_type: area
+              dimensions:
+                - name: reads
+                - name: writes
+            - name: disk.await
+              description: Average Completed I/O Operation Time
+              unit: milliseconds/operation
+              chart_type: line
+              dimensions:
+                - name: reads
+                - name: writes
+            - name: disk.svctm
+              description: Average Service Time
+              unit: milliseconds/operation
+              chart_type: line
+              dimensions:
+                - name: svctm
+            - name: disk.split
+              description: Split I/O Operations
+              unit: operations/s
+              chart_type: line
+              dimensions:
+                - name: discards
+        - name: SMB share
+          description: A share the host's SMB server serves, including the hidden administrative shares such as `C$`, `ADMIN$` and `IPC$`.
+          labels:
+            - name: share
+              description: Share as the Windows performance counters name it, with backslashes shown as forward slashes and `*` and `$` as underscores, for example `//_/C_` for the counter set's `\\*\C$`.
+          metrics:
+            - name: smb.server_shares_current_open_file_count
+              description: Current open file count on the SMB share
+              unit: files
+              chart_type: line
+              dimensions:
+                - name: open
+            - name: smb.server_shares_write_requests
+              description: Write requests on the SMB share
+              unit: requests/s
+              chart_type: line
+              dimensions:
+                - name: writes
+            - name: smb.server_shares_read_requests
+              description: Read requests on the SMB share
+              unit: requests/s
+              chart_type: line
+              dimensions:
+                - name: reads
+            - name: smb.server_shares_metadata_requests
+              description: Metadata requests on the SMB share
+              unit: requests/s
+              chart_type: line
+              dimensions:
+                - name: metadata
+            - name: smb.server_shares_files_opened
+              description: Files opened on the SMB share
+              unit: files/s
+              chart_type: line
+              dimensions:
+                - name: opened
+            - name: smb.server_shares_tree_connects
+              description: Tree connects on the SMB share
+              unit: connections
+              chart_type: line
+              dimensions:
+                - name: connects
+            - name: smb.server_shares_traffic
+              description: Traffic on the SMB share
+              unit: bytes/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+        - name: ping target
+          description: The Windows host as the poller pings it.
+          labels:
+            - name: host
+              description: The job's `host` option, the name or address the poller pings.
+          metrics:
+            - name: ping.host_rtt
+              description: Ping round-trip time
+              unit: milliseconds
+              chart_type: area
+              dimensions:
+                - name: min
+                - name: max
+                - name: avg
+            - name: ping.host_std_dev_rtt
+              description: Ping round-trip time standard deviation
+              unit: milliseconds
+              chart_type: line
+              dimensions:
+                - name: std_dev
+            - name: ping.host_packet_loss
+              description: Ping packet loss
+              unit: percentage
+              chart_type: line
+              dimensions:
+                - name: loss

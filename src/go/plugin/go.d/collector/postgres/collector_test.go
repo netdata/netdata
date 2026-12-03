@@ -162,7 +162,11 @@ func TestCollector_Init_AzureADInitializesTokenProvider(t *testing.T) {
 	}
 
 	require.NoError(t, c.Init(context.Background()))
+	defer c.Cleanup(context.Background())
 	assert.NotNil(t, c.azureTokenProvider)
+	// The Function pool authenticates with the same token provider; creating it does not dial or fetch a token.
+	require.NotNil(t, c.functionDB)
+	assert.Zero(t, c.functionDB.Stats().OpenConnections)
 }
 
 func TestCollector_Cleanup(t *testing.T) {

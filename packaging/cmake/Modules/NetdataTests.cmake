@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Test executables. None is installed or registered with CTest - the project
 # defines no add_test() - but they are NOT all orphans: the topology container
-# tests workflow (.github/workflows/topology-container-tests.yml) builds twelve of
-# these targets by name (plus four more that live beside their plugins, in
-# NetdataPluginLocalListeners.cmake and NetdataPluginNetworkViewer.cmake).
+# tests workflow (.github/workflows/topology-container-tests.yml) builds selected
+# targets by name, including tests defined beside their plugins.
 #
 # include()d from the root file, so paths resolve against the repository and
 # build roots; nothing here may use CMAKE_CURRENT_LIST_DIR.
@@ -18,9 +17,28 @@ if(ENABLE_CGROUPS_LOOKUP_TEST_CLIENT)
 endif()
 
 if(OS_LINUX)
-    foreach(apps_test IN ITEMS stat identity)
+    if(ENABLE_PLUGIN_EBPF_DEV AND (CPU_X86_64 OR CPU_ARM64))
+        add_executable(ebpf-percpu-array-test EXCLUDE_FROM_ALL
+                src/go/plugin/ebpf/tests/test_percpu_array.c)
+        target_include_directories(ebpf-percpu-array-test PRIVATE "${EBPF_DEV_PROBE_DIR}")
+        netdata_add_libbpf_to_target(ebpf-percpu-array-test)
+        add_dependencies(ebpf-percpu-array-test ebpf-dev-plugin)
+
+        add_executable(ebpf-reader-cleanup-test EXCLUDE_FROM_ALL
+                src/go/plugin/ebpf/tests/test_reader_cleanup.c
+                src/go/plugin/ebpf/internal/cachestat/reader_libbpf.c
+                src/go/plugin/ebpf/internal/dcstat/reader_libbpf.c
+                src/go/plugin/ebpf/internal/fd/reader_libbpf.c)
+        target_include_directories(ebpf-reader-cleanup-test PRIVATE "${EBPF_DEV_PROBE_DIR}")
+        target_link_options(ebpf-reader-cleanup-test PRIVATE -Wl,--wrap=bpf_program__attach_kprobe)
+        netdata_add_libbpf_to_target(ebpf-reader-cleanup-test)
+        add_dependencies(ebpf-reader-cleanup-test ebpf-dev-plugin)
+    endif()
+
+    foreach(apps_test IN ITEMS stat identity ebpfgo-fd)
+        string(REPLACE "-" "_" apps_source "${apps_test}")
         add_executable(apps-${apps_test}-test EXCLUDE_FROM_ALL
-                src/collectors/apps.plugin/tests/test_apps_${apps_test}.c)
+                src/collectors/apps.plugin/tests/test_apps_${apps_source}.c)
         target_compile_options(apps-${apps_test}-test PRIVATE -ffunction-sections -fdata-sections)
         target_link_options(apps-${apps_test}-test PRIVATE -Wl,--no-export-dynamic -Wl,--gc-sections)
         # apps_plugin.c (included by the identity test) calls libcap when HAVE_CAPABILITY is set.
@@ -33,6 +51,7 @@ if(OS_LINUX)
 
     add_executable(cgroup-ebpfgo-fd-rate-test EXCLUDE_FROM_ALL
             src/collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_fd_rate.c)
+    target_link_libraries(cgroup-ebpfgo-fd-rate-test libnetdata)
 
     add_executable(cgroup-orchestrator-test EXCLUDE_FROM_ALL
             src/collectors/cgroups.plugin/tests/test_cgroup_orchestrator.c
@@ -78,6 +97,11 @@ if(OS_LINUX)
     add_executable(apps-lookup-netipc-lock-test EXCLUDE_FROM_ALL
             src/collectors/apps.plugin/tests/test_apps_lookup_netipc_lock.c)
     target_link_libraries(apps-lookup-netipc-lock-test libnetdata)
+
+    add_executable(apps-cachestat-test EXCLUDE_FROM_ALL
+            src/collectors/apps.plugin/tests/test_apps_cachestat.c
+            src/collectors/apps.plugin/apps_ebpf_shared_memory.c)
+    target_link_libraries(apps-cachestat-test libnetdata)
 
     add_executable(apps-target-lifecycle-test EXCLUDE_FROM_ALL
             src/collectors/apps.plugin/tests/test_apps_target_lifecycle.c)

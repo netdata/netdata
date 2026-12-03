@@ -38,7 +38,7 @@ const (
 )
 
 type SeriesMeta struct {
-	// LastSeenSuccessSeq is the collect/runtime sequence of last successful write.
+	// LastSeenSuccessSeq identifies the collector commit or runtime write that last updated this series.
 	LastSeenSuccessSeq uint64
 	// Kind is the exposed kind in current reader view (e.g. flattened scalar kind).
 	Kind MetricKind
@@ -92,7 +92,9 @@ const (
 type CollectMeta struct {
 	LastAttemptSeq    uint64
 	LastAttemptStatus CollectStatus
-	LastSuccessSeq    uint64
+	// LastSuccessSeq counts successful CollectorStore commits, including empty ones.
+	// LastAttemptSeq also counts failed attempts. RuntimeStore uses its write sequence for both.
+	LastSuccessSeq uint64
 	// EvictedDescriptors is the cumulative count of descriptors removed by the
 	// descriptor-universe sweep (a name whose series are gone and whose grace elapsed).
 	EvictedDescriptors uint64

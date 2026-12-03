@@ -158,8 +158,7 @@ Netdata decodes **1306 trap definitions** from H3C across **192 MIBs** into stru
 
 ### Coverage by MIB
 
-<details>
-<summary>192 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>192 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

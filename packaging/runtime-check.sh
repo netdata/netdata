@@ -277,6 +277,7 @@ plugins.d/otel-plugin
 plugins.d/perf.plugin
 plugins.d/python.d.plugin
 plugins.d/slabinfo.plugin
+plugins.d/wmi.plugin
 plugins.d/xenstat.plugin
 "
 
@@ -316,6 +317,20 @@ if [ -d "${NETDATA_LIBEXEC_PREFIX}" ]; then
             *)
                 success=0
                 echo "!!! ${ipmi_plugin} has ${ipmi_mode} ${ipmi_owner}, expected setuid root:netdata"
+                ;;
+        esac
+    fi
+
+    # wmi.plugin may carry CAP_NET_RAW, so only root and the netdata group may run it.
+    wmi_plugin="${NETDATA_LIBEXEC_PREFIX}/plugins.d/wmi.plugin"
+    if [ -f "${wmi_plugin}" ]; then
+        wmi_mode="$(stat -c '%a' "${wmi_plugin}")"
+        wmi_owner="$(stat -c '%U:%G' "${wmi_plugin}")"
+        case "${wmi_mode}:${wmi_owner}" in
+            750:root:netdata) ;;
+            *)
+                success=0
+                echo "!!! ${wmi_plugin} has ${wmi_mode} ${wmi_owner}, expected 750 root:netdata"
                 ;;
         esac
     fi

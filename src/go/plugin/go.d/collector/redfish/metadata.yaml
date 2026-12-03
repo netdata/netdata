@@ -440,7 +440,7 @@ modules:
               - name: "Data availability"
                 type: string
                 unit: ""
-                description: "Whether this component was read in this collection."
+                description: "Whether this component was read in this collection. License required means the BMC refused access because a license is missing."
               - name: "Observed"
                 type: timestamp
                 unit: ""
@@ -697,6 +697,7 @@ modules:
         enabled: false
       description: |
         Charts appear when the endpoint exposes their source properties. Resource health includes BMC-provided HealthRollup.
+        A collection can succeed when the BMC explicitly requires a license to read an advertised hardware member. The resource and request failure charts count these refusals under `license_required`. Other read failures still affect collection status.
       availability: []
       dynamic_context_prefixes:
         - prefix: redfish.
@@ -726,6 +727,7 @@ modules:
                 - name: protocol
                 - name: limit
                 - name: internal
+                - name: license_required
             - name: redfish.collection.http_requests
               description: Redfish Collection HTTP Requests
               unit: requests/cycle
@@ -749,6 +751,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.collection.status
               description: Redfish Collection Status
               unit: state
@@ -791,6 +794,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.chassis.conditions
               description: Chassis Conditions
               unit: conditions
@@ -865,6 +869,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.redundancy.conditions
               description: Redundancy Conditions
               unit: conditions
@@ -945,6 +950,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.sensor.conditions
               description: Sensor Conditions
               unit: conditions
@@ -999,6 +1005,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.system.memory_bandwidth
               description: System Memory Bandwidth
               unit: percentage
@@ -1106,6 +1113,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.system.conditions
               description: System Conditions
               unit: conditions
@@ -1188,6 +1196,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.processor.bandwidth_utilization
               description: Processor Bandwidth Utilization
               unit: percentage
@@ -1308,6 +1317,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.processor_core.cycle_rate
               description: Processor Core Cycle Rate
               unit: cycles/s
@@ -1339,6 +1349,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.memory.bandwidth_utilization
               description: Memory Module Bandwidth Utilization
               unit: percentage
@@ -1447,6 +1458,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.control.conditions
               description: Control Conditions
               unit: conditions
@@ -1605,6 +1617,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.coolant_connector.conditions
               description: Coolant Connector Conditions
               unit: conditions
@@ -1659,6 +1672,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.fan.conditions
               description: Fan Conditions
               unit: conditions
@@ -1713,6 +1727,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.filter.conditions
               description: Filter Conditions
               unit: conditions
@@ -1767,6 +1782,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.heater.conditions
               description: Heater Conditions
               unit: conditions
@@ -1828,6 +1844,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.leak_detection.conditions
               description: Leak Detection Conditions
               unit: conditions
@@ -1882,6 +1899,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.leak_detector.conditions
               description: Leak Detector Conditions
               unit: conditions
@@ -1947,6 +1965,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.leak_detector_group.conditions
               description: Leak Detector Group Conditions
               unit: conditions
@@ -2001,6 +2020,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.pump.conditions
               description: Pump Conditions
               unit: conditions
@@ -2055,6 +2075,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.thermal_subsystem.conditions
               description: Thermal Subsystem Conditions
               unit: conditions
@@ -2109,6 +2130,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.battery.c_rate
               description: Battery C-rate
               unit: ratio
@@ -2233,6 +2255,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.power_subsystem.capacity
               description: Power Subsystem Capacity
               unit: watts
@@ -2294,6 +2317,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.power_supply.conditions
               description: Power Supply Conditions
               unit: conditions
@@ -2394,6 +2418,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.drive.conditions
               description: Drive Conditions
               unit: conditions
@@ -2585,6 +2610,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.storage.conditions
               description: Storage Conditions
               unit: conditions
@@ -2662,6 +2688,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.storage_controller.cache_health
               description: Storage Controller Cache Health
               unit: state
@@ -2855,6 +2882,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.volume.conditions
               description: Volume Conditions
               unit: conditions
@@ -2975,6 +3003,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.ethernet_interface.conditions
               description: Ethernet Interface Conditions
               unit: conditions
@@ -3044,6 +3073,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.network_adapter.conditions
               description: Network Adapter Conditions
               unit: conditions
@@ -3141,6 +3171,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.network_device_function.conditions
               description: Network Device Function Conditions
               unit: conditions
@@ -3234,6 +3265,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.network_interface.conditions
               description: Network Interface Conditions
               unit: conditions
@@ -3288,6 +3320,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.network_port.conditions
               description: Network Port Conditions
               unit: conditions
@@ -3366,6 +3399,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.pcie_device.conditions
               description: PCIe Device Conditions
               unit: conditions
@@ -3426,6 +3460,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.pcie_function.conditions
               description: PCIe Function Conditions
               unit: conditions
@@ -3480,6 +3515,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.port.conditions
               description: Port Conditions
               unit: conditions
@@ -3671,6 +3707,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.assembly.conditions
               description: Assembly Conditions
               unit: conditions
@@ -3725,6 +3762,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.firmware.conditions
               description: Firmware Conditions
               unit: conditions
@@ -3779,6 +3817,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.manager.clock_offset
               description: Manager Clock Offset
               unit: seconds
@@ -3850,6 +3889,7 @@ modules:
                 - name: readable
                 - name: unreadable
                 - name: unknown
+                - name: license_required
             - name: redfish.software.conditions
               description: Software Conditions
               unit: conditions

@@ -1,0 +1,29 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "File descriptor collector configuration.",
+    "type": "object",
+    "properties": {
+      "update_every": {
+        "title": "Update every",
+        "description": "Time in seconds between samples of host file descriptor activity. The default is 10 seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 10
+      },
+      "collect_pids": {
+        "title": "Collect per-process activity",
+        "description": "Publish best-effort per-process open and close calls for the apps and cgroups collectors. By default only host metrics are collected.",
+        "type": "boolean",
+        "default": false
+      },
+      "report_errors": {
+        "title": "Show call errors",
+        "description": "Show separate charts for failed open and close calls on the host and, with per-process collection enabled, for apps, cgroups and systemd services. By default the collector shows all calls together.",
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "uiSchema": {}
+}

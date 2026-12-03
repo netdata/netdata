@@ -5,8 +5,9 @@ package azureprofiles
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +24,14 @@ const (
 const (
 	ResourceLabelValueRaw     = "raw"
 	ResourceLabelValueARMName = "arm_name"
+)
+
+const (
+	SelectionAuto     = "auto"
+	SelectionExplicit = "explicit"
+
+	ReaderAzureFileShares = "azure_file_shares"
+	StorageAccountType    = "Microsoft.Storage/storageAccounts"
 )
 
 var (
@@ -45,6 +54,8 @@ var SupportedTimeGrains = map[string]time.Duration{
 type Profile struct {
 	DisplayName     string          `yaml:"display_name" json:"display_name,omitempty"`
 	ResourceType    string          `yaml:"resource_type" json:"resource_type,omitempty"`
+	Selection       string          `yaml:"selection,omitempty" json:"selection,omitempty"`
+	Reader          string          `yaml:"reader,omitempty" json:"reader,omitempty"`
 	MetricNamespace string          `yaml:"metric_namespace,omitempty" json:"metric_namespace,omitempty"`
 	Metrics         []Metric        `yaml:"metrics" json:"metrics,omitempty"`
 	ResourceLabels  []ResourceLabel `yaml:"resource_labels,omitempty" json:"resource_labels,omitempty"`
@@ -85,7 +96,9 @@ type MetricSeries struct {
 }
 
 func (p *Profile) Normalize(baseName string) error {
-	visibleMetrics := visibleMetricsForProfile(baseName, *p)
+	p.Selection = normalizeKey(p.Selection)
+	p.Reader = normalizeKey(p.Reader)
+	visibleMetrics := p.visibleMetricNames(baseName)
 	stateMetrics := make(map[string]struct{}, len(p.ResourceStates))
 	for _, state := range p.ResourceStates {
 		stateMetrics[ExportedStateName(baseName, state.ID)] = struct{}{}
@@ -109,7 +122,24 @@ func (p Profile) Validate(prefix, baseName string) error {
 	if strings.TrimSpace(p.MetricNamespace) != "" && !IsValidResourceType(p.MetricNamespace) {
 		errs = append(errs, fmt.Errorf("%s: 'metric_namespace' is invalid", prefix))
 	}
-	if len(p.Metrics) == 0 {
+	selection := normalizeKey(p.Selection)
+	if selection != "" && selection != SelectionAuto && selection != SelectionExplicit {
+		errs = append(errs, fmt.Errorf("%s: 'selection' must be one of %q or %q", prefix, SelectionAuto, SelectionExplicit))
+	}
+	reader := normalizeKey(p.Reader)
+	switch reader {
+	case "":
+	case ReaderAzureFileShares:
+		if selection != SelectionExplicit {
+			errs = append(errs, fmt.Errorf("%s: reader %q requires 'selection: %s'", prefix, reader, SelectionExplicit))
+		}
+		if !strings.EqualFold(strings.TrimSpace(p.ResourceType), StorageAccountType) {
+			errs = append(errs, fmt.Errorf("%s: reader %q requires resource_type %q", prefix, reader, StorageAccountType))
+		}
+	default:
+		errs = append(errs, fmt.Errorf("%s: unsupported reader, expected %q", prefix, ReaderAzureFileShares))
+	}
+	if len(p.Metrics) == 0 && reader == "" {
 		errs = append(errs, fmt.Errorf("%s: 'metrics' must contain at least one metric", prefix))
 	}
 	if len(p.Template.Metrics) > 0 {
@@ -117,6 +147,13 @@ func (p Profile) Validate(prefix, baseName string) error {
 	}
 	if countChartsInGroup(p.Template) == 0 {
 		errs = append(errs, fmt.Errorf("%s: 'template' must contain at least one chart", prefix))
+	}
+	// Profile selector normalization handles dimension selectors only.
+	if p.Template.HasChartVariables() {
+		errs = append(
+			errs,
+			fmt.Errorf("%s: 'template': chart variables are not supported in Azure Monitor profiles", prefix),
+		)
 	}
 
 	seenMetricIDs := map[string]struct{}{}
@@ -143,8 +180,17 @@ func (p Profile) Validate(prefix, baseName string) error {
 		}
 	}
 
+	seriesNames := metricSeriesNames(p.Metrics)
+	if reader == ReaderAzureFileShares {
+		for _, reserved := range []string{FileShareCapacityInstrument(""), FileShareCapacityMetric("")} {
+			if _, ok := seriesNames[reserved]; ok {
+				errs = append(errs, fmt.Errorf("%s: metric series %q is reserved by reader %q", prefix, baseName+reserved, reader))
+			}
+			seriesNames[reserved] = struct{}{}
+		}
+	}
 	errs = append(errs, validateResourceLabels(prefix, p.ResourceLabels))
-	errs = append(errs, validateResourceStates(prefix, p.ResourceStates, metricSeriesNames(p.Metrics)))
+	errs = append(errs, validateResourceStates(prefix, p.ResourceStates, seriesNames))
 
 	if errors.Join(errs...) == nil {
 		if err := validateTemplate(prefix, baseName, p); err != nil {
@@ -296,6 +342,16 @@ func ExportedStateName(profileName, stateID string) string {
 	return strings.TrimSpace(profileName) + "." + strings.TrimSpace(stateID)
 }
 
+// FileShareCapacityInstrument is the native measure set for one share's free capacity.
+func FileShareCapacityInstrument(profileName string) string {
+	return strings.TrimSpace(profileName) + ".free_capacity"
+}
+
+// FileShareCapacityMetric is the flattened bytes series selected by chart templates.
+func FileShareCapacityMetric(profileName string) string {
+	return FileShareCapacityInstrument(profileName) + "_bytes"
+}
+
 // ResourcePropertyColumn is the discovery query column that carries a resource property.
 // Property segments cannot contain underscores, so distinct properties never share a column.
 func ResourcePropertyColumn(property string) string {
@@ -374,15 +430,8 @@ func IsValidResourceType(v string) bool {
 }
 
 func validateTemplate(prefix, baseName string, profile Profile) error {
-	visibleMetrics := visibleMetricsForProfile(baseName, profile)
-	visibleList := make([]string, 0, len(visibleMetrics))
-	for metric := range visibleMetrics {
-		visibleList = append(visibleList, metric)
-	}
-	sort.Strings(visibleList)
-
 	root := profile.Template
-	root.Metrics = visibleList
+	root.Metrics = profile.VisibleMetrics(baseName)
 
 	spec := charttpl.Spec{
 		Version:          charttpl.VersionV1,
@@ -399,15 +448,23 @@ func validateTemplate(prefix, baseName string, profile Profile) error {
 	return nil
 }
 
-func visibleMetricsForProfile(baseName string, profile Profile) map[string]struct{} {
+// VisibleMetrics lists the sorted metric names available to chart selectors.
+func (p Profile) VisibleMetrics(baseName string) []string {
+	return slices.Sorted(maps.Keys(p.visibleMetricNames(baseName)))
+}
+
+func (p Profile) visibleMetricNames(baseName string) map[string]struct{} {
 	visible := make(map[string]struct{})
-	for _, metric := range profile.Metrics {
+	for _, metric := range p.Metrics {
 		for _, series := range metric.Series {
 			visible[ExportedSeriesName(baseName, metric.ID, series.Aggregation)] = struct{}{}
 		}
 	}
-	for _, state := range profile.ResourceStates {
+	for _, state := range p.ResourceStates {
 		visible[ExportedStateName(baseName, state.ID)] = struct{}{}
+	}
+	if normalizeKey(p.Reader) == ReaderAzureFileShares {
+		visible[FileShareCapacityMetric(baseName)] = struct{}{}
 	}
 	return visible
 }

@@ -1815,5 +1815,53 @@
       "des/single-plan-control",
       "des/skipped-successor"
     ]
+  },
+  {
+    "name": "CASE-046/details-as-after-fold",
+    "proves": "with options=details every grouped metric's \"as\" names the result dimension it is aggregated into: after a cardinality fold kept metrics keep their own dimension name and folded metrics name the \"remaining N dimensions\" bucket, with a no-limit control",
+    "fixed_by": "#24897",
+    "components": [
+      "no-limit",
+      "limit-4"
+    ]
+  },
+  {
+    "name": "CASE-047/v1-jsonwrap-arrays-after-fold",
+    "proves": "the v1 jsonwrap arrays chart_ids, chart_labels[key] and latest_values stay parallel to dimension_ids: after a cardinality fold kept columns carry their own metric's chart, label and last collected value and the \"remaining N dimensions\" column carries null, with a no-limit control",
+    "fixed_by": "#24898",
+    "components": [
+      "no-limit",
+      "limit-3",
+      "limit-1"
+    ]
+  },
+  {
+    "name": "CASE-048/fold-view-range",
+    "proves": "after a cardinality fold the reported min/max (v1 jsonwrap min/max, v2/v3 view.min/max) equal the extrema of every value the reduced result returns, the \"remaining N dimensions\" row sums included, hidden columns counted as in unfolded results",
+    "components": [
+      "v1-sum",
+      "v2-sum",
+      "v3-sum",
+      "v1-percentage",
+      "v3-shrinking",
+      "v3-hidden-zero"
+    ]
+  },
+  {
+    "name": "CASE-048/fold-remaining-nonzero",
+    "proves": "with options=nonzero the \"remaining N dimensions\" column of a cardinality fold is exposed only when some row sum is nonzero (folded zeros, or signed values that cancel, hide it), and options=raw still exposes it",
+    "components": [
+      "zero-tail",
+      "signed-cancel",
+      "signed-cancel-raw"
+    ]
+  },
+  {
+    "name": "CASE-048/fold-nonzero-never-empty",
+    "proves": "options=nonzero never hides every column of a cardinality-folded result: when no exposed column of the reduced result is nonzero the effective options drop nonzero and the zero columns are returned",
+    "components": [
+      "limit-1-cancel",
+      "tie-cancel"
+    ]
   }
 ]

@@ -18,19 +18,8 @@ static netdata_ebpfgo_shared_pid_memory_t apps_ebpf_shared_memory_ctx = {
 static bool apps_ebpf_cachestat_available = false;
 static bool apps_ebpf_dcstat_available = false;
 static bool apps_ebpf_fd_available = false;
+// Modules supplying data this cycle. A failed refresh clears every bit.
 static uint32_t apps_ebpf_shm_flags = 0;
-
-/* Whether fd is publishing with `ebpf load mode = return`, i.e. whether its
- * error charts may be created.  Sticky like the availability flags above: once
- * the charts exist they must keep receiving values, and pluginsd logs an error
- * for every SET to a chart that was never declared. */
-static bool apps_ebpf_fd_errors_available = false;
-
-/* Per-cycle flag: set each cycle to the refresh() return value.  Prevents
- * stale data emission when the producer dies after its first successful
- * publish — the sticky flag above keeps charts alive, but SET calls must
- * be gated on a current-cycle refresh succeeding. */
-static bool apps_ebpf_last_refresh_ok = false;
 
 static inline int64_t apps_ebpf_diff_counters(uint64_t current, uint64_t previous)
 {
@@ -40,15 +29,36 @@ static inline int64_t apps_ebpf_diff_counters(uint64_t current, uint64_t previou
     return (int64_t)(current - previous);
 }
 
-static inline void apps_ebpf_add_fd_totals(struct target *w, const struct ebpf_publish_fd_stat *fd)
+static inline bool apps_ebpf_take_cachestat_sample(struct pid_stat *p)
+{
+    const struct ebpf_publish_cachestat *sample = &p->ebpf.cachestat;
+
+    // The shipped base probe sets ct only when it creates the map entry.
+    // Both ends of the interval identify its delta even if a counter wraps.
+    if (!sample->ct)
+        return false;
+    if (sample->ct == p->ebpf_cachestat_ct &&
+        memcmp(&sample->current, &p->ebpf_cachestat_current, sizeof(sample->current)) == 0 &&
+        memcmp(&sample->prev, &p->ebpf_cachestat_prev, sizeof(sample->prev)) == 0)
+        return false;
+
+    p->ebpf_cachestat_ct = sample->ct;
+    p->ebpf_cachestat_current = sample->current;
+    p->ebpf_cachestat_prev = sample->prev;
+    return true;
+}
+
+static inline void apps_ebpf_add_fd_totals(struct target *w, const struct ebpf_publish_fd_stat *fd, bool errors)
 {
     if (!w)
         return;
 
     w->fd_totals.open_call += fd->open_call;
     w->fd_totals.close_call += fd->close_call;
-    w->fd_totals.open_err += fd->open_err;
-    w->fd_totals.close_err += fd->close_err;
+    if (errors) {
+        w->fd_totals.open_err += fd->open_err;
+        w->fd_totals.close_err += fd->close_err;
+    }
 }
 
 void apps_ebpf_accumulate_cachestat(void)
@@ -79,20 +89,12 @@ void apps_ebpf_accumulate_cachestat(void)
         if (p->ebpf.cachestat.ct > w->cachestat.ct)
             w->cachestat.ct = p->ebpf.cachestat.ct;
 
-        // Reset the ct gate on regression (Go plugin restart, map reset, SHM
-        // inode swap, PID reuse) so deltas are not permanently suppressed.
-        if (p->ebpf.cachestat.ct < p->ebpf_cachestat_ct)
-            p->ebpf_cachestat_ct = 0;
+        if (!apps_ebpf_take_cachestat_sample(p))
+            continue;
 
-        // Only add this PID's Go-computed delta when the Go plugin has published
-        // fresh data (ct advanced).  This keeps dirty/hit/miss strictly
-        // monotonic even when PIDs exit or are reclassified between cycles.
-        if (p->ebpf.cachestat.ct > p->ebpf_cachestat_ct) {
-            w->cachestat.dirty += p->ebpf.cachestat.dirty;
-            w->cachestat.hit   += p->ebpf.cachestat.hit;
-            w->cachestat.miss  += p->ebpf.cachestat.miss;
-            p->ebpf_cachestat_ct = p->ebpf.cachestat.ct;
-        }
+        w->cachestat.dirty += p->ebpf.cachestat.dirty;
+        w->cachestat.hit   += p->ebpf.cachestat.hit;
+        w->cachestat.miss  += p->ebpf.cachestat.miss;
     }
 
     for (struct target *w = apps_groups_root_target; w; w = w->next) {
@@ -121,31 +123,21 @@ bool apps_ebpf_shared_memory_refresh(void)
         &apps_ebpf_shared_memory_ctx,
         NETDATA_EBPFGO_INTEGRATION_NAME,
         NETDATA_EBPFGO_SHM_INTEGRATION_NAME);
-    /* Publish the per-cycle result before the sticky availability flags: a reader
-     * that sampled between the two writes would otherwise see available = true
-     * with last_refresh_ok still false and skip a cycle.  Today every caller is
-     * on the same thread, so this is ordering hygiene rather than a live race. */
-    apps_ebpf_last_refresh_ok = ok;
+    uint32_t flags = ok ? netdata_ebpfgo_shared_pid_memory_flags(&apps_ebpf_shared_memory_ctx) : 0;
+    apps_ebpf_shm_flags = flags;
 
-    if (ok) {
-        uint32_t flags = netdata_ebpfgo_shared_pid_memory_flags(&apps_ebpf_shared_memory_ctx);
-        apps_ebpf_shm_flags = flags;
-        if (flags & EBPFGO_SHM_FLAG_CACHESTAT)
-            apps_ebpf_cachestat_available = true;
-        if (flags & EBPFGO_SHM_FLAG_DCSTAT)
-            apps_ebpf_dcstat_available = true;
-        if (flags & EBPFGO_SHM_FLAG_FD) {
-            apps_ebpf_fd_available = true;
-            if (flags & EBPFGO_SHM_FLAG_FD_ERRORS)
-                apps_ebpf_fd_errors_available = true;
-        }
-    }
+    if (flags & EBPFGO_SHM_FLAG_CACHESTAT)
+        apps_ebpf_cachestat_available = true;
+    if (flags & EBPFGO_SHM_FLAG_DCSTAT)
+        apps_ebpf_dcstat_available = true;
+    if (flags & EBPFGO_SHM_FLAG_FD)
+        apps_ebpf_fd_available = true;
     return ok;
 }
 
 bool apps_ebpf_cachestat_data_ready(void)
 {
-    return apps_ebpf_cachestat_available && apps_ebpf_last_refresh_ok;
+    return apps_ebpf_shm_flags & EBPFGO_SHM_FLAG_CACHESTAT;
 }
 
 bool apps_ebpf_cachestat_is_available(void)
@@ -173,16 +165,9 @@ void apps_ebpf_accumulate_dcstat(void)
         if (!w)
             continue;
 
-        // Reset the ct gate on regression (Go plugin restart, map reset, SHM
-        // inode swap, PID reuse) so deltas are not permanently suppressed.
-        if (p->ebpf.dc.ct < p->ebpf_dcstat_ct)
-            p->ebpf_dcstat_ct = 0;
-
-        // Only consume this PID's counters when the Go plugin published fresh
-        // data (ct advanced).  Per-PID deltas keep the target totals monotonic
-        // even when PIDs exit or are reclassified between cycles.
-        if (p->ebpf.dc.ct <= p->ebpf_dcstat_ct)
+        if (!p->ebpf.dc.ct || p->ebpf.dc.ct == p->ebpf_dcstat_ct)
             continue;
+        p->ebpf_dcstat_ct = p->ebpf.dc.ct;
 
         int64_t reference = apps_ebpf_diff_counters(p->ebpf.dc.curr.cache_access, p->ebpf.dc.prev.cache_access);
         int64_t slow = apps_ebpf_diff_counters(p->ebpf.dc.curr.file_system, p->ebpf.dc.prev.file_system);
@@ -191,8 +176,6 @@ void apps_ebpf_accumulate_dcstat(void)
         w->dcstat_totals.reference += (uint64_t)reference;
         w->dcstat_totals.slow += (uint64_t)slow;
         w->dcstat_totals.not_found += (uint64_t)not_found;
-
-        p->ebpf_dcstat_ct = p->ebpf.dc.ct;
     }
 
     for (struct target *w = apps_groups_root_target; w; w = w->next) {
@@ -208,7 +191,7 @@ void apps_ebpf_accumulate_dcstat(void)
 
 bool apps_ebpf_dcstat_data_ready(void)
 {
-    return apps_ebpf_dcstat_available && apps_ebpf_last_refresh_ok;
+    return apps_ebpf_shm_flags & EBPFGO_SHM_FLAG_DCSTAT;
 }
 
 bool apps_ebpf_dcstat_is_available(void)
@@ -225,6 +208,7 @@ bool apps_ebpf_dcstat_is_available(void)
  * apps_ebpf_accumulate_dcstat()'s absolute one. */
 void apps_ebpf_accumulate_fd(void)
 {
+    const bool errors = apps_ebpf_fd_errors_are_available();
     for (struct pid_stat *p = root_of_pids(); p; p = p->next) {
         if (unlikely(!p->has_ebpf || !p->updated))
             continue;
@@ -233,33 +217,27 @@ void apps_ebpf_accumulate_fd(void)
         if (!w)
             continue;
 
-        // Reset the ct gate on regression (Go plugin restart, map reset, SHM
-        // inode swap, PID reuse) so deltas are not permanently suppressed.
-        if (p->ebpf.fd.ct < p->ebpf_fd_ct)
-            p->ebpf_fd_ct = 0;
-
-        // Only consume this PID's counters when the Go plugin published fresh
-        // data (ct advanced).  Per-PID deltas keep the target totals monotonic
-        // even when PIDs exit or are reclassified between cycles.
+        // A missing FD sample has ct == 0. Keep the consumed token across
+        // row gaps and reconnects. Both publishers issue boot-relative tokens.
         if (p->ebpf.fd.ct <= p->ebpf_fd_ct)
             continue;
 
-        apps_ebpf_add_fd_totals(w, &p->ebpf.fd);
+        apps_ebpf_add_fd_totals(w, &p->ebpf.fd, errors);
 #if (PROCESSES_HAVE_UID == 1)
         if (enable_users_charts)
-            apps_ebpf_add_fd_totals(p->uid_target, &p->ebpf.fd);
+            apps_ebpf_add_fd_totals(p->uid_target, &p->ebpf.fd, errors);
 #endif
 #if (PROCESSES_HAVE_GID == 1)
         if (enable_groups_charts)
-            apps_ebpf_add_fd_totals(p->gid_target, &p->ebpf.fd);
+            apps_ebpf_add_fd_totals(p->gid_target, &p->ebpf.fd, errors);
 #endif
 #if (PROCESSES_HAVE_SID == 1)
         if (enable_users_charts)
-            apps_ebpf_add_fd_totals(p->sid_target, &p->ebpf.fd);
+            apps_ebpf_add_fd_totals(p->sid_target, &p->ebpf.fd, errors);
 #endif
 #if (PROCESSES_HAVE_SERVICE == 1)
         if (enable_services_charts)
-            apps_ebpf_add_fd_totals(p->service_target, &p->ebpf.fd);
+            apps_ebpf_add_fd_totals(p->service_target, &p->ebpf.fd, errors);
 #endif
 
         p->ebpf_fd_ct = p->ebpf.fd.ct;
@@ -268,8 +246,7 @@ void apps_ebpf_accumulate_fd(void)
 
 bool apps_ebpf_fd_data_ready(void)
 {
-    return apps_ebpf_fd_available && apps_ebpf_last_refresh_ok &&
-           (apps_ebpf_shm_flags & EBPFGO_SHM_FLAG_FD);
+    return apps_ebpf_shm_flags & EBPFGO_SHM_FLAG_FD;
 }
 
 bool apps_ebpf_fd_is_available(void)
@@ -279,7 +256,8 @@ bool apps_ebpf_fd_is_available(void)
 
 bool apps_ebpf_fd_errors_are_available(void)
 {
-    return apps_ebpf_fd_errors_available;
+    const uint32_t errors = EBPFGO_SHM_FLAG_FD | EBPFGO_SHM_FLAG_FD_ERRORS;
+    return (apps_ebpf_shm_flags & errors) == errors;
 }
 
 bool apps_ebpf_sync_pid_stat(struct pid_stat *p)
@@ -292,9 +270,6 @@ bool apps_ebpf_sync_pid_stat(struct pid_stat *p)
     if (!item) {
         p->has_ebpf = false;
         memset(&p->ebpf, 0, sizeof(p->ebpf));
-        p->ebpf_cachestat_ct = 0;
-        p->ebpf_dcstat_ct = 0;
-        p->ebpf_fd_ct = 0;
         return false;
     }
 

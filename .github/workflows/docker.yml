@@ -94,7 +94,6 @@ jobs:
             **/*.patch
             src/crates/
             src/aclk/aclk-schemas/
-            src/ml/dlib/
           files_ignore: |
             src/go/otel-collector/release-config.yaml.in
             **/*.md
@@ -356,7 +355,7 @@ jobs:
         with:
           ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/go/go.mod
           cache-dependency-path: src/go/go.sum
@@ -427,7 +426,7 @@ jobs:
         with:
           ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/go/go.mod
           cache-dependency-path: src/go/go.sum
@@ -455,6 +454,7 @@ jobs:
       - prepare-dem-stock
     if: >-
       !cancelled() && needs.matrix.result == 'success' &&
+      (github.event_name != 'pull_request' || needs.file-check.outputs.run == 'true') &&
       (needs.file-check.outputs.dem != 'true' ||
         (needs.prepare-dem-inputs.result == 'success' && needs.prepare-dem-stock.result == 'success'))
     runs-on: ${{ matrix.runner }}
@@ -543,6 +543,12 @@ jobs:
             test ! -e /usr/lib/netdata/conf.d/health.d/dem.conf
             test ! -e /usr/lib/netdata/conf.d/dem
             test ! -e /opt/netdata-dem-runtime'
+      # PR builds that skip Go (--disable-go) leave wmi.plugin out.
+      - name: Check regular image ships setuid wmi.plugin
+        if: needs.file-check.outputs.run == 'true' && needs.file-check.outputs.skip-go == ''
+        run: |
+          docker run --rm --network none --entrypoint /bin/sh netdata/netdata:test -ec '
+            test -u /usr/libexec/netdata/plugins.d/wmi.plugin'
       - name: Record regular image size
         if: needs.file-check.outputs.run == 'true'
         run: docker image inspect netdata/netdata:test --format '{{.Size}} bytes'

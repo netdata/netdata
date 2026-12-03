@@ -1,0 +1,230 @@
+# eBPF development plugin
+
+`ebpf-dev.plugin` collects Linux page-cache activity (`cachestat`), directory-cache
+activity (`dcstat`) and file opens and closes (`fd`) through the shared Go Agent.
+Each collector runs as a singleton job with its own update interval.
+
+| Context | Dimensions | Unit |
+| --- | --- | --- |
+| `mem.cachestat_ratio` | `ratio` | `%` |
+| `mem.cachestat_dirties` | `dirty` | `page/s` |
+| `mem.cachestat_hits` | `hit` | `hits/s` |
+| `mem.cachestat_misses` | `miss` | `misses/s` |
+| `filesystem.dc_hit_ratio` | `ratio` | `%` |
+| `filesystem.dc_reference` | `reference`, `slow`, `miss` | `files` |
+| `filesystem.file_descriptor` | `open`, `close` | `calls/s` |
+| `filesystem.file_error` (when `report_errors: true`) | `open`, `close` | `calls/s` |
+
+The directory-cache hit ratio covers all lookups since the job attached its probes.
+The three lookup counts cover activity since the previous successful sample.
+The development build compiles native probes for Linux amd64 and arm64.
+Host-only dcstat and fd jobs each use a per-CPU array of counters. With
+`collect_pids` enabled, each job uses a kernel ring buffer where supported
+or a hash map of process counters otherwise.
+The dcstat and fd probes read the return register for their target architecture
+and can run without kernel BTF.
+
+On amd64 and arm64, host-only cachestat jobs use one per-CPU array. Enabling
+`collect_pids` adds a hash map keyed by process ID. The `account_page_dirtied`
+and `__folio_mark_dirty` hooks can run without kernel BTF. The
+`__set_page_dirty` hook requires BTF at `/sys/kernel/btf/vmlinux` to locate
+`page->mapping`. It counts a dirty page only when the page has a mapping at
+function entry. On other architectures, cachestat uses the released probe
+and requires kernel BTF for every dirty-page hook.
+
+The fd job counts successful and failed calls. Opens are measured at the kernel's
+common open helper. An `openat2` request rejected before reaching that helper,
+such as one with an undersized `open_how`, contributes to neither open counter.
+Closes include native and, when available, 32-bit compatibility syscalls.
+The kernel can miss returns when many calls are in flight at once, for example
+when many opens block on FIFOs. Both call and error rates can then be too low.
+Set `report_errors: true` in the fd job to chart failed opens and closes
+separately. The option defaults to false. Both settings use the same probes.
+
+## Arena drop charts
+
+The shipped `ebpf-go.plugin` defaults to `buffer` for cachestat, dcstat and fd.
+When a job loads an arena object, its `dropped` dimension reports failed
+reservations in that job's PID event queue, in `events/s`. The development
+plugin uses maps and ring buffers, so these optional contexts are absent.
+
+| Job | Shipped arena-only context |
+| --- | --- |
+| cachestat | `ebpf.cachestat_arena_drops` |
+| dcstat | `ebpf.dcstat_arena_drops` |
+| fd | `ebpf.filedescriptor_arena_drops` |
+
+Before production, compare arena and native PID collection on the same hooks
+under a representative workload. Set acceptable limits for PID event loss and
+collector CPU usage first. Check per-process counts against an independent
+reference during bursts and sustained activity. Measure idle collector CPU
+usage and CPU time per million reference events under load, including the CPU
+cost of the probes on the workload. Use those results and the need for loss
+reporting to decide whether to support arena for each job.
+
+## Install and enable on a development Agent
+
+Use a 64-bit Linux development host with kprobe support, the libelf development
+files and `setcap`. On amd64 and arm64, install a BPF-capable `clang` and
+`bpftool` to build the native probes. These tools are needed only at
+build time for the opt-in plugin. From the source checkout, run
+
+```sh
+sudo ./netdata-installer.sh --enable-plugin-ebpf-dev
+```
+
+The root installer sets `ebpf-dev.plugin` to mode `0750`, owned by root and the
+Netdata service group, with the file capability `cap_sys_admin=ep`. The plugin
+runs as the service user. The whole eBPF Go process, including its configuration
+handlers, holds this broad capability. Stock Debian 13 requires it to attach
+these kprobes at its default `kernel.perf_event_paranoid=3`.
+[Debian kernel patch](https://sources.debian.org/patches/linux/6.12.111-1/features/all/security-perf-allow-further-restriction-of-perf_event_open.patch/)
+
+The stock Netdata systemd unit already permits `CAP_SYS_ADMIN` in its capability
+bounding set. A custom unit or container must also permit it. With a custom
+installation prefix, prepend that prefix to the paths below.
+
+The stock `/usr/lib/netdata/conf.d/ebpf-dev.conf` keeps probes disabled. On the test Agent,
+enable the desired collectors in `/etc/netdata/ebpf-dev.conf` and restart the Agent.
+
+```yaml
+default_run: no
+modules:
+  cachestat: yes
+  dcstat: yes
+  fd: yes
+```
+
+All three jobs default to 10 seconds. Use Dynamic Configuration to change a job's
+`update_every`, disable it to detach its probes, or enable it to attach a fresh set.
+The configuration test checks job settings. Kernel attachment is checked when the job starts.
+For comparisons with the shipped eBPF plugin, use separate test Agents or select one
+producer per context so queries have a single source.
+
+### Per-process activity
+
+Run the writer with the Agent and apps plugin from the same source installation.
+The shared-memory readers and writer need the same libc convention for named POSIX semaphores.
+
+Set `collect_pids: true` in a `cachestat`, `dcstat` or `fd` job to make its PID
+snapshots available to the installed apps and cgroups collectors. All three jobs
+default to host-only collection. Each publishes at its own `update_every`
+interval. Disabling PID collection in one job withdraws its contribution while
+the other jobs continue publishing.
+
+- **cachestat** counts page-cache events in a kernel map on amd64 and arm64,
+  including on kernels that support ring buffers. Each tracked process has
+  four cumulative counters, so a burst between samples needs no event queue.
+  Once a process has a baseline, its workers contribute even if they exit
+  between samples. If the map reaches 32,768 process IDs, existing entries
+  keep counting. Activity from a new process is missed until it gets a slot
+  and establishes a baseline. On other architectures, the released probe
+  tracks up to 32,768 threads and folds verified thread activity into process
+  totals at each sample.
+- **dcstat** and **fd** continuously drain their own kernel rings when available.
+  On kernels without ring buffers, each job samples cumulative counters for up
+  to 32,768 processes and reclaims entries for confirmed exits. Both modes
+  check process identities before publishing.
+
+For fd, set `report_errors: true` to show separate error charts for apps, cgroups
+and systemd services. Switching it off retires those charts when the readers see
+the new mode. Call charts continue collecting. Re-enabling error reporting
+resumes the same charts with their retained history.
+
+For dcstat and fd, a full ring can silently drop events from any process. Both jobs
+also skip new processes once they are tracking 32,768. Their hash-map
+fallback keeps counting processes already in the map. Missing PID activity
+can lower scoped counts and skew page-cache or directory-cache hit ratios
+in either direction. All three jobs continue to count host activity.
+On a development VM you can [measure dcstat PID ring loss](dcstat-ring-loss.md)
+before and after a controlled workload.
+
+The first successful PID sample creates the shared v6 segment. It holds up to
+32,768 distinct processes across all three jobs. If a combined snapshot exceeds
+that limit, the publisher reports the error and keeps the previous snapshot.
+When jobs scan at the same time, a scan can remember up to 32,768 distinct
+process IDs for which peers reported a new task identity. If it needs more,
+the job skips publishing its metrics and retries at its next interval, even
+when the final snapshot would fit. A cachestat scan with only PID replacements
+can still remove stale rows. Host collection continues.
+After a failed publication, the next successful fd sample can include calls
+from more than one interval. A reader must see that sample before the next fd
+publication replaces it. Apps add the recovered calls to their totals. Cgroups
+and services divide the delta by the configured interval, so their reported
+rate can briefly spike.
+
+Run the developer plugin as the only PID publisher in the test VM. The shipped
+Go eBPF plugin uses the same shared-memory and semaphore names. Disable its PID
+publisher before starting a development run. If it leaves a semaphore behind,
+the developer plugin reports the conflict and continues collecting host data.
+A fresh VM provides clean shared-memory objects and isolates the reader charts
+when comparing implementations.
+
+Host charts continue while a job is enabled, regardless of `collect_pids`.
+Newly observed and replaced tasks start with a fresh counter baseline. Both v6
+readers look up rows by numeric PID. A job checks each process in procfs before
+publishing. If cachestat cannot verify a process, it omits that row and keeps
+reporting verified processes. On amd64 and arm64, the next
+sample for the same verified process includes activity since its last
+successful publication. Apps and cgroups derive the
+cache hit ratio from the cumulative counters of current members, so the ratio
+can be inaccurate when a row disappears or reappears.
+
+If the PID is reused after the identity check, a reader can attribute the
+old row to the replacement. Jobs verify identities at their own intervals. When
+one observes an exit, another job's last sample can still be visible until its
+next scan or expiry. The per-thread cachestat backend can lose activity from workers
+that exit between scans. Dcstat and fd attribute worker activity to the process while its
+verified identity remains live. The current cgroups reader can also count a
+published delta again if the process leaves its cgroup and returns before the
+next publication.
+
+If the writer is killed before cleanup, readers stop using its last snapshot
+when it expires. A restarted writer can replace a complete generation owned
+by a confirmed dead process. An interrupted initialization can leave ambiguous
+objects that require a clean IPC namespace.
+
+### Verify the installation
+
+To inspect the installed binary at the default prefix, run
+
+```sh
+getcap /usr/libexec/netdata/plugins.d/ebpf-dev.plugin
+sudo -u netdata /usr/libexec/netdata/plugins.d/ebpf-dev.plugin --version
+```
+
+Use the development option again when reinstalling. The source installer resets plugin
+permissions during updates. If the binary remains in a reused prefix, set `ebpf-dev = no`
+under `[plugins]` in `netdata.conf` to prevent the Agent from starting it.
+
+### Test host counters with an offline CPU
+
+The host readers for cachestat, dcstat and fd sum every possible CPU's slot,
+including activity recorded before a CPU went offline. To test this on an amd64
+or arm64 development VM, use a kernel with at least one offline possible CPU.
+Build the test from the configured development build directory and run it with
+permission to create BPF maps.
+
+```sh
+cmake --build . --target ebpf-percpu-array-test
+sudo ./ebpf-percpu-array-test
+```
+
+The test writes known values to every CPU slot in a private dcstat counter map
+and checks the shared reader's totals. It exits with status 77 when all possible
+CPUs are online.
+
+### Test cleanup after a probe attachment fails
+
+On an amd64 or arm64 development VM with a probeable `d_lookup`, run the
+following from the configured development build directory.
+
+```sh
+cmake --build . --target ebpf-reader-cleanup-test
+sudo ./ebpf-reader-cleanup-test
+```
+
+The test opens cachestat, dcstat and fd with PID collection off and on. It
+attaches the probes to `d_lookup` and simulates a missing target on the final
+attachment. It checks the process's descriptor count immediately after the
+failure, then opens and closes the same reader successfully and checks again.

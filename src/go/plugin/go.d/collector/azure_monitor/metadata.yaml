@@ -29,22 +29,26 @@ modules:
 
           - **Multi-subscription** -- monitor resources across one or more Azure subscriptions in a single job
           - **Automatic service detection** -- discovers resources and enables matching metric profiles without manual configuration
-          - **[39 built-in service profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default)** -- covers databases, compute, networking, storage, AI, analytics, and more
+          - **[Built-in service profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default)** -- cover databases, compute, networking, storage, AI, analytics, and more
           - **Flexible discovery** -- use structured filters (resource groups, regions, tags) or a custom Azure Resource Graph KQL query
+          - **Optional [Azure File Shares](/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_file_shares.md) profile** -- see remaining quota per active file share
         method_description: &method_description |
-          It uses the [Azure Monitor Metrics batch API](https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/migrate-to-batch-api) to collect metrics, grouping requests by subscription, region, and time grain. Resources are discovered via [Azure Resource Graph](https://learn.microsoft.com/en-us/azure/governance/resource-graph/overview) queries at startup and refreshed periodically. Authentication is handled through [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) (service principal, managed identity, or default credentials).
+          It uses the [Azure Monitor Metrics batch API](https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/migrate-to-batch-api) to collect metrics, grouping metrics by subscription, region, time grain, and aggregation. Resources are discovered via [Azure Resource Graph](https://learn.microsoft.com/en-us/azure/governance/resource-graph/overview) queries at startup and refreshed periodically. Authentication is handled through [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) (service principal, managed identity, or default credentials).
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
         description: |
-          The service principal or managed identity requires these Azure RBAC roles:
+          The service principal or managed identity requires the following Azure RBAC access.
 
-          | Role | Purpose | Scope |
+          | Role or action | Purpose | Scope |
           |:-----|:--------|:------|
-          | **Monitoring Reader** | Read Azure Monitor metrics | Subscription or resource group |
+          | **Monitoring Reader** | Read Azure Monitor metrics through the batch API | Each queried subscription |
           | **Reader** | Query Azure Resource Graph for resource discovery | Subscription or resource group |
+          | `Microsoft.Storage/storageAccounts/fileServices/shares/read` | List file shares and read their statistics when a file share profile is selected | Each selected storage account or a parent scope |
+
+          The built-in Reader role includes the share read permission when its scope covers the selected storage accounts. See [Azure permissions for Storage](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/storage#microsoftstorage).
       default_behavior:
         auto_detection:
           description: |
@@ -53,7 +57,7 @@ modules:
             **Bootstrap (first run)**
 
             - With the default `profiles.mode: auto`, the collector queries Azure Resource Graph within the configured `subscription_ids` to find candidate resources.
-            - It matches discovered resource types against [built-in profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) and automatically enables the relevant ones.
+            - It matches discovered resource types against [built-in profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) and enables those eligible for automatic selection. Profiles such as `storage_file_shares` require an explicit entry in `combined` or `exact` mode.
             - Discovery scope can be narrowed using `discovery.mode: filters` (resource groups, regions, tags) or replaced entirely with `discovery.mode: query` for a custom KQL query.
             - A single job can monitor multiple subscriptions.
 
@@ -67,30 +71,38 @@ modules:
           description: |
             - **Minimum collection interval:** 60 seconds (enforced). Azure Monitor metrics granularity is typically 1 minute.
             - **Metrics reporting delay:** Azure Monitor metrics have a 1-3 minute reporting delay. The collector uses `query_offset` (default: 180s) as a minimum offset and automatically uses a larger effective offset for slower time-grain batches when needed.
-            - **API throttling:** Azure Monitor applies per-subscription rate limits. The collector uses bounded concurrency and batching to stay within limits, but monitoring many resources in a single subscription may require tuning `limits.*` options.
+            - For time grains longer than the collection interval, Netdata carries a value forward only when the last scheduled query returned a sample.
+            - A 429 or 529 response from the regional Metrics API pauses requests for the affected resources and metrics. The collector honors the server’s retry interval and backs off when the response omits it. A scheduled query paused this way is sent again in the same poll when the pause ends early enough, at most once. That repeat is a metered query and is not one of the eight additional queries described under the cost notes.
+            - Azure Resource Manager (ARM) reads for metric definitions and file shares share the job's subscription and tenant quota pauses. A Storage collection quota can pause share lists while individual share statistics remain eligible. When discovery omits an account's region, a matching Storage quota pause in any region of that subscription can delay the read. When a 429 response gives no quota scope, the job pauses only the affected operation and target. It uses a local backoff when the response gives no future retry time.
         performance_impact:
           description: |
-            The collector batches resources and metrics to minimize Azure API calls and uses bounded concurrency to avoid overwhelming the API.
+            :::caution
+            Azure meters platform metric queries through the Metrics data plane. The first 1 million API calls per subscription per month are free. Additional usage is billed per 1,000 API calls, and the number of metrics requested can affect the cost. Other jobs and applications share the allowance. See [Azure Monitor pricing](https://azure.microsoft.com/en-us/pricing/details/monitor/).
+            :::
 
-            **Default concurrency and batching limits:**
+            **What drives usage.** Each profile queries each subscription and region separately. For each due time grain and aggregation, one request can cover up to 50 resources and 20 metric names by default. These scheduled queries account for normal Metrics API usage. Different resource capabilities can require more batches.
 
-            | Setting | Default | Description |
-            |:--------|:--------|:------------|
-            | `limits.max_concurrency` | 4 | Maximum concurrent batch queries |
-            | `limits.max_batch_resources` | 50 | Maximum resources per batch request |
-            | `limits.max_metrics_per_query` | 20 | Maximum metrics per batch request |
+            After a metric incompatibility, the collector can read resource-specific metric definitions from Azure Resource Manager (ARM) and send additional metered requests to the Metrics API. Each job can send up to eight additional Metrics queries per poll, including retries with compatible names, smaller batches, checks of names ARM omits, and later rechecks. The limit counts the requests the collector starts; the Azure SDK can repeat one after an authentication challenge or a redirect. These queries share the job's remaining time and concurrency limits. ARM reads use the management API. Outside that limit, the Azure SDK may retry a scheduled query after a transient failure, and the collector repeats a throttled scheduled query once per poll; each attempt is a metered query.
 
-            For large deployments, consider splitting resources across multiple jobs. If you hit Azure API rate limits, reduce `max_concurrency`.
+            When more batches need recovery than a poll can handle, work that had fewer chances to run gets priority in later eligible polls. If the Metrics API keeps rejecting a name and its definition stays unchanged, the default wait between rechecks increases from 5 to 10, 20, 40, and then 60 minutes. Resources whose definitions all omit the rejected name are rechecked together in one query. Resource batches that recovery split are combined again after the discovery refresh interval when Azure accepts them together; a rejected attempt counts as one of the eight additional queries and is retried with the same increasing wait. If refreshed definitions start listing the metric as supported, the collector can recheck it sooner within the same eight-query limit. A recheck can be later if Azure requests a longer wait, the time grain is slower, or the job reaches a collection limit.
+
+            **Estimate before enabling.** Multiply the expected requests per poll by the number of polls in a month. Count each slower time grain only when it is due. For example, the stock Stream Analytics profile uses four aggregations every minute. Six regions in one subscription, each fitting in one resource batch, use 24 requests per minute. At continuous collection that is 1,036,800 scheduled requests in 30 days, before recovery or SDK retries.
+
+            When `storage_file_shares` is selected, the collector reads share inventory and statistics from Azure Resource Manager. This profile adds no Azure Monitor Metrics queries. See [Azure File Shares](/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_file_shares.md) for the refresh cadence and read limits.
+
+            **Check actual usage.** To see billed usage, select the subscription in Azure Cost Management cost analysis and group Azure Monitor costs by meter. The collector's debug logs show Metrics batches, requested names and aggregations when you need to explain the volume. See [Azure Cost Management cost analysis](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/quick-acm-cost-analysis).
+
+            **Reduce calls.** Narrow the selected profiles and discovered resources to remove batches. Increasing `update_every` also reduces calls. Each query covers one Azure time-grain bucket, so polling every two minutes skips alternate one-minute buckets and undercounts totals for those metrics. Keep `limits.max_batch_resources` and `limits.max_metrics_per_query` at their defaults for the largest batches. Lowering `limits.max_concurrency` spreads requests over time and can help with throttling.
     setup: &setup
       prerequisites:
         list:
           - title: Create an Azure monitoring principal
             description: |
-              The collector requires a service principal or managed identity with two Azure RBAC roles:
+              Give the service principal or managed identity **Reader** access for discovery. Jobs that collect Azure Monitor platform metrics also need **Monitoring Reader** access.
 
               | Role | Purpose |
               |:-----|:--------|
-              | **Monitoring Reader** | Access Azure Monitor metrics for target resources |
+              | **Monitoring Reader** | Read metrics through the batch API in each target subscription |
               | **Reader** | Query Azure Resource Graph for resource discovery |
 
               **Option A: Service principal**
@@ -117,7 +129,7 @@ modules:
               az role assignment create --assignee <managed-identity-principal-id> \
                 --role "Reader" --scope /subscriptions/<subscription-id>
               ```
-      configuration:
+      configuration: &configuration
         file:
           name: go.d/azure_monitor.conf
         options:
@@ -133,6 +145,10 @@ modules:
 
             User profile files with the same basename as a [stock profile](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) override it.
             Custom profiles extend the collector's catalog -- they do not replace the discovery mechanism.
+
+            **Explicit selection**
+
+            Set `selection: explicit` in a profile file to require an entry in `combined` or `exact` job mode. With `selection: auto` or the key omitted, the profile is eligible for automatic selection by resource type.
 
             **Resource properties in profiles:**
 
@@ -185,7 +201,7 @@ modules:
                 - **Increase to 240-300s** if you still see gaps or missing data points.
                 - **Do not set below 60s** -- metrics will likely be incomplete.
             - name: timeout
-              description: "Timeout for Azure Resource Graph and Azure Monitor API requests, in seconds."
+              description: "Request timeout for Azure Resource Graph, Azure Monitor and Resource Manager, in seconds. File share reads also share a per-poll budget of one quarter of the collection interval."
               default_value: 30
               required: false
               group: Collection
@@ -300,11 +316,13 @@ modules:
 
                 | Mode | Behavior |
                 |:-----|:---------|
-                | `auto` | Discovers resource types in your subscriptions and enables matching [built-in profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) automatically. This is the default. |
-                | `exact` | Uses only the profile entries listed under `profiles.mode_exact.entries`. No auto-discovery. |
+                | `auto` | Discovers resource types in your subscriptions and enables matching profiles eligible for automatic selection. This is the default. |
+                | `exact` | Discovers resources for the profiles listed under `profiles.mode_exact.entries`. |
                 | `combined` | Merges auto-discovered profiles with the explicit entries listed under `profiles.mode_combined.entries`. |
 
                 Each profile entry uses `name` as the canonical profile basename. The basename is the profile filename without the `.yaml` / `.yml` suffix and must be lowercase.
+
+                Add `storage_file_shares` in `combined` mode to collect file share capacity alongside automatic profiles. List it alone in `exact` mode for share monitoring only.
 
                 Filter layering:
 
@@ -536,6 +554,24 @@ modules:
                     #    because per-profile filters only narrow the globally discovered set.
                     auth:
                       mode: managed_identity
+            - &file_shares_combined
+              name: Azure file shares with automatic profiles
+              description: Add the `storage_file_shares` profile to monitor file shares in storage accounts in `files-rg`. Automatically selected profiles continue to use the job's discovery scope.
+              config: |
+                jobs:
+                  - name: azure-files
+                    subscription_ids:
+                      - "<subscription-id>"
+                    profiles:
+                      mode: combined
+                      mode_combined:
+                        entries:
+                          - name: storage_file_shares
+                            filters:
+                              resource_groups:
+                                - files-rg
+                    auth:
+                      mode: managed_identity
             - name: Custom Azure Resource Graph KQL
               description: Replace the built-in discovery filters with your own KQL query. Useful when you need joins, computed columns, or filtering logic that structured filters cannot express.
               config: |
@@ -569,6 +605,26 @@ modules:
                         client_id: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
                         client_secret: "your-client-secret"
     troubleshooting: &troubleshooting
+      errors:
+        list:
+          - error: Some Azure resources or charts are missing
+            cause: |
+              Discovery may exclude a resource before it reaches an active profile. A matched resource may also have no usable metric values in the requested time window.
+            fix: |
+              1. Find the `resource discovery` entry for the expected profile. It appears at startup and when its counts change. Debug mode also shows unchanged refreshes.
+                 If the profile is absent, check the resource's Azure type against the [stock profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) and the installed files in `/usr/lib/netdata/conf.d/go.d/azure_monitor.profiles/default/`. With `profiles.mode: exact`, include the profile in `profiles.mode_exact.entries`. Restart the job if the type first appeared after automatic profile selection at startup.
+              2. Compare `candidates` with `matched`. Candidates are resources of that type returned in the job's discovery scope. If candidates are missing, check the subscriptions, the collector identity's Resource Graph visibility, and the global filters or custom KQL. If fewer resources matched, check that profile's filters. Debug output gives sample resource names and UIDs and the first filter that excluded each example.
+              3. For matched resources, look for `metrics batch` in debug output. Each batch reports resources with usable samples, returned resources with no usable values (`empty`), and requested resources with no matching response row (`missing`). A positive `unmatched_rows` count means Azure returned rows the collector could not associate with a requested resource. `metric_errors` counts errors on individual metrics, including errors in otherwise successful batches. Use the logged metric names, aggregation, and UTC time window to check the same request in Azure Monitor for a named example.
+          - error: "`collection batch failed`"
+            cause: |
+              The request failed before the collector could read its metrics. The warning identifies the profile, subscription, region, time grain, resource count, and failure class. For an HTTP failure from the Metrics API, `class` includes the HTTP status and `azure_code` shows the service code when Azure provides one.
+            fix: |
+              For an authorization error, verify the collector identity has Monitoring Reader access at subscription scope for the Azure Monitor batch API. For DNS or network errors, check access to the regional Metrics endpoint from the Agent host. Warnings repeat at most once per hour per profile and failure class. Debug mode shows each failed request. Jobs using secret references may show a redacted message.
+          - error: "`metric definitions lookup failed`"
+            cause: |
+              Azure rejected a metric request and the collector could not read the affected resource's metric definitions. The collector can keep querying combinations that previously worked and test smaller batches for the affected resource within its recovery allowance. Some metrics may remain missing until the Metrics API accepts a later query.
+            fix: |
+              For an authorization error, verify the collector identity has `Microsoft.Insights/metricDefinitions/read` on the resource. For network errors, check the Agent's connection to the Azure Resource Manager endpoint for the configured cloud.
       problems:
         list:
           - name: No metrics are collected
@@ -585,17 +641,6 @@ modules:
                 # non-systemd
                 grep azure_monitor /var/log/netdata/collector.log
                 ```
-          - name: Missing metrics for some resource types
-            description: |
-              Profiles are matched by Azure resource type. If a resource type exists but metrics are missing:
-
-              - **Check profile mode** -- Ensure `profiles.mode: auto` (default), or explicitly list the profile basename under `profiles.mode_exact.entries` or `profiles.mode_combined.entries`.
-              - **Verify a [built-in profile](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) exists** -- List available profiles:
-                ```bash
-                ls /usr/lib/netdata/conf.d/go.d/azure_monitor.profiles/default/
-                ```
-              - **Check resource activity** -- Some metrics only appear when the resource is actively processing data (e.g., IoT Hub telemetry metrics require devices to be sending messages).
-              - **New resource types after startup** -- Runtime discovery does not activate new profiles. Restart the collector if new resource types were added after bootstrap.
           - name: Charts have gaps or incomplete data
             description: |
               Azure Monitor metrics have a built-in reporting delay of **1-3 minutes**.
@@ -630,7 +675,7 @@ modules:
       description: |
         The metrics collected depend on which Azure Monitor profiles are active. Each profile corresponds to an Azure service (e.g., SQL Database, Virtual Machines) and defines the specific charts and metrics for that service.
 
-        With the default `profiles.mode: auto`, profiles are activated automatically based on the resource types found in your subscriptions.
+        With the default `profiles.mode: auto`, eligible profiles are activated based on the resource types found in your subscriptions. Profiles that require explicit selection use `combined` or `exact` mode.
 
         **See the service-specific integrations below for detailed metric lists per Azure service.**
       availability: []
@@ -2283,6 +2328,120 @@ modules:
               chart_type: line
               dimensions:
                 - name: average
+  - <<: *module
+    meta:
+      <<: *meta
+      id: collector-go.d.plugin-azure_monitor-storage_file_shares
+      monitored_instance:
+        name: Azure File Shares
+        description: Monitor remaining quota in bytes for active Azure file shares in selected storage accounts.
+        link: https://learn.microsoft.com/en-us/azure/storage/files/storage-files-introduction
+        icon_filename: azure.svg
+        categories:
+          - data-collection.cloud-and-devops
+      keywords:
+        - azure
+        - storage
+        - file shares
+        - quota
+    overview:
+      <<: *overview
+      data_collection:
+        metrics_description: |
+          Monitor remaining quota for each active Azure file share in selected storage accounts.
+
+          In your [Azure Monitor](/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_monitor.md) job, add `storage_file_shares` under `profiles.mode_combined.entries` to monitor shares alongside automatic profiles. To monitor shares alone, use `profiles.mode: exact` and list only `storage_file_shares` under `profiles.mode_exact.entries`.
+        method_description: |
+          Netdata discovers storage accounts through Azure Resource Graph and reads their share inventory and statistics through Azure Resource Manager in the configured Azure cloud. The `storage_file_shares` entry can narrow which accounts it uses from the job's discovery results. Each share chart follows its parent account's virtual node routing.
+      additional_permissions:
+        description: |
+          The Azure identity needs **Reader** access for Resource Graph discovery and `Microsoft.Storage/storageAccounts/fileServices/shares/read` on the selected accounts. The built-in **Reader** role includes this action when its scope covers the accounts. See [Azure permissions for Storage](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/storage#microsoftstorage).
+      default_behavior:
+        auto_detection:
+          description: |
+            This profile activates only when a `combined` or `exact` job lists `storage_file_shares`. Netdata discovers storage accounts within the configured subscriptions and discovery scope, then applies the profile entry's own filters.
+        limits:
+          description: |
+            Netdata refreshes share statistics hourly and publishes the last successful measurement each `update_every` for up to an hour. Unavailable statistics leave a gap. A known share retains its chart until a complete list confirms its removal or its account leaves discovery. An Azure Monitor outage alone does not prevent a confirmed share removal from reaching the dashboard.
+
+            Check the collector logs when one source fails. The job keeps its normal cadence while another source supplies usable data. A complete empty share list counts as a valid result for up to an hour. When Azure Monitor is the failing source, its charts receive no samples and leave the dashboard after five such collections. They return when it recovers. When share reads fail, known shares keep their charts and show gaps. An exact job containing only the share profile keeps share charts independent of Azure Monitor.
+
+            When no source has usable results and a read failed or the last share results expired, the job reports collection failure and applies its normal retry delay. No chart receives samples or is removed until a collection succeeds.
+        performance_impact:
+          description: |
+            Each successful refresh uses one Azure Resource Manager read per inventory page in each selected storage account and one statistics read per active share. An account with 100 shares on one page takes 101 reads before retries. Overlapping profiles share these reads. The stock share profile adds no Azure Monitor Metrics queries.
+
+            Metrics queries run first. Across all accounts, the job starts up to 32 serial share reads per poll and gives them up to one quarter of the interval (15 seconds at the default interval). A read starts only while at least a third of that budget is left (5 seconds at the default interval), or the request timeout if that is shorter. A request already in progress can still time out before the configured request timeout. Netdata logs the timeout and normally retries that read after five minutes. Work that has not started stays queued. Large inventories, throttling or heavy Metrics traffic can extend the refresh beyond an hour. At the default interval one job starts at most 1,920 share reads per hour, inventory pages included. Slow responses and time spent on Metrics lower that. For a larger inventory, split the storage accounts across jobs with subscription or profile filters. An exact job containing only the share profile has its own polling budget.
+    setup:
+      prerequisites:
+        list:
+          - title: Grant discovery and file share access
+            description: |
+              Grant the Azure identity **Reader** access at a scope that covers the storage accounts you want to monitor. If the same job collects Azure Monitor platform metrics, also grant **Monitoring Reader** on each queried subscription. See [Azure Monitor setup](/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_monitor.md#prerequisites) for service principal and managed identity setup.
+      configuration:
+        <<: *configuration
+        examples:
+          folding:
+            title: Config
+            enabled: true
+          list:
+            - name: Azure file shares only
+              description: Use a managed identity and select only the `storage_file_shares` profile.
+              config: |
+                jobs:
+                  - name: azure-files
+                    subscription_ids:
+                      - "<subscription-id>"
+                    profiles:
+                      mode: exact
+                      mode_exact:
+                        entries:
+                          - name: storage_file_shares
+                    auth:
+                      mode: managed_identity
+            - *file_shares_combined
+    troubleshooting:
+      errors:
+        list:
+          - error: An Azure file share chart is missing or has gaps
+            cause: |
+              The profile may be inactive, the parent account may be outside its discovery scope, or the latest share statistics may be unavailable.
+            fix: |
+              Check that `storage_file_shares` is listed in `combined` or `exact` mode and that the subscription, discovery, and profile filters include the parent storage account. Verify that the Azure identity can list and read file shares in the account. Check the virtual node where the parent account is routed if virtual nodes are configured.
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: |
+        Free capacity is the share's quota minus reported usage in bytes. Zero means the reported usage meets or exceeds the quota. Azure's usage estimate can lag behind recent changes. See [Azure file share statistics](https://learn.microsoft.com/en-us/rest/api/storagerp/file-shares/get?view=rest-storagerp-2025-08-01).
+      availability: []
+      scopes:
+        - name: file share
+          description: "Each active Azure file share in the selected storage accounts has its own chart."
+          labels:
+            - name: file_share
+              description: "The Azure file share name."
+            - name: resource_name
+              description: "The parent storage account name."
+            - name: resource_group
+              description: "The parent storage account's resource group."
+            - name: region
+              description: "The Azure region of the parent storage account."
+            - name: resource_type
+              description: "The parent storage account's Azure resource type."
+            - name: profile
+              description: "The Azure Monitor profile basename."
+            - name: subscription_id
+              description: "The Azure subscription identifier."
+            - name: resource_uid
+              description: "The unique Azure resource identifier of the parent storage account."
+          metrics:
+            - name: azure_monitor.storage_file_shares.free_capacity
+              description: Azure File Share Free Capacity
+              unit: bytes
+              chart_type: line
+              dimensions:
+                - name: free
   - <<: *module
     meta:
       <<: *meta
@@ -6070,6 +6229,96 @@ modules:
               chart_type: line
               dimensions:
                 - name: maximum
+  - <<: *module
+    meta:
+      <<: *meta
+      id: collector-go.d.plugin-azure_monitor-virtual_wan_vpn_gateway
+      monitored_instance:
+        name: Azure Virtual WAN Site-to-Site VPN Gateway
+        description: Monitor bandwidth, tunnel traffic, packet drops, gateway flows, and BGP peer status on Azure Virtual WAN site-to-site VPN gateways.
+        link: https://learn.microsoft.com/azure/virtual-wan/
+        icon_filename: azure.svg
+        categories:
+          - data-collection.cloud-and-devops
+      keywords:
+        - azure
+        - virtual wan
+        - site-to-site
+        - vpn
+        - ipsec
+        - bgp
+    overview:
+      <<: *overview
+      data_collection:
+        metrics_description: |
+          Monitor gateway bandwidth, peak inbound and outbound flows, tunnel traffic, packet drops, and BGP peer status for each Azure Virtual WAN site-to-site VPN gateway.
+
+          In auto mode, the collector selects the `virtual_wan_vpn_gateway` profile for `Microsoft.Network/vpnGateways`. It queries eight metrics every five minutes. Tunnel traffic and drop rates are averages over the five-minute Azure interval. With the default limits, up to 50 gateways in the same subscription and region share three scheduled Metrics API requests every five minutes.
+
+          BGP peer status averages Azure's connectivity values (1 for connected, 0 for disconnected). Azure includes each gateway instance paired with itself at 0, so the average can fall below 1 even when all remote peers are connected. See [Microsoft's guidance on site-to-site VPN gateway metrics](https://learn.microsoft.com/en-us/azure/virtual-wan/monitor-virtual-wan#site-to-site-vpn-gateway).
+
+          The full profile adds tunnel packet rates, NAT, IPsec association changes, and BGP route counts. It queries 22 metrics every minute and five every five minutes. With the same limits, that is three scheduled requests each minute plus two every five minutes.
+
+          To enable all 27 metrics, download the [full profile from GitHub](https://raw.githubusercontent.com/netdata/netdata/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/examples/virtual_wan_vpn_gateway.yaml). Save it as `go.d/azure_monitor.profiles/virtual_wan_vpn_gateway.yaml` in the user configuration directory and restart the Agent. The user file replaces the entire stock profile for jobs that use it. To collect only selected extras, copy the default profile to the same user path and add the desired entries from the example under `metrics` and `template.charts`. See [Netdata configuration directories](/docs/netdata-agent/configuration/README.md).
+        method_description: *method_description
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: ""
+      availability: []
+      scopes:
+        - name: resource
+          description: "These metrics refer to each monitored Azure resource."
+          labels:
+            - name: resource_name
+              description: "The Azure resource name."
+            - name: resource_group
+              description: "The Azure resource group."
+            - name: region
+              description: "The Azure region where the resource is deployed."
+            - name: resource_type
+              description: "The Azure resource type identifier."
+            - name: profile
+              description: "The Azure Monitor profile basename."
+            - name: subscription_id
+              description: "The Azure subscription identifier."
+            - name: resource_uid
+              description: "The unique Azure resource identifier."
+          metrics:
+            - name: azure_monitor.virtual_wan_vpn_gateway.gateway_bandwidth
+              description: Azure Virtual WAN Gateway Bandwidth
+              unit: bytes/s
+              chart_type: line
+              dimensions:
+                - name: average
+            - name: azure_monitor.virtual_wan_vpn_gateway.gateway_flows
+              description: Azure Virtual WAN Peak Gateway Flows
+              unit: flows
+              chart_type: line
+              dimensions:
+                - name: inbound
+                - name: outbound
+            - name: azure_monitor.virtual_wan_vpn_gateway.tunnel_traffic
+              description: Azure Virtual WAN Tunnel Traffic
+              unit: bytes/s
+              chart_type: line
+              dimensions:
+                - name: ingress
+                - name: egress
+            - name: azure_monitor.virtual_wan_vpn_gateway.tunnel_packet_drops
+              description: Azure Virtual WAN Tunnel Packet Drops
+              unit: packets/s
+              chart_type: line
+              dimensions:
+                - name: ingress
+                - name: egress
+            - name: azure_monitor.virtual_wan_vpn_gateway.bgp_peer_status
+              description: Azure Virtual WAN Average BGP Peer Status
+              unit: ratio
+              chart_type: line
+              dimensions:
+                - name: average
   - <<: *module
     meta:
       <<: *meta

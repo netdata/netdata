@@ -26,7 +26,7 @@ which data type it produces, or how the closest existing collectors in its domai
 | `statsd.plugin` (Go) | Go (no CGO) | All | `src/go/plugin/statsd/` | **Experimental**, opt-in (`ENABLE_PLUGIN_STATSD`): StatsD UDP/TCP ingestion (`listen` module) |
 | `netflow-plugin` | Rust | Linux | `src/crates/netflow-plugin/` | NetFlow v5/v9, IPFIX, sFlow |
 | `otel-plugin` | Rust | Linux | `src/crates/otel-plugin/` | OpenTelemetry metrics + logs ingestion (logs queryable via the `otel-logs` Function) |
-| `charts.d.plugin` / `python.d.plugin` | Bash / Python | All | `src/collectors/{charts,python}.d.plugin/` | **Legacy** — do not add new modules |
+| `charts.d.plugin` / `python.d.plugin` | Bash / Python | All but Windows | `src/collectors/{charts,python}.d.plugin/` | **Legacy** — do not add new modules |
 
 Path conventions: internal C plugins → `src/collectors/<name>.plugin/`; Go orchestrators →
 `src/go/plugin/{go.d,ibm.d,scripts.d,statsd}/` with entry points in `src/go/cmd/` (`godplugin`, `ibmdplugin`,
@@ -56,6 +56,8 @@ Path conventions: internal C plugins → `src/collectors/<name>.plugin/`; Go orc
   running until the timeout stops it.
 - Rust: `cargo test -p <crate>`
 - Whole-project install: `./netdata-installer.sh`
+- For the developer-only eBPF host in the shared Go framework, use
+  `src/go/plugin/ebpf/README.md` for its source-installer option and startup check.
 - ebpfgo (`src/collectors/ebpf.plugin/ebpfgo.plugin`) compiles in **two** configurations and you must
   validate both; a passing run in one proves nothing about the other:
   - The CO-RE code is gated on `__has_include("<name>.skel.h")` inside an outer
@@ -121,12 +123,13 @@ historical diff proves today's kernel attachment path. The failure classes below
   `cgroups.plugin` cannot see the collector's config, so anything that changes which charts they may
   create has to travel as an `EBPFGO_SHM_FLAG_*` bit — see `EBPFGO_SHM_FLAG_FD_ERRORS`. A new bit in the
   existing header `flags` word is not a layout change and needs no `_vN` segment rename.
-- **Match the chart algorithm, not the previous module you ported.** The row's `ct` gate makes both
-  shapes possible, so pick per module: dcstat's C charts were `absolute`, so its Go port publishes
-  interval totals; cachestat's and fd's are `incremental`, so their ports publish per-interval deltas
-  and the *consumer* accumulates them into monotonic totals
+- **Match the chart algorithm to the module.** The C dcstat charts use `absolute`, so the Go port publishes
+  interval totals. The cachestat and fd charts use `incremental`. Their ports publish per-interval
+  deltas and the *consumer* accumulates them into monotonic totals
   (`apps_ebpf_accumulate_cachestat` / `apps_ebpf_accumulate_fd`). Getting this backwards silently
-  rescales every existing chart.
+  rescales every existing chart. The shipped base cachestat probe sets `ct` when it creates a PID
+  entry. To recognize a repeated v6 cachestat row, compare `ct` and the cumulative counters at both
+  ends of the interval with the last consumed sample, including after a missing row.
 - **Retain the `enum ebpf_pids_index` slot.** It indexes the legacy ebpf.plugin SHM `threads` bitmask,
   so renumbering changes what every surviving module's bit means. Delete the struct field, keep the slot.
 - **Resolve attach targets in candidate order**, using `ebpf_kallsyms.go` (`selectKallsymsPrefix` for a
@@ -244,8 +247,9 @@ DB collectors often pair metrics (uptime, connections, query rates, replication 
 
 - **MySQL** (`src/go/plugin/go.d/collector/mysql/`) — metrics + `mysqlfunc/top_queries.go` + processlist via
   `collect_process_list.go`.
-- **PostgreSQL** (`src/go/plugin/go.d/collector/postgres/`) — metrics + `func_top_queries.go` +
-  `func_running_queries.go`, dispatched through `func_router.go`.
+- **PostgreSQL** (`src/go/plugin/go.d/collector/postgres/`) — metrics + `pgfunc/top_queries.go` +
+  `pgfunc/running_queries.go` behind `pgfunc.Deps`, on their own connection pool (the metrics connection when the
+  server refuses a second one).
 - MongoDB / Redis are metrics-only today, but the same Function pattern fits if the use case demands it.
 
 Before adding a query Function, decide whether it is in scope for the current

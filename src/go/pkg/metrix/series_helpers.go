@@ -91,9 +91,8 @@ func refreshCommittedHostScopes(old, next *readSnapshot, scopes map[string]HostS
 	}
 }
 
-func markSeriesSeen(series *committedSeries, attemptSeq, successSeq uint64) {
-	series.meta.LastSeenSuccessSeq = attemptSeq
-	series.lastSeenSuccessCycle = successSeq
+func markSeriesSeen(series *committedSeries, successSeq uint64) {
+	series.meta.LastSeenSuccessSeq = successSeq
 }
 
 // makeSeriesKey joins host scope, metric name, and canonical label key into one stable identity key.

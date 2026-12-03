@@ -25,7 +25,7 @@ every metric that the collector can render.
 | Prometheus metric | Netdata chart | Dimension | Unit | Scope |
 |:------------------|:--------------|:----------|:-----|:------|
 [% for row in group.rows %]
-| <code>[[ row.prometheus_metric|markdown_table_cell ]]</code> | [[ row.netdata_chart|markdown_table_cell ]] | <code>[[ row.dimension|markdown_table_cell ]]</code> | <code>[[ row.unit|markdown_table_cell ]]</code> | [[ row.scope|markdown_table_cell ]] |
+| [[ row.prometheus_metric|table_code_cell(clean) ]] | [[ row.netdata_chart|markdown_table_cell ]] | [[ row.dimension|table_code_cell(clean) ]] | [[ row.unit|table_code_cell(clean) ]] | [[ row.scope|markdown_table_cell ]] |
 [% endfor %]
 
 [% endfor %]
@@ -35,7 +35,7 @@ every metric that the collector can render.
 ## Metrics
 
 [% if entry.metrics.folding.enabled and not clean %]
-{% details open=true summary="[[ entry.metrics.folding.title ]]" %}
+{% details open=true summary="[[ entry.metrics.folding.title | markdoc_attribute ]]" %}
 [% endif %]
 Metrics grouped by *scope*.
 

@@ -158,8 +158,7 @@ Netdata decodes **360 trap definitions** from Qtech LLC across **70 MIBs** into 
 
 ### Coverage by MIB
 
-<details>
-<summary>70 MIBs decoded — show per-MIB trap counts</summary>
+<details><summary>70 MIBs decoded — show per-MIB trap counts</summary>
 
 | MIB | Trap definitions |
 |:----|----:|

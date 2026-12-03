@@ -10,7 +10,12 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
+
+	"github.com/stmcginnis/gofish/schemas"
 )
+
+const licenseRequired = "license_required"
 
 type statusError struct {
 	status      int
@@ -19,6 +24,14 @@ type statusError struct {
 
 func (e statusError) Error() string {
 	return fmt.Sprintf("Redfish request to %s returned HTTP %d", e.path, e.status)
+}
+
+func licenseRequiredURI(err error) (string, bool) {
+	status, ok := errors.AsType[statusError](err)
+	if ok && status.class == licenseRequired {
+		return status.path, true
+	}
+	return "", false
 }
 
 type transportError struct{ timeout bool }
@@ -74,9 +87,19 @@ func sanitizeTransportError(err error) error {
 	return transportError{}
 }
 
-func classifyHTTPStatus(status int) string {
+func classifyHTTPStatus(status int, err error) string {
 	switch status {
-	case http.StatusUnauthorized, http.StatusForbidden:
+	case http.StatusForbidden:
+		if response, ok := errors.AsType[*schemas.Error](err); ok {
+			for _, info := range response.ExtendedInfos {
+				if strings.HasSuffix(info.MessageID, ".OemLicenseNotPassed") ||
+					strings.HasSuffix(info.MessageID, ".LicenseNotPassed") {
+					return licenseRequired
+				}
+			}
+		}
+		return "auth"
+	case http.StatusUnauthorized:
 		return "auth"
 	case http.StatusRequestTimeout, http.StatusTooManyRequests:
 		return "timeout"

@@ -43,6 +43,25 @@ check_go_version() {
   return 1
 }
 
+linux_userland_bits() {
+  # Userland word size. getconf is not present everywhere (notably minimal musl
+  # systems), so fall back to the ELF class byte of a userland binary - od's own
+  # executable, which /proc/self/exe resolves to inside the substitution below:
+  # byte 4 of the ELF header is 1 for 32-bit objects and 2 for 64-bit ones.
+  ULM_BITS=''
+  if command -v getconf > /dev/null 2>&1; then
+    ULM_BITS="$(getconf LONG_BIT 2>/dev/null)"
+  fi
+
+  if [ -z "${ULM_BITS}" ] && [ -r /proc/self/exe ] && command -v od > /dev/null 2>&1; then
+    case "$(od -An -t x1 -j 4 -N 1 /proc/self/exe 2>/dev/null | tr -d ' \n')" in
+      01) ULM_BITS=32 ;;
+      02) ULM_BITS=64 ;;
+    esac
+  fi
+  printf '%s\n' "${ULM_BITS}"
+}
+
 # Report the machine type of the *userland* we are building for.
 #
 # `uname -m` reports the kernel's architecture, which is not the same thing: a
@@ -73,23 +92,7 @@ userland_machine() {
       ;;
   esac
 
-  # Userland word size. getconf is not present everywhere (notably minimal musl
-  # systems), so fall back to the ELF class byte of a userland binary - od's own
-  # executable, which /proc/self/exe resolves to inside the substitution below:
-  # byte 4 of the ELF header is 1 for 32-bit objects and 2 for 64-bit ones.
-  ULM_BITS=''
-  if command -v getconf > /dev/null 2>&1; then
-    ULM_BITS="$(getconf LONG_BIT 2>/dev/null)"
-  fi
-
-  if [ -z "${ULM_BITS}" ] && [ -r /proc/self/exe ] && command -v od > /dev/null 2>&1; then
-    case "$(od -An -t x1 -j 4 -N 1 /proc/self/exe 2>/dev/null | tr -d ' \n')" in
-      01) ULM_BITS=32 ;;
-      02) ULM_BITS=64 ;;
-    esac
-  fi
-
-  case "${ULM_BITS}" in
+  case "$(linux_userland_bits)" in
     32)
       # Map the 64-bit kernel type to the 32-bit userland we are building for. A
       # kernel type with no 32-bit Go toolchain (Go ships none for ppc64le,

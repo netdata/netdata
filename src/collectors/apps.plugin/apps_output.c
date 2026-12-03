@@ -366,12 +366,6 @@ struct apps_ebpf_chart {
      * them and split each instance on upgrade.  The mismatch is preserved
      * deliberately. */
     const char *id_suffix;
-    /* Charts that exist only when the producing module reports errors.  fd counts
-     * open/close errors on every mode but the C module exposed those charts only
-     * with `ebpf load mode = return`, so the gate travels through the
-     * EBPFGO_SHM_FLAG_FD_ERRORS header bit and lands here.  cachestat and dcstat
-     * have no such charts. */
-    bool errors_only;
 };
 
 /* The chart-id suffix, falling back to the context suffix when no override is set. */
@@ -380,28 +374,18 @@ static inline const char *apps_ebpf_chart_id(const struct apps_ebpf_chart *chart
     return chart->id_suffix ? chart->id_suffix : chart->suffix;
 }
 
-/* with_errors selects whether the errors_only charts are included.  It MUST hold
- * the same value here and in send_ebpf_data_to_netdata for a given module: a SET
- * to a chart that was never declared makes pluginsd log an error every cycle.
- * eBPF charts exist for the app family only: send_charts_updates_to_netdata()
- * announces them for that family alone, so the per-target TARGET_CHARTS_EBPF_*
- * bits record exactly what was sent and the obsolete path follows them. */
 static void send_ebpf_charts_to_netdata(
     struct target *w,
     const struct target_family *f,
     const char *family,
     const struct apps_ebpf_chart *charts,
     size_t count,
-    bool with_errors,
     bool obsolete)
 {
     const char *type = f->type;
     const char *name = string2str(w->clean_name);
     const char *wname = string2str(w->name);
     for (size_t i = 0; i < count; i++) {
-        if (charts[i].errors_only && !with_errors)
-            continue;
-
         fprintf(stdout, "CHART %s.%s_%s '' '%s' '%s' %s %s.%s %s %d %d%s\n",
                 type, name, apps_ebpf_chart_id(&charts[i]), charts[i].title, charts[i].units, family,
                 type, charts[i].suffix, charts[i].style, charts[i].priority, update_every,
@@ -415,26 +399,20 @@ static void send_ebpf_charts_to_netdata(
     }
 }
 
-/* values[] is parallel to charts[]: one value per chart, written to that chart's
- * single dimension.  Skipped charts leave their values[] slot unread, so the
- * arrays stay index-aligned. */
+/* values[] is parallel to charts[], with one dimension per chart. */
 static void send_ebpf_data_to_netdata(
     struct target *w,
     const char *type,
     usec_t dt,
     const struct apps_ebpf_chart *charts,
     const kernel_uint_t *values,
-    size_t count,
-    bool with_errors)
+    size_t count)
 {
     if (strcmp(type, NETDATA_APP_FAMILY) != 0)
         return;
 
     const char *name = string2str(w->clean_name);
     for (size_t i = 0; i < count; i++) {
-        if (charts[i].errors_only && !with_errors)
-            continue;
-
         send_BEGIN(type, name, apps_ebpf_chart_id(&charts[i]), dt);
         send_SET(charts[i].dim, values[i]);
         send_END();
@@ -442,10 +420,10 @@ static void send_ebpf_data_to_netdata(
 }
 
 static const struct apps_ebpf_chart apps_cachestat_charts[] = {
-    { "ebpf_cachestat_hit_ratio",   "Hit ratio",                "%",        "line",    20260, "ratio",  "absolute",    NULL, false },
-    { "ebpf_cachestat_dirty_pages", "Number of dirty pages",    "page/s",   "stacked", 20261, "pages",  "incremental", NULL, false },
-    { "ebpf_cachestat_access",      "Number of accessed files", "hits/s",   "stacked", 20262, "hits",   "incremental", NULL, false },
-    { "ebpf_cachestat_misses",      "Files out of page cache",  "misses/s", "stacked", 20263, "misses", "incremental", NULL, false },
+    { "ebpf_cachestat_hit_ratio",   "Hit ratio",                "%",        "line",    20260, "ratio",  "absolute",    NULL },
+    { "ebpf_cachestat_dirty_pages", "Number of dirty pages",    "page/s",   "stacked", 20261, "pages",  "incremental", NULL },
+    { "ebpf_cachestat_access",      "Number of accessed files", "hits/s",   "stacked", 20262, "hits",   "incremental", NULL },
+    { "ebpf_cachestat_misses",      "Files out of page cache",  "misses/s", "stacked", 20263, "misses", "incremental", NULL },
 };
 
 /* Chart ids, contexts, dimensions, and priorities match the ones the C dcstat
@@ -456,10 +434,10 @@ static const struct apps_ebpf_chart apps_cachestat_charts[] = {
  * Values are pre-computed interval totals, matching the C collector's `files`
  * units and `absolute` algorithm. */
 static const struct apps_ebpf_chart apps_dcstat_charts[] = {
-    { "ebpf_dc_hit",       "Percentage of directory lookups resolved by the cache.", "%",       "line",    20265, "ratio", "absolute",    NULL, false },
-    { "ebpf_dc_reference", "Count file access.",                          "files", "stacked", 20266, "files", "absolute", NULL, false },
-    { "ebpf_dc_not_cache", "Files not present inside directory cache.",   "files", "stacked", 20267, "files", "absolute", "ebpf_not_cache", false },
-    { "ebpf_dc_not_found", "Files not found.",                            "files", "stacked", 20268, "files", "absolute", "ebpf_not_found", false },
+    { "ebpf_dc_hit",       "Percentage of directory lookups resolved by the cache.", "%",       "line",    20265, "ratio", "absolute",    NULL },
+    { "ebpf_dc_reference", "Count file access.",                          "files", "stacked", 20266, "files", "absolute", NULL },
+    { "ebpf_dc_not_cache", "Files not present inside directory cache.",   "files", "stacked", 20267, "files", "absolute", "ebpf_not_cache" },
+    { "ebpf_dc_not_found", "Files not found.",                            "files", "stacked", 20268, "files", "absolute", "ebpf_not_found" },
 };
 
 /* Chart ids, contexts, dimensions, units, algorithms and priorities match the
@@ -470,16 +448,20 @@ static const struct apps_ebpf_chart apps_dcstat_charts[] = {
  * Values are monotonic running totals and the algorithm is incremental, exactly
  * as before: the Go plugin publishes per-interval deltas and
  * apps_ebpf_accumulate_fd() sums them. */
-static const struct apps_ebpf_chart apps_fd_charts[] = {
-    { "ebpf_file_open",        "Number of open files",  "calls/s", "stacked", 20220, "calls", "incremental", NULL, false },
-    { "ebpf_file_open_error",  "Fails to open files.",  "calls/s", "stacked", 20221, "calls", "incremental", NULL, true  },
-    { "ebpf_file_closed",      "Files closed.",         "calls/s", "stacked", 20222, "calls", "incremental", NULL, false },
-    { "ebpf_file_close_error", "Fails to close files.", "calls/s", "stacked", 20223, "calls", "incremental", NULL, true  },
+static const struct apps_ebpf_chart apps_fd_call_charts[] = {
+    { "ebpf_file_open",        "Number of open files",  "calls/s", "stacked", 20220, "calls", "incremental", NULL },
+    { "ebpf_file_closed",      "Files closed.",         "calls/s", "stacked", 20222, "calls", "incremental", NULL },
+};
+
+// Error charts have a separate declaration lifecycle controlled by the FD snapshot.
+static const struct apps_ebpf_chart apps_fd_error_charts[] = {
+    { "ebpf_file_open_error",  "Fails to open files.",  "calls/s", "stacked", 20221, "calls", "incremental", NULL },
+    { "ebpf_file_close_error", "Fails to close files.", "calls/s", "stacked", 20223, "calls", "incremental", NULL },
 };
 
 static void send_cachestat_charts_to_netdata(struct target *w, const struct target_family *f, bool obsolete) {
     send_ebpf_charts_to_netdata(w, f, "page_cache",
-                                apps_cachestat_charts, _countof(apps_cachestat_charts), true, obsolete);
+                                apps_cachestat_charts, _countof(apps_cachestat_charts), obsolete);
     if (obsolete)
         w->charts &= ~TARGET_CHARTS_EBPF_CACHESTAT;
     else
@@ -494,12 +476,12 @@ static void send_cachestat_data_to_netdata(struct target *w, const char *type, u
         (kernel_uint_t)w->cachestat.miss,
     };
 
-    send_ebpf_data_to_netdata(w, type, dt, apps_cachestat_charts, values, _countof(values), true);
+    send_ebpf_data_to_netdata(w, type, dt, apps_cachestat_charts, values, _countof(values));
 }
 
 static void send_dcstat_charts_to_netdata(struct target *w, const struct target_family *f, bool obsolete) {
     send_ebpf_charts_to_netdata(w, f, "directory_cache",
-                                apps_dcstat_charts, _countof(apps_dcstat_charts), true, obsolete);
+                                apps_dcstat_charts, _countof(apps_dcstat_charts), obsolete);
     if (obsolete)
         w->charts &= ~TARGET_CHARTS_EBPF_DCSTAT;
     else
@@ -514,34 +496,37 @@ static void send_dcstat_data_to_netdata(struct target *w, const char *type, usec
         (kernel_uint_t)w->dcstat_totals.not_found,
     };
 
-    send_ebpf_data_to_netdata(w, type, dt, apps_dcstat_charts, values, _countof(values), true);
+    send_ebpf_data_to_netdata(w, type, dt, apps_dcstat_charts, values, _countof(values));
 }
 
-/* On obsoletion the error charts are included only if this target announced them. */
-static void send_fd_charts_to_netdata(struct target *w, const struct target_family *f, bool obsolete) {
-    bool with_errors = obsolete ? (w->charts & TARGET_CHARTS_EBPF_FD_ERRORS) : apps_ebpf_fd_errors_are_available();
-
-    send_ebpf_charts_to_netdata(w, f, "fds", apps_fd_charts, _countof(apps_fd_charts), with_errors, obsolete);
+static void send_fd_charts_to_netdata(struct target *w, const struct target_family *f, TARGET_CHARTS group, bool obsolete) {
+    if (group == TARGET_CHARTS_EBPF_FD_ERRORS)
+        send_ebpf_charts_to_netdata(w, f, "fds", apps_fd_error_charts, _countof(apps_fd_error_charts), obsolete);
+    else
+        send_ebpf_charts_to_netdata(w, f, "fds", apps_fd_call_charts, _countof(apps_fd_call_charts), obsolete);
 
     if (obsolete)
-        w->charts &= ~(TARGET_CHARTS_EBPF_FD | TARGET_CHARTS_EBPF_FD_ERRORS);
-    else {
-        w->charts |= TARGET_CHARTS_EBPF_FD;
-        if (with_errors)
-            w->charts |= TARGET_CHARTS_EBPF_FD_ERRORS;
-    }
+        w->charts &= ~group;
+    else
+        w->charts |= group;
 }
 
 static void send_fd_data_to_netdata(struct target *w, const char *type, usec_t dt) {
-    const kernel_uint_t values[] = {
-        (kernel_uint_t)w->fd_totals.open_call,
-        (kernel_uint_t)w->fd_totals.open_err,
-        (kernel_uint_t)w->fd_totals.close_call,
-        (kernel_uint_t)w->fd_totals.close_err,
-    };
+    if (w->charts & TARGET_CHARTS_EBPF_FD) {
+        const kernel_uint_t values[] = {
+            (kernel_uint_t)w->fd_totals.open_call,
+            (kernel_uint_t)w->fd_totals.close_call,
+        };
+        send_ebpf_data_to_netdata(w, type, dt, apps_fd_call_charts, values, _countof(values));
+    }
 
-    send_ebpf_data_to_netdata(w, type, dt, apps_fd_charts, values, _countof(values),
-                              apps_ebpf_fd_errors_are_available());
+    if (w->charts & TARGET_CHARTS_EBPF_FD_ERRORS) {
+        const kernel_uint_t values[] = {
+            (kernel_uint_t)w->fd_totals.open_err,
+            (kernel_uint_t)w->fd_totals.close_err,
+        };
+        send_ebpf_data_to_netdata(w, type, dt, apps_fd_error_charts, values, _countof(values));
+    }
 }
 #endif
 
@@ -653,7 +638,9 @@ void send_target_charts_obsolete(struct target *w, const struct target_family *f
     if(w->charts & TARGET_CHARTS_EBPF_DCSTAT)
         send_dcstat_charts_to_netdata(w, f, true);
     if(w->charts & TARGET_CHARTS_EBPF_FD)
-        send_fd_charts_to_netdata(w, f, true);
+        send_fd_charts_to_netdata(w, f, TARGET_CHARTS_EBPF_FD, true);
+    if(w->charts & TARGET_CHARTS_EBPF_FD_ERRORS)
+        send_fd_charts_to_netdata(w, f, TARGET_CHARTS_EBPF_FD_ERRORS, true);
 #endif
 
     w->exposed = false;
@@ -688,8 +675,6 @@ void send_charts_updates_to_netdata(struct target_family *f) {
                 send_cachestat_charts_to_netdata(w, f, false);
             if (apps_ebpf_dcstat_is_available())
                 send_dcstat_charts_to_netdata(w, f, false);
-            if (apps_ebpf_fd_is_available())
-                send_fd_charts_to_netdata(w, f, false);
         }
 #endif
     }
@@ -704,14 +689,8 @@ void send_charts_updates_to_netdata(struct target_family *f) {
         bool dcstat = apps_ebpf_dcstat_is_available();
         bool fd = apps_ebpf_fd_is_available();
 
-        /* fd needs to know about its error charts too.  They are announced only
-         * while the producer reports EBPFGO_SHM_FLAG_FD_ERRORS, and that bit can
-         * arrive after the base charts were already announced - an operator
-         * switching `ebpf load mode` from entry to return restarts ebpf-go.plugin
-         * while apps.plugin keeps running.  Without re-announcing,
-         * send_fd_data_to_netdata() would SET the error dimensions of a chart
-         * that was never declared, and pluginsd logs an error for every one. */
-        bool fd_errors = fd && apps_ebpf_fd_errors_are_available();
+        bool fd_ready = apps_ebpf_fd_data_ready();
+        bool fd_errors = apps_ebpf_fd_errors_are_available();
 
         for (w = root; w; w = w->next) {
             if (!w->exposed) continue;
@@ -720,8 +699,11 @@ void send_charts_updates_to_netdata(struct target_family *f) {
                 send_cachestat_charts_to_netdata(w, f, false);
             if (dcstat && !(w->charts & TARGET_CHARTS_EBPF_DCSTAT))
                 send_dcstat_charts_to_netdata(w, f, false);
-            if (fd && (!(w->charts & TARGET_CHARTS_EBPF_FD) || (fd_errors && !(w->charts & TARGET_CHARTS_EBPF_FD_ERRORS))))
-                send_fd_charts_to_netdata(w, f, false);
+            if (fd && !(w->charts & TARGET_CHARTS_EBPF_FD))
+                send_fd_charts_to_netdata(w, f, TARGET_CHARTS_EBPF_FD, false);
+            // A missing snapshot leaves existing declarations intact.
+            if (fd_ready && fd_errors != !!(w->charts & TARGET_CHARTS_EBPF_FD_ERRORS))
+                send_fd_charts_to_netdata(w, f, TARGET_CHARTS_EBPF_FD_ERRORS, !fd_errors);
         }
     }
 #endif

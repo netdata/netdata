@@ -1539,7 +1539,7 @@ Create the session as described in the `error-info` prerequisites under Live Dat
 `functions.error_info.use_ring_buffer` to match its target.
 
 
-#### `top_queries query timed out; Function timeout is 30s (functions.top_queries.timeout), but the request deadline may be shorter`
+#### `top_queries query timed out: the Function timeout is 30s (functions.top_queries.timeout)`
 
 **When**
 
@@ -1557,3 +1557,23 @@ plan cache, or gigabytes of `system_health` event files to scan.
 Raise `functions.<name>.timeout`, and for `top-queries` lower `functions.top_queries.time_window_days` or
 `functions.top_queries.limit`. For `error-info`, create the dedicated session from the prerequisites so
 the read stays within its small rollover files instead of the `system_health` history.
+
+
+#### `Deadline exceeded.`
+
+**When**
+
+Any Function; the response is HTTP 504.
+
+
+**Cause**
+
+The request's own timeout ended before the Function answered. A request ends at the timeout its caller
+sets, or after 60 seconds when the caller sets none, even when `functions.<name>.timeout` is longer.
+
+
+**Fix**
+
+Make the query cheaper: for `top-queries` lower `functions.top_queries.time_window_days` or
+`functions.top_queries.limit`; for `error-info`, create the dedicated session from the prerequisites.
+Raising `functions.<name>.timeout` past the request's timeout does not help.

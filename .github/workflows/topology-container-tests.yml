@@ -9,6 +9,7 @@ on:
       - 'src/collectors/cgroups.plugin/**'
       - 'src/collectors/apps.plugin/**'
       - 'packaging/cmake/Modules/NetdataTests.cmake'
+      - 'packaging/cmake/Modules/NetdataPluginNetworkViewer.cmake'
       - 'src/collectors/network-viewer.plugin/**'
       - 'src/collectors/common-cgroups/**'
       - 'src/libnetdata/local-sockets/**'
@@ -20,6 +21,7 @@ on:
       - 'src/collectors/cgroups.plugin/**'
       - 'src/collectors/apps.plugin/**'
       - 'packaging/cmake/Modules/NetdataTests.cmake'
+      - 'packaging/cmake/Modules/NetdataPluginNetworkViewer.cmake'
       - 'src/collectors/network-viewer.plugin/**'
       - 'src/collectors/common-cgroups/**'
       - 'src/libnetdata/local-sockets/**'
@@ -36,6 +38,7 @@ permissions:
 env:
   TEST_TARGETS: >-
     apps-stat-test
+    apps-cachestat-test
     apps-identity-test
     apps-cgroups-path-test
     apps-cgroups-enrichment-test
@@ -43,14 +46,17 @@ env:
     apps-lookup-netipc-lock-test
     apps-cgroups-lookup-client-abort-test
     apps-target-lifecycle-test
+    apps-ebpfgo-fd-test
     cgroup-lookup-netipc-test
     cgroup-orchestrator-test
     cgroup-name-config-test
+    cgroup-ebpfgo-fd-rate-test
     cgroups-plugin-labels-test
     local-sockets-mnl-test
     local-sockets-namespaces-test
     network-viewer-apps-lookup-client-test
     network-viewer-topology-containers-test
+    network-viewer-topology-actors-test
 
 jobs:
   unit-tests:
@@ -63,7 +69,7 @@ jobs:
           submodules: recursive
 
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/go/go.mod
 
@@ -176,7 +182,7 @@ jobs:
           submodules: recursive
 
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/go/go.mod
 

@@ -62,6 +62,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.check-run.outputs.run }}
+      netflow-only: ${{ steps.netflow-scope.outputs.netflow_only }}
     steps:
       - name: Checkout
         id: checkout
@@ -74,6 +75,7 @@ jobs:
         id: check-files
         uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
         with:
+          # A docs-only follow-up push must still see a packaging change earlier in the PR.
           since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
           output_renamed_files_as_deleted_and_added: true
           files: |
@@ -103,7 +105,6 @@ jobs:
             src/go/tools/topology-ip-intel-downloader/**
             src/crates/
             src/aclk/aclk-schemas/
-            src/ml/dlib/
           files_ignore: |
             src/go/otel-collector/release-config.yaml.in
             packaging/**/*.md
@@ -112,7 +113,25 @@ jobs:
             src/crates/**/*.md
             src/go/tools/topology-ip-intel-downloader/README.md
             src/go/tools/topology-ip-intel-downloader/stock/README.md
-            src/ml/dlib/**/*.md
+      - name: Check whether the PR changes only NetFlow source and documentation
+        id: netflow-scope
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Inspect both sides of renames and include file type changes in the complete PR diff.
+          git diff --no-renames --ignore-submodules=none --name-only -z "${BASE_SHA}...${HEAD_SHA}" > "${RUNNER_TEMP}/netflow-paths"
+          netflow_only=false
+          while IFS= read -r -d '' path; do
+            case "${path}" in
+              src/crates/netflow-plugin/*.rs) netflow_only=true ;;
+              README.md|docs/*.md|src/crates/*.md|packaging/*.md) ;;
+              *) netflow_only=false; break ;;
+            esac
+          done < "${RUNNER_TEMP}/netflow-paths"
+          echo "netflow_only=${netflow_only}" >> "${GITHUB_OUTPUT}"
       - name: List all changed files in pattern
         continue-on-error: true
         env:
@@ -124,7 +143,7 @@ jobs:
       - name: Check Run
         id: check-run
         run: |
-          if [ "${{ steps.check-files.outputs.any_modified }}" == "true" ] || [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+          if [ "${{ steps.check-files.outputs.any_modified == 'true' || steps.check-files.outputs.type_changed_files_count > 0 }}" == "true" ] || [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
             echo 'run=true' >> "${GITHUB_OUTPUT}"
           else
             echo 'run=false' >> "${GITHUB_OUTPUT}"
@@ -132,6 +151,8 @@ jobs:
 
   matrix:
     name: Prepare Build Matrix
+    needs: file-check
+    if: needs.file-check.outputs.run == 'true'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
@@ -148,13 +169,18 @@ jobs:
           sudo apt-get install -y python3-ruamel.yaml
       - name: Read build matrix
         id: set-matrix
+        env:
+          NETFLOW_ONLY: ${{ needs.file-check.outputs.netflow-only }}
         run: |
+          mode=0
           if [ "${{ github.event_name }}" = "pull_request" ] && \
              [ "${{ !contains(github.event.pull_request.labels.*.name, 'run-ci/packaging') }}" = "true" ]; then
-            matrix="$(.github/scripts/gen-matrix-packaging.py 1)"
-          else
-            matrix="$(.github/scripts/gen-matrix-packaging.py 0)"
+            mode=1
+            if [ "${NETFLOW_ONLY}" = true ]; then
+              mode=netflow
+            fi
           fi
+          matrix="$(.github/scripts/gen-matrix-packaging.py "${mode}")"
           echo "Generated matrix: ${matrix}"
           echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
       - name: Failure Notification
@@ -180,6 +206,8 @@ jobs:
 
   version-check:
     name: Version check
+    needs: file-check
+    if: needs.file-check.outputs.run == 'true'
     runs-on: ubuntu-latest
     outputs:
       repos: ${{ steps.check-version.outputs.repos }}
@@ -243,16 +271,11 @@ jobs:
   prepare-ibm-mq-libs:
     name: Prepare IBM MQ client libraries for build
     runs-on: ubuntu-latest
-    needs:
-      - file-check
+    needs: file-check
+    if: needs.file-check.outputs.run == 'true'
     steps:
-      - name: Skip Check
-        id: skip
-        if: needs.file-check.outputs.run != 'true'
-        run: echo "SKIPPED"
       - name: Checkout
         id: checkout
-        if: needs.file-check.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.source_sha || github.sha }}
@@ -260,11 +283,9 @@ jobs:
           submodules: false
       - name: Fetch IBM MQ libs
         id: fetch-ibm-mq
-        if: needs.file-check.outputs.run == 'true'
         run: .github/scripts/prep-ibm-mq-libs.sh
       - name: Upload IBM MQ libs artifact
         id: upload-ibm-mq
-        if: needs.file-check.outputs.run == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ibm-mq-libs
@@ -289,22 +310,16 @@ jobs:
             && github.event_name != 'pull_request'
             && startsWith(github.ref, 'refs/heads/master')
             && github.repository == 'netdata/netdata'
-            && needs.file-check.outputs.run == 'true'
           }}
 
   prepare-topology-ip-intel-stock:
     name: Prepare topology-ip-intel stock payload
     runs-on: ubuntu-latest
-    needs:
-      - file-check
+    needs: file-check
+    if: needs.file-check.outputs.run == 'true'
     steps:
-      - name: Skip Check
-        id: skip
-        if: needs.file-check.outputs.run != 'true'
-        run: echo "SKIPPED"
       - name: Checkout
         id: checkout
-        if: needs.file-check.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.source_sha || github.sha }}
@@ -312,20 +327,19 @@ jobs:
           submodules: recursive
       - name: Setup Go
         id: setup-go
-        if: needs.file-check.outputs.run == 'true'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/go/go.mod
       - name: Prepare synthetic stock payload
         id: prepare-synthetic
-        if: needs.file-check.outputs.run == 'true' && github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request'
         run: |
           .github/scripts/prepare-topology-ip-intel-stock.sh \
             --mode synthetic \
             --output-dir "${GITHUB_WORKSPACE}/.topology-ip-intel-stock"
       - name: Prepare release stock payload
         id: prepare-release
-        if: needs.file-check.outputs.run == 'true' && github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request'
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         with:
           max_attempts: 3
@@ -337,7 +351,6 @@ jobs:
             --output-dir "${GITHUB_WORKSPACE}/.topology-ip-intel-stock"
       - name: Upload topology-ip-intel stock payload
         id: upload-stock
-        if: needs.file-check.outputs.run == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: topology-ip-intel-stock
@@ -364,7 +377,6 @@ jobs:
             && github.event_name != 'pull_request'
             && startsWith(github.ref, 'refs/heads/master')
             && github.repository == 'netdata/netdata'
-            && needs.file-check.outputs.run == 'true'
           }}
 
   # Permit the skipped optional publisher after successful companion verification.
@@ -376,6 +388,7 @@ jobs:
           && needs.matrix.result == 'success'
           && needs.version-check.result == 'success'
           && needs.file-check.result == 'success'
+          && needs.file-check.outputs.run == 'true'
           && needs.prepare-ibm-mq-libs.result == 'success'
           && needs.prepare-topology-ip-intel-stock.result == 'success' }}
     permissions:
@@ -400,13 +413,8 @@ jobs:
       fail-fast: false
       max-parallel: 24
     steps:
-      - name: Skip Check
-        id: skip
-        if: needs.file-check.outputs.run != 'true'
-        run: echo "SKIPPED"
       - name: Checkout
         id: checkout
-        if: needs.file-check.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.source_sha || github.sha }}
@@ -433,14 +441,13 @@ jobs:
           fi
       - name: Setup QEMU
         id: qemu
-        if: matrix.qemu && needs.file-check.outputs.run == 'true'
+        if: matrix.qemu
         run: |
           sudo apt-get update
           sudo apt-get upgrade -y
           sudo apt-get install -y qemu-user-static
       - name: Fetch images
         id: fetch-images
-        if: needs.file-check.outputs.run == 'true'
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         with:
           max_attempts: 3
@@ -451,14 +458,13 @@ jobs:
             docker pull --platform ${{ matrix.platform }} netdata/package-builders:${{ matrix.distro }}${{ matrix.version }}-${{ matrix.builder_rev }}
       - name: Download IBM MQ libs
         id: fetch-ibm-mq
-        if: (matrix.arch == 'amd64' || matrix.arch == 'x86_64') && needs.file-check.outputs.run == 'true'
+        if: matrix.arch == 'amd64' || matrix.arch == 'x86_64'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ibm-mq-libs
           path: ${{ github.workspace }}/tmp/ibm_mq
       - name: Download topology-ip-intel stock payload
         id: fetch-topology-stock
-        if: needs.file-check.outputs.run == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: topology-ip-intel-stock
@@ -502,7 +508,6 @@ jobs:
           echo 'DEM_RUNTIME_PAYLOAD_DIR=/netdata/.dem-runtime-payload' >> "$GITHUB_ENV"
       - name: Build Packages
         id: build
-        if: needs.file-check.outputs.run == 'true'
         shell: bash
         run: |
           docker run --security-opt seccomp=unconfined -e DISABLE_TELEMETRY=1 -e DEM_RUNTIME_PAYLOAD_DIR="${DEM_RUNTIME_PAYLOAD_DIR:-}" -e VERSION=${{ needs.version-check.outputs.version }} \
@@ -514,7 +519,6 @@ jobs:
                      --platform=${{ matrix.platform }} -v "$PWD":/netdata netdata/package-builders:${{ matrix.distro }}${{ matrix.version }}-${{ matrix.builder_rev }}
       - name: Save Packages
         id: artifacts
-        if: needs.file-check.outputs.run == 'true'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -523,7 +527,6 @@ jobs:
           compression-level: 0
       - name: Test Packages
         id: test
-        if: needs.file-check.outputs.run == 'true'
         shell: bash
         run: |
           docker run --security-opt seccomp=unconfined -e DISABLE_TELEMETRY=1 -e DISTRO=${{ matrix.distro }} \
@@ -532,18 +535,18 @@ jobs:
                      /netdata/.github/scripts/pkg-test.sh
       - name: Import GPG Keys
         id: import-keys
-        if: needs.file-check.outputs.run == 'true' && matrix.format == 'deb' && github.event_name != 'pull_request'
+        if: matrix.format == 'deb' && github.event_name != 'pull_request'
         uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd # v7.0.0
         with:
           gpg_private_key: ${{ secrets.NETDATABOT_PACKAGE_SIGNING_KEY }}
       - name: Sign DEB Packages
         id: sign-deb
-        if: needs.file-check.outputs.run == 'true' && matrix.format == 'deb' && github.event_name != 'pull_request'
+        if: matrix.format == 'deb' && github.event_name != 'pull_request'
         shell: bash
         run: .github/scripts/deb-sign.sh artifacts ${{ steps.import-keys.outputs.fingerprint }}
       - name: SSH setup
         id: ssh-setup
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata' && needs.file-check.outputs.run == 'true'
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
         uses: shimataro/ssh-key-action@87a8f067114a8ce263df83e9ed5c849953548bc3 # v2.8.1
         with:
           key: ${{ secrets.NETDATABOT_PACKAGES_SSH_KEY }}
@@ -552,7 +555,7 @@ jobs:
       - name: Upload to packages.netdata.cloud
         id: package-upload
         continue-on-error: true
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata' && needs.file-check.outputs.run == 'true'
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
         env:
           PACKAGE_REPOS: ${{ needs.version-check.outputs.repos }}
         run: |
@@ -566,7 +569,7 @@ jobs:
           done
       - name: Upload to packages2.netdata.cloud
         id: package2-upload
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata' && needs.file-check.outputs.run == 'true'
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
         env:
           PACKAGE_REPOS: ${{ needs.version-check.outputs.repos }}
         run: |
@@ -606,5 +609,4 @@ jobs:
             && github.event_name != 'pull_request'
             && startsWith(github.ref, 'refs/heads/master')
             && github.repository == 'netdata/netdata'
-            && needs.file-check.outputs.run == 'true'
           }}

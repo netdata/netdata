@@ -85,7 +85,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 	if resolution.failErr != nil {
 		return c.abortWithError(oldSnap, resolution.failErr)
 	}
-	successSeq := c.core.successSeq + 1
+	successSeq := oldSnap.collectMeta.LastSuccessSeq + 1
 	next := &readSnapshot{
 		collectMeta: oldSnap.collectMeta,
 		series:      make(map[string]*committedSeries, len(oldSnap.series)),
@@ -131,7 +131,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 		commitHostScopes[staged.hostScopeKey] = staged.hostScope
 		series := getOrCreateCommitSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
 		series.value = staged.value
-		markSeriesSeen(series, c.core.active.seq, successSeq)
+		markSeriesSeen(series, successSeq)
 	}
 
 	for key, staged := range c.core.active.counters {
@@ -152,7 +152,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 		series.counterCurrent = staged.current
 		series.counterCurrentSeq = c.core.active.seq
 		series.value = staged.current // Value() for counters returns current total.
-		markSeriesSeen(series, c.core.active.seq, successSeq)
+		markSeriesSeen(series, successSeq)
 	}
 
 	for key, staged := range c.core.active.histograms {
@@ -166,7 +166,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 		series.histogramSum = staged.sum
 		series.histogramCumulative = append(series.histogramCumulative[:0], staged.cumulative...)
 		series.histogramCurrentSeq = c.core.active.seq
-		markSeriesSeen(series, c.core.active.seq, successSeq)
+		markSeriesSeen(series, successSeq)
 	}
 
 	for key, staged := range c.core.active.summaries {
@@ -196,7 +196,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 		} else {
 			series.summarySketch = nil
 		}
-		markSeriesSeen(series, c.core.active.seq, successSeq)
+		markSeriesSeen(series, successSeq)
 	}
 
 	for key, staged := range c.core.active.stateSet {
@@ -204,14 +204,14 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 		series := getOrCreateCommitSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
 
 		series.stateSetValues = cloneStateMap(staged.states)
-		markSeriesSeen(series, c.core.active.seq, successSeq)
+		markSeriesSeen(series, successSeq)
 	}
 
 	for key, staged := range c.core.active.measureSetGauges {
 		commitHostScopes[staged.hostScopeKey] = staged.hostScope
 		series := getOrCreateCommitSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
 		series.measureSetValues = append(series.measureSetValues[:0], staged.values...)
-		markSeriesSeen(series, c.core.active.seq, successSeq)
+		markSeriesSeen(series, successSeq)
 	}
 
 	for key, staged := range c.core.active.measureSetCounters {
@@ -230,7 +230,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 
 		series.measureSetValues = append(series.measureSetValues[:0], staged.values...)
 		series.measureSetCurrentSeq = c.core.active.seq
-		markSeriesSeen(series, c.core.active.seq, successSeq)
+		markSeriesSeen(series, successSeq)
 	}
 
 	refreshCommittedHostScopes(oldSnap, next, commitHostScopes)
@@ -275,12 +275,11 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 
 	next.collectMeta.LastAttemptSeq = c.core.active.seq
 	next.collectMeta.LastAttemptStatus = CollectStatusSuccess
-	next.collectMeta.LastSuccessSeq = c.core.active.seq
+	next.collectMeta.LastSuccessSeq = successSeq
 	next.collectMeta.EvictedDescriptors += evicted
 	next.collectMeta.DroppedNames += uint64(len(resolution.drop))
 
 	c.core.snapshot.Store(attachCollectorSnapshot(next))
-	c.core.successSeq = successSeq
 	c.core.active = nil
 	return nil
 }

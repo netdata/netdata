@@ -395,6 +395,7 @@ prepare_cmake_options() {
   enable_feature PLUGIN_LOCAL_LISTENERS "${IS_LINUX}"
   enable_feature PLUGIN_NETWORK_VIEWER "${IS_LINUX_OR_FREEBSD_OR_DARWIN}"
   enable_feature PLUGIN_EBPF "${ENABLE_EBPF:-0}"
+  enable_feature PLUGIN_EBPF_DEV "${ENABLE_EBPF_DEV:-0}"
 
   enable_feature BUNDLED_JSONC "${NETDATA_BUILD_JSON_C:-0}"
   enable_feature DBENGINE "${ENABLE_DBENGINE:-1}"
@@ -405,6 +406,7 @@ prepare_cmake_options() {
   enable_feature PLUGIN_IBM "${ENABLE_IBM:-0}"
   enable_feature PLUGIN_SCRIPTS "${ENABLE_SCRIPTS:-0}"
   enable_feature PLUGIN_STATSD "${ENABLE_STATSD:-0}"
+  enable_feature PLUGIN_WMI "${ENABLE_WMI:-${IS_LINUX}}"
   enable_feature PLUGIN_IPMI "${ENABLE_IPMI:-${IS_LINUX}}"
   enable_feature PLUGIN_DEM "${ENABLE_DEM:-${IS_LINUX}}"
 

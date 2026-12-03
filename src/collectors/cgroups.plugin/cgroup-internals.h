@@ -601,9 +601,8 @@ void cgroup_ebpfgo_dcstat_set_snapshot_ready(bool ready);
 void cgroup_ebpfgo_dcstat_update_locked(void);
 void cgroup_ebpfgo_dcstat_update_charts(struct cgroup *cg);
 
-// Controls whether fd charts update this tick (set after reading SHM flags).
-// `errors` carries EBPFGO_SHM_FLAG_FD_ERRORS: fd always counts open/close errors,
-// but only `ebpf load mode = return` exposes the error charts.
+// Controls whether FD charts update this tick. For a valid FD snapshot,
+// EBPFGO_SHM_FLAG_FD_ERRORS controls whether to expose or retire error charts.
 void cgroup_ebpfgo_fd_set_snapshot_ready(bool ready, bool errors);
 void cgroup_ebpfgo_fd_update_locked(void);
 void cgroup_ebpfgo_fd_update_charts(struct cgroup *cg);

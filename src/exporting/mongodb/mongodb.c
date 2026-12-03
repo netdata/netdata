@@ -92,7 +92,7 @@ int init_mongodb_instance(struct instance *instance)
 
     instance->start_batch_formatting = NULL;
     instance->start_host_formatting = format_host_labels_json_plaintext;
-    instance->start_chart_formatting = NULL;
+    instance->start_chart_formatting = format_chart_json_plaintext;
 
     if (EXPORTING_OPTIONS_DATA_SOURCE(instance->config.options) == EXPORTING_SOURCE_DATA_AS_COLLECTED)
         instance->metric_formatting = format_dimension_collected_json_plaintext;
@@ -279,9 +279,6 @@ void mongodb_cleanup(struct instance *instance)
 void mongodb_connector_worker(void *instance_p)
 {
     struct instance *instance = (struct instance *)instance_p;
-#ifdef NETDATA_INTERNAL_CHECKS
-    struct mongodb_specific_config *connector_specific_config = instance->config.connector_specific_config;
-#endif
     struct mongodb_specific_data *connector_specific_data =
         (struct mongodb_specific_data *)instance->connector_specific_data;
 
@@ -329,13 +326,6 @@ void mongodb_connector_worker(void *instance_p)
             data_size += insert[i]->len;
         }
 
-        netdata_log_debug(
-            D_EXPORTING,
-            "EXPORTING: mongodb_insert(): destination = %s, database = %s, collection = %s, data size = %zu",
-            instance->config.destination,
-            connector_specific_config->database,
-            connector_specific_config->collection,
-            data_size);
 
         if (likely(documents_inserted != 0)) {
             bson_error_t bson_error;
