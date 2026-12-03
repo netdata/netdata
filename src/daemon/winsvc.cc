@@ -368,6 +368,11 @@ static bool update_path() {
 
 int main(int argc, char *argv[])
 {
+    // UCRT opens files in text mode by default (CRLF translation, Ctrl-Z as
+    // EOF), so read() returns fewer bytes than fstat() reports. The agent
+    // expects POSIX (and the former MSYS build's) binary semantics everywhere.
+    _set_fmode(_O_BINARY);
+
     if (!update_path()) {
         return 1;
     }
