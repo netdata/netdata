@@ -171,9 +171,15 @@ struct log_field {
 #define THREAD_LOG_STACK_MAX 50
 #define THREAD_FIELDS_MAX (sizeof(thread_log_fields) / sizeof(thread_log_fields[0]))
 
-extern __thread struct log_stack_entry *thread_log_stack_base[THREAD_LOG_STACK_MAX];
+// Thread-local aggregates shared across source files are reached through an
+// accessor: GCC 16 on MinGW (UCRT64) can address an extern __thread array or
+// struct through its .refptr stub, i.e. the TLS template instead of the calling
+// thread's copy. The Windows build check rejects any such reference.
+struct log_stack_entry *(*nd_log_thread_stack_base(void))[THREAD_LOG_STACK_MAX] __attribute__((const));
+struct log_field (*nd_log_thread_fields(void))[_NDF_MAX] __attribute__((const));
+#define thread_log_stack_base (*nd_log_thread_stack_base())
+#define thread_log_fields (*nd_log_thread_fields())
 extern __thread size_t thread_log_stack_next;
-extern __thread struct log_field thread_log_fields[_NDF_MAX];
 bool nd_log_stack_entry_is_valid(const struct log_stack_entry *entry);
 ND_LOG_SOURCES nd_log_resolve_source_from_stack(ND_LOG_SOURCES source);
 bool nd_log_source_has_flood_protection(ND_LOG_SOURCES source);

@@ -363,10 +363,10 @@ struct nd_log nd_log = {
 
 // --------------------------------------------------------------------------------------------------------------------
 
-__thread struct log_stack_entry *thread_log_stack_base[THREAD_LOG_STACK_MAX];
+static __thread struct log_stack_entry *thread_log_stack_base_tls[THREAD_LOG_STACK_MAX];
 __thread size_t thread_log_stack_next = 0;
 static __thread size_t thread_log_stack_dropped = 0;
-__thread struct log_field thread_log_fields[_NDF_MAX] = {
+static __thread struct log_field thread_log_fields_tls[_NDF_MAX] = {
     // THE ORDER HERE IS IRRELEVANT (but keep them sorted by their number)
 
     [NDF_STOP] = { // processing will not stop on this - so it is ok to be first
@@ -705,6 +705,14 @@ __thread struct log_field thread_log_fields[_NDF_MAX] = {
 
     // put new items here
 };
+
+struct log_stack_entry *(*nd_log_thread_stack_base(void))[THREAD_LOG_STACK_MAX] {
+    return &thread_log_stack_base_tls;
+}
+
+struct log_field (*nd_log_thread_fields(void))[_NDF_MAX] {
+    return &thread_log_fields_tls;
+}
 
 // --------------------------------------------------------------------------------------------------------------------
 
