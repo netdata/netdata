@@ -434,7 +434,7 @@ func TestTakeoverFunction(t *testing.T) {
 		require.Len(t, rows, 1, test.name)
 		assert.Equal(t, test.wantResult, rows[0].([]any)[index], test.name)
 	}
-	// The member was already active: a takeover leaves its role and epoch.
-	a.waitEpochs(t, map[string]uint64{"files": 1})
+	// The request is only queued here; that a takeover leaves an active member's role and epoch is checked where
+	// the decision is made (TestEvaluate in internal/decision).
 	a.stop(t)
 }
