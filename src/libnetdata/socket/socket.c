@@ -40,6 +40,14 @@ bool sock_create_loopback_pair(int fds[2]) {
     if (reader == INVALID_SOCKET)
         goto fail;
 
+    // the listener is reachable by any local process: accept only our own writer
+    struct sockaddr_in peer = { 0 }, local = { 0 };
+    int peer_len = sizeof(peer), local_len = sizeof(local);
+    if (getpeername(reader, (struct sockaddr *)&peer, &peer_len) == SOCKET_ERROR ||
+        getsockname(writer, (struct sockaddr *)&local, &local_len) == SOCKET_ERROR ||
+        peer.sin_addr.s_addr != local.sin_addr.s_addr || peer.sin_port != local.sin_port)
+        goto fail;
+
     closesocket(listener);
     // The rest of this Windows socket layer stores SOCKET handles in int fields.
     fds[0] = (int)(intptr_t)reader;
