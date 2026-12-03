@@ -73,17 +73,19 @@ type planStatement struct {
 	text        string
 	database    string // "" when the database was dropped
 	user        string // "" when the role was dropped
+	roleOID     uint32 // effective role recorded by the provider, zero when unavailable
 	previewOnly bool   // the selector has only a prefix and must fetch the selected row again
 	assumable   bool   // its role can act as the monitoring role, so the default mode explains it without widening
 	check       statementCheck
 	reason      string // why it is not explained, "" when it is
 }
 
-// statementSource reads statements from the detected statistics view.
+// statementSource reads the verified view using the transaction that holds its lock.
 type statementSource struct {
+	tx   *sql.Tx
 	src  queryStatsSource
 	view map[string]bool
-	cols []pgColumn // rowId, query, database, user, totalTime
+	cols []pgColumn
 	// maxTextLen is pg_stat_monitor's text limit in bytes, 0 for pg_stat_statements, which keeps the whole text.
 	maxTextLen int
 	// planAll is functions.query_plan.plan_all_statements. roleSafe is whether the monitoring role is safe to widen
@@ -173,13 +175,13 @@ func (f *funcQueryPlan) findTarget(
 	info bool,
 	requested string,
 ) (*planTarget, *funcapi.FunctionResponse) {
-	conn, resp := f.router.conn(ctx, timeout)
+	read, resp := f.router.beginStatsRead(ctx, timeout)
 	if resp != nil {
 		return nil, resp
 	}
-	defer func() { _ = conn.Close() }()
+	defer read.close()
 
-	version, err := readServerVersion(ctx, conn)
+	version, err := readServerVersion(ctx, read.tx)
 	if err != nil {
 		return nil, timeout.queryError(ctx, err, "failed to query the server version")
 	}
@@ -187,15 +189,12 @@ func (f *funcQueryPlan) findTarget(
 		return nil, resp
 	}
 
-	source, resp := f.statementSource(ctx, conn, timeout)
+	source, resp := f.statementSource(ctx, read.tx, timeout)
 	if resp != nil {
 		return nil, resp
 	}
-	listed, err := source.top(ctx, conn, f.router.cfg.topQueriesLimit())
+	listed, err := source.top(ctx, f.router.cfg.topQueriesLimit())
 	if err != nil {
-		if detectionOutdated(err) {
-			f.router.forgetQueryStats()
-		}
 		return nil, timeout.queryError(ctx, err, "failed to list statements")
 	}
 	target := &planTarget{
@@ -204,7 +203,7 @@ func (f *funcQueryPlan) findTarget(
 	if info {
 		return target, nil
 	}
-	target.stmt, resp = f.selectStatement(ctx, conn, timeout, source, listed, requested)
+	target.stmt, resp = f.selectStatement(ctx, timeout, source, listed, requested)
 	return target, resp
 }
 
@@ -219,27 +218,23 @@ func unsupportedPlanVersion(version int) *funcapi.FunctionResponse {
 // statementSource detects the statistics view, its columns and, for pg_stat_monitor, its text limit.
 func (f *funcQueryPlan) statementSource(
 	ctx context.Context,
-	db Queryer,
+	tx *sql.Tx,
 	timeout functionTimeout,
 ) (*statementSource, *funcapi.FunctionResponse) {
-	src, err := f.router.queryStatsSource(ctx, db)
+	locked, resp := lockStatsView(ctx, tx, timeout)
+	if resp != nil {
+		return nil, resp
+	}
+	view, err := statsViewColumns(ctx, tx, locked.viewOID)
 	if err != nil {
-		return nil, timeout.queryError(ctx, err, "failed to detect query stats source")
+		return nil, timeout.queryError(ctx, err, "reading statistics view columns")
 	}
-	if !src.found() {
-		return nil, noQueryStatsResponse()
-	}
-	view, err := f.router.queryStatsColumns(ctx, db, src)
-	if err != nil {
-		return nil, timeout.queryError(ctx, err, "failed to detect available columns")
-	}
+	src := locked.queryStatsSource
 	available, err := availableTopQueriesColumns(src, view)
 	if err != nil {
-		// Detect the view again on the next request, as top-queries does, so a grant takes effect without a restart.
-		f.router.forgetQueryStats()
-		return nil, funcapi.InternalErrorResponse("%v", err)
+		return nil, funcapi.UnavailableResponse(err.Error())
 	}
-	cols := make([]pgColumn, 0, len(statementColumns))
+	cols := make([]pgColumn, 0, len(statementColumns)+1)
 	for _, name := range statementColumns {
 		for _, col := range available {
 			if col.Name == name {
@@ -251,7 +246,16 @@ func (f *funcQueryPlan) statementSource(
 		return nil, funcapi.InternalErrorResponse("%s lacks the columns a plan request reads", src.name)
 	}
 
+	// The provider key also feeds the public Row ID, where older pg_stat_monitor uses regrole's text.
+	// Keep its numeric form separate for role checks.
+	cols = append(cols, pgColumn{
+		ColumnMeta: funcapi.ColumnMeta{Name: "roleOID"},
+		agg:        aggKey,
+		src:        "userid",
+		format:     "%s::pg_catalog.oid",
+	})
 	source := &statementSource{
+		tx:      tx,
 		src:     src,
 		view:    view,
 		cols:    cols,
@@ -260,14 +264,14 @@ func (f *funcQueryPlan) statementSource(
 	if source.planAll {
 		// Decide once whether the monitoring role is safe to widen planning to; the plan connection re-checks it
 		// before any EXPLAIN. When it is unsafe, plan_all_statements falls back to the per-statement default mode.
-		unsafeRole, err := roleUnsafeToPlan(ctx, db)
+		unsafeRole, err := roleUnsafeToPlan(ctx, tx)
 		if err != nil {
 			return nil, timeout.queryError(ctx, err, "failed to check the monitoring role's privileges")
 		}
 		source.roleSafe = unsafeRole == ""
 	}
 	if src.name == queryStatsSourcePgStatMonitor {
-		limit, err := pgsmTextLimit(ctx, db)
+		limit, err := pgsmTextLimit(ctx, tx)
 		if err != nil {
 			return nil, timeout.queryError(ctx, err, "failed to read pg_stat_monitor.pgsm_query_max_len")
 		}
@@ -296,15 +300,14 @@ func pgsmTextLimit(ctx context.Context, db Queryer) (int, error) {
 }
 
 // top returns the statements with the largest total execution time.
-func (s *statementSource) top(ctx context.Context, db Queryer, limit int) ([]planStatement, error) {
-	// The role-guard join may reorder the limited rows, so re-apply the total-time order on the outer query.
-	return s.query(ctx, db, buildTopQueriesSQL(s.src, s.view, s.cols, "totalTime", limit), true)
+func (s *statementSource) top(ctx context.Context, limit int) ([]planStatement, error) {
+	return s.query(ctx, buildTopQueriesSQL(s.src, s.view, s.cols, "totalTime", limit), true)
 }
 
 // byID returns the statement with the given top-queries Row ID, or nil when the view no longer has it.
-func (s *statementSource) byID(ctx context.Context, db Queryer, id string) (*planStatement, error) {
+func (s *statementSource) byID(ctx context.Context, id string) (*planStatement, error) {
 	inner := `SELECT * FROM (` + statementsSQL(s.src, s.view, s.cols) + `) s WHERE s."rowId" = $1`
-	found, err := s.query(ctx, db, inner, false, id)
+	found, err := s.query(ctx, inner, false, id)
 	if err != nil || len(found) == 0 {
 		return nil, err
 	}
@@ -314,7 +317,7 @@ func (s *statementSource) byID(ctx context.Context, db Queryer, id string) (*pla
 // query returns a bounded text preview for a list, or the complete text for a selected Row ID.
 // One extra character distinguishes a potentially incomplete prefix. The provider's byte length is
 // used independently to detect pg_stat_monitor truncation, including on non-UTF8 servers.
-func (s *statementSource) query(ctx context.Context, db Queryer, inner string, listing bool, args ...any) ([]planStatement, error) {
+func (s *statementSource) query(ctx context.Context, inner string, listing bool, args ...any) ([]planStatement, error) {
 	textExpr := `s."query"`
 	orderBy := ""
 	if listing {
@@ -322,9 +325,9 @@ func (s *statementSource) query(ctx context.Context, db Queryer, inner string, l
 		orderBy = ` ORDER BY s."totalTime" DESC NULLS LAST`
 	}
 	query := `SELECT s."rowId", ` + textExpr + `, s."database", s."user", pg_catalog.octet_length(s."query"),
-		CASE WHEN ra.oid IS NULL THEN false ELSE pg_catalog.pg_has_role(ra.oid, current_user, 'USAGE') END
-		FROM (` + inner + `) s LEFT JOIN pg_catalog.pg_roles ra ON ra.rolname = s."user"` + orderBy
-	rows, err := db.QueryContext(ctx, query, args...)
+		CASE WHEN s."user" IS NULL THEN false ELSE pg_catalog.pg_has_role(s."roleOID", current_user, 'USAGE') END,
+		s."roleOID" FROM (` + inner + `) s` + orderBy
+	rows, err := s.tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -336,11 +339,12 @@ func (s *statementSource) query(ctx context.Context, db Queryer, inner string, l
 		var text, database, user sql.NullString
 		var sourceBytes sql.NullInt64
 		var assumable sql.NullBool
-		if err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &assumable); err != nil {
+		var roleOID sql.Null[uint32]
+		if err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &assumable, &roleOID); err != nil {
 			return nil, err
 		}
 		stmt := planStatement{
-			id: id, text: text.String, database: database.String, user: user.String,
+			id: id, text: text.String, database: database.String, user: user.String, roleOID: roleOID.V,
 			assumable:   assumable.Valid && assumable.Bool,
 			previewOnly: listing && utf8.RuneCountInString(text.String) > maxQueryTextLength,
 		}
@@ -451,7 +455,6 @@ func orUnknown(name string) string {
 // selectStatement finds the requested statement in the listed ones or, failing that, in the whole view.
 func (f *funcQueryPlan) selectStatement(
 	ctx context.Context,
-	db Queryer,
 	timeout functionTimeout,
 	source *statementSource,
 	listed []planStatement,
@@ -470,7 +473,7 @@ func (f *funcQueryPlan) selectStatement(
 			continue
 		}
 		if stmt.previewOnly && stmt.reason == "" {
-			full, err := source.byID(ctx, db, stmt.id)
+			full, err := source.byID(ctx, stmt.id)
 			if err != nil {
 				return nil, timeout.queryError(ctx, err, "failed to look up the statement")
 			}
@@ -486,7 +489,7 @@ func (f *funcQueryPlan) selectStatement(
 	if requested == "" {
 		return nil, funcapi.ErrorResponse(404, "%s lists no statement Netdata explains", source.src.name)
 	}
-	stmt, err := source.byID(ctx, db, rowID)
+	stmt, err := source.byID(ctx, rowID)
 	if err != nil {
 		return nil, timeout.queryError(ctx, err, "failed to look up the statement")
 	}

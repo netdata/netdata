@@ -971,7 +971,16 @@ modules:
                   The query-plan function is on by default. By default it plans a statement only when the statement's role can act as the monitoring role, so planning runs the statement's functions with privileges the statement already had. To plan statements of any role, turn on `functions.query_plan.plan_all_statements`; it then runs those functions with the monitoring role's privileges, so grant that role only the read access you would trust the authors of the monitored databases with. plan_all_statements takes effect only when the monitoring role is not a superuser and cannot run server programs or read or write server files, so use a dedicated, non-superuser role. To turn the function off, set `functions.query_plan.disabled`.
               - title: Enable pg_stat_statements or pg_stat_monitor
                 description: |
-                  The statements come from the extension [Top Queries](#top-queries) reads; set it up as described there.
+                  Set up the statistics extension as described in [Top Queries](#top-queries). Use a DBA-managed schema and keep its name stable during each request. Query Plan discovers the extension again on every request, including after a move to a new schema.
+
+                  The monitoring role needs `USAGE` on the extension schema and view-level `SELECT` on the extension's statistics view. Top Queries can also use column-level grants. For example, for `pg_stat_statements` in the `extensions` schema, grant:
+
+                  ```sql
+                  GRANT USAGE ON SCHEMA extensions TO netdata;
+                  GRANT SELECT ON extensions.pg_stat_statements TO netdata;
+                  ```
+
+                  Substitute the installed schema and view name. If both extensions are installed, Query Plan uses `pg_stat_monitor`.
               - title: Grant the monitoring user read access to the planned tables
                 description: |
                   PostgreSQL checks table privileges when it plans a statement, so the monitoring user needs `SELECT` on the tables the statements read, and must be able to connect to their databases (`pg_hba.conf` and the `CONNECT` privilege).
@@ -997,7 +1006,7 @@ modules:
 
                   :::
           availability: |
-            Available when:<br/>• The function is not turned off with `functions.query_plan.disabled` (HTTP 503 otherwise; it is on by default)<br/>• The server runs PostgreSQL 12 or later (HTTP 503 otherwise)<br/>• `pg_stat_statements` or `pg_stat_monitor` is installed in the DSN database (HTTP 503 otherwise)<br/>• Returns HTTP 400 if Netdata does not explain the selected statement (for example, its role cannot act as the monitoring role while `plan_all_statements` is off or the monitoring role is unsafe), or PostgreSQL cannot plan it from its text (for example, a missing privilege)<br/>• Returns HTTP 503 if a widened plan request finds the monitoring role is a superuser or can run server programs or read or write server files, so planning could run a statement's functions with those privileges<br/>• Returns HTTP 404 if the statement is no longer in the statistics view. To reload the statement selector, request `info` with `__job` set to the same collector instance<br/>• Returns HTTP 503 if a table the statement reads is locked, or the server refuses the plan connection because of a connection limit<br/>• Returns HTTP 504 if planning times out<br/>• Returns HTTP 500 if a query fails, including the connection to the statement's database<br/>• Returns HTTP 499 if the request is canceled
+            Available when:<br/>• The function is not turned off with `functions.query_plan.disabled` (HTTP 503 otherwise; it is on by default)<br/>• The server runs PostgreSQL 12 or later (HTTP 503 otherwise)<br/>• The preferred statistics extension is installed in the DSN database and the monitoring role has view-level `SELECT` on its statistics view (HTTP 503 otherwise)<br/>• Returns HTTP 400 if Netdata does not explain the selected statement (for example, its role cannot act as the monitoring role while `plan_all_statements` is off or the monitoring role is unsafe), or PostgreSQL cannot plan it from its text (for example, a missing privilege)<br/>• Returns HTTP 503 if a widened plan request finds the monitoring role is a superuser or can run server programs or read or write server files, so planning could run a statement's functions with those privileges<br/>• Returns HTTP 404 if the statement is no longer in the statistics view. To reload the statement selector, request `info` with `__job` set to the same collector instance<br/>• Returns HTTP 503 if a table the statement reads is locked, or the server refuses the plan connection because of a connection limit<br/>• Returns HTTP 504 if planning times out<br/>• Returns HTTP 500 if a query fails, including the connection to the statement's database<br/>• Returns HTTP 499 if the request is canceled
           require_cloud: true
     metrics:
       folding:

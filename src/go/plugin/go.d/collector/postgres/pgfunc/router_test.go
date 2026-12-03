@@ -55,9 +55,14 @@ func TestFunctions_QueryErrors(t *testing.T) {
 				defer func() { _ = db.Close() }()
 				db.SetMaxOpenConns(1)
 				if tc.queryErr != nil {
-					mock.ExpectQuery(".").WillReturnError(tc.queryErr)
 					if method == topQueriesMethodID {
 						// MethodParams fails to detect the view, then Handle detects again and reports why.
+						for range 2 {
+							expectSafeReadTransaction(mock)
+							mock.ExpectQuery(".").WillReturnError(tc.queryErr)
+							mock.ExpectRollback()
+						}
+					} else {
 						mock.ExpectQuery(".").WillReturnError(tc.queryErr)
 					}
 				}
@@ -80,6 +85,19 @@ func TestFunctions_QueryErrors(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestFunctions_TopQueriesTransactionSetupError(t *testing.T) {
+	r, mock := newMockRouter(t)
+	mock.ExpectBegin()
+	mock.ExpectExec(statsReadSearchPathPattern).WillReturnError(errors.New("search path setup failed"))
+	mock.ExpectRollback()
+
+	resp := r.Handle(context.Background(), topQueriesMethodID, funcapi.ResolvedParams{})
+	require.Equal(t, 500, resp.Status, resp.Message)
+	assert.Contains(t, resp.Message, "search path setup failed")
+	assert.Zero(t, r.deps.(testDeps).db.Stats().InUse)
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestFunctions_TopQueriesTimeoutOption(t *testing.T) {
@@ -105,8 +123,12 @@ func TestFunctions_TopQueriesTimeoutOption(t *testing.T) {
 
 func TestFunctions_TopQueriesNoExtension(t *testing.T) {
 	r, mock := newMockRouter(t)
-	expectStatsSource(mock) // MethodParams finds no view; declared options apply
-	expectStatsSource(mock) // Handle looks again and says what to install
+	// MethodParams falls back to the declared options. Handle checks again and reports what to install.
+	for range 2 {
+		expectSafeReadTransaction(mock)
+		expectStatsSource(mock, queryStatsSource{})
+		mock.ExpectRollback()
+	}
 
 	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
 
@@ -136,12 +158,16 @@ func TestFunctions_TopQueriesParamsDetectedFirst(t *testing.T) {
 
 	// The first request, an info request for example, detects the view: its options are those of the view.
 	r, mock := newMockRouter(t)
+	expectSafeReadTransaction(mock)
 	expectStatsSource(mock, pgssSource)
 	expectViewColumns(mock, pgssSource, pgssColumns111)
+	mock.ExpectRollback()
 	params, err := r.MethodParams(context.Background(), topQueriesMethodID)
 	require.NoError(t, err)
 
+	expectSafeReadTransaction(mock)
 	mock.ExpectQuery(`GROUP BY`).WillReturnRows(sqlmock.NewRows(names))
+	mock.ExpectRollback()
 	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
 	require.Equal(t, 200, resp.Status, resp.Message)
 
@@ -162,16 +188,22 @@ func TestFunctions_TopQueriesInfoDoesNotKeepAnUnreadableView(t *testing.T) {
 
 	// An info request finds the view unreadable: the declared options apply.
 	r, mock := newMockRouter(t)
+	expectSafeReadTransaction(mock)
 	expectStatsSource(mock, pgssSource)
 	expectViewColumns(mock, pgssSource, nil)
+	mock.ExpectRollback()
 	params, err := r.MethodParams(context.Background(), topQueriesMethodID)
 	require.NoError(t, err)
 	assert.Nil(t, params)
 
 	// SELECT is granted on the view: the next data request detects it again and returns rows.
+	expectSafeReadTransaction(mock)
 	expectStatsSource(mock, pgssSource)
 	expectViewColumns(mock, pgssSource, pgssColumns111)
+	mock.ExpectRollback()
+	expectSafeReadTransaction(mock)
 	mock.ExpectQuery(`GROUP BY`).WillReturnRows(sqlmock.NewRows(names))
+	mock.ExpectRollback()
 	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
 	assert.Equal(t, 200, resp.Status, resp.Message)
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -180,9 +212,11 @@ func TestFunctions_TopQueriesInfoDoesNotKeepAnUnreadableView(t *testing.T) {
 func TestFunctions_TopQueriesUnsupportedSort(t *testing.T) {
 	// MethodParams could not detect the view, so the request was validated against the declared options.
 	r, mock := newMockRouter(t)
+	expectSafeReadTransaction(mock)
 	expectStatsSource(mock, pgssSource)
 	expectViewColumns(mock, pgssSource, pgssColumns111)
 
+	mock.ExpectRollback()
 	params := funcapi.ResolveParams(Methods()[0].RequiredParams, map[string][]string{paramSort: {"cpuUserTime"}})
 	resp := r.Handle(context.Background(), topQueriesMethodID, params)
 

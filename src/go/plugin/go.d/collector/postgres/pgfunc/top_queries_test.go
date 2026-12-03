@@ -471,12 +471,22 @@ func newMockRouter(t *testing.T) (*router, sqlmock.Sqlmock) {
 	return newRouter(testDeps{db: db}, Config{Timeout: time.Second}), mock
 }
 
-func expectStatsSource(mock sqlmock.Sqlmock, extensions ...queryStatsSource) {
+const (
+	statsReadSearchPathPattern    = `^SET LOCAL search_path TO pg_catalog, pg_temp$`
+	preferredStatsProviderPattern = `FROM pg_catalog\.pg_extension e .*ORDER BY \(e\.extname = 'pg_stat_monitor'\) DESC LIMIT 1`
+)
+
+func expectSafeReadTransaction(mock sqlmock.Sqlmock) {
+	mock.ExpectBegin()
+	mock.ExpectExec(statsReadSearchPathPattern).WillReturnResult(sqlmock.NewResult(0, 0))
+}
+
+func expectStatsSource(mock sqlmock.Sqlmock, src queryStatsSource) {
 	rows := sqlmock.NewRows([]string{"extname", "nspname"})
-	for _, ext := range extensions {
-		rows.AddRow(string(ext.name), ext.schema)
+	if src.found() {
+		rows.AddRow(string(src.name), src.schema)
 	}
-	mock.ExpectQuery(`FROM pg_catalog.pg_extension e`).WillReturnRows(rows)
+	mock.ExpectQuery(preferredStatsProviderPattern).WillReturnRows(rows)
 }
 
 func expectViewColumns(mock sqlmock.Sqlmock, src queryStatsSource, view map[string]bool) {
@@ -516,12 +526,16 @@ func TestFuncTopQueries_Handle(t *testing.T) {
 	}
 	first, second := row(1, 10, "SELECT 1"), row(2, 10, "SELECT 1")
 
-	expectStatsSource(mock, pgssSource)
-	expectViewColumns(mock, pgssSource, pgssColumns111)
-	// Detection results are cached across requests.
-	for _, sort := range []string{"totalTime", "calls"} {
+	// Detection results are cached across requests, but each read has its own transaction.
+	for i, sort := range []string{"totalTime", "calls"} {
+		expectSafeReadTransaction(mock)
+		if i == 0 {
+			expectStatsSource(mock, pgssSource)
+			expectViewColumns(mock, pgssSource, pgssColumns111)
+		}
 		mock.ExpectQuery(`GROUP BY s\.dbid, s\.userid, s\.queryid, s\.toplevel\s.*ORDER BY q\."` + sort + `" DESC`).
 			WillReturnRows(sqlmock.NewRows(names).AddRow(first...).AddRow(second...))
+		mock.ExpectRollback()
 	}
 
 	for _, sort := range []string{"", "calls"} {
@@ -543,40 +557,6 @@ func TestFuncTopQueries_Handle(t *testing.T) {
 		assert.Equal(t, "[2, 10, 42, true]", data[1][0])
 	}
 	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestRouter_queryStatsSource(t *testing.T) {
-	tests := map[string]struct {
-		installed []queryStatsSource
-		want      queryStatsSource
-	}{
-		"pg_stat_statements in a custom schema": {
-			installed: []queryStatsSource{pgssSource},
-			want:      pgssSource,
-		},
-		"pg_stat_monitor preferred": {
-			installed: []queryStatsSource{pgssSource, pgsmSource},
-			want:      pgsmSource,
-		},
-		"none installed": {},
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			r, mock := newMockRouter(t)
-			db := r.deps.(testDeps).db
-			expectStatsSource(mock, tc.installed...)
-			if !tc.want.found() {
-				expectStatsSource(mock) // a missing source is detected again on the next request
-			}
-
-			for range 2 {
-				got, err := r.queryStatsSource(context.Background(), db)
-				require.NoError(t, err)
-				assert.Equal(t, tc.want, got)
-			}
-			require.NoError(t, mock.ExpectationsWereMet())
-		})
-	}
 }
 
 func TestFuncTopQueries_DetectsAgain(t *testing.T) {
@@ -658,8 +638,12 @@ func TestFuncTopQueries_DetectsAgain(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			r, mock := newMockRouter(t)
+			expectSafeReadTransaction(mock)
 			tc.first(mock)
+			mock.ExpectRollback()
+			expectSafeReadTransaction(mock)
 			tc.second(mock)
+			mock.ExpectRollback()
 
 			resp := r.Handle(context.Background(), topQueriesMethodID, funcapi.ResolvedParams{})
 			assert.Equal(t, 500, resp.Status, resp.Message)

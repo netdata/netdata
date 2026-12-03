@@ -298,19 +298,7 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
-	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
-		u, err := url.Parse(dsn)
-		require.NoError(t, err)
-		u.User = url.UserPassword(role, password)
-		query := u.Query()
-		query.Del("user")
-		query.Del("password")
-		u.RawQuery = query.Encode()
-		dsn = u.String()
-	} else {
-		// The generated role and password consist solely of identifier-safe characters.
-		dsn += " user=" + role + " password=" + password
-	}
+	dsn = queryPlanTestRoleDSN(t, dsn, "", role, password)
 	db := openTestDB(t, dsn, "")
 	table := schema + ".readings"
 	view := schema + ".locked_readings"
@@ -387,6 +375,188 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 			return
 		}
 		assert.NotEmpty(t, functionRows(t, resp))
+	})
+}
+
+func TestQueryPlanStatisticsViewPostgreSQL(t *testing.T) {
+	for provider, env := range map[string]string{
+		"pg_stat_statements": "NETDATA_POSTGRES_TEST_DSN",
+		"pg_stat_monitor":    "NETDATA_POSTGRES_PGSM_TEST_DSN",
+	} {
+		t.Run(provider, func(t *testing.T) {
+			dsn := os.Getenv(env)
+			if dsn == "" {
+				t.Skip(env + " must name an isolated test cluster")
+			}
+			testQueryPlanStatisticsView(t, dsn, provider)
+		})
+	}
+}
+
+func testQueryPlanStatisticsView(t *testing.T, dsn, provider string) {
+	t.Helper()
+	ctx := context.Background()
+	admin := openTestDB(t, dsn, "")
+	var version int
+	require.NoError(t, admin.QueryRowContext(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&version))
+	if version < 120000 {
+		t.Skip("Query Plan requires PostgreSQL 12 or later")
+	}
+
+	name := "qp_listing_" + strings.ToLower(rand.Text())
+	ident := pgx.Identifier{name}.Sanitize()
+	password := rand.Text()
+	_, err := admin.ExecContext(ctx, fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD '%s'", ident, password))
+	require.NoError(t, err, "create the test role")
+	t.Cleanup(func() {
+		_, err := admin.ExecContext(ctx, "DROP ROLE "+ident)
+		assert.NoError(t, err)
+	})
+	_, err = admin.ExecContext(ctx, "CREATE DATABASE "+ident)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := admin.ExecContext(ctx, "DROP DATABASE "+ident)
+		assert.NoError(t, err)
+	})
+
+	db := openTestDB(t, dsn, name)
+	exec := func(t *testing.T, stmt string) {
+		t.Helper()
+		_, err := db.ExecContext(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+	for _, stmt := range []string{
+		"CREATE SCHEMA stats",
+		"CREATE EXTENSION " + provider + " SCHEMA stats",
+		"CREATE SCHEMA moved_stats",
+		"GRANT USAGE ON SCHEMA stats, moved_stats TO " + ident,
+		"GRANT SELECT ON stats." + provider + " TO " + ident,
+		"CREATE SCHEMA sample",
+		"CREATE TABLE sample.readings (value integer)",
+		"INSERT INTO sample.readings VALUES (7)",
+		"GRANT USAGE ON SCHEMA sample TO " + ident,
+		"GRANT SELECT ON sample.readings TO " + ident,
+		"ALTER ROLE " + ident + " IN DATABASE " + ident + " SET search_path = sample, public",
+	} {
+		exec(t, stmt)
+	}
+
+	roleDSN := queryPlanTestRoleDSN(t, dsn, name, name, password)
+	workload := openTestDB(t, roleDSN, "")
+	var value int
+	require.NoError(t, workload.QueryRowContext(ctx, "SELECT value FROM sample.readings").Scan(&value))
+	require.Equal(t, 7, value)
+
+	c := New()
+	c.DSN = roleDSN
+	require.NoError(t, c.Init(ctx))
+	t.Cleanup(func() { c.Cleanup(ctx) })
+	// Keep the single Function session available for checking the same backend after each request.
+	c.functionDB.SetMaxIdleConns(1)
+	type sessionState struct {
+		pid  int
+		path string
+	}
+	readSession := func(t *testing.T) sessionState {
+		t.Helper()
+		var state sessionState
+		require.NoError(t, c.functionDB.QueryRowContext(ctx,
+			`SELECT pg_catalog.pg_backend_pid(), pg_catalog.current_setting('search_path')`).Scan(&state.pid, &state.path))
+		return state
+	}
+	original := readSession(t)
+	require.Equal(t, "sample, public", original.path)
+
+	raw, ok := c.funcRouter.(funcapi.RawMethodHandler)
+	require.True(t, ok)
+	info := func() *funcapi.FunctionResponse {
+		return raw.HandleRaw(ctx, funcapi.RawMethodRequest{Method: "query-plan", Info: true})
+	}
+	topQueryID := func(t *testing.T) string {
+		t.Helper()
+		rows := functionRows(t, callTopQueries(t, c, "calls"))
+		for _, row := range rows {
+			if row["query"] == "SELECT value FROM sample.readings" && row["user"] == name {
+				id, ok := row["rowId"].(string)
+				require.True(t, ok)
+				require.NotEmpty(t, id)
+				return id
+			}
+		}
+		t.Fatal("Top Queries did not list the recorded statement")
+		return ""
+	}
+	checkPlan := func(t *testing.T, id string) {
+		t.Helper()
+		resp := info()
+		require.Equal(t, 200, resp.Status, resp.Message)
+		require.Len(t, resp.RequiredParams, 1)
+		var selected string
+		for _, option := range resp.RequiredParams[0].Options {
+			if strings.Contains(option.Name, "SELECT value FROM sample.readings") {
+				assert.False(t, option.Disabled, option.Name)
+				selected = option.ID
+				break
+			}
+		}
+		require.Equal(t, base64.RawURLEncoding.EncodeToString([]byte(id)), selected,
+			"Query Plan and Top Queries name the same statement")
+		resp = raw.HandleRaw(ctx, funcapi.RawMethodRequest{Method: "query-plan", Args: []string{"statement:" + selected}})
+		rows := functionRows(t, resp)
+		require.NotEmpty(t, rows)
+		assert.Equal(t, "sample.readings", rows[0]["relation"])
+		assert.Equal(t, original, readSession(t), "successful requests restore the same pooled session")
+	}
+
+	id := topQueryID(t)
+	checkPlan(t, id)
+	if provider != "pg_stat_statements" {
+		return
+	}
+
+	t.Run("extension relocation with warm Top Queries cache", func(t *testing.T) {
+		exec(t, "ALTER EXTENSION pg_stat_statements SET SCHEMA moved_stats")
+		checkPlan(t, id)
+	})
+	exec(t, "ALTER EXTENSION pg_stat_statements SET SCHEMA stats")
+
+	t.Run("column-only SELECT", func(t *testing.T) {
+		// PostgreSQL 12's pg_stat_statements exposes total_time. Use the installed extension's column.
+		var timeColumn string
+		require.NoError(t, db.QueryRowContext(ctx, `
+SELECT attname
+FROM pg_catalog.pg_attribute
+WHERE attrelid = 'stats.pg_stat_statements'::pg_catalog.regclass
+  AND attname IN ('total_exec_time', 'total_time') AND NOT attisdropped
+ORDER BY attname
+LIMIT 1`).Scan(&timeColumn))
+		exec(t, "REVOKE SELECT ON stats.pg_stat_statements FROM PUBLIC, "+ident)
+		exec(t, "GRANT SELECT (dbid, userid, queryid, query, calls, "+
+			pgx.Identifier{timeColumn}.Sanitize()+") ON stats.pg_stat_statements TO "+ident)
+
+		// Start a fresh collector so Top Queries discovers exactly the columns the grant exposes.
+		c2 := New()
+		c2.DSN = roleDSN
+		require.NoError(t, c2.Init(ctx))
+		t.Cleanup(func() { c2.Cleanup(ctx) })
+		rows := functionRows(t, callTopQueries(t, c2, "calls"))
+		require.NotEmpty(t, rows)
+		assert.Contains(t, rows[0], "totalTime")
+		assert.NotContains(t, rows[0], "rows")
+
+		for _, req := range []funcapi.RawMethodRequest{
+			{Method: "query-plan", Info: true},
+			{Method: "query-plan", Args: []string{"statement:" + base64.RawURLEncoding.EncodeToString([]byte(id))}},
+		} {
+			resp := raw.HandleRaw(ctx, req)
+			assert.Equal(t, 503, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, "SELECT")
+			assert.Nil(t, resp.Data)
+			assert.Equal(t, original, readSession(t), "a listing failure restores the same pooled session")
+		}
+
+		exec(t, "GRANT SELECT ON stats.pg_stat_statements TO "+ident)
+		checkPlan(t, id)
 	})
 }
 
@@ -506,6 +676,30 @@ func assertUniqueKeys(t *testing.T, resp *funcapi.FunctionResponse, rows []map[s
 	for key, n := range seen {
 		assert.Equal(t, 1, n, "%s %q repeats", keyColumn, key)
 	}
+}
+
+func queryPlanTestRoleDSN(t *testing.T, dsn, database, role, password string) string {
+	t.Helper()
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		require.NoError(t, err)
+		u.User = url.UserPassword(role, password)
+		query := u.Query()
+		query.Del("user")
+		query.Del("password")
+		if database != "" {
+			u.Path = "/" + database
+			query.Del("dbname")
+			query.Del("database")
+		}
+		u.RawQuery = query.Encode()
+		return u.String()
+	}
+	// The generated identifiers and password consist solely of identifier-safe characters.
+	if database != "" {
+		dsn += " dbname=" + database
+	}
+	return dsn + " user=" + role + " password=" + password
 }
 
 func openTestDB(t *testing.T, dsn, dbname string) *sql.DB {

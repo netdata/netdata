@@ -4,6 +4,7 @@ package pgfunc
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -21,22 +22,6 @@ const (
 	paramSort          = "__sort"
 )
 
-// queryStatsSourceName names a supported query statistics view; each extension names its view after itself.
-type queryStatsSourceName string
-
-const (
-	queryStatsSourcePgStatMonitor    queryStatsSourceName = "pg_stat_monitor"
-	queryStatsSourcePgStatStatements queryStatsSourceName = "pg_stat_statements"
-)
-
-// queryStatsSource is an installed query statistics extension and the schema holding its view.
-type queryStatsSource struct {
-	name   queryStatsSourceName
-	schema string
-}
-
-func (s queryStatsSource) found() bool { return s.name != "" }
-
 // queryStatsSource detects the best installed query statistics extension in the DSN database, preferring
 // pg_stat_monitor. A detected source is cached; a missing one is checked again on the next call.
 func (r *router) queryStatsSource(ctx context.Context, db Queryer) (queryStatsSource, error) {
@@ -47,36 +32,19 @@ func (r *router) queryStatsSource(ctx context.Context, db Queryer) (queryStatsSo
 		return cached, nil
 	}
 
-	const query = `
-SELECT e.extname, n.nspname
-FROM pg_catalog.pg_extension e
-JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
-WHERE e.extname IN ('pg_stat_monitor', 'pg_stat_statements')`
-	rows, err := db.QueryContext(ctx, query)
+	var found queryStatsSource
+	err := db.QueryRowContext(ctx, `SELECT extname, nspname FROM (`+preferredStatsProviderSQL+`) provider`).
+		Scan(&found.name, &found.schema)
+	if errors.Is(err, sql.ErrNoRows) {
+		return queryStatsSource{}, nil
+	}
 	if err != nil {
 		return queryStatsSource{}, fmt.Errorf("querying installed extensions: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
 
-	var found queryStatsSource
-	for rows.Next() {
-		var src queryStatsSource
-		if err := rows.Scan(&src.name, &src.schema); err != nil {
-			return queryStatsSource{}, fmt.Errorf("querying installed extensions: %w", err)
-		}
-		if !found.found() || src.name == queryStatsSourcePgStatMonitor {
-			found = src
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return queryStatsSource{}, fmt.Errorf("querying installed extensions: %w", err)
-	}
-
-	if found.found() {
-		r.mu.Lock()
-		r.statsSource = found
-		r.mu.Unlock()
-	}
+	r.mu.Lock()
+	r.statsSource = found
+	r.mu.Unlock()
 	return found, nil
 }
 
@@ -384,19 +352,19 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.
 
 // detectColumns detects the statistics view and returns its Top Queries columns, caching what it detects.
 func (f *funcTopQueries) detectColumns(ctx context.Context) ([]pgColumn, error) {
-	conn, resp := f.router.conn(ctx, f.router.cfg.topQueriesTimeout())
+	read, resp := f.router.beginStatsRead(ctx, f.router.cfg.topQueriesTimeout())
 	if resp != nil {
 		return nil, errors.New(resp.Message)
 	}
-	defer func() { _ = conn.Close() }()
-	src, err := f.router.queryStatsSource(ctx, conn)
+	defer read.close()
+	src, err := f.router.queryStatsSource(ctx, read.tx)
 	if err != nil {
 		return nil, err
 	}
 	if !src.found() {
 		return nil, errors.New("no query statistics extension is installed")
 	}
-	view, err := f.router.queryStatsColumns(ctx, conn, src)
+	view, err := f.router.queryStatsColumns(ctx, read.tx, src)
 	if err != nil {
 		return nil, err
 	}
@@ -414,12 +382,12 @@ func (f *funcTopQueries) Handle(ctx context.Context, method string, params funca
 		return funcapi.UnavailableResponse("top-queries function has been disabled in configuration")
 	}
 	timeout := f.router.cfg.topQueriesTimeout()
-	conn, resp := f.router.conn(ctx, timeout)
+	read, resp := f.router.beginStatsRead(ctx, timeout)
 	if resp != nil {
 		return resp
 	}
-	defer func() { _ = conn.Close() }()
-	return f.collectTopQueries(ctx, conn, timeout, params.Column(paramSort))
+	defer read.close()
+	return f.collectTopQueries(ctx, read.tx, timeout, params.Column(paramSort))
 }
 
 // buildPgSortOptions builds sort options from pgAllColumns.
