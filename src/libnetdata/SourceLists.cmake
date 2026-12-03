@@ -226,6 +226,7 @@ set(LIBNETDATA_FILES
         os/os-macos-wrappers.h
         os/os-windows-wrappers.c
         os/os-windows-wrappers.h
+        os/os-ucrt64-compat.h
         os/get_system_cpus.c
         os/get_system_cpus.h
         os/sleep.c

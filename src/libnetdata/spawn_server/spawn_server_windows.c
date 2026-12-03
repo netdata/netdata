@@ -134,7 +134,7 @@ static BUFFER *argv_to_windows(const char **argv) {
 
 int set_fd_blocking(int fd) {
     // Windows anonymous pipes are blocking by default.  The fcntl(F_SETFL)
-    // stub in common.h uses ioctlsocket, which only accepts socket handles;
+    // stub in os/os-ucrt64-compat.h uses ioctlsocket, which only accepts socket handles;
     // calling it on a pipe handle yields WSAENOTSOCK (10038).  Nothing to do.
     (void)fd;
     return 0;
