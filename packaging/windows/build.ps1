@@ -31,8 +31,7 @@ $env:GOROOT = $goRoot
 $installPrefix = Join-Path $buildDir 'stage\opt\netdata'
 $buildType = if ($env:CMAKE_BUILD_TYPE) { $env:CMAKE_BUILD_TYPE } else { 'RelWithDebInfo' }
 $cFlags = if ($buildType -eq 'Debug') { '-O0 -ggdb -Wall -Wextra -Wno-char-subscripts -DNETDATA_INTERNAL_CHECKS=1 -Wa,-mbig-obj -pipe -D_FILE_OFFSET_BITS=64' } else { '-O2 -Wa,-mbig-obj -pipe -D_FILE_OFFSET_BITS=64' }
-$originalCFlags = $env:CFLAGS
-$env:CFLAGS = if ($originalCFlags) { "$originalCFlags $cFlags" } else { $cFlags }
+if ($env:CFLAGS) { $cFlags = "$env:CFLAGS $cFlags" }
 $cmakePrefixArgument = "-DCMAKE_PREFIX_PATH:PATH=$($msysRoot)\ucrt64"
 $configureArgs = @(
     '-S', $repoRoot, '-B', $buildDir, '-G', 'Ninja', "-DCMAKE_MAKE_PROGRAM=$ninja",
@@ -45,7 +44,10 @@ $configureArgs = @(
     '-DCMAKE_NINJA_FORCE_RESPONSE_FILE=ON',
     "-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O2 -g1 -DNDEBUG",
     "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -g1 -DNDEBUG",
-    '-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld', '-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld'
+    '-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld', '-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld',
+    # A cache entry, not CFLAGS: CMake reads CFLAGS only into a new cache, so a
+    # reconfigure with another build type would keep the old flags.
+    "-DCMAKE_C_FLAGS=$cFlags"
 )
 if ($WindowsPathPrefix) { $configureArgs += "-DNETDATA_WINDOWS_PATH_PREFIX=$WindowsPathPrefix" }
 if ($env:EXTRA_CMAKE_OPTIONS) { $configureArgs += ConvertFrom-WindowsCommandLine $env:EXTRA_CMAKE_OPTIONS }
@@ -55,13 +57,8 @@ $configureArgs += "-DCMAKE_INSTALL_PREFIX=$installPrefix"
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 $stageMarker = Join-Path $buildDir '.netdata-package-stage-ready'
 if (Test-Path -LiteralPath $stageMarker) { Remove-Item -LiteralPath $stageMarker -Force }
-try {
-    & $cmake @configureArgs
-    $configureExitCode = $LASTEXITCODE
-} finally {
-    $env:CFLAGS = $originalCFlags
-}
-if ($configureExitCode -ne 0) { exit $configureExitCode }
+& $cmake @configureArgs
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 & $cmake --build $buildDir
 $buildExitCode = $LASTEXITCODE
