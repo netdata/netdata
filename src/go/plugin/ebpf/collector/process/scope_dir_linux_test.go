@@ -3,6 +3,8 @@
 package process
 
 import (
+	"encoding/binary"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -41,6 +43,59 @@ func TestScopeSocketRestarts(t *testing.T) {
 		c, err := net.Dial("unixpacket", filepath.Join(dir, name))
 		require.NoError(t, err)
 		require.NoError(t, c.Close())
+	}
+}
+
+func TestScopeRunDirectoryACL(t *testing.T) {
+	run := t.TempDir()
+	t.Setenv("NETDATA_RUN_DIR", run)
+	for _, tt := range []struct {
+		name string
+		tag  uint16
+		perm uint16
+	}{
+		{"named user can write", 2, 7},
+		{"named group can write", 8, 7},
+		{"named user can read", 2, 5},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// The owning group can write in each case, so stat always
+			// reports 0775. Only the named entry changes.
+			acl := binary.LittleEndian.AppendUint32(nil, 2)
+			entry := func(tag, perm uint16, id uint32) {
+				acl = binary.LittleEndian.AppendUint16(acl, tag)
+				acl = binary.LittleEndian.AppendUint16(acl, perm)
+				acl = binary.LittleEndian.AppendUint32(acl, id)
+			}
+			const noID = ^uint32(0)
+			entry(1, 7, noID)
+			if tt.tag == 2 {
+				entry(tt.tag, tt.perm, uint32(os.Getuid()+1))
+			}
+			entry(4, 7, noID)
+			if tt.tag == 8 {
+				entry(tt.tag, tt.perm, uint32(os.Getgid()+1))
+			}
+			entry(16, 7, noID)
+			entry(32, 5, noID)
+			err := unix.Setxattr(run, "system.posix_acl_access", acl, 0)
+			if errors.Is(err, unix.EOPNOTSUPP) {
+				t.Skip("test filesystem lacks POSIX ACLs")
+			}
+			require.NoError(t, err)
+			st, err := os.Stat(run)
+			require.NoError(t, err)
+			require.EqualValues(t, 0o775, st.Mode().Perm())
+			dir, err := openScopeDirectory()
+			if dir != nil {
+				defer dir.Close()
+			}
+			if tt.perm == 7 {
+				require.ErrorContains(t, err, "ACL")
+			} else {
+				require.NoError(t, err)
+			}
+		})
 	}
 }
 
