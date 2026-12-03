@@ -572,6 +572,31 @@ func TestStatementReadFailures(t *testing.T) {
 		assertStatementSeries(t, serverValues(2, 2), h.cycle(10*time.Second), "an 11 s window")
 	})
 
+	t.Run("rows of a read that fails mid-rows do not count toward the ranking", func(t *testing.T) {
+		h := newStatementHarness(t, statementSourceV17)
+		h.c.MaxStatements = 1
+		names := []byte(" kind | oid | name\n---\n database | 5 | app\n user | 10 | alice\n")
+		h.expectRead(entry(1, 10), entry(2, 10))
+		h.cycle(10 * time.Second)
+		h.expectRead(entry(1, 30), entry(2, 20))
+		mockExpect(t, h.mock, queryStatementNames([]uint32{5}, []uint32{10}), names)
+		h.cycle(10 * time.Second) // the first ranking selects entry 1
+
+		h.expectReadRows(statementMockRows([]stmtRow{entry(2, 50), entry(1, 60)}).
+			RowError(1, errors.New("connection reset")))
+		h.cycle(time.Second)
+		h.expectRead(entry(1, 55), entry(2, 50))
+		h.cycle(10 * time.Second)
+
+		// Entry 1 spent 25 ms and entry 2 30 ms since the last complete read: entry 1 keeps its place unless entry 2's
+		// 30 ms are counted twice.
+		h.c.stmts.rankedAt = h.now.Add(-statementRankEvery)
+		h.expectRead(entry(1, 55), entry(2, 50))
+		mockExpect(t, h.mock, queryStatementNames([]uint32{5}, []uint32{10}), names)
+		h.cycle(10 * time.Second)
+		assert.Equal(t, []statementKey{{userid: 10, dbid: 5, queryid: 1}}, slices.Collect(maps.Keys(h.c.stmts.selected)))
+	})
+
 	t.Run("a source that is gone is detected again after five minutes", func(t *testing.T) {
 		h := newStatementHarness(t, statementSourceV17)
 		h.expectRead(entry(1, 10))
