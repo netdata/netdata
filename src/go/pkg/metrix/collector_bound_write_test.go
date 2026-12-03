@@ -144,6 +144,13 @@ func (h *boundWriteHarness) snapshotCounter(
 	return func(v SampleValue, _ ...LabelSet) { c.ObserveTotal(v, set) }
 }
 
+func (h *boundWriteHarness) snapshotCounterVec(m SnapshotMeter, name, key, value string) writeFunc {
+	if h.bound {
+		return m.Vec(key).Counter(name).WithLabelValues(value).ObserveTotal
+	}
+	return h.snapshotCounter(m, name, []Label{{Key: key, Value: value}})
+}
+
 // statefulCounterAdd returns the handle's Add, which always takes the general path.
 func (h *boundWriteHarness) statefulCounterAdd(m StatefulMeter, name string, labels []Label) writeFunc {
 	if h.bound {
@@ -442,20 +449,6 @@ func TestBoundWriteMatchesGeneralPath(t *testing.T) {
 				{write: func() { b(5); b(6) }, want: map[string]SampleValue{}},
 			}
 		},
-		"vec handles": func(h *boundWriteHarness) []boundWriteCycle {
-			sm := h.store.Write().SnapshotMeter("svc")
-			x, y := h.snapshotGaugeVec(sm, "g", "id", "x"), h.snapshotGaugeVec(sm, "g", "id", "y")
-			xAgain := h.snapshotGaugeVec(sm, "g", "id", "x")
-			return []boundWriteCycle{
-				{
-					write: func() { x(1); y(2); xAgain(3) },
-					want:  map[string]SampleValue{"svc.g{id=x}": 3, "svc.g{id=y}": 2},
-				},
-				{write: func() { xAgain(4); x(5) }, want: map[string]SampleValue{"svc.g{id=x}": 5}},
-				// Reversed order: y now stages into the slab slot x used in an earlier cycle.
-				{write: func() { y(10); x(11) }, want: map[string]SampleValue{"svc.g{id=x}": 11, "svc.g{id=y}": 10}},
-			}
-		},
 		"handle created inside a cycle": func(h *boundWriteHarness) []boundWriteCycle {
 			sm := h.store.Write().SnapshotMeter("svc")
 			var late writeFunc
@@ -467,23 +460,47 @@ func TestBoundWriteMatchesGeneralPath(t *testing.T) {
 				{write: func() { late(3) }, want: map[string]SampleValue{"svc.late{id=a}": 3}},
 			}
 		},
-		"frame dropped between a handle's writes": func(h *boundWriteHarness) []boundWriteCycle {
+	}
+
+	// Scenarios that depend on which frame an entry pointer belongs to run for both kinds: each
+	// kind has its own slab and its own bound-write fast path.
+	type vecFunc func(h *boundWriteHarness, m SnapshotMeter, name, key, value string) writeFunc
+	kinds := map[string]vecFunc{
+		"gauge":   (*boundWriteHarness).snapshotGaugeVec,
+		"counter": (*boundWriteHarness).snapshotCounterVec,
+	}
+	for kind, vec := range kinds {
+		tests[kind+" vec handles"] = func(h *boundWriteHarness) []boundWriteCycle {
 			sm := h.store.Write().SnapshotMeter("svc")
-			g := h.snapshotGauge(sm, "g", idA)
+			x, y := vec(h, sm, "m", "id", "x"), vec(h, sm, "m", "id", "y")
+			xAgain := vec(h, sm, "m", "id", "x")
+			return []boundWriteCycle{
+				{
+					write: func() { x(1); y(2); xAgain(3) },
+					want:  map[string]SampleValue{"svc.m{id=x}": 3, "svc.m{id=y}": 2},
+				},
+				{write: func() { xAgain(4); x(5) }, want: map[string]SampleValue{"svc.m{id=x}": 5}},
+				// Reversed order: y now stages into the slab slot x used in an earlier cycle.
+				{write: func() { y(10); x(11) }, want: map[string]SampleValue{"svc.m{id=x}": 11, "svc.m{id=y}": 10}},
+			}
+		}
+		tests[kind+" frame dropped between a handle's writes"] = func(h *boundWriteHarness) []boundWriteCycle {
+			sm := h.store.Write().SnapshotMeter("svc")
+			m := vec(h, sm, "m", "id", "a")
 			burst := make([]writeFunc, 2*frameShrinkMinPeak)
 			for i := range burst {
-				burst[i] = h.snapshotGaugeVec(sm, "burst", "id", fmt.Sprint(i))
+				burst[i] = vec(h, sm, "burst", "id", fmt.Sprint(i))
 			}
 			return []boundWriteCycle{
 				{
 					write: func() {
-						g(1)
+						m(1)
 						for _, b := range burst {
 							b(1)
 						}
 					},
 					want: func() map[string]SampleValue {
-						want := map[string]SampleValue{"svc.g{id=a}": 1}
+						want := map[string]SampleValue{"svc.m{id=a}": 1}
 						for i := range burst {
 							want[fmt.Sprintf("svc.burst{id=%d}", i)] = 1
 						}
@@ -491,9 +508,9 @@ func TestBoundWriteMatchesGeneralPath(t *testing.T) {
 					}(),
 				},
 				{write: func() {}, want: map[string]SampleValue{}},
-				{write: func() { g(2); g(3) }, want: map[string]SampleValue{"svc.g{id=a}": 3}},
+				{write: func() { m(2); m(3) }, want: map[string]SampleValue{"svc.m{id=a}": 3}},
 			}
-		},
+		}
 	}
 
 	for name, scenario := range tests {
