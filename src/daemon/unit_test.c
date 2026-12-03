@@ -3248,10 +3248,8 @@ static int test_inicfg_section_reload(void) {
 
     // reloading one section (as reload-labels does) must leave it exactly as the file has it now,
     // and must not touch the other sections
-    // the OS temporary directory; P_tmpdir is the drive root on UCRT64
     char tmpdir[FILENAME_MAX + 1];
-    size_t tmpdir_length = sizeof(tmpdir);
-    if(uv_os_tmpdir(tmpdir, &tmpdir_length) != 0) {
+    if(!os_tmpdir(tmpdir, sizeof(tmpdir))) {
         fprintf(stderr, "%s: cannot get the temporary directory\n", __FUNCTION__);
         return 1;
     }
