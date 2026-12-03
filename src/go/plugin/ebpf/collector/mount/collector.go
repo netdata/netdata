@@ -6,7 +6,6 @@ package mount
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -106,18 +105,9 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if c.reader == nil {
-		return errors.New("mount probes are not attached")
-	}
-	snapshot, readErr := c.reader.Read()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if readErr != nil {
-		return fmt.Errorf("read mount counters: %w", readErr)
+	snapshot, err := syscalls.ReadSnapshot(ctx, c.reader)
+	if err != nil {
+		return fmt.Errorf("read mount counters: %w", err)
 	}
 	for _, counter := range c.counters {
 		counts, ok := snapshot[counter.name]

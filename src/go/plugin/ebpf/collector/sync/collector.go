@@ -119,18 +119,9 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if c.reader == nil {
-		return errors.New("synchronization probes are not attached")
-	}
-	snapshot, readErr := c.reader.Read()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if readErr != nil {
-		return fmt.Errorf("read synchronization counters: %w", readErr)
+	snapshot, err := syscalls.ReadSnapshot(ctx, c.reader)
+	if err != nil {
+		return fmt.Errorf("read synchronization counters: %w", err)
 	}
 
 	var unavailable []string
