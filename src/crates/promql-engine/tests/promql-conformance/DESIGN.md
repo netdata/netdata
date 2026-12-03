@@ -1692,9 +1692,60 @@ In the public C fixture, the optimized release copied a 144-byte sample
 view once more per input. Four dense rate requests made 86,020 extra
 copies with identical provider work. Total instructions rose 7.45% in
 release and 0.79% in release-min. The latter build already avoided the
-extra copy. The private window callback is the measured cost to address.
+extra libc copy.
 
 [Source binding, start-time witnesses and paired resource measurements](streaming-moving-rate-source-starts-qualification.json)
+
+#### Borrowing the rolling window's sample view
+
+The page reader now lends its sample view to the window for the
+duration of the callback. A histogram header projection constructs
+a new view only when the header changes. The same reader and
+release schedule still serve the query.
+
+Four public C requests evaluated `rate(m_total[33s])` on 672 ticks
+each. Each request admitted 21,505 samples from 22 pages. Callgrind
+counted the following instructions at the exact endpoint.
+
+| Optimized build | Before source starts | With source starts | With borrowed samples |
+|---|---:|---:|---:|
+| Release | 52,158,805 | 56,044,517 | 45,030,529 |
+| Release-min | 106,073,397 | 106,912,953 | 86,956,137 |
+
+Across those requests the release build made 86,020, 172,040 and zero
+144-byte libc copies respectively. Release-min made zero at this site in
+all three builds. Extending the request one second past its final
+evaluation tick produced the same ordering. Each candidate request had
+one cursor, 39,649 B of peak
+owned memory and 2,424 B of workspace, the same as the source-start
+build. Both optimized suites passed 1,225 unit tests with two ignored.
+All 199,632 previously admitted panel records and all 3,756 focused Rust
+outcomes matched. The independent public C suite matched 1,728
+source-start cases and 36 cancellations.
+
+On Netdata the same dense, reset-free counter permits an exact comparison
+with native AVG over 32 increments per bucket. All 309,120 output values
+matched across 460 HTTP requests. Four fresh processes per arm supplied
+the timing medians.
+
+| Evaluator | First / repeat HTTP time | First / repeat process CPU | First peak RSS |
+|---|---:|---:|---:|
+| Native Netdata AVG | 9.65 / 2.66 ms | 25.13 / 3.33 ms | 72.38 MiB |
+| Streaming before source starts | 25.54 / 5.73 ms | 26.13 / 6.51 ms | 70.61 MiB |
+| Streaming with source starts | 26.40 / 5.58 ms | 26.47 / 6.40 ms | 70.54 MiB |
+| Streaming with borrowed samples | 25.49 / 5.33 ms | 26.48 / 6.03 ms | 70.63 MiB |
+
+Paired first and repeat HTTP times were 2.77× and 2.03× native.
+Repeat CPU was 1.80× native and 0.92× the preceding streaming build.
+The four ratios against that build ranged from 0.85× to 1.76×. That
+spread limits the precision of the live comparison. The deterministic
+instruction counts close the regression. First and repeat request-owned
+peaks stayed at 675,211 and 80,467 B. Distinct request pins stayed at
+299,489 and 3,272 B, with zero final ownership and pins. All repeat arms
+performed zero disk reads and decompressions. First requests read
+8,572,928 B on streaming and 7,176,192 B on native in the observed runs.
+
+[Signed sources, instruction counts and matched native requests](streaming-borrowed-window-samples-qualification.json)
 
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
