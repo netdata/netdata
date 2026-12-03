@@ -579,8 +579,7 @@ func selectedStatement(stmt *planStatement, provider queryStatsSourceName) (*pla
 	return stmt, nil
 }
 
-// explain plans the statement on a connection to its database, in a read-only transaction that ends with the
-// connection.
+// explain plans the statement on a private connection to its database, inside a read-only transaction.
 //
 // The simple query protocol runs every statement of a text, and GENERIC_PLAN needs it. So the server checks that
 // the text is one statement first: PostgreSQL 16+ parse PREPARE of it without running it, and 12-15 run PREPARE,
@@ -678,6 +677,17 @@ func (f *funcQueryPlan) explain(
 	}
 	if reason := plan.refusalReason(version); reason != "" {
 		return funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reason)
+	}
+
+	// A transaction pooler can release the backend as soon as ROLLBACK succeeds.
+	// Remove the named SQL statement while still pinned. Native EXPLAIN uses an unnamed protocol statement.
+	if version < pgVersion16 {
+		if _, err := conn.SimpleQuery(ctx, "DEALLOCATE "+preparedPlanName); err != nil {
+			return timeout.queryError(ctx, err, "deallocating the plan statement")
+		}
+	}
+	if _, err := conn.SimpleQuery(ctx, "ROLLBACK"); err != nil {
+		return timeout.queryError(ctx, err, "ending the plan transaction")
 	}
 
 	cs := planColumnSet()

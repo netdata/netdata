@@ -982,7 +982,7 @@ modules:
                 description: |
                   Query Plan is on by default. Configure a dedicated monitoring login and keep its session and effective roles equal to that login for default planning. PostgreSQL 12–15 check role membership. PostgreSQL 16 and later check the right to `SET ROLE`, so a grant that provides inheritance alone is insufficient.
 
-                  All DSN endpoints for one job must belong to the same PostgreSQL cluster. Query Plan uses database and role OIDs from that cluster. A pooler must route each statement's database name to the database with the recorded OID.
+                  All DSN endpoints for one job must belong to the same PostgreSQL cluster. Query Plan uses database and role OIDs from that cluster. A pooler must route each statement's database name to the database with the recorded OID. With PgBouncer transaction pooling, a successful plan releases the backend for reuse. Functions and extensions evaluated during planning must be suitable for transaction pooling. Use a direct PostgreSQL connection if each request needs an isolated backend.
 
                   Enable `functions.query_plan.plan_all_statements` only if you trust the authors of views and functions in the monitored database with the monitoring role's read privileges. Set `functions.query_plan.disabled` to turn Query Plan off.
               - title: Enable pg_stat_statements or pg_stat_monitor

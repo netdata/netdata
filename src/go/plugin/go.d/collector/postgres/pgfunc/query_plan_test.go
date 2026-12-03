@@ -378,6 +378,7 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 				{kind: "row", sql: effectiveSchemasSQL},
 				{kind: "parse", sql: "PREPARE netdata_query_plan AS " + joinText},
 				{kind: "simple", sql: "EXPLAIN (GENERIC_PLAN, FORMAT JSON, VERBOSE, SETTINGS) " + joinText},
+				{kind: "simple", sql: "ROLLBACK"},
 			}...),
 			wantHelp: "Planned with EXPLAIN (GENERIC_PLAN) on PostgreSQL 17.",
 		},
@@ -392,6 +393,8 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 				{kind: "query", sql: "PREPARE netdata_query_plan AS " + joinText},
 				{kind: "query", sql: preparedParamsSQL, args: []string{"netdata_query_plan"}},
 				{kind: "query", sql: "EXPLAIN (FORMAT JSON, VERBOSE, SETTINGS) EXECUTE netdata_query_plan(NULL, NULL)"},
+				{kind: "simple", sql: "DEALLOCATE netdata_query_plan"},
+				{kind: "simple", sql: "ROLLBACK"},
 			}...),
 			wantHelp: "Planned with PREPARE with plan_cache_mode = force_generic_plan on PostgreSQL 13.",
 		},
@@ -427,6 +430,31 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 				"A different type in the original statement can change the comparison operator and whether PostgreSQL uses an index.")
 			assert.Contains(t, resp.Help, `Database: shop. Recorded role: app. Planning role: netdata. search_path: "app", public.`)
 			assert.Len(t, selectorOptions(t, resp), 2)
+		})
+	}
+}
+
+func TestFuncQueryPlan_CleanupFailure(t *testing.T) {
+	for _, tc := range []struct {
+		version, lastSQL string
+		err              error
+		status           int
+	}{
+		{"150000", "DEALLOCATE netdata_query_plan", errors.New("deallocation failed"), 500},
+		{"150000", "DEALLOCATE netdata_query_plan", context.Canceled, 499},
+		{"170000", "ROLLBACK", context.DeadlineExceeded, 504},
+	} {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.conn.version = tc.version
+			pt.conn.fail = map[string]error{tc.lastSQL: tc.err}
+			pt.expectVersion(tc.version)
+			pt.expectStatements(stmtJoin)
+			resp := pt.handle(funcapi.RawMethodRequest{})
+			require.Equal(t, tc.status, resp.Status, resp.Message)
+			assert.Empty(t, resp.Data)
+			assert.Equal(t, tc.lastSQL, pt.conn.calls[len(pt.conn.calls)-1].sql)
+			assert.True(t, pt.conn.closed)
 		})
 	}
 }
@@ -777,7 +805,7 @@ func TestFuncQueryPlan_RefreshDisplayedStatement(t *testing.T) {
 		resp = selectID(activeID)
 		require.Equal(t, 200, resp.Status, resp.Message)
 		require.Contains(t, resp.Help, "Statement: "+subject)
-		require.Equal(t, "EXPLAIN (GENERIC_PLAN, FORMAT JSON, VERBOSE, SETTINGS) "+subject, pt.conn.calls[len(pt.conn.calls)-1].sql)
+		require.Contains(t, pt.conn.calls, planCall{kind: "simple", sql: "EXPLAIN (GENERIC_PLAN, FORMAT JSON, VERBOSE, SETTINGS) " + subject})
 		options = selectorOptions(t, resp)
 		require.Equal(t, []funcapi.ParamOption{customers, suppliers, displayed}, options)
 		activeID = options[2].ID
