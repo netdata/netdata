@@ -207,7 +207,7 @@ void nd_log_open(struct nd_log_source *e, ND_LOG_SOURCES source) {
             // UCRT64's open() cannot resolve MSYS2 POSIX paths (/c/...) —
             // translate to Windows form (C:\...) so the log file is actually created.
 #if defined(OS_WINDOWS)
-            char win_log_path[FILENAME_MAX + 1];
+            char win_log_path[OS_WINDOWS_PATH_TRANSLATION_MAX + 1];
             const char *log_path = e->method == NDLM_DEVNULL
                 ? "NUL"
                 : os_translate_path(win_log_path, e->filename, sizeof(win_log_path));
