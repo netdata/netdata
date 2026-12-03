@@ -774,6 +774,74 @@ fn literal_map_parameters_apply_after_the_window_is_evaluated() {
 }
 
 #[test]
+fn moving_last_owns_the_selected_histogram_across_ticks() {
+    fn sample(index: usize) -> Sample {
+        let (time_ms, value) = match index {
+            0 => (1000, SampleValue::Float(4.0)),
+            1 => (
+                2000,
+                SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                    count: 3.0,
+                    sum: 30.0,
+                    custom_values: Some(vec![1., 2., 3., 4.].into()),
+                    ..Default::default()
+                }),
+            ),
+            2 => (3000, SampleValue::Float(f64::from_bits(STALE_NAN_BITS))),
+            _ => (5000, SampleValue::Float(-0.0)),
+        };
+        Sample {
+            time_ms,
+            value,
+            ..crate::test_storage::counter(index)
+        }
+    }
+
+    let control = Control::default();
+    for (expr, sum) in [
+        ("last_over_time(counter_total[3s])", 30.0),
+        ("last_over_time(counter_total[3s]) * 2", 60.0),
+    ] {
+        let query = Engine::default()
+            .compile(expr.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 1);
+        provider.series[0].source.sample = sample;
+        let account = EngineAccounting::default().query();
+        let report = query.collect_request_reported_in(
+            &provider,
+            range(2000, 5000, 1000).into(),
+            &control,
+            &account,
+            Driver::Streaming,
+        );
+        let answer = report.result.as_ref().unwrap();
+        let points = &answer.series[0].points;
+        assert_eq!(points.len(), 4);
+        for (index, point) in points[..3].iter().enumerate() {
+            assert_eq!(point.time_ms, 2000 + index as i64 * 1000);
+            let OwnedValue::Histogram(histogram) = &point.value else {
+                panic!("expected selected histogram");
+            };
+            assert_eq!(histogram.as_ref().sum, sum);
+            assert!(histogram.as_ref().custom_values.is_none());
+        }
+        assert!(
+            matches!(points[3].value, OwnedValue::Float(f) if f.to_bits() == (-0.0f64).to_bits())
+        );
+        assert!(answer.annotations.is_empty());
+        let samples = report.observations.statistics.samples;
+        assert_eq!(
+            (samples.total_queryable_samples, samples.samples_read),
+            (42, 15)
+        );
+        provider.assert_closed();
+        drop(report);
+        account.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
 fn mixed_moving_float_reductions_credit_histogram_only_ticks() {
     fn sample(index: usize) -> Sample {
         let value = match index {

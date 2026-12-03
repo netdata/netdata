@@ -40,6 +40,9 @@ impl Member<'_> {
                 else {
                     return Ok(());
                 };
+                let SampleValueRef::Float(value) = value.as_ref() else {
+                    unreachable!("prepared group requires float results")
+                };
                 self.pending.push((t, value));
                 self.pending_samples
                     .resize((self.pending.len() - self.head) as u64);
@@ -288,7 +291,7 @@ impl Plan {
                     name,
                     first_label: (series.label_count() > 0).then(|| series.label(0).name),
                     through: None,
-                    windows: MovingWindows::new(window, self.first, account),
+                    windows: self.open_windows(window, account),
                     captures: OwnedSamples::new(account, 0),
                     pending: AccountedVec::new(account, MemoryKind::Workspace),
                     head: 0,

@@ -12,6 +12,7 @@ use crate::{
     range_rolling::{RollingOperator, WindowSchedule, WindowWork, Windows},
     range_windows::{MovingWindows, WindowOperator},
     statistics::{OwnedSamples, PrimaryProgress},
+    streaming::selector::SelectorValue,
     value::SampleValueRef,
 };
 
@@ -228,15 +229,15 @@ impl FoldRun<'_> {
         Ok(())
     }
 
-    fn value(
+    fn value<'v>(
         &mut self,
         ordinal: usize,
         time: i64,
-        value: Option<f64>,
+        value: Option<SampleValueRef<'v>>,
         units: u64,
         name: &[u8],
         first_label: Option<&[u8]>,
-    ) -> Result<Option<f64>, ExecutionError> {
+    ) -> Result<Option<SelectorValue<'v>>, ExecutionError> {
         self.progress.add(units);
         self.scope.prepared.sample_statistics_time(
             self.plan.fold,
@@ -258,12 +259,12 @@ impl FoldRun<'_> {
             self.window_note(Some(AnnotationKind::PossibleNonCounter), name)?;
         }
         if self.plan.maps.is_empty() {
-            return Ok(Some(value));
+            return Ok(Some(SelectorValue::Borrowed(value)));
         }
         let point = SampleRef {
             time_ms: time,
             start_time_ms: 0,
-            value: SampleValueRef::Float(value),
+            value,
         };
         Ok(apply_maps(
             &self.plan.maps,
@@ -275,8 +276,8 @@ impl FoldRun<'_> {
             self.account,
         )?
         .map(|result| match result.as_ref() {
-            SampleValueRef::Float(value) => value,
-            _ => unreachable!("a pointwise map on a float cannot produce a histogram"),
+            SampleValueRef::Float(value) => SelectorValue::Borrowed(SampleValueRef::Float(value)),
+            _ => result,
         }))
     }
 }
@@ -595,7 +596,7 @@ impl Plan {
                             let mut output =
                                 |run: &mut FoldRun<'_>,
                                  time,
-                                 value: Option<f64>,
+                                 value: Option<SampleValueRef<'_>>,
                                  units,
                                  samples: Option<OwnedSamples>|
                                  -> Result<(), ExecutionError> {
@@ -604,8 +605,9 @@ impl Plan {
                                     else {
                                         return Ok(());
                                     };
-                                    let _sample =
-                                        samples.unwrap_or_else(|| OwnedSamples::new(account, 1));
+                                    let _sample = samples.or_else(|| {
+                                        crate::statistics::hold_float(account, value.as_ref())
+                                    });
                                     scheduled_output::emit_point(
                                         sink,
                                         ordinal,
@@ -613,7 +615,7 @@ impl Plan {
                                         SampleRef {
                                             time_ms: time,
                                             start_time_ms: 0,
-                                            value: SampleValueRef::Float(value),
+                                            value: value.as_ref(),
                                         },
                                         control,
                                         account,
@@ -649,16 +651,10 @@ impl Plan {
                                     &mut |tick, result, units| {
                                         run.annotations(&result, window.parameters[0], name)?;
                                         if result.nonempty {
-                                            let value = result.value.map(|v| match v {
-                                                crate::result::OwnedValue::Float(f) => f,
-                                                _ => unreachable!(
-                                                    "numeric range functions return floats"
-                                                ),
-                                            });
                                             output(
                                                 &mut run,
                                                 tick,
-                                                value,
+                                                result.value.as_ref().map(|value| value.as_ref()),
                                                 units,
                                                 result.float_samples,
                                             )?;
@@ -740,13 +736,13 @@ impl Plan {
         work: &mut WindowWork,
         output: &mut impl FnMut(
             i64,
-            Option<f64>,
+            Option<SampleValueRef<'_>>,
             u64,
             Option<AnnotationKind>,
         ) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let mut input = crate::streaming::open_cursor(series, bounds, control, account)?;
-        let mut windows = MovingWindows::new(operator, self.first, account);
+        let mut windows = self.open_windows(operator, account);
         let mut captures = OwnedSamples::new(account, 0);
         // Finish each evaluation as samples pass it, including several ticks inside one page.
         let scanned = input.advance_window(self.last, control, |s, _| {
@@ -772,6 +768,18 @@ impl Plan {
             account,
             output,
         )
+    }
+
+    fn open_windows(&self, operator: WindowOperator, account: &QueryAccounting) -> MovingWindows {
+        // A grouped consumer can queue floats. A float map removes every histogram before that queue.
+        let accepts_selected_histograms = operator == WindowOperator::Last
+            && !self.maps.iter().copied().any(Map::needs_tick_diagnostics)
+            && (self.aggregate.is_none()
+                || self
+                    .maps
+                    .iter()
+                    .any(|map| matches!(map, Map::Function(PointwiseFunction::Float(..)))));
+        MovingWindows::new(operator, self.first, account, accepts_selected_histograms)
     }
 }
 

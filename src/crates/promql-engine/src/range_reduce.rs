@@ -423,16 +423,73 @@ impl FoldError {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct SelectedEndpoint {
+    value: Option<OwnedValue>,
+    time: Option<i64>,
+    samples: Option<crate::statistics::OwnedSamples>,
+}
+
+impl SelectedEndpoint {
+    pub(crate) fn update(
+        &mut self,
+        kind: FoldKind,
+        sample: SampleRef<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), Interrupted> {
+        let is_float = matches!(sample.value, SampleValueRef::Float(_));
+        let was_float = matches!(self.value, Some(OwnedValue::Float(_)));
+        let same_time = self.time == Some(sample.time_ms);
+        // The reference chooses a histogram when both types have the selected timestamp.
+        let replace = match kind {
+            FoldKind::First => self.time.is_none() || (same_time && !is_float && was_float),
+            FoldKind::Last => !same_time || !is_float || was_float,
+            _ => unreachable!("first or last endpoint"),
+        };
+        if replace {
+            let value = OwnedValue::copy_from_checked(
+                sample.value,
+                control,
+                account,
+                MemoryKind::Workspace,
+            )?;
+            if let Some(samples) = self
+                .samples
+                .as_mut()
+                .filter(|s| is_float && was_float && s.accounting().same_query(account))
+            {
+                // Both scalar values are live until the replacement succeeds.
+                samples.resize(2);
+                self.value = Some(value);
+                samples.resize(1);
+            } else {
+                let parts = crate::statistics::ValueParts::new(value, account);
+                self.value = Some(parts.value);
+                self.samples = parts.float_samples;
+            }
+            self.time = Some(sample.time_ms);
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn value(&self) -> SampleValueRef<'_> {
+        self.value
+            .as_ref()
+            .expect("occupied selection window")
+            .as_ref()
+    }
+}
+
 /// One owned window accumulator; None from finish_pass requests native replay.
 pub(crate) struct FoldStep {
-    selected_samples: Option<crate::statistics::OwnedSamples>,
+    selected: SelectedEndpoint,
     extrema_samples: Option<crate::statistics::OwnedSamples>,
     kind: FoldKind,
     start_timestamps: bool,
     count: u64,
     changes: i64,
-    selected: Option<OwnedValue>,
-    selected_time: Option<i64>,
     previous: Option<Previous>,
     float: Option<(f64, i64)>,
     float_last: Option<i64>,
@@ -446,14 +503,12 @@ pub(crate) struct FoldStep {
 impl FoldStep {
     pub(crate) fn new(kind: FoldKind, start_timestamps: bool) -> Self {
         Self {
-            selected_samples: None,
+            selected: SelectedEndpoint::default(),
             extrema_samples: None,
             kind,
             start_timestamps,
             count: 0,
             changes: 0,
-            selected: None,
-            selected_time: None,
             previous: None,
             float: None,
             float_last: None,
@@ -515,42 +570,8 @@ impl FoldStep {
         } else {
             self.histogram_last = Some(sample.time_ms);
         }
-        let histogram_tie = !is_float
-            && self.selected_time == Some(sample.time_ms)
-            && matches!(self.selected, Some(OwnedValue::Float(_)));
-        let replace = if kind == First {
-            self.count == 1 || histogram_tie
-        } else if kind == Last {
-            self.selected_time != Some(sample.time_ms)
-                || !is_float
-                || matches!(self.selected, Some(OwnedValue::Float(_)))
-        } else {
-            false
-        };
-        if replace {
-            let value = OwnedValue::copy_from_checked(
-                sample.value,
-                control,
-                account,
-                MemoryKind::Workspace,
-            )?;
-            let float_replacement = matches!(value, OwnedValue::Float(_))
-                && matches!(self.selected, Some(OwnedValue::Float(_)));
-            if let Some(samples) = self
-                .selected_samples
-                .as_mut()
-                .filter(|samples| float_replacement && samples.accounting().same_query(account))
-            {
-                // Preserve the overlap until the previously selected Float is replaced.
-                samples.resize(2);
-                self.selected = Some(value);
-                samples.resize(1);
-            } else {
-                let value = crate::statistics::ValueParts::new(value, account);
-                self.selected = Some(value.value);
-                self.selected_samples = value.float_samples;
-            }
-            self.selected_time = Some(sample.time_ms);
+        if matches!(kind, First | Last) {
+            self.selected.update(kind, sample, control, account)?;
         }
         if kind.previous() {
             let current = Previous::copy(
@@ -708,7 +729,7 @@ impl FoldStep {
             match kind {
                 Count => Some(OwnedValue::Float(self.count as f64)),
                 Present => Some(OwnedValue::Float(1.0)),
-                First | Last => self.selected.take(),
+                First | Last => self.selected.value.take(),
                 Min | Max => self.float.map(|(value, _)| OwnedValue::Float(value)),
                 Sum | Avg | Stdvar | Stddev => self.float_last.map(|_| {
                     OwnedValue::Float(
@@ -734,7 +755,7 @@ impl FoldStep {
             }
         };
         let float_samples = if matches!(kind, First | Last) {
-            self.selected_samples.take()
+            self.selected.samples.take()
         } else {
             value
                 .as_ref()
@@ -1473,11 +1494,11 @@ mod tests {
                 });
             assert_eq!(result, Err(FoldError::Interrupted(Interrupted::Cancelled)));
             assert_eq!(
-                selected_float_bits(step.selected.as_ref()),
+                selected_float_bits(step.selected.value.as_ref()),
                 Some(1.0f64.to_bits())
             );
-            assert_eq!(step.selected_time, Some(1000));
-            assert_eq!(step.selected_samples.as_ref().unwrap().units(), 1);
+            assert_eq!(step.selected.time, Some(1000));
+            assert_eq!(step.selected.samples.as_ref().unwrap().units(), 1);
             assert_eq!(account.current_samples(), 1);
             assert_eq!(account.snapshot().statistics.samples.peak_samples, 1);
             assert_eq!(owners.created, 0);
@@ -1502,10 +1523,10 @@ mod tests {
         assert_eq!(result, Ok(()));
         assert_eq!(control.check(), Err(Interrupted::Cancelled));
         assert_eq!(
-            selected_float_bits(step.selected.as_ref()),
+            selected_float_bits(step.selected.value.as_ref()),
             Some(2.0f64.to_bits())
         );
-        assert_eq!(step.selected_time, Some(2000));
+        assert_eq!(step.selected.time, Some(2000));
         assert_eq!(account.current_samples(), 1);
         assert_eq!(account.snapshot().statistics.samples.peak_samples, 2);
         drop(step);
@@ -1546,7 +1567,7 @@ mod tests {
         step.receive(average_pair(4).as_ref(), &control, &a)
             .unwrap();
         assert_eq!((a.current_samples(), b.current_samples()), (1, 0));
-        assert_eq!(step.selected_time, Some(5000));
+        assert_eq!(step.selected.time, Some(5000));
         let output = step.finish_pass(&control, &a).unwrap().unwrap();
         assert_eq!(
             selected_float_bits(output.value.as_ref()),
@@ -1606,7 +1627,7 @@ mod tests {
                 } else {
                     (last, 2000)
                 };
-                assert_eq!(step.selected_time, Some(time));
+                assert_eq!(step.selected.time, Some(time));
                 assert_eq!(step.count, 2);
                 let output = step.finish_pass(&control, &account).unwrap().unwrap();
                 assert_eq!(
@@ -1641,7 +1662,7 @@ mod tests {
         assert_eq!(account.snapshot().statistics.samples.peak_samples, u64::MAX);
         assert!(account.snapshot().counter_overflowed);
         assert_eq!(
-            selected_float_bits(step.selected.as_ref()),
+            selected_float_bits(step.selected.value.as_ref()),
             Some(2.0f64.to_bits())
         );
         drop((step, held));
