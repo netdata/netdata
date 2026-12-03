@@ -301,6 +301,50 @@ func TestGroupTakeover(t *testing.T) {
 	assert.Greater(t, after.Epoch, before.Epoch)
 }
 
+// Once a stopping runtime stops deciding, its group is withdrawn: a takeover is refused while the member still leaves.
+func TestGroupStoppingRefusesTakeover(t *testing.T) {
+	tc := newTestCluster(t, "a")
+	c := tc.collector("a")
+	shutdown, release := make(chan struct{}), make(chan struct{})
+	c.newTransport = func(listen string) func() (memberlist.NodeAwareTransport, error) {
+		newTransport := tc.net.Transport(listen)
+		return func() (memberlist.NodeAwareTransport, error) {
+			tr, err := newTransport()
+			if err != nil {
+				return nil, err
+			}
+			return &heldShutdown{NodeAwareTransport: tr, entered: shutdown, release: release}, nil
+		}
+	}
+	r, err := startGroup(t, c)
+	require.NoError(t, err)
+	require.True(t, tc.deps["a"].Registry.Promote(testGroup), "a running group accepts a takeover")
+
+	r.cancel()
+	select {
+	case <-shutdown:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the listener was not shut down")
+	}
+	assert.False(t, tc.deps["a"].Registry.Promote(testGroup), "a stopping group refuses a takeover")
+	assert.Empty(t, tc.deps["a"].Registry.Groups(), "a stopping group is not listed")
+	close(release)
+	r.stop(t)
+}
+
+// heldShutdown holds the transport's shutdown until released, so a test can act while the member leaves.
+type heldShutdown struct {
+	memberlist.NodeAwareTransport
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h *heldShutdown) Shutdown() error {
+	close(h.entered)
+	<-h.release
+	return h.NodeAwareTransport.Shutdown()
+}
+
 func collectSeries(tc *testCluster, id string) (map[string]metrix.SampleValue, error) {
 	return collecttest.CollectScalarSeries(tc.running[id].collector, metrix.ReadFlatten())
 }

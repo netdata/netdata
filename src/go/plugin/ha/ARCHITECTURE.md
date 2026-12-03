@@ -77,8 +77,9 @@ The Functions are process Function providers, so the plugin runs, and answers th
 A configuration update, a DynCfg restart, a disable then enable or a rotated secret replaces the runtime in the same
 process. Without carry-over the active member would start `pending` and stop its units for a hold-down.
 
-- The stopping runtime leaves a snapshot of its decision state (state, epochs, claims, leases) keyed by group and
-  member ID. The next runtime of that group takes it, if its epoch is the persisted one.
+- The stopping runtime first withdraws the group from `ha-status` and `ha-takeover`, then leaves a snapshot of its
+  decision state (state, epochs, claims, leases) keyed by group and member ID. The next runtime of that group takes
+  it, if its epoch is the persisted one.
 - Within the carry-over lifetime, half the shorter of the two runtimes' hold-downs after the stop, the new runtime
   resumes: an active member stays active with the same epoch. Later it starts `pending`, with its epochs.
 - Margin: peers start their hold-down no earlier than they see the member leave, so with equal hold-downs a resumed

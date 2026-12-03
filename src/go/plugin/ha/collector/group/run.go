@@ -81,7 +81,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if r.membership != nil {
 		// Publish the listener status and the advertised address; the decision does not change.
 		if err := r.evaluate(); err != nil {
-			r.membership.Stop(true)
+			r.stop(false)
 			return err
 		}
 	}
@@ -97,7 +97,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		}
 		select {
 		case <-ctx.Done():
-			r.stop()
+			r.stop(true)
 			return nil
 		case <-changes:
 		case <-r.promoteCh:
@@ -107,9 +107,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 			retry = r.startNetwork()
 		}
 		if err := r.evaluate(); err != nil {
-			if r.membership != nil {
-				r.membership.Stop(true)
-			}
+			r.stop(false)
 			return err
 		}
 		r.schedule(timer)
@@ -212,10 +210,14 @@ func (r *groupRuntime) schedule(timer *time.Timer) {
 	}
 }
 
-// stop leaves the member's state for the group's next runtime, then leaves the group.
-func (r *groupRuntime) stop() {
+// stop withdraws the group's status first, so no takeover is accepted once the runtime stops deciding. With
+// handOver it leaves the member's state for the group's next runtime. Then it leaves the group.
+func (r *groupRuntime) stop(handOver bool) {
 	c := r.c
-	c.deps.Handoffs.Put(c.Name, c.deps.Member.ID, r.core.Snapshot(c.now()))
+	r.publication.Close()
+	if handOver {
+		c.deps.Handoffs.Put(c.Name, c.deps.Member.ID, r.core.Snapshot(c.now()))
+	}
 	if r.membership != nil {
 		r.membership.Stop(true)
 	}
