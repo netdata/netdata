@@ -111,8 +111,8 @@ runtime's state instead of `pending`.
 ### Epoch
 
 1. The takeover epoch is the epoch at which a member last became active. It is persisted and advertised.
-2. On takeover the new epoch is one more than the highest epoch the member has seen since its process started: its
-   own and every peer's. A runtime resumed under role rule 7 keeps the highest epoch its predecessor saw.
+2. On takeover the new epoch is one more than the highest epoch the member has seen since its runtime started: its
+   own and every peer's. A runtime resumed under role rule 7 also keeps the highest epoch its predecessor saw.
 3. The epoch never changes except on takeover, and only the member that takes over changes its own.
 
 ### Units
@@ -186,7 +186,7 @@ the questions below open. Each is settled as follows; the alternatives were cons
 | Handover | The target takes over with a higher epoch; the heal rule moves the old active member to `standby`. Both collect until it sees the target. | A two-phase handover where the old member steps down first, which needs a confirmation message. |
 | Role across a runtime replacement in one process | Resume within half the hold-down (rule 7), so a configuration change does not stop collection. | Start `pending`, which stops the units of the active member for one hold-down on every configuration change. |
 | Role after a process restart | Always start `pending`; the persisted epoch makes the old active member first-ranked, so it regains the role after one hold-down if nobody took over. | Persist the role and resume active at once, which collects on both members if another took over meanwhile. |
-| Next takeover epoch after a restart | One more than the highest epoch seen since the process started; the highest epoch seen is not persisted. | Persist it too, so a restarted member never reuses a lower epoch. |
+| Next takeover epoch after a restart | One more than the highest epoch seen since the runtime started (with its predecessor's, when resumed); the highest epoch seen is not persisted. | Persist it too, so a restarted member never reuses a lower epoch. |
 
 ## What peers exchange
 

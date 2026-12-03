@@ -170,7 +170,7 @@ member declares a silent member failed within it, for every group size.
 |---|---|---|---|
 | `listen` | empty | IP literal and port (decimal, no leading zero) | The group's listener, UDP and TCP. Empty: no network, a group of one. |
 | `advertise` | empty | IP literal and port | The address peers use to reach this member, when it differs from `listen`. A wildcard `listen` with no `advertise` advertises one of the host's private addresses (memberlist accepts any forwardable RFC 6890 special-purpose address, such as RFC 1918 and 100.64.0.0/10); on a host with only public addresses the listener fails ("no private IP address found") until `advertise` is set. |
-| `peers` | empty | `host` or `host:port`; port defaults to the `listen` port | Members to join and rejoin. This member's own address is skipped, so every member can carry one list. Each entry names the address the member advertises (its `advertise`, or else its `listen` address); an entry that resolves only to another address of a running member matches no known member, so it is shown as an extra `failed` row and joined again every `failure_timeout`. Requires `listen`. |
+| `peers` | empty | `host` or `host:port`; port defaults to the `listen` port | Members to join and rejoin. This member's own address is skipped, so every member can carry one list. Each entry names the address the member advertises, as the `Address` column of that member's own `ha-status` row shows it (its `advertise`; else its `listen` address or, with a wildcard `listen`, the address memberlist chose); an entry that resolves only to another address of a running member matches no known member, so it is shown as an extra `failed` row and joined again every `failure_timeout`. Requires `listen`. |
 | `key` | empty | base64 of 32 bytes | The group key. Required with `listen`. |
 | `hold_down` | 10 s | 2 s to 10 min | How long no active member must be visible before this member takes over; while a higher-ranked member also waits to take over, up to twice as long. |
 | `failure_timeout` | 5 s | 2 s to 60 s | Bound on declaring a silent member failed. |
@@ -185,9 +185,10 @@ The framework's `update_every` and `autodetection_retry` apply as for any module
 | `ha.active_members` | `active` | members | Active members this member sees, itself included: 0 none, 1 normal, 2 or more a split |
 
 `ha-status` returns one row per member of every running group as the local member sees it: itself, every peer
-memberlist knows, and every configured peer that matches no known member (never reached, or forgotten after it
-departed). memberlist keeps a member that failed or left for 30 s; at the first rejoin round after that, a configured
-peer is shown by its address as `failed` and any other member is dropped, so `ha.members` stops counting a
+memberlist knows, and every configured peer that matches no known member (never reached, forgotten after it
+departed, or named by an address the member does not advertise). memberlist keeps a member that failed or left for 30 s; at the first rejoin round after that (a round can take a few
+`failure_timeout`s while configured peers do not answer), a configured peer is shown by its address as `failed` and
+any other member is dropped, so `ha.members` stops counting a
 decommissioned member that nobody configured. Columns: `Key` (hidden: `<group>/<member ID>`, or
 `<group>/<address>` for a configured peer that matches no known member), `Group`, `Member`, `Member ID` (hidden), `Address` (for the local
 member, the address it advertises: with a wildcard `listen` and no `advertise`, the address memberlist chose),

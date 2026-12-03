@@ -70,7 +70,8 @@ func (h *handler) Handle(ctx context.Context, method string, _ funcapi.ResolvedP
 	return &funcapi.FunctionResponse{
 		Status: 200,
 		Help: "One row per member of every running group, as this Agent sees it: itself, every peer it knows and " +
-			"every configured peer that matches no member it knows (never reached, or forgotten after it departed). " +
+			"every configured peer that matches no member it knows (never reached, forgotten after it departed, or " +
+			"named by an address the member does not advertise). " +
 			"A member is alive until it is declared failed. Two active members in one group are a split. A group " +
 			"that is not running is not listed.",
 		Columns:           cols.BuildColumns(),
@@ -128,7 +129,7 @@ func columns() []funcapi.ColumnMeta {
 		textColumn("Local", "yes for this Agent's own member", true),
 		textColumn("Membership", "alive, failed or left. A silent member stays alive until it is declared failed, "+
 			"at most the group's failure timeout after it went silent. A member that failed or left is listed for 30 "+
-			"seconds or a little longer; then a configured peer is listed by its address as failed and any other "+
+			"seconds, and up to a few failure timeouts longer while configured peers do not answer; then a configured peer is listed by its address as failed and any other "+
 			"member is no longer listed. A configured peer that matches no known member is failed", true),
 		textColumn("Role", "Role the member advertises: active, pending or standby; empty unless it is alive", true),
 		{

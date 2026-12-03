@@ -533,8 +533,8 @@ func (m *Membership) rejoinPeer(ctx context.Context, entry string) {
 
 // forgetDeparted drops the members that failed or left longer ago than memberlist keeps a dead node
 // (GossipToTheDeadTime), so the view holds the members memberlist knows: a departed member nobody configured leaves
-// the view, and a configured peer is shown by its address as failed. It runs once per rejoin round, so a departed
-// member is listed a little longer than that.
+// the view, and a configured peer is shown by its address as failed. It runs between rejoin rounds, so a departed
+// member is listed longer by up to a round, a few network timeouts while configured peers do not answer.
 func (m *Membership) forgetDeparted() {
 	after := m.cfg.forgetAfter
 	if after == 0 {
