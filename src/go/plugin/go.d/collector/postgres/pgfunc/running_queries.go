@@ -123,7 +123,7 @@ func (f *funcRunningQueries) Cleanup(context.Context) {}
 
 func (f *funcRunningQueries) Handle(ctx context.Context, _ string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
 	timeout := f.router.cfg.runningQueriesTimeout()
-	conn, resp := f.router.conn(ctx, timeout)
+	conn, _, resp := f.router.conn(ctx, timeout)
 	if resp != nil {
 		return resp
 	}

@@ -43,12 +43,13 @@ const catalogSearchPathSQL = "SET LOCAL search_path TO pg_catalog, pg_temp"
 const planClientEncodingSQL = "SET LOCAL client_encoding TO UTF8"
 
 type statsRead struct {
-	conn *sql.Conn
-	tx   *sql.Tx
+	conn         *sql.Conn
+	tx           *sql.Tx
+	usingMetrics bool
 }
 
 func (r *router) beginStatsRead(ctx context.Context, timeout functionTimeout) (*statsRead, *funcapi.FunctionResponse) {
-	conn, resp := r.conn(ctx, timeout)
+	conn, usingMetrics, resp := r.conn(ctx, timeout)
 	if resp != nil {
 		return nil, resp
 	}
@@ -58,7 +59,7 @@ func (r *router) beginStatsRead(ctx context.Context, timeout functionTimeout) (*
 		_ = conn.Close()
 		return nil, timeout.queryError(ctx, err, "starting the query statistics transaction")
 	}
-	read := &statsRead{conn: conn, tx: tx}
+	read := &statsRead{conn: conn, tx: tx, usingMetrics: usingMetrics}
 	if _, err := tx.ExecContext(ctx, catalogSearchPathSQL); err != nil {
 		read.close()
 		return nil, timeout.queryError(ctx, err, "setting the query statistics search path")

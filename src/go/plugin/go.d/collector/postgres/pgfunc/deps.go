@@ -18,9 +18,11 @@ type Queryer interface {
 // Deps provides connections to the DSN database and plan connections. The collector owns the pools; a Function
 // closes only the connections it receives.
 type Deps interface {
-	// Conn returns a connection for one request, waiting for it under ctx. It returns ErrNotReady while the
-	// collector has no pool to offer.
-	Conn(ctx context.Context) (*sql.Conn, error)
+	// Conn returns a request connection and reports whether it came from the metrics pool.
+	// It waits under ctx and returns ErrNotReady while the collector has no pool to offer.
+	Conn(ctx context.Context) (conn *sql.Conn, usingMetrics bool, err error)
+	// PlanConnAllowed reports whether the collector can currently spare a private plan connection.
+	PlanConnAllowed() bool
 	// ConnectDatabase opens a connection of its own to the named database with the job's DSN and authentication,
 	// outside the pools. The caller closes it.
 	ConnectDatabase(ctx context.Context, database string) (PlanConn, error)

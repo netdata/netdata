@@ -158,7 +158,7 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 	if req.Info {
 		resp = &funcapi.FunctionResponse{Status: 200, Help: queryPlanHelp}
 	} else {
-		resp = f.explain(ctx, timeout, target.stmt)
+		resp = f.explain(ctx, timeout, target)
 		if resp.Status != 200 {
 			return resp
 		}
@@ -169,8 +169,9 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 
 // planTarget holds the ranked previews and, for a data request, the statement to plan.
 type planTarget struct {
-	ranked []funcapi.ParamOption
-	stmt   *planStatement
+	ranked          []funcapi.ParamOption
+	stmt            *planStatement
+	listedOnMetrics bool
 }
 
 // The dashboard replaces its options on every successful response and needs the displayed ID for its next refresh.
@@ -189,10 +190,7 @@ func (t planTarget) selector() []funcapi.ParamConfig {
 }
 
 // findTarget reads the server version, the statement selector and, for a data request, the requested statement. It
-// releases its connection before returning, so a plan request holds one connection at a time. A connection from
-// Deps.Conn also leaves a metrics session open when it shares the metrics pool, so the plan session opened next is
-// always a second session and never takes the only one a server allows. A nil target comes with the response that
-// reports why there is none.
+// releases its connection before returning, so a plan request holds one connection at a time.
 func (f *funcQueryPlan) findTarget(
 	ctx context.Context,
 	timeout functionTimeout,
@@ -226,7 +224,7 @@ func (f *funcQueryPlan) findTarget(
 	if err != nil {
 		return nil, source.readError(ctx, timeout, err, "failed to list statements")
 	}
-	target := &planTarget{ranked: make([]funcapi.ParamOption, len(listed))}
+	target := &planTarget{ranked: make([]funcapi.ParamOption, len(listed)), listedOnMetrics: read.usingMetrics}
 	for i, s := range listed {
 		target.ranked[i] = s.option(s.listingReason())
 	}
@@ -589,8 +587,21 @@ func selectedStatement(stmt *planStatement, provider queryStatsSourceName) (*pla
 func (f *funcQueryPlan) explain(
 	ctx context.Context,
 	timeout functionTimeout,
-	stmt *planStatement,
+	target *planTarget,
 ) *funcapi.FunctionResponse {
+	checkAdmission := func() *funcapi.FunctionResponse {
+		if resp := timeout.interruption(ctx, nil); resp != nil {
+			return resp
+		}
+		if target.listedOnMetrics || !f.router.deps.PlanConnAllowed() {
+			return funcapi.ErrorResponse(503, "Query Plan is reserving the connection for metrics collection. Retry when a separate connection is available.")
+		}
+		return nil
+	}
+	if resp := checkAdmission(); resp != nil {
+		return resp
+	}
+	stmt := target.stmt
 	conn, err := f.router.deps.ConnectDatabase(ctx, stmt.startupName)
 	if err != nil {
 		return timeout.targetAcquisitionError(ctx, err, stmt.database, "failed to connect to database")
@@ -600,6 +611,10 @@ func (f *funcQueryPlan) explain(
 	// Authorization needs a fresh role-catalog snapshot after reading the connection settings.
 	if _, err := conn.SimpleQuery(ctx, "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"); err != nil {
 		return timeout.targetAcquisitionError(ctx, err, stmt.database, "failed to start a read-only transaction on database")
+	}
+	// A transaction pooler may have waited for a backend while metrics started sharing.
+	if resp := checkAdmission(); resp != nil {
+		return resp
 	}
 	if _, err := conn.SimpleQuery(ctx, planClientEncodingSQL); err != nil {
 		return timeout.queryError(ctx, err, "setting the planning connection's client encoding")

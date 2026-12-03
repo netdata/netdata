@@ -35,18 +35,19 @@ type planCall struct {
 
 // fakePlanConn answers plan requests like a server would, recording each one.
 type fakePlanConn struct {
-	version  string
-	calls    []planCall
-	fail     map[string]error // a call whose SQL starts with the key fails with the error
-	plan     string           // the EXPLAIN output
-	params   string           // the parameter count of the prepared statement
-	roleRow  []string         // the target role decision and the current recorded role name
-	roleErr  error
-	startup  []string // path, source and effective role
-	database []string // name and OID reported by the target
-	pathRow  []string // optional catalog setting and its scope
-	schemas  string   // effective PostgreSQL schema list
-	closed   bool
+	version    string
+	calls      []planCall
+	fail       map[string]error // a call whose SQL starts with the key fails with the error
+	plan       string           // the EXPLAIN output
+	params     string           // the parameter count of the prepared statement
+	roleRow    []string         // the target role decision and the current recorded role name
+	roleErr    error
+	startup    []string // path, source and effective role
+	database   []string // name and OID reported by the target
+	pathRow    []string // optional catalog setting and its scope
+	schemas    string   // effective PostgreSQL schema list
+	closed     bool
+	afterBegin func(context.Context)
 }
 
 func (c *fakePlanConn) do(kind, query string, args []string) ([]string, error) {
@@ -83,8 +84,12 @@ func (c *fakePlanConn) do(kind, query string, args []string) ([]string, error) {
 	return nil, nil
 }
 
-func (c *fakePlanConn) SimpleQuery(_ context.Context, sql string) ([]string, error) {
-	return c.do("simple", sql, nil)
+func (c *fakePlanConn) SimpleQuery(ctx context.Context, sql string) ([]string, error) {
+	rows, err := c.do("simple", sql, nil)
+	if err == nil && c.afterBegin != nil && strings.HasPrefix(sql, "BEGIN ") {
+		c.afterBegin(ctx)
+	}
+	return rows, err
 }
 
 func (c *fakePlanConn) Query(_ context.Context, sql string, args ...string) ([]string, error) {
@@ -612,6 +617,79 @@ func TestFuncQueryPlan_TargetDatabaseReadError(t *testing.T) {
 	}
 }
 
+func TestFuncQueryPlan_MetricsPriority(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		beforeDial bool
+		wantStatus int
+	}{
+		{"sharing before dial", true, 503},
+		{"sharing during BEGIN", false, 503},
+		{"canceled during BEGIN", false, 499},
+		{"deadline during BEGIN", false, 504},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.expectVersion("170002")
+			pt.expectStatements(stmtJoin)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.wantStatus == 504 {
+				var stop context.CancelFunc
+				ctx, stop = context.WithTimeout(ctx, 100*time.Millisecond)
+				defer stop()
+			}
+			allowed := !tc.beforeDial
+			deps := pt.router.deps.(testDeps)
+			deps.planAllowed = func() bool { return allowed }
+			pt.router.deps = deps
+			pt.conn.afterBegin = func(ctx context.Context) {
+				allowed = false
+				switch tc.wantStatus {
+				case 499:
+					cancel()
+				case 504:
+					<-ctx.Done()
+				}
+			}
+			resp := pt.router.HandleRaw(ctx, funcapi.RawMethodRequest{Method: queryPlanMethodID})
+			require.Equal(t, tc.wantStatus, resp.Status, resp.Message)
+			if tc.wantStatus == 503 {
+				assert.Contains(t, resp.Message, "metrics")
+			}
+			if tc.beforeDial {
+				assert.Empty(t, pt.databases)
+				return
+			}
+			require.Len(t, pt.conn.calls, 1)
+			assert.True(t, strings.HasPrefix(pt.conn.calls[0].sql, "BEGIN "))
+			assert.True(t, pt.conn.closed)
+		})
+	}
+}
+
+func TestFuncQueryPlan_SharedListing(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	deps := pt.router.deps.(testDeps)
+	deps.usingMetrics = true // The listing borrowed metrics, but the live policy now allows a plan.
+	pt.router.deps = deps
+	for _, tc := range []struct {
+		req    funcapi.RawMethodRequest
+		status int
+	}{
+		{funcapi.RawMethodRequest{Info: true}, 200},
+		{funcapi.RawMethodRequest{Args: []string{"statement:" + statementOptionID(stmtUpdate[0].(string))}}, 400},
+		{funcapi.RawMethodRequest{}, 503},
+	} {
+		pt.expectVersion("170002")
+		pt.expectStatements(stmtJoin, stmtUpdate)
+		resp := pt.handle(tc.req)
+		require.Equal(t, tc.status, resp.Status, resp.Message)
+		assert.Empty(t, pt.databases)
+		assert.Zero(t, pt.db.Stats().InUse)
+	}
+}
+
 func TestFuncQueryPlan_TargetBelowMinimum(t *testing.T) {
 	pt := newPlanTest(t, Config{})
 	pt.expectVersion("170002")
@@ -921,12 +999,13 @@ func TestFuncQueryPlan_ProviderLockErrors(t *testing.T) {
 }
 
 type planConnectionAttempts struct {
+	testDeps
 	listing, target int
 }
 
-func (d *planConnectionAttempts) Conn(context.Context) (*sql.Conn, error) {
+func (d *planConnectionAttempts) Conn(context.Context) (*sql.Conn, bool, error) {
 	d.listing++
-	return nil, ErrNotReady
+	return nil, false, ErrNotReady
 }
 
 func (d *planConnectionAttempts) ConnectDatabase(context.Context, string) (PlanConn, error) {

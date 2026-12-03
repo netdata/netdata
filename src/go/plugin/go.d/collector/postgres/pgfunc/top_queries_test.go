@@ -445,15 +445,22 @@ func TestResolveSortColumn(t *testing.T) {
 }
 
 type testDeps struct {
-	db      *sql.DB
-	connect func(ctx context.Context, database string) (PlanConn, error)
+	db           *sql.DB
+	connect      func(ctx context.Context, database string) (PlanConn, error)
+	planAllowed  func() bool
+	usingMetrics bool
 }
 
-func (d testDeps) Conn(ctx context.Context) (*sql.Conn, error) {
+func (d testDeps) PlanConnAllowed() bool {
+	return d.planAllowed == nil || d.planAllowed()
+}
+
+func (d testDeps) Conn(ctx context.Context) (*sql.Conn, bool, error) {
 	if d.db == nil {
-		return nil, ErrNotReady
+		return nil, false, ErrNotReady
 	}
-	return d.db.Conn(ctx)
+	conn, err := d.db.Conn(ctx)
+	return conn, d.usingMetrics, err
 }
 
 func (d testDeps) ConnectDatabase(ctx context.Context, database string) (PlanConn, error) {

@@ -30,20 +30,26 @@ const refusedConnRetryInterval = connMaxLifetime
 // Functions share the metrics connection for refusedConnRetryInterval: metrics and Functions wait for each other
 // meanwhile, but both work. Then Functions try their own pool again, so a temporary refusal does not last for the
 // rest of the job.
-func (d functionDeps) Conn(ctx context.Context) (*sql.Conn, error) {
+func (d functionDeps) Conn(ctx context.Context) (*sql.Conn, bool, error) {
 	c := d.collector
 	if c.functionDB == nil {
-		return nil, pgfunc.ErrNotReady
+		return nil, false, pgfunc.ErrNotReady
 	}
 	conn, err := d.ownConn(ctx)
 	if !errors.Is(err, errShareMetricsConn) {
-		return conn, err
+		return conn, false, err
 	}
 	db := c.metricsDB.Load()
 	if db == nil {
-		return nil, pgfunc.ErrNotReady
+		return nil, false, pgfunc.ErrNotReady
 	}
-	return db.Conn(ctx)
+	conn, err = db.Conn(ctx)
+	return conn, err == nil, err
+}
+
+func (d functionDeps) PlanConnAllowed() bool {
+	c := d.collector
+	return c.metricsDB.Load() != nil && !c.functionsShareMetricsConn()
 }
 
 var errShareMetricsConn = errors.New("functions share the metrics connection")

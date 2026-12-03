@@ -103,6 +103,7 @@ func TestQueryPlanSearchPathPostgreSQL(t *testing.T) {
 	c.DSN = monitorDSN
 	require.NoError(t, c.Init(ctx))
 	t.Cleanup(func() { c.Cleanup(ctx) })
+	require.NoError(t, c.Check(ctx))
 	raw, ok := c.funcRouter.(funcapi.RawMethodHandler)
 	require.True(t, ok)
 	ids := make(map[string]string, 2)

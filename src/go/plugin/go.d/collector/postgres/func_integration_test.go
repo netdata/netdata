@@ -336,6 +336,7 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 	c.DSN = dsn
 	require.NoError(t, c.Init(ctx))
 	t.Cleanup(func() { c.Cleanup(ctx) })
+	require.NoError(t, c.Check(ctx))
 	router, ok := c.funcRouter.(funcapi.RawMethodHandler)
 	require.True(t, ok)
 	info := router.HandleRaw(ctx, funcapi.RawMethodRequest{Method: "query-plan", Info: true})
@@ -522,6 +523,7 @@ SELECT EXISTS (SELECT 1 FROM pg_available_extension_versions WHERE name = $1 AND
 	c.DSN = roleDSN
 	require.NoError(t, c.Init(ctx))
 	t.Cleanup(func() { c.Cleanup(ctx) })
+	require.NoError(t, c.Check(ctx))
 	// Keep the single Function session available for checking the same backend after each request.
 	c.functionDB.SetMaxIdleConns(1)
 	type sessionState struct {
@@ -749,6 +751,7 @@ func TestQueryPlanTargetRolesPostgreSQL(t *testing.T) {
 	c.DSN = loginDSN
 	require.NoError(t, c.Init(ctx))
 	t.Cleanup(func() { c.Cleanup(ctx) })
+	require.NoError(t, c.Check(ctx))
 	var id string
 	for _, row := range functionRows(t, callTopQueries(t, c, "calls")) {
 		if row["user"] == app && row["query"] == statement {
@@ -841,6 +844,7 @@ func TestQueryPlanTargetRolesPostgreSQL(t *testing.T) {
 				collector.DSN = dsn
 				require.NoError(t, collector.Init(ctx))
 				t.Cleanup(func() { collector.Cleanup(ctx) })
+				require.NoError(t, collector.Check(ctx))
 			}
 			deps := functionDeps{collector: collector}
 			dials, statementCalls := 0, 0

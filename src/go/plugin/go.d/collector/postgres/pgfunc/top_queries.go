@@ -354,7 +354,7 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.
 
 // detectColumns detects the statistics view and returns its Top Queries columns, caching what it detects.
 func (f *funcTopQueries) detectColumns(ctx context.Context) ([]pgColumn, error) {
-	conn, resp := f.router.conn(ctx, f.router.cfg.topQueriesTimeout())
+	conn, _, resp := f.router.conn(ctx, f.router.cfg.topQueriesTimeout())
 	if resp != nil {
 		return nil, errors.New(resp.Message)
 	}
@@ -384,7 +384,7 @@ func (f *funcTopQueries) Handle(ctx context.Context, method string, params funca
 		return funcapi.UnavailableResponse("top-queries function has been disabled in configuration")
 	}
 	timeout := f.router.cfg.topQueriesTimeout()
-	conn, resp := f.router.conn(ctx, timeout)
+	conn, _, resp := f.router.conn(ctx, timeout)
 	if resp != nil {
 		return resp
 	}

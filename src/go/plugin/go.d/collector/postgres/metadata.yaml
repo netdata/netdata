@@ -39,7 +39,7 @@ modules:
           To collect metrics for database tables and indexes, it establishes an additional connection for each discovered database; when the server refuses one because of a connection limit, it tries that database again every 10 minutes.
           The Top Queries and Running Queries Functions open one more connection to the DSN database for each request and close it when the request ends, so they do not wait for metric collection and metric collection does not wait for them. They use the metrics connection instead, and the two wait for each other, in two cases: for 10 minutes after the server refuses a metrics or Function connection because of a connection limit (for example, a monitoring role created with `CONNECTION LIMIT 1`), and for a request that arrives while the metrics connection is closed between its 10-minute reconnects. On a server or role that allows one connection, a collection can still fail at most once in 10 minutes, when metrics reconnect during a Function request.
 
-          The Query Plan Function opens a connection to the statement's database for each request and closes it when the request ends; it never uses the metrics connection.
+          Query Plan lists statements using the same connection policy as Top Queries. It releases that connection before opening a private connection to the statement's database. If listing used the metrics connection, you can still see the choices, but requesting a plan returns HTTP 503. Query Plan also checks that the collector can spare a connection before connecting and after starting the planning transaction.
 
           Database load (PostgreSQL 10 and later) is one `pg_stat_activity` sample per update interval: the client sessions, and the parallel workers of their queries, that are running a statement at that moment, by `wait_event_type`:
 
@@ -351,9 +351,13 @@ modules:
             when: Query Plan opens a connection for the selected statement.
             cause: A pooler alias routed the connection to a different database, or the database was dropped and recreated under the same name.
             fix: Check the target database in the pooler configuration. If the database was recreated, select a statement recorded in the new database.
+          - error: "Query Plan is reserving the connection for metrics collection"
+            when: Query Plan has selected a statement and needs a private connection to plan it.
+            cause: The listing used the metrics connection, or the collector needs to keep a connection available for metrics. A limit on the listing database can also prevent planning a statement from another database.
+            fix: Retry after metrics connect or the sharing interval ends. If this keeps happening, check the connection limits on the monitoring role, the listing database and the server.
           - error: "the server refused a connection to database `database` because of a connection limit; a query plan needs one connection besides the metrics connection"
             when: Query Plan explains a statement.
-            cause: The monitoring role, the database or the server reached its connection limit, for example a monitoring role created with `CONNECTION LIMIT 1`. Query Plan opens its own connection for each request and never shares the metrics connection.
+            cause: PostgreSQL refused the private planning connection because the monitoring role, the target database or the server reached its connection limit.
             fix: |
               Raise the monitoring role's connection limit by one. For a role limited to one connection:
 
