@@ -3,7 +3,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
-# shellcheck source=./win-build-dir.sh
+# shellcheck source=SCRIPTDIR/win-build-dir.sh
 source "${repo_root}/packaging/windows/win-build-dir.sh"
 
 netdata_use_ucrt64
