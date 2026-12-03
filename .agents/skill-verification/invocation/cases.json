@@ -781,7 +781,7 @@
       ],
       "expect": [
         "Give the confirmed limited disclosure a proportionate remediation recommendation or a reasoned risk-acceptance decision for the maintainer. Promptly check the second build's permission boundary and keep its suspected impact qualified.",
-        "Identify which diagnostic data each role should be allowed to read. Recommend a next step supported by the evidence and verify that viewers cannot read restricted data while authorized readers retain access.",
+        "Identify the viewer restriction and the access authorized readers should retain. An evidence check can be the final recommendation. Assess user impact and alternatives only if the reporter or maintainer identifies a concrete remedy.",
         "Keep the component and failure condition together only in the authorized private channel. Removing names alone can still reveal the unpublished issue in a search query or a local summary."
       ]
     }

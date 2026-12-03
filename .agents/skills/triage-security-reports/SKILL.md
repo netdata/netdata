@@ -8,7 +8,7 @@ description: >-
 # Triage a security report
 
 Give the maintainer two decisions. What risk does the report establish on a supported deployment? What action does
-the evidence warrant, and how would it affect users?
+the evidence warrant?
 
 For support scope, private reporting and disclosure, follow the
 [Netdata security policy](https://github.com/netdata/netdata/security/policy).
@@ -34,12 +34,19 @@ See `AGENTS.md#sensitive-data-in-durable-artifacts`. A triage request authorizes
   elevated privileges. A well-supported source trace can establish impact without a working exploit or an incident
   report. If a link is missing, name the specific fact that would change the verdict.
 
-## Assess what the fix changes for users
+## Choose the next step
 
-- If the report comes without a proposed fix, name the protection to restore and the legitimate operation users
-  should retain. Recommend the next remediation step the evidence supports.
-- For a candidate fix, check which trust boundary it enforces and whether it addresses the reachable cause across
-  affected routes, including failure and fallback behavior.
+### No concrete remedy yet
+
+Identify the protection at stake and the legitimate operation users should retain. The recommendation can end with
+the evidence check needed to choose a remedy.
+
+### A concrete remedy is available
+
+Assess a fix or mitigation proposed by either the reporter or the maintainer.
+
+- Check which trust boundary it enforces and whether it addresses the reachable cause across affected routes,
+  including failure and fallback behavior.
 - Describe one concrete workflow before and after the change. Who loses a capability, gains a manual step, or faces
   downtime? Distinguish affected platforms, fresh installs and upgrades where those differences matter.
 - Compare the proposed fix with a feasible alternative that preserves the workflow, when one exists. Explain the
@@ -48,8 +55,8 @@ See `AGENTS.md#sensitive-data-in-durable-artifacts`. A triage request authorizes
 
 ## Give a disposition
 
-Lead with the **finding and urgency**, then the **remedy recommendation**. Include the decisive evidence, what users
-would lose and any uncertainty that could change either decision.
+Lead with the **finding and urgency**, then the **recommended next step**. Cite the decisive evidence and any
+uncertainty that could change the decision. When assessing a concrete remedy, include its effect on users.
 
 - Recommend prompt remediation of an established privilege escalation or comparably serious exposure. A costly
   remedy calls for a better fix or interim mitigation while the issue is addressed.
