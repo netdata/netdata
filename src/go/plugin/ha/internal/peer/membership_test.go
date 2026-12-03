@@ -4,6 +4,7 @@ package peer
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"log/slog"
@@ -168,6 +169,20 @@ func TestPartitionAndHeal(t *testing.T) {
 
 	g.net.Heal()
 	g.waitView(t, "the partition heals", func(_ string, v View) bool { return len(v.Peers) == 3 && allState(v, Alive) })
+}
+
+// A round of rejoins takes about one network timeout however many configured peers do not answer, so a member
+// cut off from several peers still tries each of them once per failure timeout.
+func TestRejoinRoundIsBoundedByOneTimeout(t *testing.T) {
+	g := newTestGroup(t, "g", "a", "b", "c", "d")
+	g.net.HoldBlockedDials()
+	g.net.Isolate(g.addrs["a"], g.allAddrs())
+	g.start(t, "a")
+
+	start := time.Now()
+	g.members["a"].rejoin(context.Background())
+	elapsed := time.Since(start)
+	assert.Less(t, elapsed, 2*testFailureTimeout, "a round of rejoins to three silent peers")
 }
 
 // A departed member is forgotten when memberlist forgets it: a member nobody configured leaves the view, and a

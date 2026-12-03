@@ -478,35 +478,43 @@ func (m *Membership) rejoinLoop(ctx context.Context) {
 	}
 }
 
+// rejoin joins every configured peer that is not alive, all at once, so a round takes one network timeout however
+// many peers do not answer.
 func (m *Membership) rejoin(ctx context.Context) {
+	var wg sync.WaitGroup
 	for _, entry := range m.cfg.Peers {
-		if ctx.Err() != nil {
-			return
-		}
-		addr, err := m.cfg.peerAddress(entry)
-		if err != nil {
-			continue
-		}
-		addrs, err := resolve(ctx, addr, m.cfg.FailureTimeout)
-		if err != nil {
-			m.log.Limit("ha-peer-resolve:"+entry, 1, logLimitWindow).Warningf("resolve peer %s: %v", entry, err)
-			continue
-		}
-		m.mu.Lock()
-		m.resolved[entry] = addrs
-		skip := slices.ContainsFunc(addrs, func(a string) bool {
-			return m.self[a] || m.aliveAt(a)
-		})
-		ml := m.ml
-		m.mu.Unlock()
-		if skip {
-			continue
-		}
-		if _, err := ml.Join([]string{addr}); err != nil {
-			m.log.Limit("ha-peer-join:"+entry, 1, logLimitWindow).Debugf("join peer %s: %v", entry, err)
-		}
-		notify(m.changes)
+		wg.Go(func() { m.rejoinPeer(ctx, entry) })
 	}
+	wg.Wait()
+}
+
+func (m *Membership) rejoinPeer(ctx context.Context, entry string) {
+	if ctx.Err() != nil {
+		return
+	}
+	addr, err := m.cfg.peerAddress(entry)
+	if err != nil {
+		return
+	}
+	addrs, err := resolve(ctx, addr, m.cfg.FailureTimeout)
+	if err != nil {
+		m.log.Limit("ha-peer-resolve:"+entry, 1, logLimitWindow).Warningf("resolve peer %s: %v", entry, err)
+		return
+	}
+	m.mu.Lock()
+	m.resolved[entry] = addrs
+	skip := slices.ContainsFunc(addrs, func(a string) bool {
+		return m.self[a] || m.aliveAt(a)
+	})
+	ml := m.ml
+	m.mu.Unlock()
+	if skip {
+		return
+	}
+	if _, err := ml.Join([]string{addr}); err != nil {
+		m.log.Limit("ha-peer-join:"+entry, 1, logLimitWindow).Debugf("join peer %s: %v", entry, err)
+	}
+	notify(m.changes)
 }
 
 // forgetDeparted drops the members that failed or left longer ago than memberlist keeps a dead node

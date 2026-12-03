@@ -19,6 +19,8 @@ import (
 type Network struct {
 	mu      sync.Mutex
 	blocked map[[2]string]bool
+	// holdDials makes a dial to a cut address wait for its timeout, as a dial whose packets are dropped does.
+	holdDials bool
 }
 
 func NewNetwork() *Network {
@@ -39,6 +41,14 @@ func (n *Network) Isolate(addr string, others []string) {
 	}
 }
 
+// HoldBlockedDials makes every later dial to a cut address wait for its timeout before it fails, as a dial whose
+// packets are dropped does. By default such a dial fails at once.
+func (n *Network) HoldBlockedDials() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.holdDials = true
+}
+
 // Heal restores all traffic.
 func (n *Network) Heal() {
 	n.mu.Lock()
@@ -50,6 +60,12 @@ func (n *Network) isBlocked(from, to string) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.blocked[[2]string{from, to}]
+}
+
+func (n *Network) holdsDials() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.holdDials
 }
 
 // Transport returns a factory of loopback transports bound to listen, on this network.
@@ -99,6 +115,9 @@ func (t *transport) WriteToAddress(b []byte, a memberlist.Address) (time.Time, e
 
 func (t *transport) DialTimeout(addr string, timeout time.Duration) (net.Conn, error) {
 	if t.net.isBlocked(t.self, addr) {
+		if t.net.holdsDials() {
+			time.Sleep(timeout)
+		}
 		return nil, errBlocked
 	}
 	return t.NetTransport.DialTimeout(addr, timeout)
