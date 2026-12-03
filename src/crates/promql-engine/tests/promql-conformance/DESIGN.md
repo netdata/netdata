@@ -283,6 +283,15 @@ subquery fixture, the successive group values are 2, 6, absent, 10 and 14. Four-
 at seconds 5, 8 and 11 return 4, 10 and 12. Starting at second 8 returns the same last two values.
 [Subquery consumer](../../src/streaming/subquery.rs)
 
+The 16-query panel matched the pinned Prometheus reference on all 2,544 values across both release profiles
+and three page sizes. With 20 DBengine counters and a 97-second dashboard step, the nested query matched
+the frozen evaluator bit for bit and the independent generator within one ULP. It read 16,720 source
+positions against 356,588 for the full request, and 12,840 against 206,021 after cropping the start. In a
+three-input fixture, extending the output from 21 to 321 ticks kept both peak workspace and peak samples
+constant. Each group holds at most one buffered child value and an accumulator for each occupied outer
+window, up to the window length divided by the outer step, rounded up. Stage 3 will measure the effect
+of higher group counts. [Subquery qualification record](streaming-subquery-qualification.json)
+
 **Grouped cost checkpoint.** On isolated restores of the same tier-0 store, 128 requests returned 14,752
 checked values. The two PromQL evaluators agreed bit for bit with the generator. Native's seven-decimal
 output agreed within 0.000000060. Both stores produce one group. Separate fixture cases exercise named
