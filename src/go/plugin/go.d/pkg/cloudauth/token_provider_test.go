@@ -76,7 +76,97 @@ func TestTokenProviderCachesToken(t *testing.T) {
 	token, _, err = p.Token(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, "token-1", token)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _, err = p.Token(canceled)
+	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, 1, calls)
+}
+
+type tokenResult struct {
+	token  string
+	expiry time.Time
+	err    error
+}
+
+func requestToken(ctx context.Context, p *TokenProvider) <-chan tokenResult {
+	result := make(chan tokenResult, 1)
+	go func() {
+		token, expiry, err := p.Token(ctx)
+		result <- tokenResult{token, expiry, err}
+	}()
+	return result
+}
+
+func TestTokenProviderWaiters(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	expires := time.Now().Add(time.Hour)
+	calls := 0
+	cred := fakeTokenCredential{getToken: func(ctx context.Context, _ policy.TokenRequestOptions) (azcore.AccessToken, error) {
+		calls++
+		if calls == 1 {
+			close(started)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return azcore.AccessToken{}, ctx.Err()
+			}
+		}
+		return azcore.AccessToken{Token: "shared", ExpiresOn: expires}, nil
+	}}
+	p, err := NewTokenProvider(cred, []string{"scope"}, time.Minute)
+	require.NoError(t, err)
+
+	ownerCtx, stopOwner := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stopOwner()
+	owner := requestToken(ownerCtx, p)
+	<-started
+	live := requestToken(t.Context(), p)
+	waitCtx, cancelWaiter := context.WithCancel(t.Context())
+	defer cancelWaiter()
+	waiter := requestToken(waitCtx, p)
+
+	shortCtx, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer stop()
+	_, _, err = p.Token(shortCtx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	cancelWaiter()
+	require.ErrorIs(t, (<-waiter).err, context.Canceled)
+
+	close(release)
+	want := tokenResult{token: "shared", expiry: expires}
+	assert.Equal(t, want, <-owner)
+	assert.Equal(t, want, <-live)
+	assert.Equal(t, 1, calls)
+}
+
+func TestTokenProviderWaiterRefreshesAfterOwnerCancellation(t *testing.T) {
+	started := make(chan struct{})
+	calls := 0
+	cred := fakeTokenCredential{getToken: func(ctx context.Context, _ policy.TokenRequestOptions) (azcore.AccessToken, error) {
+		calls++
+		if calls == 1 {
+			close(started)
+			<-ctx.Done()
+			return azcore.AccessToken{}, ctx.Err()
+		}
+		return azcore.AccessToken{Token: "new", ExpiresOn: time.Now().Add(time.Hour)}, nil
+	}}
+	p, err := NewTokenProvider(cred, []string{"scope"}, time.Minute)
+	require.NoError(t, err)
+
+	ownerCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	owner := requestToken(ownerCtx, p)
+	<-started
+	stop := time.AfterFunc(20*time.Millisecond, cancel)
+	defer stop.Stop()
+	token, _, err := p.Token(t.Context())
+	assert.ErrorIs(t, ownerCtx.Err(), context.Canceled, "the live caller waits for the owner's refresh")
+	require.ErrorIs(t, (<-owner).err, context.Canceled)
+	require.NoError(t, err)
+	assert.Equal(t, "new", token)
+	assert.Equal(t, 2, calls)
 }
 
 func TestTokenProviderRefreshesNearExpiry(t *testing.T) {

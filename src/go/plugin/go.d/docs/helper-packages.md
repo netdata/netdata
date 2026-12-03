@@ -570,6 +570,10 @@ Why:
 
 Use `src/go/plugin/go.d/pkg/cloudauth` when a cloud collector needs supported cloud-provider credentials.
 
+When connections share a `TokenProvider`, pass each caller's context to `Token`. The caller that
+starts an Azure refresh owns it. Other callers can cancel their wait independently or reuse the
+resulting token.
+
 When:
 
 - the collector supports `cloud_auth` configuration;

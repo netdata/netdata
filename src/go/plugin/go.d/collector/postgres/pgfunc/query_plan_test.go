@@ -1079,6 +1079,16 @@ func TestFuncQueryPlan_Errors(t *testing.T) {
 			wantStatus: 500,
 			wantMsg:    `failed to connect to database "shop": FATAL: permission denied for database "shop"`,
 		},
+		"target connection canceled": {
+			connectErr: context.Canceled,
+			wantStatus: 499,
+			wantMsg:    "query canceled",
+		},
+		"target connection deadline": {
+			connectErr: context.DeadlineExceeded,
+			wantStatus: 504,
+			wantMsg:    "query timed out",
+		},
 		"connection limit": {
 			connectErr: &pgconn.PgError{
 				Severity: "FATAL",
