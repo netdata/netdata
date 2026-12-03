@@ -315,8 +315,8 @@ mqtt_wss_client mqtt_wss_new(
         nd_log(NDLS_DAEMON, NDLP_ERR, "Couldn't create ACLK wakeup sockets");
         goto fail_2;
     }
-    if (sock_setnonblock(client->write_notif_pipe[PIPE_READ_END], true) == -1 ||
-        sock_setnonblock(client->write_notif_pipe[PIPE_WRITE_END], true) == -1) {
+    if (sock_setnonblock(client->write_notif_pipe[PIPE_READ_END], true) != 1 ||
+        sock_setnonblock(client->write_notif_pipe[PIPE_WRITE_END], true) != 1) {
         sock_close(client->write_notif_pipe[PIPE_READ_END]);
         sock_close(client->write_notif_pipe[PIPE_WRITE_END]);
         nd_log(NDLS_DAEMON, NDLP_ERR, "Couldn't configure ACLK wakeup sockets");
