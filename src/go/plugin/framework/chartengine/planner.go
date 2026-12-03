@@ -214,8 +214,12 @@ type planBuildContext struct {
 	// owned by their materialized template.
 	chartOwnerOverrides map[string]string
 	// chartStates and values back per-build chart state and update values; both
-	// are sized from the previous build and fall back to ordinary allocation.
-	chartStates      []chartState
+	// fit the previous build and fall back to ordinary allocation. chartsByID,
+	// chartStates and chartIDs are engine scratch given back when the build ends;
+	// values leaves the build in the plan.
+	chartStates []chartState
+	// chartIDs lists the observed charts in materialization order.
+	chartIDs         []string
 	values           []UpdateDimensionValue
 	materialized     *materializedState
 	materializedByID map[string]*materializedChartState
@@ -316,6 +320,9 @@ func (e *Engine) buildPlan(
 	}
 	ctx.retired = retired
 	ctx.journal = journal
+	// Chart scratch is not reachable from the plan or the staged state, so it goes back
+	// on every exit, a panic included.
+	defer func() { e.state.scratch.releaseCharts(ctx.chartsByID, ctx.chartStates, ctx.chartIDs) }()
 	phaseStartedAt = time.Now()
 	if err := validateBuildReaderForInferredDimensions(ctx.index, reader); err != nil {
 		sample.phaseValidateSeconds = time.Since(phaseStartedAt).Seconds()
@@ -455,7 +462,13 @@ func (e *Engine) preparePlanBuildContext(
 		index = buildMatchIndex(prog.Charts())
 		e.state.matchIndex = index
 	}
-	chartsCap := max(e.state.hints.chartsByID, len(materialized.charts))
+	chartsByID, chartStates, chartIDs := e.state.scratch.takeCharts()
+	if chartsByID == nil {
+		chartsByID = make(map[string]*chartState, max(e.state.hints.chartsByID, len(materialized.charts)))
+	}
+	if cap(chartStates) < e.state.hints.chartsByID {
+		chartStates = make([]chartState, 0, e.state.hints.chartsByID)
+	}
 	var seenInfer map[inferredDimensionKey]struct{}
 	if hint := e.state.hints.seenInfer; hint > 0 {
 		seenInfer = make(map[inferredDimensionKey]struct{}, hint)
@@ -473,8 +486,9 @@ func (e *Engine) preparePlanBuildContext(
 		index:             index,
 		flat:              reader,
 		seenInfer:         seenInfer,
-		chartsByID:        make(map[string]*chartState, chartsCap),
-		chartStates:       make([]chartState, 0, e.state.hints.chartsByID),
+		chartsByID:        chartsByID,
+		chartStates:       chartStates,
+		chartIDs:          chartIDs,
 		values:            make([]UpdateDimensionValue, 0, e.state.hints.values),
 		materialized:      materialized,
 		materializedByID:  materialized.charts,
@@ -1004,7 +1018,7 @@ func (e *Engine) materializePlanCharts(ctx *planBuildContext) error {
 		return err
 	}
 
-	chartIDs := make([]string, 0, len(ctx.chartsByID))
+	chartIDs := slices.Grow(ctx.chartIDs[:0], len(ctx.chartsByID))
 	for chartID, cs := range ctx.chartsByID {
 		if cs.observedCount == 0 {
 			continue
@@ -1012,6 +1026,7 @@ func (e *Engine) materializePlanCharts(ctx *planBuildContext) error {
 		chartIDs = append(chartIDs, chartID)
 	}
 	sort.Strings(chartIDs)
+	ctx.chartIDs = chartIDs
 
 	for _, chartID := range chartIDs {
 		cs := ctx.chartsByID[chartID]

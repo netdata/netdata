@@ -24,7 +24,10 @@ type engineState struct {
 	// buildToken is unique per plan build; it marks objects a build created or recorded.
 	buildToken uint64
 	hints      plannerSizingHints
-	buildSeq   buildSeqState
+	// scratch is per-build working memory kept between builds. It is a pointer so a
+	// candidate view shares it with its engine; both use it under Engine.mu.
+	scratch  *buildScratch
+	buildSeq buildSeqState
 	// plannerBuildSeq is runtime-mode build-cycle sequence used only by
 	// per-build dedupe/scratch bookkeeping.
 	plannerBuildSeq uint64
@@ -48,4 +51,85 @@ type buildSeqState struct {
 	initialized bool
 	violating   bool
 	lastSuccess uint64
+}
+
+// buildScratch is working memory a plan build and its journal borrow and give back
+// emptied. Taking moves it out, so storage a build never gives back is never reused,
+// and nothing in it is reachable from a Plan, an attempt or committed state.
+type buildScratch struct {
+	chartsByID  map[string]*chartState
+	chartStates []chartState
+	chartIDs    []string
+	// peakCharts is the most chart states one build held since chartsByID was allocated.
+	peakCharts int
+
+	journalEntries []entryUndo
+	journalSeqs    []seqUndo
+}
+
+const (
+	// Kept scratch has the capacity its largest build grew (Go maps never shrink), so it
+	// is dropped once a build uses less than 1/scratchShrinkRatio of that peak: retained
+	// capacity stays within 4x of the current build, and clearing it stays proportional.
+	scratchShrinkRatio = 4
+	// scratchShrinkMinPeak exempts small scratch, which is cheaper to keep than to regrow.
+	scratchShrinkMinPeak = 1024
+)
+
+func keepScratch(used, peak int) bool {
+	return peak < scratchShrinkMinPeak || used*scratchShrinkRatio >= peak
+}
+
+// takeCharts hands the chart scratch to one build.
+func (s *buildScratch) takeCharts() (map[string]*chartState, []chartState, []string) {
+	if s == nil {
+		return nil, nil, nil
+	}
+	chartsByID, chartStates, chartIDs := s.chartsByID, s.chartStates, s.chartIDs
+	s.chartsByID, s.chartStates, s.chartIDs = nil, nil, nil
+	return chartsByID, chartStates, chartIDs
+}
+
+// releaseCharts takes the chart scratch back from a finished build, emptied.
+func (s *buildScratch) releaseCharts(chartsByID map[string]*chartState, chartStates []chartState, chartIDs []string) {
+	if s == nil || chartsByID == nil {
+		return
+	}
+	// Deleted charts still occupy the map, and every slab state was a chart in it.
+	charts := max(len(chartsByID), len(chartStates))
+	s.peakCharts = max(s.peakCharts, charts)
+	if !keepScratch(charts, s.peakCharts) {
+		s.peakCharts = 0
+		return
+	}
+	clear(chartsByID)
+	clear(chartStates)
+	clear(chartIDs)
+	s.chartsByID, s.chartStates, s.chartIDs = chartsByID, chartStates[:0], chartIDs[:0]
+}
+
+// takeJournal hands the journal record slices to one attempt.
+func (s *buildScratch) takeJournal() ([]entryUndo, []seqUndo) {
+	if s == nil {
+		return nil, nil
+	}
+	entries, seqs := s.journalEntries, s.journalSeqs
+	s.journalEntries, s.journalSeqs = nil, nil
+	return entries, seqs
+}
+
+// releaseJournal takes back the record slices of a journal that committed or rolled
+// back, emptied.
+func (s *buildScratch) releaseJournal(entries []entryUndo, seqs []seqUndo) {
+	if s == nil {
+		return
+	}
+	if keepScratch(len(entries), cap(entries)) {
+		clear(entries)
+		s.journalEntries = entries[:0]
+	}
+	if keepScratch(len(seqs), cap(seqs)) {
+		clear(seqs)
+		s.journalSeqs = seqs[:0]
+	}
 }
