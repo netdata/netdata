@@ -6,8 +6,8 @@ Function NetdataCopyConfig {
 
     $testDST = "$dst\$file"
     $testSRC = "$src\$file"
-    if (-Not (Test-Path $testDST)) {
-        if (Test-Path $testSRC) {
+    if (-Not (Test-Path -LiteralPath $testDST)) {
+        if (Test-Path -LiteralPath $testSRC) {
             robocopy /xc /xn /xo $src $dst $file
         }
     }
@@ -46,8 +46,10 @@ Function NetdataCreateNetdataConfig {
     }
 }
 
-$confPath = "C:\Program Files\Netdata\etc\netdata";
-$stockConfPath = "C:\Program Files\Netdata\usr\lib\netdata\conf.d";
+# The MSI installs this script in <INSTALLFOLDER>\usr\libexec\netdata, and INSTALLFOLDER can be changed
+$installPath = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..\..").Path
+$confPath = "$installPath\etc\netdata";
+$stockConfPath = "$installPath\usr\lib\netdata\conf.d";
 
 NetdataCopyConfig $confPath $stockConfPath "stream.conf"
 
