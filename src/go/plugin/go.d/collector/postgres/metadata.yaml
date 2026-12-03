@@ -337,10 +337,10 @@ modules:
             fix: |
               Try again when the operation holding the lock finishes. To wait longer, raise `functions.query_plan.timeout`.
           - error: "failed to connect to database `database`"
-            when: Query Plan explains a statement of a database other than the one in `dsn`.
-            cause: PostgreSQL may deny the connection through `pg_hba.conf` or because the monitoring user lacks `CONNECT`. When the job uses a password file, secondary metrics use the entry for the `dsn` database. Query Plan looks up the statement's database instead.
+            when: Query Plan connects to the statement's database.
+            cause: PostgreSQL may deny the connection through `pg_hba.conf` or because the monitoring user lacks `CONNECT`. Password authentication can also fail even when secondary metrics work. Secondary metrics use the password selected for the database in `dsn`. Query Plan looks up the statement's database.
             fix: |
-              For password-file authentication, add or correct the entry for the host, port, target database, and monitoring user. An existing entry with `*` in the database field also matches.
+              Check which `.pgpass` entry matches the first configured host and port, the target database, and the monitoring login. An earlier entry with `*` in the database field takes precedence if it matches. If authentication fails on a fallback, verify that it accepts the password from the matching entry.
 
               For an access refusal, allow the monitoring user in `pg_hba.conf` and reload PostgreSQL, or grant the missing privilege:
 
@@ -993,6 +993,15 @@ modules:
                   All DSN endpoints for one job must belong to the same PostgreSQL cluster. Query Plan uses database and role OIDs from that cluster. A pooler must route each statement's database name to the database with the recorded OID. With PgBouncer transaction pooling, a successful plan releases the backend for reuse. Functions and extensions evaluated during planning must be suitable for transaction pooling. Use a direct PostgreSQL connection if each request needs an isolated backend.
 
                   Enable `functions.query_plan.plan_all_statements` only if you trust the authors of views and functions in the monitored database with the monitoring role's read privileges. Set `functions.query_plan.disabled` to turn Query Plan off.
+              - title: Match the first endpoint when using a password file
+                description: |
+                  For a multi-host job, Query Plan matches the first host and port in `dsn`, the statement's database, and the monitoring login. The password from the first matching `.pgpass` entry must work on every fallback that uses password authentication.
+
+                  For example, with `host=pg1.example,pg2.example port=5432,5433 dbname=metrics user=netdata`, a plan for `shop` uses this password-file entry even when only `pg2.example` is reachable. Replace `YOUR_PASSWORD` with the monitoring login's password.
+
+                  ```text
+                  pg1.example:5432:shop:netdata:YOUR_PASSWORD
+                  ```
               - title: Enable pg_stat_statements or pg_stat_monitor
                 description: |
                   Set up the statistics extension as described in [Top Queries](#top-queries). Use a DBA-managed schema and keep its name stable during each request. Query Plan discovers the extension again on every request, including after a move to a new schema.
