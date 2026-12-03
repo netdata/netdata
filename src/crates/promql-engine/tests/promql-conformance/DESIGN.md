@@ -413,6 +413,30 @@ streaming. Streaming's traced repeat peak of query-owned and pinned memory was 1
 compared with 195,489 bytes for frozen. Each ended with zero query-owned bytes and request pins.
 [Transition functions and native instantaneous differences](streaming-transitions-qualification.json)
 
+The private evaluator also runs literal quantiles, median absolute deviation, regression,
+linear prediction and double exponential smoothing over stored series. Regression and
+smoothing consume each input once. Quantiles and MAD replay the interval between the
+two anchors. Each of the six optimized test cells matched 96 numeric cases against
+the pinned Prometheus reference, including mixed histograms, exceptional floats and
+diagnostics.
+
+On one stored gauge with sixty one-minute windows, the table gives median first-request
+and repeat times from four restores, in milliseconds.
+
+| Function | Native Netdata first / repeat | Frozen PromQL first / repeat | Streaming PromQL first / repeat | Replayed positions | Decoded prefix positions |
+|---|---:|---:|---:|---:|---:|
+| Quarter quantile | — | 81.48 / 67.34 | 14.86 / 7.98 | 16,320 | 184,036 |
+| Median | 4.88 / 1.48 | 77.64 / 63.49 | 14.99 / 8.24 | 16,620 | 188,825 |
+| MAD (experimental) | — | 129.05 / 111.13 | 19.17 / 12.99 | 34,140 | 350,893 |
+
+Each streaming request acquired four pages for 3,600 distinct samples. Replays acquired
+zero pages and performed zero index lookups. The three repeat peaks for owned memory plus
+request pins were 88,194, 88,192 and 86,336 bytes, respectively. All ownership and pins
+were released at close. Median repeat latency was 5.31× native in the paired comparison.
+Native `percentile25` gave a different answer in all 60 windows, and Netdata had no equivalent
+MAD reducer for this comparison. The production replay latency target remains open.
+[Numeric window qualification and paired storage measurements](streaming-numeric-qualification.json)
+
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
 [Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
