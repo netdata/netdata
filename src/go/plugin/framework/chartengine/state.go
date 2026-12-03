@@ -37,10 +37,9 @@ type engineState struct {
 }
 
 type plannerSizingHints struct {
-	chartsByID int
-	seenInfer  int
-	actions    int
-	values     int
+	seenInfer int
+	actions   int
+	values    int
 	// variables and variableValues size the chart variable map and value block.
 	variables      int
 	variableValues int
@@ -62,6 +61,8 @@ type buildScratch struct {
 	chartIDs    []string
 	// peakCharts tracks the observed population of chartsByID before pruning.
 	peakCharts int
+	// chartHint is the candidate count from the last build that took chart scratch.
+	chartHint int
 
 	journalEntries []entryUndo
 	journalSeqs    []seqUndo
@@ -80,13 +81,13 @@ func keepScratch(used, peak int) bool {
 }
 
 // takeCharts hands the chart scratch to one build.
-func (s *buildScratch) takeCharts() (map[string]*chartState, []chartState, []string) {
+func (s *buildScratch) takeCharts() (map[string]*chartState, []chartState, []string, int) {
 	if s == nil {
-		return nil, nil, nil
+		return nil, nil, nil, 0
 	}
 	chartsByID, chartStates, chartIDs := s.chartsByID, s.chartStates, s.chartIDs
 	s.chartsByID, s.chartStates, s.chartIDs = nil, nil, nil
-	return chartsByID, chartStates, chartIDs
+	return chartsByID, chartStates, chartIDs, s.chartHint
 }
 
 // releaseCharts takes the chart scratch back from a finished build, emptied.
@@ -101,9 +102,9 @@ func (s *buildScratch) releaseCharts(
 	}
 	// The map may have grown before pruning or before a failed scan stopped.
 	charts := max(candidates, len(chartsByID))
+	s.chartHint = charts
 	s.peakCharts = max(s.peakCharts, charts)
-	// The chart state block also covers the map's initial size hint. A failed
-	// build can leave that hint larger than the next build's actual use.
+	// The chart state block also covers the map's initial size hint.
 	capacity := max(s.peakCharts, cap(chartStates), cap(chartIDs))
 	if !keepScratch(max(charts, len(chartStates)), capacity) {
 		s.peakCharts = 0

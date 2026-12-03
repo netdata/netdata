@@ -184,13 +184,13 @@ groups:
 	const large = 4 * scratchShrinkMinPeak
 
 	for _, tc := range []struct {
-		name        string
-		rejectFirst bool
+		name         string
+		failedBuilds bool
 	}{
 		{name: "successful builds with quiet materialized charts"},
 		{
-			name:        "failed build leaves a large allocation hint",
-			rejectFirst: true,
+			name:         "repeated scan errors after a large build",
+			failedBuilds: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -200,17 +200,32 @@ groups:
 			require.NoError(t, err)
 			require.Len(t, contextLimitUpdates(plan), large)
 
-			reader := contextLimitCycle(t, store, 1, 0, 1)
-			if tc.rejectFirst {
-				_, err = engine.PreparePlan(unflattenedReader{Reader: reader})
-				require.ErrorContains(t, err, "inferred dimension requires flattened reader metadata")
+			if tc.failedBuilds {
+				cc := mustCycleController(t, store)
+				invalid := store.Write().SnapshotMeter("").Vec("client").Gauge("lat_bucket")
+				reject := func() {
+					t.Helper()
+					cc.BeginCycle()
+					invalid.WithLabelValues("invalid").Observe(1)
+					require.NoError(t, cc.CommitCycleSuccess())
+					_, err := engine.PreparePlan(store.Read(metrix.ReadRaw(), metrix.ReadFlatten()))
+					require.ErrorContains(t, err, "cannot infer dimension label key from non-flattened series metadata")
+				}
+				reject()
 				require.Nil(t, engine.state.scratch.chartsByID)
+				reject()
+				assert.NotNil(t, engine.state.scratch.chartsByID, "another rejected build keeps its small map")
+				assert.Zero(t, cap(engine.state.scratch.chartStates))
 			}
 
-			plan, err = buildPlan(engine, reader)
+			plan, err = buildPlan(engine, contextLimitCycle(t, store, 1, 0, 1))
 			require.NoError(t, err)
 			require.Len(t, contextLimitUpdates(plan), 1)
-			assert.Nil(t, engine.state.scratch.chartsByID, "the first small build drops oversized scratch")
+			if tc.failedBuilds {
+				assert.NotNil(t, engine.state.scratch.chartsByID, "recovery keeps its small map")
+			} else {
+				assert.Nil(t, engine.state.scratch.chartsByID, "the first small build drops oversized scratch")
+			}
 			assert.Zero(t, cap(engine.state.scratch.chartStates))
 
 			plan, err = buildPlan(engine, contextLimitCycle(t, store, 1, 0, 1))
@@ -387,7 +402,7 @@ func TestBuildScratchRelease(t *testing.T) {
 			scratch.releaseCharts(chartsByID, chartStates, chartIDs, tc.charts)
 			assert.Equal(t, tc.want, kept{Charts: scratch.chartsByID != nil, PeakCharts: scratch.peakCharts})
 
-			gotMap, gotStates, gotIDs := scratch.takeCharts()
+			gotMap, gotStates, gotIDs, _ := scratch.takeCharts()
 			assert.Nil(t, scratch.chartsByID, "take moves the scratch out")
 			if !tc.want.Charts {
 				assert.Nil(t, gotMap)

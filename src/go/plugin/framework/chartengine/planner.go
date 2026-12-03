@@ -412,7 +412,6 @@ func (e *Engine) buildPlan(
 	sample.actionRemoveChart = actionCounts.actionRemoveChart
 	sample.buildSuccess = true
 	e.warnChartIDCollisions(ctx)
-	e.state.hints.chartsByID = candidateChartCount
 	e.state.hints.seenInfer = len(ctx.seenInfer)
 	e.state.hints.actions = len(out.Actions)
 	e.state.hints.values = len(ctx.values)
@@ -465,8 +464,7 @@ func (e *Engine) preparePlanBuildContext(
 		index = buildMatchIndex(prog.Charts())
 		e.state.matchIndex = index
 	}
-	chartsByID, chartStates, chartIDs := e.state.scratch.takeCharts()
-	chartHint := e.state.hints.chartsByID
+	chartsByID, chartStates, chartIDs, chartHint := e.state.scratch.takeCharts()
 	if chartsByID == nil {
 		chartsByID = make(map[string]*chartState, chartHint)
 	}
