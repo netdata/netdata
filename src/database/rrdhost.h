@@ -339,10 +339,15 @@ struct rrdhost {
 
     struct aclk_sync_cfg_t *aclk_host_config;
 
-    // atomic: set when the receiver commits host labels streamed by the child, cleared by every
-    // node info build. While set, the ACLK scan may publish node info for a short time after the
-    // child has disconnected: those labels came from the child in this process, not from SQLite.
-    bool aclk_streamed_labels_unpublished;
+    // atomic: host labels the receiver committed that no node info build has copied yet. Those came
+    // from the child in this process, not from SQLite, so the ACLK scan may publish them for a short
+    // time after the child has disconnected.
+    //   ACLK_STREAMED_LABELS_NONE      nothing unpublished (every node info build stores this)
+    //   ACLK_STREAMED_LABELS_ATTACHED  committed by the attached receiver
+    //   any other value                that receiver has detached: the now_boottime_sec() until which
+    //                                  they may still be published. A later connection that commits no
+    //                                  labels leaves it as it is.
+    time_t aclk_streamed_labels_state;
 
     // ------------------------------------------------------------------------
     // health monitoring options
@@ -566,6 +571,11 @@ NETDATA_DOUBLE rrdhost_receiver_replication_completion(RRDHOST *host, uint32_t *
     (host) == localhost ||                                                                                      \
     rrdhost_is_virtual(host)                                                                                    \
     )
+
+#define ACLK_STREAMED_LABELS_NONE       ((time_t)0)
+#define ACLK_STREAMED_LABELS_ATTACHED   ((time_t)-1)
+// how long after the receiver that committed them detaches unpublished streamed labels may still be sent
+#define ACLK_OFFLINE_NODE_INFO_WINDOW_S 300
 
 #define rrdhost_is_online_flags(flags) ((flags & RRDHOST_FLAG_COLLECTOR_ONLINE) && !(flags & RRDHOST_FLAG_ORPHAN))
 
