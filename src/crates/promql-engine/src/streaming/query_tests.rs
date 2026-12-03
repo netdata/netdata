@@ -163,6 +163,82 @@ fn moving_histogram_headers_use_the_original_buckets_for_reset_detection() {
 }
 
 #[test]
+fn moving_sum_and_average_replay_only_the_histogram_suffix_after_a_float() {
+    use crate::histogram::FloatHistogram;
+
+    fn sample(index: usize) -> Sample {
+        let amount = [1., 16., 4., 8., 32., 64.][index];
+        let value = match index {
+            0 | 2 | 3 => SampleValue::FloatHistogram(FloatHistogram {
+                count: amount,
+                zero_count: amount,
+                sum: amount,
+                ..Default::default()
+            }),
+            _ => SampleValue::Float(amount),
+        };
+        Sample {
+            time_ms: 1000 * (index as i64 + 1),
+            start_time_ms: 0,
+            value,
+        }
+    }
+
+    let engine = Engine::default();
+    for (name, hist_value, float_value) in [("sum", 12_f64, 96_f64), ("avg", 6_f64, 48_f64)] {
+        let expression = format!("{name}_over_time(counter_total[2s])");
+        let query = engine
+            .compile(
+                expression.as_bytes(),
+                EngineOptions::default(),
+                &Control::default(),
+            )
+            .unwrap();
+        for page_size in [1, 4] {
+            for private in [false, true] {
+                let mut provider = FixtureProvider::new(6, page_size, 1);
+                provider.series[0].source.sample = sample;
+                let (answer, _) = collect(&query, &provider, range(2000, 6000, 1000), private);
+                let [row] = &answer.series[..] else {
+                    panic!("expected one series")
+                };
+                let [histogram, float] = &row.points[..] else {
+                    panic!("expected two pure windows")
+                };
+                assert_eq!((histogram.time_ms, float.time_ms), (4000, 6000));
+                let OwnedValue::Histogram(value) = &histogram.value else {
+                    panic!("expected histogram")
+                };
+                assert_eq!(value.as_ref().count.to_bits(), hist_value.to_bits());
+                assert_eq!(value.as_ref().sum.to_bits(), hist_value.to_bits());
+                assert!(
+                    matches!(float.value, OwnedValue::Float(v) if v.to_bits() == float_value.to_bits())
+                );
+                assert_eq!(
+                    answer
+                        .annotations
+                        .iter()
+                        .map(|note| note.kind)
+                        .collect::<Vec<_>>(),
+                    [AnnotationKind::MixedFloatsHistograms]
+                );
+                if private {
+                    assert_eq!(
+                        provider.series[0]
+                            .source
+                            .counters
+                            .opened
+                            .load(Ordering::Relaxed),
+                        1
+                    );
+                }
+            }
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn moving_instant_rates_require_two_members_in_each_window_and_use_the_last_pair() {
     use crate::histogram::{COUNTER_RESET, FloatHistogram, NOT_RESET};
 

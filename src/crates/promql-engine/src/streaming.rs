@@ -304,7 +304,21 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         &mut self,
         end_ms: i64,
         control: &Control,
-        visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
+        mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
+    ) -> Result<i64, ExecutionError> {
+        self.advance_window_until(end_ms, true, control, |s, interval| {
+            visit(s, interval)?;
+            Ok(ControlFlow::Continue(()))
+        })
+    }
+
+    /// A window may yield an examined timestamp to finish a replay on this same handle.
+    pub(crate) fn advance_window_until(
+        &mut self,
+        end_ms: i64,
+        yield_page: bool,
+        control: &Control,
+        visit: impl FnMut(SampleRef<'_>, i64) -> Result<ControlFlow<i64>, ExecutionError>,
     ) -> Result<i64, ExecutionError> {
         self.check(control)?;
         let (end_ms, stop) = self.window_end(end_ms);
@@ -312,13 +326,18 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
             return Ok(end_ms);
         }
         let start_ms = self.scanned_to.map_or(self.bounds.start_ms, |t| t + 1);
-        let (through, _) = self.visit(
+        let stop = if yield_page {
+            Stop::AfterPage {
+                stop_at_end: stop == Stop::AtEndpoint,
+            }
+        } else {
+            stop
+        };
+        let (through, _) = self.visit_until(
             Read::Forward,
             TimeBounds { start_ms, end_ms },
             control,
-            Stop::AfterPage {
-                stop_at_end: stop == Stop::AtEndpoint,
-            },
+            stop,
             visit,
         )?;
         self.scanned_to = Some(through);
@@ -382,6 +401,20 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         stop: Stop,
         mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<(i64, Endpoint), ExecutionError> {
+        self.visit_until(read, bounds, control, stop, |s, interval| {
+            visit(s, interval)?;
+            Ok(ControlFlow::Continue(()))
+        })
+    }
+
+    fn visit_until(
+        &mut self,
+        read: Read,
+        bounds: TimeBounds,
+        control: &Control,
+        stop: Stop,
+        mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<ControlFlow<i64>, ExecutionError>,
+    ) -> Result<(i64, Endpoint), ExecutionError> {
         let source = self.source.as_mut().expect("checked stream");
         let maximum = source.value.max_page_samples();
         let account = self.account;
@@ -403,13 +436,19 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
                 account,
             )?;
             if sample.time_ms <= bounds.end_ms {
-                visit(sample, interval_ms)?;
+                let progress = visit(sample, interval_ms)?;
+                if let ControlFlow::Break(through) = progress
+                    && !(bounds.start_ms..=sample.time_ms).contains(&through)
+                {
+                    return Err(StorageError::Invalid("invalid examined window position").into());
+                }
+                return Ok(progress);
             } else if stop == Stop::AtEndpoint && next_sample_ms.is_none() {
                 next_sample_ms = Some(sample.time_ms);
             }
-            Ok(())
+            Ok(ControlFlow::Continue(()))
         };
-        let mut receive = |batch: Batch<'_>| -> Result<(), ExecutionError> {
+        let mut receive = |batch: Batch<'_>| -> Result<ControlFlow<i64>, ExecutionError> {
             let (samples, range) = match batch {
                 Batch::Computed(sample) => return deliver(sample, 0, bounds),
                 Batch::Page(page) => {
@@ -429,9 +468,13 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
             control.check()?;
             let interval_ms = samples.rollup_interval_ms();
             for index in range {
-                deliver(samples.sample(index), interval_ms, physical)?;
+                if let ControlFlow::Break(through) =
+                    deliver(samples.sample(index), interval_ms, physical)?
+                {
+                    return Ok(ControlFlow::Break(through));
+                }
             }
-            Ok(())
+            Ok(ControlFlow::Continue(()))
         };
         let mut yielded = None;
         let mut consumer_error = None;
@@ -450,14 +493,21 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
                     }
                     _ => None,
                 };
-                consumer_error = receive(batch).err();
-                yielded = match stop {
-                    Stop::Exhaust => None,
-                    Stop::AfterPage { stop_at_end } => last
-                        .filter(|t| stop_at_end || *t < bounds.end_ms)
-                        .map(|t| t.min(bounds.end_ms)),
-                    Stop::AtEndpoint => last.filter(|t| *t >= bounds.end_ms).map(|_| bounds.end_ms),
-                };
+                match receive(batch) {
+                    Err(error) => consumer_error = Some(error),
+                    Ok(ControlFlow::Break(through)) => yielded = Some(through),
+                    Ok(ControlFlow::Continue(())) => {
+                        yielded = match stop {
+                            Stop::Exhaust => None,
+                            Stop::AfterPage { stop_at_end } => last
+                                .filter(|t| stop_at_end || *t < bounds.end_ms)
+                                .map(|t| t.min(bounds.end_ms)),
+                            Stop::AtEndpoint => {
+                                last.filter(|t| *t >= bounds.end_ms).map(|_| bounds.end_ms)
+                            }
+                        };
+                    }
+                }
             }
             if consumer_error.is_some() || yielded.is_some() {
                 ControlFlow::Break(())

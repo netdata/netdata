@@ -212,7 +212,7 @@ pub(super) fn at_tick(sample: SampleRef<'_>, tick: i64) -> SampleRef<'_> {
     }
 }
 
-fn first_window_view(sample: SampleRef<'_>, grid: Grid) -> SampleRef<'_> {
+pub(super) fn first_window_view(sample: SampleRef<'_>, grid: Grid) -> SampleRef<'_> {
     if !matches!(sample.value, SampleValueRef::FloatHistogram(_)) {
         return sample;
     }

@@ -16,7 +16,7 @@ use crate::{
 use crate::{
     annotations::AnnotationKind,
     range_rates::{InstantPoint, RateOutput},
-    range_reduce::SelectedEndpoint,
+    range_reduce::{FoldResult, SelectedEndpoint},
     result::OwnedValue,
 };
 
@@ -443,9 +443,10 @@ impl FloatWindows {
 /// Each moving consumer owns its active memberships and the values needed at expiry.
 #[cfg(any(test, feature = "qualification"))]
 pub(crate) enum MovingWindows {
-    FloatOutput {
+    Fold {
         values: FloatWindows,
         histograms: Option<AccountedBox<WeightedWindows>>,
+        replay_histograms: bool,
     },
     Selected {
         windows: WeightedWindows,
@@ -501,9 +502,10 @@ impl MovingWindows {
                 start_timestamps,
                 accepts_histograms,
             },
-            _ => Self::FloatOutput {
+            _ => Self::Fold {
                 values: operator.open(first, account),
                 histograms: None,
+                replay_histograms: accepts_histograms,
             },
         }
     }
@@ -534,8 +536,12 @@ impl MovingWindows {
                 );
             }
         }
-        let (values, histograms) = match self {
-            Self::FloatOutput { values, histograms } => (values, histograms),
+        let (values, histograms, replay_histograms) = match self {
+            Self::Fold {
+                values,
+                histograms,
+                replay_histograms,
+            } => (values, histograms, *replay_histograms),
             Self::Selected {
                 windows, values, ..
             } => {
@@ -591,16 +597,17 @@ impl MovingWindows {
             }
         };
         if !matches!(sample.value, SampleValueRef::Float(_))
-            && matches!(
-                values,
-                FloatWindows::Select {
-                    kind: FoldKind::Min | FoldKind::Max,
-                    ..
-                } | FloatWindows::Rolling(
-                    _,
-                    RollingOperator::Numeric(FoldKind::Stdvar | FoldKind::Stddev)
-                )
-            )
+            && (replay_histograms
+                || matches!(
+                    values,
+                    FloatWindows::Select {
+                        kind: FoldKind::Min | FoldKind::Max,
+                        ..
+                    } | FloatWindows::Rolling(
+                        _,
+                        RollingOperator::Numeric(FoldKind::Stdvar | FoldKind::Stddev)
+                    )
+                ))
         {
             if !sample.value.is_stale() && sample.time_ms <= last {
                 let windows = histograms.get_or_insert_with(|| {
@@ -624,6 +631,37 @@ impl MovingWindows {
         values.receive(sample, last, schedule, control, captures, work)
     }
 
+    pub(crate) fn histogram_fold(&self) -> Option<FoldKind> {
+        match self {
+            Self::Fold {
+                values: FloatWindows::Rolling(_, RollingOperator::Numeric(kind)),
+                replay_histograms: true,
+                ..
+            } => Some(*kind),
+            _ => None,
+        }
+    }
+
+    // Every occupied window whose left edge precedes the newest float is already mixed.
+    pub(crate) fn first_histogram_window(
+        &self,
+        last_float: Option<i64>,
+        width: i64,
+    ) -> Option<i64> {
+        let Self::Fold {
+            histograms: Some(histograms),
+            replay_histograms: true,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let active = &histograms.windows.active;
+        let first =
+            active.partition_point(|(tick, _, _)| last_float.is_some_and(|t| t > *tick - width));
+        active.get(first).map(|w| w.0)
+    }
+
     pub(crate) fn finish_before(
         &mut self,
         time: i64,
@@ -638,10 +676,39 @@ impl MovingWindows {
             &[Option<AnnotationKind>],
         ) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        let (values, histograms) = match self {
-            Self::FloatOutput {
-                values, histograms, ..
-            } => (values, histograms),
+        self.finish_with_replay(
+            time,
+            schedule,
+            control,
+            captures,
+            account,
+            &mut |_| unreachable!("histogram arithmetic requires a completed forward visit"),
+            emit,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn finish_with_replay(
+        &mut self,
+        time: i64,
+        schedule: WindowSchedule,
+        control: &Control,
+        captures: &mut OwnedSamples,
+        account: &QueryAccounting,
+        replay: &mut impl FnMut(i64) -> Result<FoldResult, ExecutionError>,
+        emit: &mut impl FnMut(
+            i64,
+            Option<SampleValueRef<'_>>,
+            u64,
+            &[Option<AnnotationKind>],
+        ) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        let (values, histograms, replay_histograms) = match self {
+            Self::Fold {
+                values,
+                histograms,
+                replay_histograms,
+            } => (values, histograms, *replay_histograms),
             Self::Selected {
                 windows, values, ..
             } => {
@@ -719,33 +786,55 @@ impl MovingWindows {
             );
         };
         let mut histograms = histograms.drain_before(time).peekable();
+        // Drain in tick order; the final call emits histogram-only windows after the last float.
+        let mut complete = |float: Option<(i64, Option<f64>, u64)>| {
+            while let Some((tick, _, weight)) =
+                histograms.next_if(|(tick, _, _)| float.is_none_or(|(end, _, _)| *tick < end))
+            {
+                control.check()?;
+                let units = report_units(weight, account);
+                if replay_histograms {
+                    let result = replay(tick)?;
+                    emit(
+                        tick,
+                        result.value.as_ref().map(OwnedValue::as_ref),
+                        units,
+                        &result.annotations,
+                    )?;
+                } else {
+                    emit(tick, None, units, &[])?;
+                }
+            }
+            if let Some((end, value, units)) = float {
+                if let Some((_, _, weight)) = histograms.next_if(|(tick, _, _)| *tick == end) {
+                    let (value, note) = if replay_histograms {
+                        (None, AnnotationKind::MixedFloatsHistograms)
+                    } else {
+                        (
+                            value.map(SampleValueRef::Float),
+                            AnnotationKind::HistogramIgnoredInMixedRange,
+                        )
+                    };
+                    emit(
+                        end,
+                        value,
+                        report_units(u128::from(units) + weight, account),
+                        &[Some(note)],
+                    )?;
+                } else {
+                    emit(end, value.map(SampleValueRef::Float), units, &[])?;
+                }
+            }
+            Ok(())
+        };
         values.finish_before(
             time,
             schedule,
             control,
             captures,
-            &mut |end, value, units| {
-                while let Some((tick, _, weight)) = histograms.next_if(|(tick, _, _)| *tick < end) {
-                    control.check()?;
-                    emit(tick, None, report_units(weight, account), &[])?;
-                }
-                if let Some((_, _, weight)) = histograms.next_if(|(tick, _, _)| *tick == end) {
-                    emit(
-                        end,
-                        value.map(SampleValueRef::Float),
-                        report_units(u128::from(units) + weight, account),
-                        &[Some(AnnotationKind::HistogramIgnoredInMixedRange)],
-                    )
-                } else {
-                    emit(end, value.map(SampleValueRef::Float), units, &[])
-                }
-            },
+            &mut |end, value, units| complete(Some((end, value, units))),
         )?;
-        for (tick, _, weight) in histograms {
-            control.check()?;
-            emit(tick, None, report_units(weight, account), &[])?;
-        }
-        Ok(())
+        complete(None)
     }
 
     pub(crate) fn read_units(&self, account: &QueryAccounting) -> u64 {
@@ -753,7 +842,7 @@ impl MovingWindows {
             Self::Selected { windows, .. } | Self::Instant { windows, .. } => {
                 report_units(windows.units, account)
             }
-            Self::FloatOutput {
+            Self::Fold {
                 values, histograms, ..
             } => {
                 let units = values.read_units(account);
