@@ -28,8 +28,13 @@ var configSchema string
 const maxGroupNameLen = 64
 
 // The group name is a state file name and, once groups have peers, part of
-// their handshake, so it is limited to characters that are safe in both.
-var groupNameRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
+// their handshake, so it is limited to characters that are safe in both. It is
+// lowercase so that distinct groups keep distinct files on case-insensitive file
+// systems, and it is not a Windows device name, which no file can have.
+var (
+	groupNameRE         = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+	windowsDeviceNameRE = regexp.MustCompile(`^(con|prn|aux|nul|com[0-9]|lpt[0-9])$`)
+)
 
 type Config struct {
 	Name               string `yaml:"name,omitempty"                json:"name"`
@@ -119,7 +124,10 @@ func validateGroupName(name string) error {
 	case len(name) > maxGroupNameLen:
 		return fmt.Errorf("group name exceeds %d characters", maxGroupNameLen)
 	case !groupNameRE.MatchString(name):
-		return errors.New("group name must start with a letter or digit and contain only letters, digits, '_' and '-'")
+		return errors.New("group name must contain only lowercase letters, digits, '_' and '-', " +
+			"and start with a letter or digit")
+	case windowsDeviceNameRE.MatchString(name):
+		return fmt.Errorf("group name %q is reserved", name)
 	}
 	return nil
 }

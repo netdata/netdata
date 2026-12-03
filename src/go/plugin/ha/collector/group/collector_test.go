@@ -62,6 +62,10 @@ func TestInitCheck(t *testing.T) {
 		"digits and separators": {name: "dc-1_a"},
 		"empty name":            {name: "", wantError: true},
 		"name with slash":       {name: "a/b", wantError: true},
+		// Distinct jobs must not share a state file on case-insensitive file systems.
+		"uppercase name":       {name: "Pollers", wantError: true},
+		"windows device name":  {name: "con", wantError: true},
+		"numbered device name": {name: "lpt1", wantError: true},
 		"name with leading dash": {
 			name:      "-pollers",
 			wantError: true,
@@ -229,12 +233,26 @@ func TestRunRefusesUntrustedState(t *testing.T) {
 				require.NoError(t, os.Symlink(outside, stateDir))
 			},
 		},
-		"state file is damaged": {
+	}
+	// Content the plugin never writes: accepting it could lower the epoch.
+	for name, content := range map[string]string{
+		"truncated":       `{`,
+		"null":            `null`,
+		"empty object":    `{}`,
+		"zero epoch":      `{"takeover_epoch":0}`,
+		"negative epoch":  `{"takeover_epoch":-1}`,
+		"unknown field":   `{"takeover_epoch":5,"epoch":9}`,
+		"trailing data":   `{"takeover_epoch":5} {"takeover_epoch":1}`,
+		"foreign content": `{"epoch":9}`,
+	} {
+		tests["state file is damaged: "+name] = struct {
+			prepare func(t *testing.T, stateDir, outside string)
+		}{
 			prepare: func(t *testing.T, stateDir, _ string) {
 				require.NoError(t, os.MkdirAll(stateDir, 0o750))
-				require.NoError(t, os.WriteFile(statePath(stateDir, "pollers"), []byte("{"), 0o640))
+				require.NoError(t, os.WriteFile(statePath(stateDir, "pollers"), []byte(content), 0o640))
 			},
-		},
+		}
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

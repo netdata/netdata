@@ -35,8 +35,9 @@ The status Function is a process Function provider, so the plugin runs, and answ
   without an identity cannot take part in a group.
 - Member name: `NETDATA_HOSTNAME`, which the Agent exports to its plugins; the system host name when the plugin runs
   outside the Agent. The name is display only.
-- Group name: the job name, limited to letters, digits, `_` and `-`, starting with a letter or digit, at most 64
-  characters, because it also names the group's state file.
+- Group name: the job name, limited to lowercase letters, digits, `_` and `-`, starting with a letter or digit, at
+  most 64 characters, and not a Windows device name (`con`, `nul`, `com1`, ...), because it also names the group's
+  state file. Lowercase keeps two groups from sharing a file on case-insensitive file systems.
 
 ## Group lifecycle
 
@@ -59,9 +60,10 @@ epoch. Under an Agent the gap between the old runtime's stop and the new takeove
 - Rule: a takeover's epoch is the highest epoch seen plus one; a missing file counts as zero. The epoch only grows,
   across plugin restarts, configuration updates and re-adding a removed group, so it orders takeovers in time.
 - Durability: the file is replaced atomically and its directory synced (`pkg/safefile`) before the group signals
-  readiness.
-- Trust: a symbolic link as the file or as its directory, a damaged file, or an epoch at its maximum fails the
-  takeover. Nothing is written through a link.
+  readiness; a newly created state directory also has its parent synced. On Windows `safefile` neither syncs
+  directories nor guarantees an atomic rename, so a crash there can lose the latest takeover.
+- Trust: a symbolic link as the file or as its directory, content other than a single positive `takeover_epoch`
+  (even valid JSON), or an epoch at its maximum fails the takeover. Nothing is written through a link.
 - Removing a group keeps its file, so a group re-added later continues its epoch.
 
 ## Operator surface
