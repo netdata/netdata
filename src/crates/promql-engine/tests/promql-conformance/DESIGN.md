@@ -469,6 +469,44 @@ matched 252 of 311 cases per cell. The remaining 59 declined before reading samp
 40 that require merging contributors with equal output labels.
 [Selector qualification, native comparison and wide cursor measurements](streaming-series-qualification.json)
 
+#### Cursor memory and forward progress for direct timestamps
+
+The private Netdata provider gives the first independent cursor space for 1,024 samples
+and each additional concurrent cursor space for 64. Each cursor owns its decoded batch.
+The evaluator can consume the rest of that batch after another series advances. At four
+ticks over 2,048 gauges, the capacity sweep reduced peak owned memory from 74.35 to
+14.38 MiB. On the final implementation the four-tick dense query made 4,096 `next`
+calls, delivered 8,192 source positions and issued zero seeks. All 8,192 results matched.
+
+The longer test queried the same 2,048 gauges at 1,440 one-second ticks. Each successful
+arm returned the same 2,949,120 timestamps. Times are single fresh-process observations
+with a 120-second deadline.
+
+| Timestamp reader | HTTP time | Source positions delivered | Seeks | Codec prefix positions | Peak owned bytes | Peak request pins in bytes |
+|---|---:|---:|---:|---:|---:|---:|
+| Frozen | 68.79 s | 6,373,376 | 0 | 4,042,752 | 8,169,139 | 208,301 |
+| Streaming with compact batches | 65.05 s | 177,103,336 | 2,947,072 | 1,474,691,072 | 15,263,440 | 4,809,957 |
+| Streaming consuming its current batch | 25.64 s | 2,949,120 | 0 | 1,347,584 | 15,345,347 | 4,809,957 |
+
+**Every arm missed the primary 25-second deadline.** The final streaming run had staged
+all values when that request timed out. The extended run reported 20.62 seconds of query
+execution and sent response headers after 25.45 seconds. The source of that 4.84-second
+difference is unresolved. The native `latest` reducer returns gauge values, so it cannot
+serve as a timing baseline for source timestamps.
+
+The pin difference follows the iteration order. On success the frozen evaluator makes three
+series-major passes and holds one cursor at a time. The streaming evaluator holds one cursor
+per member and advances them in tick order, as pinned Prometheus does for a direct clock
+selector. Both evaluators report a failure during the second member's first probe. When
+both probes succeed and two later reads fail, frozen reports the first member's failure at
+4 s. Streaming and Prometheus report the second member's earlier failure at 3 s. All
+provisional output was discarded and every cursor closed.
+
+Median, quantile and MAD still decode prefixes on backward replay. Each visit to a retained
+DBengine page creates a new decoder and positions it at the first required record. These
+measurements cover consecutive forward evaluations.
+[Source-bound cursor qualification and measurements](streaming-cursor-qualification.json)
+
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
 [Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
