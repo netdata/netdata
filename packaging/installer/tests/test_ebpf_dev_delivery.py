@@ -93,8 +93,9 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
         with tempfile.TemporaryDirectory() as temp:
             src = Path(temp)
             ebpf_dir = Path('src/go/plugin/ebpf')
-            probes = [ebpf_dir / 'bpf' / f'{name}.bpf.c'
-                      for name in ('cachestat', 'dcstat', 'disk', 'dns', 'fd', 'filesystem', 'irq', 'mdflush', 'socket', 'syscalls')]
+            probe_names = ('cachestat', 'dcstat', 'disk', 'dns', 'fd', 'filesystem', 'irq', 'mdflush',
+                           'socket', 'syscalls')
+            probes = [ebpf_dir / 'bpf' / f'{name}.bpf.c' for name in probe_names]
             probe_inputs = [*probes, ebpf_dir / 'bpf/probe.h', ebpf_dir / 'internal/socket/counters.h',
                             ebpf_dir / 'internal/syscalls/counters.h', ebpf_dir / 'internal/irq/layout.h',
                             ebpf_dir / 'internal/mdflush/layout.h', ebpf_dir / 'internal/disk/layout.h',
