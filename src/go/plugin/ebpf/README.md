@@ -67,18 +67,19 @@ provider on the test Agent.
 
 Set `collect_pids: true` in the socket job to publish process activity for cgroup and systemd service
 charts and the `network-connections` Function. The default is false. PID collection requires
-kernel hooks that report completed TCP transfers. If a required hook is unavailable, the job
-reports the missing capability at startup. Set `collect_pids: false` to collect host protocol
-rates on that kernel.
+the `sock_recv_length` and `sock_send_length` tracepoints and attachable BTF functions for
+splice and zero-copy receive (`sock_splice_read`, `tcp_getsockopt` and `__sys_getsockopt`).
+If a required hook is unavailable, the job reports the missing capability at startup.
+Set `collect_pids: false` to collect host protocol rates on that kernel.
 
-Activity is grouped by the process doing the I/O, including loopback and unconnected UDP. Asynchronous work executed by
-kernel workers is excluded from process counts. TCP byte counters use the byte count each
-successful send, receive or splice returns. For `TCP_ZEROCOPY_RECEIVE`, the job counts bytes
+Activity is grouped by the process doing the I/O, including loopback and unconnected UDP.
+Asynchronous work executed by kernel workers is excluded from process counts. TCP byte counters
+use the byte count each successful send, receive or splice returns. For `TCP_ZEROCOPY_RECEIVE`, the job counts bytes
 TCP actually mapped or copied when the socket option succeeds. Peeking at the same bytes twice
-counts both reads. Errors and reads from the socket error queue add no bytes. The TCP receive call chart counts attributable
-`tcp_cleanup_rbuf` calls and can differ from the number of reads. In `network-connections`, the eBPF
-columns show rates for the process associated with a connection. Multiple connections of the same
-process can display the same rates.
+counts both reads. Errors and reads from the socket error queue add no bytes. The TCP receive
+call chart counts attributable `tcp_cleanup_rbuf` calls and can differ from the number of reads.
+In `network-connections`, the eBPF columns show rates for the process associated with a connection.
+Multiple connections of the same process can display the same rates.
 
 Each socket row uses the elapsed time between successful PID samples, rounded to the nearest
 whole second (at least one). After a failed scan or publication, the next successful sample
