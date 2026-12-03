@@ -111,6 +111,7 @@ fn a_completed_moving_tick_keeps_its_memberships_when_the_next_read_fails() {
     for expr in [
         "changes(counter_total[2s])",
         "count_over_time(counter_total[2s])",
+        "deriv(counter_total[2s])",
     ] {
         let query = engine
             .compile(expr.as_bytes(), EngineOptions::default(), &control)

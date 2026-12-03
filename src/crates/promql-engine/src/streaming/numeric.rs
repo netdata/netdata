@@ -76,41 +76,51 @@ impl Plan {
         let mut distinct = 0;
         let scanned = reader.advance_window(self.last, control, |sample, _| {
             finish_before(&mut active, sample.time_ms, control, account, emit)?;
-            if sample.value.is_stale() {
-                return Ok(());
-            }
-            self.schedule.open_for_sample(
-                sample.time_ms,
-                &mut next,
-                self.last,
-                control,
-                |tick| {
-                    active.push_with_capacity_hint(
-                        ActiveWindow {
-                            tick,
-                            units: 0,
-                            step: NumericStep::new(window.kind, window.parameters, tick, account),
-                        },
-                        self.schedule.max_windows,
-                    );
-                },
-            )?;
-            work.max_windows = work.max_windows.max(active.len() as u64);
-            let Some(first) = active.first() else {
-                return Ok(());
-            };
-            let sample = at_tick(sample, first.tick);
-            let units = weight(sample.value);
-            let mut stride = ControlStride::new(control);
-            for (index, window) in active.iter_mut().enumerate() {
-                stride.tick()?;
-                add_units(&mut window.units, units, account);
-                if index == 0 {
-                    // Attribute each useful source read at its first occupied tick.
-                    add_units(&mut distinct, units, account);
+            if !sample.value.is_stale() {
+                self.schedule.open_for_sample(
+                    sample.time_ms,
+                    &mut next,
+                    self.last,
+                    control,
+                    |tick| {
+                        active.push_with_capacity_hint(
+                            ActiveWindow {
+                                tick,
+                                units: 0,
+                                step: NumericStep::new(
+                                    window.kind,
+                                    window.parameters,
+                                    tick,
+                                    account,
+                                ),
+                            },
+                            self.schedule.max_windows,
+                        );
+                    },
+                )?;
+                work.max_windows = work.max_windows.max(active.len() as u64);
+                let Some(first) = active.first() else {
+                    return Ok(());
+                };
+                let sample = at_tick(sample, first.tick);
+                let units = weight(sample.value);
+                let mut stride = ControlStride::new(control);
+                for (index, window) in active.iter_mut().enumerate() {
+                    stride.tick()?;
+                    add_units(&mut window.units, units, account);
+                    if index == 0 {
+                        // Attribute each useful source read at its first occupied tick.
+                        add_units(&mut distinct, units, account);
+                    }
+                    window.step.receive(sample, control, account)?;
+                    work.folds = work.folds.saturating_add(1);
                 }
-                window.step.receive(sample, control, account)?;
-                work.folds = work.folds.saturating_add(1);
+            }
+            // A stale marker also proves an occupied interior tick complete.
+            if sample.time_ms < self.last
+                && active.first().is_some_and(|w| w.tick == sample.time_ms)
+            {
+                finish_before(&mut active, sample.time_ms + 1, control, account, emit)?;
             }
             Ok(())
         });
@@ -545,29 +555,41 @@ mod tests {
     }
 
     #[test]
-    fn smoothing_observes_a_terminal_source_error_only_when_the_last_tick_needs_it() {
+    fn smoothing_observes_a_source_error_only_when_the_window_needs_another_read() {
+        fn third_is_stale(index: usize) -> Sample {
+            let mut sample = linear(index);
+            if index == 2 {
+                sample.value = SampleValue::Float(f64::from_bits(crate::value::STALE_NAN_BITS));
+            }
+            sample
+        }
         let window = NumericWindow {
             kind: NumericRangeFunction::Smoothing,
             parameters: [-0., 0.5],
         };
-        for end_ms in [3000, 3001] {
+        for (first, last, source_sample, parameter_error) in [
+            (3000, 3000, linear as fn(usize) -> Sample, true),
+            (3001, 3001, linear, false),
+            (3000, 4000, third_is_stale, true),
+            (3001, 4001, third_is_stale, false),
+        ] {
             let account = EngineAccounting::default().query();
-            let mut source = GeneratedSeries::new(3, 1, linear);
+            let mut source = GeneratedSeries::new(3, 1, source_sample);
             source.fail_page = Some(3);
-            let result = plan(window, end_ms, end_ms, &account).scan_numeric(
+            let result = plan(window, first, last, &account).scan_numeric(
                 window,
                 &NoTemporary,
                 &source,
                 TimeBounds {
                     start_ms: 1,
-                    end_ms,
+                    end_ms: last,
                 },
                 &Control::default(),
                 &account,
                 &mut WindowWork::default(),
                 &mut |_, _, _| panic!("the unfinished window emitted"),
             );
-            if end_ms == 3000 {
+            if parameter_error {
                 assert!(
                     matches!(&result, Err(ExecutionError::Evaluation(EvaluationError::Runtime(message)))
                     if message.starts_with(b"invalid smoothing factor"))
