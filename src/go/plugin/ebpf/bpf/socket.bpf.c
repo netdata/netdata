@@ -224,30 +224,47 @@ static __always_inline struct transfer_key getsockopt_key(void)
     };
 }
 
-static __always_inline _Bool is_zerocopy_option(const struct pt_regs *ctx)
+static __always_inline _Bool is_zerocopy_option(__u64 level, __u64 optname)
 {
-    return (__s32)probe_second_argument(ctx) == SOL_TCP &&
-           (__s32)probe_third_argument(ctx) == TCP_ZEROCOPY_RECEIVE;
+    return (__s32)level == SOL_TCP && (__s32)optname == TCP_ZEROCOPY_RECEIVE;
+}
+
+static __always_inline _Bool is_zerocopy_probe(const struct pt_regs *ctx)
+{
+    return is_zerocopy_option(probe_second_argument(ctx), probe_third_argument(ctx));
 }
 
 SEC("kprobe")
 int socket_pid_getsockopt(struct pt_regs *ctx)
 {
-    begin_tcp_transfer(SOCKET_GETSOCKOPT, is_zerocopy_option(ctx), 0);
+    begin_tcp_transfer(SOCKET_GETSOCKOPT, is_zerocopy_probe(ctx), 0);
     return 0;
 }
+
+#if defined(__TARGET_ARCH_arm64)
+SEC("kprobe")
+int socket_pid_arm64_sys_getsockopt(struct pt_regs *ctx)
+{
+    // The syscall wrapper receives the saved kernel register frame as x0.
+    const struct user_pt_regs *regs = (const struct user_pt_regs *)probe_first_argument(ctx);
+    __u64 args[2];
+    _Bool read = bpf_probe_read(args, sizeof(args), __builtin_preserve_access_index(&regs->regs[1])) == 0;
+    begin_tcp_transfer(SOCKET_GETSOCKOPT, read && is_zerocopy_option(args[0], args[1]), 0);
+    return 0;
+}
+#endif
 
 SEC("kprobe")
 int socket_pid_compat_tcp_getsockopt(struct pt_regs *ctx)
 {
-    begin_tcp_transfer(SOCKET_GETSOCKOPT, is_zerocopy_option(ctx), probe_first_argument(ctx));
+    begin_tcp_transfer(SOCKET_GETSOCKOPT, is_zerocopy_probe(ctx), probe_first_argument(ctx));
     return 0;
 }
 
 SEC("kprobe")
 int socket_pid_tcp_getsockopt(struct pt_regs *ctx)
 {
-    if (!is_zerocopy_option(ctx))
+    if (!is_zerocopy_probe(ctx))
         return 0;
 
     struct transfer_key key = getsockopt_key();

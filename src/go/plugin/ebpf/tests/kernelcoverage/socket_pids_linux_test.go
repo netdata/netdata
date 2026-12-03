@@ -37,13 +37,12 @@ var socketPIDCases = []struct {
 	{"UDP-sendfile", unix.AF_INET, unix.AF_INET, unix.IPPROTO_UDP, true},
 }
 
-func TestMain(m *testing.M) {
+func init() {
 	if os.Getenv(socketPIDWorker) != "" {
-		// Reserve the process leader for the test runner. The worker locks a
-		// different thread before issuing any socket I/O.
+		// Package initialization runs on the process leader. Keep it reserved
+		// for main so the test goroutine issues I/O from a different thread.
 		runtime.LockOSThread()
 	}
-	os.Exit(m.Run())
 }
 
 func TestSocketPIDs(t *testing.T) {

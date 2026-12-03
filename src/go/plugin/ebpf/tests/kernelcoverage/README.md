@@ -14,6 +14,7 @@ reader must also attribute it to the worker.
 | Debian 6.12.111 | amd64 | All four host UDP and seven per-process socket cases passed, as did kernel TLS transfers, isolated retransmission, and TCP zero-copy receive. |
 | Debian 6.12.117+deb13-cloud | arm64 | All six file workloads, four host UDP cases, seven per-process socket cases, and TCP zero-copy receive passed. |
 | Fedora 5.6.6-300.fc32 | amd64 | All six file workloads, four host UDP cases, seven per-process socket cases, and legacy TCP zero-copy receive passed. The file readers used process maps on this ringless kernel. |
+| Ubuntu 5.4.0-216 | arm64 | All four host UDP and seven per-process socket cases passed. The native syscall wrapper accounted for legacy TCP zero-copy receive and its final copyout error. |
 | Ubuntu 4.15.0-20 | amd64 | All three readers reported the missing kernel BTF. |
 | Ubuntu 4.15.0-213 | arm64 | All three readers reported the missing kernel BTF. |
 
@@ -144,9 +145,9 @@ sudo env NETDATA_EBPF_TEST_SOCKET_ZEROCOPY=1 NETDATA_EBPF_TEST_SOCKET_ZEROCOPY_M
 ```
 
 For kernels such as Linux 5.6 that only support the original 16-byte option
-structure, select the legacy mapped-page case.
+structure, select the legacy mapped-page success and copyout-failure cases.
 
 ```sh
 sudo env NETDATA_EBPF_TEST_SOCKET_ZEROCOPY=1 NETDATA_EBPF_TEST_SOCKET_ZEROCOPY_MMAP=1 \
-    ./coverage.test -test.v -test.run '^TestSocketZeroCopyReceive$/^mapped-page-legacy$'
+    ./coverage.test -test.v -test.run '^TestSocketZeroCopyReceive$/^mapped-page-legacy'
 ```

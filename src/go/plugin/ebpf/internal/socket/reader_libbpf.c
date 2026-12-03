@@ -14,7 +14,13 @@ enum socket_target {
     REQUIRED_TARGET,
     IPV6_TARGET,
     OPTIONAL_TARGET,
+    GETSOCKOPT_TARGET,
+    GETSOCKOPT_WRAPPER_ENTRY,
 };
+
+#if defined(__aarch64__)
+#define GETSOCKOPT_WRAPPER "__arm64_sys_getsockopt"
+#endif
 
 static const struct {
     const char *symbol;
@@ -46,8 +52,11 @@ static const struct {
     {"inet6_recvmsg", NULL, "socket_pid_inet_recvmsg", false, IPV6_TARGET},
     {"sock_splice_read", NULL, "socket_pid_splice_read_ret", true, REQUIRED_TARGET},
     {"sock_splice_read", NULL, "socket_pid_splice_read", false, REQUIRED_TARGET},
-    {"__sys_getsockopt", NULL, "socket_pid_getsockopt_ret", true, REQUIRED_TARGET},
-    {"__sys_getsockopt", NULL, "socket_pid_getsockopt", false, REQUIRED_TARGET},
+    {"__sys_getsockopt", NULL, "socket_pid_getsockopt_ret", true, GETSOCKOPT_TARGET},
+    {"__sys_getsockopt", NULL, "socket_pid_getsockopt", false, GETSOCKOPT_TARGET},
+#if defined(GETSOCKOPT_WRAPPER)
+    {GETSOCKOPT_WRAPPER, NULL, "socket_pid_arm64_sys_getsockopt", false, GETSOCKOPT_WRAPPER_ENTRY},
+#endif
     {"tcp_getsockopt", NULL, "socket_pid_tcp_getsockopt_ret", true, REQUIRED_TARGET},
     {"tcp_getsockopt", NULL, "socket_pid_tcp_getsockopt", false, REQUIRED_TARGET},
     {"compat_tcp_getsockopt", NULL, "socket_pid_compat_tcp_getsockopt_ret", true, OPTIONAL_TARGET},
@@ -112,24 +121,40 @@ static int socket_select_programs(struct nd_socket_reader *reader, bool collect_
 static int socket_attach(struct nd_socket_reader *reader, bool ipv6_only, const char **operation, const char **target)
 {
     bool missing_ipv6 = false;
+    bool getsockopt_via_wrapper = false;
     int first_error = 0;
     for (size_t i = 0; i < SOCKET_PROBE_COUNT; i++) {
+        const enum socket_target scope = socket_probes[i].target;
         struct bpf_program *program = reader->programs[i];
-        if (!program || reader->links[i] || (ipv6_only && socket_probes[i].target != IPV6_TARGET))
+        if (!program || reader->links[i] || (ipv6_only && scope != IPV6_TARGET))
             continue;
 
         const char *name = socket_probes[i].symbol;
         const bool retprobe = socket_probes[i].retprobe;
+        if ((scope == GETSOCKOPT_TARGET && !retprobe && getsockopt_via_wrapper) ||
+            (scope == GETSOCKOPT_WRAPPER_ENTRY && !getsockopt_via_wrapper))
+            continue;
+
         struct bpf_link *link = bpf_program__attach_kprobe(program, retprobe, name);
         int status = libbpf_get_error(link);
+#if defined(GETSOCKOPT_WRAPPER)
+        // Older arm64 kernels can inline the common helper into the syscall
+        // wrapper. Resolve the return target before attaching either entry.
+        if (scope == GETSOCKOPT_TARGET && retprobe && status == -ENOENT) {
+            name = GETSOCKOPT_WRAPPER;
+            link = bpf_program__attach_kprobe(program, true, name);
+            status = libbpf_get_error(link);
+            getsockopt_via_wrapper = status == 0;
+        }
+#endif
         if (!status) {
             reader->links[i] = link;
             continue;
         }
 
-        if (socket_probes[i].target == IPV6_TARGET)
+        if (scope == IPV6_TARGET)
             missing_ipv6 = true;
-        if (status == -ENOENT && socket_probes[i].target != REQUIRED_TARGET)
+        if (status == -ENOENT && (scope == IPV6_TARGET || scope == OPTIONAL_TARGET))
             continue;
         if (!first_error) {
             first_error = status;

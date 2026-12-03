@@ -36,7 +36,7 @@ func TestSocketZeroCopyReceive(t *testing.T) {
 	if os.Getenv("NETDATA_EBPF_TEST_SOCKET_ZEROCOPY") != "1" {
 		t.Skip("requires a privileged development VM with TCP_ZEROCOPY_RECEIVE")
 	}
-	for _, mode := range []string{"copy-buffer", "copyout-failure", "mapped-page", "mapped-page-legacy"} {
+	for _, mode := range []string{"copy-buffer", "copyout-failure", "mapped-page", "mapped-page-legacy", "mapped-page-legacy-copyout-failure"} {
 		t.Run(mode, func(t *testing.T) {
 			mapped := strings.HasPrefix(mode, "mapped-page")
 			if mapped && os.Getenv("NETDATA_EBPF_TEST_SOCKET_ZEROCOPY_MMAP") != "1" {
@@ -59,7 +59,7 @@ func TestSocketZeroCopyReceive(t *testing.T) {
 			pid := runSocketPIDWorker(t, "zerocopy/"+mode, server)
 			got, err := pids.ReadPID(pid)
 			wantBytes := size
-			if mode == "copyout-failure" {
+			if strings.HasSuffix(mode, "copyout-failure") {
 				if err != nil {
 					require.ErrorIs(t, err, unix.ENOENT, "TCP_ZEROCOPY_RECEIVE worker TGID %d", pid)
 				}
@@ -111,13 +111,13 @@ func receiveTCPZeroCopy(t *testing.T, fd int, mode string) {
 		zc.copybufLen = int32(size)
 	}
 	optlen := uint32(unsafe.Sizeof(zc))
-	if mode == "mapped-page-legacy" {
+	if strings.HasPrefix(mode, "mapped-page-legacy") {
 		// The original ABI ends at recv_skip_hint.
 		optlen = uint32(unsafe.Offsetof(zc.inq))
 	}
 	// No recvmsg or read call is made on this socket. The TCP cleanup
 	// probe can still fire inside getsockopt and count a cleanup call.
-	if mode == "copyout-failure" {
+	if strings.HasSuffix(mode, "copyout-failure") {
 		opt, err := unix.Mmap(-1, 0, page, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
 		require.NoError(t, err)
 		defer func() { require.NoError(t, unix.Munmap(opt)) }()
