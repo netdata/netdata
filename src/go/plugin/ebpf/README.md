@@ -107,8 +107,10 @@ server address, latency and result. An idle job publishes an empty table.
 
 The job reads packets continuously. Its only setting, `update_every`, controls how
 often it publishes the most recent 20 seconds of completed queries. The default is
-10 seconds and the supported range is 1–20 seconds. Rows disappear when a new
-snapshot replaces them. Disabling the job closes capture and withdraws its feed.
+10 seconds and the supported range is 1–20 seconds. If more than 20 seconds
+pass between publications, a query can expire before it appears. At the maximum
+interval, an ordinary scheduling delay can open such a gap. Rows disappear when
+a new snapshot replaces them. Disabling the job closes capture and withdraws its feed.
 
 Up to 512 queries can await replies. Additional queries are skipped while all
 slots are occupied. An unanswered tracked query times out after five seconds.
@@ -122,10 +124,12 @@ packets and messages following a split frame can be missed. IP fragments and
 IPv6 extension header chains are outside the current capture scope.
 
 Run one DNS producer per shared `/dev/shm` mount. On a clean development VM,
-leave `dns = no` under `[ebpf programs]` in the shipped `ebpf.d.conf`. If it was
-enabled, stop the stock DNS producer before starting the development job. A
-stock producer started later can overwrite the active snapshot. For a side-by-side
-comparison, give each Agent its own VM or private `/dev/shm` mount.
+leave `dns = no` under `[ebpf programs]` in the shipped `ebpf.d.conf`. If stock
+DNS has already run, disable it and use a clean VM or fresh private `/dev/shm`
+mount for the native job. Stock shutdown can leave a named semaphore that the
+native writer cannot safely claim. A stock producer started later can overwrite
+the active snapshot. For a side-by-side comparison, give each Agent its own VM
+or private `/dev/shm` mount.
 
 If the Agent kills the plugin, Linux closes its packet socket and releases its
 filter. The last shared snapshot can remain visible for twice the job interval
