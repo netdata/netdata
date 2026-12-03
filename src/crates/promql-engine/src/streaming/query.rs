@@ -478,9 +478,24 @@ impl Plan {
                 source_end_ms: inner_grid.start_ms - offset,
             })
         } else {
-            // Moving typed numeric windows project labels at the root and ignore source start times.
+            // These bare windows ignore source start times and project labels only at the root.
+            let terminal_window = node == root
+                && matches!(
+                    function,
+                    RangeFunction::Numeric(_)
+                        | RangeFunction::Fold(
+                            FoldKind::Count
+                                | FoldKind::Present
+                                | FoldKind::Min
+                                | FoldKind::Max
+                                | FoldKind::Stdvar
+                                | FoldKind::Stddev
+                                | FoldKind::First
+                                | FoldKind::Last
+                        )
+                );
             if ((query.options.start_timestamps || query.options.delayed_name_removal)
-                && !(matches!(function, RangeFunction::Numeric(_)) && maps.is_empty()))
+                && !terminal_window)
                 || !maps.iter().all(|map| {
                     matches!(
                         map,

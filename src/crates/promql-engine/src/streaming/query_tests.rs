@@ -321,6 +321,71 @@ fn histogram_count_over_rate_preserves_bucket_resets_before_projection() {
 }
 
 #[test]
+fn terminal_window_profiles_keep_catalog_and_sample_error_order() {
+    let control = Control::default();
+    let query = Engine::default()
+        .compile(
+            b"max_over_time(counter_total[3s])",
+            EngineOptions {
+                start_timestamps: true,
+                delayed_name_removal: true,
+                ..EngineOptions::default()
+            },
+            &control,
+        )
+        .unwrap();
+    for request in [
+        QueryRequest::Instant { time_ms: 4000 },
+        range(3000, 5000, 1000),
+    ] {
+        for malformed_labels in [false, true] {
+            let mut provider = FixtureProvider::new(5, 1, 2);
+            if malformed_labels {
+                provider.series[0].labels[0].0.clear();
+            }
+            provider.series[1].source.fail_page = Some(0);
+            let account = EngineAccounting::default().query();
+            let report = query.collect_request_reported_in(
+                &provider,
+                request.into(),
+                &control,
+                &account,
+                Driver::Streaming,
+            );
+            let err = report.result.as_ref().unwrap_err();
+            let opened = provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed);
+            if malformed_labels {
+                assert!(
+                    matches!(
+                        err,
+                        ExecutionError::Evaluation(EvaluationError::Storage(
+                            StorageError::Invalid("empty label name")
+                        ))
+                    ),
+                    "{err:?}"
+                );
+                assert_eq!(opened, 0);
+            } else {
+                assert!(
+                    matches!(err, ExecutionError::Evaluation(
+                    EvaluationError::Storage(StorageError::Provider(message))
+                ) if &message[..] == b"injected page failure"),
+                    "{err:?}"
+                );
+                assert_eq!(opened, 2);
+            }
+            provider.assert_closed();
+            drop(report);
+            account.snapshot().assert_memory_released();
+        }
+    }
+}
+
+#[test]
 fn failed_single_window_arithmetic_keeps_reads_and_stops_before_the_next_member() {
     let control = Control::default();
     let mut options = EngineOptions::default();
