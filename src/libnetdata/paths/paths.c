@@ -235,7 +235,8 @@ void recursive_config_double_dir_load(const char *user_path, const char *stock_p
     else {
         struct dirent *de = NULL;
         while((de = readdir(dir))) {
-            if(de->d_type == DT_DIR || de->d_type == DT_LNK) {
+            unsigned char type = nd_dirent_type(udir, de);
+            if(type == DT_DIR || type == DT_LNK) {
                 if( !de->d_name[0] ||
                     (de->d_name[0] == '.' && de->d_name[1] == '\0') ||
                     (de->d_name[0] == '.' && de->d_name[1] == '.' && de->d_name[2] == '\0')
@@ -249,7 +250,7 @@ void recursive_config_double_dir_load(const char *user_path, const char *stock_p
                 }
             }
 
-            if(de->d_type == DT_UNKNOWN || de->d_type == DT_REG || de->d_type == DT_LNK) {
+            if(type == DT_UNKNOWN || type == DT_REG || type == DT_LNK) {
                 size_t len = strlen(de->d_name);
                 if(path_entry_is_file(udir, de->d_name) &&
                     len > 5 && !strcmp(&de->d_name[len - 5], ".conf")) {
@@ -274,7 +275,8 @@ void recursive_config_double_dir_load(const char *user_path, const char *stock_p
         if (strcmp(udir, sdir)) {
             struct dirent *de = NULL;
             while((de = readdir(dir))) {
-                if(de->d_type == DT_DIR || de->d_type == DT_LNK) {
+                unsigned char type = nd_dirent_type(sdir, de);
+                if(type == DT_DIR || type == DT_LNK) {
                     if( !de->d_name[0] ||
                         (de->d_name[0] == '.' && de->d_name[1] == '\0') ||
                         (de->d_name[0] == '.' && de->d_name[1] == '.' && de->d_name[2] == '\0')
@@ -293,7 +295,7 @@ void recursive_config_double_dir_load(const char *user_path, const char *stock_p
                     }
                 }
 
-                if(de->d_type == DT_UNKNOWN || de->d_type == DT_REG || de->d_type == DT_LNK) {
+                if(type == DT_UNKNOWN || type == DT_REG || type == DT_LNK) {
                     size_t len = strlen(de->d_name);
                     if(path_entry_is_file(sdir, de->d_name) && !path_entry_is_file(udir, de->d_name) &&
                         len > 5 && !strcmp(&de->d_name[len - 5], ".conf")) {
