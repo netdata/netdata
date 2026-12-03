@@ -51,13 +51,8 @@ static const char *inicfg_windows_path_list_for_display(const char *value, char 
     if (!value || !*value || !dst || dst_size == 0)
         return value ? value : "";
 
-    // Internal storage always uses ':' as separator (normalized on read).
-    // A ';' here means the value was never normalized, so treat it as already Windows-format.
-    if (strchr(value, ';')) {
-        snprintfz(dst, dst_size, "%s", value);
-        return dst;
-    }
-
+    // reformat_path_list() stores native entries joined by ';' (C:/a;C:/b);
+    // split on ';' so a drive colon is never taken for a separator.
     dst[0] = '\0';
     size_t len = 0;
     size_t value_len = strnlen(value, CONFIG_MAX_VALUE);
@@ -69,7 +64,7 @@ static const char *inicfg_windows_path_list_for_display(const char *value, char 
         if (segment_start == value_end)
             break;
 
-        const char *separator = memchr(segment_start, ':', (size_t)(value_end - segment_start));
+        const char *separator = memchr(segment_start, ';', (size_t)(value_end - segment_start));
         size_t segment_len = separator
             ? (size_t)(separator - segment_start)
             : value_len - (size_t)(segment_start - value);

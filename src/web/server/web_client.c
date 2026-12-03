@@ -553,6 +553,7 @@ static int web_server_static_file(struct web_client *w, char *filename) {
 
     // Avoid open-time effects for known special objects; O_NONBLOCK covers FIFO replacement races.
     int fd = -1;
+    bool failure_logged = false;
     if(!S_ISREG(statbuf.st_mode))
         errno = EINVAL;
     else
@@ -604,6 +605,7 @@ static int web_server_static_file(struct web_client *w, char *filename) {
 
             // cannot read the whole file
             nd_log(NDLS_DAEMON, NDLP_ERR, "Web server failed to read file '%s'", web_filename);
+            failure_logged = true;
             int saved_errno = errno;
             close(fd);
             errno = saved_errno;
@@ -641,7 +643,12 @@ static int web_server_static_file(struct web_client *w, char *filename) {
                    w->id, web_filename);
 #endif
         }
-        // read() failure: already logged above; open_errno == 0 so open() succeeded
+        else if(!failure_logged) {
+            // open() succeeded but the fstat(), regular-file or size check rejected the file
+            nd_log(NDLS_DAEMON, NDLP_ERR,
+                   "%llu: Cannot serve file '%s' (errno=%d %s).",
+                   w->id, web_filename, errno, strerror(errno));
+        }
 
         w->response.data->content_type = CT_TEXT_HTML;
         buffer_strcat(w->response.data, "Cannot open file: ");
