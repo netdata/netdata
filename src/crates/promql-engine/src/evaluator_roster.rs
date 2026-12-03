@@ -96,6 +96,10 @@ impl MergeGuard {
         hashes.truncate(end);
         Ok(Self { hashes })
     }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.hashes.is_empty()
+    }
     pub(crate) fn checks(
         &self,
         hash: u64,

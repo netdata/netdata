@@ -28,11 +28,21 @@ struct SelectionOutput<'a, S> {
     account: &'a QueryAccounting,
     sink: &'a mut S,
     map_failure: Option<MapFailure>,
+    tick: Option<ProductiveTick>,
 }
 
 struct MapFailure {
     order: (usize, i64, usize),
     error: ExecutionError,
+}
+
+// The map owns a complete vector at this tick. Delayed cleanup owns the final output.
+struct ProductiveTick {
+    before_output: Option<LabelProjection>,
+    during_output: bool,
+    delayed: bool,
+    values: AccountedVec<(usize, f64)>,
+    samples: OwnedSamples,
 }
 
 impl<S: OutputSink> SelectionOutput<'_, S> {
@@ -57,6 +67,15 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
         else {
             return Ok(());
         };
+        if let Some(tick) = &mut self.tick {
+            let SampleValueRef::Float(number) = value.as_ref() else {
+                unreachable!("pointwise functions produce floats");
+            };
+            drop(value);
+            tick.values.push((ordinal, number));
+            tick.samples.add(1);
+            return Ok(());
+        }
         scheduled_output::emit_point(
             self.sink,
             ordinal,
@@ -70,6 +89,65 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
             self.account,
         )?;
         self.account.output(1);
+        Ok(())
+    }
+
+    fn finish<Q: QueryProvider>(self, catalog: &Catalog<'_, Q>) -> Result<(), ExecutionError> {
+        if let Some(failure) = self.map_failure {
+            return Err(failure.error);
+        }
+        let Some(tick) = self.tick else {
+            return Ok(());
+        };
+        let (control, account) = (self.control, self.account);
+        let selector = self.plan.selector;
+        if let Some(projection) = tick.before_output {
+            let mut seen = crate::evaluator::UniqueKinds::new(account);
+            for &(ordinal, _) in &tick.values {
+                control.check()?;
+                let key = catalog
+                    .with_series(selector, ordinal, |series| {
+                        projected_hash(series, projection, control, account)
+                    })
+                    .expect("expanded selector series")?;
+                seen.insert((key, 1), account, control)?;
+            }
+        }
+        let mut cleaned = tick
+            .during_output
+            .then(|| crate::evaluator::UniqueKinds::new(account));
+        let time_ms = self.plan.schedule.start_ms + self.plan.offset_ms;
+        for (position, &(ordinal, number)) in tick.values.iter().enumerate() {
+            control.check()?;
+            catalog
+                .with_series(selector, ordinal, |series| {
+                    let (_, labels) = projected_labels(series, self.plan.labels, control, account)?;
+                    if let Some(seen) = &mut cleaned {
+                        let key = crate::label_hash::full_views(
+                            labels.iter().copied(),
+                            control,
+                            account,
+                        )?;
+                        seen.insert((key, 1), account, control)?;
+                    }
+                    let id = if tick.delayed { position } else { ordinal };
+                    scheduled_output::emit_point(
+                        self.sink,
+                        id,
+                        &labels,
+                        SampleRef {
+                            time_ms,
+                            start_time_ms: 0,
+                            value: SampleValueRef::Float(number),
+                        },
+                        control,
+                        account,
+                    )?;
+                    account.output(1);
+                    Ok::<(), ExecutionError>(())
+                })
+                .expect("expanded selector series")?;
+        }
         Ok(())
     }
 }
@@ -314,9 +392,7 @@ impl SelectionPlan {
                 return Err(error.error.into());
             }
         };
-        if self.labels != LabelProjection::All || query.options.delayed_name_removal {
-            self.check_output_keys(catalog, control, account)?;
-        }
+        let tick = self.productive_tick(query, prepared, catalog, control, account)?;
         let _inner = account.phase(crate::statistics::Phase::Inner);
         let mut output = SelectionOutput {
             plan: self,
@@ -325,12 +401,11 @@ impl SelectionPlan {
             account,
             sink,
             map_failure: None,
+            tick,
         };
         if self.clock_values {
             self.run_clocks(catalog, scope.data_bounds, &mut output)?;
-            return output
-                .map_failure
-                .map_or(Ok(()), |failure| Err(failure.error));
+            return output.finish(catalog);
         }
         for ordinal in 0..catalog.len(self.selector) {
             control.check()?;
@@ -365,9 +440,7 @@ impl SelectionPlan {
                 })
                 .expect("expanded selector series")?;
         }
-        output
-            .map_failure
-            .map_or(Ok(()), |failure| Err(failure.error))
+        output.finish(catalog)
     }
 
     fn run_clocks<Q: QueryProvider, S: OutputSink>(
@@ -475,54 +548,52 @@ impl SelectionPlan {
         Ok(Some(value))
     }
 
-    fn check_output_keys<Q: QueryProvider>(
+    fn productive_tick<Q: QueryProvider>(
         &self,
+        query: &CompiledQuery,
+        prepared: &Prepared<'_>,
         catalog: &Catalog<'_, Q>,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), ExecutionError> {
-        let rows = catalog.len(self.selector);
-        if rows < 2 {
-            return Ok(());
+    ) -> Result<Option<ProductiveTick>, ExecutionError> {
+        let delayed = query.options.delayed_name_removal;
+        let output_collision = (self.labels != LabelProjection::All || delayed)
+            && projected_keys_collide(catalog, self.selector, self.labels, control, account)?;
+        let header = prepared.evaluator_header();
+        // rangeEval checks the original hash before delayed cleanup on an uncollapsed clock.
+        let raw_collision = delayed
+            && !self.maps.is_empty()
+            && header.start_ms != header.end_ms
+            && projected_keys_collide(
+                catalog,
+                self.selector,
+                LabelProjection::All,
+                control,
+                account,
+            )?;
+        if !output_collision && !raw_collision {
+            return Ok(None);
         }
-        let mut keys = AccountedVec::new(account, MemoryKind::Workspace);
-        for index in 0..rows {
-            let key = catalog
-                .with_series(self.selector, index, |series| {
-                    crate::label_hash::grouping_filtered(
-                        (0..series.label_count()).map(|i| series.label(i)),
-                        control,
-                        account,
-                        |label| Ok(self.labels.keeps(label.name)),
-                    )
-                })
-                .expect("expanded selector series")?;
-            keys.push((key, index));
+        if self.schedule.start_ms != self.schedule.end_ms
+            || !matches!(&*self.maps, [Map::Function(_)])
+        {
+            return Err(EvaluationError::Unsupported(
+                "streaming selector output keys require a productive merger",
+            )
+            .into());
         }
-        crate::evaluator_order::sort(&mut keys, control, account, Ord::cmp)?;
-        // Metadata can reveal possible mergers but cannot determine productive overlap.
-        for bucket in keys.chunk_by(|a, b| a.0 == b.0) {
-            for (position, &(_, ordinal)) in bucket.iter().enumerate().skip(1) {
-                for &(_, other) in &bucket[..position] {
-                    let same = catalog
-                        .with_series(self.selector, ordinal, |left| {
-                            catalog
-                                .with_series(self.selector, other, |right| {
-                                    same_output_labels(left, right, self.labels, control, account)
-                                })
-                                .expect("expanded selector series")
-                        })
-                        .expect("expanded selector series")?;
-                    if same {
-                        return Err(EvaluationError::Unsupported(
-                            "streaming selector output keys require a productive merger",
-                        )
-                        .into());
-                    }
-                }
-            }
-        }
-        Ok(())
+        let before_output = if delayed {
+            raw_collision.then_some(LabelProjection::All)
+        } else {
+            Some(self.labels)
+        };
+        Ok(Some(ProductiveTick {
+            before_output,
+            during_output: delayed && output_collision,
+            delayed,
+            values: AccountedVec::new(account, MemoryKind::Workspace),
+            samples: OwnedSamples::new(account, 0),
+        }))
     }
 }
 
@@ -567,6 +638,120 @@ mod tests {
 
         fn abort(&mut self) {
             self.aborted = true;
+        }
+    }
+
+    #[test]
+    fn a_single_map_only_checks_productive_label_hashes_at_their_owner() {
+        let control = Control::default();
+        let engine = Engine::default();
+        let [first, second] = crate::test_storage::FULL_LABEL_HASH_COLLISION_VALUES;
+        let requests = [
+            QueryRequest::Instant { time_ms: 1000 },
+            QueryRequest::Range {
+                start_ms: 1000,
+                end_ms: 1000,
+                step_ms: 1000,
+            },
+            QueryRequest::Range {
+                start_ms: 1000,
+                end_ms: 1001,
+                step_ms: 1000,
+            },
+        ];
+        for delayed in [false, true] {
+            let query = engine
+                .compile(
+                    b"abs({__name__=~\"a|b\"})",
+                    EngineOptions {
+                        delayed_name_removal: delayed,
+                        ..Default::default()
+                    },
+                    &control,
+                )
+                .unwrap();
+            for request in requests {
+                for identical_input in [false, true] {
+                    let mut provider = FixtureProvider::new(1, 1, 2);
+                    for (i, row) in provider.series.iter_mut().enumerate() {
+                        let (name, label) = if i == 0 || identical_input {
+                            (b"a", first)
+                        } else {
+                            (b"b", second)
+                        };
+                        row.labels = vec![
+                            (b"__name__".to_vec(), name.to_vec()),
+                            (b"a".to_vec(), label.to_vec()),
+                        ];
+                    }
+                    let mut sink = Sink::default();
+                    let report =
+                        query.execute_streaming_reported(&provider, request, &control, &mut sink);
+                    assert!(matches!(
+                        report.result,
+                        Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                            "vector cannot contain metrics with the same labelset"
+                        )))
+                    ));
+                    let uncollapsed = matches!(request, QueryRequest::Range { start_ms, end_ms, .. } if start_ms != end_ms);
+                    assert_eq!(
+                        sink.points.len(),
+                        usize::from(delayed && !(uncollapsed && identical_input))
+                    );
+                    assert!(sink.aborted && !sink.committed);
+
+                    // The second label hash still collides when its sample is stale.
+                    provider.series[1].source.sample = |i| Sample {
+                        value: crate::value::SampleValue::Float(f64::from_bits(
+                            crate::value::STALE_NAN_BITS,
+                        )),
+                        ..counter(i)
+                    };
+                    let mut sink = Sink::default();
+                    let report =
+                        query.execute_streaming_reported(&provider, request, &control, &mut sink);
+                    report.result.unwrap();
+                    assert_eq!(sink.points, [(1000, 1.0_f64.to_bits())]);
+                    assert!(sink.committed && !sink.aborted);
+                    provider.assert_closed();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_provider_failure_precedes_a_productive_map_collision() {
+        let control = Control::default();
+        for delayed in [false, true] {
+            let query = Engine::default()
+                .compile(
+                    b"timestamp(counter_total)",
+                    EngineOptions {
+                        delayed_name_removal: delayed,
+                        ..Default::default()
+                    },
+                    &control,
+                )
+                .unwrap();
+            let mut provider = FixtureProvider::new(1, 1, 3);
+            provider.series[1].labels = provider.series[0].labels.clone();
+            provider.series[2].source.fail_page = Some(0);
+            let mut sink = Sink::default();
+            let report = query.execute_streaming_reported(
+                &provider,
+                QueryRequest::Instant { time_ms: 1000 },
+                &control,
+                &mut sink,
+            );
+            assert!(matches!(
+                report.result,
+                Err(ExecutionError::Evaluation(EvaluationError::Storage(
+                    StorageError::Provider(_)
+                )))
+            ));
+            assert!(sink.aborted && sink.points.is_empty());
+            provider.assert_closed();
+            report.assert_retained_callback_error_memory();
         }
     }
 

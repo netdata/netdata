@@ -417,7 +417,18 @@ impl Plan {
             })?;
         let result = (|| {
             let rows = catalog.len(self.selector);
-            self.check_output_keys(catalog, control, account)?;
+            if projected_keys_collide(
+                catalog,
+                self.selector,
+                self.label_projection(),
+                control,
+                account,
+            )? {
+                return Err(EvaluationError::Unsupported(
+                    "streaming output has overlapping label keys",
+                )
+                .into());
+            }
             if self.first > self.last {
                 return Ok(());
             }
@@ -559,59 +570,6 @@ impl Plan {
         }
     }
 
-    fn check_output_keys<Q: QueryProvider>(
-        &self,
-        catalog: &Catalog<'_, Q>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), ExecutionError> {
-        let rows = catalog.len(self.selector);
-        // Until label-collision timing is migrated, decline ambiguous output keys before emitting.
-        let mut keys = AccountedVec::new(account, MemoryKind::Workspace);
-        for index in 0..rows {
-            let key = catalog
-                .with_series(self.selector, index, |s| {
-                    crate::label_hash::grouping_filtered(
-                        (0..s.label_count()).map(|i| s.label(i)),
-                        control,
-                        account,
-                        |label| Ok(self.label_projection().keeps(label.name)),
-                    )
-                })
-                .expect("expanded roster")?;
-            keys.push((key, index));
-        }
-        crate::evaluator_order::sort(&mut keys, control, account, Ord::cmp)?;
-        for bucket in keys.chunk_by(|a, b| a.0 == b.0) {
-            for (i, &(_, ordinal)) in bucket.iter().enumerate().skip(1) {
-                for &(_, other) in &bucket[..i] {
-                    let same = catalog
-                        .with_series(self.selector, ordinal, |left| {
-                            catalog
-                                .with_series(self.selector, other, |right| {
-                                    same_output_labels(
-                                        left,
-                                        right,
-                                        self.label_projection(),
-                                        control,
-                                        account,
-                                    )
-                                })
-                                .expect("expanded roster")
-                        })
-                        .expect("expanded roster")?;
-                    if same {
-                        return Err(EvaluationError::Unsupported(
-                            "streaming output has overlapping label keys",
-                        )
-                        .into());
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn receive(
         &self,
         windows: &mut FloatWindows,
@@ -714,34 +672,42 @@ impl LabelProjection {
     }
 }
 
-fn same_output_labels(
-    left: &impl Series,
-    right: &impl Series,
+fn projected_hash(
+    series: &impl Series,
+    projection: LabelProjection,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<u64, EvaluationError> {
+    crate::label_hash::full_views(
+        (0..series.label_count())
+            .map(|index| series.label(index))
+            .filter(|label| projection.keeps(label.name)),
+        control,
+        account,
+    )
+}
+
+// A metadata collision identifies potential contributors. Only productive values can conflict.
+fn projected_keys_collide<Q: QueryProvider>(
+    catalog: &Catalog<'_, Q>,
+    selector: NodeId,
     projection: LabelProjection,
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<bool, ExecutionError> {
-    let projected = |label: &crate::storage::LabelRef<'_>| projection.keeps(label.name);
-    let mut left = (0..left.label_count())
-        .map(|i| left.label(i))
-        .filter(projected);
-    let mut right = (0..right.label_count())
-        .map(|i| right.label(i))
-        .filter(projected);
-    loop {
-        control.check()?;
-        match (left.next(), right.next()) {
-            (Some(a), Some(b)) => {
-                if !crate::binary_labels::equal(a.name, b.name, control, account)?
-                    || !crate::binary_labels::equal(a.value, b.value, control, account)?
-                {
-                    return Ok(false);
-                }
-            }
-            (None, None) => return Ok(true),
-            _ => return Ok(false),
-        }
+    if catalog.len(selector) < 2 {
+        return Ok(false);
     }
+    let mut keys = AccountedVec::new(account, MemoryKind::Workspace);
+    catalog.with_roster(selector, |roster| {
+        for series in roster {
+            control.check()?;
+            account.work(1);
+            keys.push(projected_hash(&series.value, projection, control, account)?);
+        }
+        Ok::<(), EvaluationError>(())
+    })?;
+    Ok(!MergeGuard::new(keys, control, account)?.is_empty())
 }
 
 fn projected_labels<'a>(

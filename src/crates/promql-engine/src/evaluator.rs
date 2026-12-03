@@ -6595,7 +6595,7 @@ impl UniqueKinds {
         }
     }
 
-    fn insert(
+    pub(crate) fn insert(
         &mut self,
         identity: (u64, u8),
         account: &QueryAccounting,

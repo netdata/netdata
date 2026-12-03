@@ -229,10 +229,24 @@ fn full_iter<'a>(
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<u64, EvaluationError> {
+    full_views(
+        labels.map(|label| LabelRef {
+            name: &label.name,
+            value: &label.value,
+        }),
+        control,
+        account,
+    )
+}
+pub(crate) fn full_views<'a>(
+    labels: impl Iterator<Item = LabelRef<'a>>,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<u64, EvaluationError> {
     let mut digest = Digest::new();
     for label in labels {
-        digest.sized_field(&label.name, control, account)?;
-        digest.sized_field(&label.value, control, account)?;
+        digest.sized_field(label.name, control, account)?;
+        digest.sized_field(label.value, control, account)?;
     }
     Ok(digest.finish())
 }
