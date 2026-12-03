@@ -163,6 +163,32 @@ manual workload on Fedora 6.3, a Kernel Connection Multiplexor (KCM) send delive
 The kernel emitted only the outer KCM length event. On Debian 6.12, the same transfer
 also emitted the TCP event and the sender's PID row credited exactly 137 bytes.
 
+### Interrupt handler timing
+
+Use a quiet disposable guest with CPUs 0 and 1 online, writable tracefs at
+`/sys/kernel/tracing`, and a separate, idle scratch disk. Find the disk's IRQ
+handler name in `/proc/interrupts`. For example, the following command checks a
+virtio disk whose completion handler is named `virtio0-req.0`.
+
+```sh
+sudo env NETDATA_EBPF_TEST_IRQ=1 NETDATA_EBPF_TEST_IRQ_DISK=/dev/vda \
+    NETDATA_EBPF_TEST_IRQ_NAME=virtio0-req.0 ./coverage.test -test.v -test.run '^TestIRQTiming$'
+```
+
+The test sends loopback UDP packets on both CPUs and issues direct reads on the
+scratch disk. It compares the probe totals with entry and exit timestamps from
+a private ftrace instance for `NET_RX`, the device IRQ, and the x86 local timer
+when available. It also checks that removing a device counter allows subsequent
+interrupts to recreate it. Run the same traffic against an installed Agent with
+`NETDATA_EBPF_TEST_IRQ_WORKLOAD=1`, the disk setting above and
+`-test.run '^TestIRQWorkload$'`.
+
+The arm64 guest exercises ordinary device IRQs. Production validation on arm64
+hardware with pseudo-NMIs enabled should also compare timings during simultaneous
+PMU and device interrupts and inspect the entry and exit programs' `recursion_misses`.
+A missed exit followed by a missed entry for the same IRQ on the same CPU can
+make the next measured duration include the gap.
+
 ### Kernel TLS and retransmission workloads
 
 The kernel TLS test needs IPv4 loopback, kernel TLS with AES-GCM support, and
