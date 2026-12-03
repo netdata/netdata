@@ -3,6 +3,8 @@
 package chartengine
 
 import (
+	"errors"
+
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/internal/chartbatch"
 )
@@ -21,14 +23,21 @@ func (a EmissionAttempt) Abort()        { a.attempt.Abort() }
 type updateBuffer = chartbatch.Buffer[UpdateChartAction, ActionKind]
 type bufferedUpdate = chartbatch.Update[UpdateChartAction, ActionKind]
 
-// PrepareEmission lends the ordered actions to emit for the duration of the call.
-// The caller owns buffer exclusively and must not retain the callback's actions.
+// PrepareEmission lends read-only ordered actions to emit for the duration of
+// the call. The caller supplies an empty, non-nil buffer, owns it exclusively
+// until return, and must not retain or modify the callback's actions.
 // Returning an error or panicking in emit aborts the staged changes.
 func (e *Engine) PrepareEmission(
 	reader metrix.Reader, opts PlanOptions,
 	buffer *chartbatch.Buffer[UpdateChartAction, ActionKind],
 	emit func([]EngineAction) error,
 ) (EmissionAttempt, error) {
+	if buffer == nil || len(*buffer) != 0 {
+		return EmissionAttempt{}, errors.New("chartengine: emission requires a non-nil, empty update buffer")
+	}
+	if emit == nil {
+		return EmissionAttempt{}, errors.New("chartengine: emission requires a callback")
+	}
 	defer func() {
 		if keepScratch(len(*buffer), cap(*buffer)) {
 			clear(*buffer)

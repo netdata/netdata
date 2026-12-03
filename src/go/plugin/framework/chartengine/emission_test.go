@@ -135,3 +135,25 @@ func TestEmissionBufferFailureAndRetry(t *testing.T) {
 	require.NoError(t, next.Commit())
 	require.Equal(t, snapshot.Actions, stale.LifecycleActions)
 }
+
+func TestPrepareEmissionRejectsInvalidHandoff(t *testing.T) {
+	engine := newContextLimitEngine(t, 0, emissionTemplate)
+	reader := contextLimitCycle(t, metrix.NewCollectorStore(), 1, 0, 7)
+	var buffer updateBuffer
+	unexpected := func([]EngineAction) error { t.Fatal("unexpected emission"); return nil }
+	_, err := engine.PrepareEmission(reader, PlanOptions{}, nil, unexpected)
+	require.ErrorContains(t, err, "update buffer")
+	_, err = engine.PrepareEmission(reader, PlanOptions{}, &buffer, nil)
+	require.ErrorContains(t, err, "callback")
+
+	outer, err := engine.PrepareEmission(reader, PlanOptions{}, &buffer, func([]EngineAction) error {
+		require.Len(t, buffer, 1)
+		_, err := engine.PrepareEmission(reader, PlanOptions{}, &buffer, unexpected)
+		require.ErrorContains(t, err, "update buffer")
+		require.Len(t, buffer, 1)
+		require.Equal(t, float64(7), buffer[0].Action.Values[0].Float64)
+		return nil
+	})
+	require.NoError(t, err)
+	require.NoError(t, outer.Commit())
+}
