@@ -1180,6 +1180,49 @@ once per applicable window. Any reduction in these deliveries must preserve
 the order of errors from the initial probe and the seek.
 [Signed source, Prometheus label rules, correctness checks and DBengine measurements](streaming-direct-absence-qualification.json)
 
+#### Prepared selector offsets and window durations
+
+The streaming plan takes the resolved window width and selector offset from
+the same prepared request that supplies storage bounds and hints. For example,
+`count_over_time(m[step()*3])` on a two-second step reads a six-second
+left-open window. A fixed `@` lookup uses the outer request's step. The
+reference tests also cover the requested end between two output ticks, the
+order of duration errors, and offsets that resolve to a fraction of a
+millisecond. A zero-width window after truncation and a nonzero offset on a
+moving stored window still decline before storage opens.
+
+Each streaming panel completed **11,418 of 21,442** queries. The 227 additions
+are duration-expression cases from the optional-profile capture. All 195,798
+previously completed response records matched across both evaluators, two
+optimized builds and three provider page sizes. All 376 traced provider
+selections matched the bounds and step and width hints from pinned Prometheus.
+Both optimized builds passed 1,214 unit tests with two ignored in each.
+
+The DBengine comparison uses a one-second gauge whose value is always one.
+Native tier-zero `SUM` and PromQL `count_over_time(unit[step()])` both return
+30 at each of the 120 ticks. Times are medians over four paired restores.
+
+| Evaluator | First / repeat HTTP | First / repeat process CPU | Tier-zero positions |
+|---|---:|---:|---:|
+| Native Netdata | 2.88 / 2.15 ms | 3.38 / 2.78 ms | 3,600 |
+| Frozen PromQL | 13.55 / 12.96 ms | 14.46 / 14.15 ms | 119,638 |
+| Streaming PromQL | 3.44 / 2.15 ms | 4.30 / 2.85 ms | 3,600 |
+
+Streaming opened one cursor and decoded 30 prefix positions. Frozen opened
+240 and decoded 113,070. The literal `[30s]` control already opened one
+cursor on both evaluators. Streaming peak query-owned memory fell from
+179,900 to 175,684 B on first use and from 84,300 to 79,972 B on repeat.
+Both evaluators peaked at 1,760 B of request pins on first use and 712 B on
+repeat, and released all query-owned bytes and pins. Paired first-request
+HTTP latency was 1.20× native. Repeat latencies crossed in the four pairs.
+
+A separate offset control on a varying gauge matched all 120 values and
+timestamps. Streaming delivered 238 positions and decoded 56,386 codec
+prefix positions. Frozen delivered 7,022 and decoded 178 prefix positions.
+This additional decoder work is in the stage 3 cost review. This control
+has no offset-specific latency measurement.
+[Signed source, provider-bound comparisons, exact values and Netdata measurements](streaming-prepared-durations-qualification.json)
+
 The private moving evaluator can still decline after reading a histogram in
 rate, increase, delta, sum, average, instantaneous rate or delta, changes
 and resets. For first- and last-value results, two cases remain open. A
