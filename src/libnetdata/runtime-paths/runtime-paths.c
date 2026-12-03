@@ -184,6 +184,11 @@ void nd_windows_detect_prefix_and_override_paths(void) {
 
 #undef SET_PATH
 
+    // An operator-provided NETDATA_RUN_DIR wins, as on the other platforms.
+    const char *env_run_dir = getenv("NETDATA_RUN_DIR");
+    if (env_run_dir && *env_run_dir)
+        return;
+
     // Pre-create the run directory and advertise it via NETDATA_RUN_DIR
     // in the Windows-compatible C:/... form.  os_run_dir() calls stat()
     // directly without POSIX translation, so the path must be in a form
@@ -217,12 +222,9 @@ void nd_windows_detect_prefix_and_override_paths(void) {
             (void)nd_windows_create_directory_utf8(fallback);
             if (nd_windows_directory_exists(fallback))
                 nd_setenv("NETDATA_RUN_DIR", fallback, 1);
-            else
-                nd_setenv("NETDATA_RUN_DIR", run_dir, 1);
             freez(temp_path);
         }
-        else
-            nd_setenv("NETDATA_RUN_DIR", run_dir, 1);
+        // neither exists: leave NETDATA_RUN_DIR unset so os_run_dir() uses its own fallbacks
     }
     else
         nd_setenv("NETDATA_RUN_DIR", run_dir, 1);
