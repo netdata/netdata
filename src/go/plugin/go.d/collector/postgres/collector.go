@@ -47,8 +47,9 @@ func New() *Collector {
 			QueryTimeHistogram: []float64{.1, .5, 1, 2.5, 5, 10},
 			// charts: 20 x table, 4 x index.
 			// https://discord.com/channels/847502280503590932/1022693928874549368
-			MaxDBTables:  50,
-			MaxDBIndexes: 250,
+			MaxDBTables:   50,
+			MaxDBIndexes:  250,
+			MaxStatements: 10,
 			Functions: pgfunc.FunctionsConfig{
 				TopQueries: pgfunc.TopQueriesConfig{
 					Limit: 500,
@@ -58,6 +59,9 @@ func New() *Collector {
 		store:            store,
 		meter:            meter,
 		srvInst:          newServerInstruments(meter),
+		stmtInst:         newStatementInstruments(meter),
+		stmts:            newStatementStats(),
+		now:              time.Now,
 		functionConnTurn: make(chan struct{}, 1),
 		dbConns:          make(map[string]*dbConn),
 		mx: &pgMetrics{
@@ -84,6 +88,7 @@ type Config struct {
 	QueryTimeHistogram histogramBounds        `yaml:"query_time_histogram,omitempty" json:"query_time_histogram"`
 	MaxDBTables        int64                  `yaml:"max_db_tables" json:"max_db_tables"`
 	MaxDBIndexes       int64                  `yaml:"max_db_indexes" json:"max_db_indexes"`
+	MaxStatements      int64                  `yaml:"max_statements" json:"max_statements"`
 	Functions          pgfunc.FunctionsConfig `yaml:"functions,omitempty" json:"functions"`
 }
 
@@ -97,9 +102,10 @@ type (
 		collectorapi.Base
 		Config `yaml:",inline" json:""`
 
-		store   metrix.CollectorStore
-		meter   metrix.SnapshotMeter
-		srvInst *serverInstruments
+		store    metrix.CollectorStore
+		meter    metrix.SnapshotMeter
+		srvInst  *serverInstruments
+		stmtInst *statementInstruments
 
 		// db serves metrics and is reopened by collect after a failure. functionDB serves Functions: it is
 		// created in Init, never replaced by a request, keeps no idle connection, and is closed (handle kept)
@@ -127,7 +133,9 @@ type (
 
 		azureTokenProvider *cloudauth.TokenProvider
 
-		mx *pgMetrics
+		mx    *pgMetrics
+		stmts statementStats
+		now   func() time.Time
 
 		funcRouter funcapi.MethodHandler
 	}
@@ -194,7 +202,7 @@ func (c *Collector) Init(context.Context) error {
 }
 
 // Check runs a full collection without writing the metric store, so autodetection fails on the same errors as
-// collection does.
+// collection does. It skips the pg_stat_statements snapshot: the first Collect takes the baseline.
 func (c *Collector) Check(context.Context) error {
 	return c.collect()
 }
@@ -203,6 +211,7 @@ func (c *Collector) Collect(context.Context) error {
 	if err := c.collect(); err != nil {
 		return err
 	}
+	c.collectStatements(c.now())
 	c.writeMetrics()
 	return nil
 }

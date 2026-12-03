@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlquery"
+)
+
+// statementSource is the installed pg_stat_statements: where it lives and which columns its version has.
+type statementSource struct {
+	function   string // schema-qualified pg_stat_statements function, quoted
+	info       string // schema-qualified pg_stat_statements_info view (1.9+), quoted; empty before
+	execTime   string // total_exec_time (1.8+) or total_time
+	planning   bool   // plans and total_plan_time (1.8+)
+	toplevel   bool   // 1.9+
+	statsSince bool   // 1.11+
+	max        int64  // pg_stat_statements.max
+	blockSize  int64
+}
+
+// statementFacts are read with every snapshot, so reloads, restarts and grants are seen at the next read.
+type statementFacts struct {
+	track         string
+	trackPlanning bool
+	started       float64 // pg_postmaster_start_time(), Unix seconds
+	now           float64 // the snapshot's server time, Unix seconds
+	readAllStats  bool
+	dealloc       sql.NullInt64 // pg_stat_statements_info.dealloc (1.9+)
+}
+
+// statementKey identifies a top-level pg_stat_statements entry.
+type statementKey struct {
+	userid, dbid uint32
+	queryid      int64
+}
+
+// statementCounters are an entry's cumulative counters; times in milliseconds, I/O in blocks.
+type statementCounters struct {
+	calls, plans, rows                           int64
+	sharedHit, sharedRead, tempRead, tempWritten int64
+	execTime, planTime                           float64
+	since                                        float64 // stats_since (1.11+), Unix seconds
+}
+
+// SQLSTATEs that mean pg_stat_statements is missing, not preloaded or not readable: the source is detected again
+// instead of retried.
+const (
+	sqlStateUndefinedTable         = "42P01"
+	sqlStateUndefinedColumn        = "42703"
+	sqlStateUndefinedFunction      = "42883"
+	sqlStateInsufficientPrivilege  = "42501"
+	sqlStateObjectNotInPrereqState = "55000"
+)
+
+func statementSourceGone(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	switch pgErr.Code {
+	case sqlStateUndefinedTable, sqlStateUndefinedColumn, sqlStateUndefinedFunction,
+		sqlStateInsufficientPrivilege, sqlStateObjectNotInPrereqState:
+		return true
+	}
+	return false
+}
+
+func queryStatementExtension() string {
+	return `
+SELECT n.nspname,
+       coalesce(current_setting('pg_stat_statements.max', true), '') AS max,
+       current_setting('block_size') AS block_size
+FROM pg_extension e
+         JOIN pg_namespace n ON n.oid = e.extnamespace
+WHERE e.extname = 'pg_stat_statements';
+`
+}
+
+// detectStatementSource returns nil when pg_stat_statements is not installed in the DSN database or its library is
+// not preloaded (the setting exists only then).
+func (c *Collector) detectStatementSource() (*statementSource, error) {
+	var schema, maxEntries, blockSize string
+	err := c.doQueryRow(queryStatementExtension(), &schema, &maxEntries, &blockSize)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if maxEntries == "" {
+		return nil, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout.Duration())
+	defer cancel()
+	cols, err := sqlquery.FetchTableColumns(ctx, c.db, schema, "pg_stat_statements", sqlquery.PlaceholderDollar, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(cols) == 0 {
+		return nil, nil
+	}
+	infoCols, err := sqlquery.FetchTableColumns(ctx, c.db, schema, "pg_stat_statements_info",
+		sqlquery.PlaceholderDollar, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	src := &statementSource{
+		function:   pgx.Identifier{schema, "pg_stat_statements"}.Sanitize(),
+		execTime:   "total_time",
+		planning:   cols["plans"] && cols["total_plan_time"],
+		toplevel:   cols["toplevel"],
+		statsSince: cols["stats_since"],
+		max:        parseInt(maxEntries),
+		blockSize:  parseInt(blockSize),
+	}
+	if cols["total_exec_time"] {
+		src.execTime = "total_exec_time"
+	}
+	if infoCols["dealloc"] {
+		src.info = pgx.Identifier{schema, "pg_stat_statements_info"}.Sanitize()
+	}
+	for _, col := range []string{"userid", "dbid", "queryid", "calls", "rows", src.execTime,
+		"shared_blks_hit", "shared_blks_read", "temp_blks_read", "temp_blks_written"} {
+		if !cols[col] {
+			return nil, fmt.Errorf("pg_stat_statements has no column '%s'", col)
+		}
+	}
+	return src, nil
+}
+
+// queryStatementFacts reads what decides how the next snapshot is interpreted. pg_has_role covers superusers.
+func queryStatementFacts(src *statementSource) string {
+	dealloc, from := "NULL::bigint", ""
+	if src.info != "" {
+		dealloc, from = "i.dealloc", "\nFROM "+src.info+" i"
+	}
+	return `
+SELECT current_setting('pg_stat_statements.track') AS track,
+       coalesce(current_setting('pg_stat_statements.track_planning', true), 'off') AS track_planning,
+       extract(epoch from pg_postmaster_start_time())::float8 AS started,
+       extract(epoch from now())::float8 AS now,
+       pg_has_role('pg_read_all_stats', 'USAGE') AS read_all_stats,
+       ` + dealloc + ` AS dealloc` + from + `;
+`
+}
+
+func (c *Collector) doQueryStatementFacts(src *statementSource) (statementFacts, error) {
+	var f statementFacts
+	var trackPlanning string
+	err := c.doQueryRow(queryStatementFacts(src),
+		&f.track, &trackPlanning, &f.started, &f.now, &f.readAllStats, &f.dealloc)
+	f.trackPlanning = trackPlanning == "on"
+	return f, err
+}
+
+// queryStatements selects one fixed column list for every version; columns a version lacks are constants.
+// showtext := false: the text is not needed and costs a read of the query-text file.
+func queryStatements(src *statementSource) string {
+	toplevel, plans, planTime, since := "true", "0::bigint", "0::float8", "0::float8"
+	if src.toplevel {
+		toplevel = "toplevel"
+	}
+	if src.planning {
+		plans, planTime = "plans", "total_plan_time"
+	}
+	if src.statsSince {
+		since = "extract(epoch from stats_since)::float8"
+	}
+	return `
+SELECT userid::int8,
+       dbid::int8,
+       queryid,
+       ` + toplevel + ` AS toplevel,
+       calls,
+       ` + src.execTime + ` AS exec_time,
+       ` + plans + ` AS plans,
+       ` + planTime + ` AS plan_time,
+       rows,
+       shared_blks_hit,
+       shared_blks_read,
+       temp_blks_read,
+       temp_blks_written,
+       ` + since + ` AS since
+FROM ` + src.function + `(false);
+`
+}
+
+// doQueryStatements scans every entry, passing top-level entries with a queryid to fn, and returns the number of
+// entries read. The caller discards the snapshot on error.
+func (c *Collector) doQueryStatements(src *statementSource, fn func(statementKey, statementCounters)) (int64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout.Duration())
+	defer cancel()
+
+	rows, err := c.db.QueryContext(ctx, queryStatements(src))
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var (
+		userid, dbid int64
+		queryid      sql.NullInt64
+		toplevel     bool
+		v            statementCounters
+		entries      int64
+	)
+	dest := []any{&userid, &dbid, &queryid, &toplevel, &v.calls, &v.execTime, &v.plans, &v.planTime, &v.rows,
+		&v.sharedHit, &v.sharedRead, &v.tempRead, &v.tempWritten, &v.since}
+	for rows.Next() {
+		if err := rows.Scan(dest...); err != nil {
+			return 0, err
+		}
+		entries++
+		// Without pg_read_all_stats, other roles' entries have no queryid and cannot be told apart.
+		if !queryid.Valid || !toplevel {
+			continue
+		}
+		fn(statementKey{userid: uint32(userid), dbid: uint32(dbid), queryid: queryid.Int64}, v)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	return entries, nil
+}
+
+// queryStatementNames resolves the given database and role OIDs; both lists are sorted and non-empty.
+func queryStatementNames(dbids, userids []uint32) string {
+	return `
+SELECT 'database' AS kind, oid::int8, datname::text AS name FROM pg_database WHERE oid IN (` + joinOIDs(dbids) + `)
+UNION ALL
+SELECT 'user' AS kind, oid::int8, rolname::text AS name FROM pg_roles WHERE oid IN (` + joinOIDs(userids) + `);
+`
+}
+
+func joinOIDs(oids []uint32) string {
+	parts := make([]string, len(oids))
+	for i, oid := range oids {
+		parts[i] = strconv.FormatUint(uint64(oid), 10)
+	}
+	return strings.Join(parts, ",")
+}
+
+// doQueryStatementNames returns database and role names by OID; an OID without a row is absent. On error both maps
+// are nil.
+func (c *Collector) doQueryStatementNames(keys []statementKey) (dbs, users map[uint32]string, err error) {
+	var dbids, userids []uint32
+	for _, k := range keys {
+		dbids, userids = append(dbids, k.dbid), append(userids, k.userid)
+	}
+	slices.Sort(dbids)
+	slices.Sort(userids)
+	dbids, userids = slices.Compact(dbids), slices.Compact(userids)
+
+	dbs, users = make(map[uint32]string), make(map[uint32]string)
+	var kind, name string
+	var oid uint32
+	err = c.doQuery(queryStatementNames(dbids, userids), func(column, value string, end bool) {
+		switch column {
+		case "kind":
+			kind = value
+		case "oid":
+			oid = uint32(parseInt(value))
+		case "name":
+			name = value
+		}
+		if end {
+			if kind == "database" {
+				dbs[oid] = name
+			} else {
+				users[oid] = name
+			}
+		}
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return dbs, users, nil
+}

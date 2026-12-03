@@ -981,3 +981,149 @@ groups:
             name: wal_keep
           - selector: repl_slot_replslot_files
             name: pg_replslot_files
+  # pg_stat_statements: per-second averages over each snapshot window. label_promotion is empty because measure-set
+  # fields carry a measure_field label that is not chart metadata.
+  - metrics:
+      - queries_calls
+      - queries_exec_time
+      - queries_plan_time
+      - queries_exec_latency
+      - queries_plan_latency
+      - queries_rows
+      - statements_entries_used
+      - statements_entries_available
+      - statements_dealloc_evictions
+    chart_defaults:
+      label_promotion: []
+    charts:
+      - title: Completed queries
+        family: queries
+        context: queries_rate
+        units: queries/s
+        priority: 70070
+        dimensions:
+          - selector: queries_calls
+            name: completed
+      - title: Query time
+        family: queries
+        context: queries_time
+        units: milliseconds
+        type: stacked
+        priority: 70071
+        dimensions:
+          - selector: queries_exec_time
+            name: execution
+          - selector: queries_plan_time
+            name: planning
+      - title: Query latency
+        family: queries
+        context: queries_latency
+        units: milliseconds
+        priority: 70072
+        dimensions:
+          - selector: queries_exec_latency
+            name: execution
+          - selector: queries_plan_latency
+            name: planning
+      - title: Query rows
+        family: queries
+        context: queries_rows_rate
+        units: rows/s
+        priority: 70073
+        dimensions:
+          - selector: queries_rows
+            name: rows
+      - title: Statement statistics entries
+        family: queries
+        context: statements_entries_count
+        units: entries
+        type: stacked
+        priority: 70074
+        dimensions:
+          - selector: statements_entries_used
+            name: used
+          - selector: statements_entries_available
+            name: available
+      - title: Statement statistics evictions
+        family: queries
+        context: statements_evictions_rate
+        units: evictions/s
+        priority: 70075
+        dimensions:
+          - selector: statements_dealloc_evictions
+            name: evictions
+  - metrics:
+      - statement_calls
+      - statement_exec_time
+      - statement_plan_time
+      - statement_exec_latency
+      - statement_plan_latency
+      - statement_rows
+      - statement_shared_hit
+      - statement_shared_read
+      - statement_temp_read
+      - statement_temp_written
+    chart_defaults:
+      label_promotion: []
+      instances:
+        by_labels: [database, user, queryid]
+    charts:
+      - title: Statement calls
+        family: queries
+        context: statement_calls_rate
+        units: calls/s
+        priority: 70076
+        dimensions:
+          - selector: statement_calls
+            name: calls
+      - title: Statement time
+        family: queries
+        context: statement_time
+        units: milliseconds
+        type: stacked
+        priority: 70077
+        dimensions:
+          - selector: statement_exec_time
+            name: execution
+          - selector: statement_plan_time
+            name: planning
+      - title: Statement latency
+        family: queries
+        context: statement_latency
+        units: milliseconds
+        priority: 70078
+        dimensions:
+          - selector: statement_exec_latency
+            name: execution
+          - selector: statement_plan_latency
+            name: planning
+      - title: Statement rows
+        family: queries
+        context: statement_rows_rate
+        units: rows/s
+        priority: 70079
+        dimensions:
+          - selector: statement_rows
+            name: rows
+      - title: Statement shared buffer I/O
+        family: queries
+        context: statement_shared_io_rate
+        units: B/s
+        type: area
+        priority: 70080
+        dimensions:
+          - selector: statement_shared_hit
+            name: hit
+          - selector: statement_shared_read
+            name: read
+      - title: Statement temporary file I/O
+        family: queries
+        context: statement_temp_io_rate
+        units: B/s
+        type: area
+        priority: 70081
+        dimensions:
+          - selector: statement_temp_read
+            name: read
+          - selector: statement_temp_written
+            name: written

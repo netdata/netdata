@@ -34,6 +34,8 @@ modules:
           This collector monitors the activity and performance of Postgres servers, collects replication statistics, metrics for each database, table and index, and more.
 
           Database load charts show how many sessions are running a statement and what they are waiting for, across the server and in each non-template database. Sessions in template databases count toward the server total only.
+
+          Query statistics charts show completed queries, the time spent executing and planning them, their mean latency and the rows they return, across the server and for the statements that spend the most time. They need the `pg_stat_statements` extension.
         method_description: |
           It establishes a connection to the Postgres instance via a TCP or UNIX socket.
           To collect metrics for database tables and indexes, it establishes an additional connection for each discovered database; when the server refuses one because of a connection limit, it tries that database again every 10 minutes.
@@ -51,6 +53,12 @@ modules:
           The sample excludes the connection taking it, autovacuum workers and replication processes. PostgreSQL 10 reports parallel workers as background workers, so only their leader counts. A Function query counts if it is active on a separate connection when the sample is taken.
 
           Averaging the samples estimates the average number of active sessions. Longer update intervals can miss short bursts. If a workload repeats in step with the sampling interval, the estimate can stay too high or too low.
+
+          Query statistics (PostgreSQL 10 and later) come from `pg_stat_statements` in the DSN database. The collector reads its counters, without query text, every 10 seconds, or every update interval when that is longer. Each chart shows the per-second average of the last 10-second window until the next read, so the charts change in 10-second steps and lag the server by up to one window. The first window starts at the first read, and a server restart, `pg_read_all_stats` being granted or revoked, or a read gap longer than three windows starts a new one with a gap in the charts.
+
+          Statements that run inside functions or procedures count as part of the statement that called them. Per-statement charts are labeled by database, user and `queryid`, never by query text: the text can hold literal values, including passwords in statements such as `ALTER ROLE`, and every distinct text would create new charts. To see the text of a `queryid`, use the [Top Queries](#top-queries) Function.
+
+          Servers that have only `pg_stat_monitor` get no query statistics charts; the Top Queries Function still works there.
       default_behavior:
         auto_detection:
           description: |
@@ -72,6 +80,24 @@ modules:
             in individual charts and their alerts. While the corresponding limit is set, a table or index created after
             the last selection, including one recreated under the same name, has no metrics until the next refresh, even
             in a database below that limit. Set either limit to 0 for unlimited collection.
+
+            Query statistics have their own limit. Up to 10 statements (`max_statements`) get their own charts: those that
+            spent the most execution and planning time, selected again approximately every five minutes. A selected
+            statement stays until another spends more than twice its time; it also stays against statements below 0.01 ms
+            per second. Other statements count only toward the server-wide query charts. Set `max_statements` to 0 to turn
+            per-statement charts off: unlike the table and index limits, 0 does not mean unlimited.
+
+            The server-wide query charts are only as complete as `pg_stat_statements`:
+
+            - It keeps up to `pg_stat_statements.max` statements (5000 by default) and evicts the least used when full.
+              Activity of a statement evicted between two reads is not counted; the evictions chart (pg_stat_statements
+              1.9 and later, PostgreSQL 14 and later) shows when this happens.
+            - Without `pg_read_all_stats`, other roles' statements count only as used entries.
+            - With `pg_stat_statements.track = none` there are no query statistics charts. With `track = all` before
+              pg_stat_statements 1.9 (PostgreSQL 13 and earlier) there are no server-wide query charts, because nested
+              statements would count twice; per-statement charts stay.
+            - Planning time needs pg_stat_statements 1.8 (PostgreSQL 13) and `pg_stat_statements.track_planning = on`;
+              otherwise the planning dimensions are empty.
         performance_impact:
           description: |
             While the corresponding limit is set, selection scans lightweight statistics for all accessible candidate
@@ -81,6 +107,11 @@ modules:
             In-memory selection state grows with the number of candidates.
             Detailed statistics and size queries cover the selected objects; bloat and column checks run every five minutes.
             Unlimited collection increases detailed query cost and the number of charts.
+
+            With `pg_stat_statements` installed, every 10 seconds the collector reads all its entries without query text,
+            in one query. The read holds the extension's shared lock, so a statement that needs a new entry waits for it to
+            finish. In-memory state grows with the number of entries, up to `pg_stat_statements.max`. Every five minutes
+            one more query resolves the database and user names of the selected statements.
       additional_permissions:
         description: ""
       supported_platforms:
@@ -104,6 +135,25 @@ modules:
               After creating the new user, restart the Netdata Agent with `sudo systemctl restart netdata`, or
               the [appropriate method](/docs/netdata-agent/start-stop-restart.md) for your
               system.
+          - title: Enable pg_stat_statements for query statistics (optional)
+            description: |
+              Query statistics charts need the `pg_stat_statements` extension in the DSN database.
+
+              1. Add it to `shared_preload_libraries` in `postgresql.conf` and restart PostgreSQL:
+
+                 ```ini
+                 shared_preload_libraries = 'pg_stat_statements'
+                 ```
+
+              2. In the DSN database, create the extension:
+
+                 ```sql
+                 CREATE EXTENSION pg_stat_statements;
+                 ```
+
+              The collector detects the extension within five minutes; restarting the job is not needed. For planning
+              time, also set `pg_stat_statements.track_planning = on` (PostgreSQL 13 and later); PostgreSQL documents a
+              measurable overhead for it on some workloads.
       configuration:
         file:
           name: go.d/postgres.conf
@@ -180,6 +230,11 @@ modules:
             - name: max_db_indexes
               description: Maximum indexes monitored per database, including the DSN database. Above the limit, select indexes by size, independently of tables; a selected index stays until another is more than twice as large (0 = no limit).
               default_value: 250
+              required: false
+              group: Limits
+            - name: max_statements
+              description: Maximum statements with their own query statistics charts, selected by execution and planning time. Unlike the table and index limits, 0 turns per-statement charts off instead of removing the limit; the server-wide query charts stay.
+              default_value: 10
               required: false
               group: Limits
 
@@ -1245,6 +1300,45 @@ modules:
               chart_type: line
               dimensions:
                 - name: databases
+            - name: postgres.queries_rate
+              description: Completed queries
+              unit: queries/s
+              chart_type: line
+              dimensions:
+                - name: completed
+            - name: postgres.queries_time
+              description: Query time
+              unit: milliseconds
+              chart_type: stacked
+              dimensions:
+                - name: execution
+                - name: planning
+            - name: postgres.queries_latency
+              description: Query latency
+              unit: milliseconds
+              chart_type: line
+              dimensions:
+                - name: execution
+                - name: planning
+            - name: postgres.queries_rows_rate
+              description: Query rows
+              unit: rows/s
+              chart_type: line
+              dimensions:
+                - name: rows
+            - name: postgres.statements_entries_count
+              description: Statement statistics entries
+              unit: entries
+              chart_type: stacked
+              dimensions:
+                - name: used
+                - name: available
+            - name: postgres.statements_evictions_rate
+              description: Statement statistics evictions
+              unit: evictions/s
+              chart_type: line
+              dimensions:
+                - name: evictions
         - name: repl application
           description: These metrics refer to the replication application.
           labels:
@@ -1626,3 +1720,53 @@ modules:
               dimensions:
                 - name: used
                 - name: unused
+        - name: statement
+          description: These metrics refer to one statement in `pg_stat_statements`, among those that spend the most time.
+          labels:
+            - name: database
+              description: database name, or its OID when the database no longer exists
+            - name: user
+              description: role name, or its OID when the role no longer exists
+            - name: queryid
+              description: "`pg_stat_statements` query identifier; the Top Queries Function shows its text"
+          metrics:
+            - name: postgres.statement_calls_rate
+              description: Statement calls
+              unit: calls/s
+              chart_type: line
+              dimensions:
+                - name: calls
+            - name: postgres.statement_time
+              description: Statement time
+              unit: milliseconds
+              chart_type: stacked
+              dimensions:
+                - name: execution
+                - name: planning
+            - name: postgres.statement_latency
+              description: Statement latency
+              unit: milliseconds
+              chart_type: line
+              dimensions:
+                - name: execution
+                - name: planning
+            - name: postgres.statement_rows_rate
+              description: Statement rows
+              unit: rows/s
+              chart_type: line
+              dimensions:
+                - name: rows
+            - name: postgres.statement_shared_io_rate
+              description: Statement shared buffer I/O
+              unit: B/s
+              chart_type: area
+              dimensions:
+                - name: hit
+                - name: read
+            - name: postgres.statement_temp_io_rate
+              description: Statement temporary file I/O
+              unit: B/s
+              chart_type: area
+              dimensions:
+                - name: read
+                - name: written

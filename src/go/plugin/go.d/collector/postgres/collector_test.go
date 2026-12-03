@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
@@ -374,6 +375,7 @@ func TestCollector_Collect(t *testing.T) {
 					mockExpect(t, m, queryStatUserIndexes(false), dataVer140004StatUserIndexesDBPostgres)
 					mockExpect(t, m, queryBloat(false), dataVer140004Bloat)
 					mockExpect(t, m, queryColumnsStats(false), dataVer140004ColumnsStats)
+					expectStatementsNotInstalled(t, m)
 				},
 				check: func(t *testing.T, collr *Collector) {
 					require.NoError(t, collectCycle(t, collr))
@@ -762,20 +764,37 @@ func TestCollector_Collect(t *testing.T) {
 }
 
 func TestCollector_ChartCoverage(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
+	db, mock := newStatementsMock(t)
 
 	collr := New()
 	collr.db = db
 	collr.MaxDBTables, collr.MaxDBIndexes = 0, 0
 	require.NoError(t, collr.Init(context.Background()))
 	collr.dbSr = matcher.TRUE()
+	now := time.Unix(1_800_000_000, 0)
+	collr.now = func() time.Time { return now }
 
+	// pg_stat_statements 1.9 with the PostgreSQL 14 recording; every cycle is a snapshot 10 seconds after the last.
+	fx := readStatementFixture(t, "14")
+	src := &statementSource{
+		function:  `"public"."pg_stat_statements"`,
+		info:      `"public"."pg_stat_statements_info"`,
+		execTime:  "total_exec_time",
+		planning:  true,
+		toplevel:  true,
+		max:       5000,
+		blockSize: 8192,
+	}
 	sc := manifestScenarios["superuser standby with replication, three cycles"]
-	for _, expect := range sc.cycles {
+	for i, expect := range sc.cycles {
 		expect(t, mock)
+		expectStatementFixtureRead(t, mock, fx, src, i, i == 0)
+		if i == 1 {
+			mockExpect(t, mock, queryStatementNames([]uint32{13845}, []uint32{10}),
+				[]byte(" kind | oid | name\n---\n database | 13845 | postgres\n user | 10 | postgres\n"))
+		}
 		require.NoError(t, collectCycle(t, collr))
+		now = now.Add(10 * time.Second)
 	}
 	require.NoError(t, mock.ExpectationsWereMet())
 
@@ -783,6 +802,20 @@ func TestCollector_ChartCoverage(t *testing.T) {
 	// series every relation has; TestChartManifestV2 checks those charts and their variables.
 	collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{
 		ExcludeContextPatterns: []string{"postgres.table_bloat_size_perc", "postgres.index_bloat_size_perc"},
+		RequiredContexts: map[string][]string{
+			"postgres.queries_rate":              {"completed"},
+			"postgres.queries_time":              {"execution", "planning"},
+			"postgres.queries_latency":           {"execution", "planning"},
+			"postgres.queries_rows_rate":         {"rows"},
+			"postgres.statements_entries_count":  {"used", "available"},
+			"postgres.statements_evictions_rate": {"evictions"},
+			"postgres.statement_calls_rate":      {"calls"},
+			"postgres.statement_time":            {"execution", "planning"},
+			"postgres.statement_latency":         {"execution", "planning"},
+			"postgres.statement_rows_rate":       {"rows"},
+			"postgres.statement_shared_io_rate":  {"hit", "read"},
+			"postgres.statement_temp_io_rate":    {"read", "written"},
+		},
 	})
 }
 
@@ -805,6 +838,7 @@ func TestCollector_TransactionsRatioFirstSample(t *testing.T) {
 
 	commit, rollback := `db_xact_commit_perc{database="postgres"}`, `db_xact_rollback_perc{database="postgres"}`
 	sc.cycles[1](t, mock)
+	expectStatementsNotInstalled(t, mock)
 	require.NoError(t, collectCycle(t, collr))
 	mx := committedSeries(collr)
 	assert.Equal(t, map[string]float64{commit: 0, rollback: 0}, map[string]float64{commit: mx[commit], rollback: mx[rollback]})
@@ -1157,11 +1191,27 @@ func mustMockRows(t *testing.T, data []byte) *sqlmock.Rows {
 }
 
 func prepareMockRows(data []byte) (*sqlmock.Rows, error) {
-	r := bytes.NewReader(data)
-	sc := bufio.NewScanner(r)
+	cols, cells, err := parseMockTable(data)
+	if err != nil {
+		return nil, err
+	}
+	rows := sqlmock.NewRows(cols)
+	for _, row := range cells {
+		values := make([]driver.Value, len(row))
+		for i, v := range row {
+			values[i] = v
+		}
+		rows.AddRow(values...)
+	}
+	return rows, nil
+}
 
-	var numColumns int
-	var rows *sqlmock.Rows
+// parseMockTable splits psql's aligned output into column names and cell text.
+func parseMockTable(data []byte) ([]string, [][]string, error) {
+	sc := bufio.NewScanner(bytes.NewReader(data))
+
+	var cols []string
+	var rows [][]string
 
 	for sc.Scan() {
 		s := strings.TrimSpace(sc.Text())
@@ -1174,26 +1224,20 @@ func prepareMockRows(data []byte) (*sqlmock.Rows, error) {
 			parts[i] = strings.TrimSpace(v)
 		}
 
-		if rows == nil {
-			numColumns = len(parts)
-			rows = sqlmock.NewRows(parts)
+		if cols == nil {
+			cols = parts
 			continue
 		}
 
-		if len(parts) != numColumns {
-			return nil, fmt.Errorf("prepareMockRows(): columns != values (%d/%d)", numColumns, len(parts))
+		if len(parts) != len(cols) {
+			return nil, nil, fmt.Errorf("parseMockTable(): columns != values (%d/%d)", len(cols), len(parts))
 		}
-
-		values := make([]driver.Value, len(parts))
-		for i, v := range parts {
-			values[i] = v
-		}
-		rows.AddRow(values...)
+		rows = append(rows, parts)
 	}
 
-	if rows == nil {
-		return nil, errors.New("prepareMockRows(): nil rows result")
+	if cols == nil {
+		return nil, nil, errors.New("parseMockTable(): no header")
 	}
 
-	return rows, nil
+	return cols, rows, nil
 }

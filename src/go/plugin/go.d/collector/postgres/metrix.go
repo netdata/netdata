@@ -2,7 +2,11 @@
 
 package postgres
 
-import "github.com/netdata/netdata/go/plugins/pkg/metrix"
+import (
+	"strconv"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+)
 
 // serverInstruments are the instance-wide metrics, built once in New.
 type serverInstruments struct {
@@ -361,4 +365,46 @@ func newReplSlotInstruments(meter metrix.SnapshotMeter, name string) *replSlotIn
 		walKeep: meter.Gauge("repl_slot_replslot_wal_keep"),
 		files:   meter.Gauge("repl_slot_replslot_files"),
 	}
+}
+
+// statementInstruments are the server-wide pg_stat_statements measure sets. Snapshot measure-set gauges accept NaN,
+// an empty value that keeps the chart while a window cannot be measured.
+type statementInstruments struct {
+	server  metrix.SnapshotMeasureSetGauge
+	entries metrix.SnapshotMeasureSetGauge
+	dealloc metrix.SnapshotMeasureSetGauge
+}
+
+func newStatementInstruments(meter metrix.SnapshotMeter) *statementInstruments {
+	return &statementInstruments{
+		server:  meter.MeasureSetGauge("queries", statementFields(serverStatementFieldCount)),
+		entries: meter.MeasureSetGauge("statements_entries", floatFields("used", "available")),
+		dealloc: meter.MeasureSetGauge("statements_dealloc", floatFields("evictions")),
+	}
+}
+
+// newSelectedStatementInstrument belongs to one selected statement; it lives as long as its selectedStatement.
+func newSelectedStatementInstrument(
+	meter metrix.SnapshotMeter,
+	key statementKey,
+	st *selectedStatement,
+) metrix.SnapshotMeasureSetGauge {
+	meter = meter.WithLabels(
+		metrix.Label{Key: "database", Value: st.database},
+		metrix.Label{Key: "user", Value: st.user},
+		metrix.Label{Key: "queryid", Value: strconv.FormatInt(key.queryid, 10)},
+	)
+	return meter.MeasureSetGauge("statement", statementFields(statementFieldCount))
+}
+
+func statementFields(n int) metrix.InstrumentOption {
+	return floatFields(statementFieldNames[:n]...)
+}
+
+func floatFields(names ...string) metrix.InstrumentOption {
+	fields := make([]metrix.MeasureFieldSpec, len(names))
+	for i, name := range names {
+		fields[i] = metrix.MeasureFieldSpec{Name: name, Float: true}
+	}
+	return metrix.WithMeasureSetFields(fields...)
 }
