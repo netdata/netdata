@@ -387,6 +387,7 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
     if(streaming && !strcmp(streaming, "1")) {
         execute_with_reader = netdata_promql_execute_streaming_precise;
         hooks.window = promql_native_range.window;
+        request->context.compact_cursor_batches = true;
     }
     const char *grouped = getenv("PROMQL_QUALIFICATION_GROUP_READ");
     if(grouped && !strcmp(grouped, "1")) hooks.group = promql_native_range.group;

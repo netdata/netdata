@@ -57,6 +57,9 @@ typedef struct promql_provider_query {
     int64_t forward_first_ms, forward_step_ms, forward_window_ms;
     RRDENG_READ_RESOLUTION resolution;
     bool resolution_counter, resolution_average;
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    void *full_size_cursor;
+#endif
 } PROMQL_PROVIDER_QUERY;
 
 static inline int64_t promql_ceil_seconds(int64_t milliseconds) {

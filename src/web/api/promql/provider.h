@@ -22,6 +22,9 @@ typedef struct {
     const char *backing_directory;
     bool absolute;
     bool tier_forced;
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    bool compact_cursor_batches;
+#endif
     uint32_t forced_tier;
     // Only metric-name discovery with exclusively name predicates may project metadata.
     bool names_only;

@@ -63,6 +63,7 @@ uint32_t promql_qualification_series(uint64_t site, const void *handle) {
 #endif
 
 #define PROMQL_STORAGE_PAGE_SAMPLES 1024U
+#define PROMQL_CONCURRENT_CURSOR_SAMPLES 64U
 #define PROMQL_STALE_BITS UINT64_C(0x7ff0000000000002)
 
 typedef struct {
@@ -70,7 +71,7 @@ typedef struct {
     netdata_promql_bounds_t bounds;
     RRDENG_READER *reader;
     RRDENG_DEMAND_PAGE page;
-    uint32_t reader_span, checked_boundary;
+    uint32_t reader_span, checked_boundary, sample_capacity;
     time_t next, wanted, last, recent_start;
     double counter;
     bool projection_started, ended;
@@ -291,13 +292,13 @@ static void cursor_advance(PROMQL_CURSOR *cursor, time_t timestamp, uint32_t inc
 
 static uint32_t open_sample_cursor(void *context, void *handle, netdata_promql_bounds_t bounds,
                              const netdata_promql_callback_control_t *control, netdata_promql_cursor_open_t *out,
-                             netdata_promql_bytes_t *error, PROMQL_CURSOR *group_cursor) {
+                             netdata_promql_bytes_t *error, PROMQL_CURSOR *group_cursor, uint32_t sample_capacity) {
     PROMQL_READ_FRAME frame;
     promql_read_operation(&frame, control);
     if(!promql_read_poll(&frame)) return frame.interrupted;
     PROMQL_PHYSICAL *physical = ((PROMQL_SERIES *)handle)->physical;
     PROMQL_PROVIDER_QUERY *query = physical->query;
-    const size_t bytes = sizeof(netdata_promql_sample_t) * PROMQL_STORAGE_PAGE_SAMPLES;
+    const size_t bytes = sizeof(netdata_promql_sample_t) * sample_capacity;
     bool forward = query->forward_step_ms > 0;
     if(forward && !group_cursor && query->forward_batch_in_use)
         return promql_provider_error(context, "overlapping native forward sample cursors", error);
@@ -310,6 +311,7 @@ static uint32_t open_sample_cursor(void *context, void *handle, netdata_promql_b
                                        sizeof(*cursor) + (forward ? 0 : bytes));
     if(!cursor) return promql_provider_error(context, "cannot account bounded sample cursor", error);
     cursor->physical = physical;
+    cursor->sample_capacity = sample_capacity;
     cursor->samples = forward ? query->forward_batch : (netdata_promql_sample_t *)(cursor + 1);
     cursor->window_end_ms = query->forward_first_ms;
     cursor->physical->references++;
@@ -324,7 +326,7 @@ static uint32_t open_sample_cursor(void *context, void *handle, netdata_promql_b
         return status;
     }
     if(forward && !group_cursor) query->forward_batch_in_use = true;
-    *out = (netdata_promql_cursor_open_t){cursor, PROMQL_STORAGE_PAGE_SAMPLES};
+    *out = (netdata_promql_cursor_open_t){cursor, sample_capacity};
     PROMQL_PROVIDER_CONTEXT *owner = context;
     if(owner->selection_stats)
         promql_provider_count(owner, &owner->selection_stats->cursors_opened, 1);
@@ -334,7 +336,19 @@ static uint32_t open_sample_cursor(void *context, void *handle, netdata_promql_b
 static uint32_t cursor_open(void *context, void *handle, netdata_promql_bounds_t bounds,
                              const netdata_promql_callback_control_t *control, netdata_promql_cursor_open_t *out,
                              netdata_promql_bytes_t *error) {
-    return open_sample_cursor(context, handle, bounds, control, out, error, NULL);
+    uint32_t capacity = PROMQL_STORAGE_PAGE_SAMPLES;
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    PROMQL_PROVIDER_QUERY *query = ((PROMQL_SERIES *)handle)->physical->query;
+    bool independent = query->context->compact_cursor_batches && query->forward_step_ms <= 0;
+    // Keep one large independent batch for a full scan. Other live cursors own smaller views.
+    if(independent && query->full_size_cursor) capacity = PROMQL_CONCURRENT_CURSOR_SAMPLES;
+#endif
+    uint32_t status = open_sample_cursor(context, handle, bounds, control, out, error, NULL, capacity);
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    if(status == NETDATA_PROMQL_OK && independent && !query->full_size_cursor)
+        query->full_size_cursor = out->handle;
+#endif
+    return status;
 }
 
 static void record_reader_work(PROMQL_PROVIDER_CONTEXT *owner, RRDENG_READER_WORK work) {
@@ -379,6 +393,9 @@ static void cursor_close(void *context __maybe_unused, void *handle,
     PROMQL_CURSOR *cursor = handle;
     PROMQL_PROVIDER_QUERY *query = cursor->physical->query;
     if(cursor->samples == query->forward_batch) query->forward_batch_in_use = false;
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    if(cursor == query->full_size_cursor) query->full_size_cursor = NULL;
+#endif
     cursor_release(cursor);
     promql_free(cursor);
 }
@@ -442,7 +459,8 @@ static uint32_t window_open(void *handle, const PROMQL_GROUP_MEMBER *member,
     const PROMQL_PHYSICAL *p = series->physical;
     if(p->incremental || p->span_count != 1 || p->spans[0].tier != 0) return NETDATA_PROMQL_END;
     if(!out) return NETDATA_PROMQL_OK; // Check the frozen roster before emitting any series.
-    return open_sample_cursor(query->context, (void *)series, member->bounds, control, out, error, NULL);
+    return open_sample_cursor(query->context, (void *)series, member->bounds, control, out, error, NULL,
+                              PROMQL_STORAGE_PAGE_SAMPLES);
 }
 
 typedef struct {
@@ -455,7 +473,7 @@ static bool window_point(void *context, const STORAGE_POINT *point) {
     double value = point->count ? (double)point->sum / point->count : NAN;
     uint64_t bits = isnan(point->sum) ? PROMQL_STALE_BITS : netdata_promql_double_bits(value);
     batch->cursor->samples[batch->count++] = sample(point->end_time_s, bits);
-    return batch->count < PROMQL_STORAGE_PAGE_SAMPLES;
+    return batch->count < batch->cursor->sample_capacity;
 }
 
 static uint32_t window_next(void *handle, netdata_promql_bounds_t bounds, int64_t resume_ms,
@@ -597,7 +615,7 @@ static uint32_t cursor_batch(void *context __maybe_unused, void *handle,
     size_t count = 0;
     PROMQL_CHECKPOINT recent = {0};
     bool remember = false;
-    while(!cursor->ended && count < PROMQL_STORAGE_PAGE_SAMPLES && cursor->next <= cursor->last) {
+    while(!cursor->ended && count < cursor->sample_capacity && cursor->next <= cursor->last) {
         if(!promql_read_poll(&frame)) { cursor->error_status = frame.interrupted; return frame.interrupted; }
         if(input && cursor->next > input->last) break;
         if(physical->query->forward_step_ms) forward_interval(cursor, cursor->next);
@@ -715,7 +733,7 @@ static uint32_t cursor_batch(void *context __maybe_unused, void *handle,
                 return cursor->error_status;
             }
         }
-        for(; !cursor->ended && position < page.entries && count < PROMQL_STORAGE_PAGE_SAMPLES; position++) {
+        for(; !cursor->ended && position < page.entries && count < cursor->sample_capacity; position++) {
             time_t timestamp = page.first + (time_t)position * page.cadence;
             if(timestamp > span.last || timestamp > cursor->last) {
                 cursor_advance(cursor, MIN(span.last, cursor->last), 1);
@@ -856,7 +874,8 @@ static uint32_t group_open(void *handle, const PROMQL_GROUP_MEMBER *members, siz
     for(size_t i = 0; i < count && status == NETDATA_PROMQL_OK; i++) {
         netdata_promql_cursor_open_t opened;
         PROMQL_CURSOR *cursor = &group->cursors[i];
-        status = open_sample_cursor(owner, (void *)members[i].series, members[i].bounds, control, &opened, error, cursor);
+        status = open_sample_cursor(owner, (void *)members[i].series, members[i].bounds, control, &opened, error, cursor,
+                                    PROMQL_STORAGE_PAGE_SAMPLES);
         if(status != NETDATA_PROMQL_OK) break;
         group->count++;
         PROMQL_PHYSICAL *p = cursor->physical;

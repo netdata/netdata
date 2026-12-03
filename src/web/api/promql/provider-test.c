@@ -290,6 +290,9 @@ static uint32_t checkpoint_begin(void *handle, const netdata_promql_output_heade
     CHECKPOINT_SCENARIO *test = handle;
     PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
                                       .backing_directory = netdata_configured_cache_dir, .absolute = test->mode == 17};
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    context.compact_cursor_batches = test->mode == 23;
+#endif
     netdata_promql_provider_t provider = promql_provider(&context);
     netdata_promql_bounds_t bounds = {(int64_t)(PROVIDER_BASE + 1) * 1000,
                                      (int64_t)(PROVIDER_BASE + test->points) * 1000};
@@ -317,6 +320,34 @@ static uint32_t checkpoint_begin(void *handle, const netdata_promql_output_heade
     }
     if(test->mode == 0)
         test->errors += read_allocation_fixture(test->engine, account, &test->retained_allocation);
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    if(test->mode == 23) {
+        netdata_promql_page_t held, page;
+        netdata_promql_resources_t resources;
+        if(provider.cursor_open(provider.context, series.handle, bounds, control, &second, error) != NETDATA_PROMQL_OK ||
+           provider.cursor_next(provider.context, cursor.handle, control, &held, &resources, error) != NETDATA_PROMQL_OK ||
+           !held.samples.len ||
+           provider.cursor_seek(provider.context, second.handle, (int64_t)(PROVIDER_BASE + 17) * 1000, control, error) != NETDATA_PROMQL_OK ||
+           provider.cursor_next(provider.context, second.handle, control, &page, &resources, error) != NETDATA_PROMQL_OK ||
+           !page.samples.len) {
+            test->errors++;
+            goto finished;
+        }
+        test->errors += cursor.max_page_samples != 1024 || second.max_page_samples != 64;
+        test->errors += page.samples.data == held.samples.data || page.samples.len > second.max_page_samples;
+        test->errors += held.samples.data[0].time_ms != (int64_t)(PROVIDER_BASE + 1) * 1000 ||
+                        held.samples.data[0].value.payload.float_bits != netdata_promql_double_bits(2);
+        test->errors += page.samples.data[0].time_ms != (int64_t)(PROVIDER_BASE + 17) * 1000 ||
+                        page.samples.data[0].value.payload.float_bits != netdata_promql_double_bits(34);
+        provider.cursor_close(provider.context, cursor.handle, account);
+        cursor = (netdata_promql_cursor_open_t){0};
+        if(provider.cursor_open(provider.context, series.handle, bounds, control, &cursor, error) != NETDATA_PROMQL_OK)
+            test->errors++;
+        else
+            test->errors += cursor.max_page_samples != 1024 || page.samples.data[0].time_ms != (int64_t)(PROVIDER_BASE + 17) * 1000;
+        goto finished;
+    }
+#endif
     if(test->mode == 21 || test->mode == 22) {
         PROMQL_PHYSICAL *physical = ((PROMQL_SERIES *)series.handle)->physical;
         netdata_promql_page_t page;
@@ -599,7 +630,11 @@ static int checkpoint_callbacks(netdata_promql_engine_t *engine, unsigned points
                           "legacy-cold-seek", "reset-gap-cold-seek", "native-late-open", "legacy-late-open",
                           "reset-gap-late-open", "mixed-late-open", "adjacent-fresh-cursors", "interleaved-fresh-cursors",
                           "recent-legacy", "recent-negative", "recent-absolute", "recent-mixed", "recent-reset-gap",
-                          "recent-cancel-preserves-prefix", "recent-partial-native-failure", "recent-partial-legacy-failure"};
+                          "recent-cancel-preserves-prefix", "recent-partial-native-failure", "recent-partial-legacy-failure",
+#ifdef NETDATA_PROMQL_QUALIFICATION
+                          "independent-cursor-views",
+#endif
+    };
     int errors = 0;
     for(unsigned mode = 0; mode < sizeof(names) / sizeof(names[0]); mode++) {
         CHECKPOINT_SCENARIO test = {.engine = engine, .mode = mode, .points = points};
