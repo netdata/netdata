@@ -111,7 +111,8 @@ func (c *storeCore) recordGaugeSet(desc *instrumentDescriptor, scope HostScope, 
 		entry.desc = canonical
 	}
 	if !ok {
-		entry = &stagedGauge{
+		entry = c.active.gaugeSlab.next()
+		*entry = stagedGauge{
 			key:          key,
 			name:         desc.name,
 			hostScopeKey: scope.ScopeKey,
@@ -159,7 +160,8 @@ func (c *storeCore) recordGaugeAdd(desc *instrumentDescriptor, scope HostScope, 
 		if existing := c.baselineSeriesForWrite(key, desc); existing != nil {
 			baseline = existing.value
 		}
-		entry = &stagedGauge{
+		entry = c.active.gaugeSlab.next()
+		*entry = stagedGauge{
 			key:          key,
 			name:         desc.name,
 			hostScopeKey: scope.ScopeKey,

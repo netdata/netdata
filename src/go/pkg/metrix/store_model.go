@@ -161,6 +161,102 @@ type cycleFrame struct {
 	// which verify-on-hit (descriptorsFullyEqual, or effective-bounds plus declaration compare for
 	// histograms) resolves so distinct descriptors are never silently merged. Lazily allocated.
 	recordedConflict map[sameKeyConflictID][]*instrumentDescriptor
+
+	// gaugeSlab and counterSlab hold the staged scalar entries the gauges and counters maps
+	// point to. Like the maps, they are reused by the next cycle (see recycle).
+	gaugeSlab   stagedSlab[stagedGauge]
+	counterSlab stagedSlab[stagedCounter]
+	// peakStaged is the most writes one cycle staged since the frame was allocated.
+	peakStaged int
+}
+
+const (
+	// A recycled frame keeps the capacity its largest cycle grew (Go maps never shrink), so it
+	// is dropped once a cycle stages less than 1/frameShrinkRatio of that peak: retained
+	// capacity stays within 4x of the current cycle, and clearing it stays O(staged).
+	frameShrinkRatio = 4
+	// frameShrinkMinPeak exempts small frames: at fewer than 1024 staged entries the retained
+	// capacity is a few hundred KB at most, cheaper to keep than to regrow.
+	frameShrinkMinPeak = 1024
+)
+
+// recycle empties the frame for the next cycle, keeping its maps' and slabs' capacity, and
+// reports whether the frame should be reused. A frame sized by a past burst is not reused.
+func (f *cycleFrame) recycle() bool {
+	// The slabs count entries before any commit-time drop, which is what their maps grew to.
+	staged := f.gaugeSlab.len() + f.counterSlab.len() + len(f.histograms) + len(f.summaries) + len(f.stateSet) +
+		len(f.measureSetGauges) + len(f.measureSetCounters)
+	f.peakStaged = max(f.peakStaged, staged)
+
+	// Zeroed slabs reference nothing, whether the frame is reused or dropped.
+	f.gaugeSlab.reset()
+	f.counterSlab.reset()
+	if f.peakStaged >= frameShrinkMinPeak && staged*frameShrinkRatio < f.peakStaged {
+		return false
+	}
+
+	f.seq = 0
+	f.err = nil
+	clear(f.hostScopes)
+	clear(f.gauges)
+	clear(f.counters)
+	clear(f.histograms)
+	clear(f.summaries)
+	clear(f.stateSet)
+	clear(f.measureSetGauges)
+	clear(f.measureSetCounters)
+	// Registrations and same-key conflicts are rare; their storage is not kept.
+	f.pendingInstruments = nil
+	f.conflicts = nil
+	f.recordedConflict = nil
+	return true
+}
+
+const (
+	stagedSlabFirstChunk = 16
+	stagedSlabMaxChunk   = 256
+)
+
+// stagedSlab hands out zeroed entries from chunks that are never reallocated, so an entry's
+// address is stable for the cycle. Chunk sizes double from stagedSlabFirstChunk to
+// stagedSlabMaxChunk, so a small store keeps a small slab.
+type stagedSlab[T any] struct {
+	chunks [][]T
+	chunk  int // chunk next hands out from
+	used   int // entries handed out from chunks[chunk]
+	total  int // entries handed out since the last reset
+}
+
+func (s *stagedSlab[T]) next() *T {
+	if s.chunk < len(s.chunks) && s.used == len(s.chunks[s.chunk]) {
+		s.chunk, s.used = s.chunk+1, 0
+	}
+	if s.chunk == len(s.chunks) {
+		size := stagedSlabFirstChunk
+		if n := len(s.chunks); n > 0 {
+			size = min(2*len(s.chunks[n-1]), stagedSlabMaxChunk)
+		}
+		s.chunks = append(s.chunks, make([]T, size))
+	}
+	entry := &s.chunks[s.chunk][s.used]
+	s.used++
+	s.total++
+	return entry
+}
+
+func (s *stagedSlab[T]) len() int {
+	return s.total
+}
+
+// reset zeroes the handed-out entries, so they reference nothing, and makes them available again.
+func (s *stagedSlab[T]) reset() {
+	for _, chunk := range s.chunks[:s.chunk] {
+		clear(chunk)
+	}
+	if s.chunk < len(s.chunks) {
+		clear(s.chunks[s.chunk][:s.used])
+	}
+	s.chunk, s.used, s.total = 0, 0, 0
 }
 
 // stageEntry stores v in a frame map, creating the map on the kind's first write so a
@@ -175,8 +271,10 @@ func stageEntry[V any](m *map[string]V, key string, v V) {
 type storeCore struct {
 	mu sync.RWMutex
 
-	sequence    uint64
-	active      *cycleFrame
+	sequence uint64
+	active   *cycleFrame
+	// spareFrame is the last cycle's emptied frame, reused by the next BeginCycle.
+	spareFrame  *cycleFrame
 	instruments map[string]*instrumentDescriptor // metric name => descriptor (mode/kind locked)
 	// instrumentZeroSince records, per name, the successful-commit seq at which the name
 	// last went idle (no live series). The descriptor-universe sweep uses it to age idle

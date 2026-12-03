@@ -106,7 +106,8 @@ func (c *storeCore) recordCounterObserveTotal(desc *instrumentDescriptor, scope 
 		entry.desc = canonical
 	}
 	if !ok {
-		entry = &stagedCounter{
+		entry = c.active.counterSlab.next()
+		*entry = stagedCounter{
 			key:          key,
 			name:         desc.name,
 			hostScopeKey: scope.ScopeKey,
@@ -158,7 +159,8 @@ func (c *storeCore) recordCounterAdd(desc *instrumentDescriptor, scope HostScope
 		if existing := c.baselineSeriesForWrite(key, desc); existing != nil {
 			baseline = existing.counterCurrent
 		}
-		entry = &stagedCounter{
+		entry = c.active.counterSlab.next()
+		*entry = stagedCounter{
 			key:          key,
 			name:         desc.name,
 			hostScopeKey: scope.ScopeKey,

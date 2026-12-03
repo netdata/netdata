@@ -18,8 +18,21 @@ func (c *storeCycleController) BeginCycle() {
 	}
 
 	c.core.sequence++
-	c.core.active = &cycleFrame{
-		seq: c.core.sequence,
+	frame := c.core.spareFrame
+	c.core.spareFrame = nil
+	if frame == nil {
+		frame = &cycleFrame{}
+	}
+	frame.seq = c.core.sequence
+	c.core.active = frame
+}
+
+// endCycleLocked closes the active frame and keeps it for the next cycle when it is worth reusing.
+func (c *storeCore) endCycleLocked() {
+	frame := c.active
+	c.active = nil
+	if frame.recycle() {
+		c.spareFrame = frame
 	}
 }
 
@@ -34,7 +47,7 @@ func (c *storeCycleController) abortWithError(oldSnap *readSnapshot, err error) 
 	abortSnap.collectMeta.LastAttemptSeq = c.core.active.seq
 	abortSnap.collectMeta.LastAttemptStatus = CollectStatusFailed
 	c.core.snapshot.Store(abortSnap)
-	c.core.active = nil
+	c.core.endCycleLocked()
 	return err
 }
 
@@ -280,7 +293,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 	next.collectMeta.DroppedNames += uint64(len(resolution.drop))
 
 	c.core.snapshot.Store(attachCollectorSnapshot(next))
-	c.core.active = nil
+	c.core.endCycleLocked()
 	return nil
 }
 
@@ -344,7 +357,7 @@ func (c *storeCycleController) AbortCycle() {
 	abortSnap.collectMeta.LastAttemptStatus = CollectStatusFailed
 	c.core.snapshot.Store(abortSnap)
 
-	c.core.active = nil
+	c.core.endCycleLocked()
 }
 
 func (c *storeCore) prepareHostScopeForWriteLocked(scope HostScope) (HostScope, bool) {
