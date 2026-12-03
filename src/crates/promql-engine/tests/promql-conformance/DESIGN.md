@@ -433,8 +433,9 @@ Each streaming request acquired four pages for 3,600 distinct samples. Replays a
 zero pages and performed zero index lookups. The three repeat peaks for owned memory plus
 request pins were 88,194, 88,192 and 86,336 bytes, respectively. All ownership and pins
 were released at close. Median repeat latency was 5.31× native in the paired comparison.
-Native `percentile25` gave a different answer in all 60 windows, and Netdata had no equivalent
-MAD reducer for this comparison. The production replay latency target remains open.
+On these 60-sample windows native `percentile25` averages the lowest 15 values. PromQL
+interpolates between the 15th and 16th sorted values. Their answers differed in all 60 windows.
+Netdata had no equivalent MAD reducer for this comparison. The production replay latency target remains open.
 [Numeric window qualification and paired storage measurements](streaming-numeric-qualification.json)
 
 Exposing the two anchors to external providers requires a compatible extension or a versioned

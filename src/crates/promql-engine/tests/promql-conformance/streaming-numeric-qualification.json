@@ -1469,6 +1469,7 @@
     },
     "nativeEquivalence": {
       "p25": {
+        "definitions": "For a 60-sample window Netdata percentile25 averages the lowest 15 values. PromQL interpolates at zero-based rank 14.75.",
         "matched": 0,
         "different": 60,
         "firstThreeMismatches": [
