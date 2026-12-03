@@ -1,0 +1,36 @@
+version: v1
+context_namespace: system
+groups:
+  - family: processes
+    metrics:
+      - process_starts
+      - thread_starts
+      - task_exits
+      - task_releases
+      - failed_task_creations
+    charts:
+      - title: Process and thread starts
+        context: process_thread
+        units: calls/s
+        priority: 21002
+        dimensions:
+          - selector: process_starts
+            name: process
+          - selector: thread_starts
+            name: thread
+      - title: Task exits and releases
+        context: exit
+        units: calls/s
+        priority: 21003
+        dimensions:
+          - selector: task_exits
+            name: exited
+          - selector: task_releases
+            name: released
+      - title: Failed task creation calls
+        context: task_error
+        units: calls/s
+        priority: 21005
+        dimensions:
+          - selector: failed_task_creations
+            name: failed

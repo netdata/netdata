@@ -53,6 +53,22 @@ host snapshots at each boundary before subtracting the errors from the totals.
 Ring tests stop reading once they have observed enough events. Use the separate
 [ring loss check](../../dcstat-ring-loss.md) to measure delivery loss.
 
+## Process lifecycle
+
+Compile the workload for the guest architecture from `src/go`. Run it with
+the coverage binary on a quiet, disposable BTF-enabled amd64 or arm64 guest.
+The test compares exact host-wide counters before and after each operation.
+
+```sh
+cc -O2 -pthread plugin/ebpf/tests/kernelcoverage/testdata/process/workload.c -o process-workload
+sudo env NETDATA_EBPF_TEST_PROCESS=1 NETDATA_EBPF_TEST_PROCESS_WORKER="$PWD/process-workload" \
+    ./coverage.test -test.v -test.run '^TestProcessLifecycle$'
+```
+
+The worker forks, replaces a child with exec, leaves it as a zombie until a
+later sample, and starts and joins a thread. Both modes also exercise failed
+fork-family calls and a denial before syscall-handler entry.
+
 ## Filesystem method latency
 
 On a quiet, disposable BTF-enabled amd64 or arm64 guest, mount a writable

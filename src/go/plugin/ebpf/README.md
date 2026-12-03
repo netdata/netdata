@@ -4,7 +4,7 @@
 activity (`dcstat`), file opens and closes (`fd`), mount operations (`mount`),
 filesystem synchronization calls (`sync`), MD array flush requests (`mdflush`),
 block request latency (`disk`), filesystem method latency (`filesystem`),
-interrupt handler time (`softirq`, `hardirq`),
+task lifecycle events (`process`), interrupt handler time (`softirq`, `hardirq`),
 TCP and UDP activity (`socket`), and DNS queries (`dns`) through the shared Go Agent.
 Each collector runs as a singleton job with its own update interval. All jobs
 require the running kernel to expose readable BTF at `/sys/kernel/btf/vmlinux`.
@@ -27,6 +27,9 @@ An enabled job reports a startup error if it cannot use kernel BTF. The shipped
 | `md.flush_requests` | `flushes`, one chart per MD array | `flushes/s` |
 | `mount_points.call` | `mount`, `umount` | `calls/s` |
 | `mount_points.error` | `mount`, `umount` | `calls/s` |
+| `system.process_thread` | `process`, `thread` | `calls/s` |
+| `system.exit` | `exited`, `released` | `calls/s` |
+| `system.task_error` (when `report_errors: true`) | `failed` | `calls/s` |
 | `mem.file_sync` | `fsync`, `fdatasync` | `calls/s` |
 | `mem.memory_map` | `msync` | `calls/s` |
 | `mem.sync` | `sync`, `syncfs` | `calls/s` |
@@ -147,6 +150,24 @@ starts with a fresh baseline. When no arrays exist the job waits for discovery
 and holds no MD probe. With arrays present, the probe checks the flags on I/O
 delivered to the MD driver on amd64 and arm64. Its counter map supports up to
 4,096 arrays. Exceeding that limit makes collection fail for the job.
+
+## Process lifecycle
+
+The `process` job counts a new task the first time the scheduler wakes it. A
+thread-group leader contributes to `process` and an additional thread contributes
+to `thread`. The counters include kernel-created workers. Replacing a running
+program with exec adds no start.
+
+Every task contributes once to `exited` as it exits and once to `released` when
+the kernel reaches its deferred cleanup event after reaping. These events can
+fall in different samples. For the current number of zombies, use the
+`system.processes_state` chart from apps.plugin.
+
+Set `report_errors: true` to count failures returned by native `clone` and
+`clone3` handlers and, on amd64, `fork` and `vfork`. This requires fexit support
+for those handlers. Internal syscall restarts and calls rejected before handler
+entry, such as a seccomp denial, are excluded. The default attaches only the
+scheduler probes. All process metrics are host-wide.
 
 ## Mount and synchronization calls
 
@@ -357,6 +378,7 @@ modules:
   hardirq: yes
   mdflush: yes
   mount: yes
+  process: yes
   softirq: yes
   socket: yes
   sync: yes
