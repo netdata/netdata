@@ -1494,10 +1494,8 @@ static int test_dyncfg_exec_is_agent_local(int *passed) {
 }
 
 static int test_file_invalid_same_name_rule_is_skipped(int *passed) {
-    // the OS temporary directory; P_tmpdir is the drive root on UCRT64
     char tmpdir[FILENAME_MAX + 1];
-    size_t tmpdir_length = sizeof(tmpdir);
-    if(uv_os_tmpdir(tmpdir, &tmpdir_length) != 0) {
+    if(!os_tmpdir(tmpdir, sizeof(tmpdir))) {
         fprintf(stderr, "FAILED [file invalid same-name rule]: cannot get the temporary directory\n");
         return 1;
     }
@@ -1904,10 +1902,8 @@ static int test_dyncfg_condition_file_round_trip(int *passed) {
             continue;
         }
 
-        // the OS temporary directory; P_tmpdir is the drive root on UCRT64
         char tmpdir[FILENAME_MAX + 1];
-        size_t tmpdir_length = sizeof(tmpdir);
-        if(uv_os_tmpdir(tmpdir, &tmpdir_length) != 0) {
+        if(!os_tmpdir(tmpdir, sizeof(tmpdir))) {
             fprintf(stderr, "FAILED [condition whitespace fixture]: cannot get the temporary directory\n");
             failed++;
             continue;
@@ -2250,10 +2246,8 @@ static int test_silencers_json_round_trip(int *passed) {
     SILENCERS *saved_silencers = silencers;
     STRING *saved_filename = health_globals.config.silencers_filename;
 
-    // the OS temporary directory; P_tmpdir is the drive root on UCRT64
     char tmpdir[FILENAME_MAX + 1];
-    size_t tmpdir_length = sizeof(tmpdir);
-    if(uv_os_tmpdir(tmpdir, &tmpdir_length) != 0) {
+    if(!os_tmpdir(tmpdir, sizeof(tmpdir))) {
         fprintf(stderr, "FAILED [silencers json]: cannot get the temporary directory\n");
         return 1;
     }
