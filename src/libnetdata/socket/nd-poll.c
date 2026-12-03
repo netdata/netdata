@@ -356,7 +356,9 @@ bool nd_poll_add(nd_poll_t *ndpl, int fd, nd_poll_event_t events, const void *da
     ensure_capacity(ndpl);
     short int poll_events = nd_poll_events_to_poll_events(events);
     struct pollfd *pfd = &ndpl->fds[ndpl->nfds];
-    // poll()/WSAPoll() ignores entries with fd < 0; use -1 when no events are requested.
+    // poll()/WSAPoll() ignores entries with fd < 0; use -1 when no events are requested
+    // (WSAPoll rejects events == 0). ND_POLL_NONE therefore also suppresses ERR/HUP here;
+    // callers set it only just before nd_poll_del().
     pfd->fd = (poll_events != 0) ? fd : -1;
     pfd->events = poll_events;
     pfd->revents = 0;

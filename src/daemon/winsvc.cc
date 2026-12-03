@@ -214,6 +214,17 @@ static NORETURN void call_netdata_cleanup(void *arg)
     netdata_exit_process(0);
 }
 
+// The heartbeat writes svc_status concurrently; read it under the lock.
+static SERVICE_STATUS svc_status_snapshot(void)
+{
+    if (!svc_status_lock_ensure_init())
+        return svc_status;
+    EnterCriticalSection(&svc_status_lock);
+    SERVICE_STATUS s = svc_status;
+    LeaveCriticalSection(&svc_status_lock);
+    return s;
+}
+
 static void WINAPI ServiceControlHandler(DWORD controlCode)
 {
     switch (controlCode)
@@ -221,7 +232,7 @@ static void WINAPI ServiceControlHandler(DWORD controlCode)
         case SERVICE_CONTROL_SHUTDOWN:
         case SERVICE_CONTROL_STOP:
         {
-            if (svc_status.dwCurrentState != SERVICE_RUNNING)
+            if (svc_status_snapshot().dwCurrentState != SERVICE_RUNNING)
                 return;
 
             // Set service status to stop-pending
@@ -249,7 +260,8 @@ static void WINAPI ServiceControlHandler(DWORD controlCode)
         }
         case SERVICE_CONTROL_INTERROGATE:
         {
-            ReportSvcStatus(svc_status.dwCurrentState, svc_status.dwWin32ExitCode, svc_status.dwWaitHint, svc_status.dwControlsAccepted);
+            SERVICE_STATUS s = svc_status_snapshot();
+            ReportSvcStatus(s.dwCurrentState, s.dwWin32ExitCode, s.dwWaitHint, s.dwControlsAccepted);
             break;
         }
         default:
