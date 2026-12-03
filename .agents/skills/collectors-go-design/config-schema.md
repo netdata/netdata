@@ -263,7 +263,9 @@ The file also asserts that its glob list covers every `config_schema*.json` unde
 generated schemas and `framework/charttpl`, so a new schema outside the list fails the build.
 
 Per-collector tests: opt into `AssertConfigSchemaMatchesMetadata`; test `validate()` by mutating a valid `Config`.
-Do not write tests that restate the schema (`operator-surface.md`, section 5).
+Do not write tests that restate the schema (`operator-surface.md`, section 5). The section 4 default rule is a drift
+check under that section, with the constructor as the independent source: decode the embedded schema's `default`
+values into a `Config` and compare it with `New().Config` (`ioping`'s `TestConfigSchemaDefaultsMatchConstructor`).
 
 ## 10. Review Checklist
 
