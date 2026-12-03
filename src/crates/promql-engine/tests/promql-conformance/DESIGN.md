@@ -438,6 +438,37 @@ interpolates between the 15th and 16th sorted values. Their answers differed in 
 Netdata had no equivalent MAD reducer for this comparison. The production replay latency target remains open.
 [Numeric window qualification and paired storage measurements](streaming-numeric-qualification.json)
 
+#### Scalar values, selectors and source timestamps
+
+The private evaluator runs scalar expressions on the prepared query clock. A stored selector
+retains the latest eligible sample, including its type and source timestamp. A computed selector
+can release each sample after consumption. For example, `timestamp(m)` returns a storage timestamp
+while `timestamp(abs(m))` returns the evaluation timestamp of the computed value.
+
+On one dense gauge, native Netdata `latest` and both PromQL selectors returned the same 3,600
+values. Four sets of restores gave median first / repeat HTTP times of 7.27 / 3.14 ms native,
+20.19 / 12.25 ms frozen and 14.83 / 11.02 ms streaming. Streaming took 3.56× native time on
+repeat in the paired comparison. First-request RSS rose by 3.68, 2.43 and 2.38 MiB respectively.
+
+Prometheus visits the members of a bare `timestamp` or `start_timestamp` selector at each tick
+in roster order. This determines which provider error a query reports. Over 2,048 gauges and four
+ticks, both PromQL evaluators returned all 8,192 expected values. In source 7e2f257e23 the private
+Netdata provider reserved 1,024 decoded samples of 32 bytes per open cursor.
+
+| Query and evaluator | Peak simultaneous cursors | Peak query-owned bytes | Peak request pins in bytes | Decoded positions |
+|---|---:|---:|---:|---:|
+| `timestamp(m)`, frozen | 1 | 8,169,132 | 208,301 | 24,576 |
+| `timestamp(m)`, streaming | 2,048 | 77,944,794 | 4,771,646 | 20,480 |
+| `abs(m)`, frozen | 1 | 11,150,838 | 208,301 | 24,576 |
+| `abs(m)`, streaming | 1 | 5,257,203 | 208,301 | 8,192 |
+
+Both optimized profiles passed 1,185 unit tests each, with two ignored. At each of the three page
+sizes in each profile the ordinary evaluator matched all 21,442 pinned queries. The private
+evaluator completed 841 of those queries with zero bit differences. In the focused controls it
+matched 252 of 311 cases per cell. The remaining 59 declined before reading samples, including
+40 that require merging contributors with equal output labels.
+[Selector qualification, native comparison and wide cursor measurements](streaming-series-qualification.json)
+
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
 [Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
