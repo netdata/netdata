@@ -11,8 +11,8 @@ reader must also attribute it to the worker.
 | Kernel | Architecture | Result |
 | --- | --- | --- |
 | Debian 6.1.0-57 | amd64 | All six file workloads passed. |
-| Debian 6.12.111 | amd64 | Host UDP, per-process socket activity, concurrent reads and splice, receive result handling, kernel TLS, retransmission and TCP zero-copy receive passed. |
-| Debian 6.12.117+deb13-cloud | arm64 | The six file workloads, host UDP, per-process socket activity, concurrent reads and splice, receive result handling and TCP zero-copy receive passed. |
+| Debian 6.12.111 | amd64 | Mount and sync syscall accounting, host UDP, per-process socket activity, concurrent reads and splice, receive result handling, kernel TLS, retransmission and TCP zero-copy receive passed. |
+| Debian 6.12.117+deb13-cloud | arm64 | Mount and sync syscall accounting, the six file workloads, host UDP, per-process socket activity, concurrent reads and splice, receive result handling and TCP zero-copy receive passed. |
 | Fedora 6.3.12-200.fc38 | amd64 | Socket PID startup identified the legacy `kernel_sendpage` path. Host socket collection passed. |
 | Fedora 5.6.6-300.fc32 | amd64 | The six file workloads passed using process maps on this ringless kernel. Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
 | Ubuntu 5.4.0-216 | arm64 | Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
@@ -59,6 +59,25 @@ On amd64 or arm64, boot a guest with only the loopback interface
 and UDP port 53 free. Run `sudo env NETDATA_EBPF_TEST_DNS=1 ./coverage.test -test.v -test.run '^TestDNSLoopback$'`.
 The workload sends an IPv4 and an IPv6 query to a local responder and checks
 the addresses and NXDOMAIN results in the native capture.
+
+## Check mount and sync syscall accounting
+
+Use a quiet, privileged amd64 or arm64 guest with kernel BTF, procfs and mount namespaces.
+The mount worker creates a private mount namespace, then mounts and unmounts
+tmpfs and checks one rejected call of each kind. The expected mount count also
+includes the successful call that makes propagation private. The sync worker
+issues all six syscalls on a temporary file or its filesystem, including the
+guest-wide `sync()` call. Run this only in a disposable guest. The full selection
+must record one call per syscall. Selecting only `sync` must produce only that
+key even when the worker still issues all six calls.
+
+```sh
+sudo env NETDATA_EBPF_TEST_MOUNT_SYNC=1 \
+    ./coverage.test -test.v -test.run '^TestMountSync$'
+```
+
+To generate a workload against an installed Agent, run `^TestSyscallWorkload$`
+with `NETDATA_EBPF_TEST_SYSCALL_WORKLOAD=mount` or `sync`.
 
 ## Check the missing-BTF diagnostic
 

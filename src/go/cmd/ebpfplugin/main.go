@@ -26,7 +26,9 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/dcstat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/dns"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/fd"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/mount"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/socket"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/sync"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
@@ -69,7 +71,9 @@ func main() {
 	dcstat.Register(registry, publisher)
 	dns.Register(registry)
 	fd.Register(registry, publisher)
+	mount.Register(registry)
 	socket.Register(registry, publisher)
+	sync.Register(registry)
 
 	a := agent.New(agent.Config{
 		Name:                      executable.Name,
