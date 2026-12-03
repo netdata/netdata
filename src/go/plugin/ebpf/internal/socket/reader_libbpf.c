@@ -134,7 +134,18 @@ static int socket_pid_tracepoints(const char **operation, const char **target)
     if (status)
         goto done;
 
+    // KCM can call kernel_sendpage on its TCP transport without emitting a
+    // TCP completion event. Modern kernels send that payload through sock_sendmsg.
     *target = NULL;
+    int sendpage_id = btf__find_by_name_kind(btf, "kernel_sendpage", BTF_KIND_FUNC);
+    if (sendpage_id >= 0) {
+        *operation = "legacy kernel_sendpage bypasses TCP completion tracking (use collect_pids: false)";
+        status = -EOPNOTSUPP;
+    } else if (sendpage_id != -ENOENT) {
+        *operation = "check socket PID completion support in kernel BTF";
+        *target = "kernel_sendpage";
+        status = sendpage_id;
+    }
 
 done:
     btf__free(btf);

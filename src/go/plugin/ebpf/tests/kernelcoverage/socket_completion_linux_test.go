@@ -342,8 +342,9 @@ func receiveRawTCPPacket(t *testing.T, fd int) {
 }
 
 func TestSocketNoCompletionHooks(t *testing.T) {
-	if os.Getenv("NETDATA_EBPF_TEST_SOCKET_NO_COMPLETION") != "1" {
-		t.Skip("requires a privileged development VM with BTF and without socket completion hooks")
+	mode := os.Getenv("NETDATA_EBPF_TEST_SOCKET_NO_COMPLETION")
+	if mode != "1" && mode != "sendpage" {
+		t.Skip("requires a privileged development VM with BTF and incomplete socket completion support")
 	}
 	_, err := os.Stat("/sys/kernel/btf/vmlinux")
 	require.NoError(t, err)
@@ -354,8 +355,12 @@ func TestSocketNoCompletionHooks(t *testing.T) {
 	}
 	diagnostic := strings.ToLower(err.Error())
 	require.Contains(t, diagnostic, "completion")
-	require.True(t, strings.Contains(diagnostic, "sock_recv_length") || strings.Contains(diagnostic, "sock_send_length"),
-		"diagnostic should identify a missing completion tracepoint: %s", err)
+	if mode == "sendpage" {
+		require.Contains(t, diagnostic, "kernel_sendpage")
+	} else {
+		require.True(t, strings.Contains(diagnostic, "sock_recv_length") || strings.Contains(diagnostic, "sock_send_length"),
+			"diagnostic should identify a missing completion tracepoint: %s", err)
+	}
 
 	reader, err = socket.Open(false)
 	require.NoError(t, err)

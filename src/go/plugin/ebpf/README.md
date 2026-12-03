@@ -69,6 +69,8 @@ Set `collect_pids: true` in the socket job to publish process activity for cgrou
 charts and the `network-connections` Function. The default is false. PID collection requires
 the `sock_recv_length` and `sock_send_length` tracepoints and attachable BTF functions for
 splice and zero-copy receive (`sock_splice_read`, `tcp_getsockopt` and `__sys_getsockopt`).
+Kernels that still provide `kernel_sendpage` can bypass TCP completion events for a
+multiplexed connection, so PID collection requires the newer socket send path.
 If a required hook is unavailable, the job reports the missing capability at startup.
 Set `collect_pids: false` to collect host protocol rates on that kernel.
 

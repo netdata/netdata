@@ -13,7 +13,7 @@ reader must also attribute it to the worker.
 | Debian 6.1.0-57 | amd64 | All six file workloads passed. |
 | Debian 6.12.111 | amd64 | Host UDP, per-process socket activity, concurrent reads and splice, receive result handling, kernel TLS, retransmission and TCP zero-copy receive passed. |
 | Debian 6.12.117+deb13-cloud | arm64 | The six file workloads, host UDP, per-process socket activity, concurrent reads and splice, receive result handling and TCP zero-copy receive passed. |
-| Fedora 6.3.12-200.fc38 | amd64 | Per-process socket activity, concurrent reads and splice, and receive result handling passed. TCP sendfile and pipe-to-socket splice each counted the transferred bytes once. |
+| Fedora 6.3.12-200.fc38 | amd64 | Socket PID startup identified the legacy `kernel_sendpage` path. Host socket collection passed. |
 | Fedora 5.6.6-300.fc32 | amd64 | The six file workloads passed using process maps on this ringless kernel. Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
 | Ubuntu 5.4.0-216 | arm64 | Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
 | Ubuntu 4.15.0-20 | amd64 | All three readers reported the missing kernel BTF. |
@@ -121,6 +121,12 @@ must still report TCP traffic.
 sudo env NETDATA_EBPF_TEST_SOCKET_NO_COMPLETION=1 \
     ./coverage.test -test.v -test.run '^TestSocketNoCompletionHooks$'
 ```
+
+On a kernel that has the length tracepoints and still provides `kernel_sendpage`, set
+`NETDATA_EBPF_TEST_SOCKET_NO_COMPLETION=sendpage` for the same test. On Fedora 6.3,
+a Kernel Connection Multiplexor (KCM) send delivered 137 bytes over its TCP socket.
+The kernel emitted only the outer KCM length event. On Debian 6.12, the same transfer
+also emitted the TCP event and the sender's PID row credited exactly 137 bytes.
 
 ### Kernel TLS and retransmission workloads
 
