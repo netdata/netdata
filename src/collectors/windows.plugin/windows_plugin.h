@@ -21,7 +21,13 @@
 
 void win_plugin_main(void *ptr);
 
-extern __thread char windows_shared_buffer[8192];
+// Thread-local aggregates shared across source files are reached through an
+// accessor: GCC 16 on MinGW (UCRT64) can address an extern __thread array or
+// struct through its .refptr stub, i.e. the TLS template instead of the calling
+// thread's copy. The Windows build check rejects any such reference.
+#define WINDOWS_SHARED_BUFFER_SIZE 8192
+char (*windows_shared_buffer_get(void))[WINDOWS_SHARED_BUFFER_SIZE] __attribute__((const));
+#define windows_shared_buffer (*windows_shared_buffer_get())
 
 // Shared helpers
 char *windows_plugin_normalize_patterns(const char *input);
