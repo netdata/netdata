@@ -93,13 +93,33 @@ sudo env NETDATA_EBPF_TEST_DISK_FLUSH=1 ./coverage.test -test.v -test.run '^Test
 To check a request-based device-mapper multipath target, supply its whole
 device and sole backing disk in that order. Both queues must accept a single
 64 KiB request. The fixture must separate the all-bytes and final completions
-by enough time to distinguish them in the trace and histogram. The test checks
-the upper disk's all-bytes and final completion events in tracefs, and compares
-both disks' histograms and drop counts with that trace.
+by more than 200 µs so their 100 µs timing windows are disjoint. The test checks
+both disks' counts, drops and latency against tracefs on each run. It reports
+a skip if the two timing windows overlap.
+
+The test-only return probe delays completion of cloned bios in the disposable
+guest by up to 1 ms. Build it on the Linux builder from `src/go` and copy the
+object alongside `coverage.test`.
 
 ```sh
-sudo env NETDATA_EBPF_TEST_DISK_MULTIPATH=/dev/dm-0:/dev/sda \
-    ./coverage.test -test.v -test.run '^TestDiskMultipath$'
+clang -target bpfel -O2 -g -I"$build/libbpf/usr/include" \
+    -I"/usr/include/$(gcc -print-multiarch)" \
+    -c plugin/ebpf/tests/kernelcoverage/testdata/multipath_delay.bpf.c \
+    -o "$build/multipath_delay.bpf.o"
+```
+
+With bpffs mounted in the guest, attach the fixture for the duration of the
+test. It requires the kernel `bpf_loop` helper and the `end_clone_bio` symbol.
+
+```sh
+(
+    set -e
+    pin=/sys/fs/bpf/netdata-disk-multipath-test
+    sudo bpftool prog load ./multipath_delay.bpf.o "$pin" autoattach
+    trap 'sudo unlink "$pin"' EXIT
+    sudo env NETDATA_EBPF_TEST_DISK_MULTIPATH=/dev/dm-0:/dev/sda \
+        ./coverage.test -test.v -test.run '^TestDiskMultipath$'
+)
 ```
 
 ## Check DNS capture
