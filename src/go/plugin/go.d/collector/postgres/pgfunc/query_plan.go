@@ -50,7 +50,7 @@ func statementParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 	return funcapi.ParamConfig{
 		ID:         paramStatement,
 		Name:       "Statement",
-		Help:       "Statements of the query statistics view by total execution time; only read statements are explained",
+		Help:       "Supply a nonempty statement ID, or omit the statement field to select the first eligible read statement by total execution time.",
 		Selection:  funcapi.ParamSelect,
 		Options:    options,
 		UniqueView: true,
@@ -121,7 +121,7 @@ func (f *funcQueryPlan) Handle(context.Context, string, funcapi.ResolvedParams) 
 func (f *funcQueryPlan) Cleanup(context.Context) {}
 
 // HandleRaw answers an info request with the statement selector, and a data request with the plan of the selected
-// statement, or of the first explainable one when none is selected.
+// statement, or of the first explainable one when the request omits the statement.
 func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
 	if f.router.cfg.Functions.QueryPlan.Disabled {
 		return funcapi.UnavailableResponse("query-plan function is disabled (functions.query_plan.disabled)")
@@ -136,7 +136,7 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 	}
 
 	var rowID string
-	if !req.Info && requested != "" {
+	if !req.Info && params.Has(paramStatement) {
 		var ok bool
 		if rowID, ok = requestedRowID(requested); !ok {
 			return funcapi.ErrorResponse(400, "invalid %s: not a statement ID", paramStatement)

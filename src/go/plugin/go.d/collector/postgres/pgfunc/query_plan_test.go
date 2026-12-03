@@ -294,6 +294,7 @@ func TestFuncQueryPlan_Info(t *testing.T) {
 
 	resp := pt.handle(funcapi.RawMethodRequest{
 		Info: true,
+		Args: []string{"statement:"},
 	})
 	require.Equal(t, 200, resp.Status, resp.Message)
 	assert.Nil(t, resp.Data)
@@ -558,6 +559,14 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 		wantStatus int
 		wantMsg    string // a part of the error message
 	}{
+		"empty selections object omits the statement": {
+			req:        funcapi.RawMethodRequest{Payload: []byte(`{"selections":{}}`)},
+			wantStatus: 200,
+		},
+		"null selections envelope omits the statement": {
+			req:        funcapi.RawMethodRequest{Payload: []byte(`{"selections":null}`)},
+			wantStatus: 200,
+		},
 		"option ID as an argument": {
 			req: funcapi.RawMethodRequest{
 				Args: []string{"statement:" + joinID},
@@ -579,7 +588,8 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 		},
 		"statement no longer in the view": {
 			req: funcapi.RawMethodRequest{
-				Args: []string{"statement:" + statementOptionID(`[5, 10, "1", true]`)},
+				Args:    []string{"statement=" + statementOptionID(`[5, 10, "1", true]`)},
+				Payload: []byte(`{"selections":{"statement":["` + joinID + `"]}}`),
 			},
 			lookupNone: true,
 			wantStatus: 404,
@@ -658,13 +668,50 @@ func TestFuncQueryPlan_ListingSetupError(t *testing.T) {
 	assert.Zero(t, pt.db.Stats().InUse)
 }
 
-func TestFuncQueryPlan_InvalidIDBeforeListing(t *testing.T) {
-	for _, id := range []string{"not*base64", "[broken", statementOptionID("not an array")} {
-		pt := newPlanTest(t, Config{})
-		resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:" + id}})
-		require.Equal(t, 400, resp.Status, resp.Message)
-		assert.Contains(t, resp.Message, "not a statement ID")
-		assert.Empty(t, pt.databases)
+type planConnectionAttempts struct {
+	listing, target int
+}
+
+func (d *planConnectionAttempts) Conn(context.Context) (*sql.Conn, error) {
+	d.listing++
+	return nil, ErrNotReady
+}
+
+func (d *planConnectionAttempts) ConnectDatabase(context.Context, string) (PlanConn, error) {
+	d.target++
+	return nil, ErrNotReady
+}
+
+func TestFuncQueryPlan_InvalidSelectionBeforeListing(t *testing.T) {
+	tests := map[string]funcapi.RawMethodRequest{
+		"null":                {Payload: []byte(`{"statement":null}`)},
+		"null selection":      {Payload: []byte(`{"selections":{"statement":[null]}}`)},
+		"blank":               {Payload: []byte(`{"statement":""}`)},
+		"whitespace":          {Payload: []byte(`{"statement":"  "}`)},
+		"blank selection":     {Payload: []byte(`{"selections":{"statement":[""]}}`)},
+		"empty selection":     {Payload: []byte(`{"selections":{"statement":[]}}`)},
+		"multiple selections": {Payload: []byte(`{"selections":{"statement":["[1]","[2]"]}}`)},
+		"non-string":          {Payload: []byte(`{"statement":1}`)},
+		"empty argument":      {Args: []string{"statement:"}},
+		"empty equals argument overrides payload": {
+			Args: []string{"statement="}, Payload: []byte(`{"selections":{"statement":["[1]"]}}`),
+		},
+		"equals argument containing colon": {Args: []string{"__job:primary", "statement=bad:id"}},
+		"invalid base64":                   {Args: []string{"statement:not*base64"}},
+		"invalid JSON":                     {Args: []string{"statement:[broken"}},
+		"decoded ID is not an array":       {Args: []string{"statement:" + statementOptionID("not an array")}},
+	}
+	for name, req := range tests {
+		t.Run(name, func(t *testing.T) {
+			db := &planConnectionAttempts{}
+			r := newRouter(db, Config{})
+			req.Method = queryPlanMethodID
+			resp := r.HandleRaw(t.Context(), req)
+			assert.Equal(t, 400, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, "statement")
+			assert.Zero(t, db.listing)
+			assert.Zero(t, db.target)
+		})
 	}
 }
 
