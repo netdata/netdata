@@ -164,7 +164,9 @@ func setupTrapHandoffFixture(t *testing.T) {
 	oldExecDir, oldCacheDir := executable.Directory, buildinfo.CacheDir
 	executable.Directory, buildinfo.CacheDir = filepath.Join(root, "plugins.d"), t.TempDir()
 	t.Cleanup(func() { executable.Directory, buildinfo.CacheDir = oldExecDir, oldCacheDir })
-	t.Setenv("NETDATA_LIB_DIR", t.TempDir())
+	oldVarLibDir := buildinfo.VarLibDir
+	buildinfo.VarLibDir = t.TempDir()
+	t.Cleanup(func() { buildinfo.VarLibDir = oldVarLibDir })
 }
 
 func trapTestUDPPort(t *testing.T) int {
