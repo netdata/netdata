@@ -146,16 +146,33 @@ pub(crate) fn supports_selector_schedule(
     lookback_ms: i64,
     grid: crate::query_scopes::Grid,
 ) -> bool {
+    !value.smoothed
+        && supports_selector_clock(
+            selector,
+            &value.modifiers,
+            prepared,
+            timestamp_selector,
+            lookback_ms,
+            grid,
+        )
+}
+
+pub(crate) fn supports_selector_clock(
+    selector: NodeId,
+    modifiers: &crate::frontend::ast::SelectorModifiers,
+    prepared: &Prepared,
+    timestamp_selector: bool,
+    lookback_ms: i64,
+    grid: crate::query_scopes::Grid,
+) -> bool {
     if !grid.forward_without_wrap()
         || grid
             .end_ms
             .checked_sub(grid.start_ms)
             .is_none_or(|width| width < 0)
-        || value.smoothed
     {
         return false;
     }
-    let modifiers = &value.modifiers;
     if let Some(reference) = prepared.timestamp(selector, modifiers) {
         let Some(offset) = grid
             .start_ms

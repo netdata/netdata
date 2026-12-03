@@ -133,6 +133,25 @@ fn validate_reset_page(
     Ok(())
 }
 
+/// Source membership is left-open. Sub-millisecond smoothing can place the initial
+/// buffered seek one millisecond before the membership edge.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct MatrixInterval {
+    pub(crate) lower_ms: i64,
+    pub(crate) end_ms: i64,
+    pub(crate) seek_ms: i64,
+}
+
+impl MatrixInterval {
+    pub(crate) fn new(lower_ms: i64, end_ms: i64) -> Self {
+        Self {
+            lower_ms,
+            end_ms,
+            seek_ms: lower_ms,
+        }
+    }
+}
+
 /// A matrix uses the same left-open interval for its membership and arithmetic passes.
 pub(crate) struct MatrixStream<'a, S> {
     stream: SeriesReader<'a, S>,
@@ -212,8 +231,7 @@ impl<'a, S: SeriesSource> MatrixStream<'a, S> {
 pub(crate) fn open_matrix<'a, S: Series>(
     series: &'a S,
     physical: TimeBounds,
-    lower_ms: i64,
-    end_ms: i64,
+    interval: MatrixInterval,
     control: &Control,
     account: &'a QueryAccounting,
 ) -> Result<Option<MatrixStream<'a, impl SeriesSource + 'a>>, ExecutionError> {
@@ -221,8 +239,7 @@ pub(crate) fn open_matrix<'a, S: Series>(
     prime_matrix(
         own_cursor(series, physical, control, account)?,
         physical,
-        lower_ms,
-        end_ms,
+        interval,
         control,
         account,
     )
@@ -242,8 +259,7 @@ pub(crate) fn open_window_cursor<'a, S: Series>(
         let reader = prime_matrix(
             cursor,
             bounds,
-            window.start_ms,
-            window.end_ms,
+            MatrixInterval::new(window.start_ms, window.end_ms),
             control,
             account,
         )?;
@@ -261,7 +277,13 @@ pub(crate) fn read_matrix<S: Series>(
     account: &QueryAccounting,
     visit: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
 ) -> Result<(), ExecutionError> {
-    if let Some(reader) = open_matrix(series, physical, lower_ms, end_ms, control, account)? {
+    if let Some(reader) = open_matrix(
+        series,
+        physical,
+        MatrixInterval::new(lower_ms, end_ms),
+        control,
+        account,
+    )? {
         reader.consume(control, visit)?;
     }
     Ok(())
@@ -270,18 +292,22 @@ pub(crate) fn read_matrix<S: Series>(
 fn prime_matrix<'a, C: SampleCursor>(
     mut cursor: ResourceOwner<C>,
     physical: TimeBounds,
-    lower_ms: i64,
-    end_ms: i64,
+    interval: MatrixInterval,
     control: &Control,
     account: &'a QueryAccounting,
 ) -> Result<Option<MatrixStream<'a, CursorSource<'a, C>>>, ExecutionError> {
+    let MatrixInterval {
+        lower_ms,
+        end_ms,
+        seek_ms,
+    } = interval;
     let maximum = cursor.value.max_page_samples();
     if maximum == 0 {
         return Err(StorageError::Invalid("zero cursor page size").into());
     }
     let mut bounds = physical;
     // At the minimum timestamp the buffered iterator can use its Reset point directly.
-    if lower_ms != i64::MIN || lower_ms == end_ms || bounds.start_ms > bounds.end_ms {
+    if seek_ms != i64::MIN || lower_ms == end_ms || bounds.start_ms > bounds.end_ms {
         let first = match next_page(&mut cursor, maximum, control, account) {
             Ok(Some(page)) => {
                 validate_reset_page(page.samples, physical, physical.start_ms, control, account)?;
@@ -298,8 +324,8 @@ fn prime_matrix<'a, C: SampleCursor>(
             return control.check().map(|()| None).map_err(Into::into);
         }
         control.check()?;
-        seek(&mut cursor, lower_ms, control, account)?;
-        bounds.start_ms = first.max(lower_ms);
+        seek(&mut cursor, seek_ms, control, account)?;
+        bounds.start_ms = first.max(seek_ms);
         if bounds.start_ms > bounds.end_ms {
             if let Some(page) = next_page(&mut cursor, maximum, control, account)? {
                 validate_reset_page(page.samples, physical, bounds.start_ms, control, account)?;
@@ -414,8 +440,7 @@ mod tests {
                 start_ms: 1,
                 end_ms: 3,
             },
-            1,
-            3,
+            MatrixInterval::new(1, 3),
             &control,
             &account,
         )
@@ -641,8 +666,7 @@ mod tests {
                     start_ms: 1,
                     end_ms: 2,
                 },
-                0,
-                end,
+                MatrixInterval::new(0, end),
                 &Control::default(),
                 &account,
             )

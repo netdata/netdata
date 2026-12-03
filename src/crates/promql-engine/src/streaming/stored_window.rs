@@ -2,11 +2,12 @@
 //! Evaluate one physical matrix window and publish its result on the query clock.
 use super::*;
 use crate::{
-    range_float::RateWindow,
+    range_extended::ForwardRate,
+    range_float::{RateKind, RateWindow},
     range_step::Kernel,
     statistics::{ValueParts, add_units, repeated_units, weight},
     streaming::selector::{SelectorPoint, SelectorValue},
-    streaming::{MatrixStream, Read, SeriesSource, open_matrix},
+    streaming::{MatrixInterval, MatrixStream, Read, SeriesSource, open_matrix},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -17,7 +18,28 @@ pub(super) struct StoredWindow {
     pub(super) invariant: bool,
     pub(super) value_time_ms: i64,
     pub(super) source_end_ms: i64,
-    pub(super) read_start_ms: i64,
+    pub(super) matrix: MatrixInterval,
+    pub(super) extended_rate: Option<(RateKind, bool)>,
+}
+
+pub(super) fn matrix_interval(
+    end: i64,
+    range_ns: i64,
+    lookback_ns: i64,
+    smoothed: bool,
+) -> Option<MatrixInterval> {
+    let lower = end.checked_sub(range_ns.checked_add(lookback_ns)? / 1_000_000)?;
+    if !smoothed {
+        return Some(MatrixInterval::new(lower, end));
+    }
+    let end_ms = end.checked_add(lookback_ns / 1_000_000)?;
+    // The pinned iterator rounds the doubled duration after multiplication only for its seek.
+    let buffer_ms = (range_ns / 1_000_000).checked_add(lookback_ns.checked_mul(2)? / 1_000_000)?;
+    Some(MatrixInterval {
+        lower_ms: lower,
+        end_ms,
+        seek_ms: end_ms.checked_sub(buffer_ms)?,
+    })
 }
 
 impl StoredWindow {
@@ -141,13 +163,14 @@ impl FoldRun<'_> {
     ) -> Result<Option<ValueParts>, ExecutionError> {
         let bounds = self.scope.data_bounds;
         #[cfg(feature = "qualification")]
-        if query.has_retained_gauge()
+        if window.extended_rate.is_none()
+            && query.has_retained_gauge()
             && (matches!(
                 window.function,
                 RangeFunction::Numeric(NumericRangeFunction::Mad | NumericRangeFunction::Quantile)
             ) || matches!(window.function, RangeFunction::Rate(kind) if kind.checks_counter_name()))
-            && window.read_start_ms.checked_add(1) == Some(bounds.start_ms)
-            && physical.end_ms == bounds.end_ms
+            && window.matrix.lower_ms.checked_add(1) == Some(bounds.start_ms)
+            && window.matrix.end_ms == bounds.end_ms
         {
             // Retaining the window can serve repeat visits without acquiring its pages again.
             let member = crate::storage::NativeReadMember {
@@ -164,21 +187,14 @@ impl FoldRun<'_> {
                     physical,
                     series,
                     query,
-                    MatrixStream::new(reader, window.read_start_ms, physical.end_ms),
+                    MatrixStream::new(reader, window.matrix.lower_ms, window.matrix.end_ms),
                 )?;
                 Ok::<(), ExecutionError>(())
             })? {
                 return Ok(value);
             }
         }
-        let Some(reader) = open_matrix(
-            series,
-            bounds,
-            window.read_start_ms,
-            physical.end_ms,
-            self.control,
-            self.account,
-        )?
+        let Some(reader) = open_matrix(series, bounds, window.matrix, self.control, self.account)?
         else {
             return Ok(None);
         };
@@ -195,31 +211,45 @@ impl FoldRun<'_> {
     ) -> Result<Option<ValueParts>, ExecutionError> {
         let mut reader = reader.with_statistics(self.plan.statistics_only);
         let (control, account) = (self.control, self.account);
-        let mut kernel = Kernel::new(
-            window.function,
-            window.parameters,
-            window.value_time_ms,
-            physical.into(),
-            account,
-        );
+        enum Reducer {
+            Window(Kernel),
+            Extended(ForwardRate),
+        }
+        let mut reducer = match window.extended_rate {
+            Some((kind, smoothed)) => {
+                Reducer::Extended(ForwardRate::new(physical.into(), kind, smoothed, account))
+            }
+            None => Reducer::Window(Kernel::new(
+                window.function,
+                window.parameters,
+                window.value_time_ms,
+                physical.into(),
+                account,
+            )),
+        };
+        let read_end = window.matrix.end_ms;
         let mut units = 0;
         let mut kernel_error = None;
         // The matrix iterator finishes this member before its function can fail.
         reader.visit(Read::Forward, control, |sample| {
             if !sample.value.is_stale() {
-                let sample = numeric::at_tick(sample, physical.end_ms);
+                let sample = numeric::at_tick(sample, read_end);
                 add_units(&mut units, weight(sample.value), account);
                 if kernel_error.is_none() {
-                    kernel_error = if sample.time_ms <= physical.start_ms {
-                        let Kernel::Fold(step) = &mut kernel else {
-                            unreachable!("only anchored transitions read before the window")
-                        };
-                        step.replace_transition_anchor(sample, control, account)
-                            .map_err(Into::into)
-                    } else {
-                        kernel.receive(sample, control, account)
+                    match &mut reducer {
+                        Reducer::Extended(rate) => rate.receive(sample),
+                        Reducer::Window(Kernel::Fold(step))
+                            if sample.time_ms <= physical.start_ms =>
+                        {
+                            kernel_error = step
+                                .replace_transition_anchor(sample, control, account)
+                                .err()
+                                .map(Into::into);
+                        }
+                        Reducer::Window(kernel) => {
+                            kernel_error = kernel.receive(sample, control, account).err()
+                        }
                     }
-                    .err();
                 }
             }
             Ok(())
@@ -240,18 +270,32 @@ impl FoldRun<'_> {
             control,
             account,
         )?;
-        let mut result = numeric::finish_window(
-            &mut kernel,
-            query,
-            control,
-            account,
-            &mut self.work,
-            |consume| {
-                reader.visit(Read::Replay, control, |sample| {
-                    consume(numeric::at_tick(sample, physical.end_ms))
-                })
-            },
-        )?;
+        let mut result = match reducer {
+            Reducer::Extended(rate) => rate
+                .finish(control, account, |consume| {
+                    let mut index = 0;
+                    reader.visit(Read::Replay, control, |sample| {
+                        if !sample.value.is_stale() {
+                            consume(index, numeric::at_tick(sample, read_end))?;
+                            index += 1;
+                        }
+                        Ok(())
+                    })
+                })?
+                .into(),
+            Reducer::Window(mut kernel) => numeric::finish_window(
+                &mut kernel,
+                query,
+                control,
+                account,
+                &mut self.work,
+                |consume| {
+                    reader.visit(Read::Replay, control, |sample| {
+                        consume(numeric::at_tick(sample, read_end))
+                    })
+                },
+            )?,
+        };
         reader.release(control)?;
         self.progress.add(units);
         if result.invalid_quantile

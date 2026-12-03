@@ -37,6 +37,18 @@ impl Output {
         }
     }
 }
+impl From<range_rates::RateOutput> for Output {
+    fn from(result: range_rates::RateOutput) -> Self {
+        Self {
+            float_samples: result.float_samples,
+            value: result.value,
+            annotations: result.annotations,
+            nonempty: result.nonempty,
+            ..Self::default()
+        }
+    }
+}
+
 impl From<NumericRangeOutput> for Output {
     fn from(result: NumericRangeOutput) -> Self {
         Self {
@@ -137,10 +149,7 @@ impl Kernel {
                 let Some(result) = step.finish_pass(control, account)? else {
                     return Ok(Pass::Replay);
                 };
-                output.float_samples = result.float_samples;
-                output.value = result.value;
-                output.annotations = result.annotations;
-                output.nonempty = result.nonempty;
+                output = result.into();
             }
             Self::Numeric(step) => {
                 let result = step

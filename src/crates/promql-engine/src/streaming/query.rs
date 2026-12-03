@@ -476,14 +476,19 @@ impl Plan {
         let range_ns = prepared.range(argument, range);
         let offset_ns = prepared.offset(selector, s.modifiers.original_offset);
         let fixed = prepared.timestamp(selector, &s.modifiers).is_some();
-        if s.smoothed
-            || s.anchored
-                && (!(instant || fixed)
-                    || !matches!(
-                        function,
-                        RangeFunction::Fold(FoldKind::Changes | FoldKind::Resets)
-                    ))
-        {
+        let extended = s.anchored || s.smoothed;
+        let extended_rate = match function {
+            RangeFunction::Rate(RateFunction::Extrapolated(kind)) if extended => {
+                Some((kind, s.smoothed))
+            }
+            _ => None,
+        };
+        let anchored_transition = s.anchored
+            && matches!(
+                function,
+                RangeFunction::Fold(FoldKind::Changes | FoldKind::Resets)
+            );
+        if extended && (!(instant || fixed) || (extended_rate.is_none() && !anchored_transition)) {
             return Err(unsupported().into());
         }
         let operator = if instant || fixed {
@@ -498,41 +503,48 @@ impl Plan {
             {
                 return Err(unsupported().into());
             }
-            let read_width_ms = if s.anchored {
+            let lookback_ns = if extended {
                 let lookback = prepared.lookback_ns(query.options.lookback_ms);
                 if lookback < 0
                     || lookback / 1_000_000 != prepared.lookback_ms(query.options.lookback_ms)
                 {
                     return Err(unsupported().into());
                 }
-                range_ns.checked_add(lookback).ok_or_else(unsupported)? / 1_000_000
+                lookback
             } else {
-                range_ns / 1_000_000
+                0
             };
             let header = prepared.evaluator_header();
             inner_grid = Grid::from(prepared.scope_header(selector, header));
             if inner_grid.start_ms != inner_grid.end_ms
-                || !crate::evaluator::supports_selector_schedule(
+                || !crate::evaluator::supports_selector_clock(
                     selector,
-                    s,
+                    &s.modifiers,
                     prepared,
                     false,
-                    read_width_ms,
+                    range_ns / 1_000_000,
                     inner_grid,
                 )
             {
                 return Err(unsupported().into());
             }
-            let offset =
-                prepared.adjusted_offset(selector, &s.modifiers, inner_grid.start_ms) / 1_000_000;
+            let offset_ns = prepared.adjusted_offset(selector, &s.modifiers, inner_grid.start_ms);
+            if extended_rate.is_some() && range_ns.checked_add(offset_ns).is_none() {
+                return Err(unsupported().into());
+            }
+            let source_end_ms = inner_grid.start_ms - offset_ns / 1_000_000;
+            let matrix =
+                stored_window::matrix_interval(source_end_ms, range_ns, lookback_ns, s.smoothed)
+                    .ok_or_else(unsupported)?;
             Operator::Single(StoredWindow {
                 function,
                 parameters,
                 output: grid,
                 invariant: fixed,
                 value_time_ms: prepared.scope_header(node, header).start_ms,
-                source_end_ms: inner_grid.start_ms - offset,
-                read_start_ms: inner_grid.start_ms - offset - read_width_ms,
+                source_end_ms,
+                matrix,
+                extended_rate,
             })
         } else {
             let header_map = s.skip_histogram_buckets

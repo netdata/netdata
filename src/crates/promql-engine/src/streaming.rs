@@ -13,7 +13,9 @@ use std::ops::ControlFlow;
 
 mod cursor;
 pub use cursor::open_cursor;
-pub(crate) use cursor::{MatrixStream, open_matrix, open_window_cursor, read_matrix};
+pub(crate) use cursor::{
+    MatrixInterval, MatrixStream, open_matrix, open_window_cursor, read_matrix,
+};
 mod computed;
 pub use computed::computed_floats;
 mod scheduled;

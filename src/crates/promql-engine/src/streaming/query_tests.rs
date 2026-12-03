@@ -1582,6 +1582,82 @@ fn literal_map_parameters_apply_after_the_window_is_evaluated() {
 }
 
 #[test]
+fn stored_extended_rates_keep_boundary_resets_in_reference_order() {
+    fn sample(index: usize) -> Sample {
+        let (time_ms, value) = [
+            (2000, 1000.),
+            (6500, 100.),
+            (7500, 5.),
+            (9000, 80.),
+            (11000, 20.),
+            (15000, 50.),
+        ][index];
+        Sample {
+            time_ms,
+            value: SampleValue::Float(value),
+            ..crate::test_storage::counter(index)
+        }
+    }
+
+    let mut options = EngineOptions {
+        lookback_ms: 5000,
+        ..EngineOptions::default()
+    };
+    options.parser.extended_range_selectors = true;
+    let control = Control::default();
+    for (modifier, increase, delta, members) in [
+        ("anchored", 80.0_f64, -20.0_f64, 3_u64),
+        ("smoothed", 87.5_f64, -2.5_f64, 5_u64),
+    ] {
+        for (function, value) in [
+            ("increase", increase),
+            ("delta", delta),
+            ("rate", increase / 3.),
+        ] {
+            for (fixed, request, ticks) in [
+                ("", QueryRequest::Instant { time_ms: 10000 }, 1_u64),
+                (" @ 8 offset -2s", range(18000, 21000, 1000), 4_u64),
+            ] {
+                let expression = format!("{function}(counter_total[3s] {modifier}{fixed})");
+                let compiled = Engine::default()
+                    .compile(expression.as_bytes(), options, &control)
+                    .unwrap();
+                for private in [false, true] {
+                    let mut data = FixtureProvider::new(6, 1, 1);
+                    data.series[0].source.sample = sample;
+                    let (result, observed) = collect(&compiled, &data, request, private);
+                    assert_eq!(result.series.len(), 1);
+                    let results = floats(&result.series[0]);
+                    assert_eq!(results.len(), ticks as usize);
+                    assert!(
+                        results.iter().all(|(_, bits)| *bits == value.to_bits()),
+                        "{expression}: {results:?}"
+                    );
+                    assert!(result.annotations.is_empty());
+                    assert_eq!(
+                        observed.statistics.samples.total_queryable_samples,
+                        members * ticks
+                    );
+                    if private {
+                        assert_eq!(observed.statistics.samples.samples_read, members);
+                        assert_eq!(
+                            data.series[0]
+                                .source
+                                .counters
+                                .opened
+                                .load(Ordering::Relaxed),
+                            1
+                        );
+                    }
+                    drop(result);
+                    observed.assert_memory_released();
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn anchored_transitions_count_the_widened_matrix_and_compare_only_its_last_baseline() {
     fn sample(i: usize) -> Sample {
         let (seconds, value) = [(2, 1.), (4, 100.), (5, 0.), (7, 10.), (8, 8.), (9, 20.), (10, 2.)][i];

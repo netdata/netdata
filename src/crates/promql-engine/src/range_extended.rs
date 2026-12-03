@@ -44,9 +44,46 @@ impl<S: Series> Reader<'_, S> {
         )
     }
 
-    fn point(&self, index: u64) -> Result<Point, StorageError> {
+    fn describe(&self) -> Result<Description, StorageError> {
+        let mut result = Description::default();
+        let acquisition = self.walk::<StorageError>(|index, sample| {
+            result.observe(index, sample, self.input);
+            Ok(())
+        })?;
+        result.histograms_allocated = acquisition.histograms_allocated;
+        result.progress = Some(acquisition.progress);
+        Ok(result)
+    }
+
+    fn operands(
+        &self,
+    ) -> Operands<'_, impl FnMut(&mut Visit<'_>) -> Result<(), StorageError> + '_> {
+        Operands {
+            input: self.input,
+            control: self.control,
+            account: self.account,
+            visit: |emit: &mut Visit<'_>| self.walk::<StorageError>(emit).map(drop),
+        }
+    }
+}
+
+type Visit<'a> = dyn for<'s> FnMut(u64, SampleRef<'s>) -> Result<(), StorageError> + 'a;
+
+struct Operands<'a, V> {
+    input: RateInput,
+    control: &'a Control,
+    account: &'a QueryAccounting,
+    visit: V,
+}
+
+impl<E, V> Operands<'_, V>
+where
+    E: From<StorageError> + From<Interrupted>,
+    V: FnMut(&mut Visit<'_>) -> Result<(), E>,
+{
+    fn point(&mut self, index: u64) -> Result<Point, E> {
         let mut point = None;
-        self.walk::<StorageError>(|position, sample| {
+        (self.visit)(&mut |position, sample| {
             if position == index {
                 let value = crate::statistics::ValueParts::new(
                     OwnedValue::from_sample_checked(
@@ -65,41 +102,18 @@ impl<S: Series> Reader<'_, S> {
             }
             Ok(())
         })?;
-        point.ok_or(StorageError::Invalid(
-            "provider replay changed sample count",
-        ))
-    }
-
-    fn describe(&self) -> Result<Description, StorageError> {
-        let mut result = Description::default();
-        let acquisition = self.walk::<StorageError>(|index, sample| {
-            result.floats |= matches!(sample.value, SampleValueRef::Float(_));
-            result.histograms |= !matches!(sample.value, SampleValueRef::Float(_));
-            if result.after_start.is_none() && sample.time_ms > self.input.range_start_ms {
-                result.after_start = Some((index, result.last_time.unwrap_or(sample.time_ms)));
-            }
-            if result.at_end.is_none() && sample.time_ms >= self.input.range_end_ms {
-                result.at_end = Some((index, sample.time_ms));
-            }
-            result.penultimate_time = result.last_time;
-            result.last_time = Some(sample.time_ms);
-            result.count += 1;
-            Ok(())
-        })?;
-        result.histograms_allocated = acquisition.histograms_allocated;
-        result.progress = Some(acquisition.progress);
-        Ok(result)
+        point.ok_or_else(|| StorageError::Invalid("provider replay changed sample count").into())
     }
 
     fn validate_native(
-        &self,
+        &mut self,
         selected: Selected,
         counter: bool,
         output: &mut RateOutput,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<bool, E> {
         let mut custom = None;
         let mut valid = true;
-        self.walk::<StorageError>(|index, sample| {
+        (self.visit)(&mut |index, sample| {
             if !valid || index < selected.first || index > selected.last {
                 return Ok(());
             }
@@ -124,13 +138,13 @@ impl<S: Series> Reader<'_, S> {
     }
 
     fn boundary(
-        &self,
+        &mut self,
         index: u64,
         left: bool,
         smoothed: bool,
         counter: bool,
         output: &mut RateOutput,
-    ) -> Result<Option<crate::statistics::ValueParts>, StorageError> {
+    ) -> Result<Option<crate::statistics::ValueParts>, E> {
         let mut point = self.point(index)?;
         let time = if left {
             self.input.range_start_ms
@@ -138,10 +152,12 @@ impl<S: Series> Reader<'_, S> {
             self.input.range_end_ms
         };
         if smoothed && left && point.time < time {
-            return self.interpolate(point, self.point(index + 1)?, time, counter, output);
+            let next = self.point(index + 1)?;
+            return Ok(self.interpolate(point, next, time, counter, output)?);
         }
         if smoothed && !left && index > 0 && point.time > time {
-            return self.interpolate(self.point(index - 1)?, point, time, counter, output);
+            let previous = self.point(index - 1)?;
+            return Ok(self.interpolate(previous, point, time, counter, output)?);
         }
         // Original operands retain their fields until the source's Copy site.
         if let OwnedValue::Histogram(value) = &mut point.value {
@@ -178,15 +194,8 @@ impl<S: Series> Reader<'_, S> {
         let elapsed = time.wrapping_sub(first.time) as f64;
         let interval = second.time.wrapping_sub(first.time) as f64;
         match (first.value, second.value) {
-            (OwnedValue::Float(mut first), OwnedValue::Float(second)) => {
-                if counter && second < first {
-                    first = 0.0;
-                }
-                // Division follows multiplication, as in the original scalar interpolation.
-                let value = source_add(
-                    first,
-                    source_div(source_mul(source_sub(second, first), elapsed), interval),
-                );
+            (OwnedValue::Float(first), OwnedValue::Float(second)) => {
+                let value = interpolate_float(first, second, elapsed, interval, counter);
                 Ok(Some(crate::statistics::ValueParts::new(
                     OwnedValue::Float(value),
                     self.account,
@@ -201,11 +210,29 @@ impl<S: Series> Reader<'_, S> {
                         HistogramWork::new(self.control, self.account),
                     )?;
                 second.normalize_copy_fields();
-                if !reset && !arithmetic(&mut second, first.as_ref(), true, output, self)? {
+                if !reset
+                    && !arithmetic(
+                        &mut second,
+                        first.as_ref(),
+                        true,
+                        output,
+                        self.control,
+                        self.account,
+                    )?
+                {
                     return Ok(None);
                 }
                 second.mul_checked(fraction, self.control, self.account)?;
-                if !reset && !arithmetic(&mut second, first.as_ref(), false, output, self)? {
+                if !reset
+                    && !arithmetic(
+                        &mut second,
+                        first.as_ref(),
+                        false,
+                        output,
+                        self.control,
+                        self.account,
+                    )?
+                {
                     return Ok(None);
                 }
                 Ok(Some(crate::statistics::ValueParts {
@@ -217,58 +244,51 @@ impl<S: Series> Reader<'_, S> {
         }
     }
 
-    fn float_correction(
-        &self,
-        selected: Selected,
-        left: f64,
-        right: f64,
-    ) -> Result<f64, StorageError> {
+    fn float_correction(&mut self, selected: Selected, left: f64, right: f64) -> Result<f64, E> {
         let first = selected.first + u64::from(selected.first_time <= self.input.range_start_ms);
         let end = selected.last + u64::from(selected.last_time < self.input.range_end_ms);
         assert!(first <= end, "source float correction slice");
         let mut previous = left;
         let _previous_samples = crate::statistics::OwnedSamples::new(self.account, 1);
         let mut correction = 0.0;
-        self.walk::<StorageError>(|index, sample| {
+        (self.visit)(&mut |index, sample| {
             if index < first || index >= end {
                 return Ok(());
             }
             let SampleValueRef::Float(value) = sample.value else {
                 return Err(changed_kind());
             };
-            if value < previous {
-                correction = source_add(correction, previous);
-            }
+            add_float_reset(&mut correction, previous, value);
             previous = value;
             Ok(())
         })?;
-        if right < previous {
-            correction = source_add(correction, previous);
-        }
+        add_float_reset(&mut correction, previous, right);
         Ok(correction)
     }
 
     fn native_correction(
-        &self,
+        &mut self,
         selected: Selected,
         left: &OwnedHistogram,
         right: &OwnedHistogram,
         smoothed: bool,
         output: &mut RateOutput,
-    ) -> Result<Correction, StorageError> {
+    ) -> Result<Correction, E> {
         let mut first = selected.first + 1;
         let mut previous = None;
         if smoothed && selected.first_time < self.input.range_start_ms {
             let a = self.point(selected.first)?;
             let b = self.point(selected.first + 1)?;
             let (OwnedValue::Histogram(a), OwnedValue::Histogram(b)) = (a.value, b.value) else {
-                return Err(changed_kind());
+                return Err(changed_kind().into());
             };
             if detect_reset_with(
                 b.as_ref(),
                 a.as_ref(),
                 HistogramWork::new(self.control, self.account),
-            )? {
+            )
+            .map_err(StorageError::from)?
+            {
                 first += 1;
                 previous = Some(b);
             }
@@ -278,7 +298,7 @@ impl<S: Series> Reader<'_, S> {
         }
         let mut correction = None;
         let mut valid = true;
-        self.walk::<StorageError>(|index, sample| {
+        (self.visit)(&mut |index, sample| {
             if !valid || index < first || index >= selected.last {
                 return Ok(());
             }
@@ -286,7 +306,7 @@ impl<S: Series> Reader<'_, S> {
             let current = match sample.value {
                 SampleValueRef::FloatHistogram(value) => value,
                 SampleValueRef::IntegerHistogram(_) => {
-                    converted = Some(retain_histogram(sample.value, self)?);
+                    converted = Some(retain_histogram(sample.value, self.control, self.account)?);
                     converted.as_ref().unwrap().as_ref()
                 }
                 SampleValueRef::Float(_) => return Err(changed_kind()),
@@ -297,7 +317,7 @@ impl<S: Series> Reader<'_, S> {
                 prior,
                 HistogramWork::new(self.control, self.account),
             )? {
-                valid = add_correction(&mut correction, prior, output, self)?;
+                valid = add_correction(&mut correction, prior, output, self.control, self.account)?;
             }
             if !valid {
                 return Ok(());
@@ -306,7 +326,7 @@ impl<S: Series> Reader<'_, S> {
                 previous = Some(converted);
             } else {
                 // Pointer retention must not apply the source's separate Copy normalization.
-                previous = Some(retain_histogram(sample.value, self)?);
+                previous = Some(retain_histogram(sample.value, self.control, self.account)?);
             }
             Ok(())
         })?;
@@ -316,14 +336,166 @@ impl<S: Series> Reader<'_, S> {
                 right.as_ref(),
                 prior,
                 HistogramWork::new(self.control, self.account),
-            )? {
-                valid = add_correction(&mut correction, prior, output, self)?;
+            )
+            .map_err(StorageError::from)?
+            {
+                valid = add_correction(&mut correction, prior, output, self.control, self.account)?;
             }
         }
         if !valid {
             return Ok(Correction::Omit);
         }
         Ok(Correction::Complete(correction))
+    }
+}
+
+fn interpolate_float(mut left: f64, right: f64, elapsed: f64, interval: f64, counter: bool) -> f64 {
+    if counter && right < left {
+        left = 0.;
+    }
+    // The pinned implementation divides after multiplying the difference.
+    source_add(
+        left,
+        source_div(source_mul(source_sub(right, left), elapsed), interval),
+    )
+}
+
+fn add_float_reset(correction: &mut f64, prior: f64, next: f64) {
+    if next < prior {
+        *correction = source_add(*correction, prior);
+    }
+}
+
+fn extended_float_value(
+    kind: RateKind,
+    range_ns: i64,
+    left: f64,
+    right: f64,
+    correction: f64,
+) -> f64 {
+    let mut difference = source_sub(right, left);
+    if kind != RateKind::Delta {
+        difference = source_add(difference, correction);
+    }
+    if kind == RateKind::Rate {
+        difference = source_div(difference, crate::frontend::number::seconds(range_ns));
+    }
+    difference
+}
+
+/// Boundary operands and chronological float resets for one widened matrix.
+#[cfg(any(test, feature = "qualification"))]
+pub(crate) struct ForwardRate {
+    input: RateInput,
+    kind: RateKind,
+    smoothed: bool,
+    description: Description,
+    previous: Option<(i64, f64)>,
+    left: Option<f64>,
+    correction: f64,
+    captures: crate::statistics::OwnedSamples,
+}
+
+#[cfg(any(test, feature = "qualification"))]
+impl ForwardRate {
+    pub(crate) fn new(
+        input: RateInput,
+        kind: RateKind,
+        smoothed: bool,
+        account: &QueryAccounting,
+    ) -> Self {
+        Self {
+            input,
+            kind,
+            smoothed,
+            description: Description::default(),
+            previous: None,
+            left: None,
+            correction: 0.,
+            captures: crate::statistics::OwnedSamples::new(account, 0),
+        }
+    }
+
+    pub(crate) fn receive(&mut self, sample: SampleRef<'_>) {
+        self.description
+            .observe(self.description.count, sample, self.input);
+        if self.description.histograms {
+            if self.previous.take().is_some() {
+                self.left = None;
+                self.captures.resize(0);
+            }
+            return;
+        }
+        let SampleValueRef::Float(value) = sample.value else {
+            unreachable!()
+        };
+        let time = sample.time_ms;
+        let start = self.input.range_start_ms;
+        let end = self.input.range_end_ms;
+        if self.previous.is_some_and(|(t, _)| t >= end) {
+            return;
+        }
+        if self.previous.is_none() {
+            self.captures.resize(1);
+        }
+        if time <= start {
+            self.previous = Some((time, value));
+            return;
+        }
+        let counter = self.kind != RateKind::Delta;
+        let boundary = |at: i64, previous: (i64, f64)| {
+            interpolate_float(
+                previous.1,
+                value,
+                at.wrapping_sub(previous.0) as f64,
+                time.wrapping_sub(previous.0) as f64,
+                counter,
+            )
+        };
+        // Between the two synthetic boundaries only the original strictly interior points
+        // enter the reference reset loop. A single segment can cross both boundaries.
+        let prior = if self.left.is_none() {
+            let left = match self.previous {
+                Some(p) if self.smoothed && p.0 < start => boundary(start, p),
+                Some((_, v)) => v,
+                None => value,
+            };
+            self.left = Some(left);
+            self.captures.resize(2);
+            left
+        } else {
+            self.previous.expect("previous float after left boundary").1
+        };
+        let right = match self.previous {
+            Some(p) if self.smoothed && time > end => boundary(end, p),
+            _ => value,
+        };
+        if counter {
+            add_float_reset(&mut self.correction, prior, right);
+        }
+        self.previous = Some((time, right));
+    }
+
+    pub(crate) fn finish<E>(
+        self,
+        control: &Control,
+        account: &QueryAccounting,
+        visit: impl FnMut(&mut Visit<'_>) -> Result<(), E>,
+    ) -> Result<RateOutput, E>
+    where
+        E: From<StorageError> + From<Interrupted>,
+    {
+        let float = self
+            .left
+            .zip(self.previous)
+            .map(|(left, (_, right))| (left, right, self.correction));
+        Operands {
+            input: self.input,
+            control,
+            account,
+            visit,
+        }
+        .rate(self.description, self.kind, self.smoothed, float)
     }
 }
 
@@ -366,6 +538,20 @@ struct Selected {
     last_time: i64,
 }
 impl Description {
+    fn observe(&mut self, index: u64, sample: SampleRef<'_>, input: RateInput) {
+        self.floats |= matches!(sample.value, SampleValueRef::Float(_));
+        self.histograms |= !matches!(sample.value, SampleValueRef::Float(_));
+        if self.after_start.is_none() && sample.time_ms > input.range_start_ms {
+            self.after_start = Some((index, self.last_time.unwrap_or(sample.time_ms)));
+        }
+        if self.at_end.is_none() && sample.time_ms >= input.range_end_ms {
+            self.at_end = Some((index, sample.time_ms));
+        }
+        self.penultimate_time = self.last_time;
+        self.last_time = Some(sample.time_ms);
+        self.count += 1;
+    }
+
     fn endpoints(&self, smoothed: bool) -> Option<Selected> {
         let last = self.count.checked_sub(1)?;
         let first = self
@@ -400,30 +586,28 @@ fn changed_kind() -> StorageError {
     StorageError::Invalid("provider replay changed sample kinds")
 }
 
-fn retain_histogram<S: Series>(
+fn retain_histogram(
     value: SampleValueRef<'_>,
-    reader: &Reader<'_, S>,
+    control: &Control,
+    account: &QueryAccounting,
 ) -> Result<OwnedHistogram, StorageError> {
-    let OwnedValue::Histogram(value) = OwnedValue::from_sample_checked(
-        value,
-        reader.control,
-        reader.account,
-        MemoryKind::Workspace,
-    )?
+    let OwnedValue::Histogram(value) =
+        OwnedValue::from_sample_checked(value, control, account, MemoryKind::Workspace)?
     else {
         return Err(changed_kind());
     };
     Ok(value)
 }
 
-fn arithmetic<S: Series>(
+fn arithmetic(
     base: &mut OwnedHistogram,
     other: FloatHistogramRef<'_>,
     subtract: bool,
     output: &mut RateOutput,
-    reader: &Reader<'_, S>,
+    control: &Control,
+    account: &QueryAccounting,
 ) -> Result<bool, StorageError> {
-    match base.arithmetic_checked(other, subtract, reader.control, reader.account) {
+    match base.arithmetic_checked(other, subtract, control, account) {
         Ok(flags) => {
             if flags.nhcb_bounds_reconciled {
                 output.note(AnnotationKind::MismatchedCustomBuckets(if subtract {
@@ -445,19 +629,20 @@ fn arithmetic<S: Series>(
     }
 }
 
-fn add_correction<S: Series>(
+fn add_correction(
     correction: &mut Option<OwnedHistogram>,
     prior: FloatHistogramRef<'_>,
     output: &mut RateOutput,
-    reader: &Reader<'_, S>,
+    control: &Control,
+    account: &QueryAccounting,
 ) -> Result<bool, StorageError> {
     if let Some(correction) = correction {
-        return arithmetic(correction, prior, false, output, reader);
+        return arithmetic(correction, prior, false, output, control, account);
     }
     let OwnedValue::Histogram(value) = OwnedValue::copy_from_checked(
         SampleValueRef::FloatHistogram(prior),
-        reader.control,
-        reader.account,
+        control,
+        account,
         MemoryKind::Workspace,
     )?
     else {
@@ -570,6 +755,7 @@ pub(crate) fn matrix<'a, S: Series>(
     let Some(left) =
         extension
             .reader
+            .operands()
             .boundary(selected.first, true, smoothed, false, &mut output)?
     else {
         return Err(changed_kind());
@@ -577,6 +763,7 @@ pub(crate) fn matrix<'a, S: Series>(
     let Some(right) =
         extension
             .reader
+            .operands()
             .boundary(selected.last, false, smoothed, false, &mut output)?
     else {
         return Err(changed_kind());
@@ -620,18 +807,19 @@ pub(crate) fn smooth<S: Series>(
         output.note(AnnotationKind::MixedFloatsHistograms);
         return Ok(output);
     }
+    let mut operands = reader.operands();
     let time = input.range_end_ms;
     if let Some((index, next_time)) = description.at_end {
         if next_time == time {
-            let mut point = reader.point(index)?;
+            let mut point = operands.point(index)?;
             if let OwnedValue::Histogram(value) = &mut point.value {
                 value.normalize_copy_fields();
             }
             output.float_samples = point.float_samples;
             output.value = Some(point.value);
         } else if index > 0 {
-            let previous = reader.point(index - 1)?;
-            let next = reader.point(index)?;
+            let previous = operands.point(index - 1)?;
+            let next = operands.point(index)?;
             let counter = match (&previous.value, &next.value) {
                 (OwnedValue::Histogram(previous), OwnedValue::Histogram(next)) => {
                     let previous = previous.as_ref();
@@ -646,13 +834,13 @@ pub(crate) fn smooth<S: Series>(
                 }
                 _ => false,
             };
-            if let Some(value) = reader.interpolate(previous, next, time, counter, &mut output)? {
+            if let Some(value) = operands.interpolate(previous, next, time, counter, &mut output)? {
                 output.float_samples = value.float_samples;
                 output.value = Some(value.value);
             }
         }
     } else if let Some(index) = description.count.checked_sub(1) {
-        let mut point = reader.point(index)?;
+        let mut point = operands.point(index)?;
         if let OwnedValue::Histogram(value) = &mut point.value {
             value.normalize_copy_fields();
             value.set_reset_hint(crate::histogram::UNKNOWN_RESET);
@@ -681,84 +869,123 @@ pub(crate) fn evaluate<S: Series>(
         account,
     };
     let description = reader.describe()?;
-    let mut output = RateOutput {
-        nonempty: description.count != 0,
-        progress: description.progress,
-        ..RateOutput::default()
-    };
-    if description.floats && description.histograms {
-        output.note(AnnotationKind::MixedFloatsHistograms);
-        return Ok(output);
-    }
-    let Some(selected) = description.select(input, smoothed) else {
-        return Ok(output);
-    };
-    let counter = kind != RateKind::Delta;
-    if description.histograms && !reader.validate_native(selected, counter, &mut output)? {
-        return Ok(output);
-    }
-    let Some(left) = reader.boundary(selected.first, true, smoothed, counter, &mut output)? else {
-        return Ok(output);
-    };
-    let Some(right) = reader.boundary(selected.last, false, smoothed, counter, &mut output)? else {
-        return Ok(output);
-    };
-    let value = match (left.value, right.value) {
-        (OwnedValue::Float(left), OwnedValue::Float(right)) => {
-            let mut result = source_sub(right, left);
-            if counter {
-                result = source_add(result, reader.float_correction(selected, left, right)?);
-            }
-            if kind == RateKind::Rate {
-                result = source_div(
-                    result,
-                    crate::frontend::number::seconds(input.window.range_ns),
-                );
-            }
-            OwnedValue::Float(result)
+    reader.operands().rate(description, kind, smoothed, None)
+}
+
+impl<E, V> Operands<'_, V>
+where
+    E: From<StorageError> + From<Interrupted>,
+    V: FnMut(&mut Visit<'_>) -> Result<(), E>,
+{
+    fn rate(
+        &mut self,
+        description: Description,
+        kind: RateKind,
+        smoothed: bool,
+        float: Option<(f64, f64, f64)>,
+    ) -> Result<RateOutput, E> {
+        let mut output = RateOutput {
+            nonempty: description.count != 0,
+            progress: description.progress,
+            ..RateOutput::default()
+        };
+        if description.floats && description.histograms {
+            output.note(AnnotationKind::MixedFloatsHistograms);
+            return Ok(output);
         }
-        (OwnedValue::Histogram(left), OwnedValue::Histogram(right)) => {
-            if !counter && (left.as_ref().reset_hint != GAUGE || right.as_ref().reset_hint != GAUGE)
-            {
-                output.note(AnnotationKind::NativeHistogramNotGauge);
+        let Some(selected) = description.select(self.input, smoothed) else {
+            return Ok(output);
+        };
+        if let Some((left, right, correction)) = float {
+            output.value = Some(OwnedValue::Float(extended_float_value(
+                kind,
+                self.input.window.range_ns,
+                left,
+                right,
+                correction,
+            )));
+            output.account_value(self.account);
+            return Ok(output);
+        }
+        let counter = kind != RateKind::Delta;
+        if description.histograms && !self.validate_native(selected, counter, &mut output)? {
+            return Ok(output);
+        }
+        let Some(left) = self.boundary(selected.first, true, smoothed, counter, &mut output)?
+        else {
+            return Ok(output);
+        };
+        let Some(right) = self.boundary(selected.last, false, smoothed, counter, &mut output)?
+        else {
+            return Ok(output);
+        };
+        let value = match (left.value, right.value) {
+            (OwnedValue::Float(left), OwnedValue::Float(right)) => {
+                let correction = if counter {
+                    self.float_correction(selected, left, right)?
+                } else {
+                    0.
+                };
+                OwnedValue::Float(extended_float_value(
+                    kind,
+                    self.input.window.range_ns,
+                    left,
+                    right,
+                    correction,
+                ))
             }
-            let mut result = right.copy_checked(control, account)?;
-            if !arithmetic(&mut result, left.as_ref(), true, &mut output, &reader)? {
-                return Ok(output);
-            }
-            if counter {
-                match reader.native_correction(selected, &left, &right, smoothed, &mut output)? {
-                    Correction::Omit => return Ok(output),
-                    Correction::Complete(Some(correction)) => {
-                        if !arithmetic(
-                            &mut result,
-                            correction.as_ref(),
-                            false,
-                            &mut output,
-                            &reader,
-                        )? {
-                            return Ok(output);
-                        }
-                    }
-                    Correction::Complete(None) => (),
+            (OwnedValue::Histogram(left), OwnedValue::Histogram(right)) => {
+                if !counter
+                    && (left.as_ref().reset_hint != GAUGE || right.as_ref().reset_hint != GAUGE)
+                {
+                    output.note(AnnotationKind::NativeHistogramNotGauge);
                 }
+                let mut result = right.copy_checked(self.control, self.account)?;
+                if !arithmetic(
+                    &mut result,
+                    left.as_ref(),
+                    true,
+                    &mut output,
+                    self.control,
+                    self.account,
+                )? {
+                    return Ok(output);
+                }
+                if counter {
+                    match self.native_correction(selected, &left, &right, smoothed, &mut output)? {
+                        Correction::Omit => return Ok(output),
+                        Correction::Complete(Some(correction)) => {
+                            if !arithmetic(
+                                &mut result,
+                                correction.as_ref(),
+                                false,
+                                &mut output,
+                                self.control,
+                                self.account,
+                            )? {
+                                return Ok(output);
+                            }
+                        }
+                        Correction::Complete(None) => (),
+                    }
+                }
+                if kind == RateKind::Rate {
+                    result.div_checked(
+                        crate::frontend::number::seconds(self.input.window.range_ns),
+                        self.control,
+                        self.account,
+                    )?;
+                }
+                result.set_reset_hint(GAUGE);
+                result.compact_checked(self.control, self.account)?;
+                OwnedValue::Histogram(result)
             }
-            if kind == RateKind::Rate {
-                result.div_checked(
-                    crate::frontend::number::seconds(input.window.range_ns),
-                    control,
-                    account,
-                )?;
-            }
-            result.set_reset_hint(GAUGE);
-            result.compact_checked(control, account)?;
-            OwnedValue::Histogram(result)
-        }
-        _ => return Err(changed_kind()),
-    };
-    output.value = Some(value);
-    output.account_value(account);
-    Ok(output)
+            _ => return Err(changed_kind().into()),
+        };
+        output.value = Some(value);
+        output.account_value(self.account);
+        Ok(output)
+    }
 }
 
 #[cfg(test)]
