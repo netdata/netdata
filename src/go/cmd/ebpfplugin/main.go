@@ -67,7 +67,7 @@ func main() {
 	cachestat.Register(registry, publisher)
 	dcstat.Register(registry, publisher)
 	fd.Register(registry, publisher)
-	socket.Register(registry)
+	socket.Register(registry, publisher)
 
 	a := agent.New(agent.Config{
 		Name:                      executable.Name,

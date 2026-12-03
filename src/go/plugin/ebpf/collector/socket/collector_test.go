@@ -16,6 +16,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/ebpftest"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/socket"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
@@ -26,7 +27,7 @@ import (
 
 func TestConfiguration(t *testing.T) {
 	reg := collectorapi.Registry{}
-	Register(reg)
+	Register(reg, pidpublish.New())
 	creator, ok := reg.Lookup("socket")
 	require.True(t, ok)
 	assert.Equal(t, collectorapi.InstancePolicySingle, creator.InstancePolicy)
@@ -50,13 +51,13 @@ func TestConfiguration(t *testing.T) {
 		UpdateEvery: 10,
 	}, c.Configuration())
 	collecttest.TestConfigurationSerialize(t, c, []byte(`{"update_every":10}`), []byte("update_every: 10\n"))
-	require.NoError(t, yaml.Unmarshal([]byte("update_every: 3\n"), c))
-	collecttest.TestConfigurationSerialize(t, c, []byte(`{"update_every":3}`), []byte("update_every: 3\n"))
+	require.NoError(t, yaml.Unmarshal([]byte("update_every: 3\ncollect_pids: true\n"), c))
+	collecttest.TestConfigurationSerialize(t, c, []byte(`{"update_every":3,"collect_pids":true}`), []byte("update_every: 3\ncollect_pids: true\n"))
 
 	require.ErrorContains(t, yaml.Unmarshal([]byte("enabled: false\nvnode: remote-node\nupdate_every: 8\n"), c),
 		"collects only from the local host")
 	assert.Equal(t, Config{
-		UpdateEvery: 3,
+		UpdateEvery: 3, CollectPIDs: true,
 	}, c.Configuration())
 	require.NoError(t, yaml.Unmarshal([]byte("vnode: ''\nupdate_every: 0\n"), c))
 	require.ErrorContains(t, c.Init(t.Context()), "update_every must be between 1 and")
@@ -70,13 +71,13 @@ func TestManagedNetworkProtocols(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		reg := collectorapi.Registry{}
-		Register(reg)
+		Register(reg, pidpublish.New())
 		creator, ok := reg.Lookup("socket")
 		require.True(t, ok)
 		c := creator.CreateV2().(*Collector)
 		require.NoError(t, yaml.Unmarshal([]byte("update_every: 3\n"), c))
 
-		c.open = func() (native.Reader, error) {
+		c.open = func(collectPIDs bool) (native.Reader, error) {
 			return nil, errors.New("preflight tried to attach socket probes")
 		}
 
@@ -89,7 +90,8 @@ func TestManagedNetworkProtocols(t *testing.T) {
 			refreshErr: errors.New("late IPv6 attach failed"),
 		}
 		acquiring, acquired := make(chan struct{}), make(chan struct{})
-		c.open = func() (native.Reader, error) {
+		c.open = func(collectPIDs bool) (native.Reader, error) {
+			assert.False(t, collectPIDs)
 			return ebpftest.WaitForAttach[native.Reader](t.Context(), reader, acquiring, acquired)
 		}
 
@@ -267,13 +269,13 @@ func TestSocketStartupFailure(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				reg := collectorapi.Registry{}
-				Register(reg)
+				Register(reg, pidpublish.New())
 				creator, _ := reg.Lookup("socket")
 				c := creator.CreateV2().(*Collector)
 				run := jobruntime.NewManagedRun(t.Context(), nil)
 				reader := &socketReader{}
 				attachErr := errors.New("probe attachment failed")
-				c.open = func() (native.Reader, error) {
+				c.open = func(collectPIDs bool) (native.Reader, error) {
 					if cancel {
 						run.Stop(nil)
 						return reader, nil

@@ -251,7 +251,7 @@ func TestV6MixedSnapshotAndDCStatWithdrawal(t *testing.T) {
 	}
 }
 
-func TestV6FDAndCacheModuleCombinations(t *testing.T) {
+func TestV6ModuleCombinations(t *testing.T) {
 	if strconv.IntSize != 64 {
 		t.Skip("v6 offset assertions below describe the 64-bit C ABI")
 	}
@@ -262,6 +262,12 @@ func TestV6FDAndCacheModuleCombinations(t *testing.T) {
 	cache := CachestatRow{PID: 20, Start: 100, Comm: "cache", CT: 31, Hit: 50}
 	dc := DCStatRow{PID: 20, Start: 100, Comm: "dc", CT: 41}
 	fd := FDRow{PID: 20, Start: 100, Comm: "fd", CT: 51, Open: 4, Close: 8, OpenErrors: 11, CloseErrors: 12}
+	socket := SocketRow{
+		PID: 20, Start: 100, Comm: "socket", CT: 45, WindowSeconds: 13,
+		BytesSent: 1<<34 + 1, BytesReceived: 1<<35 + 2,
+		TCPSent: 3, TCPReceived: 4, UDPSent: 5, UDPReceived: 6,
+		TCPClose: 7, TCPConnectIPv4: 8, TCPConnectIPv6: 9,
+	}
 	for _, tc := range []struct {
 		name        string
 		flags       uint32
@@ -269,12 +275,16 @@ func TestV6FDAndCacheModuleCombinations(t *testing.T) {
 		cache       bool
 		dc          bool
 		fd          bool
+		socket      bool
 		reportError bool
 	}{
 		{name: "fd errors on", flags: 0x18, interval: 3, fd: true, reportError: true},
 		{name: "fd errors off", flags: 0x08, interval: 3, fd: true},
 		{name: "all errors on", flags: 0x1d, interval: 7, cache: true, dc: true, fd: true, reportError: true},
 		{name: "all errors off", flags: 0x0d, interval: 7, cache: true, dc: true, fd: true},
+		{name: "socket only", flags: 0x02, interval: 11, socket: true},
+		{name: "socket and dc", flags: 0x06, interval: 11, dc: true, socket: true},
+		{name: "socket with all other modules", flags: 0x1f, interval: 11, cache: true, dc: true, fd: true, socket: true, reportError: true},
 		{name: "cache and fd", flags: 0x09, interval: 3, cache: true, fd: true},
 		{name: "dc and fd", flags: 0x1c, interval: 7, dc: true, fd: true, reportError: true},
 		{name: "cache and dc", flags: 0x05, interval: 7, cache: true, dc: true, reportError: true},
@@ -311,6 +321,16 @@ func TestV6FDAndCacheModuleCombinations(t *testing.T) {
 				}
 				put32(want[280:], 3)
 			}
+			if tc.socket {
+				row.Socket, snapshot.SocketInterval = &socket, 11
+				if !tc.fd {
+					comm = socket.Comm
+				}
+				for i, value := range []uint64{1<<34 + 1, 1<<35 + 2, 3, 4, 0, 5, 6, 7, 8, 9} {
+					put64(want[392+i*8:], value)
+				}
+				put32(want[472:], 13)
+			}
 			copy(want[4:100], comm)
 			snapshot.Rows = []Row{row}
 			publish(t, writer, snapshot)
@@ -321,12 +341,18 @@ func TestV6FDAndCacheModuleCombinations(t *testing.T) {
 				t.Fatalf("unexpected v6 header %x", data[:headerSize])
 			}
 			if !bytes.Equal(data[headerSize:], want) {
-				t.Fatalf("unexpected v6 row %x", data[headerSize:headerSize+288])
+				t.Fatalf("unexpected v6 row %x", data[headerSize:])
 			}
 		})
 	}
-	publish(t, writer, Snapshot{FDInterval: 3, FDReportErrors: true})
+	publish(t, writer, Snapshot{SocketInterval: 11})
 	data := readPrefix(t, file, headerSize+rowSize64)
+	if binary.NativeEndian.Uint32(data) != 0x02 || binary.NativeEndian.Uint32(data[4:]) != 11 ||
+		binary.NativeEndian.Uint32(data[16:]) != 0 || !bytes.Equal(data[headerSize:], make([]byte, rowSize64)) {
+		t.Fatal("empty socket sample should stay live and clear the previous row")
+	}
+	publish(t, writer, Snapshot{FDInterval: 3, FDReportErrors: true})
+	data = readPrefix(t, file, headerSize+rowSize64)
 	if binary.NativeEndian.Uint32(data) != 0x18 || binary.NativeEndian.Uint32(data[16:]) != 0 ||
 		!bytes.Equal(data[headerSize:], make([]byte, rowSize64)) {
 		t.Fatal("empty FD sample should stay live and clear the previous row")

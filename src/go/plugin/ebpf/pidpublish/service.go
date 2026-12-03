@@ -19,6 +19,7 @@ const (
 	cachestatModule module = iota
 	dcstatModule
 	fdModule
+	socketModule
 	moduleCount
 )
 
@@ -92,25 +93,27 @@ func (s sample[T]) retain(rows, previous []T) sample[T] {
 }
 
 type samples struct {
-	cache sample[pidshm.CachestatRow]
-	dc    sample[pidshm.DCStatRow]
-	fd    sample[pidshm.FDRow]
+	cache  sample[pidshm.CachestatRow]
+	dc     sample[pidshm.DCStatRow]
+	fd     sample[pidshm.FDRow]
+	socket sample[pidshm.SocketRow]
 }
 
 func (s samples) withCandidate(candidate samples, now time.Time) samples {
 	return samples{
-		cache: s.cache.withCandidate(candidate.cache, now),
-		dc:    s.dc.withCandidate(candidate.dc, now),
-		fd:    s.fd.withCandidate(candidate.fd, now),
+		cache:  s.cache.withCandidate(candidate.cache, now),
+		dc:     s.dc.withCandidate(candidate.dc, now),
+		fd:     s.fd.withCandidate(candidate.fd, now),
+		socket: s.socket.withCandidate(candidate.socket, now),
 	}
 }
 
 func (s samples) intervals() [moduleCount]uint32 {
-	return [moduleCount]uint32{s.cache.interval, s.dc.interval, s.fd.interval}
+	return [moduleCount]uint32{s.cache.interval, s.dc.interval, s.fd.interval, s.socket.interval}
 }
 
 func (s samples) hasMetrics() bool {
-	if len(s.dc.rows) > 0 || len(s.fd.rows) > 0 {
+	if len(s.dc.rows) > 0 || len(s.fd.rows) > 0 || len(s.socket.rows) > 0 {
 		return true
 	}
 	for i := range s.cache.rows {
@@ -122,17 +125,18 @@ func (s samples) hasMetrics() bool {
 }
 
 func (s samples) cursor() sampleCursor {
-	return sampleCursor{s.cache.rows, s.dc.rows, s.fd.rows}
+	return sampleCursor{s.cache.rows, s.dc.rows, s.fd.rows, s.socket.rows}
 }
 
 type sampleCursor struct {
-	cache []pidshm.CachestatRow
-	dc    []pidshm.DCStatRow
-	fd    []pidshm.FDRow
+	cache  []pidshm.CachestatRow
+	dc     []pidshm.DCStatRow
+	fd     []pidshm.FDRow
+	socket []pidshm.SocketRow
 }
 
 func (c sampleCursor) empty() bool {
-	return len(c.cache) == 0 && len(c.dc) == 0 && len(c.fd) == 0
+	return len(c.cache) == 0 && len(c.dc) == 0 && len(c.fd) == 0 && len(c.socket) == 0
 }
 
 // next consumes the lowest PID and returns only contributions for its newest observed task.
@@ -146,6 +150,9 @@ func (c *sampleCursor) next() (pid uint32, start uint64, row pidshm.Row) {
 	}
 	if len(c.fd) > 0 {
 		pid = min(pid, c.fd[0].PID)
+	}
+	if len(c.socket) > 0 {
+		pid = min(pid, c.socket[0].PID)
 	}
 
 	if len(c.cache) > 0 && c.cache[0].PID == pid {
@@ -163,6 +170,11 @@ func (c *sampleCursor) next() (pid uint32, start uint64, row pidshm.Row) {
 		start = max(start, row.FD.Start)
 		c.fd = c.fd[1:]
 	}
+	if len(c.socket) > 0 && c.socket[0].PID == pid {
+		row.Socket = &c.socket[0]
+		start = max(start, row.Socket.Start)
+		c.socket = c.socket[1:]
+	}
 
 	if row.Cachestat != nil && row.Cachestat.Start < start {
 		row.Cachestat = nil
@@ -172,6 +184,9 @@ func (c *sampleCursor) next() (pid uint32, start uint64, row pidshm.Row) {
 	}
 	if row.FD != nil && row.FD.Start < start {
 		row.FD = nil
+	}
+	if row.Socket != nil && row.Socket.Start < start {
+		row.Socket = nil
 	}
 	return pid, start, row
 }
@@ -213,6 +228,7 @@ func (s *Service) publish(data samples, observed map[uint32]uint64) error {
 		DCStatInterval:    data.dc.interval,
 		FDInterval:        data.fd.interval,
 		FDReportErrors:    data.fd.reportErrors,
+		SocketInterval:    data.socket.interval,
 		Rows:              s.rows,
 	}); err != nil {
 		return err
@@ -223,6 +239,7 @@ func (s *Service) publish(data samples, observed map[uint32]uint64) error {
 	cache := s.samples.cache.rows[:0]
 	dc := s.samples.dc.rows[:0]
 	fd := s.samples.fd.rows[:0]
+	socket := s.samples.socket.rows[:0]
 	for _, row := range s.rows {
 		if row.Cachestat != nil {
 			cache = append(cache, *row.Cachestat)
@@ -233,10 +250,14 @@ func (s *Service) publish(data samples, observed map[uint32]uint64) error {
 		if row.FD != nil {
 			fd = append(fd, *row.FD)
 		}
+		if row.Socket != nil {
+			socket = append(socket, *row.Socket)
+		}
 	}
 	data.cache = data.cache.retain(cache, s.samples.cache.rows)
 	data.dc = data.dc.retain(dc, s.samples.dc.rows)
 	data.fd = data.fd.retain(fd, s.samples.fd.rows)
+	data.socket = data.socket.retain(socket, s.samples.socket.rows)
 	s.samples = data
 	return nil
 }
@@ -252,6 +273,9 @@ func (s *Service) invalidateOlderRows(candidate samples) {
 		return row.PID, row.Start
 	})
 	s.samples.fd.rows = discardSuperseded(s.samples.fd.rows, cursor, func(row pidshm.FDRow) (uint32, uint64) {
+		return row.PID, row.Start
+	})
+	s.samples.socket.rows = discardSuperseded(s.samples.socket.rows, cursor, func(row pidshm.SocketRow) (uint32, uint64) {
 		return row.PID, row.Start
 	})
 }
@@ -282,6 +306,8 @@ func (s *Service) withdraw(m module) {
 		remaining.dc = sample[pidshm.DCStatRow]{}
 	case fdModule:
 		remaining.fd = sample[pidshm.FDRow]{}
+	case socketModule:
+		remaining.socket = sample[pidshm.SocketRow]{}
 	}
 
 	if remaining.intervals() == s.samples.intervals() {
@@ -359,6 +385,10 @@ func (s *Service) recordPeerObservations(source *generation, candidate samples) 
 		})
 	case fdModule:
 		recordNewIdentities(peers[:n], s.samples.fd.rows, candidate.fd.rows, func(row *pidshm.FDRow) (uint32, uint64) {
+			return row.PID, row.Start
+		})
+	case socketModule:
+		recordNewIdentities(peers[:n], s.samples.socket.rows, candidate.socket.rows, func(row *pidshm.SocketRow) (uint32, uint64) {
 			return row.PID, row.Start
 		})
 	}
@@ -516,4 +546,19 @@ func (s *Service) StartFD(updateEvery int, reportErrors bool) (*FD, error) {
 
 func (f *FD) Publish(rows []pidshm.FDRow) error {
 	return f.publish(samples{fd: sample[pidshm.FDRow]{rows: rows, interval: f.updateEvery, reportErrors: f.reportErrors}})
+}
+
+// Socket identifies one generation of the singleton contributor.
+type Socket struct{ generation }
+
+func (s *Service) StartSocket(updateEvery int) (*Socket, error) {
+	socket := &Socket{generation: generation{service: s, module: socketModule}}
+	if err := s.start(&socket.generation, updateEvery); err != nil {
+		return nil, err
+	}
+	return socket, nil
+}
+
+func (s *Socket) Publish(rows []pidshm.SocketRow) error {
+	return s.publish(samples{socket: sample[pidshm.SocketRow]{rows: rows, interval: s.updateEvery}})
 }

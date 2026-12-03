@@ -1,7 +1,7 @@
 # eBPF development plugin
 
 `ebpf-dev.plugin` collects Linux page-cache activity (`cachestat`), directory-cache
-activity (`dcstat`), file opens and closes (`fd`), and host TCP and UDP activity
+activity (`dcstat`), file opens and closes (`fd`), and TCP and UDP activity
 (`socket`) through the shared Go Agent.
 Each collector runs as a singleton job with its own update interval. All jobs
 require the running kernel to expose readable BTF at `/sys/kernel/btf/vmlinux`.
@@ -62,6 +62,29 @@ The `info` request returns table metadata even while samples are unavailable.
 The Function uses the standard go.d registration (version 3, 60-second timeout)
 and its results expire immediately. Run a single Linux `network-protocols`
 provider on the test Agent.
+
+### Per-process socket activity
+
+Set `collect_pids: true` in the socket job to publish process activity for cgroup and systemd service
+charts and the `network-connections` Function. The default is false. Activity is grouped by the
+process doing the I/O, including loopback and unconnected UDP. Asynchronous work executed by
+kernel workers is excluded from process counts. TCP byte counters use the byte count each
+successful transfer returns. Peeking at the same bytes twice counts both reads. Errors and reads
+from the socket error queue add no bytes. The TCP receive call chart counts attributable
+`tcp_cleanup_rbuf` calls and can differ from the number of reads. In `network-connections`, the eBPF
+columns show rates for the process associated with a connection. Multiple connections of the same
+process can display the same rates.
+
+Each socket row uses the elapsed time between successful PID samples, rounded to the nearest
+whole second (at least one). After a failed scan or publication, the next successful sample
+includes the intervening activity. If the job cannot verify one process, it establishes a new
+baseline for that PID when it returns. Other verified processes keep their rates. The configured
+`update_every` controls how often the job samples and when its shared contribution expires.
+
+TCP retransmits contribute to the host `network-protocols` Function. The timer can run after a
+process passes the socket to another process. The development plugin reports zero attributable
+events in the cgroup retransmit chart and the per-PID eBPF retransmit column. The separate
+per-connection kernel TCP statistics have their own source.
 
 ## Arena drop charts
 
@@ -127,12 +150,13 @@ producer per context so queries have a single source.
 
 ### Per-process activity
 
-Run the writer with the Agent and apps plugin from the same source installation.
+Run the writer with the Agent, apps plugin and network viewer from the same source installation.
 The shared-memory readers and writer need the same libc convention for named POSIX semaphores.
 
 Set `collect_pids: true` in a `cachestat`, `dcstat` or `fd` job to make its PID
-snapshots available to the installed apps and cgroups collectors. All three jobs
-default to host-only collection. Each publishes at its own `update_every`
+snapshots available to the installed apps and cgroups collectors. The `socket` job uses
+the same option for cgroups and network viewer. All four jobs default to host-only
+collection. Each publishes at its own `update_every`
 interval. Disabling PID collection in one job withdraws its contribution while
 the other jobs continue publishing.
 
@@ -149,6 +173,11 @@ the other jobs continue publishing.
   On kernels without ring buffers, each job samples cumulative counters for up
   to 32,768 processes and reclaims entries for confirmed exits. Both modes
   check process identities before publishing.
+- **socket** uses a hash map for up to 32,768 processes. The first observation of each process
+  establishes a baseline. A thread contributes to its process even if the thread exits before
+  the next sample. When the map fills, new processes can start contributing once a slot opens
+  and a baseline is established. The probe pairs TCP entry and return events for up to 32,768
+  in-flight transfers. A missed return or an evicted entry can undercount bytes under load.
 
 For fd, set `report_errors: true` to show separate error charts for apps, cgroups
 and systemd services. Switching it off retires those charts when the readers see
@@ -159,12 +188,12 @@ For dcstat and fd, a full ring can silently drop events from any process. Both j
 also skip new processes once they are tracking 32,768. Their hash-map
 fallback keeps counting processes already in the map. Missing PID activity
 can lower scoped counts and skew page-cache or directory-cache hit ratios
-in either direction. All three jobs continue to count host activity.
+in either direction. Host activity continues during PID event loss.
 On a development VM you can [measure dcstat PID ring loss](dcstat-ring-loss.md)
 before and after a controlled workload.
 
 The first successful PID sample creates the shared v6 segment. It holds up to
-32,768 distinct processes across all three jobs. If a combined snapshot exceeds
+32,768 distinct processes across all four jobs. If a combined snapshot exceeds
 that limit, the publisher reports the error and keeps the previous snapshot.
 When jobs scan at the same time, a scan can remember up to 32,768 distinct
 process IDs for which peers reported a new task identity. If it needs more,
@@ -185,7 +214,7 @@ A fresh VM provides clean shared-memory objects and isolates the reader charts
 when comparing implementations.
 
 Host charts continue while a job is enabled, regardless of `collect_pids`.
-Newly observed and replaced tasks start with a fresh counter baseline. Both v6
+Newly observed and replaced tasks start with a fresh counter baseline. The v6
 readers look up rows by numeric PID. A job checks each process in procfs before
 publishing. If cachestat cannot verify a process, it omits that row and keeps
 reporting verified processes. On amd64 and arm64, the next
@@ -224,9 +253,9 @@ under `[plugins]` in `netdata.conf` to prevent the Agent from starting it.
 ### Test host and per-process collection
 
 The [kernel workload checks](tests/kernelcoverage/README.md) exercise cachestat,
-dcstat and fd on a BTF-enabled host. The socket test checks exact UDP counts
-for IPv4, IPv6 and mapped destinations. A separate check verifies the startup
-diagnostic on hosts without kernel BTF.
+dcstat, fd and socket on a BTF-enabled host. Socket workloads cover host and per-process counts,
+IPv4 and IPv6, sendfile and splice. The guide also includes kernel TLS and controlled TCP
+retransmission checks. A separate check verifies the startup diagnostic on hosts without kernel BTF.
 
 ### Test host counters with an offline CPU
 

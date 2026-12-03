@@ -4,6 +4,7 @@
 package socket
 
 /*
+#include "../pidmap/layout.h"
 #include "reader_libbpf.h"
 */
 import "C"
@@ -14,21 +15,28 @@ import (
 	"syscall"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/kernelbtf"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidmap"
 )
 
 type reader struct {
 	handle *C.struct_nd_socket_reader
 }
 
-// Open loads the embedded host socket probes and attaches them to the kernel.
-func Open() (Reader, error) {
+type pidMapReader struct {
+	*pidmap.Reader[PIDSnapshot]
+	*reader
+}
+
+// Open attaches the socket probes and optionally enables the per-process map.
+func Open(collectPIDs bool) (Reader, error) {
 	if err := kernelbtf.Require(); err != nil {
 		return nil, fmt.Errorf("socket: %w", err)
 	}
 
 	var handle *C.struct_nd_socket_reader
 	var operation, target *C.char
-	if status := C.nd_socket_open(&handle, &operation, &target); status != 0 {
+	var countsFD C.int
+	if status := C.nd_socket_open(&handle, C.bool(collectPIDs), &countsFD, &operation, &target); status != 0 {
 		if target != nil {
 			return nil, fmt.Errorf(
 				"socket: %s %s: %w",
@@ -39,7 +47,11 @@ func Open() (Reader, error) {
 		}
 		return nil, fmt.Errorf("socket: %s: %w", C.GoString(operation), syscall.Errno(-status))
 	}
-	return &reader{handle: handle}, nil
+	r := &reader{handle: handle}
+	if countsFD >= 0 {
+		return &pidMapReader{Reader: pidmap.NewReader(int(countsFD), "socket_pid_counts", pidCounters), reader: r}, nil
+	}
+	return r, nil
 }
 
 func (r *reader) RefreshTargets() error {
@@ -82,4 +94,23 @@ func (r *reader) Read() (Snapshot, error) {
 func (r *reader) Close() {
 	C.nd_socket_close(r.handle)
 	r.handle = nil
+}
+
+func pidCounters(counts pidmap.Counters) PIDSnapshot {
+	return PIDSnapshot{
+		BytesSent:      counts[C.ND_SOCKET_PID_BYTES_SENT],
+		BytesReceived:  counts[C.ND_SOCKET_PID_BYTES_RECEIVED],
+		TCPSent:        counts[C.ND_SOCKET_PID_TCP_SENT],
+		TCPReceived:    counts[C.ND_SOCKET_PID_TCP_RECEIVED],
+		UDPSent:        counts[C.ND_SOCKET_PID_UDP_SENT],
+		UDPReceived:    counts[C.ND_SOCKET_PID_UDP_RECEIVED],
+		TCPClose:       counts[C.ND_SOCKET_PID_TCP_CLOSE],
+		TCPConnectIPv4: counts[C.ND_SOCKET_PID_TCP_CONNECT_IPV4],
+		TCPConnectIPv6: counts[C.ND_SOCKET_PID_TCP_CONNECT_IPV6],
+	}
+}
+
+func (r *pidMapReader) Close() {
+	r.Reader.Close()
+	r.reader.Close()
 }

@@ -50,11 +50,30 @@ type FDRow struct {
 	CloseErrors uint32
 }
 
+// SocketRow carries the socket deltas for a single collection interval.
+type SocketRow struct {
+	WindowSeconds  uint32 // Common rate divisor for this socket sample.
+	PID            uint32
+	Start          uint64 // /proc leader start ticks, used only to merge task identities.
+	Comm           string
+	CT             uint64 // CLOCK_BOOTTIME nanoseconds, used to choose the shared comm.
+	BytesSent      uint64
+	BytesReceived  uint64
+	TCPSent        uint64
+	TCPReceived    uint64
+	UDPSent        uint64
+	UDPReceived    uint64
+	TCPClose       uint64
+	TCPConnectIPv4 uint64
+	TCPConnectIPv6 uint64
+}
+
 // Row contains the contributions for one PID and process generation.
 type Row struct {
 	Cachestat *CachestatRow
 	DCStat    *DCStatRow
 	FD        *FDRow
+	Socket    *SocketRow
 }
 
 type Snapshot struct {
@@ -62,6 +81,7 @@ type Snapshot struct {
 	DCStatInterval    uint32
 	FDInterval        uint32
 	FDReportErrors    bool
+	SocketInterval    uint32
 	Rows              []Row
 }
 

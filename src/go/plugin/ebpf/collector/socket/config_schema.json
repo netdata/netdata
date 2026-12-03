@@ -11,6 +11,12 @@
         "minimum": 1,
         "maximum": 9223372036,
         "default": 10
+      },
+      "collect_pids": {
+        "title": "Collect per-process activity",
+        "description": "Publish per-process TCP and UDP activity for cgroup and service charts and the network-connections Function. The default collects host totals only.",
+        "type": "boolean",
+        "default": false
       }
     }
   },
