@@ -1,7 +1,7 @@
 # RAM database modes
 
 With `[db].db = ram` or `alloc`, each dimension keeps its recent samples in memory only. They are lost when the Agent
-stops.
+stops. This is tier 0: an Agent that also stores Children with `dbengine` keeps its own higher tiers on disk.
 
 - **Agents built with the Database Engine** (the default): `ram` and `alloc` are the same. Tier 0 is an in-memory
   Database Engine instance: samples are Gorilla-compressed in pages, and no files are written. `[db].retention` is the

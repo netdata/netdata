@@ -83,7 +83,7 @@ Child and Parent storage are independent:
 
 ## `ram`
 
-`ram` mode can help when Netdata shouldn’t write metric samples to disk. In this mode, metric samples exist only in memory, and only while they’re collected. Netdata can still write its metadata database and logs to disk.
+`ram` mode can help when Netdata shouldn’t write metric samples to disk. In this mode, metric samples exist only in memory, for the configured retention, and are lost when Netdata stops. Netdata can still write its metadata database and logs to disk.
 
 When Netdata is configured to stream its metrics to a Metrics Observability Centralization Point (a Netdata Parent), metric samples are forwarded in real-time to that Netdata Parent. The samples kept in memory cache the collected data for some time, in case there are network issues, or the Netdata Parent is restarted for maintenance.
 
@@ -92,4 +92,4 @@ When Netdata is configured to stream its metrics to a Metrics Observability Cent
 **Configuring ram mode and retention**:
 
 - Enable ram mode: To use in-memory storage, set `[db].db` to ram in your `netdata.conf` file. Remember, this mode won't retain historical data after restarts.
-- Adjust retention (optional): Set `[db].retention` in `netdata.conf` to the number of samples per dimension. The retained time is that count multiplied by each chart's collection interval.
+- Adjust retention (optional): Set `[db].retention` in `netdata.conf` to the number of samples per dimension. The retained time is about that count multiplied by each chart's collection interval. The count is a target: whole-page release can keep more, and memory pressure can keep less.
