@@ -901,13 +901,6 @@ pressure varied during those restores. The timing data do not establish the
 cause. DBengine supplied the floats. The C provider supplied the histograms.
 [Source revisions, pinned comparisons and native measurements](streaming-moving-typed-window-qualification.json)
 
-The private moving evaluator can still decline after encountering a native
-histogram in rate, increase, delta, sum, average, standard variance, standard
-deviation, min, max, first, last, instantaneous rate or delta, changes and
-resets. A literal wrapper can reach the same limitation, for example
-`clamp_max(last_over_time(nh[3s]), 5)`. These inputs need typed execution or
-an eligibility decision before storage work at cutover.
-
 #### Literal parameters on vector functions
 
 Selectors and range functions use the same prepared arguments for `round`,
@@ -935,6 +928,49 @@ on the median paired repeat. Both PromQL arms released all query memory and
 pins. The complete reference panel held at 8,148 of 21,442 queries. The
 focused cases exercise the new parameter combinations.
 [Source revisions, pinned comparisons and native measurements](streaming-window-parameter-qualification.json)
+
+#### Moving extrema and variance on mixed inputs
+
+`min_over_time`, `max_over_time`, `stdvar_over_time` and `stddev_over_time`
+read each metric once. The existing float fold determines the result, including
+the sign of zero and the ordering of NaNs. When the first live histogram
+arrives, the evaluator starts counting its weighted memberships. It retains
+zero histogram payloads. A window containing only histograms contributes to
+`totalQueryableSamples` and produces no point or diagnostic. A mixed window
+reports that it ignored histograms, even if an outer filter removes its result.
+
+On the public C provider the four histogram-only cases each counted 99 logical
+sample units and 37 distinct units, with zero output or annotations. The
+mixed case counted 111 and 42, and the two-metric grouped case counted 180
+and 70. All 576 focused comparisons and 288 checks of the shared window
+boundary calculation passed. The standing identity suite passed in both
+builds at all three page sizes. The full panel still covers 8,148 of 21,442
+queries on the private evaluator. All 177,540 previously completed records
+were byte-identical across the two evaluators. Each optimized build passed
+1,207 unit tests with two ignored.
+
+| Maximum of one positive gauge over 120 thirty-second windows | Native Netdata | Frozen PromQL | Streaming PromQL |
+|---|---:|---:|---:|
+| First request / repeat | 2.71 / 1.68 ms | 3.33 / 2.21 ms | 3.14 / 1.90 ms |
+| Decoded positions | 3,600 | 3,600 | 3,600 |
+| Warm query-owned bytes | — | 79,982 | 79,878 |
+| Warm request-pinned bytes | — | 8,392 | 8,392 |
+
+All 6,840 values matched at tier zero. Across four paired restores, streaming
+took 1.14× native and 0.84× frozen latency on repeat. One native first request
+took 14.34 ms. Each PromQL arm opened one reader and released all query memory
+and pins. Native maximum compares magnitudes, which gives the same answer on
+this positive gauge. Native standard deviation uses the sample divisor, and
+PromQL uses the population divisor. In the first window they returned
+21.0996541 and 20.7450128 respectively, and their answers differed in all 120
+windows. DBengine supplied the floats and the C provider supplied histograms.
+[Source revisions, reference cases and raw measurement digests](streaming-moving-mixed-fold-qualification.json)
+
+The private moving evaluator can still decline after reading a histogram in
+rate, increase, delta, sum, average, first, last, instantaneous rate or delta,
+changes and resets. A literal wrapper can reach the same limitation, for
+example `clamp_max(last_over_time(nh[3s]), 5)`. Each of these inputs needs
+typed execution or a preparation-time eligibility check before cutover.
 
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
