@@ -841,6 +841,12 @@ int ssl_security_location_for_context(SSL_CTX *ctx, const char *file, const char
         load_default = 0;
     }
 
+#if defined(OS_WINDOWS)
+    // OpenSSL's default paths point at the build machine; trust the Windows store instead
+    if (netdata_ssl_load_windows_ca_certs(ctx))
+        load_default = 1;
+#endif
+
     if (load_custom  == 0 && load_default == 0)
         return -1;
 
