@@ -1,0 +1,17 @@
+version: v1
+context_namespace: ioping
+groups:
+  - family: Latency
+    metrics: [latency_ns]
+    charts:
+      - id: latency
+        context: latency
+        title: I/O latency
+        units: microseconds
+        priority: 110030
+        label_promotion: [destination, mode, request_size]
+        dimensions:
+          - selector: latency_ns
+            name: latency
+            options:
+              divisor: 1000

@@ -1,0 +1,60 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "title": "IOPing collector configuration.",
+    "properties": {
+      "destination": {
+        "title": "Destination",
+        "description": "Absolute path to a directory, regular file, or raw disk device on the node running the job.",
+        "type": "string",
+        "pattern": "^/"
+      },
+      "mode": {
+        "title": "Probe mode",
+        "description": "Measure a random read or a write followed by a sync. Write mode requires a directory.",
+        "type": "string",
+        "enum": ["read", "write"],
+        "default": "read"
+      },
+      "request_size": {
+        "title": "Request size",
+        "description": "Amount of data transferred per probe, in bytes or with a unit such as KiB. The maximum is 1 MiB.",
+        "type": "string",
+        "minLength": 1,
+        "default": "4 KiB"
+      },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 1
+      },
+      "vnode": {
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "type": "string"
+      }
+    },
+    "required": ["destination"]
+  },
+  "uiSchema": {
+    "destination": {
+      "ui:placeholder": "/mnt/data",
+      "ui:help": "For a directory, Netdata creates and initializes its own temporary probe file. The Agent needs permission to create files in the directory in either mode."
+    },
+    "mode": {
+      "ui:widget": "radio",
+      "ui:options": {
+        "inline": true,
+        "enumNames": ["Read", "Write"]
+      },
+      "ui:help": "Use Read to probe an existing file or disk device. Use Write to measure writes and syncs to Netdata's temporary file on a filesystem."
+    },
+    "vnode": {
+      "ui:placeholder": "example-vnode",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
+    }
+  }
+}
