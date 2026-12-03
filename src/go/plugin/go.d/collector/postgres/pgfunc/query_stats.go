@@ -74,7 +74,8 @@ type statsViewIdentity struct {
 }
 
 const statsViewIdentitySQL = `
-SELECT p.oid, p.extname, p.nspname, COALESCE(c.oid, 0::oid), COALESCE(has_table_privilege(c.oid, 'SELECT'), false)
+SELECT p.oid, p.extname, p.nspname, COALESCE(c.oid, 0::oid) AS view_oid,
+       COALESCE(has_table_privilege(c.oid, 'SELECT'), false) AS can_select
 FROM (` + preferredStatsProviderSQL + `) p
 LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = p.extnamespace AND c.relname = p.extname AND c.relkind = 'v'
  AND EXISTS (
@@ -83,6 +84,16 @@ LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = p.extnamespace AND c.relname
      AND d.refclassid = 'pg_catalog.pg_extension'::regclass AND d.refobjid = p.oid AND d.refobjsubid = 0
      AND d.deptype = 'e'
  )`
+
+// ACCESS SHARE keeps the view definition stable. Membership and ACL changes are compatible with
+// that lock, so each statement that returns provider rows also checks them in its own snapshot.
+const verifiedStatsReadSQL = `WITH verified AS MATERIALIZED (
+  SELECT EXISTS (
+    SELECT 1 FROM (` + statsViewIdentitySQL + `) p
+    WHERE p.oid = $1 AND p.view_oid = $2 AND p.can_select
+  ) AS ok
+)
+`
 
 func readStatsViewIdentity(ctx context.Context, tx *sql.Tx) (statsViewIdentity, error) {
 	var v statsViewIdentity

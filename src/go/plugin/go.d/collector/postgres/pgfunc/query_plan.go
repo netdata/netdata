@@ -83,7 +83,7 @@ type planStatement struct {
 // statementSource reads the verified view using the transaction that holds its lock.
 type statementSource struct {
 	tx   *sql.Tx
-	src  queryStatsSource
+	src  statsViewIdentity
 	view map[string]bool
 	cols []pgColumn
 	// maxTextLen is pg_stat_monitor's text limit in bytes, 0 for pg_stat_statements, which keeps the whole text.
@@ -195,7 +195,7 @@ func (f *funcQueryPlan) findTarget(
 	}
 	listed, err := source.top(ctx, f.router.cfg.topQueriesLimit())
 	if err != nil {
-		return nil, timeout.queryError(ctx, err, "failed to list statements")
+		return nil, source.readError(ctx, timeout, err, "failed to list statements")
 	}
 	target := &planTarget{
 		selector: []funcapi.ParamConfig{statementParam(statementOptions(listed))},
@@ -256,7 +256,7 @@ func (f *funcQueryPlan) statementSource(
 	})
 	source := &statementSource{
 		tx:      tx,
-		src:     src,
+		src:     locked,
 		view:    view,
 		cols:    cols,
 		planAll: f.router.cfg.Functions.QueryPlan.PlanAllStatements,
@@ -301,12 +301,12 @@ func pgsmTextLimit(ctx context.Context, db Queryer) (int, error) {
 
 // top returns the statements with the largest total execution time.
 func (s *statementSource) top(ctx context.Context, limit int) ([]planStatement, error) {
-	return s.query(ctx, buildTopQueriesSQL(s.src, s.view, s.cols, "totalTime", limit), true)
+	return s.query(ctx, buildTopQueriesSQL(s.src.queryStatsSource, s.view, s.cols, "totalTime", limit), true)
 }
 
 // byID returns the statement with the given top-queries Row ID, or nil when the view no longer has it.
 func (s *statementSource) byID(ctx context.Context, id string) (*planStatement, error) {
-	inner := `SELECT * FROM (` + statementsSQL(s.src, s.view, s.cols) + `) s WHERE s."rowId" = $1`
+	inner := `SELECT * FROM (` + statementsSQL(s.src.queryStatsSource, s.view, s.cols) + `) s WHERE s."rowId" = $3`
 	found, err := s.query(ctx, inner, false, id)
 	if err != nil || len(found) == 0 {
 		return nil, err
@@ -314,19 +314,36 @@ func (s *statementSource) byID(ctx context.Context, id string) (*planStatement, 
 	return &found[0], nil
 }
 
+var errStatsViewChanged = errors.New("statistics view membership or access changed")
+
+func (s *statementSource) readError(ctx context.Context, timeout functionTimeout, err error, operation string) *funcapi.FunctionResponse {
+	if ctx.Err() == nil {
+		qualified := pgx.Identifier{s.src.schema, string(s.src.name)}.Sanitize()
+		if errors.Is(err, errStatsViewChanged) {
+			return funcapi.ErrorResponse(503, "The statistics view changed during the request. Check extension membership and view-level SELECT on %s, then retry", qualified)
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+			return funcapi.ErrorResponse(503, "Cannot read %s. Check schema USAGE and view-level SELECT. PostgreSQL reported: %s", qualified, pgErr.Message)
+		}
+	}
+	return timeout.queryError(ctx, err, "%s", operation)
+}
+
 // query returns a bounded text preview for a list, or the complete text for a selected Row ID.
 // One extra character distinguishes a potentially incomplete prefix. The provider's byte length is
 // used independently to detect pg_stat_monitor truncation, including on non-UTF8 servers.
-func (s *statementSource) query(ctx context.Context, inner string, listing bool, args ...any) ([]planStatement, error) {
+func (s *statementSource) query(ctx context.Context, inner string, listing bool, lookupArgs ...any) ([]planStatement, error) {
 	textExpr := `s."query"`
 	orderBy := ""
 	if listing {
 		textExpr = fmt.Sprintf(`pg_catalog.left(s."query", %d)`, maxQueryTextLength+1)
 		orderBy = ` ORDER BY s."totalTime" DESC NULLS LAST`
 	}
-	query := `SELECT s."rowId", ` + textExpr + `, s."database", s."user", pg_catalog.octet_length(s."query"),
+	query := verifiedStatsReadSQL + `SELECT s."rowId", ` + textExpr + `, s."database", s."user", pg_catalog.octet_length(s."query"),
 		CASE WHEN s."user" IS NULL THEN false ELSE pg_catalog.pg_has_role(s."roleOID", current_user, 'USAGE') END,
-		s."roleOID" FROM (` + inner + `) s` + orderBy
+		s."roleOID", verified.ok FROM verified LEFT JOIN (` + inner + `) s ON verified.ok` + orderBy
+	args := append([]any{s.src.extensionOID, s.src.viewOID}, lookupArgs...)
 	rows, err := s.tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -335,16 +352,22 @@ func (s *statementSource) query(ctx context.Context, inner string, listing bool,
 
 	var found []planStatement
 	for rows.Next() {
-		var id string
-		var text, database, user sql.NullString
+		var id, text, database, user sql.NullString
+		var verified bool
 		var sourceBytes sql.NullInt64
 		var assumable sql.NullBool
 		var roleOID sql.Null[uint32]
-		if err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &assumable, &roleOID); err != nil {
+		if err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &assumable, &roleOID, &verified); err != nil {
 			return nil, err
 		}
+		if !verified {
+			return nil, errStatsViewChanged
+		}
+		if !id.Valid { // The verified view has no matching statement.
+			continue
+		}
 		stmt := planStatement{
-			id: id, text: text.String, database: database.String, user: user.String, roleOID: roleOID.V,
+			id: id.String, text: text.String, database: database.String, user: user.String, roleOID: roleOID.V,
 			assumable:   assumable.Valid && assumable.Bool,
 			previewOnly: listing && utf8.RuneCountInString(text.String) > maxQueryTextLength,
 		}
@@ -475,7 +498,7 @@ func (f *funcQueryPlan) selectStatement(
 		if stmt.previewOnly && stmt.reason == "" {
 			full, err := source.byID(ctx, stmt.id)
 			if err != nil {
-				return nil, timeout.queryError(ctx, err, "failed to look up the statement")
+				return nil, source.readError(ctx, timeout, err, "failed to look up the statement")
 			}
 			stmt = full
 		}
@@ -491,7 +514,7 @@ func (f *funcQueryPlan) selectStatement(
 	}
 	stmt, err := source.byID(ctx, rowID)
 	if err != nil {
-		return nil, timeout.queryError(ctx, err, "failed to look up the statement")
+		return nil, source.readError(ctx, timeout, err, "failed to look up the statement")
 	}
 	return selectedStatement(stmt, source.src.name)
 }

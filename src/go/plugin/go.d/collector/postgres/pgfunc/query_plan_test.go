@@ -5,6 +5,7 @@ package pgfunc
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -146,14 +147,31 @@ const (
 	planProviderViewOID      = 48000
 )
 
+const planProviderMembershipPattern = `.*c\.relkind = 'v'.*pg_catalog\.pg_depend d ` +
+	`.*d\.objid = c\.oid.*d\.refobjid = p\.oid.*d\.deptype = 'e'`
+
+const planStatementReadVerificationPattern = `^WITH verified AS MATERIALIZED \(.*SELECT EXISTS \(.*` +
+	`(?:pg_catalog\.)?has_table_privilege\(c\.oid, 'SELECT'\).* ` +
+	preferredStatsProviderPattern + planProviderMembershipPattern +
+	`.*p\.oid = \$1 AND p\.view_oid = \$2 AND p\.can_select.*AS ok`
+
+const planStatementDataJoinPattern = `.*verified\.ok(?: AS [a-z_]+)? FROM verified LEFT JOIN \(.*`
+const planStatementListPattern = `pg_catalog\.left\(s\."query", 4097\)` + planStatementDataJoinPattern +
+	`ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT 500`
+const planStatementByIDPattern = `SELECT s\."rowId", s\."query"` + planStatementDataJoinPattern +
+	`WHERE s\."rowId" = \$3`
+
+func (pt *planTest) expectStatementRead(statementPattern string, args ...driver.Value) *sqlmock.ExpectedQuery {
+	query := planStatementReadVerificationPattern + `.*` + statementPattern + `.* ON verified\.ok`
+	return pt.mock.ExpectQuery(query).WithArgs(append([]driver.Value{planProviderExtensionOID, planProviderViewOID}, args...)...)
+}
+
 func (pt *planTest) expectProvider(src queryStatsSource, extensionOID, viewOID int, selectable bool) {
 	rows := sqlmock.NewRows([]string{"extension_oid", "extname", "nspname", "view_oid", "can_select"})
 	if src.found() {
 		rows.AddRow(extensionOID, string(src.name), src.schema, viewOID, selectable)
 	}
-	const membershipPattern = `.*c\.relkind = 'v'.*pg_catalog\.pg_depend d ` +
-		`.*d\.objid = c\.oid.*d\.refobjid = p\.oid.*d\.deptype = 'e'`
-	pt.mock.ExpectQuery(preferredStatsProviderPattern + membershipPattern).
+	pt.mock.ExpectQuery(preferredStatsProviderPattern + planProviderMembershipPattern).
 		WillReturnRows(rows).RowsWillBeClosed()
 }
 
@@ -178,7 +196,7 @@ func (pt *planTest) expectVerifiedProvider(src queryStatsSource, view map[string
 // expectStatementList scripts provider verification and the statement list, which may be followed by a by-ID lookup.
 func (pt *planTest) expectStatementList(stmts ...[]any) {
 	pt.expectVerifiedProvider(pgssSource, pgssColumns111)
-	pt.mock.ExpectQuery(`ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT 500`).WillReturnRows(statementRows(stmts...)).RowsWillBeClosed()
+	pt.expectStatementRead(planStatementListPattern).WillReturnRows(statementRows(stmts...)).RowsWillBeClosed()
 }
 
 func (pt *planTest) expectStatements(stmts ...[]any) {
@@ -192,14 +210,25 @@ func (pt *planTest) expectStatementsRoleChecked(unsafeRole string, stmts ...[]an
 	pt.expectVerifiedProvider(pgssSource, pgssColumns111)
 	pt.mock.ExpectQuery(`pg_has_role\(current_user`).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow(unsafeRole))
-	pt.mock.ExpectQuery(`ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT 500`).WillReturnRows(statementRows(stmts...)).RowsWillBeClosed()
+	pt.expectStatementRead(planStatementListPattern).WillReturnRows(statementRows(stmts...)).RowsWillBeClosed()
 	pt.mock.ExpectRollback()
+}
+
+func newStatementRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleAssumable", "roleOID", "verified"})
+}
+
+func emptyStatementRows(verified bool) *sqlmock.Rows {
+	return newStatementRows().AddRow(nil, nil, nil, nil, nil, false, nil, verified)
 }
 
 // statementRows scripts the list query output. A statement tuple is Row ID, text, database, user and an optional fifth
 // element (a bool) for the roleAssumable column and sixth element (an int) for the raw role OID.
 func statementRows(stmts ...[]any) *sqlmock.Rows {
-	rows := sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleAssumable", "roleOID"})
+	if len(stmts) == 0 {
+		return emptyStatementRows(true)
+	}
+	rows := newStatementRows()
 	for _, s := range stmts {
 		assumable := true
 		if len(s) > 4 {
@@ -210,7 +239,7 @@ func statementRows(stmts ...[]any) *sqlmock.Rows {
 			roleOID = s[5].(int)
 		}
 		text, _ := s[1].(string)
-		rows.AddRow(s[0], s[1], s[2], s[3], len(text), assumable, roleOID)
+		rows.AddRow(s[0], s[1], s[2], s[3], len(text), assumable, roleOID, true)
 	}
 	return rows
 }
@@ -474,11 +503,10 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 			pt.expectStatementList(stmtUpdate, stmtJoin)
 			switch {
 			case tc.lookup != nil:
-				pt.mock.ExpectQuery(`WHERE s\."rowId" = \$1`).
-					WithArgs(tc.lookup[0]).
+				pt.expectStatementRead(planStatementByIDPattern, tc.lookup[0]).
 					WillReturnRows(statementRows(tc.lookup)).RowsWillBeClosed()
 			case tc.lookupNone:
-				pt.mock.ExpectQuery(`WHERE s\."rowId" = \$1`).WillReturnRows(statementRows())
+				pt.expectStatementRead(planStatementByIDPattern, `[5, 10, "1", true]`).WillReturnRows(statementRows())
 			}
 
 			pt.mock.ExpectRollback()
@@ -519,14 +547,14 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 			pt := newPlanTest(t, Config{})
 			pt.expectVersion("170002")
 			pt.expectVerifiedProvider(pgssSource, pgssColumns111)
-			pt.mock.ExpectQuery(`pg_catalog.left\(s\."query", 4097\)`).WillReturnRows(statementRows(row(prefix), stmtJoin))
+			pt.expectStatementRead(planStatementListPattern).WillReturnRows(statementRows(row(prefix), stmtJoin))
 			req := funcapi.RawMethodRequest{Info: tc.info}
 			if !tc.info {
 				full := statementRows()
 				if tc.suffix != "" {
 					full = statementRows(row(prefix + tc.suffix))
 				}
-				pt.mock.ExpectQuery(`SELECT s\."rowId", s\."query".*WHERE s\."rowId" = \$1`).WithArgs(id).WillReturnRows(full)
+				pt.expectStatementRead(planStatementByIDPattern, id).WillReturnRows(full)
 				if !tc.auto {
 					req.Args = []string{"statement:" + statementOptionID(id)}
 				}
@@ -880,6 +908,72 @@ func TestFuncQueryPlan_RefusesUnverifiedProvider(t *testing.T) {
 	}
 }
 
+func TestFuncQueryPlan_ListsNoStatementsFromVerifiedProvider(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	pt.expectVersion("170002")
+	pt.expectStatements()
+
+	resp := pt.handle(funcapi.RawMethodRequest{Info: true})
+	require.Equal(t, 200, resp.Status, resp.Message)
+	assert.Empty(t, selectorOptions(t, resp))
+	assert.Empty(t, pt.databases)
+	assert.Zero(t, pt.db.Stats().InUse)
+	require.NoError(t, pt.mock.ExpectationsWereMet())
+}
+
+func TestFuncQueryPlan_RefusesProviderInvalidAtStatementRead(t *testing.T) {
+	const id = `[5, 10, "1", true]`
+	tests := []struct {
+		name       string
+		byID       bool
+		permission bool
+	}{
+		{name: "listing verification fails"},
+		{name: "by-ID verification fails", byID: true},
+		{name: "listing SELECT revoked", permission: true},
+		{name: "by-ID SELECT revoked", byID: true, permission: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.expectVersion("170002")
+
+			var req funcapi.RawMethodRequest
+			var read *sqlmock.ExpectedQuery
+			if tc.byID {
+				pt.expectStatementList(stmtJoin)
+				req.Args = []string{"statement:" + statementOptionID(id)}
+				read = pt.expectStatementRead(planStatementByIDPattern, id)
+			} else {
+				pt.expectVerifiedProvider(pgssSource, pgssColumns111)
+				req.Info = true
+				read = pt.expectStatementRead(planStatementListPattern)
+			}
+			if tc.permission {
+				read.WillReturnError(&pgconn.PgError{Code: "42501", Message: "permission denied for view pg_stat_statements"})
+			} else {
+				read.WillReturnRows(emptyStatementRows(false)).RowsWillBeClosed()
+			}
+			pt.mock.ExpectRollback()
+
+			resp := pt.handle(req)
+			require.Equal(t, 503, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, `"extensions"."pg_stat_statements"`)
+			assert.Contains(t, resp.Message, "view-level SELECT")
+			if !tc.permission {
+				assert.Contains(t, resp.Message, "extension membership")
+				assert.Contains(t, resp.Message, "retry")
+			}
+			assert.Empty(t, resp.RequiredParams)
+			assert.Empty(t, resp.Data)
+			assert.Empty(t, pt.databases, "a refused read prevents a target dial")
+			assert.Zero(t, pt.db.Stats().InUse)
+			require.NoError(t, pt.mock.ExpectationsWereMet())
+		})
+	}
+}
+
 func TestFuncQueryPlan_DiscoversProviderIndependentlyOfTopQueries(t *testing.T) {
 	pt := newPlanTest(t, Config{})
 	expectSafeReadTransaction(pt.mock)
@@ -913,10 +1007,10 @@ func TestFuncQueryPlan_LegacyPgStatMonitorRoleOID(t *testing.T) {
 	pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
 
 	const id = `["shop", "app", "-42", true, "client", "127.0.0.1"]`
-	const querySQL = `pg_catalog\.pg_has_role\(s\."roleOID", current_user, 'USAGE'\).*` +
-		`json_build_array\(q\.k_datname, q\.k_userid, q\.k_queryid, q\.k_toplevel, ` +
+	const querySQL = `pg_catalog\.pg_has_role\(s\."roleOID", current_user, 'USAGE'\)` +
+		planStatementDataJoinPattern + `json_build_array\(q\.k_datname, q\.k_userid, q\.k_queryid, q\.k_toplevel, ` +
 		`q\.k_application_name, q\.k_client_ip\)::text AS "rowId".*q\.k_userid::pg_catalog\.oid AS "roleOID"`
-	pt.mock.ExpectQuery(querySQL).WillReturnRows(statementRows([]any{id, "SELECT 1", "shop", "app", true, 17123}))
+	pt.expectStatementRead(querySQL).WillReturnRows(statementRows([]any{id, "SELECT 1", "shop", "app", true, 17123}))
 	pt.mock.ExpectRollback()
 
 	resp := pt.handle(funcapi.RawMethodRequest{Info: true})
@@ -938,7 +1032,7 @@ func TestFuncQueryPlan_PgStatMonitorTruncation(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("40"))
 	// A text of the given length in bytes.
 	text := func(n int) string { return "SELECT " + strings.Repeat("x", n-len("SELECT ")) }
-	pt.mock.ExpectQuery(`ORDER BY q\."totalTime" DESC`).WillReturnRows(statementRows(
+	pt.expectStatementRead(planStatementListPattern).WillReturnRows(statementRows(
 		[]any{"[1]", text(40), "shop", "app"}, // at the limit
 		[]any{"[2]", text(37), "shop", "app"}, // cut before a 4-byte character
 		[]any{"[3]", text(36), "shop", "app"}, // shorter than any cut text
