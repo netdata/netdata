@@ -136,8 +136,10 @@ done:
 // the dimensions are shown in. CROSS JOIN fixes chart as the outer loop: both orders then come from the
 // chart(host_id) and dimension(chart_id) indexes, so SQLite never sorts the whole host in memory (a host-wide
 // ORDER BY d.rowid needs a temp b-tree that fails with SQLITE_NOMEM past the heap limit on large databases).
-#define CTX_GET_DIMENSION_LIST  "SELECT d.dim_id, d.id, d.name, CASE WHEN INSTR(d.options,\"hidden\") > 0 THEN 1 ELSE 0 END, c.type||'.'||c.id, c.context, d.algorithm, d.rowid " \
-    "FROM chart c CROSS JOIN dimension d WHERE c.host_id = @host_id AND d.chart_id = c.chart_id AND d.dim_id IS NOT NULL " \
+#define CTX_GET_DIMENSION_LIST                                                                                     \
+    "SELECT d.dim_id, d.id, d.name, CASE WHEN INSTR(d.options,\"hidden\") > 0 THEN 1 ELSE 0 END, "                    \
+    "c.type||'.'||c.id, c.context, d.algorithm, d.rowid FROM chart c CROSS JOIN dimension d "                      \
+    "WHERE c.host_id = @host_id AND d.chart_id = c.chart_id AND d.dim_id IS NOT NULL "                             \
     "ORDER BY c.rowid ASC, d.rowid ASC"
 bool ctx_get_dimension_list(nd_uuid_t *host_uuid, void (*dict_cb)(SQL_DIMENSION_DATA *, void *), void *data)
 {

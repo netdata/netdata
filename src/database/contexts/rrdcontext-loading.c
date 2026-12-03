@@ -199,9 +199,10 @@ static void rrdcontext_load_context_callback(VERSIONED_CONTEXT_DATA *ctx_data, v
 }
 
 static void rrdhost_load_rrdcontext_data_failed(RRDHOST *host, const char *what) {
+    // the SQLite error itself is logged where the statement fails
     nd_log(NDLS_DAEMON, NDLP_ERR,
            "RRDCONTEXT: failed to read the %s of node '%s' from the metadata database; "
-           "archived charts that were not read are not available until the next restart",
+           "metadata that was not read is loaded again on the next restart",
            what, rrdhost_hostname(host));
 }
 
@@ -218,7 +219,8 @@ void rrdhost_load_rrdcontext_data(RRDHOST *host) {
     ctx_sql_flush(false);
 
     // A failed read is logged and the load goes on as before: what was read is kept and, as on every load, the
-    // instances and contexts left without metrics are deleted. What was not read is not available until a later load.
+    // instances and contexts left without metrics are deleted. Contexts not read are rebuilt from their charts;
+    // charts and dimensions not read are not available until a later load reads them.
     if(!ctx_get_context_list(&host->host_id.uuid, rrdcontext_load_context_callback, host) && !exit_initiated_get())
         rrdhost_load_rrdcontext_data_failed(host, "contexts");
     if (unlikely(exit_initiated_get()))
@@ -229,8 +231,8 @@ void rrdhost_load_rrdcontext_data(RRDHOST *host) {
     if (unlikely(exit_initiated_get()))
         return;
 
-    if((!ctx_get_dimension_list(&host->host_id.uuid, rrdinstance_load_dimension_callback, host) || th_rowid_lookup_failures) &&
-       !exit_initiated_get())
+    bool dimensions_read = ctx_get_dimension_list(&host->host_id.uuid, rrdinstance_load_dimension_callback, host);
+    if((!dimensions_read || th_rowid_lookup_failures) && !exit_initiated_get())
         rrdhost_load_rrdcontext_data_failed(host, "dimensions");
     if (unlikely(exit_initiated_get()))
         return;
