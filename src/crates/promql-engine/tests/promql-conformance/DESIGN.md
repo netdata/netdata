@@ -567,6 +567,36 @@ malformed custom bucket. Prometheus and streaming report the invalid bucket inde
 reports duplicate labels. All nine controls aborted with zero committed values.
 [Source-bound identities, callback order and the nine error outcomes](streaming-map-identity-qualification.json)
 
+#### Fixed-time stored selectors and value maps
+
+A selector with a fixed `@` time reads each matching series once. Once all inputs and
+value maps succeed, it publishes the productive values on the requested output grid.
+`@ end()` resolves to the requested end even when that time falls between output ticks.
+In a real tier-0 query ending at 1700611190.625 with a negative one-second offset, the
+reader selected the sample at 1700611191. The last output tick was 1700611189.875.
+
+Literal times added 1,511 pinned variants and request boundaries added two. Streaming
+now matches 2,463 of 21,442 variants (11.49%) in each of six configurations. All 950
+previously admitted cases kept their results. Both optimized profiles passed 1,193 unit
+tests with two ignored. In the mixed histogram and float control, extending the output
+from four to 400 ticks kept two reader opens, 15 weighted units read, 3,904 bytes of
+workspace and 81 peak held bytes. The logical count grew from 60 to 6,000. An exact
+lookup stops at its sample. A lookup between samples observes a reachable end-of-input
+error before the first output callback.
+
+| Fixed tier-0 gauge, four matched restores | First HTTP request | Repeat | First-request RSS increase | Process-wide peak pinned bytes |
+|---|---:|---:|---:|---:|
+| Native Netdata `latest` | 3.98 ms | 1.81 ms | 2.79 MiB | 3,272 |
+| Frozen PromQL | 4.26 ms | 1.91 ms | 2.61 MiB | 3,272 |
+| Streaming PromQL | 3.97 ms | 1.68 ms | 2.26 MiB | 3,272 |
+
+All 84 singleton responses returned 2132184. Within each restore, the median
+streaming/native time ratio was 1.02× on first use and 0.98× on repeat.
+On a separate 20-gauge, 360-tick range, both PromQL evaluators returned all 7,200
+values. Streaming used 20 cursor opens and decoded 9,489 positions before its selected
+samples. Frozen used 40 opens and decoded 18,978 such positions. The native timing
+comparison covers the singleton. [Source-bound panel, provider and Netdata results](streaming-fixed-selector-qualification.json)
+
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
 [Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
