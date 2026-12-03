@@ -75,8 +75,25 @@ func attachCollectorSnapshot(snapshot, previous *readSnapshot) *readSnapshot {
 
 func (snapshot *readSnapshot) collectorFlattenedSnapshot() *readSnapshot {
 	return snapshot.collector.flattened.get(func() *readSnapshot {
+		if scalarOnlySeries(snapshot.series) {
+			// Flattening keeps gauge and counter series as they are and rewrites only the
+			// other kinds, so a snapshot holding nothing else is its own flattened view:
+			// same series, collect meta and index.
+			return snapshot
+		}
 		return attachCollectorSnapshot(flattenSnapshot(snapshot), nil)
 	})
+}
+
+// scalarOnlySeries reports whether every series is a gauge or a counter. A series without a
+// descriptor counts as not scalar: flattening drops it.
+func scalarOnlySeries(series map[string]*committedSeries) bool {
+	for _, s := range series {
+		if s.desc == nil || !isScalarKind(s.desc.kind) {
+			return false
+		}
+	}
+	return true
 }
 
 func (snapshot *readSnapshot) seriesIndex() *snapshotSeriesIndex {
