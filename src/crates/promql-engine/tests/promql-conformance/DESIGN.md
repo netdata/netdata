@@ -379,9 +379,24 @@ four fresh restores, with two timed repeats per restore. Host CPU pressure range
 2.7%. The one-metric streaming cases used the ordinary per-series cursor. The synchronized
 two-metric checks above exercised the native group reader.
 
-DBengine already supports retained-window reads. Connecting that facility to the new evaluator and exposing
-the two anchors to external providers through a compatible extension or a versioned interface are subsequent
-steps. The migration ends with the retirement of the general and forward evaluation drivers.
+The literal median now consumes the common two-anchor reader. On DBengine's qualified tier-zero
+gauge provider, 11 overlapping windows contained 3,311 samples drawn from 601 distinct positions.
+The rank passes made zero new page acquisitions or index lookups. A 1,201-second window also
+replayed correctly across the 1,024-sample batch boundary. The ABI4 adapter serves the same
+operator by seeking its own open cursor. Each provider controls retention and reports its cost.
+
+On one gauge with sixty adjacent one-minute windows, native median took 4.90 ms on first use
+and 1.56 ms on repeat. Streaming PromQL took 11.31 and 8.20 ms. The frozen evaluator took
+77.42 and 62.89 ms. The paired repeat ratios were 5.67× native and 7.67× faster than frozen.
+The first-request RSS increases were 3.29 MiB native and 2.60 MiB streaming. On separate
+traced repeats, streaming held 6,544 bytes of request pins at peak and released every pin.
+Its simultaneous owned and pinned peak was 88,173 bytes, compared with 91,085 bytes for frozen.
+Replaying the compressed pages still decoded 188,825 prefix positions for 3,600 distinct inputs.
+The production replay latency target remains open.
+[Median qualification and native comparison](streaming-median-qualification.json)
+
+Exposing the two anchors to external providers requires a compatible extension or a versioned
+interface. The migration ends with the retirement of the general and forward evaluation drivers.
 [Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
 
 #### Query initialization
