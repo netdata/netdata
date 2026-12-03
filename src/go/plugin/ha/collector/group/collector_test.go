@@ -243,6 +243,9 @@ func TestRunRefusesUntrustedState(t *testing.T) {
 		"negative epoch":  `{"takeover_epoch":-1}`,
 		"unknown field":   `{"takeover_epoch":5,"epoch":9}`,
 		"trailing data":   `{"takeover_epoch":5} {"takeover_epoch":1}`,
+		"trailing brace":  `{"takeover_epoch":5}}`,
+		"duplicate key":   `{"takeover_epoch":9,"takeover_epoch":1}`,
+		"key case":        `{"Takeover_Epoch":3}`,
 		"foreign content": `{"epoch":9}`,
 	} {
 		tests["state file is damaged: "+name] = struct {

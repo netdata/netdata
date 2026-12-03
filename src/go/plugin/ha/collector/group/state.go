@@ -44,24 +44,33 @@ func readState(path string) (groupState, error) {
 	return st, nil
 }
 
-// parseState accepts only what takeOver writes. Anything else, even valid JSON,
-// is refused rather than read as zero, which could lower the epoch.
+// parseState accepts only the exact bytes takeOver writes. Anything else, even
+// valid JSON such as a duplicate or case-variant key, is refused rather than
+// read as some epoch, which could lower it.
 func parseState(data []byte) (groupState, error) {
-	var st struct {
-		TakeoverEpoch *uint64 `json:"takeover_epoch"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&st); err != nil {
+	var st groupState
+	if err := json.Unmarshal(data, &st); err != nil {
 		return groupState{}, err
 	}
-	if dec.More() {
-		return groupState{}, errors.New("unexpected data after the state")
-	}
-	if st.TakeoverEpoch == nil || *st.TakeoverEpoch == 0 {
+	if st.TakeoverEpoch == 0 {
 		return groupState{}, errors.New("no takeover epoch")
 	}
-	return groupState{TakeoverEpoch: *st.TakeoverEpoch}, nil
+	want, err := encodeState(st)
+	if err != nil {
+		return groupState{}, err
+	}
+	if !bytes.Equal(data, want) {
+		return groupState{}, errors.New("not a state this plugin writes")
+	}
+	return st, nil
+}
+
+func encodeState(st groupState) ([]byte, error) {
+	data, err := json.Marshal(st)
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
 }
 
 // takeOver raises the group's takeover epoch to one more than the highest one
@@ -79,11 +88,11 @@ func takeOver(dir, group string) (uint64, error) {
 		return 0, fmt.Errorf("group state %s: takeover epoch is exhausted", path)
 	}
 	st.TakeoverEpoch++
-	data, err := json.Marshal(st)
+	data, err := encodeState(st)
 	if err != nil {
 		return 0, err
 	}
-	if err := safefile.Replace(path, append(data, '\n'), safefile.Mode{
+	if err := safefile.Replace(path, data, safefile.Mode{
 		Perm: 0640,
 	}); err != nil {
 		return 0, fmt.Errorf("write group state %s: %w", path, err)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package ha composes the high availability plugin: the per-group module and the
-// process-level status Function, over one status registry owned by the caller.
+// process-level status Function, over one status registry that New creates.
 package ha
 
 import (

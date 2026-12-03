@@ -19,7 +19,7 @@ relative to `src/go/`.
 | `collector/group` | The `group` module: one job is one group; its runtime, state file and charts |
 | `internal/status` | The status registry: what each running group publishes for the Function |
 | `statusfunc` | The `ha-status` process Function |
-| `config/` | Stock `ha.conf` (module toggles) and `ha/group.conf` (no group by default) |
+| `config/` | Stock `config/ha.conf` (module toggles) and `config/ha/group.conf` (no group by default) |
 
 The registry belongs to the process, not to a job: `ha.New` creates it once and hands it to every group job and to
 the Function. A job publishes its rows while its runtime runs and withdraws them when the runtime stops. A
@@ -56,14 +56,15 @@ epoch. Under an Agent the gap between the old runtime's stop and the new takeove
 ## Takeover epoch and state
 
 - File: `<state directory>/ha/<group>.json`, where the state directory is `pluginconfig.StateDir()` (the Agent's
-  library directory). Content: `{"takeover_epoch": N}`.
+  library directory). Content: `{"takeover_epoch":N}` and a newline.
 - Rule: a takeover's epoch is the highest epoch seen plus one; a missing file counts as zero. The epoch only grows,
   across plugin restarts, configuration updates and re-adding a removed group, so it orders takeovers in time.
 - Durability: the file is replaced atomically and its directory synced (`pkg/safefile`) before the group signals
   readiness; a newly created state directory also has its parent synced. On Windows `safefile` neither syncs
   directories nor guarantees an atomic rename, so a crash there can lose the latest takeover.
-- Trust: a symbolic link as the file or as its directory, content other than a single positive `takeover_epoch`
-  (even valid JSON), or an epoch at its maximum fails the takeover. Nothing is written through a link.
+- Trust: a symbolic link as the file or as its directory, content other than exactly what the plugin writes (a
+  positive epoch in the form above; even valid JSON with a duplicate or case-variant key is refused), or an epoch at
+  its maximum fails the takeover. Nothing is written through a link.
 - Removing a group keeps its file, so a group re-added later continues its epoch.
 
 ## Operator surface
