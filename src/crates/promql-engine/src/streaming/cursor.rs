@@ -5,10 +5,13 @@ use crate::storage::{SampleCursor, Series};
 
 struct CursorSource<'a, C> {
     cursor: ResourceOwner<C>,
+    maximum: usize,
     bounds: TimeBounds,
     account: &'a QueryAccounting,
-    // A clipped page cannot be borrowed across operations. Seek when its suffix is needed.
+    // The physical cursor is after the whole batch even when the consumer stops inside it.
     next_at: Option<i64>,
+    // Next logical start and first candidate position in the cursor's still-valid page.
+    remainder: Option<(i64, usize)>,
     exhausted: bool,
 }
 
@@ -50,12 +53,15 @@ fn from_owner<C: SampleCursor>(
     bounds: TimeBounds,
     account: &QueryAccounting,
 ) -> Result<SeriesReader<'_, CursorSource<'_, C>>, StorageError> {
+    let maximum = cursor.value.max_page_samples();
     SeriesReader::new(
         CursorSource {
             cursor,
+            maximum,
             bounds,
             account,
             next_at: Some(bounds.start_ms),
+            remainder: None,
             exhausted: false,
         },
         bounds,
@@ -218,9 +224,12 @@ mod tests {
 
     struct StrictCursor {
         samples: Vec<Sample>,
+        page_size: usize,
+        first: usize,
         position: usize,
         ended: bool,
         cancel_on_page: bool,
+        terminal_error: bool,
     }
 
     impl StrictCursor {
@@ -234,9 +243,12 @@ mod tests {
                         value: SampleValue::Float(1.0),
                     })
                     .collect(),
+                page_size: times.len(),
+                first: 0,
                 position: 0,
                 ended: false,
                 cancel_on_page: false,
+                terminal_error: false,
             }
         }
     }
@@ -246,10 +258,15 @@ mod tests {
             ProviderResources::default()
         }
         fn max_page_samples(&self) -> usize {
-            self.samples.len()
+            self.page_size
+        }
+        fn current_page(&self) -> Option<PageSamples<'_>> {
+            (self.first < self.position && !self.ended)
+                .then(|| PageSamples::Samples(&self.samples[self.first..self.position]))
         }
         fn seek(&mut self, time: i64, _: &Control) -> Result<(), StorageError> {
             self.position = self.samples.partition_point(|s| s.time_ms < time);
+            self.first = self.position;
             self.ended = false;
             Ok(())
         }
@@ -264,18 +281,90 @@ mod tests {
             }
             if self.position == self.samples.len() {
                 self.ended = true;
+                if self.terminal_error {
+                    return Err(StorageError::Provider(b"terminal fault".to_vec().into()));
+                }
                 return Ok(None);
             }
             if self.cancel_on_page {
                 control.cancellation.cancel();
             }
-            let first = self.position;
-            self.position = self.samples.len();
+            self.first = self.position;
+            self.position = (self.first + self.page_size).min(self.samples.len());
             Ok(Some(SamplePage {
-                samples: PageSamples::Samples(&self.samples[first..]),
+                samples: PageSamples::Samples(&self.samples[self.first..self.position]),
                 resources: *resources,
             }))
         }
+    }
+
+    #[test]
+    fn clipped_forward_reads_reborrow_only_the_unread_positions() {
+        let account = EngineAccounting::default().query();
+        let control = Control::default();
+        let mut cursor = StrictCursor::new(&[1, 3, 7, 9, 11, 13, 16]);
+        cursor.page_size = 3;
+        cursor.terminal_error = true;
+        let mut reader = from_owner(
+            ResourceOwner::new(cursor, ProviderResources::default(), &account),
+            TimeBounds {
+                start_ms: 0,
+                end_ms: 17,
+            },
+            &account,
+        )
+        .unwrap();
+        let mut received = Vec::new();
+        for (tick, next, fetched, calls) in [
+            (2, Some(3), 3, 1),
+            (3, Some(7), 3, 1),
+            (6, Some(7), 3, 1),
+            (9, Some(11), 6, 2),
+        ] {
+            let endpoint = reader
+                .advance_to_endpoint(tick, &control, |s, _| {
+                    received.push(s.time_ms);
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(endpoint.next_sample_ms, next);
+            assert_eq!(account.snapshot().samples_fetched, fetched);
+            assert_eq!(account.snapshot().provider_calls, calls);
+        }
+        assert_eq!(received, [1, 3, 7, 9]);
+        reader.release_through(2, &control).unwrap();
+        received.clear();
+        reader
+            .replay(
+                TimeBounds {
+                    start_ms: 3,
+                    end_ms: 7,
+                },
+                &control,
+                |s, _| {
+                    received.push(s.time_ms);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(received, [3, 7]);
+        assert_eq!(account.snapshot().provider_calls, 4);
+        received.clear();
+        reader
+            .advance_to_endpoint(16, &control, |s, _| {
+                received.push(s.time_ms);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(received, [11, 13, 16]);
+        let failure = reader.advance_to(17, &control, |_, _| panic!("past the last sample"));
+        assert!(
+            matches!(failure, Err(ExecutionError::Evaluation(EvaluationError::Storage(
+            StorageError::Provider(ref message))) ) if &message[..] == b"terminal fault")
+        );
+        drop(failure);
+        drop(reader);
+        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -451,7 +540,7 @@ impl<C: SampleCursor> SeriesSource for CursorSource<'_, C> {
         self.exhausted
     }
     fn max_page_samples(&self) -> usize {
-        self.cursor.value.max_page_samples()
+        self.maximum
     }
 
     fn visit(
@@ -462,10 +551,51 @@ impl<C: SampleCursor> SeriesSource for CursorSource<'_, C> {
         mut visit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
     ) -> Result<(), ExecutionError> {
         self.exhausted = false;
-        if read == Read::Replay || self.next_at != Some(bounds.start_ms) {
+        let maximum = self.maximum;
+        let remainder = self
+            .remainder
+            .take()
+            .filter(|(at, _)| read == Read::Forward && *at == bounds.start_ms);
+        if let Some((_, first)) = remainder
+            && let Some(samples) = self.cursor.value.current_page()
+        {
+            if first >= samples.len() || samples.len() > maximum {
+                return Err(StorageError::Invalid("invalid current cursor page").into());
+            }
+            let last = samples.sample(samples.len() - 1).time_ms;
+            let mut start = first;
+            let mut after = first;
+            let mut stride = ControlStride::new(control);
+            while after < samples.len() {
+                stride.tick()?;
+                self.account.work(1);
+                let time = samples.sample(after).time_ms;
+                if time > bounds.end_ms {
+                    break;
+                }
+                after += 1;
+                if time < bounds.start_ms {
+                    start = after;
+                }
+            }
+            // A selector may inspect its first later timestamp to skip subsequent empty ticks.
+            let end = after + usize::from(after < samples.len());
+            let stopped = start < end
+                && visit(Batch::CurrentPage(CurrentPage {
+                    samples,
+                    range: start..end,
+                }))
+                .is_break();
+            if after < samples.len() {
+                self.remainder = bounds.end_ms.checked_add(1).map(|t| (t, after));
+                return Ok(());
+            }
+            if stopped || (last >= bounds.end_ms && bounds.end_ms < self.bounds.end_ms) {
+                return Ok(());
+            }
+        } else if read == Read::Replay || self.next_at != Some(bounds.start_ms) {
             seek(&mut self.cursor, bounds.start_ms, control, self.account)?;
         }
-        let maximum = self.cursor.value.max_page_samples();
         loop {
             let Some(page) = next_page(&mut self.cursor, maximum, control, self.account)? else {
                 self.exhausted = true;
@@ -475,17 +605,13 @@ impl<C: SampleCursor> SeriesSource for CursorSource<'_, C> {
             };
             let samples = page.samples;
             let last = samples.sample(samples.len() - 1).time_ms;
-            if visit(Batch::Page(page)).is_break() {
-                self.next_at = last.checked_add(1);
-                return Ok(());
+            let stopped = visit(Batch::Page(page)).is_break();
+            self.next_at = last.checked_add(1);
+            if read == Read::Forward && last > bounds.end_ms {
+                self.remainder = bounds.end_ms.checked_add(1).map(|t| (t, 0));
             }
             // At the end of the opening bounds, observe terminal provider errors as well as EOF.
-            if last >= bounds.end_ms && bounds.end_ms < self.bounds.end_ms {
-                self.next_at = if last == bounds.end_ms {
-                    last.checked_add(1)
-                } else {
-                    None
-                };
+            if stopped || (last >= bounds.end_ms && bounds.end_ms < self.bounds.end_ms) {
                 return Ok(());
             }
         }

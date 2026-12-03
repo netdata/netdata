@@ -217,6 +217,7 @@ pub(crate) struct Cursor<'a> {
 struct ValidatedPage<'a> {
     data: *const types::Sample,
     length: usize,
+    rollup_interval_s: u32,
     borrow: std::marker::PhantomData<&'a types::Sample>,
 }
 impl Default for ValidatedPage<'_> {
@@ -224,6 +225,7 @@ impl Default for ValidatedPage<'_> {
         Self {
             data: std::ptr::NonNull::<types::Sample>::dangling().as_ptr(),
             length: 0,
+            rollup_interval_s: 0,
             borrow: std::marker::PhantomData,
         }
     }
@@ -920,6 +922,14 @@ impl storage::Series for Series<'_> {
     }
 }
 impl Cursor<'_> {
+    fn page_samples(&self) -> PageSamples<'_> {
+        PageSamples::Adapted(AdaptedPage {
+            samples: &self.samples,
+            observation: &self.borrowed,
+            rollup_interval_s: self.samples.rollup_interval_s,
+        })
+    }
+
     fn invalidate(&mut self) {
         self.samples = ValidatedPage::default();
         self.borrowed.resize(0);
@@ -1025,6 +1035,10 @@ impl storage::SampleCursor for Cursor<'_> {
     fn max_page_samples(&self) -> usize {
         self.maximum
     }
+    #[cfg(any(test, feature = "qualification"))]
+    fn current_page(&self) -> Option<PageSamples<'_>> {
+        (self.samples.length != 0).then(|| self.page_samples())
+    }
     fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError> {
         self.invalidate();
         let provider = self.owner.provider;
@@ -1115,14 +1129,11 @@ impl Cursor<'_> {
         self.samples = ValidatedPage {
             data: raw.as_ptr(),
             length: raw.len(),
+            rollup_interval_s,
             borrow: std::marker::PhantomData,
         };
         Ok(SamplePage {
-            samples: PageSamples::Adapted(AdaptedPage {
-                samples: &self.samples,
-                observation: &self.borrowed,
-                rollup_interval_s,
-            }),
+            samples: self.page_samples(),
             resources: snapshot,
         })
     }

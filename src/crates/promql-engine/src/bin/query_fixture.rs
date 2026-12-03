@@ -200,6 +200,8 @@ struct FixtureHandle<'a> {
 struct FixtureCursor<'a> {
     points: &'a [Sample],
     index: usize,
+    #[cfg(feature = "qualification")]
+    current: Option<usize>,
     page_size: usize,
     fault: Option<&'a Fault>,
     failed: Option<&'a [u8]>,
@@ -352,6 +354,8 @@ impl Series for FixtureHandle<'_> {
         Ok(FixtureCursor {
             points: &points[start..end.max(start)],
             index: 0,
+            #[cfg(feature = "qualification")]
+            current: None,
             page_size: self.page_size,
             fault: self.fault,
             failed: None,
@@ -366,7 +370,16 @@ impl SampleCursor for FixtureCursor<'_> {
     fn max_page_samples(&self) -> usize {
         self.page_size
     }
+    #[cfg(feature = "qualification")]
+    fn current_page(&self) -> Option<PageSamples<'_>> {
+        self.current
+            .map(|first| PageSamples::Samples(&self.points[first..self.index]))
+    }
     fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError> {
+        #[cfg(feature = "qualification")]
+        {
+            self.current = None;
+        }
         control.check()?;
         if let Some(message) = self.failed {
             return Err(StorageError::Provider(message.to_vec().into()));
@@ -387,6 +400,10 @@ impl SampleCursor for FixtureCursor<'_> {
         control: &Control,
         resources: &mut ProviderResources,
     ) -> Result<Option<SamplePage<'_>>, StorageError> {
+        #[cfg(feature = "qualification")]
+        {
+            self.current = None;
+        }
         *resources = self.resources();
         control.check()?;
         if let Some(message) = self.failed {
@@ -435,6 +452,10 @@ impl SampleCursor for FixtureCursor<'_> {
                 self.failed = Some(&fault.message);
                 return Err(StorageError::Provider(fault.message.clone().into()));
             }
+        }
+        #[cfg(feature = "qualification")]
+        {
+            self.current = Some(start);
         }
         Ok(Some(SamplePage {
             samples: PageSamples::Samples(&self.points[start..self.index]),

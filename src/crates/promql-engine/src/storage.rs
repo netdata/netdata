@@ -651,6 +651,12 @@ pub trait Series {
 pub trait SampleCursor {
     fn resources(&self) -> ProviderResources;
     fn max_page_samples(&self) -> usize;
+    /// Reborrow the last successful page without moving the cursor or calling the provider.
+    #[cfg(any(test, feature = "qualification"))]
+    #[doc(hidden)]
+    fn current_page(&self) -> Option<PageSamples<'_>> {
+        None
+    }
     /// The following batch begins at the first timestamp at or after this value.
     fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError>;
     /// Nested views expire at the next cursor operation; EOF is distinct from an error.

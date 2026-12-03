@@ -71,7 +71,14 @@ pub enum Read {
 
 pub enum Batch<'a> {
     Page(SamplePage<'a>),
+    CurrentPage(CurrentPage<'a>),
     Computed(SampleRef<'a>),
+}
+
+/// Positions from a page whose structure and storage cost were checked on acquisition.
+pub struct CurrentPage<'a> {
+    samples: PageSamples<'a>,
+    range: std::ops::Range<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -350,23 +357,26 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
             Ok(())
         };
         let mut receive = |batch: Batch<'_>| -> Result<(), ExecutionError> {
-            let page = match batch {
+            let (samples, range) = match batch {
                 Batch::Computed(sample) => return deliver(sample, 0, bounds),
-                Batch::Page(page) => page,
+                Batch::Page(page) => {
+                    source.lease.update(page.resources);
+                    if page.samples.is_empty() || page.samples.len() > maximum {
+                        return Err(StorageError::Invalid("invalid stream page size").into());
+                    }
+                    if !matches!(page.samples, PageSamples::Adapted(_)) {
+                        account.page(page.samples.len());
+                    }
+                    (page.samples, 0..page.samples.len())
+                }
+                Batch::CurrentPage(page) => (page.samples, page.range),
             };
-            source.lease.update(page.resources);
-            if page.samples.is_empty() || page.samples.len() > maximum {
-                return Err(StorageError::Invalid("invalid stream page size").into());
-            }
-            if !matches!(page.samples, PageSamples::Adapted(_)) {
-                account.page(page.samples.len());
-            }
             let mut borrow = account.hold(MemoryKind::BorrowedView, 0);
-            page_bytes(page.samples, account, &mut borrow)?;
+            page_bytes(samples, account, &mut borrow)?;
             control.check()?;
-            let interval_ms = page.samples.rollup_interval_ms();
-            for index in 0..page.samples.len() {
-                deliver(page.samples.sample(index), interval_ms, physical)?;
+            let interval_ms = samples.rollup_interval_ms();
+            for index in range {
+                deliver(samples.sample(index), interval_ms, physical)?;
             }
             Ok(())
         };
@@ -375,6 +385,9 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         let dispatch = |batch: Batch<'_>| {
             if consumer_error.is_none() && yielded.is_none() {
                 let last = match &batch {
+                    Batch::CurrentPage(p) if stop != Stop::Exhaust => {
+                        Some(p.samples.sample(p.range.end - 1).time_ms)
+                    }
                     Batch::Page(p)
                         if stop != Stop::Exhaust
                             && !p.samples.is_empty()

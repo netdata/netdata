@@ -560,6 +560,10 @@ impl<C: SampleCursor> SampleCursor for ObservedCursor<'_, C> {
         self.observe();
         count
     }
+    #[cfg(any(test, feature = "qualification"))]
+    fn current_page(&self) -> Option<PageSamples<'_>> {
+        self.value.as_ref().expect("live cursor").current_page()
+    }
     fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError> {
         let result = self
             .value
