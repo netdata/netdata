@@ -310,7 +310,9 @@ The 299-second output step makes the native counter buckets cover the exact 299 
 each window's 300 PromQL levels on these dense, reset-free counters. The adjacent gauge windows each
 contain 300 values. The 301-second gauge windows share their boundary sample and use PromQL for attribution.
 On first use, the native and streaming medians were 432 and 523 ms for the counters (paired ratio 1.23×),
-and 656 and 2,223 ms for the adjacent gauge windows (3.39×). These workloads have no registered latency threshold.
+and 656 and 2,223 ms for the adjacent gauge windows (3.39×). In that first wide request, native used
+2.57 process CPU-seconds and streaming used 2.11. The native workers ran in parallel. These workloads
+have no registered latency threshold.
 
 On the first wide 300-second request, streaming owned 8,860,579 B against 8,981,088 B for frozen
 PromQL. On repeat, ownership fell to 7,662,351 B against 8,635,487 B. The first-use difference amounts
@@ -332,6 +334,16 @@ with its default quantum of one and calendar functions with an explicit input ve
 uses one function slot per query. Mapping does not open a cursor or retain another copy of the input series.
 The private coverage here is for exact-name float inputs and the existing window and name-removal conditions.
 [Planner](../../src/streaming/query.rs) · [Numeric folds](../../src/range_reduce.rs) · [Float functions](../../src/float_functions.rs)
+
+A six-hour query summed one stored gauge in 60-second windows. Native Netdata and both PromQL evaluators
+each read 21,600 tier-0 positions and returned all 360 generated integer sums exactly. The repeat medians
+were 5.28 ms native, 10.43 ms using the original evaluator and 8.74 ms streaming (paired streaming/native
+ratio 1.64×). Native used 5.17 ms of process CPU and streaming used 7.78 ms. On first use the process RSS
+increase was 8.46 MiB native and 7.61 MiB streaming. Four matched sets ran on the shared host at
+28.8–37.0% CPU pressure. Across two release profiles and three page sizes, the function panel matched all
+4,482 reference values bit for bit. It covers the 32 one-vector float function names, compensated sums and
+small variance at a large offset. The stage 1 fixture declined 35 of the 37 additional test queries.
+[Per-series qualification record](streaming-functions-qualification.json)
 
 DBengine already supports retained-window reads. Connecting that facility to the new evaluator and exposing
 the two anchors to external providers through a compatible extension or a versioned interface are subsequent
