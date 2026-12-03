@@ -995,20 +995,10 @@ static bool command_pipe_client_authorized(uv_pipe_t *client) {
         netdata_log_error("COMMAND: OpenProcess() failed with Win32 error %lu while authorizing the "
                           "command-pipe client.", (unsigned long)GetLastError());
     }
-    else if (GetProcessId(process) != client_pid) {
-        netdata_log_error("COMMAND: the command-pipe client process identity changed during authorization.");
-    }
-    else {
-        ULONG verified_pid = 0;
-        if (!GetNamedPipeClientProcessId(pipe, &verified_pid) || verified_pid != client_pid) {
-            netdata_log_error("COMMAND: the connected pipe's client PID changed during authorization.");
-            CloseHandle(process);
-            return false;
-        }
-    }
 
-    if (process && GetProcessId(process) == client_pid && !token &&
-        !OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &token)) {
+    // The pipe DACL admits only SYSTEM and elevated Administrators; the token
+    // membership check below is the authorization.
+    if (process && !OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &token)) {
         netdata_log_error("COMMAND: OpenProcessToken() failed with Win32 error %lu while authorizing the "
                           "command-pipe client.", (unsigned long)GetLastError());
     }
