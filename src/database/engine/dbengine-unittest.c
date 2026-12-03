@@ -1120,11 +1120,16 @@ static bool dbengine_crc_test_flip_byte(const char *path, uint64_t offset) {
     if(fd == -1)
         return false;
 
+    // libuv's positional I/O is portable: UCRT64 has no pread()/pwrite()
     uint8_t byte;
-    bool ok = pread(fd, &byte, 1, (off_t)offset) == 1;
+    uv_fs_t req;
+    uv_buf_t iov = uv_buf_init((char *)&byte, 1);
+    bool ok = uv_fs_read(NULL, &req, fd, &iov, 1, (int64_t)offset, NULL) >= 0 && req.result == 1;
+    uv_fs_req_cleanup(&req);
     if(ok) {
         byte ^= 0xFF;
-        ok = pwrite(fd, &byte, 1, (off_t)offset) == 1;
+        ok = uv_fs_write(NULL, &req, fd, &iov, 1, (int64_t)offset, NULL) >= 0 && req.result == 1;
+        uv_fs_req_cleanup(&req);
     }
     close(fd);
     return ok;
