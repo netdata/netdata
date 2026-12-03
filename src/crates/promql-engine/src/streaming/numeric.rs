@@ -536,7 +536,8 @@ mod tests {
                     },
                 )
                 .unwrap();
-            assert_eq!(actual, [(2000, values[0], 14), (3000, values[1], 13)]);
+            // Both windows retain the histogram as it entered at 2000, including its custom bounds.
+            assert_eq!(actual, [(2000, values[0], 14), (3000, values[1], 15)]);
             assert_eq!(account.snapshot().statistics.samples.samples_read, 15);
             account.snapshot().assert_memory_released();
         }
