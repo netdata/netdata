@@ -35,10 +35,9 @@ if ($Mode -eq 'service') {
 $packageRoot = Join-Path $env:BUILD_DIR 'stage\opt\netdata'
 $agent = Join-Path $packageRoot 'usr\bin\netdata.exe'
 $etwInstaller = Join-Path $packageRoot 'usr\bin\wevt_netdata_install.bat'
-if (Test-Path $etwInstaller) {
-    & $env:ComSpec /d /c "`"$etwInstaller`""
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-}
+if (-not (Test-Path -LiteralPath $etwInstaller)) { throw "ETW installer missing from stage: $etwInstaller" }
+& $env:ComSpec /d /c "`"$etwInstaller`""
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if ($Mode -eq 'service') {
     & sc.exe create Netdata binPath= "`"$agent`"" start= auto

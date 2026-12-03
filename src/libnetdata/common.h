@@ -1054,7 +1054,12 @@ static inline int getrusage(int who __maybe_unused, struct rusage *r) {
     memset(r, 0, sizeof(*r));
 #if defined(OS_WINDOWS)
     FILETIME creation, exit_time, kernel, user;
-    if (who == RUSAGE_SELF && GetProcessTimes(GetCurrentProcess(), &creation, &exit_time, &kernel, &user)) {
+    BOOL ok = FALSE;
+    if (who == RUSAGE_THREAD)
+        ok = GetThreadTimes(GetCurrentThread(), &creation, &exit_time, &kernel, &user);
+    else if (who == RUSAGE_SELF)
+        ok = GetProcessTimes(GetCurrentProcess(), &creation, &exit_time, &kernel, &user);
+    if (ok) {
         ULARGE_INTEGER k = { .LowPart = kernel.dwLowDateTime, .HighPart = kernel.dwHighDateTime };
         ULARGE_INTEGER u = { .LowPart = user.dwLowDateTime, .HighPart = user.dwHighDateTime };
         uint64_t kt = k.QuadPart / 10; // 100ns units to microseconds

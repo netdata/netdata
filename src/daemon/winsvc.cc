@@ -104,7 +104,7 @@ static HANDLE CreateEventHandle(void)
 // either signalled completion or been observed alive; the caller does not
 // own the heartbeat handle. Idempotent and safe to call from any thread,
 // including the shutdown-timeout callback.
-extern "C" void netdata_svc_shutdown_aborted(void)
+static void netdata_svc_shutdown_aborted(void)
 {
     if (!svc_status_lock_ensure_init())
         return;
