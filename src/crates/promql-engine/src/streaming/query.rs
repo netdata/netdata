@@ -1200,14 +1200,14 @@ fn label_keys_collide<T>(
 #[derive(Clone, Copy)]
 enum SeriesLabels<'a> {
     Projected(LabelProjection),
-    Rewritten(&'a [crate::result::OwnedLabels]),
+    Rewritten(&'a [AccountedBox<LabelOperation<'a>>]),
 }
 
 impl SeriesLabels<'_> {
     fn views<'s>(
         &'s self,
-        ordinal: usize,
         series: &'s impl Series,
+        rewritten: &'s std::cell::OnceCell<crate::result::OwnedLabels>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<AccountedVec<crate::storage::LabelRef<'s>>, ExecutionError> {
@@ -1215,7 +1215,13 @@ impl SeriesLabels<'_> {
             Self::Projected(projection) => {
                 Ok(projected_labels(series, *projection, control, account)?.1)
             }
-            Self::Rewritten(rows) => Ok(rows[ordinal].views_checked(account, control)?),
+            Self::Rewritten(operations) => {
+                let labels =
+                    selection::rewrite_member(series, operations, control, account, |_, _| Ok(()))?;
+                Ok(rewritten
+                    .get_or_init(|| labels)
+                    .views_checked(account, control)?)
+            }
         }
     }
 }

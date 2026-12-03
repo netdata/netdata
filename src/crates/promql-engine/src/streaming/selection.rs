@@ -121,6 +121,24 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
     }
 }
 
+pub(super) fn rewrite_member(
+    series: &impl Series,
+    operations: &[AccountedBox<LabelOperation<'_>>],
+    control: &Control,
+    account: &QueryAccounting,
+    mut after_call: impl FnMut(usize, &OwnedLabels) -> Result<(), EvaluationError>,
+) -> Result<OwnedLabels, EvaluationError> {
+    control.check()?;
+    let labels = series.label_views_checked(account, control)?;
+    let mut row = OwnedLabels::copy_from_checked(&labels, account, MemoryKind::Workspace, control)?;
+    drop(labels);
+    for (depth, operation) in operations.iter().rev().enumerate() {
+        operation.apply(&mut row, account, control)?;
+        after_call(depth, &row)?;
+    }
+    Ok(row)
+}
+
 fn label_input(
     query: &CompiledQuery,
     prepared: &Prepared<'_>,
@@ -390,13 +408,12 @@ impl SelectionPlan {
             )),
             _ => None,
         };
-        let rewritten = operations
-            .map(|ops| self.rewrite_labels(ops, catalog, control, account))
-            .transpose()?;
-        let labels = rewritten.as_deref().map_or(
-            SeriesLabels::Projected(self.labels),
-            SeriesLabels::Rewritten,
-        );
+        let labels = if let Some(calls) = operations.as_deref() {
+            self.check_label_rewrites(calls, catalog, control, account)?;
+            SeriesLabels::Rewritten(calls)
+        } else {
+            SeriesLabels::Projected(self.labels)
+        };
         let tick = match self.root {
             SelectorRoot::Values => {
                 self.productive_tick(query, scope.prepared, catalog, control, account)?
@@ -456,11 +473,14 @@ impl SelectionPlan {
                         missing.finish_member(control, account)?;
                         return Ok(());
                     }
-                    // Staged values project their labels at publication.
-                    let labels = if output.tick.is_some() {
-                        AccountedVec::new(account, MemoryKind::Workspace)
-                    } else {
-                        labels.views(ordinal, series, control, account)?
+                    // Staged values project at publication. Moving rewrites start at the first value.
+                    let rewritten = std::cell::OnceCell::new();
+                    let mut views = match (output.tick.is_some(), labels) {
+                        (true, _) => Some(AccountedVec::new(account, MemoryKind::Workspace)),
+                        (false, SeriesLabels::Projected(_)) => {
+                            Some(labels.views(series, &rewritten, control, account)?)
+                        }
+                        (false, SeriesLabels::Rewritten(_)) => None,
                     };
                     let input = crate::streaming::open_cursor(series, bounds, control, account)?;
                     scan_projected(
@@ -471,7 +491,12 @@ impl SelectionPlan {
                         control,
                         account,
                         |time, sample, units| {
-                            output.emit(ordinal, series, &labels, time, sample, units)
+                            let views = match &views {
+                                Some(existing) => existing,
+                                None => views
+                                    .insert(labels.views(series, &rewritten, control, account)?),
+                            };
+                            output.emit(ordinal, series, views, time, sample, units)
                         },
                     )
                 })
@@ -490,13 +515,13 @@ impl SelectionPlan {
         output.finish(catalog, labels, notes)
     }
 
-    fn rewrite_labels<Q: QueryProvider>(
+    fn check_label_rewrites<Q: QueryProvider>(
         &self,
-        operations: AccountedVec<AccountedBox<LabelOperation<'_>>>,
+        operations: &[AccountedBox<LabelOperation<'_>>],
         catalog: &Catalog<'_, Q>,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AccountedVec<OwnedLabels>, ExecutionError> {
+    ) -> Result<(), ExecutionError> {
         let merger = EvaluationError::Unsupported(
             "streaming selector output keys require a productive merger",
         );
@@ -509,24 +534,25 @@ impl SelectionPlan {
         )? {
             return Err(merger.into());
         }
-        let mut rows = AccountedVec::new(account, MemoryKind::Workspace);
         catalog.with_roster(self.selector, |roster| {
-            for member in roster {
-                control.check()?;
-                let labels = member.value.label_views_checked(account, control)?;
-                rows.push(OwnedLabels::copy_from_checked(
-                    &labels,
-                    account,
-                    MemoryKind::Workspace,
-                    control,
-                )?);
+            let context = AllocationContext::new(account, MemoryKind::Workspace);
+            let mut hashes = AccountedVec::new(account, MemoryKind::Workspace);
+            if roster.len() > 1 {
+                for _ in operations {
+                    control.check()?;
+                    hashes.push(AccountedVec::with_capacity_in(roster.len(), Some(&context)));
+                }
             }
-            Ok::<(), Interrupted>(())
-        })?;
-        // Only productive rows participate in each call's merge or encoder error.
-        for operation in operations.into_iter().rev() {
-            for labels in &mut *rows {
-                match operation.apply(labels, account, control) {
+            // Only a productive merger can resolve a full-key collision at any call depth.
+            for member in roster {
+                let rewrite =
+                    rewrite_member(&member.value, operations, control, account, |depth, row| {
+                        if let Some(keys) = hashes.get_mut(depth) {
+                            keys.push(crate::label_hash::full(row, control, account)?);
+                        }
+                        Ok(())
+                    });
+                match rewrite {
                     Err(EvaluationError::Runtime(_)) => {
                         return Err(EvaluationError::Unsupported(
                             "streaming label encoding requires a productive member",
@@ -538,13 +564,13 @@ impl SelectionPlan {
                     }
                 }
             }
-            if label_keys_collide(&rows, control, account, |labels| {
-                crate::label_hash::full(labels, control, account)
-            })? {
-                return Err(merger.into());
+            for keys in hashes {
+                if !MergeGuard::new(keys, control, account)?.is_empty() {
+                    return Err(merger.into());
+                }
             }
-        }
-        Ok(rows)
+            Ok(())
+        })
     }
 
     fn run_clocks<Q: QueryProvider, S: OutputSink>(
@@ -712,6 +738,41 @@ mod tests {
         fn abort(&mut self) {
             self.aborted = true;
         }
+    }
+
+    #[test]
+    fn label_preflight_releases_unchanged_label_bytes_before_sampling() {
+        let control = Control::default();
+        let engine = Engine::default();
+        let query = engine
+            .compile(
+                br#"label_replace(label_join(counter_total, "row", "/", "job", "instance"), "copy", "$1", "row", "(.*)")"#,
+                EngineOptions::default(),
+                &control,
+            )
+            .unwrap();
+        let members = 64;
+        let widths = [1, 8192];
+        let peaks = widths.map(|width| {
+            let mut provider = FixtureProvider::new(0, 1, members);
+            for row in &mut provider.series {
+                row.labels.push((b"padding".to_vec(), vec![b'x'; width]));
+            }
+            let report = query.collect_streaming_reported(
+                &provider,
+                QueryRequest::Instant { time_ms: 1000 },
+                &control,
+            );
+            assert!(report.result.unwrap().series.is_empty());
+            provider.assert_closed();
+            report.observations.memory[MemoryKind::Workspace as usize].peak
+        });
+        // Keeping every member's unchanged field would add at least this entire payload.
+        let roster_growth = members * (widths[1] - widths[0]);
+        assert!(
+            peaks[1].saturating_sub(peaks[0]) < roster_growth as u64 / 2,
+            "{peaks:?}"
+        );
     }
 
     #[test]

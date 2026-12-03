@@ -244,7 +244,8 @@ impl ProductiveTick {
             control.check()?;
             catalog
                 .with_series(selector, ordinal, |series| {
-                    let labels = series_labels.views(ordinal, series, control, account)?;
+                    let rewritten = std::cell::OnceCell::new();
+                    let labels = series_labels.views(series, &rewritten, control, account)?;
                     if let Some(seen) = &mut cleaned {
                         let key = crate::label_hash::full_views(
                             labels.iter().copied(),
