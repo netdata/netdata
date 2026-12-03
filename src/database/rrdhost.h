@@ -347,7 +347,7 @@ struct rrdhost {
     //   any other value                that receiver has detached: the now_boottime_sec() until which
     //                                  they may still be published. A later connection that commits no
     //                                  labels leaves it as it is.
-    time_t aclk_streamed_labels_state;
+    time_t aclk_streamed_labels_state __attribute__((aligned(8))); // 8-byte atomics on 32-bit time64 targets
 
     // ------------------------------------------------------------------------
     // health monitoring options
