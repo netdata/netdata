@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package decision is the policy core of one high availability group: from what a member sees of its group, it
-// decides the member's role, the group's active member and the owner of every ownership unit.
+// decides the member's state, the group's active member and the owner of every ownership unit.
 //
 // The core is pure. It performs no I/O, starts no goroutines and never reads the clock: the caller passes the time
 // and the membership view to every call. One Core serves one group and holds no state outside itself. See
@@ -14,28 +14,7 @@ import (
 	"time"
 )
 
-// Role is what a member advertises to its peers.
-type Role uint8
-
-const (
-	// RoleStandby means the member is not the group's active member.
-	RoleStandby Role = iota
-	// RoleActive means the member is the group's active member as far as it knows.
-	RoleActive
-)
-
-func (r Role) String() string {
-	switch r {
-	case RoleStandby:
-		return "standby"
-	case RoleActive:
-		return "active"
-	default:
-		return "unknown"
-	}
-}
-
-// State is the member's own state. Pending and standby are both advertised as RoleStandby.
+// State is a member's state. Members advertise it to each other.
 type State uint8
 
 const (
@@ -60,19 +39,11 @@ func (s State) String() string {
 	}
 }
 
-// Role returns the role a member in this state advertises.
-func (s State) Role() Role {
-	if s == StateActive {
-		return RoleActive
-	}
-	return RoleStandby
-}
-
-// Member is what one member advertises to the others: its identity, role, takeover epoch and the units its local
+// Member is what one member advertises to the others: its identity, state, takeover epoch and the units its local
 // consumers hold leases on.
 type Member struct {
 	ID    string
-	Role  Role
+	State State
 	Epoch uint64
 	Units []string
 }
@@ -104,9 +75,7 @@ func (u Unit) SingleCandidate() bool {
 
 // Decision is the result of one evaluation.
 type Decision struct {
-	// State is this member's state.
-	State State
-	// Self is what this member advertises to its peers now. Units is sorted.
+	// Self is what this member advertises to its peers now, its state included. Units is sorted.
 	Self Member
 	// PersistEpoch is true when Self.Epoch changed since the previous decision. The caller MUST persist it before it
 	// publishes Self.

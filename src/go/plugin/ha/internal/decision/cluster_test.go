@@ -4,6 +4,7 @@ package decision
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -21,7 +22,12 @@ var testStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // cluster simulates a group in synchronous rounds of one tick. In every round each live member renews the leases
 // of its units, evaluates with what its peers published in the previous round, and publishes its own advertisement.
-// A member that crashed or is paused is invisible to the others at once, as if failure detection were instant.
+// A member that crashed or is paused is invisible to the others at once, as if failure detection were instant. A
+// stalled member stays visible with its last advertisement but neither renews leases nor evaluates, like a member
+// whose failure is not detected yet or whose decision loop is stuck.
+//
+// Every round also checks two invariants: the persisted epoch equals the advertised one, and no evaluating member
+// stays pending for twice the hold-down.
 type cluster struct {
 	t     *testing.T
 	now   time.Time
@@ -37,11 +43,14 @@ type node struct {
 	core      *Core
 	crashed   bool
 	paused    bool
+	stalled   bool
 	units     []string
 	persisted uint64
 	adv       Member
 	published bool
 	last      Decision
+	// pendingFrom is when the member last entered StatePending.
+	pendingFrom time.Time
 }
 
 func newCluster(t *testing.T, epochs map[string]uint64, units map[string][]string) *cluster {
@@ -54,9 +63,10 @@ func newCluster(t *testing.T, epochs map[string]uint64, units map[string][]strin
 	}
 	for id, epoch := range epochs {
 		n := &node{
-			id:        id,
-			units:     units[id],
-			persisted: epoch,
+			id:          id,
+			units:       units[id],
+			persisted:   epoch,
+			pendingFrom: c.now,
 		}
 		n.core = c.newCore(id, epoch)
 		c.nodes[id] = n
@@ -75,15 +85,12 @@ func (c *cluster) newCore(id string, epoch uint64) *Core {
 }
 
 func (c *cluster) ids() []string {
-	ids := make([]string, 0, len(c.nodes))
-	for id := range c.nodes {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	return ids
+	return slices.Sorted(maps.Keys(c.nodes))
 }
 
 func (n *node) live() bool { return !n.crashed && !n.paused }
+
+func (n *node) evaluates() bool { return n.live() && !n.stalled }
 
 func (c *cluster) visible(observer, target string) bool {
 	n := c.nodes[target]
@@ -97,7 +104,7 @@ func (c *cluster) tick() {
 	decisions := make(map[string]Decision, len(ids))
 	for _, id := range ids {
 		n := c.nodes[id]
-		if !n.live() {
+		if !n.evaluates() {
 			continue
 		}
 		for _, u := range n.units {
@@ -117,8 +124,20 @@ func (c *cluster) tick() {
 		if d.PersistEpoch {
 			n.persisted = d.Self.Epoch
 		}
+		if n.persisted != d.Self.Epoch {
+			c.t.Errorf("t=%s: %s advertises epoch %d but persisted %d", c.now.Sub(testStart), id, d.Self.Epoch,
+				n.persisted)
+		}
+		if d.Self.State == StatePending {
+			if n.last.Self.State != StatePending {
+				n.pendingFrom = c.now
+			}
+			if c.now.Sub(n.pendingFrom) >= 2*testHoldDown {
+				c.t.Errorf("t=%s: %s pending since %s", c.now.Sub(testStart), id, n.pendingFrom.Sub(testStart))
+			}
+		}
 		n.adv, n.published, n.last = d.Self, true, d
-		if d.State == StateActive {
+		if d.Self.State == StateActive {
 			active++
 		}
 	}
@@ -140,8 +159,9 @@ func (c *cluster) crash(id string) {
 
 func (c *cluster) restart(id string) {
 	n := c.nodes[id]
-	n.crashed, n.paused, n.published = false, false, false
+	n.crashed, n.paused, n.stalled, n.published = false, false, false, false
 	n.core = c.newCore(id, n.persisted)
+	n.last, n.pendingFrom = Decision{}, c.now
 }
 
 func (c *cluster) setCut(a, b string, cut bool) {
@@ -160,7 +180,7 @@ type memberView struct {
 
 func (n *node) view() memberView {
 	v := memberView{
-		State:  n.last.State,
+		State:  n.last.Self.State,
 		Epoch:  n.last.Self.Epoch,
 		Active: n.last.Active,
 		Split:  n.last.Split(),
@@ -194,6 +214,8 @@ func pause(id string) action {
 	return func(c *cluster) { c.nodes[id].paused = true; c.nodes[id].published = false }
 }
 func resume(id string) action  { return func(c *cluster) { c.nodes[id].paused = false } }
+func stall(id string) action   { return func(c *cluster) { c.nodes[id].stalled = true } }
+func unstall(id string) action { return func(c *cluster) { c.nodes[id].stalled = false } }
 func promote(id string) action { return func(c *cluster) { c.nodes[id].core.Promote() } }
 func cutLink(a, b string) action {
 	return func(c *cluster) { c.setCut(a, b, true) }

@@ -74,7 +74,8 @@ func (c *Core) Promote() {
 }
 
 // Evaluate decides with the peers this member sees now. Peers carry what each one last advertised; entries with an
-// empty ID or this member's ID are ignored, and of two entries with one ID the first-ranked is used.
+// empty ID or this member's ID are ignored, and of two entries with one ID the first-ranked is used, the more
+// advanced state (active, then standby, then pending) breaking a tie.
 func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
 	c.expireLeases(now)
 	view := c.normalize(peers)
@@ -86,7 +87,7 @@ func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
 
 	self := Member{
 		ID:    c.cfg.Self,
-		Role:  c.state.Role(),
+		State: c.state,
 		Epoch: c.epoch,
 		Units: slices.Sorted(maps.Keys(c.leases)),
 	}
@@ -94,7 +95,6 @@ func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
 
 	actives := activeMembers(members)
 	d := Decision{
-		State:          c.state,
 		Self:           self,
 		PersistEpoch:   c.epochChanged,
 		ActiveMembers:  actives,
@@ -126,7 +126,10 @@ func (c *Core) normalize(peers []Member) []Member {
 		if r := cmp.Compare(a.ID, b.ID); r != 0 {
 			return r
 		}
-		return compareRank(a, b)
+		if r := compareRank(a, b); r != 0 {
+			return r
+		}
+		return cmp.Compare(b.State, a.State)
 	})
 	return slices.CompactFunc(view, func(a, b Member) bool { return a.ID == b.ID })
 }
@@ -136,7 +139,7 @@ func (c *Core) updateState(now time.Time, view []Member) {
 		ID:    c.cfg.Self,
 		Epoch: c.epoch,
 	}
-	activePeer, hasActivePeer := firstRanked(view, func(m Member) bool { return m.Role == RoleActive })
+	activePeer, hasActivePeer := firstRanked(view, func(m Member) bool { return m.State == StateActive })
 
 	switch {
 	case c.promote && c.state != StateActive:
@@ -153,7 +156,11 @@ func (c *Core) updateState(now time.Time, view []Member) {
 			c.noActiveSince = now
 		}
 		waited := now.Sub(c.noActiveSince)
-		first := !slices.ContainsFunc(view, func(m Member) bool { return compareRank(m, selfRank) < 0 })
+		// Only a pending peer may take over in this member's place; a standby peer sees an active member this
+		// member does not.
+		first := !slices.ContainsFunc(view, func(m Member) bool {
+			return m.State == StatePending && compareRank(m, selfRank) < 0
+		})
 		if waited >= 2*c.cfg.HoldDown || (waited >= c.cfg.HoldDown && first) {
 			c.takeOver()
 		}
@@ -224,8 +231,7 @@ func chooseOwner(active string, holders []Member, candidates []string) string {
 	if slices.Contains(candidates, active) {
 		return active
 	}
-	first, _ := firstRanked(holders, func(Member) bool { return true })
-	return first.ID
+	return slices.MinFunc(holders, compareRank).ID
 }
 
 func (c *Core) nextEvaluation(now time.Time) time.Time {
@@ -249,7 +255,7 @@ func (c *Core) nextEvaluation(now time.Time) time.Time {
 func activeMembers(members []Member) []string {
 	var actives []Member
 	for _, m := range members {
-		if m.Role == RoleActive {
+		if m.State == StateActive {
 			actives = append(actives, m)
 		}
 	}

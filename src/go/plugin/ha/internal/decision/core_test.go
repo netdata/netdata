@@ -78,29 +78,54 @@ func TestEvaluate(t *testing.T) {
 			leases: []string{"u"},
 			now:    at(time.Second),
 			want: Decision{
-				State: StatePending,
 				Self: Member{
 					ID:    "a",
-					Role:  RoleStandby,
+					State: StatePending,
 					Units: []string{"u"},
 				},
 				Units:          []Unit{{ID: "u", Candidates: []string{"a"}}},
 				NextEvaluation: at(3 * time.Second),
 			},
 		},
+		"pending without leases wakes at the end of the hold-down": {
+			now: at(time.Second),
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StatePending,
+				},
+				Units:          []Unit{},
+				NextEvaluation: at(5 * time.Second),
+			},
+		},
+		"of two entries with one ID and epoch the more advanced state is used": {
+			now: at(time.Second),
+			peers: []Member{
+				{ID: "b", State: StateStandby, Epoch: 2},
+				{ID: "b", State: StateActive, Epoch: 2},
+			},
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateStandby,
+				},
+				Active:        "b",
+				ActiveMembers: []string{"b"},
+				Units:         []Unit{},
+			},
+		},
 		"invalid and duplicate peers are ignored": {
 			now: at(time.Second),
 			peers: []Member{
-				{ID: "", Role: RoleActive, Epoch: 9},
-				{ID: "a", Role: RoleActive, Epoch: 9},
-				{ID: "b", Role: RoleStandby, Epoch: 1, Units: []string{"x", "x", ""}},
-				{ID: "b", Role: RoleActive, Epoch: 3, Units: []string{"y"}},
+				{ID: "", State: StateActive, Epoch: 9},
+				{ID: "a", State: StateActive, Epoch: 9},
+				{ID: "b", State: StateStandby, Epoch: 1, Units: []string{"x", "x", ""}},
+				{ID: "b", State: StateActive, Epoch: 3, Units: []string{"y"}},
 			},
 			want: Decision{
-				State: StateStandby,
 				Self: Member{
-					ID:   "a",
-					Role: RoleStandby,
+					ID:    "a",
+					State: StateStandby,
 				},
 				Active:        "b",
 				ActiveMembers: []string{"b"},
@@ -110,15 +135,14 @@ func TestEvaluate(t *testing.T) {
 		"takeover epoch is above every epoch seen": {
 			epoch: 2,
 			prep: func(c *Core) {
-				c.Evaluate(at(time.Second), []Member{{ID: "b", Role: RoleActive, Epoch: 7}})
+				c.Evaluate(at(time.Second), []Member{{ID: "b", State: StateActive, Epoch: 7}})
 				c.Evaluate(at(2*time.Second), nil)
 			},
 			now: at(7 * time.Second),
 			want: Decision{
-				State: StateActive,
 				Self: Member{
 					ID:    "a",
-					Role:  RoleActive,
+					State: StateActive,
 					Epoch: 8,
 				},
 				PersistEpoch:  true,
@@ -127,14 +151,28 @@ func TestEvaluate(t *testing.T) {
 				Units:         []Unit{},
 			},
 		},
-		"a pending member that does not rank first waits for twice the hold-down": {
+		"a pending member does not defer to a higher-ranked standby peer": {
 			now:   at(6 * time.Second),
-			peers: []Member{{ID: "b", Role: RoleStandby, Epoch: 1}},
+			peers: []Member{{ID: "b", State: StateStandby, Epoch: 1}},
 			want: Decision{
-				State: StatePending,
 				Self: Member{
-					ID:   "a",
-					Role: RoleStandby,
+					ID:    "a",
+					State: StateActive,
+					Epoch: 2,
+				},
+				PersistEpoch:  true,
+				Active:        "a",
+				ActiveMembers: []string{"a"},
+				Units:         []Unit{},
+			},
+		},
+		"a pending member defers to a higher-ranked pending peer up to twice the hold-down": {
+			now:   at(6 * time.Second),
+			peers: []Member{{ID: "b", State: StatePending, Epoch: 1}},
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StatePending,
 				},
 				Units:          []Unit{},
 				NextEvaluation: at(10 * time.Second),
@@ -144,12 +182,11 @@ func TestEvaluate(t *testing.T) {
 			epoch: 4,
 			prep:  func(c *Core) { c.Promote(); c.Evaluate(at(time.Second), nil) },
 			now:   at(2 * time.Second),
-			peers: []Member{{ID: "b", Role: RoleActive, Epoch: 5}},
+			peers: []Member{{ID: "b", State: StateActive, Epoch: 5}},
 			want: Decision{
-				State: StateActive,
 				Self: Member{
 					ID:    "a",
-					Role:  RoleActive,
+					State: StateActive,
 					Epoch: 5,
 				},
 				Active:        "a",
@@ -160,12 +197,11 @@ func TestEvaluate(t *testing.T) {
 		"an active member steps down for a higher-ranked active peer": {
 			prep:  func(c *Core) { c.Promote(); c.Evaluate(at(time.Second), nil) },
 			now:   at(2 * time.Second),
-			peers: []Member{{ID: "b", Role: RoleActive, Epoch: 2}},
+			peers: []Member{{ID: "b", State: StateActive, Epoch: 2}},
 			want: Decision{
-				State: StateStandby,
 				Self: Member{
 					ID:    "a",
-					Role:  RoleStandby,
+					State: StateStandby,
 					Epoch: 1,
 				},
 				Active:        "b",
@@ -176,16 +212,15 @@ func TestEvaluate(t *testing.T) {
 		"a resumed active member trusts its view until it shows the new active member": {
 			prep: func(c *Core) {
 				c.Promote()
-				c.Evaluate(at(time.Second), []Member{{ID: "b", Role: RoleStandby}})
+				c.Evaluate(at(time.Second), []Member{{ID: "b", State: StateStandby}})
 			},
 			// A stale view after a long pause still shows b as standby.
 			now:   at(time.Minute),
-			peers: []Member{{ID: "b", Role: RoleStandby}},
+			peers: []Member{{ID: "b", State: StateStandby}},
 			want: Decision{
-				State: StateActive,
 				Self: Member{
 					ID:    "a",
-					Role:  RoleActive,
+					State: StateActive,
 					Epoch: 1,
 				},
 				Active:        "a",
@@ -201,10 +236,9 @@ func TestEvaluate(t *testing.T) {
 			},
 			now: at(4 * time.Second),
 			want: Decision{
-				State: StatePending,
 				Self: Member{
 					ID:    "a",
-					Role:  RoleStandby,
+					State: StatePending,
 					Units: []string{"v"},
 				},
 				Units:          []Unit{{ID: "v", Candidates: []string{"a"}}},

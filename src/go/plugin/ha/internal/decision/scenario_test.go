@@ -309,18 +309,19 @@ func TestScenarios(t *testing.T) {
 			},
 			noDoubleActive: true,
 		},
-		"member deferring to a higher-ranked member takes over after twice the hold-down": {
+		"member that sees only a standby peer takes over after the hold-down": {
 			epochs: map[string]uint64{"a": 0, "b": 0, "c": 5},
 			units:  map[string][]string{"a": {"s"}, "b": {"s"}, "c": {"s"}},
 			setup:  cutLink("b", "c"),
 			steps: []scenarioStep{
-				{run: 9 * time.Second, want: map[string]memberView{
+				{run: 6 * time.Second, want: map[string]memberView{
 					"a": {State: StateStandby, Active: "c"},
-					// b sees only a, which ranks first but never takes over because it sees c active.
+					// b defers to a while a is pending and ranks first.
 					"b": {State: StatePending},
 					"c": {State: StateActive, Epoch: 6, Active: "c", Owned: []string{"s"}},
 				}},
 				{run: time.Second, want: map[string]memberView{
+					// a is standby: it sees c active, which b cannot see.
 					"a": {State: StateStandby, Active: "c"},
 					"b": {State: StateActive, Epoch: 1, Active: "b", Owned: []string{"s"}},
 					"c": {State: StateActive, Epoch: 6, Active: "c", Owned: []string{"s"}},
@@ -336,6 +337,30 @@ func TestScenarios(t *testing.T) {
 					"c": {State: StateActive, Epoch: 6, Active: "c", Owned: []string{"s"}},
 				}},
 			},
+		},
+		"stalled higher-ranked pending member delays takeover to twice the hold-down": {
+			epochs: pairEpochs,
+			units:  pairUnits,
+			steps: []scenarioStep{
+				{run: time.Second},
+				{do: stall("a"), run: 8 * time.Second, want: map[string]memberView{
+					"a": {State: StatePending},
+					"b": {State: StatePending},
+				}},
+				{run: time.Second, want: map[string]memberView{
+					"a": {State: StatePending},
+					"b": {State: StateActive, Epoch: 1, Active: "b", Owned: []string{"s", "ub"}},
+				}},
+				{do: unstall("a"), run: time.Second, want: map[string]memberView{
+					"a": {State: StateStandby, Active: "b", Owned: []string{"ua"}},
+					"b": {State: StateActive, Epoch: 1, Active: "b", Owned: []string{"s", "ub"}},
+				}},
+				{run: quiet, want: map[string]memberView{
+					"a": {State: StateStandby, Active: "b", Owned: []string{"ua"}},
+					"b": {State: StateActive, Epoch: 1, Active: "b", Owned: []string{"s", "ub"}},
+				}},
+			},
+			noDoubleActive: true,
 		},
 	}
 

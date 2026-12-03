@@ -27,8 +27,9 @@ const (
 
 var modelUnits = []string{"u0", "u1", "u2", "u3", "u4", "u5"}
 
-// TestModel drives groups of two to four members through random schedules of crashes, restarts, pauses, one-way
-// and two-way link cuts, unit list changes and handovers. Once every member runs and every link is up, the views
+// TestModel drives groups of two to four members through random schedules of crashes, restarts, pauses, stalls
+// (a member that stays visible but stops deciding), one-way and two-way link cuts, unit list changes and handovers.
+// Every round checks the harness invariants (see cluster). Once every member runs and every link is up, the views
 // converge and the test checks that exactly one member is active, every unit has exactly one owner that all members
 // agree on, and that nothing moves while nothing changes.
 func TestModel(t *testing.T) {
@@ -115,7 +116,7 @@ func runModelSchedule(t *testing.T, seed uint64) (*cluster, string) {
 
 	for range 10 + rng.IntN(30) {
 		event := "none"
-		switch rng.IntN(9) {
+		switch rng.IntN(11) {
 		case 0:
 			if n, ok := pick(func(n *node) bool { return !n.crashed }); ok {
 				c.crash(n.id)
@@ -158,6 +159,16 @@ func runModelSchedule(t *testing.T, seed uint64) (*cluster, string) {
 				n.core.Promote()
 				event = "promote " + n.id
 			}
+		case 9:
+			if n, ok := pick(func(n *node) bool { return n.evaluates() }); ok {
+				stall(n.id)(c)
+				event = "stall " + n.id
+			}
+		case 10:
+			if n, ok := pick(func(n *node) bool { return n.stalled }); ok {
+				unstall(n.id)(c)
+				event = "unstall " + n.id
+			}
 		}
 		d := time.Duration(rng.IntN(16)) * testTick
 		c.run(d)
@@ -169,7 +180,7 @@ func runModelSchedule(t *testing.T, seed uint64) (*cluster, string) {
 		if n.crashed {
 			c.restart(id)
 		}
-		n.paused = false
+		n.paused, n.stalled = false, false
 	}
 	clear(c.cut)
 	c.run(modelSettle)
@@ -194,7 +205,7 @@ func checkConverged(c *cluster) error {
 
 	var actives []string
 	for _, id := range ids {
-		if c.nodes[id].last.State == StateActive {
+		if c.nodes[id].last.Self.State == StateActive {
 			actives = append(actives, id)
 		}
 	}
