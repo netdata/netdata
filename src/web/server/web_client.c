@@ -531,9 +531,12 @@ static int web_server_static_file(struct web_client *w, char *filename) {
 #if defined(OS_WINDOWS)
         // On UCRT64 a missing static file is the most common symptom of a failed
         // POSIX-to-Windows path translation; log at WARNING so it leaves a fingerprint.
+        // Any client can request missing files, so at most once a minute: the daemon
+        // log's flood protection must not be spent on 404s.
         {
             int lookup_errno = errno;
-            nd_log(NDLS_DAEMON, NDLP_WARNING,
+            nd_log_limit_static_global_var(erl, 60, 0);
+            nd_log_limit(&erl, NDLS_DAEMON, NDLP_WARNING,
                    "%llu: WEB: cannot find static file '%s' under web dir '%s' (errno=%d %s). "
                    "If the file exists on disk, UCRT64 may not have translated the POSIX path.",
                    w->id, filename, netdata_configured_web_dir, lookup_errno, strerror(lookup_errno));
