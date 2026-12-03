@@ -68,14 +68,7 @@ static void nd_sock_close(ND_SOCK *s) {
     netdata_ssl_close(&s->ssl);
 
     if(s->fd != -1) {
-#if defined(OS_WINDOWS)
-        if (fd_is_socket(s->fd))
-            sock_close(s->fd);
-        else
-            close(s->fd);
-#else
-        close(s->fd);
-#endif
+        sock_close(s->fd);
         s->fd = -1;
     }
 
