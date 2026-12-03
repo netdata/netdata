@@ -782,6 +782,98 @@ pub(crate) fn matrix<'a, S: Series>(
     Ok(extension)
 }
 
+pub(crate) fn smooth_input(
+    time: i64,
+    lookback_ns: i64,
+    data_bounds: crate::storage::TimeBounds,
+) -> RateInput {
+    let lookback_ms = lookback_ns / 1_000_000;
+    RateInput {
+        window: crate::range_float::RateWindow {
+            start_ms: time.wrapping_sub(lookback_ms),
+            end_ms: time.wrapping_add(lookback_ms),
+            range_ns: lookback_ns.wrapping_mul(2),
+            start_timestamps: false,
+        },
+        range_start_ms: time,
+        range_end_ms: time,
+        data_bounds: Some(data_bounds),
+    }
+}
+
+/// One float slot holds the left neighbor until the first point at or past the lookup.
+#[cfg(any(test, feature = "qualification"))]
+pub(crate) struct ForwardSmooth {
+    input: RateInput,
+    description: Description,
+    float: Option<(i64, f64)>,
+    capture: crate::statistics::OwnedSamples,
+}
+
+#[cfg(any(test, feature = "qualification"))]
+impl ForwardSmooth {
+    pub(crate) fn new(input: RateInput, account: &QueryAccounting) -> Self {
+        Self {
+            input,
+            description: Description::default(),
+            float: None,
+            capture: crate::statistics::OwnedSamples::new(account, 0),
+        }
+    }
+
+    pub(crate) fn receive(&mut self, sample: SampleRef<'_>) {
+        let settled = self.description.at_end.is_some();
+        self.description
+            .observe(self.description.count, sample, self.input);
+        if self.description.histograms {
+            if self.float.take().is_some() {
+                self.capture.resize(0);
+            }
+            return;
+        }
+        let SampleValueRef::Float(value) = sample.value else {
+            unreachable!()
+        };
+        if settled {
+            return;
+        }
+        let lookup = self.input.range_end_ms;
+        if sample.time_ms <= lookup {
+            if self.float.is_none() {
+                self.capture.resize(1);
+            }
+            self.float = Some((sample.time_ms, value));
+        } else if let Some((previous, left)) = self.float {
+            let value = interpolate_float(
+                left,
+                value,
+                lookup.wrapping_sub(previous) as f64,
+                sample.time_ms.wrapping_sub(previous) as f64,
+                false,
+            );
+            self.float = Some((lookup, value));
+        }
+    }
+
+    pub(crate) fn finish<E>(
+        self,
+        control: &Control,
+        account: &QueryAccounting,
+        visit: impl FnMut(&mut Visit<'_>) -> Result<(), E>,
+    ) -> Result<RateOutput, E>
+    where
+        E: From<StorageError> + From<Interrupted>,
+    {
+        Operands {
+            input: self.input,
+            control,
+            account,
+            visit,
+        }
+        .smooth(self.description, self.float.map(|(_, value)| value))
+    }
+}
+
 pub(crate) fn smooth<S: Series>(
     series: &S,
     input: RateInput,
@@ -797,59 +889,73 @@ pub(crate) fn smooth<S: Series>(
         account,
     };
     let description = reader.describe()?;
-    let mut output = RateOutput {
-        nonempty: description.count != 0,
-        progress: description.progress,
-        ..RateOutput::default()
-    };
-    // Classification covers the complete acquired window, including distant neighbors.
-    if description.floats && description.histograms {
-        output.note(AnnotationKind::MixedFloatsHistograms);
-        return Ok(output);
-    }
-    let mut operands = reader.operands();
-    let time = input.range_end_ms;
-    if let Some((index, next_time)) = description.at_end {
-        if next_time == time {
-            let mut point = operands.point(index)?;
+    reader.operands().smooth(description, None)
+}
+
+impl<E, V> Operands<'_, V>
+where
+    E: From<StorageError> + From<Interrupted>,
+    V: FnMut(&mut Visit<'_>) -> Result<(), E>,
+{
+    fn smooth(&mut self, description: Description, float: Option<f64>) -> Result<RateOutput, E> {
+        let mut output = RateOutput {
+            nonempty: description.count != 0,
+            progress: description.progress,
+            ..RateOutput::default()
+        };
+        // Classification covers the complete acquired window, including distant neighbors.
+        if description.floats && description.histograms {
+            output.note(AnnotationKind::MixedFloatsHistograms);
+            return Ok(output);
+        }
+        if let Some(value) = float {
+            output.value = Some(OwnedValue::Float(value));
+            output.account_value(self.account);
+            return Ok(output);
+        }
+        let time = self.input.range_end_ms;
+        if let Some((index, next_time)) = description.at_end {
+            if next_time == time {
+                let mut point = self.point(index)?;
+                if let OwnedValue::Histogram(value) = &mut point.value {
+                    value.normalize_copy_fields();
+                }
+                output.float_samples = point.float_samples;
+                output.value = Some(point.value);
+            } else if index > 0 {
+                let previous = self.point(index - 1)?;
+                let next = self.point(index)?;
+                let counter = match (&previous.value, &next.value) {
+                    (OwnedValue::Histogram(previous), OwnedValue::Histogram(next)) => {
+                        let previous = previous.as_ref();
+                        let next = next.as_ref();
+                        if (previous.schema == CUSTOM_BUCKETS_SCHEMA)
+                            != (next.schema == CUSTOM_BUCKETS_SCHEMA)
+                        {
+                            output.note(AnnotationKind::MixedExponentialCustomHistograms);
+                            return Ok(output);
+                        }
+                        previous.reset_hint != GAUGE || next.reset_hint != GAUGE
+                    }
+                    _ => false,
+                };
+                if let Some(value) = self.interpolate(previous, next, time, counter, &mut output)? {
+                    output.float_samples = value.float_samples;
+                    output.value = Some(value.value);
+                }
+            }
+        } else if let Some(index) = description.count.checked_sub(1) {
+            let mut point = self.point(index)?;
             if let OwnedValue::Histogram(value) = &mut point.value {
                 value.normalize_copy_fields();
+                value.set_reset_hint(crate::histogram::UNKNOWN_RESET);
             }
             output.float_samples = point.float_samples;
             output.value = Some(point.value);
-        } else if index > 0 {
-            let previous = operands.point(index - 1)?;
-            let next = operands.point(index)?;
-            let counter = match (&previous.value, &next.value) {
-                (OwnedValue::Histogram(previous), OwnedValue::Histogram(next)) => {
-                    let previous = previous.as_ref();
-                    let next = next.as_ref();
-                    if (previous.schema == CUSTOM_BUCKETS_SCHEMA)
-                        != (next.schema == CUSTOM_BUCKETS_SCHEMA)
-                    {
-                        output.note(AnnotationKind::MixedExponentialCustomHistograms);
-                        return Ok(output);
-                    }
-                    previous.reset_hint != GAUGE || next.reset_hint != GAUGE
-                }
-                _ => false,
-            };
-            if let Some(value) = operands.interpolate(previous, next, time, counter, &mut output)? {
-                output.float_samples = value.float_samples;
-                output.value = Some(value.value);
-            }
         }
-    } else if let Some(index) = description.count.checked_sub(1) {
-        let mut point = operands.point(index)?;
-        if let OwnedValue::Histogram(value) = &mut point.value {
-            value.normalize_copy_fields();
-            value.set_reset_hint(crate::histogram::UNKNOWN_RESET);
-        }
-        output.float_samples = point.float_samples;
-        output.value = Some(point.value);
+        output.account_value(self.account);
+        Ok(output)
     }
-    output.account_value(account);
-    Ok(output)
 }
 
 pub(crate) fn evaluate<S: Series>(

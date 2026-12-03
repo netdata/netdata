@@ -1582,6 +1582,69 @@ fn literal_map_parameters_apply_after_the_window_is_evaluated() {
 }
 
 #[test]
+fn smoothed_selector_interpolates_once_on_its_source_clock() {
+    fn sample(index: usize) -> Sample {
+        let (time_ms, value) = [(4000, 100.), (4500, 4.), (5500, 8.), (6000, 100.)][index];
+        Sample {
+            time_ms,
+            value: SampleValue::Float(value),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let engine = Engine::default();
+    let mut options = EngineOptions {
+        lookback_ms: 1000,
+        ..EngineOptions::default()
+    };
+    options.parser.extended_range_selectors = true;
+    for (expression, request, times, expected) in [
+        (
+            "counter_total smoothed",
+            QueryRequest::Instant { time_ms: 5000 },
+            vec![5000],
+            6.0_f64,
+        ),
+        (
+            "abs(counter_total @ 5 smoothed)",
+            range(7000, 9000, 1000),
+            vec![7000, 8000, 9000],
+            6.0,
+        ),
+        (
+            "timestamp(abs(counter_total smoothed))",
+            QueryRequest::Instant { time_ms: 5000 },
+            vec![5000],
+            5.0,
+        ),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), options, &Control::default())
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 1);
+        provider.series[0].source.sample = sample;
+        let (result, observed) = collect(&query, &provider, request, true);
+        let points = times
+            .into_iter()
+            .map(|t| (t, expected.to_bits()))
+            .collect::<Vec<_>>();
+        assert_eq!(floats(&result.series[0]), points);
+        assert!(result.annotations.is_empty());
+        assert_eq!(observed.statistics.samples.total_queryable_samples, 0);
+        assert_eq!(observed.statistics.samples.samples_read, 3);
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            1
+        );
+        drop(result);
+        observed.assert_memory_released();
+    }
+}
+
+#[test]
 fn stored_extended_rates_keep_boundary_resets_in_reference_order() {
     fn sample(index: usize) -> Sample {
         let (time_ms, value) = [

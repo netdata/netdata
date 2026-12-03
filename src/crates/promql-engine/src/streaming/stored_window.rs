@@ -227,28 +227,22 @@ impl FoldRun<'_> {
                 account,
             )),
         };
-        let read_end = window.matrix.end_ms;
         let mut units = 0;
         let mut kernel_error = None;
         // The matrix iterator finishes this member before its function can fail.
-        reader.visit(Read::Forward, control, |sample| {
-            if !sample.value.is_stale() {
-                let sample = numeric::at_tick(sample, read_end);
-                add_units(&mut units, weight(sample.value), account);
-                if kernel_error.is_none() {
-                    match &mut reducer {
-                        Reducer::Extended(rate) => rate.receive(sample),
-                        Reducer::Window(Kernel::Fold(step))
-                            if sample.time_ms <= physical.start_ms =>
-                        {
-                            kernel_error = step
-                                .replace_transition_anchor(sample, control, account)
-                                .err()
-                                .map(Into::into);
-                        }
-                        Reducer::Window(kernel) => {
-                            kernel_error = kernel.receive(sample, control, account).err()
-                        }
+        reader.visit_members(Read::Forward, control, |_, sample| {
+            add_units(&mut units, weight(sample.value), account);
+            if kernel_error.is_none() {
+                match &mut reducer {
+                    Reducer::Extended(rate) => rate.receive(sample),
+                    Reducer::Window(Kernel::Fold(step)) if sample.time_ms <= physical.start_ms => {
+                        kernel_error = step
+                            .replace_transition_anchor(sample, control, account)
+                            .err()
+                            .map(Into::into);
+                    }
+                    Reducer::Window(kernel) => {
+                        kernel_error = kernel.receive(sample, control, account).err()
                     }
                 }
             }
@@ -273,13 +267,8 @@ impl FoldRun<'_> {
         let mut result = match reducer {
             Reducer::Extended(rate) => rate
                 .finish(control, account, |consume| {
-                    let mut index = 0;
-                    reader.visit(Read::Replay, control, |sample| {
-                        if !sample.value.is_stale() {
-                            consume(index, numeric::at_tick(sample, read_end))?;
-                            index += 1;
-                        }
-                        Ok(())
+                    reader.visit_members(Read::Replay, control, |index, sample| {
+                        Ok(consume(index, sample)?)
                     })
                 })?
                 .into(),
@@ -291,7 +280,7 @@ impl FoldRun<'_> {
                 &mut self.work,
                 |consume| {
                     reader.visit(Read::Replay, control, |sample| {
-                        consume(numeric::at_tick(sample, read_end))
+                        consume(numeric::at_tick(sample, window.matrix.end_ms))
                     })
                 },
             )?,

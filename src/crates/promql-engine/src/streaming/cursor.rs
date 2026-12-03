@@ -210,6 +210,25 @@ impl<'a, S: SeriesSource> MatrixStream<'a, S> {
         }
     }
 
+    /// Every numerical pass sees the same sequence of present, window-projected members.
+    pub(crate) fn visit_members(
+        &mut self,
+        read: Read,
+        control: &Control,
+        mut consume: impl FnMut(u64, SampleRef<'_>) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        let end = self.end_ms;
+        let mut index = 0;
+        self.visit(read, control, |sample| {
+            if !sample.value.is_stale() {
+                let value = crate::matrix_reader::window_value(sample.value, sample.time_ms, end);
+                consume(index, SampleRef { value, ..sample })?;
+                index += 1;
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn release(mut self, control: &Control) -> Result<(), ExecutionError> {
         if let Some(through) = self.stream.scanned_to() {
             self.stream.release_through(through, control)?;

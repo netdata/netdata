@@ -18,6 +18,37 @@ pub(crate) struct SelectorSchedule {
     pub(crate) lookback_ms: i64,
 }
 
+/// Smoothing classifies every live point in the widened window before choosing its brackets.
+pub(crate) fn smooth_once(
+    series: &impl Series,
+    input: crate::range_float::RateInput,
+    statistics_only: bool,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<crate::range_rates::RateOutput, ExecutionError> {
+    let interval = super::MatrixInterval::new(input.window.start_ms, input.window.end_ms);
+    let bounds = input
+        .data_bounds
+        .expect("prepared smoothed selector bounds");
+    let Some(reader) = super::open_matrix(series, bounds, interval, control, account)? else {
+        return Ok(crate::range_rates::RateOutput::default());
+    };
+    let mut reader = reader.with_statistics(statistics_only);
+    let mut smooth = crate::range_extended::ForwardSmooth::new(input, account);
+    reader.visit_members(super::Read::Forward, control, |_, sample| {
+        account.samples_read(statistics::weight(sample.value));
+        smooth.receive(sample);
+        Ok(())
+    })?;
+    let result = smooth.finish(control, account, |consume| {
+        reader.visit_members(super::Read::Replay, control, |index, sample| {
+            Ok(consume(index, sample)?)
+        })
+    })?;
+    reader.release(control)?;
+    Ok(result)
+}
+
 pub(crate) enum SelectorValue<'a> {
     Borrowed(crate::value::SampleValueRef<'a>),
     Owned(ValueParts),

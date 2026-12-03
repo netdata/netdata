@@ -24,6 +24,7 @@ pub(in crate::execution) struct SelectionPlan {
     invariant_output: Option<Grid>,
     offset_ms: i64,
     clock_values: bool,
+    smoothed: bool,
     labels: LabelProjection,
     statistics_only: bool,
     maps: AccountedVec<Map>,
@@ -219,6 +220,9 @@ impl SelectionPlan {
                     let fixed = prepared.timestamp(node, &selector.modifiers).is_some();
                     if selector.anchored
                         || selector.smoothed
+                            && ((!fixed && prepared.header.step_ms != 0)
+                                || query.timestamp_selectors[node.0]
+                                || !matches!(root, SelectorRoot::Values))
                         || (!fixed
                             && prepared.header.step_ms != 0
                             && maps.iter().copied().any(Map::needs_tick_diagnostics))
@@ -242,9 +246,9 @@ impl SelectionPlan {
                                     )
                                 )
                             })
-                            || !crate::evaluator::supports_selector_schedule(
+                            || !crate::evaluator::supports_selector_clock(
                                 node,
-                                selector,
+                                &selector.modifiers,
                                 prepared,
                                 false,
                                 lookback_ms,
@@ -268,7 +272,14 @@ impl SelectionPlan {
                     let Some(end_ms) = last.checked_sub(offset_ms) else {
                         return Ok(None);
                     };
-                    if start_ms.checked_sub(lookback_ms).is_none() {
+                    if start_ms.checked_sub(lookback_ms).is_none()
+                        || selector.smoothed
+                            && (end_ms.checked_add(lookback_ms).is_none()
+                                || prepared
+                                    .lookback_ns(query.options.lookback_ms)
+                                    .checked_mul(2)
+                                    .is_none())
+                    {
                         return Ok(None);
                     }
                     let labels = map_labels(
@@ -288,6 +299,7 @@ impl SelectionPlan {
                         invariant_output: fixed.then_some(grid),
                         offset_ms,
                         clock_values: query.timestamp_selectors[node.0],
+                        smoothed: selector.smoothed,
                         labels,
                         statistics_only: selector.skip_histogram_buckets,
                         maps,
@@ -366,9 +378,11 @@ impl SelectionPlan {
         } else {
             None
         };
-        catalog
-            .query()
-            .set_forward_range(schedule.start_ms, schedule.step_ms, width);
+        if !self.smoothed {
+            catalog
+                .query()
+                .set_forward_range(schedule.start_ms, schedule.step_ms, width);
+        }
         let mut notes = match catalog.expand(self.selector, control, account) {
             Ok(notes) => notes,
             Err(error) => {
@@ -379,7 +393,9 @@ impl SelectionPlan {
         let result = self.run_selected(
             query, catalog, scope, control, account, sink, width, operations, &mut notes,
         );
-        *annotations = notes.finish();
+        if !self.smoothed || result.is_ok() || matches!(&result, Err(ExecutionError::Sink(_))) {
+            *annotations = notes.finish();
+        }
         result
     }
 
@@ -440,6 +456,13 @@ impl SelectionPlan {
             effects: MapEffects::new(&self.maps, query, control, account),
             tick,
         };
+        let smoothed_input = self.smoothed.then(|| {
+            crate::range_extended::smooth_input(
+                schedule.start_ms,
+                scope.prepared.lookback_ns(query.options.lookback_ms),
+                scope.data_bounds,
+            )
+        });
         if self.clock_values {
             self.run_clocks(catalog, scope.data_bounds, &mut output)?;
             return output.finish(catalog, labels, notes);
@@ -449,6 +472,49 @@ impl SelectionPlan {
             account.work(1);
             catalog
                 .with_series(self.selector, ordinal, |series| {
+                    if let Some(input) = smoothed_input {
+                        let result = crate::streaming::selector::smooth_once(
+                            series,
+                            input,
+                            self.statistics_only,
+                            control,
+                            account,
+                        )?;
+                        if result.annotations.iter().any(Option::is_some) {
+                            let name = maps::series_label(series, b"__name__", control, account)?
+                                .unwrap_or_default();
+                            for kind in result.annotations.iter().copied().flatten() {
+                                notes.add(
+                                    kind,
+                                    name,
+                                    query.expression.arena[self.selector].span,
+                                    &query.expression.source,
+                                    control,
+                                    account,
+                                )?;
+                            }
+                        }
+                        if let Some(value) = result.into_parts() {
+                            // smoothSeries adds no logical memberships in the pinned evaluator.
+                            debug_assert!(
+                                output.tick.is_some(),
+                                "one physical smoothed clock stages its result"
+                            );
+                            output.emit(
+                                ordinal,
+                                series,
+                                &[],
+                                schedule.start_ms,
+                                SelectorPoint {
+                                    time_ms: schedule.start_ms,
+                                    start_time_ms: 0,
+                                    value: SelectorValue::Owned(value),
+                                },
+                                0,
+                            )?;
+                        }
+                        return Ok(());
+                    }
                     let span = series.native_selector_span();
                     let bounds = span.read_bounds(scope.data_bounds, schedule.lookback_ms);
                     if bounds.start_ms > bounds.end_ms.min(schedule.end_ms) {
@@ -651,7 +717,7 @@ impl SelectionPlan {
             .maps
             .iter()
             .any(|map| matches!(map, Map::Scalar { .. }));
-        if self.maps.is_empty() && !fixed && !delayed {
+        if self.maps.is_empty() && !fixed && !delayed && !self.smoothed {
             return Ok(None);
         }
         let header = prepared.evaluator_header();
@@ -679,7 +745,7 @@ impl SelectionPlan {
             .into());
         }
         let stage_scalar = has_scalar && prepared.header.step_ms == 0;
-        if !keys.output && !keys.input && !fixed && !stage_scalar {
+        if !keys.output && !keys.input && !fixed && !stage_scalar && !self.smoothed {
             return Ok(None);
         }
         let before_output = if delayed {

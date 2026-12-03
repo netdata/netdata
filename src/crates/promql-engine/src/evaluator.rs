@@ -1646,17 +1646,7 @@ impl<'a, 'q, Q: QueryProvider + 'q> Machine<'a, 'q, Q> {
         let lookback_ms = lookback_ns / 1_000_000;
         let data_ms = time_ms.wrapping_sub(offset_ms);
         let range_ms = lookback_ms.wrapping_mul(2);
-        let input = RateInput {
-            window: RateWindow {
-                start_ms: data_ms.wrapping_sub(lookback_ms),
-                end_ms: data_ms.wrapping_add(lookback_ms),
-                range_ns: lookback_ns.wrapping_mul(2),
-                start_timestamps: false,
-            },
-            range_start_ms: data_ms,
-            range_end_ms: data_ms,
-            data_bounds: Some(self.data_bounds),
-        };
+        let input = crate::range_extended::smooth_input(data_ms, lookback_ns, self.data_bounds);
         let matrix = MatrixWindow {
             first_end_ms: grid
                 .start_ms
