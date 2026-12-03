@@ -94,10 +94,10 @@ func ApplyPlan(api *netdataapi.API, plan Plan, env EmitEnv) error {
 	if env.UpdateEvery <= 0 {
 		env.UpdateEvery = 1
 	}
-	normalized := normalizeActions(plan.Actions)
-	if err := validateTypeIDBudget(env.TypeID, normalized); err != nil {
+	if err := validateTypeIDBudget(env.TypeID, plan.Actions); err != nil {
 		return err
 	}
+	normalized := normalizeActions(plan.Actions)
 	if len(normalized.updateCharts) > 0 && env.CollectedAt.IsZero() {
 		return fmt.Errorf("chartemit: emit env collection time is required for chart updates")
 	}
@@ -152,37 +152,45 @@ func emitHostSelection(api *netdataapi.API, env EmitEnv) error {
 	return nil
 }
 
-func validateTypeIDBudget(typeID string, actions normalizedActions) error {
+// validateTypeIDBudget rejects a plan whose emitted type.id would exceed the wire
+// limit. When several charts exceed it, the error names the chart of the first such
+// action in plan order.
+func validateTypeIDBudget(typeID string, actions []EngineAction) error {
 	typeID = sanitizeWireID(typeID)
 	if typeID == "" {
 		return fmt.Errorf("chartemit: emit env type_id is required")
 	}
-	seen := make(map[string]struct{})
-	for chartID := range actions.createCharts {
-		seen[chartID] = struct{}{}
-	}
-	for chartID := range actions.createDimsByID {
-		seen[chartID] = struct{}{}
-	}
-	for _, update := range actions.updateLabels {
-		seen[update.ChartID] = struct{}{}
-	}
-	for _, update := range actions.updateCharts {
-		seen[update.ChartID] = struct{}{}
-	}
-	for _, removeDim := range actions.removeDimensions {
-		seen[removeDim.ChartID] = struct{}{}
-	}
-	for _, removeChart := range actions.removeCharts {
-		seen[removeChart.ChartID] = struct{}{}
-	}
-	for chartID := range seen {
-		id := sanitizeWireID(chartID)
-		if len(typeID)+1+len(id) > maxTypeIDLen {
+	budget := maxTypeIDLen - len(typeID) - 1
+	for _, action := range actions {
+		chartID, ok := emittedChartID(action)
+		// Sanitizing never lengthens an ID, so an ID within the budget raw needs no sanitizing.
+		if !ok || len(chartID) <= budget {
+			continue
+		}
+		if id := sanitizeWireID(chartID); len(id) > budget {
 			return fmt.Errorf("%w (%d): %s.%s", ErrTypeIDBudgetExceeded, maxTypeIDLen, typeID, id)
 		}
 	}
 	return nil
+}
+
+// emittedChartID returns the chart ID of an action normalizeActions keeps.
+func emittedChartID(action EngineAction) (string, bool) {
+	switch v := action.(type) {
+	case CreateChartAction:
+		return v.ChartID, true
+	case CreateDimensionAction:
+		return v.ChartID, true
+	case UpdateChartLabelsAction:
+		return v.ChartID, true
+	case UpdateChartAction:
+		return v.ChartID, true
+	case RemoveDimensionAction:
+		return v.ChartID, true
+	case RemoveChartAction:
+		return v.ChartID, true
+	}
+	return "", false
 }
 
 func normalizeActions(actions []EngineAction) normalizedActions {
