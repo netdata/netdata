@@ -547,7 +547,8 @@ func (f *funcQueryPlan) explain(
 	}
 	defer func() { _ = conn.Close(ctx) }()
 
-	if _, err := conn.SimpleQuery(ctx, "BEGIN READ ONLY"); err != nil {
+	// Authorization needs a fresh role-catalog snapshot after reading the connection settings.
+	if _, err := conn.SimpleQuery(ctx, "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"); err != nil {
 		return timeout.queryError(ctx, err, "failed to start a read-only transaction")
 	}
 	// Capture the original fallback before pinning the catalog path for collector-owned SQL.

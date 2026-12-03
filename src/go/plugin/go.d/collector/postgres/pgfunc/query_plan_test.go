@@ -310,7 +310,7 @@ func TestFuncQueryPlan_Info(t *testing.T) {
 
 func targetRoleCalls(version int, widen bool, roleOID string) []planCall {
 	return []planCall{
-		{kind: "simple", sql: "BEGIN READ ONLY"},
+		{kind: "simple", sql: "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"},
 		{kind: "row", sql: planStartupSQL},
 		{kind: "simple", sql: catalogSearchPathSQL},
 		{kind: "row", sql: targetRoleSQL(version, widen), args: []string{roleOID}},
