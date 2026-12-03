@@ -3248,9 +3248,11 @@ static int test_inicfg_section_reload(void) {
 
     // reloading one section (as reload-labels does) must leave it exactly as the file has it now,
     // and must not touch the other sections
-    const char *tmpdir = getenv("TMPDIR");
-    if(!tmpdir || !*tmpdir)
-        tmpdir = P_tmpdir;
+    // the OS temporary directory; P_tmpdir is the drive root on UCRT64
+    char tmpdir[FILENAME_MAX + 1];
+    size_t tmpdir_length = sizeof(tmpdir);
+    if(uv_os_tmpdir(tmpdir, &tmpdir_length) != 0 || !tmpdir_length)
+        snprintfz(tmpdir, sizeof(tmpdir), "/tmp");
 
     char filename[FILENAME_MAX + 1];
     snprintfz(filename, sizeof(filename), "%s/netdata-unittest-inicfg-XXXXXX", tmpdir);
