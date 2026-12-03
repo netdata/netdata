@@ -65,6 +65,7 @@ require (
 	github.com/moby/moby/api v1.57.0
 	github.com/moby/moby/client v0.6.3
 	github.com/netdata/gosnmp v0.0.0-20261112121521-088919090b99
+	github.com/netdata/plugin-ipc/src/go v0.0.0-20261203213239-34791008fe72
 	github.com/netdata/systemd-journal-sdk/go v0.10.1-0.20261202192255-5eea9cd06f33
 	github.com/oiweiwei/go-msrpc v1.6.7
 	github.com/oiweiwei/gokrb5.fork/v9 v9.0.8
@@ -83,6 +84,7 @@ require (
 	github.com/tidwall/gjson v1.20.7
 	github.com/valyala/fastjson v1.6.10
 	github.com/vmware/govmomi v0.56.2
+	github.com/zeebo/xxh3 v1.1.0
 	go.mongodb.org/mongo-driver/v2 v2.10.1
 	go.opentelemetry.io/proto/otlp v1.11.1
 	go.uber.org/automaxprocs v1.6.0
@@ -187,6 +189,7 @@ require (
 	github.com/jcmturner/rpc/v2 v2.0.3 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/kamstrup/intmap v0.5.2 // indirect
+	github.com/klauspost/cpuid/v2 v2.4.0 // indirect
 	github.com/kr/pretty v0.3.1 // indirect
 	github.com/kr/text v0.2.0 // indirect
 	github.com/kylelemons/godebug v1.1.0 // indirect

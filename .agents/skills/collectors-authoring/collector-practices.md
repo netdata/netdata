@@ -337,6 +337,10 @@ Both clients (consume) and servers (offer) exist in all three languages. Real ex
 `src/collectors/cgroups.plugin/cgroup-netipc.c` is a netipc server offering cgroup metadata to other plugins. Upstream
 spec, tests, fuzz suite: <https://github.com/netdata/plugin-ipc>.
 
+- Go endpoints MUST take the run directory and auth token from `src/go/pkg/netipcenv`, which matches the C helpers.
+- A job whose unit several hosts can collect asks the ownership provider through `src/go/pkg/ownership`; the rules are
+  in its `ARCHITECTURE.md`.
+
 ## 3. Structuring dashboards
 
 The dashboard is built from charts. The way upstream data turns into charts depends on the ingestion path. Pick the
