@@ -8,193 +8,86 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-// explainPlan is the output of EXPLAIN (FORMAT JSON, VERBOSE, SETTINGS).
+// explainPlan holds the single plan returned by EXPLAIN (FORMAT JSON, VERBOSE, SETTINGS).
 type explainPlan struct {
-	root *planNode
-	// settings are the planner settings that differ from their built-in defaults, in EXPLAIN order.
-	settings []planField
-	// queryID is the "Query Identifier" (PostgreSQL 14+ with compute_query_id), or "".
-	queryID string
+	root     *planNode
+	settings map[string]any
 }
 
-// planNode is one plan node. Its properties keep the EXPLAIN order, which is also the psql order.
 type planNode struct {
-	fields   []planField // properties without "Plans"
+	fields   map[string]any
 	children []*planNode
 }
 
-// planField is one property; value is a string, json.Number, bool, []any, map[string]any or nil.
-type planField struct {
-	key   string
-	value any
-}
-
-// parseExplainJSON reads EXPLAIN (FORMAT JSON) output: an array that holds one object with the plan.
 func parseExplainJSON(data []byte) (*explainPlan, error) {
+	var plans []struct {
+		Plan     map[string]any
+		Settings map[string]any
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-
-	if err := expectDelim(dec, '['); err != nil {
+	if err := dec.Decode(&plans); err != nil {
 		return nil, err
 	}
-	if err := expectDelim(dec, '{'); err != nil {
-		return nil, err
+	if len(bytes.Trim(data[dec.InputOffset():], " \t\n\r")) != 0 || len(plans) != 1 || plans[0].Plan == nil {
+		return nil, errors.New("expected a single EXPLAIN plan")
 	}
-	var plan explainPlan
-	for dec.More() {
-		key, err := readKey(dec)
-		if err != nil {
-			return nil, err
-		}
-		switch key {
-		case "Plan":
-			if plan.root, err = decodePlanNode(dec); err != nil {
-				return nil, err
-			}
-		case "Settings":
-			if err := expectDelim(dec, '{'); err != nil {
-				return nil, err
-			}
-			if plan.settings, err = decodeFields(dec); err != nil {
-				return nil, err
-			}
-		case "Query Identifier":
-			var id json.Number
-			if err := dec.Decode(&id); err != nil {
-				return nil, fmt.Errorf("reading the query identifier: %w", err)
-			}
-			plan.queryID = id.String()
-		default:
-			var skip json.RawMessage
-			if err := dec.Decode(&skip); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if plan.root == nil {
-		return nil, errors.New("the EXPLAIN output has no plan")
-	}
-	return &plan, nil
-}
-
-// decodePlanNode reads one node object and its "Plans" children.
-func decodePlanNode(dec *json.Decoder) (*planNode, error) {
-	if err := expectDelim(dec, '{'); err != nil {
-		return nil, err
-	}
-	node := &planNode{}
-	for dec.More() {
-		key, err := readKey(dec)
-		if err != nil {
-			return nil, err
-		}
-		if key != "Plans" {
-			var value any
-			if err := dec.Decode(&value); err != nil {
-				return nil, err
-			}
-			node.fields = append(node.fields, planField{
-				key:   key,
-				value: value,
-			})
-			continue
-		}
-		if err := expectDelim(dec, '['); err != nil {
-			return nil, err
-		}
-		for dec.More() {
-			child, err := decodePlanNode(dec)
-			if err != nil {
-				return nil, err
-			}
-			node.children = append(node.children, child)
-		}
-		if err := expectDelim(dec, ']'); err != nil {
-			return nil, err
-		}
-	}
-	return node, expectDelim(dec, '}')
-}
-
-// decodeFields reads the rest of an object whose opening brace was consumed.
-func decodeFields(dec *json.Decoder) ([]planField, error) {
-	var fields []planField
-	for dec.More() {
-		key, err := readKey(dec)
-		if err != nil {
-			return nil, err
-		}
-		var value any
-		if err := dec.Decode(&value); err != nil {
-			return nil, err
-		}
-		fields = append(fields, planField{
-			key:   key,
-			value: value,
-		})
-	}
-	return fields, expectDelim(dec, '}')
-}
-
-func expectDelim(dec *json.Decoder, want json.Delim) error {
-	tok, err := dec.Token()
+	root, err := buildPlanNode(plans[0].Plan)
 	if err != nil {
-		return fmt.Errorf("reading the EXPLAIN output: %w", err)
+		return nil, err
 	}
-	if tok != want {
-		return fmt.Errorf("unexpected EXPLAIN output: got %v, want %v", tok, want)
-	}
-	return nil
+	return &explainPlan{root: root, settings: plans[0].Settings}, nil
 }
 
-func readKey(dec *json.Decoder) (string, error) {
-	tok, err := dec.Token()
-	if err != nil {
-		return "", fmt.Errorf("reading the EXPLAIN output: %w", err)
+// Keep unknown node properties for Details and preserve the order of the Plans array.
+func buildPlanNode(fields map[string]any) (*planNode, error) {
+	node := &planNode{fields: fields}
+	raw, hasChildren := fields["Plans"]
+	if !hasChildren {
+		return node, nil
 	}
-	key, ok := tok.(string)
+	children, ok := raw.([]any)
 	if !ok {
-		return "", fmt.Errorf("unexpected EXPLAIN output: got %v, want a key", tok)
+		return nil, errors.New("expected an array of EXPLAIN child plans")
 	}
-	return key, nil
-}
-
-func (n *planNode) lookup(key string) (any, bool) {
-	for _, f := range n.fields {
-		if f.key == key {
-			return f.value, true
+	delete(fields, "Plans")
+	for _, child := range children {
+		fields, ok := child.(map[string]any)
+		if !ok {
+			return nil, errors.New("expected an EXPLAIN child plan object")
 		}
+		n, err := buildPlanNode(fields)
+		if err != nil {
+			return nil, err
+		}
+		node.children = append(node.children, n)
 	}
-	return nil, false
-}
-
-func (n *planNode) value(key string) any {
-	v, _ := n.lookup(key)
-	return v
+	return node, nil
 }
 
 func (n *planNode) text(key string) string {
-	s, _ := n.value(key).(string)
+	s, _ := n.fields[key].(string)
 	return s
 }
 
 func (n *planNode) number(key string) float64 {
-	num, _ := n.value(key).(json.Number)
+	num, _ := n.fields[key].(json.Number)
 	f, _ := num.Float64()
 	return f
 }
 
 func (n *planNode) flag(key string) bool {
-	b, _ := n.value(key).(bool)
+	b, _ := n.fields[key].(bool)
 	return b
 }
 
-// refusalReason checks the decoded plan before any rows or self costs are produced.
+// refusalReason checks the decoded plan before any rows are produced.
 func (p *explainPlan) refusalReason(version int) string {
 	var modifiesData, locksRows, prunedPartitions bool
 	var visit func(*planNode)
@@ -239,8 +132,6 @@ type planRow struct {
 	index        string
 	startupCost  float64
 	totalCost    float64
-	selfCost     float64
-	selfCostPct  float64
 	rows         json.Number // EXPLAIN estimates can exceed int64
 	width        int64
 	conditions   string
@@ -249,15 +140,11 @@ type planRow struct {
 }
 
 // planRows flattens the plan depth first, in psql order.
-//
-// Self cost is a node's total cost minus its children's, at least 0. Its percentage is of the sum of self costs,
-// which equals the plan's total cost unless a child costs more than its parent (the inner side of a Nested Loop
-// costs one scan but runs once per outer row, so the repeated scans count as the Nested Loop's own cost).
 func planRows(root *planNode) []planRow {
 	var rows []planRow
 	var walk func(n *planNode, parent, depth int)
 	walk = func(n *planNode, parent, depth int) {
-		estimate, ok := n.value("Plan Rows").(json.Number)
+		estimate, ok := n.fields["Plan Rows"].(json.Number)
 		if !ok {
 			estimate = "0"
 		}
@@ -276,17 +163,11 @@ func planRows(root *planNode) []planRow {
 			width:        int64(math.Round(n.number("Plan Width"))),
 			conditions:   joinFields(n, isConditionKey),
 			details:      joinFields(n, isDetailKey),
-			output:       formatValue(n.value("Output")),
+			output:       formatValue(n.fields["Output"]),
 		}
 		if row.relationship == "" {
 			row.relationship = n.text("Parent Relationship")
 		}
-		childCost := 0.0
-		for _, c := range n.children {
-			childCost += c.number("Total Cost")
-		}
-		row.selfCost = roundCost(max(0, row.totalCost-childCost))
-
 		rows = append(rows, row)
 		for _, c := range n.children {
 			walk(c, row.id, depth+1)
@@ -294,20 +175,8 @@ func planRows(root *planNode) []planRow {
 	}
 	walk(root, 0, 0)
 
-	var sum float64
-	for _, r := range rows {
-		sum += r.selfCost
-	}
-	if sum > 0 {
-		for i := range rows {
-			rows[i].selfCostPct = roundCost(rows[i].selfCost / sum * 100)
-		}
-	}
 	return rows
 }
-
-// roundCost rounds to the two decimals EXPLAIN prints costs with.
-func roundCost(v float64) float64 { return math.Round(v*100) / 100 }
 
 func arrowPrefix(depth int) string {
 	if depth == 0 {
@@ -347,7 +216,7 @@ func nodeLabel(n *planNode) string {
 }
 
 // nodeName is the node type with what psql folds into it: aggregate strategy and mode, join type, set operation,
-// modify operation, foreign operation and custom scan provider.
+// foreign operation and custom scan provider.
 func nodeName(n *planNode) string {
 	nodeType := n.text("Node Type")
 	switch nodeType {
@@ -374,10 +243,6 @@ func nodeName(n *planNode) string {
 			name += " " + cmd
 		}
 		return name
-	case "ModifyTable":
-		if op := n.text("Operation"); op != "" {
-			return op
-		}
 	case "Foreign Scan":
 		if op := n.text("Operation"); op != "" && op != "Select" {
 			return "Foreign " + op
@@ -405,7 +270,7 @@ func scanTarget(n *planNode) string {
 			break
 		}
 	}
-	alias, hasAlias := n.lookup("Alias")
+	alias, hasAlias := n.fields["Alias"]
 	aliasText, _ := alias.(string)
 	if object == "" && !hasAlias {
 		return ""
@@ -466,17 +331,18 @@ func isDetailKey(key string) bool {
 	return !labelKeys[key] && !isConditionKey(key)
 }
 
-// joinFields formats the selected properties as "Key: value" pairs in EXPLAIN order.
+// joinFields formats the selected properties as "Key: value" pairs in alphabetical order.
 func joinFields(n *planNode, keep func(string) bool) string {
 	var parts []string
-	for _, f := range n.fields {
-		if !keep(f.key) {
+	for key, value := range n.fields {
+		if !keep(key) {
 			continue
 		}
-		if v := formatValue(f.value); v != "" {
-			parts = append(parts, f.key+": "+v)
+		if v := formatValue(value); v != "" {
+			parts = append(parts, key+": "+v)
 		}
 	}
+	slices.Sort(parts)
 	return strings.Join(parts, "; ")
 }
 
@@ -597,32 +463,6 @@ var planColumns = []planColumn{
 		Summary:       funcapi.FieldSummaryMax,
 		Filter:        funcapi.FieldFilterRange,
 	}, value: func(r *planRow) any { return r.totalCost }},
-	{ColumnMeta: funcapi.ColumnMeta{
-		Name:          "selfCost",
-		Tooltip:       "Self Cost",
-		Type:          funcapi.FieldTypeFloat,
-		Transform:     funcapi.FieldTransformNumber,
-		DecimalPoints: 2,
-		Sort:          funcapi.FieldSortDescending,
-		Sortable:      true,
-		Visible:       true,
-		Summary:       funcapi.FieldSummarySum,
-		Filter:        funcapi.FieldFilterRange,
-	}, value: func(r *planRow) any { return r.selfCost }},
-	{ColumnMeta: funcapi.ColumnMeta{
-		Name:          "selfCostPct",
-		Tooltip:       "Self Cost %",
-		Type:          funcapi.FieldTypeFloat,
-		Units:         "%",
-		Visualization: funcapi.FieldVisualBar,
-		Transform:     funcapi.FieldTransformNumber,
-		DecimalPoints: 1,
-		Sort:          funcapi.FieldSortDescending,
-		Sortable:      true,
-		Visible:       true,
-		Summary:       funcapi.FieldSummarySum,
-		Filter:        funcapi.FieldFilterRange,
-	}, value: func(r *planRow) any { return r.selfCostPct }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:      "rows",
 		Tooltip:   "Rows",

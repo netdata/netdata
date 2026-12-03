@@ -350,19 +350,19 @@ func TestBuildTopQueriesSQL(t *testing.T) {
 			view: pgssColumns111,
 			sort: "calls",
 			contains: []string{
-				`json_build_array(q.k_dbid, q.k_userid, q.k_queryid, q.k_toplevel)::text AS "rowId"`,
-				`q.k_queryid::text AS "queryid"`,
-				`q.k_toplevel::text AS "toplevel"`,
+				`pg_catalog.json_build_array(q.k_dbid, q.k_userid, q.k_queryid, q.k_toplevel)::pg_catalog.text AS "rowId"`,
+				`q.k_queryid::pg_catalog.text AS "queryid"`,
+				`q.k_toplevel::pg_catalog.text AS "toplevel"`,
 				`FROM "extensions"."pg_stat_statements" s`,
 				"GROUP BY s.dbid, s.userid, s.queryid, s.toplevel\n",
-				"LEFT JOIN pg_catalog.pg_database d ON d.oid = q.k_dbid",
-				"LEFT JOIN pg_catalog.pg_roles r ON r.oid = q.k_userid",
-				`max(s.query) AS "query"`,
-				`sum(s.calls)::bigint AS "calls"`,
-				`sum(s.total_exec_time)::float8 AS "totalTime"`,
-				`sum(s.total_exec_time) / NULLIF(sum(s.calls), 0)::float8 AS "meanTime"`,
-				`min(s.min_exec_time) FILTER (WHERE s.calls > 0) AS "minTime"`,
-				`sum(s.shared_blk_read_time)::float8 AS "blkReadTime"`,
+				"LEFT JOIN pg_catalog.pg_database d ON d.oid OPERATOR(pg_catalog.=) q.k_dbid",
+				"LEFT JOIN pg_catalog.pg_roles r ON r.oid OPERATOR(pg_catalog.=) q.k_userid",
+				`pg_catalog.max(s.query) AS "query"`,
+				`pg_catalog.sum(s.calls)::pg_catalog.int8 AS "calls"`,
+				`pg_catalog.sum(s.total_exec_time)::pg_catalog.float8 AS "totalTime"`,
+				`CASE WHEN pg_catalog.sum(s.calls) OPERATOR(pg_catalog.<>) 0 THEN pg_catalog.sum(s.total_exec_time) OPERATOR(pg_catalog./) pg_catalog.sum(s.calls)::pg_catalog.float8 END AS "meanTime"`,
+				`pg_catalog.min(s.min_exec_time) FILTER (WHERE s.calls OPERATOR(pg_catalog.>) 0) AS "minTime"`,
+				`pg_catalog.sum(s.shared_blk_read_time)::pg_catalog.float8 AS "blkReadTime"`,
 				`ORDER BY q."calls" DESC NULLS LAST`,
 				"LIMIT 7",
 			},
@@ -375,13 +375,13 @@ func TestBuildTopQueriesSQL(t *testing.T) {
 			contains: []string{
 				"GROUP BY s.dbid, s.userid, s.queryid, s.toplevel, s.application_name, s.client_ip\n",
 				`FROM "public"."pg_stat_monitor" s`,
-				`(array_agg(s.query ORDER BY s.bucket_start_time DESC))[1] AS "query"`,
-				`(array_agg(s.comments ORDER BY s.bucket_start_time DESC) FILTER (WHERE s.comments <> ''))[1] AS "comments"`,
-				`(array_agg(array_to_string(s.relations, ', ') ORDER BY s.bucket_start_time DESC))[1] AS "relations"`,
-				`COALESCE((array_agg(s.elevel ORDER BY s.bucket_start_time DESC) FILTER (WHERE s.elevel > 0))[1], 0) AS "elevel"`,
-				`(array_agg(s.message ORDER BY s.bucket_start_time DESC) FILTER (WHERE s.elevel > 0))[1] AS "message"`,
-				`min(s.bucket_start_time)::text AS "bucketStartTime"`,
-				`q.k_client_ip::text AS "clientIp"`,
+				`(pg_catalog.array_agg(s.query ORDER BY s.bucket_start_time DESC))[1] AS "query"`,
+				`(pg_catalog.array_agg(s.comments ORDER BY s.bucket_start_time DESC) FILTER (WHERE s.comments OPERATOR(pg_catalog.<>) ''))[1] AS "comments"`,
+				`(pg_catalog.array_agg(pg_catalog.array_to_string(s.relations, ', ') ORDER BY s.bucket_start_time DESC))[1] AS "relations"`,
+				`COALESCE((pg_catalog.array_agg(s.elevel ORDER BY s.bucket_start_time DESC) FILTER (WHERE s.elevel OPERATOR(pg_catalog.>) 0))[1], 0) AS "elevel"`,
+				`(pg_catalog.array_agg(s.message ORDER BY s.bucket_start_time DESC) FILTER (WHERE s.elevel OPERATOR(pg_catalog.>) 0))[1] AS "message"`,
+				`pg_catalog.min(s.bucket_start_time)::pg_catalog.text AS "bucketStartTime"`,
+				`q.k_client_ip::pg_catalog.text AS "clientIp"`,
 				`ORDER BY q."totalTime" DESC NULLS LAST`,
 			},
 			notContains: []string{"pg_user", "s.planid", "s.bucket,", "s.datname"},
@@ -391,13 +391,13 @@ func TestBuildTopQueriesSQL(t *testing.T) {
 			view: pgsmColumns11,
 			sort: "rows",
 			contains: []string{
-				`json_build_array(q.k_datname, q.k_userid, q.k_queryid, q.k_toplevel, q.k_application_name, q.k_client_ip)::text AS "rowId"`,
+				`pg_catalog.json_build_array(q.k_datname, q.k_userid, q.k_queryid, q.k_toplevel, q.k_application_name, q.k_client_ip)::pg_catalog.text AS "rowId"`,
 				"GROUP BY s.datname, s.userid, s.queryid, s.toplevel, s.application_name, s.client_ip\n",
-				"LEFT JOIN pg_catalog.pg_database d ON d.datname = q.k_datname",
-				"LEFT JOIN pg_catalog.pg_roles r ON r.oid = q.k_userid",
-				`sum(s.rows_retrieved)::bigint AS "rows"`,
-				`sum(s.total_plan_time) / NULLIF(sum(s.plans_calls), 0)::float8 AS "meanPlanTime"`,
-				`min(s.min_plan_time) FILTER (WHERE s.plans_calls > 0) AS "minPlanTime"`,
+				"LEFT JOIN pg_catalog.pg_database d ON d.datname OPERATOR(pg_catalog.=) q.k_datname",
+				"LEFT JOIN pg_catalog.pg_roles r ON r.oid OPERATOR(pg_catalog.=) q.k_userid",
+				`pg_catalog.sum(s.rows_retrieved)::pg_catalog.int8 AS "rows"`,
+				`CASE WHEN pg_catalog.sum(s.plans_calls) OPERATOR(pg_catalog.<>) 0 THEN pg_catalog.sum(s.total_plan_time) OPERATOR(pg_catalog./) pg_catalog.sum(s.plans_calls)::pg_catalog.float8 END AS "meanPlanTime"`,
+				`pg_catalog.min(s.min_plan_time) FILTER (WHERE s.plans_calls OPERATOR(pg_catalog.>) 0) AS "minPlanTime"`,
 				`ORDER BY q."rows" DESC NULLS LAST`,
 			},
 			notContains: []string{"dbid", "s.plans >", "s.rows)"},
@@ -471,15 +471,7 @@ func newMockRouter(t *testing.T) (*router, sqlmock.Sqlmock) {
 	return newRouter(testDeps{db: db}, Config{Timeout: time.Second}), mock
 }
 
-const (
-	statsReadSearchPathPattern    = `^SET LOCAL search_path TO pg_catalog, pg_temp$`
-	preferredStatsProviderPattern = `FROM pg_catalog\.pg_extension e .*ORDER BY \(e\.extname = 'pg_stat_monitor'\) DESC LIMIT 1`
-)
-
-func expectSafeReadTransaction(mock sqlmock.Sqlmock) {
-	mock.ExpectBegin()
-	mock.ExpectExec(statsReadSearchPathPattern).WillReturnResult(sqlmock.NewResult(0, 0))
-}
+const preferredStatsProviderPattern = `FROM pg_catalog\.pg_extension e .*ORDER BY \(e\.extname OPERATOR\(pg_catalog\.=\) 'pg_stat_monitor'\) DESC LIMIT 1`
 
 func expectStatsSource(mock sqlmock.Sqlmock, src queryStatsSource) {
 	rows := sqlmock.NewRows([]string{"extname", "nspname"})
@@ -526,16 +518,14 @@ func TestFuncTopQueries_Handle(t *testing.T) {
 	}
 	first, second := row(1, 10, "SELECT 1"), row(2, 10, "SELECT 1")
 
-	// Detection results are cached across requests, but each read has its own transaction.
+	// A cold read discovers the columns. Both reads work as standalone queries.
 	for i, sort := range []string{"totalTime", "calls"} {
-		expectSafeReadTransaction(mock)
 		if i == 0 {
 			expectStatsSource(mock, pgssSource)
 			expectViewColumns(mock, pgssSource, pgssColumns111)
 		}
 		mock.ExpectQuery(`GROUP BY s\.dbid, s\.userid, s\.queryid, s\.toplevel\s.*ORDER BY q\."` + sort + `" DESC`).
 			WillReturnRows(sqlmock.NewRows(names).AddRow(first...).AddRow(second...))
-		mock.ExpectRollback()
 	}
 
 	for _, sort := range []string{"", "calls"} {
@@ -638,12 +628,8 @@ func TestFuncTopQueries_DetectsAgain(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			r, mock := newMockRouter(t)
-			expectSafeReadTransaction(mock)
 			tc.first(mock)
-			mock.ExpectRollback()
-			expectSafeReadTransaction(mock)
 			tc.second(mock)
-			mock.ExpectRollback()
 
 			resp := r.Handle(context.Background(), topQueriesMethodID, funcapi.ResolvedParams{})
 			assert.Equal(t, 500, resp.Status, resp.Message)

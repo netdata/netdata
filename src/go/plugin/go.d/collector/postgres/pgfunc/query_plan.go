@@ -6,8 +6,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -133,24 +135,32 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 		return funcapi.ErrorResponse(400, "invalid %s: %v", paramStatement, err)
 	}
 
+	var rowID string
+	if !req.Info && requested != "" {
+		var ok bool
+		if rowID, ok = requestedRowID(requested); !ok {
+			return funcapi.ErrorResponse(400, "invalid %s: not a statement ID", paramStatement)
+		}
+	}
+
 	timeout := f.router.cfg.queryPlanTimeout()
 	ctx, cancel := context.WithTimeout(ctx, timeout.value)
 	defer cancel()
 
-	target, resp := f.findTarget(ctx, timeout, req.Info, requested)
-	switch {
-	case target == nil:
+	target, resp := f.findTarget(ctx, timeout, req.Info, rowID)
+	if resp != nil {
 		return resp
-	case req.Info:
+	}
+	if req.Info {
 		return &funcapi.FunctionResponse{
 			Status:         200,
 			Help:           queryPlanHelp,
 			RequiredParams: target.selector,
 		}
-	case resp == nil:
-		resp = f.explain(ctx, timeout, target.stmt)
 	}
+	resp = f.explain(ctx, timeout, target.stmt)
 	if resp.Status < 400 {
+		// The dashboard replaces its selector options on each table response, including refreshes.
 		resp.RequiredParams = target.selector
 	}
 	return resp
@@ -166,12 +176,12 @@ type planTarget struct {
 // releases its connection before returning, so a plan request holds one connection at a time. A connection from
 // Deps.Conn also leaves a metrics session open when it shares the metrics pool, so the plan session opened next is
 // always a second session and never takes the only one a server allows. A nil target comes with the response that
-// reports why there is none; a target with a response has a selector but no statement.
+// reports why there is none.
 func (f *funcQueryPlan) findTarget(
 	ctx context.Context,
 	timeout functionTimeout,
 	info bool,
-	requested string,
+	rowID string,
 ) (*planTarget, *funcapi.FunctionResponse) {
 	read, resp := f.router.beginStatsRead(ctx, timeout)
 	if resp != nil {
@@ -195,14 +205,17 @@ func (f *funcQueryPlan) findTarget(
 	if err != nil {
 		return nil, source.readError(ctx, timeout, err, "failed to list statements")
 	}
-	target := &planTarget{
+	var stmt *planStatement
+	if !info {
+		stmt, resp = f.selectStatement(ctx, timeout, source, listed, rowID)
+		if resp != nil {
+			return nil, resp
+		}
+	}
+	return &planTarget{
+		stmt:     stmt,
 		selector: []funcapi.ParamConfig{statementParam(statementOptions(listed))},
-	}
-	if info {
-		return target, nil
-	}
-	target.stmt, resp = f.selectStatement(ctx, timeout, source, listed, requested)
-	return target, resp
+	}, nil
 }
 
 func unsupportedPlanVersion(version int) *funcapi.FunctionResponse {
@@ -424,11 +437,15 @@ func statementOptionID(rowID string) string {
 
 // requestedRowID returns the Row ID a request names: an option ID, or a top-queries Row ID as is.
 func requestedRowID(requested string) (string, bool) {
-	if strings.HasPrefix(requested, "[") {
-		return requested, true
+	rowID := requested
+	if !strings.HasPrefix(rowID, "[") {
+		decoded, err := base64.RawURLEncoding.DecodeString(requested)
+		if err != nil {
+			return "", false
+		}
+		rowID = string(decoded)
 	}
-	rowID, err := base64.RawURLEncoding.DecodeString(requested)
-	return string(rowID), err == nil
+	return rowID, strings.HasPrefix(rowID, "[") && json.Valid([]byte(rowID))
 }
 
 func (s planStatement) listingReason() string {
@@ -475,35 +492,28 @@ func (f *funcQueryPlan) selectStatement(
 	timeout functionTimeout,
 	source *statementSource,
 	listed []planStatement,
-	requested string,
+	rowID string,
 ) (*planStatement, *funcapi.FunctionResponse) {
-	var rowID string
-	if requested != "" {
-		var ok bool
-		if rowID, ok = requestedRowID(requested); !ok {
-			return nil, funcapi.ErrorResponse(400, "invalid %s: not a statement ID", paramStatement)
-		}
-	}
 	for i := range listed {
 		stmt := &listed[i]
-		if requested != "" && stmt.id != rowID {
+		if rowID != "" && stmt.id != rowID {
 			continue
 		}
-		if stmt.previewOnly && stmt.reason == "" && (requested != "" || stmt.listingReason() == "") {
+		if stmt.previewOnly && stmt.reason == "" && (rowID != "" || stmt.listingReason() == "") {
 			full, err := source.byID(ctx, stmt.id)
 			if err != nil {
 				return nil, source.readError(ctx, timeout, err, "failed to look up the statement")
 			}
 			stmt = full
 		}
-		if requested != "" {
+		if rowID != "" {
 			return selectedStatement(stmt, source.src.name)
 		}
 		if stmt != nil && stmt.listingReason() == "" {
 			return stmt, nil
 		}
 	}
-	if requested == "" {
+	if rowID == "" {
 		return nil, funcapi.ErrorResponse(404, "%s lists no statement Netdata explains", source.src.name)
 	}
 	stmt, err := source.byID(ctx, rowID)
@@ -619,7 +629,7 @@ func (f *funcQueryPlan) explain(
 	cs := planColumnSet()
 	return &funcapi.FunctionResponse{
 		Status:            200,
-		Help:              planHelp(version, stmt, path, schemas[0], plan),
+		Help:              planHelp(version, stmt, startup[3], path, schemas[0], plan),
 		Columns:           cs.BuildColumns(),
 		Data:              planData(planRows(plan.root)),
 		DefaultSortColumn: "rowId",
@@ -712,7 +722,7 @@ func connectionLimitReached(err error) bool {
 }
 
 // planHelp describes the plan: what it is, the statement, and what it was planned with.
-func planHelp(version int, stmt *planStatement, path planSearchPath, schemas string, plan *explainPlan) string {
+func planHelp(version int, stmt *planStatement, planningRole string, path planSearchPath, schemas string, plan *explainPlan) string {
 	route := "EXPLAIN (GENERIC_PLAN)"
 	if version < pgVersion16 {
 		route = "PREPARE with plan_cache_mode = force_generic_plan"
@@ -723,18 +733,19 @@ func planHelp(version int, stmt *planStatement, path planSearchPath, schemas str
 	if value == "" {
 		value = "(empty)"
 	}
-	fmt.Fprintf(&b, "Database: %s. User: %s. search_path: %s. Source: %s. Effective schemas: %s.\n",
-		orUnknown(stmt.database), orUnknown(stmt.user), value, path.source, schemas)
-	b.WriteString("The search path uses current defaults. The statistics view omits application-session overrides.\n")
+	fmt.Fprintf(&b, "Database: %s. Recorded role: %s. Planning role: %s. search_path: %s. Source: %s. Effective schemas: %s.\n",
+		orUnknown(stmt.database), orUnknown(stmt.user), planningRole, value, path.source, schemas)
+	b.WriteString("The search path uses current defaults. The statistics view omits application-session overrides. Row-level security and other planner settings follow the planning session.\n")
 
 	// The plan session sets plan_cache_mode and search_path itself; the route and the line above name them.
 	var settings []string
-	for _, s := range plan.settings {
-		if s.key != "plan_cache_mode" && s.key != "search_path" {
-			settings = append(settings, s.key+" = "+formatValue(s.value))
+	for key, value := range plan.settings {
+		if key != "plan_cache_mode" && key != "search_path" {
+			settings = append(settings, key+" = "+formatValue(value))
 		}
 	}
 	if len(settings) > 0 {
+		slices.Sort(settings)
 		fmt.Fprintf(&b, "Planner settings that differ from their defaults: %s.\n", strings.Join(settings, ", "))
 	}
 	if stmt.check.squashedList {

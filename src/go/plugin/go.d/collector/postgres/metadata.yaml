@@ -902,7 +902,7 @@ modules:
               default: ""
               options: []
           returns:
-            description: The estimated plan of the selected statement. Each row is one plan node, in the order `EXPLAIN` prints them. The help text identifies the statement, its database and user, the PostgreSQL version, and any non-default planner settings. It shows where the search path came from and lists the schemas PostgreSQL searched in order. The estimate uses the recorded role’s current role and database defaults, or a shared server default. Application-session overrides are absent from the statistics view. The monitoring role’s schema privileges determine which schemas the plan can use.
+            description: The estimated plan of the selected statement. Each row is one plan node, in the order `EXPLAIN` prints them. The help text identifies the statement, its database, the recorded role, the role used for planning, the PostgreSQL version, and any non-default planner settings. It shows where the search path came from and lists the schemas PostgreSQL searched in order. Netdata reconstructs the search path from current role, database or shared server defaults. The monitoring role’s row-level security policies and planner settings can produce a different plan from the application’s. The statistics view omits application-session overrides. The monitoring role’s schema privileges determine which schemas the plan can use.
             columns:
               - name: Row ID
                 type: integer
@@ -912,7 +912,7 @@ modules:
               - name: Node
                 type: string
                 unit: ""
-                description: "The node as `EXPLAIN` prints it, indented under its parent: the operation, then the index and the relation it reads."
+                description: "The operation, index and scan target in a psql-style label, indented under the parent node."
               - name: Node Type
                 type: string
                 unit: ""
@@ -935,14 +935,6 @@ modules:
                 type: float
                 unit: ""
                 description: "Estimated cost of the node including its children, in planner cost units. Compare costs within one plan, not across servers."
-              - name: Self Cost
-                type: float
-                unit: ""
-                description: "Total Cost minus the Total Cost of the node's children: an estimate of the node's own share. A node that runs a child several times, such as a Nested Loop, counts the repeats as its own."
-              - name: Self Cost %
-                type: float
-                unit: "%"
-                description: "Self Cost as a share of the summed Self Cost of all nodes. The largest values point at the expensive parts of the plan."
               - name: Rows
                 type: integer
                 unit: ""
@@ -960,7 +952,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Other node properties, such as sort and group keys, the join or aggregate strategy, parallel workers, and the number of subplans PostgreSQL removed during initialization."
+                description: "Other node properties, such as sort and group keys, parallel workers, and the number of subplans PostgreSQL removed during initialization."
               - name: Output
                 type: string
                 unit: ""

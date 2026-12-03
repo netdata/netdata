@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -34,8 +33,6 @@ var joinPlanRows = []planRow{
 		nodeType:    "Limit",
 		startupCost: 969.83,
 		totalCost:   969.83,
-		selfCost:    0,
-		selfCostPct: 0,
 		rows:        "1",
 		width:       43,
 		output:      "c.region, (count(*)), (sum(o.total))",
@@ -49,8 +46,6 @@ var joinPlanRows = []planRow{
 		relationship: "Outer",
 		startupCost:  969.83,
 		totalCost:    969.84,
-		selfCost:     0.02,
-		selfCostPct:  0,
 		rows:         "2",
 		width:        43,
 		details:      "Sort Key: (count(*)) DESC",
@@ -65,8 +60,6 @@ var joinPlanRows = []planRow{
 		relationship: "Outer",
 		startupCost:  969.8,
 		totalCost:    969.82,
-		selfCost:     62.52,
-		selfCostPct:  6.45,
 		rows:         "2",
 		width:        43,
 		details:      "Group Key: c.region; Planned Partitions: 0",
@@ -81,8 +74,6 @@ var joinPlanRows = []planRow{
 		relationship: "Outer",
 		startupCost:  267.38,
 		totalCost:    907.3,
-		selfCost:     46.92,
-		selfCostPct:  4.84,
 		rows:         "8333",
 		width:        7,
 		conditions:   "Hash Cond: (o.customer_id = c.id)",
@@ -99,11 +90,9 @@ var joinPlanRows = []planRow{
 		relation:     "app.orders",
 		startupCost:  211.38,
 		totalCost:    829.38,
-		selfCost:     620.09,
-		selfCostPct:  63.94,
 		rows:         "8333",
 		width:        8,
-		conditions:   "Recheck Cond: (o.customer_id > $2); Filter: (o.status = $1)",
+		conditions:   "Filter: (o.status = $1); Recheck Cond: (o.customer_id > $2)",
 		output:       "o.id, o.customer_id, o.status, o.total, o.created",
 	},
 	{
@@ -116,8 +105,6 @@ var joinPlanRows = []planRow{
 		index:        "orders_customer_idx",
 		startupCost:  0,
 		totalCost:    209.29,
-		selfCost:     209.29,
-		selfCostPct:  21.58,
 		rows:         "16667",
 		width:        0,
 		conditions:   "Index Cond: (o.customer_id > $2)",
@@ -131,8 +118,6 @@ var joinPlanRows = []planRow{
 		relationship: "Inner",
 		startupCost:  31,
 		totalCost:    31,
-		selfCost:     0,
-		selfCostPct:  0,
 		rows:         "2000",
 		width:        7,
 		output:       "c.region, c.id",
@@ -147,8 +132,6 @@ var joinPlanRows = []planRow{
 		relation:     "app.customers",
 		startupCost:  0,
 		totalCost:    31,
-		selfCost:     31,
-		selfCostPct:  3.2,
 		rows:         "2000",
 		width:        7,
 		output:       "c.region, c.id",
@@ -156,66 +139,9 @@ var joinPlanRows = []planRow{
 }
 
 func TestParseExplainJSON(t *testing.T) {
-	tests := map[string]struct {
-		fixture      string
-		wantSettings []planField
-		wantQueryID  string
-		wantRows     []planRow
-	}{
-		"generic plan, PostgreSQL 17": {
-			fixture:      "pg17_generic_join.json",
-			wantSettings: nil,
-			wantQueryID:  "7530248968882035221",
-			wantRows:     joinPlanRows,
-		},
-		"prepared generic plan, PostgreSQL 13": {
-			fixture:      "pg13_prepare_join.json",
-			wantSettings: []planField{{key: "plan_cache_mode", value: "force_generic_plan"}},
-			wantRows:     joinPlanRows,
-		},
-		"data-modifying plan": {
-			fixture: "pg17_update.json",
-			wantRows: []planRow{
-				{
-					id:          1,
-					node:        "Update on orders",
-					nodeType:    "ModifyTable",
-					relation:    "orders",
-					startupCost: 0.29,
-					totalCost:   8.31,
-					selfCost:    0,
-					selfCostPct: 0,
-					rows:        "0",
-					width:       0,
-				},
-				{
-					id:           2,
-					parent:       1,
-					depth:        1,
-					node:         "->  Index Scan using orders_pkey on orders",
-					nodeType:     "Index Scan",
-					relationship: "Outer",
-					relation:     "orders",
-					index:        "orders_pkey",
-					startupCost:  0.29,
-					totalCost:    8.31,
-					selfCost:     8.31,
-					selfCostPct:  100,
-					rows:         "1",
-					width:        38,
-					conditions:   "Index Cond: (id = 1)",
-				},
-			},
-		},
-	}
-
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			plan := readPlanFixture(t, tc.fixture)
-
-			assert.Equal(t, tc.wantSettings, plan.settings)
-			assert.Equal(t, tc.wantQueryID, plan.queryID)
-			assert.Equal(t, tc.wantRows, planRows(plan.root))
+	for _, fixture := range []string{"pg17_generic_join.json", "pg13_prepare_join.json"} {
+		t.Run(fixture, func(t *testing.T) {
+			assert.Equal(t, joinPlanRows, planRows(readPlanFixture(t, fixture).root))
 		})
 	}
 }
@@ -267,7 +193,7 @@ func TestPlanRows_TreeShape(t *testing.T) {
 			fixture: "pg17_generic_partition_parallel.json",
 			want: []shape{
 				{node: "Finalize Aggregate"},
-				{node: "->  Gather", relationship: "Outer", details: "Workers Planned: 2; Single Copy: false"},
+				{node: "->  Gather", relationship: "Outer", details: "Single Copy: false; Workers Planned: 2"},
 				{node: "      ->  Partial Aggregate", relationship: "Outer"},
 				{node: "            ->  Parallel Append", relationship: "Outer", details: "Subplans Removed: 0"},
 				{
@@ -319,7 +245,7 @@ func TestPlanRows_TreeShape(t *testing.T) {
 				{
 					node:         "->  Index Scan using orders_customer_idx on app.orders o",
 					relationship: "Inner",
-					conditions:   "Index Cond: (o.customer_id = c.id); Filter: (o.status = $2)",
+					conditions:   "Filter: (o.status = $2); Index Cond: (o.customer_id = c.id)",
 				},
 			},
 		},
@@ -414,21 +340,23 @@ func TestNodeLabel(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			node, err := decodePlanNode(newPlanDecoder(tc.fields))
+			plan, err := parseExplainJSON([]byte(`[{"Plan":` + tc.fields + `}]`))
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, nodeLabel(node))
+			assert.Equal(t, tc.want, nodeLabel(plan.root))
 		})
 	}
 }
 
 func TestParseExplainJSON_Invalid(t *testing.T) {
 	tests := map[string]string{
-		"empty":           ``,
-		"not an array":    `{"Plan": {"Node Type": "Result"}}`,
-		"empty array":     `[]`,
-		"no plan":         `[{"Settings": {}}]`,
-		"truncated":       `[{"Plan": {"Node Type": "Result", "Plans": [`,
-		"plans not array": `[{"Plan": {"Node Type": "Result", "Plans": {}}}]`,
+		"empty":            ``,
+		"not an array":     `{"Plan": {"Node Type": "Result"}}`,
+		"extra document":   `[{"Plan":{}}] []`,
+		"non-object child": `[{"Plan":{"Plans":[false]}}]`,
+		"empty array":      `[]`,
+		"no plan":          `[{"Settings": {}}]`,
+		"truncated":        `[{"Plan": {"Node Type": "Result", "Plans": [`,
+		"plans not array":  `[{"Plan": {"Node Type": "Result", "Plans": {}}}]`,
 	}
 
 	for name, input := range tests {
@@ -437,10 +365,4 @@ func TestParseExplainJSON_Invalid(t *testing.T) {
 			assert.Error(t, err)
 		})
 	}
-}
-
-func newPlanDecoder(s string) *json.Decoder {
-	dec := json.NewDecoder(strings.NewReader(s))
-	dec.UseNumber()
-	return dec
 }

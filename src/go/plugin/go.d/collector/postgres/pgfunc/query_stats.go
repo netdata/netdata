@@ -32,9 +32,9 @@ func (s queryStatsSource) found() bool { return s.name != "" }
 const preferredStatsProviderSQL = `
 SELECT e.oid, e.extname, e.extnamespace, n.nspname
 FROM pg_catalog.pg_extension e
-JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
-WHERE e.extname IN ('pg_stat_monitor', 'pg_stat_statements')
-ORDER BY (e.extname = 'pg_stat_monitor') DESC
+JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) e.extnamespace
+WHERE e.extname OPERATOR(pg_catalog.=) ANY (ARRAY['pg_stat_monitor', 'pg_stat_statements']::pg_catalog.name[])
+ORDER BY (e.extname OPERATOR(pg_catalog.=) 'pg_stat_monitor') DESC
 LIMIT 1`
 
 const catalogSearchPathSQL = "SET LOCAL search_path TO pg_catalog, pg_temp"
@@ -147,7 +147,11 @@ func lockStatsView(ctx context.Context, tx *sql.Tx, timeout functionTimeout) (st
 func statsViewColumns(ctx context.Context, tx *sql.Tx, viewOID uint32) (map[string]bool, error) {
 	const columnsSQL = `SELECT attname FROM pg_catalog.pg_attribute
 WHERE attrelid = $1 AND attnum > 0 AND NOT attisdropped`
-	rows, err := tx.QueryContext(ctx, columnsSQL, viewOID)
+	return readColumnNames(ctx, tx, columnsSQL, viewOID)
+}
+
+func readColumnNames(ctx context.Context, db Queryer, query string, args ...any) (map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

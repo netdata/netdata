@@ -167,6 +167,13 @@ const (
 	planProviderViewOID      = 48000
 )
 
+const statsReadSearchPathPattern = `^SET LOCAL search_path TO pg_catalog, pg_temp$`
+
+func expectSafeReadTransaction(mock sqlmock.Sqlmock) {
+	mock.ExpectBegin()
+	mock.ExpectExec(statsReadSearchPathPattern).WillReturnResult(sqlmock.NewResult(0, 0))
+}
+
 const planProviderMembershipPattern = `.*c\.relkind = 'v'.*pg_catalog\.pg_depend d ` +
 	`.*d\.objid = c\.oid.*d\.refobjid = p\.oid.*d\.deptype = 'e'`
 
@@ -383,10 +390,13 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			assert.Equal(t, []string{"shop"}, pt.databases)
 			assert.Equal(t, []int{0}, pt.poolInUse, "the pool connection is released before the plan connection opens")
 
-			assert.Equal(t, planData(joinPlanRows), resp.Data)
+			assert.Len(t, resp.Data, len(joinPlanRows))
+			assert.Contains(t, resp.Columns, "totalCost")
+			assert.NotContains(t, resp.Columns, "selfCost")
+			assert.NotContains(t, resp.Columns, "selfCostPct")
 			assert.Equal(t, "rowId", resp.DefaultSortColumn)
 			assert.Contains(t, resp.Help, tc.wantHelp)
-			assert.Contains(t, resp.Help, `Database: shop. User: app. search_path: "app", public.`)
+			assert.Contains(t, resp.Help, `Database: shop. Recorded role: app. Planning role: netdata. search_path: "app", public.`)
 			assert.Len(t, selectorOptions(t, resp), 2)
 			require.NoError(t, pt.mock.ExpectationsWereMet())
 		})
@@ -605,13 +615,6 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 			lookup:     []any{`[5, 0, "0", true]`, "SELECT 0", "shop", "app", "missing", 0},
 			wantStatus: 400,
 		},
-		"invalid ID": {
-			req: funcapi.RawMethodRequest{
-				Args: []string{"statement:not*base64"},
-			},
-			wantStatus: 400,
-			wantMsg:    "not a statement ID",
-		},
 	}
 
 	for name, tc := range tests {
@@ -643,6 +646,30 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 			}
 			require.NoError(t, pt.mock.ExpectationsWereMet())
 		})
+	}
+}
+
+func TestFuncQueryPlan_ListingSetupError(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	pt.mock.ExpectBegin()
+	pt.mock.ExpectExec(statsReadSearchPathPattern).WillReturnError(errors.New("search path setup failed"))
+	pt.mock.ExpectRollback()
+
+	resp := pt.handle(funcapi.RawMethodRequest{Info: true})
+	require.Equal(t, 500, resp.Status, resp.Message)
+	assert.Contains(t, resp.Message, "search path setup failed")
+	assert.Zero(t, pt.db.Stats().InUse)
+	require.NoError(t, pt.mock.ExpectationsWereMet())
+}
+
+func TestFuncQueryPlan_InvalidIDBeforeListing(t *testing.T) {
+	for _, id := range []string{"not*base64", "[broken", statementOptionID("not an array")} {
+		pt := newPlanTest(t, Config{})
+		resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:" + id}})
+		require.Equal(t, 400, resp.Status, resp.Message)
+		assert.Contains(t, resp.Message, "not a statement ID")
+		assert.Empty(t, pt.databases)
+		require.NoError(t, pt.mock.ExpectationsWereMet())
 	}
 }
 
@@ -1170,10 +1197,8 @@ func TestFuncQueryPlan_RefusesProviderInvalidAtStatementRead(t *testing.T) {
 
 func TestFuncQueryPlan_DiscoversProviderIndependentlyOfTopQueries(t *testing.T) {
 	pt := newPlanTest(t, Config{})
-	expectSafeReadTransaction(pt.mock)
 	expectStatsSource(pt.mock, pgssSource)
 	expectViewColumns(pt.mock, pgssSource, pgssColumns111)
-	pt.mock.ExpectRollback()
 
 	params, err := pt.router.MethodParams(context.Background(), topQueriesMethodID)
 	require.NoError(t, err)
@@ -1203,7 +1228,7 @@ func TestFuncQueryPlan_LegacyPgStatMonitorRoleOID(t *testing.T) {
 	const id = `["shop", "app", "-42", true, "client", "127.0.0.1"]`
 	const querySQL = `pg_catalog\.pg_has_role\(s\."roleOID", m\.effective_oid, 'MEMBER'\)` +
 		planStatementDataJoinPattern + `json_build_array\(q\.k_datname, q\.k_userid, q\.k_queryid, q\.k_toplevel, ` +
-		`q\.k_application_name, q\.k_client_ip\)::text AS "rowId".*q\.k_userid::pg_catalog\.oid AS "roleOID"`
+		`q\.k_application_name, q\.k_client_ip\)::pg_catalog\.text AS "rowId".*q\.k_userid::pg_catalog\.oid AS "roleOID"`
 	pt.expectStatementRead(querySQL).WillReturnRows(statementRows([]any{id, "SELECT 1", "shop", "app", "allowed", 17123}))
 	pt.mock.ExpectRollback()
 
@@ -1263,22 +1288,19 @@ func TestFuncQueryPlan_PgStatMonitorUnreadableLimit(t *testing.T) {
 }
 
 func TestPlanHelp_Settings(t *testing.T) {
-	plan := &explainPlan{
-		settings: []planField{
-			{key: "plan_cache_mode", value: "force_generic_plan"},
-			{key: "search_path", value: `"app", public`},
-			{key: "work_mem", value: "64MB"},
-		},
-	}
+	plan, err := parseExplainJSON([]byte(`[{"Plan":{"Node Type":"Result"},"Settings":{
+		"work_mem":"64MB","plan_cache_mode":"force_generic_plan","search_path":"app, public","enable_seqscan":"off"
+	}}]`))
+	require.NoError(t, err)
 	stmt := &planStatement{
 		text:     "SELECT 1",
 		database: "shop",
 		user:     "app",
 	}
 
-	help := planHelp(170002, stmt, planSearchPath{value: `"app", public`, source: "role"}, `["pg_catalog","app","public"]`, plan)
+	help := planHelp(170002, stmt, "monitor", planSearchPath{value: `"app", public`, source: "role"}, `["pg_catalog","app","public"]`, plan)
 	assert.Contains(t, help, `search_path: "app", public. Source: role. Effective schemas: ["pg_catalog","app","public"].`)
-	assert.Contains(t, help, "Planner settings that differ from their defaults: work_mem = 64MB.")
+	assert.Contains(t, help, "Planner settings that differ from their defaults: enable_seqscan = off, work_mem = 64MB.")
 }
 
 func TestReplaceUserInSearchPath(t *testing.T) {

@@ -77,7 +77,9 @@ func (r *router) queryStatsColumns(ctx context.Context, db Queryer, src querySta
 		return cols, nil
 	}
 
-	cols, err := sqlquery.FetchTableColumns(ctx, db, src.schema, string(src.name), sqlquery.PlaceholderDollar, nil)
+	const visibleColumns = `SELECT column_name FROM information_schema.columns
+WHERE table_schema OPERATOR(pg_catalog.=) $1::pg_catalog.name AND table_name OPERATOR(pg_catalog.=) $2::pg_catalog.name`
+	cols, err := readColumnNames(ctx, db, visibleColumns, src.schema, string(src.name))
 	if err != nil {
 		return nil, fmt.Errorf("querying %s columns: %w", src.name, err)
 	}
@@ -184,7 +186,7 @@ func pgColumnSet(cols []pgColumn) funcapi.ColumnSet[pgColumn] {
 var pgAllColumns = []pgColumn{
 	// Identity and names
 	{ColumnMeta: funcapi.ColumnMeta{Name: "rowId", Tooltip: "Row ID", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, UniqueKey: true}, agg: aggRowID},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "queryid", Tooltip: "Query ID", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"queryid"}, agg: aggKey, format: "%s::text"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "queryid", Tooltip: "Query ID", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"queryid"}, agg: aggKey, format: "%s::pg_catalog.text"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "query", Tooltip: "Query", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: true, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Sticky: true, FullWidth: true}, sources: []string{"query"}, agg: aggLatest},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "database", Tooltip: "Database", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: true, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, agg: aggCatalog, expr: "d.datname"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "user", Tooltip: "User", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: true, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, agg: aggCatalog, expr: "r.rolname"},
@@ -247,16 +249,16 @@ var pgAllColumns = []pgColumn{
 
 	// pg_stat_monitor
 	{ColumnMeta: funcapi.ColumnMeta{Name: "applicationName", Tooltip: "Application Name", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: true, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"application_name"}, agg: aggKey},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "clientIp", Tooltip: "Client IP Address", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"client_ip"}, agg: aggKey, format: "%s::text"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "clientIp", Tooltip: "Client IP Address", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"client_ip"}, agg: aggKey, format: "%s::pg_catalog.text"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "cmdType", Tooltip: "Query Type", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: true, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Visualization: funcapi.FieldVisualPill}, sources: []string{"cmd_type_text"}, agg: aggLatest},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "comments", Tooltip: "Query Comments", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false}, sources: []string{"comments"}, agg: aggLatestNonEmpty},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "relations", Tooltip: "Involved Tables", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false}, sources: []string{"relations"}, agg: aggLatest, format: "array_to_string(%s, ', ')"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "relations", Tooltip: "Involved Tables", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false}, sources: []string{"relations"}, agg: aggLatest, format: "pg_catalog.array_to_string(%s, ', ')"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "cpuUserTime", Tooltip: "User CPU Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"cpu_user_time"}, agg: aggSum, IsSortOption: true, SortLabel: "User CPU Time"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "cpuSysTime", Tooltip: "System CPU Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"cpu_sys_time"}, agg: aggSum, IsSortOption: true, SortLabel: "System CPU Time"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "elevel", Tooltip: "Error Level", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryMax}, sources: []string{"elevel"}, agg: aggErrorLevel},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "sqlcode", Tooltip: "SQL Error Code", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"sqlcode"}, agg: aggLatestError},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "message", Tooltip: "Error Message", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, FullWidth: true}, sources: []string{"message"}, agg: aggLatestError},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "toplevel", Tooltip: "Top-level Statement", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"toplevel"}, agg: aggKey, format: "%s::text"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "toplevel", Tooltip: "Top-level Statement", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"toplevel"}, agg: aggKey, format: "%s::pg_catalog.text"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "bucketStartTime", Tooltip: "Oldest Bucket Start Time", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortDescending, Sortable: true, Visible: false}, sources: []string{"bucket_start_time"}, agg: aggOldestBucket},
 }
 
@@ -352,19 +354,19 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.
 
 // detectColumns detects the statistics view and returns its Top Queries columns, caching what it detects.
 func (f *funcTopQueries) detectColumns(ctx context.Context) ([]pgColumn, error) {
-	read, resp := f.router.beginStatsRead(ctx, f.router.cfg.topQueriesTimeout())
+	conn, resp := f.router.conn(ctx, f.router.cfg.topQueriesTimeout())
 	if resp != nil {
 		return nil, errors.New(resp.Message)
 	}
-	defer read.close()
-	src, err := f.router.queryStatsSource(ctx, read.tx)
+	defer func() { _ = conn.Close() }()
+	src, err := f.router.queryStatsSource(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
 	if !src.found() {
 		return nil, errors.New("no query statistics extension is installed")
 	}
-	view, err := f.router.queryStatsColumns(ctx, read.tx, src)
+	view, err := f.router.queryStatsColumns(ctx, conn, src)
 	if err != nil {
 		return nil, err
 	}
@@ -382,12 +384,12 @@ func (f *funcTopQueries) Handle(ctx context.Context, method string, params funca
 		return funcapi.UnavailableResponse("top-queries function has been disabled in configuration")
 	}
 	timeout := f.router.cfg.topQueriesTimeout()
-	read, resp := f.router.beginStatsRead(ctx, timeout)
+	conn, resp := f.router.conn(ctx, timeout)
 	if resp != nil {
 		return resp
 	}
-	defer read.close()
-	return f.collectTopQueries(ctx, read.tx, timeout, params.Column(paramSort))
+	defer func() { _ = conn.Close() }()
+	return f.collectTopQueries(ctx, conn, timeout, params.Column(paramSort))
 }
 
 // buildPgSortOptions builds sort options from pgAllColumns.
@@ -602,7 +604,8 @@ func buildTopQueriesSQL(src queryStatsSource, view map[string]bool, cols []pgCol
 }
 
 // statementsSQL aggregates the view rows per statement identity, then resolves database and user names; the inner
-// query is aliased q. The catalogs are LEFT JOINed: statements of NOLOGIN roles (reached through SET ROLE) and of
+// query is aliased q. Top Queries runs in autocommit, including through statement poolers, so the SQL
+// qualifies its built-in functions, types and operators independently of the connection's search_path. The catalogs are LEFT JOINed: statements of NOLOGIN roles (reached through SET ROLE) and of
 // dropped objects keep their rows. Every column name comes from pgAllColumns and the view's own column list, never
 // from a request.
 func statementsSQL(src queryStatsSource, view map[string]bool, cols []pgColumn) string {
@@ -621,7 +624,7 @@ func statementsSQL(src queryStatsSource, view map[string]bool, cols []pgColumn) 
 	for _, col := range cols {
 		switch col.agg {
 		case aggRowID:
-			outer = append(outer, fmt.Sprintf(`json_build_array(%s)::text AS "%s"`, strings.Join(rowID, ", "), col.Name))
+			outer = append(outer, fmt.Sprintf(`pg_catalog.json_build_array(%s)::pg_catalog.text AS "%s"`, strings.Join(rowID, ", "), col.Name))
 		case aggKey:
 			outer = append(outer, fmt.Sprintf(`%s AS "%s"`, col.wrap("q.k_"+col.src), col.Name))
 		case aggCatalog:
@@ -639,8 +642,8 @@ FROM (
   FROM %s s
   GROUP BY %s
 ) q
-LEFT JOIN pg_catalog.pg_database d ON d.%s = q.k_%s
-LEFT JOIN pg_catalog.pg_roles r ON r.oid = q.k_userid
+LEFT JOIN pg_catalog.pg_database d ON d.%s OPERATOR(pg_catalog.=) q.k_%s
+LEFT JOIN pg_catalog.pg_roles r ON r.oid OPERATOR(pg_catalog.=) q.k_userid
 `,
 		strings.Join(outer, ", "),
 		strings.Join(inner, ", "),
@@ -653,39 +656,45 @@ LEFT JOIN pg_catalog.pg_roles r ON r.oid = q.k_userid
 // aggregateExpr returns the aggregate of a column over the view rows (alias s) of one statement identity.
 func aggregateExpr(col pgColumn, view map[string]bool) string {
 	value := col.wrap("s." + col.src)
-	executed := fmt.Sprintf("s.%s > 0", col.countSrc)
-	const errored = "s.elevel > 0"
+	executed := fmt.Sprintf("s.%s OPERATOR(pg_catalog.>) 0", col.countSrc)
+	const errored = "s.elevel OPERATOR(pg_catalog.>) 0"
 
 	switch col.agg {
 	case aggSum:
-		sqlType := "float8"
+		sqlType := "pg_catalog.float8"
 		if col.Type == funcapi.FieldTypeInteger {
-			sqlType = "bigint"
+			sqlType = "pg_catalog.int8"
 		}
-		return fmt.Sprintf("sum(%s)::%s", value, sqlType)
+		return fmt.Sprintf("pg_catalog.sum(%s)::%s", value, sqlType)
 	case aggMin:
-		return fmt.Sprintf("min(%s) FILTER (WHERE %s)", value, executed)
+		return fmt.Sprintf("pg_catalog.min(%s) FILTER (WHERE %s)", value, executed)
 	case aggMax:
-		return fmt.Sprintf("max(%s) FILTER (WHERE %s)", value, executed)
+		return fmt.Sprintf("pg_catalog.max(%s) FILTER (WHERE %s)", value, executed)
 	case aggMean:
-		return fmt.Sprintf("sum(s.%s) / NULLIF(sum(s.%s), 0)::float8", col.totalSrc, col.countSrc)
+		return fmt.Sprintf("CASE WHEN pg_catalog.sum(s.%[1]s) OPERATOR(pg_catalog.<>) 0 THEN "+
+			"pg_catalog.sum(s.%[2]s) OPERATOR(pg_catalog./) pg_catalog.sum(s.%[1]s)::pg_catalog.float8 END", col.countSrc, col.totalSrc)
 	case aggStddev:
 		// Pooled population variance: sum(n*stddev^2 + total^2/n)/N - (sum(total)/N)^2, over rows with
 		// executions. A single row keeps its own value, avoiding floating-point cancellation.
-		return fmt.Sprintf("CASE WHEN count(*) FILTER (WHERE %[1]s) <= 1 THEN max(%[2]s) FILTER (WHERE %[1]s) "+
-			"ELSE sqrt(GREATEST(sum(s.%[3]s * %[2]s ^ 2 + s.%[4]s ^ 2 / s.%[3]s) FILTER (WHERE %[1]s) / sum(s.%[3]s)::float8 "+
-			"- (sum(s.%[4]s) / sum(s.%[3]s)::float8) ^ 2, 0)) END",
-			executed, value, col.countSrc, col.totalSrc)
+		return fmt.Sprintf(`CASE WHEN pg_catalog.count(*) FILTER (WHERE %[1]s) OPERATOR(pg_catalog.<=) 1
+ THEN pg_catalog.max(%[2]s) FILTER (WHERE %[1]s)
+ ELSE pg_catalog.sqrt(GREATEST(
+   (pg_catalog.sum(
+     (s.%[3]s OPERATOR(pg_catalog.*) pg_catalog.power(%[2]s, 2)) OPERATOR(pg_catalog.+)
+     (pg_catalog.power(s.%[4]s, 2) OPERATOR(pg_catalog./) s.%[3]s)
+   ) FILTER (WHERE %[1]s) OPERATOR(pg_catalog./) pg_catalog.sum(s.%[3]s)::pg_catalog.float8)
+   OPERATOR(pg_catalog.-) pg_catalog.power(pg_catalog.sum(s.%[4]s) OPERATOR(pg_catalog./) pg_catalog.sum(s.%[3]s)::pg_catalog.float8, 2),
+   0)) END`, executed, value, col.countSrc, col.totalSrc)
 	case aggLatest:
 		return latestExpr(value, "", view)
 	case aggLatestNonEmpty:
-		return latestExpr(value, value+" <> ''", view)
+		return latestExpr(value, value+" OPERATOR(pg_catalog.<>) ''", view)
 	case aggErrorLevel:
 		return fmt.Sprintf("COALESCE(%s, 0)", latestExpr(value, errored, view))
 	case aggLatestError:
 		return latestExpr(value, errored, view)
 	case aggOldestBucket:
-		return fmt.Sprintf("min(%s)::text", value)
+		return fmt.Sprintf("pg_catalog.min(%s)::pg_catalog.text", value)
 	default:
 		panic(fmt.Sprintf("column %s: aggregate %d has no view expression", col.Name, col.agg))
 	}
@@ -699,9 +708,9 @@ func latestExpr(value, filter string, view map[string]bool) string {
 		where = " FILTER (WHERE " + filter + ")"
 	}
 	if !view[bucketColumn] {
-		return fmt.Sprintf("max(%s)%s", value, where)
+		return fmt.Sprintf("pg_catalog.max(%s)%s", value, where)
 	}
-	return fmt.Sprintf("(array_agg(%s ORDER BY s.%s DESC)%s)[1]", value, bucketColumn, where)
+	return fmt.Sprintf("(pg_catalog.array_agg(%s ORDER BY s.%s DESC)%s)[1]", value, bucketColumn, where)
 }
 
 // scanDynamicRows scans rows into the data array based on column types.
