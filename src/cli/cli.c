@@ -310,7 +310,7 @@ int main(int argc, char **argv)
             break;
 
         pipe_error = GetLastError();
-        if (pipe_error != ERROR_PIPE_BUSY || !WaitNamedPipeW(wide_pipename, 1000))
+        if (pipe_error != ERROR_PIPE_BUSY || attempt == 9 || !WaitNamedPipeW(wide_pipename, 1000))
             break;
     }
     free(wide_pipename);
