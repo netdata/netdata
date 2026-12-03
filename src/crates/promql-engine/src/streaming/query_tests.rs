@@ -1582,6 +1582,46 @@ fn literal_map_parameters_apply_after_the_window_is_evaluated() {
 }
 
 #[test]
+fn anchored_transitions_count_the_widened_matrix_and_compare_only_its_last_baseline() {
+    fn sample(i: usize) -> Sample {
+        let (seconds, value) = [(2, 1.), (4, 100.), (5, 0.), (7, 10.), (8, 8.), (9, 20.), (10, 2.)][i];
+        Sample { time_ms: seconds * 1000, value: SampleValue::Float(value), ..crate::test_storage::counter(i) }
+    }
+    let engine = Engine::default();
+    let control = Control::default();
+    let mut options = EngineOptions { lookback_ms: 5000, ..EngineOptions::default() };
+    options.parser.extended_range_selectors = true;
+    for (name, expected) in [("changes", 3.0_f64), ("resets", 2.)] {
+        for (modifier, request, ticks) in [
+            ("", QueryRequest::Instant { time_ms: 10000 }, 1),
+            (" @ 12 offset 2s", range(1000, 4000, 1000), 4),
+        ] {
+            let query = engine.compile(format!("{name}(counter_total[3s] anchored{modifier})").as_bytes(), options, &control).unwrap();
+            for (count, members, productive) in [(7, 6, true), (4, 3, false)] {
+                for private in [false, true] {
+                    let mut data = FixtureProvider::new(count, 1, 1);
+                    data.series[0].source.sample = sample;
+                    let (result, observed) = collect(&query, &data, request, private);
+                    assert_eq!(result.series.len(), usize::from(productive));
+                    if productive {
+                        assert_eq!(result.series[0].points.len(), ticks);
+                        assert!(floats(&result.series[0]).iter().all(|(_, bits)| *bits == expected.to_bits()));
+                    }
+                    assert!(result.annotations.is_empty());
+                    assert_eq!(observed.statistics.samples.total_queryable_samples, members * ticks as u64);
+                    if private {
+                        assert_eq!(observed.statistics.samples.samples_read, members);
+                        assert_eq!(data.series[0].source.counters.opened.load(Ordering::Relaxed), 1);
+                    }
+                    drop(result);
+                    observed.assert_memory_released();
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn moving_timestamp_folds_keep_sample_times_across_types_and_ties() {
     fn sample(index: usize) -> Sample {
         let value = match index {

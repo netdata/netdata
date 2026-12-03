@@ -17,6 +17,7 @@ pub(super) struct StoredWindow {
     pub(super) invariant: bool,
     pub(super) value_time_ms: i64,
     pub(super) source_end_ms: i64,
+    pub(super) read_start_ms: i64,
 }
 
 impl StoredWindow {
@@ -145,7 +146,7 @@ impl FoldRun<'_> {
                 window.function,
                 RangeFunction::Numeric(NumericRangeFunction::Mad | NumericRangeFunction::Quantile)
             ) || matches!(window.function, RangeFunction::Rate(kind) if kind.checks_counter_name()))
-            && physical.start_ms.checked_add(1) == Some(bounds.start_ms)
+            && window.read_start_ms.checked_add(1) == Some(bounds.start_ms)
             && physical.end_ms == bounds.end_ms
         {
             // Retaining the window can serve repeat visits without acquiring its pages again.
@@ -163,7 +164,7 @@ impl FoldRun<'_> {
                     physical,
                     series,
                     query,
-                    MatrixStream::new(reader, physical.start_ms, physical.end_ms),
+                    MatrixStream::new(reader, window.read_start_ms, physical.end_ms),
                 )?;
                 Ok::<(), ExecutionError>(())
             })? {
@@ -173,7 +174,7 @@ impl FoldRun<'_> {
         let Some(reader) = open_matrix(
             series,
             bounds,
-            physical.start_ms,
+            window.read_start_ms,
             physical.end_ms,
             self.control,
             self.account,
@@ -209,7 +210,16 @@ impl FoldRun<'_> {
                 let sample = numeric::at_tick(sample, physical.end_ms);
                 add_units(&mut units, weight(sample.value), account);
                 if kernel_error.is_none() {
-                    kernel_error = kernel.receive(sample, control, account).err();
+                    kernel_error = if sample.time_ms <= physical.start_ms {
+                        let Kernel::Fold(step) = &mut kernel else {
+                            unreachable!("only anchored transitions read before the window")
+                        };
+                        step.replace_transition_anchor(sample, control, account)
+                            .map_err(Into::into)
+                    } else {
+                        kernel.receive(sample, control, account)
+                    }
+                    .err();
                 }
             }
             Ok(())

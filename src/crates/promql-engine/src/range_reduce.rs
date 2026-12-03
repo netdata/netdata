@@ -591,6 +591,26 @@ impl FoldStep {
         }
     }
 
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn replace_transition_anchor(
+        &mut self,
+        sample: SampleRef<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), Interrupted> {
+        debug_assert!(self.kind.previous() && self.count == 0);
+        // Only the latest predecessor can pair with the first in-range sample.
+        self.previous = None;
+        self.previous = Some(Previous::copy(
+            sample,
+            self.kind == FoldKind::Resets && self.start_timestamps,
+            control,
+            account,
+            None,
+        )?);
+        Ok(())
+    }
+
     pub(crate) fn receive(
         &mut self,
         sample: SampleRef<'_>,

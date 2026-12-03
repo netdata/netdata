@@ -473,12 +473,19 @@ impl Plan {
         let Expr::Selector(s) = &arena[selector].expression else {
             return Err(unsupported().into());
         };
-        if s.anchored || s.smoothed {
-            return Err(unsupported().into());
-        }
         let range_ns = prepared.range(argument, range);
         let offset_ns = prepared.offset(selector, s.modifiers.original_offset);
         let fixed = prepared.timestamp(selector, &s.modifiers).is_some();
+        if s.smoothed
+            || s.anchored
+                && (!(instant || fixed)
+                    || !matches!(
+                        function,
+                        RangeFunction::Fold(FoldKind::Changes | FoldKind::Resets)
+                    ))
+        {
+            return Err(unsupported().into());
+        }
         let operator = if instant || fixed {
             if aggregate.is_some()
                 || outer.is_some()
@@ -491,6 +498,17 @@ impl Plan {
             {
                 return Err(unsupported().into());
             }
+            let read_width_ms = if s.anchored {
+                let lookback = prepared.lookback_ns(query.options.lookback_ms);
+                if lookback < 0
+                    || lookback / 1_000_000 != prepared.lookback_ms(query.options.lookback_ms)
+                {
+                    return Err(unsupported().into());
+                }
+                range_ns.checked_add(lookback).ok_or_else(unsupported)? / 1_000_000
+            } else {
+                range_ns / 1_000_000
+            };
             let header = prepared.evaluator_header();
             inner_grid = Grid::from(prepared.scope_header(selector, header));
             if inner_grid.start_ms != inner_grid.end_ms
@@ -499,7 +517,7 @@ impl Plan {
                     s,
                     prepared,
                     false,
-                    range_ns / 1_000_000,
+                    read_width_ms,
                     inner_grid,
                 )
             {
@@ -514,6 +532,7 @@ impl Plan {
                 invariant: fixed,
                 value_time_ms: prepared.scope_header(node, header).start_ms,
                 source_end_ms: inner_grid.start_ms - offset,
+                read_start_ms: inner_grid.start_ms - offset - read_width_ms,
             })
         } else {
             let header_map = s.skip_histogram_buckets
