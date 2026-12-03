@@ -30,7 +30,7 @@
       },
       "peers": {
         "title": "Peers",
-        "description": "Members to join and rejoin, as host or host:port; the port defaults to the listen port. Every member can carry the same list: its own address is skipped. Requires a listen address.",
+        "description": "Members to join and rejoin, as host or host:port; the port defaults to the listen port. Every member can carry the same list: its own address is skipped. Name the address each member advertises (its advertise address, or else its listen address); another address of that member shows it as an extra failed peer. Requires a listen address.",
         "type": [
           "array",
           "null"
