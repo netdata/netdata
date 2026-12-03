@@ -1270,6 +1270,25 @@ with no committed output. All three returned the same error when only one
 series failed. Stage 3 will address competing member errors in the common
 group scheduler before cutover.
 
+#### Completing an examined numeric window
+
+A live sample or a stale marker exactly at an interior tick completes that
+window. The one-pass numeric functions now finish it before asking the
+provider for another page. The final tick is published after the reader
+closes. With `deriv()` and a subsequent storage failure, the logical count
+rose from 22 to the Prometheus count of 25, with 11 actual reads. A stale
+marker at the tick also settles an invalid smoothing factor before the next
+read. Moving the marker one millisecond earlier makes the storage error win.
+
+Both optimized builds passed 1,216 unit tests, with two ignored. The first
+release-min compilation exceeded its ten-minute limit. Its retry used the
+same source and dependencies. Across the twelve panels, all 197,346 earlier
+response records matched, with 11,449 of 21,442 cases covered by streaming.
+The fix adds no query allocation. Netdata's physical read counter on failure
+can include samples already consumed. The failed HTTP response returns the
+error and omits the Prometheus statistics object.
+[Signed source, error-order controls and sample accounting](streaming-moving-numeric-endpoint-qualification.json)
+
 The private moving evaluator can still decline after reading a histogram in
 rate, increase, delta, sum, average, instantaneous rate or delta, and
 resets. For first- and last-value results, two cases remain open. A
