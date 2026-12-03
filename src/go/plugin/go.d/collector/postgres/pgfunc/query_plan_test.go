@@ -337,7 +337,7 @@ func TestFuncQueryPlan_Info(t *testing.T) {
 			Name:     "shop · app · UPDATE (not explained: " + reasonModifiesData + ")",
 			Disabled: true,
 		},
-		{ID: "WzE2Mzg0LCAxMCwgIi00MiIsIHRydWVd", Name: joinLabel, Default: true},
+		{ID: "WzE2Mzg0LCAxMCwgIi00MiIsIHRydWVd", Name: joinLabel},
 		{
 			ID:       "WzEsIDEwLCAiOSIsIHRydWVd",
 			Name:     "unknown · app · statement (not explained: " + reasonNoDatabase + ")",
@@ -790,14 +790,13 @@ func TestFuncQueryPlan_RefreshDisplayedStatement(t *testing.T) {
 	pt.mock.ExpectRollback()
 	resp := selectID(rawID)
 	require.Equal(t, 200, resp.Status, resp.Message)
-	displayed := funcapi.ParamOption{ID: statementOptionID(rawID), Name: "shop · app · " + subject, Default: true}
+	displayed := funcapi.ParamOption{ID: statementOptionID(rawID), Name: "shop · app · " + subject}
 	customers := funcapi.ParamOption{ID: statementOptionID("[2]"), Name: "shop · app · SELECT * FROM customers"}
 	options := selectorOptions(t, resp)
 	require.Equal(t, []funcapi.ParamOption{displayed, customers}, options)
 	activeID := options[0].ID
 
 	// The dashboard sends its current option ID on each refresh, even as the ranking changes.
-	displayed.Default, customers.Default = false, true
 	suppliers := funcapi.ParamOption{ID: statementOptionID("[3]"), Name: "shop · app · SELECT * FROM suppliers"}
 	for range 2 {
 		rank(b, c)
@@ -1001,7 +1000,7 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 					expectedText = strings.TrimSuffix(stmtJoin[1].(string), ";")
 				} else {
 					assert.Equal(t, funcapi.ParamOption{
-						ID: statementOptionID(id), Name: "shop · app · SELECT ...", Default: true,
+						ID: statementOptionID(id), Name: "shop · app · SELECT ...",
 					}, selectorOptions(t, resp)[0])
 				}
 				assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " + expectedText})
@@ -1127,7 +1126,7 @@ func TestFuncQueryPlan_RolePrivilege(t *testing.T) {
 							planCall{kind: parseKind, sql: "PREPARE netdata_query_plan AS " + subject})
 						assert.Contains(t, resp.Help, `search_path: "`+tc.targetRow[1]+`", public.`)
 						assert.Equal(t, []funcapi.ParamOption{{
-							ID: statementOptionID(rowID), Name: "shop · " + tc.targetRow[1] + " · " + subject, Default: true,
+							ID: statementOptionID(rowID), Name: "shop · " + tc.targetRow[1] + " · " + subject,
 						}}, selectorOptions(t, resp))
 					} else {
 						assert.Len(t, pt.conn.calls, len(wantSetup), "no operations follow a target role refusal")
@@ -1152,7 +1151,9 @@ func TestFuncQueryPlan_AutomaticSelectionUsesRolePreview(t *testing.T) {
 	options := selectorOptions(t, resp)
 	require.Len(t, options, 2)
 	assert.True(t, options[0].Disabled)
-	assert.True(t, options[1].Default)
+	wire := resp.RequiredParams[0].RequiredParam()["options"].([]map[string]any)
+	assert.NotContains(t, wire[0], "defaultSelected")
+	assert.Equal(t, true, wire[1]["defaultSelected"])
 	assert.Equal(t, []string{"shop"}, pt.databases)
 	assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " +
 		strings.TrimSuffix(stmtJoin[1].(string), ";")})

@@ -89,8 +89,8 @@ func (p ParamConfig) ValidateFocus() error {
 			return fmt.Errorf("unfocused option %q is not declared", f.UnfocusedOption)
 		}
 		// Match request resolution, including first-default precedence for select.
-		if !slices.ContainsFunc(defaultOptions(p), func(option ParamOption) bool {
-			return option.ID == f.UnfocusedOption
+		if !slices.ContainsFunc(p.defaultIndexes(), func(i int) bool {
+			return p.Options[i].ID == f.UnfocusedOption
 		}) {
 			return fmt.Errorf("roots focus must default to its unfocused option")
 		}

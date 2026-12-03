@@ -39,7 +39,7 @@ type ParamOption struct {
 	ID string
 	// Name is the label shown in the UI.
 	Name string
-	// Default marks the option as the default selection (if none are set, the first option is used).
+	// Default selects an enabled option by default. Without an enabled default, the first enabled option is used.
 	Default bool
 	// Disabled prevents selection in the UI.
 	Disabled bool
@@ -77,7 +77,7 @@ func (p ParamConfig) RequiredParam() map[string]any {
 		"id":      p.ID,
 		"name":    p.Name,
 		"type":    p.Selection.String(),
-		"options": buildParamOptions(p.Options),
+		"options": p.buildParamOptions(),
 	}
 	if p.Help != "" {
 		out["help"] = p.Help
@@ -94,21 +94,9 @@ func (p ParamConfig) RequiredParam() map[string]any {
 	return out
 }
 
-func buildParamOptions(opts []ParamOption) []map[string]any {
-	if len(opts) == 0 {
-		return []map[string]any{}
-	}
-
-	hasDefault := false
-	for _, opt := range opts {
-		if opt.Default {
-			hasDefault = true
-			break
-		}
-	}
-
-	options := make([]map[string]any, 0, len(opts))
-	for i, opt := range opts {
+func (p ParamConfig) buildParamOptions() []map[string]any {
+	options := make([]map[string]any, 0, len(p.Options))
+	for _, opt := range p.Options {
 		o := map[string]any{
 			"id":   opt.ID,
 			"name": opt.Name,
@@ -122,10 +110,10 @@ func buildParamOptions(opts []ParamOption) []map[string]any {
 		if len(opt.Aliases) > 0 {
 			o["aliases"] = slices.Clone(opt.Aliases)
 		}
-		if opt.Default || (!hasDefault && i == 0) {
-			o["defaultSelected"] = true
-		}
 		options = append(options, o)
+	}
+	for _, i := range p.defaultIndexes() {
+		options[i]["defaultSelected"] = true
 	}
 	return options
 }
@@ -217,7 +205,9 @@ func ResolveParam(cfg ParamConfig, values []string) ResolvedParam {
 	}
 
 	if len(selected) == 0 {
-		selected = defaultOptions(cfg)
+		for _, i := range cfg.defaultIndexes() {
+			selected = append(selected, cfg.Options[i])
+		}
 	}
 
 	resolved := ResolvedParam{}
@@ -240,23 +230,28 @@ func ResolveParams(cfgs []ParamConfig, values map[string][]string) ResolvedParam
 	return resolved
 }
 
-func defaultOptions(cfg ParamConfig) []ParamOption {
-	var defaults []ParamOption
-	for _, opt := range cfg.Options {
+// defaultIndexes selects enabled defaults in producer order for both metadata and request resolution.
+func (p ParamConfig) defaultIndexes() []int {
+	var defaults []int
+	firstEnabled := -1
+	for i, opt := range p.Options {
+		if opt.Disabled {
+			continue
+		}
+		if firstEnabled < 0 {
+			firstEnabled = i
+		}
 		if opt.Default {
-			defaults = append(defaults, opt)
+			defaults = append(defaults, i)
+			if p.Selection != ParamMultiSelect {
+				break
+			}
 		}
 	}
-	if len(defaults) > 0 {
-		if cfg.Selection == ParamMultiSelect {
-			return defaults
-		}
-		return []ParamOption{defaults[0]}
+	if len(defaults) == 0 && firstEnabled >= 0 {
+		return []int{firstEnabled}
 	}
-	if len(cfg.Options) == 0 {
-		return nil
-	}
-	return []ParamOption{cfg.Options[0]}
+	return defaults
 }
 
 // MergeParamConfigs replaces base configs with overrides by ID, preserving base order.

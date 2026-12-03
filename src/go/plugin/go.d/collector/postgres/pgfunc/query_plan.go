@@ -183,12 +183,6 @@ func (t planTarget) selector() []funcapi.ParamConfig {
 			options = append(options, displayed)
 		}
 	}
-	for i := range options {
-		if !options[i].Disabled {
-			options[i].Default = true
-			break
-		}
-	}
 	return []funcapi.ParamConfig{statementParam(options)}
 }
 
