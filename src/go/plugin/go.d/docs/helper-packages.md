@@ -175,6 +175,8 @@ retain their existing behavior.
 
 ## Collector-owned State Files
 
+Place state under `pluginconfig.StateDir()` joined with a collector-specific subpath; do not re-implement its fallback.
+
 Use `src/go/pkg/safefile` for no-follow bounded reads, randomized exclusive replacement, verified directory creation
 and descriptor-based permission changes. Its configured-input `Open`/`Read` APIs retain symlink following; state uses
 `ReadNoFollow`. See [the API and durability contract](../../../pkg/safefile/README.md).

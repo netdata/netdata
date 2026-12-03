@@ -36,6 +36,56 @@ func TestReadRegistryUniqueID(t *testing.T) {
 	assert.Empty(t, readRegistryUniqueID(filepath.Join(tmp, "missing")))
 }
 
+func TestStateDir(t *testing.T) {
+	tests := map[string]struct {
+		runtime  string
+		compiled string
+		want     string
+	}{
+		"runtime value wins": {
+			runtime:  "/runtime/varlib",
+			compiled: "/compiled/varlib",
+			want:     filepath.Clean("/runtime/varlib"),
+		},
+		"compiled value when runtime is empty": {
+			runtime:  "",
+			compiled: "/compiled/varlib",
+			want:     filepath.Clean("/compiled/varlib"),
+		},
+		"compiled value when runtime is whitespace": {
+			runtime:  " \t",
+			compiled: "/compiled/varlib",
+			want:     filepath.Clean("/compiled/varlib"),
+		},
+		"default when both are empty": {
+			runtime:  "",
+			compiled: "",
+			want:     buildinfo.DefaultVarLibDir,
+		},
+		"default when both are whitespace": {
+			runtime:  " ",
+			compiled: "\n",
+			want:     buildinfo.DefaultVarLibDir,
+		},
+		"surrounding whitespace and trailing separator are removed": {
+			runtime:  " /runtime/varlib/ ",
+			compiled: "/compiled/varlib",
+			want:     filepath.Clean("/runtime/varlib"),
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			origDirs, origCompiled := dirs, buildinfo.VarLibDir
+			t.Cleanup(func() { dirs, buildinfo.VarLibDir = origDirs, origCompiled })
+			dirs.varLibDir = tc.runtime
+			buildinfo.VarLibDir = tc.compiled
+
+			assert.Equal(t, tc.want, StateDir())
+		})
+	}
+}
+
 func TestHostPrefixReadsNetdataHostPrefix(t *testing.T) {
 	orig := env
 	t.Cleanup(func() { env = orig })

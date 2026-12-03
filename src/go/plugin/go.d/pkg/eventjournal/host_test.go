@@ -63,26 +63,17 @@ func TestDefaultHostConfigStateDir(t *testing.T) {
 		t.Skip("pluginconfig VarLibDir is already initialized")
 	}
 
-	envLibDir := filepath.Join(t.TempDir(), "varlib")
 	buildLibDir := filepath.Join(t.TempDir(), "opt", "netdata", "var", "lib", "netdata")
 
 	tests := map[string]struct {
-		env       string
 		buildinfo string
 		want      string
 	}{
-		"NETDATA_LIB_DIR wins over the build-time directory": {
-			env:       envLibDir,
-			buildinfo: "/opt/netdata/var/lib/netdata",
-			want:      filepath.Join(envLibDir, hostStateDirName),
-		},
-		"build-time directory when NETDATA_LIB_DIR is empty": {
-			env:       "",
+		"build-time directory": {
 			buildinfo: buildLibDir,
 			want:      filepath.Join(buildLibDir, hostStateDirName),
 		},
-		"default when both are empty": {
-			env:       "",
+		"default when the build-time directory is empty": {
 			buildinfo: " ",
 			want:      filepath.Join(buildinfo.DefaultVarLibDir, hostStateDirName),
 		},
@@ -90,7 +81,6 @@ func TestDefaultHostConfigStateDir(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv(varLibDirEnv, tc.env)
 			withBuildinfoVarLibDir(t, tc.buildinfo)
 
 			assert.Equal(t, tc.want, DefaultHostConfig().StateDir)

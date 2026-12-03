@@ -62,7 +62,6 @@ func TestNetdataEngineStateRootUsesNetdataLibDir(t *testing.T) {
 		t.Skip("pluginconfig VarLibDir is already initialized")
 	}
 
-	t.Setenv(netdataLibDirEnv, "")
 	libDir := filepath.Join(t.TempDir(), "opt", "netdata", "var", "lib", "netdata")
 	withTestBuildinfoVarLibDir(t, libDir)
 

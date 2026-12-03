@@ -10,22 +10,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-
-	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 )
 
 const LifecycleFilename = "lifecycle.zst"
 const TopologyDirectory = "topology"
 
-func DirectoryPath(varLibDir string) string {
-	dir := strings.TrimSpace(varLibDir)
-	if dir == "" {
-		dir = strings.TrimSpace(buildinfo.VarLibDir)
-	}
-	if dir == "" {
-		dir = buildinfo.DefaultVarLibDir
-	}
-	return filepath.Join(dir, "snmp", "diagnostics")
+// DirectoryPath returns the diagnostics directory under the plugin state directory.
+func DirectoryPath(stateDir string) string {
+	return filepath.Join(stateDir, "snmp", "diagnostics")
 }
 
 type CheckpointFile struct {

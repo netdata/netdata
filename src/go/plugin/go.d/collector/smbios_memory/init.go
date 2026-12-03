@@ -5,12 +5,10 @@
 package smbios_memory
 
 import (
-	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
 
-	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 	"github.com/netdata/netdata/go/plugins/pkg/pluginconfig"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/smbios_memory/internal/inventory"
 )
@@ -44,8 +42,7 @@ func readHostTable(dir string) (*inventory.Table, error) {
 
 func (c *Collector) initBaselineStore() {
 	if c.baseline.path == "" {
-		dir := cmp.Or(pluginconfig.VarLibDir(), buildinfo.VarLibDir, buildinfo.DefaultVarLibDir)
-		c.baseline.path = filepath.Join(dir, stateFileName)
+		c.baseline.path = filepath.Join(pluginconfig.StateDir(), stateFileName)
 	}
 	if c.baseline.owner == "" {
 		c.baseline.owner = pluginconfig.RegistryUniqueID()
