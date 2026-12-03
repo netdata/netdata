@@ -972,9 +972,8 @@ static bool web_client_test_make_web_dir(char *web_dir, size_t web_dir_size)
 {
     char path[FILENAME_MAX + 1];
     char tmp_dir[FILENAME_MAX + 1];
-    size_t tmp_dir_length = sizeof(tmp_dir);
 
-    if (uv_os_tmpdir(tmp_dir, &tmp_dir_length) != 0 || !tmp_dir_length)
+    if (!os_tmpdir(tmp_dir, sizeof(tmp_dir)))
         return false;
 
     snprintfz(path, sizeof(path), "%s/netdata-web-redirect-XXXXXX", tmp_dir);

@@ -18,6 +18,11 @@ void os_get_system_HZ(void) {
     system_hz = (unsigned int) ticks;
 }
 
+bool os_tmpdir(char *dst, size_t dst_size) {
+    size_t length = dst_size;
+    return dst && dst_size && uv_os_tmpdir(dst, &length) == 0 && length;
+}
+
 // =====================================================================================================================
 // os_type
 
