@@ -167,3 +167,52 @@ func TestChartUsesJobIdentityAndDestinationLabels(t *testing.T) {
 	assert.Equal(t, map[string]string{"read_latency": "ioping.read_latency", "write_latency": "ioping.write_latency"}, charts)
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 }
+
+func TestChartsSurviveMissingOperationSamples(t *testing.T) {
+	c := New()
+	c.Destination = t.TempDir()
+	c.Mode = modeBoth
+	require.NoError(t, c.Init(t.Context()))
+	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
+	require.True(t, ok)
+	cycles := managed.CycleController()
+	engine, err := chartengine.New()
+	require.NoError(t, err)
+	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+
+	for _, phase := range []struct {
+		missing string
+		count   int
+	}{
+		{count: 1}, {missing: modeRead, count: 10}, {missing: modeWrite, count: 10}, {count: 1},
+	} {
+		for range phase.count {
+			cycles.BeginCycle()
+			var want []string
+			for _, op := range c.operations {
+				if op.target.operation != phase.missing {
+					op.latency.Observe(0.001)
+					want = append(want, op.target.operation+"_latency")
+				}
+			}
+			require.NoError(t, cycles.CommitCycleSuccess())
+			attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
+			require.NoError(t, err)
+			var updated []string
+			for _, action := range attempt.Plan().Actions {
+				switch a := action.(type) {
+				case chartengine.RemoveChartAction, chartengine.RemoveDimensionAction:
+					t.Fatalf("missing %q sample retired an active chart or dimension: %v", phase.missing, a)
+				case chartengine.UpdateChartAction:
+					for _, value := range a.Values {
+						if !value.IsEmpty {
+							updated = append(updated, a.ChartID)
+						}
+					}
+				}
+			}
+			require.ElementsMatch(t, want, updated)
+			require.NoError(t, attempt.Commit())
+		}
+	}
+}

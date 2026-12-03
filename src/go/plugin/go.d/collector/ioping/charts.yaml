@@ -10,7 +10,8 @@ groups:
         context: read_latency
         title: Read latency
         units: seconds
-        priority: 110030
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: read_latency_seconds
             name: latency
@@ -18,7 +19,8 @@ groups:
         context: write_latency
         title: Write latency
         units: seconds
-        priority: 110031
+        lifecycle:
+          expire_after_cycles: 0
         dimensions:
           - selector: write_latency_seconds
             name: latency

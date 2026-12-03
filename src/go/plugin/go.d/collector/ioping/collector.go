@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -119,13 +120,15 @@ func (c *Collector) Check(ctx context.Context) error {
 
 func (c *Collector) Collect(ctx context.Context) error {
 	var failures []error
+	var failedOp string
 	for i := range c.operations {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		op := &c.operations[i]
 		if err := op.collect(ctx); err != nil {
-			failures = append(failures, fmt.Errorf("%s probe: %w", op.target.operation, err))
+			failedOp = op.target.operation
+			failures = append(failures, fmt.Errorf("%s probe: %w", failedOp, err))
 		}
 	}
 	if len(failures) > 0 {
@@ -133,7 +136,7 @@ func (c *Collector) Collect(ctx context.Context) error {
 		if len(failures) == len(c.operations) {
 			return err
 		}
-		c.Warning(err)
+		c.Limit("ioping:"+failedOp, 1, time.Hour).Warning(err)
 	}
 	return ctx.Err()
 }
