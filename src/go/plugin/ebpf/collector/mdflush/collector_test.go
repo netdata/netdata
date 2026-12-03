@@ -192,11 +192,11 @@ func TestDeviceNumberHandoffDuringDiscovery(t *testing.T) {
 	require.NoError(t, os.Rename(filepath.Join(i.path, "md_a"), filepath.Join(i.path, "retired-a")))
 	got, err := i.sample(t.Context())
 	require.NoError(t, err)
-	assert.Zero(t, byArrayName(got)["md_b"], "a replacement must establish its own baseline")
+	assert.Equal(t, map[string]uint64{"md_b": 0, "md_peer": 0}, byArrayName(got))
 	reader.values[id] += 5
 	got, err = i.sample(t.Context())
 	require.NoError(t, err)
-	assert.EqualValues(t, 5, byArrayName(got)["md_b"])
+	assert.Equal(t, map[string]uint64{"md_b": 5, "md_peer": 0}, byArrayName(got))
 	assert.ErrorContains(t, overlapErr, "9:512")
 }
 
@@ -229,5 +229,5 @@ func TestModuleReplacementDuringDiscovery(t *testing.T) {
 	readers[1].values[probe.Device{Major: 9, Minor: 1}] += 4
 	got, err := i.sample(t.Context())
 	require.NoError(t, err)
-	assert.EqualValues(t, 4, byArrayName(got)["md1"])
+	assert.Equal(t, map[string]uint64{"md1": 4}, byArrayName(got))
 }
