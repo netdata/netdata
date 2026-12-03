@@ -1570,7 +1570,7 @@ fn private_execution_declines_before_open_and_aborts_late_failures_once() {
     let mut p = FixtureProvider::new(12, 1, 1);
     for expression in [
         "sort(rate(counter_total[4s]))",
-        "absent_over_time(counter_total[4s])",
+        "abs(absent_over_time(counter_total[4s]))",
     ] {
         let q = engine
             .compile(expression.as_bytes(), EngineOptions::default(), &control)

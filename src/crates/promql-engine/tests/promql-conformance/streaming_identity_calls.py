@@ -67,6 +67,13 @@ def fixtures():
             ("window-subquery", "avg_over_time((last_over_time(m_total[2s]))[2s:1s])", "moving", SCOPE, True),
         ], dense)
 
+    # Both contributors infer the same absence labels. Only the gaps in their union produce a row.
+    add_group("absence-gaps", [{"__name__": "m_total", "__unit__": unit, "job": "one"}
+                               for unit in ("bytes", "seconds")], "float", [
+        ("selector", 'absent(m_total{job="one"})', "moving", None, False),
+        ("window", 'absent_over_time(m_total{job="one"}[2s])', "moving", None, False),
+    ], ((1, 6), (2, 3)))
+
     names = '{__name__=~"a|b"}'
     for equal_after_removal in (False, True):
         labels = [{"__name__": metric, "job": "same" if equal_after_removal else metric}
