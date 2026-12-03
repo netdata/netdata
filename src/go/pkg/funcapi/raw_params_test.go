@@ -39,6 +39,12 @@ func TestParseRawParams(t *testing.T) {
 			},
 			want: rawParams(map[string]string{"state": `"critical"`}),
 		},
+		"first delimiter separates name from value": {
+			req: RawMethodRequest{
+				Args: []string{"query=host:5432", "service:path=one"},
+			},
+			want: rawParams(map[string]string{"query": `"host:5432"`, "service": `"path=one"`}),
+		},
 		"arguments, then selections, then payload": {
 			req: RawMethodRequest{
 				Args: []string{"service:/argument"},
@@ -125,6 +131,7 @@ func TestRawParams_String(t *testing.T) {
 		"no selection":          {raw: new(`[]`), wantErr: "key requires one string value"},
 		"several selections":    {raw: new(`["a","b"]`), wantErr: "key requires one string value"},
 		"null":                  {raw: new(`null`), wantErr: "key requires one string value"},
+		"null selection":        {raw: new(`[null]`), wantErr: "key requires one string value"},
 		"number":                {raw: new(`1`), wantErr: "key requires one string value"},
 		"object":                {raw: new(`{"a":"b"}`), wantErr: "key requires one string value"},
 		"number selection":      {raw: new(`[1]`), wantErr: "key requires one string value"},
@@ -136,6 +143,7 @@ func TestRawParams_String(t *testing.T) {
 			if tc.raw != nil {
 				p = rawParams(map[string]string{"key": *tc.raw})
 			}
+			assert.Equal(t, tc.raw != nil, p.Has("key"))
 			got, err := p.String("key")
 			if tc.wantErr != "" {
 				assert.EqualError(t, err, tc.wantErr)
@@ -168,6 +176,7 @@ func TestRawParams_Text(t *testing.T) {
 		"number as written":  {raw: new(`1.5e3`), want: "1.5e3"},
 		"several selections": {raw: new(`["a","b"]`), wantErr: "key requires one string or number value"},
 		"null":               {raw: new(`null`), wantErr: "key requires one string or number value"},
+		"null selection":     {raw: new(`[null]`), wantErr: "key requires one string or number value"},
 		"boolean":            {raw: new(`true`), wantErr: "key requires one string or number value"},
 		"object":             {raw: new(`{"a":"b"}`), wantErr: "key requires one string or number value"},
 		"number selection":   {raw: new(`[1]`), wantErr: "key requires one string or number value"},
@@ -345,6 +354,13 @@ func TestRawParams_QueryMatcher(t *testing.T) {
 		"absent": {},
 		"blank": {
 			req: payloadRequest(`{"query":"  "}`),
+		},
+		"blank selection": {
+			req: payloadRequest(`{"selections":{"query":[""]}}`),
+		},
+		"null selection": {
+			req:     payloadRequest(`{"selections":{"query":[null]}}`),
+			wantErr: "query requires one string value",
 		},
 		"pattern": {
 			req:         payloadRequest(`{"query":"*failed*"}`),
