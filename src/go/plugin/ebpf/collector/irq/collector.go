@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	irqprobe "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/irq"
@@ -154,7 +155,8 @@ func (c *Collector) sampleDevices(reader irqprobe.HardReader, snapshot irqprobe.
 		}
 	}
 	if snapshot.DroppedDeviceSamples > c.lastDropped {
-		c.Warningf("hardware IRQ map missed %d handler entries", snapshot.DroppedDeviceSamples-c.lastDropped)
+		c.Limit("hardirq-device-misses", 1, time.Hour).Warningf(
+			"hardware IRQ map has missed %d handler entries since startup", snapshot.DroppedDeviceSamples)
 	}
 	c.lastDropped = snapshot.DroppedDeviceSamples
 	return devices, nil

@@ -94,6 +94,11 @@ func TestDeviceInventoryRetriesUnavailableActions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []deviceTime{{number: 9, nanoseconds: 100}}, devices)
 
+	writeIRQActions(t, inventory.sysfsPath, 9, "")
+	devices, _, err = inventory.sample(map[uint32]uint64{9: 220})
+	require.NoError(t, err)
+	assert.Equal(t, []deviceTime{{number: 9, nanoseconds: 120}}, devices)
+
 	writeIRQActions(t, inventory.sysfsPath, 9, "acpi,eth0\n")
 	devices, _, err = inventory.sample(map[uint32]uint64{9: 300})
 	require.NoError(t, err)

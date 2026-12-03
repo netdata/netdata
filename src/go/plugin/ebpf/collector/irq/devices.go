@@ -100,9 +100,6 @@ func (i *deviceInventory) readDeviceActions(number uint32) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	if len(data) == 0 {
-		return "", true
-	}
 	// Linux emits one newline after the list if it fits in the sysfs buffer.
 	handlers, complete := strings.CutSuffix(string(data), "\n")
 	if !complete {
