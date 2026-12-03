@@ -8,6 +8,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1229,6 +1230,11 @@ func TestFuncQueryPlan_Errors(t *testing.T) {
 			wantStatus: 503,
 			wantMsg:    `refused a connection to database "shop" because of a connection limit`,
 		},
+		"connection limit at begin": {
+			fail:       map[string]error{"BEGIN": &pgconn.PgError{Code: "53300"}},
+			wantStatus: 503,
+			wantMsg:    `refused a connection to database "shop" because of a connection limit`,
+		},
 		"several statements": {
 			fail: map[string]error{"PREPARE": &pgconn.PgError{
 				Code:    "42601",
@@ -1290,6 +1296,44 @@ func TestFuncQueryPlan_Errors(t *testing.T) {
 			require.Equal(t, tc.wantStatus, resp.Status, resp.Message)
 			assert.Contains(t, resp.Message, tc.wantMsg)
 			assert.Equal(t, tc.connectErr == nil, pt.conn.closed, "an opened plan connection is closed")
+		})
+	}
+}
+
+func TestFuncQueryPlan_FinalConnectionAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name, diagnostic string
+		last             error
+		status           int
+	}{
+		{"authentication", "authentication failed", &pgconn.PgError{Code: "28P01", Message: "authentication failed"}, 500},
+		{"postgres cancellation", "canceled by database", &pgconn.PgError{Code: "57014", Message: "canceled by database"}, 504},
+		{"endpoint timeout", "query timed out", context.DeadlineExceeded, 504},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			config, err := pgconn.ParseConfig("host=127.0.0.1,127.0.0.2 port=5432 sslmode=disable user=monitor dbname=shop")
+			require.NoError(t, err)
+			var attempts int
+			config.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+				attempts++
+				if attempts == 1 {
+					return nil, &pgconn.PgError{Code: "53300", Message: "connection limit"}
+				}
+				return nil, tc.last
+			}
+			_, pt.connectErr = pgconn.ConnectConfig(t.Context(), config)
+			require.Error(t, pt.connectErr)
+			require.Equal(t, 2, attempts)
+			pt.expectVersion("170002")
+			pt.expectStatements(stmtJoin)
+			resp := pt.handle(funcapi.RawMethodRequest{})
+			require.Equal(t, tc.status, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, tc.diagnostic)
+			if tc.status == 500 {
+				assert.Contains(t, resp.Message, "127.0.0.1")
+				assert.Contains(t, resp.Message, "127.0.0.2")
+			}
 		})
 	}
 }

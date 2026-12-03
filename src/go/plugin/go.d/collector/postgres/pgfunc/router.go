@@ -153,8 +153,15 @@ func readServerVersion(ctx context.Context, db Queryer) (int, error) {
 
 const sqlStateQueryCanceled = "57014"
 
-// The request context takes precedence over the driver's account of an interrupted query.
 func (t functionTimeout) queryError(ctx context.Context, err error, format string, args ...any) *funcapi.FunctionResponse {
+	if resp := t.interruption(ctx, err); resp != nil {
+		return resp
+	}
+	return funcapi.InternalErrorResponse("%s: %v", fmt.Sprintf(format, args...), err)
+}
+
+// The request context takes precedence over the driver's account of an interrupted query.
+func (t functionTimeout) interruption(ctx context.Context, err error) *funcapi.FunctionResponse {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		err = ctxErr
 	}
@@ -168,7 +175,7 @@ func (t functionTimeout) queryError(ctx context.Context, err error, format strin
 	if errors.As(err, &pgErr) && pgErr.Code == sqlStateQueryCanceled {
 		return funcapi.ErrorResponse(504, "PostgreSQL canceled the query. %s", pgErr.Message)
 	}
-	return funcapi.InternalErrorResponse("%s: %v", fmt.Sprintf(format, args...), err)
+	return nil
 }
 
 // timedOut is the response to a query stopped by the Function timeout or the request deadline.

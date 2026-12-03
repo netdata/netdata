@@ -591,19 +591,13 @@ func (f *funcQueryPlan) explain(
 ) *funcapi.FunctionResponse {
 	conn, err := f.router.deps.ConnectDatabase(ctx, stmt.database)
 	if err != nil {
-		if connectionLimitReached(err) {
-			// Plans never share the metrics connection: the plan session changes settings and may plan in another
-			// database.
-			return funcapi.ErrorResponse(503, "the server refused a connection to database %q because of a "+
-				"connection limit; a query plan needs one connection besides the metrics connection", stmt.database)
-		}
-		return timeout.queryError(ctx, err, "failed to connect to database %q", stmt.database)
+		return timeout.targetAcquisitionError(ctx, err, stmt.database, "failed to connect to database")
 	}
 	defer func() { _ = conn.Close(ctx) }()
 
 	// Authorization needs a fresh role-catalog snapshot after reading the connection settings.
 	if _, err := conn.SimpleQuery(ctx, "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"); err != nil {
-		return timeout.queryError(ctx, err, "failed to start a read-only transaction")
+		return timeout.targetAcquisitionError(ctx, err, stmt.database, "failed to start a read-only transaction on database")
 	}
 	if _, err := conn.SimpleQuery(ctx, planClientEncodingSQL); err != nil {
 		return timeout.queryError(ctx, err, "setting the planning connection's client encoding")
@@ -783,11 +777,28 @@ func planError(
 	return timeout.queryError(ctx, err, format, args...)
 }
 
-// connectionLimitReached reports a connection refused because the role, the database or the server reached its
-// connection limit.
-func connectionLimitReached(err error) bool {
+// A transaction pooler may acquire the real backend only when it receives BEGIN.
+func (t functionTimeout) targetAcquisitionError(ctx context.Context, err error, database, operation string) *funcapi.FunctionResponse {
+	cause := err
+	var connectErr *pgconn.ConnectError
+	if errors.As(err, &connectErr) {
+		// pgx joins failed endpoint attempts in order. Classify the last and keep the full diagnostic.
+		var attempts interface{ Unwrap() []error }
+		if errors.As(connectErr.Unwrap(), &attempts) {
+			if all := attempts.Unwrap(); len(all) > 0 {
+				cause = all[len(all)-1]
+			}
+		}
+	}
+	if resp := t.interruption(ctx, cause); resp != nil {
+		return resp
+	}
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == sqlStateTooManyConnections
+	if errors.As(cause, &pgErr) && pgErr.Code == sqlStateTooManyConnections {
+		return funcapi.ErrorResponse(503, "the server refused a connection to database %q because of a "+
+			"connection limit; a query plan needs one connection besides the metrics connection", database)
+	}
+	return funcapi.InternalErrorResponse("%s %q: %v", operation, database, err)
 }
 
 // planHelp describes the plan: what it is, the statement, and what it was planned with.
