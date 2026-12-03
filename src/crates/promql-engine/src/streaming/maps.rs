@@ -2,6 +2,7 @@
 //! Evaluate pointwise consumers in expression order on a completed series value.
 use super::*;
 use crate::{
+    binary_value::Diagnostic,
     histogram_functions::Distribution,
     pointwise::PointwiseFunction,
     result::OwnedValue,
@@ -14,16 +15,19 @@ struct MapFailure {
     error: ExecutionError,
 }
 
+enum MapNotes {
+    Scalar(NodeId, Diagnostic),
+    Histogram(AnnotationBuilder),
+}
+
 pub(super) struct MapEffects<'a> {
     maps: &'a [Map],
     query: &'a CompiledQuery,
     control: &'a Control,
     account: &'a QueryAccounting,
     failure: Option<MapFailure>,
-    // At each tick a vector-scalar operation reports its last incompatible pair.
-    binary_note: Option<(NodeId, crate::binary_value::Diagnostic)>,
-    // Merge child diagnostics before their parents, independent of the order series arrive.
-    by_depth: AccountedVec<AnnotationBuilder>,
+    // Allocate on the first diagnostic. At completion each child merges before its parent.
+    by_depth: AccountedVec<Option<MapNotes>>,
 }
 
 impl<'a> MapEffects<'a> {
@@ -39,7 +43,6 @@ impl<'a> MapEffects<'a> {
             control,
             account,
             failure: None,
-            binary_note: None,
             by_depth: AccountedVec::new(account, MemoryKind::Workspace),
         }
     }
@@ -67,21 +70,32 @@ impl<'a> MapEffects<'a> {
                     account,
                 )?;
             }
-            if let Some(child) = children.next() {
-                notes.merge(child, &query.expression.source, Some(control), account)?;
+            match children.next().flatten() {
+                Some(MapNotes::Scalar(node, Diagnostic::Annotation(kind))) => {
+                    notes.add(
+                        kind,
+                        b"",
+                        query.expression.arena[node].span,
+                        &query.expression.source,
+                        control,
+                        account,
+                    )?;
+                }
+                Some(MapNotes::Histogram(child)) => {
+                    notes.merge(child, &query.expression.source, Some(control), account)?;
+                }
+                Some(MapNotes::Scalar(_, Diagnostic::Silent)) | None => {}
             }
         }
-        if let Some((node, crate::binary_value::Diagnostic::Annotation(kind))) = self.binary_note {
-            notes.add(
-                kind,
-                b"",
-                query.expression.arena[node].span,
-                &query.expression.source,
-                control,
-                account,
-            )?;
-        }
         Ok(())
+    }
+
+    fn notes_at(&mut self, depth: usize) -> Result<&mut Option<MapNotes>, Interrupted> {
+        while self.by_depth.len() <= depth {
+            self.control.check()?;
+            self.by_depth.push(None);
+        }
+        Ok(&mut self.by_depth[depth])
     }
 
     fn histogram_note<'n>(
@@ -91,19 +105,20 @@ impl<'a> MapEffects<'a> {
         kind: AnnotationKind,
         name: &impl Fn() -> Result<&'n [u8], Interrupted>,
     ) -> Result<(), Interrupted> {
-        let (control, account) = (self.control, self.account);
-        let metric = if self.query.options.delayed_name_removal {
+        let (query, control, account) = (self.query, self.control, self.account);
+        let metric = if query.options.delayed_name_removal {
             name()?
         } else {
             b""
         };
-        let expression = &self.query.expression;
+        let expression = &query.expression;
         let span = expression.arena[vector].span;
-        while self.by_depth.len() <= depth {
-            control.check()?;
-            self.by_depth.push(AnnotationBuilder::new(account));
-        }
-        let notes = &mut self.by_depth[depth];
+        let MapNotes::Histogram(notes) = self
+            .notes_at(depth)?
+            .get_or_insert_with(|| MapNotes::Histogram(AnnotationBuilder::new(account)))
+        else {
+            unreachable!("one map per expression depth")
+        };
         if kind == AnnotationKind::BadBucketLabel {
             notes.add_bad_bucket(metric, b"", span, &expression.source, control, account)
         } else {
@@ -449,7 +464,8 @@ impl Map {
                     account,
                 )?;
                 if let Some(diagnostic) = pair.diagnostic {
-                    effects.binary_note = Some((node, diagnostic));
+                    // The last incompatible vector element wins at this binary node.
+                    *effects.notes_at(depth)? = Some(MapNotes::Scalar(node, diagnostic));
                 }
                 Ok(pair
                     .value

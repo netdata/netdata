@@ -157,7 +157,6 @@ impl SelectionPlan {
             absence = Some(child);
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
-        let mut has_scalar = false;
         loop {
             control.check()?;
             account.work(1);
@@ -254,12 +253,11 @@ impl SelectionPlan {
                     maps.push(Map::Negate);
                     node = *inner;
                 }
-                Expr::Binary { .. } if !has_scalar => {
+                Expr::Binary { .. } => {
                     let Some((map, vector)) = Map::scalar_argument(query, node, control, account)?
                     else {
                         return Ok(None);
                     };
-                    has_scalar = true;
                     maps.push(map);
                     node = vector;
                 }

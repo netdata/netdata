@@ -1395,6 +1395,84 @@ fn parsed_rate_preserves_reset_order_gaps_and_non_counter_info() {
 }
 
 #[test]
+fn nested_scalar_maps_keep_the_diagnostic_from_each_productive_input_type() {
+    fn histogram(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                count: 4.,
+                sum: 4.,
+                zero_count: 4.,
+                ..Default::default()
+            }),
+            ..crate::test_storage::counter(index)
+        }
+    }
+
+    let engine = Engine::default();
+    let options = EngineOptions {
+        parser: ParserOptions {
+            experimental_functions: true,
+            ..ParserOptions::default()
+        },
+        ..EngineOptions::default()
+    };
+    for (expression, request) in [
+        (
+            "(counter_total + 1) </ 4",
+            QueryRequest::Instant { time_ms: 3000 },
+        ),
+        (
+            "(last_over_time(counter_total[2s] @ 3) + 1) </ 4",
+            range(4000, 8000, 1000),
+        ),
+    ] {
+        let q = engine
+            .compile(expression.as_bytes(), options, &Control::default())
+            .unwrap();
+        for private in [false, true] {
+            let mut provider = FixtureProvider::new(4, 1, 2);
+            provider.series[0].source.sample = histogram;
+            let (answer, _) = collect(&q, &provider, request, private);
+            assert!(answer.series.is_empty());
+            let mut notes: Vec<_> = answer
+                .annotations
+                .iter()
+                .map(|note| {
+                    let span = note.span.unwrap();
+                    (span.start, span.end, note.kind)
+                })
+                .collect();
+            notes.sort_by_key(|note| note.0);
+            assert_eq!(
+                notes,
+                [
+                    (
+                        0,
+                        expression.len(),
+                        AnnotationKind::IncompatibleBinaryTypes {
+                            left_histogram: false,
+                            operator: TokenKind::TRIM_UPPER,
+                            right_histogram: false,
+                        }
+                    ),
+                    (
+                        1,
+                        expression.rfind(')').unwrap(),
+                        AnnotationKind::IncompatibleBinaryTypes {
+                            left_histogram: true,
+                            operator: TokenKind::ADD,
+                            right_histogram: false,
+                        }
+                    ),
+                ]
+            );
+        }
+        drop(q);
+        engine.accounting.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
 fn literal_map_parameters_apply_after_the_window_is_evaluated() {
     let control = Control::default();
     for (expression, expected) in [

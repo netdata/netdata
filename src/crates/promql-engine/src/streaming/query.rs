@@ -379,14 +379,9 @@ impl Plan {
             return Err(unsupported().into());
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
-        let mut has_scalar = false;
         let mut absence = None;
         let (function, parameters, argument) = loop {
             if let Some((map, vector)) = Map::scalar_argument(query, node, control, account)? {
-                if has_scalar {
-                    return Err(unsupported().into());
-                }
-                has_scalar = true;
                 maps.push(map);
                 node = vector;
                 continue;
