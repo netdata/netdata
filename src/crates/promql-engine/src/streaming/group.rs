@@ -83,7 +83,8 @@ impl Member<'_> {
     }
 }
 
-struct Reduction<'a> {
+struct Reduction<'a, Source> {
+    outer: Option<subquery::Consumer<'a, Source>>,
     descriptors: &'a [GroupDescriptor],
     groups: AccountedVec<Group<'a>>,
     operator: TokenKind,
@@ -91,7 +92,7 @@ struct Reduction<'a> {
     waiting: usize,
 }
 
-impl Reduction<'_> {
+impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
     fn ready<S: OutputSink>(
         &mut self,
         members: &mut [Member<'_>],
@@ -118,13 +119,26 @@ impl Reduction<'_> {
                     )?;
                 }
             }
+            if let Some(outer) = &mut self.outer {
+                outer.finish_before(time, sink)?;
+            }
             for (i, group) in self.groups.iter_mut().enumerate() {
                 if !group.seen {
+                    if let Some(outer) = &mut self.outer {
+                        outer.receive(i, time, None)?;
+                    }
                     continue;
                 }
                 let done = std::mem::replace(group, Group::new(&self.descriptors[i], i));
                 let (sample, _) = done.finish(self.operator, time, run.control, run.account)?;
                 let sample = sample.expect("occupied float group");
+                if let Some(outer) = &mut self.outer {
+                    let OwnedValue::Float(value) = sample.value else {
+                        unreachable!("float group")
+                    };
+                    outer.receive(i, time, Some(value))?;
+                    continue;
+                }
                 let labels = sample
                     .labels
                     .as_ref()
@@ -142,6 +156,9 @@ impl Reduction<'_> {
                     run.account,
                 )?;
                 run.account.output(1);
+            }
+            if let Some(outer) = &mut self.outer {
+                outer.finish_before(time + 1, sink)?;
             }
             self.waiting = 0;
             self.next_tick = time
@@ -280,14 +297,32 @@ impl Plan {
             for (i, d) in descriptors.iter().enumerate() {
                 groups.push(Group::new(d, i));
             }
+            let slot = std::cell::Cell::new(None);
+            let outer = self
+                .outer
+                .map(|spec| {
+                    spec.open(
+                        TimeBounds {
+                            start_ms: self.first,
+                            end_ms: self.last,
+                        },
+                        &slot,
+                        &descriptors,
+                        scope,
+                        control,
+                        account,
+                    )
+                })
+                .transpose()?;
             let mut reduction = Reduction {
+                outer,
                 descriptors: &descriptors,
                 groups,
                 operator: *operator,
                 next_tick: Some(self.first),
                 waiting: 0,
             };
-            let result = (|| {
+            let result: Result<(), ExecutionError> = (|| {
                 #[cfg(feature = "qualification")]
                 if self.walk_native(
                     catalog.query(),
@@ -335,7 +370,17 @@ impl Plan {
                 run.work.max_windows,
                 run.work.max_resets,
             );
-            result
+            result?;
+            if let Some(outer) = &mut reduction.outer {
+                let last = self.outer.expect("computed group consumer").last;
+                outer.finish_before(last + 1, sink)?;
+                catalog.query().forward_range_work(
+                    outer.work.folds,
+                    outer.work.max_windows,
+                    outer.work.max_resets,
+                );
+            }
+            Ok(())
         })
     }
 
@@ -347,7 +392,7 @@ impl Plan {
         roster: &[ResourceOwner<S>],
         bounds: TimeBounds,
         members: &mut [Member<'_>],
-        reduction: &mut Reduction<'_>,
+        reduction: &mut Reduction<'_, impl crate::streaming::SeriesSource>,
         run: &mut FoldRun<'_>,
         sink: &mut O,
     ) -> Result<bool, ExecutionError> {

@@ -18,7 +18,7 @@ from query import checked_candidate_packets, dataset_hex, request_hex
 HERE = Path(__file__).resolve().parent
 CRATE = HERE.parents[1]
 SOURCES = ("src/streaming.rs", "src/streaming/cursor.rs", "src/streaming/computed.rs",
-           "src/streaming/query.rs", "src/streaming/group.rs", "src/aggregation.rs",
+           "src/streaming/query.rs", "src/streaming/group.rs", "src/streaming/subquery.rs", "src/aggregation.rs",
            "src/range_rolling.rs", "src/execution.rs",
            "src/bin/query_fixture.rs")
 
@@ -62,6 +62,17 @@ def cases():
                            [(1000, extremes[i], "float")]))
     rows.append(series({"__name__": "order_total", "instance": "b", "job": "second"},
                        [(1500, 1, "float"), (2000, 2, "float")]))
+    # Each productive two-second rate uses two levels a second apart. The inner tick at six seconds is empty.
+    clock = [(1000, 2), (2000, 4), (3000, 4), (4000, 8), (6000, 7),
+             (7000, 8), (8000, 16), (9000, 14), (10000, 28), (11000, 100), (12000, 200)]
+    for name, instance, data in [
+        ("clock_total", "a", clock),
+        ("clock_total", "b", [(3000, 2), (4000, 4), (6000, "7ff0000000000002"), (7000, 2), (8000, 4)]),
+        ("clock", "a", clock[:2]),
+    ]:
+        rows.append(series({"__name__": name, "job": "worker", "instance": instance},
+                           [(time, value, "float") for time, value in data]))
+    nested = "avg_over_time((sum by (job) (rate(%s[2s])))[4s:2s])"
     requests = []
     for expression, first, last, step in [
         ("rate(counter_total[5m])", 600_000, 1_200_000, 15_000),
@@ -76,6 +87,10 @@ def cases():
         ("sum by (job) (rate(order_total[1s]))", 1000, 3000, 1000),
         ("avg by (job) (avg_over_time(order_value[1s]))", 1000, 3000, 1000),
         ("sum by (job) (rate(m[4s]))", 4000, 12_000, 2000),
+        (nested % "clock_total", 5000, 12_000, 3000),
+        (nested % "clock_total", 8000, 12_000, 3000),
+        (nested % "clock", 5000, 12_000, 3000),
+        (nested % "clock", 8000, 12_000, 3000),
     ]:
         requests.append({"id": f"stream-{len(requests)}", "query": expression,
                          "profile": "server-default", "mode": "range", "start_ms": first,
@@ -100,7 +115,7 @@ def qualify(oracle, binaries, output):
     checked_original(expected, group["requests"])
     point_counts = [sum(len(row["points"]) for row in result["rows"])
                     for result in expected["results"]]
-    if point_counts != [82, 82, 82, 82, 2, 0, 0, 41, 41, 3, 1, 2]:
+    if point_counts != [82, 82, 82, 82, 2, 0, 0, 41, 41, 3, 1, 2, 3, 2, 1, 0]:
         raise ValueError(f"reference output counts changed: {point_counts}")
     if expected["results"][6]["infos"]:
         raise ValueError("the reference reported a counter-name note for a one-sample window")
@@ -109,6 +124,12 @@ def qualify(oracle, binaries, output):
                   for p in row["points"] if p["time_ms"] == 1000]
         if values != [expected_bits]:
             raise ValueError(f"group contributor order at tick 1000 changed: {values}")
+    for index, values in ((12, [4., 10., 12.]), (13, [10., 12.])):
+        row, = expected["results"][index]["rows"]
+        if [p["float"] for p in row["points"]] != [struct.pack(">d", v).hex() for v in values]:
+            raise ValueError(f"subquery membership changed at {index}")
+    if len(expected["results"][14]["infos"]) != 1 or expected["results"][15]["infos"]:
+        raise ValueError("the cropped subquery must exclude the only productive non-counter rate")
     contracts = [{"id": req["id"], "ordered": True, "exact_numeric": True} for req in group["requests"]]
     summary = {
         "oracle": ORACLE_SHA256,
@@ -131,7 +152,7 @@ def qualify(oracle, binaries, output):
             actual = checked_candidate_packets(responses, [group])
             fetched = [response["observations"]["samples_fetched"] for response in responses[1:]]
             # Two dense series each cover 900 seconds. The sparse interval excludes its point at zero.
-            if fetched != [1800, 1800, 1800, 1800, 6, 0, 1, 1800, 1800, 11, 3, 6]:
+            if fetched != [1800, 1800, 1800, 1800, 6, 0, 1, 1800, 1800, 11, 3, 6, 14, 8, 2, 0]:
                 raise ValueError(f"source positions per query changed: {fetched}; evidence in {task}")
             report = compare(expected, actual, contracts)
             if not report["bitwise_pass"]:

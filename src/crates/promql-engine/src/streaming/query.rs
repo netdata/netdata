@@ -14,6 +14,8 @@ use crate::{
 
 #[path = "group.rs"]
 mod group;
+#[path = "subquery.rs"]
+mod subquery;
 
 #[cfg(test)]
 #[path = "query_tests.rs"]
@@ -26,6 +28,7 @@ pub(super) struct Plan {
     operator: RollingOperator,
     maps: AccountedVec<FloatFunction>,
     aggregate: Option<NodeId>,
+    outer: Option<subquery::Average>,
     schedule: WindowSchedule,
     first: i64,
     last: i64,
@@ -101,7 +104,42 @@ impl Plan {
             return Err(unsupported().into());
         }
         let arena = &query.expression.arena;
-        let mut node = arena.unparenthesized(query.expression.root, control, account)?;
+        let root = arena.unparenthesized(query.expression.root, control, account)?;
+        let mut node = root;
+        let mut inner_grid = grid;
+        let mut outer = None;
+        if let Expr::Call {
+            function: Some(function),
+            arguments,
+        } = &arena[root].expression
+            && function.name == "avg_over_time"
+            && let [arg] = &arguments[..]
+        {
+            let arg = arena.unparenthesized(*arg, control, account)?;
+            if let Expr::Subquery {
+                expression,
+                range,
+                range_expression,
+                modifiers,
+                step_expression,
+                ..
+            } = &arena[arg].expression
+            {
+                if range_expression.is_some() || step_expression.is_some() || !plain_time(modifiers)
+                {
+                    return Err(unsupported().into());
+                }
+                let (schedule, last) = window_schedule(grid, *range).ok_or_else(unsupported)?;
+                outer = Some(subquery::Average {
+                    node: root,
+                    first: grid.start_ms,
+                    last,
+                    schedule,
+                });
+                inner_grid = prepared.subquery_scope(arg, control, account)?;
+                node = arena.unparenthesized(*expression, control, account)?;
+            }
+        }
         let aggregate = match &arena[node].expression {
             Expr::Aggregate {
                 operator: TokenKind::SUM | TokenKind::AVG,
@@ -116,6 +154,9 @@ impl Plan {
             }
             _ => None,
         };
+        if outer.is_some() && aggregate.is_none() {
+            return Err(unsupported().into());
+        }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
         let (operator, argument) = loop {
             let Expr::Call {
@@ -148,35 +189,16 @@ impl Plan {
         let Expr::Selector(s) = &arena[selector].expression else {
             return Err(unsupported().into());
         };
-        let m = &s.modifiers;
-        let width = range_ns / 1_000_000;
-        let span = grid
-            .end_ms
-            .checked_sub(grid.start_ms)
-            .ok_or_else(unsupported)?;
-        if span < 0
-            || width <= 0
-            || (span >= grid.interval_ms && grid.interval_ms > width)
-            || grid.start_ms.checked_sub(width).is_none()
-            || s.anchored
+        let (schedule, last) = window_schedule(inner_grid, range_ns).ok_or_else(unsupported)?;
+        if s.anchored
             || s.smoothed
-            || m.original_offset != 0
-            || m.original_offset_expression.is_some()
-            || m.timestamp.is_some()
-            || m.start_or_end.is_some()
+            || !plain_time(&s.modifiers)
             || !s.matchers.iter().flatten().any(|m| {
                 m.kind == MatchType::Equal && &*m.name == b"__name__" && !m.value.is_empty()
             })
         {
             return Err(unsupported().into());
         }
-        let last = grid.start_ms + span / grid.interval_ms * grid.interval_ms;
-        let schedule = WindowSchedule {
-            step_ms: grid.interval_ms,
-            width,
-            range_ns,
-            max_windows: usize::try_from((width - 1) / grid.interval_ms + 1).unwrap_or(usize::MAX),
-        };
         Ok(Self {
             selector,
             argument,
@@ -184,8 +206,9 @@ impl Plan {
             operator,
             maps,
             aggregate,
+            outer,
             schedule,
-            first: grid.start_ms,
+            first: inner_grid.start_ms,
             last,
         })
     }
@@ -213,7 +236,11 @@ impl Plan {
         let result = (|| {
             let rows = catalog.len(self.selector);
             self.check_output_keys(catalog, control, account)?;
-            let progress = PrimaryProgress::new(account, 0, true);
+            if self.first > self.last {
+                return Ok(());
+            }
+            // A subquery's caller publishes computed memberships on its own clock.
+            let progress = PrimaryProgress::new(account, 0, self.outer.is_none());
             let bounds = TimeBounds {
                 start_ms: (self.first - self.schedule.width + 1).max(scope.data_bounds.start_ms),
                 end_ms: self.last.min(scope.data_bounds.end_ms),
@@ -407,6 +434,37 @@ impl Plan {
             output,
         )
     }
+}
+
+fn plain_time(m: &crate::frontend::ast::SelectorModifiers) -> bool {
+    m.original_offset == 0
+        && m.original_offset_expression.is_none()
+        && m.timestamp.is_none()
+        && m.start_or_end.is_none()
+}
+
+fn window_schedule(grid: Grid, range_ns: i64) -> Option<(WindowSchedule, i64)> {
+    let width = range_ns / 1_000_000;
+    let span = grid.end_ms.checked_sub(grid.start_ms)?;
+    if !grid.forward_without_wrap()
+        || width <= 0
+        || grid.start_ms.checked_sub(width).is_none()
+        || (span >= grid.interval_ms && grid.interval_ms > width)
+    {
+        return None;
+    }
+    let schedule = WindowSchedule {
+        step_ms: grid.interval_ms,
+        width,
+        range_ns,
+        max_windows: usize::try_from((width - 1) / grid.interval_ms + 1).unwrap_or(usize::MAX),
+    };
+    let last = if span < 0 {
+        grid.end_ms
+    } else {
+        grid.start_ms + (span / grid.interval_ms) * grid.interval_ms
+    };
+    Some((schedule, last))
 }
 
 fn same_output_labels(

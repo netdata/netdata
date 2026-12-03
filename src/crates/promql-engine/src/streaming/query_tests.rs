@@ -403,6 +403,133 @@ fn cancellation_after_provisional_group_output_closes_the_whole_roster() {
     assert_eq!(collect(&q, &s, request, true).0.series[0].points.len(), 17);
 }
 
+fn grouped_clock_fixture(page_size: usize) -> FixtureProvider {
+    fn point((time_ms, value): (i64, f64)) -> Sample {
+        Sample {
+            time_ms,
+            start_time_ms: 0,
+            value: SampleValue::Float(value),
+        }
+    }
+    let mut provider = FixtureProvider::new(11, page_size, 2);
+    provider.series[0].source.sample = |i| {
+        point(
+            [
+                (1000, 2.),
+                (2000, 4.),
+                (3000, 4.),
+                (4000, 8.),
+                (6000, 7.),
+                (7000, 8.),
+                (8000, 16.),
+                (9000, 14.),
+                (10000, 28.),
+                (11000, 100.),
+                (12000, 200.),
+            ][i],
+        )
+    };
+    provider.series[1].source.count = 5;
+    provider.series[1].source.sample = |i| {
+        point(
+            [
+                (3000, 2.),
+                (4000, 4.),
+                (6000, f64::from_bits(STALE_NAN_BITS)),
+                (7000, 2.),
+                (8000, 4.),
+            ][i],
+        )
+    };
+    provider
+}
+
+#[test]
+fn computed_groups_follow_the_subquery_clock_and_count_outer_memberships() {
+    let q = Engine::default()
+        .compile(
+            b"avg_over_time((sum by (job) (rate(counter_total[2s])))[4s:2s])",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    // Only the child has a tick at six seconds, and neither input has a productive rate there.
+    let points = [
+        (5000, 4.0f64.to_bits()),
+        (8000, 10.0f64.to_bits()),
+        (11000, 12.0f64.to_bits()),
+    ];
+    for (first, want, total, raw, present) in [
+        (5000, &points[..], 5, 14, 13),
+        (8000, &points[1..], 3, 8, 7),
+    ] {
+        let request = range(first, 12000, 3000);
+        let (reference, reference_stats) = collect(&q, &grouped_clock_fixture(2), request, false);
+        assert_eq!(floats(&reference.series[0]), want);
+        assert_eq!(
+            reference_stats.statistics.samples.total_queryable_samples,
+            total
+        );
+        for size in [1, 2, 1024] {
+            let p = grouped_clock_fixture(size);
+            let (answer, stats) = collect(&q, &p, request, true);
+            assert_eq!(answer.series.len(), 1);
+            assert_eq!(floats(&answer.series[0]), want);
+            assert_eq!(stats.statistics.samples.total_queryable_samples, total);
+            assert_eq!(stats.statistics.samples.samples_read, present);
+            let counts = &p.series[0].source.counters;
+            assert_eq!(counts.opened.load(Ordering::Relaxed), 2);
+            assert_eq!(counts.samples_returned.load(Ordering::Relaxed), raw);
+            stats.assert_memory_released();
+        }
+    }
+    let p = grouped_clock_fixture(1);
+    let control = Control::default();
+    let mut sink = Transaction {
+        cancel_on_chunk: Some(control.cancellation.clone()),
+        ..Default::default()
+    };
+    let report = q.execute_streaming_reported(&p, range(5000, 12000, 3000), &control, &mut sink);
+    assert!(report.result.is_err());
+    assert_eq!((sink.commits, sink.aborts, sink.points), (0, 1, 1));
+    p.assert_closed();
+}
+
+#[test]
+fn extending_the_subquery_clock_keeps_the_same_live_workspace() {
+    let q = Engine::default()
+        .compile(
+            b"avg_over_time((sum by (job) (rate(counter_total[60s])))[60s:10s])",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    let mut peaks = Vec::new();
+    for end in [900_000, 5_400_000] {
+        let p = FixtureProvider::new(5_500, 17, 3);
+        let mut sink = Transaction::default();
+        let report = q.execute_streaming_reported(
+            &p,
+            range(600_000, end, 15_000),
+            &Control::default(),
+            &mut sink,
+        );
+        report.result.unwrap();
+        assert_eq!(sink.points, ((end - 600_000) / 15_000 + 1) as usize);
+        assert_eq!(
+            p.series[0].source.counters.opened.load(Ordering::Relaxed),
+            3
+        );
+        peaks.push((
+            report.observations.statistics.samples.peak_samples,
+            report.observations.memory[MemoryKind::Workspace as usize].peak,
+        ));
+        report.observations.assert_memory_released();
+        p.assert_closed();
+    }
+    assert_eq!(peaks[0], peaks[1]);
+}
+
 #[test]
 fn a_final_point_is_delivered_after_the_stored_cursor_closes() {
     let p = FixtureProvider::new(12, 1, 1);
