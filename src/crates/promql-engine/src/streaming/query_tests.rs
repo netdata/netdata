@@ -452,7 +452,7 @@ fn parsed_range_folds_and_maps_scan_each_physical_input_once() {
             assert_eq!(counts.samples_returned.load(Ordering::Relaxed), 1800);
             assert_eq!(
                 counts.next_calls.load(Ordering::Relaxed),
-                2 * (900usize.div_ceil(page_size) + 1)
+                2 * 900usize.div_ceil(page_size)
             );
             assert_eq!(stats.statistics.samples.total_queryable_samples, 24_600);
             assert_eq!(
@@ -887,7 +887,8 @@ fn computed_groups_follow_the_subquery_clock_and_count_outer_memberships() {
             reference_stats.statistics.samples.total_queryable_samples,
             total
         );
-        for size in [1, 2, 1024] {
+        // The last tick is at 10 s. Its borrowed page can also carry 11 and 12 s.
+        for (size, lookahead) in [(1, 0), (2, 1), (1024, 2)] {
             let p = grouped_clock_fixture(size);
             let (answer, stats) = collect(&q, &p, request, true);
             assert_eq!(answer.series.len(), 1);
@@ -896,7 +897,10 @@ fn computed_groups_follow_the_subquery_clock_and_count_outer_memberships() {
             assert_eq!(stats.statistics.samples.samples_read, present);
             let counts = &p.series[0].source.counters;
             assert_eq!(counts.opened.load(Ordering::Relaxed), 2);
-            assert_eq!(counts.samples_returned.load(Ordering::Relaxed), raw);
+            assert_eq!(
+                counts.samples_returned.load(Ordering::Relaxed),
+                raw + lookahead
+            );
             stats.assert_memory_released();
         }
     }

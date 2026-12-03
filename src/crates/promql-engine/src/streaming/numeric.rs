@@ -473,37 +473,45 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_source_failure_precedes_the_unfinished_smoothing_factor_error() {
-        let account = EngineAccounting::default().query();
+    fn smoothing_observes_a_terminal_source_error_only_when_the_last_tick_needs_it() {
         let window = NumericWindow {
             kind: NumericRangeFunction::Smoothing,
             parameters: [-0., 0.5],
         };
-        let mut source = GeneratedSeries::new(3, 1, linear);
-        source.fail_page = Some(3);
-        let result = plan(window, 3000, 3000, &account).scan_numeric(
-            window,
-            &NoTemporary,
-            &source,
-            TimeBounds {
-                start_ms: 1,
-                end_ms: 3000,
-            },
-            &Control::default(),
-            &account,
-            &mut WindowWork::default(),
-            &mut |_, _, _| panic!("the unfinished window emitted"),
-        );
-        assert!(matches!(
-            result,
-            Err(ExecutionError::Evaluation(EvaluationError::Storage(
-                StorageError::Provider(_)
-            )))
-        ));
-        drop(result);
-        assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
-        assert_eq!(account.current_samples(), 0);
-        account.snapshot().assert_memory_released();
+        for end_ms in [3000, 3001] {
+            let account = EngineAccounting::default().query();
+            let mut source = GeneratedSeries::new(3, 1, linear);
+            source.fail_page = Some(3);
+            let result = plan(window, end_ms, end_ms, &account).scan_numeric(
+                window,
+                &NoTemporary,
+                &source,
+                TimeBounds {
+                    start_ms: 1,
+                    end_ms,
+                },
+                &Control::default(),
+                &account,
+                &mut WindowWork::default(),
+                &mut |_, _, _| panic!("the unfinished window emitted"),
+            );
+            if end_ms == 3000 {
+                assert!(
+                    matches!(&result, Err(ExecutionError::Evaluation(EvaluationError::Runtime(message)))
+                    if message.starts_with(b"invalid smoothing factor"))
+                );
+            } else {
+                assert!(
+                    matches!(&result, Err(ExecutionError::Evaluation(EvaluationError::Storage(
+                    StorageError::Provider(message)
+                ))) if &message[..] == b"injected page failure")
+                );
+            }
+            drop(result);
+            assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
+            assert_eq!(account.current_samples(), 0);
+            account.snapshot().assert_memory_released();
+        }
     }
 
     #[test]
