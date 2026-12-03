@@ -1813,6 +1813,55 @@ prefix and cancellation controls cover both productive and aborted output.
 
 [Signed sources, native requests and roster memory](streaming-direct-labels-qualification.json)
 
+#### Moving timestamps of first, last and extreme samples
+
+With experimental functions enabled, `ts_of_first_over_time` keeps the
+opening timestamp of each occupied window. `ts_of_last_over_time` keeps the
+last live timestamp of each sample type. For dates before 1970, the pinned
+function takes the maximum of those two timestamps, substituting zero for
+a missing type. The timestamp of an extremum uses the same comparison as
+the stored evaluator, including the last equal extremum. A timestamped
+extremum uses 16 B per choice and ordinary min and max still use 8 B.
+Increasing a histogram from two buckets to 256 raised the reference input
+weight from 192 to 2,224 logical units on the first-timestamp control. The
+streaming workspace stayed at 2,536 B at page size one.
+
+The public C controls cover mixed types, negative times, cancellation and
+a required end-of-file error. The strict streaming panel completed 11,953
+of 21,442 cases, adding five first, four last and two extremum queries in
+the optional profile. All 200,304 previously completed records matched in
+the twelve cells. Both optimized suites passed 1,230 units with two
+ignored. With only the experimental-functions flag set, bare, mapped,
+stacked and grouped values and annotations also matched the pinned engine.
+
+That flag combination also reaches the existing grouped failure-order
+defect. In 24 dual-fault timestamp comparisons streaming returned member
+B's 3-second error while the reference returned member A's 5-second
+error. In 24 single-fault comparisons the error text agreed and the
+streaming ABI reported 13 or 16 logical units against 18. Every failed
+transaction discarded its provisional output. Ordinary min and last
+groups reproduce both outcomes. Stage 3 owns the common group scheduling
+and failure accounting before cutover.
+
+| Twelve 1,000-second windows, first / repeat | Native min or max | Frozen timestamp | Streaming timestamp | Paired streaming / native, first / repeat |
+|---|---:|---:|---:|---:|
+| Maximum | 2.65 / 2.07 ms | 10.58 / 7.63 ms | 4.27 / 2.37 ms | 1.70× / 1.26× |
+| Minimum | 2.38 / 2.22 ms | 8.81 / 7.20 ms | 39.62 / 2.66 ms | 15.47× / 1.31× |
+
+Each generated gauge has a unique extreme whose stored value equals its
+epoch timestamp. Native latest independently verified 26,004 stored
+values. Shifting the grid by 764 seconds changed all twelve chosen
+timestamps. The two matched extrema trials checked 1,476 values in 123
+responses. Two first-use minimum requests took 231.01 and 73.03 ms wall
+time and 10.13 and 7.27 ms CPU. The cause remains open. On the priced grid
+native and streaming each visited 12,000 stored positions. Frozen visited
+57,216. Streaming opened one cursor and acquired 13 pages, against 48
+and 96 for frozen. On repeat, streaming held 79,930 B of query-owned
+memory against 84,284 B for frozen. Both pinned 712 B on repeat and
+released all query-owned bytes and pins.
+
+[Signed timestamp source, reference comparisons and paired native requests](streaming-moving-timestamp-folds-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
