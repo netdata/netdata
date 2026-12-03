@@ -202,26 +202,30 @@ type cycleFrame struct {
 	// point to. Like the maps, they are reused by the next cycle (see recycle).
 	gaugeSlab   stagedSlab[stagedGauge]
 	counterSlab stagedSlab[stagedCounter]
-	// peakStaged is the most writes one cycle staged since the frame was allocated.
+	// stagedBeforeDrop records the entry count before commit deletes ambiguous names.
+	stagedBeforeDrop int
+	// peakStaged is the most entries one cycle staged since the frame was allocated.
 	peakStaged int
 }
 
 const (
-	// A recycled frame keeps the capacity its largest cycle grew (Go maps never shrink), so it
-	// is dropped once a cycle stages less than 1/frameShrinkRatio of that peak: retained
-	// capacity stays within 4x of the current cycle, and clearing it stays O(staged).
+	// Go maps retain their capacity after clearing. Discard a frame when a cycle stages
+	// less than 1/frameShrinkRatio of its peak entry count.
 	frameShrinkRatio = 4
 	// frameShrinkMinPeak exempts small frames: at fewer than 1024 staged entries the retained
 	// capacity is a few hundred KB at most, cheaper to keep than to regrow.
 	frameShrinkMinPeak = 1024
 )
 
+func (f *cycleFrame) stagedCount() int {
+	return f.gaugeSlab.len() + f.counterSlab.len() + len(f.histograms) + len(f.summaries) + len(f.stateSet) +
+		len(f.measureSetGauges) + len(f.measureSetCounters)
+}
+
 // recycle empties the frame for the next cycle, keeping its maps' and slabs' capacity, and
 // reports whether the frame should be reused. A frame sized by a past burst is not reused.
 func (f *cycleFrame) recycle() bool {
-	// The slabs count entries before any commit-time drop, which is what their maps grew to.
-	staged := f.gaugeSlab.len() + f.counterSlab.len() + len(f.histograms) + len(f.summaries) + len(f.stateSet) +
-		len(f.measureSetGauges) + len(f.measureSetCounters)
+	staged := max(f.stagedBeforeDrop, f.stagedCount())
 	f.peakStaged = max(f.peakStaged, staged)
 
 	// Zero the slabs even when the frame is dropped: a boundSeries may still point into them.
@@ -233,6 +237,7 @@ func (f *cycleFrame) recycle() bool {
 
 	f.seq = 0
 	f.err = nil
+	f.stagedBeforeDrop = 0
 	clear(f.hostScopes)
 	clear(f.gauges)
 	clear(f.counters)

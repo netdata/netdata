@@ -320,9 +320,12 @@ func (e *Engine) buildPlan(
 	}
 	ctx.retired = retired
 	ctx.journal = journal
+	var candidateChartCount int
 	// Chart scratch is not reachable from the plan or the staged state, so it goes back
 	// on every exit, a panic included.
-	defer func() { e.state.scratch.releaseCharts(ctx.chartsByID, ctx.chartStates, ctx.chartIDs) }()
+	defer func() {
+		e.state.scratch.releaseCharts(ctx.chartsByID, ctx.chartStates, ctx.chartIDs, candidateChartCount)
+	}()
 	phaseStartedAt = time.Now()
 	if err := validateBuildReaderForInferredDimensions(ctx.index, reader); err != nil {
 		sample.phaseValidateSeconds = time.Since(phaseStartedAt).Seconds()
@@ -353,7 +356,7 @@ func (e *Engine) buildPlan(
 	}
 
 	phaseStartedAt = time.Now()
-	candidateChartCount := len(ctx.chartsByID)
+	candidateChartCount = len(ctx.chartsByID)
 	journal.contextCounts = ctx.enforceContextLimit(e.state.cfg.maxOutputSeriesPerContext)
 	removeByCapDims, removeByCapCharts := enforceLifecycleCapsWithObserver(
 		ctx.collectMeta.LastSuccessSeq,
@@ -463,11 +466,12 @@ func (e *Engine) preparePlanBuildContext(
 		e.state.matchIndex = index
 	}
 	chartsByID, chartStates, chartIDs := e.state.scratch.takeCharts()
+	chartHint := e.state.hints.chartsByID
 	if chartsByID == nil {
-		chartsByID = make(map[string]*chartState, max(e.state.hints.chartsByID, len(materialized.charts)))
+		chartsByID = make(map[string]*chartState, chartHint)
 	}
-	if cap(chartStates) < e.state.hints.chartsByID {
-		chartStates = make([]chartState, 0, e.state.hints.chartsByID)
+	if cap(chartStates) < chartHint {
+		chartStates = make([]chartState, 0, chartHint)
 	}
 	var seenInfer map[inferredDimensionKey]struct{}
 	if hint := e.state.hints.seenInfer; hint > 0 {

@@ -219,8 +219,11 @@ func indexScalarSeries(
 	series map[string]*committedSeries,
 	hint []*committedSeries,
 ) {
+	if len(scalars) == 0 {
+		return
+	}
 	ordered := false
-	if len(scalars) > 0 && len(hint) >= len(scalars) {
+	if len(hint) >= len(scalars) {
 		ordered = orderScalarsByHint(scalars, series, hint)
 		if !ordered {
 			// The failed attempt may have overwritten scalars.

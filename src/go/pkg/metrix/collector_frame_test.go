@@ -209,6 +209,38 @@ func TestCycleFrameShrink(t *testing.T) {
 	}
 }
 
+func TestCycleFrameShrinkAfterDroppedStructuredBurst(t *testing.T) {
+	s := NewCollectorStore()
+	sv := collectorStoreViewForTest(t, s)
+	cc := cycleController(t, s)
+	meter := s.Write().SnapshotMeter("svc")
+	histogram := meter.Vec("id").Histogram("ambiguous")
+	gauge := meter.Gauge("ok")
+
+	cc.BeginCycle()
+	burst := sv.core.active
+	for i := range 4096 {
+		histogram.WithLabelValues(fmt.Sprint(i)).ObservePoint(HistogramPoint{
+			Count:   1,
+			Sum:     1,
+			Buckets: []BucketPoint{{UpperBound: SampleValue(1 + i%2), CumulativeCount: 1}},
+		})
+	}
+	gauge.Observe(7)
+	require.NoError(t, cc.CommitCycleSuccess())
+	require.Same(t, burst, sv.core.spareFrame)
+	reader := s.Read(ReadFlatten(), ReadRaw())
+	require.Equal(t, uint64(1), reader.CollectMeta().DroppedNames)
+	require.Equal(t, map[string]SampleValue{"svc.ok{}": 7}, readValues(reader))
+
+	cc.BeginCycle()
+	require.Same(t, burst, sv.core.active)
+	gauge.Observe(8)
+	require.NoError(t, cc.CommitCycleSuccess())
+	require.Equal(t, map[string]SampleValue{"svc.ok{}": 8}, readValues(s.Read(ReadFlatten(), ReadRaw())))
+	require.Nil(t, sv.core.spareFrame, "the dropped writes still grew the burst frame")
+}
+
 // TestCycleFrameReuseSemantics checks through the reader that nothing staged in one cycle
 // leaks into the next one through the reused frame.
 func TestCycleFrameReuseSemantics(t *testing.T) {

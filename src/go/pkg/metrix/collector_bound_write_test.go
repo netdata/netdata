@@ -4,6 +4,7 @@ package metrix
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -17,7 +18,8 @@ type writeFunc = func(SampleValue, ...LabelSet)
 // TestBoundWriteAllocs proves that a gauge or counter handle written without call-site labels
 // allocates nothing on a warm store, on its first write of a cycle and on repeated writes.
 func TestBoundWriteAllocs(t *testing.T) {
-	const handles = 102
+	const handles = 101
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	scope := HostScope{
 		ScopeKey: "vm/a",
 		GUID:     "guid-a",
@@ -66,27 +68,31 @@ func TestBoundWriteAllocs(t *testing.T) {
 			for i := range writes {
 				writes[i] = tc.handle(s.Write(), i)
 			}
-			next := 0
-			write := func() {
-				writes[next%handles](SampleValue(next))
-				next++
+			writeBatch := func() {
+				for i, write := range writes[1:] {
+					write(SampleValue(i))
+				}
 			}
 
+			var stats runtime.MemStats
 			for cycle := range 4 {
 				cc.BeginCycle()
-				// The cycle's first write stages the host scope (one scope-label clone per scope).
-				write()
-				// AllocsPerRun's warm-up run writes handle 1; the measured runs write 2..101,
-				// each its handle's first write of the cycle.
-				first := testing.AllocsPerRun(handles-2, write)
-				repeated := testing.AllocsPerRun(handles-2, write)
+				// Exclude the first write, which stages the host scope and its labels.
+				writes[0](0)
+				runtime.ReadMemStats(&stats)
+				before := stats.Mallocs
+				writeBatch()
+				runtime.ReadMemStats(&stats)
+				afterFirst := stats.Mallocs
+				writeBatch()
+				runtime.ReadMemStats(&stats)
+				afterRepeated := stats.Mallocs
 				require.NoError(t, cc.CommitCycleSuccess())
-				next = 0
 				if cycle == 0 {
 					continue // a cold store grows its frame
 				}
-				assert.Zero(t, first, "first write of a cycle allocates (cycle %d)", cycle)
-				assert.Zero(t, repeated, "repeated write allocates (cycle %d)", cycle)
+				assert.Zero(t, afterFirst-before, "first write of a cycle allocates (cycle %d)", cycle)
+				assert.Zero(t, afterRepeated-afterFirst, "repeated write allocates (cycle %d)", cycle)
 			}
 		})
 	}

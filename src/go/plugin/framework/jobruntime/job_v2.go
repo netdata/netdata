@@ -277,6 +277,7 @@ func (j *JobV2) CleanupRejected() {
 }
 
 func (j *JobV2) cleanup(emit bool) {
+	j.outputs = nil
 	defer func() { j.releaseAllScopeOwners(); j.clearAllScopeStateAfterCleanup() }()
 	defer j.selfMetrics.clear()
 	j.buf.Reset()

@@ -163,6 +163,82 @@ func TestBuildScratchReuseMatchesFreshBuilds(t *testing.T) {
 	}
 }
 
+func TestBuildScratchReleasesOversizedStorage(t *testing.T) {
+	const template = `
+version: v1
+groups:
+  - family: Work
+    metrics: [work, lat_bucket]
+    charts:
+      - id: worker
+        title: Worker
+        context: work.worker
+        units: tasks
+        instances: {by_labels: [client]}
+        lifecycle: {expire_after_cycles: 0}
+        dimensions:
+          - selector: work
+            name: tasks
+          - selector: lat_bucket
+`
+	const large = 4 * scratchShrinkMinPeak
+
+	for _, tc := range []struct {
+		name        string
+		rejectFirst bool
+	}{
+		{name: "successful builds with quiet materialized charts"},
+		{
+			name:        "failed build leaves a large allocation hint",
+			rejectFirst: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := newContextLimitEngine(t, 0, template)
+			store := metrix.NewCollectorStore()
+			plan, err := buildPlan(engine, contextLimitCycle(t, store, large, 0, 1))
+			require.NoError(t, err)
+			require.Len(t, contextLimitUpdates(plan), large)
+
+			reader := contextLimitCycle(t, store, 1, 0, 1)
+			if tc.rejectFirst {
+				_, err = engine.PreparePlan(unflattenedReader{Reader: reader})
+				require.ErrorContains(t, err, "inferred dimension requires flattened reader metadata")
+				require.Nil(t, engine.state.scratch.chartsByID)
+			}
+
+			plan, err = buildPlan(engine, reader)
+			require.NoError(t, err)
+			require.Len(t, contextLimitUpdates(plan), 1)
+			assert.Nil(t, engine.state.scratch.chartsByID, "the first small build drops oversized scratch")
+			assert.Zero(t, cap(engine.state.scratch.chartStates))
+
+			plan, err = buildPlan(engine, contextLimitCycle(t, store, 1, 0, 1))
+			require.NoError(t, err)
+			require.Len(t, contextLimitUpdates(plan), 1)
+			require.Len(t, engine.state.materialized.charts, large, "quiet charts still exist")
+			assert.NotNil(t, engine.state.scratch.chartsByID, "the small build keeps its scratch")
+			assert.Equal(t, 1, engine.state.scratch.peakCharts)
+			assert.Equal(t, 1, cap(engine.state.scratch.chartStates))
+		})
+	}
+
+	t.Run("context pruning hides candidate map growth", func(t *testing.T) {
+		engine := newContextLimitEngine(t, 1, template)
+		store := metrix.NewCollectorStore()
+		plan, err := buildPlan(engine, contextLimitCycle(t, store, large, 0, 1))
+		require.NoError(t, err)
+		require.Empty(t, contextLimitUpdates(plan), "all candidates exceeded the shared context limit")
+		require.NotNil(t, engine.state.scratch.chartsByID)
+		assert.Equal(t, large, engine.state.scratch.peakCharts)
+
+		plan, err = buildPlan(engine, contextLimitCycle(t, store, 1, 0, 1))
+		require.NoError(t, err)
+		require.Len(t, contextLimitUpdates(plan), 1)
+		assert.Nil(t, engine.state.scratch.chartsByID, "the small build drops the map grown before pruning")
+	})
+}
+
 func newScratchTestEngine(t *testing.T) *Engine {
 	t.Helper()
 	engine, err := New(WithRuntimeStore(nil))
@@ -178,7 +254,7 @@ func runScratchStep(t *testing.T, engine *Engine, sets [2]*TemplateSet, reader m
 	}
 	switch step.op {
 	case scratchFailBuild:
-		// The work chart infers dimensions, which a reader without flattened metadata cannot serve.
+		// The template set includes inferred dimensions, which need flattened reader metadata.
 		reader = unflattenedReader{Reader: reader}
 	case scratchPanicScan:
 		reader = panickingScanReader{Reader: reader, panicAfter: step.hosts}
@@ -308,7 +384,7 @@ func TestBuildScratchRelease(t *testing.T) {
 				chartIDs = append(chartIDs, id)
 			}
 
-			scratch.releaseCharts(chartsByID, chartStates, chartIDs)
+			scratch.releaseCharts(chartsByID, chartStates, chartIDs, tc.charts)
 			assert.Equal(t, tc.want, kept{Charts: scratch.chartsByID != nil, PeakCharts: scratch.peakCharts})
 
 			gotMap, gotStates, gotIDs := scratch.takeCharts()

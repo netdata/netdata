@@ -8,6 +8,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestStructuredOnlyIndexKeepsNoScalarStorage(t *testing.T) {
+	s := NewCollectorStore()
+	cc := cycleController(t, s)
+	histogram := s.Write().SnapshotMeter("svc").Histogram("latency", WithHistogramBounds(1))
+
+	cc.BeginCycle()
+	point := HistogramPoint{
+		Count:   1,
+		Sum:     1,
+		Buckets: []BucketPoint{{UpperBound: 1, CumulativeCount: 1}},
+	}
+	histogram.ObservePoint(point)
+	require.NoError(t, cc.CommitCycleSuccess())
+
+	reader := s.Read().(*collectorReader)
+	_, ok := reader.MetricMeta("svc.latency")
+	require.True(t, ok)
+	got, ok := reader.Histogram("svc.latency", nil)
+	require.True(t, ok)
+	require.Equal(t, point, got)
+	require.Zero(t, cap(reader.snapshotIndex().scalars))
+}
+
 func TestFlattenSnapshotScenarios(t *testing.T) {
 	tests := map[string]struct {
 		run func(t *testing.T)

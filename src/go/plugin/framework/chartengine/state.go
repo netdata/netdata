@@ -60,7 +60,7 @@ type buildScratch struct {
 	chartsByID  map[string]*chartState
 	chartStates []chartState
 	chartIDs    []string
-	// peakCharts is the most chart states one build held since chartsByID was allocated.
+	// peakCharts tracks the observed population of chartsByID before pruning.
 	peakCharts int
 
 	journalEntries []entryUndo
@@ -68,9 +68,8 @@ type buildScratch struct {
 }
 
 const (
-	// Kept scratch has the capacity its largest build grew (Go maps never shrink), so it
-	// is dropped once a build uses less than 1/scratchShrinkRatio of that peak: retained
-	// capacity stays within 4x of the current build, and clearing it stays proportional.
+	// Kept scratch retains its allocation and growth, so drop it once a build
+	// uses less than 1/scratchShrinkRatio of that size.
 	scratchShrinkRatio = 4
 	// scratchShrinkMinPeak exempts small scratch, which is cheaper to keep than to regrow.
 	scratchShrinkMinPeak = 1024
@@ -91,14 +90,22 @@ func (s *buildScratch) takeCharts() (map[string]*chartState, []chartState, []str
 }
 
 // releaseCharts takes the chart scratch back from a finished build, emptied.
-func (s *buildScratch) releaseCharts(chartsByID map[string]*chartState, chartStates []chartState, chartIDs []string) {
+func (s *buildScratch) releaseCharts(
+	chartsByID map[string]*chartState,
+	chartStates []chartState,
+	chartIDs []string,
+	candidates int,
+) {
 	if s == nil || chartsByID == nil {
 		return
 	}
-	// Deleted charts still occupy the map, and every slab state was a chart in it.
-	charts := max(len(chartsByID), len(chartStates))
+	// The map may have grown before pruning or before a failed scan stopped.
+	charts := max(candidates, len(chartsByID))
 	s.peakCharts = max(s.peakCharts, charts)
-	if !keepScratch(charts, s.peakCharts) {
+	// The chart state block also covers the map's initial size hint. A failed
+	// build can leave that hint larger than the next build's actual use.
+	capacity := max(s.peakCharts, cap(chartStates), cap(chartIDs))
+	if !keepScratch(max(charts, len(chartStates)), capacity) {
 		s.peakCharts = 0
 		return
 	}

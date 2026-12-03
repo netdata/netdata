@@ -55,6 +55,8 @@ func (c *storeCycleController) abortWithError(oldSnap *readSnapshot, err error) 
 // of names from the frame in a single pass per staged map, so ambiguous multi-kind names
 // are ignored for the cycle without failing the commit - O(touched), not O(dropped*touched).
 func (f *cycleFrame) dropStagedNames(names map[string]struct{}) {
+	// Deleting entries does not shrink the staging maps.
+	f.stagedBeforeDrop = f.stagedCount()
 	in := func(name string) bool { _, ok := names[name]; return ok }
 	maps.DeleteFunc(f.gauges, func(_ string, s *stagedGauge) bool { return in(s.name) })
 	maps.DeleteFunc(f.counters, func(_ string, s *stagedCounter) bool { return in(s.name) })

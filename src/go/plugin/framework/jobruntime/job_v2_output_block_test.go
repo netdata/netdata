@@ -129,6 +129,7 @@ func TestJobV2OutputBlockReuse(t *testing.T) {
 				sample := netdataapi.NewSampleTime(time.Unix(1700000000+int64(i), 0))
 				fresh.job.outputs = nil
 				want, _, wantPanicked := fresh.run(t, sample, tc.cycles[i])
+				previous := reused.job.outputs
 				got, used, gotPanicked := reused.run(t, sample, tc.cycles[i])
 
 				require.Equal(t, tc.cycles[i].panicOnRead > 0, wantPanicked, "cycle %d", i)
@@ -141,6 +142,11 @@ func TestJobV2OutputBlockReuse(t *testing.T) {
 
 				// The next cycle gets this cycle's block, or a new one sized to its use.
 				block := reused.job.outputs
+				fits := used > 0 && used <= cap(previous)
+				shrinks := cap(previous) >= outputBlockShrinkMinCap && used*outputBlockShrinkRatio < cap(previous)
+				if fits && !shrinks {
+					assert.Same(t, unsafe.SliceData(previous), unsafe.SliceData(block), "cycle %d should reuse its backing array", i)
+				}
 				assert.True(t, len(block) == used || len(block) == 0 && cap(block) == used,
 					"cycle %d used %d bytes, kept len %d cap %d", i, used, len(block), cap(block))
 				assert.True(t, cap(block) < outputBlockShrinkMinCap || used*outputBlockShrinkRatio >= cap(block),
@@ -148,6 +154,21 @@ func TestJobV2OutputBlockReuse(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestJobV2ReleasesOutputBlockBeforeCollectorCleanup(t *testing.T) {
+	cycle := outputBlockCycle{defaultEntities: 20}
+	fixture := newOutputBlockJob(t, []outputBlockCycle{cycle})
+	_, used, panicked := fixture.run(t, netdataapi.NewSampleTime(time.Unix(1700000000, 0)), cycle)
+	require.False(t, panicked)
+	require.Positive(t, used)
+	require.Positive(t, cap(fixture.job.outputs))
+
+	module := fixture.job.module.(*mockModuleV2)
+	module.cleanupFunc = func(context.Context) {
+		assert.Zero(t, cap(fixture.job.outputs), "collector cleanup no longer needs the cycle block")
+	}
+	fixture.job.Cleanup()
 }
 
 type outputBlockCycle struct {

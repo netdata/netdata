@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -573,35 +572,44 @@ func TestCollectorIndexConcurrentFirstReadersDuringCommits(t *testing.T) {
 	var (
 		mu       sync.Mutex
 		expected = make(map[uint64][][]orderRow) // attempt seq => rows per config
-		stop     atomic.Bool
 		wait     sync.WaitGroup
 	)
-	for range readers {
-		wait.Go(func() {
-			for !stop.Load() {
-				for i, config := range configs {
-					opts := []ReadOption{ReadHostScope(config.scope)}
-					if config.raw {
-						opts = append(opts, ReadRaw())
-					}
-					if config.flatten {
-						opts = append(opts, ReadFlatten())
-					}
-					r := store.Read(opts...)
-					seq := r.CollectMeta().LastAttemptSeq
-					if seq == 0 {
-						continue
-					}
-					mu.Lock()
-					want := expected[seq][i]
-					mu.Unlock()
-					if !assert.Equalf(t, rowsByEntry(want), readOrderRows(r, rowNames(want)), "attempt %d config %+v", seq, config) {
-						stop.Store(true)
-						return
-					}
-				}
+	ctx := t.Context()
+	t.Cleanup(wait.Wait) // The test context is canceled before cleanup, including on FailNow.
+	checkSnapshot := func() bool {
+		for i, config := range configs {
+			opts := []ReadOption{ReadHostScope(config.scope)}
+			if config.raw {
+				opts = append(opts, ReadRaw())
 			}
-		})
+			if config.flatten {
+				opts = append(opts, ReadFlatten())
+			}
+			r := store.Read(opts...)
+			seq := r.CollectMeta().LastAttemptSeq
+			mu.Lock()
+			want := expected[seq][i]
+			mu.Unlock()
+			if !assert.Equalf(t, rowsByEntry(want), readOrderRows(r, rowNames(want)), "attempt %d config %+v", seq, config) {
+				return false
+			}
+		}
+		return true
+	}
+
+	startReaders := func() {
+		var checked sync.WaitGroup
+		checked.Add(readers)
+		for range readers {
+			wait.Go(func() {
+				ok := checkSnapshot()
+				checked.Done()
+				for ok && ctx.Err() == nil {
+					ok = checkSnapshot()
+				}
+			})
+		}
+		checked.Wait()
 	}
 
 	for n := range cycles {
@@ -635,10 +643,12 @@ func TestCollectorIndexConcurrentFirstReadersDuringCommits(t *testing.T) {
 		} else {
 			require.NoError(t, cc.CommitCycleSuccess())
 		}
-		if stop.Load() {
+		if n == 0 {
+			// Every reader checks the first published snapshot before the writer advances.
+			startReaders()
+		}
+		if t.Failed() {
 			break
 		}
 	}
-	stop.Store(true)
-	wait.Wait()
 }

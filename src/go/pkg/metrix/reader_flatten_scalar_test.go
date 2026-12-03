@@ -84,13 +84,13 @@ func TestCollectorScalarOnlyFlattenMatchesProjection(t *testing.T) {
 	scopeB := HostScope{ScopeKey: "b", GUID: "guid-b", Hostname: "host-b"}
 
 	tests := map[string]struct {
-		cycles func(store CollectorStore, cc CycleController)
+		cycles func(t *testing.T, store CollectorStore, cc CycleController)
 	}{
 		"empty store": {
-			cycles: func(CollectorStore, CycleController) {},
+			cycles: func(*testing.T, CollectorStore, CycleController) {},
 		},
 		"fresh, stale and committed series across scopes": {
-			cycles: func(store CollectorStore, cc CycleController) {
+			cycles: func(t *testing.T, store CollectorStore, cc CycleController) {
 				snapshot := store.Write().SnapshotMeter("svc")
 				stateful := store.Write().StatefulMeter("svc")
 				for n := range 3 {
@@ -108,7 +108,7 @@ func TestCollectorScalarOnlyFlattenMatchesProjection(t *testing.T) {
 			},
 		},
 		"failed attempt": {
-			cycles: func(store CollectorStore, cc CycleController) {
+			cycles: func(t *testing.T, store CollectorStore, cc CycleController) {
 				meter := store.Write().SnapshotMeter("svc")
 				for n := range 2 {
 					cc.BeginCycle()
@@ -122,7 +122,7 @@ func TestCollectorScalarOnlyFlattenMatchesProjection(t *testing.T) {
 			},
 		},
 		"lost its last non-scalar series": {
-			cycles: func(store CollectorStore, cc CycleController) {
+			cycles: func(t *testing.T, store CollectorStore, cc CycleController) {
 				meter := store.Write().SnapshotMeter("svc")
 				for n := range defaultCollectorExpireAfterSuccessCycles + 1 {
 					cc.BeginCycle()
@@ -139,7 +139,7 @@ func TestCollectorScalarOnlyFlattenMatchesProjection(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			store := NewCollectorStore()
 			cc := cycleController(t, store)
-			tc.cycles(store, cc)
+			tc.cycles(t, store, cc)
 
 			snapshot := collectorStoreViewForTest(t, store).core.snapshot.Load()
 			require.True(t, scalarOnlySeries(snapshot.series), "fixture must be scalar-only")
