@@ -1862,6 +1862,68 @@ released all query-owned bytes and pins.
 
 [Signed timestamp source, reference comparisons and paired native requests](streaming-moving-timestamp-folds-qualification.json)
 
+#### Anchored changes and resets on one stored window
+
+An instant query or fixed `@` window scans the lookback and the requested
+range on one reader. For an arithmetic window `(A,E]`, every live sample
+in `(A − lookback,E]` contributes to the query statistics. The last live
+sample at or before `A` supplies the predecessor for the first sample
+strictly after `A`. An anchor-only window emits no result. Fixed windows
+repeat the answer and logical weight on the request clock after the
+single physical evaluation.
+
+At `E=8000` ms with a two-second range and levels 100, 7 and 2 at 6000,
+7000 and 8000 ms, a precise 500 µs lookback requested `[6001,8000]`.
+Both functions returned 1 and counted two input units. A 1 ms lookback
+included the live point at 6000. Both returned 2 and counted three units.
+A separate stale marker at `A` preserved the previous live histogram as
+the anchor. The ordered predecessor comparison is shared with ordinary
+changes and resets. [Pinned anchor selection](https://github.com/prometheus/prometheus/blob/5241a27fe3c6/promql/functions.go#L2318-L2355)
+
+The whole streaming panel completed 12,250 of 21,442 cases, adding all
+297 captured instant and fixed anchored queries. All 200,370 previously
+completed records matched. Both optimized suites passed 1,231 units with
+two ignored. The 422-query focused cohort and 624 public C comparisons
+include provider faults and cancellation. The supplemental live-edge test
+covers 96 optimized Rust and 96 C comparisons. A checked reset-comparison
+failure competing with a later storage error has a separate modeled
+ordering witness. The injected storage errors themselves ran through the
+public provider.
+
+With twenty 160-bucket histograms before the edge, a productive C query
+held 5,448 B of workspace and visited 39 stored positions, including 17
+priming positions. Frozen visited 312. The anchor-only case held 4,208 B
+and visited 37 positions against 74. The candidate kept one cursor. A
+productive ordinary control used 5,448 B and read four positions. The
+extra 20 widened samples count toward the anchored request and each can
+replace its single stored predecessor.
+
+| Thirty-second pulse gauge, first / repeat | Native SUM | Frozen | Streaming | Paired streaming / frozen, first / repeat |
+|---|---:|---:|---:|---:|
+| Anchored changes, instant | 2.12 / 1.34 ms | 3.32 / 2.07 ms | 2.75 / 1.33 ms | 0.77× / 0.68× |
+| Anchored resets, instant | 2.32 / 1.43 ms | 3.41 / 1.56 ms | 2.36 / 1.37 ms | 0.67× / 0.88× |
+| Anchored changes, fixed four-tick range | — | 2.11 / 1.48 ms | 2.74 / 2.08 ms | 1.22× / 1.11× |
+| Anchored resets, fixed four-tick range | — | 2.59 / 1.55 ms | 2.38 / 1.49 ms | 0.96× / 1.05× |
+
+The instant fixture has a 1 at the arithmetic left edge followed by
+thirty zeros. Native SUM on those 31 positions therefore equals both
+anchored counts. Shifting the grid one second earlier produces two changes
+and a sum of one. Omitting the anchor produces zero on the original grid.
+Repeat streaming/native ratios were 0.87× for changes and 1.01× for
+resets across four matched pairs each. The four-tick comparison measures
+fixed PromQL publication. The paired wall-time ratios vary substantially
+at this request length.
+
+Streaming reduced eight cursors to one, 496 delivered positions to 62 and
+13,888 prefix positions to 1,736. The initial matrix probe accounts for
+the second delivery of the 31-position input. Repeat query-owned memory
+for instant changes fell from 82,070 B to 76,704 B. Both paths pinned
+3,073 B on first use and 2,248 B on repeat, and released all owned and
+pinned bytes. The paired and instrumented requests verified 436 values in
+208 responses, with another 38 exact controls.
+
+[Signed anchored source, boundary cases and native costs](streaming-anchored-transitions-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
