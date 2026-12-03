@@ -329,8 +329,13 @@ func (s *statementSource) readError(ctx context.Context, timeout functionTimeout
 			return funcapi.ErrorResponse(503, "The statistics view changed during the request. Check extension membership and view-level SELECT on %s, then retry", qualified)
 		}
 		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
-			return funcapi.ErrorResponse(503, "Cannot read %s. Check schema USAGE and view-level SELECT. PostgreSQL reported: %s", qualified, pgErr.Message)
+		if errors.As(err, &pgErr) {
+			switch pgErr.Code {
+			case "42501":
+				return funcapi.ErrorResponse(503, "Cannot read %s. Check schema USAGE and view-level SELECT. PostgreSQL reported: %s", qualified, pgErr.Message)
+			case "55000":
+				return funcapi.ErrorResponse(503, "The statistics view %s is unavailable. %s", qualified, pgErr.Message)
+			}
 		}
 	}
 	return timeout.queryError(ctx, err, "%s", operation)
@@ -684,13 +689,11 @@ var errLegacyPlanConstraint = errors.New("PostgreSQL reported a domain constrain
 const (
 	sqlStateTooManyConnections = "53300"
 	sqlStateLockNotAvailable   = "55P03"
-	sqlStateQueryCanceled      = "57014"
 	sqlStateUnknownDatabase    = "3D000"
 )
 
 // planError maps a failed PREPARE or EXPLAIN of the statement: statement and privilege errors are the statement's
-// (400), a lock wait past lock_timeout is a busy table (503), statement_timeout is a timeout (504); the rest follows
-// queryError.
+// (400), and a lock wait past lock_timeout is a busy table (503). Other errors follow queryError.
 func planError(
 	ctx context.Context,
 	timeout functionTimeout,
@@ -708,8 +711,6 @@ func planError(
 	case pgErr.Code == sqlStateLockNotAvailable:
 		return funcapi.ErrorResponse(503,
 			"a table the statement reads is locked, for example by a schema change; try again later")
-	case pgErr.Code == sqlStateQueryCanceled:
-		return timeout.timedOut()
 	case strings.HasPrefix(pgErr.Code, "42"), pgErr.Code == sqlStateUnknownDatabase:
 		return funcapi.ErrorResponse(400, "PostgreSQL cannot plan the statement from its text: %s", pgErr.Message)
 	}

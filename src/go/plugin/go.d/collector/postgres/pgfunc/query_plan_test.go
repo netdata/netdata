@@ -673,6 +673,32 @@ func TestFuncQueryPlan_ListingSetupError(t *testing.T) {
 	assert.Zero(t, pt.db.Stats().InUse)
 }
 
+func TestFuncQueryPlan_ProviderLockErrors(t *testing.T) {
+	for _, tc := range []struct {
+		code, reason string
+		status       int
+		message      string
+	}{
+		{"57014", "canceling statement due to statement timeout", 504, "canceling statement due to statement timeout"},
+		{"55P03", "canceling statement due to lock timeout", 503, "Retry after extension maintenance"},
+		{"55000", "lock prerequisite failed", 500, "lock prerequisite failed"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.expectVersion("170002")
+			pt.expectProvider(pgssSource, planProviderExtensionOID, planProviderViewOID, true, "1.11")
+			pt.mock.ExpectExec("^LOCK TABLE ").WillReturnError(&pgconn.PgError{Code: tc.code, Message: tc.reason})
+			pt.mock.ExpectRollback()
+
+			resp := pt.handle(funcapi.RawMethodRequest{Info: true})
+			require.Equal(t, tc.status, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, tc.message)
+			assert.Empty(t, pt.databases)
+			assert.Zero(t, pt.db.Stats().InUse)
+		})
+	}
+}
+
 type planConnectionAttempts struct {
 	listing, target int
 }
@@ -1023,7 +1049,7 @@ func TestFuncQueryPlan_Errors(t *testing.T) {
 				Message: "canceling statement due to statement timeout",
 			}},
 			wantStatus: 504,
-			wantMsg:    "timed out",
+			wantMsg:    "canceling statement due to statement timeout",
 		},
 		"data-modifying plan": {
 			plan:       "pg17_update.json",
@@ -1181,53 +1207,52 @@ func TestFuncQueryPlan_ListsNoStatementsFromVerifiedProvider(t *testing.T) {
 
 func TestFuncQueryPlan_RefusesProviderInvalidAtStatementRead(t *testing.T) {
 	const id = `[5, 10, "1", true]`
-	tests := []struct {
-		name       string
-		byID       bool
-		permission bool
+	for _, tc := range []struct {
+		name    string
+		err     error
+		message string
 	}{
-		{name: "listing verification fails"},
-		{name: "by-ID verification fails", byID: true},
-		{name: "listing SELECT revoked", permission: true},
-		{name: "by-ID SELECT revoked", byID: true, permission: true},
-	}
+		{"verification failed", nil, "extension membership"},
+		{"SELECT revoked", &pgconn.PgError{Code: "42501", Message: "permission denied for view pg_stat_statements"}, "view-level SELECT"},
+		{"provider unavailable", &pgconn.PgError{Code: "55000", Message: "statistics are unavailable during maintenance"}, "statistics are unavailable during maintenance"},
+	} {
+		for _, route := range []string{"listing", "by-ID"} {
+			t.Run(route+"/"+tc.name, func(t *testing.T) {
+				pt := newPlanTest(t, Config{})
+				pt.expectVersion("170002")
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			pt := newPlanTest(t, Config{})
-			pt.expectVersion("170002")
+				var req funcapi.RawMethodRequest
+				var read *sqlmock.ExpectedQuery
+				if route == "by-ID" {
+					pt.expectStatementList(stmtJoin)
+					req.Args = []string{"statement:" + statementOptionID(id)}
+					read = pt.expectStatementRead(planStatementByIDPattern, id)
+				} else {
+					pt.expectVerifiedProvider(pgssSource, pgssColumns111)
+					req.Info = true
+					read = pt.expectStatementRead(planStatementListPattern)
+				}
+				if tc.err != nil {
+					read.WillReturnError(tc.err)
+				} else {
+					read.WillReturnRows(emptyStatementRows(false)).RowsWillBeClosed()
+				}
+				pt.mock.ExpectRollback()
 
-			var req funcapi.RawMethodRequest
-			var read *sqlmock.ExpectedQuery
-			if tc.byID {
-				pt.expectStatementList(stmtJoin)
-				req.Args = []string{"statement:" + statementOptionID(id)}
-				read = pt.expectStatementRead(planStatementByIDPattern, id)
-			} else {
-				pt.expectVerifiedProvider(pgssSource, pgssColumns111)
-				req.Info = true
-				read = pt.expectStatementRead(planStatementListPattern)
-			}
-			if tc.permission {
-				read.WillReturnError(&pgconn.PgError{Code: "42501", Message: "permission denied for view pg_stat_statements"})
-			} else {
-				read.WillReturnRows(emptyStatementRows(false)).RowsWillBeClosed()
-			}
-			pt.mock.ExpectRollback()
-
-			resp := pt.handle(req)
-			require.Equal(t, 503, resp.Status, resp.Message)
-			assert.Contains(t, resp.Message, `"extensions"."pg_stat_statements"`)
-			assert.Contains(t, resp.Message, "view-level SELECT")
-			if !tc.permission {
-				assert.Contains(t, resp.Message, "extension membership")
-				assert.Contains(t, resp.Message, "retry")
-			}
-			assert.Empty(t, resp.RequiredParams)
-			assert.Empty(t, resp.Data)
-			assert.Empty(t, pt.databases, "a refused read prevents a target dial")
-			assert.Zero(t, pt.db.Stats().InUse)
-		})
+				resp := pt.handle(req)
+				require.Equal(t, 503, resp.Status, resp.Message)
+				assert.Contains(t, resp.Message, `"extensions"."pg_stat_statements"`)
+				assert.Contains(t, resp.Message, tc.message)
+				if tc.err == nil {
+					assert.Contains(t, resp.Message, "view-level SELECT")
+					assert.Contains(t, resp.Message, "retry")
+				}
+				assert.Empty(t, resp.RequiredParams)
+				assert.Empty(t, resp.Data)
+				assert.Empty(t, pt.databases, "a refused read prevents a target dial")
+				assert.Zero(t, pt.db.Stats().InUse)
+			})
+		}
 	}
 }
 

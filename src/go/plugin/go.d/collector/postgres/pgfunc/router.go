@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
@@ -150,15 +151,22 @@ func readServerVersion(ctx context.Context, db Queryer) (int, error) {
 	return version, err
 }
 
-// queryError maps a failed query to 504 when the Function timeout passed, to 499 when the request was canceled, and
-// to 500 otherwise. Drivers report an interrupted query in their own words, so the request context decides. The
-// request reaches a handler only as a cancellation, so a deadline comes from the Function timeout.
+const sqlStateQueryCanceled = "57014"
+
+// The request context takes precedence over the driver's account of an interrupted query.
 func (t functionTimeout) queryError(ctx context.Context, err error, format string, args ...any) *funcapi.FunctionResponse {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		err = ctxErr
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
 		return t.timedOut()
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+	if errors.Is(err, context.Canceled) {
 		return funcapi.ErrorResponse(499, "query canceled")
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == sqlStateQueryCanceled {
+		return funcapi.ErrorResponse(504, "PostgreSQL canceled the query. %s", pgErr.Message)
 	}
 	return funcapi.InternalErrorResponse("%s: %v", fmt.Sprintf(format, args...), err)
 }
