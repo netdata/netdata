@@ -105,6 +105,79 @@ fn moving_windows_read_only_as_far_as_the_final_tick_requires() {
 }
 
 #[test]
+fn moving_instant_rates_require_two_members_in_each_window_and_use_the_last_pair() {
+    use crate::histogram::{COUNTER_RESET, FloatHistogram, NOT_RESET};
+
+    fn sample(index: usize) -> Sample {
+        let (time_ms, count, hint) = [
+            (1000, 10., NOT_RESET),
+            (2500, 3., COUNTER_RESET),
+            (5500, 4., NOT_RESET),
+            (6500, 5., NOT_RESET),
+        ][index];
+        Sample {
+            time_ms,
+            start_time_ms: 0,
+            value: if index == 2 {
+                SampleValue::Float(count)
+            } else {
+                SampleValue::FloatHistogram(FloatHistogram {
+                    reset_hint: hint,
+                    count,
+                    zero_count: count,
+                    sum: count,
+                    ..Default::default()
+                })
+            },
+        }
+    }
+
+    for (name, expected) in [("irate", 2_f64), ("idelta", -7_f64)] {
+        let engine = Engine::default();
+        let expr = format!("{name}(counter_total[3s])");
+        let query = engine
+            .compile(
+                expr.as_bytes(),
+                EngineOptions::default(),
+                &Control::default(),
+            )
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 1);
+        provider.series[0].source.sample = sample;
+        let (answer, _) = collect(&query, &provider, range(3000, 7000, 2000), true);
+        let [row] = &answer.series[..] else {
+            panic!("expected one productive series")
+        };
+        let [point] = &row.points[..] else {
+            panic!("only the first tick has a like-typed pair")
+        };
+        let OwnedValue::Histogram(value) = &point.value else {
+            panic!("expected histogram")
+        };
+        assert_eq!(point.time_ms, 3000);
+        assert_eq!(value.as_ref().count.to_bits(), expected.to_bits());
+        assert_eq!(value.as_ref().sum.to_bits(), expected.to_bits());
+        let notes: Vec<_> = answer.annotations.iter().map(|n| n.kind).collect();
+        assert!(notes.contains(&AnnotationKind::MixedFloatsHistograms));
+        assert_eq!(
+            notes.contains(&AnnotationKind::NativeHistogramNotGauge),
+            name == "idelta"
+        );
+        assert_eq!(notes.len(), if name == "irate" { 1 } else { 2 });
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            1
+        );
+        drop((answer, query));
+        engine.accounting.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
 fn moving_histogram_resets_use_the_hint_and_the_enabled_start_timestamp() {
     use crate::histogram::{COUNTER_RESET, FloatHistogram, NOT_RESET};
 

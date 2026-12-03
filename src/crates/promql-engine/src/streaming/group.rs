@@ -34,8 +34,8 @@ impl Member<'_> {
             run.control,
             &mut self.captures,
             run.account,
-            &mut |t, v, units, note| {
-                run.window_note(note, self.name)?;
+            &mut |t, v, units, notes| {
+                run.window_notes(notes, self.name)?;
                 let Some(value) = run.value(ordinal, t, v, units, self.name, self.first_label)?
                 else {
                     return Ok(());
@@ -60,7 +60,7 @@ impl Member<'_> {
         self.finish_before(ordinal, sample.time_ms, run)?;
         self.windows.receive(
             sample,
-            run.plan.last,
+            run.plan.tick_bounds(),
             run.plan.schedule,
             run.control,
             &mut self.captures,

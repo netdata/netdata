@@ -124,7 +124,7 @@ impl Operator {
             }
             RangeFunction::Rate(RateFunction::Instant { counter }) => WindowOperator::Instant {
                 counter,
-                start_timestamps: false,
+                start_timestamps,
             },
             RangeFunction::Fold(
                 kind @ (FoldKind::Avg | FoldKind::Sum | FoldKind::Stdvar | FoldKind::Stddev),
@@ -175,12 +175,12 @@ struct FoldRun<'a> {
 }
 
 impl FoldRun<'_> {
-    fn window_note(
+    fn window_notes(
         &mut self,
-        kind: Option<AnnotationKind>,
+        kinds: &[Option<AnnotationKind>],
         metric: &[u8],
     ) -> Result<(), ExecutionError> {
-        if let Some(kind) = kind {
+        for kind in kinds.iter().copied().flatten() {
             self.notes.add(
                 kind,
                 metric,
@@ -263,7 +263,7 @@ impl FoldRun<'_> {
             && RateFunction::Extrapolated(kind).checks_counter_name()
             && crate::range_rates::possible_non_counter_name(name)
         {
-            self.window_note(Some(AnnotationKind::PossibleNonCounter), name)?;
+            self.window_notes(&[Some(AnnotationKind::PossibleNonCounter)], name)?;
         }
         if self.plan.maps.is_empty() {
             return Ok(Some(SelectorValue::Borrowed(value)));
@@ -500,6 +500,7 @@ impl Plan {
                 && matches!(
                     function,
                     RangeFunction::Numeric(_)
+                        | RangeFunction::Rate(RateFunction::Instant { .. })
                         | RangeFunction::Fold(
                             FoldKind::Count
                                 | FoldKind::Present
@@ -725,8 +726,8 @@ impl Plan {
                                     control,
                                     account,
                                     &mut work,
-                                    &mut |t, v, units, note| {
-                                        run.window_note(note, name)?;
+                                    &mut |t, v, units, notes| {
+                                        run.window_notes(notes, name)?;
                                         output(&mut run, t, v, units, None)
                                     },
                                 ),
@@ -831,7 +832,7 @@ impl Plan {
             i64,
             Option<SampleValueRef<'_>>,
             u64,
-            Option<AnnotationKind>,
+            &[Option<AnnotationKind>],
         ) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let mut input = crate::streaming::open_cursor(series, bounds, control, account)?;
@@ -847,7 +848,14 @@ impl Plan {
                 account,
                 output,
             )?;
-            windows.receive(s, self.last, self.schedule, control, &mut captures, work)?;
+            windows.receive(
+                s,
+                self.tick_bounds(),
+                self.schedule,
+                control,
+                &mut captures,
+                work,
+            )?;
             // Settle an exact interior tick before more I/O. The last tick follows cursor close.
             if s.time_ms >= self.first
                 && s.time_ms < self.last
@@ -878,21 +886,29 @@ impl Plan {
         )
     }
 
+    fn tick_bounds(&self) -> TimeBounds {
+        TimeBounds {
+            start_ms: self.first,
+            end_ms: self.last,
+        }
+    }
+
     fn open_windows(&self, operator: WindowOperator, account: &QueryAccounting) -> MovingWindows {
         // A grouped consumer can queue floats. A float map removes every histogram before that queue.
-        let accepts_selected_histograms =
-            matches!(
-                operator,
-                WindowOperator::Last | WindowOperator::Select(FoldKind::First)
-            ) && !self.maps.iter().copied().any(Map::needs_tick_diagnostics)
-                && (self.aggregate.is_none()
+        let accepts_histograms = match operator {
+            WindowOperator::Instant { .. } => self.aggregate.is_none(),
+            WindowOperator::Last | WindowOperator::Select(FoldKind::First) => {
+                self.aggregate.is_none()
                     || self.maps.iter().any(|map| {
                         matches!(
                             map,
                             Map::Function(PointwiseFunction::Float(..)) | Map::Histogram { .. }
                         )
-                    }));
-        MovingWindows::new(operator, self.first, account, accepts_selected_histograms)
+                    })
+            }
+            _ => false,
+        } && !self.maps.iter().copied().any(Map::needs_tick_diagnostics);
+        MovingWindows::new(operator, self.first, account, accepts_histograms)
     }
 }
 

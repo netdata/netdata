@@ -652,17 +652,22 @@ impl NativeStep {
     }
 }
 
-struct InstantPoint {
+pub(crate) struct InstantPoint {
     time: i64,
     start: i64,
     value: OwnedValue,
+}
+
+// The stored step accounts its two per-kind tails separately.
+struct HeldInstantPoint {
+    point: InstantPoint,
     float_samples: Option<crate::statistics::OwnedSamples>,
 }
 pub(crate) struct InstantStep {
     counter: bool,
     start_timestamps: bool,
-    floats: [Option<InstantPoint>; 2],
-    histograms: [Option<InstantPoint>; 2],
+    floats: [Option<HeldInstantPoint>; 2],
+    histograms: [Option<HeldInstantPoint>; 2],
 }
 impl InstantStep {
     fn scan<S: Series>(
@@ -743,6 +748,78 @@ impl InstantStep {
             samples.resize(0);
         }
         points[0] = points[1].take();
+        let point = InstantPoint::capture(
+            sample,
+            self.start_timestamps,
+            expired.map(|p| p.point),
+            control,
+            account,
+        )?;
+        if let Some(samples) = &mut float_samples {
+            samples.resize(1);
+        } else {
+            float_samples = crate::statistics::hold_float(account, point.value.as_ref());
+        }
+        points[1] = Some(HeldInstantPoint {
+            point,
+            float_samples,
+        });
+        Ok(())
+    }
+    fn finish(
+        &mut self,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<RateOutput, StorageError> {
+        let counter = self.counter;
+        let mut first = None::<HeldInstantPoint>;
+        let mut last = None::<HeldInstantPoint>;
+        for point in std::mem::take(&mut self.floats).into_iter().flatten() {
+            if first.is_none() {
+                first = Some(point);
+            } else {
+                last = Some(point);
+            }
+        }
+        // Per-kind tails precede the source insertion switch, including equal-time cases.
+        for held in std::mem::take(&mut self.histograms).into_iter().flatten() {
+            if let Some(left) = &first {
+                if let Some(right) = &last {
+                    if held.point.time < left.point.time {
+                        continue;
+                    }
+                    if held.point.time > right.point.time {
+                        first = last.take();
+                        last = Some(held);
+                    } else {
+                        first = Some(held);
+                    }
+                } else if held.point.time < left.point.time {
+                    last = first.take();
+                    first = Some(held);
+                } else {
+                    last = Some(held);
+                }
+            } else {
+                first = Some(held);
+            }
+        }
+        let (Some(first), Some(mut last)) = (first, last) else {
+            return Ok(RateOutput::default());
+        };
+        first
+            .point
+            .evaluate(&mut last.point, counter, true, control, account)
+    }
+}
+impl InstantPoint {
+    pub(crate) fn capture(
+        sample: SampleRef<'_>,
+        use_start: bool,
+        expired: Option<Self>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Self, StorageError> {
         let value = match (expired.map(|point| point.value), sample.value) {
             (Some(OwnedValue::Histogram(value)), SampleValueRef::FloatHistogram(source))
                 if value.can_replace_expired(source, account) =>
@@ -759,80 +836,42 @@ impl InstantStep {
                 )?
             }
         };
-        if let Some(samples) = &mut float_samples {
-            samples.resize(1);
-        } else {
-            float_samples = crate::statistics::hold_float(account, value.as_ref());
-        }
-        points[1] = Some(InstantPoint {
-            float_samples,
+        Ok(Self {
             time: sample.time_ms,
-            start: if self.start_timestamps {
-                sample.start_time_ms
-            } else {
-                0
-            },
+            start: if use_start { sample.start_time_ms } else { 0 },
             value,
-        });
-        Ok(())
+        })
     }
-    fn finish(
-        &mut self,
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn is_float(&self) -> bool {
+        matches!(self.value, OwnedValue::Float(_))
+    }
+
+    pub(crate) fn evaluate(
+        &self,
+        last: &mut Self,
+        counter: bool,
+        take_latest: bool,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<RateOutput, StorageError> {
-        let counter = self.counter;
-        let mut first = None::<InstantPoint>;
-        let mut last = None::<InstantPoint>;
-        for point in std::mem::take(&mut self.floats).into_iter().flatten() {
-            if first.is_none() {
-                first = Some(point);
-            } else {
-                last = Some(point);
-            }
-        }
-        // Per-kind tails precede the source insertion switch, including equal-time cases.
-        for point in std::mem::take(&mut self.histograms).into_iter().flatten() {
-            if let Some(left) = &first {
-                if let Some(right) = &last {
-                    if point.time < left.time {
-                        continue;
-                    }
-                    if point.time > right.time {
-                        first = last.take();
-                        last = Some(point);
-                    } else {
-                        first = Some(point);
-                    }
-                } else if point.time < left.time {
-                    last = first.take();
-                    first = Some(point);
-                } else {
-                    last = Some(point);
-                }
-            } else {
-                first = Some(point);
-            }
-        }
-        let (Some(first), Some(last)) = (first, last) else {
-            return Ok(RateOutput::default());
-        };
-        let interval = last.time.wrapping_sub(first.time);
+        let interval = last.time.wrapping_sub(self.time);
         if interval == 0 {
             return Ok(RateOutput::default());
         }
         let mut output = RateOutput::default();
-        output.value = match (&first.value, last.value) {
+        output.value = match (&self.value, &mut last.value) {
             (OwnedValue::Float(first_value), OwnedValue::Float(last_value)) => {
                 let left = crate::range_float::Point {
-                    time: first.time,
-                    start: first.start,
+                    time: self.time,
+                    start: self.start,
                     value: *first_value,
                 };
                 let right = crate::range_float::Point {
                     time: last.time,
                     start: last.start,
-                    value: last_value,
+                    value: *last_value,
                 };
                 left.instant_value(right, counter).map(OwnedValue::Float)
             }
@@ -854,24 +893,30 @@ impl InstantStep {
                     && last_h
                         .negative_buckets
                         .is_none_or(|values| !values.is_empty());
-                let (mut value, original) = if identity {
+                let (mut value, original) = if take_latest && identity {
                     HistogramWork::new(control, account).step(1)?;
-                    (last_value, None)
+                    // A stored window consumes its last point. An overlapping window still owns it.
+                    let OwnedValue::Histogram(value) =
+                        std::mem::replace(&mut last.value, OwnedValue::Float(0.))
+                    else {
+                        unreachable!()
+                    };
+                    (value, None)
                 } else {
                     let copied = last_value
                         .copy_to_schema_checked(last_h.schema, control, account)
                         .map_err(|error| arithmetic_error(error, control, account))?;
-                    (copied, Some(last_value))
+                    (copied, Some(last_h))
                 };
-                // Reset detection needs the original fields before normalization or subtraction.
-                let last_h = original.as_ref().unwrap_or(&value).as_ref();
+                // Reset detection uses the original fields before normalization or subtraction.
+                let last_h = original.unwrap_or_else(|| value.as_ref());
                 if counter && (first_h.reset_hint == GAUGE || last_h.reset_hint == GAUGE) {
                     output.note(AnnotationKind::NativeHistogramNotCounter);
                 } else if !counter && (first_h.reset_hint != GAUGE || last_h.reset_hint != GAUGE) {
                     output.note(AnnotationKind::NativeHistogramNotGauge);
                 }
                 if !counter
-                    || !(start_timestamp_reset(first.start, first.time, last.start, last.time)
+                    || !(start_timestamp_reset(self.start, self.time, last.start, last.time)
                         || detect_reset_with(
                             last_h,
                             first_h,
@@ -1168,7 +1213,7 @@ mod tests {
                     }
                     step.receive(sample.as_ref(), &control, &account).unwrap();
                 }
-                let OwnedValue::Histogram(last) = &step.histograms[1].as_ref().unwrap().value
+                let OwnedValue::Histogram(last) = &step.histograms[1].as_ref().unwrap().point.value
                 else {
                     unreachable!()
                 };
@@ -1432,7 +1477,9 @@ mod tests {
             assert!(step.histograms[1].is_none());
             assert_eq!(
                 account.current_samples(),
-                crate::statistics::weight(step.histograms[0].as_ref().unwrap().value.as_ref())
+                crate::statistics::weight(
+                    step.histograms[0].as_ref().unwrap().point.value.as_ref()
+                )
             );
             drop(step);
             account.snapshot().assert_memory_released();
@@ -3088,7 +3135,7 @@ mod tests {
         assert_eq!(
             step.floats
                 .each_ref()
-                .map(|point| point.as_ref().map(|point| point.time)),
+                .map(|point| point.as_ref().map(|held| held.point.time)),
             [Some(7000), Some(8000)]
         );
         assert!(step.histograms.iter().all(Option::is_none));
@@ -3427,9 +3474,9 @@ mod tests {
             let Step::Instant(ref tail) = step else {
                 unreachable!()
             };
-            assert_eq!(tail.floats[0].as_ref().unwrap().time, 2000);
+            assert_eq!(tail.floats[0].as_ref().unwrap().point.time, 2000);
             assert!(matches!(
-                tail.floats[0].as_ref().unwrap().value,
+                tail.floats[0].as_ref().unwrap().point.value,
                 OwnedValue::Float(2.0)
             ));
             assert!(tail.floats[1].is_none());
