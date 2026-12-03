@@ -206,6 +206,14 @@ Use typed `metrix` instruments and `charts.yaml`.
 - Put multipliers, divisors, hidden flags, float formatting, `instances`, and `label_promotion` in `charts.yaml`, not ad
   hoc runtime chart code.
 - Preserve V1 dimension algorithms exactly unless the old algorithm was wrong and the user approves the change.
+- V2 templates accept only `absolute` and `incremental` (`charttpl/validate.go`). A V1 dimension using
+  `percentage-of-incremental-row` or `percentage-of-absolute-row` has no V2 equivalent: record it in the manifest and
+  decide with the user between computing the percentages in the collector with the Agent's formula (sent as `absolute`
+  float gauges, as `postgres.db_transactions_ratio` does) and adding the algorithm to the framework first.
+- A native V2 histogram renders a heatmap with one incrementing range per upper bound. Its dimensions use the numeric
+  bounds in the source unit (for example `0.1` for seconds) and `+Inf`. If this changes a V1 chart's presentation or
+  dimension names, record the approved change in the parity test, as the `postgres` duration charts do. When the V1
+  chart type and bound names must be preserved, use a counter per range and declare the corresponding dimensions.
 
 When adding labels during migration, verify they are bounded and do not alter chart identity unexpectedly. Labels that
 improve filtering are acceptable only when they do not break existing chart/dimension contracts.

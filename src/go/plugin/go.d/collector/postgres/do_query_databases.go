@@ -38,9 +38,9 @@ func (c *Collector) doQueryDatabaseStats() error {
 		case "datconnlimit":
 			c.getDBMetrics(db).datConnLimit = parseInt(value)
 		case "xact_commit":
-			c.getDBMetrics(db).xactCommit = parseInt(value)
+			c.getDBMetrics(db).xactCommit.last = parseInt(value)
 		case "xact_rollback":
-			c.getDBMetrics(db).xactRollback = parseInt(value)
+			c.getDBMetrics(db).xactRollback.last = parseInt(value)
 		case "blks_read_bytes":
 			c.getDBMetrics(db).blksRead.last = parseInt(value)
 		case "blks_hit_bytes":

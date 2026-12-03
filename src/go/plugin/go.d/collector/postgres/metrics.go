@@ -4,9 +4,10 @@ package postgres
 
 import (
 	"database/sql"
+	"slices"
+	"sort"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/oldmetrix"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
 type pgMetrics struct {
@@ -19,8 +20,8 @@ type pgMetrics struct {
 }
 
 type srvMetrics struct {
-	xactTimeHist  oldmetrix.Histogram
-	queryTimeHist oldmetrix.Histogram
+	xactTimeHist  *runningTimeHistogram
+	queryTimeHist *runningTimeHistogram
 
 	maxConnections int64
 	maxLocksHeld   int64
@@ -85,15 +86,16 @@ type srvMetrics struct {
 }
 
 type dbMetrics struct {
+	inst *dbInstruments
 	name string
 
 	updated   bool
-	hasCharts bool
+	ratioSent bool // a transactions ratio was sent, so the next one is a share of the increase since then
 
 	numBackends  int64
 	datConnLimit int64
-	xactCommit   int64
-	xactRollback int64
+	xactCommit   incDelta
+	xactRollback incDelta
 	blksRead     incDelta
 	blksHit      incDelta
 	tupReturned  incDelta
@@ -107,6 +109,12 @@ type dbMetrics struct {
 	deadlocks    int64
 
 	size *int64 // need 'connect' privilege for pg_database_size()
+
+	// Derived in deriveMetrics.
+	xactCommitPerc   float64
+	xactRollbackPerc float64
+	blksReadPerc     int64
+	tupFetchedPerc   int64
 
 	conflTablespace int64
 	conflLock       int64
@@ -133,10 +141,10 @@ type dbMetrics struct {
 }
 
 type replStandbyAppMetrics struct {
+	inst *replAppInstruments
 	name string
 
-	updated   bool
-	hasCharts bool
+	updated bool
 
 	walSentDelta   int64
 	walWriteDelta  int64
@@ -149,36 +157,26 @@ type replStandbyAppMetrics struct {
 }
 
 type replSlotMetrics struct {
+	inst *replSlotInstruments
 	name string
 
-	updated   bool
-	hasCharts bool
+	updated bool
 
 	walKeep int64
 	files   int64
 }
 
 type tableMetrics struct {
-	charts                                        []*collectorapi.Chart
-	owner                                         *sql.DB
-	oid                                           uint32
-	ioUpdated, sampled, ioSampled, hasBloatCharts bool
-	bloatValid, nullValid                         bool
-	name                                          string
-	parentName                                    string
-	db                                            string
-	schema                                        string
-
-	updated                  bool
-	hasCharts                bool
-	hasLastAutoVacuumChart   bool
-	hasLastVacuumChart       bool
-	hasLastAutoAnalyzeChart  bool
-	hasLastAnalyzeChart      bool
-	hasTableIOCharts         bool
-	hasTableIdxIOCharts      bool
-	hasTableTOASTIOCharts    bool
-	hasTableTOASTIdxIOCharts bool
+	inst                  *tableInstruments
+	owner                 *sql.DB
+	oid                   uint32
+	updated, ioUpdated    bool
+	sampled, ioSampled    bool
+	bloatValid, nullValid bool
+	name                  string
+	parentName            string
+	db                    string
+	schema                string
 
 	// pg_stat_user_tables
 	seqScan            int64
@@ -215,23 +213,34 @@ type tableMetrics struct {
 	bloatSize     *int64 // need 'SELECT' access to the table
 	bloatSizePerc *int64 // need 'SELECT' access to the table
 	nullColumns   *int64 // need 'SELECT' access to the table
+
+	// Derived in deriveMetrics.
+	nTupHotUpdPerc    derivedPerc
+	heapBlksReadPerc  derivedPerc
+	idxBlksReadPerc   derivedPerc
+	toastBlksReadPerc derivedPerc
+	tidxBlksReadPerc  derivedPerc
+}
+
+// derivedPerc is a percentage of two deltas; ok is false unless both observations behind each delta are known.
+type derivedPerc struct {
+	value int64
+	ok    bool
 }
 
 type indexMetrics struct {
-	charts         []*collectorapi.Chart
-	owner          *sql.DB
-	oid            uint32
-	hasBloatCharts bool
-	bloatValid     bool
-	name           string
-	relname        string // PostgreSQL name; name is its chart-safe form
-	db             string
-	schema         string
-	table          string
-	parentTable    string
+	inst        *indexInstruments
+	owner       *sql.DB
+	oid         uint32
+	bloatValid  bool
+	name        string
+	relname     string // PostgreSQL name; name is its chart-safe form
+	db          string
+	schema      string
+	table       string
+	parentTable string
 
-	updated   bool
-	hasCharts bool
+	updated bool
 
 	idxScan     int64
 	idxTupRead  int64
@@ -276,4 +285,43 @@ func newTableMetrics(owner *sql.DB, oid uint32, name, db, schema string) *tableM
 		tidxBlksRead:  incDelta{last: -1},
 		tidxBlksHit:   incDelta{last: -1},
 	}
+}
+
+// Each scrape counts observations in disjoint ranges. Only successful collections advance the cumulative point.
+type runningTimeHistogram struct {
+	point  metrix.HistogramPoint
+	counts []uint64 // includes the implicit +Inf range
+	sum    float64
+}
+
+func newRunningTimeHistogram(bounds []float64) *runningTimeHistogram {
+	bounds = slices.Clone(bounds)
+	slices.Sort(bounds)
+	bounds = slices.Compact(bounds)
+	h := &runningTimeHistogram{counts: make([]uint64, len(bounds)+1)}
+	for _, upper := range bounds {
+		h.point.Buckets = append(h.point.Buckets, metrix.BucketPoint{UpperBound: upper})
+	}
+	return h
+}
+
+func (h *runningTimeHistogram) resetSample() {
+	clear(h.counts)
+	h.sum = 0
+}
+
+func (h *runningTimeHistogram) observe(v float64) {
+	i := sort.Search(len(h.point.Buckets), func(i int) bool { return h.point.Buckets[i].UpperBound >= v })
+	h.counts[i]++
+	h.sum += v
+}
+
+func (h *runningTimeHistogram) commitSample() {
+	var count uint64
+	for i := range h.point.Buckets {
+		count += h.counts[i]
+		h.point.Buckets[i].CumulativeCount += float64(count)
+	}
+	h.point.Count += float64(count + h.counts[len(h.point.Buckets)])
+	h.point.Sum += h.sum
 }

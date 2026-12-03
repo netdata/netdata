@@ -18,7 +18,7 @@ INTEGRATIONS_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = INTEGRATIONS_DIR.parent
 sys.path.insert(0, str(INTEGRATIONS_DIR))
 
-from _common import load_collectors  # noqa: E402
+from _common import load_collectors, load_yaml  # noqa: E402
 from gen_docs_integrations import read_integrations_js  # noqa: E402
 from gen_integrations import alert_subjects, attach_alerts, load_flows, render_integrations  # noqa: E402
 from gen_npm_catalog import build_device_modules, load_profiles  # noqa: E402
@@ -104,6 +104,19 @@ def documented_dimensions(items):
                 names = (dimension['name'] for dimension in metric.get('dimensions') or [])
                 dimensions.setdefault(metric['name'], set()).update(names)
     return dimensions
+
+
+def template_chart_variables(node, namespace=()):
+    """Yield (full chart context, variable name) pairs from a V2 template and its nested groups."""
+    prefix = node.get('context_namespace', '').strip()
+    if prefix:
+        namespace = (*namespace, prefix)
+    for chart in node.get('charts', ()):
+        context = '.'.join((*namespace, chart['context'].strip()))
+        for variable in chart.get('variables', ()):
+            yield context, variable['name'].strip()
+    for group in node.get('groups', ()):
+        yield from template_chart_variables(group, namespace)
 
 
 def rule(name, on, source='src/health/health.d/x.conf', template=True, **fields):
@@ -558,7 +571,12 @@ class StockAlertOwnershipTest(unittest.TestCase):
             if variable in self.dimensions.get(scope, ()):
                 problems.append(f'{scope} {variable}: a documented dimension')
             for path in producers:
-                if f'"{variable}"' not in (REPO_ROOT / path).read_text(encoding='utf-8', errors='replace'):
+                source = REPO_ROOT / path
+                if source.name == 'charts.yaml':
+                    found = (scope, variable) in template_chart_variables(load_yaml(source))
+                else:
+                    found = f'"{variable}"' in source.read_text(encoding='utf-8', errors='replace')
+                if not found:
                     problems.append(f'{scope} {variable}: not defined in {path}')
 
         self.assertEqual(problems, [])

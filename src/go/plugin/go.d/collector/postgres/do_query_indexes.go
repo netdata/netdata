@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"database/sql"
+	"maps"
 )
 
 func (c *Collector) doQueryIndexesMetrics() error {
@@ -77,15 +78,9 @@ func (c *Collector) doDBQueryStatUserIndexes(db *sql.DB) error {
 			batch[m.key()] = m
 		}
 	}
-	for key, m := range batch {
-		if old := c.mx.indexes[key]; old != nil && (old.owner != db || old.oid != m.oid) {
-			c.removeIndexCharts(old)
-		}
-		c.mx.indexes[key] = m
-	}
+	maps.Copy(c.mx.indexes, batch)
 	for key, m := range c.mx.indexes {
 		if m.owner == db && batch[key] == nil {
-			c.removeIndexCharts(m)
 			delete(c.mx.indexes, key)
 		}
 	}

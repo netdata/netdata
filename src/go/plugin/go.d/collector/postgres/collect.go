@@ -24,11 +24,12 @@ const (
 	pgVersion17 = 17_00_00
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
+// collect queries the server and updates the collector state; writeMetrics publishes that state.
+func (c *Collector) collect() error {
 	if c.db == nil {
 		db, err := c.openPrimaryConnection()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		c.db = db
 		c.metricsDB.Store(db)
@@ -37,7 +38,7 @@ func (c *Collector) collect() (map[string]int64, error) {
 	if c.pgVersion == 0 {
 		ver, err := c.doQueryServerVersion()
 		if err != nil {
-			return nil, fmt.Errorf("querying server version error: %v", err)
+			return fmt.Errorf("querying server version error: %v", err)
 		}
 		c.pgVersion = ver
 		c.Debugf("connected to PostgreSQL v%d", c.pgVersion)
@@ -46,7 +47,7 @@ func (c *Collector) collect() (map[string]int64, error) {
 	if c.superUser == nil {
 		v, err := c.doQueryIsSuperUser()
 		if err != nil {
-			return nil, fmt.Errorf("querying is super user error: %v", err)
+			return fmt.Errorf("querying is super user error: %v", err)
 		}
 		c.superUser = &v
 		c.Debugf("connected as super user: %v", *c.superUser)
@@ -55,7 +56,7 @@ func (c *Collector) collect() (map[string]int64, error) {
 	if c.canExecutePgLsDir == nil && c.pgVersion >= pgVersion10 {
 		v, err := c.doQueryCanExecutePgLsDir()
 		if err != nil {
-			return nil, fmt.Errorf("querying can execute pg_ls_dir() error: %v", err)
+			return fmt.Errorf("querying can execute pg_ls_dir() error: %v", err)
 		}
 		c.canExecutePgLsDir = &v
 		c.Debugf("can execute pg_ls_dir(): %v", *c.canExecutePgLsDir)
@@ -64,7 +65,7 @@ func (c *Collector) collect() (map[string]int64, error) {
 	if c.pgIsInRecovery == nil {
 		v, err := c.doQueryPGIsInRecovery()
 		if err != nil {
-			return nil, fmt.Errorf("querying recovery status error: %v", err)
+			return fmt.Errorf("querying recovery status error: %v", err)
 		}
 		c.pgIsInRecovery = &v
 		c.Debugf("the instance is in recovery mode: %v", *c.pgIsInRecovery)
@@ -76,66 +77,54 @@ func (c *Collector) collect() (map[string]int64, error) {
 		c.recheckSettingsTime = now
 		maxConn, err := c.doQuerySettingsMaxConnections()
 		if err != nil {
-			return nil, fmt.Errorf("querying settings max connections error: %v", err)
+			return fmt.Errorf("querying settings max connections error: %v", err)
 		}
 		c.mx.maxConnections = maxConn
 
 		maxLocks, err := c.doQuerySettingsMaxLocksHeld()
 		if err != nil {
-			return nil, fmt.Errorf("querying settings max locks held error: %v", err)
+			return fmt.Errorf("querying settings max locks held error: %v", err)
 		}
 		c.mx.maxLocksHeld = maxLocks
 	}
 
 	c.resetMetrics()
 
-	if c.pgVersion >= pgVersion10 {
-		// need 'backend_type' in pg_stat_activity
-		c.addXactQueryRunningTimeChartsOnce.Do(func() {
-			c.addTransactionsRunTimeHistogramChart()
-			c.addQueriesRunTimeHistogramChart()
-		})
-	}
-	if c.isSuperUser() {
-		c.addWALFilesChartsOnce.Do(c.addWALFilesCharts)
-	}
-
 	if err := c.doQueryGlobalMetrics(); err != nil {
-		return nil, err
+		return err
 	}
 	if err := c.doQueryReplicationMetrics(); err != nil {
-		return nil, err
+		return err
 	}
 	if err := c.doQueryDatabasesMetrics(); err != nil {
-		return nil, err
+		return err
 	}
 	if c.dbSr != nil {
 		if err := c.doQueryQueryableDatabases(); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	c.refreshRelations(now)
 	if err := c.doQueryTablesMetrics(); err != nil {
-		return nil, err
+		return err
 	}
 	if err := c.doQueryIndexesMetrics(); err != nil {
-		return nil, err
+		return err
 	}
 
 	if now.Sub(c.doSlowTime) > c.doSlowEvery {
 		c.doSlowTime = now
 		if err := c.doQueryBloat(); err != nil {
-			return nil, err
+			return err
 		}
 		if err := c.doQueryColumns(); err != nil {
-			return nil, err
+			return err
 		}
 	}
 
-	mx := make(map[string]int64)
-	c.collectMetrics(mx)
+	c.deriveMetrics()
 
-	return mx, nil
+	return nil
 }
 
 func (c *Collector) openPrimaryConnection() (*sql.DB, error) {
@@ -302,11 +291,6 @@ func parseInt(s string) int64 {
 func parseFloat(s string) int64 {
 	v, _ := strconv.ParseFloat(s, 64)
 	return int64(v)
-}
-
-//go:fix inline
-func newInt(v int64) *int64 {
-	return new(v)
 }
 
 func calcPercentage(value, total int64) (v int64) {

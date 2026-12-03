@@ -168,6 +168,17 @@ modules:
               required: false
               group: Limits
 
+            - name: transaction_time_histogram
+              description: Upper bounds in seconds for the running time of transactions. An empty list counts all observations in a single `+Inf` bucket.
+              default_value: "[0.1, 0.5, 1, 2.5, 5, 10]"
+              required: false
+              group: Histograms
+            - name: query_time_histogram
+              description: Upper bounds in seconds for the running time of active queries. An empty list counts all observations in a single `+Inf` bucket.
+              default_value: "[0.1, 0.5, 1, 2.5, 5, 10]"
+              required: false
+              group: Histograms
+
             - name: functions.top_queries.disabled
               description: Disable the [top-queries](#top-queries) function.
               default_value: false
@@ -785,19 +796,20 @@ modules:
                 - name: idle
                 - name: idle_in_transaction
                 - name: idle_in_transaction_aborted
+                - name: fastpath_function_call
                 - name: disabled
             - name: postgres.transactions_duration
               description: Observed transactions time
               unit: transactions/s
-              chart_type: stacked
+              chart_type: heatmap
               dimensions:
-                - name: a dimension per bucket
+                - name: a dimension per upper bound in seconds, plus +Inf
             - name: postgres.queries_duration
               description: Observed active queries time
               unit: queries/s
-              chart_type: stacked
+              chart_type: heatmap
               dimensions:
-                - name: a dimension per bucket
+                - name: a dimension per upper bound in seconds, plus +Inf
             - name: postgres.locks_utilization
               description: Acquired locks utilization
               unit: percentage
@@ -820,7 +832,7 @@ modules:
                 - name: sync
             - name: postgres.bgwriter_halts_rate
               description: Background writer scan halts
-              unit: events/s
+              unit: halts/s
               chart_type: line
               dimensions:
                 - name: maxwritten
@@ -849,7 +861,7 @@ modules:
               unit: B/s
               chart_type: line
               dimensions:
-                - name: write
+                - name: written
             - name: postgres.wal_files_count
               description: Write-Ahead Log files
               unit: files
@@ -979,7 +991,7 @@ modules:
             - name: postgres.db_transactions_ratio
               description: Database transactions ratio
               unit: percentage
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: committed
                 - name: rollback
@@ -1011,7 +1023,7 @@ modules:
             - name: postgres.db_io_rate
               description: Database reads
               unit: B/s
-              chart_type: line
+              chart_type: area
               dimensions:
                 - name: memory
                 - name: disk
@@ -1116,21 +1128,21 @@ modules:
           metrics:
             - name: postgres.table_rows_dead_ratio
               description: Table dead rows
-              unit: percentage
+              unit: "%"
               chart_type: line
               dimensions:
                 - name: dead
             - name: postgres.table_rows_count
               description: Table total rows
               unit: rows
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: live
                 - name: dead
             - name: postgres.table_ops_rows_rate
               description: Table throughput
               unit: rows/s
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: inserted
                 - name: deleted
@@ -1237,13 +1249,13 @@ modules:
               chart_type: line
               dimensions:
                 - name: time
-            - name: postgres.table_null_columns
+            - name: postgres.table_null_columns_count
               description: Table null columns
               unit: columns
               chart_type: line
               dimensions:
                 - name: "null"
-            - name: postgres.table_size
+            - name: postgres.table_total_size
               description: Table total size
               unit: B
               chart_type: line
