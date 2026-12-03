@@ -408,9 +408,9 @@ static void aral_delete_leftover_files(const char *name, const char *path, const
 
     struct dirent *de = NULL;
     while((de = readdir(dir))) {
-        if(nd_dirent_type(path, de) == DT_DIR)
-            continue;
         if(strncmp(de->d_name, required_prefix, len) != 0)
+            continue;
+        if(nd_dirent_type(path, de) == DT_DIR)
             continue;
 
         snprintfz(full_path, FILENAME_MAX, "%s/%s", path, de->d_name);
