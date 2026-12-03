@@ -6,7 +6,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
-# shellcheck source=./win-build-dir.sh
+# shellcheck source=SCRIPTDIR/win-build-dir.sh
 source "${repo_root}/packaging/windows/win-build-dir.sh"
 
 usage() {
@@ -54,22 +54,30 @@ if ! command -v cygpath > /dev/null 2>&1; then
 fi
 
 # build.ps1 parses EXTRA_CMAKE_OPTIONS with Windows command-line rules: quote each option.
+backslashes() {
+    local n="$1" s=""
+    while ((n-- > 0)); do
+        s+="\\"
+    done
+    printf '%s' "${s}"
+}
+
 windows_quote() {
-    local arg="$1" out="" backslashes=0 i c
+    local arg="$1" out="" pending=0 i c
     for ((i = 0; i < ${#arg}; i++)); do
         c="${arg:i:1}"
-        if [[ "${c}" == '\' ]]; then
-            backslashes=$((backslashes + 1))
+        if [[ "${c}" == "\\" ]]; then
+            pending=$((pending + 1))
             continue
         fi
         if [[ "${c}" == '"' ]]; then
-            out+="$(printf '%*s' $((backslashes * 2 + 1)) '' | tr ' ' '\\')\""
+            out+="$(backslashes $((pending * 2 + 1)))\""
         else
-            out+="$(printf '%*s' "${backslashes}" '' | tr ' ' '\\')${c}"
+            out+="$(backslashes "${pending}")${c}"
         fi
-        backslashes=0
+        pending=0
     done
-    out+="$(printf '%*s' $((backslashes * 2)) '' | tr ' ' '\\')"
+    out+="$(backslashes $((pending * 2)))"
     printf '"%s"' "${out}"
 }
 
