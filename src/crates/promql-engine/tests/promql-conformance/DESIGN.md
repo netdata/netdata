@@ -345,6 +345,40 @@ increase was 8.46 MiB native and 7.61 MiB streaming. Four matched sets ran on th
 small variance at a large offset. The stage 1 fixture declined 35 of the 37 additional test queries.
 [Per-series qualification record](streaming-functions-qualification.json)
 
+The same per-series evaluator now handles float minima, maxima, counts, presence, last values,
+increase, delta and instant rate on these grids. Each occupied count or presence window keeps its
+end and initial sample count. An extremum adds one float per window. Last and instant rate retain
+one and two values per series respectively. Extrapolated counters retain the ordered reset corrections
+needed by open windows. Gauge delta keeps its signed change. Plain `last_over_time` preserves
+metric metadata, including through an explicit grouping key. A subsequent float map or outer
+`avg_over_time` removes it. Two subquery groups that would then have the same output labels are
+currently declined before reading samples.
+[Shared window state](../../src/range_windows.rs) · [Extrapolated change](../../src/range_rolling.rs)
+
+For 80 queries on three page sizes and two optimized profiles, the streaming evaluator matched all
+5,142 Prometheus float bit patterns, labels and annotations. The previous private build declined all
+27 new positive cases before reading a sample. On real DBengine storage, all eight grouped functions
+used one synchronized reader for two metrics. The frozen evaluator visited 23,454 gauge positions or
+26,690 counter positions for ten output ticks. Streaming visited 1,200 or 1,202, including one starting
+counter level per metric. Both evaluators returned the same bits, matched the generator and released
+all owned and pinned bytes at request close.
+[Window qualification record](streaming-window-qualification.json)
+
+The simple native comparison used one metric and 360 adjacent sixty-second windows on tier zero.
+Each latency cell gives first-use and repeat medians in milliseconds. RSS gives the median
+first-request rise above the process's opening value.
+
+| Six-hour workload | Native first / repeat | Frozen PromQL first / repeat | Streaming first / repeat | Paired streaming / native on repeat | First-use RSS, native / streaming |
+|---|---:|---:|---:|---:|---:|
+| Gauge maximum | 9.62 / 2.18 | 26.86 / 5.14 | 25.29 / 4.08 | 1.89× | 10.95 / 7.27 MiB |
+| Counter instant rate | 9.17 / 3.08 | 28.30 / 6.41 | 29.33 / 5.31 | 1.74× | 10.48 / 7.32 MiB |
+
+For this dense, reset-free one-second counter, native latest returns the same increment as
+`irate`. All 34,560 checked values across both workloads matched the generator. Each arm ran on
+four fresh restores, with two timed repeats per restore. Host CPU pressure ranged from 1.1% to
+2.7%. The one-metric streaming cases used the ordinary per-series cursor. The synchronized
+two-metric checks above exercised the native group reader.
+
 DBengine already supports retained-window reads. Connecting that facility to the new evaluator and exposing
 the two anchors to external providers through a compatible extension or a versioned interface are subsequent
 steps. The migration ends with the retirement of the general and forward evaluation drivers.
