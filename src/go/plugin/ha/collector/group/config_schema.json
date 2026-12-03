@@ -48,7 +48,7 @@
       },
       "hold_down": {
         "title": "Hold-down",
-        "description": "How long no active member must be visible before this member takes over, in seconds. Use the same value on every member.",
+        "description": "How long no active member must be visible before this member takes over, in seconds. While a higher-ranked member also waits to take over, this member waits up to twice as long. Use the same value on every member.",
         "type": "number",
         "minimum": 2,
         "maximum": 600,
