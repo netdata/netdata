@@ -126,8 +126,9 @@ Configure `[stream]` `CAfile` or `CApath` in `stream.conf` to trust a private CA
 CAfile = C:\path\to\custom-ca.pem
 ```
 
-Certificates previously installed only in Netdata's bundled MSYS2 CA directory are no longer used. Import
-those certificates into the appropriate Windows Trusted Root store when upgrading.
+Certificates previously installed only in Netdata's bundled MSYS2 CA directory are no longer used. When
+upgrading, import the ones used for Netdata Cloud and collectors into the Windows Trusted Root store, and point
+`[stream]` `CAfile`/`CApath` at the ones used for streaming.
 
 Keep in mind:
 
