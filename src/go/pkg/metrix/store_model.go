@@ -362,6 +362,9 @@ type storeCore struct {
 	// scope holds. It lists the scopes of the series live at the last commit that walked all
 	// series (see refreshCommittedHostScopes), so it never outgrows the store.
 	settledHostScopes map[string]HostScope
+	// settledDescs is the canonical pass's descriptor set, kept between commits so a commit
+	// does not allocate it. It is empty outside CommitCycleSuccess.
+	settledDescs map[*instrumentDescriptor]struct{}
 
 	snapshot atomic.Pointer[readSnapshot] // atomically swapped immutable read view
 }

@@ -270,7 +270,11 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 	// This relies on a descriptor belonging to one name: desc.name is set when a descriptor is
 	// built, copies and merges keep it, and a series of name N is only ever given a descriptor
 	// of name N (its staged desc, canonicalFor(N), or instruments[N]).
-	settledDescs := make(map[*instrumentDescriptor]struct{}, len(c.core.instruments))
+	settledDescs := c.core.settledDescs
+	if settledDescs == nil {
+		settledDescs = make(map[*instrumentDescriptor]struct{}, len(c.core.instruments))
+		c.core.settledDescs = settledDescs
+	}
 	for key, series := range next.series {
 		if _, ok := settledDescs[series.desc]; ok {
 			continue
@@ -299,6 +303,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 			settledDescs[canonical] = struct{}{}
 		}
 	}
+	clear(settledDescs)
 
 	// Bound descriptor growth: evict descriptors whose series are gone and whose grace has
 	// elapsed. Runs after canonicalization so the live-name set is final.
