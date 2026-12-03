@@ -1371,6 +1371,14 @@ func TestFuncQueryPlan_Errors(t *testing.T) {
 			wantStatus: 400,
 			wantMsg:    "permission denied for table orders",
 		},
+		"encoding error on the target": {
+			fail: map[string]error{"PREPARE": &pgconn.PgError{
+				Code:    "22P05",
+				Message: "character has no equivalent in the target encoding",
+			}},
+			wantStatus: 500,
+			wantMsg:    "character has no equivalent in the target encoding",
+		},
 		"locked table": {
 			fail: map[string]error{"EXPLAIN": &pgconn.PgError{
 				Code:    "55P03",
@@ -1583,12 +1591,14 @@ func TestFuncQueryPlan_RefusesProviderInvalidAtStatementRead(t *testing.T) {
 	const id = `[5, 10, "1", true]`
 	for _, tc := range []struct {
 		name    string
-		err     error
+		err     *pgconn.PgError
 		message string
 	}{
 		{"verification failed", nil, "extension membership"},
 		{"SELECT revoked", &pgconn.PgError{Code: "42501", Message: "permission denied for view pg_stat_statements"}, "view-level SELECT"},
-		{"provider unavailable", &pgconn.PgError{Code: "55000", Message: "statistics are unavailable during maintenance"}, "statistics are unavailable during maintenance"},
+		{"provider unavailable", &pgconn.PgError{Code: "55000", Message: "statistics are unavailable during maintenance"}, "is unavailable"},
+		{"invalid encoding", &pgconn.PgError{Code: "22021", Message: `invalid byte sequence for encoding "UTF8": 0xff`}, "character encoding error (SQLSTATE 22021)"},
+		{"untranslatable character", &pgconn.PgError{Code: "22P05", Message: `character has no equivalent in encoding "LATIN1"`}, "character encoding error (SQLSTATE 22P05)"},
 	} {
 		for _, route := range []string{"listing", "by-ID"} {
 			t.Run(route+"/"+tc.name, func(t *testing.T) {
@@ -1617,7 +1627,9 @@ func TestFuncQueryPlan_RefusesProviderInvalidAtStatementRead(t *testing.T) {
 				require.Equal(t, 503, resp.Status, resp.Message)
 				assert.Contains(t, resp.Message, `"extensions"."pg_stat_statements"`)
 				assert.Contains(t, resp.Message, tc.message)
-				if tc.err == nil {
+				if tc.err != nil {
+					assert.Contains(t, resp.Message, tc.err.Message)
+				} else {
 					assert.Contains(t, resp.Message, "view-level SELECT")
 					assert.Contains(t, resp.Message, "retry")
 				}
@@ -1627,6 +1639,26 @@ func TestFuncQueryPlan_RefusesProviderInvalidAtStatementRead(t *testing.T) {
 				assert.Zero(t, pt.db.Stats().InUse)
 			})
 		}
+	}
+}
+
+func TestFuncQueryPlan_InterruptionDuringStatisticsRead(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer stop()
+
+	source := statementSource{src: statsViewIdentity{queryStatsSource: pgssSource}}
+	err := &pgconn.PgError{Code: "22021", Message: "invalid byte sequence"}
+	for _, tc := range []struct {
+		ctx    context.Context
+		status int
+	}{
+		{canceled, 499},
+		{expired, 504},
+	} {
+		resp := source.readError(tc.ctx, (Config{}).queryPlanTimeout(), err, "listing statements")
+		assert.Equal(t, tc.status, resp.Status, resp.Message)
 	}
 }
 

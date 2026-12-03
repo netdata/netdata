@@ -366,6 +366,10 @@ modules:
               ```
 
               When the server is at `max_connections`, plans work again once other sessions end.
+          - error: "PostgreSQL could not return data from `schema.view` because of a character encoding error"
+            when: Query Plan returns HTTP 503 while listing statements or looking up a selected statement. The message names the view and includes PostgreSQL's encoding diagnostic.
+            cause: PostgreSQL encountered invalid bytes (SQLSTATE 22021) or a character it could not convert (SQLSTATE 22P05) while reading the view. A different visible statement can prevent even a previously working plan from loading.
+            fix: Check `SHOW server_encoding` in the listing and source databases. For invalid bytes, check that the application sends text in its declared `client_encoding`. For a conversion failure, check that the listing database encoding can represent the recorded character. After correcting the cause, retry when the offending entry is gone or readable.
           - error: "not explained: the monitoring user cannot see its text (grant it pg_read_all_stats)"
             when: The Query Plan statement selector lists statements of other users as unavailable.
             cause: Without `pg_read_all_stats`, the statistics view hides the text of other users' statements.
@@ -1002,7 +1006,7 @@ modules:
 
                   Substitute the installed schema and view name. If both extensions are installed, Query Plan uses `pg_stat_monitor`. It requires version 2.4 or later of the extension in the listing database to associate statement text with the recorded role. Older versions still serve Top Queries. After installing a newer library, update the extension in that database with `ALTER EXTENSION pg_stat_monitor UPDATE`.
 
-                  Query Plan reads and sends statement text using UTF8. With `pg_stat_statements`, PostgreSQL can convert between different database encodings when the text is representable. With `pg_stat_monitor`, the statement's database must use the same encoding as the listing database. Query Plan requires both databases to have a declared encoding and declines `SQL_ASCII`.
+                  Query Plan reads and sends statement text using UTF8. The listing database must have a declared encoding. With `pg_stat_statements`, PostgreSQL can convert between different database encodings when the text is representable. With `pg_stat_monitor`, the statement's database must use the same encoding as the listing database. When the view is readable, Query Plan shows statements from incompatible databases, including `SQL_ASCII`, as disabled choices. If PostgreSQL cannot return the view because of an encoding error, Query Plan returns HTTP 503.
 
                   A database name created under another encoding can display differently in the selector. Query Plan uses the original catalog name bytes to connect and verifies the database OID.
 
