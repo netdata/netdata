@@ -3,11 +3,12 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
-# shellcheck source=./win-build-dir.sh
+# shellcheck source=SCRIPTDIR/win-build-dir.sh
 source "${repo_root}/packaging/windows/win-build-dir.sh"
 
 netdata_use_ucrt64
-export NETDATA_WINDOWS_RUNTIME_DLL_DIR="$(cygpath -aw /ucrt64/bin)"
+NETDATA_WINDOWS_RUNTIME_DLL_DIR="$(cygpath -aw /ucrt64/bin)"
+export NETDATA_WINDOWS_RUNTIME_DLL_DIR
 
 if [[ ! -d "${build}" || ! -f "${build}/CMakeCache.txt" || ! -f "${build}/cmake_install.cmake" ]]; then
     echo "No configured CMake build found at ${build}. Run compile-on-windows.sh first." >&2
