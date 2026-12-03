@@ -160,6 +160,12 @@ func TestHardIRQManaged(t *testing.T) {
 	assert.Contains(t, wire, "CLABEL 'handlers' 'virtio1'")
 	assert.Contains(t, wire, fmt.Sprintf("BEGIN '%s'\nSET 'time' = 0\n", deviceChart))
 	assert.Empty(t, reader.pruned)
+
+	require.NoError(t, os.WriteFile(c.devices.path, []byte(" CPU0\n"), 0600))
+	require.NoError(t, os.Rename(irqDir, irqDir+".retired"))
+	wire = job.Collect(reader.Reader, result)
+	assert.NotContains(t, wire, fmt.Sprintf("BEGIN '%s'", deviceChart))
+	assert.Equal(t, []uint32{21}, reader.pruned)
 	job.Cleanup()
 	assert.EqualValues(t, 1, reader.CloseCount())
 }

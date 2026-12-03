@@ -127,11 +127,12 @@ func TestIRQTiming(t *testing.T) {
 	require.NoError(t, hard.PruneDevices([]uint32{number, number}))
 	pruned, err := hard.Read()
 	require.NoError(t, err)
-	require.NotContains(t, pruned.Devices, number)
+	// Another device sharing the IRQ can already have recreated its counter.
+	baseline := pruned.Devices[number]
 	runIRQWorkload(t, device)
 	reopened, err := hard.Read()
 	require.NoError(t, err)
-	require.Positive(t, reopened.Devices[number])
+	require.Greater(t, reopened.Devices[number], baseline)
 }
 
 // TestIRQWorkload can also run against an installed Agent.

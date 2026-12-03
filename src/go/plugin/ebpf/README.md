@@ -108,6 +108,11 @@ the IRQ number. A change to the observed device descriptor starts a new timing
 baseline and updates the handler names. A device that disappears and returns
 with the same number and descriptor entirely between samples can look continuous.
 
+On arm64 systems that use pseudo-NMIs, a performance-monitor interrupt can
+interrupt a device probe. If the kernel skips an exit callback and later skips
+an entry for the same IRQ on the same CPU, the next duration can include time
+between interrupts. See the [physical arm64 validation check](tests/kernelcoverage/README.md#interrupt-handler-timing).
+
 ## Host network protocols
 
 On Linux amd64 and arm64, enable the `socket` job to publish the `network-protocols`
