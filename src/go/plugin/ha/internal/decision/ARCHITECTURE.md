@@ -10,7 +10,8 @@ time and stores state, and this package turns what a member sees into what it do
   opaque string. Exactly one member should collect each unit, and another should take over when it fails.
 - Availability comes first. A member that sees no active member becomes active after a hold-down, even if that means
   two members are active during a network partition. The active member stays active while it is healthy: there is no
-  automatic failback. When two active members see each other, the one with the higher takeover epoch stays active.
+  automatic failback. When two active members see each other, the first-ranked stays active: the one with the higher
+  takeover epoch, or with equal epochs the lower member ID.
 - Ownership is per unit and sticky. A unit is owned by the active member if it has the unit, and otherwise by the
   member that already collects it, so a unit configured on one member only is still collected there, and a member
   that returns takes nothing back.
@@ -134,7 +135,7 @@ active member (`standby`).
 | Invariant | Why it holds | Tested by |
 |---|---|---|
 | Members that see the same view decide the same active member and the same owners. | Those decisions are a function of the advertisements, claims included, and rank; a member's own claims are the ones it advertised. Maps are never iterated into the output unsorted. | `TestModel` (all members agree; repeated seeds give equal decisions) |
-| Once every member sees every other member, exactly one member is active. | Two active members that see each other leave only the first-ranked one active (rule 5); with none, the first-ranked pending member takes over (rules 2 and 3) and the others turn `standby` (rule 4). | `TestModel` |
+| Once every member runs and sees every other member, exactly one member is active within twice the hold-down plus one exchange of advertisements. | Two active members that see each other leave only the first-ranked one active (rule 5); with none, the first-ranked pending member takes over (rules 2 and 3) and the others turn `standby` (rule 4). | `TestModel`; the bound by the per-round pending check |
 | No evaluating member stays `pending` for twice the hold-down. | Rule 3. | Every round of `TestScenarios` and `TestModel` |
 | Once views converge, every unit has exactly one owner, and only that member claims it. | With an active member visible every unit has an owner; all members pick the same one, and each advertises its own decision. | `TestModel` |
 | With no failure, membership change or unit list change, nothing moves, units the active member lacks included. | No rule depends on time except the hold-down and leases, which only act when no active member is visible or a lease stops being renewed; an owner keeps claiming its units, and a claim outranks a higher-ranked holder. | `TestModel` (one quiet minute after convergence), quiet steps in `TestScenarios` |
@@ -149,7 +150,7 @@ active member (`standby`).
 | A higher-ranked member is visible but stuck | Others defer to it while it advertises `pending`, for at most twice the hold-down. |
 | The active member fails | Others turn `pending`, keep the units they collect, and the first-ranked takes over after the hold-down. The units only the failed member collected have no owner until then. |
 | Partition | Each side without an active member elects its own after the hold-down; both sides collect units both have. |
-| Heal | The active member with the higher epoch stays active and the other turns `standby` at once. That is normally the member that took over last; a member that restarted during the partition may have forgotten higher epochs and lose. A unit collected on both sides stays with the active member if it has it, and otherwise with the first-ranked collector. |
+| Heal | The first-ranked active member (higher epoch, then lower ID) stays active and the other turns `standby` at once. That is normally the member that took over last; a member that restarted during the partition may have forgotten higher epochs and lose. A unit collected on both sides stays with the active member if it has it, and otherwise with the first-ranked collector. |
 | A member starts | It claims nothing and owns nothing until it sees an active member or takes over. A member that starts alone leaves its units uncollected for one hold-down. |
 | The active member restarts | It returns `pending` and ranks first by its epoch, so it takes the role back after the hold-down if no other member took over meanwhile; the gap equals the hold-down. A restart longer than the time others need to take over leaves the role with them. |
 | A paused active member resumes | It trusts its view: it stays active until the view shows the member that took over, then steps down. |
