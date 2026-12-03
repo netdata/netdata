@@ -96,11 +96,14 @@ impl Plan {
                 },
             )?;
             work.max_windows = work.max_windows.max(active.len() as u64);
+            let Some(first) = active.first() else {
+                return Ok(());
+            };
+            let sample = at_tick(sample, first.tick);
+            let units = weight(sample.value);
             let mut stride = ControlStride::new(control);
             for (index, window) in active.iter_mut().enumerate() {
                 stride.tick()?;
-                let sample = at_tick(sample, window.tick);
-                let units = weight(sample.value);
                 add_units(&mut window.units, units, account);
                 if index == 0 {
                     // Attribute each useful source read at its first occupied tick.
@@ -138,11 +141,16 @@ impl Plan {
                 end_ms: tick.min(bounds.end_ms),
             };
             if range.start_ms <= range.end_ms {
+                let grid = Grid {
+                    start_ms: self.first,
+                    end_ms: tick,
+                    interval_ms: self.schedule.step_ms,
+                };
                 let (result, units) = ranked_window(
                     window,
                     &mut reader,
                     query,
-                    tick,
+                    grid,
                     range,
                     control,
                     account,
@@ -194,23 +202,38 @@ pub(super) fn at_tick(sample: SampleRef<'_>, tick: i64) -> SampleRef<'_> {
     }
 }
 
+fn first_window_view(sample: SampleRef<'_>, grid: Grid) -> SampleRef<'_> {
+    if !matches!(sample.value, SampleValueRef::FloatHistogram(_)) {
+        return sample;
+    }
+    // A replay sees the representation retained at the first evaluation that admitted this point.
+    let time = sample.time_ms;
+    let first_tick = if time <= grid.start_ms {
+        grid.start_ms
+    } else {
+        time + (grid.end_ms - time) % grid.interval_ms
+    };
+    at_tick(sample, first_tick)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn ranked_window(
     window: NumericWindow,
     reader: &mut SeriesReader<'_, impl SeriesSource>,
     query: &impl QueryProvider,
-    tick: i64,
+    grid: Grid,
     range: TimeBounds,
     control: &Control,
     account: &QueryAccounting,
     work: &mut WindowWork,
 ) -> Result<(Output, u64), ExecutionError> {
+    let tick = grid.end_ms;
     let mut step = Kernel::numeric(window.kind, window.parameters, tick, account);
     let mut units = 0;
     let mut distinct = 0;
     let scanned = reader.scanned_to();
     let mut member = |sample: SampleRef<'_>, _: i64| -> Result<(), ExecutionError> {
-        let sample = at_tick(sample, tick);
+        let sample = first_window_view(sample, grid);
         if !sample.value.is_stale() {
             let weight = weight(sample.value);
             add_units(&mut units, weight, account);
@@ -237,7 +260,7 @@ fn ranked_window(
     account.samples_read(distinct);
     let output = finish_window(&mut step, query, control, account, work, |visit| {
         reader.replay_window(range.start_ms, tick, control, |sample, _| {
-            visit(at_tick(sample, tick))
+            visit(first_window_view(sample, grid))
         })
     })?;
     Ok((output, units))
@@ -331,6 +354,53 @@ mod tests {
             time_ms: (index as i64 + 1) * 1000,
             start_time_ms: 0,
             value: SampleValue::Float(9. + index as f64 * 2.),
+        }
+    }
+
+    #[test]
+    fn overlapping_numeric_windows_keep_the_first_admitted_histogram_weight() {
+        fn sample(i: usize) -> Sample {
+            if i == 1 {
+                return Sample {
+                    value: SampleValue::FloatHistogram(FloatHistogram {
+                        custom_values: Some(vec![1., 2.].into()),
+                        ..Default::default()
+                    }),
+                    ..linear(i)
+                };
+            }
+            linear(i)
+        }
+        for kind in [NumericRangeFunction::Deriv, NumericRangeFunction::Quantile] {
+            let account = EngineAccounting::default().query();
+            let window = NumericWindow {
+                kind,
+                parameters: [0.5, 0.],
+            };
+            let source = GeneratedSeries::new(5, 1, sample);
+            let mut memberships = Vec::new();
+            plan(window, 2000, 5000, &account)
+                .scan_numeric(
+                    window,
+                    &NoTemporary,
+                    &source,
+                    TimeBounds {
+                        start_ms: 0,
+                        end_ms: 5000,
+                    },
+                    &Control::default(),
+                    &account,
+                    &mut WindowWork::default(),
+                    &mut |_, _, units| {
+                        memberships.push(units);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            // The histogram at tick 2000 weighs twelve across all three windows that use it.
+            assert_eq!(memberships, [13, 14, 14, 3]);
+            assert_eq!(account.snapshot().statistics.samples.samples_read, 16);
+            account.snapshot().assert_memory_released();
         }
     }
 
@@ -580,7 +650,11 @@ mod tests {
                 MEDIAN,
                 &mut reader,
                 &NoTemporary,
-                bounds.end_ms,
+                Grid {
+                    start_ms: bounds.end_ms,
+                    end_ms: bounds.end_ms,
+                    interval_ms: 1,
+                },
                 bounds,
                 &control,
                 &account,
@@ -629,7 +703,11 @@ mod tests {
             MEDIAN,
             &mut reader,
             &NoTemporary,
-            bounds.end_ms,
+            Grid {
+                start_ms: bounds.end_ms,
+                end_ms: bounds.end_ms,
+                interval_ms: 1,
+            },
             bounds,
             &control,
             &account,
