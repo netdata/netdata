@@ -1,0 +1,18 @@
+version: v1
+context_namespace: ha
+groups:
+  - family: Role
+    metrics: [role_state, takeover_epoch]
+    charts:
+      - context: role
+        title: High availability group role
+        units: state
+        type: stacked
+        dimensions:
+          - selector: role_state
+      - context: takeover_epoch
+        title: High availability group takeover epoch
+        units: epoch
+        dimensions:
+          - selector: takeover_epoch
+            name: epoch

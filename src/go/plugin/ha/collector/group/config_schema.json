@@ -1,0 +1,28 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "High availability group configuration.",
+    "type": "object",
+    "properties": {
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 1
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry starting the group when it fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      }
+    }
+  },
+  "uiSchema": {
+    "autodetection_retry": {
+      "ui:help": "A group fails to start when its state file under the Agent's library directory cannot be read or written, for example when the disk is full or the file is damaged."
+    }
+  }
+}

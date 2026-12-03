@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package group
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const testMemberID = "11111111-1111-4111-8111-111111111111"
+
+func testDeps(t *testing.T) Dependencies {
+	t.Helper()
+	return Dependencies{
+		Registry: status.NewRegistry(),
+		StateDir: filepath.Join(t.TempDir(), "ha"),
+		Member: status.Member{
+			ID:   testMemberID,
+			Name: "poller-a",
+		},
+	}
+}
+
+func newGroup(deps Dependencies, name string) *Collector {
+	c := New(deps)
+	c.Name = name
+	return c
+}
+
+func TestConfigurationSerialize(t *testing.T) {
+	cfgJSON, err := os.ReadFile("testdata/config.json")
+	require.NoError(t, err)
+	cfgYAML, err := os.ReadFile("testdata/config.yaml")
+	require.NoError(t, err)
+	collecttest.TestConfigurationSerialize(t, New(Dependencies{}), cfgJSON, cfgYAML)
+}
+
+func TestShippedArtifacts(t *testing.T) {
+	collecttest.AssertChartTemplateSchema(t, charts)
+}
+
+// Init and Check validate configuration only: they run on configuration tests and
+// replacement candidates while the group's runtime is live, so they must not touch
+// the state directory.
+func TestInitCheck(t *testing.T) {
+	tests := map[string]struct {
+		name      string
+		modify    func(*Dependencies)
+		wantError bool
+	}{
+		"valid":                 {name: "pollers"},
+		"digits and separators": {name: "dc-1_a"},
+		"empty name":            {name: "", wantError: true},
+		"name with slash":       {name: "a/b", wantError: true},
+		"name with leading dash": {
+			name:      "-pollers",
+			wantError: true,
+		},
+		"name too long": {
+			name:      "a234567890123456789012345678901234567890123456789012345678901234x",
+			wantError: true,
+		},
+		"no registry": {
+			name:      "pollers",
+			modify:    func(d *Dependencies) { d.Registry = nil },
+			wantError: true,
+		},
+		"no state directory": {
+			name:      "pollers",
+			modify:    func(d *Dependencies) { d.StateDir = "" },
+			wantError: true,
+		},
+		"no Agent unique ID": {
+			name:      "pollers",
+			modify:    func(d *Dependencies) { d.Member.ID = "" },
+			wantError: true,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			deps := testDeps(t)
+			if test.modify != nil {
+				test.modify(&deps)
+			}
+			c := newGroup(deps, test.name)
+			err := c.Init(context.Background())
+			if test.wantError {
+				require.Error(t, err)
+				assert.Equal(t, collectorapi.LifecycleErrorPermanent, collectorapi.ClassifyLifecycleError(err))
+			} else {
+				require.NoError(t, err)
+				require.NoError(t, c.Check(context.Background()))
+			}
+			c.Cleanup(context.Background())
+			if deps.StateDir != "" {
+				_, err := os.Lstat(deps.StateDir)
+				assert.ErrorIs(t, err, os.ErrNotExist, "Init and Check must not create the state directory")
+			}
+			if deps.Registry != nil {
+				assert.Empty(t, deps.Registry.Groups())
+			}
+		})
+	}
+}
+
+// startGroup starts Run and waits for readiness or a startup failure.
+type runningGroup struct {
+	cancel context.CancelFunc
+	done   chan error
+}
+
+func startGroup(t *testing.T, c *Collector) (*runningGroup, error) {
+	t.Helper()
+	require.NoError(t, c.Init(context.Background()))
+	require.NoError(t, c.Check(context.Background()))
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &runningGroup{
+		cancel: cancel,
+		done:   make(chan error, 1),
+	}
+	ready := make(chan struct{})
+	go func() { r.done <- c.Run(ctx, func() { close(ready) }) }()
+	select {
+	case <-ready:
+		t.Cleanup(func() { r.stop(t) })
+		return r, nil
+	case err := <-r.done:
+		cancel()
+		require.Error(t, err, "Run returned nil before readiness")
+		return nil, err
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("group did not become ready")
+		return nil, nil
+	}
+}
+
+func (r *runningGroup) stop(t *testing.T) {
+	t.Helper()
+	r.cancel()
+	select {
+	case err, ok := <-r.done:
+		if ok {
+			require.NoError(t, err)
+			close(r.done)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after cancellation")
+	}
+}
+
+func TestRunTakesOverWithAHigherEpochOnEveryStart(t *testing.T) {
+	deps := testDeps(t)
+	since := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+	for wantEpoch := uint64(1); wantEpoch <= 3; wantEpoch++ {
+		c := newGroup(deps, "pollers")
+		c.now = func() time.Time { return since }
+		r, err := startGroup(t, c)
+		require.NoError(t, err)
+
+		st, err := readState(statePath(deps.StateDir, "pollers"))
+		require.NoError(t, err)
+		assert.Equal(t, groupState{
+			TakeoverEpoch: wantEpoch,
+		}, st, "the epoch is durable before readiness")
+		assert.Equal(t, []status.Group{{
+			Name: "pollers",
+			Members: []status.MemberState{{
+				Member: deps.Member,
+				Role:   status.RoleActive,
+				Epoch:  wantEpoch,
+				Since:  since,
+			}},
+		}}, deps.Registry.Groups())
+
+		r.stop(t)
+		assert.Empty(t, deps.Registry.Groups(), "a stopped group is withdrawn")
+		c.Cleanup(context.Background())
+	}
+}
+
+// Groups side by side keep separate state files and separate rows.
+func TestRunGroupsAreIndependent(t *testing.T) {
+	deps := testDeps(t)
+	_, err := startGroup(t, newGroup(deps, "a"))
+	require.NoError(t, err)
+	b, err := startGroup(t, newGroup(deps, "b"))
+	require.NoError(t, err)
+	b.stop(t)
+	_, err = startGroup(t, newGroup(deps, "b"))
+	require.NoError(t, err)
+
+	epochs := map[string]uint64{}
+	for _, g := range deps.Registry.Groups() {
+		require.Len(t, g.Members, 1)
+		epochs[g.Name] = g.Members[0].Epoch
+	}
+	assert.Equal(t, map[string]uint64{"a": 1, "b": 2}, epochs)
+}
+
+// State that cannot be trusted fails startup before readiness and leaves the
+// group unpublished; the Agent then reports the job as failed.
+func TestRunRefusesUntrustedState(t *testing.T) {
+	tests := map[string]struct {
+		prepare func(t *testing.T, stateDir, outside string)
+	}{
+		"state file is a symbolic link": {
+			prepare: func(t *testing.T, stateDir, outside string) {
+				require.NoError(t, os.MkdirAll(stateDir, 0o750))
+				target := filepath.Join(outside, "elsewhere.json")
+				require.NoError(t, os.WriteFile(target, []byte(`{"takeover_epoch":7}`), 0o640))
+				require.NoError(t, os.Symlink(target, statePath(stateDir, "pollers")))
+			},
+		},
+		"state directory is a symbolic link": {
+			prepare: func(t *testing.T, stateDir, outside string) {
+				require.NoError(t, os.MkdirAll(filepath.Dir(stateDir), 0o750))
+				require.NoError(t, os.Symlink(outside, stateDir))
+			},
+		},
+		"state file is damaged": {
+			prepare: func(t *testing.T, stateDir, _ string) {
+				require.NoError(t, os.MkdirAll(stateDir, 0o750))
+				require.NoError(t, os.WriteFile(statePath(stateDir, "pollers"), []byte("{"), 0o640))
+			},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			deps := testDeps(t)
+			outside := t.TempDir()
+			test.prepare(t, deps.StateDir, outside)
+			before := snapshotDir(t, outside)
+
+			_, err := startGroup(t, newGroup(deps, "pollers"))
+			require.Error(t, err)
+			assert.Empty(t, deps.Registry.Groups())
+			assert.Equal(t, before, snapshotDir(t, outside), "nothing is written through the link")
+		})
+	}
+}
+
+func snapshotDir(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	files := map[string]string{}
+	for _, e := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		require.NoError(t, err)
+		files[e.Name()] = string(data)
+	}
+	return files
+}
+
+func TestRunReturnsOnCancellationBeforeStart(t *testing.T) {
+	deps := testDeps(t)
+	c := newGroup(deps, "pollers")
+	require.NoError(t, c.Init(context.Background()))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := c.Run(ctx, func() { t.Error("ready after cancellation") })
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = os.Lstat(deps.StateDir)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestCollect(t *testing.T) {
+	deps := testDeps(t)
+	c := newGroup(deps, "pollers")
+
+	_, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
+	require.Error(t, err, "no samples before the runtime holds a role")
+
+	_, err = startGroup(t, c)
+	require.NoError(t, err)
+	got, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
+	require.NoError(t, err)
+	assert.Equal(t, map[string]metrix.SampleValue{
+		`role_state{role_state="active"}`:  1,
+		`role_state{role_state="pending"}`: 0,
+		`role_state{role_state="standby"}`: 0,
+		"takeover_epoch":                   1,
+	}, got)
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+}
