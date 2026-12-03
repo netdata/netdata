@@ -1367,7 +1367,7 @@ int rrdeng_exit(struct rrdengine_instance *ctx) {
                           ctx->config.tier);
 
     rrd_stat_atomic_add(&global_stats.rrdeng_reserved_file_descriptors, -RRDENG_FD_BUDGET_PER_INSTANCE);
-    return 0;
+    return drained ? 0 : 1;
 }
 
 void rrdeng_flush_dirty(struct rrdengine_instance *ctx)

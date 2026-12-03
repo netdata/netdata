@@ -169,23 +169,7 @@ int inicfg_load(struct config *root, char *filename, int overwrite_used, const c
 
     char buffer[CONFIG_FILE_LINE_MAX + 1], *s;
 
-#if defined(OS_WINDOWS)
-    // netdata_configured_user_config_dir is in POSIX/MSYS2 form (/c/...) on Windows.
-    // Convert to C:/... before fopen() because UCRT64's CRT has no POSIX path layer.
-    char win_config_path[FILENAME_MAX + 1];
-#endif
-
-    if(!filename) {
-#if defined(OS_WINDOWS)
-        const char *d = netdata_configured_user_config_dir ? netdata_configured_user_config_dir : CONFIG_DIR;
-        char combined[FILENAME_MAX + 1];
-        snprintfz(combined, sizeof(combined), "%s/" CONFIG_FILENAME, d);
-        os_translate_path(win_config_path, combined, sizeof(win_config_path));
-        filename = win_config_path;
-#else
-        filename = CONFIG_DIR "/" CONFIG_FILENAME;
-#endif
-    }
+    if(!filename) filename = CONFIG_DIR "/" CONFIG_FILENAME;
 
 
     FILE *fp = fopen(filename, "r");

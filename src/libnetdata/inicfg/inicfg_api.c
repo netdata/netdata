@@ -125,6 +125,9 @@ static STRING *reformat_path_list(STRING *value) {
     const char *segment_start = src;
 
     while(true) {
+        while(*segment_start && isspace((unsigned char)*segment_start))
+            segment_start++;
+
         // Native Windows lists use ';'.  Older MSYS configurations may use
         // ':' between /c/... entries; do not mistake the colon in a drive
         // prefix (C:/...) for a list separator.
