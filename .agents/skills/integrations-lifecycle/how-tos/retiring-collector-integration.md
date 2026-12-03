@@ -44,13 +44,12 @@ dedicated rule; changing its `module` can create two replacement jobs for one en
 
 Validate the rendered stock configuration for a representative target and require exactly the intended replacement job.
 
-## 4. Stop shipping; leave upgrades alone by default
+## 4. Stop shipping; do not clean up upgrades
 
 Retiring a plugin removes it from every packaging path (install rules, RPM filelists, DEB scriptlet lists, static
-build jobs, permission loops). By default it SHOULD NOT add upgrade cleanup: no installer function, package scriptlet,
-or `%ghost` entry that deletes or preserves the retired plugin's files. The fping (`4322b1973d`) and HAProxy
-(`0b15f38ac5`) retirements only removed list entries. Static-upgrade cleanup, as for `otel-signal-viewer`
-(`723b3adc44`), is a user decision.
+build jobs, permission loops). It SHOULD NOT add upgrade cleanup: no installer function, package scriptlet, or `%ghost`
+entry that deletes or preserves the retired plugin's files. The fping (`4322b1973d`) and HAProxy (`0b15f38ac5`)
+retirements only removed list entries.
 
 - Native packages remove the files the new package no longer owns; user copies in `/etc/netdata` stay.
 - Static and source installs overlay the new files and keep the old plugin, which keeps running.

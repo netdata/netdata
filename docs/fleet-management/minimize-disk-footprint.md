@@ -270,7 +270,7 @@ Save the package manifest and checksum with the image release. Use the [image-co
 | `cups` | CUPS printer and print-job metrics | The device operates a CUPS print service and the input package includes this plugin |
 | `ebpf` | The packaged C and Go eBPF plugins for kernel instrumentation | You need their kernel/network/process monitoring and have a supported package, kernel and required privileges |
 | `systemd-units` | The live `systemd-list-units` Function for service and other unit status over D-Bus | You need live service-status inspection and the input package includes this plugin; service metrics are also available from the separate Go systemd collector |
-| `ioping` | The legacy standalone collector, executable, and stock configuration in older packages | Your input package predates the go.d ioping collector and you need its storage-latency probes |
+| `ioping` | The legacy standalone collector, executable, and stock configuration in older packages | Your input package includes the standalone collector and its jobs are not yet in `go.d/ioping.conf` |
 | `log2journal` | The `log2journal` utility and stock conversion configurations | Your log pipeline converts application output into structured journal records |
 
 Use `python3 ./prepare-fleet.py --list-capabilities` to see selection names and their paths. `--keep all` keeps all available bundles; `--keep none` keeps the Agent and shared helpers. Select capabilities available in your input package: the ARMv6 input used here lacks `journal`, `otel` and `netflow`; the ARMv7 input contains all three, which this example's `--keep apps,debugfs` selection removes. Neither input package includes `ipmi`, `wmi`, `xen`, `cups`, `ebpf` or `systemd-units`.

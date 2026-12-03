@@ -92,12 +92,12 @@ modules:
                  `ioping.conf` in the Netdata config directory.
               2. Convert `request_size` to a byte count or a size with a unit, such as `4 KiB` for `4k`, and the
                  interval to whole seconds, such as `update_every: 1` for `1s`.
-              3. For a directory probed with `-W` in `ioping_opts`, set `mode: write`. Check any other `ioping_opts`
-                 flags against the options below.
+              3. For a directory probed with `-W` in `ioping_opts`, set `mode: write`. Convert `-s` and `-i` there as
+                 in step 2. Other flags, including the default `-T 1000000`, have no equivalent: leave them out.
               4. Repeat for each copy of the launcher you installed as `<name>.plugin`, using its `<name>.conf`.
               5. Delete whatever remains of `ioping.plugin`, its `<name>.plugin` copies and the `ioping` executable
-                 in the plugins directory: `/usr/libexec/netdata/plugins.d`, or
-                 `/opt/netdata/usr/libexec/netdata/plugins.d` on static installs.
+                 from the plugins directories, which `plugins` under `[directories]` in `netdata.conf` lists, such as
+                 `/usr/libexec/netdata/plugins.d` or, on static installs, `/opt/netdata/usr/libexec/netdata/plugins.d`.
               6. Restart the Agent and check that the new jobs report latency.
 
               The jobs chart under the `ioping.read_latency` and `ioping.write_latency` contexts, in seconds, with the
