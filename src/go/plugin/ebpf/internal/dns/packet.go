@@ -4,19 +4,24 @@ package dns
 
 import (
 	"encoding/binary"
+	"strings"
 
-	"golang.org/x/net/dns/dnsmessage"
+	dnswire "github.com/miekg/dns"
 )
 
 const (
-	ethernetHeaderSize = 14
-	vlanHeaderSize     = 4
-	maxVLANTags        = 2
-	ipv4HeaderSize     = 20
-	ipv6HeaderSize     = 40
-	udpHeaderSize      = 8
-	tcpHeaderSize      = 20
-	dnsHeaderSize      = 12
+	ethernetHeaderSize    = 14
+	vlanHeaderSize        = 4
+	maxVLANTags           = 2
+	ipv4HeaderSize        = 20
+	ipv6HeaderSize        = 40
+	udpHeaderSize         = 8
+	tcpHeaderSize         = 20
+	dnsHeaderSize         = 12
+	dnsQuestionFieldsSize = 4 // QTYPE and QCLASS
+	dnsResponseBit        = 0x8000
+	dnsOpcodeMask         = 0x7800
+	dnsRCodeMask          = 0x000f
 
 	// Ethernet, two inline VLAN tags, and the maximum non-jumbo IPv6 packet.
 	maxFrameSize = ethernetHeaderSize + maxVLANTags*vlanHeaderSize + ipv6HeaderSize + 65535
@@ -146,46 +151,38 @@ func (t *tracker) observeMessage(packet transport, message []byte, now uint64) {
 	if len(message) < dnsHeaderSize || binary.BigEndian.Uint16(message[4:6]) != 1 {
 		return
 	}
-	var parser dnsmessage.Parser
-	header, err := parser.Start(message)
-	if err != nil || header.OpCode != 0 {
+	flags := binary.BigEndian.Uint16(message[2:4])
+	if flags&dnsOpcodeMask != 0 {
 		return
 	}
+	isResponse := flags&dnsResponseBit != 0
 	server, client, serverPort, clientPort := packet.destination, packet.source, packet.destPort, packet.sourcePort
-	if header.Response {
+	if isResponse {
 		server, client, serverPort, clientPort = client, server, clientPort, serverPort
 	}
 	if serverPort != dnsPort {
 		return
 	}
-	question, err := parser.Question()
-	if err != nil || question.Class != dnsmessage.ClassINET {
+	name, offset, err := dnswire.UnpackDomainName(message, dnsHeaderSize)
+	if err != nil || len(message)-offset < dnsQuestionFieldsSize ||
+		binary.BigEndian.Uint16(message[offset+2:]) != dnswire.ClassINET {
 		return
 	}
 
-	// DNS names are ASCII case insensitive. Preserve other label bytes in
-	// the correlation key and sanitize only the eventual display name.
-	name := question.Name.Data[:question.Name.Length]
-	if len(name) > 1 {
-		name = name[:len(name)-1]
-	}
-	for i, c := range name {
-		if 'A' <= c && c <= 'Z' {
-			name[i] = c + ('a' - 'A')
-		}
-	}
+	// The decoder renders non-ASCII bytes as decimal escapes. Lowercase
+	// its ASCII output while preserving escapes and label boundaries.
 	key := questionKey{
 		server:     server,
 		client:     client,
-		domain:     string(name),
+		domain:     strings.ToLower(name),
 		clientPort: clientPort,
-		id:         header.ID,
-		queryType:  uint16(question.Type),
+		id:         binary.BigEndian.Uint16(message),
+		queryType:  binary.BigEndian.Uint16(message[offset:]),
 		protocol:   packet.protocol,
 		ipVersion:  packet.ipVersion,
 	}
-	if header.Response {
-		t.respond(key, now, uint16(header.RCode))
+	if isResponse {
+		t.respond(key, now, flags&dnsRCodeMask)
 		return
 	}
 	t.query(key, now)

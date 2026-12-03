@@ -219,3 +219,83 @@ func TestRootQuestionHasExplicitDomain(t *testing.T) {
 	require.Len(t, rows, 1)
 	require.Equal(t, ".", rows[0].Domain)
 }
+
+func TestQuestionCorrelationPreservesLiteralLabelBytes(t *testing.T) {
+	link := testLink{client: clientIPv4, server: serverIPv4, ipVersion: 4, protocol: protocolUDP}
+	tests := map[string]struct {
+		query        []byte
+		response     []byte
+		other        []byte
+		display      string
+		otherDisplay string
+	}{
+		"dot versus label separator": {
+			query:        []byte{3, 'A', '.', 'b', 0},
+			response:     []byte{3, 'a', '.', 'B', 0},
+			other:        []byte{1, 'a', 1, 'b', 0},
+			display:      "a_b",
+			otherDisplay: "a.b",
+		},
+		"binary and quoted bytes versus underscores": {
+			query:        []byte{6, 'A', 0x00, '\\', ' ', 0xff, '1', 0},
+			response:     []byte{6, 'a', 0x00, '\\', ' ', 0xff, '1', 0},
+			other:        []byte{6, 'a', '_', '_', '_', '_', '1', 0},
+			display:      "a____1",
+			otherDisplay: "a____1",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			frame := func(qname []byte, response bool) []byte {
+				msg := dnsMessage(t, 12, ".", dnsmessage.TypeTXT, response, 0)
+				wire := slices.Concat(msg[:12], qname, msg[13:])
+				return link.frame(wire, response)
+			}
+			var flows tracker
+			flows.observeFrame(frame(tc.query, false), 100)
+			flows.observeFrame(frame(tc.other, false), 120)
+			flows.observeFrame(frame(tc.other, true), 180)
+			flows.observeFrame(frame(tc.response, true), 200)
+
+			rows := flows.snapshot(200)
+			require.Len(t, rows, 2)
+			require.Equal(t, tc.otherDisplay, rows[0].Domain)
+			require.Equal(t, tc.display, rows[1].Domain)
+			require.EqualValues(t, 60, rows[0].LatencyUsec)
+			require.EqualValues(t, 100, rows[1].LatencyUsec)
+		})
+	}
+}
+
+func TestQuestionReadsCompressedName(t *testing.T) {
+	link := testLink{client: clientIPv4, server: serverIPv4, ipVersion: 4, protocol: protocolUDP}
+	query := dnsMessage(t, 12, "synthetic.example.", dnsmessage.TypeA, false, 0)
+	responseHeader := dnsMessage(t, 12, ".", dnsmessage.TypeA, true, 0)
+	// The synthetic pointer refers to name bytes stored after QTYPE and QCLASS.
+	response := slices.Concat(responseHeader[:12], []byte{0xc0, 18}, responseHeader[13:], query[12:len(query)-4])
+
+	var flows tracker
+	flows.observeFrame(link.frame(query, false), 100)
+	flows.observeFrame(link.frame(response, true), 200)
+	rows := flows.snapshot(200)
+	require.Len(t, rows, 1)
+	require.Equal(t, "synthetic.example", rows[0].Domain)
+}
+
+func BenchmarkUDPQuestionCorrelation(b *testing.B) {
+	link := testLink{client: clientIPv4, server: serverIPv4, ipVersion: 4, protocol: protocolUDP}
+	for _, domain := range []string{"synthetic.example.", "Synthetic.Example."} {
+		b.Run(domain, func(b *testing.B) {
+			query := link.frame(dnsMessage(b, 12, domain, dnsmessage.TypeA, false, 0), false)
+			response := link.frame(dnsMessage(b, 12, "synthetic.example.", dnsmessage.TypeA, true, 0), true)
+			var flows tracker
+			now := uint64(100)
+			b.ReportAllocs()
+			for b.Loop() {
+				flows.observeFrame(query, now)
+				flows.observeFrame(response, now+1)
+				now += 2
+			}
+		})
+	}
+}

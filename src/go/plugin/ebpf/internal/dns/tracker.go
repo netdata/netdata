@@ -5,6 +5,7 @@ package dns
 import (
 	"cmp"
 	"slices"
+	"strings"
 )
 
 const (
@@ -125,18 +126,38 @@ func (t *tracker) snapshot(now uint64) []Flow {
 }
 
 func displayDomain(name string) string {
-	for i := 0; i < len(name); i++ {
-		if !displayDomainByte(name[i]) {
-			safe := []byte(name)
-			for j := i; j < len(safe); j++ {
-				if !displayDomainByte(safe[j]) {
-					safe[j] = '_'
-				}
+	if name != "." {
+		name = strings.TrimSuffix(name, ".")
+	}
+	i := 0
+	for i < len(name) && displayDomainByte(name[i]) {
+		i++
+	}
+	if i == len(name) {
+		return name
+	}
+
+	var safe strings.Builder
+	safe.Grow(len(name))
+	safe.WriteString(name[:i])
+	for ; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c == '\\':
+			// The decoder writes an escaped byte as either a quoted
+			// character or a backslash followed by three decimal digits.
+			safe.WriteByte('_')
+			i++
+			if i+2 < len(name) && '0' <= name[i] && name[i] <= '9' {
+				i += 2
 			}
-			return string(safe)
+		case displayDomainByte(c):
+			safe.WriteByte(c)
+		default:
+			safe.WriteByte('_')
 		}
 	}
-	return name
+	return safe.String()
 }
 
 func displayDomainByte(c byte) bool {
