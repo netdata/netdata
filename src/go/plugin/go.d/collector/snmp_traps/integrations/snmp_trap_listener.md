@@ -197,7 +197,7 @@ The following options can be defined globally: update_every, autodetection_retry
 | **Deduplication** | [dedup](#option-deduplication-dedup) | Optional per-job trap deduplication. Disabled by default. |  | no |
 | **Direct journal** | [journal](#option-direct-journal-journal) | Direct local journal storage for received traps. Enabled by default for explicit jobs. | enabled: true | no |
 | **OTLP export** | [otlp](#option-otlp-export-otlp) | Optional backend that exports traps as OTLP/gRPC LogRecords. Disabled by default. |  | no |
-| **Retention** | [retention](#option-retention-retention) | Per-job direct journal retention and rotation policy. Ignored when `journal.enabled` is `false`. |  | no |
+| **Retention** | [retention](#option-retention-retention) | Retention and rotation for the job's current machine-ID chain. Journals from previous machine IDs remain readable. Ignored when `journal.enabled` is `false`. |  | no |
 | **Overrides** | [overrides](#option-overrides-overrides) | Per-OID category, severity, and label overrides on top of profile defaults. | [] | no |
 | **Profile metrics** | [profile_metrics](#option-profile-metrics-profile-metrics) | Enable and select trap-to-metric rules defined by loaded trap profiles. | enabled: false | no |
 | **Virtual node** | vnode | Associates this trap listener job with a Virtual Node. |  | no |
@@ -275,8 +275,8 @@ Each user has:
 <a id="option-retention-retention"></a>
 ##### retention
 
-- `max_size`: Maximum total bytes across all journal files (default `10GB`). Set `null` to disable size-based eviction.
-- `max_duration`: Maximum age of the oldest journal file before deletion (default `null`, age-based eviction disabled).
+- `max_size`: Maximum total bytes in the current machine-ID chain. Omit the value or use `null` or an empty string to keep the 10 GB default.
+- `max_duration`: Maximum age of journal files in the current machine-ID chain. The default `null` disables age-based eviction.
 - `rotation_size`: Maximum size of a single journal file before rotation (default `null` = auto, `max_size/20` clamped 5MB-200MB).
 - `rotation_duration`: Maximum age of a single journal file before rotation (default `null`, time-based rotation disabled). Set a duration such as `24h` to enable time-based rotation.
 
@@ -711,6 +711,6 @@ boots at a restart, lose traps this way until the job restarts; give each device
 
 #### journal retention eating disk space
 
-The default direct journal retention uses size-based eviction (`max_size: 10GB`) with no time-based age limit.
+The default direct journal retention evicts by size (10 GB) within the job's current machine-ID chain. Files from previous machine IDs remain readable. The default has no time-based age limit.
 For high-trap environments, reduce `max_size` or enable `max_duration` to age-out old entries.
 OTLP-only jobs can set `journal.enabled: false`; they do not create local journal files and do not appear as sources in the local logs Function.
