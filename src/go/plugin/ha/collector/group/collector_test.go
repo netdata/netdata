@@ -304,7 +304,7 @@ func TestCollect(t *testing.T) {
 	_, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
 	require.Error(t, err, "no samples before the runtime holds a role")
 
-	_, err = startGroup(t, c)
+	r, err := startGroup(t, c)
 	require.NoError(t, err)
 	got, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
 	require.NoError(t, err)
@@ -315,4 +315,9 @@ func TestCollect(t *testing.T) {
 		"takeover_epoch":                   1,
 	}, got)
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+
+	// A collection admitted just before a stop can run after Run has returned.
+	r.stop(t)
+	_, err = collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
+	require.Error(t, err, "no samples once the runtime has given up its role")
 }

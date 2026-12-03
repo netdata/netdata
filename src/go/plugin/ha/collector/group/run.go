@@ -31,6 +31,13 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	c.mu.Lock()
 	c.local = &local
 	c.mu.Unlock()
+	// A collection admitted just before the stop can still run after Run returns;
+	// it must not report a role the member no longer holds.
+	defer func() {
+		c.mu.Lock()
+		c.local = nil
+		c.mu.Unlock()
+	}()
 	c.Infof("group %s: member %s took the active role with takeover epoch %d", c.Name, local.Name, epoch)
 
 	ready()

@@ -103,18 +103,15 @@ func takeOver(dir, group string) (uint64, error) {
 	return st.TakeoverEpoch, nil
 }
 
-// ensureStateDir creates the state directory, syncing its parent when it is new,
-// so that the first epoch written into it survives a crash too.
+// ensureStateDir creates the state directory and syncs its parent, so that the
+// directory entry, and with it the epoch written into it, survives a crash. The
+// parent is synced on every takeover, not only when the directory is new: a
+// failed first sync would otherwise never be repeated.
 func ensureStateDir(dir string) error {
-	_, err := os.Lstat(dir)
-	created := errors.Is(err, os.ErrNotExist)
 	if err := safefile.EnsureDir(dir, safefile.Mode{
 		Perm: 0750,
 	}); err != nil {
 		return fmt.Errorf("create group state directory %s: %w", dir, err)
-	}
-	if !created {
-		return nil
 	}
 	if err := safefile.SyncDir(filepath.Dir(dir)); err != nil {
 		return fmt.Errorf("sync the parent of group state directory %s: %w", dir, err)

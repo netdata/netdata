@@ -57,9 +57,11 @@ func (h *handler) Handle(ctx context.Context, method string, _ funcapi.ResolvedP
 	if ctx.Err() != nil {
 		return funcapi.ErrorResponse(499, "High availability status request canceled")
 	}
+	groups := h.deps.Groups()
+	// Read the clock after the snapshot, so no member's time in role is negative.
 	now := h.now()
 	rows := [][]any{}
-	for _, group := range h.deps.Groups() {
+	for _, group := range groups {
 		for _, m := range group.Members {
 			rows = append(rows, []any{
 				group.Name + "/" + m.ID,

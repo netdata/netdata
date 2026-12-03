@@ -47,8 +47,8 @@ The status Function is a process Function provider, so the plugin runs, and answ
   publishes the active role and signals readiness. Any state failure returns before readiness; the framework reports
   the job as failed and retries per `autodetection_retry`.
 - `Run` then waits for cancellation and returns nil. Stop, disable, update, restart and removal all cancel it.
-- `Collect` reports the role and epoch held by the running runtime; before the runtime holds a role it fails, so no
-  sample is written.
+- `Collect` reports the role and epoch held by the running runtime; before the runtime holds a role, and after `Run`
+  returns, it fails, so no sample is written.
 
 A configuration update or restart replaces the runtime: the old one stops, then the new one takes over with the next
 epoch. Under an Agent the gap between the old runtime's stop and the new takeover was about 100 ms.
@@ -60,8 +60,8 @@ epoch. Under an Agent the gap between the old runtime's stop and the new takeove
 - Rule: a takeover's epoch is the highest epoch seen plus one; a missing file counts as zero. The epoch only grows,
   across plugin restarts, configuration updates and re-adding a removed group, so it orders takeovers in time.
 - Durability: the file is replaced atomically and its directory synced (`pkg/safefile`) before the group signals
-  readiness; a newly created state directory also has its parent synced. On Windows `safefile` neither syncs
-  directories nor guarantees an atomic rename, so a crash there can lose the latest takeover.
+  readiness; every takeover also syncs the state directory's parent, so its entry is durable too. On Windows
+  `safefile` neither syncs directories nor guarantees an atomic rename, so a crash there can lose the latest takeover.
 - Trust: a symbolic link as the file or as its directory, content other than exactly what the plugin writes (a
   positive epoch in the form above; even valid JSON with a duplicate or case-variant key is refused), or an epoch at
   its maximum fails the takeover. Nothing is written through a link.
