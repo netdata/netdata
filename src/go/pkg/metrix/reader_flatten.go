@@ -234,8 +234,9 @@ func (b *flattenBlock) child(
 	})
 	child := &b.children[len(b.children)-1]
 	child.series = committedSeries{
-		seriesIdentity: &child.identity,
-		desc:           desc,
+		seriesIdentity:   &child.identity,
+		seriesAggregates: noSeriesAggregates,
+		desc:             desc,
 	}
 	b.dst.series[key] = &child.series
 	return &child.series

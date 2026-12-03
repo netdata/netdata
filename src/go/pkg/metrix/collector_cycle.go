@@ -175,6 +175,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 		// writes by effective bounds, so every staged write of an accepted name shares the
 		// canonical bounds - no per-series schema capture or drift check is needed here.
 		series := getOrCreateCommitHistogramSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
+		series.ownAggregates()
 		series.histogramCount = staged.count
 		series.histogramSum = staged.sum
 		series.histogramCumulative = append(series.histogramCumulative[:0], staged.cumulative...)
@@ -185,6 +186,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 	for key, staged := range c.core.active.summaries {
 		commitHostScopes[staged.hostScopeKey] = staged.hostScope
 		series := getOrCreateCommitSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
+		series.ownAggregates()
 
 		if staged.desc.mode == modeStateful && len(staged.desc.summaryQuantiles()) > 0 {
 			if staged.sketch != nil {
@@ -215,7 +217,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 	for key, staged := range c.core.active.stateSet {
 		commitHostScopes[staged.hostScopeKey] = staged.hostScope
 		series := getOrCreateCommitSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
-
+		series.ownAggregates()
 		series.stateSetValues = cloneStateMap(staged.states)
 		markSeriesSeen(series, successSeq)
 	}
@@ -223,6 +225,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 	for key, staged := range c.core.active.measureSetGauges {
 		commitHostScopes[staged.hostScopeKey] = staged.hostScope
 		series := getOrCreateCommitSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
+		series.ownAggregates()
 		series.measureSetValues = append(series.measureSetValues[:0], staged.values...)
 		markSeriesSeen(series, successSeq)
 	}
@@ -230,6 +233,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 	for key, staged := range c.core.active.measureSetCounters {
 		commitHostScopes[staged.hostScopeKey] = staged.hostScope
 		series := getOrCreateCommitSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
+		series.ownAggregates()
 
 		if series.desc != nil && series.desc.kind == kindMeasureSet && series.desc.measureSet != nil && series.desc.measureSet.semantics == MeasureSetSemanticsCounter && series.measureSetCurrentSeq > 0 {
 			series.measureSetPreviousValues = append(series.measureSetPreviousValues[:0], series.measureSetValues...)
@@ -312,6 +316,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 }
 
 func rememberHistogramPreviousFrom(series, previous *committedSeries, nextDesc *instrumentDescriptor) {
+	series.ownAggregates()
 	if previous != nil &&
 		previous.desc != nil &&
 		previous.desc.kind == kindHistogram &&
@@ -333,6 +338,7 @@ func rememberHistogramPreviousFrom(series, previous *committedSeries, nextDesc *
 }
 
 func rememberSummaryPrevious(series *committedSeries, nextDesc *instrumentDescriptor) {
+	series.ownAggregates()
 	if series.desc != nil &&
 		series.desc.kind == kindSummary &&
 		series.summaryCurrentSeq > 0 &&

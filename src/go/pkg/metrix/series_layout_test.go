@@ -3,6 +3,10 @@
 package metrix
 
 import (
+	"fmt"
+	"os"
+	"reflect"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -10,6 +14,17 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// TestMain fails the package when any test wrote the read-only aggregates that gauge and
+// counter series share: such a write would show in every one of those series.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if code == 0 && !reflect.DeepEqual(*noSeriesAggregates, seriesAggregates{}) {
+		fmt.Fprintln(os.Stderr, "metrix: a test wrote the shared noSeriesAggregates value")
+		code = 1
+	}
+	os.Exit(code)
+}
 
 // seriesByName returns the unlabeled series of name in snap.
 func seriesByName(t *testing.T, snap *readSnapshot, name string) *committedSeries {
@@ -25,68 +40,66 @@ func seriesByName(t *testing.T, snap *readSnapshot, name string) *committedSerie
 	return found
 }
 
-func TestSeriesIdentitySharedAcrossGenerations(t *testing.T) {
-	tests := map[string]struct {
-		// write commits one generation of each series named in names.
-		write func(t *testing.T, gen int) *readSnapshot
-		names []string
-	}{
-		"collector store": {
-			write: func() func(t *testing.T, gen int) *readSnapshot {
-				s := NewCollectorStore()
-				core := collectorStoreViewForTest(t, s).core
-				cc := cycleController(t, s)
-				meter := s.Write().StatefulMeter("svc")
-				// A unit-declaring handle cached before the name commits: writing it later
-				// changes the canonical descriptor, which clones the retained series too.
+// layoutStores returns, per store kind, a writer that commits one generation of a series of
+// every kind (values vary with gen) and returns the snapshot it published.
+func layoutStores() map[string]func(t *testing.T) func(gen int) *readSnapshot {
+	writeAll := func(meter StatefulMeter, gen int) {
+		v := SampleValue(gen + 1)
+		meter.Gauge("g").Set(v)
+		meter.Counter("c").Add(v)
+		meter.Histogram("h", WithHistogramBounds(1, 2)).Observe(v)
+		meter.Summary("s", WithSummaryQuantiles(0.5)).Observe(v)
+		meter.StateSet("st", WithStateSetStates("a", "b")).Enable([]string{"a", "b"}[gen%2])
+		meter.MeasureSetGauge("msg", WithMeasureSetFields(MeasureFieldSpec{Name: "f"})).SetField("f", v)
+		meter.MeasureSetCounter("msc", WithMeasureSetFields(MeasureFieldSpec{Name: "f"})).AddField("f", v)
+	}
+	return map[string]func(t *testing.T) func(gen int) *readSnapshot{
+		"collector store": func(t *testing.T) func(gen int) *readSnapshot {
+			s := NewCollectorStore()
+			core := collectorStoreViewForTest(t, s).core
+			cc := cycleController(t, s)
+			meter := s.Write().StatefulMeter("svc")
+			// A unit-declaring handle cached before the name commits: writing it later
+			// changes the canonical descriptor, which clones the retained series too.
+			cc.BeginCycle()
+			gBytes := meter.WithLabels(Label{Key: "id", Value: "2"}).Gauge("g", WithUnit("bytes"))
+			cc.AbortCycle()
+			return func(gen int) *readSnapshot {
 				cc.BeginCycle()
-				gBytes := meter.WithLabels(Label{Key: "id", Value: "2"}).Gauge("g", WithUnit("bytes"))
-				cc.AbortCycle()
-				return func(t *testing.T, gen int) *readSnapshot {
-					cc.BeginCycle()
-					meter.Gauge("g").Set(SampleValue(gen))
-					meter.Counter("c").Add(1)
-					meter.Histogram("h", WithHistogramBounds(1, 2)).Observe(1)
-					meter.Summary("s", WithSummaryQuantiles(0.5)).Observe(1)
-					meter.StateSet("st", WithStateSetStates("a", "b")).Enable("a")
-					meter.MeasureSetGauge("msg", WithMeasureSetFields(MeasureFieldSpec{Name: "f"})).SetField("f", 1)
-					meter.MeasureSetCounter("msc", WithMeasureSetFields(MeasureFieldSpec{Name: "f"})).AddField("f", 1)
-					if gen == 2 {
-						gBytes.Set(1)
-					}
-					require.NoError(t, cc.CommitCycleSuccess())
-					return core.snapshot.Load()
+				writeAll(meter, gen)
+				if gen == 2 {
+					gBytes.Set(1)
 				}
-			}(),
-			names: []string{"svc.g", "svc.c", "svc.h", "svc.s", "svc.st", "svc.msg", "svc.msc"},
+				require.NoError(t, cc.CommitCycleSuccess())
+				return core.snapshot.Load()
+			}
 		},
-		"runtime store": {
-			write: func() func(t *testing.T, gen int) *readSnapshot {
-				s := NewRuntimeStore()
-				core := s.(*runtimeStoreView).core
-				meter := s.Write().StatefulMeter("svc")
-				return func(_ *testing.T, gen int) *readSnapshot {
-					meter.Gauge("g").Set(SampleValue(gen))
-					meter.Counter("c").Add(1)
-					meter.Histogram("h", WithHistogramBounds(1, 2)).Observe(1)
-					meter.Summary("s", WithSummaryQuantiles(0.5)).Observe(1)
-					meter.StateSet("st", WithStateSetStates("a", "b")).Enable("a")
-					meter.MeasureSetGauge("msg", WithMeasureSetFields(MeasureFieldSpec{Name: "f"})).SetField("f", 1)
-					meter.MeasureSetCounter("msc", WithMeasureSetFields(MeasureFieldSpec{Name: "f"})).AddField("f", 1)
-					return core.snapshot.Load()
-				}
-			}(),
-			names: []string{"svc.g", "svc.c", "svc.h", "svc.s", "svc.st", "svc.msg", "svc.msc"},
+		"runtime store": func(t *testing.T) func(gen int) *readSnapshot {
+			s := NewRuntimeStore()
+			core := s.(*runtimeStoreView).core
+			meter := s.Write().StatefulMeter("svc")
+			return func(gen int) *readSnapshot {
+				writeAll(meter, gen)
+				return core.snapshot.Load()
+			}
 		},
 	}
+}
 
-	for name, tc := range tests {
+var (
+	layoutScalarNames    = []string{"svc.g", "svc.c"}
+	layoutNonScalarNames = []string{"svc.h", "svc.s", "svc.st", "svc.msg", "svc.msc"}
+)
+
+func TestSeriesIdentitySharedAcrossGenerations(t *testing.T) {
+	for name, newStore := range layoutStores() {
 		t.Run(name, func(t *testing.T) {
+			write := newStore(t)
 			snaps := make([]*readSnapshot, 0, 4)
 			for gen := range 4 {
-				snaps = append(snaps, tc.write(t, gen))
+				snaps = append(snaps, write(gen))
 			}
-			for _, name := range tc.names {
+			for _, name := range append(slices.Clone(layoutScalarNames), layoutNonScalarNames...) {
 				first := seriesByName(t, snaps[0], name)
 				for gen, snap := range snaps[1:] {
 					series := seriesByName(t, snap, name)
@@ -94,6 +107,73 @@ func TestSeriesIdentitySharedAcrossGenerations(t *testing.T) {
 					assert.Samef(t, first.seriesIdentity, series.seriesIdentity, "%s generation %d identity", name, gen+1)
 				}
 			}
+		})
+	}
+}
+
+func TestSeriesAggregatesOwnership(t *testing.T) {
+	for name, newStore := range layoutStores() {
+		t.Run(name, func(t *testing.T) {
+			write := newStore(t)
+			snaps := make([]*readSnapshot, 0, 4)
+			for gen := range 4 {
+				snaps = append(snaps, write(gen))
+			}
+			for gen, snap := range snaps {
+				for _, name := range layoutScalarNames {
+					series := seriesByName(t, snap, name)
+					assert.Samef(t, noSeriesAggregates, series.seriesAggregates, "%s generation %d", name, gen)
+				}
+				for _, name := range layoutNonScalarNames {
+					series := seriesByName(t, snap, name)
+					assert.NotSamef(t, noSeriesAggregates, series.seriesAggregates, "%s generation %d", name, gen)
+					if gen > 0 {
+						previous := seriesByName(t, snaps[gen-1], name)
+						assert.NotSamef(t, previous.seriesAggregates, series.seriesAggregates,
+							"%s generation %d shares the aggregates of generation %d", name, gen, gen-1)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestSeriesAggregatesPublishedValuesUnchanged reads every non-scalar kind from a published
+// snapshot before and after the next generation is written: a write must never reach it.
+func TestSeriesAggregatesPublishedValuesUnchanged(t *testing.T) {
+	type values struct {
+		histogram  HistogramPoint
+		summary    SummaryPoint
+		stateSet   StateSetPoint
+		measureSet [2]MeasureSetPoint
+	}
+	read := func(t *testing.T, snap *readSnapshot) values {
+		t.Helper()
+		r := &storeReader{snap: snap, raw: true}
+		var v values
+		var ok [5]bool
+		v.histogram, ok[0] = r.Histogram("svc.h", nil)
+		v.summary, ok[1] = r.Summary("svc.s", nil)
+		v.stateSet, ok[2] = r.StateSet("svc.st", nil)
+		v.measureSet[0], ok[3] = r.MeasureSet("svc.msg", nil)
+		v.measureSet[1], ok[4] = r.MeasureSet("svc.msc", nil)
+		require.Equal(t, [5]bool{true, true, true, true, true}, ok)
+		return v
+	}
+
+	for name, newStore := range layoutStores() {
+		t.Run(name, func(t *testing.T) {
+			write := newStore(t)
+			write(0)
+			published := write(1)
+			before := read(t, published)
+			latest := read(t, write(2))
+
+			assert.Equal(t, before, read(t, published))
+			assert.NotEqual(t, before.histogram, latest.histogram)
+			assert.NotEqual(t, before.summary, latest.summary)
+			assert.NotEqual(t, before.stateSet, latest.stateSet)
+			assert.NotEqual(t, before.measureSet, latest.measureSet)
 		})
 	}
 }

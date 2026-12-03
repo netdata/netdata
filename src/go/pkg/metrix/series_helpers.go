@@ -7,20 +7,27 @@ import (
 )
 
 func newCommittedSeries(key, name, hostScopeKey string, hostScope HostScope, labels []Label, labelsKey string, desc *instrumentDescriptor) *committedSeries {
-	return &committedSeries{
-		seriesIdentity: &seriesIdentity{
-			id:           SeriesID(key),
-			hash64:       seriesIDHash(SeriesID(key)),
-			key:          key,
-			name:         name,
-			hostScopeKey: hostScopeKey,
-			hostScope:    cloneHostScope(hostScope),
-			labels:       append([]Label(nil), labels...),
-			labelsKey:    labelsKey,
-		},
-		desc: desc,
-		meta: baseSeriesMeta(desc),
+	var series *committedSeries
+	if desc != nil && !isScalarKind(desc.kind) {
+		block := &seriesWithAggregates{}
+		series = &block.series
+		series.seriesAggregates = &block.aggregates
+	} else {
+		series = &committedSeries{seriesAggregates: noSeriesAggregates}
 	}
+	series.seriesIdentity = &seriesIdentity{
+		id:           SeriesID(key),
+		hash64:       seriesIDHash(SeriesID(key)),
+		key:          key,
+		name:         name,
+		hostScopeKey: hostScopeKey,
+		hostScope:    cloneHostScope(hostScope),
+		labels:       append([]Label(nil), labels...),
+		labelsKey:    labelsKey,
+	}
+	series.desc = desc
+	series.meta = baseSeriesMeta(desc)
+	return series
 }
 
 type committedSeriesCloneKind uint8
@@ -152,7 +159,7 @@ func cloneCommittedSeries(s *committedSeries) *committedSeries {
 	if len(s.histogramPreviousCumulative) > 0 {
 		cp.histogramPreviousCumulative = append([]SampleValue(nil), s.histogramPreviousCumulative...)
 	}
-	return &cp
+	return cp
 }
 
 func cloneCommittedSeriesForKind(s *committedSeries, kind committedSeriesCloneKind) *committedSeries {
@@ -162,8 +169,7 @@ func cloneCommittedSeriesForKind(s *committedSeries, kind committedSeriesCloneKi
 	case committedSeriesCloneHistogramMutation:
 		return cloneCommittedSeriesForHistogramMutation(s)
 	case committedSeriesCloneSummaryOverwrite:
-		cp := cloneCommittedSeriesBaseWithoutQuantiles(s)
-		return &cp
+		return cloneCommittedSeriesBaseWithoutQuantiles(s)
 	default:
 		return cloneCommittedSeries(s)
 	}
@@ -174,9 +180,11 @@ func cloneCommittedSeriesForHistogramOverwrite(s *committedSeries) *committedSer
 		return cloneCommittedSeries(s)
 	}
 	cp := cloneCommittedSeriesBase(s)
-	cp.histogramCumulative = nil
-	cp.histogramPreviousCumulative = nil
-	return &cp
+	if cp.seriesAggregates != noSeriesAggregates {
+		cp.histogramCumulative = nil
+		cp.histogramPreviousCumulative = nil
+	}
+	return cp
 }
 
 func cloneCommittedSeriesForHistogramMutation(s *committedSeries) *committedSeries {
@@ -184,26 +192,37 @@ func cloneCommittedSeriesForHistogramMutation(s *committedSeries) *committedSeri
 		return cloneCommittedSeries(s)
 	}
 	cp := cloneCommittedSeriesBase(s)
-	if len(s.histogramCumulative) > 0 {
-		cp.histogramCumulative = append([]SampleValue(nil), s.histogramCumulative...)
+	if cp.seriesAggregates != noSeriesAggregates {
+		if len(s.histogramCumulative) > 0 {
+			cp.histogramCumulative = append([]SampleValue(nil), s.histogramCumulative...)
+		}
+		cp.histogramPreviousCumulative = nil
 	}
-	cp.histogramPreviousCumulative = nil
-	return &cp
+	return cp
 }
 
-func cloneCommittedSeriesBase(s *committedSeries) committedSeries {
+func cloneCommittedSeriesBase(s *committedSeries) *committedSeries {
 	return cloneCommittedSeriesBaseWith(s, true)
 }
 
 // cloneCommittedSeriesBaseWithoutQuantiles clones s for a write that replaces its
 // summary quantiles. The published source is never modified.
-func cloneCommittedSeriesBaseWithoutQuantiles(s *committedSeries) committedSeries {
+func cloneCommittedSeriesBaseWithoutQuantiles(s *committedSeries) *committedSeries {
 	return cloneCommittedSeriesBaseWith(s, false)
 }
 
-func cloneCommittedSeriesBaseWith(s *committedSeries, copyQuantiles bool) committedSeries {
-	// cp shares the immutable identity (key, labels, host scope) with s.
-	cp := *s
+// cloneCommittedSeriesBaseWith shares the immutable identity (key, labels, host scope) of s,
+// and the read-only noSeriesAggregates when s holds it. Private aggregates are never shared:
+// the clone gets its own copy, allocated with it.
+func cloneCommittedSeriesBaseWith(s *committedSeries, copyQuantiles bool) *committedSeries {
+	if s.seriesAggregates == noSeriesAggregates {
+		cp := *s
+		ensureSeriesMeta(cp.desc, &cp.meta)
+		return &cp
+	}
+	block := &seriesWithAggregates{series: *s, aggregates: *s.seriesAggregates}
+	cp := &block.series
+	cp.seriesAggregates = &block.aggregates
 	ensureSeriesMeta(cp.desc, &cp.meta)
 	if s.stateSetValues != nil {
 		cp.stateSetValues = cloneStateMap(s.stateSetValues)

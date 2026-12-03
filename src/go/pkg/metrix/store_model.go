@@ -26,6 +26,8 @@ type seriesIdentity struct {
 type committedSeries struct {
 	// seriesIdentity is never nil.
 	*seriesIdentity
+	// seriesAggregates is never nil; see noSeriesAggregates.
+	*seriesAggregates
 	desc  *instrumentDescriptor
 	value SampleValue // last committed sample value
 	// Internal runtime clock (unix nanos) used only by runtime retention.
@@ -42,6 +44,12 @@ type committedSeries struct {
 	// not necessarily a reset.
 	counterNoResetFallback bool
 
+	meta SeriesMeta
+}
+
+// seriesAggregates is the committed state of the non-scalar kinds. Gauge and counter series
+// never write it, so a commit that clones one copies only the scalar part of the series.
+type seriesAggregates struct {
 	// Histogram current sample (used by Histogram()).
 	histogramCount      SampleValue
 	histogramSum        SampleValue
@@ -75,8 +83,24 @@ type committedSeries struct {
 	measureSetHasPrev        bool
 	measureSetCurrentSeq     uint64
 	measureSetPreviousSeq    uint64
+}
 
-	meta SeriesMeta
+// noSeriesAggregates is what a series holds until it is written as a non-scalar kind. It is
+// shared by every such series and read-only: a writer calls ownAggregates first.
+var noSeriesAggregates = &seriesAggregates{}
+
+// seriesWithAggregates lets a series and its private aggregates share one allocation.
+type seriesWithAggregates struct {
+	series     committedSeries
+	aggregates seriesAggregates
+}
+
+// ownAggregates gives s private non-scalar state before a write to it. A series that already
+// owns aggregates keeps them: a clone owns a copy of its source's (see cloneCommittedSeriesBaseWith).
+func (s *committedSeries) ownAggregates() {
+	if s.seriesAggregates == noSeriesAggregates {
+		s.seriesAggregates = &seriesAggregates{}
+	}
 }
 
 type readSnapshot struct {
