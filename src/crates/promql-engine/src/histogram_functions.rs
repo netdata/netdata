@@ -1,14 +1,42 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Native histogram kernels derive from Prometheus promql/{quantile,functions}.go; see NOTICE.
+use crate::accounting::QueryAccounting;
+use crate::annotations::AnnotationKind;
 use crate::frontend::quote;
 use crate::histogram::{AllFloatBucketIterator, Bucket, CUSTOM_BUCKETS_SCHEMA, FloatHistogramRef};
 use crate::histogram_work::HistogramWork;
 use crate::numerical::{
     compensated_add, exp2, log2, source_add, source_div, source_mul, source_sub, sqrt,
 };
-use crate::storage::StorageError;
+use crate::storage::{Control, StorageError};
 
 const NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);
+
+#[derive(Clone, Copy)]
+pub(crate) enum Distribution {
+    Quantile(f64),
+    Fraction(f64, f64),
+}
+
+impl Distribution {
+    pub(crate) fn native(
+        self,
+        histogram: FloatHistogramRef<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<HistogramFunctionResult, StorageError> {
+        let work = HistogramWork::new(control, account);
+        let poll = || {
+            control.check()?;
+            account.work(1);
+            Ok(())
+        };
+        match self {
+            Self::Quantile(q) => histogram_quantile_with(q, histogram, work, poll),
+            Self::Fraction(lo, hi) => histogram_fraction_with(lo, hi, histogram, work, poll),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeHistogramInfo {
@@ -18,6 +46,14 @@ pub enum NativeHistogramInfo {
 }
 
 impl NativeHistogramInfo {
+    pub(crate) fn annotation(self) -> AnnotationKind {
+        match self {
+            Self::QuantileNaNResult => AnnotationKind::NativeHistogramQuantileNaNResult,
+            Self::QuantileNaNSkew => AnnotationKind::NativeHistogramQuantileNaNSkew,
+            Self::FractionNaNs => AnnotationKind::NativeHistogramFractionNaNs,
+        }
+    }
+
     pub fn identity(self) -> &'static str {
         match self {
             Self::QuantileNaNResult => "NativeHistogramQuantileNaNResultInfo",

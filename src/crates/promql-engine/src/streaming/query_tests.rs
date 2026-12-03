@@ -321,6 +321,85 @@ fn histogram_count_over_rate_preserves_bucket_resets_before_projection() {
 }
 
 #[test]
+fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
+    use crate::histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span};
+
+    fn histogram(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::FloatHistogram(FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                count: 4.0,
+                sum: 12.0,
+                positive_spans: Some(
+                    vec![Span {
+                        offset: 1,
+                        length: 1,
+                    }]
+                    .into(),
+                ),
+                positive_buckets: Some(vec![4.0].into()),
+                custom_values: Some(vec![0.0, 4.0].into()),
+                ..Default::default()
+            }),
+            ..crate::test_storage::counter(index)
+        }
+    }
+
+    let control = Control::default();
+    let engine = Engine::default();
+    for (expression, expected) in [
+        ("abs(histogram_quantile(0.5, counter_total))", 2.0_f64),
+        (
+            "histogram_fraction(0, 2, last_over_time(counter_total[3s]))",
+            0.5,
+        ),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 1);
+        provider.series[0].source.sample = histogram;
+        let (answer, work) = collect(&query, &provider, range(2000, 4000, 1000), true);
+        assert_eq!(
+            floats(&answer.series[0]),
+            [2000, 3000, 4000].map(|t| (t, expected.to_bits()))
+        );
+        assert!(answer.annotations.is_empty());
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            1
+        );
+        work.assert_memory_released();
+    }
+
+    let query = engine
+        .compile(
+            b"histogram_quantile(2, missing)",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(0, 1, 0);
+    let (answer, work) = collect(&query, &provider, range(2000, 4000, 1000), true);
+    assert!(answer.series.is_empty());
+    assert_eq!(
+        answer
+            .annotations
+            .iter()
+            .map(|note| note.kind)
+            .collect::<Vec<_>>(),
+        [AnnotationKind::InvalidQuantile]
+    );
+    assert_eq!(work.statistics.samples.total_queryable_samples, 0);
+    drop((answer, query));
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn terminal_window_profiles_keep_catalog_and_sample_error_order() {
     let control = Control::default();
     let query = Engine::default()

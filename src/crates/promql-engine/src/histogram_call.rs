@@ -5,7 +5,7 @@ use crate::{
     annotations::{AnnotationBuilder, AnnotationKind, Monotonicity},
     binary_labels,
     classic_mutation::{self, Mutation},
-    classic_replay::{self, Bound, Operation, Replay},
+    classic_replay::{self, Bound, Replay},
     evaluator::{EvaluatedSample, EvaluationError, EvaluationOptions, drop_reserved, metadata},
     evaluator_order,
     evaluator_roster::Descriptor,
@@ -15,12 +15,12 @@ use crate::{
         ast::{Expr, NodeId, ParsedExpression},
         float,
     },
-    histogram_functions::{self, NativeHistogramInfo},
+    histogram_functions::Distribution as Operation,
     label_hash,
     position_index::{PositionIndex, SignatureIndex},
     query_preparation::Prepared,
     result::{OwnedLabels, OwnedValue},
-    storage::{Control, Interrupted, StorageError},
+    storage::{Control, Interrupted},
 };
 use std::{cell::RefCell, cmp::Ordering, ops::Range};
 
@@ -1275,44 +1275,21 @@ impl<'a> Step<'a> {
                             "histogram native replay value is missing",
                         ));
                     };
-                    let poll = || {
-                        control.check()?;
-                        account.work(1);
-                        Ok::<_, StorageError>(())
-                    };
-                    let result = match self.arguments.function {
+                    let operation = match self.arguments.function {
                         Function::Quantile | Function::Quantiles => {
-                            histogram_functions::histogram_quantile_with(
-                                self.parameters[self.quantile].unwrap(),
-                                histogram.as_ref(),
-                                crate::histogram_work::HistogramWork::new(control, account),
-                                poll,
-                            )?
+                            Operation::Quantile(self.parameters[self.quantile].unwrap())
                         }
-                        Function::Fraction => histogram_functions::histogram_fraction_with(
+                        Function::Fraction => Operation::Fraction(
                             self.parameters[0].unwrap(),
                             self.parameters[1].unwrap(),
-                            histogram.as_ref(),
-                            crate::histogram_work::HistogramWork::new(control, account),
-                            poll,
-                        )?,
+                        ),
                     };
+                    let result = operation.native(histogram.as_ref(), control, account)?;
                     if let Some(info) = result.info
                         && let Some(notes) = &mut self.notes
                     {
-                        let kind = match info {
-                            NativeHistogramInfo::QuantileNaNResult => {
-                                AnnotationKind::NativeHistogramQuantileNaNResult
-                            }
-                            NativeHistogramInfo::QuantileNaNSkew => {
-                                AnnotationKind::NativeHistogramQuantileNaNSkew
-                            }
-                            NativeHistogramInfo::FractionNaNs => {
-                                AnnotationKind::NativeHistogramFractionNaNs
-                            }
-                        };
                         notes.add(
-                            kind,
+                            info.annotation(),
                             metric_name(&self.plan.rows[row].labels, options, control, account)?,
                             self.arguments.vector_span,
                             query,

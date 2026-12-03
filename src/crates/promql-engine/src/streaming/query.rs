@@ -22,7 +22,7 @@ mod group;
 mod maps;
 #[path = "matrix.rs"]
 mod matrix;
-use maps::{Map, MapEffects, apply_maps, map_labels, projection_collisions};
+use maps::{Map, MapEffects, map_labels, projection_collisions};
 #[path = "numeric.rs"]
 mod numeric;
 use numeric::NumericWindow;
@@ -161,7 +161,7 @@ struct FoldRun<'a> {
     scope: EvaluationScope<'a>,
     progress: &'a PrimaryProgress<'a>,
     notes: &'a mut AnnotationBuilder,
-    map_effects: MapEffects,
+    map_effects: MapEffects<'a>,
     control: &'a Control,
     account: &'a QueryAccounting,
     work: WindowWork,
@@ -266,19 +266,15 @@ impl FoldRun<'_> {
             start_time_ms: 0,
             value,
         };
-        Ok(apply_maps(
-            &self.plan.maps,
-            point.into(),
-            time,
-            ordinal,
-            &mut self.map_effects,
-            self.control,
-            self.account,
-        )?
-        .map(|result| match result.as_ref() {
-            SampleValueRef::Float(value) => SelectorValue::Borrowed(SampleValueRef::Float(value)),
-            _ => result,
-        }))
+        Ok(self
+            .map_effects
+            .apply(point.into(), time, ordinal, || Ok(name))?
+            .map(|result| match result.as_ref() {
+                SampleValueRef::Float(value) => {
+                    SelectorValue::Borrowed(SampleValueRef::Float(value))
+                }
+                _ => result,
+            }))
     }
 }
 
@@ -371,11 +367,13 @@ impl Plan {
             {
                 if matches!(
                     map,
-                    PointwiseFunction::Timestamp | PointwiseFunction::StartTimestamp { .. }
+                    Map::Function(
+                        PointwiseFunction::Timestamp | PointwiseFunction::StartTimestamp { .. }
+                    )
                 ) {
                     return Err(unsupported().into());
                 }
-                maps.push(Map::Function(map));
+                maps.push(map);
                 node = arena.unparenthesized(argument, control, account)?;
                 continue;
             }
@@ -499,7 +497,9 @@ impl Plan {
                 || !maps.iter().all(|map| {
                     matches!(
                         map,
-                        Map::Function(PointwiseFunction::Float(..)) | Map::Scalar { .. }
+                        Map::Function(PointwiseFunction::Float(..))
+                            | Map::Scalar { .. }
+                            | Map::Histogram { .. }
                     )
                 })
                 || !plain_time(&s.modifiers)
@@ -548,6 +548,7 @@ impl Plan {
             })?;
         let result = (|| {
             let rows = catalog.len(self.selector);
+            maps::check_histogram_roster(&self.maps, catalog, self.selector, control, account)?;
             if self.keys_collide(
                 compiled.options.delayed_name_removal,
                 catalog,
@@ -564,8 +565,9 @@ impl Plan {
                     window, compiled, catalog, scope, control, account, sink, &mut notes,
                 );
             }
+            let map_effects = MapEffects::new(&self.maps, compiled, control, account);
             if self.first > self.last {
-                return Ok(());
+                return map_effects.finish(&mut notes);
             }
             // A subquery's caller publishes computed memberships on its own clock.
             let progress = PrimaryProgress::new(account, 0, self.outer.is_none());
@@ -574,7 +576,7 @@ impl Plan {
                 end_ms: scope.data_bounds.end_ms,
             };
             if bounds.start_ms > bounds.end_ms.min(self.last) {
-                return Ok(());
+                return map_effects.finish(&mut notes);
             }
             let mut run = FoldRun {
                 plan: self,
@@ -585,13 +587,11 @@ impl Plan {
                 control,
                 account,
                 work: WindowWork::default(),
-                map_effects: MapEffects::default(),
+                map_effects,
             };
             if let (Some(root), Operator::Window(window)) = (self.aggregate, self.operator) {
                 self.run_group(root, window, catalog, bounds, &mut run, sink)?;
-                return run
-                    .map_effects
-                    .finish(compiled, run.notes, control, account);
+                return run.map_effects.finish(run.notes);
             }
             for ordinal in 0..rows {
                 control.check()?;
@@ -688,8 +688,7 @@ impl Plan {
                     )
                     .expect("expanded roster")?;
             }
-            run.map_effects
-                .finish(compiled, run.notes, control, account)
+            run.map_effects.finish(run.notes)
         })();
         if result.is_ok()
             || matches!(&result, Err(ExecutionError::Sink(_)))
@@ -793,10 +792,12 @@ impl Plan {
                 WindowOperator::Last | WindowOperator::Select(FoldKind::First)
             ) && !self.maps.iter().copied().any(Map::needs_tick_diagnostics)
                 && (self.aggregate.is_none()
-                    || self
-                        .maps
-                        .iter()
-                        .any(|map| matches!(map, Map::Function(PointwiseFunction::Float(..)))));
+                    || self.maps.iter().any(|map| {
+                        matches!(
+                            map,
+                            Map::Function(PointwiseFunction::Float(..)) | Map::Histogram { .. }
+                        )
+                    }));
         MovingWindows::new(operator, self.first, account, accepts_selected_histograms)
     }
 }

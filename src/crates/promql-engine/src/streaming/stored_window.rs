@@ -64,7 +64,7 @@ impl Plan {
             control,
             account,
             work: WindowWork::default(),
-            map_effects: MapEffects::default(),
+            map_effects: MapEffects::new(&self.maps, compiled, control, account),
         };
         for ordinal in 0..catalog.len(self.selector) {
             control.check()?;
@@ -83,15 +83,13 @@ impl Plan {
                             start_time_ms: 0,
                             value: SelectorValue::Owned(value),
                         };
-                        if let Some(value) = apply_maps(
-                            &self.maps,
-                            sample,
-                            window.value_time_ms,
-                            ordinal,
-                            &mut run.map_effects,
-                            control,
-                            account,
-                        )? {
+                        if let Some(value) =
+                            run.map_effects
+                                .apply(sample, window.value_time_ms, ordinal, || {
+                                    Ok(maps::series_label(series, b"__name__", control, account)?
+                                        .unwrap_or_default())
+                                })?
+                        {
                             tick.push(ordinal, value.into_owned(control, account)?);
                         }
                         Ok(())
@@ -99,8 +97,7 @@ impl Plan {
                 )
                 .expect("expanded range-function roster")?;
         }
-        run.map_effects
-            .finish(compiled, run.notes, control, account)?;
+        run.map_effects.finish(run.notes)?;
         if window.invariant {
             let copies = window
                 .output

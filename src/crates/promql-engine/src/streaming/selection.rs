@@ -26,7 +26,7 @@ struct SelectionOutput<'a, S> {
     control: &'a Control,
     account: &'a QueryAccounting,
     sink: &'a mut S,
-    effects: MapEffects,
+    effects: MapEffects<'a>,
     tick: Option<ProductiveTick>,
 }
 
@@ -34,6 +34,7 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
     fn emit(
         &mut self,
         ordinal: usize,
+        series: &impl Series,
         labels: LabelsRef<'_>,
         lookup_ms: i64,
         mut sample: SelectorPoint<'_>,
@@ -44,15 +45,12 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
         if !self.plan.clock_values {
             sample.time_ms = time_ms;
         }
-        let Some(value) = apply_maps(
-            &self.plan.maps,
-            sample,
-            time_ms,
-            ordinal,
-            &mut self.effects,
-            self.control,
-            self.account,
-        )?
+        let Some(value) = self.effects.apply(sample, time_ms, ordinal, || {
+            Ok(
+                maps::series_label(series, b"__name__", self.control, self.account)?
+                    .unwrap_or_default(),
+            )
+        })?
         else {
             return Ok(());
         };
@@ -79,11 +77,9 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
     fn finish<Q: QueryProvider>(
         self,
         catalog: &Catalog<'_, Q>,
-        query: &CompiledQuery,
         notes: &mut AnnotationBuilder,
     ) -> Result<(), ExecutionError> {
-        self.effects
-            .finish(query, notes, self.control, self.account)?;
+        self.effects.finish(notes)?;
         let Some(tick) = self.tick else {
             return Ok(());
         };
@@ -254,7 +250,7 @@ impl SelectionPlan {
                     else {
                         return Ok(None);
                     };
-                    maps.push(Map::Function(map));
+                    maps.push(map);
                     node = argument;
                 }
                 _ => return Ok(None),
@@ -312,6 +308,7 @@ impl SelectionPlan {
         notes: &mut AnnotationBuilder,
     ) -> Result<(), ExecutionError> {
         let schedule = self.schedule;
+        maps::check_histogram_roster(&self.maps, catalog, self.selector, control, account)?;
         let tick = self.productive_tick(query, scope.prepared, catalog, control, account)?;
         let _inner = account.phase(crate::statistics::Phase::Inner);
         let mut output = SelectionOutput {
@@ -320,12 +317,12 @@ impl SelectionPlan {
             control,
             account,
             sink,
-            effects: MapEffects::default(),
+            effects: MapEffects::new(&self.maps, query, control, account),
             tick,
         };
         if self.clock_values {
             self.run_clocks(catalog, scope.data_bounds, &mut output)?;
-            return output.finish(catalog, query, notes);
+            return output.finish(catalog, notes);
         }
         for ordinal in 0..catalog.len(self.selector) {
             control.check()?;
@@ -360,12 +357,14 @@ impl SelectionPlan {
                         self.statistics_only,
                         control,
                         account,
-                        |time, sample, units| output.emit(ordinal, &labels, time, sample, units),
+                        |time, sample, units| {
+                            output.emit(ordinal, series, &labels, time, sample, units)
+                        },
                     )
                 })
                 .expect("expanded selector series")?;
         }
-        output.finish(catalog, query, notes)
+        output.finish(catalog, notes)
     }
 
     fn run_clocks<Q: QueryProvider, S: OutputSink>(
@@ -416,7 +415,14 @@ impl SelectionPlan {
                 account.work(1);
                 for (ordinal, labels, member) in &mut *members {
                     member.visit(tick, control, |time_ms, point, units| {
-                        output.emit(*ordinal, labels, time_ms, point.into(), units)
+                        output.emit(
+                            *ordinal,
+                            &roster[*ordinal].value,
+                            labels,
+                            time_ms,
+                            point.into(),
+                            units,
+                        )
                     })?;
                 }
                 clock.advance();

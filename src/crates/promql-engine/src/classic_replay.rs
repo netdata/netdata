@@ -7,6 +7,7 @@ use crate::{
         BucketQuantileResult, ClassicBucket, FractionRanks, NAN, bound_order, coalesced_count,
         corrected_count, quantile_interpolate,
     },
+    histogram_functions::Distribution as Operation,
     numerical::source_mul,
     statistics::OwnedSamples,
 };
@@ -15,12 +16,6 @@ use crate::{
 pub(crate) struct Bound {
     pub(crate) upper_bound: f64,
     pub(crate) ordinal: usize,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum Operation {
-    Quantile(f64),
-    Fraction(f64, f64),
 }
 
 pub(crate) enum Action {

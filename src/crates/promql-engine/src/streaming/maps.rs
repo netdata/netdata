@@ -2,6 +2,7 @@
 //! Evaluate pointwise consumers in expression order on a completed series value.
 use super::*;
 use crate::{
+    histogram_functions::Distribution,
     pointwise::PointwiseFunction,
     result::OwnedValue,
     statistics::ValueParts,
@@ -13,23 +14,62 @@ struct MapFailure {
     error: ExecutionError,
 }
 
-#[derive(Default)]
-pub(super) struct MapEffects {
+pub(super) struct MapEffects<'a> {
+    maps: &'a [Map],
+    query: &'a CompiledQuery,
+    control: &'a Control,
+    account: &'a QueryAccounting,
     failure: Option<MapFailure>,
     // At each tick a vector-scalar operation reports its last incompatible pair.
     binary_note: Option<(NodeId, crate::binary_value::Diagnostic)>,
+    // Merge child diagnostics before their parents, independent of the order series arrive.
+    by_depth: AccountedVec<AnnotationBuilder>,
 }
 
-impl MapEffects {
-    pub(super) fn finish(
-        self,
-        query: &CompiledQuery,
-        notes: &mut AnnotationBuilder,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), ExecutionError> {
+impl<'a> MapEffects<'a> {
+    pub(super) fn new(
+        maps: &'a [Map],
+        query: &'a CompiledQuery,
+        control: &'a Control,
+        account: &'a QueryAccounting,
+    ) -> Self {
+        Self {
+            maps,
+            query,
+            control,
+            account,
+            failure: None,
+            binary_note: None,
+            by_depth: AccountedVec::new(account, MemoryKind::Workspace),
+        }
+    }
+
+    pub(super) fn finish(self, notes: &mut AnnotationBuilder) -> Result<(), ExecutionError> {
         if let Some(failure) = self.failure {
             return Err(failure.error);
+        }
+        let (query, control, account) = (self.query, self.control, self.account);
+        let mut children = self.by_depth.into_iter();
+        for map in self.maps.iter().rev() {
+            control.check()?;
+            if let Map::Histogram {
+                operation: Distribution::Quantile(q),
+                parameter,
+                ..
+            } = *map
+                && !(0.0..=1.0).contains(&q)
+            {
+                notes.add_invalid_quantile(
+                    q,
+                    query.expression.arena[parameter].span,
+                    &query.expression.source,
+                    control,
+                    account,
+                )?;
+            }
+            if let Some(child) = children.next() {
+                notes.merge(child, &query.expression.source, Some(control), account)?;
+            }
         }
         if let Some((node, crate::binary_value::Diagnostic::Annotation(kind))) = self.binary_note {
             notes.add(
@@ -42,6 +82,33 @@ impl MapEffects {
             )?;
         }
         Ok(())
+    }
+
+    fn histogram_note<'n>(
+        &mut self,
+        depth: usize,
+        vector: NodeId,
+        kind: AnnotationKind,
+        name: &impl Fn() -> Result<&'n [u8], Interrupted>,
+    ) -> Result<(), Interrupted> {
+        let (control, account) = (self.control, self.account);
+        let metric = if self.query.options.delayed_name_removal {
+            name()?
+        } else {
+            b""
+        };
+        let expression = &self.query.expression;
+        let span = expression.arena[vector].span;
+        while self.by_depth.len() <= depth {
+            control.check()?;
+            self.by_depth.push(AnnotationBuilder::new(account));
+        }
+        let notes = &mut self.by_depth[depth];
+        if kind == AnnotationKind::BadBucketLabel {
+            notes.add_bad_bucket(metric, b"", span, &expression.source, control, account)
+        } else {
+            notes.add(kind, metric, span, &expression.source, control, account)
+        }
     }
 }
 
@@ -106,6 +173,11 @@ pub(super) fn projection_collisions(
 pub(super) enum Map {
     Negate,
     Function(PointwiseFunction),
+    Histogram {
+        operation: Distribution,
+        parameter: NodeId,
+        vector: NodeId,
+    },
     Scalar {
         node: NodeId,
         operator: TokenKind,
@@ -121,7 +193,7 @@ pub(super) fn pointwise_call(
     node: NodeId,
     control: &Control,
     account: &QueryAccounting,
-) -> Result<Option<(PointwiseFunction, NodeId)>, Interrupted> {
+) -> Result<Option<(Map, NodeId)>, Interrupted> {
     let expression = &query.expression;
     let Expr::Call {
         function: Some(function),
@@ -130,6 +202,39 @@ pub(super) fn pointwise_call(
     else {
         return Ok(None);
     };
+    let child = |id| {
+        prepared
+            .preprocessing
+            .child(expression, node, id, control, account)
+    };
+    if matches!(function.name, "histogram_quantile" | "histogram_fraction") {
+        let Some((&vector, parameters)) = arguments.split_last() else {
+            return Ok(None);
+        };
+        let vector = child(vector)?;
+        let parameter = child(parameters[0])?;
+        let Expr::Number { value: first, .. } = expression.arena[parameter].expression else {
+            return Ok(None);
+        };
+        let operation = if function.name == "histogram_quantile" {
+            Distribution::Quantile(first)
+        } else {
+            let Expr::Number { value: last, .. } =
+                expression.arena[child(parameters[1])?].expression
+            else {
+                return Ok(None);
+            };
+            Distribution::Fraction(first, last)
+        };
+        return Ok(Some((
+            Map::Histogram {
+                operation,
+                parameter,
+                vector,
+            },
+            vector,
+        )));
+    }
     if function.arguments.first() != Some(&ValueType::Vector) {
         return Ok(None);
     }
@@ -163,7 +268,50 @@ pub(super) fn pointwise_call(
         }
         _ => {}
     }
-    Ok(Some((map, child)))
+    Ok(Some((Map::Function(map), child)))
+}
+
+pub(super) fn series_label<'a>(
+    series: &'a impl Series,
+    name: &[u8],
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<Option<&'a [u8]>, Interrupted> {
+    for i in 0..series.label_count() {
+        control.check()?;
+        account.work(1);
+        let label = series.label(i);
+        match label.name.cmp(name) {
+            std::cmp::Ordering::Less => {}
+            std::cmp::Ordering::Equal => return Ok(Some(label.value)),
+            std::cmp::Ordering::Greater => break,
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn check_histogram_roster<Q: QueryProvider>(
+    maps: &[Map],
+    catalog: &Catalog<'_, Q>,
+    selector: NodeId,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<(), ExecutionError> {
+    if maps.iter().any(|map| matches!(map, Map::Histogram { .. })) {
+        catalog.with_roster(selector, |roster| {
+            for member in roster {
+                if series_label(&member.value, b"le", control, account)?.is_some() {
+                    return Err(EvaluationError::Unsupported(
+                        "streaming histogram functions need classic bucket grouping",
+                    )
+                    .into());
+                }
+            }
+            Ok(())
+        })
+    } else {
+        Ok(())
+    }
 }
 
 impl Map {
@@ -239,16 +387,51 @@ impl Map {
         }
     }
 
-    fn apply<'a>(
+    fn apply<'a, 'n>(
         self,
         value: SelectorValue<'a>,
         time_ms: i64,
         start_time_ms: i64,
+        depth: usize,
+        name: &impl Fn() -> Result<&'n [u8], Interrupted>,
         effects: &mut MapEffects,
-        control: &Control,
-        account: &QueryAccounting,
     ) -> Result<Option<SelectorValue<'a>>, ExecutionError> {
+        let (control, account) = (effects.control, effects.account);
         match self {
+            Self::Histogram {
+                operation, vector, ..
+            } => {
+                let converted;
+                let histogram = match value.as_ref() {
+                    SampleValueRef::Float(_) => {
+                        effects.histogram_note(
+                            depth,
+                            vector,
+                            AnnotationKind::BadBucketLabel,
+                            name,
+                        )?;
+                        return Ok(None);
+                    }
+                    SampleValueRef::FloatHistogram(histogram) => histogram,
+                    sample @ SampleValueRef::IntegerHistogram(_) => {
+                        converted = OwnedValue::from_sample_checked(
+                            sample,
+                            control,
+                            account,
+                            MemoryKind::Workspace,
+                        )?;
+                        let OwnedValue::Histogram(histogram) = &converted else {
+                            unreachable!("converted histogram")
+                        };
+                        histogram.as_ref()
+                    }
+                };
+                let result = operation.native(histogram, control, account)?;
+                if let Some(info) = result.info {
+                    effects.histogram_note(depth, vector, info.annotation(), name)?;
+                }
+                Ok(Some(SelectorValue::float(result.value, account)))
+            }
             Self::Scalar {
                 node,
                 operator,
@@ -329,47 +512,48 @@ impl SelectorValue<'_> {
     }
 }
 
-pub(super) fn apply_maps<'a>(
-    maps: &[Map],
-    sample: SelectorPoint<'a>,
-    time_ms: i64,
-    ordinal: usize,
-    effects: &mut MapEffects,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<Option<SelectorValue<'a>>, ExecutionError> {
-    let mut source_ms = sample.time_ms;
-    let mut start_time_ms = sample.start_time_ms;
-    let mut value = sample.value;
-    for (depth, map) in maps.iter().rev().enumerate() {
-        control.check()?;
-        account.work(1);
-        // Each map's input is evaluated before the map. Errors within it follow tick and roster order.
-        let order = (depth, time_ms, ordinal);
-        if effects
-            .failure
-            .as_ref()
-            .is_some_and(|earlier| earlier.order <= order)
-        {
-            return Ok(None);
-        }
-        value = match map.apply(value, source_ms, start_time_ms, effects, control, account) {
-            Ok(Some(value)) => value,
-            Ok(None) => return Ok(None),
-            Err(
-                error @ ExecutionError::Evaluation(
-                    EvaluationError::Runtime(_)
-                    | EvaluationError::WrappedRuntime(_)
-                    | EvaluationError::Storage(StorageError::Runtime { .. }),
-                ),
-            ) => {
-                effects.failure = Some(MapFailure { order, error });
+impl MapEffects<'_> {
+    pub(super) fn apply<'a, 'n>(
+        &mut self,
+        sample: SelectorPoint<'a>,
+        time_ms: i64,
+        ordinal: usize,
+        name: impl Fn() -> Result<&'n [u8], Interrupted>,
+    ) -> Result<Option<SelectorValue<'a>>, ExecutionError> {
+        let (control, account) = (self.control, self.account);
+        let mut source_ms = sample.time_ms;
+        let mut start_time_ms = sample.start_time_ms;
+        let mut value = sample.value;
+        for (depth, map) in self.maps.iter().rev().enumerate() {
+            control.check()?;
+            account.work(1);
+            // Each map's input is evaluated before the map. Errors within it follow tick and roster order.
+            let order = (depth, time_ms, ordinal);
+            if self
+                .failure
+                .as_ref()
+                .is_some_and(|earlier| earlier.order <= order)
+            {
                 return Ok(None);
             }
-            Err(error) => return Err(error),
-        };
-        source_ms = time_ms;
-        start_time_ms = 0;
+            value = match map.apply(value, source_ms, start_time_ms, depth, &name, self) {
+                Ok(Some(value)) => value,
+                Ok(None) => return Ok(None),
+                Err(
+                    error @ ExecutionError::Evaluation(
+                        EvaluationError::Runtime(_)
+                        | EvaluationError::WrappedRuntime(_)
+                        | EvaluationError::Storage(StorageError::Runtime { .. }),
+                    ),
+                ) => {
+                    self.failure = Some(MapFailure { order, error });
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+            source_ms = time_ms;
+            start_time_ms = 0;
+        }
+        Ok(Some(value))
     }
-    Ok(Some(value))
 }
