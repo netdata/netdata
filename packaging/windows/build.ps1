@@ -69,6 +69,26 @@ if ($buildExitCode -ne 0) {
 $agent = Join-Path $buildDir 'netdata.exe'
 if (-not (Test-Path $agent)) { throw "Build returned success but $agent was not produced." }
 
+# GCC 16 on MinGW can address an extern __thread array or struct through its .refptr
+# stub, i.e. the TLS template instead of the calling thread's copy. Such code compiles
+# and links cleanly, so fail the build if any .refptr symbol points into .tls; share
+# the variable through an accessor function instead (see protected-access.h).
+$objdump = Join-Path $toolBin 'objdump.exe'
+$tlsSection = & $objdump -h $agent | ForEach-Object { if ($_ -match '^\s*(\d+)\s+\.tls\s') { [int]$Matches[1] + 1 } } | Select-Object -First 1
+if ($tlsSection) {
+    $tlsSymbols = @{}
+    $refptrTargets = New-Object System.Collections.Generic.List[string]
+    foreach ($line in (& $objdump -t $agent)) {
+        if ($line -match "\(sec\s+$tlsSection\).*\s(\S+)$") { $tlsSymbols[$Matches[1]] = $true }
+        elseif ($line -match '\s\.refptr\.(\S+)$') { $refptrTargets.Add($Matches[1]) }
+    }
+    $badTls = @($refptrTargets | Where-Object { $tlsSymbols.ContainsKey($_) } | Sort-Object -Unique)
+    if ($badTls.Count) {
+        Write-Host "Thread-local variables reached through .refptr (miscompiled TLS access): $($badTls -join ', ')" -ForegroundColor Red
+        exit 1
+    }
+}
+
 # Diagnostic only: prints the feature set. It runs from the unstaged build dir, so a
 # failure here can be environmental; the packaging and installer tests are the start gate.
 $stdout = Join-Path $buildDir 'netdata-buildinfo.out'
