@@ -12,6 +12,9 @@ $env:PATH = "$toolBin;$msysRoot\ucrt64\sbin;$env:PATH"
 $env:NETDATA_WINDOWS_RUNTIME_DLL_DIR = $toolBin
 
 $cmake = Join-Path $toolBin 'cmake.exe'
+if (-not (Test-Path -LiteralPath $cmake -PathType Leaf)) {
+    throw 'The MSYS2 UCRT64 toolchain is not installed. Run install-dependencies.ps1 first.'
+}
 if (-not (Test-Path (Join-Path $buildDir 'cmake_install.cmake'))) {
     throw "No configured CMake build found at $buildDir. Run build.ps1 first."
 }
