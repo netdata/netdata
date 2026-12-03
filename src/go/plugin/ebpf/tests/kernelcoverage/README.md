@@ -11,9 +11,9 @@ reader must also attribute it to the worker.
 | Kernel | Architecture | Result |
 | --- | --- | --- |
 | Debian 6.1.0-57 | amd64 | All six file workloads passed. |
-| Debian 6.12.111 | amd64 | All four host UDP and seven per-process socket cases passed, as did kernel TLS transfers and isolated retransmission. |
-| Debian 6.12.117+deb13-cloud | arm64 | All six file workloads, four host UDP cases and seven per-process socket cases passed. |
-| Fedora 5.6.6-300.fc32 | amd64 | All six file workloads, four host UDP cases and seven per-process socket cases passed. The file readers used process maps on this ringless kernel. |
+| Debian 6.12.111 | amd64 | All four host UDP and seven per-process socket cases passed, as did kernel TLS transfers, isolated retransmission, and TCP zero-copy receive. |
+| Debian 6.12.117+deb13-cloud | arm64 | All six file workloads, four host UDP cases, seven per-process socket cases, and TCP zero-copy receive passed. |
+| Fedora 5.6.6-300.fc32 | amd64 | All six file workloads, four host UDP cases, seven per-process socket cases, and legacy TCP zero-copy receive passed. The file readers used process maps on this ringless kernel. |
 | Ubuntu 4.15.0-20 | amd64 | All three readers reported the missing kernel BTF. |
 | Ubuntu 4.15.0-213 | arm64 | All three readers reported the missing kernel BTF. |
 
@@ -123,4 +123,30 @@ receiver gets the payload.
 ```sh
 sudo env NETDATA_EBPF_TEST_SOCKET_RETRANSMITS=1 \
     ./coverage.test -test.v -test.run '^TestSocketRetransmits$'
+```
+
+### TCP zero-copy receive workload
+
+On a guest with `TCP_ZEROCOPY_RECEIVE` and its copy-buffer support, the test
+receives a short loopback payload exclusively through that socket option. It
+checks the received bytes, the empty socket queue and the receiver's byte
+counter. When copying the option result back to userspace fails, the syscall
+must contribute zero bytes even though the payload was already consumed. Run
+the optional mapped-page cases on a guest where loopback preserves a page
+fragment sent by splicing a pipe into the TCP socket.
+
+```sh
+sudo env NETDATA_EBPF_TEST_SOCKET_ZEROCOPY=1 \
+    ./coverage.test -test.v -test.run '^TestSocketZeroCopyReceive$'
+# Also exercise the mapped-page receive path on a compatible guest.
+sudo env NETDATA_EBPF_TEST_SOCKET_ZEROCOPY=1 NETDATA_EBPF_TEST_SOCKET_ZEROCOPY_MMAP=1 \
+    ./coverage.test -test.v -test.run '^TestSocketZeroCopyReceive$'
+```
+
+For kernels such as Linux 5.6 that only support the original 16-byte option
+structure, select the legacy mapped-page case.
+
+```sh
+sudo env NETDATA_EBPF_TEST_SOCKET_ZEROCOPY=1 NETDATA_EBPF_TEST_SOCKET_ZEROCOPY_MMAP=1 \
+    ./coverage.test -test.v -test.run '^TestSocketZeroCopyReceive$/^mapped-page-legacy$'
 ```

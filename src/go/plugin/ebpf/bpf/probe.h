@@ -29,6 +29,7 @@ struct pt_regs {
     unsigned long ax;
     unsigned long di;
     unsigned long si;
+    unsigned long dx;
     unsigned long cx;
 } __attribute__((preserve_access_index));
 
@@ -40,6 +41,16 @@ static __always_inline __u64 probe_return_value(const struct pt_regs *ctx)
 static __always_inline __u64 probe_first_argument(const struct pt_regs *ctx)
 {
     return ctx->di;
+}
+
+static __always_inline __u64 probe_second_argument(const struct pt_regs *ctx)
+{
+    return ctx->si;
+}
+
+static __always_inline __u64 probe_third_argument(const struct pt_regs *ctx)
+{
+    return ctx->dx;
 }
 
 static __always_inline __u64 probe_fourth_argument(const struct pt_regs *ctx)
@@ -63,6 +74,16 @@ static __always_inline __u64 probe_return_value(const struct pt_regs *ctx)
 static __always_inline __u64 probe_first_argument(const struct pt_regs *ctx)
 {
     return probe_return_value(ctx);
+}
+
+static __always_inline __u64 probe_second_argument(const struct pt_regs *ctx)
+{
+    return ((const struct user_pt_regs *)ctx)->regs[1];
+}
+
+static __always_inline __u64 probe_third_argument(const struct pt_regs *ctx)
+{
+    return ((const struct user_pt_regs *)ctx)->regs[2];
 }
 
 static __always_inline __u64 probe_fourth_argument(const struct pt_regs *ctx)

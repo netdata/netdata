@@ -24,11 +24,16 @@ struct transfer_key {
     __u32 operation;
 };
 
+struct transfer_state {
+    __u64 socket;
+    __u64 bytes;
+};
+
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, ND_PID_MAP_MAX_ROWS);
     __type(key, struct transfer_key);
-    __type(value, unsigned char);
+    __type(value, struct transfer_state);
 } socket_inflight SEC(".maps");
 
 typedef struct {
@@ -78,6 +83,8 @@ enum {
     IPPROTO_UDP = 17,
     IPPROTO_UDPLITE = 136,
     MSG_ERRQUEUE = 0x2000,
+    SOL_TCP = 6,
+    TCP_ZEROCOPY_RECEIVE = 35,
     PF_KTHREAD = 0x00200000,
     // On Linux versions before io_uring workers gained this bit it stood
     // for PF_VCPU, which also does not execute user socket operations.
@@ -89,6 +96,7 @@ enum {
     INET_SENDPAGE,
     INET_RECV,
     SOCKET_SPLICE_READ,
+    SOCKET_GETSOCKOPT,
 };
 
 static __always_inline __u64 socket_protocol(const struct sock *sk)
@@ -152,7 +160,7 @@ static __always_inline void count_pid_socket(__u32 key, __u64 increment)
         __sync_fetch_and_add(&counts[key], increment);
 }
 
-static __always_inline void begin_tcp_transfer(__u32 operation, _Bool eligible)
+static __always_inline void begin_tcp_transfer(__u32 operation, _Bool eligible, __u64 socket)
 {
     struct transfer_key key = {
         .tid = (__u32)bpf_get_current_pid_tgid(),
@@ -163,7 +171,7 @@ static __always_inline void begin_tcp_transfer(__u32 operation, _Bool eligible)
         return;
     }
 
-    unsigned char active = 1;
+    struct transfer_state active = {.socket = socket};
     bpf_map_update_elem(&socket_inflight, &key, &active, BPF_ANY);
 }
 
@@ -192,16 +200,13 @@ int inet_csk_accept(struct pt_regs *ctx)
     return 0;
 }
 
-static __always_inline void count_tcp_cleanup(const struct pt_regs *ctx)
+static __always_inline __s32 count_tcp_cleanup(const struct pt_regs *ctx)
 {
-#if defined(__TARGET_ARCH_x86)
-    __s32 copied = (__s32)ctx->si;
-#else
-    __s32 copied = (__s32)((const struct user_pt_regs *)ctx)->regs[1];
-#endif
+    __s32 copied = (__s32)probe_second_argument(ctx);
     count_event(&tbl_socket_host, ND_SOCKET_TCP_RECEIVED);
     if (copied < 0)
         count_event(&tbl_socket_host, ND_SOCKET_TCP_ERRORS);
+    return copied;
 }
 
 SEC("kprobe")
@@ -211,18 +216,117 @@ int tcp_cleanup_rbuf(struct pt_regs *ctx)
     return 0;
 }
 
+static __always_inline struct transfer_key getsockopt_key(void)
+{
+    return (struct transfer_key){
+        .tid = (__u32)bpf_get_current_pid_tgid(),
+        .operation = SOCKET_GETSOCKOPT,
+    };
+}
+
+static __always_inline _Bool is_zerocopy_option(const struct pt_regs *ctx)
+{
+    return (__s32)probe_second_argument(ctx) == SOL_TCP &&
+           (__s32)probe_third_argument(ctx) == TCP_ZEROCOPY_RECEIVE;
+}
+
+SEC("kprobe")
+int socket_pid_getsockopt(struct pt_regs *ctx)
+{
+    begin_tcp_transfer(SOCKET_GETSOCKOPT, is_zerocopy_option(ctx), 0);
+    return 0;
+}
+
+SEC("kprobe")
+int socket_pid_compat_tcp_getsockopt(struct pt_regs *ctx)
+{
+    begin_tcp_transfer(SOCKET_GETSOCKOPT, is_zerocopy_option(ctx), probe_first_argument(ctx));
+    return 0;
+}
+
+SEC("kprobe")
+int socket_pid_tcp_getsockopt(struct pt_regs *ctx)
+{
+    if (!is_zerocopy_option(ctx))
+        return 0;
+
+    struct transfer_key key = getsockopt_key();
+    struct transfer_state *state = bpf_map_lookup_elem(&socket_inflight, &key);
+    if (state) {
+        state->socket = probe_first_argument(ctx);
+        state->bytes = 0;
+    }
+    return 0;
+}
+
+SEC("kretprobe")
+int socket_pid_tcp_getsockopt_ret(struct pt_regs *ctx)
+{
+    struct transfer_key key = getsockopt_key();
+    struct transfer_state *state = bpf_map_lookup_elem(&socket_inflight, &key);
+    if (state && state->socket) {
+        if ((__s32)probe_return_value(ctx))
+            state->bytes = 0;
+        state->socket = 0;
+    }
+    return 0;
+}
+
+static __always_inline void finish_zerocopy_receive(const struct pt_regs *ctx, _Bool legacy_compat)
+{
+    struct transfer_key key = getsockopt_key();
+    struct transfer_state *state = bpf_map_lookup_elem(&socket_inflight, &key);
+    if (!state)
+        return;
+
+    _Bool has_socket = state->socket != 0;
+    __u64 bytes = has_socket == legacy_compat ? state->bytes : 0;
+    if (!bpf_map_delete_elem(&socket_inflight, &key) && !(__s32)probe_return_value(ctx) && bytes)
+        count_pid_socket(ND_SOCKET_PID_BYTES_RECEIVED, bytes);
+}
+
+SEC("kretprobe")
+int socket_pid_getsockopt_ret(struct pt_regs *ctx)
+{
+    // Both the TCP result and the final syscall result must succeed. Older
+    // kernels can still reject the result in the outer cgroup sockopt hook.
+    finish_zerocopy_receive(ctx, 0);
+    return 0;
+}
+
+SEC("kretprobe")
+int socket_pid_compat_tcp_getsockopt_ret(struct pt_regs *ctx)
+{
+    // The old compat syscall returns the TCP result verbatim, without a
+    // cgroup sockopt hook or any copyout after the TCP handler.
+    finish_zerocopy_receive(ctx, 1);
+    return 0;
+}
+
 SEC("kprobe")
 int socket_pid_tcp_cleanup_rbuf(struct pt_regs *ctx)
 {
-    count_tcp_cleanup(ctx);
+    __s32 copied = count_tcp_cleanup(ctx);
 
     // Receive callbacks in bottom halves run under bh_lock_sock, with owned
     // clear. When the process lock is held, strparser and TLS callbacks defer
     // to kernel workers. Only account for cleanup under the process lock.
     const struct sock *sk = (const struct sock *)probe_first_argument(ctx);
     int owned;
-    if (bpf_probe_read(&owned, sizeof(owned), __builtin_preserve_access_index(&sk->sk_lock.owned)) == 0 && owned)
-        count_pid_socket(ND_SOCKET_PID_TCP_RECEIVED, 1);
+    if (bpf_probe_read(&owned, sizeof(owned), __builtin_preserve_access_index(&sk->sk_lock.owned)) || !owned)
+        return 0;
+
+    count_pid_socket(ND_SOCKET_PID_TCP_RECEIVED, 1);
+
+    if (copied > 0) {
+        // The zero-copy commit supplies the combined mapped and copied
+        // length here, including when its helper is inlined. The copy
+        // fallback also reports cumulative bytes, so keep the maximum.
+        struct transfer_key key = getsockopt_key();
+        struct transfer_state *state = bpf_map_lookup_elem(&socket_inflight, &key);
+        if (state && state->socket == (__u64)sk && state->bytes < (__u64)copied)
+            state->bytes = copied;
+    }
     return 0;
 }
 
@@ -250,8 +354,8 @@ int socket_pid_inet_recvmsg(struct pt_regs *ctx)
     // TCP ERRQUEUE reads can return bytes from a quoted or timestamped packet,
     // outside the receive stream. INET uses the same flags ABI on kernels
     // where tcp_recvmsg takes separate nonblock and flags arguments.
-    begin_tcp_transfer(INET_RECV, !(flags & MSG_ERRQUEUE) &&
-                      socket_type(socket) == SOCK_STREAM && socket_tcp(socket_sock(socket)));
+    _Bool payload = !(flags & MSG_ERRQUEUE) && socket_type(socket) == SOCK_STREAM && socket_tcp(socket_sock(socket));
+    begin_tcp_transfer(INET_RECV, payload, 0);
     return 0;
 }
 
@@ -286,7 +390,7 @@ SEC("kprobe")
 int socket_pid_splice_read(struct pt_regs *ctx)
 {
     const struct file *file = (const struct file *)probe_first_argument(ctx);
-    begin_tcp_transfer(SOCKET_SPLICE_READ, is_tcp_splice_read(file));
+    begin_tcp_transfer(SOCKET_SPLICE_READ, is_tcp_splice_read(file), 0);
     return 0;
 }
 
@@ -417,7 +521,7 @@ int socket_pid_inet_sendmsg(struct pt_regs *ctx)
 
     // The INET result covers ordinary sends, modern splice, and TCP protocol
     // overrides such as TLS and sockmap. tcp_sendmsg still counts calls.
-    begin_tcp_transfer(INET_SEND, type == SOCK_STREAM && protocol == IPPROTO_TCP);
+    begin_tcp_transfer(INET_SEND, type == SOCK_STREAM && protocol == IPPROTO_TCP, 0);
     return 0;
 }
 
@@ -450,7 +554,7 @@ int socket_pid_inet_sendpage(struct pt_regs *ctx)
     const struct sock *sk = socket_type(socket) == SOCK_STREAM ? socket_sock(socket) : 0;
     // Without a sendpage method, sock_no_sendpage calls INET sendmsg, which
     // already accounts for the bytes. Modern kernels removed the method.
-    begin_tcp_transfer(INET_SENDPAGE, socket_tcp(sk) && has_sendpage(sk));
+    begin_tcp_transfer(INET_SENDPAGE, socket_tcp(sk) && has_sendpage(sk), 0);
     return 0;
 }
 

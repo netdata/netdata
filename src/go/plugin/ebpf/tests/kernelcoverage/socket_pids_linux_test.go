@@ -176,6 +176,9 @@ func TestSocketPIDWorker(t *testing.T) {
 	case "retransmit-holder":
 		waitForSocketRetransmit(t, receiver)
 		return
+	case "zerocopy":
+		receiveTCPZeroCopy(t, receiver, role)
+		return
 	}
 	for _, tc := range socketPIDCases {
 		if tc.name != name {

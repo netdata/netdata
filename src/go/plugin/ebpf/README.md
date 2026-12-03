@@ -69,7 +69,9 @@ Set `collect_pids: true` in the socket job to publish process activity for cgrou
 charts and the `network-connections` Function. The default is false. Activity is grouped by the
 process doing the I/O, including loopback and unconnected UDP. Asynchronous work executed by
 kernel workers is excluded from process counts. TCP byte counters use the byte count each
-successful transfer returns. Peeking at the same bytes twice counts both reads. Errors and reads
+successful send, receive or splice returns. For `TCP_ZEROCOPY_RECEIVE`, the job counts bytes
+TCP actually mapped or copied when the socket option succeeds. Peeking at the same bytes twice
+counts both reads. Errors and reads
 from the socket error queue add no bytes. The TCP receive call chart counts attributable
 `tcp_cleanup_rbuf` calls and can differ from the number of reads. In `network-connections`, the eBPF
 columns show rates for the process associated with a connection. Multiple connections of the same
@@ -177,7 +179,9 @@ the other jobs continue publishing.
   establishes a baseline. A thread contributes to its process even if the thread exits before
   the next sample. When the map fills, new processes can start contributing once a slot opens
   and a baseline is established. The probe pairs TCP entry and return events for up to 32,768
-  in-flight transfers. A missed return or an evicted entry can undercount bytes under load.
+  in-flight transfers. Linux also limits the number of simultaneous calls each return probe can track.
+  Long-running reads can exhaust that limit even when the map has space. A missed return or
+  an evicted entry can undercount bytes.
 
 For fd, set `report_errors: true` to show separate error charts for apps, cgroups
 and systemd services. Switching it off retires those charts when the readers see

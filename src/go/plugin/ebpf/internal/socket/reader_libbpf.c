@@ -46,6 +46,12 @@ static const struct {
     {"inet6_recvmsg", NULL, "socket_pid_inet_recvmsg", false, IPV6_TARGET},
     {"sock_splice_read", NULL, "socket_pid_splice_read_ret", true, REQUIRED_TARGET},
     {"sock_splice_read", NULL, "socket_pid_splice_read", false, REQUIRED_TARGET},
+    {"__sys_getsockopt", NULL, "socket_pid_getsockopt_ret", true, REQUIRED_TARGET},
+    {"__sys_getsockopt", NULL, "socket_pid_getsockopt", false, REQUIRED_TARGET},
+    {"tcp_getsockopt", NULL, "socket_pid_tcp_getsockopt_ret", true, REQUIRED_TARGET},
+    {"tcp_getsockopt", NULL, "socket_pid_tcp_getsockopt", false, REQUIRED_TARGET},
+    {"compat_tcp_getsockopt", NULL, "socket_pid_compat_tcp_getsockopt_ret", true, OPTIONAL_TARGET},
+    {"compat_tcp_getsockopt", NULL, "socket_pid_compat_tcp_getsockopt", false, OPTIONAL_TARGET},
 };
 
 #define SOCKET_PROBE_COUNT (sizeof(socket_probes) / sizeof(*socket_probes))
@@ -180,7 +186,7 @@ int nd_socket_open(struct nd_socket_reader **out, bool collect_pids, int *counts
     if (collect_pids) {
         if (bpf_map__type(inflight) != BPF_MAP_TYPE_LRU_HASH ||
             bpf_map__key_size(inflight) != sizeof(uint64_t) ||
-            bpf_map__value_size(inflight) != sizeof(uint8_t) ||
+            bpf_map__value_size(inflight) != 2 * sizeof(uint64_t) ||
             bpf_map__max_entries(inflight) != ND_PID_MAP_MAX_ROWS) {
             status = -EINVAL;
             goto fail;
