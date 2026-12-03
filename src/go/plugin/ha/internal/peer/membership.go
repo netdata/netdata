@@ -12,6 +12,7 @@ import (
 	"log"
 	"math"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,6 +75,8 @@ type Config struct {
 
 	// forgetAfter, when set, replaces how long a departed member stays in the view; tests shorten it.
 	forgetAfter time.Duration
+	// lookup, when set, resolves peer entries instead of DNS; tests use it to name peers.
+	lookup func(ctx context.Context, hostPort string, timeout time.Duration) ([]string, error)
 }
 
 // Validate checks the configuration without touching the network.
@@ -137,6 +140,12 @@ func (c Config) peerAddress(p string) (string, error) {
 		port = strconv.Itoa(listenPort)
 	} else if _, err := parsePort(port); err != nil {
 		return "", err
+	}
+	// One spelling per address: the canonical form of an IP literal, a host name in lower case.
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.Unmap().String()
+	} else {
+		host = strings.ToLower(host)
 	}
 	return net.JoinHostPort(host, port), nil
 }
@@ -492,8 +501,9 @@ func (m *Membership) rejoinLoop(ctx context.Context) {
 	}
 }
 
-// rejoin joins every configured peer that is not alive, all at once, so a round takes one network timeout however
-// many peers do not answer.
+// rejoin joins every configured peer that is not alive, every peer and every address of it at once, so a round lasts
+// at most three failure timeouts however many peers do not answer: looking up a name, connecting and exchanging
+// state each take at most one.
 func (m *Membership) rejoin(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, entry := range m.cfg.Peers {
@@ -510,7 +520,11 @@ func (m *Membership) rejoinPeer(ctx context.Context, entry string) {
 	if err != nil {
 		return
 	}
-	addrs, err := resolve(ctx, addr, m.cfg.FailureTimeout)
+	lookup := m.cfg.lookup
+	if lookup == nil {
+		lookup = resolve
+	}
+	addrs, err := lookup(ctx, addr, m.cfg.FailureTimeout)
 	if err != nil {
 		m.log.Limit("ha-peer-resolve:"+entry, 1, logLimitWindow).Warningf("resolve peer %s: %v", entry, err)
 		return
@@ -525,16 +539,24 @@ func (m *Membership) rejoinPeer(ctx context.Context, entry string) {
 	if skip {
 		return
 	}
-	if _, err := ml.Join([]string{addr}); err != nil {
-		m.log.Limit("ha-peer-join:"+entry, 1, logLimitWindow).Debugf("join peer %s: %v", entry, err)
+	// Join the resolved addresses, all at once: given the name, memberlist would look it up again, without a timeout,
+	// and try its addresses one after another.
+	var wg sync.WaitGroup
+	for _, a := range addrs {
+		wg.Go(func() {
+			if _, err := ml.Join([]string{a}); err != nil {
+				m.log.Limit("ha-peer-join:"+a, 1, logLimitWindow).Debugf("join peer %s at %s: %v", entry, a, err)
+			}
+		})
 	}
+	wg.Wait()
 	notify(m.changes)
 }
 
 // forgetDeparted drops the members that failed or left longer ago than memberlist keeps a dead node
 // (GossipToTheDeadTime), so the view holds the members memberlist knows: a departed member nobody configured leaves
 // the view, and a configured peer is shown by its address as failed. It runs between rejoin rounds, so a departed
-// member is listed longer by up to a round, a few network timeouts while configured peers do not answer.
+// member is listed longer by up to three failure timeouts.
 func (m *Membership) forgetDeparted() {
 	after := m.cfg.forgetAfter
 	if after == 0 {

@@ -160,7 +160,10 @@ member declares a silent member failed within it, for every group size.
 - A member shows `alive` until it is declared failed: memberlist has no suspect event, and reading its internal node
   state is a data race, so there is no intermediate state.
 - Rejoin: every configured peer that is not an alive member is joined at start and then once per failure timeout,
-  so a partition heals within about one failure timeout after the network does.
+  so a partition heals within about one failure timeout after the network does. A host name is looked up with a
+  timeout of one failure timeout, and every address it resolves to is joined at once, so a round lasts at most three
+  failure timeouts (lookup, connection, state exchange). Entries that name one address in any spelling (any form of
+  an IP literal, a host name in any letter case) are one peer.
 - Failover bound: a failed active member is replaced within `failure_timeout + hold_down` plus one exchange of
   advertisements (15 s and a little with the defaults); a graceful stop within `hold_down`.
 
@@ -186,8 +189,8 @@ The framework's `update_every` and `autodetection_retry` apply as for any module
 
 `ha-status` returns one row per member of every running group as the local member sees it: itself, every peer
 memberlist knows, and every configured peer that matches no known member (never reached, forgotten after it
-departed, or named by an address the member does not advertise). memberlist keeps a member that failed or left for 30 s; at the first rejoin round after that (a round can take a few
-`failure_timeout`s while configured peers do not answer), a configured peer is shown by its address as `failed` and
+departed, or named by an address the member does not advertise). memberlist keeps a member that failed or left for 30 s; at the first rejoin round after that (at most three
+`failure_timeout`s later), a configured peer is shown by its address as `failed` and
 any other member is dropped, so `ha.members` stops counting a
 decommissioned member that nobody configured. Columns: `Key` (hidden: `<group>/<member ID>`, or
 `<group>/<address>` for a configured peer that matches no known member), `Group`, `Member`, `Member ID` (hidden), `Address` (for the local

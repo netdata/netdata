@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -176,14 +177,36 @@ func TestPartitionAndHeal(t *testing.T) {
 // cut off from several peers still tries each of them once per failure timeout.
 func TestRejoinRoundIsBoundedByOneTimeout(t *testing.T) {
 	g := newTestGroup(t, "g", "a", "b", "c", "d")
+	// A name with two silent addresses, as a name of several hosts.
+	silent := []string{peertest.FreeAddr(t), peertest.FreeAddr(t)}
+	g.cfgs["a"].Peers = append(g.cfgs["a"].Peers, "silent.test")
+	g.cfgs["a"].lookup = lookupNames(map[string][]string{"silent.test": silent})
 	g.net.HoldBlockedDials()
-	g.net.Isolate(g.addrs["a"], g.allAddrs())
+	g.net.Isolate(g.addrs["a"], append(g.allAddrs(), silent...))
 	g.start(t, "a")
 
 	start := time.Now()
 	g.members["a"].rejoin(context.Background())
 	elapsed := time.Since(start)
-	assert.Less(t, elapsed, 2*testFailureTimeout, "a round of rejoins to three silent peers")
+	assert.Less(t, elapsed, 2*testFailureTimeout, "a round of rejoins to three silent peers and a silent name")
+}
+
+// A peer entry that names a host is joined at the addresses the name resolves to.
+func TestNamedPeerIsJoined(t *testing.T) {
+	g := newTestGroup(t, "g", "a", "b")
+	_, port, err := net.SplitHostPort(g.addrs["b"])
+	require.NoError(t, err)
+	g.cfgs["a"].Peers = []string{"b.test:" + port}
+	g.cfgs["a"].lookup = lookupNames(map[string][]string{"b.test": {g.addrs["b"]}})
+	g.cfgs["b"].Peers = nil
+	g.start(t, "b")
+	g.start(t, "a")
+
+	g.waitViewOf(t, []string{"a"}, "b joined by its name", testWait, func(_ string, v View) bool {
+		p, ok := peerByID(v, "b")
+		return ok && p.State == Alive
+	})
+	assert.Empty(t, g.members["a"].View().Unreached)
 }
 
 // A departed member is forgotten when memberlist forgets it: a member nobody configured leaves the view, and a
@@ -269,9 +292,19 @@ func TestUnreachedPeers(t *testing.T) {
 	absent := peertest.FreeAddr(t)
 	host, port, err := net.SplitHostPort(absent)
 	require.NoError(t, err)
-	g.cfgs["a"].Peers = append(g.cfgs["a"].Peers, absent, absent, "["+host+"]:"+port)
+	g.cfgs["a"].Peers = append(g.cfgs["a"].Peers,
+		absent,
+		absent,
+		"["+host+"]:"+port,
+		"[::ffff:"+host+"]:"+port,
+		"Absent.test:"+port,
+		"absent.TEST:"+port,
+		"[0:0::1]:"+port,
+		"[::1]:"+port,
+	)
+	g.cfgs["a"].lookup = lookupNames(map[string][]string{"absent.test": {absent}})
 	g.startAll(t)
-	assert.Equal(t, []string{absent}, g.members["a"].View().Unreached)
+	assert.Equal(t, []string{absent, "Absent.test:" + port, "[0:0::1]:" + port}, g.members["a"].View().Unreached)
 }
 
 func TestStopWithoutStart(t *testing.T) {
@@ -460,6 +493,20 @@ func (g *testGroup) add(t *testing.T, id, group string, key []byte, peers ...str
 	require.NoError(t, err)
 	t.Cleanup(func() { m.Stop(false) })
 	return m
+}
+
+// lookupNames resolves the given host names, in any letter case, to their addresses, and other entries by DNS.
+func lookupNames(names map[string][]string) func(ctx context.Context, hostPort string, timeout time.Duration) ([]string, error) {
+	return func(ctx context.Context, hostPort string, timeout time.Duration) ([]string, error) {
+		host, _, err := net.SplitHostPort(hostPort)
+		if err != nil {
+			return nil, err
+		}
+		if addrs, ok := names[strings.ToLower(host)]; ok {
+			return addrs, nil
+		}
+		return resolve(ctx, hostPort, timeout)
+	}
 }
 
 func (g *testGroup) allAddrs() []string {

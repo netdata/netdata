@@ -129,8 +129,9 @@ func columns() []funcapi.ColumnMeta {
 		textColumn("Local", "yes for this Agent's own member", true),
 		textColumn("Membership", "alive, failed or left. A silent member stays alive until it is declared failed, "+
 			"at most the group's failure timeout after it went silent. A member that failed or left is listed for 30 "+
-			"seconds, and up to a few failure timeouts longer while configured peers do not answer; then a configured peer is listed by its address as failed and any other "+
-			"member is no longer listed. A configured peer that matches no known member is failed", true),
+			"seconds, and up to three failure timeouts longer; then a configured peer is listed by its address as "+
+			"failed and any other member is no longer listed. A configured peer that matches no known member is "+
+			"failed", true),
 		textColumn("Role", "Role the member advertises: active, pending or standby; empty unless it is alive", true),
 		{
 			Name:      "Takeover Epoch",
