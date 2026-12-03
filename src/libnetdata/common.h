@@ -619,6 +619,50 @@ static inline int nd_connect(int s, const struct sockaddr *addr, socklen_t addrl
 }
 #define connect(s, a, l) nd_connect((int)(intptr_t)(s), (const struct sockaddr *)(a), (socklen_t)(l))
 
+// ── recv() / send() ── same Winsock errno gap as connect() ────────────────────
+// Streaming and the web server test errno for EWOULDBLOCK/EAGAIN/EINTR after a
+// non-blocking recv()/send(); with a stale errno a full or idle socket reads as
+// an error and the connection is dropped.
+static inline int nd_wsa_io_errno(int wsa_error) {
+    switch (wsa_error) {
+        case WSAEWOULDBLOCK: return EWOULDBLOCK;
+        case WSAEINTR: return EINTR;
+        case WSAECONNRESET:
+        case WSAECONNABORTED:
+        case WSAENETRESET: return ECONNRESET;
+        case WSAESHUTDOWN:
+        case WSAENOTCONN: return ENOTCONN;
+        case WSAETIMEDOUT: return ETIMEDOUT;
+        case WSAEMSGSIZE: return EMSGSIZE;
+        case WSAENOTSOCK: return EBADF;
+        case WSAEINVAL: return EINVAL;
+        case WSAENOBUFS: return ENOMEM;
+        default: return EIO;
+    }
+}
+
+static inline ssize_t nd_recv(int s, char *buf, size_t len, int flags) {
+    int rc = recv((SOCKET)(uintptr_t)(unsigned int)s, buf, (int)len, flags);
+    if (rc == SOCKET_ERROR) {
+        int wsa_error = WSAGetLastError();
+        errno = nd_wsa_io_errno(wsa_error);
+        WSASetLastError(wsa_error);
+    }
+    return rc;
+}
+#define recv(s, b, l, f) nd_recv((int)(intptr_t)(s), (char *)(b), (size_t)(l), (f))
+
+static inline ssize_t nd_send(int s, const char *buf, size_t len, int flags) {
+    int rc = send((SOCKET)(uintptr_t)(unsigned int)s, buf, (int)len, flags);
+    if (rc == SOCKET_ERROR) {
+        int wsa_error = WSAGetLastError();
+        errno = nd_wsa_io_errno(wsa_error);
+        WSASetLastError(wsa_error);
+    }
+    return rc;
+}
+#define send(s, b, l, f) nd_send((int)(intptr_t)(s), (const char *)(b), (size_t)(l), (f))
+
 // ── fcntl / F_GETFL / F_SETFL / F_GETFD / F_SETFD / O_NONBLOCK / FD_CLOEXEC ──
 // UCRT64 has no POSIX fcntl; implement what socket.c needs via Winsock APIs.
 // fd values are raw SOCKET / Win32 HANDLE values (not CRT fd indices).
