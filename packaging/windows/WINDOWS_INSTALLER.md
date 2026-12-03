@@ -333,7 +333,7 @@ Run these commands from the repository root in an MSYS2 terminal. The scripts se
 ./packaging/windows/wix-installer.sh
 ```
 
-The terminal workflow uses UCRT64 CMake, Ninja, GCC, Go, Rust, and WiX. The packaging script recreates only `build/stage/opt/netdata`, and the final script writes `packaging/windows/netdata-x64.msi`. Both workflows keep the MSYS2 runtime out of the installed product.
+`compile-on-windows.sh` runs `build.ps1`, so both workflows configure the same build; options after `--` are passed to CMake. The terminal workflow uses UCRT64 CMake, Ninja, GCC, Go, Rust, and WiX. The packaging script recreates only `build/stage/opt/netdata`, and the final script writes `packaging/windows/netdata-x64.msi`. Both workflows keep the MSYS2 runtime out of the installed product.
 
 ## Uninstalling Netdata on Windows
 
