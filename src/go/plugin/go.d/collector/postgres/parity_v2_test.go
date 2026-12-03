@@ -19,7 +19,7 @@ import (
 // its own); values are compared within a tolerance because V2 keeps floats.
 func TestChartManifestV2(t *testing.T) {
 	golden := readManifestGolden(t)
-	// Contexts the V1 collector did not have. TestCollector_Collect and TestCollector_ActiveSessions cover them.
+	// TestCollector_ActiveSessions checks these rendered charts, which have no V1 golden.
 	addedContexts := []string{"postgres.active_sessions", "postgres.db_active_sessions"}
 	isAdded := func(ch manifestChart) bool { return slices.Contains(addedContexts, ch.Context) }
 

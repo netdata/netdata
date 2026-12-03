@@ -874,11 +874,17 @@ func TestCollector_VanishedEntitiesStopTheirSeries(t *testing.T) {
 
 func TestCollector_ActiveSessions(t *testing.T) {
 	const header = " datname | wait_event_type | sessions\n---------+-----------------+----------\n"
+	const (
+		server     = "postgres.active_sessions"
+		postgres   = "postgres.db_active_sessions,database=postgres"
+		production = "postgres.db_active_sessions,database=production"
+	)
+	type dimension struct{ chart, name string }
 	tests := map[string]struct {
 		pgVersion int
-		rows      string             // active-session rows below the header
-		noQuery   bool               // the collector neither runs the query nor writes active-session series
-		want      map[string]float64 // non-zero series; every other wait class is 0 for the server and each database
+		rows      string                // active-session rows below the header
+		noQuery   bool                  // the collector neither runs the query nor writes active-session series
+		want      map[dimension]float64 // nonzero chart dimensions
 	}{
 		"each wait event type counts in its class": {
 			pgVersion: 140004,
@@ -894,43 +900,43 @@ func TestCollector_ActiveSessions(t *testing.T) {
  postgres | Extension      | 2
  postgres | InjectionPoint | 1
 `,
-			want: map[string]float64{
-				"active_sessions_cpu":       10,
-				"active_sessions_io":        9,
-				"active_sessions_lock":      8,
-				"active_sessions_lwlock":    7,
-				"active_sessions_buffer":    6,
-				"active_sessions_ipc":       5,
-				"active_sessions_client":    4,
-				"active_sessions_timeout":   3,
-				"active_sessions_extension": 2,
-				"active_sessions_other":     1,
-				seriesKey("db_active_sessions_cpu", "database", "postgres"):       10,
-				seriesKey("db_active_sessions_io", "database", "postgres"):        9,
-				seriesKey("db_active_sessions_lock", "database", "postgres"):      8,
-				seriesKey("db_active_sessions_lwlock", "database", "postgres"):    7,
-				seriesKey("db_active_sessions_buffer", "database", "postgres"):    6,
-				seriesKey("db_active_sessions_ipc", "database", "postgres"):       5,
-				seriesKey("db_active_sessions_client", "database", "postgres"):    4,
-				seriesKey("db_active_sessions_timeout", "database", "postgres"):   3,
-				seriesKey("db_active_sessions_extension", "database", "postgres"): 2,
-				seriesKey("db_active_sessions_other", "database", "postgres"):     1,
+			want: map[dimension]float64{
+				{server, "cpu"}:         10,
+				{server, "io"}:          9,
+				{server, "lock"}:        8,
+				{server, "lwlock"}:      7,
+				{server, "buffer"}:      6,
+				{server, "ipc"}:         5,
+				{server, "client"}:      4,
+				{server, "timeout"}:     3,
+				{server, "extension"}:   2,
+				{server, "other"}:       1,
+				{postgres, "cpu"}:       10,
+				{postgres, "io"}:        9,
+				{postgres, "lock"}:      8,
+				{postgres, "lwlock"}:    7,
+				{postgres, "buffer"}:    6,
+				{postgres, "ipc"}:       5,
+				{postgres, "client"}:    4,
+				{postgres, "timeout"}:   3,
+				{postgres, "extension"}: 2,
+				{postgres, "other"}:     1,
 			},
 		},
 		"PostgreSQL 19 Buffer waits count as buffer": {
 			pgVersion: 190000,
 			rows:      " production | Buffer | 2\n",
-			want: map[string]float64{
-				"active_sessions_buffer": 2,
-				seriesKey("db_active_sessions_buffer", "database", "production"): 2,
+			want: map[dimension]float64{
+				{server, "buffer"}:     2,
+				{production, "buffer"}: 2,
 			},
 		},
 		"sessions in a database without database metrics count only for the server": {
-			pgVersion: 140004,
+			pgVersion: 100000,
 			rows:      " postgres | IO | 1\n template1 | IO | 2\n",
-			want: map[string]float64{
-				"active_sessions_io": 3,
-				seriesKey("db_active_sessions_io", "database", "postgres"): 1,
+			want: map[dimension]float64{
+				{server, "io"}:   3,
+				{postgres, "io"}: 1,
 			},
 		},
 		"PostgreSQL 9.6 has no backend_type": {
@@ -948,9 +954,9 @@ func TestCollector_ActiveSessions(t *testing.T) {
 			db, mock := newRelationsMock(t)
 			c.db, c.pgVersion, c.superUser = db, test.pgVersion, new(false)
 
-			// cycle runs the global and database stats queries of one collection with the given active-session rows
-			// and returns the active-session series it committed.
-			cycle := func(rows string) map[string]float64 {
+			renderer := newChartRenderer()
+			// Render consecutive samples through the same chart engine.
+			cycle := func(rows string) map[dimension]float64 {
 				c.resetMetrics()
 				mockExpect(t, mock, queryServerCurrentConnectionsUsed(), dataVer140004ServerCurrentConnections)
 				mockExpect(t, mock, queryServerConnectionsState(), dataVer140004ServerConnectionsState)
@@ -968,22 +974,27 @@ func TestCollector_ActiveSessions(t *testing.T) {
 				mockExpect(t, mock, queryDatabaseStats(), dataVer140004DatabaseStats)
 				require.NoError(t, c.doQueryDatabaseStats())
 
-				got := make(map[string]float64)
-				for key, v := range publishCycle(t, c) {
-					if strings.HasPrefix(key, "active_sessions_") || strings.HasPrefix(key, "db_active_sessions_") {
-						got[key] = v
+				publishCycle(t, c)
+				got := make(map[dimension]float64)
+				for _, chart := range renderer.plan(t, c) {
+					if chart.Context != server && chart.Context != "postgres.db_active_sessions" {
+						continue
+					}
+					assert.Equal(t, "stacked", chart.Type, chart.key())
+					for _, dim := range chart.Dims {
+						require.NotNil(t, dim.Value, "%s/%s", chart.key(), dim.Name)
+						got[dimension{chart.key(), dim.Name}] = *dim.Value
 					}
 				}
 				return got
 			}
 
 			// Every class is written for the server and for each database with database metrics.
-			zeros := make(map[string]float64)
+			zeros := make(map[dimension]float64)
 			if !test.noQuery {
-				for _, class := range classes {
-					zeros["active_sessions_"+class] = 0
-					for _, db := range []string{"postgres", "production"} {
-						zeros[seriesKey("db_active_sessions_"+class, "database", db)] = 0
+				for _, chart := range []string{server, postgres, production} {
+					for _, class := range classes {
+						zeros[dimension{chart, class}] = 0
 					}
 				}
 			}
