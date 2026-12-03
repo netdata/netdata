@@ -506,10 +506,8 @@ static int test_yaml_parse_errors(void) {
 static int test_yaml_file_operations(void) {
     int failed = 0;
     
-    // The OS temporary directory: UCRT64 has no /tmp.
     char tmp_dir[FILENAME_MAX + 1];
-    size_t tmp_dir_length = sizeof(tmp_dir);
-    if (uv_os_tmpdir(tmp_dir, &tmp_dir_length) != 0 || !tmp_dir_length) {
+    if (!os_tmpdir(tmp_dir, sizeof(tmp_dir))) {
         fprintf(stderr, "FAILED: test_yaml_file_operations: cannot determine the temporary directory\n");
         return 1;
     }

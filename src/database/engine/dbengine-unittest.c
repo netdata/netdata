@@ -1457,7 +1457,6 @@ int dbengine_platform_unittest(void)
     char test_root[RRDENG_PATH_MAX];
     char test_template[RRDENG_PATH_MAX];
     char native_test_root[RRDENG_PATH_MAX];
-    size_t test_root_length = sizeof(test_root);
     uv_thread_t watchdog_thread;
     bool watchdog_started = false;
     bool init_completion_initialized[DBENGINE_PLATFORM_TEST_TIERS] = { 0 };
@@ -1468,7 +1467,7 @@ int dbengine_platform_unittest(void)
     bool start = false;  // synchronization is via __atomic_load_n / __atomic_store_n; volatile is redundant.
     int errors = 0;
 
-    if (uv_os_tmpdir(test_root, &test_root_length) != 0 || !test_root_length) {
+    if (!os_tmpdir(test_root, sizeof(test_root))) {
         fprintf(stderr, "DBENGINE platform unittest: cannot determine the temporary directory\n");
         return 1;
     }

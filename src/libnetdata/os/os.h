@@ -57,6 +57,10 @@ extern const char *os_type;
 extern unsigned int system_hz;
 void os_get_system_HZ(void);
 
+// The OS temporary directory, without a trailing slash: TMPDIR/TMP/TEMP or /tmp on Unix,
+// GetTempPath() on Windows (P_tmpdir is the drive root on UCRT64). False if it cannot be determined.
+bool os_tmpdir(char *dst, size_t dst_size);
+
 // Forward declaration needed because this header uses strncpyz() before inlined.h is included.
 static char *strncpyz(char *dst, const char *src, size_t dst_size_minus_1);
 
