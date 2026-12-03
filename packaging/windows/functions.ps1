@@ -198,6 +198,19 @@ function ConvertFrom-WindowsCommandLine([string]$CommandLine) {
     return [NetdataWindowsCommandLine]::Parse($CommandLine.Trim())
 }
 
+# Legacy native argument passing (Windows PowerShell, pwsh before 7.3) hands each argument
+# over verbatim and only wraps one that contains whitespace in quotes, so embedded quotes
+# and a trailing backslash corrupt the command line. Escape them the way the CRT parses.
+function ConvertTo-NativeArgument([string]$Argument) {
+    $v = $PSVersionTable.PSVersion
+    $legacy = $v.Major -lt 7 -or ($v.Major -eq 7 -and $v.Minor -lt 3) -or
+        (Get-Variable PSNativeCommandArgumentPassing -ValueOnly -ErrorAction SilentlyContinue) -eq 'Legacy'
+    if (-not $legacy) { return $Argument }
+    $escaped = [regex]::Replace($Argument, '(\\*)"', { param($m) ($m.Groups[1].Value * 2) + '\"' })
+    if ($escaped -match '\s') { $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1') }
+    return $escaped
+}
+
 function Clear-WindowsInstallStage([string]$BuildDirectory, [string]$RepoRoot) {
     $buildPath = [IO.Path]::GetFullPath($BuildDirectory).TrimEnd('\', '/')
     $repoPath = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\', '/')
