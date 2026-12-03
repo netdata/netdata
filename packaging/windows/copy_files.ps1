@@ -21,9 +21,16 @@ Function NetdataCreateNetdataConfig {
     $netdataConfPATH = "$dst\netdata.conf"
     $netdataConfSTUB = "$src\netdata.conf"
     if (Test-Path -LiteralPath $netdataConfPATH) {
-        # -Force: without it Get-Item does not see a Hidden file and the user's settings would be replaced
+        # Measure the content a copy would replace: Get-Item reports 0 for a symbolic link,
+        # and without -Force it does not see a Hidden file
         try {
-            $netdataConfLength = (Get-Item -LiteralPath $netdataConfPATH -Force -ErrorAction Stop).Length
+            $netdataConfStream = [System.IO.File]::OpenRead($netdataConfPATH)
+            try {
+                $netdataConfLength = $netdataConfStream.Length
+            }
+            finally {
+                $netdataConfStream.Dispose()
+            }
         }
         catch {
             Write-Host "Cannot inspect ${netdataConfPATH}, leaving it unchanged: $_"
