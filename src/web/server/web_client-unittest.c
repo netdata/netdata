@@ -1011,7 +1011,7 @@ int web_client_static_redirect_unittest(void)
     // the response headers are sent to one end and read back from the other
     int sv[2];
     if (!sock_create_loopback_pair(sv)) {
-        fprintf(stderr, "  FAILED: cannot create a socket pair: %s\n", strerror(errno));
+        fprintf(stderr, "  FAILED: cannot create a socket pair\n");
         web_client_test_remove_web_dir(web_dir);
         return 1;
     }

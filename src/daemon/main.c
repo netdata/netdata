@@ -876,21 +876,8 @@ int netdata_main(int argc, char **argv) {
                             unittest_running = true;
                             return mrg_unittest();
                         }
-                        else if(strcmp(optarg, "dbengineplatformtest") == 0) {
-                            unittest_running = true;
-                            if (sqlite_library_init())
-                                return 1;
-                            rrdlabels_aral_init(false);
-
-                            int rc = unittest_prepare_rrd(&user);
-                            if (!rc)
-                                rc = dbengine_platform_unittest();
-
-                            sqlite_close_databases();
-                            sqlite_library_shutdown();
-                            rrdlabels_aral_destroy(false);
-                            return rc;
-                        }
+                        else if(strcmp(optarg, "dbengineplatformtest") == 0)
+                            return unittest_run_with_rrd(dbengine_platform_unittest);
                         else if(strcmp(optarg, "pagecachetest") == 0) {
                             unittest_running = true;
                             return pagecache_flush_drop_unittest();
