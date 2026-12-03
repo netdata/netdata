@@ -78,24 +78,11 @@ Word_t JudyMalloc(Word_t Words)
 {
     Word_t Addr;
 
-#ifdef OS_WINDOWS
-    // On Windows, skip ARAL: use the same plain heap as JudyFree so alloc and
-    // free always go through the same allocator, avoiding heap corruption.
-    Addr = (Word_t)mallocz(Words * sizeof(Word_t));
-#else
-#ifdef HAVE_JEMALLOC_ARENA_API
-    if(jemalloc_initialized)
-        Addr = (Word_t)jemalloc_malloc(Words);
+    ARAL *ar = judy_size_aral(Words);
+    if (ar)
+        Addr = (Word_t)aral_mallocz(ar);
     else
-#endif
-    {
-        ARAL *ar = judy_size_aral(Words);
-        if (ar)
-            Addr = (Word_t)aral_mallocz(ar);
-        else
-            Addr = (Word_t)mallocz(Words * sizeof(Word_t));
-    }
-#endif /* OS_WINDOWS */
+        Addr = (Word_t)mallocz(Words * sizeof(Word_t));
 
     judy_allocated += Words * sizeof(Word_t);
 
@@ -103,24 +90,11 @@ Word_t JudyMalloc(Word_t Words)
 }
 
 inline void JudyFree(void * PWord, Word_t Words) {
-#ifdef OS_WINDOWS
-    // On Windows, skip ARAL: mirror JudyMalloc's plain-heap path.
-    (void)Words;
-    freez(PWord);
-#else
-#ifdef HAVE_JEMALLOC_ARENA_API
-    if(jemalloc_initialized)
-        jemalloc_free(PWord, Words);
+    ARAL *ar = judy_size_aral(Words);
+    if (ar)
+        aral_freez(ar, PWord);
     else
-#endif
-    {
-        ARAL *ar = judy_size_aral(Words);
-        if (ar)
-            aral_freez(ar, PWord);
-        else
-            freez(PWord);
-    }
-#endif /* OS_WINDOWS */
+        freez(PWord);
 
     judy_allocated -= Words * sizeof(Word_t);
 }
@@ -142,3 +116,4 @@ void libjudy_malloc_init(void) {
 
     aral_judy_init();
 }
+
