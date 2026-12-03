@@ -154,7 +154,8 @@ static bool rrdmetric_conflict_callback(const DICTIONARY_ITEM *item __maybe_unus
                        );
 #endif
 
-        SWAP(rm->uuid, rm_new->uuid);
+        // atomic: the loader reads it without the dictionary lock (rrdinstance_load_dimension_callback())
+        rm_new->uuid = __atomic_exchange_n(&rm->uuid, rm_new->uuid, __ATOMIC_RELAXED);
         rrd_flag_set_updated(rm, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
     }
 

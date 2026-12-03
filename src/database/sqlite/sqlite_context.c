@@ -181,6 +181,35 @@ done:
     return rc == SQLITE_DONE;
 }
 
+// the rowid of a dimension row: 1 found, 0 no such row, -1 failed; runs on the connection of the dimension list,
+// while that is still stepping
+#define CTX_GET_DIMENSION_ROWID  "SELECT rowid FROM dimension WHERE dim_id = @dim_id"
+int ctx_get_dimension_rowid(nd_uuid_t *dim_uuid, int64_t *rowid)
+{
+    sqlite3_stmt *res = NULL;
+    int found = -1;
+
+    if (!PREPARE_STATEMENT(db_meta_thread ? db_meta_thread : db_meta, CTX_GET_DIMENSION_ROWID, &res))
+        return -1;
+
+    int param = 0;
+    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, dim_uuid, sizeof(*dim_uuid), SQLITE_STATIC));
+    param = 0;
+
+    int rc = sqlite3_step_monitored(res);
+    if (rc == SQLITE_ROW) {
+        *rowid = sqlite3_column_int64(res, 0);
+        found = 1;
+    }
+    else if (rc == SQLITE_DONE)
+        found = 0;
+
+done:
+    REPORT_BIND_FAIL(res, param);
+    SQLITE_FINALIZE(res);
+    return found;
+}
+
 // LABEL LIST
 #define CTX_GET_LABEL_LIST  "SELECT l.label_key, l.label_value, l.source_type FROM meta.chart_label l WHERE l.chart_id = @id"
 
