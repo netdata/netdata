@@ -507,6 +507,44 @@ DBengine page creates a new decoder and positions it at the first required recor
 measurements cover consecutive forward evaluations.
 [Source-bound cursor qualification and measurements](streaming-cursor-qualification.json)
 
+#### Histogram maps over stored selectors
+
+The streaming evaluator runs `histogram_count`, `histogram_sum`, `histogram_avg`,
+`histogram_stdvar` and `histogram_stddev` on stored selectors. The same reader schedules
+plain selectors and float maps. Across both optimized profiles and all three page sizes,
+the five histogram maps added 108 passing variants to the pinned suite. The streaming
+evaluator now answers 949 of 21,442 variants (4.43%), with zero bit differences and all
+previously admitted cases retained. The other 20,493 variants remain open. The ordinary
+evaluator passed all 21,442 in every cell. Each profile passed 1,188 unit tests with two
+ignored. A separate public C provider matched the expected answers, errors and cleanup
+in all 792 comparisons covering integer histograms, float histograms, floats and gaps.
+
+The 804 focused selector cases in each profile matched the frozen evaluator. Seven
+expressions at each of the two larger page sizes reached the next evaluation inside a live
+page. ABI4 permits this advance without calling the provider's seek callback. Their answers
+matched the unarmed Prometheus reference. At page size one all three evaluators observed
+the injected seek failure. The public C control passed all 42 comparisons.
+
+Both evaluators committed 1,378 points on the 578 successful focused queries per profile.
+Streaming also staged 322 points in 133 queries that subsequently failed. The sink discarded
+all of them. `output_samples` counts points accepted by the sink before commit or abort.
+The fixture charged and released 117,818 bytes of result storage across the failed queries,
+with a peak of 1,936 bytes in any one of them.
+
+The native cost comparison used one dense tier-0 gauge over one hour. All 57 requests
+returned the same 3,600 expected values. Four fresh process restores per reader supplied
+the timing medians. A separate process-wide cache observer measured peak pins.
+
+| Reader | First request | Repeat | First-request RSS increase | Peak pinned cache bytes |
+|---|---:|---:|---:|---:|
+| Native Netdata `latest` | 6.68 ms | 3.53 ms | 3.70 MiB | 13,088 |
+| Frozen PromQL selector | 11.86 ms | 11.49 ms | 2.48 MiB | 3,272 |
+| Streaming PromQL selector | 14.12 ms | 7.91 ms | 2.56 MiB | 3,272 |
+
+Within matched restores, streaming took 2.31× native time on first use and 2.82× on repeat.
+These HTTP measurements include the two APIs' different response formats. The histogram
+comparisons establish correctness through the public provider. [Source-bound evidence and native gauge restores](streaming-histogram-qualification.json)
+
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
 [Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
