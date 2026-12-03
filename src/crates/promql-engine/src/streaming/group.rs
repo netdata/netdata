@@ -253,24 +253,20 @@ impl Plan {
                         i
                     }
                     None => {
-                        // Empty label values normalize at output. Defer ambiguous identities until their diagnostic timing is migrated.
-                        for existing in descriptors.iter() {
-                            control.check()?;
-                            let keep = |name: &[u8], value: &[u8]| {
-                                !value.is_empty()
-                                    && (self.outer.is_none() || !crate::evaluator::metadata(name))
-                            };
-                            let mut a =
-                                existing.labels.0.iter().filter(|l| keep(&l.name, &l.value));
-                            let mut b = projected.iter().filter(|l| keep(l.name, l.value));
-                            if a.by_ref()
-                                .map(|l| (&*l.name, &*l.value))
-                                .eq(b.by_ref().map(|l| (l.name, l.value)))
-                            {
-                                return Err(EvaluationError::Unsupported(
-                                    "streaming groups have overlapping output labels",
-                                )
-                                .into());
+                        // Direct aggregation publishes normalized labels. An outer function checks its own projection.
+                        if self.outer.is_none() {
+                            for existing in descriptors.iter() {
+                                control.check()?;
+                                let a = existing.labels.0.iter().filter(|l| !l.value.is_empty());
+                                let b = projected.iter().filter(|l| !l.value.is_empty());
+                                if a.map(|l| (&*l.name, &*l.value))
+                                    .eq(b.map(|l| (l.name, l.value)))
+                                {
+                                    return Err(EvaluationError::Unsupported(
+                                        "streaming groups have overlapping output labels",
+                                    )
+                                    .into());
+                                }
                             }
                         }
                         let i = descriptors.len();

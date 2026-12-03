@@ -49,6 +49,35 @@ impl Average {
         account: &'a QueryAccounting,
     ) -> Result<Consumer<'a, impl SeriesSource + 'a>, ExecutionError> {
         let allocation = AllocationContext::new(account, MemoryKind::Workspace);
+        // The range function consumes normalized aggregate labels and checks its own output key.
+        let keys = projection_collisions(
+            &[],
+            LabelProjection::All,
+            None,
+            LabelProjection::DropReserved,
+            false,
+            |projection| {
+                if groups.len() < 2 {
+                    return Ok(false);
+                }
+                let mut hashes = AccountedVec::with_capacity_in(groups.len(), Some(&allocation));
+                for group in groups {
+                    hashes.push(crate::label_hash::full_filtered(
+                        &group.labels,
+                        control,
+                        account,
+                        |label| Ok(!label.value.is_empty() && projection.keeps(&label.name)),
+                    )?);
+                }
+                Ok(!MergeGuard::new(hashes, control, account)?.is_empty())
+            },
+        )?;
+        if keys.output {
+            return Err(EvaluationError::Unsupported(
+                "streaming groups have overlapping output labels",
+            )
+            .into());
+        }
         let mut rows = AccountedVec::with_capacity_in(groups.len(), Some(&allocation));
         for group in groups {
             control.check()?;

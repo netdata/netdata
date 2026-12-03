@@ -862,6 +862,57 @@ fn grouped_clock_fixture(page_size: usize) -> FixtureProvider {
 }
 
 #[test]
+fn computed_range_checks_its_own_output_hash_after_grouping() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let request = range(2_000, 4_000, 1_000);
+    for (expression, outer) in [
+        ("sum by (a) (rate(counter_total[2s]))", false),
+        (
+            "avg_over_time((sum by (a) (rate(counter_total[2s])))[2s:1s])",
+            true,
+        ),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 2);
+        for (i, row) in provider.series.iter_mut().enumerate() {
+            row.labels = vec![
+                (b"__name__".to_vec(), b"counter_total".to_vec()),
+                (
+                    b"a".to_vec(),
+                    crate::test_storage::FULL_LABEL_HASH_COLLISION_VALUES[i].to_vec(),
+                ),
+                (b"z".to_vec(), vec![b'a' + i as u8]),
+            ];
+        }
+        let mut sink = Transaction::default();
+        let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+        if outer {
+            assert!(matches!(
+                report.result,
+                Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
+            ));
+            assert_eq!(
+                provider.series[0]
+                    .source
+                    .counters
+                    .opened
+                    .load(Ordering::Relaxed),
+                0
+            );
+            assert_eq!((sink.points, sink.commits), (0, 0));
+        } else {
+            report.result.unwrap();
+            assert_eq!((sink.points, sink.commits), (6, 1));
+        }
+        provider.assert_closed();
+        report.observations.assert_memory_released();
+    }
+}
+
+#[test]
 fn computed_groups_follow_the_subquery_clock_and_count_outer_memberships() {
     let q = Engine::default()
         .compile(
