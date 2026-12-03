@@ -111,7 +111,7 @@ static bool websocket_thread_init_poll(WEBSOCKET_THREAD *wth) {
 
         // Set pipe to non-blocking
 #if defined(OS_WINDOWS)
-        if (sock_setnonblock(wth->cmd.pipe[PIPE_READ], true) == -1) {
+        if (sock_setnonblock(wth->cmd.pipe[PIPE_READ], true) != 1) {
 #else
         if(fcntl(wth->cmd.pipe[PIPE_READ], F_SETFL, O_NONBLOCK) == -1) {
 #endif

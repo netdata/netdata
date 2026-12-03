@@ -286,28 +286,11 @@ static bool status_file_io_save_this(const char *directory, const char *filename
         return false;
     }
 
-    /* Rename temp file to target file */
-#if defined(OS_WINDOWS)
-    // UCRT open/unlink and Win32 publication must all address the same native
-    // paths; translate the complete names, including configured directory prefixes.
-    wchar_t *native_temp = os_translate_msys_to_windows_pathW(temp);
-    wchar_t *native_final = os_translate_msys_to_windows_pathW(final);
-    if (!native_temp || !native_final ||
-        !MoveFileExW(native_temp, native_final,
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        freez(native_temp);
-        freez(native_final);
+    /* Rename temp file to target file (on Windows: MoveFileExW on the translated native paths) */
+    if (os_rename(temp, final) != 0) {
         status_file_io_unlink_path(temp);
         return false;
     }
-    freez(native_temp);
-    freez(native_final);
-#else
-    if (rename(temp, final) != 0) {
-        status_file_io_unlink_path(temp);
-        return false;
-    }
-#endif
 
     return true;
 }
