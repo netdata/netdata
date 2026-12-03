@@ -519,7 +519,10 @@ impl PointwiseFunction {
             "histogram_avg" => Self::HistogramAvg,
             "histogram_stdvar" => Self::HistogramStdVar,
             "histogram_stddev" => Self::HistogramStdDev,
-            _ => Self::Float(FloatFunction::parse(name)?, [1.0, 0.0]),
+            _ => Self::Float(
+                FloatFunction::parse(name)?,
+                FloatFunction::DEFAULT_PARAMETERS,
+            ),
         })
     }
     fn apply(
@@ -4927,7 +4930,7 @@ impl<'a, 'q, Q: QueryProvider + 'q> Machine<'a, 'q, Q> {
                             if arguments.len() > 1 {
                                 self.frames[index].state = State::Parameters {
                                     function: ParameterizedFunction::Pointwise(float),
-                                    parameters: [1.0, 0.0],
+                                    parameters: FloatFunction::DEFAULT_PARAMETERS,
                                     position: 0,
                                 };
                                 self.push_all(arguments[1])?;

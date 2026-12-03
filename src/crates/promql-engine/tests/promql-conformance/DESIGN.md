@@ -325,6 +325,14 @@ PromQL and 42.6–42.7 MiB for streaming on the adjacent gauge case. The corresp
 main-cache pin peaks were 588,448 B, 80,456–165,368 B and 318,728 B. Native supplies no query-owned
 byte counter. The separate stage 3 check covers high group cardinality.
 
+**Per-series functions.** The private evaluator uses the shared compensated sum, average and variance
+folds for `sum_over_time`, `avg_over_time`, `stdvar_over_time` and `stddev_over_time` over float samples.
+Single-argument float functions can consume each fold or rate output immediately. This includes `round(v)`
+with its default quantum of one and calendar functions with an explicit input vector. Each additional map
+uses one function slot per query. Mapping does not open a cursor or retain another copy of the input series.
+The private coverage here is for exact-name float inputs and the existing window and name-removal conditions.
+[Planner](../../src/streaming/query.rs) · [Numeric folds](../../src/range_reduce.rs) · [Float functions](../../src/float_functions.rs)
+
 DBengine already supports retained-window reads. Connecting that facility to the new evaluator and exposing
 the two anchors to external providers through a compatible extension or a versioned interface are subsequent
 steps. The migration ends with the retirement of the general and forward evaluation drivers.

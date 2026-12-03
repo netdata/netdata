@@ -37,6 +37,9 @@ pub(crate) enum FloatFunction {
     Calendar(CalendarFunction),
 }
 impl FloatFunction {
+    // PromQL uses a rounding quantum of one when the optional argument is absent.
+    pub(crate) const DEFAULT_PARAMETERS: [f64; 2] = [1.0, 0.0];
+
     pub(crate) fn parse(name: &str) -> Option<Self> {
         Some(match name {
             "abs" => Self::Abs,

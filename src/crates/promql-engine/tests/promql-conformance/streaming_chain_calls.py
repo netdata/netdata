@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 CRATE = HERE.parents[1]
 SOURCES = ("src/streaming.rs", "src/streaming/cursor.rs", "src/streaming/computed.rs",
            "src/streaming/query.rs", "src/streaming/group.rs", "src/streaming/subquery.rs", "src/aggregation.rs",
-           "src/range_rolling.rs", "src/execution.rs",
+           "src/range_rolling.rs", "src/range_reduce.rs", "src/float_functions.rs", "src/evaluator.rs", "src/execution.rs",
            "src/bin/query_fixture.rs")
 
 
@@ -32,6 +32,13 @@ def source_hashes():
             if path.parent == HERE and path.suffix == ".py":
                 files.add(path)
     return {str(path.relative_to(CRATE)): sha(path) for path in sorted(files)}
+
+
+FLOAT_MAPS = (
+    "abs ceil floor exp sqrt ln log2 log10 sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh "
+    "rad deg sgn round days_in_month day_of_month day_of_week day_of_year hour minute month year"
+).split()
+NUMERIC_FOLDS = ("sum_over_time", "avg_over_time", "stdvar_over_time", "stddev_over_time")
 
 
 def cases():
@@ -72,6 +79,15 @@ def cases():
     ]:
         rows.append(series({"__name__": name, "job": "worker", "instance": instance},
                            [(time, value, "float") for time, value in data]))
+    numeric = [(1, 1e16), (2, 1.), (3, -1e16),
+               (5, 1e9 + .125), (6, 1e9 + .25), (7, 1e9 + .375),
+               (9, float("inf")), (10, "7ff8000000000035"), (11, float("-inf")),
+               (12, "7ff0000000000002"), (13, -0.)]
+    rows.append(series({"__name__": "numeric", "job": "worker"},
+                       [(t * 1000, v, "float") for t, v in numeric]))
+    map_values = [-1.5, -.5, -0., .5, 1.5, float("inf"), float("-inf"), "7ff8000000000042", 951782400.]
+    rows.append(series({"__name__": "map_probe"},
+                       [(i * 1000, v, "float") for i, v in enumerate(map_values, 1)]))
     nested = "avg_over_time((sum by (job) (rate(%s[2s])))[4s:2s])"
     requests = []
     for expression, first, last, step in [
@@ -91,6 +107,9 @@ def cases():
         (nested % "clock_total", 8000, 12_000, 3000),
         (nested % "clock", 5000, 12_000, 3000),
         (nested % "clock", 8000, 12_000, 3000),
+        *((f"{name}(numeric[3s])", 3000, 15_000, 2000) for name in NUMERIC_FOLDS),
+        *((f"{name}(avg_over_time(map_probe[1s]))", 1000, 9000, 1000) for name in FLOAT_MAPS),
+        ("sum by (job) (ceil(sqrt(abs(sum_over_time(numeric[3s])))))", 3000, 15_000, 2000),
     ]:
         requests.append({"id": f"stream-{len(requests)}", "query": expression,
                          "profile": "server-default", "mode": "range", "start_ms": first,
@@ -115,7 +134,9 @@ def qualify(oracle, binaries, output):
     checked_original(expected, group["requests"])
     point_counts = [sum(len(row["points"]) for row in result["rows"])
                     for result in expected["results"]]
-    if point_counts != [82, 82, 82, 82, 2, 0, 0, 41, 41, 3, 1, 2, 3, 2, 1, 0]:
+    chain_counts = [82, 82, 82, 82, 2, 0, 0, 41, 41, 3, 1, 2, 3, 2, 1, 0]
+    function_counts = [7] * len(NUMERIC_FOLDS) + [9] * len(FLOAT_MAPS) + [7]
+    if point_counts != chain_counts + function_counts:
         raise ValueError(f"reference output counts changed: {point_counts}")
     if expected["results"][6]["infos"]:
         raise ValueError("the reference reported a counter-name note for a one-sample window")
@@ -130,6 +151,18 @@ def qualify(oracle, binaries, output):
             raise ValueError(f"subquery membership changed at {index}")
     if len(expected["results"][14]["infos"]) != 1 or expected["results"][15]["infos"]:
         raise ValueError("the cropped subquery must exclude the only productive non-counter rate")
+    by_query = {req["query"]: result for req, result in zip(group["requests"], expected["results"], strict=True)}
+    for expression, tick, wanted in [
+        ("sum_over_time(numeric[3s])", 3000, 1.),
+        ("stdvar_over_time(numeric[3s])", 7000, 1. / 96.),
+        ("round(avg_over_time(map_probe[1s]))", 1000, -1.),
+        ("round(avg_over_time(map_probe[1s]))", 2000, 0.),
+        ("round(avg_over_time(map_probe[1s]))", 4000, 1.),
+    ]:
+        row, = by_query[expression]["rows"]
+        point, = (p for p in row["points"] if p["time_ms"] == tick)
+        if point["float"] != struct.pack(">d", wanted).hex():
+            raise ValueError(f"{expression} at {tick} disagrees with the fixture arithmetic")
     contracts = [{"id": req["id"], "ordered": True, "exact_numeric": True} for req in group["requests"]]
     summary = {
         "oracle": ORACLE_SHA256,
@@ -152,7 +185,9 @@ def qualify(oracle, binaries, output):
             actual = checked_candidate_packets(responses, [group])
             fetched = [response["observations"]["samples_fetched"] for response in responses[1:]]
             # Two dense series each cover 900 seconds. The sparse interval excludes its point at zero.
-            if fetched != [1800, 1800, 1800, 1800, 6, 0, 1, 1800, 1800, 11, 3, 6, 14, 8, 2, 0]:
+            chain_reads = [1800, 1800, 1800, 1800, 6, 0, 1, 1800, 1800, 11, 3, 6, 14, 8, 2, 0]
+            function_reads = [11] * len(NUMERIC_FOLDS) + [9] * len(FLOAT_MAPS) + [11]
+            if fetched != chain_reads + function_reads:
                 raise ValueError(f"source positions per query changed: {fetched}; evidence in {task}")
             report = compare(expected, actual, contracts)
             if not report["bitwise_pass"]:

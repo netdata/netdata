@@ -6,6 +6,8 @@ use crate::{
     float_functions::FloatFunction,
     frontend::ast::MatchType,
     query_scopes::Grid,
+    range_float::RateKind,
+    range_rates::RateFunction,
     range_reduce::FoldKind,
     range_rolling::{RollingOperator, WindowSchedule, WindowWork, Windows},
     statistics::{OwnedSamples, PrimaryProgress},
@@ -79,7 +81,9 @@ impl FoldRun<'_> {
         }
         for function in self.plan.maps.iter().rev() {
             self.control.check()?;
-            value = function.apply(value, [0.; 2]).expect("unary float map");
+            value = function
+                .apply(value, FloatFunction::DEFAULT_PARAMETERS)
+                .expect("validated single-argument float function");
         }
         Ok(Some(value))
     }
@@ -170,13 +174,21 @@ impl Plan {
                 return Err(unsupported().into());
             };
             let arg = arena.unparenthesized(*arg, control, account)?;
-            match function.name {
-                "abs" => maps.push(FloatFunction::Abs),
-                "rate" => break (RollingOperator::Rate, arg),
-                "avg_over_time" => break (RollingOperator::Numeric(FoldKind::Avg), arg),
-                _ => return Err(unsupported().into()),
+            if let Some(map) = FloatFunction::parse(function.name) {
+                maps.push(map);
+                node = arg;
+                continue;
             }
-            node = arg;
+            let operator = match RangeFunction::parse(function.name) {
+                Some(RangeFunction::Rate(RateFunction::Extrapolated(RateKind::Rate))) => {
+                    RollingOperator::Rate
+                }
+                Some(RangeFunction::Fold(
+                    kind @ (FoldKind::Avg | FoldKind::Sum | FoldKind::Stdvar | FoldKind::Stddev),
+                )) => RollingOperator::Numeric(kind),
+                _ => return Err(unsupported().into()),
+            };
+            break (operator, arg);
         };
         let Expr::Matrix {
             selector,
