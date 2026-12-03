@@ -1086,6 +1086,55 @@ repeat measurements are recorded separately. This live fixture exercises
 floats. The public C fixture supplies the histogram inputs.
 [Signed source, profile controls and native cost](streaming-moving-fold-profiles-qualification.json)
 
+#### Literal quantiles and fractions of native histogram samples
+
+`histogram_quantile(q, vector)` and `histogram_fraction(lo, hi, vector)`
+use the pointwise map pipeline when their scalar arguments are literals.
+They compose with selectors, stored windows, and moving windows that can
+already supply a typed result. Each call consumes a histogram and returns a
+float. The frozen evaluator uses the same bucket arithmetic. A float histogram
+is borrowed directly. An integer histogram is converted into query-accounted
+float buckets for the call and released immediately. This per-point allocation
+is recorded for the stage 3 cost review.
+
+An invalid quantile warns once even for an empty vector. A live float without
+`le` produces a warning at the vector argument and contributes no row.
+Immediate name removal omits the metric from that warning and from native
+NaN information. Delayed removal includes it. Warnings and infos are compared
+by their full text and source position within each severity. Merging child
+diagnostics before the parent preserves the outer position when the same
+message occurs at both nodes. A later provider error aborts provisional output
+and discards those diagnostics.
+
+Prometheus accepts a native histogram carrying `le` and keeps that label.
+It can also combine float buckets across series. Until stage 5 handles those
+cases together, the private evaluator declines any roster with an `le`
+label after catalog expansion and before opening a sample cursor.
+
+Each streaming panel completed **10,855 of 21,442** queries. The gain of 2,669
+includes 2,548 direct-selector cases and 121 stored-rate compositions. All
+177,768 previously completed records across the twelve panels were identical.
+The public C controls checked 824 executions, including nested warnings,
+fixed clocks, roster eligibility and later provider errors. Both optimized
+builds passed 1,211 unit tests with two ignored in each.
+
+| 32 ticks per member | Frozen first / repeat | Streaming first / repeat | Peak query-owned bytes, frozen / streaming |
+|---|---:|---:|---:|
+| Quantile, 1 member | 1.174 / 0.934 ms | 0.162 / 0.035 ms | 17,736 / 8,463 |
+| Quantile, 20 members | 17.402 / 16.979 ms | 0.823 / 0.692 ms | 61,891 / 18,127 |
+| Fraction, 1 member | 1.307 / 1.085 ms | 0.156 / 0.038 ms | 18,318 / 8,469 |
+| Fraction, 20 members | 17.344 / 17.099 ms | 0.848 / 0.713 ms | 62,473 / 18,133 |
+
+This benchmark uses the public C provider with in-memory native histograms.
+Netdata DBengine stores floats, so a native Netdata latency comparison for
+these inputs is unavailable. Four paired fresh-process runs per workload
+timed the first execution after compilation and 24 repeats. Across timing
+and separate resource runs, all 271,488 output values matched pinned Go.
+For 20 members, either function delivered 640 positions through 20 cursor
+opens. Frozen delivered 53,760 through 2,580 opens. Both held at most one
+cursor at once and released all query-owned bytes.
+[Signed source, full-panel coverage, Go behavior and measured resource costs](streaming-histogram-distributions-qualification.json)
+
 The private moving evaluator can still decline after reading a histogram in
 rate, increase, delta, sum, average, instantaneous rate or delta, changes
 and resets. For first- and last-value results, two cases remain open. A
