@@ -44,6 +44,7 @@ func readHostTable(dir string) (*inventory.Table, error) {
 
 func (c *Collector) initBaselineStore() {
 	if c.baseline.path == "" {
+		// Existing baselines use the literal directory name, including any trailing space.
 		dir := cmp.Or(pluginconfig.VarLibDir(), buildinfo.VarLibDir, buildinfo.DefaultVarLibDir)
 		c.baseline.path = filepath.Join(dir, stateFileName)
 	}

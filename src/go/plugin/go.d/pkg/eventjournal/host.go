@@ -5,7 +5,6 @@ package eventjournal
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -13,14 +12,10 @@ import (
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 	"github.com/netdata/systemd-journal-sdk/go/journalhost"
 
-	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 	"github.com/netdata/netdata/go/plugins/pkg/pluginconfig"
 )
 
-const (
-	varLibDirEnv     = "NETDATA_LIB_DIR"
-	hostStateDirName = "systemd-journal-sdk"
-)
+const hostStateDirName = "systemd-journal-sdk"
 
 // Host is the journal host identity: the machine and boot IDs written into journal headers and the monotonic clock
 // of the boot.
@@ -41,22 +36,9 @@ type HostConfig struct {
 // their journals carry the same machine ID.
 func DefaultHostConfig() HostConfig {
 	return HostConfig{
-		StateDir:             filepath.Join(varLibDir(), hostStateDirName),
+		StateDir:             filepath.Join(pluginconfig.StateDir(), hostStateDirName),
 		HostFilesystemPrefix: hostFilesystemPrefix(),
 	}
-}
-
-func varLibDir() string {
-	if dir := strings.TrimSpace(pluginconfig.VarLibDir()); dir != "" {
-		return filepath.Clean(dir)
-	}
-	if dir := strings.TrimSpace(os.Getenv(varLibDirEnv)); dir != "" {
-		return filepath.Clean(dir)
-	}
-	if dir := strings.TrimSpace(buildinfo.VarLibDir); dir != "" {
-		return filepath.Clean(dir)
-	}
-	return filepath.Clean(buildinfo.DefaultVarLibDir)
 }
 
 func hostFilesystemPrefix() string {

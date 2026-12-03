@@ -69,9 +69,9 @@ type Publisher struct {
 	writeFile              func(context.Context, string, Document, func(string, string) error) error
 }
 
-func NewPublisher(source Source, varLibDir string) *Publisher {
+func NewPublisher(source Source, stateDir string) *Publisher {
 	// A prior run may have published a complete checkpoint without finishing rotation.
-	p := &Publisher{Logger: logger.New(), source: source, directory: DirectoryPath(varLibDir),
+	p := &Publisher{Logger: logger.New(), source: source, directory: DirectoryPath(stateDir),
 		runID: uuid.NewString(), changed: make(chan struct{}, 1), prunePending: true,
 		rename: os.Rename, remove: os.Remove}
 	p.writeFile = p.writeArchiveFile

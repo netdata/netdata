@@ -154,7 +154,7 @@ import (
 )
 
 // NewRegistry gives each Agent its own shared SNMP state and publisher.
-func NewRegistry(varLibDir string) (collectorapi.Registry, *snmpdiag.Publisher) {
+func NewRegistry(stateDir string) (collectorapi.Registry, *snmpdiag.Publisher) {
 	registry := maps.Clone(collectorapi.DefaultRegistry)
 
 	// These collectors share SNMP state; wire them together here instead of
@@ -169,7 +169,7 @@ func NewRegistry(varLibDir string) (collectorapi.Registry, *snmpdiag.Publisher) 
 		MaxConcurrent: reversedns.DefaultMaxConcurrent,
 	})
 
-	publisher := snmpdiag.NewPublisher(deviceStore, varLibDir)
+	publisher := snmpdiag.NewPublisher(deviceStore, stateDir)
 	registry["snmp"] = snmp.Creator(deviceStore, publisher)
 	registry["snmp_topology"] = snmptopology.Creator(deviceStore, trapEnrichment, reverseDNS, publisher)
 	registry["snmp_traps"] = snmptraps.Creator(deviceStore, trapEnrichment, reverseDNS)

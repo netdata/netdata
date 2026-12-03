@@ -175,6 +175,10 @@ retain their existing behavior.
 
 ## Collector-owned State Files
 
+Place new state files under `pluginconfig.StateDir()` joined with a collector-specific subpath. When migrating
+existing files, preserve their path semantics. For example, the SMBIOS memory baseline uses the literal directory
+name, including any trailing whitespace.
+
 Use `src/go/pkg/safefile` for no-follow bounded reads, randomized exclusive replacement, verified directory creation
 and descriptor-based permission changes. Its configured-input `Open`/`Read` APIs retain symlink following; state uses
 `ReadNoFollow`. See [the API and durability contract](../../../pkg/safefile/README.md).

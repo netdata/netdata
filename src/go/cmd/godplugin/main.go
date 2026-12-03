@@ -61,7 +61,7 @@ func main() {
 	}
 	isTerminal := terminal.IsTerminal()
 	isInsideK8s := hostinfo.IsInsideK8sCluster()
-	baseRegistry, publisher := collector.NewRegistry(pluginconfig.VarLibDir())
+	baseRegistry, publisher := collector.NewRegistry(pluginconfig.StateDir())
 	moduleRegistry := moduleRegistryWithSystemdPolicy(baseRegistry, hostinfo.SystemdVersion)
 	var services []composition.ProcessService
 	if !isTerminal {
