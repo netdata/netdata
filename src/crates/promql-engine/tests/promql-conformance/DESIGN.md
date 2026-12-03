@@ -1466,8 +1466,8 @@ within paired restores before taking their median.
 
 The paired repeat CPU ratios against previous streaming were 1.17× for sum
 and 1.10× for average. Host CPU pressure ranged from 16.4–22.7% in the
-sum timing runs and 1.2–9.8% in the average runs. Carry the float-only
-repeat regressions into the stage 3 profile.
+sum timing runs and 1.2–9.8% in the average runs. The matched follow-up
+below measures the correction on the same float workload.
 
 The streaming builds decoded 21,504 positions on the ordinary grid, including
 the clipped-end control, and 21,505 when a successor was required. Each used
@@ -1480,6 +1480,47 @@ order reversed. The average used 8,572,928 process read bytes on first use
 and zero on repeat in both streaming builds.
 
 [Signed source, provider checks and four-arm native comparison](streaming-moving-histogram-folds-qualification.json)
+
+#### Float cost at moving-window boundaries
+
+A sample between two evaluation ticks can enter a window. Only reaching or
+passing the next tick can close one. The moving reader now tests for completion
+at those boundaries. A successor that proves a gap still waits for the previous
+window to finish. A stale float or histogram cannot open a window. For four
+queries with 672 ticks each, rolling completion calls fell from 88,784 to
+2,688. The public provider matched all 1,384 checks, including flags and
+sample counts on injected failures. Each of the six streaming panels kept
+11,542 of 21,442 cases, with all 197,904 previously completed records identical
+across both evaluators. Both optimized builds passed 1,223 unit tests.
+
+The Netdata comparison used the same 32-sample windows as the preceding test.
+Fifty restored processes returned 1,864,128 exact values. Each engine served
+five first requests and ten sets of 24 measured repeats per operation, with
+three warmups per operation and restore. Times are median first HTTP latency
+and median of the per-restore mean repeat latency. Ratios were paired within
+restore order before taking the median.
+
+| Operation | Native first / repeat | Streaming first / repeat | Streaming / native repeat CPU / wall | Repeat CPU vs. first histogram build | Repeat CPU vs. pre-histogram build |
+|---|---:|---:|---:|---:|---:|
+| Sum | 8.80 / 2.13 ms | 27.44 / 4.70 ms | 1.92× / 2.25× | 0.931× | 0.973× |
+| Average | 8.88 / 2.13 ms | 24.74 / 4.73 ms | 1.88× / 2.21× | 0.928× | 0.965× |
+
+The 97.85% paired intervals for repeat CPU against pre-histogram streaming
+were 0.936–0.987× for sum and 0.943–0.996× for average. Two copies of the
+same binary gave intervals of 0.922–1.189× and 0.948–1.182×. This comparison
+recovers the earlier CPU regression. The size of an improvement around 3%
+is less certain. First-use streaming wall was 3.19× and 2.98× native in
+paired restores. Against pre-histogram streaming it was 1.09× and 1.06×.
+
+All three streaming builds delivered 21,504 positions on one cursor and
+22 pages, with 1,005 codec-prefix positions. First and repeat owned peaks
+were 674,444 / 79,627 B, and request pins were 299,489 / 3,272 B. All
+requests returned every owned byte and pin. The observed first/repeat process
+reads were 8,572,928 / 0 B. Host CPU pressure ranged from 0.85% to 2.93%.
+The stage 3 native cost comparison still includes the evaluator and output
+cost on the ordinary float workload.
+
+[Paired Netdata timings, CPU intervals and provider checks](streaming-moving-window-grid-cost-qualification.json)
 
 #### Moving histogram rate, increase and delta
 
