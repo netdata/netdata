@@ -202,7 +202,7 @@ static void rrdhost_load_rrdcontext_data_failed(RRDHOST *host, const char *what)
     // the SQLite error itself is logged where the statement fails
     nd_log(NDLS_DAEMON, NDLP_ERR,
            "RRDCONTEXT: failed to read the %s of node '%s' from the metadata database; "
-           "metadata that was not read is loaded again on the next restart",
+           "the Agent will retry the read on restart",
            what, rrdhost_hostname(host));
 }
 
@@ -231,9 +231,13 @@ void rrdhost_load_rrdcontext_data(RRDHOST *host) {
     if (unlikely(exit_initiated_get()))
         return;
 
-    bool dimensions_read = ctx_get_dimension_list(&host->host_id.uuid, rrdinstance_load_dimension_callback, host);
-    if((!dimensions_read || th_rowid_lookup_failures) && !exit_initiated_get())
+    if(!ctx_get_dimension_list(&host->host_id.uuid, rrdinstance_load_dimension_callback, host) && !exit_initiated_get())
         rrdhost_load_rrdcontext_data_failed(host, "dimensions");
+    if(th_rowid_lookup_failures && !exit_initiated_get())
+        nd_log(NDLS_DAEMON, NDLP_ERR,
+               "RRDCONTEXT: node '%s': dimension rowid lookup failed %zu times while merging charts; "
+               "each failed comparison used the incoming row",
+               rrdhost_hostname(host), th_rowid_lookup_failures);
     if (unlikely(exit_initiated_get()))
         return;
 
