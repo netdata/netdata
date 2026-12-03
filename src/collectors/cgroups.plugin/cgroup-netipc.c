@@ -6,6 +6,14 @@
 
 #ifdef OS_LINUX
 
+#if defined(ENABLE_PLUGIN_EBPF_DEV) && defined(OS_LINUX)
+#include "collectors/collectors-ipc/ebpf-process-scopes.h"
+#include <fcntl.h>
+#include <linux/magic.h>
+#include <poll.h>
+#include <sys/vfs.h>
+#endif
+
 #define CGROUP_NETIPC_SERVICE_NAME "cgroups-snapshot"
 #define CGROUP_NETIPC_WORKER_COUNT 2
 
@@ -64,6 +72,40 @@ static int cgroup_snapshot_label_cb(
     return 0;
 }
 
+#if defined(ENABLE_PLUGIN_EBPF_DEV) && defined(OS_LINUX)
+static bool cgroup_scope_mount_stat(struct stat *st) {
+    struct statfs fs;
+    return cgroup_use_unified_cgroups && cgroup_unified_base &&
+           statfs(cgroup_unified_base, &fs) == 0 && fs.f_type == CGROUP2_SUPER_MAGIC &&
+           stat(cgroup_unified_base, st) == 0;
+}
+
+static uint64_t cgroup_scope_dir_id(const char *path, const struct stat *st) {
+    // On 64-bit kernels with the process job's BTF tracepoints, kernfs
+    // exposes the full ID as the inode. Narrow inodes omit the generation.
+    if (sizeof(long) >= sizeof(uint64_t) && sizeof(st->st_ino) >= sizeof(uint64_t))
+        return st->st_ino;
+
+    union {
+        struct file_handle handle;
+        unsigned char storage[sizeof(struct file_handle) + sizeof(uint64_t)];
+    } fh = { .handle.handle_bytes = sizeof(uint64_t) };
+    uint64_t id = 0;
+    int fd = open(path, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+
+    struct stat opened;
+    int mount_id;
+    if (fstat(fd, &opened) == 0 && opened.st_dev == st->st_dev && opened.st_ino == st->st_ino &&
+        name_to_handle_at(fd, "", &fh.handle, &mount_id, AT_EMPTY_PATH) == 0 &&
+        fh.handle.handle_bytes == sizeof(id))
+        memcpy(&id, fh.handle.f_handle, sizeof(id));
+    close(fd);
+    return id;
+}
+#endif
+
 static bool cgroup_snapshot_should_log_generation(uint64_t *last_logged_generation, uint64_t snapshot_generation) {
     uint64_t expected = __atomic_load_n(last_logged_generation, __ATOMIC_RELAXED);
     while (expected != snapshot_generation) {
@@ -93,6 +135,11 @@ void cgroup_snapshot_rebuild_and_publish(void) {
     char name_buf[256];
     char path_buf[FILENAME_MAX + 1];
 
+#if defined(ENABLE_PLUGIN_EBPF_DEV) && defined(OS_LINUX)
+    struct stat scope_mount;
+    bool has_scope_mount = cgroup_scope_mount_stat(&scope_mount);
+#endif
+
     for (struct cgroup *cg = cgroup_root; cg; cg = cg->next) {
         CGROUP_SNAPSHOT_ENTRY *e = cgroup_snapshot_builder_add_entry(sb, cg->id);
         if (!e)
@@ -115,6 +162,17 @@ void cgroup_snapshot_rebuild_and_publish(void) {
             char dir_path[FILENAME_MAX + 1];
             snprintfz(dir_path, sizeof(dir_path) - 1, "%s%s", cgroup_unified_base, cg->id);
             has_dir_identity = (stat(dir_path, &dir_st) == 0);
+
+#if defined(ENABLE_PLUGIN_EBPF_DEV) && defined(OS_LINUX)
+            if (has_scope_mount && has_dir_identity && S_ISDIR(dir_st.st_mode) &&
+                dir_st.st_dev == scope_mount.st_dev && enabled && cg->processed && !cg->pending_renames) {
+                e->scope_id = cgroup_scope_dir_id(dir_path, &dir_st);
+                if (e->scope_id) {
+                    char chart_type[RRD_ID_LENGTH_MAX + 1];
+                    e->scope_chart_name = string_strdupz(cgroup_chart_type(chart_type, cg));
+                }
+            }
+#endif
         } else if (!cgroup_find_procs_path_v1(path_buf, sizeof(path_buf), cg->id)) {
             enabled = 0;
             has_dir_identity = cgroup_stat_dir_v1(cg->id, &dir_st);
@@ -209,7 +267,138 @@ static void cgroup_netipc_server_thread(void *arg) {
     nipc_server_run((nipc_managed_server_t *)arg);
 }
 
+#if defined(ENABLE_PLUGIN_EBPF_DEV) && defined(OS_LINUX)
+static ND_THREAD *cgroup_scope_thread;
+
+static void cgroup_scope_format_row(BUFFER *row, const CGROUP_SNAPSHOT_ENTRY *entry) {
+    buffer_flush(row);
+    buffer_json_initialize(row, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_MINIFY);
+    buffer_json_member_add_uint64(row, "cgroup", entry->scope_id);
+    buffer_json_member_add_string(row, "id", string2str(entry->scope_chart_name));
+    buffer_json_member_add_boolean(row, "service", entry->options & CGROUP_OPTIONS_SYSTEM_SLICE_SERVICE);
+    buffer_json_member_add_object(row, "labels");
+    for (uint16_t i = 0; i < entry->label_count; i++)
+        buffer_json_member_add_string(row, string2str(entry->labels[i].key), string2str(entry->labels[i].value));
+    buffer_json_finalize(row);
+}
+
+static bool cgroup_scope_format_batch(
+    BUFFER *packet, BUFFER *row, uint64_t generation, size_t *next, bool *complete) {
+    static const char prefix[] = "{\"type\":\"cgroups\",\"rows\":[";
+    static const char suffix[] = "]}";
+    bool valid = true;
+
+    buffer_flush(packet);
+    buffer_fast_strcat(packet, prefix, sizeof(prefix) - 1);
+    // Release the store before sending so socket backpressure cannot stall discovery.
+    const CGROUP_SNAPSHOT_STORE *store = cgroup_snapshot_store_acquire();
+    if (cgroup_snapshot_store_generation(store) != generation) {
+        cgroup_snapshot_store_release();
+        return false;
+    }
+
+    size_t count = cgroup_snapshot_store_count(store);
+    for (; *next < count; ++*next) {
+        const CGROUP_SNAPSHOT_ENTRY *entry = cgroup_snapshot_store_at(store, *next);
+        if (!entry->scope_id)
+            continue;
+
+        cgroup_scope_format_row(row, entry);
+        size_t row_size = buffer_strlen(row);
+        if (row_size > EBPF_SCOPE_PACKET_MAX - (sizeof(prefix) - 1) - (sizeof(suffix) - 1)) {
+            valid = false;
+            break;
+        }
+
+        bool has_rows = buffer_strlen(packet) > sizeof(prefix) - 1;
+        if (buffer_strlen(packet) + has_rows + row_size + sizeof(suffix) - 1 > EBPF_SCOPE_PACKET_MAX)
+            break;
+
+        if (has_rows)
+            buffer_putc(packet, ',');
+        buffer_fast_strcat(packet, buffer_tostring(row), row_size);
+    }
+    *complete = *next == count;
+    cgroup_snapshot_store_release();
+    buffer_fast_strcat(packet, suffix, sizeof(suffix) - 1);
+    return valid;
+}
+
+static bool cgroup_scope_send_packet(
+    struct ebpf_scope_peer *peer, const char *packet, size_t length, usec_t deadline) {
+    while (!nd_thread_signaled_to_cancel()) {
+        if (ebpf_scope_send(peer, packet, length))
+            return true;
+        if (peer->fd < 0 || (errno != EAGAIN && errno != EWOULDBLOCK) || now_monotonic_usec() >= deadline)
+            return false;
+
+        struct pollfd ready = { .fd = peer->fd, .events = POLLOUT };
+        int rc = poll(&ready, 1, 50);
+        if ((rc < 0 && errno != EINTR) || (ready.revents & (POLLERR | POLLHUP | POLLNVAL)))
+            return false;
+    }
+    return false;
+}
+
+static bool cgroup_scope_send_snapshot(
+    struct ebpf_scope_peer *peer, uint64_t generation, BUFFER *packet, BUFFER *row) {
+    usec_t deadline = now_monotonic_usec() + USEC_PER_SEC;
+    size_t next = 0;
+    bool complete = false;
+    while (!complete) {
+        if (!cgroup_scope_format_batch(packet, row, generation, &next, &complete) ||
+            !cgroup_scope_send_packet(peer, buffer_tostring(packet), buffer_strlen(packet), deadline))
+            return false;
+    }
+
+    static const char end[] = "{\"type\":\"end\"}";
+    return cgroup_scope_send_packet(peer, end, sizeof(end) - 1, deadline);
+}
+
+static void cgroup_scope_publish(void *arg __maybe_unused) {
+    struct ebpf_scope_peer peer = EBPF_SCOPE_PEER_INITIALIZER;
+    uint64_t sent_peer = 0;
+    uint64_t sent_generation = 0;
+    BUFFER *packet = buffer_create(EBPF_SCOPE_PACKET_MAX, NULL);
+    BUFFER *row = buffer_create(1024, NULL);
+    heartbeat_t heartbeat;
+    heartbeat_init(&heartbeat, USEC_PER_SEC);
+
+    while (!nd_thread_signaled_to_cancel()) {
+        if (ebpf_scope_connect(&peer, "cgroups")) {
+            const CGROUP_SNAPSHOT_STORE *store = cgroup_snapshot_store_acquire();
+            uint64_t generation = cgroup_snapshot_store_generation(store);
+            cgroup_snapshot_store_release();
+
+            if (generation && (sent_peer != peer.generation || sent_generation != generation)) {
+                if (cgroup_scope_send_snapshot(&peer, generation, packet, row)) {
+                    sent_peer = peer.generation;
+                    sent_generation = generation;
+                }
+                else {
+                    // Dropping the connection discards any staged batches.
+                    ebpf_scope_disconnect(&peer);
+                }
+            }
+        }
+        heartbeat_next(&heartbeat);
+    }
+
+    ebpf_scope_disconnect(&peer);
+    buffer_free(row);
+    buffer_free(packet);
+}
+#endif
+
 void cgroup_netipc_init(void) {
+#if defined(ENABLE_PLUGIN_EBPF_DEV) && defined(OS_LINUX)
+    if (cgroup_use_unified_cgroups) {
+        cgroup_scope_thread = nd_thread_create(
+            "CGSCOPE", NETDATA_THREAD_OPTION_MANUAL_JOIN | NETDATA_THREAD_OPTION_DONT_LOG | NETDATA_THREAD_OPTION_NO_RETRY,
+            cgroup_scope_publish, NULL);
+    }
+#endif
+
     uint64_t auth = netipc_auth_token();
 
     nipc_server_config_t config = {
@@ -252,6 +441,14 @@ void cgroup_netipc_init(void) {
 }
 
 void cgroup_netipc_cleanup(void) {
+#if defined(ENABLE_PLUGIN_EBPF_DEV) && defined(OS_LINUX)
+    if (cgroup_scope_thread) {
+        nd_thread_signal_cancel(cgroup_scope_thread);
+        nd_thread_join(cgroup_scope_thread);
+        cgroup_scope_thread = NULL;
+    }
+#endif
+
     if (!cgroup_netipc_thread)
         return;
 

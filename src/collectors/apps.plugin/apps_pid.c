@@ -499,6 +499,15 @@ static void invalidate_pid_identity(struct pid_stat *p) {
     p->matched_by_config = false;
 }
 
+#if defined(ENABLE_PLUGIN_EBPF_DEV) && defined(OS_LINUX)
+void apps_reset_pid_identity(struct pid_stat *p) {
+    string_freez(p->cmdline);
+    p->cmdline = NULL;
+    p->comm_collected = false;
+    invalidate_pid_identity(p);
+}
+#endif
+
 static void rebuild_pid_identity(struct pid_stat *p) {
     // Windows can supply cmdline before the first comm sample.
     if(!p->comm_collected) return;

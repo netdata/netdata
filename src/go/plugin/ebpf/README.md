@@ -166,8 +166,42 @@ fall in different samples. For the current number of zombies, use the
 Set `report_errors: true` to count failures returned by native `clone` and
 `clone3` handlers and, on amd64, `fork` and `vfork`. This requires fexit support
 for those handlers. Internal syscall restarts and calls rejected before handler
-entry, such as a seccomp denial, are excluded. The default attaches only the
-scheduler probes. All process metrics are host-wide.
+entry, such as a seccomp denial, are excluded. With the default settings the
+job attaches only the scheduler probes and reports host totals.
+
+### Process activity by workload
+
+Set `collect_pids: true` in the `process` job to add workload charts. The Go
+collector publishes them. Run the Agent and apps.plugin from the same opt-in
+development build so they can supply the workload names and labels. Older peers
+can still collect their existing metrics; they cannot supply these assignments.
+Use a single process collector per node when comparing metrics with the shipped
+C process job. Both collectors publish the same scoped contexts.
+
+| Scope | Attribution |
+| --- | --- |
+| Application (`app.ebpf_*`) | The app group assigned by apps.plugin to the worker. The collector verifies which process apps.plugin read, including when apps.plugin reads a host-mounted `/proc`. A process that lives entirely between two scans can contribute to the host without appearing in any app total. |
+| Cgroup (`cgroup.*`) or service (`systemd.service.*`) | The worker's unified cgroup at the kernel event. The Agent supplies the discovered identity and chart labels. Two directories created successively at the same path have separate identities. Hosts with v1 or hybrid cgroups still get host and app metrics. |
+
+A start belongs to the new worker, including a child created directly in another
+cgroup. A failed create belongs to the caller. A release belongs to the workload
+at exit, even if a thread's app group later changes or the cgroup disappears
+before reaping. Each scoped chart has one `calls` dimension in `calls/s`.
+`report_errors` enables the failed-creation chart for each scope.
+
+Scoped mode requires BPF ring buffers and task storage. App charts also require
+a traceable `proc_tgid_stat` for matching the classifier's reads. The job reports
+an unavailable app hook and continues with the other scopes. The scope feed is
+local to the network namespace. The Agent, apps.plugin and ebpf-dev.plugin use
+the same service account to exchange classification data. Command lines are used
+by the normal app grouping rules and are never sent through the scope feed.
+
+If a burst fills the event ring, the kernel counts lost records. The job logs
+losses and keeps the events it can verify. It discards incomplete app assignments
+before accepting another scan. Scoped rates can therefore undercount during
+overload. Host counters advance in the kernel independently of that ring.
+Use `scope_target` to query a named service across cgroup recreations. Its
+`cgroup_id` label distinguishes directory lifetimes within a boot.
 
 ## Mount and synchronization calls
 

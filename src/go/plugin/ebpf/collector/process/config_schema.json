@@ -11,6 +11,12 @@
         "minimum": 1,
         "default": 10
       },
+      "collect_pids": {
+        "title": "Collect activity by workload",
+        "description": "Publish app charts for verified processes, and service and cgroup charts on unified cgroup v2.",
+        "type": "boolean",
+        "default": false
+      },
       "report_errors": {
         "title": "Collect task creation failures",
         "description": "Attach additional probes to count failed native fork-family calls.",

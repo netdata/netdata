@@ -69,6 +69,21 @@ The worker forks, replaces a child with exec, leaves it as a zombie until a
 later sample, and starts and joins a thread. Both modes also exercise failed
 fork-family calls and a denial before syscall-handler entry.
 
+The scoped tests use a writable unified cgroup hierarchy and create a nested PID
+namespace. Run them in a disposable guest. Build the `internal/process` test
+binary with the same generated headers and pinned libbpf flags as `coverage.test`.
+
+```sh
+cc -O2 -pthread plugin/ebpf/internal/process/testdata/scoped-workload.c -o scoped-process-workload
+CGO_LDFLAGS="'$libbpf' -lelf -lz" go test -c -tags netdata_ebpf_libbpf \
+    -o scoped-process.test ./plugin/ebpf/internal/process
+sudo env NETDATA_EBPF_TEST_SCOPED_PROCESS_WORKER="$PWD/scoped-process-workload" \
+    ./scoped-process.test -test.v -test.run '^TestScopedNative'
+```
+
+The tests cover direct creation in a cgroup, migration, delayed release after
+cgroup removal, app identity in a nested proc mount, PID reuse and ring overflow.
+
 ## Filesystem method latency
 
 On a quiet, disposable BTF-enabled amd64 or arm64 guest, mount a writable

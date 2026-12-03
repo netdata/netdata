@@ -918,6 +918,10 @@ int main(int argc, char **argv) {
 
         netdata_mutex_lock(&apps_pids_mutex);
 
+#if defined(ENABLE_PLUGIN_EBPF_DEV) && defined(OS_LINUX)
+        apps_process_scope_generation = apps_process_scope_begin();
+#endif
+
         if(!collect_data_for_all_pids()) {
             netdata_log_error("Cannot collect /proc data for running processes. Disabling apps.plugin...");
             printf("DISABLE\n");
@@ -933,6 +937,12 @@ int main(int argc, char **argv) {
 
         aggregate_processes_to_targets();
 #if defined(OS_LINUX)
+#if defined(ENABLE_PLUGIN_EBPF_DEV)
+        if(apps_process_scope_generation) {
+            apps_process_scope_publish(apps_process_scope_generation, apps_process_scope_monotonic_ns());
+            apps_process_scope_generation = 0;
+        }
+#endif
         if (apps_ebpf_cachestat_is_available())
             apps_ebpf_accumulate_cachestat();
         if (apps_ebpf_dcstat_is_available())

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package process reports host-wide Linux task lifecycle events.
+// Package process reports Linux task lifecycle events.
 package process
 
 import (
@@ -25,6 +25,7 @@ const defaultUpdateEvery = 10
 
 type Config struct {
 	UpdateEvery  int  `yaml:"update_every,omitempty" json:"update_every"`
+	CollectPIDs  bool `yaml:"collect_pids,omitempty" json:"collect_pids"`
 	ReportErrors bool `yaml:"report_errors,omitempty" json:"report_errors"`
 }
 
@@ -42,12 +43,17 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	store     metrix.CollectorStore
-	processes metrix.SnapshotCounter
-	threads   metrix.SnapshotCounter
-	exited    metrix.SnapshotCounter
-	released  metrix.SnapshotCounter
-	failed    metrix.SnapshotCounter
+	store         metrix.CollectorStore
+	meter         metrix.SnapshotMeter
+	scopedMetrics [3][5]metrix.SnapshotCounter
+	scoped        *scopedRuntime
+	openScoped    func(bool) (native.ScopedReader, error)
+	openFeed      func(context.Context, func(string, ...any)) (*scopeFeed, error)
+	processes     metrix.SnapshotCounter
+	threads       metrix.SnapshotCounter
+	exited        metrix.SnapshotCounter
+	released      metrix.SnapshotCounter
+	failed        metrix.SnapshotCounter
 
 	open   func(bool) (native.Reader, error)
 	reader native.Reader
@@ -56,16 +62,25 @@ type Collector struct {
 func New() *Collector {
 	store := metrix.NewCollectorStore()
 	meter := store.Write().SnapshotMeter("")
-	return &Collector{
-		Config:    Config{UpdateEvery: defaultUpdateEvery},
-		store:     store,
-		processes: meter.Counter("process_starts"),
-		threads:   meter.Counter("thread_starts"),
-		exited:    meter.Counter("task_exits"),
-		released:  meter.Counter("task_releases"),
-		failed:    meter.Counter("failed_task_creations"),
-		open:      native.Open,
+	c := &Collector{
+		Config:     Config{UpdateEvery: defaultUpdateEvery},
+		store:      store,
+		meter:      meter,
+		openScoped: native.OpenScoped,
+		openFeed:   openScopeFeed,
+		processes:  meter.Counter("process_starts"),
+		threads:    meter.Counter("thread_starts"),
+		exited:     meter.Counter("task_exits"),
+		released:   meter.Counter("task_releases"),
+		failed:     meter.Counter("failed_task_creations"),
+		open:       native.Open,
 	}
+	for i, scope := range scopeNames {
+		for j, name := range eventNames {
+			c.scopedMetrics[i][j] = meter.Counter(scope + "_" + name)
+		}
+	}
+	return c
 }
 
 func (c *Collector) Configuration() any                 { return c.Config }
@@ -89,6 +104,21 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if c.CollectPIDs {
+		reader, err := c.openScoped(c.ReportErrors)
+		if err != nil {
+			return fmt.Errorf("attach scoped process probes: %w", err)
+		}
+		feed, err := c.openFeed(ctx, c.Warningf)
+		if err != nil {
+			reader.Close()
+			return fmt.Errorf("start process classification feed: %w", err)
+		}
+		c.reader = reader
+		c.scoped = &scopedRuntime{reader: reader, feed: feed, counts: newScopedCounts(), warn: c.Warningf}
+		ready()
+		return c.scoped.run(ctx)
+	}
 	reader, err := c.open(c.ReportErrors)
 	if err != nil {
 		return fmt.Errorf("attach process probes: %w", err)
@@ -110,12 +140,19 @@ func (c *Collector) Collect(ctx context.Context) error {
 	if c.reader == nil {
 		return errors.New("process probes are not attached")
 	}
+	if c.scoped != nil {
+		c.scoped.mu.Lock()
+		defer c.scoped.mu.Unlock()
+	}
 	snapshot, err := c.reader.Read()
 	if err != nil {
 		return fmt.Errorf("read process counters: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if c.scoped != nil {
+		c.observeScopes()
 	}
 	c.processes.ObserveTotal(metrix.SampleValue(snapshot.Processes))
 	c.threads.ObserveTotal(metrix.SampleValue(snapshot.Threads))
@@ -131,5 +168,6 @@ func (c *Collector) Cleanup(context.Context) {
 	if c.reader != nil {
 		c.reader.Close()
 		c.reader = nil
+		c.scoped = nil
 	}
 }
