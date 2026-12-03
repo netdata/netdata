@@ -1330,11 +1330,60 @@ memory and request pins were released. The four-pair result includes a
 23.26 ms streaming first request that used 8.24 ms of process CPU.
 [Signed source, histogram checks and matched native costs](streaming-moving-resets-qualification.json)
 
+#### Moving instantaneous rates and deltas across floats and histograms
+
+For each series, `irate()` and `idelta()` keep the newest two live samples.
+A window produces a value only when both samples lie inside it. The endpoint
+calculation is shared with the stored-window evaluator, including source
+start times, counter resets and histogram diagnostics. Each chronological
+endpoint occupies 32 B before its histogram payload. The common per-series
+moving state remains 160 B. The last occupied window can take ownership of
+its result directly.
+
+Streaming completed **11,492 of 21,442** queries. The 25 additions comprise
+15 `irate()` and 10 `idelta()` cases under the upstream-tests profile.
+All 197,454 previously completed response records matched. Both optimized
+builds passed 1,219 unit tests with two ignored. The 52-case focused cohort
+and 480 public C provider checks cover expiring predecessors, mixed types,
+reset hints and start timestamps, and a tick with two annotations. An exact
+final sample committed ten points. A missing final sample exposed the
+provider fault and discarded nine provisional points. Both implementations
+credited 182 logical sample units on that failure. Streaming consumed one
+additional histogram worth 12 read units.
+
+The live tier-zero counter produced one stored increment each second.
+All 21,601 native increments and 21,600 consecutive reconstructed level
+differences matched the independent generator. On this reset-free series,
+native `latest` and PromQL `irate(counter[60s])` therefore returned the
+same increment at all 360 ticks. A one-second range provided a single
+sample per window and correctly returned an empty PromQL result. The
+histogram checks exercised the public C provider.
+
+| Evaluator | First / repeat HTTP | First / repeat process CPU | Tier-zero positions |
+|---|---:|---:|---:|
+| Native Netdata | 10.59 / 3.11 ms | 25.92 / 4.05 ms | 21,600 |
+| Frozen PromQL | 29.31 / 8.57 ms | 29.92 / 9.11 ms | 21,601 |
+| Streaming PromQL | 27.30 / 8.33 ms | 28.54 / 9.44 ms | 21,601 |
+
+Pairing by restore before taking the median gives 2.56× native on first use
+and 2.53× on repeat. Relative to frozen, streaming took 0.83× on first use
+and 1.095× on repeat. The four pairs include a 41.48 ms streaming first
+request. The repeat regression is in the stage 3 CPU profile. Both PromQL
+arms opened one cursor, read 22 pages and decoded 781 counter-prefix
+positions. Streaming owned 675,057 / 80,376 B on first use and repeat,
+16 B more than the preceding streaming implementation in each phase.
+Both PromQL arms held 299,489 / 3,272 B of peak request pins and
+released all pins and owned bytes. The native pin counter covers the process.
+
+[Signed source, histogram checks and native comparison](streaming-moving-instant-rates-qualification.json)
+
+
 The private moving evaluator can still decline after reading a histogram in
-rate, increase, delta, sum, average, instantaneous rate or delta, and grouped
-resets. For first- and last-value results, two cases remain open. A
-group can require a histogram in its pending output, and a trim with a scalar
-on the left can require a diagnostic chosen across contributors at each tick.
+rate, increase, delta, sum and average, and in grouped resets, irate and
+idelta. A group can require a histogram from first or last in its pending
+output. A trim with a scalar on the left of a typed first, last, instantaneous
+rate or instantaneous delta can require a diagnostic chosen across
+contributors at each tick.
 Each case needs typed execution or a preparation-time eligibility check
 before cutover.
 
