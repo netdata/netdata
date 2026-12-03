@@ -1428,8 +1428,61 @@ DBengine timings for this control were collected with observation enabled.
 
 [Signed source, exact comparisons and both provider measurements](streaming-moving-histogram-headers-qualification.json)
 
+#### Moving sum and average on typed samples
+
+Each series keeps one reader. A float-only window completes on the forward
+walk. A mixed window emits the Prometheus warning and omits the value. A
+histogram-only window replays its members in timestamp order through the sum
+or average kernel used for stored windows. The lower anchor advances as soon
+as older pages cannot contribute to another histogram-only window. Twenty
+overlapping windows require one temporary histogram accumulator during replay.
+
+Streaming completed **11,542 of 21,442** queries in each reference-panel
+configuration. The 50 additions were 39 averages and 11 sums in the optional
+upstream profile. All 197,604 previously completed responses were byte-identical.
+Both optimized builds passed 1,221 unit tests with two ignored. A timed-out
+release-min compile succeeded on the same source with a longer build timeout.
+The identity check for the optional moving average now reaches the overlapping
+label check and declines before any samples are read. Correcting that fixture
+expectation left all 1,488 results and stable observations identical.
+
+On the public C provider, all 624 checks passed. With 20 overlapping windows
+and 17 samples per page, the two evaluators credited the same 3,000 logical
+units. Streaming opened one cursor and received 634 positions, including
+replays. Frozen opened 176 cursors and received 6,184 positions. Streaming
+workspace peaked at 4,616 B for sum and 4,960 B for average. Frozen peaked
+at 9,757 B for both. Borrowed page views peaked at 3,672 B on both.
+
+DBengine supplied a dense tier-zero float gauge. Each of the 672 output
+buckets used 32 samples, for exactly representable sums and averages.
+All four arms matched 118,272 values across 176 requests. Times below are
+median first and repeat HTTP latency in milliseconds. Ratios were computed
+within paired restores before taking their median.
+
+| Operation | Native Netdata | Frozen PromQL | Previous streaming | Streaming | Streaming / native first and repeat | Streaming / previous first and repeat |
+|---|---:|---:|---:|---:|---:|---:|
+| Sum | 32.82 / 8.23 | 52.80 / 10.44 | 61.41 / 10.57 | 66.67 / 11.93 | 2.10× / 1.45× | 1.03× / 1.15× |
+| Average | 9.72 / 2.69 | 41.63 / 8.72 | 27.17 / 7.50 | 37.06 / 6.44 | 3.82× / 2.38× | 1.08× / 1.12× |
+
+The paired repeat CPU ratios against previous streaming were 1.17× for sum
+and 1.10× for average. Host CPU pressure ranged from 16.4–22.7% in the
+sum timing runs and 1.2–9.8% in the average runs. Carry the float-only
+repeat regressions into the stage 3 profile.
+
+The streaming builds decoded 21,504 positions on the ordinary grid, including
+the clipped-end control, and 21,505 when a successor was required. Each used
+one cursor and 22 pages. First and repeat peak request pins were 299,489 B
+and 3,272 B. Repeat owned memory was 79,627 B for both operations on both
+builds. All requests released their owned bytes and pins. Each build expanded
+22 extents on the first request and zero on repeats. First-request whole-process
+disk bytes varied for sum, including in 12 additional checks with restore
+order reversed. The average used 8,572,928 process read bytes on first use
+and zero on repeat in both streaming builds.
+
+[Signed source, provider checks and four-arm native comparison](streaming-moving-histogram-folds-qualification.json)
+
 The private moving evaluator can still decline after reading a histogram in
-rate, increase, delta, sum and average, and in grouped resets, irate and
+rate, increase and delta, and in grouped sum, average, resets, irate and
 idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
 rate or instantaneous delta can require a diagnostic chosen across
