@@ -137,7 +137,7 @@ void netdata_logger_with_limit(ERROR_LIMIT *erl, ND_LOG_SOURCES source, ND_LOG_F
 // ----------------------------------------------------------------------------
 
 #if defined(OS_WINDOWS)
-// Drain and stop the WEL/ETW async writer thread during shutdown.
+// Drain and stop the ETW async writer thread during shutdown.
 void nd_log_stop_windows_async(void);
 void nd_log_flush_windows_async(void);
 #endif
