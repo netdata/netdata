@@ -5015,7 +5015,9 @@ impl CompiledQuery {
             control.check()?;
             account.work(1);
             descriptor.first_order = order;
-            operation.apply(descriptor, account, control)?;
+            if operation.apply(&mut descriptor.labels, account, control)? {
+                descriptor.drop_name = false;
+            }
             descriptor.hash = crate::label_hash::full(&descriptor.labels, control, account)?;
         }
         drop(operation);

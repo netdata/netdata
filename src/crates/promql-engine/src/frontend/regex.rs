@@ -377,40 +377,54 @@ impl GoRegex {
         captures: &[Option<Range<usize>>],
         context: Option<&AllocationContext>,
     ) -> Buffer<u8> {
-        self.expand_work(template, original, captures, Work::new(context, None))
-            .expect("inert regex expansion")
+        self.expand_work(
+            template,
+            original,
+            captures,
+            Work::new(context, None),
+            |_| Ok::<(), Interrupted>(()),
+        )
+        .expect("inert regex expansion")
     }
-    pub(crate) fn expand_checked(
+    pub(crate) fn expand_checked<E: From<Interrupted>>(
         &self,
         template: &[u8],
         original: &[u8],
         captures: &[Option<Range<usize>>],
         context: Option<&AllocationContext>,
         control: &Control,
-    ) -> Result<Buffer<u8>, Interrupted> {
+        check_length: impl Fn(usize) -> Result<(), E>,
+    ) -> Result<Buffer<u8>, E> {
         self.expand_work(
             template,
             original,
             captures,
             Work::new(context, Some(control)),
+            check_length,
         )
     }
-    fn expand_work(
+    fn expand_work<E: From<Interrupted>>(
         &self,
         template: &[u8],
         original: &[u8],
         captures: &[Option<Range<usize>>],
         work: Work<'_>,
-    ) -> Result<Buffer<u8>, Interrupted> {
+        check_length: impl Fn(usize) -> Result<(), E>,
+    ) -> Result<Buffer<u8>, E> {
         work.step(0)?;
         let mut output = work.buffer();
+        let append = |output: &mut Buffer<u8>, bytes: &[u8]| -> Result<(), E> {
+            check_length(output.len().saturating_add(bytes.len()))?;
+            Ok(work.extend(output, bytes)?)
+        };
         let mut position = 0;
         while let Some(relative) = work.find(&template[position..], b"$")? {
             work.step(1)?;
             let dollar = position + relative;
-            work.extend(&mut output, &template[position..dollar])?;
+            append(&mut output, &template[position..dollar])?;
             position = dollar + 1;
             if template.get(position) == Some(&b'$') {
+                check_length(output.len().saturating_add(1))?;
                 output.push(b'$');
                 position += 1;
                 continue;
@@ -427,6 +441,7 @@ impl GoRegex {
                 end += width;
             }
             if end == begin || brace && template.get(end) != Some(&b'}') {
+                check_length(output.len().saturating_add(1))?;
                 output.push(b'$');
                 continue;
             }
@@ -458,10 +473,10 @@ impl GoRegex {
                 found
             };
             if let Some(range) = range {
-                work.extend(&mut output, &original[range.clone()])?;
+                append(&mut output, &original[range.clone()])?;
             }
         }
-        work.extend(&mut output, &template[position..])?;
+        append(&mut output, &template[position..])?;
         Ok(output)
     }
 }
@@ -924,6 +939,7 @@ mod tests {
         let regex = GoRegex::compile(b"(.*)").unwrap();
         let captures = regex.captures(&original).unwrap();
         let many = GoRegex::compile(&b"()".repeat(9_000)).unwrap();
+        let unrestricted = |_| Ok::<(), Interrupted>(());
         for stage in [
             "subject-valid",
             "subject-invalid",
@@ -958,14 +974,14 @@ mod tests {
                         many.captures_work(b"", work)?;
                     }
                     "replacement-copy" => {
-                        regex.expand_work(b"$1", &original, &captures, work)?;
+                        regex.expand_work(b"$1", &original, &captures, work, unrestricted)?;
                     }
                     "replacement-name" => {
                         let template = [b"$".as_slice(), &original].concat();
-                        regex.expand_work(&template, &original, &captures, work)?;
+                        regex.expand_work(&template, &original, &captures, work, unrestricted)?;
                     }
                     "replacement-scan" => {
-                        regex.expand_work(&original, &original, &captures, work)?;
+                        regex.expand_work(&original, &original, &captures, work, unrestricted)?;
                     }
                     "normalize" => {
                         super::normalization::normalized_lower(
@@ -1005,7 +1021,7 @@ mod tests {
         assert_eq!(regex.captures_work(b"", work), Err(Interrupted::Deadline));
         assert_eq!(regex.matches_work(b"", work), Err(Interrupted::Deadline));
         assert_eq!(
-            regex.expand_work(b"", b"", &[], work),
+            regex.expand_work(b"", b"", &[], work, |_| Ok::<(), Interrupted>(())),
             Err(Interrupted::Deadline)
         );
         assert_eq!(
@@ -1056,6 +1072,36 @@ mod tests {
         );
         drop(shared);
         engine.snapshot().assert_memory_released();
+    }
+
+    #[test]
+    fn checked_expansion_bounds_literal_and_capture_fragments() {
+        let regex = GoRegex::compile_label_replace(b"(?P<x>ab)").unwrap();
+        let original = b"ab";
+        let captures = regex.captures(original).unwrap();
+        let control = crate::storage::Control::default();
+        for (template, expected) in [
+            (b"ab".as_slice(), b"ab".as_slice()),
+            (b"z$$", b"z$"),
+            (b"z${", b"z${"),
+            (b"${x}$1", b"abab"),
+            (b"$1-tail", b"ab-tail"),
+        ] {
+            let expand = |maximum| {
+                regex.expand_checked(template, original, &captures, None, &control, |length| {
+                    if length > maximum {
+                        Err(crate::storage::StorageError::Invalid("expansion bound"))
+                    } else {
+                        Ok(())
+                    }
+                })
+            };
+            assert_eq!(&*expand(expected.len()).unwrap(), expected);
+            assert!(matches!(
+                expand(expected.len() - 1),
+                Err(crate::storage::StorageError::Invalid("expansion bound"))
+            ));
+        }
     }
 
     #[test]

@@ -3,13 +3,12 @@
 use crate::{
     accounting::{AccountedBox, AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
     evaluator::EvaluationError,
-    evaluator_roster::Descriptor,
     frontend::{
         ast::{Expr, NodeId, ParsedExpression},
         regex::GoRegex,
     },
     query_preparation::Prepared,
-    result::append_bytes_checked,
+    result::{OwnedLabels, append_bytes_checked},
     storage::Control,
 };
 
@@ -172,12 +171,13 @@ impl<'a> LabelOperation<'a> {
         Ok(AccountedBox::new(operation, &context))
     }
 
+    /// Returns whether the operation rewrote the metric name.
     pub(crate) fn apply(
         &self,
-        descriptor: &mut Descriptor,
+        labels: &mut OwnedLabels,
         account: &QueryAccounting,
         control: &Control,
-    ) -> Result<(), EvaluationError> {
+    ) -> Result<bool, EvaluationError> {
         control.check()?;
         account.work(1);
         let context = AllocationContext::new(account, MemoryKind::Workspace);
@@ -188,12 +188,12 @@ impl<'a> LabelOperation<'a> {
                 source,
                 regex,
             } => {
-                let original = descriptor.labels.get_checked(source, account, control)?;
+                let original = labels.get_checked(source, account, control)?;
                 account.work(original.len() as u64);
                 let captures = regex.captures_checked(original, Some(&context), control)?;
                 control.check()?;
                 let Some(captures) = captures else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 account.work(replacement.len() as u64);
                 let value = regex.expand_checked(
@@ -202,6 +202,7 @@ impl<'a> LabelOperation<'a> {
                     &captures,
                     Some(&context),
                     control,
+                    |length| crate::label_encoding::field_length(length, control, account),
                 )?;
                 control.check()?;
                 (*destination, value)
@@ -211,28 +212,36 @@ impl<'a> LabelOperation<'a> {
                 separator,
                 sources,
             } => {
-                let mut value = AccountedVec::new(account, MemoryKind::Workspace);
+                let mut length = sources
+                    .len()
+                    .saturating_sub(1)
+                    .saturating_mul(separator.len());
+                for source in sources.iter() {
+                    control.check()?;
+                    length =
+                        length.saturating_add(labels.get_checked(source, account, control)?.len());
+                }
+                crate::label_encoding::field_length(length, control, account)?;
+                let mut value = AccountedVec::with_capacity_in(length, Some(&context));
                 for (index, source) in sources.iter().enumerate() {
                     control.check()?;
                     account.work(1);
                     if index != 0 {
                         append_bytes_checked(&mut value, separator, account, control)?;
                     }
-                    let original = descriptor.labels.get_checked(source, account, control)?;
+                    let original = labels.get_checked(source, account, control)?;
                     append_bytes_checked(&mut value, original, account, control)?;
                 }
                 (*destination, value)
             }
         };
-        descriptor.labels.reset_checked(account, control)?;
-        descriptor
-            .labels
-            .set(destination, &value, account, MemoryKind::Workspace, control)?;
-        crate::label_encoding::finalized(&descriptor.labels, control, account)?;
-        if destination == b"__name__" {
-            descriptor.drop_name = false;
+        if !value.is_empty() {
+            crate::label_encoding::field_length(destination.len(), control, account)?;
         }
-        Ok(())
+        labels.reset_checked(account, control)?;
+        labels.set(destination, &value, account, MemoryKind::Workspace, control)?;
+        crate::label_encoding::finalized(labels, control, account)?;
+        Ok(destination == b"__name__")
     }
 }
 

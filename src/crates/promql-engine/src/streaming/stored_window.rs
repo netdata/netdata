@@ -121,7 +121,7 @@ impl Plan {
         tick.publish(
             catalog,
             self.selector,
-            projection,
+            SeriesLabels::Projected(projection),
             window.output,
             sink,
             control,

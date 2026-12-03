@@ -231,7 +231,7 @@ impl ProductiveTick {
         mut self,
         catalog: &Catalog<'_, Q>,
         selector: NodeId,
-        projection: LabelProjection,
+        series_labels: SeriesLabels<'_>,
         grid: Grid,
         sink: &mut S,
         control: &Control,
@@ -244,7 +244,7 @@ impl ProductiveTick {
             control.check()?;
             catalog
                 .with_series(selector, ordinal, |series| {
-                    let (_, labels) = projected_labels(series, projection, control, account)?;
+                    let labels = series_labels.views(ordinal, series, control, account)?;
                     if let Some(seen) = &mut cleaned {
                         let key = crate::label_hash::full_views(
                             labels.iter().copied(),

@@ -5,13 +5,21 @@ use super::*;
 use crate::{
     pointwise::PointwiseFunction,
     query_scopes::Traversal,
+    result::OwnedLabels,
     storage::LabelsRef,
     streaming::selector::{SelectorPoint, SelectorSchedule, open_clock_member, scan_projected},
 };
 
+#[derive(Clone, Copy)]
+enum SelectorRoot {
+    Values,
+    Absent(NodeId),
+    LabelCalls(NodeId),
+}
+
 pub(in crate::execution) struct SelectionPlan {
     selector: NodeId,
-    absence: Option<NodeId>,
+    root: SelectorRoot,
     schedule: SelectorSchedule,
     invariant_output: Option<Grid>,
     offset_ms: i64,
@@ -78,6 +86,7 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
     fn finish<Q: QueryProvider>(
         self,
         catalog: &Catalog<'_, Q>,
+        labels: SeriesLabels<'_>,
         notes: &mut AnnotationBuilder,
     ) -> Result<(), ExecutionError> {
         self.effects.finish(notes)?;
@@ -103,13 +112,30 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
         tick.publish(
             catalog,
             self.plan.selector,
-            self.plan.labels,
+            labels,
             grid,
             self.sink,
             control,
             account,
         )
     }
+}
+
+fn label_input(
+    query: &CompiledQuery,
+    prepared: &Prepared<'_>,
+    node: NodeId,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<NodeId, Interrupted> {
+    let expression = &query.expression;
+    let Expr::Call { arguments, .. } = &expression.arena[node].expression else {
+        unreachable!("label call")
+    };
+    let input = prepared
+        .preprocessing
+        .child(expression, node, arguments[0], control, account)?;
+    expression.arena.unparenthesized(input, control, account)
 }
 
 impl SelectionPlan {
@@ -139,8 +165,7 @@ impl SelectionPlan {
         let expression = &query.expression;
         let arena = &expression.arena;
         let mut node = arena.unparenthesized(expression.root, control, account)?;
-        let mut absence = None;
-        if let Expr::Call {
+        let root = if let Expr::Call {
             function: Some(f),
             arguments,
         } = &arena[node].expression
@@ -154,8 +179,19 @@ impl SelectionPlan {
             if !matches!(arena[node].expression, Expr::Selector(_)) {
                 return Ok(None);
             }
-            absence = Some(child);
-        }
+            SelectorRoot::Absent(child)
+        } else if label_functions::is_label_call(&arena[node].expression) {
+            let outer = node;
+            while label_functions::is_label_call(&arena[node].expression) {
+                node = label_input(query, prepared, node, control, account)?;
+            }
+            if !matches!(arena[node].expression, Expr::Selector(_)) {
+                return Ok(None);
+            }
+            SelectorRoot::LabelCalls(outer)
+        } else {
+            SelectorRoot::Values
+        };
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
         loop {
             control.check()?;
@@ -224,7 +260,7 @@ impl SelectionPlan {
                     );
                     return Ok(Some(Self {
                         selector: node,
-                        absence,
+                        root,
                         schedule: SelectorSchedule {
                             start_ms,
                             end_ms,
@@ -295,6 +331,23 @@ impl SelectionPlan {
         }
         let schedule = self.schedule;
         let width = schedule.lookback_ms.max(1);
+        // Literal validation precedes expansion of the lazily selected series.
+        let operations = if let SelectorRoot::LabelCalls(mut node) = self.root {
+            let mut operations = AccountedVec::new(account, MemoryKind::Workspace);
+            while node != self.selector {
+                operations.push(LabelOperation::prepare(
+                    &query.expression,
+                    node,
+                    prepared,
+                    account,
+                    control,
+                )?);
+                node = label_input(query, prepared, node, control, account)?;
+            }
+            Some(operations)
+        } else {
+            None
+        };
         catalog
             .query()
             .set_forward_range(schedule.start_ms, schedule.step_ms, width);
@@ -306,7 +359,7 @@ impl SelectionPlan {
             }
         };
         let result = self.run_selected(
-            query, catalog, scope, control, account, sink, width, &mut notes,
+            query, catalog, scope, control, account, sink, width, operations, &mut notes,
         );
         *annotations = notes.finish();
         result
@@ -322,18 +375,43 @@ impl SelectionPlan {
         account: &QueryAccounting,
         sink: &mut S,
         mut width: i64,
+        operations: Option<AccountedVec<AccountedBox<LabelOperation<'_>>>>,
         notes: &mut AnnotationBuilder,
     ) -> Result<(), ExecutionError> {
         let schedule = self.schedule;
         maps::check_histogram_roster(&self.maps, catalog, self.selector, control, account)?;
         let grid = Grid::from(scope.prepared.evaluator_header());
-        let mut missing = self
-            .absence
-            .map(|arg| MissingTicks::new(arg, grid, self.invariant_output.is_some(), account));
-        let tick = if missing.is_none() {
-            self.productive_tick(query, scope.prepared, catalog, control, account)?
-        } else {
-            None
+        let mut missing = match self.root {
+            SelectorRoot::Absent(arg) => Some(MissingTicks::new(
+                arg,
+                grid,
+                self.invariant_output.is_some(),
+                account,
+            )),
+            _ => None,
+        };
+        let rewritten = operations
+            .map(|ops| self.rewrite_labels(ops, catalog, control, account))
+            .transpose()?;
+        let labels = rewritten.as_deref().map_or(
+            SeriesLabels::Projected(self.labels),
+            SeriesLabels::Rewritten,
+        );
+        let tick = match self.root {
+            SelectorRoot::Values => {
+                self.productive_tick(query, scope.prepared, catalog, control, account)?
+            }
+            SelectorRoot::LabelCalls(_)
+                if self.invariant_output.is_some() || scope.prepared.header.step_ms == 0 =>
+            {
+                Some(ProductiveTick::new(
+                    None,
+                    false,
+                    query.options.delayed_name_removal,
+                    account,
+                ))
+            }
+            _ => None,
         };
         let _inner = account.phase(crate::statistics::Phase::Inner);
         let mut output = SelectionOutput {
@@ -347,7 +425,7 @@ impl SelectionPlan {
         };
         if self.clock_values {
             self.run_clocks(catalog, scope.data_bounds, &mut output)?;
-            return output.finish(catalog, notes);
+            return output.finish(catalog, labels, notes);
         }
         for ordinal in 0..catalog.len(self.selector) {
             control.check()?;
@@ -382,7 +460,7 @@ impl SelectionPlan {
                     let labels = if output.tick.is_some() {
                         AccountedVec::new(account, MemoryKind::Workspace)
                     } else {
-                        projected_labels(series, self.labels, control, account)?.1
+                        labels.views(ordinal, series, control, account)?
                     };
                     let input = crate::streaming::open_cursor(series, bounds, control, account)?;
                     scan_projected(
@@ -409,7 +487,64 @@ impl SelectionPlan {
             }
             return missing.publish(query, false, output.sink, control, account);
         }
-        output.finish(catalog, notes)
+        output.finish(catalog, labels, notes)
+    }
+
+    fn rewrite_labels<Q: QueryProvider>(
+        &self,
+        operations: AccountedVec<AccountedBox<LabelOperation<'_>>>,
+        catalog: &Catalog<'_, Q>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<AccountedVec<OwnedLabels>, ExecutionError> {
+        let merger = EvaluationError::Unsupported(
+            "streaming selector output keys require a productive merger",
+        );
+        if projected_keys_collide(
+            catalog,
+            self.selector,
+            LabelProjection::All,
+            control,
+            account,
+        )? {
+            return Err(merger.into());
+        }
+        let mut rows = AccountedVec::new(account, MemoryKind::Workspace);
+        catalog.with_roster(self.selector, |roster| {
+            for member in roster {
+                control.check()?;
+                let labels = member.value.label_views_checked(account, control)?;
+                rows.push(OwnedLabels::copy_from_checked(
+                    &labels,
+                    account,
+                    MemoryKind::Workspace,
+                    control,
+                )?);
+            }
+            Ok::<(), Interrupted>(())
+        })?;
+        // Only productive rows participate in each call's merge or encoder error.
+        for operation in operations.into_iter().rev() {
+            for labels in &mut *rows {
+                match operation.apply(labels, account, control) {
+                    Err(EvaluationError::Runtime(_)) => {
+                        return Err(EvaluationError::Unsupported(
+                            "streaming label encoding requires a productive member",
+                        )
+                        .into());
+                    }
+                    result => {
+                        result?;
+                    }
+                }
+            }
+            if label_keys_collide(&rows, control, account, |labels| {
+                crate::label_hash::full(labels, control, account)
+            })? {
+                return Err(merger.into());
+            }
+        }
+        Ok(rows)
     }
 
     fn run_clocks<Q: QueryProvider, S: OutputSink>(
@@ -579,6 +714,64 @@ mod tests {
         }
     }
 
+    #[test]
+    fn label_calls_preserve_selector_values_and_rewrite_each_fixed_or_moving_member() {
+        let engine = Engine::default();
+        let control = Control::default();
+        for (selector, values) in [
+            ("counter_total", [3.0_f64, 4.0, 5.0]),
+            ("counter_total @ 2", [2.0_f64; 3]),
+        ] {
+            let expression = format!(
+                r#"label_replace(label_join({selector}, "row", "/", "job", "instance"), "__name__", "$1", "row", "(.*)")"#
+            );
+            let query = engine
+                .compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            let provider = FixtureProvider::new(8, 1, 2);
+            let report = query.collect_streaming_reported(
+                &provider,
+                QueryRequest::Range {
+                    start_ms: 3000,
+                    end_ms: 5000,
+                    step_ms: 1000,
+                },
+                &control,
+            );
+            let answer = report.result.unwrap();
+            assert_eq!(answer.series.len(), 2);
+            for (ordinal, row) in answer.series.iter().enumerate() {
+                let key = format!("worker/{ordinal}");
+                for name in [b"__name__".as_slice(), b"row"] {
+                    let label = row
+                        .labels
+                        .0
+                        .iter()
+                        .find(|label| &label.name[..] == name)
+                        .unwrap();
+                    assert_eq!(&label.value[..], key.as_bytes());
+                }
+                assert_eq!(row.points.len(), values.len());
+                for (i, (point, expected)) in row.points.iter().zip(values).enumerate() {
+                    assert_eq!(point.time_ms, 3000 + i as i64 * 1000);
+                    assert!(
+                        matches!(point.value, crate::result::OwnedValue::Float(v) if v.to_bits() == expected.to_bits())
+                    );
+                }
+            }
+            assert_eq!(
+                provider.series[0]
+                    .source
+                    .counters
+                    .opened
+                    .load(Ordering::Relaxed),
+                2
+            );
+            provider.assert_closed();
+            drop((answer, query));
+            engine.accounting.snapshot().assert_memory_released();
+        }
+    }
     #[test]
     fn a_fixed_literal_map_preserves_filter_values_and_repeats_one_physical_result() {
         let engine = Engine::default();

@@ -8,8 +8,8 @@ use crate::{
 pub(crate) const FIELD_BOUNDARY: usize = 1 << 24;
 pub(crate) const TOO_LONG: &str = "String too long to encode as label.";
 
-pub(crate) fn fits(bytes: &[u8]) -> bool {
-    bytes.len() < FIELD_BOUNDARY
+pub(crate) fn fits(length: usize) -> bool {
+    length < FIELD_BOUNDARY
 }
 
 pub(crate) fn prefix(length: usize) -> ([u8; 4], usize) {
@@ -30,7 +30,15 @@ pub(crate) fn field(
 ) -> Result<(), EvaluationError> {
     control.check()?;
     account.work(1);
-    if !fits(bytes) {
+    field_length(bytes.len(), control, account)
+}
+
+pub(crate) fn field_length(
+    length: usize,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<(), EvaluationError> {
+    if !fits(length) {
         return Err(EvaluationError::Runtime(binary_labels::formatted(
             format_args!("{TOO_LONG}"),
             control,

@@ -697,7 +697,9 @@ fn validate_labels_with(
     }
     for label in labels {
         poll()?;
-        if !crate::label_encoding::fits(label.name) || !crate::label_encoding::fits(label.value) {
+        if !crate::label_encoding::fits(label.name.len())
+            || !crate::label_encoding::fits(label.value.len())
+        {
             return Err(StorageError::Invalid(crate::label_encoding::TOO_LONG));
         }
     }

@@ -1172,19 +1172,52 @@ fn projected_keys_collide<Q: QueryProvider>(
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<bool, ExecutionError> {
-    if catalog.len(selector) < 2 {
+    catalog.with_roster(selector, |roster| {
+        label_keys_collide(roster, control, account, |series| {
+            projected_hash(&series.value, projection, control, account)
+        })
+    })
+}
+
+fn label_keys_collide<T>(
+    members: &[T],
+    control: &Control,
+    account: &QueryAccounting,
+    hash: impl Fn(&T) -> Result<u64, EvaluationError>,
+) -> Result<bool, ExecutionError> {
+    if members.len() < 2 {
         return Ok(false);
     }
     let mut keys = AccountedVec::new(account, MemoryKind::Workspace);
-    catalog.with_roster(selector, |roster| {
-        for series in roster {
-            control.check()?;
-            account.work(1);
-            keys.push(projected_hash(&series.value, projection, control, account)?);
-        }
-        Ok::<(), EvaluationError>(())
-    })?;
+    for member in members {
+        control.check()?;
+        account.work(1);
+        keys.push(hash(member)?);
+    }
     Ok(!MergeGuard::new(keys, control, account)?.is_empty())
+}
+
+#[derive(Clone, Copy)]
+enum SeriesLabels<'a> {
+    Projected(LabelProjection),
+    Rewritten(&'a [crate::result::OwnedLabels]),
+}
+
+impl SeriesLabels<'_> {
+    fn views<'s>(
+        &'s self,
+        ordinal: usize,
+        series: &'s impl Series,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<AccountedVec<crate::storage::LabelRef<'s>>, ExecutionError> {
+        match self {
+            Self::Projected(projection) => {
+                Ok(projected_labels(series, *projection, control, account)?.1)
+            }
+            Self::Rewritten(rows) => Ok(rows[ordinal].views_checked(account, control)?),
+        }
+    }
 }
 
 fn projected_labels<'a>(
