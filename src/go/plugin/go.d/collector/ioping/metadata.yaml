@@ -95,10 +95,11 @@ modules:
               3. For a directory probed with `-W` in `ioping_opts`, set `mode: write`. Convert `-s` and `-i` there as
                  in step 2. Other flags, including the default `-T 1000000`, have no equivalent: leave them out.
               4. Repeat for each copy of the launcher you installed as `<name>.plugin`, using its `<name>.conf`.
-              5. Delete whatever remains of `ioping.plugin`, its `<name>.plugin` copies and the `ioping` executable
+              5. Restart the Agent and check that the new jobs report latency.
+              6. Delete whatever remains of `ioping.plugin`, its `<name>.plugin` copies and the `ioping` executable
                  from the plugins directories, which `plugins` under `[directories]` in `netdata.conf` lists, such as
                  `/usr/libexec/netdata/plugins.d` or, on static installs, `/opt/netdata/usr/libexec/netdata/plugins.d`.
-              6. Restart the Agent and check that the new jobs report latency.
+                 Then restart the Agent again to stop the old plugin.
 
               The jobs chart under the `ioping.read_latency` and `ioping.write_latency` contexts, in seconds, with the
               `ioping_read_latency` and `ioping_write_latency` alerts. They do not produce the old `ioping.latency`

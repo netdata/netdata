@@ -53,8 +53,8 @@ retirements only removed list entries.
 
 - Native packages remove the files the new package no longer owns; user copies in `/etc/netdata` stay.
 - Static and source installs overlay the new files and keep the old plugin, which keeps running.
-- The replacement's migration prerequisite MUST say what each install type leaves behind and which files the operator
-  deletes.
+- The migration text MUST say what each install type leaves behind and which files the operator deletes: the
+  replacement's prerequisite, or the PR's "For users" section when there is no replacement.
 
 ## 5. Handle metadata and generated outputs by ownership
 
