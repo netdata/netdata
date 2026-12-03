@@ -8,6 +8,8 @@ How can an operator distinguish a slow Windows Function from an ACLK/Cloud trans
 
 - A reachable agent address (`AGENT_URL`, or `AGENT_HOST` with an optional port).
 - The agent node UUID (`NODE_UUID`) and machine GUID (`MACHINE_GUID`) must be set in the shell before running this guide. The token-safe wrapper loads Cloud credentials, but does not populate these host identifiers.
+- The Function that timed out (`FUNCTION`, URL-encoded, for example `processes`) and its request body (`BODY`). Without them the probes call the cheap `netdata-metrics-cardinality info` request, which only shows whether the transport works.
+- The direct probe is HTTP-only: the wrapper always builds `http://` URLs, so an `https://` `AGENT_URL` is refused rather than sending the bearer token in cleartext.
 
 ## Steps
 
@@ -30,30 +32,35 @@ How can an operator distinguish a slow Windows Function from an ACLK/Cloud trans
        esac
        AGENT_URL="http://${AGENT_TARGET}"
    fi
-   AGENT_TARGET="${AGENT_URL#http://}"
-   AGENT_TARGET="${AGENT_TARGET#https://}"
-   AGENT_TARGET="${AGENT_TARGET%%/*}"
-
-   # Resolve/cache Cloud credentials outside the measured interval.
-   agents_call_function --via agent --node "$NODE_UUID" --host "$AGENT_TARGET" \
-     --machine-guid "$MACHINE_GUID" --function 'netdata-metrics-cardinality%20info' \
-     --body '{"info":true}' >/dev/null 2>&1 || true
-   direct_start="$(date +%s)"
-   direct_rc=0
-   agents_call_function --via agent --node "$NODE_UUID" --host "$AGENT_TARGET" \
-     --machine-guid "$MACHINE_GUID" --function 'netdata-metrics-cardinality%20info' \
-     --body '{"info":true}' \
-     > "$AUDIT_DIR/function-timeout-direct.json" || direct_rc=$?
-   direct_elapsed="$(awk -v s="$direct_start" -v e="$(date +%s)" 'BEGIN { printf "%.0f", e-s }')"
-   if [[ "$direct_rc" -eq 0 ]] && jq -e . "$AUDIT_DIR/function-timeout-direct.json" >/dev/null 2>&1; then
-       jq --arg elapsed "${direct_elapsed}s" '{status: (.status // null), total: $elapsed}' \
-         "$AUDIT_DIR/function-timeout-direct.json"
-   elif [[ "$direct_rc" -ne 0 ]]; then
-       jq -n --arg elapsed "${direct_elapsed}s" --arg rc "$direct_rc" \
-         '{status: null, total: $elapsed, transport_error: $rc}'
+   if [[ "$AGENT_URL" == https://* ]]; then
+       echo "the direct probe is HTTP-only; use an http:// AGENT_URL" >&2
    else
-       jq -n --arg elapsed "${direct_elapsed}s" \
-         '{status: null, total: $elapsed, response_parse_error: true}'
+       AGENT_TARGET="${AGENT_URL#http://}"
+       AGENT_TARGET="${AGENT_TARGET%%/*}"
+       FUNCTION="${FUNCTION:-netdata-metrics-cardinality%20info}"
+       if [[ -z "${BODY:-}" ]]; then BODY='{"info":true}'; fi
+
+       # Resolve/cache Cloud credentials outside the measured interval.
+       agents_call_function --via agent --node "$NODE_UUID" --host "$AGENT_TARGET" \
+         --machine-guid "$MACHINE_GUID" --function "$FUNCTION" \
+         --body "$BODY" >/dev/null 2>&1 || true
+       direct_start="$(date +%s)"
+       direct_rc=0
+       agents_call_function --via agent --node "$NODE_UUID" --host "$AGENT_TARGET" \
+         --machine-guid "$MACHINE_GUID" --function "$FUNCTION" \
+         --body "$BODY" \
+         > "$AUDIT_DIR/function-timeout-direct.json" || direct_rc=$?
+       direct_elapsed="$(awk -v s="$direct_start" -v e="$(date +%s)" 'BEGIN { printf "%.0f", e-s }')"
+       if [[ "$direct_rc" -eq 0 ]] && jq -e . "$AUDIT_DIR/function-timeout-direct.json" >/dev/null 2>&1; then
+           jq --arg elapsed "${direct_elapsed}s" '{status: (.status // null), total: $elapsed}' \
+             "$AUDIT_DIR/function-timeout-direct.json"
+       elif [[ "$direct_rc" -ne 0 ]]; then
+           jq -n --arg elapsed "${direct_elapsed}s" --arg rc "$direct_rc" \
+             '{status: null, total: $elapsed, request_error: $rc, http_error: ($rc == "22")}'
+       else
+           jq -n --arg elapsed "${direct_elapsed}s" \
+             '{status: null, total: $elapsed, response_parse_error: true}'
+       fi
    fi
    ```
 
@@ -63,13 +70,13 @@ How can an operator distinguish a slow Windows Function from an ACLK/Cloud trans
    # Run this block in the same shell session as Step 1 to reuse the target and credentials.
    cloud_rc=0
    agents_call_function --via cloud --node "$NODE_UUID" \
-     --function 'netdata-metrics-cardinality%20info' --body '{"info":true}' \
+     --function "$FUNCTION" --body "$BODY" \
      > "$AUDIT_DIR/function-timeout-cloud.json" || cloud_rc=$?
    if [[ "$cloud_rc" -eq 0 ]] && jq -e . "$AUDIT_DIR/function-timeout-cloud.json" >/dev/null 2>&1; then
        jq '{status, type, errorMessage, errorMsgKey, errorCode}' \
          "$AUDIT_DIR/function-timeout-cloud.json"
    elif [[ "$cloud_rc" -ne 0 ]]; then
-       jq -n --arg rc "$cloud_rc" '{status: null, transport_error: $rc}'
+       jq -n --arg rc "$cloud_rc" '{status: null, request_error: $rc, http_error: ($rc == "22")}'
    else
        jq -n '{status: null, response_parse_error: true}'
    fi
@@ -77,10 +84,13 @@ How can an operator distinguish a slow Windows Function from an ACLK/Cloud trans
 
 ## Output
 
+Conclusions apply to the Function that was probed (`FUNCTION`); the default info request says nothing about another Function.
+
 - A fast successful direct response with a Cloud timeout indicates an ACLK/Cloud transport problem.
 - A slow successful direct response indicates the Function or its plugin may be the bottleneck.
-- A failed direct request does not establish a Function bottleneck: authentication, routing,
-  and network failures must be diagnosed separately from the HTTP/curl error.
+- `request_error: "28"` with `total` near 120s means the direct call itself did not finish within the wrapper's `--max-time`: treat it as a slow Function or plugin, not an ACLK problem.
+- `http_error: true` (curl exit 22 from `--fail`) is an HTTP error status, for example the agent's own Function timeout or an authentication failure; check the agent log for which.
+- Other request errors (for example 6, 7, 35, 60) are resolution, connection or TLS failures and say nothing about the Function: diagnose them separately.
 - Keep raw Cloud responses under `.local/audits/` and report only sanitized status and error fields.
 
 ## Notes / gotchas
