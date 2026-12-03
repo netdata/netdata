@@ -1002,11 +1002,53 @@ for this gauge and leave its cause open. DBengine supplied the floats and
 the public C provider supplied histograms.
 [Source revisions, reference cases and native latest measurements](streaming-moving-typed-last-qualification.json)
 
+#### Moving first value on mixed inputs
+
+When a sample first enters several windows, `first_over_time` keeps one
+selected value for all of them. Later samples still count in each window.
+The evaluator releases the selection when the last window that first saw
+it closes. In the C fixture a 257-bucket histogram supplied the first value
+of three successive windows. Its original sum was 30, and each multiplication
+by two produced 60. The bare query counted 923 logical units and 308 distinct
+units from nine fetched positions. Its owned sample weight peaked at 153.
+The multiplication peaked at 293 while both histogram values were live.
+
+A provider cursor must return strictly increasing timestamps across pages.
+An equal-time float and histogram are possible inputs to the fold on an
+already computed matrix with separate typed arrays. That fold follows
+Prometheus and chooses the histogram on a tie.
+
+The private evaluator returned 354 exact matrices and 36 expected storage
+errors in six configurations. Of those 390 outcomes, 330 previously stopped
+on typed input. The public C suite also validated 24 cancellations.
+Each optimized build passed 1,209 unit tests with two ignored. All 177,540
+previously completed full-panel records were byte-identical. The full panel
+continues to cover 8,148 of 21,442 queries on the private evaluator.
+
+| First value over 120 aligned thirty-second windows | Native Netdata `latest` | Frozen PromQL | Streaming PromQL |
+|---|---:|---:|---:|
+| First request / repeat | 2.94 / 2.19 ms | 17.62 / 15.31 ms | 2.80 / 1.81 ms |
+| Decoded positions | 3,600 | 113,286 | 3,600 |
+| Warm query-owned bytes | — | 84,243 | 80,134 |
+| Warm request-pinned bytes | — | 712 | 712 |
+
+Native Netdata has no first-value aggregation. The fixture used a tier-zero
+gauge that changes between buckets and stays constant within each aligned
+bucket. All 6,840 measured values matched. Moving the window one second
+earlier made native latest and PromQL first differ in all 120 buckets.
+Across the four restores, the median paired streaming-to-frozen latency was
+0.18× on first use and 0.12× on repeat. Streaming opened one cursor and
+decoded 30 prefix positions. Frozen opened 240 and decoded 104,788 prefix
+positions. The paired repeat ratio to native ranged from 0.68× to 1.71×.
+The live gauge comparison prices float execution. The C provider verifies
+histogram execution.
+[Source revisions, reference cases and aligned native measurements](streaming-moving-typed-first-qualification.json)
+
 The private moving evaluator can still decline after reading a histogram in
-rate, increase, delta, sum, average, first, instantaneous rate or delta,
-changes and resets. For last-value results, two cases remain open. A group
-can require a histogram in its pending output, and a trim with a scalar on
-the left can require a diagnostic chosen across contributors at each tick.
+rate, increase, delta, sum, average, instantaneous rate or delta, changes
+and resets. For first- and last-value results, two cases remain open. A
+group can require a histogram in its pending output, and a trim with a scalar
+on the left can require a diagnostic chosen across contributors at each tick.
 Each case needs typed execution or a preparation-time eligibility check
 before cutover.
 
