@@ -16,7 +16,7 @@ struct MapFailure {
 #[derive(Default)]
 pub(super) struct MapEffects {
     failure: Option<MapFailure>,
-    // At a single evaluation a vector-scalar operation reports its last incompatible pair.
+    // At each tick a vector-scalar operation reports its last incompatible pair.
     binary_note: Option<(NodeId, crate::binary_value::Diagnostic)>,
 }
 
@@ -116,6 +116,18 @@ pub(super) enum Map {
 }
 
 impl Map {
+    pub(super) fn needs_tick_diagnostics(self) -> bool {
+        // A left-hand scalar trim can reject both floats and histograms with different messages.
+        matches!(
+            self,
+            Self::Scalar {
+                operator: TokenKind::TRIM_LOWER | TokenKind::TRIM_UPPER,
+                scalar_left: true,
+                ..
+            }
+        )
+    }
+
     pub(super) fn scalar_argument(
         query: &CompiledQuery,
         node: NodeId,

@@ -160,6 +160,7 @@ struct FoldRun<'a> {
     scope: EvaluationScope<'a>,
     progress: &'a PrimaryProgress<'a>,
     notes: &'a mut AnnotationBuilder,
+    map_effects: MapEffects,
     control: &'a Control,
     account: &'a QueryAccounting,
     work: WindowWork,
@@ -211,6 +212,7 @@ impl FoldRun<'_> {
 
     fn value(
         &mut self,
+        ordinal: usize,
         time: i64,
         value: Option<f64>,
         units: u64,
@@ -224,7 +226,7 @@ impl FoldRun<'_> {
             self.control,
             self.account,
         )?;
-        let Some(mut value) = value else {
+        let Some(value) = value else {
             return Ok(None);
         };
         if self.plan.label_projection() != LabelProjection::All {
@@ -244,16 +246,27 @@ impl FoldRun<'_> {
                 self.account,
             )?;
         }
-        for map in self.plan.maps.iter().rev() {
-            self.control.check()?;
-            let Map::Function(PointwiseFunction::Float(function, parameters)) = map else {
-                unreachable!("moving float window consumer")
-            };
-            value = function
-                .apply(value, *parameters)
-                .expect("validated single-argument float function");
+        if self.plan.maps.is_empty() {
+            return Ok(Some(value));
         }
-        Ok(Some(value))
+        let point = SampleRef {
+            time_ms: time,
+            start_time_ms: 0,
+            value: SampleValueRef::Float(value),
+        };
+        Ok(apply_maps(
+            &self.plan.maps,
+            point.into(),
+            time,
+            ordinal,
+            &mut self.map_effects,
+            self.control,
+            self.account,
+        )?
+        .map(|result| match result.as_ref() {
+            SampleValueRef::Float(value) => value,
+            _ => unreachable!("a pointwise map on a float cannot produce a histogram"),
+        }))
     }
 }
 
@@ -458,9 +471,12 @@ impl Plan {
             // Moving typed numeric windows project labels at the root and ignore source start times.
             if ((query.options.start_timestamps || query.options.delayed_name_removal)
                 && !(matches!(function, RangeFunction::Numeric(_)) && maps.is_empty()))
-                || !maps
-                    .iter()
-                    .all(|map| matches!(map, Map::Function(PointwiseFunction::Float(..))))
+                || !maps.iter().all(|map| {
+                    matches!(
+                        map,
+                        Map::Function(PointwiseFunction::Float(..)) | Map::Scalar { .. }
+                    )
+                })
                 || !plain_time(&s.modifiers)
                 || !s.matchers.iter().flatten().any(|m| {
                     m.kind == MatchType::Equal && &*m.name == b"__name__" && !m.value.is_empty()
@@ -535,11 +551,22 @@ impl Plan {
             if bounds.start_ms > bounds.end_ms.min(self.last) {
                 return Ok(());
             }
+            let mut run = FoldRun {
+                plan: self,
+                compiled,
+                scope,
+                progress: &progress,
+                notes: &mut notes,
+                control,
+                account,
+                work: WindowWork::default(),
+                map_effects: MapEffects::default(),
+            };
             if let (Some(root), Operator::Window(window)) = (self.aggregate, self.operator) {
-                return self.run_group(
-                    root, window, compiled, catalog, scope, bounds, control, account, sink,
-                    &progress, &mut notes,
-                );
+                self.run_group(root, window, catalog, bounds, &mut run, sink)?;
+                return run
+                    .map_effects
+                    .finish(compiled, run.notes, control, account);
             }
             for ordinal in 0..rows {
                 control.check()?;
@@ -556,16 +583,6 @@ impl Plan {
                             )?;
                             let first_label =
                                 (series.label_count() != 0).then(|| series.label(0).name);
-                            let mut run = FoldRun {
-                                plan: self,
-                                compiled,
-                                scope,
-                                progress: &progress,
-                                notes: &mut notes,
-                                control,
-                                account,
-                                work: WindowWork::default(),
-                            };
                             let mut output =
                                 |run: &mut FoldRun<'_>,
                                  time,
@@ -574,7 +591,7 @@ impl Plan {
                                  samples: Option<OwnedSamples>|
                                  -> Result<(), ExecutionError> {
                                     let Some(value) =
-                                        run.value(time, value, units, name, first_label)?
+                                        run.value(ordinal, time, value, units, name, first_label)?
                                     else {
                                         return Ok(());
                                     };
@@ -648,7 +665,8 @@ impl Plan {
                     )
                     .expect("expanded roster")?;
             }
-            Ok(())
+            run.map_effects
+                .finish(compiled, run.notes, control, account)
         })();
         if result.is_ok()
             || matches!(&result, Err(ExecutionError::Sink(_)))

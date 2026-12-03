@@ -21,7 +21,12 @@ struct Member<'a> {
 }
 
 impl Member<'_> {
-    fn finish_before(&mut self, time: i64, run: &mut FoldRun<'_>) -> Result<(), ExecutionError> {
+    fn finish_before(
+        &mut self,
+        ordinal: usize,
+        time: i64,
+        run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError> {
         let plan = run.plan;
         self.windows.finish_before(
             time,
@@ -29,7 +34,8 @@ impl Member<'_> {
             run.control,
             &mut self.captures,
             &mut |t, v, units| {
-                let Some(value) = run.value(t, v, units, self.name, self.first_label)? else {
+                let Some(value) = run.value(ordinal, t, v, units, self.name, self.first_label)?
+                else {
                     return Ok(());
                 };
                 self.pending.push((t, value));
@@ -42,10 +48,11 @@ impl Member<'_> {
 
     fn receive(
         &mut self,
+        ordinal: usize,
         sample: SampleRef<'_>,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
-        self.finish_before(sample.time_ms, run)?;
+        self.finish_before(ordinal, sample.time_ms, run)?;
         run.plan.receive(
             &mut self.windows,
             sample,
@@ -55,11 +62,16 @@ impl Member<'_> {
         )
     }
 
-    fn examined(&mut self, through: i64, run: &mut FoldRun<'_>) -> Result<(), ExecutionError> {
+    fn examined(
+        &mut self,
+        ordinal: usize,
+        through: i64,
+        run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError> {
         if self.through.is_some_and(|old| through < old) {
             return Err(StorageError::Invalid("group member moved backwards").into());
         }
-        self.finish_before(through + 1, run)?;
+        self.finish_before(ordinal, through + 1, run)?;
         self.through = Some(through);
         Ok(())
     }
@@ -169,36 +181,21 @@ impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
 }
 
 impl Plan {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn run_group<Q: QueryProvider, S: OutputSink>(
         &self,
         root: NodeId,
         window: WindowOperator,
-        compiled: &CompiledQuery,
         catalog: &Catalog<'_, Q>,
-        scope: EvaluationScope<'_>,
         bounds: TimeBounds,
-        control: &Control,
-        account: &QueryAccounting,
+        run: &mut FoldRun<'_>,
         sink: &mut S,
-        progress: &PrimaryProgress<'_>,
-        notes: &mut AnnotationBuilder,
     ) -> Result<(), ExecutionError> {
+        let (control, account) = (run.control, run.account);
         let Expr::Aggregate {
             operator, grouping, ..
-        } = &compiled.expression.arena[root].expression
+        } = &run.compiled.expression.arena[root].expression
         else {
             unreachable!()
-        };
-        let mut run = FoldRun {
-            plan: self,
-            compiled,
-            scope,
-            control,
-            account,
-            progress,
-            notes,
-            work: WindowWork::default(),
         };
         catalog.with_roster(self.selector, |roster| {
             if roster.is_empty() {
@@ -310,7 +307,7 @@ impl Plan {
                         },
                         &slot,
                         &descriptors,
-                        scope,
+                        run.scope,
                         control,
                         account,
                     )
@@ -332,7 +329,7 @@ impl Plan {
                     bounds,
                     &mut members,
                     &mut reduction,
-                    &mut run,
+                    run,
                     sink,
                 )? {
                     return Ok(());
@@ -345,24 +342,27 @@ impl Plan {
                     )?);
                 }
                 while let Some(time) = reduction.next_tick {
-                    for (member, reader) in members.iter_mut().zip(readers.iter_mut()) {
+                    for (ordinal, (member, reader)) in
+                        members.iter_mut().zip(readers.iter_mut()).enumerate()
+                    {
                         while member.through.is_none_or(|t| t < time) {
                             let through =
                                 reader.advance_window_page(self.last, control, |s, _| {
-                                    member.receive(s, &mut run)
+                                    member.receive(ordinal, s, run)
                                 })?;
                             reader.release_through(through, control)?;
                             member.examined(
+                                ordinal,
                                 if through == bounds.end_ms {
                                     self.last
                                 } else {
                                     through
                                 },
-                                &mut run,
+                                run,
                             )?;
                         }
                     }
-                    reduction.ready(&mut members, &run, sink)?;
+                    reduction.ready(&mut members, run, sink)?;
                 }
                 Ok(())
             })();
@@ -452,10 +452,11 @@ impl Plan {
                             )
                             .into());
                         }
-                        member.receive(sample, run)?;
+                        member.receive(index, sample, run)?;
                     }
                 }
                 member.examined(
+                    index,
                     if through == bounds.end_ms {
                         self.last
                     } else {

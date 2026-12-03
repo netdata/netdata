@@ -402,6 +402,77 @@ fn median_counts_overlap_once_per_window_and_opens_one_cursor_per_series() {
 }
 
 #[test]
+fn moving_literal_filters_keep_source_ticks_memberships_and_rate_info() {
+    let engine = Engine::default();
+    let control = Control::default();
+    let request = range(3000, 5000, 1000);
+    for (expression, rows, expected, units, info) in [
+        ("m > 3", 2, vec![(4000, 4.0), (5000, 5.0)], 6, false),
+        ("rate(m[2s]) > 2", 0, vec![], 12, true),
+        (
+            "sum by(job)(100 * rate(m[2s]))",
+            1,
+            vec![(3000, 200.0), (4000, 200.0), (5000, 200.0)],
+            12,
+            true,
+        ),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(5, 1, 2);
+        for row in &mut provider.series {
+            row.labels[0].1 = b"m".to_vec();
+        }
+        let account = EngineAccounting::default().query();
+        let report = query.collect_request_reported_in(
+            &provider,
+            request.into(),
+            &control,
+            &account,
+            Driver::Streaming,
+        );
+        let answer = report.result.as_ref().unwrap();
+        assert_eq!(answer.series.len(), rows);
+        for series in &answer.series {
+            assert_eq!(
+                floats(series),
+                expected
+                    .iter()
+                    .map(|&(t, v): &(i64, f64)| (t, v.to_bits()))
+                    .collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(
+            report
+                .observations
+                .statistics
+                .samples
+                .total_queryable_samples,
+            units
+        );
+        let notes: Vec<_> = answer.annotations.iter().map(|note| note.kind).collect();
+        let expected_notes = if info {
+            vec![AnnotationKind::PossibleNonCounter]
+        } else {
+            vec![]
+        };
+        assert_eq!(notes, expected_notes);
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            2
+        );
+        provider.assert_closed();
+        drop(report);
+        account.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
 fn parsed_range_folds_and_maps_scan_each_physical_input_once() {
     let engine = Engine::default();
     let control = Control::default();

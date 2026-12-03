@@ -152,7 +152,9 @@ impl SelectionPlan {
                     let fixed = prepared.timestamp(node, &selector.modifiers).is_some();
                     if selector.anchored
                         || selector.smoothed
-                        || (has_scalar && !fixed && prepared.header.step_ms != 0)
+                        || (!fixed
+                            && prepared.header.step_ms != 0
+                            && maps.iter().copied().any(Map::needs_tick_diagnostics))
                         || (!fixed && selector.modifiers.start_or_end.is_some())
                         || selector.modifiers.original_offset_expression.is_some()
                     {
@@ -498,7 +500,8 @@ impl SelectionPlan {
             )
             .into());
         }
-        if !keys.output && !keys.input && !fixed && !has_scalar {
+        let stage_scalar = has_scalar && prepared.header.step_ms == 0;
+        if !keys.output && !keys.input && !fixed && !stage_scalar {
             return Ok(None);
         }
         let before_output = if delayed {
