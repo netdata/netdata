@@ -195,7 +195,9 @@ func TestCollector_StatementColumnSets(t *testing.T) {
 	v13 := statementSource{function: fn, execTime: "total_exec_time", planning: true, max: 5000, blockSize: 8192}
 	v14 := v13
 	v14.info, v14.toplevel = info, true
-	v17 := v14
+	v15 := v14
+	v15.privsOfRole = true
+	v17 := v15
 	v17.statsSince = true
 	tests := map[string]struct {
 		pgVersion int
@@ -204,8 +206,8 @@ func TestCollector_StatementColumnSets(t *testing.T) {
 		"12": {pgVersion: 120022, source: statementSource{function: fn, execTime: "total_time", max: 5000, blockSize: 8192}},
 		"13": {pgVersion: 130022, source: v13},
 		"14": {pgVersion: 140019, source: v14},
-		"15": {pgVersion: 150014, source: v14},
-		"16": {pgVersion: 160010, source: v14},
+		"15": {pgVersion: 150014, source: v15},
+		"16": {pgVersion: 160010, source: v15},
 		"17": {pgVersion: 170006, source: v17},
 		"18": {pgVersion: 180001, source: v17},
 		"19": {pgVersion: 190000, source: v17},
@@ -307,7 +309,7 @@ type statementHarness struct {
 
 var statementSourceV17 = statementSource{
 	function: `"public"."pg_stat_statements"`, info: `"public"."pg_stat_statements_info"`, execTime: "total_exec_time",
-	planning: true, toplevel: true, statsSince: true, max: 5000, blockSize: 8192,
+	planning: true, toplevel: true, statsSince: true, max: 5000, blockSize: 8192, privsOfRole: true,
 }
 
 func newStatementHarness(t *testing.T, src statementSource) *statementHarness {
@@ -433,16 +435,12 @@ func TestStatementDeltas(t *testing.T) {
 				func() stmtRow { r := entry(3, 100); r.nested = true; return r }()},
 			wantCalls: 0, wantUsed: 3,
 		},
-		"stats_since: a new entry that started before the previous snapshot is a baseline": {
+		// pg_stat_statements creates an entry when it parses a statement with constants and hides it until its first
+		// call ends, so a first call that runs across a read appears later with an older stats_since.
+		"stats_since: a new entry that started before the previous snapshot counts its whole value": {
 			statsSince: true,
 			first:      []stmtRow{entry(1, 10).since(start - 100)},
 			second:     []stmtRow{entry(1, 10).since(start - 100), entry(2, 4).since(start - 1)},
-			wantCalls:  0, wantUsed: 2,
-		},
-		"stats_since: a new entry that started in the window counts its whole value": {
-			statsSince: true,
-			first:      []stmtRow{entry(1, 10).since(start - 100)},
-			second:     []stmtRow{entry(1, 10).since(start - 100), entry(2, 4).since(start + 1)},
 			wantCalls:  0.4, wantUsed: 2,
 		},
 		"stats_since: a changed stats_since is a reset even when counters grew": {
@@ -597,22 +595,28 @@ func TestStatementReadFailures(t *testing.T) {
 		assert.Equal(t, []statementKey{{userid: 10, dbid: 5, queryid: 1}}, slices.Collect(maps.Keys(h.c.stmts.selected)))
 	})
 
-	t.Run("a source that is gone is detected again after five minutes", func(t *testing.T) {
-		h := newStatementHarness(t, statementSourceV17)
-		h.expectRead(entry(1, 10))
-		h.cycle(10 * time.Second)
-		h.expectRead(entry(1, 20))
-		h.cycle(10 * time.Second)
+	goneErrors := map[string]*pgconn.PgError{
+		"the function is gone": {Code: sqlStateUndefinedFunction, Message: "function does not exist"},
+		// PostgreSQL 13 and earlier, restarted without the library in shared_preload_libraries.
+		"the settings are gone": {Code: sqlStateUndefinedObject, Message: "unrecognized configuration parameter"},
+	}
+	for name, pgErr := range goneErrors {
+		t.Run(name+": the source is detected again after five minutes", func(t *testing.T) {
+			h := newStatementHarness(t, statementSourceV17)
+			h.expectRead(entry(1, 10))
+			h.cycle(10 * time.Second)
+			h.expectRead(entry(1, 20))
+			h.cycle(10 * time.Second)
 
-		h.mock.ExpectQuery(queryStatementFacts(h.c.stmts.source)).
-			WillReturnError(&pgconn.PgError{Code: sqlStateUndefinedFunction, Message: "function does not exist"})
-		assert.Empty(t, h.cycle(statementDetectEvery-time.Second), "nothing is written: the charts expire")
-		assert.Nil(t, h.c.stmts.source)
+			h.mock.ExpectQuery(queryStatementFacts(h.c.stmts.source)).WillReturnError(pgErr)
+			assert.Empty(t, h.cycle(statementDetectEvery-time.Second), "nothing is written: the charts expire")
+			assert.Nil(t, h.c.stmts.source)
 
-		assert.Empty(t, h.cycle(time.Second), "no detection before five minutes")
-		expectStatementsNotInstalled(t, h.mock)
-		assert.Empty(t, h.cycle(time.Second))
-	})
+			assert.Empty(t, h.cycle(time.Second), "no detection before five minutes")
+			expectStatementsNotInstalled(t, h.mock)
+			assert.Empty(t, h.cycle(time.Second))
+		})
+	}
 }
 
 // expectReadRows expects one snapshot at the harness clock that returns rows.
@@ -773,8 +777,7 @@ func TestStatementCharts(t *testing.T) {
 	renderer := newChartRenderer()
 	h.expectRead(entry(1, 10))
 	h.cycle(10 * time.Second)
-	// Statistics of entry 2 started in the window, so its whole value counts.
-	h.expectRead(entry(1, 20), entry(2, 30).since(h.serverNow()))
+	h.expectRead(entry(1, 20), entry(2, 30))
 	mockExpect(t, h.mock, queryStatementNames([]uint32{5}, []uint32{10}),
 		[]byte(" kind | oid | name\n---\n database | 5 | app\n user | 10 | alice\n"))
 	h.cycle(time.Second)

@@ -196,10 +196,7 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 		if rebase {
 			return
 		}
-		d, ok := statementDelta(src, s.prev, key, v, s.facts.now)
-		if !ok {
-			return
-		}
+		d := statementDelta(src, s.prev, key, v)
 		total.calls += d.calls
 		total.plans += d.plans
 		total.rows += d.rows
@@ -248,9 +245,7 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 	for key, st := range s.selected {
 		st.values = emptyStatementValues()
 		if v, present := s.cur[key]; present {
-			if d, ok := statementDelta(src, s.prev, key, v, s.facts.now); ok {
-				st.values = statementValues(d, window, planning, src.blockSize)
-			}
+			st.values = statementValues(statementDelta(src, s.prev, key, v), window, planning, src.blockSize)
 		}
 	}
 
@@ -264,25 +259,22 @@ func (s *statementStats) finishSnapshot(facts statementFacts) {
 }
 
 // statementDelta is an entry's increase since the previous snapshot. An entry that is new or was reset (any counter
-// lower, or a changed stats_since) counts its whole value, but on 1.11+ only when stats_since proves its statistics
-// started after the previous snapshot. Before 1.11 an entry evicted and recreated in one window with more calls than
-// before counts only the difference.
+// lower, or a changed stats_since on 1.11+) counts its whole value: in a comparable window it was created after the
+// previous snapshot or hidden then, as pg_stat_statements hides an entry until its first call ends. Its stats_since
+// can therefore predate the previous snapshot. Before 1.11 an entry evicted and recreated in one window with more
+// calls than before counts only the difference.
 func statementDelta(
 	src *statementSource,
 	prev map[statementKey]statementCounters,
 	key statementKey,
 	v statementCounters,
-	prevNow float64,
-) (statementCounters, bool) {
+) statementCounters {
 	old, ok := prev[key]
 	reset := !ok || v.calls < old.calls || v.plans < old.plans || v.rows < old.rows || v.execTime < old.execTime ||
 		v.planTime < old.planTime || v.sharedHit < old.sharedHit || v.sharedRead < old.sharedRead ||
 		v.tempRead < old.tempRead || v.tempWritten < old.tempWritten || (src.statsSince && v.since != old.since)
 	if reset {
-		if src.statsSince && v.since < prevNow {
-			return statementCounters{}, false
-		}
-		return v, true
+		return v
 	}
 	return statementCounters{
 		calls:       v.calls - old.calls,
@@ -294,7 +286,7 @@ func statementDelta(
 		tempWritten: v.tempWritten - old.tempWritten,
 		execTime:    v.execTime - old.execTime,
 		planTime:    v.planTime - old.planTime,
-	}, true
+	}
 }
 
 // statementValues turns a window's increase into per-second averages and mean latencies; a latency without

@@ -27,6 +27,9 @@ type statementSource struct {
 	statsSince bool   // 1.11+
 	max        int64  // pg_stat_statements.max
 	blockSize  int64
+	// PostgreSQL 15+ shows other roles' statements to roles with the privileges of pg_read_all_stats, earlier
+	// versions to its members, inheriting or not.
+	privsOfRole bool
 }
 
 // statementFacts are read with every snapshot, so reloads, restarts and grants are seen at the next read.
@@ -59,6 +62,7 @@ const (
 	sqlStateUndefinedTable         = "42P01"
 	sqlStateUndefinedColumn        = "42703"
 	sqlStateUndefinedFunction      = "42883"
+	sqlStateUndefinedObject        = "42704" // its settings, when the library is not preloaded
 	sqlStateInsufficientPrivilege  = "42501"
 	sqlStateObjectNotInPrereqState = "55000"
 )
@@ -69,13 +73,15 @@ func statementSourceGone(err error) bool {
 		return false
 	}
 	switch pgErr.Code {
-	case sqlStateUndefinedTable, sqlStateUndefinedColumn, sqlStateUndefinedFunction,
+	case sqlStateUndefinedTable, sqlStateUndefinedColumn, sqlStateUndefinedFunction, sqlStateUndefinedObject,
 		sqlStateInsufficientPrivilege, sqlStateObjectNotInPrereqState:
 		return true
 	}
 	return false
 }
 
+// queryStatementExtension finds the extension when the monitoring role may execute its function: revoking EXECUTE
+// turns query statistics off.
 func queryStatementExtension() string {
 	return `
 SELECT n.nspname,
@@ -83,12 +89,14 @@ SELECT n.nspname,
        current_setting('block_size') AS block_size
 FROM pg_extension e
          JOIN pg_namespace n ON n.oid = e.extnamespace
-WHERE e.extname = 'pg_stat_statements';
+         JOIN pg_proc p ON p.pronamespace = n.oid AND p.proname = 'pg_stat_statements' AND p.pronargs = 1
+WHERE e.extname = 'pg_stat_statements'
+  AND has_function_privilege(p.oid, 'EXECUTE');
 `
 }
 
-// detectStatementSource returns nil when pg_stat_statements is not installed in the DSN database or its library is
-// not preloaded (the setting exists only then).
+// detectStatementSource returns nil when pg_stat_statements is not installed in the DSN database, its library is
+// not preloaded (the setting exists only then) or the monitoring role may not execute it.
 func (c *Collector) detectStatementSource() (*statementSource, error) {
 	var schema, maxEntries, blockSize string
 	err := c.doQueryRow(queryStatementExtension(), &schema, &maxEntries, &blockSize)
@@ -118,13 +126,14 @@ func (c *Collector) detectStatementSource() (*statementSource, error) {
 	}
 
 	src := &statementSource{
-		function:   pgx.Identifier{schema, "pg_stat_statements"}.Sanitize(),
-		execTime:   "total_time",
-		planning:   cols["plans"] && cols["total_plan_time"],
-		toplevel:   cols["toplevel"],
-		statsSince: cols["stats_since"],
-		max:        parseInt(maxEntries),
-		blockSize:  parseInt(blockSize),
+		function:    pgx.Identifier{schema, "pg_stat_statements"}.Sanitize(),
+		execTime:    "total_time",
+		planning:    cols["plans"] && cols["total_plan_time"],
+		toplevel:    cols["toplevel"],
+		statsSince:  cols["stats_since"],
+		max:         parseInt(maxEntries),
+		blockSize:   parseInt(blockSize),
+		privsOfRole: c.pgVersion >= pgVersion15,
 	}
 	if cols["total_exec_time"] {
 		src.execTime = "total_exec_time"
@@ -147,12 +156,16 @@ func queryStatementFacts(src *statementSource) string {
 	if src.info != "" {
 		dealloc, from = "i.dealloc", "\nFROM "+src.info+" i"
 	}
+	readAllStats := "MEMBER"
+	if src.privsOfRole {
+		readAllStats = "USAGE"
+	}
 	return `
 SELECT current_setting('pg_stat_statements.track') AS track,
        coalesce(current_setting('pg_stat_statements.track_planning', true), 'off') AS track_planning,
        extract(epoch from pg_postmaster_start_time())::float8 AS started,
        extract(epoch from now())::float8 AS now,
-       pg_has_role('pg_read_all_stats', 'USAGE') AS read_all_stats,
+       pg_has_role('pg_read_all_stats', '` + readAllStats + `') AS read_all_stats,
        ` + dealloc + ` AS dealloc` + from + `;
 `
 }
