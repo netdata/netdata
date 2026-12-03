@@ -515,7 +515,7 @@ impl SeriesState {
             },
             Operator::Count => WindowOperator::Count,
             Operator::Present => WindowOperator::Present,
-            Operator::Extremum(kind) => WindowOperator::Extremum(kind),
+            Operator::Extremum(kind) => WindowOperator::Select(kind),
             Operator::Numeric(kind) => WindowOperator::Rolling(RollingOperator::Numeric(kind)),
             #[cfg(feature = "qualification")]
             Operator::Median => unreachable!("median uses its retained reader"),

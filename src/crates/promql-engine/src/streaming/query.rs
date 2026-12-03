@@ -211,17 +211,23 @@ impl Plan {
                 Some(RangeFunction::Rate(RateFunction::Extrapolated(kind))) => {
                     WindowOperator::Rolling(RollingOperator::Extrapolated(kind))
                 }
-                Some(RangeFunction::Rate(RateFunction::Instant { counter: true })) => {
+                Some(RangeFunction::Rate(RateFunction::Instant { counter })) => {
                     WindowOperator::Instant {
-                        counter: true,
+                        counter,
                         start_timestamps: false,
                     }
                 }
                 Some(RangeFunction::Fold(
                     kind @ (FoldKind::Avg | FoldKind::Sum | FoldKind::Stdvar | FoldKind::Stddev),
                 )) => WindowOperator::Rolling(RollingOperator::Numeric(kind)),
-                Some(RangeFunction::Fold(kind @ (FoldKind::Min | FoldKind::Max))) => {
-                    WindowOperator::Extremum(kind)
+                Some(RangeFunction::Fold(
+                    kind @ (FoldKind::First | FoldKind::Min | FoldKind::Max),
+                )) => WindowOperator::Select(kind),
+                Some(RangeFunction::Fold(kind @ (FoldKind::Changes | FoldKind::Resets))) => {
+                    WindowOperator::Transitions {
+                        kind,
+                        start_timestamps: false,
+                    }
                 }
                 Some(RangeFunction::Fold(FoldKind::Count)) => WindowOperator::Count,
                 Some(RangeFunction::Fold(FoldKind::Last)) => WindowOperator::Last,
@@ -394,7 +400,12 @@ impl Plan {
     }
 
     fn drops_metadata(&self) -> bool {
-        self.operator != Operator::Window(WindowOperator::Last) || !self.maps.is_empty()
+        let preserves_name = match self.operator {
+            Operator::Window(WindowOperator::Select(kind)) => kind.preserves_name(),
+            Operator::Window(WindowOperator::Last) => true,
+            _ => false,
+        };
+        !preserves_name || !self.maps.is_empty()
     }
 
     fn check_output_keys<Q: QueryProvider>(

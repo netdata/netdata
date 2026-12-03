@@ -17,7 +17,11 @@ pub(crate) enum WindowOperator {
     Count,
     Present,
     Last,
-    Extremum(FoldKind),
+    Select(FoldKind),
+    Transitions {
+        kind: FoldKind,
+        start_timestamps: bool,
+    },
     Instant {
         counter: bool,
         start_timestamps: bool,
@@ -86,9 +90,16 @@ pub(crate) enum FloatWindows {
         windows: OccupiedWindows<()>,
         latest: f64,
     },
-    Extremum {
+    Select {
         windows: OccupiedWindows<f64>,
         kind: FoldKind,
+    },
+    Transitions {
+        windows: OccupiedWindows<i64>,
+        previous: Option<Point>,
+        total: i64,
+        kind: FoldKind,
+        start_timestamps: bool,
     },
     Instant {
         windows: OccupiedWindows<()>,
@@ -110,9 +121,19 @@ impl WindowOperator {
                 windows: OccupiedWindows::new(first, account),
                 latest: 0.,
             },
-            Self::Extremum(kind) => FloatWindows::Extremum {
+            Self::Select(kind) => FloatWindows::Select {
                 windows: OccupiedWindows::new(first, account),
                 kind,
+            },
+            Self::Transitions {
+                kind,
+                start_timestamps,
+            } => FloatWindows::Transitions {
+                windows: OccupiedWindows::new(first, account),
+                previous: None,
+                total: 0,
+                kind,
+                start_timestamps,
             },
             Self::Instant {
                 counter,
@@ -165,18 +186,39 @@ impl FloatWindows {
                 }
                 captures.resize(windows.tail_len(2));
             }
-            Self::Extremum { windows, kind } => {
-                let mut stride = ControlStride::new(control);
-                for (_, _, current) in windows.active.iter_mut() {
-                    stride.tick()?;
-                    if kind.replaces_extremum(*current, value) {
-                        *current = value;
+            Self::Select { windows, kind } => {
+                if *kind != FoldKind::First {
+                    let mut stride = ControlStride::new(control);
+                    for (_, _, current) in windows.active.iter_mut() {
+                        stride.tick()?;
+                        if kind.replaces_extremum(*current, value) {
+                            *current = value;
+                        }
                     }
                 }
                 let opened = windows.open_for_sample(time, last, schedule, value, control, work);
                 captures.resize(windows.active.len() as u64);
                 opened?;
-                work.folds = work.folds.saturating_add(windows.active.len() as u64);
+                if *kind != FoldKind::First {
+                    work.folds = work.folds.saturating_add(windows.active.len() as u64);
+                }
+            }
+            Self::Transitions {
+                windows,
+                previous,
+                total,
+                kind,
+                start_timestamps,
+            } => {
+                let current = Point::from_sample(sample, value, *start_timestamps);
+                if let Some(old) = *previous {
+                    *total = total.wrapping_add(i64::from(kind.float_transition(old, current)));
+                    work.folds = work.folds.saturating_add(1);
+                }
+                // A window starts after any transition into its first sample.
+                windows.open_for_sample(time, last, schedule, *total, control, work)?;
+                *previous = (!windows.active.is_empty()).then_some(current);
+                captures.resize(u64::from(previous.is_some()));
             }
         }
         Ok(())
@@ -224,12 +266,27 @@ impl FloatWindows {
                 captures.resize(windows.tail_len(2));
                 Ok(())
             }
-            Self::Extremum { windows, .. } => {
+            Self::Select { windows, .. } => {
                 windows.finish_before(time, control, |end, value, count| {
                     emit(end, Some(value), count)?;
                     captures.resize(captures.units() - 1);
                     Ok(())
                 })
+            }
+            Self::Transitions {
+                windows,
+                previous,
+                total,
+                ..
+            } => {
+                windows.finish_before(time, control, |end, at_first, count| {
+                    emit(end, Some(total.wrapping_sub(at_first) as f64), count)
+                })?;
+                if windows.active.is_empty() {
+                    *previous = None;
+                    captures.resize(0);
+                }
+                Ok(())
             }
         }
     }
@@ -240,7 +297,87 @@ impl FloatWindows {
             Self::Counts { windows, .. }
             | Self::Last { windows, .. }
             | Self::Instant { windows, .. } => windows.seen,
-            Self::Extremum { windows, .. } => windows.seen,
+            Self::Select { windows, .. } => windows.seen,
+            Self::Transitions { windows, .. } => windows.seen,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{accounting::EngineAccounting, value::SampleValueRef};
+
+    #[test]
+    fn a_start_timestamp_reset_belongs_only_to_windows_containing_both_endpoints() {
+        let control = Control::default();
+        let schedule = WindowSchedule {
+            width: 3000,
+            step_ms: 1000,
+            range_ns: 3_000_000_000,
+            max_windows: 3,
+        };
+        for (kind, start_timestamps, reset) in [
+            (FoldKind::Changes, false, 0.),
+            (FoldKind::Resets, false, 0.),
+            (FoldKind::Resets, true, 1.),
+        ] {
+            let account = EngineAccounting::default().query();
+            let mut captures = OwnedSamples::new(&account, 0);
+            let mut windows = WindowOperator::Transitions {
+                kind,
+                start_timestamps,
+            }
+            .open(2000, &account);
+            let mut work = WindowWork::default();
+            let mut actual = Vec::new();
+            let mut emit = |end, value: Option<f64>, count| {
+                actual.push((end, value.unwrap(), count));
+                Ok(())
+            };
+            for (time_ms, start_time_ms) in [(1000, 200), (2000, 500), (3000, 2500), (8000, 0)] {
+                windows
+                    .finish_before(time_ms, schedule, &control, &mut captures, &mut emit)
+                    .unwrap();
+                if time_ms == 8000 {
+                    assert_eq!(captures.units(), 0);
+                }
+                let sample = SampleRef {
+                    time_ms,
+                    start_time_ms,
+                    value: SampleValueRef::Float(4.),
+                };
+                windows
+                    .receive(
+                        sample,
+                        4.,
+                        9000,
+                        schedule,
+                        &control,
+                        &mut captures,
+                        &mut work,
+                    )
+                    .unwrap();
+                assert_eq!(captures.units(), 1);
+            }
+            windows
+                .finish_before(9001, schedule, &control, &mut captures, &mut emit)
+                .unwrap();
+            assert_eq!(
+                actual,
+                [
+                    (2000, 0., 2),
+                    (3000, reset, 3),
+                    (4000, reset, 2),
+                    (5000, 0., 1),
+                    (8000, 0., 1),
+                    (9000, 0., 1)
+                ]
+            );
+            assert_eq!(captures.units(), 0);
+            assert_eq!(work.max_windows, 3);
+            drop(windows);
+            account.snapshot().assert_memory_released();
         }
     }
 }

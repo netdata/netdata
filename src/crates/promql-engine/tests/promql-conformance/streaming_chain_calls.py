@@ -53,6 +53,10 @@ GAUGE_GRID = {
     "count_over_time": [2., 3., 1., None, 2., 2., None],
     "present_over_time": [1., 1., 1., None, 1., 1., None],
     "last_over_time": [0., QUIET_NAN, QUIET_NAN, None, -4., -4., None],
+    "first_over_time": [-0., -0., QUIET_NAN, None, 3., 3., None],
+    "idelta": [0., QUIET_NAN, None, None, -7., -7., None],
+    "changes": [0., 1., 0., None, 1., 1., None],
+    "resets": [0., 0., 0., None, 1., 1., None],
 }
 COUNTER_GRID = {
     "increase": [6., 12., 8., None, None, 7.5, None],
@@ -77,6 +81,8 @@ def window_inputs():
         ("window_total", "b", [(5000, 10.), (5500, 14.)]),
         ("zero_probe", "a", [(2000, 0.), (3000, 4.)]),
         ("uneven_total", "a", [(1000, 100.), (2500, 12.), (3000, STALE), (4000, 3.)]),
+        ("transition", "a", [(1000, QUIET_NAN), (2000, "7ff8000000000035"), (3000, float("inf")),
+                             (4000, float("-inf")), (5000, -0.), (6000, 0.), (7000, STALE), (8000, 3.)]),
     ]
     return [series({"__name__": metric, "__type__": "counter" if metric.endswith("_total") else "gauge",
                     "__unit__": "seconds", "instance": instance, "job": "worker"},
@@ -107,6 +113,10 @@ def window_cases():
         ("sum by (__unit__) (last_over_time(window_units[2s]))", 1000, 1000, 1000, 2, 2),
         ("delta(zero_probe[4s])", 4000, 4000, 1000, 1, 2),
         ("irate(uneven_total[4s])", 4500, 9500, 2500, 1, 4),
+        ("changes(transition[3s])", 2000, 8000, 1000, 7, 8),
+        ("resets(transition[3s])", 2000, 8000, 1000, 7, 8),
+        ('abs(first_over_time(window_g{instance="a"}[2s]))', *grid, 5, 7),
+        ("sum by (__name__,job) (first_over_time(window_g[2s]))", *grid, 5, 8),
     ]
 
 
@@ -123,6 +133,10 @@ def check_window_results(by_query):
         infos = by_query[f"{name}(m[4s])"]["infos"]
         if len(infos) != int(name == "increase"):
             raise ValueError(f"unexpected counter-name diagnostic for {name}")
+    for name, changes in (("changes", [0, 1, 2, 2, 1, 0, 1]), ("resets", [0, 0, 1, 1, 0, 0, 0])):
+        row, = by_query[f"{name}(transition[3s])"]["rows"]
+        if [p["float"] for p in row["points"]] != [struct.pack(">d", v).hex() for v in changes]:
+            raise ValueError(f"{name} counted a transition outside its window or across equal values")
 
 
 def cases():

@@ -9,7 +9,7 @@ use crate::{
     histogram_work::{HistogramEvaluationError, HistogramWork},
     matrix_reader::{MatrixWindow, Progress, scan as scan_matrix},
     numerical::{compensated_add, source_add, source_div, source_mul, source_sub, sqrt},
-    range_float::{RateKind, start_timestamp_reset},
+    range_float::{Point, RateKind, start_timestamp_reset},
     range_numeric::NumericRangeFunction,
     range_rates::RateFunction,
     result::{OwnedHistogram, OwnedValue},
@@ -93,6 +93,24 @@ impl FoldKind {
                 Self::TsMax => next >= current,
                 _ => unreachable!("extrema comparison"),
             }
+    }
+    pub(crate) fn float_transition(self, previous: Point, current: Point) -> bool {
+        match self {
+            Self::Changes => {
+                current.value != previous.value
+                    && !(current.value.is_nan() && previous.value.is_nan())
+            }
+            Self::Resets => {
+                current.value < previous.value
+                    || start_timestamp_reset(
+                        previous.start,
+                        previous.time,
+                        current.start,
+                        current.time,
+                    )
+            }
+            _ => unreachable!("float transition requires changes or resets"),
+        }
     }
     fn previous(self) -> bool {
         matches!(self, Self::Changes | Self::Resets)
@@ -544,19 +562,19 @@ impl FoldStep {
             )?;
             if let Some(previous) = &self.previous {
                 let changed = match (current.value.as_ref(), previous.value.as_ref()) {
-                    (SampleValueRef::Float(value), SampleValueRef::Float(old)) => {
-                        if kind == Changes {
-                            value != old && !(value.is_nan() && old.is_nan())
-                        } else {
-                            value < old
-                                || start_timestamp_reset(
-                                    previous.start_time_ms,
-                                    previous.time_ms,
-                                    current.start_time_ms,
-                                    current.time_ms,
-                                )
-                        }
-                    }
+                    (SampleValueRef::Float(value), SampleValueRef::Float(old)) => kind
+                        .float_transition(
+                            Point {
+                                time: previous.time_ms,
+                                start: previous.start_time_ms,
+                                value: old,
+                            },
+                            Point {
+                                time: current.time_ms,
+                                start: current.start_time_ms,
+                                value,
+                            },
+                        ),
                     (
                         SampleValueRef::FloatHistogram(value),
                         SampleValueRef::FloatHistogram(old),
