@@ -1497,8 +1497,10 @@ static int test_file_invalid_same_name_rule_is_skipped(int *passed) {
     // the OS temporary directory; P_tmpdir is the drive root on UCRT64
     char tmpdir[FILENAME_MAX + 1];
     size_t tmpdir_length = sizeof(tmpdir);
-    if(uv_os_tmpdir(tmpdir, &tmpdir_length) != 0 || !tmpdir_length)
-        snprintfz(tmpdir, sizeof(tmpdir), "/tmp");
+    if(uv_os_tmpdir(tmpdir, &tmpdir_length) != 0) {
+        fprintf(stderr, "FAILED [file invalid same-name rule]: cannot get the temporary directory\n");
+        return 1;
+    }
 
     char filename[FILENAME_MAX + 1];
     snprintfz(filename, sizeof(filename), "%s/netdata-health-config-unittest-XXXXXX", tmpdir);
@@ -1905,8 +1907,11 @@ static int test_dyncfg_condition_file_round_trip(int *passed) {
         // the OS temporary directory; P_tmpdir is the drive root on UCRT64
         char tmpdir[FILENAME_MAX + 1];
         size_t tmpdir_length = sizeof(tmpdir);
-        if(uv_os_tmpdir(tmpdir, &tmpdir_length) != 0 || !tmpdir_length)
-            snprintfz(tmpdir, sizeof(tmpdir), "/tmp");
+        if(uv_os_tmpdir(tmpdir, &tmpdir_length) != 0) {
+            fprintf(stderr, "FAILED [condition whitespace fixture]: cannot get the temporary directory\n");
+            failed++;
+            continue;
+        }
         char filename[FILENAME_MAX + 1];
         snprintfz(filename, sizeof(filename), "%s/netdata-health-condition-XXXXXX", tmpdir);
         int fd = mkstemp(filename);
@@ -2248,8 +2253,10 @@ static int test_silencers_json_round_trip(int *passed) {
     // the OS temporary directory; P_tmpdir is the drive root on UCRT64
     char tmpdir[FILENAME_MAX + 1];
     size_t tmpdir_length = sizeof(tmpdir);
-    if(uv_os_tmpdir(tmpdir, &tmpdir_length) != 0 || !tmpdir_length)
-        snprintfz(tmpdir, sizeof(tmpdir), "/tmp");
+    if(uv_os_tmpdir(tmpdir, &tmpdir_length) != 0) {
+        fprintf(stderr, "FAILED [silencers json]: cannot get the temporary directory\n");
+        return 1;
+    }
     char filename[FILENAME_MAX + 1];
     snprintfz(filename, sizeof(filename), "%s/netdata-silencers-XXXXXX", tmpdir);
     int fd = mkstemp(filename);
