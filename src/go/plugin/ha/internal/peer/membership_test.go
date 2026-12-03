@@ -227,7 +227,6 @@ func TestForeignTrafficIsRefused(t *testing.T) {
 
 			intruder := g.add(t, "x", tc.group, tc.key, g.addrs["a"])
 			require.NoError(t, intruder.Start())
-			t.Cleanup(func() { intruder.Stop(false) })
 
 			// Several join attempts and probe rounds pass without either side admitting the other.
 			time.Sleep(3 * testFailureTimeout)
@@ -431,7 +430,7 @@ func (g *testGroup) restart(t *testing.T, id string) {
 	}, testWait, 50*time.Millisecond)
 }
 
-// add creates a member that is not part of the group's configuration.
+// add creates a member that is not part of the group's configuration. It is stopped when the test ends.
 func (g *testGroup) add(t *testing.T, id, group string, key []byte, peers ...string) *Membership {
 	cfg := g.config(id, group, key, peers)
 	cfg.Listen = peertest.FreeAddr(t)
@@ -439,6 +438,7 @@ func (g *testGroup) add(t *testing.T, id, group string, key []byte, peers ...str
 	cfg.NewTransport = g.net.Transport(cfg.Listen)
 	m, err := New(*cfg)
 	require.NoError(t, err)
+	t.Cleanup(func() { m.Stop(false) })
 	return m
 }
 
