@@ -1985,6 +1985,59 @@ DBengine on this fixture stores floats.
 
 [Signed extended-rate source, cases and matched cost data](streaming-stored-extended-rates-qualification.json)
 
+**Direct smoothed vector selectors.** On an instant or an invariant source
+clock, one series reader examines the live samples in the lookback on
+both sides of the lookup. Two neighboring floats suffice for
+interpolation. A histogram calculation can revisit the same handle.
+The type check covers the whole interval because a mixture can produce
+a warning even when both interpolation neighbors are floats. A fixed
+lookup evaluates once and publishes on the request clock.
+
+Prometheus reports zero logical samples for a smoothed selector, including
+one that returns a value at every fixed output tick. Streaming now reports
+that zero in `totalQueryableSamples`. The Netdata read counter records
+the actual stored inputs. Frozen reported two logical samples on the
+singleton and eight on the four-tick query. This is a pre-existing
+difference in the publicly reported statistics. A direct
+`timestamp(selector)` uses the original sample time in Prometheus.
+Wrapping a smoothed value map in `timestamp` uses its evaluation clock.
+[Pinned selector and clock handling](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L1770)
+
+Each streaming panel completed 13,286 of 21,442 cases, an increase of
+134. All 207,564 previously completed response records were identical.
+Each optimized build passed 1,233 unit tests with two ignored. The
+focused set covered 387 queries, with 355 exact streaming outcomes and
+32 preparation-time declines per configuration. An initial expectation
+classified two instant queries as declines. Both reached the reference
+duplicate-label error. A further 336 comparisons checked productive keys
+and 144 checked cancellation. The public provider ran 2,688 comparisons
+across the two signed sources. An initial label test enabled delayed
+name removal only in Go. With options matched, both engines kept type
+and unit labels on the immediate histogram converter and removed them
+at delayed cleanup. The corrected and original captures are bound below.
+
+| One tier-0 gauge at an exact stored time | Native latest | Frozen | Streaming |
+|---|---:|---:|---:|
+| HTTP wall, first / repeat (ms) | 4.20 / 1.54 | 5.09 / 2.30 | 5.67 / 2.50 |
+| Process CPU, first / repeat (ms) | 4.83 / 2.51 | 5.55 / 3.63 | 7.00 / 4.15 |
+| Stored positions delivered | 1 | 32 | 4 |
+| Cursor opens | — | 8 | 1 |
+| Owned peak, first / repeat (B) | — | 675,833 / 81,509 | 671,289 / 76,262 |
+| Pinned peak, first / repeat (B) | — | 299,187 / 3,272 | 299,187 / 3,272 |
+
+All three returned 2,131,915 at the exact stored time. Native latest
+reads one point for that result. Smoothing examines two stored samples,
+and matrix initialization accounts for the four delivered positions.
+The halfway lookup returned the interpolated value 2,118,607. Four
+crossed restore pairs gave streaming/frozen wall ratios of 1.30× on
+first use and 1.16× on repeat, with CPU ratios of 1.32× and 1.31×.
+Streaming/native wall ratios were 1.74× and 1.78×. One first use took
+51.455 ms wall time and 8.261 ms CPU and is included. Codec-prefix
+positions fell from 3,664 to 458. Final ownership and pins were zero.
+The source of the remaining CPU cost is open for the stage 3 checkpoint.
+
+[Signed smoothed-selector source, profiles and restore measurements](streaming-smoothed-selector-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
