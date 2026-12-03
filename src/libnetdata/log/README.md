@@ -48,7 +48,8 @@ Windows builds use the manifest-backed ETW provider and require the Windows SDK 
 
 If any of the above is detected, Netdata will select `journal` for `daemon` and `collector` sources.
 
-On Windows, Netdata uses manifest-backed `etw` channels.
+On Windows, Netdata uses manifest-backed `etw` channels. Existing configurations that select `wel` as an output
+or format are still accepted and are routed to `etw`.
 
 ## Log formats
 
