@@ -1481,9 +1481,73 @@ and zero on repeat in both streaming builds.
 
 [Signed source, provider checks and four-arm native comparison](streaming-moving-histogram-folds-qualification.json)
 
-The private moving evaluator can still decline after reading a histogram in
-rate, increase and delta, and in grouped sum, average, resets, irate and
-idelta. A group can require a histogram from first or last in its pending
+#### Moving histogram rate, increase and delta
+
+The series reader retains the oldest window that can still produce a
+histogram result. A window with one live histogram can acquire a second
+sample until its right edge is known. When source start timestamps are off,
+a singleton closes without arithmetic or an annotation. A mixed window
+warns and omits the row. A productive histogram window reuses the stored
+rate kernel on the same handle. It observes the histogram representation
+from the first evaluation tick that admitted each sample. Endpoint
+subtraction precedes each counter-reset correction in timestamp order.
+
+Pinned Prometheus emits the possible-non-counter metric-name info for rate
+and increase only when the series produces a float result. The ordinary
+histogram warnings have the input range's source span.
+[Pinned range-call annotation](https://github.com/prometheus/prometheus/blob/5241a27fe3c6/promql/engine.go#L2445-L2462)
+
+With source start timestamps disabled, 720 of 738 focused streaming
+executions matched the pinned values or expected errors. The 18 controls
+that enable source starts declined before the reader opened. Frozen matched
+all 738. Each whole-panel streaming cell retained **11,542 of 21,442**
+queries, and all 197,904 previously completed results were identical.
+The optional profile in that panel enables source start timestamps. The
+focused tests exercise the newly supported histogram rates directly.
+Both optimized builds passed 1,222 unit tests with two ignored. The 564
+public C checks and the standing identity cohort passed.
+
+For a one-second native histogram in the public C provider, a five-minute
+rate at 15-second steps produced 41 exact results. The 900 distinct input
+positions contributed 12,300 window memberships, or 147,600 weighted
+sample units. The table counts physical positions delivered by the provider,
+including page tails. Each page held at most 17 samples.
+
+| Evaluator | Cursor opens | Most cursors held at once | Positions delivered | Peak owned bytes | Peak borrowed page bytes |
+|---|---:|---:|---:|---:|---:|
+| Frozen | 656 | 1 | 410,144 | 15,701 | 3,672 |
+| Streaming | 1 | 1 | 38,604 | 11,105 | 3,672 |
+
+The streaming reader received 984 positions during forward progression and
+resumption. Three arithmetic passes per completed counter window delivered
+another 37,620 positions through 123 seeks. The in-memory provider measures
+borrowed page views. DBengine stores floats. Both evaluators released all
+query ownership at close.
+
+The live Netdata comparison used a dense, reset-free tier-zero counter. In
+each 33-second range the 33 reconstructed levels span 32 seconds. PromQL
+extrapolation yields exactly the native average of the same 32 increments.
+All four arms matched all 53,760 output values over 80 HTTP responses.
+
+| Evaluator | First / repeat HTTP time | First / repeat CPU time |
+|---|---:|---:|
+| Native Netdata AVG | 24.68 / 5.73 ms | 35.66 / 6.13 ms |
+| Frozen PromQL | 38.90 / 7.80 ms | 36.32 / 8.42 ms |
+| Previous streaming | 42.32 / 7.70 ms | 37.94 / 7.86 ms |
+| Streaming | 33.62 / 7.29 ms | 34.14 / 8.23 ms |
+
+Within paired restores, streaming took 1.32× native on first use and
+1.35× on repeat. Repeat CPU was 1.30× native and 1.027× previous streaming.
+Host CPU pressure ranged from 25.5% to 34.2%. Both streaming builds decoded
+21,506 positions with one cursor and acquired 22 pages. First and repeat
+request peaks were 675,227 B and 80,483 B owned, with 299,489 B and 3,272 B
+pinned. All returned to zero. This workload establishes native equivalence
+for reset-free rate. Increase and delta have separate pinned-reference checks.
+
+[Signed source, exact comparisons and dense rate costs](streaming-moving-extrapolated-histograms-qualification.json)
+
+The private grouped evaluator can still decline after reading a histogram in
+sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
 rate or instantaneous delta can require a diagnostic chosen across
 contributors at each tick.
