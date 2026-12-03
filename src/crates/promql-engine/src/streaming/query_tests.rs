@@ -441,6 +441,76 @@ fn moving_instant_rates_require_two_members_in_each_window_and_use_the_last_pair
 }
 
 #[test]
+fn moving_rate_uses_a_single_source_start_only_inside_the_window() {
+    fn singleton(_: usize) -> Sample {
+        Sample {
+            time_ms: 1800,
+            start_time_ms: 1000,
+            value: SampleValue::Float(6.),
+        }
+    }
+
+    fn histogram(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                count: 6.,
+                sum: 12.,
+                zero_count: 6.,
+                ..Default::default()
+            }),
+            ..singleton(index)
+        }
+    }
+
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"rate(counter_total[3s])",
+            EngineOptions {
+                start_timestamps: true,
+                ..Default::default()
+            },
+            &Control::default(),
+        )
+        .unwrap();
+    for typed in [false, true] {
+        for streaming in [false, true] {
+            let mut provider = FixtureProvider::new(1, 1, 1);
+            provider.series[0].source.sample = if typed { histogram } else { singleton };
+            let (answer, _) = collect(&query, &provider, range(2000, 5000, 1000), streaming);
+            let points = &answer.series[0].points;
+            assert_eq!(
+                points.iter().map(|p| p.time_ms).collect::<Vec<_>>(),
+                [2000, 3000]
+            );
+            for point in points.iter() {
+                match &point.value {
+                    OwnedValue::Float(value) if !typed => assert_eq!(*value, 2.),
+                    OwnedValue::Histogram(value) if typed => {
+                        assert_eq!(value.as_ref().count, 2.);
+                        assert_eq!(value.as_ref().sum, 4.);
+                    }
+                    _ => panic!("unexpected rate output"),
+                }
+            }
+            assert!(answer.annotations.iter().next().is_none());
+            if streaming {
+                assert_eq!(
+                    provider.series[0]
+                        .source
+                        .counters
+                        .opened
+                        .load(Ordering::Relaxed),
+                    1
+                );
+            }
+        }
+    }
+    drop(query);
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn moving_histogram_resets_use_the_hint_and_the_enabled_start_timestamp() {
     use crate::histogram::{COUNTER_RESET, FloatHistogram, NOT_RESET};
 

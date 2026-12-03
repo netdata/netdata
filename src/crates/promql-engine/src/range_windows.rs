@@ -9,7 +9,7 @@ use crate::{
     range_reduce::{FoldError, FoldKind, Previous},
     range_rolling::{RollingOperator, WindowSchedule, WindowWork, Windows},
     statistics::{OwnedSamples, weight},
-    storage::{Control, ControlStride, Interrupted, StorageError},
+    storage::{Control, ControlStride, Interrupted, StorageError, TimeBounds},
     value::{SampleRef, SampleValueRef},
 };
 #[cfg(any(test, feature = "qualification"))]
@@ -182,7 +182,7 @@ pub(crate) enum FloatWindows {
 impl WindowOperator {
     pub(crate) fn open(self, first: i64, account: &QueryAccounting) -> FloatWindows {
         match self {
-            Self::Rolling(kind) => FloatWindows::Rolling(Windows::new(first, account), kind),
+            Self::Rolling(kind) => FloatWindows::Rolling(Windows::new(account), kind),
             Self::Count | Self::Present => FloatWindows::Counts {
                 windows: WeightedWindows::new(first, account),
                 present: self == Self::Present,
@@ -226,7 +226,7 @@ impl FloatWindows {
     pub(crate) fn receive(
         &mut self,
         sample: SampleRef<'_>,
-        last: i64,
+        ticks: TimeBounds,
         schedule: WindowSchedule,
         control: &Control,
         captures: &mut OwnedSamples,
@@ -236,9 +236,25 @@ impl FloatWindows {
             return Ok(());
         }
         let time = sample.time_ms;
+        let last = ticks.end_ms;
         match (self, sample.value) {
             (Self::Rolling(w, kind), SampleValueRef::Float(value)) => {
-                w.receive(time, value, last, schedule, *kind, control, captures, work)?
+                let enabled = matches!(
+                    kind,
+                    RollingOperator::Extrapolated {
+                        start_timestamps: true,
+                        ..
+                    }
+                );
+                w.receive(
+                    Point::from_sample(sample, value, enabled),
+                    ticks,
+                    schedule,
+                    *kind,
+                    control,
+                    captures,
+                    work,
+                )?
             }
             (Self::Counts { windows, .. }, _) => {
                 windows.receive(sample, last, schedule, control, work)?
@@ -359,7 +375,7 @@ impl FloatWindows {
         schedule: WindowSchedule,
         control: &Control,
         captures: &mut OwnedSamples,
-        emit: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
+        emit: &mut impl FnMut(i64, Option<f64>, u64, bool) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         match self {
             Self::Rolling(w, kind) => {
@@ -369,13 +385,18 @@ impl FloatWindows {
                 for (end, count, units) in windows.drain_before(time) {
                     control.check()?;
                     let value = if *present { 1. } else { count as f64 };
-                    emit(end, Some(value), report_units(units, captures.accounting()))?;
+                    emit(
+                        end,
+                        Some(value),
+                        report_units(units, captures.accounting()),
+                        false,
+                    )?;
                 }
                 Ok(())
             }
             Self::Last { windows, latest } => {
                 windows.finish_before(time, control, |end, (), count| {
-                    emit(end, Some(*latest), count)
+                    emit(end, Some(*latest), count, false)
                 })?;
                 captures.resize(windows.tail_len(1));
                 Ok(())
@@ -393,14 +414,14 @@ impl FloatWindows {
                     } else {
                         None
                     };
-                    emit(end, value, count)
+                    emit(end, value, count, false)
                 })?;
                 captures.resize(windows.tail_len(2));
                 Ok(())
             }
             Self::Select { windows, .. } => {
                 windows.finish_before(time, control, |end, value, count| {
-                    emit(end, Some(value), count)?;
+                    emit(end, Some(value), count, false)?;
                     captures.resize(captures.units() - 1);
                     Ok(())
                 })
@@ -420,6 +441,7 @@ impl FloatWindows {
                         end,
                         Some(transitions as i64 as f64),
                         report_units(*units - before_units, captures.accounting()),
+                        false,
                     )
                 })?;
                 if windows.active.is_empty() {
@@ -441,12 +463,47 @@ impl FloatWindows {
     }
 }
 
+#[cfg(any(test, feature = "qualification"))]
+pub(crate) struct HistogramMemberships {
+    memberships: WeightedWindows,
+    // The newest histogram supplies the time and source start of every active singleton.
+    latest: (i64, i64),
+}
+
+#[cfg(any(test, feature = "qualification"))]
+#[derive(Clone, Copy)]
+pub(crate) struct HistogramWindow {
+    pub(crate) tick: i64,
+    pub(crate) count: u64,
+    pub(crate) last_member: i64,
+    pub(crate) needs_replay: bool,
+}
+
+#[cfg(any(test, feature = "qualification"))]
+impl HistogramWindow {
+    fn new(
+        tick: i64,
+        count: u64,
+        latest: (i64, i64),
+        operator: Option<RollingOperator>,
+        schedule: WindowSchedule,
+    ) -> Self {
+        Self {
+            tick,
+            count,
+            last_member: latest.0,
+            needs_replay: operator
+                .is_some_and(|op| op.needs_histogram_pass(count, tick, schedule, latest)),
+        }
+    }
+}
+
 /// Each moving consumer owns its active memberships and the values needed at expiry.
 #[cfg(any(test, feature = "qualification"))]
 pub(crate) enum MovingWindows {
     Fold {
         values: FloatWindows,
-        histograms: Option<AccountedBox<WeightedWindows>>,
+        histograms: Option<AccountedBox<HistogramMemberships>>,
         replay_histograms: bool,
     },
     Selected {
@@ -621,15 +678,21 @@ impl MovingWindows {
                     );
                     let account = captures.accounting();
                     AccountedBox::new(
-                        WeightedWindows::new(first, account),
+                        HistogramMemberships {
+                            memberships: WeightedWindows::new(first, account),
+                            latest: (sample.time_ms, sample.start_time_ms),
+                        },
                         &AllocationContext::new(account, MemoryKind::Workspace),
                     )
                 });
-                windows.receive(sample, last, schedule, control, work)?;
+                windows.latest = (sample.time_ms, sample.start_time_ms);
+                windows
+                    .memberships
+                    .receive(sample, last, schedule, control, work)?;
             }
             return Ok(());
         }
-        values.receive(sample, last, schedule, control, captures, work)
+        values.receive(sample, ticks, schedule, control, captures, work)
     }
 
     pub(crate) fn histogram_operator(&self) -> Option<RollingOperator> {
@@ -643,9 +706,12 @@ impl MovingWindows {
         }
     }
 
-    pub(crate) fn first_histogram_window(&self) -> Option<(i64, u64)> {
+    pub(crate) fn first_histogram_window(
+        &self,
+        schedule: WindowSchedule,
+    ) -> Option<HistogramWindow> {
         let Self::Fold {
-            values: FloatWindows::Rolling(floats, _),
+            values: FloatWindows::Rolling(floats, kind),
             histograms: Some(histograms),
             replay_histograms: true,
         } = self
@@ -653,13 +719,19 @@ impl MovingWindows {
             return None;
         };
         // The newest live float belongs to every occupied histogram tick through its last window.
-        let active = &histograms.windows.active;
+        let active = &histograms.memberships.windows.active;
         let first = floats.last_open_tick().map_or(0, |last| {
             active.partition_point(|(tick, _, _)| *tick <= last)
         });
-        active
-            .get(first)
-            .map(|&(tick, before, _)| (tick, histograms.windows.position - before))
+        active.get(first).map(|&(tick, before, _)| {
+            HistogramWindow::new(
+                tick,
+                histograms.memberships.windows.position - before,
+                histograms.latest,
+                Some(*kind),
+                schedule,
+            )
+        })
     }
 
     pub(crate) fn finish_before(
@@ -682,7 +754,7 @@ impl MovingWindows {
             control,
             captures,
             account,
-            &mut |_, _| unreachable!("histogram arithmetic requires a completed forward visit"),
+            &mut |_| unreachable!("histogram arithmetic requires a completed forward visit"),
             emit,
         )
     }
@@ -695,7 +767,7 @@ impl MovingWindows {
         control: &Control,
         captures: &mut OwnedSamples,
         account: &QueryAccounting,
-        replay: &mut impl FnMut(i64, u64) -> Result<Output, ExecutionError>,
+        replay: &mut impl FnMut(HistogramWindow) -> Result<Output, ExecutionError>,
         emit: &mut impl FnMut(
             i64,
             Option<SampleValueRef<'_>>,
@@ -775,25 +847,42 @@ impl MovingWindows {
                 return Ok(());
             }
         };
+        let float_notes = |overlap| -> &'static [Option<AnnotationKind>] {
+            if overlap {
+                &[Some(AnnotationKind::StartTimeOverlap)]
+            } else {
+                &[]
+            }
+        };
         let Some(histograms) = histograms else {
             return values.finish_before(
                 time,
                 schedule,
                 control,
                 captures,
-                &mut |end, value, units| emit(end, value.map(SampleValueRef::Float), units, &[]),
+                &mut |end, value, units, overlap| {
+                    emit(
+                        end,
+                        value.map(SampleValueRef::Float),
+                        units,
+                        float_notes(overlap),
+                    )
+                },
             );
         };
-        let mut histograms = histograms.drain_before(time).peekable();
+        let latest = histograms.latest;
+        let mut histograms = histograms.memberships.drain_before(time).peekable();
         // Drain in tick order; the final call emits histogram-only windows after the last float.
-        let mut complete = |float: Option<(i64, Option<f64>, u64)>| {
+        let mut complete = |float: Option<(i64, Option<f64>, u64, bool)>| {
             while let Some((tick, count, weight)) =
-                histograms.next_if(|(tick, _, _)| float.is_none_or(|(end, _, _)| *tick < end))
+                histograms.next_if(|(tick, _, _)| float.is_none_or(|(end, _, _, _)| *tick < end))
             {
                 control.check()?;
                 let units = report_units(weight, account);
-                if histogram_operator.is_some_and(|kind| kind.needs_histogram_pass(count)) {
-                    let result = replay(tick, count)?;
+                let window =
+                    HistogramWindow::new(tick, count, latest, histogram_operator, schedule);
+                if window.needs_replay {
+                    let result = replay(window)?;
                     emit(
                         tick,
                         result.value.as_ref().map(OwnedValue::as_ref),
@@ -804,7 +893,7 @@ impl MovingWindows {
                     emit(tick, None, units, &[])?;
                 }
             }
-            if let Some((end, value, units)) = float {
+            if let Some((end, value, units, overlap)) = float {
                 if let Some((_, _, weight)) = histograms.next_if(|(tick, _, _)| *tick == end) {
                     let (value, note) = if histogram_operator.is_some() {
                         (None, AnnotationKind::MixedFloatsHistograms)
@@ -821,7 +910,12 @@ impl MovingWindows {
                         &[Some(note)],
                     )?;
                 } else {
-                    emit(end, value.map(SampleValueRef::Float), units, &[])?;
+                    emit(
+                        end,
+                        value.map(SampleValueRef::Float),
+                        units,
+                        float_notes(overlap),
+                    )?;
                 }
             }
             Ok(())
@@ -831,7 +925,7 @@ impl MovingWindows {
             schedule,
             control,
             captures,
-            &mut |end, value, units| complete(Some((end, value, units))),
+            &mut |end, value, units, overlap| complete(Some((end, value, units, overlap))),
         )?;
         complete(None)
     }
@@ -846,7 +940,7 @@ impl MovingWindows {
             } => {
                 let units = values.read_units(account);
                 histograms.as_ref().map_or(units, |h| {
-                    report_units(u128::from(units) + h.units, account)
+                    report_units(u128::from(units) + h.memberships.units, account)
                 })
             }
         }
@@ -902,7 +996,7 @@ mod tests {
             }
             .open(2000, &account);
             let mut ticks = Vec::new();
-            let mut emit = |end, value: Option<f64>, units| {
+            let mut emit = |end, value: Option<f64>, units, _| {
                 ticks.push((end, value.unwrap(), units));
                 Ok(())
             };
@@ -918,7 +1012,10 @@ mod tests {
                 windows
                     .receive(
                         sample,
-                        5000,
+                        TimeBounds {
+                            start_ms: 2000,
+                            end_ms: 5000,
+                        },
                         schedule,
                         &control,
                         &mut captures,
@@ -971,7 +1068,10 @@ mod tests {
                         start_time_ms: 0,
                         value: SampleValueRef::Float(1.),
                     },
-                    3000,
+                    TimeBounds {
+                        start_ms: 2000,
+                        end_ms: 3000,
+                    },
                     schedule,
                     &control,
                     &mut captures,
@@ -995,7 +1095,7 @@ mod tests {
             .accounted(&account),
             &AllocationContext::new(&account, MemoryKind::Workspace),
         ));
-        let mut emit = |_, _, _| panic!("the failed window published a point");
+        let mut emit = |_, _, _, _| panic!("the failed window published a point");
         windows
             .finish_before(2000, schedule, &control, &mut captures, &mut emit)
             .unwrap();
@@ -1032,7 +1132,7 @@ mod tests {
             .open(2000, &account);
             let mut work = WindowWork::default();
             let mut actual = Vec::new();
-            let mut emit = |end, value: Option<f64>, count| {
+            let mut emit = |end, value: Option<f64>, count, _| {
                 actual.push((end, value.unwrap(), count));
                 Ok(())
             };
@@ -1049,7 +1149,17 @@ mod tests {
                     value: SampleValueRef::Float(4.),
                 };
                 windows
-                    .receive(sample, 9000, schedule, &control, &mut captures, &mut work)
+                    .receive(
+                        sample,
+                        TimeBounds {
+                            start_ms: 2000,
+                            end_ms: 9000,
+                        },
+                        schedule,
+                        &control,
+                        &mut captures,
+                        &mut work,
+                    )
                     .unwrap();
                 assert_eq!(account.current_samples(), 1);
             }

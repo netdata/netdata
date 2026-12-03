@@ -92,7 +92,7 @@ impl Average {
                 input,
                 labels: SampleLabels::aggregate(&group.labels, account, control)?,
                 projected: false,
-                windows: Windows::new(self.first, account),
+                windows: Windows::new(account),
                 captures: OwnedSamples::new(account, 0),
             });
         }
@@ -124,9 +124,11 @@ impl<S: SeriesSource> Consumer<'_, S> {
                 unreachable!("computed group is a float")
             };
             row.windows.receive(
-                sample.time_ms,
-                value,
-                self.spec.last,
+                crate::range_float::Point::from_sample(sample, value, false),
+                TimeBounds {
+                    start_ms: self.spec.first,
+                    end_ms: self.spec.last,
+                },
                 self.spec.schedule,
                 AVG,
                 self.control,
@@ -153,7 +155,7 @@ impl<S: SeriesSource> Consumer<'_, S> {
                     AVG,
                     self.control,
                     &mut row.captures,
-                    &mut |t, value, count| {
+                    &mut |t, value, count, _| {
                         self.progress.add(count);
                         self.prepared.sample_statistics_time(
                             self.spec.node,

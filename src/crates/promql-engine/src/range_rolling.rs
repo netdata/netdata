@@ -3,24 +3,50 @@
 use crate::{
     accounting::{AccountedVec, MemoryKind, QueryAccounting},
     execution::ExecutionError,
-    numerical::{source_add, source_mul, source_sub},
-    range_float::{Extrapolation, RateKind, RateWindow, extrapolation_factor},
+    numerical::{source_add, source_sub},
+    range_float::{
+        Extrapolation, Point, RateKind, RateWindow, extrapolated_float, start_time_overlap,
+        start_timestamp_reset,
+    },
     range_reduce::{FoldKind, NumericalFold},
     statistics::OwnedSamples,
-    storage::{Control, ControlStride, Interrupted},
+    storage::{Control, ControlStride, Interrupted, TimeBounds},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RollingOperator {
-    Extrapolated(RateKind),
+    Extrapolated {
+        kind: RateKind,
+        start_timestamps: bool,
+    },
     Numeric(FoldKind),
 }
 
 #[cfg(any(test, feature = "qualification"))]
 impl RollingOperator {
-    // Extrapolation without source start timestamps requires two live members.
-    pub(crate) fn needs_histogram_pass(self, count: u64) -> bool {
-        matches!(self, Self::Numeric(_)) || count >= 2
+    pub(crate) fn needs_histogram_pass(
+        self,
+        count: u64,
+        tick: i64,
+        schedule: WindowSchedule,
+        (last_time, last_start): (i64, i64),
+    ) -> bool {
+        match self {
+            Self::Numeric(_) => true,
+            Self::Extrapolated {
+                kind,
+                start_timestamps,
+            } => {
+                count >= 2
+                    || start_timestamps
+                        && crate::range_float::uses_first_start(
+                            schedule.rate_window(tick, true).into(),
+                            kind,
+                            last_time,
+                            last_start,
+                        )
+            }
+        }
     }
 }
 
@@ -80,13 +106,12 @@ pub(crate) struct WindowWork {
 }
 
 enum Accumulator {
-    First(f64),
+    First(Point),
     Numeric(NumericalFold),
 }
 
 struct Window {
     end: i64,
-    first_time: i64,
     before: u64,
     accumulator: Accumulator,
 }
@@ -95,9 +120,10 @@ pub(crate) struct Windows {
     active: AccountedVec<Window>,
     // Only drops between consecutive present samples within a still-open window are needed.
     resets: AccountedVec<(i64, f64)>,
-    previous: Option<(i64, f64)>,
+    previous: Point,
+    // Settlement precedes every later input. The latest overlap is in this window if its right endpoint follows the first member.
+    last_overlap: i64,
     pub(crate) seen: u64,
-    next: i64,
 }
 
 impl Windows {
@@ -106,39 +132,46 @@ impl Windows {
         self.active.last().map(|window| window.end)
     }
 
-    pub(crate) fn new(first: i64, account: &QueryAccounting) -> Self {
+    pub(crate) fn new(account: &QueryAccounting) -> Self {
         Self {
             active: AccountedVec::new(account, MemoryKind::Workspace),
             resets: AccountedVec::new(account, MemoryKind::Workspace),
-            previous: None,
+            previous: Point::default(),
+            last_overlap: i64::MIN,
             seen: 0,
-            next: first,
         }
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn receive(
         &mut self,
-        time: i64,
-        value: f64,
-        last: i64,
+        point: Point,
+        ticks: TimeBounds,
         schedule: WindowSchedule,
         operator: RollingOperator,
         control: &Control,
         captures: &mut OwnedSamples,
         work: &mut WindowWork,
     ) -> Result<(), ExecutionError> {
-        schedule.open_for_sample(time, &mut self.next, last, control, |end| {
+        let time = point.time;
+        if time > ticks.end_ms {
+            return Ok(());
+        }
+        // Earlier ticks settled before this sample. The newest open end identifies the next unopened tick.
+        let mut next = self.active.last().map_or_else(
+            || first_window_tick(time, ticks.start_ms, ticks.end_ms, schedule.step_ms),
+            |w| w.end + schedule.step_ms,
+        );
+        schedule.open_for_sample(time, &mut next, ticks.end_ms, control, |end| {
             self.active.push_with_capacity_hint(
                 Window {
                     end,
-                    first_time: time,
                     before: self.seen,
                     accumulator: match operator {
                         RollingOperator::Numeric(kind) => {
                             Accumulator::Numeric(NumericalFold::new(kind).expect("numeric fold"))
                         }
-                        RollingOperator::Extrapolated(_) => Accumulator::First(value),
+                        RollingOperator::Extrapolated { .. } => Accumulator::First(point),
                     },
                 },
                 schedule.max_windows,
@@ -146,16 +179,32 @@ impl Windows {
             work.max_windows = work.max_windows.max(self.active.len() as u64);
         })?;
         if !self.active.is_empty() {
-            if let RollingOperator::Extrapolated(kind) = operator {
-                if kind != RateKind::Delta
-                    && let Some((previous_time, previous_value)) = self.previous
-                    && value < previous_value
-                    && previous_time >= self.active[0].first_time
-                {
-                    self.resets.push((time, previous_value));
-                    work.max_resets = work.max_resets.max(self.resets.len() as u64);
+            if let RollingOperator::Extrapolated {
+                kind,
+                start_timestamps,
+            } = operator
+            {
+                if kind != RateKind::Delta && self.seen > self.active[0].before {
+                    let previous = self.previous;
+                    if start_timestamps
+                        && start_time_overlap(previous.start, previous.time, point.start)
+                    {
+                        self.last_overlap = time;
+                    }
+                    if point.value < previous.value
+                        || start_timestamps
+                            && start_timestamp_reset(
+                                previous.start,
+                                previous.time,
+                                point.start,
+                                time,
+                            )
+                    {
+                        self.resets.push((time, previous.value));
+                        work.max_resets = work.max_resets.max(self.resets.len() as u64);
+                    }
                 }
-                self.previous = Some((time, value));
+                self.previous = point;
                 captures.resize(1 + self.resets.len() as u64 + self.active.len() as u64);
             } else {
                 work.folds = work.folds.saturating_add(self.active.len() as u64);
@@ -165,7 +214,7 @@ impl Windows {
                     let Accumulator::Numeric(fold) = &mut window.accumulator else {
                         unreachable!("numeric window")
                     };
-                    fold.add(value);
+                    fold.add(point.value);
                 }
             }
             self.seen += 1;
@@ -180,7 +229,7 @@ impl Windows {
         operator: RollingOperator,
         control: &Control,
         captures: &mut OwnedSamples,
-        emit: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
+        emit: &mut impl FnMut(i64, Option<f64>, u64, bool) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let expired = self.active.partition_point(|w| w.end < time);
         if expired == 0 {
@@ -189,50 +238,59 @@ impl Windows {
         for w in self.active.drain(..expired) {
             control.check()?;
             let count = self.seen - w.before;
-            let value = match (operator, w.accumulator) {
+            let (value, overlap) = match (operator, w.accumulator) {
                 (RollingOperator::Numeric(kind), Accumulator::Numeric(fold)) => {
-                    Some(fold.finish(kind))
+                    (Some(fold.finish(kind)), false)
                 }
-                (RollingOperator::Extrapolated(kind), Accumulator::First(first_value)) => {
-                    let (last_time, last_value) = self.previous.expect("occupied rate window");
-                    let mut delta = source_sub(last_value, first_value);
-                    let start = self.resets.partition_point(|(t, _)| *t <= w.first_time);
+                (
+                    RollingOperator::Extrapolated {
+                        kind,
+                        start_timestamps,
+                    },
+                    Accumulator::First(first),
+                ) => {
+                    let mut delta = source_sub(self.previous.value, first.value);
+                    let start = self.resets.partition_point(|(t, _)| *t <= first.time);
                     let mut stride = ControlStride::new(control);
                     for &(_, correction) in &self.resets[start..] {
                         stride.tick()?;
                         delta = source_add(delta, correction);
                     }
-                    let window = schedule.rate_window(w.end, false);
-                    extrapolation_factor(
+                    let window = schedule.rate_window(w.end, start_timestamps);
+                    let value = extrapolated_float(
                         window.into(),
                         kind,
                         Extrapolation {
-                            first_time: w.first_time,
-                            last_time,
-                            first_start: 0,
+                            first_time: first.time,
+                            last_time: self.previous.time,
+                            first_start: first.start,
                             count,
-                            first_value,
+                            first_value: first.value,
                             result_value: delta,
                         },
-                    )
-                    .map(|factor| source_mul(delta, factor))
+                    );
+                    (value, start_timestamps && self.last_overlap > first.time)
                 }
                 _ => unreachable!("window and operator must agree"),
             };
-            emit(w.end, value, count)?;
+            emit(w.end, value, count, overlap)?;
         }
-        let discard = self.active.first().map_or(self.resets.len(), |w| {
-            self.resets.partition_point(|(t, _)| *t <= w.first_time)
-        });
-        self.resets.drain(..discard);
-        if matches!(operator, RollingOperator::Extrapolated(_)) {
+        if matches!(operator, RollingOperator::Extrapolated { .. }) {
+            let discard = self.active.first().map_or(self.resets.len(), |w| {
+                let Accumulator::First(first) = w.accumulator else {
+                    unreachable!("rate window")
+                };
+                self.resets.partition_point(|(t, _)| *t <= first.time)
+            });
+            self.resets.drain(..discard);
             if self.active.is_empty() {
-                self.previous = None;
+                self.previous = Point::default();
+                self.last_overlap = i64::MIN;
             }
             captures.resize(
                 self.active.len() as u64
                     + self.resets.len() as u64
-                    + u64::from(self.previous.is_some()),
+                    + u64::from(!self.active.is_empty()),
             );
         }
         Ok(())
@@ -247,9 +305,16 @@ mod tests {
     #[test]
     fn a_gap_releases_all_rate_sample_credits_before_the_next_window() {
         for kind in [RateKind::Rate, RateKind::Increase, RateKind::Delta] {
-            let operator = RollingOperator::Extrapolated(kind);
+            let operator = RollingOperator::Extrapolated {
+                kind,
+                start_timestamps: false,
+            };
             let account = EngineAccounting::default().query();
-            let mut windows = Windows::new(3000, &account);
+            let mut windows = Windows::new(&account);
+            let ticks = TimeBounds {
+                start_ms: 3000,
+                end_ms: 9000,
+            };
             let mut captures = OwnedSamples::new(&account, 0);
             let mut work = WindowWork::default();
             let control = Control::default();
@@ -262,9 +327,12 @@ mod tests {
             for (time, value) in [(1000, 10.), (2000, 0.), (3000, 1.)] {
                 windows
                     .receive(
-                        time,
-                        value,
-                        9000,
+                        Point {
+                            time,
+                            start: 0,
+                            value,
+                        },
+                        ticks,
                         schedule,
                         operator,
                         &control,
@@ -283,7 +351,7 @@ mod tests {
                     operator,
                     &control,
                     &mut captures,
-                    &mut |t, _, n| {
+                    &mut |t, _, n, _| {
                         rows.push((t, n));
                         Ok(())
                     },
@@ -293,9 +361,12 @@ mod tests {
             assert_eq!(captures.units(), 0);
             windows
                 .receive(
-                    9000,
-                    0.,
-                    9000,
+                    Point {
+                        time: 9000,
+                        start: 0,
+                        value: 0.,
+                    },
+                    ticks,
                     schedule,
                     operator,
                     &control,

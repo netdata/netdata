@@ -503,9 +503,10 @@ impl SeriesState {
                 };
             }
             Operator::Last => WindowOperator::Last,
-            Operator::Rate => {
-                WindowOperator::Rolling(RollingOperator::Extrapolated(RateKind::Rate))
-            }
+            Operator::Rate => WindowOperator::Rolling(RollingOperator::Extrapolated {
+                kind: RateKind::Rate,
+                start_timestamps: false,
+            }),
             Operator::Instant {
                 counter,
                 start_timestamps,
@@ -544,7 +545,17 @@ impl SeriesState {
             return Err(StorageError::Invalid("non-float native series").into());
         };
         match self {
-            Self::Range(w) => w.receive(s, last, plan.schedule(), control, captures, work),
+            Self::Range(w) => w.receive(
+                s,
+                TimeBounds {
+                    start_ms: plan.grid.start_ms,
+                    end_ms: last,
+                },
+                plan.schedule(),
+                control,
+                captures,
+                work,
+            ),
             Self::Selector {
                 source,
                 used,
@@ -572,7 +583,13 @@ impl SeriesState {
         emit: &mut impl FnMut(i64, Option<f64>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         match self {
-            Self::Range(w) => w.finish_before(until, plan.schedule(), control, captures, emit),
+            Self::Range(w) => w.finish_before(
+                until,
+                plan.schedule(),
+                control,
+                captures,
+                &mut |tick, value, units, _| emit(tick, value, units),
+            ),
             Self::Selector {
                 tick,
                 source,

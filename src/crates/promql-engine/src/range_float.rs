@@ -141,6 +141,19 @@ pub(crate) struct Extrapolation {
     pub(crate) result_value: f64,
 }
 
+/// Apply the source-start extension after all chronological counter corrections.
+pub(crate) fn extrapolated_float(
+    input: RateInput,
+    kind: RateKind,
+    mut points: Extrapolation,
+) -> Option<f64> {
+    if uses_first_start(input, kind, points.first_time, points.first_start) {
+        points.result_value = source_add(points.result_value, points.first_value);
+    }
+    let corrected = points.result_value;
+    extrapolation_factor(input, kind, points).map(|factor| source_mul(corrected, factor))
+}
+
 pub(crate) fn extrapolation_factor(
     input: RateInput,
     kind: RateKind,
@@ -401,10 +414,7 @@ impl FloatStep {
         }
         let first = self.first.expect("nonempty float endpoints");
         let last = self.last.expect("nonempty float endpoints");
-        if uses_first_start(self.input, self.kind, first.time, first.start) {
-            self.result = source_add(self.result, first.value);
-        }
-        let Some(factor) = extrapolation_factor(
+        let Some(value) = extrapolated_float(
             self.input,
             self.kind,
             Extrapolation {
@@ -418,9 +428,8 @@ impl FloatStep {
         ) else {
             return empty(RateValue::Empty);
         };
-        self.result = source_mul(self.result, factor);
         Some(RateResult {
-            value: RateValue::Float(self.result),
+            value: RateValue::Float(value),
             start_time_overlap: self.overlap,
         })
     }
