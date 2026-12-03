@@ -480,13 +480,13 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
     const char *exec      = (ae->exec)      ? ae_exec(ae)      : string2str(host->health.default_exec);
     const char *recipient = (ae->recipient) ? ae_recipient(ae) : string2str(host->health.default_recipient);
 
-    if(!exec || !*exec) {
 #if defined(OS_WINDOWS)
+    if(!exec || !*exec) {
         health_log_windows_notifier_warning(ae_chart_id(ae), ae_name(ae),
                                             "no notification command is configured on Windows");
-#endif
         goto done;
     }
+#endif
 
 #if defined(OS_WINDOWS)
     // The legacy notifier is a shell script and Windows installations do not provide
