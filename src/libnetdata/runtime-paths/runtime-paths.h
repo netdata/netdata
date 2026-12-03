@@ -6,7 +6,9 @@
 // (from build/config.h) and are re-resolved against netdata_config by
 // nd_runtime_paths_load_directories_from_inicfg() and
 // nd_runtime_paths_load_hostname_from_inicfg(), which the daemon
-// startup path invokes once after the config is loaded. Callers must
+// startup path invokes once after the config is loaded. On Windows they are
+// first seeded from the install prefix by
+// nd_windows_detect_prefix_and_override_paths(). Callers must
 // not assign to these variables directly; use the loaders declared
 // below.
 
