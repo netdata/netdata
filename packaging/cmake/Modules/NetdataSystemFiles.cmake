@@ -435,12 +435,8 @@ if(NOT OS_WINDOWS)
             COMPONENT netdata
             DESTINATION ${LIBCONFIG_DEST})
   endif()
-else()
-  install(FILES system/netdata.conf
-          COMPONENT netdata
-          DESTINATION ${LIBCONFIG_DEST})
 
-  if(NETDATA_STAGE_SERVICE_TOOLBOX AND NOT OS_WINDOWS)
+  if(NETDATA_STAGE_SERVICE_TOOLBOX)
     configure_file(system/cron/netdata-updater-daily.in
                    system/cron/netdata-updater-daily
                    @ONLY)
@@ -473,6 +469,10 @@ else()
               DESTINATION ${HOST_SYSTEMD_UNIT_DEST})
     endif()
   endif()
+else()
+  install(FILES system/netdata.conf
+          COMPONENT netdata
+          DESTINATION ${LIBCONFIG_DEST})
 endif()
 
 #
