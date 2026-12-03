@@ -477,15 +477,9 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, time
 // noQueryStatsResponse says how to install a query statistics extension.
 func noQueryStatsResponse() *funcapi.FunctionResponse {
 	return funcapi.UnavailableResponse("No query statistics extension is installed in this database. " +
-		"Install pg_stat_monitor (recommended) or pg_stat_statements:\n\n" +
-		"For pg_stat_monitor:\n" +
-		"  ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_monitor';\n" +
-		"  -- restart PostgreSQL\n" +
-		"  CREATE EXTENSION pg_stat_monitor;\n\n" +
-		"For pg_stat_statements:\n" +
-		"  ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements';\n" +
-		"  -- restart PostgreSQL\n" +
-		"  CREATE EXTENSION pg_stat_statements;")
+		"Choose pg_stat_monitor (recommended) or pg_stat_statements. Check SHOW shared_preload_libraries. " +
+		"If the chosen library is missing, append it to the existing list in the server configuration and restart PostgreSQL. " +
+		"Then connect to this database and run CREATE EXTENSION pg_stat_monitor or CREATE EXTENSION pg_stat_statements for the chosen library.")
 }
 
 // decoratePgColumns adds label and chart metadata to columns for ColumnSet builders.

@@ -122,7 +122,10 @@ func newPlanTest(t *testing.T, cfg Config) *planTest {
 	t.Helper()
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() {
+		assert.NoError(t, mock.ExpectationsWereMet())
+		_ = db.Close()
+	})
 
 	pt := &planTest{
 		db:   db,
@@ -269,7 +272,7 @@ func (pt *planTest) handle(req funcapi.RawMethodRequest) *funcapi.FunctionRespon
 var (
 	stmtJoin = []any{"[16384, 10, \"-42\", true]",
 		"SELECT c.region, count(*), sum(o.total) FROM orders o JOIN customers c ON c.id = o.customer_id " +
-			"WHERE o.status = $1 GROUP BY c.region ORDER BY 2 DESC LIMIT $2;", "shop", "app"}
+			"WHERE o.status = $1 AND o.customer_id > $2 GROUP BY c.region ORDER BY 2 DESC LIMIT 1;", "shop", "app"}
 	stmtUpdate = []any{"[16384, 10, \"7\", true]", "UPDATE orders SET status = $1 WHERE id = $2", "shop", "app"}
 	stmtHidden = []any{"[16384, 11, \"8\", true]", "<insufficient privilege>", "shop", "other", "denied", 11}
 	stmtNoDB   = []any{"[1, 10, \"9\", true]", "SELECT 1", nil, "app"}
@@ -298,7 +301,7 @@ func TestFuncQueryPlan_Info(t *testing.T) {
 	assert.Zero(t, pt.db.Stats().InUse, "an info request returns the pool connection")
 
 	joinLabel := "shop · app · SELECT c.region, count(*), sum(o.total) FROM orders o JOIN customers c ON c.id = " +
-		"o.customer_id WHERE o.status = $1 GROUP BY c.region ORDER BY 2 DESC LIMIT $2;"
+		"o.customer_id WHERE o.status = $1 AND o.customer_id > $2 GROUP BY c.region O..."
 	assert.Equal(t, []funcapi.ParamOption{
 		{
 			ID:       "WzE2Mzg0LCAxMSwgIjgiLCB0cnVlXQ",
@@ -322,7 +325,6 @@ func TestFuncQueryPlan_Info(t *testing.T) {
 			Disabled: true,
 		},
 	}, selectorOptions(t, resp))
-	require.NoError(t, pt.mock.ExpectationsWereMet())
 }
 
 func targetRoleCalls(version int, widen bool, roleOID string) []planCall {
@@ -398,7 +400,6 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			assert.Contains(t, resp.Help, tc.wantHelp)
 			assert.Contains(t, resp.Help, `Database: shop. Recorded role: app. Planning role: netdata. search_path: "app", public.`)
 			assert.Len(t, selectorOptions(t, resp), 2)
-			require.NoError(t, pt.mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -447,7 +448,6 @@ func TestFuncQueryPlan_SearchPath(t *testing.T) {
 				require.Equal(t, 200, resp.Status, resp.Message)
 				assert.Contains(t, resp.Help, "search_path: "+tc.path+". Source: "+tc.source+".")
 			}
-			require.NoError(t, pt.mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -462,7 +462,6 @@ func TestFuncQueryPlan_RefreshListingVersion(t *testing.T) {
 	pt.expectStatements(stmtJoin)
 	resp := pt.handle(req)
 	require.Equal(t, 200, resp.Status, resp.Message)
-	require.NoError(t, pt.mock.ExpectationsWereMet())
 }
 
 func TestFuncQueryPlan_TargetBelowMinimum(t *testing.T) {
@@ -518,7 +517,6 @@ func TestFuncQueryPlan_PartitionPruning(t *testing.T) {
 				require.Equal(t, 200, resp.Status, resp.Message)
 				assert.NotEmpty(t, resp.Data)
 			}
-			require.NoError(t, pt.mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -542,7 +540,7 @@ func TestFuncQueryPlan_LegacyNullDomain(t *testing.T) {
 func TestFuncQueryPlan_LegacyConstraintWithoutDomain(t *testing.T) {
 	pt := newPlanTest(t, Config{})
 	pt.expectVersion("130016")
-	pt.conn.version, pt.conn.params = "130016", "1"
+	pt.conn.version, pt.conn.params = "130016", "2"
 	pt.conn.fail = map[string]error{"EXPLAIN": &pgconn.PgError{Code: "23514", Message: "application constraint"}}
 	pt.expectStatements(stmtJoin)
 	resp := pt.handle(funcapi.RawMethodRequest{})
@@ -644,7 +642,6 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 				assert.Empty(t, pt.databases)
 				assert.Empty(t, pt.conn.calls)
 			}
-			require.NoError(t, pt.mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -659,7 +656,6 @@ func TestFuncQueryPlan_ListingSetupError(t *testing.T) {
 	require.Equal(t, 500, resp.Status, resp.Message)
 	assert.Contains(t, resp.Message, "search path setup failed")
 	assert.Zero(t, pt.db.Stats().InUse)
-	require.NoError(t, pt.mock.ExpectationsWereMet())
 }
 
 func TestFuncQueryPlan_InvalidIDBeforeListing(t *testing.T) {
@@ -669,7 +665,6 @@ func TestFuncQueryPlan_InvalidIDBeforeListing(t *testing.T) {
 		require.Equal(t, 400, resp.Status, resp.Message)
 		assert.Contains(t, resp.Message, "not a statement ID")
 		assert.Empty(t, pt.databases)
-		require.NoError(t, pt.mock.ExpectationsWereMet())
 	}
 }
 
@@ -735,7 +730,6 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 				}
 				assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " + expectedText})
 			}
-			require.NoError(t, pt.mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -828,7 +822,6 @@ func TestFuncQueryPlan_RolePrivilege(t *testing.T) {
 						assert.Contains(t, options[0].Name, tc.previewReason)
 					}
 					assert.Empty(t, infoTest.databases)
-					require.NoError(t, infoTest.mock.ExpectationsWereMet())
 
 					pt := setup()
 					pt.conn.version = strconv.Itoa(version)
@@ -861,7 +854,6 @@ func TestFuncQueryPlan_RolePrivilege(t *testing.T) {
 						assert.Len(t, pt.conn.calls, len(wantSetup), "no operations follow a target role refusal")
 						assert.Empty(t, resp.Data)
 					}
-					require.NoError(t, pt.mock.ExpectationsWereMet())
 				})
 			}
 		})
@@ -885,7 +877,6 @@ func TestFuncQueryPlan_AutomaticSelectionUsesRolePreview(t *testing.T) {
 	assert.Equal(t, []string{"shop"}, pt.databases)
 	assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " +
 		strings.TrimSuffix(stmtJoin[1].(string), ";")})
-	require.NoError(t, pt.mock.ExpectationsWereMet())
 }
 
 func TestFuncQueryPlan_Disabled(t *testing.T) {
@@ -901,7 +892,6 @@ func TestFuncQueryPlan_Disabled(t *testing.T) {
 	require.Equal(t, 503, resp.Status, resp.Message)
 	assert.Contains(t, resp.Message, "disabled")
 	assert.Contains(t, resp.Message, "functions.query_plan.disabled")
-	require.NoError(t, pt.mock.ExpectationsWereMet(), "a disabled Function runs no query")
 }
 
 func TestFuncQueryPlan_CanceledBeforeListing(t *testing.T) {
@@ -923,7 +913,6 @@ func TestFuncQueryPlan_CanceledBeforeListing(t *testing.T) {
 		assert.Nil(t, resp.Data)
 	}
 	assert.Empty(t, pt.databases)
-	require.NoError(t, pt.mock.ExpectationsWereMet())
 }
 
 func TestFuncQueryPlan_Errors(t *testing.T) {
@@ -1013,7 +1002,6 @@ func TestFuncQueryPlan_Errors(t *testing.T) {
 			require.Equal(t, tc.wantStatus, resp.Status, resp.Message)
 			assert.Contains(t, resp.Message, tc.wantMsg)
 			assert.Equal(t, tc.connectErr == nil, pt.conn.closed, "an opened plan connection is closed")
-			require.NoError(t, pt.mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -1060,7 +1048,6 @@ func TestFuncQueryPlan_Unavailable(t *testing.T) {
 			})
 			require.Equal(t, 503, resp.Status, resp.Message)
 			assert.Contains(t, resp.Message, tc.wantMsg)
-			require.NoError(t, pt.mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -1124,7 +1111,6 @@ func TestFuncQueryPlan_RefusesUnverifiedProvider(t *testing.T) {
 			assert.Contains(t, resp.Message, `"extensions"."pg_stat_statements"`)
 			assert.Empty(t, pt.databases, "refusing the source prevents a target dial")
 			assert.Zero(t, pt.db.Stats().InUse, "refusing the source returns the pool connection")
-			require.NoError(t, pt.mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -1139,7 +1125,6 @@ func TestFuncQueryPlan_ListsNoStatementsFromVerifiedProvider(t *testing.T) {
 	assert.Empty(t, selectorOptions(t, resp))
 	assert.Empty(t, pt.databases)
 	assert.Zero(t, pt.db.Stats().InUse)
-	require.NoError(t, pt.mock.ExpectationsWereMet())
 }
 
 func TestFuncQueryPlan_RefusesProviderInvalidAtStatementRead(t *testing.T) {
@@ -1190,7 +1175,6 @@ func TestFuncQueryPlan_RefusesProviderInvalidAtStatementRead(t *testing.T) {
 			assert.Empty(t, resp.Data)
 			assert.Empty(t, pt.databases, "a refused read prevents a target dial")
 			assert.Zero(t, pt.db.Stats().InUse)
-			require.NoError(t, pt.mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -1216,7 +1200,6 @@ func TestFuncQueryPlan_DiscoversProviderIndependentlyOfTopQueries(t *testing.T) 
 		assert.Empty(t, pt.databases)
 		assert.Zero(t, pt.db.Stats().InUse)
 	}
-	require.NoError(t, pt.mock.ExpectationsWereMet())
 }
 
 func TestFuncQueryPlan_LegacyPgStatMonitorRoleOID(t *testing.T) {
@@ -1239,7 +1222,6 @@ func TestFuncQueryPlan_LegacyPgStatMonitorRoleOID(t *testing.T) {
 	assert.Equal(t, statementOptionID(id), options[0].ID)
 	assert.False(t, options[0].Disabled)
 	assert.Zero(t, pt.db.Stats().InUse)
-	require.NoError(t, pt.mock.ExpectationsWereMet())
 }
 
 func TestFuncQueryPlan_PgStatMonitorTruncation(t *testing.T) {
@@ -1269,7 +1251,6 @@ func TestFuncQueryPlan_PgStatMonitorTruncation(t *testing.T) {
 		truncated = append(truncated, strings.Contains(opt.Name, reasonTruncated))
 	}
 	assert.Equal(t, []bool{true, true, false, false}, truncated)
-	require.NoError(t, pt.mock.ExpectationsWereMet())
 }
 
 func TestFuncQueryPlan_PgStatMonitorUnreadableLimit(t *testing.T) {
@@ -1284,7 +1265,6 @@ func TestFuncQueryPlan_PgStatMonitorUnreadableLimit(t *testing.T) {
 	})
 	require.Equal(t, 500, resp.Status, resp.Message)
 	assert.Contains(t, resp.Message, "pg_stat_monitor.pgsm_query_max_len")
-	require.NoError(t, pt.mock.ExpectationsWereMet())
 }
 
 func TestPlanHelp_Settings(t *testing.T) {

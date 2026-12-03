@@ -435,6 +435,47 @@ FROM t`,
 	}
 }
 
+func TestCheckStatementFunctionForArgument(t *testing.T) {
+	tests := map[string]struct {
+		text   string
+		reason string
+	}{
+		"substring length": {
+			text: "SELECT substring(note FROM 1 FOR update) FROM readings",
+		},
+		"overlay length": {
+			text: "SELECT overlay(note PLACING 'x' FROM 1 FOR share) FROM readings",
+		},
+		"nested function lengths": {
+			text: "SELECT substring(overlay(note PLACING 'x' FROM 1 FOR share) FROM 1 FOR update) FROM readings",
+		},
+		"lock in subquery argument": {
+			text:   "SELECT substring((SELECT note FROM readings FOR UPDATE) FROM 1 FOR 2)",
+			reason: reasonLocksRows,
+		},
+		"lock after function": {
+			text:   "SELECT substring(note FROM 1 FOR update) FROM readings FOR SHARE",
+			reason: reasonLocksRows,
+		},
+		"lock in sibling subquery": {
+			text:   "SELECT substring('sample' FROM 1 FOR 2), (SELECT note FROM readings FOR KEY SHARE)",
+			reason: reasonLocksRows,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := checkStatementContext(context.Background(), tc.text)
+			require.NoError(t, err)
+			assert.Equal(t, statementCheck{text: tc.text, command: "SELECT", reason: tc.reason}, got)
+
+			command, reason, err := checkStatementPrefix(context.Background(), tc.text+" ")
+			require.NoError(t, err)
+			assert.Equal(t, "SELECT", command)
+			assert.Equal(t, tc.reason, reason)
+		})
+	}
+}
+
 func TestCheckStatementPrefix(t *testing.T) {
 	tests := map[string]struct {
 		text    string

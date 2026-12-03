@@ -324,9 +324,9 @@ modules:
               ```
           - error: "PostgreSQL cannot plan the statement from its text: could not determine data type of parameter `$1`"
             when: Query Plan explains a statement such as `SELECT $1 IS NULL`.
-            cause: The statistics view keeps statements with their constants replaced by parameters, and PostgreSQL cannot infer the type of this one from the text.
+            cause: The statistics view keeps statements with their constants replaced by parameters, and PostgreSQL cannot infer the parameter type from the text. On PostgreSQL 12–15 this also happens when PL/pgSQL leaves a gap in the recorded parameter numbers, such as `$2` without `$1`. Every slot needs a type for `PREPARE`.
             fix: |
-              Netdata cannot plan this statement. Run `EXPLAIN` on it yourself with a constant or a cast in place of the parameter.
+              Run `EXPLAIN` on the original statement with its parameter types or values.
           - error: "Netdata does not explain this statement: PostgreSQL omitted partition scans during initialization, so the complete generic plan is unavailable"
             when: Query Plan explains a statement that reads a partitioned table on PostgreSQL 12 to 15.
             cause: PostgreSQL removed one or more scans when it initialized the prepared plan. Those scans are missing from the result.
@@ -383,7 +383,7 @@ modules:
             fix: Connect as the intended monitoring login and check the role settings applied to its connections in the target database.
           - error: "not explained: plan_all_statements needs a non-superuser monitoring role without server-file access"
             when: "`functions.query_plan.plan_all_statements` is on, but statements of other roles are still listed as unavailable, or a widened plan request returns `refusing to plan` (HTTP 503)."
-            cause: "Widening is unavailable if the monitoring login, session role or effective role is a superuser or belongs directly or indirectly to a superuser role, pg_execute_server_program, pg_write_server_files or pg_read_server_files. The default role check still runs first."
+            cause: "Widening is unavailable if the monitoring login, session role or effective role is a superuser or belongs directly or indirectly to a superuser role, pg_execute_server_program, pg_write_server_files or pg_read_server_files. Statements that pass the default role check remain eligible even when widening is unavailable."
             fix: |
               Use a dedicated, non-superuser monitoring role for query plans, and grant it only the read privileges you would trust the authors of the monitored databases with. Do not run the collector as a superuser or grant it the server-program or server-file roles.
     functions:
@@ -693,13 +693,9 @@ modules:
 
                   **Option 1: pg_stat_statements (standard PostgreSQL)**
 
-                  1. Add to `postgresql.conf`:
+                  1. Check `SHOW shared_preload_libraries`. If `pg_stat_statements` is missing, append it to the existing list in the server configuration and restart PostgreSQL.
 
-                     ```ini
-                     shared_preload_libraries = 'pg_stat_statements'
-                     ```
-
-                  2. Restart PostgreSQL, then create the extension:
+                  2. Connect to the database configured in the collector's DSN and run:
 
                      ```sql
                      CREATE EXTENSION pg_stat_statements;
@@ -711,13 +707,9 @@ modules:
 
                   1. Install pg_stat_monitor (available in Percona distribution or as separate package)
 
-                  2. Add to `postgresql.conf`:
+                  2. Check `SHOW shared_preload_libraries`. If `pg_stat_monitor` is missing, append it to the existing list in the server configuration and restart PostgreSQL.
 
-                     ```ini
-                     shared_preload_libraries = 'pg_stat_monitor'
-                     ```
-
-                  3. Restart PostgreSQL, then create the extension:
+                  3. Connect to the database configured in the collector's DSN and run:
 
                      ```sql
                      CREATE EXTENSION pg_stat_monitor;
@@ -725,7 +717,6 @@ modules:
 
                   :::info
 
-                  - Both extensions require a server restart to load the shared library
                   - Statistics can be reset with `SELECT pg_stat_statements_reset()` or `SELECT pg_stat_monitor_reset()`
                   - Enable `track_io_timing` for block read/write timing metrics
 
@@ -976,7 +967,7 @@ modules:
           performance: |
             Plans the statement without running it, on a connection of its own to the statement's database, opened for the request:<br/>• Planning reads table statistics and takes the same share locks on the tables a query takes, so it waits behind a schema change on them<br/>• The wait for a lock is limited to half of `functions.query_plan.timeout` (the collector `timeout` when not set), and planning to all of it<br/>• Listing the statements queries `pg_stat_statements` or `pg_stat_monitor` like Top Queries
           security: |
-            Query Plan checks the recorded effective role on the connection to the statement's database before sending statement text. By default, that role must be able to assume the monitoring login, and the login, session role and effective role of the monitoring connection must match. This check uses the grants in effect at authorization time. The statistics entry identifies the effective role and does not identify the original application login.<br/>• With `functions.query_plan.plan_all_statements` enabled, a statement outside the default rule can be planned only if the monitoring login, session role and effective role all pass the widening check. Widening is refused for a superuser or a direct or indirect member of a superuser role, `pg_execute_server_program`, `pg_write_server_files` or `pg_read_server_files`.<br/>• PostgreSQL can evaluate database functions with the monitoring role's privileges while planning. Grant the dedicated monitoring login only the read access you trust the authors of those functions to use.<br/>• Netdata plans in a read-only transaction. It rejects explicit row-locking clauses before planning and withholds plans that contain a row-locking node after PostgreSQL rewrites the statement, for example when it expands a view<br/>• The response shows the statement text and the plan's conditions, which hold literal values where the statement text does (pg_stat_monitor keeps them unless `pg_stat_monitor.pgsm_normalized_query` is on)<br/>• Turn the function off with `functions.query_plan.disabled`; restrict access to authorized personnel only
+            Query Plan checks the recorded effective role on the connection to the statement's database before sending statement text. By default, that role must be able to assume the monitoring login, and the login, session role and effective role of the monitoring connection must match. This check uses the grants in effect at authorization time. The statistics entry identifies the effective role and does not identify the original application login.<br/>• With `functions.query_plan.plan_all_statements` enabled, a statement outside the default rule can be planned only if the monitoring login, session role and effective role all pass the widening check. Widening is refused for a superuser or a direct or indirect member of a superuser role, `pg_execute_server_program`, `pg_write_server_files` or `pg_read_server_files`.<br/>• PostgreSQL can evaluate database functions with the monitoring role's privileges while planning. Views can contain these expressions too. Grant the dedicated monitoring login only the read access you trust view and function authors to use.<br/>• Netdata plans in a read-only transaction. It rejects explicit row-locking clauses before planning and withholds plans that contain a row-locking node after PostgreSQL rewrites the statement, for example when it expands a view<br/>• The response shows the statement text and the plan's conditions, which hold literal values where the statement text does (pg_stat_monitor keeps them unless `pg_stat_monitor.pgsm_normalized_query` is on)<br/>• Turn the function off with `functions.query_plan.disabled`; restrict access to authorized personnel only
           prerequisites:
             list:
               - title: Use a non-superuser monitoring role
@@ -985,7 +976,7 @@ modules:
 
                   All DSN endpoints for one job must belong to the same PostgreSQL cluster and share role OIDs. Query Plan carries the recorded role OID from the statistics view to the target database. A missing role or an unverifiable target identity prevents planning.
 
-                  Enable `functions.query_plan.plan_all_statements` only if you trust the authors of database functions with the monitoring role's read privileges. Set `functions.query_plan.disabled` to turn Query Plan off.
+                  Enable `functions.query_plan.plan_all_statements` only if you trust the authors of views and functions in the monitored database with the monitoring role's read privileges. Set `functions.query_plan.disabled` to turn Query Plan off.
               - title: Enable pg_stat_statements or pg_stat_monitor
                 description: |
                   Set up the statistics extension as described in [Top Queries](#top-queries). Use a DBA-managed schema and keep its name stable during each request. Query Plan discovers the extension again on every request, including after a move to a new schema.

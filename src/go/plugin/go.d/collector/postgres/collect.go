@@ -169,12 +169,10 @@ func (c *Collector) newDSNPool(connector driver.Connector) *sql.DB {
 }
 
 func (c *Collector) openSecondaryConnection(dbname string) (*sql.DB, string, error) {
-	cfg, err := pgx.ParseConfig(c.DSN)
+	cfg, err := c.databaseConnConfig(dbname)
 	if err != nil {
-		return nil, "", fmt.Errorf("error on parsing DSN: %v", err)
+		return nil, "", err
 	}
-
-	cfg.Database = dbname
 
 	if c.CloudAuth.IsEnabled() {
 		target := fmt.Sprintf("secondary Postgres database [%s]", dbname)

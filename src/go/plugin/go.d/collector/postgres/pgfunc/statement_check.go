@@ -78,12 +78,13 @@ func classifyStatement(ctx context.Context, text string, prefix bool) (statement
 
 type statementClassifier struct {
 	statementCheck
-	scanner    statementScanner
-	current    token
-	depth      int
-	lock       string
-	afterAS    bool // AS introducing a label, including a label that is itself a keyword
-	intoTarget bool // preceding INTO may introduce a destination relation
+	scanner           statementScanner
+	current           token
+	depth             int
+	lock              string
+	forArgumentDepths []int
+	afterAS           bool // AS introducing a label, including a label that is itself a keyword
+	intoTarget        bool // preceding INTO may introduce a destination relation
 }
 
 func (c *statementClassifier) run() {
@@ -298,7 +299,15 @@ func (c *statementClassifier) advance() {
 	switch {
 	case c.current.is("("):
 		c.depth++
+		// SUBSTRING and OVERLAY accept FOR length at the depth of their argument list.
+		// A nested subquery can still have a row-locking clause at its own depth.
+		if previous.is("SUBSTRING") || previous.is("OVERLAY") {
+			c.forArgumentDepths = append(c.forArgumentDepths, c.depth)
+		}
 	case c.current.is(")"):
+		if c.atForArgumentDepth() {
+			c.forArgumentDepths = c.forArgumentDepths[:len(c.forArgumentDepths)-1]
+		}
 		c.depth--
 	case c.current.is(";"):
 		end := c.scanner.pos - 1
@@ -317,7 +326,7 @@ func (c *statementClassifier) advance() {
 
 	// Match the four row-lock strengths described in SELECT's FOR clause.
 	switch {
-	case c.current.is("FOR"):
+	case c.current.is("FOR") && !c.atForArgumentDepth():
 		c.lock = "FOR"
 	case c.lock == "FOR" && c.current.is("NO"):
 		c.lock = "FOR NO"
@@ -331,6 +340,11 @@ func (c *statementClassifier) advance() {
 	default:
 		c.lock = ""
 	}
+}
+
+func (c *statementClassifier) atForArgumentDepth() bool {
+	n := len(c.forArgumentDepths)
+	return n > 0 && c.forArgumentDepths[n-1] == c.depth
 }
 
 type tokenKind uint8

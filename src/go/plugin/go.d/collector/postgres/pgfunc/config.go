@@ -29,7 +29,7 @@ type QueryPlanConfig struct {
 	// PlanAllStatements widens planning to every listed statement regardless of its role, but only when the monitoring
 	// role is not a superuser and is not a member of a superuser, server-program or server-file role. It is off by
 	// default: with it on, planning can run functions defined in the monitored database with the monitoring role's
-	// privileges, so grant that role only what you would trust those function authors with, and never use a superuser.
+	// privileges, so grant that role only what you would trust view and function authors with, and never use a superuser.
 	PlanAllStatements bool             `yaml:"plan_all_statements" json:"plan_all_statements"`
 	Timeout           confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
 }

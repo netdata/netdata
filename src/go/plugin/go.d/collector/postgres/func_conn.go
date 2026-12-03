@@ -17,11 +17,10 @@ import (
 // and authentication. It never shares a connection with metric collection.
 func (d functionDeps) ConnectDatabase(ctx context.Context, database string) (pgfunc.PlanConn, error) {
 	c := d.collector
-	cfg, err := pgx.ParseConfig(c.DSN)
+	cfg, err := c.databaseConnConfig(database)
 	if err != nil {
-		return nil, fmt.Errorf("error on parsing DSN: %v", err)
+		return nil, err
 	}
-	cfg.Database = database
 	if c.CloudAuth.IsEnabled() {
 		if err := c.azureADBeforeConnect(ctx, cfg); err != nil {
 			return nil, err
