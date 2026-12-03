@@ -772,13 +772,16 @@ impl Plan {
 
     fn open_windows(&self, operator: WindowOperator, account: &QueryAccounting) -> MovingWindows {
         // A grouped consumer can queue floats. A float map removes every histogram before that queue.
-        let accepts_selected_histograms = operator == WindowOperator::Last
-            && !self.maps.iter().copied().any(Map::needs_tick_diagnostics)
-            && (self.aggregate.is_none()
-                || self
-                    .maps
-                    .iter()
-                    .any(|map| matches!(map, Map::Function(PointwiseFunction::Float(..)))));
+        let accepts_selected_histograms =
+            matches!(
+                operator,
+                WindowOperator::Last | WindowOperator::Select(FoldKind::First)
+            ) && !self.maps.iter().copied().any(Map::needs_tick_diagnostics)
+                && (self.aggregate.is_none()
+                    || self
+                        .maps
+                        .iter()
+                        .any(|map| matches!(map, Map::Function(PointwiseFunction::Float(..)))));
         MovingWindows::new(operator, self.first, account, accepts_selected_histograms)
     }
 }

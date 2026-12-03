@@ -774,6 +774,71 @@ fn literal_map_parameters_apply_after_the_window_is_evaluated() {
 }
 
 #[test]
+fn moving_first_shares_a_selected_histogram_until_its_last_window_closes() {
+    fn sample(index: usize) -> Sample {
+        let (time_ms, value) = match index {
+            0 => (
+                2000,
+                SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                    count: 3.,
+                    sum: 30.,
+                    custom_values: Some(vec![1., 2., 3., 4.].into()),
+                    ..Default::default()
+                }),
+            ),
+            1 => (2500, SampleValue::Float(-0.0)),
+            _ => (3500, SampleValue::Float(42.)),
+        };
+        Sample {
+            time_ms,
+            value,
+            ..crate::test_storage::counter(index)
+        }
+    }
+
+    let control = Control::default();
+    let query = Engine::default()
+        .compile(
+            b"first_over_time(counter_total[3s])",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(3, 1, 1);
+    provider.series[0].source.sample = sample;
+    let account = EngineAccounting::default().query();
+    let report = query.collect_request_reported_in(
+        &provider,
+        range(2000, 5000, 1000).into(),
+        &control,
+        &account,
+        Driver::Streaming,
+    );
+    let answer = report.result.as_ref().unwrap();
+    assert!(answer.annotations.is_empty());
+    let points = &answer.series[0].points;
+    assert_eq!(points.len(), 4);
+    for (index, point) in points[..3].iter().enumerate() {
+        assert_eq!(point.time_ms, 2000 + index as i64 * 1000);
+        let OwnedValue::Histogram(value) = &point.value else {
+            panic!("expected the first histogram");
+        };
+        assert_eq!(value.as_ref().sum, 30.);
+        assert!(value.as_ref().custom_values.is_none());
+    }
+    assert_eq!(points[3].time_ms, 5000);
+    assert!(matches!(points[3].value, OwnedValue::Float(v) if v.to_bits() == (-0.0f64).to_bits()));
+    let stats = report.observations.statistics.samples;
+    assert_eq!(
+        (stats.total_queryable_samples, stats.samples_read),
+        (44, 15)
+    );
+    provider.assert_closed();
+    drop(report);
+    account.snapshot().assert_memory_released();
+}
+
+#[test]
 fn moving_last_owns_the_selected_histogram_across_ticks() {
     fn sample(index: usize) -> Sample {
         let (time_ms, value) = match index {

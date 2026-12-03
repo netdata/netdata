@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! State owned by one chronological range function with float output.
+//! State owned by one chronological range function.
 #[cfg(any(test, feature = "qualification"))]
 use crate::{
     accounting::{AccountedBox, AllocationContext},
@@ -378,10 +378,19 @@ pub(crate) enum MovingWindows {
         histograms: Option<AccountedBox<WeightedWindows>>,
         first: i64,
     },
-    Last {
+    Selected {
         windows: WeightedWindows,
-        selected: SelectedEndpoint,
+        values: EndpointValues,
         accepts_histograms: bool,
+    },
+}
+
+#[cfg(any(test, feature = "qualification"))]
+pub(crate) enum EndpointValues {
+    Last(SelectedEndpoint),
+    First {
+        runs: AccountedVec<(i64, SelectedEndpoint)>,
+        head: usize,
     },
 }
 
@@ -394,9 +403,16 @@ impl MovingWindows {
         accepts_selected_histograms: bool,
     ) -> Self {
         match operator {
-            WindowOperator::Last => Self::Last {
+            WindowOperator::Last | WindowOperator::Select(FoldKind::First) => Self::Selected {
                 windows: WeightedWindows::new(first, account),
-                selected: SelectedEndpoint::default(),
+                values: if operator == WindowOperator::Last {
+                    EndpointValues::Last(SelectedEndpoint::default())
+                } else {
+                    EndpointValues::First {
+                        runs: AccountedVec::new(account, MemoryKind::Workspace),
+                        head: 0,
+                    }
+                },
                 accepts_histograms: accepts_selected_histograms,
             },
             _ => Self::FloatOutput {
@@ -422,9 +438,9 @@ impl MovingWindows {
                 histograms,
                 first,
             } => (values, histograms, *first),
-            Self::Last {
+            Self::Selected {
                 windows,
-                selected,
+                values,
                 accepts_histograms,
             } => {
                 if sample.value.is_stale() || sample.time_ms > last {
@@ -436,9 +452,28 @@ impl MovingWindows {
                     )
                     .into());
                 }
+                let occupied = windows.windows.active.len();
                 windows.receive(sample, last, schedule, control, work)?;
-                if !windows.windows.active.is_empty() {
-                    selected.update(FoldKind::Last, sample, control, captures.accounting())?;
+                if let Some(&(last_tick, _, _)) = windows.windows.active.last() {
+                    match values {
+                        EndpointValues::Last(value) => {
+                            value.update(FoldKind::Last, sample, control, captures.accounting())?;
+                        }
+                        EndpointValues::First { runs, .. }
+                            if windows.windows.active.len() > occupied =>
+                        {
+                            // All windows opened by this sample have the same first value.
+                            let mut value = SelectedEndpoint::default();
+                            value.update(
+                                FoldKind::First,
+                                sample,
+                                control,
+                                captures.accounting(),
+                            )?;
+                            runs.push((last_tick, value));
+                        }
+                        EndpointValues::First { .. } => {}
+                    }
                 }
                 return Ok(());
             }
@@ -495,21 +530,32 @@ impl MovingWindows {
             Self::FloatOutput {
                 values, histograms, ..
             } => (values, histograms),
-            Self::Last {
-                windows, selected, ..
+            Self::Selected {
+                windows, values, ..
             } => {
-                // These ticks close before the next input replaces their shared selection.
                 for (tick, _, units) in windows.drain_before(time) {
                     control.check()?;
-                    emit(
-                        tick,
-                        Some(selected.value()),
-                        report_units(units, account),
-                        None,
-                    )?;
+                    let value = match values {
+                        EndpointValues::Last(value) => value.value(),
+                        EndpointValues::First { runs, head } => runs[*head].1.value(),
+                    };
+                    emit(tick, Some(value), report_units(units, account), None)?;
+                    if let EndpointValues::First { runs, head } = values
+                        && tick == runs[*head].0
+                    {
+                        // Release the payload on its last tick and compact the descriptors in batches.
+                        runs[*head].1 = SelectedEndpoint::default();
+                        *head += 1;
+                        if *head >= runs.len() - *head {
+                            runs.drain(..*head);
+                            *head = 0;
+                        }
+                    }
                 }
-                if windows.windows.active.is_empty() {
-                    *selected = SelectedEndpoint::default();
+                if let EndpointValues::Last(value) = values
+                    && windows.windows.active.is_empty()
+                {
+                    *value = SelectedEndpoint::default();
                 }
                 return Ok(());
             }
@@ -555,7 +601,7 @@ impl MovingWindows {
 
     pub(crate) fn read_units(&self, account: &QueryAccounting) -> u64 {
         match self {
-            Self::Last { windows, .. } => report_units(windows.units, account),
+            Self::Selected { windows, .. } => report_units(windows.units, account),
             Self::FloatOutput {
                 values, histograms, ..
             } => {
