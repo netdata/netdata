@@ -233,6 +233,14 @@ func New(cfg Config) (*Membership, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	// A repeated entry is one peer, joined and listed once.
+	var peers []string
+	for _, entry := range cfg.Peers {
+		if !slices.Contains(peers, entry) {
+			peers = append(peers, entry)
+		}
+	}
+	cfg.Peers = peers
 	m := &Membership{
 		cfg:       cfg,
 		log:       cfg.Logger,
