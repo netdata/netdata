@@ -162,9 +162,13 @@ func newPlanTest(t *testing.T, cfg Config) *planTest {
 }
 
 func (pt *planTest) expectVersion(version string) {
+	pt.expectListingSettings(version, "UTF8")
+}
+
+func (pt *planTest) expectListingSettings(version, encoding string) {
 	expectSafeReadTransaction(pt.mock)
-	pt.mock.ExpectQuery(`SHOW server_version_num`).
-		WillReturnRows(sqlmock.NewRows([]string{"server_version_num"}).AddRow(version))
+	pt.mock.ExpectQuery(regexp.QuoteMeta("SELECT current_setting('server_version_num'), current_setting('server_encoding')")).
+		WillReturnRows(sqlmock.NewRows([]string{"version", "encoding"}).AddRow(version, encoding))
 }
 
 const planTestStartupPath = `"$user", public`
@@ -179,6 +183,7 @@ const statsReadSearchPathPattern = `^SET LOCAL search_path TO pg_catalog, pg_tem
 func expectSafeReadTransaction(mock sqlmock.Sqlmock) {
 	mock.ExpectBegin()
 	mock.ExpectExec(statsReadSearchPathPattern).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("^" + planClientEncodingSQL + "$").WillReturnResult(sqlmock.NewResult(0, 0))
 }
 
 const planProviderMembershipPattern = `.*c\.relkind = 'v'.*pg_catalog\.pg_depend d ` +
@@ -189,10 +194,10 @@ const planStatementReadVerificationPattern = `^WITH verified AS MATERIALIZED \(.
 	preferredStatsProviderPattern + planProviderMembershipPattern +
 	`.*p\.oid = \$1 AND p\.view_oid = \$2 AND p\.can_select.*AS ok`
 
-const planStatementDataJoinPattern = `.*s\."databaseOID", verified\.ok(?: AS [a-z_]+)? FROM verified LEFT JOIN \(.*d\.oid AS "databaseOID".*`
-const planStatementListPattern = `pg_catalog\.left\(s\."query", 4097\)` + planStatementDataJoinPattern +
+const planStatementDataJoinPattern = ` FROM verified LEFT JOIN \(.*d\.oid AS "databaseOID".*`
+const planStatementListPattern = `pg_catalog\.octet_length\(p\.text\) < pg_catalog\.octet_length\(s\."query"\)` + planStatementDataJoinPattern +
 	`ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT `
-const planStatementByIDPattern = `SELECT s\."rowId", s\."query"` + planStatementDataJoinPattern +
+const planStatementByIDPattern = `s\."unsupportedEncoding", false` + planStatementDataJoinPattern +
 	`WHERE s\."rowId" = \$3`
 
 func (pt *planTest) expectStatementRead(statementPattern string, args ...driver.Value) *sqlmock.ExpectedQuery {
@@ -247,11 +252,11 @@ func (pt *planTest) expectStatements(stmts ...[]any) {
 }
 
 func newStatementRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleDecision", "roleOID", "databaseOID", "verified"})
+	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleDecision", "roleOID", "databaseOID", "verified", "unsupportedEncoding", "previewOnly"})
 }
 
 func emptyStatementRows(verified bool) *sqlmock.Rows {
-	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, nil, verified)
+	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, nil, verified, nil, nil)
 }
 
 // statementRows scripts the provider's Row ID, text, database, user, optional role decision and optional raw role OID.
@@ -274,7 +279,8 @@ func statementRows(stmts ...[]any) *sqlmock.Rows {
 		if s[2] != nil {
 			databaseOID = 16384
 		}
-		rows.AddRow(s[0], s[1], s[2], s[3], len(text), decision, roleOID, databaseOID, true)
+		partial := len(s) > 6 && s[6].(bool)
+		rows.AddRow(s[0], s[1], s[2], s[3], len(text), decision, roleOID, databaseOID, true, nil, partial)
 	}
 	return rows
 }
@@ -333,7 +339,7 @@ func TestFuncQueryPlan_Info(t *testing.T) {
 		{ID: "WzE2Mzg0LCAxMCwgIi00MiIsIHRydWVd", Name: joinLabel, Default: true},
 		{
 			ID:       "WzEsIDEwLCAiOSIsIHRydWVd",
-			Name:     "unknown · app · SELECT (not explained: " + reasonNoDatabase + ")",
+			Name:     "unknown · app · statement (not explained: " + reasonNoDatabase + ")",
 			Disabled: true,
 		},
 		{
@@ -347,6 +353,7 @@ func TestFuncQueryPlan_Info(t *testing.T) {
 func targetRoleCalls(version int, widen bool, roleOID string) []planCall {
 	return []planCall{
 		{kind: "simple", sql: "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"},
+		{kind: "simple", sql: planClientEncodingSQL},
 		{kind: "row", sql: planStartupSQL},
 		{kind: "simple", sql: catalogSearchPathSQL},
 		{kind: "row", sql: targetRoleSQL(version, widen), args: []string{roleOID}},
@@ -510,6 +517,7 @@ func TestFuncQueryPlan_TargetDatabaseMismatch(t *testing.T) {
 			assert.Empty(t, resp.Data)
 			assert.Equal(t, []planCall{
 				{kind: "simple", sql: "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"},
+				{kind: "simple", sql: planClientEncodingSQL},
 				{kind: "row", sql: planStartupSQL},
 			}, pt.conn.calls)
 			assert.True(t, pt.conn.closed)
@@ -539,6 +547,7 @@ func TestFuncQueryPlan_TargetDatabaseReadError(t *testing.T) {
 			}
 			assert.Equal(t, []planCall{
 				{kind: "simple", sql: "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"},
+				{kind: "simple", sql: planClientEncodingSQL},
 				{kind: "row", sql: planStartupSQL},
 			}, pt.conn.calls)
 			assert.True(t, pt.conn.closed)
@@ -554,7 +563,7 @@ func TestFuncQueryPlan_TargetBelowMinimum(t *testing.T) {
 	resp := pt.handle(funcapi.RawMethodRequest{})
 	require.Equal(t, 503, resp.Status, resp.Message)
 	require.Contains(t, resp.Message, "PostgreSQL 11")
-	require.Len(t, pt.conn.calls, 2)
+	require.Len(t, pt.conn.calls, 3)
 	require.True(t, pt.conn.closed)
 }
 
@@ -789,6 +798,34 @@ func TestFuncQueryPlan_RefreshDisplayedStatement(t *testing.T) {
 	assert.Len(t, pt.databases, 3, "eviction opens no target connection")
 }
 
+func TestFuncQueryPlan_RefusesSQLASCIIListing(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	pt.expectListingSettings("170002", "SQL_ASCII")
+	pt.mock.ExpectRollback()
+	resp := pt.handle(funcapi.RawMethodRequest{Info: true})
+	require.Equal(t, 503, resp.Status, resp.Message)
+	assert.Contains(t, resp.Message, "SQL_ASCII")
+	assert.Empty(t, pt.databases)
+}
+
+func TestFuncQueryPlan_RefusesUnsupportedRecordedEncoding(t *testing.T) {
+	for _, encoding := range []string{"SQL_ASCII", "LATIN1"} {
+		t.Run(encoding, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.expectVersion("170002")
+			pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
+			pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+			rows := newStatementRows().AddRow("[1]", nil, "shop", "app", 50, "allowed", 10, 16384, true, encoding, nil)
+			pt.expectRankedRead(500).WillReturnRows(rows)
+			pt.mock.ExpectRollback()
+			resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:[1]"}})
+			require.Equal(t, 400, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, encoding)
+			assert.Empty(t, pt.databases)
+		})
+	}
+}
+
 func TestFuncQueryPlan_ListingSetupError(t *testing.T) {
 	pt := newPlanTest(t, Config{})
 	pt.mock.ExpectBegin()
@@ -877,7 +914,7 @@ func TestFuncQueryPlan_InvalidSelectionBeforeListing(t *testing.T) {
 func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 	id := `[5, 10, "301", true]`
 	// The first result contains only the prefix returned by the listing query.
-	prefix := "SELECT " + strings.Repeat(" ", maxQueryTextLength+1-len("SELECT "))
+	prefix := "SELECT " + strings.Repeat(" ", maxQueryTextLength-len("SELECT "))
 	for _, tc := range []struct {
 		name, suffix string
 		info, auto   bool
@@ -901,7 +938,7 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 				decision = "denied"
 			}
 			row := func(sql string) []any { return []any{id, sql, "shop", "app", decision} }
-			pt.expectRankedRead(500).WillReturnRows(statementRows(row(prefix), stmtJoin))
+			pt.expectRankedRead(500).WillReturnRows(statementRows(append(row(prefix), 10, true), stmtJoin))
 			req := funcapi.RawMethodRequest{Info: tc.info}
 			if !tc.info {
 				full := statementRows()

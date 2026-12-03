@@ -40,6 +40,8 @@ LIMIT 1`
 
 const catalogSearchPathSQL = "SET LOCAL search_path TO pg_catalog, pg_temp"
 
+const planClientEncodingSQL = "SET LOCAL client_encoding TO UTF8"
+
 type statsRead struct {
 	conn *sql.Conn
 	tx   *sql.Tx
@@ -60,6 +62,10 @@ func (r *router) beginStatsRead(ctx context.Context, timeout functionTimeout) (*
 	if _, err := tx.ExecContext(ctx, catalogSearchPathSQL); err != nil {
 		read.close()
 		return nil, timeout.queryError(ctx, err, "setting the query statistics search path")
+	}
+	if _, err := tx.ExecContext(ctx, planClientEncodingSQL); err != nil {
+		read.close()
+		return nil, timeout.queryError(ctx, err, "setting the listing connection's client encoding")
 	}
 	return read, nil
 }

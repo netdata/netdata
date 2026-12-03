@@ -321,7 +321,7 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 		require.NoError(t, err, stmt)
 	}
 	longPrefix := "SELECT update\n  /* source layout "
-	longRead := longPrefix + strings.Repeat("x", 5_000) + " */\nFROM " + table
+	longRead := longPrefix + strings.Repeat("é", 5_000) + " */\nFROM " + table + " LIMIT 1"
 	for _, stmt := range []string{longRead, "SELECT update FROM " + view, "SELECT 4::" + domain} {
 		var value int
 		require.NoError(t, db.QueryRowContext(ctx, stmt).Scan(&value))
@@ -368,8 +368,9 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 		assert.Equal(t, prefix+string(rowID)+" (full text checked on selection)", option.Name)
 		resp := explain(option.ID)
 		rows := functionRows(t, resp)
-		require.NotEmpty(t, rows)
-		assert.Equal(t, role+".readings", rows[0]["relation"], "the table is beyond the selector preview")
+		require.Len(t, rows, 2)
+		assert.Equal(t, "Limit", rows[0]["nodeType"])
+		assert.Equal(t, role+".readings", rows[1]["relation"], "the table and LIMIT are beyond the selector preview")
 		assert.Contains(t, resp.Help, "Statement: "+longPrefix)
 	})
 	t.Run("view with rewritten row locking", func(t *testing.T) {

@@ -62,6 +62,7 @@ func statementParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 const (
 	reasonHiddenText    = "the monitoring user cannot see its text (grant it pg_read_all_stats)"
 	reasonTruncated     = "pg_stat_monitor shortened its text (pg_stat_monitor.pgsm_query_max_len)"
+	reasonSQLASCII      = "SQL_ASCII has no declared character encoding for the statement"
 	reasonNoDatabase    = "its database no longer exists"
 	reasonRolePrivilege = "its role cannot assume the monitoring role, so planning it could run its code with more privileges"
 	reasonPlanAllRole   = "plan_all_statements needs a non-superuser monitoring role without server-file access; see the setup documentation"
@@ -208,14 +209,19 @@ func (f *funcQueryPlan) findTarget(
 	}
 	defer read.close()
 
-	version, err := readServerVersion(ctx, read.tx)
+	var version int
+	var encoding string
+	err := read.tx.QueryRowContext(ctx, `SELECT current_setting('server_version_num'), current_setting('server_encoding')`).Scan(&version, &encoding)
 	if err != nil {
-		return nil, timeout.queryError(ctx, err, "failed to query the server version")
+		return nil, timeout.queryError(ctx, err, "failed to read the listing server version and encoding")
 	}
 	if resp := unsupportedPlanVersion(version); resp != nil {
 		return nil, resp
 	}
 
+	if encoding == "SQL_ASCII" {
+		return nil, funcapi.UnavailableResponse("Query Plan requires a listing database with a declared character encoding. The listing database uses SQL_ASCII.")
+	}
 	source, resp := f.statementSource(ctx, read.tx, timeout, version)
 	if resp != nil {
 		return nil, resp
@@ -289,6 +295,8 @@ func (f *funcQueryPlan) statementSource(
 		version: version,
 		planAll: f.router.cfg.Functions.QueryPlan.PlanAllStatements,
 	}
+	// pg_stat_monitor returns the recorded bytes in the listing database without transcoding them.
+	unsupportedEncoding := "d.encoding = pg_catalog.pg_char_to_encoding('SQL_ASCII')"
 	var where string
 	if src.name == queryStatsSourcePgStatMonitor {
 		if !view["dbid"] || !view["queryid"] || !view["cmd_type"] {
@@ -301,7 +309,13 @@ func (f *funcQueryPlan) statementSource(
 			return nil, timeout.queryError(ctx, err, "failed to read pg_stat_monitor.pgsm_query_max_len")
 		}
 		source.maxTextLen = limit
+		unsupportedEncoding = "d.encoding <> pg_catalog.pg_char_to_encoding(pg_catalog.current_setting('server_encoding'))"
 	}
+	cols = append(cols, pgColumn{
+		ColumnMeta: funcapi.ColumnMeta{Name: "unsupportedEncoding"},
+		agg:        aggCatalog,
+		expr:       "CASE WHEN " + unsupportedEncoding + " THEN pg_catalog.pg_encoding_to_char(d.encoding) END",
+	})
 	source.statements = statementsSQL(src, view, cols, where)
 	return source, nil
 }
@@ -362,18 +376,21 @@ func (s *statementSource) readError(ctx context.Context, timeout functionTimeout
 }
 
 // query returns a bounded text preview for a list, or the complete text for a selected Row ID.
-// One extra character distinguishes a potentially incomplete prefix. The provider's byte length is
-// used independently to detect pg_stat_monitor truncation, including on non-UTF8 servers.
+// Compare lengths on the server, before client encoding conversion. The full byte length also checks the provider's capture limit.
 func (s *statementSource) query(ctx context.Context, inner string, listing bool, lookupArgs ...any) ([]planStatement, error) {
 	textExpr := `s."query"`
+	previewOnly := "false"
 	orderBy := ""
 	if listing {
-		textExpr = fmt.Sprintf(`pg_catalog.left(s."query", %d)`, maxQueryTextLength+1)
+		textExpr = fmt.Sprintf(`pg_catalog.left(s."query", %d)`, maxQueryTextLength)
+		previewOnly = `pg_catalog.octet_length(p.text) < pg_catalog.octet_length(s."query")`
 		orderBy = ` ORDER BY s."totalTime" DESC NULLS LAST`
 	}
-	query := verifiedStatsReadSQL + ", " + monitorRolesCTE + ` SELECT s."rowId", ` + textExpr + `, s."database", s."user", pg_catalog.octet_length(s."query"),
+	query := verifiedStatsReadSQL + ", " + monitorRolesCTE + ` SELECT s."rowId", p.text, s."database", s."user", pg_catalog.octet_length(s."query"),
 		` + planRoleDecisionSQL(s.version, s.planAll) + `,
-		s."roleOID", s."databaseOID", verified.ok FROM verified LEFT JOIN (` + inner + `) s ON verified.ok LEFT JOIN monitor m ON true` + orderBy
+		s."roleOID", s."databaseOID", verified.ok, s."unsupportedEncoding", ` + previewOnly + `
+		FROM verified LEFT JOIN (` + inner + `) s ON verified.ok LEFT JOIN monitor m ON true
+		CROSS JOIN LATERAL (SELECT CASE WHEN s."databaseOID" IS NOT NULL AND s."unsupportedEncoding" IS NULL THEN ` + textExpr + ` END AS text) p` + orderBy
 	args := append([]any{s.src.extensionOID, s.src.viewOID}, lookupArgs...)
 	rows, err := s.tx.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -383,12 +400,13 @@ func (s *statementSource) query(ctx context.Context, inner string, listing bool,
 
 	var found []planStatement
 	for rows.Next() {
-		var id, text, database, user sql.NullString
+		var id, text, database, user, unsupportedEncoding sql.NullString
+		var partial sql.NullBool
 		var verified bool
 		var sourceBytes sql.NullInt64
 		var decision planRoleDecision
 		var roleOID, databaseOID sql.Null[uint32]
-		if err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &decision, &roleOID, &databaseOID, &verified); err != nil {
+		if err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &decision, &roleOID, &databaseOID, &verified, &unsupportedEncoding, &partial); err != nil {
 			return nil, err
 		}
 		if !verified {
@@ -401,10 +419,19 @@ func (s *statementSource) query(ctx context.Context, inner string, listing bool,
 			id: id.String, text: text.String, database: database.String, databaseOID: databaseOID.V,
 			user: user.String, roleOID: roleOID.V,
 			rolePreview: decision,
-			previewOnly: listing && utf8.RuneCountInString(text.String) > maxQueryTextLength,
+			previewOnly: partial.Bool,
 		}
-		if err := s.check(ctx, &stmt, sourceBytes.Int64); err != nil {
-			return nil, err
+		switch {
+		case stmt.databaseOID == 0:
+			stmt.reason = reasonNoDatabase
+		case unsupportedEncoding.String == "SQL_ASCII":
+			stmt.reason = reasonSQLASCII
+		case unsupportedEncoding.Valid:
+			stmt.reason = fmt.Sprintf("pg_stat_monitor recorded its text in %s, which differs from the listing database encoding", unsupportedEncoding.String)
+		default:
+			if err := s.check(ctx, &stmt, sourceBytes.Int64); err != nil {
+				return nil, err
+			}
 		}
 		found = append(found, stmt)
 	}
@@ -431,8 +458,6 @@ func (s *statementSource) check(ctx context.Context, stmt *planStatement, source
 		return err
 	case !stmt.check.explainable():
 		stmt.reason = stmt.check.reason
-	case stmt.database == "" || stmt.databaseOID == 0:
-		stmt.reason = reasonNoDatabase
 	case stmt.roleOID == 0:
 		stmt.reason = reasonMissingPlanRole
 	}
@@ -580,6 +605,9 @@ func (f *funcQueryPlan) explain(
 	// Authorization needs a fresh role-catalog snapshot after reading the connection settings.
 	if _, err := conn.SimpleQuery(ctx, "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"); err != nil {
 		return timeout.queryError(ctx, err, "failed to start a read-only transaction")
+	}
+	if _, err := conn.SimpleQuery(ctx, planClientEncodingSQL); err != nil {
+		return timeout.queryError(ctx, err, "setting the planning connection's client encoding")
 	}
 	// Verify the database route and capture the original search_path before changing session settings.
 	startup, err := conn.QueryRow(ctx, planStartupSQL)
