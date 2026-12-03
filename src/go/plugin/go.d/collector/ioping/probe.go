@@ -12,7 +12,7 @@ import (
 	"io"
 	mathrand "math/rand/v2"
 	"os"
-	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -56,7 +56,7 @@ type probeHandle struct {
 	buf         []byte
 }
 
-// check verifies that the destination accepts the operation without initializing a private file.
+// check verifies that the destination accepts the operation. A directory gets a private file that is not filled.
 func (s probeSpec) check() error {
 	h, err := s.openDestination()
 	if err != nil {
@@ -71,6 +71,8 @@ func (s probeSpec) open() (*probeHandle, error) {
 	if err != nil {
 		return nil, err
 	}
+	// openDestination configures read caching first, so the fill leaves no cached pages behind:
+	// macOS F_NOCACHE does not evict pages that are already resident.
 	if h.dirFD >= 0 {
 		if err := fillPrivateFile(h.fd); err != nil {
 			_ = h.close()
@@ -90,7 +92,7 @@ func (s probeSpec) openDestination() (*probeHandle, error) {
 	if err := unix.Stat(s.destination, &info); err != nil {
 		return nil, fmt.Errorf("stat probe destination: %w", err)
 	}
-	kind, err := s.destinationKind(&info)
+	kind, err := s.classify(&info)
 	if err != nil {
 		return nil, err
 	}
@@ -122,8 +124,8 @@ func (s probeSpec) openDestination() (*probeHandle, error) {
 	return h, nil
 }
 
-// destinationKind classifies the destination and rejects one the operation cannot use.
-func (s probeSpec) destinationKind(info *unix.Stat_t) (destinationKind, error) {
+// classify returns the destination kind and rejects one the operation cannot use.
+func (s probeSpec) classify(info *unix.Stat_t) (destinationKind, error) {
 	mode := uint32(info.Mode & unix.S_IFMT)
 	if mode != unix.S_IFDIR && (s.op == opWrite || s.requireDirectory) {
 		return 0, errors.New("write and both modes require a directory")
@@ -174,7 +176,7 @@ func createPrivateFile(dirFD int, directory string) (int, error) {
 	// Remove the name before use. NFS can defer the deletion until close.
 	if err := unix.Unlinkat(dirFD, name, 0); err != nil {
 		_ = unix.Close(fd)
-		return -1, fmt.Errorf("unlink private probe file %q: %w", filepath.Join(directory, name), err)
+		return -1, fmt.Errorf("unlink private probe file %q: %w", strings.TrimSuffix(directory, "/")+"/"+name, err)
 	}
 	return fd, nil
 }

@@ -50,7 +50,7 @@
         "inline": true,
         "enumNames": ["Read", "Write", "Both"]
       },
-      "ui:help": "Read times one read at a random offset. Write times one write together with the sync that makes it durable. Both does one of each every interval, on separate private files, and charts them separately."
+      "ui:help": "Read times one read at a random offset. Write times one write together with its sync. Both does one of each every interval, on separate private files, and charts them separately."
     },
     "request_size": {
       "ui:help": "For an existing file, use a size no larger than the file. For a disk device on macOS or FreeBSD, use a multiple of the device's sector size; the default works for 512-byte and 4 KiB sectors."
