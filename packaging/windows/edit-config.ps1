@@ -47,6 +47,10 @@ try {
         return
     }
 
+    if (Test-Path -LiteralPath $destination -PathType Container) {
+        throw "'$ConfigFile' is a directory; specify a configuration file."
+    }
+
     $stockFile = Join-Path $stockRoot $relativePath
     if (-not (Test-Path -LiteralPath $destination)) {
         if (-not (Test-Path -LiteralPath $stockFile -PathType Leaf)) {
