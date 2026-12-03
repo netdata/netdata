@@ -360,7 +360,8 @@ type storeCore struct {
 	retention           collectorRetentionPolicy
 	// settledHostScopes maps a host scope key to the metadata every committed series of that
 	// scope holds. It lists the scopes of the series live at the last commit that walked all
-	// series (see refreshCommittedHostScopes), so it never outgrows the store.
+	// series (see refreshCommittedHostScopes) plus the scopes that commit wrote: it is replaced,
+	// never extended, so it is bounded by the store's scopes at that commit.
 	settledHostScopes map[string]HostScope
 	// settledDescs is the canonical pass's descriptor set, kept between commits so a commit
 	// does not allocate it. It is empty outside CommitCycleSuccess.

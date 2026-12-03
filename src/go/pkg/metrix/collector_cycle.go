@@ -250,7 +250,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 		markSeriesSeen(series, successSeq)
 	}
 
-	c.core.refreshCommittedHostScopes(oldSnap, next, commitHostScopes)
+	settledHostScopes := c.core.refreshCommittedHostScopes(oldSnap, next, commitHostScopes)
 	applyCollectorRetention(next.series, c.core.retention, successSeq)
 
 	// Canonicalize the published snapshot in one pass, after retention: every surviving
@@ -275,6 +275,8 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 		settledDescs = make(map[*instrumentDescriptor]struct{}, len(c.core.instruments))
 		c.core.settledDescs = settledDescs
 	}
+	// Deferred so a pass that does not finish cannot leave descriptors settled for the next commit.
+	defer clear(settledDescs)
 	for key, series := range next.series {
 		if _, ok := settledDescs[series.desc]; ok {
 			continue
@@ -303,7 +305,6 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 			settledDescs[canonical] = struct{}{}
 		}
 	}
-	clear(settledDescs)
 
 	// Bound descriptor growth: evict descriptors whose series are gone and whose grace has
 	// elapsed. Runs after canonicalization so the live-name set is final.
@@ -316,6 +317,10 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 	next.collectMeta.DroppedNames += uint64(len(resolution.drop))
 
 	c.core.snapshot.Store(attachCollectorSnapshot(next))
+	// The settled scopes describe the published series, so they change only with the publish.
+	if settledHostScopes != nil {
+		c.core.settledHostScopes = settledHostScopes
+	}
 	c.core.endCycleLocked()
 	return nil
 }

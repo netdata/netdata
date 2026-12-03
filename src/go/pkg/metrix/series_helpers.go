@@ -90,10 +90,14 @@ func getOrCreateCommitHistogramSeries(old, next *readSnapshot, key, name, hostSc
 //
 // The walk leaves every series of one scope with the same metadata: a written scope's series
 // are refreshed, and series of an unwritten scope keep what the last commit writing it gave
-// them all. So the walk can rebuild settledHostScopes from the series it visits.
-func (c *storeCore) refreshCommittedHostScopes(old, next *readSnapshot, scopes map[string]HostScope) {
+// them all. So the walk can rebuild the settled scopes from the series it visits: it returns
+// them for the caller to install once next is published, or nil when no walk was needed.
+func (c *storeCore) refreshCommittedHostScopes(
+	old, next *readSnapshot,
+	scopes map[string]HostScope,
+) map[string]HostScope {
 	if c.hostScopesSettled(scopes) {
-		return
+		return nil
 	}
 	settled := make(map[string]HostScope, len(c.settledHostScopes)+len(scopes))
 	for key, series := range next.series {
@@ -119,7 +123,7 @@ func (c *storeCore) refreshCommittedHostScopes(old, next *readSnapshot, scopes m
 	for key, scope := range scopes {
 		settled[key] = cloneHostScope(scope)
 	}
-	c.settledHostScopes = settled
+	return settled
 }
 
 // hostScopesSettled reports whether every written scope is settled with its written metadata.
