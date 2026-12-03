@@ -109,7 +109,12 @@ enum Operator {
 }
 
 impl Operator {
-    fn moving(function: RangeFunction, parameters: [f64; 2]) -> Option<Self> {
+    fn moving(
+        function: RangeFunction,
+        parameters: [f64; 2],
+        start_timestamps: bool,
+        histogram_resets: bool,
+    ) -> Option<Self> {
         let operator = match function {
             RangeFunction::Numeric(kind) => {
                 return Some(Self::Numeric(NumericWindow { kind, parameters }));
@@ -130,7 +135,8 @@ impl Operator {
             RangeFunction::Fold(kind @ (FoldKind::Changes | FoldKind::Resets)) => {
                 WindowOperator::Transitions {
                     kind,
-                    start_timestamps: false,
+                    start_timestamps,
+                    histogram_resets,
                 }
             }
             RangeFunction::Fold(FoldKind::Count) => WindowOperator::Count,
@@ -489,7 +495,7 @@ impl Plan {
                 source_end_ms: inner_grid.start_ms - offset,
             })
         } else {
-            // These bare windows ignore source start times and project labels only at the root.
+            // These bare windows project labels at the root. Resets also observe source start times.
             let terminal_window = node == root
                 && matches!(
                     function,
@@ -504,6 +510,7 @@ impl Plan {
                                 | FoldKind::First
                                 | FoldKind::Last
                                 | FoldKind::Changes
+                                | FoldKind::Resets
                         )
                 );
             if ((query.options.start_timestamps || query.options.delayed_name_removal)
@@ -523,7 +530,14 @@ impl Plan {
             {
                 return Err(unsupported().into());
             }
-            Operator::moving(function, parameters).ok_or_else(unsupported)?
+            // Checked reset comparisons need the order of the single-series walk.
+            Operator::moving(
+                function,
+                parameters,
+                query.options.start_timestamps,
+                aggregate.is_none(),
+            )
+            .ok_or_else(unsupported)?
         };
         let (schedule, last) = window_schedule(inner_grid, range_ns).ok_or_else(unsupported)?;
         Ok(Self {

@@ -1,23 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! State owned by one chronological range function.
-#[cfg(any(test, feature = "qualification"))]
 use crate::{
-    accounting::{AccountedBox, AllocationContext},
-    annotations::AnnotationKind,
-    range_reduce::SelectedEndpoint,
-};
-use crate::{
-    accounting::{AccountedVec, MemoryKind, QueryAccounting},
+    accounting::{AccountedBox, AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
     evaluator::EvaluationError,
     execution::ExecutionError,
     matrix_reader::window_value,
     range_float::Point,
-    range_reduce::{FoldKind, Previous},
+    range_reduce::{FoldError, FoldKind, Previous},
     range_rolling::{RollingOperator, WindowSchedule, WindowWork, Windows},
     statistics::{OwnedSamples, weight},
-    storage::{Control, ControlStride, Interrupted},
+    storage::{Control, ControlStride, Interrupted, StorageError},
     value::{SampleRef, SampleValueRef},
 };
+#[cfg(any(test, feature = "qualification"))]
+use crate::{annotations::AnnotationKind, range_reduce::SelectedEndpoint};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WindowOperator {
@@ -29,6 +25,7 @@ pub(crate) enum WindowOperator {
     Transitions {
         kind: FoldKind,
         start_timestamps: bool,
+        histogram_resets: bool,
     },
     Instant {
         counter: bool,
@@ -39,7 +36,7 @@ pub(crate) enum WindowOperator {
 // Each occupied window records its first stream position and the operator's initial state.
 pub(crate) struct OccupiedWindows<T> {
     active: AccountedVec<(i64, u64, T)>,
-    seen: u64,
+    position: u64,
     next: i64,
 }
 
@@ -47,7 +44,7 @@ impl<T: Copy> OccupiedWindows<T> {
     fn new(first: i64, account: &QueryAccounting) -> Self {
         Self {
             active: AccountedVec::new(account, MemoryKind::Workspace),
-            seen: 0,
+            position: 0,
             next: first,
         }
     }
@@ -60,18 +57,31 @@ impl<T: Copy> OccupiedWindows<T> {
         control: &Control,
         work: &mut WindowWork,
     ) -> Result<(), Interrupted> {
+        self.open_at_position(time, last, schedule, initial, control, work)?;
+        self.position += u64::from(!self.active.is_empty());
+        Ok(())
+    }
+
+    fn open_at_position(
+        &mut self,
+        time: i64,
+        last: i64,
+        schedule: WindowSchedule,
+        initial: T,
+        control: &Control,
+        work: &mut WindowWork,
+    ) -> Result<(), Interrupted> {
         schedule.open_for_sample(time, &mut self.next, last, control, |end| {
             self.active
-                .push_with_capacity_hint((end, self.seen, initial), schedule.max_windows);
+                .push_with_capacity_hint((end, self.position, initial), schedule.max_windows);
         })?;
         work.max_windows = work.max_windows.max(self.active.len() as u64);
-        self.seen += u64::from(!self.active.is_empty());
         Ok(())
     }
     fn tail_len(&self, limit: u64) -> u64 {
         self.active
             .first()
-            .map_or(0, |(_, before, _)| (self.seen - before).min(limit))
+            .map_or(0, |(_, before, _)| (self.position - before).min(limit))
     }
     fn finish_before(
         &mut self,
@@ -82,7 +92,7 @@ impl<T: Copy> OccupiedWindows<T> {
         let expired = self.active.partition_point(|(end, _, _)| *end < time);
         for (end, before, value) in self.active.drain(..expired) {
             control.check()?;
-            emit(end, value, self.seen - before)?;
+            emit(end, value, self.position - before)?;
         }
         Ok(())
     }
@@ -123,7 +133,7 @@ impl WeightedWindows {
             .windows
             .active
             .partition_point(|(end, _, _)| *end < time);
-        let seen = self.windows.seen;
+        let seen = self.windows.position;
         let units = self.units;
         self.windows
             .active
@@ -147,12 +157,13 @@ pub(crate) enum FloatWindows {
         kind: FoldKind,
     },
     Transitions {
-        windows: OccupiedWindows<(i64, u128)>,
+        windows: OccupiedWindows<u128>,
         previous: Option<Previous>,
-        total: i64,
+        failure: Option<AccountedBox<StorageError>>,
         units: u128,
         kind: FoldKind,
         start_timestamps: bool,
+        histogram_resets: bool,
     },
     Instant {
         windows: OccupiedWindows<()>,
@@ -181,13 +192,15 @@ impl WindowOperator {
             Self::Transitions {
                 kind,
                 start_timestamps,
+                histogram_resets,
             } => FloatWindows::Transitions {
                 windows: OccupiedWindows::new(first, account),
                 previous: None,
-                total: 0,
+                failure: None,
                 units: 0,
                 kind,
                 start_timestamps,
+                histogram_resets,
             },
             Self::Instant {
                 counter,
@@ -266,13 +279,17 @@ impl FloatWindows {
                 Self::Transitions {
                     windows,
                     previous,
-                    total,
+                    failure,
                     units,
                     kind,
                     start_timestamps,
+                    histogram_resets,
                 },
                 value,
-            ) if *kind == FoldKind::Changes || matches!(value, SampleValueRef::Float(_)) => {
+            ) if *kind == FoldKind::Changes
+                || *histogram_resets
+                || matches!(value, SampleValueRef::Float(_)) =>
+            {
                 if time > last {
                     return Ok(());
                 }
@@ -290,23 +307,35 @@ impl FloatWindows {
                     return Ok(());
                 }
                 let value = window_value(value, time, end);
-                if previous.is_some() {
-                    work.folds = work.folds.saturating_add(1);
-                }
-                if Previous::advance(
-                    previous,
-                    SampleRef { value, ..sample },
-                    *kind,
-                    *start_timestamps,
-                    control,
-                    captures.accounting(),
-                )
-                .map_err(crate::range_step::fold_error)?
-                {
-                    *total = total.wrapping_add(1);
+                if failure.is_none() {
+                    if previous.is_some() {
+                        work.folds = work.folds.saturating_add(1);
+                    }
+                    match Previous::advance(
+                        previous,
+                        SampleRef { value, ..sample },
+                        *kind,
+                        *start_timestamps,
+                        control,
+                        captures.accounting(),
+                    ) {
+                        Ok(changed) => windows.position += u64::from(changed),
+                        // The reference finishes acquiring this window before evaluating its pairs.
+                        Err(FoldError::Storage(error @ StorageError::Runtime { .. })) => {
+                            *previous = None;
+                            *failure = Some(AccountedBox::new(
+                                error,
+                                &AllocationContext::new(
+                                    captures.accounting(),
+                                    MemoryKind::Workspace,
+                                ),
+                            ));
+                        }
+                        Err(error) => return Err(crate::range_step::fold_error(error).into()),
+                    }
                 }
                 // Exclude the pair entering the first member and include that member's weight.
-                windows.open_for_sample(time, last, schedule, (*total, *units), control, work)?;
+                windows.open_at_position(time, last, schedule, *units, control, work)?;
                 *units += u128::from(weight(value));
             }
             _ => {
@@ -373,14 +402,17 @@ impl FloatWindows {
             Self::Transitions {
                 windows,
                 previous,
-                total,
+                failure,
                 units,
                 ..
             } => {
-                windows.finish_before(time, control, |end, (at_first, before_units), _| {
+                windows.finish_before(time, control, |end, before_units, transitions| {
+                    if let Some(error) = failure.take() {
+                        return Err(error.into_inner().into());
+                    }
                     emit(
                         end,
-                        Some(total.wrapping_sub(at_first) as f64),
+                        Some(transitions as i64 as f64),
                         report_units(*units - before_units, captures.accounting()),
                     )
                 })?;
@@ -396,8 +428,8 @@ impl FloatWindows {
         match self {
             Self::Rolling(w, _) => w.seen,
             Self::Counts { windows, .. } => report_units(windows.units, account),
-            Self::Last { windows, .. } | Self::Instant { windows, .. } => windows.seen,
-            Self::Select { windows, .. } => windows.seen,
+            Self::Last { windows, .. } | Self::Instant { windows, .. } => windows.position,
+            Self::Select { windows, .. } => windows.position,
             Self::Transitions { units, .. } => report_units(*units, account),
         }
     }
@@ -692,6 +724,7 @@ mod tests {
             let mut windows = WindowOperator::Transitions {
                 kind: FoldKind::Changes,
                 start_timestamps: false,
+                histogram_resets: false,
             }
             .open(2000, &account);
             let mut ticks = Vec::new();
@@ -739,6 +772,69 @@ mod tests {
     }
 
     #[test]
+    fn a_checked_reset_error_surfaces_when_the_first_affected_window_completes() {
+        let account = EngineAccounting::default().query();
+        let control = Control::default();
+        let schedule = WindowSchedule {
+            step_ms: 1000,
+            width: 3000,
+            range_ns: 3_000_000_000,
+            max_windows: 3,
+        };
+        let mut captures = OwnedSamples::new(&account, 0);
+        let mut windows = WindowOperator::Transitions {
+            kind: FoldKind::Resets,
+            start_timestamps: false,
+            histogram_resets: true,
+        }
+        .open(2000, &account);
+        let mut work = WindowWork::default();
+        for time_ms in [1000, 1500] {
+            windows
+                .receive(
+                    SampleRef {
+                        time_ms,
+                        start_time_ms: 0,
+                        value: SampleValueRef::Float(1.),
+                    },
+                    3000,
+                    schedule,
+                    &control,
+                    &mut captures,
+                    &mut work,
+                )
+                .unwrap();
+        }
+        // Model the checked comparison of the two present points without depending on a codec.
+        let FloatWindows::Transitions {
+            previous, failure, ..
+        } = &mut windows
+        else {
+            unreachable!()
+        };
+        *previous = None;
+        *failure = Some(AccountedBox::new(
+            StorageError::Runtime {
+                wrapped: false,
+                message: b"modeled reset comparison".to_vec().into(),
+            }
+            .accounted(&account),
+            &AllocationContext::new(&account, MemoryKind::Workspace),
+        ));
+        let mut emit = |_, _, _| panic!("the failed window published a point");
+        windows
+            .finish_before(2000, schedule, &control, &mut captures, &mut emit)
+            .unwrap();
+        let result = windows.finish_before(2001, schedule, &control, &mut captures, &mut emit);
+        assert!(matches!(&result,
+            Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Runtime {
+                wrapped: false, message,
+            }))) if &message[..] == b"modeled reset comparison"));
+        drop((result, windows, captures));
+        account.snapshot().assert_memory_released();
+    }
+
+    #[test]
     fn a_start_timestamp_reset_belongs_only_to_windows_containing_both_endpoints() {
         let control = Control::default();
         let schedule = WindowSchedule {
@@ -757,6 +853,7 @@ mod tests {
             let mut windows = WindowOperator::Transitions {
                 kind,
                 start_timestamps,
+                histogram_resets: false,
             }
             .open(2000, &account);
             let mut work = WindowWork::default();

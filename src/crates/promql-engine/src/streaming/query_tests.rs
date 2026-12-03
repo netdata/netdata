@@ -105,6 +105,64 @@ fn moving_windows_read_only_as_far_as_the_final_tick_requires() {
 }
 
 #[test]
+fn moving_histogram_resets_use_the_hint_and_the_enabled_start_timestamp() {
+    use crate::histogram::{COUNTER_RESET, FloatHistogram, NOT_RESET};
+
+    fn histogram(index: usize) -> Sample {
+        let (time_ms, start_time_ms, reset_hint) = [
+            (1000, 200, NOT_RESET),
+            (2000, 500, COUNTER_RESET),
+            (3000, 2500, NOT_RESET),
+        ][index];
+        Sample {
+            time_ms,
+            start_time_ms,
+            value: SampleValue::FloatHistogram(FloatHistogram {
+                reset_hint,
+                count: 4.,
+                zero_count: 4.,
+                ..Default::default()
+            }),
+        }
+    }
+
+    for (starts, expected) in [(false, [1., 1., 0., 0.]), (true, [1., 2., 1., 0.])] {
+        let control = Control::default();
+        let engine = Engine::default();
+        let query = engine
+            .compile(
+                b"resets(counter_total[3s])",
+                EngineOptions {
+                    start_timestamps: starts,
+                    ..Default::default()
+                },
+                &control,
+            )
+            .unwrap();
+        let mut provider = FixtureProvider::new(3, 1, 1);
+        provider.series[0].source.sample = histogram;
+        let (result, _) = collect(&query, &provider, range(2000, 5000, 1000), true);
+        assert_eq!(
+            floats(&result.series[0]),
+            [2000, 3000, 4000, 5000]
+                .into_iter()
+                .zip(expected.map(f64::to_bits))
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            1
+        );
+        drop((result, query));
+        engine.accounting.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
 fn a_completed_moving_tick_keeps_its_memberships_when_the_next_read_fails() {
     let control = Control::default();
     let engine = Engine::default();
