@@ -38,7 +38,7 @@ Edit `netdata.conf` on the Child using the [edit-config](/docs/netdata-agent/con
     # https://github.com/netdata/netdata/blob/master/src/database/README.md
     # none = no retention, ram = some retention in ram
     db = ram
-    # Samples kept per dimension in RAM mode (1200 = 20 minutes at 1s).
+    # Samples per dimension RAM mode aims to keep (1200 = about 20 minutes at 1s).
     # The retained time depends on each chart's collection interval.
     # See the fleet guide before reducing this or changing the cadence.
     retention = 1200
