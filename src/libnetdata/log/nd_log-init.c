@@ -216,7 +216,7 @@ void nd_log_open(struct nd_log_source *e, ND_LOG_SOURCES source) {
 #endif
             int fd = open(log_path, O_WRONLY | O_APPEND | O_CREAT,
 #if defined(OS_WINDOWS)
-                          0640
+                          0640 // UCRT honours only the owner-write bit (read-only attribute)
 #else
                           0664
 #endif
@@ -285,7 +285,7 @@ void nd_log_stdin_init(int fd, const char *filename) {
 #endif
     int f = open(filename, O_WRONLY | O_APPEND | O_CREAT,
 #if defined(OS_WINDOWS)
-                 0640
+                 0640 // UCRT honours only the owner-write bit (read-only attribute)
 #else
                  0664
 #endif
