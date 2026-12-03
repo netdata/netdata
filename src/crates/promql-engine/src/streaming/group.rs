@@ -130,7 +130,7 @@ impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
                     self.groups[member.group].add(
                         self.operator,
                         &OwnedValue::Float(value),
-                        run.plan.label_projection() != LabelProjection::All,
+                        run.plan.projection != LabelProjection::All,
                         run.control,
                         run.account,
                     )?;
@@ -215,8 +215,7 @@ impl Plan {
             for row in roster {
                 control.check()?;
                 let series = &row.value;
-                let (name, labels) =
-                    projected_labels(series, self.label_projection(), control, account)?;
+                let (name, labels) = projected_labels(series, self.projection, control, account)?;
                 let hash = group_hash_refs(&labels, grouping.as_deref(), false, control, account)?;
                 projected.clear();
                 for label in &*labels {

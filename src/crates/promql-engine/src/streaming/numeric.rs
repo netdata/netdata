@@ -346,6 +346,8 @@ mod tests {
             absence: None,
             fold: NodeId(0),
             operator: Operator::Numeric(window),
+            statistics_only: false,
+            projection: LabelProjection::DropReserved,
             maps: AccountedVec::new(account, MemoryKind::Workspace),
             aggregate: None,
             outer: None,

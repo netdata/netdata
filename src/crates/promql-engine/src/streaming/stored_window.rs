@@ -13,8 +13,6 @@ use crate::{
 pub(super) struct StoredWindow {
     pub(super) function: RangeFunction,
     pub(super) parameters: [f64; 2],
-    pub(super) statistics_only: bool,
-    pub(super) delayed_names: bool,
     pub(super) output: Grid,
     pub(super) invariant: bool,
     pub(super) value_time_ms: i64,
@@ -51,7 +49,7 @@ impl Plan {
             range_ns: self.schedule.range_ns,
             start_timestamps: compiled.options.start_timestamps,
         };
-        let projection = self.label_projection();
+        let projection = self.projection;
         let mut tick =
             ProductiveTick::new(None, false, compiled.options.delayed_name_removal, account);
         let mut missing = self
@@ -115,7 +113,13 @@ impl Plan {
             account.samples_read(progress.units());
         }
         if let Some(missing) = missing {
-            return missing.publish(compiled, window.delayed_names, sink, control, account);
+            return missing.publish(
+                compiled,
+                compiled.options.delayed_name_removal,
+                sink,
+                control,
+                account,
+            );
         }
         tick.publish(
             catalog,
@@ -191,7 +195,7 @@ impl FoldRun<'_> {
         query: &impl QueryProvider,
         reader: MatrixStream<'_, impl SeriesSource>,
     ) -> Result<Option<ValueParts>, ExecutionError> {
-        let mut reader = reader.with_statistics(window.statistics_only);
+        let mut reader = reader.with_statistics(self.plan.statistics_only);
         let (control, account) = (self.control, self.account);
         let mut kernel = Kernel::new(
             window.function,

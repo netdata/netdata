@@ -171,8 +171,7 @@ impl<'a, S: SeriesSource> MatrixStream<'a, S> {
         let receive = |sample: SampleRef<'_>, _: i64| {
             if sample.time_ms <= self.end_ms {
                 let projected = if let Some(decoder) = &mut decoder {
-                    decoder.moved();
-                    Some(decoder.project_accounted(sample.value, control, account)?)
+                    Some(decoder.next_accounted(sample.value, control, account)?)
                 } else {
                     None
                 };
@@ -227,6 +226,30 @@ pub(crate) fn open_matrix<'a, S: Series>(
         control,
         account,
     )
+}
+
+/// A statistics iterator observes the matrix's initial Reset and Seek before its forward walk.
+pub(crate) fn open_window_cursor<'a, S: Series>(
+    series: &'a S,
+    bounds: TimeBounds,
+    initial_matrix: Option<TimeBounds>,
+    control: &Control,
+    account: &'a QueryAccounting,
+) -> Result<Option<SeriesReader<'a, impl SeriesSource + 'a>>, ExecutionError> {
+    control.check()?;
+    let cursor = own_cursor(series, bounds, control, account)?;
+    if let Some(window) = initial_matrix {
+        let reader = prime_matrix(
+            cursor,
+            bounds,
+            window.start_ms,
+            window.end_ms,
+            control,
+            account,
+        )?;
+        return Ok(reader.map(|matrix| matrix.stream));
+    }
+    Ok(Some(from_owner(cursor, bounds, account)?))
 }
 
 pub(crate) fn read_matrix<S: Series>(

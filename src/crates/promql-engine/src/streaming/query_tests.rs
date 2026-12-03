@@ -105,6 +105,64 @@ fn moving_windows_read_only_as_far_as_the_final_tick_requires() {
 }
 
 #[test]
+fn moving_histogram_headers_use_the_original_buckets_for_reset_detection() {
+    use crate::histogram::{FloatHistogram, Span};
+
+    fn sample(index: usize) -> Sample {
+        let buckets = if index == 0 { [4., 2.] } else { [2., 4.] };
+        Sample {
+            time_ms: [2000, 3000][index],
+            start_time_ms: 0,
+            value: SampleValue::FloatHistogram(FloatHistogram {
+                count: 6.,
+                sum: [12., 18.][index],
+                positive_spans: Some(
+                    vec![Span {
+                        offset: 0,
+                        length: 2,
+                    }]
+                    .into(),
+                ),
+                positive_buckets: Some(buckets.to_vec().into()),
+                ..Default::default()
+            }),
+        }
+    }
+
+    let engine = Engine::default();
+    let control = Control::default();
+    for (function, count, sum, avg) in [
+        ("irate", 6_f64, 18_f64, 3_f64),
+        ("idelta", 0_f64, 6_f64, f64::INFINITY),
+    ] {
+        for (header, expected) in [("count", count), ("sum", sum), ("avg", avg)] {
+            let expression = format!("histogram_{header}({function}(counter_total[3s]))");
+            let query = engine
+                .compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            for private in [false, true] {
+                let mut provider = FixtureProvider::new(2, 1, 1);
+                provider.series[0].source.sample = sample;
+                let (answer, work) = collect(&query, &provider, range(3000, 5000, 1000), private);
+                let [row] = &answer.series[..] else {
+                    panic!("expected one productive series");
+                };
+                assert_eq!(
+                    floats(row),
+                    [(3000, expected.to_bits()), (4000, expected.to_bits())]
+                );
+                let stats = work.statistics.samples;
+                assert_eq!(stats.total_queryable_samples, 55);
+                if private {
+                    assert_eq!(stats.samples_read, 22);
+                }
+            }
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn moving_instant_rates_require_two_members_in_each_window_and_use_the_last_pair() {
     use crate::histogram::{COUNTER_RESET, FloatHistogram, NOT_RESET};
 

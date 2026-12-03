@@ -109,6 +109,20 @@ enum Operator {
 }
 
 impl Operator {
+    fn labels(self) -> LabelProjection {
+        let preserves_name = match self {
+            Self::Single(window) => return window.labels(),
+            Self::Window(WindowOperator::Select(kind)) => kind.preserves_name(),
+            Self::Window(WindowOperator::Last) => true,
+            _ => false,
+        };
+        if preserves_name {
+            LabelProjection::All
+        } else {
+            LabelProjection::DropReserved
+        }
+    }
+
     fn moving(
         function: RangeFunction,
         parameters: [f64; 2],
@@ -154,6 +168,8 @@ pub(super) struct Plan {
     absence: Option<NodeId>,
     fold: NodeId,
     operator: Operator,
+    statistics_only: bool,
+    projection: LabelProjection,
     maps: AccountedVec<Map>,
     aggregate: Option<NodeId>,
     outer: Option<subquery::Average>,
@@ -255,7 +271,7 @@ impl FoldRun<'_> {
         let Some(value) = value else {
             return Ok(None);
         };
-        if self.plan.label_projection() != LabelProjection::All {
+        if self.plan.projection != LabelProjection::All {
             crate::evaluator::check_reserved_name(first_label, self.account, self.control)?;
         }
         if let Operator::Window(WindowOperator::Rolling(RollingOperator::Extrapolated(kind))) =
@@ -487,15 +503,27 @@ impl Plan {
             Operator::Single(StoredWindow {
                 function,
                 parameters,
-                statistics_only: s.skip_histogram_buckets,
-                delayed_names: query.options.delayed_name_removal,
                 output: grid,
                 invariant: fixed,
                 value_time_ms: prepared.scope_header(node, header).start_ms,
                 source_end_ms: inner_grid.start_ms - offset,
             })
         } else {
-            // These bare windows project labels at the root. Resets also observe source start times.
+            let header_map = s.skip_histogram_buckets
+                && aggregate.is_none()
+                && matches!(
+                    function,
+                    RangeFunction::Rate(RateFunction::Instant { .. })
+                        | RangeFunction::Fold(FoldKind::First | FoldKind::Last)
+                )
+                && matches!(
+                    &maps[..],
+                    [Map::Function(
+                        PointwiseFunction::HistogramCount
+                            | PointwiseFunction::HistogramSum
+                            | PointwiseFunction::HistogramAvg
+                    )]
+                );
             let terminal_window = node == root
                 && matches!(
                     function,
@@ -514,16 +542,17 @@ impl Plan {
                                 | FoldKind::Resets
                         )
                 );
-            if ((query.options.start_timestamps || query.options.delayed_name_removal)
-                && !terminal_window)
-                || !maps.iter().all(|map| {
-                    matches!(
-                        map,
-                        Map::Function(PointwiseFunction::Float(..))
-                            | Map::Scalar { .. }
-                            | Map::Histogram { .. }
-                    )
-                })
+            let ordinary_maps = maps.iter().all(|map| {
+                matches!(
+                    map,
+                    Map::Function(PointwiseFunction::Float(..))
+                        | Map::Scalar { .. }
+                        | Map::Histogram { .. }
+                )
+            });
+            let profile_needs_terminal =
+                query.options.start_timestamps || query.options.delayed_name_removal;
+            if (!header_map && (!ordinary_maps || (profile_needs_terminal && !terminal_window)))
                 || !plain_time(&s.modifiers, offset_ns)
                 || !s.matchers.iter().flatten().any(|m| {
                     m.kind == MatchType::Equal && &*m.name == b"__name__" && !m.value.is_empty()
@@ -541,12 +570,15 @@ impl Plan {
             .ok_or_else(unsupported)?
         };
         let (schedule, last) = window_schedule(inner_grid, range_ns).ok_or_else(unsupported)?;
+        let projection = map_labels(&maps, operator.labels(), query.options.delayed_name_removal);
         Ok(Self {
             selector,
             argument,
             absence,
             fold: node,
             operator,
+            statistics_only: s.skip_histogram_buckets,
+            projection,
             maps,
             aggregate,
             outer,
@@ -676,12 +708,8 @@ impl Plan {
                         self.selector,
                         ordinal,
                         |series| -> Result<(), ExecutionError> {
-                            let (name, labels) = projected_labels(
-                                series,
-                                self.label_projection(),
-                                control,
-                                account,
-                            )?;
+                            let (name, labels) =
+                                projected_labels(series, self.projection, control, account)?;
                             let first_label =
                                 (series.label_count() != 0).then(|| series.label(0).name);
                             let mut output =
@@ -775,25 +803,6 @@ impl Plan {
         result
     }
 
-    fn window_labels(&self) -> LabelProjection {
-        let preserves_name = match self.operator {
-            Operator::Single(window) => return window.labels(),
-            Operator::Window(WindowOperator::Select(kind)) => kind.preserves_name(),
-            Operator::Window(WindowOperator::Last) => true,
-            _ => false,
-        };
-        if preserves_name {
-            LabelProjection::All
-        } else {
-            LabelProjection::DropReserved
-        }
-    }
-
-    fn label_projection(&self) -> LabelProjection {
-        let delayed = matches!(self.operator, Operator::Single(window) if window.delayed_names);
-        map_labels(&self.maps, self.window_labels(), delayed)
-    }
-
     fn keys_collide<Q: QueryProvider>(
         &self,
         delayed: bool,
@@ -805,14 +814,14 @@ impl Plan {
         if self.absence.is_some() {
             return Ok(false);
         }
-        let input = self.window_labels();
+        let input = self.operator.labels();
         let child =
             (!self.maps.is_empty()).then_some(if delayed { LabelProjection::All } else { input });
         let keys = projection_collisions(
             &self.maps,
             input,
             child,
-            self.label_projection(),
+            self.projection,
             delayed,
             |labels| projected_keys_collide(catalog, self.selector, labels, control, account),
         )?;
@@ -835,43 +844,63 @@ impl Plan {
             &[Option<AnnotationKind>],
         ) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        let mut input = crate::streaming::open_cursor(series, bounds, control, account)?;
+        let initial_matrix = self.statistics_only.then_some(TimeBounds {
+            start_ms: self.first - self.schedule.width,
+            end_ms: self.first,
+        });
+        let Some(mut input) =
+            crate::streaming::open_window_cursor(series, bounds, initial_matrix, control, account)?
+        else {
+            return Ok(());
+        };
         let mut windows = self.open_windows(operator, account);
         let mut captures = OwnedSamples::new(account, 0);
         // Finish each evaluation as samples pass it, including several ticks inside one page.
-        let scanned = input.advance_window(self.last, control, |s, _| {
-            windows.finish_before(
-                s.time_ms,
-                self.schedule,
-                control,
-                &mut captures,
-                account,
-                output,
-            )?;
-            windows.receive(
-                s,
-                self.tick_bounds(),
-                self.schedule,
-                control,
-                &mut captures,
-                work,
-            )?;
-            // Settle an exact interior tick before more I/O. The last tick follows cursor close.
-            if s.time_ms >= self.first
-                && s.time_ms < self.last
-                && (s.time_ms - self.first) % self.schedule.step_ms == 0
-            {
+        let scanned = {
+            let mut decoder = self
+                .statistics_only
+                .then(crate::histogram_stats::StatisticsDecoder::default);
+            input.advance_window(self.last, control, |s, _| {
                 windows.finish_before(
-                    s.time_ms + 1,
+                    s.time_ms,
                     self.schedule,
                     control,
                     &mut captures,
                     account,
                     output,
                 )?;
-            }
-            Ok(())
-        });
+                {
+                    let projected = decoder
+                        .as_mut()
+                        .map(|d| d.next_accounted(s.value, control, account))
+                        .transpose()?;
+                    let value = projected.as_ref().map_or(s.value, |(v, _)| v.as_ref());
+                    windows.receive(
+                        SampleRef { value, ..s },
+                        self.tick_bounds(),
+                        self.schedule,
+                        control,
+                        &mut captures,
+                        work,
+                    )?;
+                }
+                // Settle an exact interior tick before more I/O. The last tick follows cursor close.
+                if s.time_ms >= self.first
+                    && s.time_ms < self.last
+                    && (s.time_ms - self.first) % self.schedule.step_ms == 0
+                {
+                    windows.finish_before(
+                        s.time_ms + 1,
+                        self.schedule,
+                        control,
+                        &mut captures,
+                        account,
+                        output,
+                    )?;
+                }
+                Ok(())
+            })
+        };
         account.samples_read(windows.read_units(account));
         scanned?;
         input.release_through(self.last.min(bounds.end_ms), control)?;
