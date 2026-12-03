@@ -174,3 +174,60 @@ func byArrayName(sample []arraySample) map[string]uint64 {
 	}
 	return values
 }
+
+func TestDeviceNumberHandoffDuringDiscovery(t *testing.T) {
+	reader := &counts{values: make(map[probe.Device]uint64)}
+	i := inventory{path: t.TempDir(), open: func() (probe.Reader, error) { return reader, nil }}
+	t.Cleanup(i.close)
+	addArray(t, i.path, "md_a", "9:512")
+	addArray(t, i.path, "md_peer", "9:600")
+	_, err := i.sample(t.Context())
+	require.NoError(t, err)
+	id := probe.Device{Major: 9, Minor: 512}
+	reader.values[id] = 12
+
+	// One directory walk can open A before removal and B after B reuses A's number.
+	addArray(t, i.path, "md_b", "9:512")
+	_, overlapErr := i.sample(t.Context())
+	require.NoError(t, os.Rename(filepath.Join(i.path, "md_a"), filepath.Join(i.path, "retired-a")))
+	got, err := i.sample(t.Context())
+	require.NoError(t, err)
+	assert.Zero(t, byArrayName(got)["md_b"], "a replacement must establish its own baseline")
+	reader.values[id] += 5
+	got, err = i.sample(t.Context())
+	require.NoError(t, err)
+	assert.EqualValues(t, 5, byArrayName(got)["md_b"])
+	assert.ErrorContains(t, overlapErr, "9:512")
+}
+
+func TestModuleReplacementDuringDiscovery(t *testing.T) {
+	var readers []*counts
+	i := inventory{path: t.TempDir(), open: func() (probe.Reader, error) {
+		r := &counts{values: make(map[probe.Device]uint64)}
+		readers = append(readers, r)
+		return r, nil
+	}}
+	t.Cleanup(i.close)
+	addArray(t, i.path, "md0", "9:0")
+	_, err := i.sample(t.Context())
+	require.NoError(t, err)
+	first := readers[0]
+	addArray(t, i.path, "md1", "9:1")
+	// The driver can unload after discovery saw its last old disk and reload
+	// before the same walk discovers a disk served by its replacement.
+	first.afterRead = func(id probe.Device) {
+		if id == (probe.Device{Major: 9}) {
+			require.NoError(t, os.Rename(filepath.Join(i.path, "md0"), filepath.Join(i.path, "retired")))
+		}
+	}
+	_, err = i.sample(t.Context())
+	require.ErrorContains(t, err, "disappeared")
+	_, err = i.sample(t.Context())
+	require.NoError(t, err)
+	assert.True(t, first.closed)
+	require.Len(t, readers, 2, "the only remaining array must use the current driver")
+	readers[1].values[probe.Device{Major: 9, Minor: 1}] += 4
+	got, err := i.sample(t.Context())
+	require.NoError(t, err)
+	assert.EqualValues(t, 4, byArrayName(got)["md1"])
+}

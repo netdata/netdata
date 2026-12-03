@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	probe "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/mdflush"
 )
@@ -74,37 +75,11 @@ func (i *inventory) sample(ctx context.Context) ([]arraySample, error) {
 }
 
 func (i *inventory) read(next map[string]*array) ([]arraySample, error) {
-	var surviving bool
-	for name, current := range next {
-		if current == i.arrays[name] {
-			surviving = true
-			break
-		}
+	reused, err := i.prepare(next)
+	if err != nil {
+		return nil, err
 	}
-	// The MD module can unload between polls if none of its disks survive.
-	if !surviving && i.reader != nil {
-		i.reader.Close()
-		i.reader = nil
-	}
-	if len(next) == 0 {
-		return nil, nil
-	}
-	if i.reader == nil {
-		reader, err := i.open()
-		if err != nil {
-			return nil, fmt.Errorf("attach MD preflush probe: %w", err)
-		}
-		i.reader = reader
-	} else {
-		for name, old := range i.arrays {
-			if next[name] != old {
-				if err := i.reader.Forget(old.device); err != nil {
-					return nil, fmt.Errorf("retire MD array %s: %w", name, err)
-				}
-			}
-		}
-	}
-
+	var confirmedSurvivor bool
 	sample := make([]arraySample, 0, len(next))
 	for name, current := range next {
 		total, err := i.reader.Count(current.device)
@@ -122,12 +97,54 @@ func (i *inventory) read(next map[string]*array) ([]arraySample, error) {
 		if !os.SameFile(current.info, info) {
 			continue
 		}
-		if current != i.arrays[name] {
+		if current == i.arrays[name] {
+			confirmedSurvivor = true
+		} else {
 			current.origin = total
 		}
 		sample = append(sample, arraySample{name: name, number: current.number, count: total - current.origin})
 	}
+	// An array from the previous sample must still exist after discovery to
+	// establish that the reused probe belongs to the current MD driver.
+	if reused && !confirmedSurvivor {
+		return nil, errors.New("all previous MD arrays disappeared during sampling")
+	}
 	return sample, nil
+}
+
+func (i *inventory) prepare(next map[string]*array) (reused bool, err error) {
+	var surviving bool
+	for name, current := range next {
+		if current == i.arrays[name] {
+			surviving = true
+			break
+		}
+	}
+	// The MD module can unload between polls if none of its disks survive.
+	if !surviving && i.reader != nil {
+		i.reader.Close()
+		i.reader = nil
+	}
+	if len(next) == 0 {
+		return false, nil
+	}
+	if i.reader == nil {
+		reader, err := i.open()
+		if err != nil {
+			return false, fmt.Errorf("attach MD preflush probe: %w", err)
+		}
+		i.reader = reader
+	} else {
+		for name, old := range i.arrays {
+			if next[name] != old {
+				if err := i.reader.Forget(old.device); err != nil {
+					return false, fmt.Errorf("retire MD array %s: %w", name, err)
+				}
+			}
+		}
+	}
+
+	return surviving, nil
 }
 
 func (i *inventory) discover() (map[string]*array, error) {
@@ -136,13 +153,14 @@ func (i *inventory) discover() (map[string]*array, error) {
 		return nil, err
 	}
 	arrays := make(map[string]*array)
+	owners := make(map[probe.Device]string)
 	for _, disk := range disks {
 		if !strings.HasPrefix(disk.Name(), "md") {
 			continue
 		}
 		dir := filepath.Join(i.path, disk.Name())
 		a, err := openArray(dir, i.arrays[disk.Name()])
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENODEV) {
 			continue
 		}
 		if err != nil {
@@ -150,6 +168,13 @@ func (i *inventory) discover() (map[string]*array, error) {
 			return nil, fmt.Errorf("identify MD array %s: %w", disk.Name(), err)
 		}
 		arrays[disk.Name()] = a
+		// A sysfs walk can span removal and reuse. Keep the last complete inventory
+		// until the next sample so retiring one name cannot delete its successor's counter.
+		if other, ok := owners[a.device]; ok {
+			closeRetired(arrays, i.arrays)
+			return nil, fmt.Errorf("MD device %s appeared as both %s and %s during discovery", a.number, other, disk.Name())
+		}
+		owners[a.device] = disk.Name()
 	}
 	return arrays, nil
 }

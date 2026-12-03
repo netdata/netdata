@@ -74,7 +74,8 @@ Component-disk flushes and disk completion rates are separate measurements.
 The job discovers arrays at each sample. A newly discovered or recreated array
 starts with a fresh baseline. When no arrays exist the job waits for discovery
 and holds no MD probe. With arrays present, the probe checks the flags on I/O
-delivered to the MD driver on amd64 and arm64.
+delivered to the MD driver on amd64 and arm64. Its counter map supports up to
+4,096 arrays. Exceeding that limit makes collection fail for the job.
 
 ## Mount and synchronization calls
 
