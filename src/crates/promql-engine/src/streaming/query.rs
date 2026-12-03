@@ -129,10 +129,10 @@ impl Operator {
         parameters: [f64; 2],
         start_timestamps: bool,
         histogram_resets: bool,
-    ) -> Option<Self> {
+    ) -> Self {
         let operator = match function {
             RangeFunction::Numeric(kind) => {
-                return Some(Self::Numeric(NumericWindow { kind, parameters }));
+                return Self::Numeric(NumericWindow { kind, parameters });
             }
             RangeFunction::Rate(RateFunction::Extrapolated(kind)) => {
                 WindowOperator::Rolling(RollingOperator::Extrapolated {
@@ -148,9 +148,15 @@ impl Operator {
             RangeFunction::Fold(
                 kind @ (FoldKind::Avg | FoldKind::Sum | FoldKind::Stdvar | FoldKind::Stddev),
             ) => WindowOperator::Rolling(RollingOperator::Numeric(kind)),
-            RangeFunction::Fold(kind @ (FoldKind::First | FoldKind::Min | FoldKind::Max)) => {
-                WindowOperator::Select(kind)
-            }
+            RangeFunction::Fold(
+                kind @ (FoldKind::First
+                | FoldKind::Min
+                | FoldKind::Max
+                | FoldKind::TsFirst
+                | FoldKind::TsLast
+                | FoldKind::TsMin
+                | FoldKind::TsMax),
+            ) => WindowOperator::Select(kind),
             RangeFunction::Fold(kind @ (FoldKind::Changes | FoldKind::Resets)) => {
                 WindowOperator::Transitions {
                     kind,
@@ -161,9 +167,8 @@ impl Operator {
             RangeFunction::Fold(FoldKind::Count) => WindowOperator::Count,
             RangeFunction::Fold(FoldKind::Last) => WindowOperator::Last,
             RangeFunction::Fold(FoldKind::Present) => WindowOperator::Present,
-            RangeFunction::Fold(_) => return None,
         };
-        Some(Self::Window(operator))
+        Self::Window(operator)
     }
 }
 
@@ -526,27 +531,7 @@ impl Plan {
                             | PointwiseFunction::HistogramAvg
                     )]
                 );
-            let terminal_window = node == root
-                && match function {
-                    RangeFunction::Numeric(_)
-                    | RangeFunction::Rate(RateFunction::Extrapolated(_))
-                    | RangeFunction::Rate(RateFunction::Instant { .. })
-                    | RangeFunction::Fold(
-                        FoldKind::Sum
-                        | FoldKind::Avg
-                        | FoldKind::Count
-                        | FoldKind::Present
-                        | FoldKind::Min
-                        | FoldKind::Max
-                        | FoldKind::Stdvar
-                        | FoldKind::Stddev
-                        | FoldKind::First
-                        | FoldKind::Last
-                        | FoldKind::Changes
-                        | FoldKind::Resets,
-                    ) => true,
-                    _ => false,
-                };
+            let terminal_window = node == root;
             let ordinary_maps = maps.iter().all(|map| {
                 matches!(
                     map,
@@ -572,7 +557,6 @@ impl Plan {
                 query.options.start_timestamps,
                 aggregate.is_none(),
             )
-            .ok_or_else(unsupported)?
         };
         let (schedule, last) = window_schedule(inner_grid, range_ns).ok_or_else(unsupported)?;
         let projection = map_labels(&maps, operator.labels(), query.options.delayed_name_removal);

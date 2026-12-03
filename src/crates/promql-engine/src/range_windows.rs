@@ -84,6 +84,37 @@ impl<T: Copy> OccupiedWindows<T> {
         work.max_windows = work.max_windows.max(self.active.len() as u64);
         Ok(())
     }
+    #[allow(clippy::too_many_arguments)]
+    fn select(
+        &mut self,
+        kind: FoldKind,
+        candidate: T,
+        value_of: impl Fn(T) -> f64,
+        time: i64,
+        last: i64,
+        schedule: WindowSchedule,
+        control: &Control,
+        captures: &mut OwnedSamples,
+        work: &mut WindowWork,
+    ) -> Result<(), Interrupted> {
+        if kind != FoldKind::First {
+            let mut stride = ControlStride::new(control);
+            let next = value_of(candidate);
+            for (_, _, current) in self.active.iter_mut() {
+                stride.tick()?;
+                if kind.replaces_extremum(value_of(*current), next) {
+                    *current = candidate;
+                }
+            }
+        }
+        let opened = self.open_for_sample(time, last, schedule, candidate, control, work);
+        captures.resize(self.active.len() as u64);
+        opened?;
+        if kind != FoldKind::First {
+            work.folds = work.folds.saturating_add(self.active.len() as u64);
+        }
+        Ok(())
+    }
     fn tail_len(&self, limit: u64) -> u64 {
         self.active
             .first()
@@ -104,12 +135,12 @@ impl<T: Copy> OccupiedWindows<T> {
     }
 }
 
-pub(crate) struct WeightedWindows {
-    windows: OccupiedWindows<u128>,
+pub(crate) struct WeightedWindows<T = ()> {
+    windows: OccupiedWindows<(u128, T)>,
     units: u128,
 }
 
-impl WeightedWindows {
+impl<T: Copy> WeightedWindows<T> {
     fn new(first: i64, account: &QueryAccounting) -> Self {
         Self {
             windows: OccupiedWindows::new(first, account),
@@ -117,16 +148,23 @@ impl WeightedWindows {
         }
     }
 
-    fn receive(
+    fn receive_with(
         &mut self,
         sample: SampleRef<'_>,
         last: i64,
         schedule: WindowSchedule,
+        initial: T,
         control: &Control,
         work: &mut WindowWork,
     ) -> Result<(), Interrupted> {
-        self.windows
-            .open_for_sample(sample.time_ms, last, schedule, self.units, control, work)?;
+        self.windows.open_for_sample(
+            sample.time_ms,
+            last,
+            schedule,
+            (self.units, initial),
+            control,
+            work,
+        )?;
         if let Some(&(end, _, _)) = self.windows.active.first() {
             // Overlapping windows retain the histogram representation from its first admission.
             self.units += u128::from(weight(window_value(sample.value, sample.time_ms, end)));
@@ -134,7 +172,7 @@ impl WeightedWindows {
         Ok(())
     }
 
-    fn drain_before(&mut self, time: i64) -> impl Iterator<Item = (i64, u64, u128)> + '_ {
+    fn drain_states_before(&mut self, time: i64) -> impl Iterator<Item = (i64, u64, u128, T)> + '_ {
         let expired = self
             .windows
             .active
@@ -144,7 +182,25 @@ impl WeightedWindows {
         self.windows
             .active
             .drain(..expired)
-            .map(move |(end, start, before)| (end, seen - start, units - before))
+            .map(move |(end, start, (before, state))| (end, seen - start, units - before, state))
+    }
+}
+
+impl WeightedWindows {
+    fn receive(
+        &mut self,
+        sample: SampleRef<'_>,
+        last: i64,
+        schedule: WindowSchedule,
+        control: &Control,
+        work: &mut WindowWork,
+    ) -> Result<(), Interrupted> {
+        self.receive_with(sample, last, schedule, (), control, work)
+    }
+
+    fn drain_before(&mut self, time: i64) -> impl Iterator<Item = (i64, u64, u128)> + '_ {
+        self.drain_states_before(time)
+            .map(|(end, count, units, ())| (end, count, units))
     }
 }
 
@@ -161,6 +217,16 @@ pub(crate) enum FloatWindows {
     Select {
         windows: OccupiedWindows<f64>,
         kind: FoldKind,
+    },
+    TimestampExtremum {
+        windows: OccupiedWindows<(f64, i64)>,
+        kind: FoldKind,
+    },
+    FirstTimestamp(WeightedWindows<i64>),
+    LastTimestamp {
+        windows: WeightedWindows,
+        latest_float: Option<i64>,
+        latest_histogram: Option<i64>,
     },
     Transitions {
         windows: OccupiedWindows<u128>,
@@ -191,6 +257,20 @@ impl WindowOperator {
                 windows: OccupiedWindows::new(first, account),
                 latest: 0.,
             },
+            Self::Select(FoldKind::TsFirst) => {
+                FloatWindows::FirstTimestamp(WeightedWindows::new(first, account))
+            }
+            Self::Select(FoldKind::TsLast) => FloatWindows::LastTimestamp {
+                windows: WeightedWindows::new(first, account),
+                latest_float: None,
+                latest_histogram: None,
+            },
+            Self::Select(kind @ (FoldKind::TsMin | FoldKind::TsMax)) => {
+                FloatWindows::TimestampExtremum {
+                    windows: OccupiedWindows::new(first, account),
+                    kind,
+                }
+            }
             Self::Select(kind) => FloatWindows::Select {
                 windows: OccupiedWindows::new(first, account),
                 kind,
@@ -281,20 +361,49 @@ impl FloatWindows {
                 captures.resize(windows.tail_len(2));
             }
             (Self::Select { windows, kind }, SampleValueRef::Float(value)) => {
-                if *kind != FoldKind::First {
-                    let mut stride = ControlStride::new(control);
-                    for (_, _, current) in windows.active.iter_mut() {
-                        stride.tick()?;
-                        if kind.replaces_extremum(*current, value) {
-                            *current = value;
-                        }
+                windows.select(
+                    *kind,
+                    value,
+                    |v| v,
+                    time,
+                    last,
+                    schedule,
+                    control,
+                    captures,
+                    work,
+                )?;
+            }
+            (Self::TimestampExtremum { windows, kind }, SampleValueRef::Float(value)) => {
+                windows.select(
+                    *kind,
+                    (value, time),
+                    |p| p.0,
+                    time,
+                    last,
+                    schedule,
+                    control,
+                    captures,
+                    work,
+                )?;
+            }
+            (Self::FirstTimestamp(windows), _) => {
+                windows.receive_with(*sample, last, schedule, time, control, work)?;
+            }
+            (
+                Self::LastTimestamp {
+                    windows,
+                    latest_float,
+                    latest_histogram,
+                },
+                value,
+            ) => {
+                windows.receive(*sample, last, schedule, control, work)?;
+                if time <= last {
+                    if matches!(value, SampleValueRef::Float(_)) {
+                        *latest_float = Some(time);
+                    } else {
+                        *latest_histogram = Some(time);
                     }
-                }
-                let opened = windows.open_for_sample(time, last, schedule, value, control, work);
-                captures.resize(windows.active.len() as u64);
-                opened?;
-                if *kind != FoldKind::First {
-                    work.folds = work.folds.saturating_add(windows.active.len() as u64);
                 }
             }
             (
@@ -419,6 +528,47 @@ impl FloatWindows {
                 captures.resize(windows.tail_len(2));
                 Ok(())
             }
+            Self::FirstTimestamp(windows) => {
+                for (end, _, units, first) in windows.drain_states_before(time) {
+                    control.check()?;
+                    emit(
+                        end,
+                        Some(first as f64 / 1000.0),
+                        report_units(units, captures.accounting()),
+                        false,
+                    )?;
+                }
+                Ok(())
+            }
+            Self::LastTimestamp {
+                windows,
+                latest_float,
+                latest_histogram,
+            } => {
+                for (end, _, units) in windows.drain_before(time) {
+                    control.check()?;
+                    // Settle-before-receive bounds both timestamps above by this window's end.
+                    let lower = end - schedule.width;
+                    let value = crate::range_reduce::last_timestamp_seconds(
+                        latest_float.filter(|t| *t > lower),
+                        latest_histogram.filter(|t| *t > lower),
+                    );
+                    emit(
+                        end,
+                        Some(value),
+                        report_units(units, captures.accounting()),
+                        false,
+                    )?;
+                }
+                Ok(())
+            }
+            Self::TimestampExtremum { windows, .. } => {
+                windows.finish_before(time, control, |end, (_, selected), count| {
+                    emit(end, Some(selected as f64 / 1000.0), count, false)?;
+                    captures.resize(captures.units() - 1);
+                    Ok(())
+                })
+            }
             Self::Select { windows, .. } => {
                 windows.finish_before(time, control, |end, value, count| {
                     emit(end, Some(value), count, false)?;
@@ -455,7 +605,11 @@ impl FloatWindows {
     pub(crate) fn read_units(&self, account: &QueryAccounting) -> u64 {
         match self {
             Self::Rolling(w, _) => w.seen,
-            Self::Counts { windows, .. } => report_units(windows.units, account),
+            Self::Counts { windows, .. } | Self::LastTimestamp { windows, .. } => {
+                report_units(windows.units, account)
+            }
+            Self::FirstTimestamp(windows) => report_units(windows.units, account),
+            Self::TimestampExtremum { windows, .. } => windows.position,
             Self::Last { windows, .. } | Self::Instant { windows, .. } => windows.position,
             Self::Select { windows, .. } => windows.position,
             Self::Transitions { units, .. } => report_units(*units, account),
@@ -663,13 +817,15 @@ impl MovingWindows {
             && (replay_histograms
                 || matches!(
                     values,
-                    FloatWindows::Select {
-                        kind: FoldKind::Min | FoldKind::Max,
-                        ..
-                    } | FloatWindows::Rolling(
-                        _,
-                        RollingOperator::Numeric(FoldKind::Stdvar | FoldKind::Stddev)
-                    )
+                    FloatWindows::TimestampExtremum { .. }
+                        | FloatWindows::Select {
+                            kind: FoldKind::Min | FoldKind::Max,
+                            ..
+                        }
+                        | FloatWindows::Rolling(
+                            _,
+                            RollingOperator::Numeric(FoldKind::Stdvar | FoldKind::Stddev)
+                        )
                 ))
         {
             if !sample.value.is_stale() && sample.time_ms <= last {
@@ -964,6 +1120,24 @@ fn report_units(units: u128, account: &QueryAccounting) -> u64 {
 mod tests {
     use super::*;
     use crate::{accounting::EngineAccounting, value::SampleValueRef};
+
+    #[test]
+    fn only_a_timestamp_extremum_retains_its_sample_time() {
+        fn payload<T>(_: &OccupiedWindows<T>) -> usize {
+            std::mem::size_of::<T>()
+        }
+        let account = EngineAccounting::default().query();
+        let ordinary = WindowOperator::Select(FoldKind::Min).open(0, &account);
+        let timed = WindowOperator::Select(FoldKind::TsMin).open(0, &account);
+        let FloatWindows::Select { windows, .. } = &ordinary else {
+            unreachable!()
+        };
+        assert_eq!(payload(windows), std::mem::size_of::<f64>());
+        let FloatWindows::TimestampExtremum { windows, .. } = &timed else {
+            unreachable!()
+        };
+        assert_eq!(payload(windows), std::mem::size_of::<(f64, i64)>());
+    }
 
     #[test]
     fn changes_compares_the_histogram_kept_when_each_sample_first_enters_a_window() {

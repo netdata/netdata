@@ -1582,6 +1582,101 @@ fn literal_map_parameters_apply_after_the_window_is_evaluated() {
 }
 
 #[test]
+fn moving_timestamp_folds_keep_sample_times_across_types_and_ties() {
+    fn sample(index: usize) -> Sample {
+        let value = match index {
+            2 | 4 => SampleValue::FloatHistogram(Default::default()),
+            3 => SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
+            5 => SampleValue::Float(f64::NAN),
+            6 | 7 => SampleValue::Float(3.0),
+            _ => SampleValue::Float(-0.0),
+        };
+        Sample {
+            time_ms: (index as i64 - 4) * 1000,
+            value,
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let control = Control::default();
+    let mut options = EngineOptions::default();
+    options.parser.experimental_functions = true;
+    let extrema = [
+        Some(-3),
+        Some(-3),
+        None,
+        None,
+        Some(1),
+        Some(2),
+        Some(3),
+        Some(3),
+    ];
+    for (name, expected, mixed_note) in [
+        (
+            "ts_of_first_over_time",
+            [-4, -3, -2, 0, 0, 1, 2, 3].map(Some),
+            false,
+        ),
+        (
+            "ts_of_last_over_time",
+            [0, -2, 0, 0, 1, 2, 3, 3].map(Some),
+            false,
+        ),
+        ("ts_of_min_over_time", extrema, true),
+        ("ts_of_max_over_time", extrema, true),
+    ] {
+        let query = Engine::default()
+            .compile(
+                format!("{name}(counter_total[2s])").as_bytes(),
+                options,
+                &control,
+            )
+            .unwrap();
+        for private in [false, true] {
+            let mut provider = FixtureProvider::new(8, 1, 1);
+            provider.series[0].source.sample = sample;
+            let (answer, obs) = collect(&query, &provider, range(-3000, 4000, 1000), private);
+            let want: Vec<_> = expected
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, v)| v.map(|s| ((i as i64 - 3) * 1000, (s as f64).to_bits())))
+                .collect();
+            assert_eq!(floats(&answer.series[0]), want, "{name}");
+            assert!(
+                !answer.series[0]
+                    .labels
+                    .0
+                    .iter()
+                    .any(|label| &*label.name == b"__name__")
+            );
+            assert_eq!(
+                answer
+                    .annotations
+                    .iter()
+                    .map(|note| note.kind)
+                    .collect::<Vec<_>>(),
+                if mixed_note {
+                    vec![AnnotationKind::HistogramIgnoredInMixedRange]
+                } else {
+                    vec![]
+                }
+            );
+            assert_eq!(obs.statistics.samples.total_queryable_samples, 53, "{name}");
+            if private {
+                assert_eq!(obs.statistics.samples.samples_read, 27);
+                assert_eq!(
+                    provider.series[0]
+                        .source
+                        .counters
+                        .opened
+                        .load(Ordering::Relaxed),
+                    1
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn moving_first_shares_a_selected_histogram_until_its_last_window_closes() {
     fn sample(index: usize) -> Sample {
         let (time_ms, value) = match index {

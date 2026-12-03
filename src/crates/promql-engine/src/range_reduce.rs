@@ -77,6 +77,11 @@ pub(crate) enum FoldKind {
     Changes,
     Resets,
 }
+/// Prometheus uses zero for either missing sample kind, including before the epoch.
+pub(crate) fn last_timestamp_seconds(float: Option<i64>, histogram: Option<i64>) -> f64 {
+    float.unwrap_or(0).max(histogram.unwrap_or(0)) as f64 / 1000.0
+}
+
 impl FoldKind {
     pub(crate) fn preserves_name(self) -> bool {
         matches!(self, Self::First | Self::Last)
@@ -764,12 +769,10 @@ impl FoldStep {
                 TsFirst => Some(OwnedValue::Float(
                     self.first_time.expect("nonempty range") as f64 / 1000.0,
                 )),
-                TsLast => Some(OwnedValue::Float(
-                    self.float_last
-                        .unwrap_or(0)
-                        .max(self.histogram_last.unwrap_or(0)) as f64
-                        / 1000.0,
-                )),
+                TsLast => Some(OwnedValue::Float(last_timestamp_seconds(
+                    self.float_last,
+                    self.histogram_last,
+                ))),
                 Changes | Resets => Some(OwnedValue::Float(self.changes as f64)),
             }
         };
