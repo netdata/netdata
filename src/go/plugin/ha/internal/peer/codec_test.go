@@ -192,36 +192,78 @@ func TestDecodeUnitListRejects(t *testing.T) {
 	valid, _, _, err := EncodeUnitList(UnitList{Member: "a", Units: []decision.HeldUnit{{ID: "u", Collecting: true}}})
 	require.NoError(t, err)
 	// Offsets in valid: version 0, kind 1, member 2-3, count 4-7, unit length 8, unit 9, flags 10.
-	tests := map[string][]byte{
-		"empty":                  nil,
-		"another version":        replaceByte(valid, 0, 2),
-		"another kind":           replaceByte(valid, 1, kindLeaving),
-		"empty member":           append([]byte{formatVersion, kindUnitList, 0}, valid[4:]...),
-		"unknown flags":          replaceByte(valid, 10, 2),
-		"empty unit":             append(append(clone(valid[:8]), 0, 0), nil...),
-		"truncated":              valid[:len(valid)-1],
-		"trailing bytes":         append(clone(valid), 0),
-		"count over the message": binary.BigEndian.AppendUint32(clone(valid[:4]), 1<<30),
-		"count under the units":  append(binary.BigEndian.AppendUint32(clone(valid[:4]), 0), valid[8:]...),
+	// Each case names the guard that refuses it, so a case another guard happens to refuse does not hide a gap.
+	tests := map[string]struct {
+		msg     []byte
+		wantErr string
+	}{
+		"empty": {
+			msg:     nil,
+			wantErr: "truncated",
+		},
+		"another version": {
+			msg:     replaceByte(valid, 0, 2),
+			wantErr: "unsupported message version 2",
+		},
+		"another kind": {
+			msg:     replaceByte(valid, 1, kindLeaving),
+			wantErr: "unexpected message kind",
+		},
+		"empty member": {
+			msg:     append([]byte{formatVersion, kindUnitList, 0}, valid[4:]...),
+			wantErr: "unit list: member ID: empty",
+		},
+		"unknown flags": {
+			msg:     replaceByte(valid, 10, 2),
+			wantErr: "unit list: unit 0: unknown flags 0x2",
+		},
+		// A byte past the unit keeps the message large enough for the size guard.
+		"empty unit": {
+			msg:     append(clone(valid[:8]), 0, 0, 0),
+			wantErr: "unit list: unit 0: empty unit ID",
+		},
+		"truncated": {
+			msg:     append(clone(valid[:8]), 5, 'a', 'b'),
+			wantErr: "unit list: unit 0: truncated",
+		},
+		"trailing bytes": {
+			msg:     append(clone(valid), 0),
+			wantErr: "unit list: trailing bytes",
+		},
+		// Within the unit limit, so only the message-size guard refuses it before allocating.
+		"count over the message": {
+			msg:     binary.BigEndian.AppendUint32(clone(valid[:4]), maxUnits),
+			wantErr: "unit list: count exceeds the message",
+		},
+		"count under the units": {
+			msg:     append(binary.BigEndian.AppendUint32(clone(valid[:4]), 0), valid[8:]...),
+			wantErr: "unit list: trailing bytes",
+		},
 		// Valid units, sorted and unique: only the unit limit refuses them.
-		"count over the unit limit": func() []byte {
-			b := binary.BigEndian.AppendUint32(clone(valid[:4]), maxUnits+1)
-			for i := range maxUnits + 1 {
-				b = append(append(b, 5), fmt.Sprintf("%05d", i)...)
-				b = append(b, 0)
-			}
-			return b
-		}(),
-		"unsorted units": func() []byte {
-			b := binary.BigEndian.AppendUint32(clone(valid[:4]), 2)
-			b = append(b, 1, 'b', 0, 1, 'a', 0)
-			return b
-		}(),
+		"count over the unit limit": {
+			msg: func() []byte {
+				b := binary.BigEndian.AppendUint32(clone(valid[:4]), maxUnits+1)
+				for i := range maxUnits + 1 {
+					b = append(append(b, 5), fmt.Sprintf("%05d", i)...)
+					b = append(b, 0)
+				}
+				return b
+			}(),
+			wantErr: fmt.Sprintf("unit list: %d units, more than %d", maxUnits+1, maxUnits),
+		},
+		"unsorted units": {
+			msg: func() []byte {
+				b := binary.BigEndian.AppendUint32(clone(valid[:4]), 2)
+				b = append(b, 1, 'b', 0, 1, 'a', 0)
+				return b
+			}(),
+			wantErr: "unit list: units are not sorted without repeats",
+		},
 	}
-	for name, b := range tests {
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := DecodeUnitList(b)
-			assert.Error(t, err)
+			_, _, err := DecodeUnitList(tc.msg)
+			assert.ErrorContains(t, err, tc.wantErr)
 		})
 	}
 }
