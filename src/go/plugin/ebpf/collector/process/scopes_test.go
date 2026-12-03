@@ -8,6 +8,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/ebpftest"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/process"
@@ -75,7 +76,7 @@ func TestIncompleteClassificationIsNeverPublished(t *testing.T) {
 		n := copy(b, packets[0])
 		packets = packets[1:]
 		return n, nil
-	}, func(m classification) bool { completed = append(completed, m); return true })
+	}, func(m classification) error { completed = append(completed, m); return nil })
 	require.ErrorIs(t, err, io.EOF)
 	require.Len(t, completed, 1)
 	require.Equal(t, "a", completed[0].cgroups[0].ID)
@@ -113,7 +114,7 @@ func TestScopedChartsFromManagedJob(t *testing.T) {
 		t.Helper()
 		select {
 		case messages <- m:
-		case <-t.Context().Done():
+		case <-time.After(5 * time.Second):
 			t.Fatal("classification timed out")
 		}
 	}
@@ -226,6 +227,31 @@ func TestWitnessLossPreservesAlreadyVerifiedRelease(t *testing.T) {
 	require.Empty(t, s.counts.exits)
 }
 
+func TestDelayedReleaseAfterUnrelatedLoss(t *testing.T) {
+	r := &batchReader{}
+	s := &scopedRuntime{reader: r, counts: newScopedCounts(), warn: t.Logf}
+	reader := native.ProcReader{PIDNamespace: 1, TID: 2}
+	worker := native.ProcessIdentity{TGID: 7, StartBootNS: 100}
+	s.counts.setReader(reader)
+	for _, at := range []uint64{1, 2} {
+		s.counts.receive(native.Event{Kind: native.ProcWitness, Reader: reader, SubjectPID: 7, Process: worker, TimeNS: at})
+	}
+	s.counts.setApps([]appRow{{PID: 7, From: 1, To: 2, ID: "worker", Name: "Worker"}}, 3)
+	g := s.counts.apps[appImage{process: worker}]
+	pair := native.ExitIdentity{Sequence: 4}
+	s.counts.receive(native.Event{Kind: native.TaskExit, Process: worker, ExitID: pair, TimeNS: 4})
+	s.counts.setApps(nil, 5)
+	r.batch = native.Batch{Loss: 1, Produced: 24, Consumed: 24}
+	_, err := s.drain()
+	require.NoError(t, err)
+	require.Equal(t, 1, g.outstanding)
+	r.batch.Events = []native.Event{{Kind: native.TaskRelease, ExitID: pair, TimeNS: 7}}
+	_, err = s.drain()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, g.counts[3])
+	require.Zero(t, g.outstanding)
+}
+
 func TestExecRequiresClassificationOfTheNewImage(t *testing.T) {
 	s := newScopedCounts()
 	reader := native.ProcReader{PIDNamespace: 10, TID: 20}
@@ -263,20 +289,67 @@ func TestReleaseLossWhileAnOlderExitIsStillQueued(t *testing.T) {
 	s := &scopedRuntime{reader: r, counts: newScopedCounts(), warn: t.Logf}
 	s.counts.setCgroups([]cgroupRow{{Cgroup: 19, ID: "worker"}})
 	group := s.counts.cgroups[19]
-	r.batch = native.Batch{Loss: 1, Produced: 200, Consumed: 80, More: true}
+	r.batch = native.Batch{Loss: 1, ReleaseLoss: 1, Produced: 200, Consumed: 80, More: true}
 	_, err := s.drain()
 	require.NoError(t, err)
-	r.batch = native.Batch{Loss: 1, Produced: 240, Consumed: 160, More: true, Events: []native.Event{{Kind: native.TaskExit, CgroupID: 19, ExitID: native.ExitIdentity{Sequence: 5}}}}
+	r.batch = native.Batch{Loss: 1, ReleaseLoss: 1, Produced: 240, Consumed: 160, More: true, Events: []native.Event{{Kind: native.TaskExit, CgroupID: 19, ExitID: native.ExitIdentity{Sequence: 5}}}}
 	_, err = s.drain()
 	require.NoError(t, err)
-	r.batch = native.Batch{Loss: 1, Produced: 240, Consumed: 240}
+	r.batch = native.Batch{Loss: 1, ReleaseLoss: 1, Produced: 240, Consumed: 240}
 	_, err = s.drain()
 	require.NoError(t, err)
 	require.EqualValues(t, 1, group.counts[2])
 	require.Zero(t, group.outstanding)
 	require.Empty(t, s.counts.exits)
-	r.batch = native.Batch{Loss: 1, Produced: 300, Consumed: 300, Events: []native.Event{{Kind: native.TaskExit, CgroupID: 19, ExitID: native.ExitIdentity{Sequence: 6}}}}
+	r.batch = native.Batch{Loss: 1, ReleaseLoss: 1, Produced: 300, Consumed: 300, Events: []native.Event{{Kind: native.TaskExit, CgroupID: 19, ExitID: native.ExitIdentity{Sequence: 6}}}}
 	_, err = s.drain()
 	require.NoError(t, err)
 	require.Equal(t, 1, group.outstanding)
+}
+
+func TestUnresolvedDirectoryRetainsItsStartUntilNamed(t *testing.T) {
+	s := newScopedCounts()
+	s.receive(native.Event{Kind: native.ProcessStart, CgroupID: 81})
+	for i := 0; i < 9; i++ {
+		s.setCgroups([]cgroupRow{{Cgroup: 81, Pending: true}})
+		require.Empty(t, s.series)
+	}
+	s.setCgroups([]cgroupRow{{Cgroup: 81, ID: "cgroup_pod"}})
+	require.EqualValues(t, 1, s.cgroups[81].counts[0])
+}
+
+func TestExitWithoutPairCountsWithoutRetainingGroup(t *testing.T) {
+	s := newScopedCounts()
+	s.setCgroups([]cgroupRow{{Cgroup: 12, ID: "worker"}})
+	group := s.cgroups[12]
+	s.receive(native.Event{Kind: native.TaskExit, CgroupID: 12})
+	require.EqualValues(t, 1, group.counts[2])
+	require.Zero(t, group.outstanding)
+	require.Empty(t, s.exits)
+}
+
+func TestAppScanObservationLimit(t *testing.T) {
+	r := &batchReader{}
+	s := &scopedRuntime{reader: r, counts: newScopedCounts(), warn: t.Logf}
+	reader := native.ProcReader{PIDNamespace: 1, TID: 2}
+	s.counts.setReader(reader)
+	// Each PID supplies two stat reads in a complete classification.
+	for i := 0; i < maxScopeEntries; i += 256 {
+		r.batch.Events = r.batch.Events[:0]
+		for j := 0; j < 256; j++ {
+			r.batch.Events = append(r.batch.Events, native.Event{
+				Kind: native.ProcWitness, SubjectPID: uint32((i+j)/2 + 1), Reader: reader,
+			})
+		}
+		_, err := s.drain()
+		require.NoError(t, err)
+	}
+	require.False(t, s.appGap)
+	require.Len(t, s.counts.witness, maxScopeEntries/2)
+	r.batch.Events = []native.Event{{Kind: native.ProcessStart, CgroupID: 11}}
+	_, err := s.drain()
+	require.NoError(t, err)
+	require.True(t, s.appGap)
+	require.Empty(t, s.counts.witness)
+	require.EqualValues(t, 1, s.counts.cgroups[11].counts[0])
 }

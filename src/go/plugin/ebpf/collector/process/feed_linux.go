@@ -5,7 +5,6 @@ package process
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"os"
@@ -30,6 +29,10 @@ func trustedPublisher(c *net.UnixConn) bool {
 }
 
 func openScopeFeed(parent context.Context, warn func(string, ...any)) (*scopeFeed, error) {
+	dir, err := openScopeDirectory()
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(parent)
 	messages := make(chan classification)
 	var wg sync.WaitGroup
@@ -40,10 +43,10 @@ func openScopeFeed(parent context.Context, warn func(string, ...any)) (*scopeFee
 			_ = l.Close()
 		}
 		wg.Wait()
+		_ = dir.Close()
 	}
 	for _, role := range []string{"apps", "cgroups"} {
-		addr := &net.UnixAddr{Name: fmt.Sprintf("@netdata.ebpf.process.v1.%d.%s", os.Getuid(), role), Net: "unixpacket"}
-		l, err := net.ListenUnix(addr.Net, addr)
+		l, err := listenScope(dir, role)
 		if err != nil {
 			closeFeed()
 			return nil, err
@@ -52,12 +55,12 @@ func openScopeFeed(parent context.Context, warn func(string, ...any)) (*scopeFee
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			send := func(m classification) bool {
+			send := func(m classification) error {
 				select {
 				case messages <- m:
-					return true
+					return nil
 				case <-ctx.Done():
-					return false
+					return ctx.Err()
 				}
 			}
 			for ctx.Err() == nil {
@@ -70,25 +73,28 @@ func openScopeFeed(parent context.Context, warn func(string, ...any)) (*scopeFee
 					continue
 				}
 				stop := context.AfterFunc(ctx, func() { _ = c.Close() })
-				err = readClassifications(ctx, role, c.Read, func(m classification) bool {
+				err = readClassifications(ctx, role, c.Read, func(m classification) error {
 					if m.readerTID == 0 {
 						return send(m)
 					}
-					m.armed = make(chan bool, 1)
-					if !send(m) {
-						return false
+					m.armed = make(chan error, 1)
+					if err := send(m); err != nil {
+						return err
 					}
 					select {
 					case <-ctx.Done():
-						return false
-					case ready := <-m.armed:
-						if ready {
-							_, err := c.Write([]byte{'R'})
-							return err == nil
-						}
+						return ctx.Err()
+					case err := <-m.armed:
 						// No scoped reads are requested when this kernel cannot
 						// witness the classifier. Keep ordinary apps scans active.
-						return true
+						if errors.Is(err, errors.ErrUnsupported) {
+							return nil
+						}
+						if err != nil {
+							return err
+						}
+						_, err = c.Write([]byte{'R'})
+						return err
 					}
 				})
 				stop()
@@ -99,7 +105,7 @@ func openScopeFeed(parent context.Context, warn func(string, ...any)) (*scopeFee
 				if err != nil && !errors.Is(err, io.EOF) {
 					warn("%s process classifications: %v", role, err)
 				}
-				if !send(classification{role: role, closed: true}) {
+				if err := send(classification{role: role, closed: true}); err != nil {
 					return
 				}
 			}

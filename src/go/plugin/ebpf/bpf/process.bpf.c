@@ -191,7 +191,6 @@ int BPF_PROG(process_scoped_exit, struct task_struct *task)
     struct nd_process_event event = {
         .time_ns = bpf_ktime_get_ns(),
         .kind = ND_PROCESS_EVENT_EXIT,
-        .exit_cpu = bpf_get_smp_processor_id(),
     };
     if (process_identity(task, &event))
         count_event(&process_scoped_counts, ND_PROCESS_SCOPE_LOSS);
@@ -199,12 +198,12 @@ int BPF_PROG(process_scoped_exit, struct task_struct *task)
 
     __u32 sequence_key = ND_PROCESS_EXIT_SEQUENCE;
     __u64 *sequence = bpf_map_lookup_elem(&process_scoped_counts, &sequence_key);
-    if (sequence)
+    struct process_exit_identity *exit = bpf_task_storage_get(&process_exits, task, 0, PROCESS_STORAGE_CREATE);
+    if (exit && sequence) {
+        // Only publish a pairing key when the eventual release can return it.
         // A task exit cannot interrupt another task exit on the same CPU.
         event.exit_sequence = ++*sequence;
-
-    struct process_exit_identity *exit = bpf_task_storage_get(&process_exits, task, 0, PROCESS_STORAGE_CREATE);
-    if (exit) {
+        event.exit_cpu = bpf_get_smp_processor_id();
         *exit = (struct process_exit_identity){
             .group_birth_ns = event.group_birth_ns,
             .image_id = event.image_id,
@@ -240,7 +239,7 @@ int BPF_PROG(process_scoped_release, struct task_struct *task)
     }
     event.time_ns = bpf_ktime_get_ns();
     event.kind = ND_PROCESS_EVENT_RELEASE;
-    emit_process_event(&event, ND_PROCESS_SCOPE_LOSS);
+    emit_process_event(&event, ND_PROCESS_RELEASE_LOSS);
     return 0;
 }
 

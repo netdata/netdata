@@ -24,6 +24,7 @@ enum nd_process_event_kind {
 enum nd_process_scoped_counter {
     ND_PROCESS_SCOPE_LOSS,
     ND_PROCESS_WITNESS_LOSS,
+    ND_PROCESS_RELEASE_LOSS,
     ND_PROCESS_EXIT_SEQUENCE,
     ND_PROCESS_SCOPED_COUNTERS,
 };

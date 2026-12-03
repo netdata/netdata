@@ -25,6 +25,7 @@ func TestScopedNativeLifecycle(t *testing.T) {
 	if worker == "" {
 		t.Skip("set NETDATA_EBPF_TEST_SCOPED_PROCESS_WORKER in a disposable writable cgroup v2 guest")
 	}
+	launcher := makeTestCgroup(t, "launcher")
 	initial := makeTestCgroup(t, "initial")
 	final := makeTestCgroup(t, "final")
 
@@ -41,7 +42,15 @@ func TestScopedNativeLifecycle(t *testing.T) {
 	source := ProcReader{PIDNamespace: uint32(pidns.Ino), TID: uint32(unix.Gettid())}
 	require.NoError(t, reader.SetWitnessReader(source))
 
-	cmd, stdin, output := startScopeWorker(t, worker, initial, nil)
+	// The launcher attempts a failing clone before its first IPC message.
+	// Put it in a known cgroup from its first wake.
+	launcherFD, err := os.Open(launcher)
+	require.NoError(t, err)
+	defer launcherFD.Close()
+	cmd, stdin, output := startScopeWorker(t, worker, initial, &syscall.SysProcAttr{
+		UseCgroupFD: true,
+		CgroupFD:    int(launcherFD.Fd()),
+	})
 	require.True(t, output.Scan(), "clone3 worker did not report its child PID")
 	childPID, err := strconv.Atoi(output.Text())
 	require.NoError(t, err)
@@ -70,7 +79,7 @@ func TestScopedNativeLifecycle(t *testing.T) {
 	require.Equal(t, inode(t, initial), starts[0].CgroupID)
 	failed := eventsOf(observed, FailedCreate, uint32(cmd.Process.Pid))
 	require.Len(t, failed, 1)
-	require.Equal(t, inode(t, "/sys/fs/cgroup"), failed[0].CgroupID)
+	require.Equal(t, inode(t, launcher), failed[0].CgroupID)
 
 	finalID := inode(t, final)
 	require.NoError(t, os.WriteFile(filepath.Join(final, "cgroup.procs"), []byte(strconv.Itoa(childPID)), 0))
@@ -280,10 +289,15 @@ func TestScopedNativeRingLoss(t *testing.T) {
 	lifecycle := drainFence(t, reader)
 	failed := eventsOf(lifecycle.Events, FailedCreate, uint32(os.Getpid()))
 	require.Less(t, len(failed), burst)
-	require.GreaterOrEqual(t, lifecycle.Loss-witnesses.Loss, uint64(burst-len(failed)))
 	require.Equal(t, witnesses.WitnessLoss, lifecycle.WitnessLoss)
 	after, err := reader.Read()
 	require.NoError(t, err)
+	releaseLoss := lifecycle.ReleaseLoss - witnesses.ReleaseLoss
+	lifecycleLoss := lifecycle.Loss - witnesses.Loss
+	require.LessOrEqual(t, releaseLoss, after.Released-before.Released)
+	require.LessOrEqual(t, releaseLoss, lifecycleLoss)
+	require.GreaterOrEqual(t, lifecycleLoss-releaseLoss, uint64(burst-len(failed)))
+	t.Logf("failed-create burst lost %d lifecycle events, including %d release publications", lifecycleLoss, releaseLoss)
 	require.GreaterOrEqual(t, after.Failed-before.Failed, uint64(burst))
 }
 

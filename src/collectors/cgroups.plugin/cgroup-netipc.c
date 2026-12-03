@@ -164,10 +164,11 @@ void cgroup_snapshot_rebuild_and_publish(void) {
             has_dir_identity = (stat(dir_path, &dir_st) == 0);
 
 #if defined(ENABLE_PLUGIN_EBPF_DEV) && defined(OS_LINUX)
-            if (has_scope_mount && has_dir_identity && S_ISDIR(dir_st.st_mode) &&
-                dir_st.st_dev == scope_mount.st_dev && enabled && cg->processed && !cg->pending_renames) {
+            bool classified = cg->processed && !cg->pending_renames;
+            if (has_scope_mount && has_dir_identity && S_ISDIR(dir_st.st_mode) && path_buf[0] && cg->available &&
+                dir_st.st_dev == scope_mount.st_dev && (enabled || !classified)) {
                 e->scope_id = cgroup_scope_dir_id(dir_path, &dir_st);
-                if (e->scope_id) {
+                if (e->scope_id && classified) {
                     char chart_type[RRD_ID_LENGTH_MAX + 1];
                     e->scope_chart_name = string_strdupz(cgroup_chart_type(chart_type, cg));
                 }
@@ -274,6 +275,12 @@ static void cgroup_scope_format_row(BUFFER *row, const CGROUP_SNAPSHOT_ENTRY *en
     buffer_flush(row);
     buffer_json_initialize(row, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_MINIFY);
     buffer_json_member_add_uint64(row, "cgroup", entry->scope_id);
+    if (!entry->scope_chart_name) {
+        // Discovery can need several passes to resolve a Kubernetes container.
+        buffer_json_member_add_boolean(row, "pending", true);
+        buffer_json_finalize(row);
+        return;
+    }
     buffer_json_member_add_string(row, "id", string2str(entry->scope_chart_name));
     buffer_json_member_add_boolean(row, "service", entry->options & CGROUP_OPTIONS_SYSTEM_SLICE_SERVICE);
     buffer_json_member_add_object(row, "labels");
@@ -325,7 +332,8 @@ static int cgroup_scope_format_batch(
 }
 
 static int cgroup_scope_send_packet(
-    struct ebpf_scope_peer *peer, const char *packet, size_t length, usec_t deadline) {
+    struct ebpf_scope_peer *peer, const char *packet, size_t length) {
+    usec_t deadline = now_monotonic_usec() + USEC_PER_SEC;
     while (!nd_thread_signaled_to_cancel()) {
         if (ebpf_scope_send(peer, packet, length))
             return 0;
@@ -347,20 +355,19 @@ static int cgroup_scope_send_packet(
 
 static int cgroup_scope_send_snapshot(
     struct ebpf_scope_peer *peer, uint64_t generation, BUFFER *packet, BUFFER *row) {
-    usec_t deadline = now_monotonic_usec() + USEC_PER_SEC;
     size_t next = 0;
     bool complete = false;
     while (!complete) {
         int status = cgroup_scope_format_batch(packet, row, generation, &next, &complete);
         if (status)
             return status;
-        status = cgroup_scope_send_packet(peer, buffer_tostring(packet), buffer_strlen(packet), deadline);
+        status = cgroup_scope_send_packet(peer, buffer_tostring(packet), buffer_strlen(packet));
         if (status)
             return status;
     }
 
     static const char end[] = "{\"type\":\"end\"}";
-    return cgroup_scope_send_packet(peer, end, sizeof(end) - 1, deadline);
+    return cgroup_scope_send_packet(peer, end, sizeof(end) - 1);
 }
 
 static void cgroup_scope_publish(void *arg __maybe_unused) {

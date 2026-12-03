@@ -3,14 +3,17 @@
 #ifndef NETDATA_EBPF_PROCESS_SCOPES_H
 #define NETDATA_EBPF_PROCESS_SCOPES_H
 
-// Opt-in classification feed for the native Linux process job. The abstract
-// socket disappears with its owner; no privileged process creates a pathname.
+// Opt-in classification feed for the native Linux process job. The job owns
+// the protected directory and listeners; publishers only connect to them.
+#include "libnetdata/os/run_dir.h"
+
 #include <errno.h>
 #include <poll.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -37,29 +40,57 @@ static inline bool ebpf_scope_connect(struct ebpf_scope_peer *peer, const char *
         ebpf_scope_disconnect(peer);
     }
 
-    struct sockaddr_un address = { .sun_family = AF_UNIX };
-    uid_t uid = getuid();
-    int len = snprintf(address.sun_path + 1, sizeof(address.sun_path) - 1,
-                       "netdata.ebpf.process.v1.%u.%s", (unsigned)uid, role);
-    if (len < 0 || (size_t)len >= sizeof(address.sun_path) - 1)
+    const char *run_dir = os_run_dir(false);
+    if (!run_dir || run_dir[0] != '/') {
+        errno = EINVAL;
         return false;
+    }
+
+    struct sockaddr_un address = { .sun_family = AF_UNIX };
+    size_t dir_len = strlen(run_dir);
+    while (dir_len > 1 && run_dir[dir_len - 1] == '/')
+        dir_len--;
+    if (dir_len >= sizeof(address.sun_path)) {
+        errno = ENAMETOOLONG;
+        return false;
+    }
+    int len = snprintf(address.sun_path, sizeof(address.sun_path), "%.*s%sebpf-process/%s.sock",
+                       (int)dir_len, run_dir, dir_len == 1 ? "" : "/", role);
+    if (len < 0)
+        return false;
+    if ((size_t)len >= sizeof(address.sun_path)) {
+        errno = ENAMETOOLONG;
+        return false;
+    }
 
     int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0)
         return false;
 
+    if (connect(fd, (struct sockaddr *)&address, offsetof(struct sockaddr_un, sun_path) + (size_t)len + 1) != 0)
+        goto failed;
+
+    // Authenticate the connected endpoint. A prior pathname check could not
+    // identify the peer after concurrent replacement of the pathname.
     struct ucred owner;
     socklen_t owner_size = sizeof(owner);
-    if (connect(fd, (struct sockaddr *)&address, offsetof(struct sockaddr_un, sun_path) + 1 + (size_t)len) != 0 ||
-        getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &owner, &owner_size) != 0 || owner_size != sizeof(owner) ||
-        (owner.uid != uid && owner.uid != 0)) {
-        close(fd);
-        return false;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &owner, &owner_size) != 0)
+        goto failed;
+    if (owner_size != sizeof(owner) || (owner.uid != getuid() && owner.uid != 0)) {
+        errno = EPERM;
+        goto failed;
     }
 
     peer->fd = fd;
     peer->generation++;
     return true;
+
+failed: {
+    int error = errno;
+    close(fd);
+    errno = error;
+    return false;
+}
 }
 
 static inline bool ebpf_scope_send(struct ebpf_scope_peer *peer, const char *data, size_t len) {

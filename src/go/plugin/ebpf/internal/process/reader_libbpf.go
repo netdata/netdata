@@ -88,14 +88,15 @@ func (r *reader) Drain() (Batch, error) {
 		return Batch{}, errors.New("process reader is closed")
 	}
 	var records *C.struct_nd_process_event
-	var loss, witnessLoss, produced, consumed C.uint64_t
+	var loss, releaseLoss, witnessLoss, produced, consumed C.uint64_t
 	var more C.bool
-	count := C.nd_process_drain(r.handle, &records, &loss, &witnessLoss, &produced, &consumed, &more)
+	count := C.nd_process_drain(r.handle, &records, &loss, &releaseLoss, &witnessLoss, &produced, &consumed, &more)
 	if count < 0 {
 		return Batch{}, fmt.Errorf("drain scoped process events: %w", syscall.Errno(-count))
 	}
 	batch := Batch{
 		Loss:        uint64(loss),
+		ReleaseLoss: uint64(releaseLoss),
 		WitnessLoss: uint64(witnessLoss),
 		Produced:    uint64(produced),
 		Consumed:    uint64(consumed),
@@ -136,7 +137,7 @@ func (r *reader) SetWitnessReader(reader ProcReader) error {
 		return errors.New("process witness requires both a PID namespace and a TID")
 	}
 	if reader.TID != 0 && r.witnessErr != nil {
-		return fmt.Errorf("proc witness unavailable: %w", r.witnessErr)
+		return fmt.Errorf("%w: proc witness unavailable: %w", errors.ErrUnsupported, r.witnessErr)
 	}
 	status := C.nd_process_set_witness_reader(r.handle, C.uint32_t(reader.PIDNamespace), C.uint32_t(reader.TID))
 	if status != 0 {

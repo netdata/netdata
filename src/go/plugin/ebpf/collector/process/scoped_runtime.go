@@ -4,6 +4,7 @@ package process
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"sync"
 	"time"
@@ -25,7 +26,7 @@ type scopedRuntime struct {
 	feed                              *scopeFeed
 	counts                            *scopedCounts
 	warn                              func(string, ...any)
-	lost, lostWitness                 uint64
+	lost, lostWitness, lostReleases   uint64
 	reportedLoss, reportedWitnessLoss uint64
 	appGap                            bool
 	unreadable                        bool
@@ -68,10 +69,13 @@ func (s *scopedRuntime) drain() (native.Batch, error) {
 		s.unreadable = true
 		return b, err
 	}
-	if b.Loss != s.lost || s.unreadable {
-		s.lost = b.Loss
+	if b.ReleaseLoss != s.lostReleases || s.unreadable {
+		s.lostReleases = b.ReleaseLoss
 		s.recovering = true
 		s.recoveryEnd = b.Produced
+	}
+	if b.Loss != s.lost || s.unreadable {
+		s.lost = b.Loss
 		s.clearApps()
 		s.appGap = true
 	}
@@ -138,13 +142,18 @@ func (s *scopedRuntime) classify(ctx context.Context, m classification) {
 			s.counts.finishReader()
 		}
 		r := native.ProcReader{PIDNamespace: m.readerPIDNS, TID: m.readerTID}
-		if err := s.reader.SetWitnessReader(r); err != nil {
-			s.warn("cannot verify apps.plugin process classifications: %v", err)
+		err := s.reader.SetWitnessReader(r)
+		if err != nil {
+			// A temporary setup error goes back to the feed, which logs it and
+			// lets the publisher reconnect on its next collection.
+			if m.armed == nil || errors.Is(err, errors.ErrUnsupported) {
+				s.warn("cannot verify apps.plugin process classifications: %v", err)
+			}
 			r = native.ProcReader{}
 		}
 		s.counts.setReader(r)
 		if m.armed != nil {
-			m.armed <- r.TID != 0
+			m.armed <- err
 		}
 		s.witnessCount = 0
 		s.appGap = false

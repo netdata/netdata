@@ -16,9 +16,11 @@ static const struct {
     const char *target;
     const char *alias;
 } programs[] = {
-    SCHED_PROGRAM(start),
-    SCHED_PROGRAM(exit),
+    // Install both terminal probes before counting starts, and make sure
+    // every exit that records a pair has a release probe to consume it.
     SCHED_PROGRAM(release),
+    SCHED_PROGRAM(exit),
+    SCHED_PROGRAM(start),
     ERROR_PROGRAM(clone_failed, NULL, NULL),
     ERROR_PROGRAM(clone3_failed, NULL, NULL),
 #if defined(__x86_64__)
@@ -60,9 +62,9 @@ void nd_process_close(struct nd_process_reader *reader)
     if (!reader)
         return;
 
-    for (size_t i = 0; i < PROCESS_PROGRAMS; i++)
-        bpf_link__destroy(reader->links[i]);
     bpf_link__destroy(reader->witness_link);
+    for (size_t i = PROCESS_PROGRAMS; i > 0; i--)
+        bpf_link__destroy(reader->links[i - 1]);
     ring_buffer__free(reader->events);
     bpf_object__close(reader->object);
     free(reader->scratch.cpu_values);
@@ -203,7 +205,8 @@ int nd_process_read(struct nd_process_reader *reader, uint64_t counts[ND_PROCESS
 }
 
 int nd_process_drain(struct nd_process_reader *reader, const struct nd_process_event **events,
-                     uint64_t *loss, uint64_t *witness_loss, uint64_t *produced, uint64_t *consumed, bool *more)
+                     uint64_t *loss, uint64_t *release_loss, uint64_t *witness_loss,
+                     uint64_t *produced, uint64_t *consumed, bool *more)
 {
     if (!reader->events)
         return -ENOTSUP;
@@ -220,7 +223,8 @@ int nd_process_drain(struct nd_process_reader *reader, const struct nd_process_e
                                      ND_PROCESS_EXIT_SEQUENCE, &failed_key);
     if (status)
         return status;
-    *loss = totals[ND_PROCESS_SCOPE_LOSS];
+    *release_loss = totals[ND_PROCESS_RELEASE_LOSS];
+    *loss = totals[ND_PROCESS_SCOPE_LOSS] + *release_loss;
     *witness_loss = totals[ND_PROCESS_WITNESS_LOSS];
     *consumed = ring__consumer_pos(ring);
     // A seen loss can follow an exit record whose release was dropped.

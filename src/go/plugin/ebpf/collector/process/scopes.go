@@ -19,6 +19,7 @@ type appRow struct {
 }
 
 type cgroupRow struct {
+	Pending bool              `json:"pending"`
 	Cgroup  uint64            `json:"cgroup"`
 	ID      string            `json:"id"`
 	Service bool              `json:"service"`
@@ -96,11 +97,11 @@ func (s *scopedCounts) setCgroups(rows []cgroupRow) {
 	// Reject ambiguous aliases before exposing any of their measurements.
 	indexes := make(map[uint64]int, len(rows))
 	for i, row := range rows {
-		if row.Cgroup == 0 || row.ID == "" {
+		if row.Cgroup == 0 || (!row.Pending && row.ID == "") {
 			continue
 		}
 		if j, ok := indexes[row.Cgroup]; ok {
-			if j >= 0 && (rows[j].ID != row.ID || rows[j].Service != row.Service) {
+			if j >= 0 && (rows[j].ID != row.ID || rows[j].Service != row.Service || rows[j].Pending != row.Pending) {
 				indexes[row.Cgroup] = -1
 			}
 		} else {
@@ -126,6 +127,15 @@ func (s *scopedCounts) setCgroups(rows []cgroupRow) {
 			continue
 		}
 		row := rows[i]
+		if row.Pending {
+			g := s.cgroups[id]
+			if g == nil || g.key.id != "" {
+				g = &scopeTotals{}
+			}
+			g.unseenScans = 0
+			next[id] = g
+			continue
+		}
 		class := cgroup
 		if row.Service {
 			class = service

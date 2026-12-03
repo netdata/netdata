@@ -13,7 +13,7 @@
       },
       "collect_pids": {
         "title": "Collect activity by workload",
-        "description": "Publish app charts for verified processes, and service and cgroup charts on unified cgroup v2.",
+        "description": "By default the job collects host totals. Enable workload charts with apps.plugin and the Agent from the same development build. Service and cgroup charts require unified cgroup v2. Scoped rates can undercount when the event buffer fills.",
         "type": "boolean",
         "default": false
       },

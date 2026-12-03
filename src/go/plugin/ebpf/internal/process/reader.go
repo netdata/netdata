@@ -61,7 +61,8 @@ type Event struct {
 
 type Batch struct {
 	Events      []Event
-	Loss        uint64 // cumulative lifecycle capture failures
+	Loss        uint64 // cumulative lifecycle capture failures, including ReleaseLoss
+	ReleaseLoss uint64 // cumulative failed release ring publications
 	WitnessLoss uint64 // cumulative proc witness capture failures
 
 	Produced uint64 // ring producer position sampled after the loss counters

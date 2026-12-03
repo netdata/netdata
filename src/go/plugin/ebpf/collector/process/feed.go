@@ -14,7 +14,7 @@ const scopePacketMax = 65536
 // A complete scan is the smallest unit a publisher can commit. A disconnect
 // discards its unfinished packets. Both sockets carry metadata in one direction.
 type classification struct {
-	armed                  chan bool
+	armed                  chan error
 	role                   string
 	readerPIDNS, readerTID uint32
 	apps                   []appRow
@@ -36,7 +36,7 @@ type scopePacket struct {
 	Rows  json.RawMessage `json:"rows"`
 }
 
-func readClassifications(ctx context.Context, role string, read func([]byte) (int, error), publish func(classification) bool) error {
+func readClassifications(ctx context.Context, role string, read func([]byte) (int, error), publish func(classification) error) error {
 	var frame = classification{role: role}
 	var reader bool
 	buf := make([]byte, scopePacketMax+1)
@@ -58,8 +58,8 @@ func readClassifications(ctx context.Context, role string, read func([]byte) (in
 				return errors.New("invalid apps collection thread")
 			}
 			reader = true
-			if !publish(classification{role: role, readerPIDNS: p.PIDNS, readerTID: p.TID}) {
-				return ctx.Err()
+			if err := publish(classification{role: role, readerPIDNS: p.PIDNS, readerTID: p.TID}); err != nil {
+				return err
 			}
 		case "apps":
 			if role != "apps" || !reader {
@@ -84,8 +84,8 @@ func readClassifications(ctx context.Context, role string, read func([]byte) (in
 				return errors.New("incomplete apps scan")
 			}
 			frame.end = p.Time
-			if !publish(frame) {
-				return ctx.Err()
+			if err := publish(frame); err != nil {
+				return err
 			}
 			frame = classification{role: role}
 		default:
