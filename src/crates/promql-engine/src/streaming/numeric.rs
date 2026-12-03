@@ -333,6 +333,7 @@ mod tests {
         Plan {
             selector: NodeId(0),
             argument: NodeId(0),
+            absence: None,
             fold: NodeId(0),
             operator: Operator::Numeric(window),
             maps: AccountedVec::new(account, MemoryKind::Workspace),

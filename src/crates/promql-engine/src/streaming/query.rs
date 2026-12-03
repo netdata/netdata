@@ -33,7 +33,7 @@ mod stored_window;
 use stored_window::StoredWindow;
 #[path = "staged.rs"]
 mod staged;
-use staged::ProductiveTick;
+use staged::{MissingTicks, ProductiveTick};
 #[path = "subquery.rs"]
 mod subquery;
 
@@ -145,6 +145,7 @@ impl Operator {
 pub(super) struct Plan {
     selector: NodeId,
     argument: NodeId,
+    absence: Option<NodeId>,
     fold: NodeId,
     operator: Operator,
     maps: AccountedVec<Map>,
@@ -352,6 +353,7 @@ impl Plan {
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
         let mut has_scalar = false;
+        let mut absence = None;
         let (function, parameters, argument) = loop {
             if let Some((map, vector)) = Map::scalar_argument(query, node, control, account)? {
                 if has_scalar {
@@ -385,7 +387,16 @@ impl Plan {
                 return Err(unsupported().into());
             };
             if function.name == "absent_over_time" {
-                return Err(unsupported().into());
+                if node != root {
+                    return Err(unsupported().into());
+                }
+                absence = Some(prepared.preprocessing.child(
+                    &query.expression,
+                    node,
+                    arguments[0],
+                    control,
+                    account,
+                )?);
             }
             let function = RangeFunction::parse(function.name).ok_or_else(unsupported)?;
             let (matrix, parameters) =
@@ -515,6 +526,7 @@ impl Plan {
         Ok(Self {
             selector,
             argument,
+            absence,
             fold: node,
             operator,
             maps,
@@ -575,6 +587,52 @@ impl Plan {
                 start_ms: (self.first - self.schedule.width + 1).max(scope.data_bounds.start_ms),
                 end_ms: scope.data_bounds.end_ms,
             };
+            if let Some(argument) = self.absence {
+                let grid = Grid::from(scope.prepared.evaluator_header());
+                let mut missing = MissingTicks::new(argument, grid, false, account);
+                if bounds.start_ms <= bounds.end_ms.min(self.last) {
+                    for ordinal in 0..rows {
+                        control.check()?;
+                        let mut work = WindowWork::default();
+                        let result = catalog
+                            .with_series(self.selector, ordinal, |series| {
+                                self.scan_series(
+                                    WindowOperator::Present,
+                                    series,
+                                    bounds,
+                                    control,
+                                    account,
+                                    &mut work,
+                                    &mut |tick, value, units, _| {
+                                        progress.add(units);
+                                        scope.prepared.sample_statistics_time(
+                                            self.fold, tick, control, account,
+                                        )?;
+                                        if value.is_some() {
+                                            missing.present(tick, control, account)?;
+                                        }
+                                        Ok(())
+                                    },
+                                )
+                            })
+                            .expect("expanded range-function roster");
+                        catalog.query().forward_range_work(
+                            work.folds,
+                            work.max_windows,
+                            work.max_resets,
+                        );
+                        result?;
+                        missing.finish_member(control, account)?;
+                    }
+                }
+                return missing.publish(
+                    compiled,
+                    compiled.options.delayed_name_removal,
+                    sink,
+                    control,
+                    account,
+                );
+            }
             if bounds.start_ms > bounds.end_ms.min(self.last) {
                 return map_effects.finish(&mut notes);
             }
@@ -725,6 +783,10 @@ impl Plan {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<bool, ExecutionError> {
+        // Absence synthesizes a single label set after taking the union of productive ticks.
+        if self.absence.is_some() {
+            return Ok(false);
+        }
         let input = self.window_labels();
         let child =
             (!self.maps.is_empty()).then_some(if delayed { LabelProjection::All } else { input });
@@ -768,7 +830,23 @@ impl Plan {
                 account,
                 output,
             )?;
-            windows.receive(s, self.last, self.schedule, control, &mut captures, work)
+            windows.receive(s, self.last, self.schedule, control, &mut captures, work)?;
+            // An exact endpoint settles this membership before the next provider operation.
+            if self.absence.is_some()
+                && s.time_ms >= self.first
+                && s.time_ms <= self.last
+                && (s.time_ms - self.first) % self.schedule.step_ms == 0
+            {
+                windows.finish_before(
+                    s.time_ms + 1,
+                    self.schedule,
+                    control,
+                    &mut captures,
+                    account,
+                    output,
+                )?;
+            }
+            Ok(())
         });
         account.samples_read(windows.read_units(account));
         scanned?;

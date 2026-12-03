@@ -54,6 +54,9 @@ impl Plan {
         let projection = self.label_projection();
         let mut tick =
             ProductiveTick::new(None, false, compiled.options.delayed_name_removal, account);
+        let mut missing = self
+            .absence
+            .map(|arg| MissingTicks::new(arg, window.output, window.invariant, account));
         let progress = PrimaryProgress::new(account, 0, !window.invariant);
         let mut run = FoldRun {
             plan: self,
@@ -78,6 +81,11 @@ impl Plan {
                         else {
                             return Ok(());
                         };
+                        if let Some(missing) = &mut missing {
+                            missing.present(window.value_time_ms, control, account)?;
+                            missing.finish_member(control, account)?;
+                            return Ok(());
+                        }
                         let sample = SelectorPoint {
                             time_ms: window.value_time_ms,
                             start_time_ms: 0,
@@ -105,6 +113,9 @@ impl Plan {
                 .expect("prepared invariant output grid");
             account.queryable_samples(repeated_units(progress.units(), copies, account));
             account.samples_read(progress.units());
+        }
+        if let Some(missing) = missing {
+            return missing.publish(compiled, window.delayed_names, sink, control, account);
         }
         tick.publish(
             catalog,

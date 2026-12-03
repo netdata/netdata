@@ -321,6 +321,37 @@ fn histogram_count_over_rate_preserves_bucket_resets_before_projection() {
 }
 
 #[test]
+fn direct_absence_finishes_every_series_before_publishing_a_gap() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for expression in [
+        b"absent(counter_total)".as_slice(),
+        b"absent_over_time(counter_total[1s])",
+    ] {
+        let query = engine
+            .compile(expression, EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 2);
+        let request = range(1000, 4000, 1000);
+        let (answer, _) = collect(&query, &provider, request, true);
+        assert!(answer.series.is_empty());
+        drop(answer);
+        provider.series[1].source.fail_page = Some(2);
+        let output = EngineAccounting::default().query();
+        let mut sink = Collector::new(&output);
+        let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+        assert!(matches!(report.result, Err(ExecutionError::Evaluation(
+            EvaluationError::Storage(StorageError::Provider(ref error))
+        )) if &error[..] == b"injected page failure"));
+        assert!(sink.take().is_none());
+        assert_eq!(report.observations.output_samples, 0);
+        provider.assert_closed();
+        drop((report, query));
+        engine.accounting.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
 fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
     use crate::histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span};
 

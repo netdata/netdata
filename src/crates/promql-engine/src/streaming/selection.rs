@@ -11,6 +11,7 @@ use crate::{
 
 pub(in crate::execution) struct SelectionPlan {
     selector: NodeId,
+    absence: Option<NodeId>,
     schedule: SelectorSchedule,
     invariant_output: Option<Grid>,
     offset_ms: i64,
@@ -137,7 +138,24 @@ impl SelectionPlan {
         }
         let expression = &query.expression;
         let arena = &expression.arena;
-        let mut node = expression.root;
+        let mut node = arena.unparenthesized(expression.root, control, account)?;
+        let mut absence = None;
+        if let Expr::Call {
+            function: Some(f),
+            arguments,
+        } = &arena[node].expression
+            && f.name == "absent"
+            && let [arg] = &arguments[..]
+        {
+            let child = prepared
+                .preprocessing
+                .child(expression, node, *arg, control, account)?;
+            node = arena.unparenthesized(child, control, account)?;
+            if !matches!(arena[node].expression, Expr::Selector(_)) {
+                return Ok(None);
+            }
+            absence = Some(child);
+        }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
         let mut has_scalar = false;
         loop {
@@ -207,6 +225,7 @@ impl SelectionPlan {
                     );
                     return Ok(Some(Self {
                         selector: node,
+                        absence,
                         schedule: SelectorSchedule {
                             start_ms,
                             end_ms,
@@ -309,7 +328,15 @@ impl SelectionPlan {
     ) -> Result<(), ExecutionError> {
         let schedule = self.schedule;
         maps::check_histogram_roster(&self.maps, catalog, self.selector, control, account)?;
-        let tick = self.productive_tick(query, scope.prepared, catalog, control, account)?;
+        let grid = Grid::from(scope.prepared.evaluator_header());
+        let mut missing = self
+            .absence
+            .map(|arg| MissingTicks::new(arg, grid, self.invariant_output.is_some(), account));
+        let tick = if missing.is_none() {
+            self.productive_tick(query, scope.prepared, catalog, control, account)?
+        } else {
+            None
+        };
         let _inner = account.phase(crate::statistics::Phase::Inner);
         let mut output = SelectionOutput {
             plan: self,
@@ -343,6 +370,16 @@ impl SelectionPlan {
                         );
                         width = scan_width;
                     }
+                    if let Some(missing) = &mut missing {
+                        let input =
+                            crate::streaming::open_cursor(series, bounds, control, account)?;
+                        schedule.scan_presence(input, span, control, account, |time, units| {
+                            output.progress.add(units);
+                            Ok(missing.present(time + self.offset_ms, control, account)?)
+                        })?;
+                        missing.finish_member(control, account)?;
+                        return Ok(());
+                    }
                     // Staged values project their labels at publication.
                     let labels = if output.tick.is_some() {
                         AccountedVec::new(account, MemoryKind::Workspace)
@@ -363,6 +400,16 @@ impl SelectionPlan {
                     )
                 })
                 .expect("expanded selector series")?;
+        }
+        if let Some(missing) = missing {
+            if self.invariant_output.is_some() {
+                account.queryable_samples(crate::statistics::repeated_units(
+                    output.progress.units(),
+                    grid.steps().expect("prepared output grid"),
+                    account,
+                ));
+            }
+            return missing.publish(query, false, output.sink, control, account);
         }
         output.finish(catalog, notes)
     }

@@ -92,26 +92,8 @@ pub(crate) fn scan_projected<S: SeriesSource>(
 ) -> Result<(), ExecutionError> {
     schedule.validate()?;
     let _observation = control.observe(account);
-    let window = crate::instant_select::InstantWindow {
-        first_lookup_ms: schedule.start_ms,
-        lookup_ms: schedule.end_ms,
-        step_ms: schedule.step_ms,
-        lookback_ms: schedule.lookback_ms,
-        span,
-        delta_ms: span.scan_width(schedule.lookback_ms),
-        data_bounds: reader.bounds,
-        unit_weight: false,
-    };
-    let mut tick = schedule.start_ms;
-    let next = || {
-        let next = tick
-            .checked_add(schedule.step_ms)
-            .filter(|t| *t <= schedule.end_ms);
-        if let Some(time) = next {
-            tick = time;
-        }
-        Ok(next)
-    };
+    let window = schedule.window(span, reader.bounds);
+    let next = schedule.next_ticks();
     let mut selected = |tick, point: Option<(i64, i64, crate::value::SampleValueRef<'_>)>| {
         if let Some((time_ms, start_time_ms, value)) = point {
             emit(
@@ -171,6 +153,69 @@ pub(crate) fn scan_projected<S: SeriesSource>(
 }
 
 impl SelectorSchedule {
+    fn window(
+        self,
+        span: SelectorSpan,
+        data_bounds: TimeBounds,
+    ) -> crate::instant_select::InstantWindow {
+        crate::instant_select::InstantWindow {
+            first_lookup_ms: self.start_ms,
+            lookup_ms: self.end_ms,
+            step_ms: self.step_ms,
+            lookback_ms: self.lookback_ms,
+            span,
+            delta_ms: span.scan_width(self.lookback_ms),
+            data_bounds,
+            unit_weight: false,
+        }
+    }
+
+    fn next_ticks(self) -> impl FnMut() -> Result<Option<i64>, StorageError> {
+        let mut tick = self.start_ms;
+        move || {
+            let next = tick.checked_add(self.step_ms).filter(|t| *t <= self.end_ms);
+            if let Some(time) = next {
+                tick = time;
+            }
+            Ok(next)
+        }
+    }
+
+    /// Absence needs the selected sample's statistical weight, including for histograms.
+    pub(crate) fn scan_presence(
+        self,
+        reader: SeriesReader<'_, impl SeriesSource>,
+        span: SelectorSpan,
+        control: &Control,
+        account: &QueryAccounting,
+        mut emit: impl FnMut(i64, u64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        self.validate()?;
+        let _observation = control.observe(account);
+        let window = self.window(span, reader.bounds);
+        let last = crate::instant_select::visit_mapped(
+            reader,
+            window,
+            control,
+            account,
+            |value| Ok(statistics::weight(value)),
+            self.next_ticks(),
+            |tick, point| {
+                if tick != self.end_ms
+                    && let Some((_, _, units)) = point
+                {
+                    emit(tick, *units)?;
+                }
+                Ok::<_, ExecutionError>(false)
+            },
+        )?;
+        if let Some((_, _, units)) = last {
+            emit(self.end_ms, units)?;
+        }
+        control.check()?;
+        Ok(())
+    }
+
     fn validate(self) -> Result<(), StorageError> {
         if self.start_ms > self.end_ms || self.step_ms <= 0 || self.lookback_ms < 0 {
             return Err(StorageError::Invalid("invalid selector schedule"));
