@@ -81,6 +81,7 @@ type planStatement struct {
 	databaseOID uint32           // OID of the joined database, zero when unavailable
 	user        string           // "" when the role was dropped
 	roleOID     uint32           // effective role recorded by the provider, zero when unavailable
+	sourceBytes int64            // length of the full text in the provider's encoding
 	previewOnly bool             // the selector has only a prefix and must fetch the selected row again
 	rolePreview planRoleDecision // the listing server's estimate for the selector
 	check       statementCheck
@@ -338,14 +339,18 @@ func (s *statementSource) top(ctx context.Context, limit int) ([]planStatement, 
 	return s.query(ctx, rankStatementsSQL(s.statements, "totalTime", limit), true)
 }
 
-// byID returns the statement with the given top-queries Row ID, or nil when the view no longer has it.
-func (s *statementSource) byID(ctx context.Context, id string) (*planStatement, error) {
-	inner := `SELECT * FROM (` + s.statements + `) s WHERE s."rowId" = $3`
-	found, err := s.query(ctx, inner, false, id)
-	if err != nil || len(found) == 0 {
+// byIDs returns the current full rows from the same verified source as the ranking.
+func (s *statementSource) byIDs(ctx context.Context, ids []string) (map[string]planStatement, error) {
+	inner := `SELECT * FROM (` + s.statements + `) s WHERE s."rowId" = ANY($3::pg_catalog.text[])`
+	rows, err := s.query(ctx, inner, false, ids)
+	if err != nil {
 		return nil, err
 	}
-	return &found[0], nil
+	found := make(map[string]planStatement, len(rows))
+	for _, row := range rows {
+		found[row.id] = row
+	}
+	return found, nil
 }
 
 var errStatsViewChanged = errors.New("statistics view membership or access changed")
@@ -372,7 +377,7 @@ func (s *statementSource) readError(ctx context.Context, timeout functionTimeout
 	return timeout.queryError(ctx, err, "%s", operation)
 }
 
-// query returns a bounded text preview for a list, or the complete text for a selected Row ID.
+// query returns bounded previews for the ranking, or complete text for the requested Row IDs.
 // Compare lengths on the server, before client encoding conversion. The full byte length also checks the provider's capture limit.
 func (s *statementSource) query(ctx context.Context, inner string, listing bool, lookupArgs ...any) ([]planStatement, error) {
 	textExpr := `s."query"`
@@ -417,7 +422,7 @@ func (s *statementSource) query(ctx context.Context, inner string, listing bool,
 			databaseOID: databaseOID.V, startupName: startupName.String,
 			user: user.String, roleOID: roleOID.V,
 			rolePreview: decision,
-			previewOnly: partial.Bool,
+			previewOnly: partial.Bool, sourceBytes: sourceBytes.Int64,
 		}
 		switch {
 		case stmt.databaseOID == 0:
@@ -427,7 +432,7 @@ func (s *statementSource) query(ctx context.Context, inner string, listing bool,
 		case unsupportedEncoding.Valid:
 			stmt.reason = fmt.Sprintf("pg_stat_monitor recorded its text in %s, which differs from the listing database encoding", unsupportedEncoding.String)
 		default:
-			if err := s.check(ctx, &stmt, sourceBytes.Int64); err != nil {
+			if err := s.check(ctx, &stmt); err != nil {
 				return nil, err
 			}
 		}
@@ -436,13 +441,13 @@ func (s *statementSource) query(ctx context.Context, inner string, listing bool,
 	return found, rows.Err()
 }
 
-func (s *statementSource) check(ctx context.Context, stmt *planStatement, sourceBytes int64) error {
+func (s *statementSource) check(ctx context.Context, stmt *planStatement) error {
 	var err error
 	switch {
 	case stmt.text == insufficientPrivilegeText:
 		stmt.reason = reasonHiddenText
 		return nil
-	case s.maxTextLen > 0 && sourceBytes > int64(s.maxTextLen-utf8.UTFMax):
+	case s.maxTextLen > 0 && stmt.sourceBytes > int64(s.maxTextLen-utf8.UTFMax):
 		// pg_stat_monitor cuts text on a character boundary.
 		stmt.reason = reasonTruncated
 		return nil
@@ -529,7 +534,7 @@ func orUnknown(name string) string {
 	return name
 }
 
-// selectStatement finds the requested statement in the listed ones or, failing that, in the whole view.
+// selectStatement resolves an explicit ID or finds the first eligible statement in the ranking.
 func (t *planTarget) selectStatement(
 	ctx context.Context,
 	timeout functionTimeout,
@@ -537,49 +542,93 @@ func (t *planTarget) selectStatement(
 	listed []planStatement,
 	rowID string,
 ) (*planStatement, *funcapi.FunctionResponse) {
-	for i := range listed {
-		stmt := &listed[i]
-		if rowID != "" && stmt.id != rowID {
+	if rowID != "" {
+		return source.requestedStatement(ctx, timeout, listed, rowID)
+	}
+	// Fetch the first provisional row alone so a successful lookup needs no speculative reads.
+	var budget int64
+	for i := 0; i < len(listed); {
+		if listed[i].listingReason() != "" {
+			i++
 			continue
 		}
-		if stmt.previewOnly && stmt.reason == "" && (rowID != "" || stmt.listingReason() == "") {
-			full, err := source.byID(ctx, stmt.id)
-			if err != nil {
-				return nil, source.readError(ctx, timeout, err, "failed to look up the statement")
+		if !listed[i].previewOnly {
+			return &listed[i], nil
+		}
+		ids, end := fullReadBatch(listed, i, budget)
+		full, err := source.byIDs(ctx, ids)
+		if err != nil {
+			return nil, source.readError(ctx, timeout, err, "failed to look up ranked statements")
+		}
+		var winner *planStatement
+		for ; i < end; i++ {
+			if listed[i].listingReason() != "" {
+				continue
 			}
-			if full == nil {
-				t.ranked[i] = stmt.option("it is no longer in the statistics view")
-			} else {
-				t.ranked[i] = full.option(full.listingReason())
+			stmt, ok := full[listed[i].id]
+			if !ok {
+				t.ranked[i] = listed[i].option("it is no longer in the statistics view")
+				continue
 			}
-			stmt = full
+			reason := stmt.listingReason()
+			t.ranked[i] = stmt.option(reason)
+			if winner == nil && reason == "" {
+				winner = &stmt
+			}
 		}
-		if rowID != "" {
-			return selectedStatement(stmt, source.src.name)
+		if winner != nil {
+			return winner, nil
 		}
-		if stmt != nil && stmt.listingReason() == "" {
-			return stmt, nil
-		}
+		budget = 256 << 10 // target source-text bytes per subsequent lookup
 	}
-	if rowID == "" {
-		return nil, funcapi.ErrorResponse(404, "the ranked list from %s contains no statement Netdata can explain", source.src.name)
-	}
-	stmt, err := source.byID(ctx, rowID)
-	if err != nil {
-		return nil, source.readError(ctx, timeout, err, "failed to look up the statement")
-	}
-	return selectedStatement(stmt, source.src.name)
+	return nil, funcapi.ErrorResponse(404, "the ranked list from %s contains no statement Netdata can explain", source.src.name)
 }
 
-func selectedStatement(stmt *planStatement, provider queryStatsSourceName) (*planStatement, *funcapi.FunctionResponse) {
-	if stmt == nil {
-		return nil, funcapi.ErrorResponse(404,
-			"the statement is no longer in %s. Request info again to refresh the statement choices.", provider)
+// fullReadBatch starts with a provisional row, even when it exceeds the budget. A complete
+// eligible row ends the search window because no lower-ranked candidate could win.
+func fullReadBatch(listed []planStatement, start int, budget int64) ([]string, int) {
+	ids := []string{listed[start].id}
+	remaining := budget - listed[start].sourceBytes
+	end := start + 1
+	for ; remaining > 0 && end < len(listed); end++ {
+		row := &listed[end]
+		if row.listingReason() != "" {
+			continue
+		}
+		if !row.previewOnly || row.sourceBytes > remaining {
+			break
+		}
+		ids = append(ids, row.id)
+		remaining -= row.sourceBytes
+	}
+	return ids, end
+}
+
+func (s *statementSource) requestedStatement(
+	ctx context.Context,
+	timeout functionTimeout,
+	listed []planStatement,
+	id string,
+) (*planStatement, *funcapi.FunctionResponse) {
+	var stmt planStatement
+	i := slices.IndexFunc(listed, func(stmt planStatement) bool { return stmt.id == id })
+	if i >= 0 && (!listed[i].previewOnly || listed[i].reason != "") {
+		stmt = listed[i]
+	} else {
+		rows, err := s.byIDs(ctx, []string{id})
+		if err != nil {
+			return nil, s.readError(ctx, timeout, err, "failed to look up the statement")
+		}
+		var ok bool
+		if stmt, ok = rows[id]; !ok {
+			return nil, funcapi.ErrorResponse(404,
+				"the statement is no longer in %s. Request info again to refresh the statement choices.", s.src.name)
+		}
 	}
 	if stmt.reason != "" {
 		return nil, funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", stmt.reason)
 	}
-	return stmt, nil
+	return &stmt, nil
 }
 
 // explain plans the statement on a private connection to its database, inside a read-only transaction.

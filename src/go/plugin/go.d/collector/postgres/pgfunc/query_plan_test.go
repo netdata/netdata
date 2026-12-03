@@ -128,9 +128,19 @@ type planTest struct {
 	poolInUse  []int    // the pool connections in use when each plan connection was opened
 }
 
+// pgx binds string slices to PostgreSQL text arrays.
+type textArrayConverter struct{}
+
+func (textArrayConverter) ConvertValue(v any) (driver.Value, error) {
+	if ids, ok := v.([]string); ok {
+		return ids, nil
+	}
+	return driver.DefaultParameterConverter.ConvertValue(v)
+}
+
 func newPlanTest(t *testing.T, cfg Config) *planTest {
 	t.Helper()
-	db, mock, err := sqlmock.New()
+	db, mock, err := sqlmock.New(sqlmock.ValueConverterOption(textArrayConverter{}))
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		assert.NoError(t, mock.ExpectationsWereMet())
@@ -204,8 +214,11 @@ const planStatementReadVerificationPattern = `^WITH verified AS MATERIALIZED \(.
 const planStatementDataJoinPattern = ` FROM verified LEFT JOIN \(.*d\.oid AS "databaseOID".*`
 const planStatementListPattern = `pg_catalog\.octet_length\(p\.text\) < pg_catalog\.octet_length\(s\."query"\)` + planStatementDataJoinPattern +
 	`ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT `
-const planStatementByIDPattern = `s\."unsupportedEncoding", false` + planStatementDataJoinPattern +
-	`WHERE s\."rowId" = \$3`
+const planStatementIDsFilter = `WHERE s\."rowId" = ANY\(\$3::pg_catalog\.text\[\]\)`
+
+func (pt *planTest) expectFullRead(ids ...string) *sqlmock.ExpectedQuery {
+	return pt.expectStatementRead(`s\."unsupportedEncoding", false`+planStatementDataJoinPattern+planStatementIDsFilter, ids)
+}
 
 func (pt *planTest) expectStatementRead(statementPattern string, args ...driver.Value) *sqlmock.ExpectedQuery {
 	query := planStatementReadVerificationPattern + `.*` + statementPattern + `.* ON verified\.ok LEFT JOIN monitor m ON true`
@@ -850,10 +863,10 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 			pt.expectStatementList(stmtUpdate, stmtJoin, stmtHidden, stmtNoDB)
 			switch {
 			case tc.lookup != nil:
-				pt.expectStatementRead(planStatementByIDPattern, tc.lookup[0]).
+				pt.expectFullRead(tc.lookup[0].(string)).
 					WillReturnRows(statementRows(tc.lookup)).RowsWillBeClosed()
 			case tc.lookupNone:
-				pt.expectStatementRead(planStatementByIDPattern, `[5, 10, "1", true]`).WillReturnRows(statementRows())
+				pt.expectFullRead(`[5, 10, "1", true]`).WillReturnRows(statementRows())
 			}
 
 			pt.mock.ExpectRollback()
@@ -906,7 +919,7 @@ func TestFuncQueryPlan_RefreshDisplayedStatement(t *testing.T) {
 	suppliers := funcapi.ParamOption{ID: statementOptionID("[3]"), Name: "shop · app · SELECT * FROM suppliers"}
 	for range 2 {
 		rank(b, c)
-		pt.expectStatementRead(planStatementByIDPattern, rawID).WillReturnRows(statementRows(a))
+		pt.expectFullRead(rawID).WillReturnRows(statementRows(a))
 		pt.mock.ExpectRollback()
 		resp = selectID(activeID)
 		require.Equal(t, 200, resp.Status, resp.Message)
@@ -924,7 +937,7 @@ func TestFuncQueryPlan_RefreshDisplayedStatement(t *testing.T) {
 	assert.Equal(t, []funcapi.ParamOption{customers, suppliers}, selectorOptions(t, info))
 
 	rank(b, c)
-	pt.expectStatementRead(planStatementByIDPattern, rawID).WillReturnRows(statementRows())
+	pt.expectFullRead(rawID).WillReturnRows(statementRows())
 	pt.mock.ExpectRollback()
 	resp = selectID(activeID)
 	require.Equal(t, 404, resp.Status, resp.Message)
@@ -1081,7 +1094,7 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 				if tc.suffix != "" {
 					full = statementRows(row(prefix + tc.suffix))
 				}
-				pt.expectStatementRead(planStatementByIDPattern, id).WillReturnRows(full)
+				pt.expectFullRead(id).WillReturnRows(full)
 				if !tc.auto {
 					req.Args = []string{"statement:" + statementOptionID(id)}
 				}
@@ -1610,7 +1623,7 @@ func TestFuncQueryPlan_RefusesProviderInvalidAtStatementRead(t *testing.T) {
 				if route == "by-ID" {
 					pt.expectStatementList(stmtJoin)
 					req.Args = []string{"statement:" + statementOptionID(id)}
-					read = pt.expectStatementRead(planStatementByIDPattern, id)
+					read = pt.expectFullRead(id)
 				} else {
 					pt.expectVerifiedProvider(pgssSource, pgssColumns111)
 					req.Info = true
@@ -1720,7 +1733,7 @@ func TestFuncQueryPlan_PgStatMonitorProvenance(t *testing.T) {
 	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
 	pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
 	pt.expectStatementRead(classifiedRows + `.*ORDER BY q\."totalTime"`).WillReturnRows(emptyStatementRows(true))
-	pt.expectStatementRead(classifiedRows+`.*WHERE s\."rowId" = \$3`, id).WillReturnRows(emptyStatementRows(true))
+	pt.expectStatementRead(classifiedRows+`.*`+planStatementIDsFilter, []string{id}).WillReturnRows(emptyStatementRows(true))
 	pt.mock.ExpectRollback()
 
 	resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:" + id}})
