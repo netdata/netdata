@@ -68,8 +68,8 @@ github.com/aws/aws-sdk-go-v2 v1.48.2 h1:TDS0/5Z/UjdvmB0jg+8j6a80n5OCRyvrn3aOtZ6z
 github.com/aws/aws-sdk-go-v2 v1.48.2/go.mod h1:XwfdWCjuiyYPbYF4ObLoa5I25KjV0ry6d105smVjNKY=
 github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.27 h1:3dMP9eEmHVosFN1QiD24IJBKVY8m6iUfVYXqRCT118Q=
 github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.27/go.mod h1:KH4PKcqtjy1m0656eqQV2v53xE04ddJzuNloEKqlHkI=
-github.com/aws/aws-sdk-go-v2/config v1.33.21 h1:NY1d3yXmplUSYnUAue0sR88svD+SJiaI+YJGp8TxSNg=
-github.com/aws/aws-sdk-go-v2/config v1.33.21/go.mod h1:pVJNXUXaCLu9a/4/liTklg9zR3yO0xm/XBEQhgg5nzc=
+github.com/aws/aws-sdk-go-v2/config v1.33.23 h1:HA00lA653ZbSD7ORNyLmyWbbkcUc5j78eD0YVCe8cVM=
+github.com/aws/aws-sdk-go-v2/config v1.33.23/go.mod h1:RAPX60IQ+derVWkbQ0zK0+wDZIOLeTaSmfIw1h9nITA=
 github.com/aws/aws-sdk-go-v2/credentials v1.21.5 h1:Jc81YgP1HASD9WEfYcZlv4v3hBFgjsPvhEC3KFvoPPc=
 github.com/aws/aws-sdk-go-v2/credentials v1.21.5/go.mod h1:pocCtlNZjN5obeULq1nBtiUwER1I/eUOCc3mOWVB4Qs=
 github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.11 h1:X02TWwl2Dl5+McRWMcLCss+xu/TQW6f+nhW01zK3F+I=
