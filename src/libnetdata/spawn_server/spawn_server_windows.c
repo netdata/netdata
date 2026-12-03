@@ -200,33 +200,126 @@ static void spawn_server_job_close(SPAWN_INSTANCE *si, bool keep_descendants) {
 #define PROC_THREAD_ATTRIBUTE_JOB_LIST 0x0002000D
 #endif
 
-// CreateProcess() puts the process in the job before it runs (Windows 10 / Server 2016 and later), so
-// there is no moment when it, or anything it starts, is outside the job.
-// The handle list restricts inheritance to exactly the given handles, so no other inheritable
-// handle of the parent leaks into the child. Both arrays must stay valid until CreateProcess() returns.
-static LPPROC_THREAD_ATTRIBUTE_LIST spawn_server_process_attributes(HANDLE *job, HANDLE *inherit_handles, size_t inherit_handles_count) {
-    SIZE_T size = 0;
-    InitializeProcThreadAttributeList(NULL, 2, 0, &size);
+// Set once Windows reports that it cannot put a process in a job at creation (before Windows 10 / Server 2016).
+static bool spawn_server_job_list_unsupported = false;
 
-    LPPROC_THREAD_ATTRIBUTE_LIST attrs = mallocz(size);
-    if(!InitializeProcThreadAttributeList(attrs, 2, 0, &size)) {
-        DWORD err = GetLastError();
-        freez(attrs);
-        SetLastError(err);
-        return NULL;
-    }
+// Prepares the attributes of CreateProcess():
+// - the handle list restricts inheritance to exactly the given handles, so no other inheritable handle of the
+//   parent leaks into the child;
+// - the job list puts the process in the job before it runs, so there is no moment when it, or anything it
+//   starts, is outside the job. When Windows cannot do this, *in_job is false and the process must be started
+//   suspended and assigned to the job before it runs (see spawn_server_job_join()).
+// Both arrays must stay valid until CreateProcess() returns. Returns NULL, with GetLastError() set, only when the
+// launch cannot proceed. It runs inside the spawn critical section, so it does not log: *job_err is the error to
+// report with spawn_server_job_list_log() afterwards, or 0 when there is nothing to report.
+static LPPROC_THREAD_ATTRIBUTE_LIST spawn_server_process_attributes(HANDLE *job, HANDLE *inherit_handles, size_t inherit_handles_count, bool *in_job, DWORD *job_err) {
+    *in_job = false;
+    *job_err = 0;
 
-    if(!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, job, sizeof(*job), NULL, NULL) ||
-       !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                  inherit_handles, inherit_handles_count * sizeof(*inherit_handles), NULL, NULL)) {
+    bool try_job = !__atomic_load_n(&spawn_server_job_list_unsupported, __ATOMIC_RELAXED);
+
+    for(;;) {
+        DWORD count = try_job ? 2 : 1;
+        SIZE_T size = 0;
+        InitializeProcThreadAttributeList(NULL, count, 0, &size);
+        if(!size)
+            return NULL;
+
+        LPPROC_THREAD_ATTRIBUTE_LIST attrs = mallocz(size);
+        if(!InitializeProcThreadAttributeList(attrs, count, 0, &size)) {
+            DWORD err = GetLastError();
+            freez(attrs);
+            SetLastError(err);
+            return NULL;
+        }
+
+        if(!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                      inherit_handles, inherit_handles_count * sizeof(*inherit_handles), NULL, NULL)) {
+            DWORD err = GetLastError();
+            DeleteProcThreadAttributeList(attrs);
+            freez(attrs);
+            SetLastError(err);
+            return NULL;
+        }
+
+        if(!try_job)
+            return attrs;
+
+        if(UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, job, sizeof(*job), NULL, NULL)) {
+            *in_job = true;
+            return attrs;
+        }
+
         DWORD err = GetLastError();
         DeleteProcThreadAttributeList(attrs);
         freez(attrs);
+
+        // ERROR_NOT_SUPPORTED is reported once; any other error with every launch it affects
+        if(err != ERROR_NOT_SUPPORTED || !__atomic_exchange_n(&spawn_server_job_list_unsupported, true, __ATOMIC_RELAXED))
+            *job_err = err;
+
+        try_job = false;
+    }
+}
+
+static void spawn_server_job_list_log(DWORD job_err, size_t request_id) {
+    if(!job_err)
+        return;
+
+    if(job_err == ERROR_NOT_SUPPORTED)
+        nd_log(NDLS_COLLECTORS, NDLP_NOTICE,
+               "SPAWN PARENT: this Windows cannot put a process in a job when it is created (err %lu); "
+               "processes will be started suspended and join their job before they run",
+               (unsigned long)job_err);
+    else
+        nd_log(NDLS_COLLECTORS, NDLP_WARNING,
+               "SPAWN PARENT: cannot set the job of the process at creation (err %lu) for request No %zu; "
+               "it will be started suspended and join its job before it runs",
+               (unsigned long)job_err, request_id);
+}
+
+// For a process created suspended: put it in its job, then let it run. On failure the process is terminated,
+// before anything is logged, so that it does not stay outside the job longer than needed.
+static bool spawn_server_job_join(HANDLE job, PROCESS_INFORMATION *pi, size_t request_id, const char *command) {
+    if(!AssignProcessToJobObject(job, pi->hProcess)) {
+        DWORD err = GetLastError();
+        DWORD terminate_err = TerminateProcess(pi->hProcess, 1) ? 0 : GetLastError();
+
         SetLastError(err);
-        return NULL;
+        nd_log(NDLS_COLLECTORS, NDLP_ERR,
+               "SPAWN PARENT: cannot assign the process to its job (err %lu) for request No %zu, command: %s",
+               (unsigned long)err, request_id, command);
+
+        if(terminate_err) {
+            SetLastError(terminate_err);
+            nd_log(NDLS_COLLECTORS, NDLP_WARNING,
+                   "SPAWN PARENT: cannot terminate the suspended process (err %lu) of request No %zu",
+                   (unsigned long)terminate_err, request_id);
+        }
+        return false;
     }
 
-    return attrs;
+    // the previous suspend count of a thread created suspended is 1
+    DWORD count = ResumeThread(pi->hThread);
+    if(count != 1) {
+        DWORD err = (count == (DWORD)-1) ? GetLastError() : 0;
+        DWORD terminate_err = TerminateJobObject(job, 1) ? 0 : GetLastError();
+
+        SetLastError(err);
+        nd_log(NDLS_COLLECTORS, NDLP_ERR,
+               "SPAWN PARENT: cannot resume the process (suspend count %ld, err %lu) for request No %zu, command: %s",
+               (long)(int32_t)count, (unsigned long)err, request_id, command);
+
+        if(terminate_err) {
+            SetLastError(terminate_err);
+            nd_log(NDLS_COLLECTORS, NDLP_WARNING,
+                   "SPAWN PARENT: cannot terminate the job (err %lu) of request No %zu",
+                   (unsigned long)terminate_err, request_id);
+        }
+        return false;
+    }
+
+    return true;
 }
 
 static void spawn_server_process_attributes_free(LPPROC_THREAD_ATTRIBUTE_LIST *attrs) {
@@ -346,12 +439,15 @@ SPAWN_INSTANCE* spawn_server_exec(SPAWN_SERVER *server, int stderr_fd __maybe_un
     }
 
     HANDLE inherit_handles[3] = { stdin_read_handle, stdout_write_handle, stderr_write_handle };
-    attrs = spawn_server_process_attributes(&job, inherit_handles, _countof(inherit_handles));
+    bool in_job = false;
+    DWORD job_err = 0;
+    attrs = spawn_server_process_attributes(&job, inherit_handles, _countof(inherit_handles), &in_job, &job_err);
     if(!attrs) {
         DWORD err = GetLastError();
         spinlock_unlock(&spinlock);
+        spawn_server_job_list_log(job_err, instance->request_id);
         nd_log(NDLS_COLLECTORS, NDLP_ERR,
-               "SPAWN PARENT: Cannot set the job and the inherited handles of the process (err %lu) for request No %zu, command: %s",
+               "SPAWN PARENT: Cannot set the inherited handles of the process (err %lu) for request No %zu, command: %s",
                (unsigned long)err, instance->request_id, command);
         goto cleanup;
     }
@@ -367,41 +463,54 @@ SPAWN_INSTANCE* spawn_server_exec(SPAWN_SERVER *server, int stderr_fd __maybe_un
     si.StartupInfo.hStdError = stderr_write_handle;
     si.lpAttributeList = attrs;
 
+    // a process that cannot join its job at creation starts suspended and joins it before it runs
+    DWORD creation_flags = EXTENDED_STARTUPINFO_PRESENT | (in_job ? 0 : CREATE_SUSPENDED);
+
     nd_log(NDLS_COLLECTORS, NDLP_INFO,
            "SPAWN PARENT: Running request No %zu, command: '%s'",
            instance->request_id, command);
 
-    // EXTENDED_STARTUPINFO_PRESENT tells CreateProcess to honour lpAttributeList: the job,
+    // EXTENDED_STARTUPINFO_PRESENT tells CreateProcess to honour lpAttributeList: the job (when supported),
     // and handle inheritance restricted to the three pipe ends listed above.
     // Pass NULL for lpEnvironment to inherit the parent's environment directly;
     // an explicit ANSI block (GetEnvironmentStrings) is capped at 32,767 chars
     // and fails with ERROR_INSUFFICIENT_BUFFER on machines with a large PATH.
     errno_clear();
-    if (!CreateProcess(NULL, command, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT,
+    if (!CreateProcess(NULL, command, NULL, NULL, TRUE, creation_flags,
                        NULL, NULL, &si.StartupInfo, &pi)) {
         DWORD err = GetLastError();
         spinlock_unlock(&spinlock);
+        spawn_server_job_list_log(job_err, instance->request_id);
         nd_log(NDLS_COLLECTORS, NDLP_ERR,
                "SPAWN PARENT: cannot CreateProcess() (err %lu) for request No %zu, command: %s",
                (unsigned long)err, instance->request_id, command);
         goto cleanup;
     }
 
-    // When we create a process with the CreateProcess function, it returns two handles:
-    // - one for the process (pi.hProcess) and
-    // - one for the primary thread of the new process (pi.hThread).
-    // Both of these handles need to be explicitly closed when they are no longer needed.
-    CloseHandle(pi.hThread);
+    // Close the child's ends of the pipes before another launch can sweep or inherit them
+    close(pipe_stdin[PIPE_READ]); pipe_stdin[PIPE_READ] = -1;
+    close(pipe_stdout[PIPE_WRITE]); pipe_stdout[PIPE_WRITE] = -1;
+    close(pipe_stderr[PIPE_WRITE]); pipe_stderr[PIPE_WRITE] = -1;
 
     // end of the critical section
     spinlock_unlock(&spinlock);
 
-    spawn_server_process_attributes_free(&attrs);
+    // When we create a process with the CreateProcess function, it returns two handles:
+    // - one for the process (pi.hProcess) and
+    // - one for the primary thread of the new process (pi.hThread).
+    // Both of these handles need to be explicitly closed when they are no longer needed.
+    // join first: a process outside its job is terminated before anything is logged
+    bool joined = in_job || spawn_server_job_join(job, &pi, instance->request_id, command);
+    spawn_server_job_list_log(job_err, instance->request_id);
+    if(!joined) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        goto cleanup;
+    }
 
-    // Close unused pipe ends
-    close(pipe_stdin[PIPE_READ]); pipe_stdin[PIPE_READ] = -1;
-    close(pipe_stdout[PIPE_WRITE]); pipe_stdout[PIPE_WRITE] = -1;
-    close(pipe_stderr[PIPE_WRITE]); pipe_stderr[PIPE_WRITE] = -1;
+    CloseHandle(pi.hThread);
+
+    spawn_server_process_attributes_free(&attrs);
 
     // Store process information in instance
     instance->dwProcessId = pi.dwProcessId;
