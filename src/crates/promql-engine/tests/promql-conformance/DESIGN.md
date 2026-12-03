@@ -696,6 +696,54 @@ returned the same 80 values as frozen evaluation, which visited 2,340,311.
 The median absolute deviation measurements used the experimental profile.
 [Source-bound conformance, matched native costs and per-pass storage counts](streaming-stored-replay-qualification.json)
 
+#### Pointwise functions over a stored window
+
+A pointwise consumer receives the completed value of one metric at a time. For
+example, `histogram_count(rate(h[3s]))` stages one float for each productive
+metric. When the prepared selector requests histogram statistics, the input
+decoder checks raw buckets for counter resets before passing count and sum to
+the range function. A counter whose total grew while a bucket lost observations
+returned a rate of 4.0 in the reset fixture. With rising buckets it returned 3.0.
+Both cases had a stale histogram between the two observations. Each member used
+one reader through all its passes. A pending pointwise error is reported after
+the inner window computations finish, so a later storage error takes precedence.
+
+The private evaluator matched 5,975 of 21,442 pinned query variants (27.87%) in
+each profile and page-size combination. The 275 additions were 25 ordinary
+instant queries, 125 fixed-time instant queries and 125 fixed-time range queries.
+All earlier outcomes matched. Both optimized profiles passed 1,198 unit tests
+with two ignored. The histogram results come from the reference and the C
+embedding fixtures. Netdata stores floats on the measured DBengine path.
+
+| Members in `histogram_count(rate(...))` | Logical samples, instant / four fixed ticks | Peak samples, Prometheus / frozen / streaming |
+|---:|---:|---:|
+| 1 | 33 / 132 | 44 / 72 / 72 |
+| 2 | 66 / 264 | 55 / 83 / 73 |
+| 8 | 264 / 1,056 | 121 / 149 / 79 |
+
+All three engines returned the same logical sample totals. Each reports its
+own peak sample ownership. On the eight-member query, the streaming evaluator
+read 264 sample units and opened eight cursors in succession. The frozen
+evaluator read 3,168 units and opened 192 cursors. When the eighth member failed,
+the logical count matched Prometheus at 231 for the instant and zero for the
+fixed range. All three returned the error with zero committed points.
+
+| One positive gauge, five-minute sum | Native first / repeat | Frozen first / repeat | Streaming first / repeat |
+|---|---:|---:|---:|
+| Instant, `abs(sum_over_time(...))` | 3.43 / 1.19 ms | 5.15 / 2.55 ms | 5.71 / 2.56 ms |
+| Same value at four fixed ticks | — | 4.13 / 1.84 ms | 3.30 / 1.47 ms |
+
+Every response matched the generated sum of 639,215,803. The native request
+read the same 300 tier-zero samples and returned one value. Streaming visited
+600 stored positions and opened one cursor for either PromQL request, against
+1,800 positions and three opens in frozen evaluation. Across four matched
+restores the median streaming/frozen repeat latency ratio was 1.09× on the
+instant and 0.81× on the four-tick query. The individual instant pairs went in
+both directions. Peak process RSS on the instant was 66.60 MiB for native,
+66.54 MiB for frozen and 66.34 MiB for streaming on first use. All three held
+3,272 bytes of distinct main-cache pages at peak in the observed requests.
+[Source-bound panels, sample ownership and native gauge comparison](streaming-stored-maps-qualification.json)
+
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
 [Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
