@@ -85,8 +85,9 @@ type seriesAggregates struct {
 	measureSetPreviousSeq    uint64
 }
 
-// noSeriesAggregates is what a series holds until it is written as a non-scalar kind. It is
-// shared by every such series and read-only: a writer calls ownAggregates first.
+// noSeriesAggregates is the aggregates value of every gauge and counter series (a series
+// created with a non-scalar descriptor owns its own from the start). It is shared and
+// read-only: a non-scalar writer calls ownAggregates first.
 var noSeriesAggregates = &seriesAggregates{}
 
 // seriesWithAggregates lets a series and its private aggregates share one allocation.
