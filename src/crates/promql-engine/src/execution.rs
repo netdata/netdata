@@ -5289,34 +5289,7 @@ impl CompiledQuery {
                                 control,
                                 account,
                             )?;
-                            if extension.histograms() {
-                                return Err(EvaluationError::Runtime(
-                                    crate::binary_labels::formatted(
-                                        format_args!(
-                                            "{} modifier is not supported with histograms",
-                                            if smoothed { "smoothed" } else { "anchored" }
-                                        ),
-                                        control,
-                                        account,
-                                    )?,
-                                )
-                                .into());
-                            }
-                            if let Some(capacity) = extension.capacity() {
-                                prepared.slice_capacity(capacity, control, account)?;
-                            }
-                            if let Some((first, end)) = extension.invalid_slice() {
-                                return Err(EvaluationError::WrappedRuntime(
-                                    crate::binary_labels::formatted(
-                                        format_args!(
-                                            "unexpected error: runtime error: slice bounds out of range [{first}:{end}]"
-                                        ),
-                                        control,
-                                        account,
-                                    )?,
-                                )
-                                .into());
-                            }
+                            extension.output.checked(smoothed, prepared, control, account)?;
                             prepared.sample_statistics_time(root, header.start_ms, control, account)?;
                             crate::statistics::add_units(&mut sample_units, extension.sample_units(), account);
                             statistics.add(extension.sample_units());

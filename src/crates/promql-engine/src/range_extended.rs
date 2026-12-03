@@ -383,9 +383,9 @@ fn extended_float_value(
     difference
 }
 
-/// Boundary operands and chronological float resets for one widened matrix.
+/// Keep the two extended-range boundaries and chronological counter resets during one scan.
 #[cfg(any(test, feature = "qualification"))]
-pub(crate) struct ForwardRate {
+pub(crate) struct ForwardRange {
     input: RateInput,
     kind: RateKind,
     smoothed: bool,
@@ -397,7 +397,7 @@ pub(crate) struct ForwardRate {
 }
 
 #[cfg(any(test, feature = "qualification"))]
-impl ForwardRate {
+impl ForwardRange {
     pub(crate) fn new(
         input: RateInput,
         kind: RateKind,
@@ -497,6 +497,30 @@ impl ForwardRate {
         }
         .rate(self.description, self.kind, self.smoothed, float)
     }
+
+    pub(crate) fn receive_matrix(&mut self, sample: SampleRef<'_>) {
+        // matrixIterSlice allocates a histogram lane before testing the stale marker.
+        self.description.histograms_allocated |= !matches!(sample.value, SampleValueRef::Float(_));
+        if !sample.value.is_stale() {
+            self.receive(sample);
+        }
+    }
+
+    pub(crate) fn matrix(&self) -> MatrixOutput {
+        if self.description.histograms_allocated {
+            return MatrixOutput::Histograms;
+        }
+        let Some(selected) = self.description.matrix_ends(self.input, self.smoothed) else {
+            return MatrixOutput::Empty;
+        };
+        let left = self
+            .left
+            .expect("productive float matrix has an opening value");
+        let (_, right) = self
+            .previous
+            .expect("productive float matrix has a closing value");
+        MatrixOutput::floats(self.input, selected, left, right)
+    }
 }
 
 struct Point {
@@ -574,6 +598,11 @@ impl Description {
             last_time,
         })
     }
+    fn matrix_ends(&self, input: RateInput, smoothed: bool) -> Option<Selected> {
+        self.endpoints(smoothed)
+            .filter(|selected| selected.last_time > input.range_start_ms)
+    }
+
     fn select(&self, input: RateInput, smoothed: bool) -> Option<Selected> {
         let selected = self.endpoints(smoothed)?;
         (selected.last_time > input.range_start_ms
@@ -652,17 +681,74 @@ fn add_correction(
     Ok(true)
 }
 
-enum MatrixOutcome {
+pub(crate) struct MatrixPoints {
+    pub(crate) interior: std::ops::Range<u64>,
+    pub(crate) left: f64,
+    pub(crate) right: f64,
+}
+
+pub(crate) enum MatrixOutput {
     Empty,
     Histograms,
-    Floats { first: u64, end: u64 },
+    Floats(MatrixPoints),
+}
+
+impl MatrixOutput {
+    fn floats(input: RateInput, selected: Selected, left: f64, right: f64) -> Self {
+        let first = selected.first + u64::from(selected.first_time <= input.range_start_ms);
+        let end = selected.last + u64::from(selected.last_time < input.range_end_ms);
+        Self::Floats(MatrixPoints {
+            interior: first..end,
+            left,
+            right,
+        })
+    }
+
+    pub(crate) fn checked(
+        &self,
+        smoothed: bool,
+        prepared: &crate::query_preparation::Prepared<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Option<&MatrixPoints>, crate::evaluator::EvaluationError> {
+        use crate::evaluator::EvaluationError;
+        let points = match self {
+            Self::Empty => return Ok(None),
+            Self::Histograms => {
+                let modifier = if smoothed { "smoothed" } else { "anchored" };
+                return Err(EvaluationError::Runtime(crate::binary_labels::formatted(
+                    format_args!("{modifier} modifier is not supported with histograms"),
+                    control,
+                    account,
+                )?));
+            }
+            Self::Floats(points) => points,
+        };
+        let (first, end) = (points.interior.start, points.interior.end);
+        // Go allocates the result before slicing the original interior.
+        let capacity = (end as i64)
+            .wrapping_sub(first as i64)
+            .max(0)
+            .wrapping_add(2);
+        prepared.slice_capacity(capacity, control, account)?;
+        if first > end {
+            return Err(EvaluationError::WrappedRuntime(
+                crate::binary_labels::formatted(
+                    format_args!(
+                        "unexpected error: runtime error: slice bounds out of range [{first}:{end}]"
+                    ),
+                    control,
+                    account,
+                )?,
+            ));
+        }
+        Ok(Some(points))
+    }
 }
 
 pub(crate) struct MatrixExtension<'a, S> {
     reader: Reader<'a, S>,
-    outcome: MatrixOutcome,
-    left: f64,
-    right: f64,
+    pub(crate) output: MatrixOutput,
     endpoint_samples: [Option<crate::statistics::OwnedSamples>; 2],
     sample_units: u64,
 }
@@ -670,39 +756,16 @@ impl<S: Series> MatrixExtension<'_, S> {
     pub(crate) fn sample_units(&self) -> u64 {
         self.sample_units
     }
-    pub(crate) fn histograms(&self) -> bool {
-        matches!(self.outcome, MatrixOutcome::Histograms)
-    }
-
-    pub(crate) fn capacity(&self) -> Option<i64> {
-        let MatrixOutcome::Floats { first, end } = self.outcome else {
-            return None;
-        };
-        Some(
-            (end as i64)
-                .wrapping_sub(first as i64)
-                .max(0)
-                .wrapping_add(2),
-        )
-    }
-
-    pub(crate) fn invalid_slice(&self) -> Option<(u64, u64)> {
-        let MatrixOutcome::Floats { first, end } = self.outcome else {
-            return None;
-        };
-        (first > end).then_some((first, end))
-    }
-
     pub(crate) fn visit<E: From<StorageError> + From<Interrupted>>(
         self,
         mut visit: impl FnMut(i64, f64) -> Result<(), E>,
     ) -> Result<(), E> {
-        let MatrixOutcome::Floats { first, end } = self.outcome else {
+        let MatrixOutput::Floats(points) = self.output else {
             return Ok(());
         };
-        visit(self.reader.input.range_start_ms, self.left)?;
+        visit(self.reader.input.range_start_ms, points.left)?;
         self.reader.walk::<E>(|index, sample| {
-            if index >= first && index < end {
+            if points.interior.contains(&index) {
                 let SampleValueRef::Float(value) = sample.value else {
                     return Err(changed_kind().into());
                 };
@@ -710,7 +773,7 @@ impl<S: Series> MatrixExtension<'_, S> {
             }
             Ok(())
         })?;
-        visit(self.reader.input.range_end_ms, self.right)
+        visit(self.reader.input.range_end_ms, points.right)
     }
 }
 
@@ -732,9 +795,7 @@ pub(crate) fn matrix<'a, S: Series>(
     let description = reader.describe()?;
     let mut extension = MatrixExtension {
         reader,
-        outcome: MatrixOutcome::Empty,
-        left: 0.0,
-        right: 0.0,
+        output: MatrixOutput::Empty,
         endpoint_samples: [None, None],
         sample_units: description
             .progress
@@ -742,15 +803,12 @@ pub(crate) fn matrix<'a, S: Series>(
     };
     // Even an admitted stale histogram allocates the source histogram lane.
     if description.histograms_allocated {
-        extension.outcome = MatrixOutcome::Histograms;
+        extension.output = MatrixOutput::Histograms;
         return Ok(extension);
     }
-    let Some(selected) = description.endpoints(smoothed) else {
+    let Some(selected) = description.matrix_ends(input, smoothed) else {
         return Ok(extension);
     };
-    if selected.last_time <= input.range_start_ms {
-        return Ok(extension);
-    }
     let mut output = RateOutput::default();
     let Some(left) =
         extension
@@ -772,13 +830,8 @@ pub(crate) fn matrix<'a, S: Series>(
     else {
         return Err(changed_kind());
     };
-    extension.left = left_value;
-    extension.right = right_value;
     extension.endpoint_samples = [left.float_samples, right.float_samples];
-    extension.outcome = MatrixOutcome::Floats {
-        first: selected.first + u64::from(selected.first_time <= input.range_start_ms),
-        end: selected.last + u64::from(selected.last_time < input.range_end_ms),
-    };
+    extension.output = MatrixOutput::floats(input, selected, left_value, right_value);
     Ok(extension)
 }
 

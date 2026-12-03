@@ -4,9 +4,11 @@
 use super::*;
 use crate::{
     matrix_reader::window_value,
+    range_extended::ForwardRange,
+    range_float::{RateInput, RateKind, RateWindow},
     result::OwnedValue,
     statistics::{add_units, weight},
-    streaming::read_matrix,
+    streaming::{MatrixInterval, Read, open_matrix, read_matrix},
 };
 
 pub(in crate::execution) struct MatrixPlan {
@@ -14,6 +16,13 @@ pub(in crate::execution) struct MatrixPlan {
     selector: NodeId,
     lower_ms: i64,
     end_ms: i64,
+    extension: Option<ExtendedMatrix>,
+}
+
+#[derive(Clone, Copy)]
+struct ExtendedMatrix {
+    window: RateWindow,
+    smoothed: bool,
 }
 
 impl MatrixPlan {
@@ -37,18 +46,48 @@ impl MatrixPlan {
         let Expr::Selector(source) = &arena[selector].expression else {
             unreachable!("typed matrix selector")
         };
-        if source.anchored || source.smoothed || source.skip_histogram_buckets {
+        if source.skip_histogram_buckets {
             return Ok(None);
         }
         let tick = prepared.header.start_ms;
         let offset = prepared.adjusted_offset(selector, &source.modifiers, tick);
         let end_ms = tick.wrapping_sub(offset / 1_000_000);
-        let width_ms = prepared.range(root, range) / 1_000_000;
+        let range_ns = prepared.range(root, range);
+        let width_ms = range_ns / 1_000_000;
+        let lower_ms = end_ms.wrapping_sub(width_ms);
+        let extension = if source.anchored || source.smoothed {
+            let smoothed = source.smoothed && !source.anchored;
+            let lookback_ms = prepared.lookback_ms(query.options.lookback_ms);
+            // Raw matrix selection rounds the range and each lookback separately.
+            let (Some(start), Some(end)) = (
+                end_ms
+                    .checked_sub(width_ms)
+                    .and_then(|start| start.checked_sub(lookback_ms)),
+                end_ms.checked_add(if smoothed { lookback_ms } else { 0 }),
+            ) else {
+                return Ok(None);
+            };
+            if range_ns < 0 || lookback_ms < 0 || end.checked_sub(start).is_none() {
+                return Ok(None);
+            }
+            Some(ExtendedMatrix {
+                smoothed,
+                window: RateWindow {
+                    start_ms: start,
+                    end_ms: end,
+                    range_ns,
+                    start_timestamps: false,
+                },
+            })
+        } else {
+            None
+        };
         Ok(Some(Self {
             root,
             selector,
-            lower_ms: end_ms.wrapping_sub(width_ms),
+            lower_ms,
             end_ms,
+            extension,
         }))
     }
 
@@ -100,6 +139,29 @@ impl MatrixPlan {
                             }
                             Ok(())
                         };
+                        if let Some(extension) = self.extension {
+                            let units = extension.visit(
+                                series,
+                                self,
+                                scope,
+                                control,
+                                account,
+                                check_statistics,
+                                |time, value| {
+                                    emit_point(
+                                        sink,
+                                        ordinal,
+                                        &labels,
+                                        time,
+                                        SampleValueRef::Float(value),
+                                        control,
+                                        account,
+                                    )
+                                },
+                            )?;
+                            progress.add(units);
+                            return Ok(());
+                        }
                         let mut units = 0;
                         read_matrix(
                             series,
@@ -117,7 +179,15 @@ impl MatrixPlan {
                                 account.samples_read(sample_units);
                                 add_units(&mut units, sample_units, account);
                                 check_statistics()?;
-                                emit_point(sink, ordinal, &labels, sample, value, control, account)
+                                emit_point(
+                                    sink,
+                                    ordinal,
+                                    &labels,
+                                    sample.time_ms,
+                                    value,
+                                    control,
+                                    account,
+                                )
                             },
                         )?;
                         progress.add(units);
@@ -132,11 +202,66 @@ impl MatrixPlan {
     }
 }
 
+impl ExtendedMatrix {
+    #[allow(clippy::too_many_arguments)]
+    fn visit(
+        self,
+        series: &impl Series,
+        plan: &MatrixPlan,
+        scope: EvaluationScope<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+        mut check_statistics: impl FnMut() -> Result<(), ExecutionError>,
+        mut emit: impl FnMut(i64, f64) -> Result<(), ExecutionError>,
+    ) -> Result<u64, ExecutionError> {
+        let input = RateInput {
+            window: self.window,
+            range_start_ms: plan.lower_ms,
+            range_end_ms: plan.end_ms,
+            data_bounds: Some(scope.data_bounds),
+        };
+        let interval = MatrixInterval::new(self.window.start_ms, self.window.end_ms);
+        let Some(mut reader) = open_matrix(series, scope.data_bounds, interval, control, account)?
+        else {
+            check_statistics()?;
+            return Ok(0);
+        };
+        // Raw matrices interpolate gauges and never apply counter corrections.
+        let mut range = ForwardRange::new(input, RateKind::Delta, self.smoothed, account);
+        reader.visit(Read::Forward, control, |sample| {
+            if !sample.value.is_stale() {
+                let value = window_value(sample.value, sample.time_ms, self.window.end_ms);
+                account.samples_read(weight(value));
+            }
+            range.receive_matrix(sample);
+            Ok(())
+        })?;
+        let output = range.matrix();
+        let points = output.checked(self.smoothed, scope.prepared, control, account)?;
+        check_statistics()?;
+        let mut logical = 0;
+        if let Some(points) = points {
+            emit(plan.lower_ms, points.left)?;
+            let expected = points.interior.end - points.interior.start;
+            if expected > 0
+                && reader.replay_floats_between(plan.lower_ms, plan.end_ms, control, &mut emit)?
+                    != expected
+            {
+                return Err(StorageError::Invalid("provider replay changed sample count").into());
+            }
+            emit(plan.end_ms, points.right)?;
+            logical = expected + 2;
+        }
+        reader.release(control)?;
+        Ok(logical)
+    }
+}
+
 fn emit_point(
     sink: &mut impl OutputSink,
     ordinal: usize,
     labels: crate::storage::LabelsRef<'_>,
-    sample: SampleRef<'_>,
+    time_ms: i64,
     value: SampleValueRef<'_>,
     control: &Control,
     account: &QueryAccounting,
@@ -157,7 +282,7 @@ fn emit_point(
         ordinal,
         labels,
         SampleRef {
-            time_ms: sample.time_ms,
+            time_ms,
             start_time_ms: 0,
             value: converted.as_ref().map_or(value, OwnedValue::as_ref),
         },
@@ -187,6 +312,56 @@ mod tests {
         Engine::default()
             .compile(source, EngineOptions::default(), &Control::default())
             .unwrap()
+    }
+
+    #[test]
+    fn extended_matrix_brackets_enclose_the_original_interior_on_one_handle() {
+        fn sample(index: usize) -> Sample {
+            let (time_ms, value) = [(-1500, 10.0), (-500, 5.0), (500, 2.0), (1500, 4.0)][index];
+            Sample {
+                time_ms,
+                start_time_ms: 0,
+                value: SampleValue::Float(value),
+            }
+        }
+
+        let engine = Engine::default();
+        let control = Control::default();
+        let mut settings = EngineOptions::default();
+        settings.parser.extended_range_selectors = true;
+        settings.lookback_ms = 1500;
+        for (modifier, left, right, read) in [("anchored", 10.0, 5.0, 2), ("smoothed", 7.5, 3.5, 4)]
+        {
+            let query = engine
+                .compile(
+                    format!("counter_total[1s] {modifier}").as_bytes(),
+                    settings,
+                    &control,
+                )
+                .unwrap();
+            let mut provider = FixtureProvider::new(4, 1, 1);
+            provider.series[0].source.sample = sample;
+            let report = query.collect_streaming_reported(&provider, instant(0), &control);
+            let result = report.result.unwrap();
+            let [row] = &result.series[..] else {
+                panic!("expected one matrix series")
+            };
+            let expected: [(i64, f64); 3] = [(-1000, left), (-500, 5.0), (0, right)];
+            assert_eq!(row.points.len(), expected.len());
+            for (p, (time, value)) in row.points.iter().zip(expected) {
+                assert_eq!(p.time_ms, time);
+                assert!(matches!(p.value, OwnedValue::Float(v) if v.to_bits() == value.to_bits()));
+            }
+            let stats = report.observations.statistics.samples;
+            assert_eq!(
+                (stats.total_queryable_samples, stats.samples_read),
+                (3, read)
+            );
+            assert_eq!(series_opens(&provider), 1);
+            provider.assert_closed();
+            drop((result, query));
+            engine.accounting.snapshot().assert_memory_released();
+        }
     }
 
     #[test]

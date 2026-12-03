@@ -2,7 +2,7 @@
 //! Evaluate one physical matrix window and publish its result on the query clock.
 use super::*;
 use crate::{
-    range_extended::ForwardRate,
+    range_extended::ForwardRange,
     range_float::{RateKind, RateWindow},
     range_step::Kernel,
     statistics::{ValueParts, add_units, repeated_units, weight},
@@ -213,11 +213,11 @@ impl FoldRun<'_> {
         let (control, account) = (self.control, self.account);
         enum Reducer {
             Window(Kernel),
-            Extended(ForwardRate),
+            Extended(ForwardRange),
         }
         let mut reducer = match window.extended_rate {
             Some((kind, smoothed)) => {
-                Reducer::Extended(ForwardRate::new(physical.into(), kind, smoothed, account))
+                Reducer::Extended(ForwardRange::new(physical.into(), kind, smoothed, account))
             }
             None => Reducer::Window(Kernel::new(
                 window.function,

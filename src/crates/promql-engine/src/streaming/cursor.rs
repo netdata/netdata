@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Adapter for existing repeatable, borrowed-page providers.
 use super::*;
-use crate::storage::{SampleCursor, Series};
+use crate::{
+    storage::{SampleCursor, Series},
+    value::SampleValueRef,
+};
 
 struct CursorSource<'a, C> {
     cursor: ResourceOwner<C>,
@@ -227,6 +230,35 @@ impl<'a, S: SeriesSource> MatrixStream<'a, S> {
             }
             Ok(())
         })
+    }
+
+    /// A raw extended matrix has already classified the entire window before replaying its interior.
+    pub(crate) fn replay_floats_between(
+        &mut self,
+        lower_ms: i64,
+        upper_ms: i64,
+        control: &Control,
+        mut emit: impl FnMut(i64, f64) -> Result<(), ExecutionError>,
+    ) -> Result<u64, ExecutionError> {
+        let start = lower_ms.saturating_add(1).max(self.stream.bounds.start_ms);
+        let end = upper_ms.saturating_sub(1).min(self.stream.bounds.end_ms);
+        let mut count = 0;
+        if start <= end {
+            self.stream
+                .replay_window(start, end, control, |sample, _| {
+                    let SampleValueRef::Float(value) = sample.value else {
+                        return Err(
+                            StorageError::Invalid("provider replay changed sample kinds").into(),
+                        );
+                    };
+                    if !sample.value.is_stale() {
+                        emit(sample.time_ms, value)?;
+                        count += 1;
+                    }
+                    Ok(())
+                })?;
+        }
+        Ok(count)
     }
 
     pub(crate) fn release(mut self, control: &Control) -> Result<(), ExecutionError> {
