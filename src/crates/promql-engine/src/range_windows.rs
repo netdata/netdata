@@ -16,7 +16,8 @@ use crate::{
 use crate::{
     annotations::AnnotationKind,
     range_rates::{InstantPoint, RateOutput},
-    range_reduce::{FoldResult, SelectedEndpoint},
+    range_reduce::SelectedEndpoint,
+    range_step::Output,
     result::OwnedValue,
 };
 
@@ -631,10 +632,10 @@ impl MovingWindows {
         values.receive(sample, last, schedule, control, captures, work)
     }
 
-    pub(crate) fn histogram_fold(&self) -> Option<FoldKind> {
+    pub(crate) fn histogram_operator(&self) -> Option<RollingOperator> {
         match self {
             Self::Fold {
-                values: FloatWindows::Rolling(_, RollingOperator::Numeric(kind)),
+                values: FloatWindows::Rolling(_, kind),
                 replay_histograms: true,
                 ..
             } => Some(*kind),
@@ -647,7 +648,7 @@ impl MovingWindows {
         &self,
         last_float: Option<i64>,
         width: i64,
-    ) -> Option<i64> {
+    ) -> Option<(i64, u64)> {
         let Self::Fold {
             histograms: Some(histograms),
             replay_histograms: true,
@@ -659,7 +660,9 @@ impl MovingWindows {
         let active = &histograms.windows.active;
         let first =
             active.partition_point(|(tick, _, _)| last_float.is_some_and(|t| t > *tick - width));
-        active.get(first).map(|w| w.0)
+        active
+            .get(first)
+            .map(|&(tick, before, _)| (tick, histograms.windows.position - before))
     }
 
     pub(crate) fn finish_before(
@@ -682,7 +685,7 @@ impl MovingWindows {
             control,
             captures,
             account,
-            &mut |_| unreachable!("histogram arithmetic requires a completed forward visit"),
+            &mut |_, _| unreachable!("histogram arithmetic requires a completed forward visit"),
             emit,
         )
     }
@@ -695,7 +698,7 @@ impl MovingWindows {
         control: &Control,
         captures: &mut OwnedSamples,
         account: &QueryAccounting,
-        replay: &mut impl FnMut(i64) -> Result<FoldResult, ExecutionError>,
+        replay: &mut impl FnMut(i64, u64) -> Result<Output, ExecutionError>,
         emit: &mut impl FnMut(
             i64,
             Option<SampleValueRef<'_>>,
@@ -703,12 +706,11 @@ impl MovingWindows {
             &[Option<AnnotationKind>],
         ) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        let (values, histograms, replay_histograms) = match self {
+        let histogram_operator = self.histogram_operator();
+        let (values, histograms) = match self {
             Self::Fold {
-                values,
-                histograms,
-                replay_histograms,
-            } => (values, histograms, *replay_histograms),
+                values, histograms, ..
+            } => (values, histograms),
             Self::Selected {
                 windows, values, ..
             } => {
@@ -788,13 +790,13 @@ impl MovingWindows {
         let mut histograms = histograms.drain_before(time).peekable();
         // Drain in tick order; the final call emits histogram-only windows after the last float.
         let mut complete = |float: Option<(i64, Option<f64>, u64)>| {
-            while let Some((tick, _, weight)) =
+            while let Some((tick, count, weight)) =
                 histograms.next_if(|(tick, _, _)| float.is_none_or(|(end, _, _)| *tick < end))
             {
                 control.check()?;
                 let units = report_units(weight, account);
-                if replay_histograms {
-                    let result = replay(tick)?;
+                if histogram_operator.is_some_and(|kind| kind.needs_histogram_pass(count)) {
+                    let result = replay(tick, count)?;
                     emit(
                         tick,
                         result.value.as_ref().map(OwnedValue::as_ref),
@@ -807,7 +809,7 @@ impl MovingWindows {
             }
             if let Some((end, value, units)) = float {
                 if let Some((_, _, weight)) = histograms.next_if(|(tick, _, _)| *tick == end) {
-                    let (value, note) = if replay_histograms {
+                    let (value, note) = if histogram_operator.is_some() {
                         (None, AnnotationKind::MixedFloatsHistograms)
                     } else {
                         (

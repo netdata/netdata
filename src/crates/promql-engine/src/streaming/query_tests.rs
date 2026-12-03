@@ -239,6 +239,68 @@ fn moving_sum_and_average_replay_only_the_histogram_suffix_after_a_float() {
 }
 
 #[test]
+fn moving_histogram_rates_apply_resets_after_subtraction_in_source_order() {
+    use crate::histogram::{COUNTER_RESET, FloatHistogram, NOT_RESET, UNKNOWN_RESET};
+
+    fn sample(index: usize) -> Sample {
+        let count = [1e16, 1e16, 1., 3.][index];
+        Sample {
+            time_ms: (index as i64 + 1) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::FloatHistogram(FloatHistogram {
+                reset_hint: [UNKNOWN_RESET, NOT_RESET, COUNTER_RESET, COUNTER_RESET][index],
+                count,
+                zero_count: count,
+                sum: count,
+                ..Default::default()
+            }),
+        }
+    }
+
+    let engine = Engine::default();
+    let control = Control::default();
+    for (name, expected) in [
+        ("increase", [6.666666666666666_f64, 8.]),
+        ("rate", [1.6666666666666665_f64, 2.]),
+        ("delta", [-1.3333333333333328e16_f64, -1.999999999999999e16]),
+    ] {
+        let expression = format!("{name}(counter_total[4s])");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        for page_size in [1, 17] {
+            for private in [false, true] {
+                let mut provider = FixtureProvider::new(4, page_size, 1);
+                provider.series[0].source.sample = sample;
+                let (answer, _) = collect(&query, &provider, range(4000, 5000, 1000), private);
+                let [series] = &answer.series[..] else {
+                    panic!("expected one series")
+                };
+                assert_eq!(series.points.len(), 2);
+                for (point, want) in series.points.iter().zip(expected) {
+                    let OwnedValue::Histogram(histogram) = &point.value else {
+                        panic!("expected histogram at {}", point.time_ms);
+                    };
+                    assert_eq!(histogram.as_ref().count.to_bits(), want.to_bits());
+                    assert_eq!(histogram.as_ref().sum.to_bits(), want.to_bits());
+                }
+                if private {
+                    assert_eq!(
+                        provider.series[0]
+                            .source
+                            .counters
+                            .opened
+                            .load(Ordering::Relaxed),
+                        1
+                    );
+                }
+            }
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn moving_instant_rates_require_two_members_in_each_window_and_use_the_last_pair() {
     use crate::histogram::{COUNTER_RESET, FloatHistogram, NOT_RESET};
 

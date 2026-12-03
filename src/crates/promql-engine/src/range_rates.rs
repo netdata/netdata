@@ -123,6 +123,10 @@ pub(crate) enum Step {
     Instant(InstantStep),
 }
 impl Step {
+    pub(crate) fn for_histograms(input: RateInput, kind: RateKind) -> Self {
+        Self::Native(NativeStep::new(input, kind))
+    }
+
     pub(crate) fn new(input: RateInput, function: RateFunction) -> Self {
         match function {
             RateFunction::Extrapolated(kind) => Self::Float {
@@ -169,7 +173,7 @@ impl Step {
                     return Ok(None);
                 };
                 if result.value == RateValue::Histogram {
-                    *self = Self::Native(NativeStep::new(*input, *kind));
+                    *self = Self::for_histograms(*input, *kind);
                     return Ok(None);
                 }
                 let mut output = RateOutput::default();

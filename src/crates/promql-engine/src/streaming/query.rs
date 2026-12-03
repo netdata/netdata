@@ -278,6 +278,7 @@ impl FoldRun<'_> {
         if let Operator::Window(WindowOperator::Rolling(RollingOperator::Extrapolated(kind))) =
             self.plan.operator
             && RateFunction::Extrapolated(kind).checks_counter_name()
+            && matches!(value, SampleValueRef::Float(_))
             && crate::range_rates::possible_non_counter_name(name)
         {
             self.window_notes(&[Some(AnnotationKind::PossibleNonCounter)], name)?;
@@ -526,25 +527,28 @@ impl Plan {
                     )]
                 );
             let terminal_window = node == root
-                && matches!(
-                    function,
+                && match function {
+                    RangeFunction::Rate(RateFunction::Extrapolated(_)) => {
+                        !query.options.start_timestamps
+                    }
                     RangeFunction::Numeric(_)
-                        | RangeFunction::Rate(RateFunction::Instant { .. })
-                        | RangeFunction::Fold(
-                            FoldKind::Sum
-                                | FoldKind::Avg
-                                | FoldKind::Count
-                                | FoldKind::Present
-                                | FoldKind::Min
-                                | FoldKind::Max
-                                | FoldKind::Stdvar
-                                | FoldKind::Stddev
-                                | FoldKind::First
-                                | FoldKind::Last
-                                | FoldKind::Changes
-                                | FoldKind::Resets
-                        )
-                );
+                    | RangeFunction::Rate(RateFunction::Instant { .. })
+                    | RangeFunction::Fold(
+                        FoldKind::Sum
+                        | FoldKind::Avg
+                        | FoldKind::Count
+                        | FoldKind::Present
+                        | FoldKind::Min
+                        | FoldKind::Max
+                        | FoldKind::Stdvar
+                        | FoldKind::Stddev
+                        | FoldKind::First
+                        | FoldKind::Last
+                        | FoldKind::Changes
+                        | FoldKind::Resets,
+                    ) => true,
+                    _ => false,
+                };
             let ordinary_maps = maps.iter().all(|map| {
                 matches!(
                     map,
@@ -861,7 +865,9 @@ impl Plan {
         let mut decoder = self
             .statistics_only
             .then(crate::histogram_stats::StatisticsDecoder::default);
-        let kind = windows.histogram_fold();
+        let kind = windows.histogram_operator();
+        let needs_pass =
+            |&(_, count): &(i64, u64)| kind.is_some_and(|op| op.needs_histogram_pass(count));
         let mut last_histogram = None;
         let mut last_float = None;
         let end = self.last.min(bounds.end_ms);
@@ -871,7 +877,10 @@ impl Plan {
                     input.advance_window_until(self.last, kind.is_some(), control, |s, _| {
                         let pending =
                             windows.first_histogram_window(last_float, self.schedule.width);
-                        if pending.is_some_and(|tick| tick < s.time_ms) {
+                        if pending
+                            .filter(needs_pass)
+                            .is_some_and(|(tick, _)| tick < s.time_ms)
+                        {
                             // This successor proves the gap. Replay before admitting the successor.
                             return Ok(ControlFlow::Break(s.time_ms - 1));
                         }
@@ -909,8 +918,10 @@ impl Plan {
                             && s.time_ms < self.last
                             && (s.time_ms - self.first) % self.schedule.step_ms == 0
                         {
-                            if windows.first_histogram_window(last_float, self.schedule.width)
-                                == Some(s.time_ms)
+                            if windows
+                                .first_histogram_window(last_float, self.schedule.width)
+                                .filter(needs_pass)
+                                .is_some_and(|(tick, _)| tick == s.time_ms)
                             {
                                 return Ok(ControlFlow::Break(s.time_ms));
                             }
@@ -926,14 +937,15 @@ impl Plan {
                         Ok(ControlFlow::Continue(()))
                     })?;
                 let pending = windows.first_histogram_window(last_float, self.schedule.width);
-                if through == end && pending.is_none() {
+                if through == end && pending.filter(needs_pass).is_none() {
                     // Finish the remaining ordinary outputs after dropping this member's cursor.
                     return Ok(None);
                 }
-                let mut replay = |tick| {
-                    self.replay_histogram_fold(
-                        kind.expect("classified histogram fold"),
+                let mut replay = |tick, count| {
+                    self.replay_histogram_window(
+                        kind.expect("classified histogram window"),
                         tick,
+                        count,
                         last_histogram.expect("occupied histogram window"),
                         &mut input,
                         control,
@@ -952,15 +964,18 @@ impl Plan {
                 )?;
                 let pending = windows.first_histogram_window(last_float, self.schedule.width);
                 if through == end {
-                    return if pending == Some(self.last) {
-                        replay(self.last).map(Some)
+                    return if let Some((tick, count)) = pending.filter(needs_pass)
+                        && tick == self.last
+                    {
+                        replay(tick, count).map(Some)
                     } else {
                         Ok(None)
                     };
                 }
                 // A fixed window that contains a float can never require histogram arithmetic.
-                let released =
-                    pending.map_or(through, |tick| (tick - self.schedule.width).min(through));
+                let released = pending.map_or(through, |(tick, _)| {
+                    (tick - self.schedule.width).min(through)
+                });
                 if input.keep_from().is_some_and(|from| from <= released) {
                     input.release_through(released, control)?;
                 }
@@ -977,7 +992,7 @@ impl Plan {
             control,
             &mut captures,
             account,
-            &mut |_| {
+            &mut |_, _| {
                 Ok(final_histogram
                     .take()
                     .expect("final histogram arithmetic completed before close"))
@@ -987,16 +1002,19 @@ impl Plan {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn replay_histogram_fold(
+    fn replay_histogram_window(
         &self,
-        kind: FoldKind,
+        kind: RollingOperator,
         tick: i64,
+        members: u64,
         last_member: i64,
         reader: &mut crate::streaming::SeriesReader<'_, impl crate::streaming::SeriesSource>,
         control: &Control,
         account: &QueryAccounting,
         work: &mut WindowWork,
-    ) -> Result<crate::range_reduce::FoldResult, ExecutionError> {
+    ) -> Result<crate::range_step::Output, ExecutionError> {
+        use crate::range_step::{Kernel, Pass};
+
         let start = (tick - self.schedule.width + 1)
             .max(reader.keep_from().expect("retained histogram window"));
         let grid = Grid {
@@ -1004,29 +1022,46 @@ impl Plan {
             end_ms: tick,
             interval_ms: self.schedule.step_ms,
         };
-        let mut fold = crate::range_reduce::FoldStep::for_histogram_window(kind);
-        let mut seen = None;
-        // The forward scan already proved the right edge, so replay can stop at the last live member.
-        reader.replay_window(start, last_member, control, |sample, _| {
-            let sample = numeric::first_window_view(sample, grid);
-            if !sample.value.is_stale() {
-                if matches!(sample.value, SampleValueRef::Float(_)) {
-                    return Err(StorageError::Invalid("histogram window changed on replay").into());
-                }
-                seen = Some(sample.time_ms);
-                work.folds = work.folds.saturating_add(1);
-                fold.receive(sample, control, account)
-                    .map_err(crate::range_step::fold_error)?;
+        let mut kernel = match kind {
+            RollingOperator::Numeric(kind) => {
+                Kernel::Fold(crate::range_reduce::FoldStep::for_histogram_window(kind))
             }
-            Ok(())
-        })?;
-        if seen != Some(last_member) {
-            return Err(StorageError::Invalid("histogram window changed on replay").into());
+            RollingOperator::Extrapolated(kind) => {
+                let window = self.schedule.rate_window(tick, false);
+                Kernel::Rate(crate::range_rates::Step::for_histograms(
+                    window.into(),
+                    kind,
+                ))
+            }
+        };
+        loop {
+            let mut last_seen = None;
+            let mut count = 0;
+            // The forward scan already proved the right edge. Each pass ends at the last live member.
+            reader.replay_window(start, last_member, control, |sample, _| {
+                let sample = numeric::first_window_view(sample, grid);
+                if !sample.value.is_stale() {
+                    if matches!(sample.value, SampleValueRef::Float(_)) {
+                        return Err(
+                            StorageError::Invalid("histogram window changed on replay").into()
+                        );
+                    }
+                    last_seen = Some(sample.time_ms);
+                    count += 1;
+                    work.folds = work.folds.saturating_add(1);
+                    kernel.receive(sample, control, account)?;
+                }
+                Ok(())
+            })?;
+            if count != members || last_seen != Some(last_member) {
+                return Err(StorageError::Invalid("histogram window changed on replay").into());
+            }
+            match kernel.finish_pass(control, account)? {
+                Pass::Complete(result) => return Ok(result),
+                Pass::Replay => {}
+                Pass::Backing(_) => unreachable!("histogram folds and rates need no backing store"),
+            }
         }
-        Ok(fold
-            .finish_pass(control, account)
-            .map_err(crate::range_step::fold_error)?
-            .expect("one chronological histogram arithmetic pass"))
     }
 
     fn tick_bounds(&self) -> TimeBounds {
@@ -1039,9 +1074,10 @@ impl Plan {
     fn open_windows(&self, operator: WindowOperator, account: &QueryAccounting) -> MovingWindows {
         // A grouped consumer can queue floats. A float map removes every histogram before that queue.
         let accepts_histograms = match operator {
-            WindowOperator::Rolling(RollingOperator::Numeric(FoldKind::Sum | FoldKind::Avg)) => {
-                self.aggregate.is_none()
-            }
+            WindowOperator::Rolling(
+                RollingOperator::Numeric(FoldKind::Sum | FoldKind::Avg)
+                | RollingOperator::Extrapolated(_),
+            ) => self.aggregate.is_none(),
             WindowOperator::Instant { .. } => self.aggregate.is_none(),
             WindowOperator::Last | WindowOperator::Select(FoldKind::First) => {
                 self.aggregate.is_none()

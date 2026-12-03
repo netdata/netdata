@@ -43,12 +43,9 @@ impl Plan {
         notes: &mut AnnotationBuilder,
     ) -> Result<(), ExecutionError> {
         let _inner = account.phase(crate::statistics::Phase::Inner);
-        let physical = RateWindow {
-            start_ms: window.source_end_ms - self.schedule.width,
-            end_ms: window.source_end_ms,
-            range_ns: self.schedule.range_ns,
-            start_timestamps: compiled.options.start_timestamps,
-        };
+        let physical = self
+            .schedule
+            .rate_window(window.source_end_ms, compiled.options.start_timestamps);
         let projection = self.projection;
         let mut tick =
             ProductiveTick::new(None, false, compiled.options.delayed_name_removal, account);

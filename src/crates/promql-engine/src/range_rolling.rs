@@ -16,6 +16,14 @@ pub(crate) enum RollingOperator {
     Numeric(FoldKind),
 }
 
+#[cfg(any(test, feature = "qualification"))]
+impl RollingOperator {
+    // Extrapolation without source start timestamps requires two live members.
+    pub(crate) fn needs_histogram_pass(self, count: u64) -> bool {
+        matches!(self, Self::Numeric(_)) || count >= 2
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct WindowSchedule {
     pub(crate) step_ms: i64,
@@ -35,6 +43,15 @@ pub(crate) fn first_window_tick(time: i64, first: i64, last: i64, step: i64) -> 
 }
 
 impl WindowSchedule {
+    pub(crate) fn rate_window(self, end_ms: i64, start_timestamps: bool) -> RateWindow {
+        RateWindow {
+            start_ms: end_ms - self.width,
+            end_ms,
+            range_ns: self.range_ns,
+            start_timestamps,
+        }
+    }
+
     // A window (end - width, end] is allocated only after its first present sample.
     pub(crate) fn open_for_sample(
         self,
@@ -180,12 +197,7 @@ impl Windows {
                         stride.tick()?;
                         delta = source_add(delta, correction);
                     }
-                    let window = RateWindow {
-                        start_ms: w.end - schedule.width,
-                        end_ms: w.end,
-                        range_ns: schedule.range_ns,
-                        start_timestamps: false,
-                    };
+                    let window = schedule.rate_window(w.end, false);
                     extrapolation_factor(
                         window.into(),
                         kind,
