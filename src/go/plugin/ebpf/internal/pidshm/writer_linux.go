@@ -5,7 +5,6 @@
 package pidshm
 
 /*
-#include <stdlib.h>
 #include "pid_shm_linux.h"
 */
 import "C"
@@ -15,20 +14,20 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"unsafe"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/cachemetrics"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/posixshm"
 )
 
 // MaxRows is the fixed capacity accepted by the v6 consumers.
 const MaxRows = C.PID_SHM_MAX_ROWS
 
-const semaphorePathPrefix = C.PID_SHM_SEM_PATH_PREFIX
+const semaphorePathPrefix = posixshm.SemaphorePathPrefix
 
 type linuxWriter struct {
 	mu     sync.Mutex
-	native *C.struct_pid_shm
+	native *posixshm.Writer
 	rows   []C.struct_ebpf_pid_stat
 }
 
@@ -38,21 +37,20 @@ func Open() (Writer, error) {
 }
 
 func openNamed(shm, sem string) (Writer, error) {
-	var shmName, semName *C.char
-	if shm != "" || sem != "" {
-		if shm == "" || sem == "" || strings.ContainsRune(shm, 0) || strings.ContainsRune(sem, 0) {
-			return nil, fmt.Errorf("invalid v6 PID SHM object names")
-		}
-		shmName = C.CString(shm)
-		defer C.free(unsafe.Pointer(shmName))
-		semName = C.CString(sem)
-		defer C.free(unsafe.Pointer(semName))
+	if shm == "" && sem == "" {
+		shm = C.NETDATA_EBPFGO_INTEGRATION_NAME
+		sem = C.NETDATA_EBPFGO_SHM_INTEGRATION_NAME
+	} else if shm == "" || sem == "" || strings.ContainsRune(shm, 0) || strings.ContainsRune(sem, 0) {
+		return nil, fmt.Errorf("invalid v6 PID SHM object names")
 	}
 
-	var native *C.struct_pid_shm
-	var operation *C.char
-	if result := C.pid_shm_open(&native, shmName, semName, &operation); result != 0 {
-		return nil, fmt.Errorf("%s: %w", C.GoString(operation), syscall.Errno(result))
+	native, err := posixshm.Open(shm, sem, posixshm.Layout{
+		RowSize:                  C.sizeof_struct_ebpf_pid_stat,
+		MaxRows:                  MaxRows,
+		AllowPartialExistingRows: true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open v6 PID SHM: %w", err)
 	}
 	return &linuxWriter{native: native}, nil
 }
@@ -64,7 +62,7 @@ func (w *linuxWriter) Publish(snapshot Snapshot) error {
 		return fmt.Errorf("v6 PID SHM publisher is closed")
 	}
 
-	var flags C.uint32_t
+	var flags uint32
 	if snapshot.CachestatInterval > 0 {
 		flags |= C.EBPFGO_SHM_FLAG_CACHESTAT
 	}
@@ -139,10 +137,10 @@ func (w *linuxWriter) Publish(snapshot Snapshot) error {
 	}
 
 	// Give a slower live contributor its full stale window if the faster job stalls.
-	interval := C.uint32_t(max(snapshot.CachestatInterval, snapshot.DCStatInterval, snapshot.FDInterval, snapshot.SocketInterval))
-	var operation *C.char
-	if result := C.pid_shm_publish(w.native, unsafe.SliceData(w.rows), C.size_t(len(w.rows)), flags, interval, &operation); result != 0 {
-		return fmt.Errorf("%s: %w", C.GoString(operation), syscall.Errno(result))
+	interval := max(snapshot.CachestatInterval, snapshot.DCStatInterval, snapshot.FDInterval, snapshot.SocketInterval)
+	wire := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(w.rows))), len(w.rows)*C.sizeof_struct_ebpf_pid_stat)
+	if err := w.native.Publish(wire, flags, interval); err != nil {
+		return fmt.Errorf("publish v6 PID SHM: %w", err)
 	}
 	return nil
 }
@@ -212,7 +210,7 @@ func (w *linuxWriter) Close() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.native != nil {
-		C.pid_shm_close(w.native)
+		w.native.Close()
 		w.native = nil
 		w.rows = nil
 	}

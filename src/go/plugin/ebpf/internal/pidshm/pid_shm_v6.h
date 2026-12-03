@@ -6,7 +6,7 @@
 #ifndef NETDATA_APPS_EBPF_SHARED_PID_ROW_H
 #define NETDATA_APPS_EBPF_SHARED_PID_ROW_H 1
 
-#include <stdint.h>
+#include "../posixshm/snapshot_header.h"
 
 #ifndef EBPF_MAX_COMPARE_NAME
 #define EBPF_MAX_COMPARE_NAME 95
@@ -28,21 +28,6 @@
  * Version suffix ensures old consumers never map the new layout at the wrong offset. */
 #define NETDATA_EBPFGO_INTEGRATION_NAME "/netdata_shm_integration_ebpfgo_v6"
 #define NETDATA_EBPFGO_SHM_INTEGRATION_NAME "/netdata_sem_integration_ebpfgo_v6"
-
-/* SHM header written at byte-offset 0; the ebpf_pid_stat[] array follows
- * immediately.  sizeof == 24 so entries start on an 8-byte boundary, which
- * satisfies the alignment of the uint64_t fields inside ebpf_pid_stat.
- * Producers set flags, update_every_s, live_count, and last_publish_ut before
- * releasing the semaphore; consumers use them to determine which modules
- * contributed data this cycle, how many entries to copy (live_count), and
- * whether the payload is still live. */
-struct ebpfgo_shm_header {
-    uint32_t flags;           /* EBPFGO_SHM_FLAG_* bits set by the active publisher(s) */
-    uint32_t update_every_s;  /* publish interval in seconds; 0 = unknown (old writer) */
-    uint64_t last_publish_ut; /* CLOCK_MONOTONIC, usec; 0 means no live producer */
-    uint32_t live_count;      /* entries written this cycle; reader copies only this many */
-    uint32_t publisher_pid;   /* PID of the current segment owner; 0 = no live producer */
-};
 
 #define EBPFGO_SHM_FLAG_CACHESTAT 0x01u /* cachestat per-PID fields are valid */
 #define EBPFGO_SHM_FLAG_SOCKET    0x02u /* socket per-PID fields are valid */
@@ -178,76 +163,5 @@ struct ebpf_pid_stat {
     struct ebpf_socket_publish_apps socket;
     struct ebpf_publish_vfs vfs;
 };
-
-#ifdef __linux__
-#include <errno.h>
-#include <semaphore.h>
-#include <stdbool.h>
-#include <time.h>
-
-/* Returns the current CLOCK_MONOTONIC timestamp in microseconds.
- * All SHM writers and readers MUST use this so that last_publish_ut
- * comparisons stay on the same clock.  Do NOT use now_monotonic_usec()
- * here: libnetdata resolves that to CLOCK_MONOTONIC_RAW, which drifts
- * relative to CLOCK_MONOTONIC on NTP-disciplined hosts. */
-static inline uint64_t ebpfgo_shm_now_monotonic_usec(void)
-{
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
-        return 0;
-    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
-}
-
-/* Timed semaphore acquire: 200 ms deadline, CLOCK_MONOTONIC.
- *
- * sem_timedwait requires a CLOCK_REALTIME absolute deadline; an NTP forward
- * step can push that deadline into the past, causing immediate ETIMEDOUT and
- * a spurious replace_generation.  We avoid that by measuring the deadline
- * with CLOCK_MONOTONIC and polling with sem_trywait + clock_nanosleep. */
-static inline bool ebpfgo_shm_sem_wait(sem_t *sem)
-{
-    if (!sem || sem == SEM_FAILED) {
-        errno = EINVAL;
-        return false;
-    }
-
-    uint64_t now = ebpfgo_shm_now_monotonic_usec();
-    if (!now)
-        return false;
-    const uint64_t deadline = now + 200000;
-
-    while (1) {
-        if (sem_trywait(sem) == 0)
-            return true;
-        if (errno != EAGAIN)
-            return false;
-
-        now = ebpfgo_shm_now_monotonic_usec();
-        if (!now)
-            return false;
-        if (now >= deadline) {
-            errno = ETIMEDOUT;
-            return false;
-        }
-
-        // Signals do not move the next probe or the overall deadline.
-        uint64_t wake = now + 1000;
-        if (wake > deadline)
-            wake = deadline;
-        const struct timespec next_probe = {
-            .tv_sec = (time_t)(wake / 1000000),
-            .tv_nsec = (long)((wake % 1000000) * 1000),
-        };
-        int r;
-        do {
-            r = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next_probe, NULL);
-        } while (r == EINTR);
-        if (r != 0) {
-            errno = r;
-            return false;
-        }
-    }
-}
-#endif /* __linux__ */
 
 #endif

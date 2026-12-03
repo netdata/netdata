@@ -13,7 +13,7 @@ MODULES = ROOT / 'packaging/cmake/Modules'
 
 
 class EbpfDevPermissionsTest(unittest.TestCase):
-    def test_only_explicit_root_install_grants_sys_admin(self):
+    def test_only_explicit_root_install_grants_dev_capabilities(self):
         installer = (ROOT / 'netdata-installer.sh').read_text()
         start = installer.index('# --- plugins ----')
         end = installer.index('[ -n "${GITHUB_ACTIONS}" ]', start)
@@ -37,7 +37,7 @@ ENABLE_EBPF_DEV=$2
                     result = subprocess.run(['sh', '-ec', script, 'test', prefix, enabled, uid],
                                             capture_output=True, text=True, check=True)
                     grants = [line for line in result.stdout.splitlines() if line.startswith('setcap ')]
-                    expected = [f'setcap cap_sys_admin=ep {plugin}'] if (uid, enabled) == ('0', '1') else []
+                    expected = [f'setcap cap_net_raw,cap_sys_admin=ep {plugin}'] if (uid, enabled) == ('0', '1') else []
                     self.assertEqual(grants, expected)
 
 
@@ -94,7 +94,7 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
             src = Path(temp)
             ebpf_dir = Path('src/go/plugin/ebpf')
             probes = [ebpf_dir / 'bpf' / f'{name}.bpf.c'
-                      for name in ('cachestat', 'dcstat', 'fd', 'socket')]
+                      for name in ('cachestat', 'dcstat', 'dns', 'fd', 'socket')]
             probe_inputs = [*probes, ebpf_dir / 'bpf/probe.h', ebpf_dir / 'internal/socket/counters.h']
             for probe_input in probe_inputs:
                 (src / probe_input).parent.mkdir(parents=True, exist_ok=True)
@@ -105,6 +105,7 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
                 ebpf_dir / 'internal/pidmap/layout.h',
                 ebpf_dir / 'internal/pidmap/maps.h',
                 ebpf_dir / 'internal/pidring/maps.h',
+                ebpf_dir / 'internal/posixshm/snapshot_header.h',
             ]
             for header in shared_headers:
                 (src / header).parent.mkdir(parents=True, exist_ok=True)
