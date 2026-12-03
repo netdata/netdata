@@ -343,6 +343,7 @@
   "native": {
     "workload": "Twenty dense tier-zero gauges with sixty adjacent instantaneous differences. The native incremental_sum over 61 one-second buckets starts with one checked null per metric. PromQL idelta over two consecutive gauge samples produces the following 60 rows. The comparison includes the leading native bucket.",
     "method": "Four fresh restores per arm. First use is timed separately. The repeat is the mean of calls two and three within each restore. Call four requests statistics. Ownership comes from separate instrumented restores.",
+    "timingAttribution": "The reader and position counts agree between PromQL arms. The cause of the 1.28 times repeat latency relative to the frozen evaluator was not isolated.",
     "requests": 48,
     "checkedValues": 57600,
     "medians": {

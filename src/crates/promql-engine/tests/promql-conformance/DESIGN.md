@@ -407,7 +407,8 @@ On 20 dense gauges, the native `incremental_sum` took 7.94 ms on first use and 1
 repeat. Streaming `idelta` took 19.29 and 6.11 ms. The frozen evaluator took 15.55 and 4.79 ms.
 Both PromQL evaluators consumed 1,220 distinct positions for 2,400 window memberships, with
 20 cursors and zero replay. In the matched pairs, streaming took 3.20× native time on repeat
-and 1.28× frozen time. The first-request RSS increases were 8.67 MiB native and 4.19 MiB
+and 1.28× frozen time. The measured storage counts agree and the timing run did not isolate
+the cause of that regression. The first-request RSS increases were 8.67 MiB native and 4.19 MiB
 streaming. Streaming's traced repeat peak of query-owned and pinned memory was 170,969 bytes,
 compared with 195,489 bytes for frozen. Each ended with zero query-owned bytes and request pins.
 [Transition functions and native instantaneous differences](streaming-transitions-qualification.json)
