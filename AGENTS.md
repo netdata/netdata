@@ -804,6 +804,7 @@ and the rule for adding one; each skill's frontmatter description is the authori
     locally from a PR or docs branch; loads `docs-learn-site-structure` first
   - Also relevant: `integrations-lifecycle` (generated integration pages are published on Learn).
 - Triage.
+  - `triage-security-reports`: assess a reported Agent vulnerability and weigh remediation against user regressions
   - `triage-support-bundle`: offline investigation of a `netdata-support-bundle` archive - one host, one moment;
     alerts, missing data and collector failures, crashes, resource use, retention, streaming, cloud claiming,
     dashboard reachability, permissions, install and update, containers, Windows; the artifact map and what each
@@ -895,6 +896,7 @@ renames:
 
 | Skill | `.local/audits/<dir>/` | Holds |
 |---|---|---|
+| `triage-security-reports` | `security-reports/` | sanitized assessments of reported Agent vulnerabilities |
 | `triage-coverity` | `coverity/` | raw fetches, per-defect details, triage |
 | `triage-sonarqube` | `sonarqube/` | finding queues, FP templates |
 | `triage-codacy` | `codacy/` | local analysis output, PR issue fetches |

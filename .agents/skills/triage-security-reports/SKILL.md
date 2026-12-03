@@ -1,0 +1,58 @@
+---
+name: triage-security-reports
+description: >-
+  Assess a reported Netdata Agent vulnerability or proposed security fix. Weigh practical exploitability, privilege
+  gain, evidence and user regressions. Use the analyzer-specific skill for scanner alert handling.
+---
+
+# Triage a security report
+
+Give the maintainer two decisions. What risk does the report establish on a supported deployment? How well does the
+proposed remedy address that risk, and what would users lose?
+
+For support scope, private reporting and disclosure, follow the
+[Netdata security policy](https://github.com/netdata/netdata/security/policy).
+Keep private report details in their authorized channel, including when searching for supporting evidence. If local
+notes are needed, save a sanitized assessment under `<repo>/.local/audits/security-reports/`.
+See `AGENTS.md#sensitive-data-in-durable-artifacts`. A triage request alone authorizes assessment only.
+
+## Establish what the actor gains
+
+- Identify the affected version, component, install method and configuration. Trace the shipped entry point with the
+  relevant domain skill. For an installer report, check the package or installer hook and the account that runs it.
+- Identify who controls the input, what access they already need, and which user, service or tenant normally owns
+  the protected operation or data. State the new capability in concrete terms. If an administrator can already
+  perform the operation, check whether the report shows any additional authority or effect on another principal.
+- Check the prerequisites against defaults and supported alternatives. For a claimed race, determine whether ordinary
+  pre-existing state suffices or a narrow timing window is required. Describe which deployments satisfy those
+  conditions. Give a frequency estimate only when there is evidence for it.
+- Mark consequential claims as observed, supported by source, or still hypothetical. Cite the evidence for each
+  platform or route where the outcome differs. A test demonstrating a bad write establishes that write. Claiming
+  privilege escalation also requires evidence of who can cause it and what privileged effect follows.
+- Assess the consequence and its scope. Consider unauthorized reads or writes and loss of monitoring as well as
+  elevated privileges. A well-supported source trace can establish impact without a working exploit or an incident
+  report. If a link is missing, name the specific fact that would change the verdict.
+
+## Assess what the fix changes for users
+
+- Identify the trust boundary the remedy would enforce. Check whether it addresses the reachable cause across the
+  affected routes, including failure and fallback behavior.
+- Describe one concrete workflow before and after the change. Who loses a capability, gains a manual step, or faces
+  downtime? Distinguish affected platforms, fresh installs and upgrades where those differences matter.
+- Compare the proposed fix with a feasible alternative that preserves the workflow, when one exists. Explain the
+  remaining exposure and how to verify both the security property and ordinary user behavior. If a regression is
+  unavoidable, state the trade-off for the maintainer.
+
+## Give a disposition
+
+Lead with the **finding and urgency**, then the **remedy recommendation**. Include the decisive evidence, what users
+would lose and any uncertainty that could change either decision.
+
+- Recommend prompt remediation of an established privilege escalation or comparably serious exposure. A costly
+  remedy calls for a better fix or interim mitigation while the issue is addressed.
+- When a consequential claim remains plausible, recommend the smallest evidence check that resolves it. Explain any
+  immediate mitigation warranted while it is open.
+- When the evidence establishes an ordinary failure, identify its reliability impact and assess a fix on those
+  merits. Recommend optional hardening, or closure of the security claim, when the evidence warrants it. For closure,
+  identify the failed prerequisite or the authority the actor already has. Material residual risk goes to the
+  maintainer for a decision.
