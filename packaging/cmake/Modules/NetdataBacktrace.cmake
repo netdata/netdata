@@ -36,7 +36,9 @@ function(netdata_bundle_libbacktrace)
                 set(_backtrace_public "${CMAKE_BINARY_DIR}/libbacktrace-public")
                 file(MAKE_DIRECTORY "${_backtrace_generated}")
                 file(MAKE_DIRECTORY "${_backtrace_public}")
-                file(WRITE "${_backtrace_generated}/config.h"
+                # Write to .tmp and copy, so the headers change (and libbacktrace
+                # rebuilds) only when their content does.
+                file(WRITE "${_backtrace_generated}/config.h.tmp"
                         "#define BACKTRACE_ELF_SIZE unused\n"
                         "#define BACKTRACE_XCOFF_SIZE unused\n"
                         "#define HAVE_ATOMIC_FUNCTIONS 1\n"
@@ -47,12 +49,16 @@ function(netdata_bundle_libbacktrace)
                         "#define HAVE_SYNC_FUNCTIONS 1\n"
                         "#define HAVE_WINDOWS_H 1\n"
                         "#define HAVE_TLHELP32_H 1\n")
-                file(WRITE "${_backtrace_generated}/backtrace-supported.h"
+                file(WRITE "${_backtrace_generated}/backtrace-supported.h.tmp"
                         "#define BACKTRACE_SUPPORTED 1\n"
                         "#define BACKTRACE_USES_MALLOC 1\n"
                         "#define BACKTRACE_SUPPORTS_THREADS 1\n"
                         "#define BACKTRACE_SUPPORTS_DATA 0\n"
                         "#define BACKTRACE_SUPPORTS_MOREDATA 1\n")
+                configure_file("${_backtrace_generated}/config.h.tmp"
+                        "${_backtrace_generated}/config.h" COPYONLY)
+                configure_file("${_backtrace_generated}/backtrace-supported.h.tmp"
+                        "${_backtrace_generated}/backtrace-supported.h" COPYONLY)
                 configure_file("${_backtrace_source}/backtrace.h"
                         "${_backtrace_public}/backtrace.h" COPYONLY)
                 configure_file("${_backtrace_generated}/backtrace-supported.h"
