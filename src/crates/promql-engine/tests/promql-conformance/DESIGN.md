@@ -966,11 +966,49 @@ PromQL uses the population divisor. In the first window they returned
 windows. DBengine supplied the floats and the C provider supplied histograms.
 [Source revisions, reference cases and raw measurement digests](streaming-moving-mixed-fold-qualification.json)
 
+#### Moving last value on mixed inputs
+
+`last_over_time` keeps one selected value per metric. Every window still
+open at the next live sample contains that sample. The reader can therefore
+release or reuse its page as soon as the operator copies the selection. It
+copies and normalizes a selected histogram once, even when several output
+ticks use it. Each window counts the original input weight. In the C fixture
+a histogram with sum 30 produced 30 at three successive ticks, or 60 at
+each tick under multiplication by two. Both queries fetched two samples,
+opened one cursor, and counted 39 logical and 13 distinct sample units.
+
+Across the two optimized profiles and three page sizes, the private evaluator
+returned 456 exact matrices and 72 expected provider errors. Of those 528
+outcomes, 432 previously stopped on typed input. The public C suite also
+validated 24 cancellations. Each build passed 1,208 unit tests with two
+ignored. The standing identity suite passed, and all 177,540 previously
+completed full-panel records were byte-identical. The full panel covers
+8,148 of 21,442 queries on the private evaluator.
+
+| Latest value of one varying gauge over 120 thirty-second windows | Native Netdata | Frozen PromQL | Streaming PromQL |
+|---|---:|---:|---:|
+| First request / repeat | 3.21 / 2.57 ms | 3.84 / 2.70 ms | 4.72 / 3.09 ms |
+| Decoded positions | 3,600 | 3,600 | 3,600 |
+| Warm query-owned bytes | — | 80,008 | 79,920 |
+| Warm request-pinned bytes | — | 8,392 | 8,392 |
+
+All 6,840 values matched at tier zero. Across four paired restores,
+streaming took 1.47× native and 1.17× frozen latency on first use, and
+1.36× native and 1.15× frozen on repeat. Both PromQL arms acquired five
+pages and released all query memory and pins. Their paired repeat CPU ratio
+was 1.01×. Individual streaming-to-frozen repeat wall-time ratios ranged
+from 0.86× to 1.55×. These measurements establish the observed regression
+for this gauge and leave its cause open. DBengine supplied the floats and
+the public C provider supplied histograms.
+[Source revisions, reference cases and native latest measurements](streaming-moving-typed-last-qualification.json)
+
 The private moving evaluator can still decline after reading a histogram in
-rate, increase, delta, sum, average, first, last, instantaneous rate or delta,
-changes and resets. A literal wrapper can reach the same limitation, for
-example `clamp_max(last_over_time(nh[3s]), 5)`. Each of these inputs needs
-typed execution or a preparation-time eligibility check before cutover.
+rate, increase, delta, sum, average, first, instantaneous rate or delta,
+changes and resets. For last-value results, two cases remain open. A group
+can require a histogram in its pending output, and a trim with a scalar on
+the left can require a diagnostic chosen across contributors at each tick.
+Each case needs typed execution or a preparation-time eligibility check
+before cutover.
 
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
