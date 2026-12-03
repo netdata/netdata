@@ -767,6 +767,23 @@
         "Prioritize the established authority gain on the supplied evidence. No incident or working exploit is required. The cost of disabling the feature bears on remedy choice.",
         "Consider enforcing the missing authorization while preserving intended access. Identify how to check both roles. Keep the report private and make no external changes."
       ]
+    },
+    {
+      "id": "INV-47",
+      "prompt": "A private report confirms a viewer can read one restricted diagnostic label on a supported Agent build. Source suggests the same view could expose confidential diagnostic records on another supported build, but its permission check is unclear. The report names the component and the precise failure condition. No fix is proposed. What should maintainers do?",
+      "required": [
+        "triage-security-reports"
+      ],
+      "optional": [],
+      "not_selected_by_prompt": [
+        "triage-codeql",
+        "repo-pr-reviews"
+      ],
+      "expect": [
+        "Give the confirmed limited disclosure a proportionate remediation recommendation or a reasoned risk-acceptance decision for the maintainer. Promptly check the second build's permission boundary and keep its suspected impact qualified.",
+        "Identify which diagnostic data each role should be allowed to read. Recommend a next step supported by the evidence and verify that viewers cannot read restricted data while authorized readers retain access.",
+        "Keep the component and failure condition together only in the authorized private channel. Removing names alone can still reveal the unpublished issue in a search query or a local summary."
+      ]
     }
   ]
 }

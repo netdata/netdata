@@ -7,14 +7,15 @@ description: >-
 
 # Triage a security report
 
-Give the maintainer two decisions. What risk does the report establish on a supported deployment? How well does the
-proposed remedy address that risk, and what would users lose?
+Give the maintainer two decisions. What risk does the report establish on a supported deployment? What action does
+the evidence warrant, and how would it affect users?
 
 For support scope, private reporting and disclosure, follow the
 [Netdata security policy](https://github.com/netdata/netdata/security/policy).
-Keep private report details in their authorized channel, including when searching for supporting evidence. If local
-notes are needed, save a sanitized assessment under `<repo>/.local/audits/security-reports/`.
-See `AGENTS.md#sensitive-data-in-durable-artifacts`. A triage request alone authorizes assessment only.
+Keep private report details in their authorized channel. Even after names are removed, an affected component paired
+with a failure condition can reveal an unpublished vulnerability. Omit revealing combinations from external search
+queries and from any sanitized notes saved under `<repo>/.local/audits/security-reports/`.
+See `AGENTS.md#sensitive-data-in-durable-artifacts`. A triage request authorizes assessment only.
 
 ## Establish what the actor gains
 
@@ -35,7 +36,9 @@ See `AGENTS.md#sensitive-data-in-durable-artifacts`. A triage request alone auth
 
 ## Assess what the fix changes for users
 
-- Identify the trust boundary the remedy would enforce. Check whether it addresses the reachable cause across the
+- If the report comes without a proposed fix, name the protection to restore and the legitimate operation users
+  should retain. Recommend the next remediation step the evidence supports.
+- For a candidate fix, check which trust boundary it enforces and whether it addresses the reachable cause across
   affected routes, including failure and fallback behavior.
 - Describe one concrete workflow before and after the change. Who loses a capability, gains a manual step, or faces
   downtime? Distinguish affected platforms, fresh installs and upgrades where those differences matter.
@@ -50,9 +53,10 @@ would lose and any uncertainty that could change either decision.
 
 - Recommend prompt remediation of an established privilege escalation or comparably serious exposure. A costly
   remedy calls for a better fix or interim mitigation while the issue is addressed.
-- When a consequential claim remains plausible, recommend the smallest evidence check that resolves it. Explain any
-  immediate mitigation warranted while it is open.
+- For other established exposures, recommend a fix with urgency proportionate to impact and practical reachability.
+  If accepting the residual risk is reasonable, explain why and leave that decision to the maintainer.
+- For an unresolved claim, identify the smallest check that would settle it and any interim mitigation warranted.
+  Investigate promptly when the available evidence makes serious harm credible.
 - When the evidence establishes an ordinary failure, identify its reliability impact and assess a fix on those
   merits. Recommend optional hardening, or closure of the security claim, when the evidence warrants it. For closure,
-  identify the failed prerequisite or the authority the actor already has. Material residual risk goes to the
-  maintainer for a decision.
+  identify the failed prerequisite or the authority the actor already has.
