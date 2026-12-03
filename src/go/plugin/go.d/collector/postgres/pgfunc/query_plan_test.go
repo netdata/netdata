@@ -415,6 +415,9 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			assert.NotContains(t, resp.Columns, "selfCostPct")
 			assert.Equal(t, "rowId", resp.DefaultSortColumn)
 			assert.Contains(t, resp.Help, tc.wantHelp)
+			assert.Contains(t, resp.Help, "unknown parameter values")
+			assert.Contains(t, resp.Help, "For placeholders such as $1, PostgreSQL infers the type from the recorded SQL. "+
+				"A different type in the original statement can change the comparison operator and whether PostgreSQL uses an index.")
 			assert.Contains(t, resp.Help, `Database: shop. Recorded role: app. Planning role: netdata. search_path: "app", public.`)
 			assert.Len(t, selectorOptions(t, resp), 2)
 		})

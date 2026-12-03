@@ -887,6 +887,8 @@ modules:
           description: |
             Shows how PostgreSQL would run a statement from [Top Queries](#top-queries) now: its estimated plan, one row per plan node, with the planner's costs and row counts, without running the statement. Use it to see which scans, joins, and sorts make a slow statement expensive, or whether it uses the index you expect.
 
+            For placeholders such as `$1`, PostgreSQL infers the type from the recorded SQL. A different type in the original statement can change the comparison operator and whether PostgreSQL uses an index. A placeholder can represent an application parameter or a literal replaced by the statistics provider. If the application uses a different scan, compare this estimate with a generic plan prepared using the original SQL and the application's parameter types.
+
             The plan is the generic plan, made for unknown parameter values (`EXPLAIN (GENERIC_PLAN)` on PostgreSQL 16 and later, a prepared statement planned with `plan_cache_mode = force_generic_plan` on 12 to 15), so an execution with particular values can use another plan. On PostgreSQL 12 to 15, Query Plan supplies `NULL` for the prepared parameters. It returns HTTP 400 if a domain parameter rejects `NULL` or if PostgreSQL omits partition scans when initializing the plan.
 
             For the actual plans of slow executions, with measured times and rows, enable [auto_explain](https://www.postgresql.org/docs/current/auto-explain.html) on the server, which writes them to the PostgreSQL log.
