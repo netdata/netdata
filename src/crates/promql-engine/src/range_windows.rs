@@ -643,23 +643,20 @@ impl MovingWindows {
         }
     }
 
-    // Every occupied window whose left edge precedes the newest float is already mixed.
-    pub(crate) fn first_histogram_window(
-        &self,
-        last_float: Option<i64>,
-        width: i64,
-    ) -> Option<(i64, u64)> {
+    pub(crate) fn first_histogram_window(&self) -> Option<(i64, u64)> {
         let Self::Fold {
+            values: FloatWindows::Rolling(floats, _),
             histograms: Some(histograms),
             replay_histograms: true,
-            ..
         } = self
         else {
             return None;
         };
+        // The newest live float belongs to every occupied histogram tick through its last window.
         let active = &histograms.windows.active;
-        let first =
-            active.partition_point(|(tick, _, _)| last_float.is_some_and(|t| t > *tick - width));
+        let first = floats.last_open_tick().map_or(0, |last| {
+            active.partition_point(|(tick, _, _)| *tick <= last)
+        });
         active
             .get(first)
             .map(|&(tick, before, _)| (tick, histograms.windows.position - before))

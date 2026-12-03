@@ -9,7 +9,7 @@ use crate::{
     range_numeric::NumericRangeFunction,
     range_rates::RateFunction,
     range_reduce::FoldKind,
-    range_rolling::{RollingOperator, WindowSchedule, WindowWork, Windows},
+    range_rolling::{RollingOperator, WindowSchedule, WindowWork, Windows, first_window_tick},
     range_windows::{MovingWindows, WindowOperator},
     statistics::{OwnedSamples, PrimaryProgress},
     streaming::selector::SelectorValue,
@@ -869,29 +869,37 @@ impl Plan {
         let needs_pass =
             |&(_, count): &(i64, u64)| kind.is_some_and(|op| op.needs_histogram_pass(count));
         let mut last_histogram = None;
-        let mut last_float = None;
+        let mut next_tick = self.first;
         let end = self.last.min(bounds.end_ms);
         let scanned = (|| {
             loop {
                 let through =
                     input.advance_window_until(self.last, kind.is_some(), control, |s, _| {
-                        let pending =
-                            windows.first_histogram_window(last_float, self.schedule.width);
-                        if pending
-                            .filter(needs_pass)
-                            .is_some_and(|(tick, _)| tick < s.time_ms)
-                        {
-                            // This successor proves the gap. Replay before admitting the successor.
-                            return Ok(ControlFlow::Break(s.time_ms - 1));
+                        // Between evaluation ticks an input can only add to open windows.
+                        if next_tick < s.time_ms {
+                            if windows
+                                .first_histogram_window()
+                                .filter(needs_pass)
+                                .is_some_and(|(tick, _)| tick < s.time_ms)
+                            {
+                                // This successor proves the gap. Replay before admitting it.
+                                return Ok(ControlFlow::Break(s.time_ms - 1));
+                            }
+                            windows.finish_before(
+                                s.time_ms,
+                                self.schedule,
+                                control,
+                                &mut captures,
+                                account,
+                                output,
+                            )?;
+                            next_tick = first_window_tick(
+                                s.time_ms,
+                                self.first,
+                                self.last,
+                                self.schedule.step_ms,
+                            );
                         }
-                        windows.finish_before(
-                            s.time_ms,
-                            self.schedule,
-                            control,
-                            &mut captures,
-                            account,
-                            output,
-                        )?;
                         {
                             let projected = decoder
                                 .as_mut()
@@ -906,20 +914,16 @@ impl Plan {
                                 &mut captures,
                                 work,
                             )?;
-                            if kind.is_some() && !value.is_stale() {
-                                if matches!(value, SampleValueRef::Float(_)) {
-                                    last_float = Some(s.time_ms);
-                                } else {
-                                    last_histogram = Some(s.time_ms);
-                                }
+                            if !matches!(value, SampleValueRef::Float(_))
+                                && kind.is_some()
+                                && !value.is_stale()
+                            {
+                                last_histogram = Some(s.time_ms);
                             }
                         }
-                        if s.time_ms >= self.first
-                            && s.time_ms < self.last
-                            && (s.time_ms - self.first) % self.schedule.step_ms == 0
-                        {
+                        if s.time_ms == next_tick && next_tick < self.last {
                             if windows
-                                .first_histogram_window(last_float, self.schedule.width)
+                                .first_histogram_window()
                                 .filter(needs_pass)
                                 .is_some_and(|(tick, _)| tick == s.time_ms)
                             {
@@ -933,10 +937,11 @@ impl Plan {
                                 account,
                                 output,
                             )?;
+                            next_tick += self.schedule.step_ms;
                         }
                         Ok(ControlFlow::Continue(()))
                     })?;
-                let pending = windows.first_histogram_window(last_float, self.schedule.width);
+                let pending = windows.first_histogram_window();
                 if through == end && pending.filter(needs_pass).is_none() {
                     // Finish the remaining ordinary outputs after dropping this member's cursor.
                     return Ok(None);
@@ -953,16 +958,25 @@ impl Plan {
                         work,
                     )
                 };
-                windows.finish_with_replay(
-                    through.saturating_add(1).min(self.last),
-                    self.schedule,
-                    control,
-                    &mut captures,
-                    account,
-                    &mut replay,
-                    output,
-                )?;
-                let pending = windows.first_histogram_window(last_float, self.schedule.width);
+                let settle_before = through.saturating_add(1).min(self.last);
+                if next_tick < settle_before {
+                    windows.finish_with_replay(
+                        settle_before,
+                        self.schedule,
+                        control,
+                        &mut captures,
+                        account,
+                        &mut replay,
+                        output,
+                    )?;
+                    next_tick = first_window_tick(
+                        settle_before,
+                        self.first,
+                        self.last,
+                        self.schedule.step_ms,
+                    );
+                }
+                let pending = windows.first_histogram_window();
                 if through == end {
                     return if let Some((tick, count)) = pending.filter(needs_pass)
                         && tick == self.last

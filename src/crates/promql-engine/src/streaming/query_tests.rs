@@ -239,6 +239,73 @@ fn moving_sum_and_average_replay_only_the_histogram_suffix_after_a_float() {
 }
 
 #[test]
+fn float_windows_drain_before_histograms_beyond_a_gap() {
+    fn sample(index: usize) -> Sample {
+        let value = match index {
+            0 | 1 => SampleValue::Float([2., 4.][index]),
+            4 => SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
+            _ => {
+                let count = [0., 0., 3., 5., 0., 7.][index];
+                SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                    count,
+                    sum: count,
+                    zero_count: count,
+                    ..Default::default()
+                })
+            }
+        };
+        Sample {
+            time_ms: [500, 1400, 6700, 7100, 8250, 11500][index],
+            start_time_ms: 0,
+            value,
+        }
+    }
+
+    let query = Engine::default()
+        .compile(
+            b"sum_over_time(counter_total[2s])",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    // No sample lands on a tick. The last float window ends at 3 s, before the next live sample.
+    for page_size in [1, 4, 17] {
+        for private in [false, true] {
+            let mut provider = FixtureProvider::new(6, page_size, 1);
+            provider.series[0].source.sample = sample;
+            let (answer, work) = collect(&query, &provider, range(2000, 12000, 1000), private);
+            let [series] = &answer.series[..] else {
+                panic!("expected one series");
+            };
+            let actual: Vec<_> = series
+                .points
+                .iter()
+                .map(|point| {
+                    let (histogram, sum) = match &point.value {
+                        OwnedValue::Float(value) => (false, *value),
+                        OwnedValue::Histogram(value) => (true, value.as_ref().sum),
+                    };
+                    (point.time_ms, histogram, sum)
+                })
+                .collect();
+            assert_eq!(
+                actual,
+                [
+                    (2000, false, 6.),
+                    (3000, false, 4.),
+                    (7000, true, 3.),
+                    (8000, true, 8.),
+                    (9000, true, 5.),
+                    (12000, true, 7.),
+                ]
+            );
+            assert!(answer.annotations.is_empty());
+            work.assert_memory_released();
+        }
+    }
+}
+
+#[test]
 fn moving_histogram_rates_apply_resets_after_subtraction_in_source_order() {
     use crate::histogram::{COUNTER_RESET, FloatHistogram, NOT_RESET, UNKNOWN_RESET};
 

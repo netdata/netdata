@@ -101,6 +101,11 @@ pub(crate) struct Windows {
 }
 
 impl Windows {
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn last_open_tick(&self) -> Option<i64> {
+        self.active.last().map(|window| window.end)
+    }
+
     pub(crate) fn new(first: i64, account: &QueryAccounting) -> Self {
         Self {
             active: AccountedVec::new(account, MemoryKind::Workspace),
