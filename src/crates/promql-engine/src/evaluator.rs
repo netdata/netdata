@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Evaluation mechanics derive from pinned Prometheus promql/engine.go; see NOTICE.
+pub(crate) use crate::pointwise::PointwiseFunction;
 use crate::{
     accounting::{AccountedBox, AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
     aggregation::Group,
@@ -10,7 +11,7 @@ use crate::{
         ast::{Expr, NodeId, ParsedExpression, ValueType, VectorSelector},
         token as tokens,
     },
-    histogram_functions, label_hash,
+    label_hash,
     matrix_reader::MatrixWindow,
     query_catalog::Catalog,
     query_preparation::Prepared,
@@ -496,88 +497,6 @@ struct ComputedWindowGroup {
     node: NodeId,
     ordinal: usize,
     scalar_map: Option<MapOperation>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum PointwiseFunction {
-    Timestamp,
-    StartTimestamp { propagate: bool },
-    HistogramCount,
-    HistogramSum,
-    HistogramAvg,
-    HistogramStdVar,
-    HistogramStdDev,
-    Float(FloatFunction, [f64; 2]),
-}
-impl PointwiseFunction {
-    pub(crate) fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "timestamp" => Self::Timestamp,
-            "start_timestamp" => Self::StartTimestamp { propagate: false },
-            "histogram_count" => Self::HistogramCount,
-            "histogram_sum" => Self::HistogramSum,
-            "histogram_avg" => Self::HistogramAvg,
-            "histogram_stdvar" => Self::HistogramStdVar,
-            "histogram_stddev" => Self::HistogramStdDev,
-            _ => Self::Float(
-                FloatFunction::parse(name)?,
-                FloatFunction::DEFAULT_PARAMETERS,
-            ),
-        })
-    }
-    fn apply(
-        self,
-        sample: &EvaluatedSample<'_>,
-        account: &QueryAccounting,
-        control: &Control,
-    ) -> Result<Option<f64>, EvaluationError> {
-        if matches!(self, Self::Timestamp) {
-            return Ok(Some(sample.source_time_ms as f64 / 1000.0));
-        }
-        if let Self::StartTimestamp { propagate } = self {
-            return Ok(propagate.then_some(sample.source_start_time_ms as f64 / 1000.0));
-        }
-        if let Self::Float(function, parameters) = self {
-            return Ok(if let OwnedValue::Float(value) = &sample.value {
-                function.apply(*value, parameters)
-            } else {
-                None
-            });
-        }
-        let OwnedValue::Histogram(histogram) = &sample.value else {
-            return Ok(None);
-        };
-        let histogram = histogram.as_ref();
-        let poll = || {
-            control.check()?;
-            account.work(1);
-            Ok::<(), EvaluationError>(())
-        };
-        Ok(Some(match self {
-            Self::HistogramCount => histogram_functions::histogram_count(histogram),
-            Self::HistogramSum => histogram_functions::histogram_sum(histogram),
-            Self::HistogramAvg => histogram_functions::histogram_avg(histogram),
-            Self::HistogramStdVar => histogram_functions::histogram_stdvar_with(
-                histogram,
-                crate::histogram_work::HistogramWork::new(control, account),
-                poll,
-            )?,
-            Self::HistogramStdDev => {
-                crate::numerical_math::sqrt(histogram_functions::histogram_stdvar_with(
-                    histogram,
-                    crate::histogram_work::HistogramWork::new(control, account),
-                    poll,
-                )?)
-            }
-            Self::Timestamp | Self::StartTimestamp { .. } | Self::Float(..) => unreachable!(),
-        }))
-    }
-    pub(crate) fn drops_metadata(self) -> bool {
-        matches!(
-            self,
-            Self::Timestamp | Self::StartTimestamp { .. } | Self::Float(..)
-        )
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -5159,8 +5078,13 @@ impl<'a, 'q, Q: QueryProvider + 'q> Machine<'a, 'q, Q> {
                 } => {
                     let (result, drop_name) = match *operation {
                         MapOperation::Pointwise(function) => {
+                            let source = SampleRef {
+                                time_ms: sample.source_time_ms,
+                                start_time_ms: sample.source_start_time_ms,
+                                value: sample.value.as_ref(),
+                            };
                             let Some(result) =
-                                function.apply(&sample, self.account, self.control)?
+                                function.apply(source, self.account, self.control)?
                             else {
                                 return Ok(None);
                             };
