@@ -335,13 +335,69 @@ impl NumericalFold {
         }
     }
 }
-struct Previous {
+pub(crate) struct Previous {
     value: OwnedValue,
     time_ms: i64,
     start_time_ms: i64,
     float_samples: Option<crate::statistics::OwnedSamples>,
 }
 impl Previous {
+    pub(crate) fn advance(
+        slot: &mut Option<Self>,
+        sample: SampleRef<'_>,
+        kind: FoldKind,
+        start_timestamps: bool,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<bool, FoldError> {
+        let current = Self::copy(
+            sample,
+            kind == FoldKind::Resets && start_timestamps,
+            control,
+            account,
+            slot.as_mut(),
+        )?;
+        let changed = if let Some(previous) = slot.as_ref() {
+            let work = HistogramWork::new(control, account);
+            match (current.value.as_ref(), previous.value.as_ref()) {
+                (SampleValueRef::Float(value), SampleValueRef::Float(old)) => kind
+                    .float_transition(
+                        Point {
+                            time: previous.time_ms,
+                            start: previous.start_time_ms,
+                            value: old,
+                        },
+                        Point {
+                            time: current.time_ms,
+                            start: current.start_time_ms,
+                            value,
+                        },
+                    ),
+                (SampleValueRef::FloatHistogram(value), SampleValueRef::FloatHistogram(old)) => {
+                    if kind == FoldKind::Changes {
+                        !value.equals_with(old, work)?
+                    } else {
+                        start_timestamp_reset(
+                            previous.start_time_ms,
+                            previous.time_ms,
+                            current.start_time_ms,
+                            current.time_ms,
+                        ) || detect_reset_with(value, old, work)?
+                    }
+                }
+                _ => true,
+            }
+        } else {
+            false
+        };
+        let retained = slot.insert(current);
+        if let Some(samples) = &mut retained.float_samples {
+            // The outgoing predecessor has now released its sample.
+            samples.resize(1);
+        }
+        Ok(changed)
+    }
+
     fn copy(
         sample: SampleRef<'_>,
         use_start: bool,
@@ -573,63 +629,17 @@ impl FoldStep {
         if matches!(kind, First | Last) {
             self.selected.update(kind, sample, control, account)?;
         }
-        if kind.previous() {
-            let current = Previous::copy(
+        if kind.previous()
+            && Previous::advance(
+                &mut self.previous,
                 sample,
-                kind == Resets && self.start_timestamps,
+                kind,
+                self.start_timestamps,
                 control,
                 account,
-                self.previous.as_mut(),
-            )?;
-            if let Some(previous) = &self.previous {
-                let changed = match (current.value.as_ref(), previous.value.as_ref()) {
-                    (SampleValueRef::Float(value), SampleValueRef::Float(old)) => kind
-                        .float_transition(
-                            Point {
-                                time: previous.time_ms,
-                                start: previous.start_time_ms,
-                                value: old,
-                            },
-                            Point {
-                                time: current.time_ms,
-                                start: current.start_time_ms,
-                                value,
-                            },
-                        ),
-                    (
-                        SampleValueRef::FloatHistogram(value),
-                        SampleValueRef::FloatHistogram(old),
-                    ) => {
-                        if kind == Changes {
-                            !value.equals_with(old, HistogramWork::new(control, account))?
-                        } else {
-                            start_timestamp_reset(
-                                previous.start_time_ms,
-                                previous.time_ms,
-                                current.start_time_ms,
-                                current.time_ms,
-                            ) || detect_reset_with(
-                                value,
-                                old,
-                                HistogramWork::new(control, account),
-                            )?
-                        }
-                    }
-                    _ => true,
-                };
-                if changed {
-                    self.changes = self.changes.wrapping_add(1);
-                }
-            }
-            self.previous = Some(current);
-            if let Some(samples) = self
-                .previous
-                .as_mut()
-                .and_then(|previous| previous.float_samples.as_mut())
-            {
-                // Release overlap only after the old predecessor has been dropped.
-                samples.resize(1);
-            }
+            )?
+        {
+            self.changes = self.changes.wrapping_add(1);
         }
         Ok(())
     }

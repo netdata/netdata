@@ -105,6 +105,44 @@ fn moving_windows_read_only_as_far_as_the_final_tick_requires() {
 }
 
 #[test]
+fn a_completed_moving_tick_keeps_its_memberships_when_the_next_read_fails() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for expr in [
+        "changes(counter_total[2s])",
+        "count_over_time(counter_total[2s])",
+    ] {
+        let query = engine
+            .compile(expr.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(3, 1, 1);
+        provider.series[0].source.fail_page = Some(3);
+        let output = EngineAccounting::default().query();
+        let mut sink = Collector::new(&output);
+        let report = query.execute_streaming_reported(
+            &provider,
+            range(2000, 4000, 1000),
+            &control,
+            &mut sink,
+        );
+        assert!(matches!(report.result, Err(ExecutionError::Evaluation(
+            EvaluationError::Storage(StorageError::Provider(ref message))
+        )) if message.as_ref() == b"injected page failure"));
+        let stats = report.observations.statistics.samples;
+        // The windows ending at 2s and 3s each contain two points.
+        assert_eq!(
+            (stats.total_queryable_samples, stats.samples_read),
+            (4, 3),
+            "{expr}"
+        );
+        assert!(sink.take().is_none());
+        provider.assert_closed();
+        drop((report, query));
+        engine.accounting.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
 fn a_stored_window_counts_completed_members_and_stages_only_productive_values() {
     fn mixed(i: usize) -> Sample {
         let value = match i {

@@ -12,7 +12,7 @@ use crate::{
     execution::ExecutionError,
     matrix_reader::window_value,
     range_float::Point,
-    range_reduce::FoldKind,
+    range_reduce::{FoldKind, Previous},
     range_rolling::{RollingOperator, WindowSchedule, WindowWork, Windows},
     statistics::{OwnedSamples, weight},
     storage::{Control, ControlStride, Interrupted},
@@ -147,9 +147,10 @@ pub(crate) enum FloatWindows {
         kind: FoldKind,
     },
     Transitions {
-        windows: OccupiedWindows<i64>,
-        previous: Option<Point>,
+        windows: OccupiedWindows<(i64, u128)>,
+        previous: Option<Previous>,
         total: i64,
+        units: u128,
         kind: FoldKind,
         start_timestamps: bool,
     },
@@ -184,6 +185,7 @@ impl WindowOperator {
                 windows: OccupiedWindows::new(first, account),
                 previous: None,
                 total: 0,
+                units: 0,
                 kind,
                 start_timestamps,
             },
@@ -265,20 +267,47 @@ impl FloatWindows {
                     windows,
                     previous,
                     total,
+                    units,
                     kind,
                     start_timestamps,
                 },
-                SampleValueRef::Float(value),
-            ) => {
-                let current = Point::from_sample(sample, value, *start_timestamps);
-                if let Some(old) = *previous {
-                    *total = total.wrapping_add(i64::from(kind.float_transition(old, current)));
+                value,
+            ) if *kind == FoldKind::Changes || matches!(value, SampleValueRef::Float(_)) => {
+                if time > last {
+                    return Ok(());
+                }
+                let end = match windows.active.first() {
+                    Some((end, _, _)) => *end,
+                    None if windows.next <= last => crate::range_rolling::first_window_tick(
+                        time,
+                        windows.next,
+                        last,
+                        schedule.step_ms,
+                    ),
+                    None => return Ok(()),
+                };
+                if time <= end - schedule.width {
+                    return Ok(());
+                }
+                let value = window_value(value, time, end);
+                if previous.is_some() {
                     work.folds = work.folds.saturating_add(1);
                 }
-                // A window starts after any transition into its first sample.
-                windows.open_for_sample(time, last, schedule, *total, control, work)?;
-                *previous = (!windows.active.is_empty()).then_some(current);
-                captures.resize(u64::from(previous.is_some()));
+                if Previous::advance(
+                    previous,
+                    SampleRef { value, ..sample },
+                    *kind,
+                    *start_timestamps,
+                    control,
+                    captures.accounting(),
+                )
+                .map_err(crate::range_step::fold_error)?
+                {
+                    *total = total.wrapping_add(1);
+                }
+                // Exclude the pair entering the first member and include that member's weight.
+                windows.open_for_sample(time, last, schedule, (*total, *units), control, work)?;
+                *units += u128::from(weight(value));
             }
             _ => {
                 return Err(
@@ -345,14 +374,18 @@ impl FloatWindows {
                 windows,
                 previous,
                 total,
+                units,
                 ..
             } => {
-                windows.finish_before(time, control, |end, at_first, count| {
-                    emit(end, Some(total.wrapping_sub(at_first) as f64), count)
+                windows.finish_before(time, control, |end, (at_first, before_units), _| {
+                    emit(
+                        end,
+                        Some(total.wrapping_sub(at_first) as f64),
+                        report_units(*units - before_units, captures.accounting()),
+                    )
                 })?;
                 if windows.active.is_empty() {
                     *previous = None;
-                    captures.resize(0);
                 }
                 Ok(())
             }
@@ -365,7 +398,7 @@ impl FloatWindows {
             Self::Counts { windows, .. } => report_units(windows.units, account),
             Self::Last { windows, .. } | Self::Instant { windows, .. } => windows.seen,
             Self::Select { windows, .. } => windows.seen,
-            Self::Transitions { windows, .. } => windows.seen,
+            Self::Transitions { units, .. } => report_units(*units, account),
         }
     }
 }
@@ -628,6 +661,84 @@ mod tests {
     use crate::{accounting::EngineAccounting, value::SampleValueRef};
 
     #[test]
+    fn changes_compares_the_histogram_kept_when_each_sample_first_enters_a_window() {
+        use crate::histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span};
+        let histogram = FloatHistogram {
+            schema: CUSTOM_BUCKETS_SCHEMA,
+            count: 3.,
+            sum: 3.,
+            zero_count: -0.0,
+            positive_spans: Some(
+                vec![Span {
+                    offset: 0,
+                    length: 2,
+                }]
+                .into(),
+            ),
+            positive_buckets: Some(vec![2., 1.].into()),
+            custom_values: Some(vec![1., 2.].into()),
+            ..Default::default()
+        };
+        let schedule = WindowSchedule {
+            width: 3000,
+            step_ms: 1000,
+            range_ns: 3_000_000_000,
+            max_windows: 3,
+        };
+        let control = Control::default();
+        for (first, changed) in [(2000, 1.), (1900, 0.)] {
+            let account = EngineAccounting::default().query();
+            let mut captures = OwnedSamples::new(&account, 0);
+            let mut windows = WindowOperator::Transitions {
+                kind: FoldKind::Changes,
+                start_timestamps: false,
+            }
+            .open(2000, &account);
+            let mut ticks = Vec::new();
+            let mut emit = |end, value: Option<f64>, units| {
+                ticks.push((end, value.unwrap(), units));
+                Ok(())
+            };
+            for time_ms in [first, 2500] {
+                windows
+                    .finish_before(time_ms, schedule, &control, &mut captures, &mut emit)
+                    .unwrap();
+                let sample = SampleRef {
+                    time_ms,
+                    start_time_ms: 0,
+                    value: SampleValueRef::FloatHistogram(histogram.as_ref()),
+                };
+                windows
+                    .receive(
+                        sample,
+                        5000,
+                        schedule,
+                        &control,
+                        &mut captures,
+                        &mut WindowWork::default(),
+                    )
+                    .unwrap();
+            }
+            windows
+                .finish_before(5001, schedule, &control, &mut captures, &mut emit)
+                .unwrap();
+            assert_eq!(
+                ticks,
+                [
+                    (2000, 0., 13),
+                    (3000, changed, 26),
+                    (4000, changed, 26),
+                    (5000, 0., 13)
+                ]
+            );
+            assert_eq!(windows.read_units(&account), 26);
+            assert_eq!(account.current_samples(), 0);
+            drop(windows);
+            account.snapshot().assert_memory_released();
+        }
+    }
+
+    #[test]
     fn a_start_timestamp_reset_belongs_only_to_windows_containing_both_endpoints() {
         let control = Control::default();
         let schedule = WindowSchedule {
@@ -659,7 +770,7 @@ mod tests {
                     .finish_before(time_ms, schedule, &control, &mut captures, &mut emit)
                     .unwrap();
                 if time_ms == 8000 {
-                    assert_eq!(captures.units(), 0);
+                    assert_eq!(account.current_samples(), 0);
                 }
                 let sample = SampleRef {
                     time_ms,
@@ -669,7 +780,7 @@ mod tests {
                 windows
                     .receive(sample, 9000, schedule, &control, &mut captures, &mut work)
                     .unwrap();
-                assert_eq!(captures.units(), 1);
+                assert_eq!(account.current_samples(), 1);
             }
             windows
                 .finish_before(9001, schedule, &control, &mut captures, &mut emit)
@@ -685,7 +796,7 @@ mod tests {
                     (9000, 0., 1)
                 ]
             );
-            assert_eq!(captures.units(), 0);
+            assert_eq!(account.current_samples(), 0);
             assert_eq!(work.max_windows, 3);
             drop(windows);
             account.snapshot().assert_memory_released();

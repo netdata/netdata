@@ -503,6 +503,7 @@ impl Plan {
                                 | FoldKind::Stddev
                                 | FoldKind::First
                                 | FoldKind::Last
+                                | FoldKind::Changes
                         )
                 );
             if ((query.options.start_timestamps || query.options.delayed_name_removal)
@@ -833,10 +834,9 @@ impl Plan {
                 output,
             )?;
             windows.receive(s, self.last, self.schedule, control, &mut captures, work)?;
-            // An exact endpoint settles this membership before the next provider operation.
-            if self.absence.is_some()
-                && s.time_ms >= self.first
-                && s.time_ms <= self.last
+            // Settle an exact interior tick before more I/O. The last tick follows cursor close.
+            if s.time_ms >= self.first
+                && s.time_ms < self.last
                 && (s.time_ms - self.first) % self.schedule.step_ms == 0
             {
                 windows.finish_before(

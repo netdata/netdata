@@ -169,7 +169,7 @@ impl Kernel {
     }
 }
 
-fn fold_error(error: FoldError) -> EvaluationError {
+pub(crate) fn fold_error(error: FoldError) -> EvaluationError {
     match error {
         FoldError::Interrupted(error) => error.into(),
         FoldError::Storage(error) => error.into(),

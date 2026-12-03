@@ -25,7 +25,6 @@ pub(crate) struct WindowSchedule {
 }
 
 /// Earliest tick at or after a sample on the prepared grid from `first` through `last`.
-#[cfg(any(test, feature = "qualification"))]
 pub(crate) fn first_window_tick(time: i64, first: i64, last: i64, step: i64) -> i64 {
     debug_assert!(step > 0 && first <= last && time <= last);
     if time <= first {
