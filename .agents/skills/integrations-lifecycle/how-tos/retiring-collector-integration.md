@@ -79,6 +79,11 @@ retarget historical redirects. Follow `.agents/skills/docs-learn-site-structure/
 2. choose a live replacement or explicitly accept 404 behavior;
 3. check whether source-PR CI ingests Learn after regenerating pages. If it does, land the cross-repository redirect
    surgery before the source deletion; otherwise land it no later than the deletion.
+4. A replacement integration page published at the same route (same `learn_rel_path` and `sidebar_label`) keeps the
+   tracked redirects to that route valid; ingest reports their catalogue entries as stale until they are repointed.
+   When that page first appears through the post-merge `integrations-regen` PR, the route is empty on `master` until
+   it merges: the learn `ingest.yml` ingests committed `master` without regenerating pages, so its legacy redirect gate
+   fails (exit 3, nothing written) in between. Merge the regeneration PR right after the retirement.
 
 ## 7. Validate the clean end state
 
@@ -101,7 +106,9 @@ Files read: `src/go/plugin/go.d/collector/init.go`, `src/go/plugin/go.d/config/g
 `src/go/plugin/agent/discovery/sd/pipeline/{services.go,promport.go}`, `packaging/makeself/install-or-update.sh`,
 `integrations/gen_integrations.py`, `integrations/gen_docs_integrations.py`, both integration CI workflows, the sensors
 removal commit `aba1472fe81a2c9367e6120e202846ce90adcaa9`, and the Learn redirect ownership documented by the Learn
-structure skill.
+structure skill. For the post-merge window: netdata/learn @ b6dcda8a65c77f57fa1085256153ce3ef516b225
+`.github/workflows/ingest.yml`, `ingest/autogenerateRedirects.py` (`gate_legacy_redirects`) and `ingest/ingest.py`
+(`create_mdx_path_from_metadata`).
 
 Commands run: `rg '<module>|<collector-path>|<integration-id>|<context-prefix>' src integrations packaging`; focused
 registry, replacement, and discovery tests; integration metadata and generated-document validation; `git diff --check`.
