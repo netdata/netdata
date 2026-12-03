@@ -354,6 +354,19 @@ impl Plan {
                 node = vector;
                 continue;
             }
+            if let Some((map, argument)) =
+                maps::pointwise_call(query, prepared, node, control, account)?
+            {
+                if matches!(
+                    map,
+                    PointwiseFunction::Timestamp | PointwiseFunction::StartTimestamp { .. }
+                ) {
+                    return Err(unsupported().into());
+                }
+                maps.push(Map::Function(map));
+                node = arena.unparenthesized(argument, control, account)?;
+                continue;
+            }
             let Expr::Call {
                 function: Some(function),
                 arguments,
@@ -361,21 +374,6 @@ impl Plan {
             else {
                 return Err(unsupported().into());
             };
-            if let Some(map) = PointwiseFunction::parse(function.name) {
-                if matches!(
-                    map,
-                    PointwiseFunction::Timestamp | PointwiseFunction::StartTimestamp { .. }
-                ) || function.arguments.first() != Some(&ValueType::Vector)
-                {
-                    return Err(unsupported().into());
-                }
-                let [arg] = &arguments[..] else {
-                    return Err(unsupported().into());
-                };
-                maps.push(Map::Function(map));
-                node = arena.unparenthesized(*arg, control, account)?;
-                continue;
-            }
             if function.name == "absent_over_time" {
                 return Err(unsupported().into());
             }

@@ -735,6 +735,45 @@ fn parsed_rate_preserves_reset_order_gaps_and_non_counter_info() {
 }
 
 #[test]
+fn literal_map_parameters_apply_after_the_window_is_evaluated() {
+    let control = Control::default();
+    for (expression, expected) in [
+        (
+            "clamp_max(round(sum_over_time(counter_total[2s]), (2s)), 5)",
+            &[4., 5., 5., 5.][..],
+        ),
+        ("clamp(sum_over_time(counter_total[2s]), 4, 3)", &[][..]),
+    ] {
+        let query = Engine::default()
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(5, 1, 1);
+        let (answer, stats) = collect(&query, &provider, range(2000, 5000, 1000), true);
+        let actual: Vec<_> = answer.series.iter().flat_map(floats).collect();
+        let points: Vec<_> = (2_i64..)
+            .zip(expected.iter().copied())
+            .map(|(s, value): (_, f64)| (s * 1000, value.to_bits()))
+            .collect();
+        assert_eq!(actual, points);
+        assert!(answer.annotations.is_empty());
+        let samples = stats.statistics.samples;
+        assert_eq!(
+            (samples.samples_read, samples.total_queryable_samples),
+            (5, 8)
+        );
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            1
+        );
+        stats.assert_memory_released();
+    }
+}
+
+#[test]
 fn moving_counts_keep_cardinality_and_histogram_weight_across_windows() {
     fn sample(index: usize) -> Sample {
         use crate::histogram::{FloatHistogram, IntegerHistogram};

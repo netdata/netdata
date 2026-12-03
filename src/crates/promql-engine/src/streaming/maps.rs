@@ -115,6 +115,57 @@ pub(super) enum Map {
     },
 }
 
+pub(super) fn pointwise_call(
+    query: &CompiledQuery,
+    prepared: &Prepared<'_>,
+    node: NodeId,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<Option<(PointwiseFunction, NodeId)>, Interrupted> {
+    let expression = &query.expression;
+    let Expr::Call {
+        function: Some(function),
+        arguments,
+    } = &expression.arena[node].expression
+    else {
+        return Ok(None);
+    };
+    if function.arguments.first() != Some(&ValueType::Vector) {
+        return Ok(None);
+    }
+    let Some(mut map) = PointwiseFunction::parse(function.name) else {
+        return Ok(None);
+    };
+    let Some((&child, parameters)) = arguments.split_first() else {
+        return Ok(None);
+    };
+    let child = prepared
+        .preprocessing
+        .child(expression, node, child, control, account)?;
+    match &mut map {
+        PointwiseFunction::StartTimestamp { propagate } => {
+            *propagate = query.options.start_timestamps
+                && matches!(expression.arena[child].expression, Expr::Selector(_));
+        }
+        PointwiseFunction::Float(_, values) => {
+            if parameters.len() > values.len() {
+                return Ok(None);
+            }
+            for (&parameter, slot) in parameters.iter().zip(values) {
+                let id = prepared
+                    .preprocessing
+                    .child(expression, node, parameter, control, account)?;
+                let Expr::Number { value, .. } = expression.arena[id].expression else {
+                    return Ok(None);
+                };
+                *slot = value;
+            }
+        }
+        _ => {}
+    }
+    Ok(Some((map, child)))
+}
+
 impl Map {
     pub(super) fn needs_tick_diagnostics(self) -> bool {
         // A left-hand scalar trim can reject both floats and histograms with different messages.

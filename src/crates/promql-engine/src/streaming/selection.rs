@@ -248,45 +248,11 @@ impl SelectionPlan {
                     maps.push(map);
                     node = vector;
                 }
-                Expr::Call {
-                    function: Some(function),
-                    arguments,
-                } => {
-                    let Some((&argument, parameters)) = arguments.split_first() else {
+                Expr::Call { .. } => {
+                    let Some((map, argument)) =
+                        maps::pointwise_call(query, prepared, node, control, account)?
+                    else {
                         return Ok(None);
-                    };
-                    let argument = prepared
-                        .preprocessing
-                        .child(expression, node, argument, control, account)?;
-                    let map = match function.name {
-                        "timestamp" => PointwiseFunction::Timestamp,
-                        "start_timestamp" => PointwiseFunction::StartTimestamp {
-                            propagate: query.options.start_timestamps
-                                && matches!(arena[argument].expression, Expr::Selector(_)),
-                        },
-                        name if function.arguments.first() == Some(&ValueType::Vector) => {
-                            let Some(mut function) = PointwiseFunction::parse(name) else {
-                                return Ok(None);
-                            };
-                            if let PointwiseFunction::Float(_, values) = &mut function {
-                                if parameters.len() > values.len() {
-                                    return Ok(None);
-                                }
-                                for (&parameter, value) in parameters.iter().zip(values) {
-                                    let parameter = prepared
-                                        .preprocessing
-                                        .child(expression, node, parameter, control, account)?;
-                                    let Expr::Number { value: literal, .. } =
-                                        arena[parameter].expression
-                                    else {
-                                        return Ok(None);
-                                    };
-                                    *value = literal;
-                                }
-                            }
-                            function
-                        }
-                        _ => return Ok(None),
                     };
                     maps.push(Map::Function(map));
                     node = argument;
