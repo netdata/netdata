@@ -529,7 +529,7 @@ For a complete collector integration pattern (cycle management, error handling),
 | Area | Implementation pattern |
 |------|------------------------|
 | Snapshot publish | Read snapshots are immutable and atomically swapped. |
-| Collector commit | Staged frame → descriptor resolution → retention → single canonical pass → publish, all success-path; abort discards staged state. The frame allocates a staging map on the first write of its kind; the frame, its maps and its gauge/counter entry slabs are emptied and reused by the next cycle unless that cycle staged less than a quarter of the frame's peak. |
+| Collector commit | Staged frame → descriptor resolution → retention → single canonical pass → publish, all success-path; abort discards staged state. The frame allocates a staging map on the first write of its kind; the frame, its maps and its gauge/counter entry slabs are emptied and reused by the next cycle unless the frame's peak is at least 1024 staged entries and that cycle staged less than a quarter of it. |
 | Collector scalar write | A gauge or counter handle written without call-site labels resolves its labels and series key once and keeps its staged entry for the cycle: a repeated write is one store, and a warm store allocates nothing per write. |
 | Descriptor resolution | Observed authorities per name are grouped in a value-typed map sized by the cycle's writes; the first authority is inline and further ones are fingerprint-indexed (no cap); one canonical descriptor per accepted name. |
 | Descriptor eviction | One O(descriptor-universe) sweep at commit, after retention; `instrumentZeroSince` tracks idle-since on the successful-commit clock. |

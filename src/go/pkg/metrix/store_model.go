@@ -267,9 +267,13 @@ func (s *stagedSlab[T]) reset() {
 // value never matches) and entry.desc is the handle's descriptor; a compatible same-key write
 // by another handle merges a new descriptor into the entry, which sends this handle back
 // through reconciliation. A staged entry is never replaced in its frame map, and is removed only
-// by the commit that ends its cycle, so a valid entry is the key's entry. A stale entry pointer
-// can keep one slab chunk of a dropped frame (at most stagedSlabMaxChunk zeroed entries) alive
-// until the handle stages a new entry or is garbage collected.
+// by the commit that ends its cycle, so a valid entry is the key's entry.
+//
+// A stale entry pointer keeps its slab chunk (at most stagedSlabMaxChunk zeroed entries) alive
+// after the frame is dropped, until the handle stages a new entry or is garbage collected.
+// Handles that never write again (for example vec children of label values that disappeared)
+// can together keep up to the whole dropped slab, so the shrink rule frees a burst's slab only
+// as far as the burst's handles write again or are released.
 type boundSeries[T any] struct {
 	resolved  bool
 	labels    []Label
