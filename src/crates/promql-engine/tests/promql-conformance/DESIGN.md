@@ -1378,6 +1378,56 @@ released all pins and owned bytes. The native pin counter covers the process.
 [Signed source, histogram checks and native comparison](streaming-moving-instant-rates-qualification.json)
 
 
+#### Histogram count, sum and average on moving endpoints
+
+A stored series now uses one histogram statistics decoder for the whole
+moving `irate()`, `idelta()`, `first_over_time()` or `last_over_time()`
+when its immediate consumer is `histogram_count()`, `histogram_sum()` or
+`histogram_avg()`. The decoder inspects the original buckets to infer
+counter resets before passing the header to the window. Two samples with
+count six and buckets [4, 2] then [2, 4] produced an instantaneous count
+rate of six. The instantaneous count delta was zero. One initial matrix
+Reset and Seek establishes the first input. The windows share that cursor
+across pages, gaps and intervening floats.
+
+The main streaming panel still completed **11,492 of 21,442** queries.
+All 197,604 previously completed responses matched in both optimized
+profiles and at all three page sizes. The gain appears in the focused
+64-query suite. All 384 frozen executions matched pinned Prometheus.
+Streaming matched 312 executions and declined 72 projected-label
+collisions before reading a sample. Both builds passed 1,220 unit tests
+with two ignored. The public C provider passed 360 lifecycle checks.
+A required final read failure discarded eleven provisional points.
+Prometheus and streaming credited 286 logical sample units. Streaming
+had consumed 132 weighted units, against 121 settled by Prometheus.
+
+With native histograms supplied by the in-memory C provider, all 404
+benchmark requests returned the exact expected result. The table shows
+medians for `histogram_count(irate(ll[3s]))`.
+
+| Series | Evaluator | First / repeat wall | Peak owned bytes | Delivered positions | Cursor opens |
+|---:|---|---:|---:|---:|---:|
+| 1 | Frozen | 2.863 / 2.610 ms | 19,507 | 8,064 | 192 |
+| 1 | Streaming | 0.189 / 0.055 ms | 11,435 | 50 | 1 |
+| 20 | Frozen | 52.882 / 51.788 ms | 72,099 | 161,280 | 3,840 |
+| 20 | Streaming | 1.182 / 0.989 ms | 20,075 | 1,000 | 20 |
+
+The twenty-series test held one cursor at a time and credited 20,900
+logical units on both evaluators. DBengine supplied a separate float-only
+control. All six raw `irate()` requests returned 360 exact values. All six
+header requests returned empty matrices, with 21,600 logical samples and
+no annotations. On each first request, both evaluators read 8,572,928
+process-attributed bytes and decompressed 22 extents. Both counters were
+zero on repeat. For the filtered query, frozen delivered 16,652,401
+tier-zero positions through 1,440 cursors. Streaming delivered 21,841
+through one cursor. Peak request pins matched at 299,489 / 3,272 B on first
+use and repeat. All owned bytes and pins were released. The capture initially
+required identical physical positions. An independent check verified the
+original twelve responses and preserved the differing work counts.
+DBengine timings for this control were collected with observation enabled.
+
+[Signed source, exact comparisons and both provider measurements](streaming-moving-histogram-headers-qualification.json)
+
 The private moving evaluator can still decline after reading a histogram in
 rate, increase, delta, sum and average, and in grouped resets, irate and
 idelta. A group can require a histogram from first or last in its pending
