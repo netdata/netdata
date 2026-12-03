@@ -242,6 +242,11 @@ static void build_node_info(RRDHOST *host, struct aclk_sync_completion *sync_com
 {
     struct update_node_info node_info;
 
+    // every node info send copies the current labels below, so whatever the receiver committed
+    // before this point is published. Cleared before the copy: labels committed after it set the
+    // mark again and get their own send, at worst a duplicate of what this one copies.
+    __atomic_store_n(&host->aclk_streamed_labels_unpublished, false, __ATOMIC_RELEASE);
+
     struct aclk_sync_cfg_t *aclk_host_config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
 
     CLAIM_ID claim_id = claim_id_get();
@@ -379,6 +384,19 @@ static inline void hostname_snapshot_update(STRING **snapshot, RRDHOST *host)
 // not park and for the shutdown drain.
 static MANIFEST_PACER manifest_pacer = { 0 };
 
+// how long after a child disconnects its unpublished streamed labels may still be sent
+#define ACLK_OFFLINE_NODE_INFO_WINDOW_S 300
+
+static bool streamed_labels_publishable(RRDHOST *host, time_t now)
+{
+    if (!__atomic_load_n(&host->aclk_streamed_labels_unpublished, __ATOMIC_ACQUIRE))
+        return false;
+
+    // zero: the receiver is attached, or detaching and not yet stamped (attach zeroes it)
+    time_t disconnected = __atomic_load_n(&host->stream.rcv.status.last_disconnected, __ATOMIC_RELAXED);
+    return !disconnected || now - disconnected < ACLK_OFFLINE_NODE_INFO_WINDOW_S;
+}
+
 void aclk_check_node_info_collectors_and_manifest(void)
 {
     RRDHOST *host;
@@ -456,14 +474,15 @@ void aclk_check_node_info_collectors_and_manifest(void)
         // One exception, for node info only: labels the child streamed on its last connection and
         // that were never published. A short-lived child (a pod, a CI runner) can disconnect for good
         // before its first node info goes out; without this, the cloud would never get its labels,
-        // including _is_ephemeral. Collectors stay online-only: they carry no labels and may be built
-        // from an incomplete chart set.
+        // including _is_ephemeral. The exception ends ACLK_OFFLINE_NODE_INFO_WINDOW_S after the
+        // disconnect: past that (e.g. this agent was off the cloud meanwhile) the child may report
+        // through another parent, which this send would overwrite. Collectors stay online-only:
+        // they carry no labels and may be built from an incomplete chart set.
         //
         // The manifest is NOT gated: the cloud keeps it per agent, and archiving a host arms an
         // empty one on purpose, so the cloud learns this agent no longer serves its functions.
         bool node_publisher = rrdhost_is_online(host);
-        bool node_info_publisher =
-            node_publisher || __atomic_load_n(&host->aclk_streamed_labels_unpublished, __ATOMIC_ACQUIRE);
+        bool node_info_publisher = node_publisher || streamed_labels_publishable(host, now);
         bool node_pending = (node_info_publisher && node_info_send_time) || (node_publisher && node_collectors_send);
 
         if (!node_pending && !manifest_pending)
@@ -505,9 +524,6 @@ void aclk_check_node_info_collectors_and_manifest(void)
         if (node_info_publisher && pp_queue_empty && node_info_send_time &&
             nd_time_t_add_compare(node_info_send_time, 30, now) < 0 &&
             aclk_send_timestamp_claim(&aclk_host_config->node_info_send_time, node_info_send_time)) {
-            // cleared before the build: labels committed after this point set it again and get
-            // their own send, at worst a duplicate of what this build copies
-            __atomic_store_n(&host->aclk_streamed_labels_unpublished, false, __ATOMIC_RELEASE);
             build_node_info(host, NULL);
             schedule_node_state_update(host, 10000);
             internal_error(true, "ACLK SYNC: Sending node info for %s", rrdhost_hostname(host));
