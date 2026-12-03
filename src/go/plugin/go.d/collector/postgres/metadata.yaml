@@ -54,9 +54,9 @@ modules:
 
           Averaging the samples estimates the average number of active sessions. Longer update intervals can miss short bursts. If a workload repeats in step with the sampling interval, the estimate can stay too high or too low.
 
-          Query statistics (PostgreSQL 10 and later) come from `pg_stat_statements` in the DSN database. The collector reads its counters, without query text, every 10 seconds, or every update interval when that is longer. Each chart shows the per-second average of the last 10-second window until the next read, so the charts change in 10-second steps and lag the server by up to one window. The first window starts at the first read, and a server restart, `pg_read_all_stats` being granted or revoked, or a read gap longer than three windows starts a new one with a gap in the charts.
+          Query statistics (PostgreSQL 10 and later) come from `pg_stat_statements` in the DSN database. The collector reads its counters, without query text, about every 10 seconds (at the multiple of the update interval closest to 10 seconds), or every update interval when that is longer. Until the next read, each chart shows the last window: rates as per-second averages, latencies as means, and tracked entries as counted at the read. The charts therefore change in steps and lag the server by up to one window. The first window starts at the first read, and a server restart, `pg_read_all_stats` being granted or revoked, or a read gap longer than three windows starts a new one with a gap in the charts.
 
-          Statements that run inside functions or procedures count as part of the statement that called them. Per-statement charts are labeled by database, user and `queryid`, never by query text: the text can hold literal values, including passwords in statements such as `ALTER ROLE`, and every distinct text would create new charts. To see the text of a `queryid`, use the [Top Queries](#top-queries) Function.
+          Statements that run inside functions or procedures count as part of the statement that called them and get no charts of their own, except with `pg_stat_statements.track = all` on PostgreSQL 13 and earlier. Per-statement charts are labeled by database, user and `queryid`, never by query text: the text can hold literal values, including passwords in statements such as `ALTER ROLE`, and every distinct text would create new charts. To see the text of a `queryid`, use the [Top Queries](#top-queries) Function.
 
           Servers that have only `pg_stat_monitor` get no query statistics charts; the Top Queries Function still works there.
       default_behavior:
@@ -91,7 +91,9 @@ modules:
 
             - It keeps up to `pg_stat_statements.max` statements (5000 by default) and evicts the least used when full.
               Activity of a statement evicted between two reads is not counted; the evictions chart (pg_stat_statements
-              1.9 and later, PostgreSQL 14 and later) shows when this happens.
+              1.9 and later, PostgreSQL 14 and later) shows when this happens. Each eviction removes the least used 5%
+              of the entries, at least 10.
+            - Activity between the last read and a `pg_stat_statements_reset()` is not counted.
             - Without `pg_read_all_stats`, other roles' statements count only as used entries.
             - With `pg_stat_statements.track = none` there are no query statistics charts. With `track = all` before
               pg_stat_statements 1.9 (PostgreSQL 13 and earlier) there are no server-wide query charts, because nested
@@ -109,9 +111,10 @@ modules:
             Unlimited collection increases detailed query cost and the number of charts.
 
             With `pg_stat_statements` installed, every 10 seconds the collector reads all its entries without query text,
-            in one query. The read holds the extension's shared lock, so a statement that needs a new entry waits for it to
-            finish. In-memory state grows with the number of entries, up to `pg_stat_statements.max`. Every five minutes
-            one more query resolves the database and user names of the selected statements.
+            after a small query for the extension's settings. The read holds the extension's shared lock, so a statement
+            that needs a new entry waits for it to finish. In-memory state grows with the number of entries, up to
+            `pg_stat_statements.max`. Every five minutes one more query resolves the database and user names of the
+            selected statements.
       additional_permissions:
         description: ""
       supported_platforms:
@@ -154,6 +157,10 @@ modules:
               The collector detects the extension within five minutes; restarting the job is not needed. For planning
               time, also set `pg_stat_statements.track_planning = on` (PostgreSQL 13 and later); PostgreSQL documents a
               measurable overhead for it on some workloads.
+
+              To turn query statistics off and keep the extension, take `EXECUTE` on the `pg_stat_statements(boolean)`
+              function away from the Netdata role. PostgreSQL grants it to `PUBLIC`, so revoke it from `PUBLIC` and
+              grant it to the roles that still need it. This also turns off the Top Queries Function.
       configuration:
         file:
           name: go.d/postgres.conf
