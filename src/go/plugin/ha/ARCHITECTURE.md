@@ -161,8 +161,9 @@ member declares a silent member failed within it, for every group size.
   state is a data race, so there is no intermediate state.
 - Rejoin: every configured peer that is not an alive member is joined at start and then once per failure timeout,
   so a partition heals within about one failure timeout after the network does. A host name is looked up with a
-  timeout of one failure timeout, and every address it resolves to is joined at once, so a round lasts at most three
-  failure timeouts (lookup, connection, state exchange). Entries that name one address in any spelling (any form of
+  timeout of one failure timeout, and every address it resolves to, other than this member's own and alive members',
+  is joined at once, so one name may list the whole group and a round lasts at most three failure timeouts (lookup,
+  connection, state exchange). Entries that name one address in any spelling (any form of
   an IP literal, a host name in any letter case) are one peer.
 - Failover bound: a failed active member is replaced within `failure_timeout + hold_down` plus one exchange of
   advertisements (15 s and a little with the defaults); a graceful stop within `hold_down`.

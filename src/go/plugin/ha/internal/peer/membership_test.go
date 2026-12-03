@@ -191,6 +191,17 @@ func TestRejoinRoundIsBoundedByOneTimeout(t *testing.T) {
 	assert.Less(t, elapsed, 2*testFailureTimeout, "a round of rejoins to three silent peers and a silent name")
 }
 
+// A name that resolves to every member, its own address included, joins the members that carry it.
+func TestSharedNameJoinsTheGroup(t *testing.T) {
+	g := newTestGroup(t, "g", "a", "b", "c")
+	for _, id := range g.ids {
+		g.cfgs[id].Peers = []string{"group.test"}
+		g.cfgs[id].lookup = lookupNames(map[string][]string{"group.test": g.allAddrs()})
+	}
+	g.startAll(t)
+	g.waitFormed(t)
+}
+
 // A peer entry that names a host is joined at the addresses the name resolves to.
 func TestNamedPeerIsJoined(t *testing.T) {
 	g := newTestGroup(t, "g", "a", "b")

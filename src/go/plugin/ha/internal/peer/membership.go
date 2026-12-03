@@ -531,18 +531,19 @@ func (m *Membership) rejoinPeer(ctx context.Context, entry string) {
 	}
 	m.mu.Lock()
 	m.resolved[entry] = addrs
-	skip := slices.ContainsFunc(addrs, func(a string) bool {
+	// Each address on its own: a name of several members, this one included, still joins the others.
+	targets := slices.DeleteFunc(slices.Clone(addrs), func(a string) bool {
 		return m.self[a] || m.aliveAt(a)
 	})
 	ml := m.ml
 	m.mu.Unlock()
-	if skip {
+	if len(targets) == 0 {
 		return
 	}
-	// Join the resolved addresses, all at once: given the name, memberlist would look it up again, without a timeout,
-	// and try its addresses one after another.
+	// Join the addresses all at once: given the name, memberlist would look it up again, without a timeout, and try
+	// its addresses one after another.
 	var wg sync.WaitGroup
-	for _, a := range addrs {
+	for _, a := range targets {
 		wg.Go(func() {
 			if _, err := ml.Join([]string{a}); err != nil {
 				m.log.Limit("ha-peer-join:"+a, 1, logLimitWindow).Debugf("join peer %s at %s: %v", entry, a, err)
