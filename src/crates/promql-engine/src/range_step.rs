@@ -22,6 +22,21 @@ pub(crate) struct Output {
     pub(crate) annotations: [Option<AnnotationKind>; 6],
     pub(crate) nonempty: bool,
 }
+impl Output {
+    pub(crate) fn check_counter_name(&mut self, function: RangeFunction, metric: &[u8]) {
+        if let RangeFunction::Rate(kind) = function
+            && kind.checks_counter_name()
+            && matches!(self.value, Some(OwnedValue::Float(_)))
+            && crate::range_rates::possible_non_counter_name(metric)
+        {
+            *self
+                .annotations
+                .iter_mut()
+                .find(|note| note.is_none())
+                .expect("float rate notes") = Some(AnnotationKind::PossibleNonCounter);
+        }
+    }
+}
 impl From<NumericRangeOutput> for Output {
     fn from(result: NumericRangeOutput) -> Self {
         Self {

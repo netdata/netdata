@@ -447,17 +447,7 @@ impl<'a> Step<'a> {
     ) -> Result<Action<'a>, EvaluationError> {
         let row = self.rows.get(self.position).expect("active range row");
         let metric = row.labels.get_checked(b"__name__", account, control)?;
-        if let RangeFunction::Rate(kind) = self.input.function
-            && kind.checks_counter_name()
-            && matches!(output.value, Some(OwnedValue::Float(_)))
-            && crate::range_rates::possible_non_counter_name(metric)
-        {
-            *output
-                .annotations
-                .iter_mut()
-                .find(|note| note.is_none())
-                .expect("float rate notes") = Some(AnnotationKind::PossibleNonCounter);
-        }
+        output.check_counter_name(self.input.function, metric);
         let sample = if let Some(value) = output.value {
             let drop_name = row.drop_name || self.input.drops_name();
             let mut labels = row

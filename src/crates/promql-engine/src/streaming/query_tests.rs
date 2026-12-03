@@ -128,6 +128,63 @@ fn a_stored_window_counts_completed_members_and_stages_only_productive_values() 
 }
 
 #[test]
+fn a_fixed_histogram_sum_replays_one_handle_and_publishes_once_per_tick() {
+    let control = Control::default();
+    let query = Engine::default()
+        .compile(
+            b"sum_over_time(counter_total[3s] @ 4)",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(4, 1, 2);
+    provider.series[0].source.sample = |i| Sample {
+        value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+            count: 1.0,
+            sum: (i + 1) as f64,
+            ..Default::default()
+        }),
+        ..crate::test_storage::counter(i)
+    };
+    let account = EngineAccounting::default().query();
+    let report = query.collect_request_reported_in(
+        &provider,
+        range(6000, 9000, 1000).into(),
+        &control,
+        &account,
+        Driver::Streaming,
+    );
+    let answer = report.result.as_ref().unwrap();
+    assert_eq!(answer.series.len(), 2);
+    for (tick, (h, f)) in answer.series[0]
+        .points
+        .iter()
+        .zip(&answer.series[1].points)
+        .enumerate()
+    {
+        assert_eq!(
+            (h.time_ms, f.time_ms),
+            (6000 + 1000 * tick as i64, h.time_ms)
+        );
+        let OwnedValue::Histogram(value) = &h.value else {
+            panic!("expected histogram sum")
+        };
+        assert_eq!((value.as_ref().count, value.as_ref().sum), (3.0, 9.0));
+        assert!(matches!(f.value, OwnedValue::Float(9.0)));
+    }
+    assert_eq!(answer.series[0].points.len(), 4);
+    assert_eq!(answer.series[1].points.len(), 4);
+    let counts = &provider.series[0].source.counters;
+    assert_eq!(counts.opened.load(Ordering::Relaxed), 2);
+    assert_eq!(counts.peak.load(Ordering::Relaxed), 1);
+    let stats = report.observations.statistics.samples;
+    assert_eq!(stats.total_queryable_samples, stats.samples_read * 4);
+    provider.assert_closed();
+    drop(report);
+    account.snapshot().assert_memory_released();
+}
+
+#[test]
 fn failed_single_window_arithmetic_keeps_reads_and_stops_before_the_next_member() {
     let control = Control::default();
     let mut options = EngineOptions::default();

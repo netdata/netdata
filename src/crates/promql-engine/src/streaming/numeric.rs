@@ -187,7 +187,7 @@ fn finish_before(
     Ok(())
 }
 
-fn at_tick(sample: SampleRef<'_>, tick: i64) -> SampleRef<'_> {
+pub(super) fn at_tick(sample: SampleRef<'_>, tick: i64) -> SampleRef<'_> {
     SampleRef {
         value: window_value(sample.value, sample.time_ms, tick),
         ..sample
@@ -237,14 +237,31 @@ fn ranked_window(
         reader.advance_to(range.end_ms, control, member)?;
     }
     account.samples_read(distinct);
+    let output = finish_window(&mut step, query, control, account, work, |visit| {
+        reader.replay(range, control, |sample, _| visit(at_tick(sample, tick)))
+    })?;
+    Ok((output, units))
+}
+
+/// A kernel can request another visit to its own window, including a pass for exact float bits.
+pub(super) fn finish_window(
+    step: &mut Kernel,
+    query: &impl QueryProvider,
+    control: &Control,
+    account: &QueryAccounting,
+    work: &mut WindowWork,
+    mut replay: impl FnMut(
+        &mut dyn FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError>,
+) -> Result<Output, ExecutionError> {
     loop {
         match step.finish_pass(control, account)? {
-            Pass::Complete(result) => return Ok((result, units)),
-            Pass::Replay => reader.replay(range, control, |sample, _| {
+            Pass::Complete(result) => return Ok(result),
+            Pass::Replay => replay(&mut |sample| {
                 work.folds = work
                     .folds
                     .saturating_add(u64::from(!sample.value.is_stale()));
-                Ok(step.receive(at_tick(sample, tick), control, account)?)
+                Ok(step.receive(sample, control, account)?)
             })?,
             Pass::Backing(backing) => {
                 let value = crate::temporary_float_bits::quantile(
@@ -254,7 +271,7 @@ fn ranked_window(
                     control,
                     account,
                     |writer| {
-                        reader.replay(range, control, |sample, _| {
+                        replay(&mut |sample| {
                             if let SampleValueRef::Float(value) = sample.value
                                 && !sample.value.is_stale()
                             {
@@ -264,7 +281,7 @@ fn ranked_window(
                         })
                     },
                 )?;
-                return Ok((step.backed_output(value, account), units));
+                return Ok(step.backed_output(value, account));
             }
         }
     }

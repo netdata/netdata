@@ -393,7 +393,6 @@ impl Plan {
                 || s.modifiers.start_or_end.is_some() && !fixed
                 || fixed && !prepared.flags().invariants[query.expression.root.0]
                 || !grid.steps().is_ok_and(|steps| steps > 0)
-                || !StoredWindow::one_pass(function)
             {
                 return Err(unsupported().into());
             }

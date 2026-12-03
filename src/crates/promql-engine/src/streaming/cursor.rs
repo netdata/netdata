@@ -133,7 +133,95 @@ fn validate_reset_page(
     Ok(())
 }
 
-/// Replay the original matrix iterator's initial Reset and Seek on one ABI4 handle.
+/// A matrix uses the same left-open interval for its membership and arithmetic passes.
+pub(crate) struct MatrixStream<'a, S> {
+    stream: SeriesReader<'a, S>,
+    lower_ms: i64,
+    end_ms: i64,
+}
+
+impl<'a, S: SeriesSource> MatrixStream<'a, S> {
+    pub(crate) fn new(stream: SeriesReader<'a, S>, lower_ms: i64, end_ms: i64) -> Self {
+        Self {
+            stream,
+            lower_ms,
+            end_ms,
+        }
+    }
+
+    pub(crate) fn visit(
+        &mut self,
+        read: Read,
+        control: &Control,
+        mut consume: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        let bounds = self.stream.bounds;
+        let through = self.end_ms.clamp(bounds.start_ms, bounds.end_ms);
+        let stop = if self.end_ms <= bounds.end_ms {
+            Stop::AtEndpoint
+        } else {
+            Stop::Exhaust
+        };
+        let receive = |sample: SampleRef<'_>, _: i64| {
+            if self.lower_ms < sample.time_ms && sample.time_ms <= self.end_ms {
+                consume(sample)?;
+            }
+            Ok(())
+        };
+        match read {
+            Read::Forward => self
+                .stream
+                .advance(through, stop, control, receive)
+                .map(|_| ()),
+            Read::Replay => self.stream.revisit(
+                TimeBounds {
+                    start_ms: bounds.start_ms,
+                    end_ms: through,
+                },
+                control,
+                stop,
+                receive,
+            ),
+        }
+    }
+
+    pub(crate) fn release(mut self, control: &Control) -> Result<(), ExecutionError> {
+        if let Some(through) = self.stream.scanned_to() {
+            self.stream.release_through(through, control)?;
+        }
+        Ok(())
+    }
+
+    fn consume(
+        mut self,
+        control: &Control,
+        consume: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        self.visit(Read::Forward, control, consume)?;
+        self.release(control)
+    }
+}
+
+/// Prime the original matrix iterator's initial Reset and Seek on one ABI4 handle.
+pub(crate) fn open_matrix<'a, S: Series>(
+    series: &'a S,
+    physical: TimeBounds,
+    lower_ms: i64,
+    end_ms: i64,
+    control: &Control,
+    account: &'a QueryAccounting,
+) -> Result<Option<MatrixStream<'a, impl SeriesSource + 'a>>, ExecutionError> {
+    control.check()?;
+    prime_matrix(
+        own_cursor(series, physical, control, account)?,
+        physical,
+        lower_ms,
+        end_ms,
+        control,
+        account,
+    )
+}
+
 pub(crate) fn read_matrix<S: Series>(
     series: &S,
     physical: TimeBounds,
@@ -143,27 +231,20 @@ pub(crate) fn read_matrix<S: Series>(
     account: &QueryAccounting,
     visit: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
 ) -> Result<(), ExecutionError> {
-    control.check()?;
-    read_matrix_cursor(
-        own_cursor(series, physical, control, account)?,
-        physical,
-        lower_ms,
-        end_ms,
-        control,
-        account,
-        visit,
-    )
+    if let Some(reader) = open_matrix(series, physical, lower_ms, end_ms, control, account)? {
+        reader.consume(control, visit)?;
+    }
+    Ok(())
 }
 
-fn read_matrix_cursor<C: SampleCursor>(
+fn prime_matrix<'a, C: SampleCursor>(
     mut cursor: ResourceOwner<C>,
     physical: TimeBounds,
     lower_ms: i64,
     end_ms: i64,
     control: &Control,
-    account: &QueryAccounting,
-    mut visit: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
-) -> Result<(), ExecutionError> {
+    account: &'a QueryAccounting,
+) -> Result<Option<MatrixStream<'a, CursorSource<'a, C>>>, ExecutionError> {
     let maximum = cursor.value.max_page_samples();
     if maximum == 0 {
         return Err(StorageError::Invalid("zero cursor page size").into());
@@ -176,15 +257,15 @@ fn read_matrix_cursor<C: SampleCursor>(
                 validate_reset_page(page.samples, physical, physical.start_ms, control, account)?;
                 page.samples.sample(0).time_ms
             }
-            Ok(None) => return control.check().map_err(Into::into),
+            Ok(None) => return control.check().map(|()| None).map_err(Into::into),
             // A zero-width matrix returns before checking the Reset iterator error.
             Err(StorageError::Provider(_)) if lower_ms == end_ms => {
-                return control.check().map_err(Into::into);
+                return control.check().map(|()| None).map_err(Into::into);
             }
             Err(error) => return Err(error.into()),
         };
         if lower_ms == end_ms {
-            return control.check().map_err(Into::into);
+            return control.check().map(|()| None).map_err(Into::into);
         }
         control.check()?;
         seek(&mut cursor, lower_ms, control, account)?;
@@ -193,23 +274,14 @@ fn read_matrix_cursor<C: SampleCursor>(
             if let Some(page) = next_page(&mut cursor, maximum, control, account)? {
                 validate_reset_page(page.samples, physical, bounds.start_ms, control, account)?;
             }
-            return control.check().map_err(Into::into);
+            return control.check().map(|()| None).map_err(Into::into);
         }
     }
-    let mut reader = from_owner(cursor, bounds, account)?;
-    let through = end_ms.clamp(bounds.start_ms, bounds.end_ms);
-    let receive = |sample: SampleRef<'_>, _: i64| {
-        if lower_ms < sample.time_ms && sample.time_ms <= end_ms {
-            visit(sample)?;
-        }
-        Ok(())
-    };
-    if end_ms <= bounds.end_ms {
-        reader.advance_to_endpoint(through, control, receive)?;
-    } else {
-        reader.advance_to(through, control, receive)?;
-    }
-    reader.release_through(through, control)
+    Ok(Some(MatrixStream::new(
+        from_owner(cursor, bounds, account)?,
+        lower_ms,
+        end_ms,
+    )))
 }
 
 #[cfg(test)]
@@ -296,6 +368,41 @@ mod tests {
                 resources: *resources,
             }))
         }
+    }
+
+    #[test]
+    fn matrix_arithmetic_replays_stop_at_an_exact_stale_endpoint() {
+        let control = Control::default();
+        let account = EngineAccounting::default().query();
+        let mut cursor = StrictCursor::new(&[1, 2, 3]);
+        cursor.samples[2].value = SampleValue::Float(f64::from_bits(crate::value::STALE_NAN_BITS));
+        cursor.page_size = 1;
+        cursor.terminal_error = true;
+        let mut reader = prime_matrix(
+            ResourceOwner::new(cursor, ProviderResources::default(), &account),
+            TimeBounds {
+                start_ms: 1,
+                end_ms: 3,
+            },
+            1,
+            3,
+            &control,
+            &account,
+        )
+        .unwrap()
+        .unwrap();
+        for read in [Read::Forward, Read::Replay, Read::Replay] {
+            let mut observed = Vec::new();
+            reader
+                .visit(read, &control, |sample| {
+                    observed.push((sample.time_ms, sample.value.is_stale()));
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(observed, [(2, false), (3, true)]);
+        }
+        reader.release(&control).unwrap();
+        account.snapshot().assert_memory_released();
     }
 
     #[test]
@@ -498,7 +605,7 @@ mod tests {
                 closed: &closed,
             };
             let resources = cursor.resources();
-            let result = read_matrix_cursor(
+            let result = prime_matrix(
                 ResourceOwner::new(cursor, resources, &account),
                 TimeBounds {
                     start_ms: 1,
@@ -508,12 +615,17 @@ mod tests {
                 end,
                 &Control::default(),
                 &account,
-                |sample| {
-                    assert!(failed_callback);
-                    assert_eq!(sample.time_ms, 1);
-                    Err(ExecutionError::Sink(b"sink fault".to_vec().into()))
-                },
-            );
+            )
+            .and_then(|stream| {
+                if let Some(stream) = stream {
+                    stream.consume(&Control::default(), |sample| {
+                        assert!(failed_callback);
+                        assert_eq!(sample.time_ms, 1);
+                        Err(ExecutionError::Sink(b"sink fault".to_vec().into()))
+                    })?;
+                }
+                Ok(())
+            });
             let observed = match &result {
                 Ok(()) => None,
                 Err(ExecutionError::Sink(bytes)) if failed_callback => Some(&bytes[..]),

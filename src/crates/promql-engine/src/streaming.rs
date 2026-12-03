@@ -13,7 +13,7 @@ use std::ops::ControlFlow;
 
 mod cursor;
 pub use cursor::open_cursor;
-pub(crate) use cursor::read_matrix;
+pub(crate) use cursor::{MatrixStream, open_matrix, read_matrix};
 mod computed;
 pub use computed::computed_floats;
 mod scheduled;
@@ -269,6 +269,16 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         control: &Control,
         visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
+        self.revisit(bounds, control, Stop::Exhaust, visit)
+    }
+
+    fn revisit(
+        &mut self,
+        bounds: TimeBounds,
+        control: &Control,
+        stop: Stop,
+        visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
         self.check(control)?;
         if bounds.start_ms > bounds.end_ms
             || self.keep_from().is_none_or(|first| bounds.start_ms < first)
@@ -276,7 +286,7 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         {
             return Err(StorageError::Invalid("replay outside retained stream interval").into());
         }
-        self.visit(Read::Replay, bounds, control, Stop::Exhaust, visit)
+        self.visit(Read::Replay, bounds, control, stop, visit)
             .map(|_| ())
     }
 

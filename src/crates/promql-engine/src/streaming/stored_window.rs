@@ -2,11 +2,10 @@
 //! Evaluate one physical matrix window and publish its result on the query clock.
 use super::*;
 use crate::{
-    matrix_reader::window_value,
     range_float::RateWindow,
-    range_step::{Kernel, Pass},
+    range_step::Kernel,
     statistics::{add_units, repeated_units, weight},
-    streaming::read_matrix,
+    streaming::{MatrixStream, Read, SeriesSource, open_matrix},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -17,35 +16,6 @@ pub(super) struct StoredWindow {
     pub(super) invariant: bool,
     pub(super) value_time_ms: i64,
     pub(super) source_end_ms: i64,
-}
-
-impl StoredWindow {
-    pub(super) fn one_pass(function: RangeFunction) -> bool {
-        matches!(
-            function,
-            RangeFunction::Fold(
-                FoldKind::Count
-                    | FoldKind::Present
-                    | FoldKind::First
-                    | FoldKind::Last
-                    | FoldKind::Min
-                    | FoldKind::Max
-                    | FoldKind::Stdvar
-                    | FoldKind::Stddev
-                    | FoldKind::TsFirst
-                    | FoldKind::TsLast
-                    | FoldKind::TsMin
-                    | FoldKind::TsMax
-                    | FoldKind::Changes
-                    | FoldKind::Resets
-            ) | RangeFunction::Rate(RateFunction::Instant { .. })
-                | RangeFunction::Numeric(
-                    NumericRangeFunction::Deriv
-                        | NumericRangeFunction::PredictLinear
-                        | NumericRangeFunction::Smoothing
-                )
-        )
-    }
 }
 
 impl Plan {
@@ -89,7 +59,9 @@ impl Plan {
                     self.selector,
                     ordinal,
                     |series| -> Result<(), ExecutionError> {
-                        if let Some(value) = run.stored_value(window, physical, series)? {
+                        if let Some(value) =
+                            run.stored_value(window, physical, series, catalog.query())?
+                        {
                             tick.push(ordinal, value);
                         }
                         Ok(())
@@ -123,6 +95,61 @@ impl FoldRun<'_> {
         window: StoredWindow,
         physical: RateWindow,
         series: &impl Series,
+        query: &impl QueryProvider,
+    ) -> Result<Option<crate::result::OwnedValue>, ExecutionError> {
+        let bounds = self.scope.data_bounds;
+        #[cfg(feature = "qualification")]
+        if query.has_retained_gauge()
+            && (matches!(
+                window.function,
+                RangeFunction::Numeric(NumericRangeFunction::Mad | NumericRangeFunction::Quantile)
+            ) || matches!(window.function, RangeFunction::Rate(kind) if kind.checks_counter_name()))
+            && physical.start_ms.checked_add(1) == Some(bounds.start_ms)
+            && physical.end_ms == bounds.end_ms
+        {
+            // Retaining the window can serve repeat visits without acquiring its pages again.
+            let member = crate::storage::NativeReadMember {
+                series: series.qualification_handle(),
+                start_ms: bounds.start_ms,
+                end_ms: bounds.end_ms,
+            };
+            let mut value = None;
+            if query.with_retained_gauge(&member, self.control, |native| {
+                let source = crate::streaming::RetainedSource::new(native, bounds.start_ms);
+                let reader = crate::streaming::SeriesReader::new(source, bounds, self.account)?;
+                value = self.evaluate_stored(
+                    window,
+                    physical,
+                    series,
+                    query,
+                    MatrixStream::new(reader, physical.start_ms, physical.end_ms),
+                )?;
+                Ok::<(), ExecutionError>(())
+            })? {
+                return Ok(value);
+            }
+        }
+        let Some(reader) = open_matrix(
+            series,
+            bounds,
+            physical.start_ms,
+            physical.end_ms,
+            self.control,
+            self.account,
+        )?
+        else {
+            return Ok(None);
+        };
+        self.evaluate_stored(window, physical, series, query, reader)
+    }
+
+    fn evaluate_stored(
+        &mut self,
+        window: StoredWindow,
+        physical: RateWindow,
+        series: &impl Series,
+        query: &impl QueryProvider,
+        mut reader: MatrixStream<'_, impl SeriesSource>,
     ) -> Result<Option<crate::result::OwnedValue>, ExecutionError> {
         let (control, account) = (self.control, self.account);
         let mut kernel = Kernel::new(
@@ -135,26 +162,16 @@ impl FoldRun<'_> {
         let mut units = 0;
         let mut kernel_error = None;
         // The matrix iterator finishes this member before its function can fail.
-        read_matrix(
-            series,
-            self.scope.data_bounds,
-            physical.start_ms,
-            physical.end_ms,
-            control,
-            account,
-            |sample| {
-                if !sample.value.is_stale() {
-                    let value = window_value(sample.value, sample.time_ms, physical.end_ms);
-                    add_units(&mut units, weight(value), account);
-                    if kernel_error.is_none() {
-                        kernel_error = kernel
-                            .receive(SampleRef { value, ..sample }, control, account)
-                            .err();
-                    }
+        reader.visit(Read::Forward, control, |sample| {
+            if !sample.value.is_stale() {
+                let sample = numeric::at_tick(sample, physical.end_ms);
+                add_units(&mut units, weight(sample.value), account);
+                if kernel_error.is_none() {
+                    kernel_error = kernel.receive(sample, control, account).err();
                 }
-                Ok(())
-            },
-        )?;
+            }
+            Ok(())
+        })?;
         if !window.invariant {
             account.samples_read(units);
         }
@@ -162,6 +179,7 @@ impl FoldRun<'_> {
             return Err(error.into());
         }
         if units == 0 {
+            reader.release(control)?;
             return Ok(None);
         }
         self.scope.prepared.sample_statistics_time(
@@ -170,12 +188,26 @@ impl FoldRun<'_> {
             control,
             account,
         )?;
-        let Pass::Complete(result) = kernel.finish_pass(control, account)? else {
-            return Err(ExecutionError::Internal);
-        };
+        let mut result = numeric::finish_window(
+            &mut kernel,
+            query,
+            control,
+            account,
+            &mut self.work,
+            |consume| {
+                reader.visit(Read::Replay, control, |sample| {
+                    consume(numeric::at_tick(sample, physical.end_ms))
+                })
+            },
+        )?;
+        reader.release(control)?;
         self.progress.add(units);
-        if result.annotations.iter().any(Option::is_some) {
+        if result.invalid_quantile
+            || result.annotations.iter().any(Option::is_some)
+            || matches!(window.function, RangeFunction::Rate(kind) if kind.checks_counter_name())
+        {
             let name = projected_labels(series, LabelProjection::All, control, account)?.0;
+            result.check_counter_name(window.function, name);
             self.annotations(&result, window.parameters[0], name)?;
         }
         if let Some(value) = result.value {
