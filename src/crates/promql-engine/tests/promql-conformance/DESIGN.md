@@ -277,6 +277,36 @@ single-span schedule. It releases each page on the next delivery and reports the
 examined. Both routes use the same rolling fold and group reduction. The next witness consumes these group
 outputs on a subquery's independent clock. [Grouped reduction](../../src/streaming/group.rs)
 
+**Grouped cost checkpoint.** On isolated restores of the same tier-0 store, 128 requests returned 14,752
+checked values. The two PromQL evaluators agreed bit for bit with the generator. Native's seven-decimal
+output agreed within 0.000000060. Both stores produce one group. Separate fixture cases exercise named
+groups, missing ticks, cancellation and floating-point contributor order. Four timing sets rotated the
+three arms on six logical CPUs. Host CPU pressure averaged over ten seconds ranged from 27.7% to 53.1%.
+The latency figures below are repeat medians. Ratios use the paired runs. The receipt includes first use,
+process CPU, RSS, extent expansions and both types of pin measurement. [Grouped benchmark and paired measurements](streaming-group-qualification.json)
+
+| Tier-0 query | Native Netdata | Frozen PromQL | Streaming PromQL | Frozen / streaming | Streaming / native |
+|---|---:|---:|---:|---:|---:|
+| Sum of five-minute rates, 20 counters | 162 ms | 2,976 ms | 211 ms | 13.46× | 1.44× |
+| Average of adjacent 300-second averages, 2,048 gauges | 461 ms | 7,222 ms | 957 ms | 7.77× | 2.16× |
+| Average of overlapping 301-second averages, 2,048 gauges | — | 7,262 ms | 942 ms | 8.14× | — |
+
+The 299-second output step makes the native counter buckets cover the exact 299 increments between
+each window's 300 PromQL levels on these dense, reset-free counters. The adjacent gauge windows each
+contain 300 values. The 301-second gauge windows share their boundary sample and use PromQL for attribution.
+
+On the first wide 300-second request, streaming owned 8,860,579 B against 8,981,088 B for frozen
+PromQL. On repeat, ownership fell to 7,662,351 B against 8,635,487 B. The first-use difference amounts
+to 59 B less per selected metric across the whole request. At peak, 6,144 completed member values
+awaited reduction. Their timestamps and values occupy 96 KiB before spare capacity. First-use distinct
+request pins rose from 208,301 to 451,085 B, and cold extent expansions fell from 10,240 to 96. For the
+301-second overlap, first-use combined ownership and pins rose from 8,981,088 to 9,048,979 B (+0.76%).
+
+Across two restores, first-use process RSS rose by 53.2–55.6 MiB for native, 48.9–49.0 MiB for frozen
+PromQL and 42.6–42.7 MiB for streaming on the adjacent gauge case. The corresponding process-wide
+main-cache pin peaks were 588,448 B, 80,456–165,368 B and 318,728 B. Native supplies no query-owned
+byte counter. The separate stage 3 check covers high group cardinality.
+
 DBengine already supports retained-window reads. Connecting that facility to the new evaluator and exposing
 the two anchors to external providers through a compatible extension or a versioned interface are subsequent
 steps. The migration ends with the retirement of the general and forward evaluation drivers.
