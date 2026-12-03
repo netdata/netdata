@@ -1223,9 +1223,56 @@ This additional decoder work is in the stage 3 cost review. This control
 has no offset-specific latency measurement.
 [Signed source, provider-bound comparisons, exact values and Netdata measurements](streaming-prepared-durations-qualification.json)
 
+#### Moving changes across floats and histograms
+
+Moving `changes()` keeps one predecessor per active series. Each open window
+records the cumulative change count and sample weight at its first sample.
+Overlapping windows use a histogram as it appeared at the first tick that
+admitted it. In the custom-histogram control, placing the first sample on the
+2s tick produced counts of 0, 1, 1 and 0. Moving it to 1.9s produced four zeros.
+The common moving-window state remains 160 B per series. Each open transition
+window now uses 48 B, up from 24 B for a float-only count.
+
+The streaming panel completed **11,449 of 21,442** queries. The 31 additions
+all use the optional upstream-tests profile, including the 12 duration cases
+left open in the preceding measurement. All 197,160 earlier response records
+matched across both evaluators, two optimized builds and three provider page
+sizes. Each optimized build passed 1,216 unit tests with two ignored. The
+typed controls also exercised the public C provider with mixed series, storage
+errors and cancellation. DBengine stores floats in the tested configuration.
+
+The native comparison uses a one-second gauge whose increments are zero or
+one. Its value stays level across the left edge of each of the 120 buckets.
+Native incremental sum and PromQL therefore return the same change count at
+each tick, with all counts from 0 to 29 represented. Moving the grid one
+second broke that equivalence in 87 buckets. Times are medians over four
+matched restores.
+
+| Evaluator | First / repeat HTTP | First / repeat process CPU | Tier-zero positions |
+|---|---:|---:|---:|
+| Native Netdata | 2.22 / 1.50 ms | 3.00 / 2.30 ms | 3,600 |
+| Frozen PromQL | 15.35 / 12.87 ms | 16.06 / 13.86 ms | 120,630 |
+| Streaming PromQL | 3.00 / 2.07 ms | 3.81 / 2.93 ms | 3,600 |
+
+Streaming used one cursor and decoded 30 prefix positions. Frozen used 240
+cursors and decoded 112,188. Streaming peak query-owned memory was
+175,566 B on first use and 79,854 B on repeat, 24 B above the previous
+streaming implementation in both cases. Frozen used 179,750 B and 84,150 B.
+Both PromQL evaluators released all query-owned bytes and request pins.
+Peak request pins were 2,413 B on first use and 1,224 B on repeat.
+[Signed source, exact comparisons and matched Netdata costs](streaming-moving-changes-qualification.json)
+
+A separate test found an error-order difference in grouped execution. In
+`sum by (job)(changes(ll[3s]))`, roster member a failed on the read after 5s
+and b on the read after 3s. Prometheus and frozen returned a's error. Grouped
+streaming returned b's in both builds at all three page sizes. Both aborted
+with no committed output. All three returned the same error when only one
+series failed. Stage 3 will address competing member errors in the common
+group scheduler before cutover.
+
 The private moving evaluator can still decline after reading a histogram in
-rate, increase, delta, sum, average, instantaneous rate or delta, changes
-and resets. For first- and last-value results, two cases remain open. A
+rate, increase, delta, sum, average, instantaneous rate or delta, and
+resets. For first- and last-value results, two cases remain open. A
 group can require a histogram in its pending output, and a trim with a scalar
 on the left can require a diagnostic chosen across contributors at each tick.
 Each case needs typed execution or a preparation-time eligibility check
