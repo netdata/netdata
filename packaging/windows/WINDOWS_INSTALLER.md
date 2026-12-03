@@ -282,7 +282,7 @@ Instead of daily updates, you might prefer:
 
 ## Working with Netdata on Windows
 
-The Windows installer provides a **Netdata → Edit Netdata Configuration** Start Menu shortcut. It requests administrator approval because Netdata stores configuration under `Program Files`, then opens the selected file in the default application associated with `.conf` files, with Notepad as a fallback. The first run copies the stock file into the user configuration directory when it is missing.
+The Windows installer provides a **Netdata → Edit Netdata Configuration** Start Menu shortcut. It requests administrator approval because Netdata stores configuration under `Program Files`, then opens the selected file in the default application associated with `.conf` files, with Notepad as a fallback.
 
 The helper copies a stock file into `C:\Program Files\Netdata\etc\netdata` the first time it is opened. For example, to edit the main configuration from PowerShell:
 
