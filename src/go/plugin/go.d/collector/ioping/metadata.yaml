@@ -20,9 +20,10 @@ modules:
         metrics_description: Monitor storage I/O latency with probes against filesystems, files, and disk devices.
         method_description: |
           Each job measures one random read per collection interval by default. To probe a filesystem, select a directory on it.
-          Netdata creates and initializes a private 1 MiB probe file in that directory. With write mode enabled, the job measures
-          a write followed by a sync of that file. Linux uses `fdatasync`. macOS and FreeBSD use `fsync`. Netdata opens
-          existing file and disk-device destinations read-only.
+          For each enabled operation, Netdata creates a private 1 MiB file in that directory. Write latency includes the
+          write and its sync (`fdatasync` on Linux, `fsync` on macOS and FreeBSD). In `both` mode, the job measures
+          a read and then a write using separate files and publishes a latency chart for each. Existing files and
+          disk devices support read mode only.
 
           On Linux, Netdata asks the kernel to evict the pages before each read. A page can stay cached, for example
           when another process has the file mapped. In that case the reported latency includes a read from memory
@@ -34,7 +35,7 @@ modules:
       additional_permissions:
         description: |
           Probes run with the effective permissions of `go.d.plugin`. The plugin needs read access to existing files
-          and devices, and permission to create files in a directory selected for either mode.
+          and devices, and permission to create files in a directory selected for a probe.
 
           Linux DEB and RPM packages normally grant the plugin `CAP_DAC_READ_SEARCH`, which bypasses file read and
           directory search permission checks. DEB, source, and static installations can fall back to setuid root. The
@@ -50,7 +51,7 @@ modules:
             can also be delayed until the kernel returns from the I/O request.
         performance_impact:
           description: |
-            Each job issues one I/O request per interval. Write mode also syncs after every write. Increase the collection
+            Each interval includes one request per enabled operation and a sync after each write. Increase the collection
             interval if the probes add too much load to the filesystem or disk.
     setup:
       prerequisites:
@@ -64,7 +65,8 @@ modules:
               in `netdata.conf` before restarting the Agent. Set `ioping = no` for `ioping.plugin`, or
               `<name> = no` for a launcher installed as `<name>.plugin`.
 
-              The Go job starts its own chart history and uses the existing `ioping_disk_latency` alert.
+              The Go job starts its own chart history. Use `ioping.read_latency` and `ioping.write_latency` for
+              dashboards and alerts. Both contexts report seconds and have separate stock alerts.
       configuration:
         file:
           name: go.d/ioping.conf
@@ -79,7 +81,7 @@ modules:
               default_value: ""
               required: true
             - name: mode
-              description: Measure a random read or a write followed by a sync. Write mode requires a directory.
+              description: Choose which latency to measure. Write and Both require a directory.
               default_value: read
               required: false
             - name: request_size
@@ -114,13 +116,13 @@ modules:
                 jobs:
                   - name: disk-read
                     destination: /dev/sdb
-            - name: Filesystem write latency
-              description: Time the write and sync of a temporary probe file in a writable directory.
+            - name: Filesystem read and write latency
+              description: Measure a read and a synced write every interval on the same filesystem.
               config: |
                 jobs:
-                  - name: data-write
+                  - name: data-io
                     destination: /mnt/data
-                    mode: write
+                    mode: both
     troubleshooting:
       problems:
         list: []
@@ -136,14 +138,18 @@ modules:
           labels:
             - name: destination
               description: Configured path to the directory, file, or disk device.
-            - name: mode
-              description: Probe mode, either read or write.
             - name: request_size
               description: Configured transfer size per probe.
           metrics:
-            - name: ioping.latency
-              description: I/O latency
-              unit: microseconds
+            - name: ioping.read_latency
+              description: Time to complete one read
+              unit: seconds
+              chart_type: line
+              dimensions:
+                - name: latency
+            - name: ioping.write_latency
+              description: Time to complete one write and sync
+              unit: seconds
               chart_type: line
               dimensions:
                 - name: latency

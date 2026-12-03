@@ -12,9 +12,9 @@
       },
       "mode": {
         "title": "Probe mode",
-        "description": "Measure a random read or a write followed by a sync. Write mode requires a directory.",
+        "description": "Choose which latency to measure. Write and Both require a directory.",
         "type": "string",
-        "enum": ["read", "write"],
+        "enum": ["read", "write", "both"],
         "default": "read"
       },
       "request_size": {
@@ -48,9 +48,9 @@
       "ui:widget": "radio",
       "ui:options": {
         "inline": true,
-        "enumNames": ["Read", "Write"]
+        "enumNames": ["Read", "Write", "Both"]
       },
-      "ui:help": "Use Read to probe an existing file or disk device. Use Write to measure writes and syncs to Netdata's temporary file on a filesystem."
+      "ui:help": "Read measures a random read. Write measures a write and sync. Both runs one of each per interval and reports their latencies separately."
     },
     "vnode": {
       "ui:placeholder": "example-vnode",

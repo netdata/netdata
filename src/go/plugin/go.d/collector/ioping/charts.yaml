@@ -2,16 +2,23 @@ version: v1
 context_namespace: ioping
 groups:
   - family: Latency
-    metrics: [latency_ns]
+    metrics: [read_latency_seconds, write_latency_seconds]
+    chart_defaults:
+      label_promotion: [destination, request_size]
     charts:
-      - id: latency
-        context: latency
-        title: I/O latency
-        units: microseconds
+      - id: read_latency
+        context: read_latency
+        title: Read latency
+        units: seconds
         priority: 110030
-        label_promotion: [destination, mode, request_size]
         dimensions:
-          - selector: latency_ns
+          - selector: read_latency_seconds
             name: latency
-            options:
-              divisor: 1000
+      - id: write_latency
+        context: write_latency
+        title: Write latency
+        units: seconds
+        priority: 110031
+        dimensions:
+          - selector: write_latency_seconds
+            name: latency

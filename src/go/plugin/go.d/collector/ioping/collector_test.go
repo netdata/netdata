@@ -16,15 +16,16 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 func TestConfig(t *testing.T) {
 	collecttest.TestConfigurationSerialize(t, New(),
-		[]byte(`{"vnode":"test","update_every":5,"destination":"/mnt/data","mode":"write","request_size":"8KiB"}`),
-		[]byte("vnode: test\nupdate_every: 5\ndestination: /mnt/data\nmode: write\nrequest_size: 8KiB\n"))
+		[]byte(`{"vnode":"test","update_every":5,"destination":"/mnt/data","mode":"both","request_size":"8KiB"}`),
+		[]byte("vnode: test\nupdate_every: 5\ndestination: /mnt/data\nmode: both\nrequest_size: 8KiB\n"))
 	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml", collecttest.ConfigSchemaCheck{Defaults: true})
 	defaults := New().Config
-	assert.Equal(t, "read", defaults.Mode)
+	assert.EqualValues(t, "read", defaults.Mode.Normalized())
 	assert.Equal(t, 4*confopt.KiB, defaults.RequestSize)
 	assert.Equal(t, 1, defaults.UpdateEvery)
 	for name, change := range map[string]func(*Config){
@@ -46,29 +47,68 @@ func TestConfig(t *testing.T) {
 }
 
 func TestCollectorLifecycle(t *testing.T) {
-	for _, mode := range []string{"read", "write"} {
+	for mode, operations := range map[string][]string{
+		"": {"read"}, "read": {"read"}, "write": {"write"}, "both": {"read", "write"},
+	} {
 		t.Run(mode, func(t *testing.T) {
 			c := New()
 			c.Destination = t.TempDir()
-			c.Mode = mode
+			c.Mode = confopt.Enum[modeSpec](mode)
 			require.NoError(t, c.Init(t.Context()))
 			t.Cleanup(func() { c.Cleanup(t.Context()) })
 			require.NoError(t, c.Check(t.Context()))
-			key := fmt.Sprintf("latency_ns{destination=%q,mode=%q,request_size=%q}", c.Destination, mode, "4KiB")
 			for range 2 {
 				mx, err := collecttest.CollectScalarSeries(c, metrix.ReadRaw())
 				require.NoError(t, err)
-				require.Len(t, mx, 1)
-				require.Contains(t, mx, key)
-				assert.Positive(t, mx[key])
+				require.Len(t, mx, len(operations))
+				for _, op := range operations {
+					key := fmt.Sprintf("%s_latency_seconds{destination=%q,request_size=%q}", op, c.Destination, "4KiB")
+					assert.Positive(t, mx[key], key)
+				}
 			}
-			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 			c.Cleanup(t.Context())
 			entries, err := os.ReadDir(c.Destination)
 			require.NoError(t, err)
 			assert.Empty(t, entries)
 		})
 	}
+}
+
+func TestBothRequiresDirectory(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "existing")
+	data := make([]byte, 4096)
+	require.NoError(t, os.WriteFile(file, data, 0o600))
+	c := New()
+	c.Destination = file
+	c.Mode = modeBoth
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(t.Context()) })
+	require.ErrorContains(t, c.Check(t.Context()), "require a directory")
+	_, err := collecttest.CollectScalarSeries(c)
+	require.ErrorContains(t, err, "require a directory")
+	got, err := os.ReadFile(file)
+	require.NoError(t, err)
+	assert.Equal(t, data, got)
+}
+
+func TestBothRecoversFailedReadIndependently(t *testing.T) {
+	c := New()
+	c.Destination = t.TempDir()
+	c.Mode = modeBoth
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(t.Context()) })
+	mx, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	require.Len(t, mx, 2)
+	// Truncate only the read operation's private file to force a real short read.
+	require.NoError(t, unix.Ftruncate(c.operations[0].probe.fd, 0))
+	mx, err = collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	require.Len(t, mx, 1)
+	assert.Positive(t, mx[fmt.Sprintf("write_latency_seconds{destination=%q,request_size=%q}", c.Destination, "4KiB")])
+	mx, err = collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Len(t, mx, 2)
 }
 
 func TestCollectorRecoversAfterShortRead(t *testing.T) {
@@ -94,6 +134,7 @@ func TestCollectorRecoversAfterShortRead(t *testing.T) {
 func TestChartUsesJobIdentityAndDestinationLabels(t *testing.T) {
 	c := New()
 	c.Destination = t.TempDir()
+	c.Mode = modeBoth
 	require.NoError(t, c.Init(t.Context()))
 	t.Cleanup(func() { c.Cleanup(t.Context()) })
 	_, err := collecttest.CollectScalarSeries(c)
@@ -106,14 +147,23 @@ func TestChartUsesJobIdentityAndDestinationLabels(t *testing.T) {
 	attempt, err := engine.PreparePlanWithOptions(c.store.Read(metrix.ReadRaw()), chartengine.PlanOptions{TemplateSet: template})
 	require.NoError(t, err)
 	defer attempt.Abort()
-	var charts []chartengine.CreateChartAction
+	charts := make(map[string]string)
 	for _, action := range attempt.Plan().Actions {
-		if chart, ok := action.(chartengine.CreateChartAction); ok {
-			charts = append(charts, chart)
+		switch action := action.(type) {
+		case chartengine.CreateChartAction:
+			charts[action.ChartID] = action.Meta.Context
+			assert.Equal(t, "seconds", action.Meta.Units)
+			assert.Equal(t, map[string]string{"destination": c.Destination, "request_size": "4KiB"}, action.Labels)
+		case chartengine.CreateDimensionAction:
+			assert.Equal(t, "latency", action.Name)
+			assert.True(t, action.Float)
+			assert.Equal(t, 1, action.Divisor)
+		case chartengine.UpdateChartAction:
+			require.Len(t, action.Values, 1)
+			assert.True(t, action.Values[0].IsFloat)
+			assert.Positive(t, action.Values[0].Float64)
 		}
 	}
-	require.Len(t, charts, 1)
-	assert.Equal(t, "latency", charts[0].ChartID)
-	assert.Equal(t, "ioping.latency", charts[0].Meta.Context)
-	assert.Equal(t, map[string]string{"destination": c.Destination, "mode": "read", "request_size": "4KiB"}, charts[0].Labels)
+	assert.Equal(t, map[string]string{"read_latency": "ioping.read_latency", "write_latency": "ioping.write_latency"}, charts)
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 }

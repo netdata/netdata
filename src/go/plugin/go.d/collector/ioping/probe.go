@@ -34,59 +34,62 @@ type probe struct {
 	write       bool
 }
 
-func openProbe(ctx context.Context, destination string, requestSize int, mode string) (*probe, error) {
-	return acquireProbe(ctx, destination, requestSize, mode, true)
+type probeTarget struct {
+	destination   string
+	requestSize   int
+	operation     string
+	directoryOnly bool
 }
 
-func checkTarget(ctx context.Context, destination string, requestSize int, mode string) error {
-	p, err := acquireProbe(ctx, destination, requestSize, mode, false)
+func (t probeTarget) check(ctx context.Context) error {
+	p, err := t.open(ctx, false)
 	if err != nil {
 		return err
 	}
 	return p.close()
 }
 
-func acquireProbe(ctx context.Context, destination string, requestSize int, mode string, initialize bool) (*probe, error) {
+func (t probeTarget) open(ctx context.Context, initialize bool) (*probe, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if requestSize < 1 || requestSize > maxRequestSize {
+	if t.requestSize < 1 || t.requestSize > maxRequestSize {
 		return nil, fmt.Errorf("request size must be between 1 and %d bytes", maxRequestSize)
 	}
-	write := mode == "write"
-	if !write && mode != "read" {
-		return nil, fmt.Errorf("unsupported probe mode %q", mode)
+	write := t.operation == modeWrite
+	if !write && t.operation != modeRead {
+		return nil, fmt.Errorf("unsupported probe operation %q", t.operation)
 	}
 
 	var info unix.Stat_t
-	if err := unix.Stat(destination, &info); err != nil {
+	if err := unix.Stat(t.destination, &info); err != nil {
 		return nil, fmt.Errorf("stat probe destination: %w", err)
 	}
 	kind := uint32(info.Mode & unix.S_IFMT)
 	directory := kind == unix.S_IFDIR
 	disk := isDiskDevice(kind)
-	if write && !directory {
-		return nil, errors.New("write mode requires a directory")
+	if (write || t.directoryOnly) && !directory {
+		return nil, errors.New("write and both modes require a directory")
 	}
 	if !directory && !disk && kind != unix.S_IFREG {
 		return nil, errors.New("probe destination must be a directory, regular file, or supported disk device")
 	}
-	if kind == unix.S_IFREG && info.Size < int64(requestSize) {
-		return nil, fmt.Errorf("regular-file destination is smaller than the %d-byte request", requestSize)
+	if kind == unix.S_IFREG && info.Size < int64(t.requestSize) {
+		return nil, fmt.Errorf("regular-file destination is smaller than the %d-byte request", t.requestSize)
 	}
 
 	flags := unix.O_RDONLY
 	if directory {
 		flags = dirSearchFlag | unix.O_DIRECTORY
 	}
-	fd, err := openVerified(destination, &info, flags)
+	fd, err := openVerified(t.destination, &info, flags)
 	if err != nil {
 		return nil, err
 	}
 	targetFD := fd
 	if directory {
 		// Pin the directory so its identity cannot be reused while the file is open.
-		fd, err = createProbeFile(targetFD, destination)
+		fd, err = createProbeFile(targetFD, t.destination)
 		if err != nil {
 			_ = unix.Close(targetFD)
 			return nil, err
@@ -96,19 +99,19 @@ func acquireProbe(ctx context.Context, destination string, requestSize int, mode
 	p := &probe{
 		fd:          fd,
 		targetFD:    targetFD,
-		destination: destination,
+		destination: t.destination,
 		target:      info,
 		write:       write,
 	}
-	if err := p.prepare(ctx, int64(requestSize), info.Size, directory, disk, initialize); err != nil {
+	if err := p.prepare(ctx, int64(t.requestSize), info.Size, directory, disk, initialize); err != nil {
 		_ = p.close()
 		return nil, err
 	}
 	if initialize {
 		if write {
-			p.buf = make([]byte, requestSize)
+			p.buf = make([]byte, t.requestSize)
 		} else {
-			p.buf = makeReadBuffer(requestSize)
+			p.buf = makeReadBuffer(t.requestSize)
 		}
 	}
 	return p, nil

@@ -7,6 +7,7 @@ package ioping
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"path/filepath"
 
@@ -30,79 +31,144 @@ func init() {
 	})
 }
 
+const (
+	modeRead  = "read"
+	modeWrite = "write"
+	modeBoth  = "both"
+)
+
+type modeSpec struct{}
+
+func (modeSpec) Values() []string { return []string{modeRead, modeWrite, modeBoth} }
+func (modeSpec) Default() string  { return modeRead }
+
 type Config struct {
-	Vnode       string           `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery int              `yaml:"update_every,omitempty" json:"update_every"`
-	Destination string           `yaml:"destination" json:"destination"`
-	Mode        string           `yaml:"mode" json:"mode"`
-	RequestSize confopt.ByteSize `yaml:"request_size" json:"request_size"`
+	Vnode       string                 `yaml:"vnode,omitempty" json:"vnode"`
+	UpdateEvery int                    `yaml:"update_every,omitempty" json:"update_every"`
+	Destination string                 `yaml:"destination" json:"destination"`
+	Mode        confopt.Enum[modeSpec] `yaml:"mode" json:"mode"`
+	RequestSize confopt.ByteSize       `yaml:"request_size" json:"request_size"`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	store   metrix.CollectorStore
+	store      metrix.CollectorStore
+	operations []operationProbe
+}
+
+type operationProbe struct {
+	target  probeTarget
 	latency metrix.SnapshotGauge
 	probe   *probe
 }
 
 func New() *Collector {
 	return &Collector{
-		Config: Config{UpdateEvery: 1, Mode: "read", RequestSize: 4 * confopt.KiB},
+		Config: Config{UpdateEvery: 1, Mode: modeRead, RequestSize: 4 * confopt.KiB},
 		store:  metrix.NewCollectorStore(),
 	}
 }
 
 func (c *Collector) Configuration() any { return c.Config }
 
-func (c *Collector) Init(context.Context) error {
+func (c *Collector) Init(ctx context.Context) error {
 	if c.UpdateEvery < 1 {
 		return fmt.Errorf("update_every must be positive")
 	}
 	if !filepath.IsAbs(c.Destination) {
 		return fmt.Errorf("destination must be an absolute path")
 	}
-	if c.Mode != "read" && c.Mode != "write" {
-		return fmt.Errorf("mode must be read or write")
+	if err := c.Mode.Validate(); err != nil {
+		return fmt.Errorf("mode: %w", err)
 	}
 	if c.RequestSize < 1 || c.RequestSize > maxRequestSize {
 		return fmt.Errorf("request_size must be between 1 byte and %s", confopt.ByteSize(maxRequestSize))
 	}
 
-	meter := c.store.Write().SnapshotMeter("").Vec("destination", "mode", "request_size")
-	c.latency = meter.Gauge("latency_ns").WithLabelValues(c.Destination, c.Mode, c.RequestSize.String())
+	c.Cleanup(ctx)
+	c.operations = nil
+	mode := c.Mode.Normalized()
+	meter := c.store.Write().SnapshotMeter("").Vec("destination", "request_size")
+	for _, op := range []string{modeRead, modeWrite} {
+		if mode != modeBoth && string(mode) != op {
+			continue
+		}
+		c.operations = append(c.operations, operationProbe{
+			target: probeTarget{
+				destination:   c.Destination,
+				requestSize:   int(c.RequestSize),
+				operation:     op,
+				directoryOnly: mode == modeBoth,
+			},
+			latency: meter.Gauge(op+"_latency_seconds", metrix.WithFloat(true)).WithLabelValues(c.Destination, c.RequestSize.String()),
+		})
+	}
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	return checkTarget(ctx, c.Destination, int(c.RequestSize), c.Mode)
-}
-
-func (c *Collector) Collect(ctx context.Context) error {
-	if c.probe == nil {
-		p, err := openProbe(ctx, c.Destination, int(c.RequestSize), c.Mode)
-		if err != nil {
-			return err
+	for _, op := range c.operations {
+		if err := op.target.check(ctx); err != nil {
+			return fmt.Errorf("%s probe: %w", op.target.operation, err)
 		}
-		c.probe = p
 	}
-	elapsed, err := c.probe.measure(ctx)
-	if err != nil {
-		// Reopen on the next cycle so a replaced or recovered target can resume.
-		c.Cleanup(ctx)
-		return err
-	}
-	c.latency.Observe(float64(elapsed.Nanoseconds()))
 	return nil
 }
 
+func (c *Collector) Collect(ctx context.Context) error {
+	var failures []error
+	for i := range c.operations {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		op := &c.operations[i]
+		if err := op.collect(ctx); err != nil {
+			failures = append(failures, fmt.Errorf("%s probe: %w", op.target.operation, err))
+		}
+	}
+	if len(failures) > 0 {
+		err := errors.Join(failures...)
+		if len(failures) == len(c.operations) {
+			return err
+		}
+		c.Warning(err)
+	}
+	return ctx.Err()
+}
+
+func (op *operationProbe) collect(ctx context.Context) error {
+	if op.probe == nil {
+		p, err := op.target.open(ctx, true)
+		if err != nil {
+			return err
+		}
+		op.probe = p
+	}
+	elapsed, err := op.probe.measure(ctx)
+	if err != nil {
+		// Reopen only this operation on the next cycle.
+		return errors.Join(err, op.close())
+	}
+	op.latency.Observe(elapsed.Seconds())
+	return nil
+}
+
+func (op *operationProbe) close() error {
+	if op.probe == nil {
+		return nil
+	}
+	err := op.probe.close()
+	op.probe = nil
+	return err
+}
+
 func (c *Collector) Cleanup(context.Context) {
-	if c.probe != nil {
-		if err := c.probe.close(); err != nil {
+	for i := range c.operations {
+		if err := c.operations[i].close(); err != nil {
 			c.Warningf("closing probe: %v", err)
 		}
-		c.probe = nil
 	}
 }
 

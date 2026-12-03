@@ -24,8 +24,9 @@ func TestProbePrivateFile(t *testing.T) {
 			dir := t.TempDir()
 			ctx := context.Background()
 			const request = 1 << 20 // A single possible offset lets the test verify a full overwrite.
-			require.NoError(t, checkTarget(ctx, dir, request, mode))
-			p, err := openProbe(ctx, dir, request, mode)
+			target := probeTarget{destination: dir, requestSize: request, operation: mode}
+			require.NoError(t, target.check(ctx))
+			p, err := target.open(ctx, true)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = p.close() })
 
@@ -68,9 +69,10 @@ func TestProbeReadsExistingFile(t *testing.T) {
 	link := filepath.Join(dir, "link")
 	require.NoError(t, os.WriteFile(file, data, 0o600))
 	require.NoError(t, os.Symlink(file, link))
-	require.NoError(t, checkTarget(ctx, link, request, "read"))
+	target := probeTarget{destination: link, requestSize: request, operation: "read"}
+	require.NoError(t, target.check(ctx))
 
-	p, err := openProbe(ctx, link, request, "read")
+	p, err := target.open(ctx, true)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = p.close() })
 	_, err = p.measure(ctx)
@@ -108,8 +110,9 @@ func TestProbeRejectsInappropriateTargets(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			require.Error(t, checkTarget(ctx, tc.destination, tc.size, tc.mode))
-			_, err := openProbe(ctx, tc.destination, tc.size, tc.mode)
+			target := probeTarget{destination: tc.destination, requestSize: tc.size, operation: tc.mode}
+			require.Error(t, target.check(ctx))
+			_, err := target.open(ctx, true)
 			require.Error(t, err)
 		})
 	}
@@ -167,7 +170,8 @@ func TestProbeRejectsReplacedDestination(t *testing.T) {
 				require.NoError(t, os.WriteFile(replacement, make([]byte, request), 0o600))
 			}
 
-			p, err := openProbe(ctx, destination, request, tc.mode)
+			target := probeTarget{destination: destination, requestSize: request, operation: tc.mode}
+			p, err := target.open(ctx, true)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = p.close() })
 			_, err = p.measure(ctx)
@@ -181,7 +185,7 @@ func TestProbeRejectsReplacedDestination(t *testing.T) {
 			assert.Zero(t, elapsed)
 			require.NoError(t, p.close())
 
-			reopened, err := openProbe(ctx, destination, request, tc.mode)
+			reopened, err := target.open(ctx, true)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = reopened.close() })
 			_, err = reopened.measure(ctx)
@@ -192,13 +196,14 @@ func TestProbeRejectsReplacedDestination(t *testing.T) {
 
 func TestProbeCancellation(t *testing.T) {
 	dir := t.TempDir()
-	p, err := openProbe(context.Background(), dir, 4096, "read")
+	target := probeTarget{destination: dir, requestSize: 4096, operation: modeRead}
+	p, err := target.open(context.Background(), true)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = p.close() })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = openProbe(ctx, dir, 4096, "write")
+	_, err = target.open(ctx, true)
 	require.ErrorIs(t, err, context.Canceled)
 	elapsed, err := p.measure(ctx)
 	require.ErrorIs(t, err, context.Canceled)
