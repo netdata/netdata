@@ -117,7 +117,8 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 }
 
 // newCore resumes the member's state left by the group's previous runtime in this process, or starts pending. It
-// also returns what that runtime left, empty when nothing is resumed.
+// also returns what that runtime left when its state is resumed, so the reported role keeps its start time; empty
+// otherwise.
 func (c *Collector) newCore(epoch uint64) (*decision.Core, handoff, error) {
 	cfg := decision.Config{
 		Self:     c.deps.Member.ID,
@@ -129,6 +130,9 @@ func (c *Collector) newCore(epoch uint64) (*decision.Core, handoff, error) {
 	// A snapshot whose epoch is not the persisted one is not this member's latest state.
 	if ho, ok := c.deps.Handoffs.Take(c.Name, c.deps.Member.ID); ok && ho.snapshot.Epoch() == epoch {
 		core, err := decision.Resume(cfg, ho.snapshot, now)
+		if !decision.Resumes(ho.snapshot, cfg, now) {
+			ho = handoff{}
+		}
 		return core, ho, err
 	}
 	core, err := decision.New(cfg, epoch, now)
@@ -219,8 +223,9 @@ func (r *groupRuntime) schedule(timer *time.Timer) {
 	}
 }
 
-// stop withdraws the group's status first, so no takeover is accepted once the runtime stops deciding. With
-// handOver it leaves the member's state for the group's next runtime. Then it leaves the group.
+// stop withdraws the group's status first, so ha-takeover refuses the group while it leaves; a request that arrives
+// together with the stop can still be acknowledged and dropped. With handOver it leaves the member's state for the
+// group's next runtime. Then it leaves the group.
 func (r *groupRuntime) stop(handOver bool) {
 	c := r.c
 	r.publication.Close()

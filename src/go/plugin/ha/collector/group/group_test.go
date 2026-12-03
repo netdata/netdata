@@ -19,6 +19,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/decision"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer/peertest"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
 )
@@ -308,6 +309,55 @@ func TestGroupTakeover(t *testing.T) {
 	})
 	after, _ := tc.local(next)
 	assert.Greater(t, after.Epoch, before.Epoch)
+}
+
+// A runtime that resumes a pending member within the carry-over lifetime keeps the time it became pending; one that
+// starts after the lifetime reports the role from its own start.
+func TestGroupPendingTimeIsCarriedOnlyWithinTheLifetime(t *testing.T) {
+	stopped := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	pendingSince := stopped.Add(-time.Second)
+	lifetime := testHoldDown / 2
+	tests := map[string]struct {
+		after     time.Duration
+		wantSince time.Time
+	}{
+		"within the lifetime": {
+			after:     lifetime - time.Millisecond,
+			wantSince: pendingSince,
+		},
+		"after the lifetime": {
+			after:     time.Hour,
+			wantSince: stopped.Add(time.Hour),
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			tc := newTestCluster(t, "a")
+			deps := tc.deps["a"]
+			core, err := decision.New(decision.Config{
+				Self:     "a",
+				HoldDown: testHoldDown,
+				LeaseTTL: testHoldDown,
+			}, 0, pendingSince)
+			require.NoError(t, err)
+			deps.Handoffs.Put(testGroup, "a", handoff{
+				snapshot:  core.Snapshot(stopped),
+				role:      decision.StatePending,
+				roleSince: pendingSince,
+			})
+			now := stopped.Add(test.after)
+			c := tc.collector("a")
+			c.now = func() time.Time { return now }
+			r, err := startGroup(t, c)
+			require.NoError(t, err)
+			tc.running["a"] = r
+
+			m, ok := tc.local("a")
+			require.True(t, ok)
+			assert.Equal(t, status.RolePending, m.Role)
+			assert.Equal(t, test.wantSince, m.Since)
+		})
+	}
 }
 
 // Once a stopping runtime stops deciding, its group is withdrawn: a takeover is refused while the member still leaves.

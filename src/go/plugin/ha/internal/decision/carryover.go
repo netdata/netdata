@@ -50,6 +50,12 @@ func CarryOverLifetime(s Snapshot, cfg Config) time.Duration {
 	return min(s.holdDown, cfg.HoldDown) / 2
 }
 
+// Resumes reports whether Resume at now continues the snapshot's state, that is, whether now is within the
+// carry-over lifetime.
+func Resumes(s Snapshot, cfg Config, now time.Time) bool {
+	return now.Sub(s.taken) < CarryOverLifetime(s, cfg)
+}
+
 // Resume returns the core of a member that continues from a snapshot of its previous runtime at now.
 //
 // Within the carry-over lifetime, the member continues in the snapshot's state, with its epochs, claims and leases:
@@ -66,7 +72,7 @@ func Resume(cfg Config, s Snapshot, now time.Time) (*Core, error) {
 	}
 	c.maxSeen = max(s.maxSeen, s.epoch)
 	maps.Copy(c.leases, s.leases)
-	if now.Sub(s.taken) >= CarryOverLifetime(s, cfg) {
+	if !Resumes(s, cfg, now) {
 		return c, nil
 	}
 	c.state = s.state
