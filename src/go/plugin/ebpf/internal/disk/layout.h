@@ -9,6 +9,11 @@ enum {
     ND_DISK_MAX_REQUESTS = 65536,
 };
 
+struct nd_disk_probe_config {
+    unsigned int flush_sequence_mask;
+    unsigned int stacking_mask;
+};
+
 struct nd_disk_snapshot {
     unsigned long long generation;
     unsigned long long sum_nanoseconds;

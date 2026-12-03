@@ -71,12 +71,20 @@ two, followed by `+Inf`. For example, a request taking exactly 2 µs appears in
 the first bucket and one taking 2.001 µs appears in the second.
 
 The labels identify the device name, its major and minor number (`device_number`),
-and its kernel disk sequence number (`diskseq`). A new sequence starts a new
-histogram when Linux replaces a disk or changes its media. This job requires
-Linux amd64 or arm64 with the block request issue and completion tracepoints.
-Kernel BTF must identify both `gendisk.diskseq` and the `__RQF_FLUSH_SEQ` flag.
-The latter distinguishes a write's intermediate data completion from its final
-completion after a cache flush. The job reports the missing feature at startup.
+the kernel boot UUID (`boot_id`) and the disk sequence number (`diskseq`).
+The same disk keeps its chart when the Agent or job restarts within a boot.
+A kernel reboot, disk replacement or media change starts a new histogram.
+The job reads the kernel's boot ID from procfs at startup.
+
+On request-based device-mapper multipath, the upper disk can report all bytes
+before it ends the original request. The job samples that disk when the block
+layer ends the request. The backing disk reports its own completion separately.
+
+The job requires Linux amd64 or arm64, the block request issue and completion
+tracepoints, and a kprobe on `blk_mq_end_request`. Kernel BTF must identify
+`gendisk.diskseq`, `BLK_MQ_F_STACKING` and `__RQF_FLUSH_SEQ`. These flags
+distinguish stacked queues and the intermediate data stage of a cache flush.
+The job reports missing features at startup.
 
 Each completed request with a matching first dispatch contributes to one bucket.
 The probe tracks up to 65,536 outstanding requests across enrolled devices. A

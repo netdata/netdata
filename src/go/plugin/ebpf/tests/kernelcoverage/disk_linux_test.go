@@ -425,3 +425,77 @@ func TestDiskFlushSequence(t *testing.T) {
 	t.Logf("%d:%d one full intermediate completion and %d issued requests oracle=%v",
 		fixture.device.Major, fixture.device.Minor, len(durations), durations)
 }
+
+func TestDiskMultipath(t *testing.T) {
+	paths := filepath.SplitList(os.Getenv("NETDATA_EBPF_TEST_DISK_MULTIPATH"))
+	if len(paths) == 0 {
+		t.Skip("requires a quiet, privileged disposable guest with a request-based multipath device and its backing device")
+	}
+	require.Len(t, paths, 2, "supply the request-based multipath device first and its sole backing device second")
+	upper, lower := openDiskFixture(t, paths[0]), openDiskFixture(t, paths[1])
+	require.NotEqual(t, upper.device, lower.device)
+	require.DirExists(t, filepath.Join(upper.sysfs, "dm"))
+	require.DirExists(t, filepath.Join(upper.sysfs, "mq"), "use request-based multipath")
+	backing, err := os.ReadDir(filepath.Join(upper.sysfs, "slaves"))
+	require.NoError(t, err)
+	require.Len(t, backing, 1)
+	backingDev, err := os.ReadFile(filepath.Join(upper.sysfs, "slaves", backing[0].Name(), "dev"))
+	require.NoError(t, err)
+	require.Equal(t, fmt.Sprintf("%d:%d", lower.device.Major, lower.device.Minor), strings.TrimSpace(string(backingDev)))
+
+	reader, err := disk.Open()
+	require.NoError(t, err)
+	t.Cleanup(reader.Close)
+	beforeUpper, err := reader.Read(upper.device)
+	require.NoError(t, err)
+	beforeLower, err := reader.Read(lower.device)
+	require.NoError(t, err)
+
+	buffer, err := unix.Mmap(-1, 0, diskReadSize, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, unix.Munmap(buffer)) })
+	traceDir := startDiskTrace(t, false)
+	n, err := unix.Pread(upper.fd, buffer, 1024*1024)
+	require.NoError(t, err)
+	require.Equal(t, len(buffer), n)
+	// The cloned bio can wake the reader after moving all 128 sectors.
+	// Keep tracing until device-mapper also ends the original request.
+	event := regexp.MustCompile(fmt.Sprintf(
+		`([\d.]+): block_rq_(issue|complete): %d,%d R\S* .* 2048 \+ ([0-9]+) `, upper.device.Major, upper.device.Minor))
+	tracePath := filepath.Join(traceDir, "trace")
+	require.Eventually(t, func() bool {
+		raw, readErr := os.ReadFile(tracePath)
+		return readErr == nil && len(event.FindAllSubmatch(raw, 3)) == 3
+	}, time.Second, time.Millisecond, "wait for the original request's final completion")
+	writeDiskTestFile(t, traceDir, "tracing_on", "0")
+	trace, err := os.ReadFile(tracePath)
+	require.NoError(t, err)
+	events := event.FindAllStringSubmatch(string(trace), -1)
+	require.Len(t, events, 3, "%s", trace)
+	require.Equal(t, []string{"issue", "128"}, events[0][2:], "%s", trace)
+	require.Equal(t, []string{"complete", "128"}, events[1][2:], "%s", trace)
+	require.Equal(t, []string{"complete", "0"}, events[2][2:], "%s", trace)
+	issued, err := strconv.ParseFloat(events[0][1], 64)
+	require.NoError(t, err)
+	full, err := strconv.ParseFloat(events[1][1], 64)
+	require.NoError(t, err)
+	finished, err := strconv.ParseFloat(events[2][1], 64)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, finished, full)
+	upperDuration := time.Duration((finished - issued) * float64(time.Second))
+
+	lowerDurations, lowerRequeues, lowerIssues := diskTraceDurations(t, string(trace), lower.device)
+	require.Len(t, lowerDurations, 1, "%s", trace)
+	require.Equal(t, 1, lowerIssues, "%s", trace)
+	require.Zero(t, lowerRequeues, "%s", trace)
+
+	afterUpper, err := reader.Read(upper.device)
+	require.NoError(t, err)
+	afterLower, err := reader.Read(lower.device)
+	require.NoError(t, err)
+	t.Logf("%d:%d all bytes at %s, final at %s, probe sum delta %dns, dropped delta %d",
+		upper.device.Major, upper.device.Minor, time.Duration((full-issued)*float64(time.Second)),
+		upperDuration, afterUpper.SumNanoseconds-beforeUpper.SumNanoseconds, afterUpper.Dropped-beforeUpper.Dropped)
+	checkDiskTiming(t, beforeUpper, afterUpper, []time.Duration{upperDuration})
+	checkDiskTiming(t, beforeLower, afterLower, lowerDurations)
+}

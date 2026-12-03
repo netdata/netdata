@@ -16,6 +16,7 @@ struct nd_disk_reader {
     struct bpf_object *object;
     struct bpf_link *issue;
     struct bpf_link *complete;
+    struct bpf_link *end_stacked;
     struct nd_disk_snapshot *cpu_values;
     int cpu_count;
     int histograms_fd;
@@ -69,10 +70,9 @@ static bool has_diskseq(const struct btf *btf)
     return false;
 }
 
-static int flush_sequence_mask(const struct btf *btf, unsigned int *mask)
+static int find_block_enum_value(const struct btf *btf, const char *member, unsigned int *value)
 {
-    // The enum was anonymous before it was named rqf_flags. CO-RE resolves
-    // named enums, so find the enumerator directly to cover both layouts.
+    // These kernel enums may be anonymous, so find the enumerators directly.
     for (unsigned int id = 1; id < btf__type_cnt(btf); id++) {
         const struct btf_type *type = btf__type_by_id(btf, id);
         if (!btf_is_enum(type))
@@ -80,19 +80,19 @@ static int flush_sequence_mask(const struct btf *btf, unsigned int *mask)
         const struct btf_enum *values = btf_enum(type);
         for (unsigned int i = 0; i < btf_vlen(type); i++) {
             const char *name = btf__name_by_offset(btf, values[i].name_off);
-            if (!name || strcmp(name, "__RQF_FLUSH_SEQ"))
+            if (!name || strcmp(name, member))
                 continue;
-            if (values[i].val < 0 || values[i].val >= 32)
+            if (values[i].val < 0)
                 return -EINVAL;
-            *mask = 1U << values[i].val;
+            *value = values[i].val;
             return 0;
         }
     }
 
-    return -EOPNOTSUPP;
+    return -ENOENT;
 }
 
-static int validate_kernel(unsigned int *flush_mask, const char **operation)
+static int validate_kernel(struct nd_disk_probe_config *config, const char **operation)
 {
     *operation = "read running-kernel BTF";
     struct btf *btf = btf__load_vmlinux_btf();
@@ -114,7 +114,24 @@ static int validate_kernel(unsigned int *flush_mask, const char **operation)
     if (status)
         goto done;
     *operation = "find required __RQF_FLUSH_SEQ in kernel BTF";
-    status = flush_sequence_mask(btf, flush_mask);
+    unsigned int flush_bit;
+    status = find_block_enum_value(btf, "__RQF_FLUSH_SEQ", &flush_bit);
+    if (status == -ENOENT)
+        status = -EOPNOTSUPP;
+    if (status)
+        goto done;
+    if (flush_bit >= 32) {
+        status = -EINVAL;
+        goto done;
+    }
+    config->flush_sequence_mask = 1U << flush_bit;
+
+    *operation = "find required BLK_MQ_F_STACKING in kernel BTF";
+    status = find_block_enum_value(btf, "BLK_MQ_F_STACKING", &config->stacking_mask);
+    if (status == -ENOENT)
+        status = -EOPNOTSUPP;
+    if (!status && (!config->stacking_mask || (config->stacking_mask & (config->stacking_mask - 1))))
+        status = -EINVAL;
 
 done:
     btf__free(btf);
@@ -128,6 +145,7 @@ void nd_disk_close(struct nd_disk_reader *reader)
 
     bpf_link__destroy(reader->issue);
     bpf_link__destroy(reader->complete);
+    bpf_link__destroy(reader->end_stacked);
     bpf_object__close(reader->object);
     free(reader->cpu_values);
     free(reader);
@@ -135,8 +153,8 @@ void nd_disk_close(struct nd_disk_reader *reader)
 
 int nd_disk_open(struct nd_disk_reader **out, const char **operation)
 {
-    unsigned int flush_mask;
-    int status = validate_kernel(&flush_mask, operation);
+    struct nd_disk_probe_config config;
+    int status = validate_kernel(&config, operation);
     if (status)
         return status;
 
@@ -162,20 +180,21 @@ int nd_disk_open(struct nd_disk_reader **out, const char **operation)
         goto fail;
     }
 
-    *operation = "configure the block request flush sequence flag";
+    *operation = "configure block request flags";
     struct bpf_map *rodata = bpf_object__find_map_by_name(object, ".rodata");
     if (!rodata) {
         status = -ENOENT;
         goto fail;
     }
-    status = bpf_map__set_initial_value(rodata, &flush_mask, sizeof(flush_mask));
+    status = bpf_map__set_initial_value(rodata, &config, sizeof(config));
     if (status)
         goto fail;
 
     *operation = "find embedded block request probes";
     struct bpf_program *issue = bpf_object__find_program_by_name(object, "disk_issue");
     struct bpf_program *complete = bpf_object__find_program_by_name(object, "disk_complete");
-    if (!issue || !complete) {
+    struct bpf_program *end_stacked = bpf_object__find_program_by_name(object, "disk_end_stacked_request");
+    if (!issue || !complete || !end_stacked) {
         status = -ENOENT;
         goto fail;
     }
@@ -209,6 +228,13 @@ int nd_disk_open(struct nd_disk_reader **out, const char **operation)
     if (status)
         goto fail;
     reader->complete = link;
+
+    *operation = "attach blk_mq_end_request for stacked requests";
+    link = bpf_program__attach_kprobe(end_stacked, false, "blk_mq_end_request");
+    status = libbpf_get_error(link);
+    if (status)
+        goto fail;
+    reader->end_stacked = link;
 
     *operation = "attach block_rq_issue";
     link = bpf_program__attach_raw_tracepoint(issue, "block_rq_issue");

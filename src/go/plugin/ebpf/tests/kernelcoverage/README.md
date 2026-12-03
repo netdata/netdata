@@ -88,6 +88,16 @@ of the write and each zero-length flush.
 sudo env NETDATA_EBPF_TEST_DISK_FLUSH=1 ./coverage.test -test.v -test.run '^TestDiskFlushSequence$'
 ```
 
+To check a request-based device-mapper multipath target, supply its whole
+device and sole backing disk in that order. The test reads 64 KiB, checks
+the upper disk's all-bytes and final completion events in tracefs, and compares
+both disks' histograms and drop counts with that trace.
+
+```sh
+sudo env NETDATA_EBPF_TEST_DISK_MULTIPATH=/dev/dm-0:/dev/sda \
+    ./coverage.test -test.v -test.run '^TestDiskMultipath$'
+```
+
 ## Check DNS capture
 
 On amd64 or arm64, boot a guest with only the loopback interface

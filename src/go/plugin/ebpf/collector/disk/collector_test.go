@@ -3,6 +3,7 @@
 package disk
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -20,6 +21,8 @@ import (
 	"gopkg.in/yaml.v2"
 )
 
+const firstBoot = "39246cc2-d005-4e16-96c8-bdce49b42930"
+
 func TestRegistration(t *testing.T) {
 	reg := collectorapi.Registry{}
 	Register(reg)
@@ -32,6 +35,9 @@ func TestRegistration(t *testing.T) {
 	collecttest.TestConfigurationSerialize(t, c, []byte(`{"update_every":3}`), []byte("update_every: 3\n"))
 	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
 	require.ErrorContains(t, yaml.Unmarshal([]byte("vnode: remote\n"), c), "collects only from the local host")
+	c.readBootID = func() (string, error) { return "", os.ErrPermission }
+	require.ErrorIs(t, c.Run(t.Context(), func() { t.Fatal("job became ready") }), os.ErrPermission)
+	c.readBootID = func() (string, error) { return firstBoot, nil }
 	c.open = func() (probe.Reader, error) { return nil, errors.New("missing diskseq") }
 	require.ErrorContains(t, c.Run(t.Context(), func() { t.Fatal("job became ready") }), "missing diskseq")
 }
@@ -65,6 +71,7 @@ func writeDisk(t *testing.T, root, name string, id probe.Device) {
 func TestHistogramAndDeviceLifetime(t *testing.T) {
 	c := newCollector()
 	c.path = t.TempDir()
+	c.bootID = firstBoot
 	r := &testReader{snapshots: make(map[probe.Device]probe.Snapshot)}
 	c.reader = r
 	t.Cleanup(func() { c.Cleanup(t.Context()); assert.True(t, r.closed) })
@@ -81,7 +88,7 @@ func TestHistogramAndDeviceLifetime(t *testing.T) {
 	}
 	hist := func(name string, id probe.Device) (metrix.HistogramPoint, bool) {
 		return c.MetricStore().Read().Histogram("io_request_latency_microseconds", metrix.Labels{
-			"device": name, "device_number": fmt.Sprintf("%d:%d", id.Major, id.Minor), "diskseq": strconv.FormatUint(id.Sequence, 10),
+			"boot_id": firstBoot, "device": name, "device_number": fmt.Sprintf("%d:%d", id.Major, id.Minor), "diskseq": strconv.FormatUint(id.Sequence, 10),
 		})
 	}
 	collect()
@@ -159,6 +166,50 @@ func TestHistogramAndDeviceLifetime(t *testing.T) {
 	require.NoError(t, os.Rename(filepath.Join(c.path, "disk_a"), filepath.Join(t.TempDir(), "gone")))
 	collect()
 	assert.NotContains(t, r.snapshots, second)
+}
+
+func TestChartIdentityAcrossBoots(t *testing.T) {
+	root := t.TempDir()
+	writeDisk(t, root, "sda", probe.Device{Major: 8, Minor: 0, Sequence: 3})
+
+	// Each job gets a fresh collector and chart engine, as after an Agent restart.
+	chartID := func(bootID string) string {
+		t.Helper()
+		c := newCollector()
+		c.path = root
+		c.readBootID = func() (string, error) { return bootID, nil }
+		c.open = func() (probe.Reader, error) {
+			return &testReader{snapshots: make(map[probe.Device]probe.Snapshot)}, nil
+		}
+		defer c.Cleanup(t.Context())
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var id string
+		err := c.Run(ctx, func() {
+			_, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			engine, err := chartengine.New()
+			require.NoError(t, err)
+			require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+			attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadFlatten()))
+			require.NoError(t, err)
+			for _, action := range attempt.Plan().Actions {
+				if chart, ok := action.(chartengine.CreateChartAction); ok {
+					require.Empty(t, id)
+					require.Equal(t, bootID, chart.Labels["boot_id"])
+					id = chart.ChartID
+				}
+			}
+			cancel()
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotEmpty(t, id)
+		return id
+	}
+
+	id := chartID(firstBoot)
+	assert.Equal(t, id, chartID(firstBoot), "job restart within the same boot")
+	assert.NotEqual(t, id, chartID("f821fba5-c89a-44af-9406-d5e20eb48070"), "same disk sequence on another boot")
 }
 
 func TestDiscoveryRejectsAmbiguousIdentity(t *testing.T) {

@@ -43,13 +43,15 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	path     string
-	open     func() (probe.Reader, error)
-	reader   probe.Reader
-	enrolled map[uint64]enrollment
-	store    metrix.CollectorStore
-	meter    metrix.SnapshotMeter
-	latency  metrix.SnapshotHistogram
+	path       string
+	bootID     string
+	readBootID func() (string, error)
+	open       func() (probe.Reader, error)
+	reader     probe.Reader
+	enrolled   map[uint64]enrollment
+	store      metrix.CollectorStore
+	meter      metrix.SnapshotMeter
+	latency    metrix.SnapshotHistogram
 }
 
 type enrollment struct {
@@ -61,13 +63,14 @@ func newCollector() *Collector {
 	store := metrix.NewCollectorStore()
 	meter := store.Write().SnapshotMeter("")
 	return &Collector{
-		Config:   Config{UpdateEvery: defaultUpdateEvery},
-		path:     "/sys/block",
-		open:     probe.Open,
-		enrolled: make(map[uint64]enrollment),
-		store:    store,
-		meter:    meter,
-		latency:  meter.Histogram("io_request_latency_microseconds"),
+		Config:     Config{UpdateEvery: defaultUpdateEvery},
+		path:       "/sys/block",
+		readBootID: kernelBootID,
+		open:       probe.Open,
+		enrolled:   make(map[uint64]enrollment),
+		store:      store,
+		meter:      meter,
+		latency:    meter.Histogram("io_request_latency_microseconds"),
 	}
 }
 
@@ -86,11 +89,16 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	bootID, err := c.readBootID()
+	if err != nil {
+		return fmt.Errorf("read kernel boot ID: %w", err)
+	}
 	reader, err := c.open()
 	if err != nil {
 		return fmt.Errorf("attach disk request probes: %w", err)
 	}
 	c.reader = reader
+	c.bootID = bootID
 	if err := c.sample(ctx, false); err != nil {
 		return err
 	}
@@ -135,6 +143,7 @@ func (c *Collector) sample(ctx context.Context, publish bool) error {
 			labels := c.meter.LabelSet(
 				metrix.Label{Key: "device", Value: disk.name},
 				metrix.Label{Key: "device_number", Value: fmt.Sprintf("%d:%d", disk.id.Major, disk.id.Minor)},
+				metrix.Label{Key: "boot_id", Value: c.bootID},
 				metrix.Label{Key: "diskseq", Value: strconv.FormatUint(seq, 10)},
 			)
 			c.latency.ObservePoint(histogramPoint(s), labels)

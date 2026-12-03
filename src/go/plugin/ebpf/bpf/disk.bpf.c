@@ -12,9 +12,14 @@ struct request_queue {
     struct gendisk *disk;
 } __attribute__((preserve_access_index));
 
+struct blk_mq_hw_ctx {
+    unsigned long flags;
+} __attribute__((preserve_access_index));
+
 struct request {
     struct request_queue *q;
     struct gendisk *rq_disk;
+    struct blk_mq_hw_ctx *mq_hctx;
     unsigned long deadline;
     unsigned int __data_len;
     unsigned int rq_flags;
@@ -22,7 +27,7 @@ struct request {
     struct bio *biotail;
 } __attribute__((preserve_access_index));
 
-const volatile unsigned int disk_flush_sequence SEC(".rodata") = 0;
+const volatile struct nd_disk_probe_config disk_config SEC(".rodata") = {};
 
 struct nd_disk_request {
     __u64 started_ns;
@@ -103,29 +108,20 @@ int disk_issue(__u64 *ctx)
     return 0;
 }
 
-SEC("raw_tp/block_rq_complete")
-int disk_complete(__u64 *ctx)
+static __always_inline int request_stacking(const struct request *rq)
 {
-    __u64 request_key = ctx[0];
-    const struct request *rq = (const struct request *)request_key;
-    unsigned int completed_bytes = ctx[2];
-    unsigned int remaining_bytes;
-    if (BPF_CORE_READ_INTO(&remaining_bytes, rq, __data_len))
-        return 0;
+    unsigned long flags;
+    if (BPF_CORE_READ_INTO(&flags, rq, mq_hctx, flags))
+        return -1;
+    return (flags & disk_config.stacking_mask) != 0;
+}
 
-    // This tracepoint runs before blk_update_request consumes bytes. A
-    // request without a bio is already terminal, even with no completed
-    // bytes. Batch completion passes the full remaining byte count.
-    if (completed_bytes < remaining_bytes) {
-        const struct bio *bio;
-        if (BPF_CORE_READ_INTO(&bio, rq, bio) || bio)
-            return 0;
-    }
-
+static __always_inline int record_completion(const struct request *rq, __u64 request_key)
+{
     unsigned int flags;
     if (BPF_CORE_READ_INTO(&flags, rq, rq_flags))
         return 0;
-    if (flags & disk_flush_sequence) {
+    if (flags & disk_config.flush_sequence_mask) {
         const struct bio *tail;
         // A data-bearing flush request receives another completion after
         // blk_flush_restore_request clears RQF_FLUSH_SEQ. The dedicated
@@ -165,6 +161,42 @@ int disk_complete(__u64 *ctx)
         __sync_fetch_and_add(&histogram->buckets[bucket], 1);
     }
     return 0;
+}
+
+SEC("raw_tp/block_rq_complete")
+int disk_complete(__u64 *ctx)
+{
+    __u64 request_key = ctx[0];
+    const struct request *rq = (const struct request *)request_key;
+    unsigned int completed_bytes = ctx[2];
+    unsigned int remaining_bytes;
+    if (BPF_CORE_READ_INTO(&remaining_bytes, rq, __data_len))
+        return 0;
+
+    // The event runs before blk_update_request consumes bytes. Ordinary
+    // requests without a bio are terminal, and batches pass all remaining
+    // bytes. Stacked requests may report all bytes before they actually end.
+    if (completed_bytes < remaining_bytes) {
+        const struct bio *bio;
+        if (BPF_CORE_READ_INTO(&bio, rq, bio) || bio)
+            return 0;
+    }
+
+    if (request_stacking(rq) != 0)
+        return 0;
+    return record_completion(rq, request_key);
+}
+
+SEC("kprobe/blk_mq_end_request")
+int disk_end_stacked_request(struct pt_regs *ctx)
+{
+    __u64 request_key = probe_first_argument(ctx);
+    const struct request *rq = (const struct request *)request_key;
+    // Request-based DM ends the original request here after the clone has
+    // been released, or after deciding to fail it without a clone.
+    if (request_stacking(rq) != 1)
+        return 0;
+    return record_completion(rq, request_key);
 }
 
 char LICENSE[] SEC("license") = "GPL";

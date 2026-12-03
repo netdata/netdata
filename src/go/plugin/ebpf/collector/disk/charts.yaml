@@ -10,6 +10,6 @@ groups:
         type: heatmap
         priority: 2095
         instances:
-          by_labels: [diskseq]
+          by_labels: [boot_id, diskseq]
         dimensions:
           - selector: io_request_latency_microseconds_bucket
