@@ -288,20 +288,26 @@ static int poll_process_new_tcp_connection(POLLINFO *pi, time_t now) {
     if (unlikely(nfd < 0)) {
         // accept failed
 
-        if(unlikely(errno == EMFILE)) {
+#if defined(OS_WINDOWS)
+        // Winsock reports through WSAGetLastError() and leaves errno untouched
+        int err = WSAGetLastError();
+        bool too_many_files = (err == WSAEMFILE);
+        bool would_block = (err == WSAEWOULDBLOCK);
+#else
+        int err = errno;
+        bool too_many_files = (err == EMFILE);
+        bool would_block = (err == EWOULDBLOCK || err == EAGAIN);
+#endif
+
+        if(unlikely(too_many_files)) {
             nd_log_limit_static_global_var(erl, 10, 1000);
             nd_log_limit(&erl, NDLS_DAEMON, NDLP_ERR,
                          "POLLFD: LISTENER: too many open files - used by this thread %zu, max for this thread %zu",
                          p->used, p->limit);
         }
-        else if(unlikely(errno != EWOULDBLOCK && errno != EAGAIN
-#if defined(OS_WINDOWS)
-            // WinSock sets WSAGetLastError() but not errno for WSAEWOULDBLOCK
-            && WSAGetLastError() != WSAEWOULDBLOCK
-#endif
-        ))
+        else if(unlikely(!would_block))
             nd_log(NDLS_DAEMON, NDLP_ERR,
-                   "POLLFD: LISTENER: accept() failed.");
+                   "POLLFD: LISTENER: accept() failed (error %d).", err);
 
     }
     else if(is_socket_closed(nfd))

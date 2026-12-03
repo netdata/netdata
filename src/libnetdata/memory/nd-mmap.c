@@ -18,12 +18,18 @@ void *mmap(void *addr __maybe_unused, size_t len, int prot, int flags,
     if (flags & MAP_ANONYMOUS) {
         DWORD protect = (prot & PROT_WRITE) ? PAGE_READWRITE : PAGE_READONLY;
         void *ptr = VirtualAlloc(NULL, len, MEM_COMMIT | MEM_RESERVE, protect);
-        return ptr ? ptr : MAP_FAILED;
+        if (!ptr) {
+            errno = ENOMEM;
+            return MAP_FAILED;
+        }
+        return ptr;
     }
 
     HANDLE handle = (HANDLE)_get_osfhandle(fd);
-    if (handle == INVALID_HANDLE_VALUE)
+    if (handle == INVALID_HANDLE_VALUE) {
+        errno = EBADF;
         return MAP_FAILED;
+    }
 
     // munmap() receives only the returned view address.  Without retaining a
     // mapping table there is no safe way to recover the aligned base address
@@ -36,8 +42,10 @@ void *mmap(void *addr __maybe_unused, size_t len, int prot, int flags,
 
     DWORD flProtect = (prot & PROT_WRITE) ? PAGE_READWRITE : PAGE_READONLY;
     HANDLE mapHandle = CreateFileMapping(handle, NULL, flProtect, 0, 0, NULL);
-    if (!mapHandle)
+    if (!mapHandle) {
+        errno = (GetLastError() == ERROR_ACCESS_DENIED) ? EACCES : ENOMEM;
         return MAP_FAILED;
+    }
 
     DWORD access;
     if (!(prot & PROT_WRITE))
@@ -48,8 +56,13 @@ void *mmap(void *addr __maybe_unused, size_t len, int prot, int flags,
         access = FILE_MAP_COPY;
 
     void *ptr = MapViewOfFile(mapHandle, access, 0, 0, len);
+    if (!ptr) {
+        errno = (GetLastError() == ERROR_ACCESS_DENIED) ? EACCES : ENOMEM;
+        CloseHandle(mapHandle);
+        return MAP_FAILED;
+    }
     CloseHandle(mapHandle);
-    return ptr ? ptr : MAP_FAILED;
+    return ptr;
 }
 
 int munmap(void *ptr, size_t len __maybe_unused) {
