@@ -34,7 +34,7 @@ type cluster struct {
 	nodes map[string]*node
 	// cut[{observer, target}] hides target from observer.
 	cut map[[2]string]bool
-	// doubleActiveTicks counts rounds that ended with more than one member in StateActive.
+	// doubleActiveTicks counts rounds that ended with more than one visible member advertising StateActive.
 	doubleActiveTicks int
 }
 
@@ -118,7 +118,6 @@ func (c *cluster) tick() {
 		}
 		decisions[id] = n.core.Evaluate(c.now, view)
 	}
-	active := 0
 	for id, d := range decisions {
 		n := c.nodes[id]
 		if d.PersistEpoch {
@@ -137,7 +136,11 @@ func (c *cluster) tick() {
 			}
 		}
 		n.adv, n.published, n.last = d.Self, true, d
-		if d.Self.State == StateActive {
+	}
+	// A stalled member counts too: it stays visible with its last advertisement.
+	active := 0
+	for _, n := range c.nodes {
+		if n.live() && n.published && n.adv.State == StateActive {
 			active++
 		}
 	}
