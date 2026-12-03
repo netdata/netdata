@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/decision"
 )
@@ -81,6 +82,10 @@ type Handoffs struct {
 type handoff struct {
 	member   string
 	snapshot decision.Snapshot
+	// role and roleSince are the role the stopped runtime reported and when it took it, so a runtime that resumes
+	// the role keeps reporting how long the member has held it.
+	role      decision.State
+	roleSince time.Time
 }
 
 func NewHandoffs() *Handoffs {
@@ -90,23 +95,21 @@ func NewHandoffs() *Handoffs {
 }
 
 // Put leaves the state of member's stopped runtime of group, replacing any earlier one.
-func (h *Handoffs) Put(group, member string, s decision.Snapshot) {
+func (h *Handoffs) Put(group, member string, ho handoff) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.byGroup[group] = handoff{
-		member:   member,
-		snapshot: s,
-	}
+	ho.member = member
+	h.byGroup[group] = ho
 }
 
 // Take removes and returns the state left for group by member. The caller decides whether it is still current.
-func (h *Handoffs) Take(group, member string) (decision.Snapshot, bool) {
+func (h *Handoffs) Take(group, member string) (handoff, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	ho, ok := h.byGroup[group]
 	delete(h.byGroup, group)
 	if !ok || ho.member != member {
-		return decision.Snapshot{}, false
+		return handoff{}, false
 	}
-	return ho.snapshot, true
+	return ho, true
 }

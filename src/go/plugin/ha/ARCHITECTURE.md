@@ -78,10 +78,11 @@ A configuration update, a DynCfg restart, a disable then enable or a rotated sec
 process. Without carry-over the active member would start `pending` and stop its units for a hold-down.
 
 - The stopping runtime first withdraws the group from `ha-status` and `ha-takeover`, then leaves a snapshot of its
-  decision state (state, epochs, claims, leases) keyed by group and member ID. The next runtime of that group takes
-  it, if its epoch is the persisted one.
+  decision state (state, epochs, claims, leases) and the time it took its role, keyed by group and member ID. The
+  next runtime of that group takes it, if its epoch is the persisted one.
 - Within the carry-over lifetime, half the shorter of the two runtimes' hold-downs after the stop, the new runtime
-  resumes: an active member stays active with the same epoch. Later it starts `pending`, with its epochs.
+  resumes: an active member stays active with the same epoch, and `Time In Role` continues. Later it starts
+  `pending`, with its epochs.
 - Margin: peers start their hold-down no earlier than they see the member leave, so with equal hold-downs a resumed
   member has at least half a hold-down to rejoin and advertise before any peer can take over. Members of a group
   SHOULD use the same `hold_down`. A replacement that takes longer starts `pending` and turns `standby` under the

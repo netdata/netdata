@@ -342,20 +342,23 @@ func TestCollect(t *testing.T) {
 }
 
 // A runtime that replaces the previous one within the carry-over lifetime keeps
-// its role and epoch; after it, a group without a listener takes over again.
+// its role, epoch and the time it took the role; after it, a group without a
+// listener takes over again.
 func TestRunCarriesOverTheRole(t *testing.T) {
 	deps := testDeps(t)
-	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	now := start
 	clock := func() time.Time { return now }
 	lifetime := defaultHoldDown / 2
 
 	tests := []struct {
 		after     time.Duration
 		wantEpoch uint64
+		wantSince time.Time
 	}{
-		{after: 0, wantEpoch: 1},
-		{after: lifetime - time.Millisecond, wantEpoch: 1},
-		{after: lifetime, wantEpoch: 2},
+		{after: 0, wantEpoch: 1, wantSince: start},
+		{after: lifetime - time.Millisecond, wantEpoch: 1, wantSince: start},
+		{after: lifetime, wantEpoch: 2, wantSince: start.Add(2*lifetime - time.Millisecond)},
 	}
 	for _, test := range tests {
 		now = now.Add(test.after)
@@ -367,6 +370,10 @@ func TestRunCarriesOverTheRole(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, status.RoleActive, local.role, "after %v", test.after)
 		assert.Equal(t, test.wantEpoch, local.epoch, "after %v", test.after)
+		groups := deps.Registry.Groups()
+		require.Len(t, groups, 1)
+		require.Len(t, groups[0].Members, 1)
+		assert.Equal(t, test.wantSince, groups[0].Members[0].Since, "after %v", test.after)
 		r.stop(t)
 	}
 }

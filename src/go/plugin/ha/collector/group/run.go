@@ -47,7 +47,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err != nil {
 		return err
 	}
-	core, err := c.newCore(epoch)
+	core, resumed, err := c.newCore(epoch)
 	if err != nil {
 		return err
 	}
@@ -56,6 +56,8 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		core:      core,
 		persisted: epoch,
 		promoteCh: make(chan struct{}, 1),
+		role:      resumed.role,
+		roleSince: resumed.roleSince,
 		status:    statusNoListener,
 	}
 	if c.network == nil {
@@ -114,8 +116,9 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	}
 }
 
-// newCore resumes the member's state left by the group's previous runtime in this process, or starts pending.
-func (c *Collector) newCore(epoch uint64) (*decision.Core, error) {
+// newCore resumes the member's state left by the group's previous runtime in this process, or starts pending. It
+// also returns what that runtime left, empty when nothing is resumed.
+func (c *Collector) newCore(epoch uint64) (*decision.Core, handoff, error) {
 	cfg := decision.Config{
 		Self:     c.deps.Member.ID,
 		HoldDown: c.HoldDown.Duration(),
@@ -124,10 +127,12 @@ func (c *Collector) newCore(epoch uint64) (*decision.Core, error) {
 	}
 	now := c.now()
 	// A snapshot whose epoch is not the persisted one is not this member's latest state.
-	if s, ok := c.deps.Handoffs.Take(c.Name, c.deps.Member.ID); ok && s.Epoch() == epoch {
-		return decision.Resume(cfg, s, now)
+	if ho, ok := c.deps.Handoffs.Take(c.Name, c.deps.Member.ID); ok && ho.snapshot.Epoch() == epoch {
+		core, err := decision.Resume(cfg, ho.snapshot, now)
+		return core, ho, err
 	}
-	return decision.New(cfg, epoch, now)
+	core, err := decision.New(cfg, epoch, now)
+	return core, handoff{}, err
 }
 
 type groupRuntime struct {
@@ -139,6 +144,8 @@ type groupRuntime struct {
 
 	persisted uint64
 	decision  decision.Decision
+	// role is the role reported since roleSince; a resumed runtime starts with its predecessor's.
+	role      decision.State
 	roleSince time.Time
 	status    string
 }
@@ -191,7 +198,9 @@ func (r *groupRuntime) evaluate() error {
 			c.Limit("ha-group-advertise:"+c.Name, 1, time.Minute).Warningf("group %s: advertise: %v", c.Name, err)
 		}
 	}
-	if r.roleSince.IsZero() || d.Self.State != r.decision.Self.State {
+	// A takeover starts a new term even when the role it replaces, carried over from a stopped runtime, was active.
+	if r.roleSince.IsZero() || d.Self.State != r.role || d.PersistEpoch {
+		r.role = d.Self.State
 		r.roleSince = now
 		c.Infof("group %s: member %s is %s with takeover epoch %d", c.Name, c.deps.Member.Name, d.Self.State,
 			d.Self.Epoch)
@@ -216,7 +225,11 @@ func (r *groupRuntime) stop(handOver bool) {
 	c := r.c
 	r.publication.Close()
 	if handOver {
-		c.deps.Handoffs.Put(c.Name, c.deps.Member.ID, r.core.Snapshot(c.now()))
+		c.deps.Handoffs.Put(c.Name, c.deps.Member.ID, handoff{
+			snapshot:  r.core.Snapshot(c.now()),
+			role:      r.role,
+			roleSince: r.roleSince,
+		})
 	}
 	if r.membership != nil {
 		r.membership.Stop(true)
