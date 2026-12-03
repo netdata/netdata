@@ -170,7 +170,6 @@ impl SelectionPlan {
                             && prepared.header.step_ms != 0
                             && maps.iter().copied().any(Map::needs_tick_diagnostics))
                         || (!fixed && selector.modifiers.start_or_end.is_some())
-                        || selector.modifiers.original_offset_expression.is_some()
                     {
                         return Ok(None);
                     }
@@ -179,7 +178,8 @@ impl SelectionPlan {
                         if !prepared.flags().invariants[expression.root.0]
                             || source.start_ms != source.end_ms
                             || !grid.steps().is_ok_and(|steps| steps > 0)
-                            || selector.modifiers.original_offset % 1_000_000 != 0
+                            || prepared.offset(node, selector.modifiers.original_offset) % 1_000_000
+                                != 0
                             || maps.iter().any(|map| {
                                 matches!(
                                     map,

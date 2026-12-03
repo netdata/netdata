@@ -319,7 +319,10 @@ impl Plan {
                 ..
             } = &arena[arg].expression
             {
-                if range_expression.is_some() || step_expression.is_some() || !plain_time(modifiers)
+                if range_expression.is_some()
+                    || step_expression.is_some()
+                    || modifiers.original_offset_expression.is_some()
+                    || !plain_time(modifiers, modifiers.original_offset)
                 {
                     return Err(unsupported().into());
                 }
@@ -433,9 +436,7 @@ impl Plan {
             );
         };
         let Expr::Matrix {
-            selector,
-            range: range_ns,
-            range_expression: None,
+            selector, range, ..
         } = arena[argument].expression
         else {
             return Err(unsupported().into());
@@ -446,12 +447,13 @@ impl Plan {
         if s.anchored || s.smoothed {
             return Err(unsupported().into());
         }
+        let range_ns = prepared.range(argument, range);
+        let offset_ns = prepared.offset(selector, s.modifiers.original_offset);
         let fixed = prepared.timestamp(selector, &s.modifiers).is_some();
         let operator = if instant || fixed {
             if aggregate.is_some()
                 || outer.is_some()
-                || s.modifiers.original_offset_expression.is_some()
-                || s.modifiers.original_offset % 1_000_000 != 0
+                || offset_ns % 1_000_000 != 0
                 || range_ns <= 0
                 || range_ns % 1_000_000 != 0
                 || s.modifiers.start_or_end.is_some() && !fixed
@@ -513,7 +515,7 @@ impl Plan {
                             | Map::Histogram { .. }
                     )
                 })
-                || !plain_time(&s.modifiers)
+                || !plain_time(&s.modifiers, offset_ns)
                 || !s.matchers.iter().flatten().any(|m| {
                     m.kind == MatchType::Equal && &*m.name == b"__name__" && !m.value.is_empty()
                 })
@@ -880,11 +882,8 @@ impl Plan {
     }
 }
 
-fn plain_time(m: &crate::frontend::ast::SelectorModifiers) -> bool {
-    m.original_offset == 0
-        && m.original_offset_expression.is_none()
-        && m.timestamp.is_none()
-        && m.start_or_end.is_none()
+fn plain_time(m: &crate::frontend::ast::SelectorModifiers, offset_ns: i64) -> bool {
+    offset_ns == 0 && m.timestamp.is_none() && m.start_or_end.is_none()
 }
 
 fn window_schedule(grid: Grid, range_ns: i64) -> Option<(WindowSchedule, i64)> {

@@ -321,6 +321,58 @@ fn histogram_count_over_rate_preserves_bucket_resets_before_projection() {
 }
 
 #[test]
+fn prepared_range_supplies_the_provider_bounds_and_the_moving_window() {
+    struct ObservedBounds {
+        data: FixtureProvider,
+        bounds: std::cell::Cell<Option<TimeBounds>>,
+    }
+    impl Provider for ObservedBounds {
+        type Query<'a> = <FixtureProvider as Provider>::Query<'a>;
+        fn open(
+            &self,
+            bounds: TimeBounds,
+            control: &Control,
+        ) -> Result<Self::Query<'_>, StorageError> {
+            self.bounds.set(Some(bounds));
+            self.data.open(bounds, control)
+        }
+    }
+    let control = Control::default();
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"count_over_time(counter_total[step()*3])",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = ObservedBounds {
+        data: FixtureProvider::new(10, 1, 1),
+        bounds: Default::default(),
+    };
+    let report = query.collect_streaming_reported(&provider, range(6000, 10000, 2000), &control);
+    let answer = report.result.unwrap();
+    let bounds = provider.bounds.get().unwrap();
+    assert_eq!((bounds.start_ms, bounds.end_ms), (1, 10000));
+    assert_eq!(
+        floats(&answer.series[0]),
+        [6000, 8000, 10000].map(|time| (time, 6.0_f64.to_bits()))
+    );
+    assert_eq!(
+        report
+            .observations
+            .statistics
+            .samples
+            .total_queryable_samples,
+        18
+    );
+    assert_eq!(report.observations.statistics.samples.samples_read, 10);
+    provider.data.assert_closed();
+    drop((answer, query));
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn direct_absence_finishes_every_series_before_publishing_a_gap() {
     let control = Control::default();
     let engine = Engine::default();
