@@ -744,6 +744,49 @@ both directions. Peak process RSS on the instant was 66.60 MiB for native,
 3,272 bytes of distinct main-cache pages at peak in the observed requests.
 [Source-bound panels, sample ownership and native gauge comparison](streaming-stored-maps-qualification.json)
 
+#### Reading through the last moving window
+
+A sample exactly at the last evaluation closes a stored window, including a
+stale marker at that time. In a gap, the reader must find the next sample
+within its prepared storage bounds or reach the end of the input. For example,
+when the last tick is at 600 seconds and the request ends at 625, a sample at
+610 proves the gap. It contributes to no output window. If that read fails,
+the query reports the storage error. This rule applies to forward scans,
+grouped readers and replay on the same handle. The retained DBengine reader
+checks the successor on its forward pass only.
+
+The pinned Prometheus comparison matched all 1,728 outcomes. Across both
+optimized profiles and all three page sizes, the streaming evaluator kept the
+same 5,975 completed cases and the frozen evaluator completed all 21,442.
+All 164,502 previously complete result records matched. Both profiles passed
+1,199 unit tests with two ignored. The receipt includes three superseded unit
+expectations and the independent iterator traces that settled them.
+
+An unaligned request end can require a different proof for each metric. The
+group reduction then uses its per-member readers. In a 20-gauge DBengine
+comparison, extending the request by 25 seconds kept all six answers and
+36,000 logical sample memberships identical. The warm query went from one
+distinct pinned page to 20. Both requests opened 20 metric cursors, acquired
+30 pages, and released all query memory and pins at close.
+
+| Same six output ticks | Streaming first / repeat | Frozen first / repeat | Streaming warm peak owned / pinned bytes |
+|---|---:|---:|---:|
+| Request ends on the last tick | 13.48 / 4.13 ms | 68.90 / 29.74 ms | 198,025 / 3,272 |
+| Request ends 25 seconds later | 18.34 / 3.85 ms | 61.60 / 28.32 ms | 259,249 / 65,440 |
+
+These are medians over four paired restores. The first-request partial/aligned
+ratios ranged from 0.53× to 3.98×. Native Netdata time grouping uses disjoint
+buckets, so it supplies no equivalent timing for this overlapping query.
+
+Moving outputs are provisional until the sink commits. If the sink refuses a
+chunk and a later metric also has a storage error, streaming can report the
+sink failure first. The frozen evaluator can report the later storage error.
+Netdata discards all provisional values on either failure. Client cancellation
+maps to HTTP 499 and a deadline to HTTP 503. Refused memory accounting,
+overflow or a temporary response-backing error can produce HTTP 500. The
+result-count limit produces its truncation warning at commit.
+[Endpoint controls, per-restore timings and reader costs](streaming-moving-endpoint-qualification.json)
+
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
 [Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
