@@ -1,0 +1,15 @@
+version: v1
+context_namespace: disk
+groups:
+  - family: latency
+    metrics: [io_request_latency_microseconds_bucket]
+    charts:
+      - title: Block request latency from first driver dispatch to completion (microseconds)
+        context: io_request_latency
+        units: requests/s
+        type: heatmap
+        priority: 2095
+        instances:
+          by_labels: [diskseq]
+        dimensions:
+          - selector: io_request_latency_microseconds_bucket

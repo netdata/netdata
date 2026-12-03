@@ -24,6 +24,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/policy"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/cachestat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/dcstat"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/disk"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/dns"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/fd"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/irq"
@@ -71,6 +72,7 @@ func main() {
 	publisher := pidpublish.New()
 	cachestat.Register(registry, publisher)
 	dcstat.Register(registry, publisher)
+	disk.Register(registry)
 	dns.Register(registry)
 	fd.Register(registry, publisher)
 	irq.Register(registry)

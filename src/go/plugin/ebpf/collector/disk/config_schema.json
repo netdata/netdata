@@ -1,0 +1,17 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Block request latency collector configuration.",
+    "type": "object",
+    "properties": {
+      "update_every": {
+        "title": "Update every",
+        "description": "Time in seconds between samples of each disk's request latency histogram. The default is 10 seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 10
+      }
+    }
+  },
+  "uiSchema": {}
+}

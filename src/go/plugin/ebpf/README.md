@@ -3,7 +3,7 @@
 `ebpf-dev.plugin` collects Linux page-cache activity (`cachestat`), directory-cache
 activity (`dcstat`), file opens and closes (`fd`), mount operations (`mount`),
 filesystem synchronization calls (`sync`), MD array flush requests (`mdflush`),
-interrupt handler time (`softirq`, `hardirq`),
+block request latency (`disk`), interrupt handler time (`softirq`, `hardirq`),
 TCP and UDP activity (`socket`), and DNS queries (`dns`) through the shared Go Agent.
 Each collector runs as a singleton job with its own update interval. All jobs
 require the running kernel to expose readable BTF at `/sys/kernel/btf/vmlinux`.
@@ -20,6 +20,7 @@ An enabled job reports a startup error if it cannot use kernel BTF. The shipped
 | `filesystem.dc_reference` | `reference`, `slow`, `miss` | `files` |
 | `filesystem.file_descriptor` | `open`, `close` | `calls/s` |
 | `filesystem.file_error` (when `report_errors: true`) | `open`, `close` | `calls/s` |
+| `disk.io_request_latency` | Inclusive latency bounds in microseconds, one heatmap per disk | `requests/s` |
 | `md.flush_requests` | `flushes`, one chart per MD array | `flushes/s` |
 | `mount_points.call` | `mount`, `umount` | `calls/s` |
 | `mount_points.error` | `mount`, `umount` | `calls/s` |
@@ -55,6 +56,34 @@ The kernel can miss returns when many calls are in flight at once, for example
 when many opens block on FIFOs. Both call and error rates can then be too low.
 Set `report_errors: true` in the fd job to chart failed opens and closes
 separately. The option defaults to false. Both settings use the same probes.
+
+## Block request latency
+
+The `disk` job measures the time from the first driver dispatch until the whole
+request completes. A retried request contributes one observation, including the
+time between attempts. Time spent in the block scheduler before the first
+dispatch is outside this measurement. Requests to partitions count toward the
+whole disk. The job samples each block multiqueue device visible in `/sys/block`.
+
+The heatmap shows completed requests per second. Its dimension names are
+inclusive upper bounds in microseconds, from 2 through 8,388,608 in powers of
+two, followed by `+Inf`. For example, a request taking exactly 2 µs appears in
+the first bucket and one taking 2.001 µs appears in the second.
+
+The labels identify the device name, its major and minor number (`device_number`),
+and its kernel disk sequence number (`diskseq`). A new sequence starts a new
+histogram when Linux replaces a disk or changes its media. This job requires
+Linux amd64 or arm64 with the block request issue and completion tracepoints.
+Kernel BTF must identify both `gendisk.diskseq` and the `__RQF_FLUSH_SEQ` flag.
+The latter distinguishes a write's intermediate data completion from its final
+completion after a cache flush. The job reports the missing feature at startup.
+
+Each completed request with a matching first dispatch contributes to one bucket.
+The probe tracks up to 65,536 outstanding requests across enrolled devices. A
+request already in flight at enrollment, or one whose start was evicted under
+load, has no measured latency. The job reports unmatched completions in its
+rate-limited log. The histogram map supports up to 4,096 device lifetimes at
+once; an enrollment error fails the sample.
 
 ## MD array flush requests
 
@@ -279,6 +308,7 @@ default_run: no
 modules:
   cachestat: yes
   dcstat: yes
+  disk: yes
   dns: yes
   fd: yes
   hardirq: yes
