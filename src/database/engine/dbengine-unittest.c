@@ -1595,8 +1595,8 @@ cleanup_watchdog:
         (void)rrdeng_exit(multidb_ctx[tier]);
         dbengine_shutdown_required = true;
     }
-    if (dbengine_shutdown_required)
-        dbengine_shutdown();
+    if (dbengine_shutdown_required && !dbengine_shutdown())
+        errors++;
 
     for (size_t tier = 0; tier < DBENGINE_PLATFORM_TEST_TIERS; tier++) {
         if (dbengine_initialized[tier])
