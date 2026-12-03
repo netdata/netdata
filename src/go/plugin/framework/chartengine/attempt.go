@@ -120,6 +120,10 @@ func (e *Engine) PreparePlan(reader metrix.Reader) (PlanAttempt, error) {
 // PreparePlanWithOptions stages template and lifecycle changes together. Neither
 // becomes visible to subsequent plans until the returned attempt is committed.
 func (e *Engine) PreparePlanWithOptions(reader metrix.Reader, opts PlanOptions) (PlanAttempt, error) {
+	return e.preparePlan(reader, opts, nil)
+}
+
+func (e *Engine) preparePlan(reader metrix.Reader, opts PlanOptions, buffer *updateBuffer) (PlanAttempt, error) {
 	if e == nil {
 		return PlanAttempt{}, fmt.Errorf("chartengine: nil engine")
 	}
@@ -151,7 +155,7 @@ func (e *Engine) PreparePlanWithOptions(reader metrix.Reader, opts PlanOptions) 
 			journal.rollback()
 		}
 	}()
-	plan, materialized, prepared, err := view.buildPlan(reader, retired, journal)
+	plan, materialized, prepared, err := view.buildPlan(reader, retired, journal, buffer)
 	view.state.hints.journal = journal.sizing()
 	if view != e {
 		// Attempt diagnostics describe builds, including aborted builds. They are

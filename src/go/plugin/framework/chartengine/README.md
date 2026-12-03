@@ -183,6 +183,11 @@ err = attempt.Commit()
 
 ## PreparePlan Lifecycle
 
+Plans returned by `PreparePlan` and `PreparePlanWithOptions` own their update actions.
+They can be inspected after commit, abort and later builds. JobV2 serializes each host
+scope synchronously and reuses a scope-local buffer for update headers. Only the
+transaction and lifecycle actions survive serialization for publication and cleanup.
+
 `PreparePlan` executes a deterministic phase pipeline.
 Terms like "materialized state" and "route cache" are defined in the Engine State section below.
 

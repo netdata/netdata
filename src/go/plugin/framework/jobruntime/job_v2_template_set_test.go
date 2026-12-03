@@ -194,7 +194,7 @@ func TestJobV2NativeScopesCanSkipFailedCandidate(t *testing.T) {
 	require.Len(t, prepared.scopes, 2)
 	for _, scope := range prepared.scopes {
 		removed := ""
-		for _, action := range scope.plan.Actions {
+		for _, action := range scope.attempt.LifecycleActions {
 			if a, ok := action.(chartengine.RemoveChartAction); ok {
 				removed = a.ChartID
 			}
@@ -309,7 +309,7 @@ func TestJobV2NativeHostSwitchAndTemplateChange(t *testing.T) {
 			assert.True(t, prepared.scopes[0].decision.needEngineReload)
 			assert.NotContains(t, string(prepared.scopes[0].output), "module_job.initial")
 			if tc.empty {
-				assert.Empty(t, prepared.scopes[0].plan.Actions)
+				assert.False(t, prepared.scopes[0].attempt.HasActions)
 				require.NoError(t, job.finishPreparedEmission(prepared))
 				assert.Equal(t, jobV2HostFromVnode(next), requireDefaultScopeState(t, job).host.engineHost)
 			} else {

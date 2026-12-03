@@ -13,6 +13,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/internal/chartbatch"
 )
 
 // ErrTypeIDBudgetExceeded identifies an emitted type/chart ID that cannot fit
@@ -26,6 +27,8 @@ const (
 	collectJobReservedLabel = "_collect_job"
 	maxTypeIDLen            = 1200
 )
+
+type bufferedUpdate = chartbatch.Update[UpdateChartAction, chartengine.ActionKind]
 
 type normalizedActions struct {
 	createCharts     map[string]CreateChartAction
@@ -187,6 +190,8 @@ func emittedChartID(action EngineAction) (string, bool) {
 		return v.ChartID, true
 	case UpdateChartAction:
 		return v.ChartID, true
+	case *bufferedUpdate:
+		return v.Action.ChartID, true
 	case RemoveDimensionAction:
 		return v.ChartID, true
 	case RemoveChartAction:
@@ -211,7 +216,7 @@ func normalizeActions(actions []EngineAction) normalizedActions {
 			out.createDimsByID[v.ChartID] = append(out.createDimsByID[v.ChartID], v)
 		case UpdateChartLabelsAction:
 			out.updateLabels = append(out.updateLabels, v)
-		case UpdateChartAction:
+		case UpdateChartAction, *bufferedUpdate:
 			// Updates are emitted in plan order, directly from the original action list.
 			out.hasUpdates = true
 		case RemoveDimensionAction:
@@ -290,8 +295,13 @@ func visitLabelUpdatePhase[V definitionVisitor](visitor V, updates []UpdateChart
 
 func emitUpdatePhase(api *netdataapi.API, env EmitEnv, actions []EngineAction) {
 	for _, action := range actions {
-		update, ok := action.(UpdateChartAction)
-		if !ok {
+		var update UpdateChartAction
+		switch a := action.(type) {
+		case UpdateChartAction:
+			update = a
+		case *bufferedUpdate:
+			update = a.Action
+		default:
 			continue
 		}
 		api.BEGIN(sanitizeWireID(env.TypeID), sanitizeWireID(update.ChartID))
