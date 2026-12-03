@@ -628,8 +628,10 @@ first use and 1.34× on repeat. All 84 singleton measurements returned the gener
 maximum. Including the excluded left endpoint changed the expected value from
 2161598 to 2162328. Native maximum compares magnitudes, so this comparison uses a
 verified nonnegative gauge. At 20 metrics, native, frozen and streaming visited 6,000,
-22,628 and 11,314 stored positions. Both PromQL arms produced 20 exact maxima per
-request and released all request-owned and pinned bytes.
+22,628 and 11,314 stored positions. The streaming reader visited 5,314 more
+positions than the windows contained. The storage observer counts codec prefix
+decoding separately. Both PromQL arms produced 20 exact maxima per request and
+released all request-owned and pinned bytes.
 
 Streaming now matches 3,870 of 21,442 pinned query variants (18.05%) in each of six
 configurations. This adds 1,407 and preserves every earlier result. Both optimized
@@ -640,6 +642,59 @@ reported that error on 388 cases. Both evaluators reran from their first request
 with the directory present, using the same inputs and binaries. All 21,442 frozen
 cases then matched in each configuration.
 [Source-bound conformance, matched native restores and resource observations](streaming-stored-window-qualification.json)
+
+#### Replaying a single stored window
+
+The same range-function plan now serves sum, average, rate, increase, delta,
+quantile and median absolute deviation at an instant or an invariant fixed time.
+Each series keeps its reader until its kernel finishes. A stored sample at the
+exact right endpoint completes the visit, including when that sample is stale.
+A missing endpoint leaves any terminal read error observable. A generic ABI4
+provider can seek on its open handle for a replay. The retained DBengine gauge
+reader revisits the pages between its anchors. Cutover must cover both uses of
+this provider contract, for moving numeric windows and single stored windows.
+
+The private evaluator matches 5,700 of 21,442 pinned query variants (26.58%).
+The 1,830 additions comprise 162 plain instant, 834 fixed instant and 834 fixed
+range requests. All six configurations preserved every earlier result.
+Both optimized profiles passed 1,197 unit tests each, with two ignored. The public
+C controls opened at most one cursor simultaneously. The initial control expected
+a single pass for float rate and increase. The shared kernel requests a reset pass
+when its correction has yet to be computed. The final 3,066 controls cover that
+rewind and failures on its data pages. A four-tick quantile that required exact
+temporary backing used two metric opens and one 104-byte store. Frozen evaluation
+used 46 opens and opened that size of store twice. Both returned 104 logical units.
+
+| One tier-0 gauge, first / repeat HTTP time | Native Netdata | Frozen PromQL | Streaming PromQL | Paired streaming/native, first / repeat |
+|---|---:|---:|---:|---:|
+| Five-minute sum | 4.81 / 2.04 ms | 3.91 / 1.73 ms | 4.54 / 1.92 ms | 0.97× / 0.94× |
+| One-hour sum | 5.76 / 2.16 ms | 8.18 / 3.20 ms | 8.07 / 2.13 ms | 1.30× / 0.96× |
+| Five-minute median | 4.85 / 1.73 ms | 7.18 / 4.27 ms | 4.55 / 1.71 ms | 1.09× / 1.15× |
+| One-hour median | 5.27 / 2.48 ms | 11.49 / 8.18 ms | 9.14 / 5.23 ms | 1.84× / 2.23× |
+
+Four paired restores used the same generated gauge and checked each answer. Ratios
+are medians of within-restore ratios. Tier zero supplies 300 or 3,600 gauge samples.
+On the hour, native automatic selection chose 65 tier-one positions and yielded a
+different sum and median. The five-minute sum had a 1.18× streaming/frozen repeat
+latency ratio. Across all four singleton cases, first-request peak RSS ranged from
+65.34 to 66.68 MiB for streaming and 66.78 to 67.76 MiB for native Netdata.
+
+| One active metric, warm repeat | Owned query bytes at peak | Pinned bytes at peak | Codec prefix positions, initial / replay |
+|---|---:|---:|---:|
+| Five-minute median | 78,404 | 3,272 | 705 / 3,525 |
+| One-hour median | 79,969 | 13,088 | 1,908 / 11,448 |
+| Five-minute median absolute deviation | 76,477 | 3,272 | 705 / 7,050 |
+| One-hour median absolute deviation | 78,042 | 13,088 | 1,908 / 22,896 |
+
+On first use the one-hour median reached 673,956 owned and 309,003 pinned bytes.
+With 20 members, its warm peak was 166,450 owned and 16,360 pinned bytes for the
+whole request, including output. Repeated decoding costs CPU. All 5,715,900
+retained replay positions observed across the storage checks used zero new page
+acquisitions and zero cache lookups. Each observed request released its memory and
+pins. The fixed four-tick, 20-member hour median visited 500,400 positions and
+returned the same 80 values as frozen evaluation, which visited 2,340,311.
+The median absolute deviation measurements used the experimental profile.
+[Source-bound conformance, matched native costs and per-pass storage counts](streaming-stored-replay-qualification.json)
 
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
