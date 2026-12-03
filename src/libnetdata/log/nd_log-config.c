@@ -83,10 +83,8 @@ void nd_log_set_user_settings(ND_LOG_SOURCES source, const char *setting) {
 #if defined(OS_WINDOWS) && defined(HAVE_ETW)
     // UCRT builds replaced classic WEL with manifest-backed ETW. Preserve an
     // existing Windows configuration by routing its legacy `wel` output to ETW.
-    if(strcmp(output, WEL_NAME) == 0) {
+    if(strcmp(output, WEL_NAME) == 0)
         output = ETW_NAME;
-        ls->format = NDLF_ETW;
-    }
 #endif
 
     if(!output || !*output || strcmp(output, "none") == 0 || strcmp(output, "off") == 0) {
