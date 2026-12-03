@@ -1924,6 +1924,67 @@ pinned bytes. The paired and instrumented requests verified 436 values in
 
 [Signed anchored source, boundary cases and native costs](streaming-anchored-transitions-qualification.json)
 
+#### Anchored and smoothed rate, increase and delta on a single source clock
+
+An instant query and a fixed `@` range query use one stored-series handle.
+For arithmetic edges `A` and `E` and lookback `L`, anchored functions read
+`(A − L, E]` and smoothed functions read `(A − L, E + L]`. Every live
+member counts toward the logical window. A mix of floats and histograms
+anywhere in that population suppresses the result and produces the
+mixed-type warning. A float series needs at most two float operands
+and a chronological reset sum. A histogram series uses the same open
+handle for the ordered schema, interpolation and correction passes.
+Both evaluators use the same boundary arithmetic. [Pinned extended rate functions](https://github.com/prometheus/prometheus/blob/5241a27fe3c6/promql/functions.go#L309-L451)
+
+The widened membership and the first buffered seek can differ. At
+`E=8000` ms and a two-second range, smoothed lookbacks of 1 ms and
+1.5 ms both select `[6000,8001]`. The initial seeks are 5999 and 5998
+ms, respectively. A 500 µs lookback selects `[6001,8000]` and seeks
+to 5999 ms. The focused Go controls distinguish all three.
+
+All six private streaming panels completed 13,152 of 21,442 cases, up
+902, and preserved 202,152 previously completed responses across both
+evaluators. Both optimized suites passed 1,232 units with two ignored.
+The 522-case focused cohort produced 480 exact streaming outcomes per
+cell, including 474 new admissions, and 42 pre-read declines. The six
+ordinary cells and the 124-case identity cohort retained their results.
+
+| One reset-free counter, first / repeat HTTP ms | Native | Frozen | Streaming | Paired streaming / frozen, first / repeat |
+|---|---:|---:|---:|---:|
+| Anchored rate, instant | 3.78 / 1.45 | 5.28 / 2.26 | 3.81 / 1.33 | 0.71× / 0.59× |
+| Smoothed increase, instant | 4.13 / 1.59 | 7.09 / 3.19 | 5.23 / 1.96 | 0.67× / 0.57× |
+| Anchored rate, fixed four-tick range | — | 7.03 / 3.42 | 5.15 / 1.76 | 0.73× / 0.57× |
+| Smoothed increase, fixed four-tick range | — | 6.32 / 2.92 | 3.98 / 1.46 | 0.65× / 0.49× |
+
+On the exact integer clock, 33 cumulative levels delimit 32 stored
+increments. Native AVG and anchored rate both returned 2,129,281.3125.
+Native SUM and smoothed increase both returned 68,137,002. A half-second
+shift changed smoothed increase to 68,129,377.5. The native ratios apply
+to the two equivalent instant queries. Across four crossed restores for
+each, streaming/native first/repeat wall ratios were 1.06×/0.92× for
+rate and 1.18×/1.16× for increase. Repeat CPU was 1.06× native for both.
+The native audit includes 190 timed and observed responses with 418
+checked values, 90 prerequisite controls and eight literal-offset responses.
+
+The two instant queries reduced sixteen cursor opens to one. The initial
+matrix probe contributed to 67 and 69 delivered positions, down from
+1,057 and 1,089. Codec-prefix positions fell from 12,383 to 773. Warm
+query-owned peaks fell from 82,485 to 77,121 B for rate and from 82,493 to
+77,129 B for increase. Both PromQL arms pinned 299,416 B on first use and
+3,272 B on repeat, read 299,008 physical bytes on first use and released
+their final ownership.
+
+The public in-memory provider covers native histograms. With 160 buckets
+per sample and a five-minute range and lookback, ordinary, anchored and
+smoothed histogram rate delivered 50, 117 and 167 positions, including
+the priming page and arithmetic replays, through one handle each. Frozen
+delivered 320, 740 and 940 through 16, 20 and 20 handles. Workspace peaked
+at 8,696, 10,320 and 10,320 B against 12,984, 14,608 and 14,608 B.
+All 540 public comparisons matched values, required errors and diagnostics.
+DBengine on this fixture stores floats.
+
+[Signed extended-rate source, cases and matched cost data](streaming-stored-extended-rates-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
