@@ -7,7 +7,7 @@ Netdata offers two database modes to suit your needs for performance and data pe
 |        Mode        | Description                                                                                                                                                                                                                            |
 |:------------------:|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | dbengine (default) | High-performance, multi-tier storage with compression. Metric samples are cached in memory and then written to disk in multiple tiers for efficient retrieval and long-term storage.                                                   |
-|        ram         | In-memory storage. Metric samples are stored in memory only, and older data is overwritten as new data arrives. This mode prioritizes speed, making it ideal for Netdata Child instances that stream data to a central Netdata parent. |
+|        ram         | In-memory storage. Metric samples are stored in memory only, and the oldest are released as they fall out of the retention. This mode prioritizes speed, making it ideal for Netdata Child instances that stream data to a central Netdata parent. |
 
 ## `dbengine`
 
@@ -83,7 +83,7 @@ Child and Parent storage are independent:
 
 ## `ram`
 
-`ram` mode can help when Netdata shouldn’t write metric samples to disk. In this mode, metric samples exist only in memory, for the configured retention, and are lost when Netdata stops. Netdata can still write its metadata database and logs to disk.
+`ram` mode can help when Netdata shouldn’t write metric samples to disk. In this mode, metric samples exist only in memory, for the configured retention, and are lost when Netdata stops. This is tier 0: an Agent that also stores Children with `dbengine` keeps its own higher tiers on disk. Netdata can still write its metadata database and logs to disk.
 
 When Netdata is configured to stream its metrics to a Metrics Observability Centralization Point (a Netdata Parent), metric samples are forwarded in real-time to that Netdata Parent. The samples kept in memory cache the collected data for some time, in case there are network issues, or the Netdata Parent is restarted for maintenance.
 
