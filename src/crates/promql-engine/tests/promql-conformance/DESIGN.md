@@ -545,6 +545,28 @@ Within matched restores, streaming took 2.31× native time on first use and 2.82
 These HTTP measurements include the two APIs' different response formats. The histogram
 comparisons establish correctness through the public provider. [Source-bound evidence and native gauge restores](streaming-histogram-qualification.json)
 
+#### Pointwise maps that produce the same labels
+
+When a pointwise function evaluates once, it can remove the only label distinguishing two
+source series. A missing, stale or filtered sample contributes no output identity. The
+streaming evaluator holds one float per productive row until the map completes. Immediate
+name removal checks the resulting label hashes before emitting. Delayed cleanup checks them
+as it emits. A range whose end falls between ticks also checks original productive identities
+inside the map. This preserves which error reaches a caller with a failing output callback.
+
+The pinned suite now has 950 of 21,442 variants admitted in each streaming configuration.
+The new case is an instant `ceil` that must raise the duplicate-label error. Every previously
+admitted variant still passes. Each optimized profile matched the reference on 261 focused
+requests and exercised 77 public C callback and resource controls. On the five-member
+duplicate, peak workspace was 4,056 bytes and peak simultaneously owned samples were six.
+Both optimized profiles passed 1,190 unit tests with two ignored.
+
+One pre-existing frozen discrepancy affects the error text. With immediate name removal,
+two valid `histogram_stdvar` outputs can share a label hash before the third input reaches a
+malformed custom bucket. Prometheus and streaming report the invalid bucket index. Frozen
+reports duplicate labels. All nine controls aborted with zero committed values.
+[Source-bound identities, callback order and the nine error outcomes](streaming-map-identity-qualification.json)
+
 Exposing the two anchors to external providers requires a compatible extension or a versioned
 interface. The migration ends with the retirement of the general and forward evaluation drivers.
 [Current storage interface](../../src/storage.rs) · [Public provider contract](../../include/netdata-promql.h)
