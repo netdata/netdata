@@ -9,6 +9,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"strings"
@@ -47,6 +48,7 @@ var (
 	dataVer140004CatalogRelations, _           = os.ReadFile("testdata/v14.4/catalog_relations.txt")
 	dataVer140004AutovacuumWorkers, _          = os.ReadFile("testdata/v14.4/autovacuum_workers.txt")
 	dataVer140004XactQueryRunningTime, _       = os.ReadFile("testdata/v14.4/xact_query_running_time.txt")
+	dataVer140004ActiveSessions, _             = os.ReadFile("testdata/v14.4/active_sessions.txt")
 	dataVer140004ReplStandbyAppDelta, _        = os.ReadFile("testdata/v14.4/replication_standby_app_wal_delta.txt")
 	dataVer140004ReplStandbyAppLag, _          = os.ReadFile("testdata/v14.4/replication_standby_app_wal_lag.txt")
 	dataVer140004ReplSlotFiles, _              = os.ReadFile("testdata/v14.4/replication_slot_files.txt")
@@ -83,6 +85,7 @@ func Test_testDataIsValid(t *testing.T) {
 		"dataVer140004CatalogRelations":           dataVer140004CatalogRelations,
 		"dataVer140004AutovacuumWorkers":          dataVer140004AutovacuumWorkers,
 		"dataVer140004XactQueryRunningTime":       dataVer140004XactQueryRunningTime,
+		"dataVer140004ActiveSessions":             dataVer140004ActiveSessions,
 		"dataV14004ReplStandbyAppDelta":           dataVer140004ReplStandbyAppDelta,
 		"dataV14004ReplStandbyAppLag":             dataVer140004ReplStandbyAppLag,
 		"dataVer140004ReplSlotFiles":              dataVer140004ReplSlotFiles,
@@ -241,6 +244,7 @@ func TestCollector_Check(t *testing.T) {
 				mockExpect(t, m, queryCatalogRelations(), dataVer140004CatalogRelations)
 				mockExpect(t, m, queryAutovacuumWorkers(), dataVer140004AutovacuumWorkers)
 				mockExpect(t, m, queryXactQueryRunningTime(), dataVer140004XactQueryRunningTime)
+				mockExpect(t, m, queryActiveSessions(), dataVer140004ActiveSessions)
 
 				mockExpect(t, m, queryWALFiles(140004), dataVer140004WALFiles)
 				mockExpect(t, m, queryWALArchiveFiles(140004), dataVer140004WALArchiveFiles)
@@ -350,6 +354,7 @@ func TestCollector_Collect(t *testing.T) {
 					mockExpect(t, m, queryCatalogRelations(), dataVer140004CatalogRelations)
 					mockExpect(t, m, queryAutovacuumWorkers(), dataVer140004AutovacuumWorkers)
 					mockExpect(t, m, queryXactQueryRunningTime(), dataVer140004XactQueryRunningTime)
+					mockExpect(t, m, queryActiveSessions(), dataVer140004ActiveSessions)
 
 					mockExpect(t, m, queryWALFiles(140004), dataVer140004WALFiles)
 					mockExpect(t, m, queryWALArchiveFiles(140004), dataVer140004WALArchiveFiles)
@@ -374,6 +379,16 @@ func TestCollector_Collect(t *testing.T) {
 					require.NoError(t, collectCycle(t, collr))
 
 					expected := map[string]float64{
+						"active_sessions_buffer":                                                 0,
+						"active_sessions_client":                                                 1,
+						"active_sessions_cpu":                                                    2,
+						"active_sessions_extension":                                              0,
+						"active_sessions_io":                                                     1,
+						"active_sessions_ipc":                                                    1,
+						"active_sessions_lock":                                                   3,
+						"active_sessions_lwlock":                                                 1,
+						"active_sessions_other":                                                  0,
+						"active_sessions_timeout":                                                0,
 						"autovacuum_analyze":                                                     0,
 						"autovacuum_brin_summarize":                                              0,
 						"autovacuum_vacuum":                                                      0,
@@ -409,6 +424,26 @@ func TestCollector_Collect(t *testing.T) {
 						"checkpoints_req":                                                        16,
 						"checkpoints_timed":                                                      1814,
 						"databases_count":                                                        2,
+						"db_active_sessions_buffer{database=\"postgres\"}":                       0,
+						"db_active_sessions_buffer{database=\"production\"}":                     0,
+						"db_active_sessions_client{database=\"postgres\"}":                       0,
+						"db_active_sessions_client{database=\"production\"}":                     1,
+						"db_active_sessions_cpu{database=\"postgres\"}":                          2,
+						"db_active_sessions_cpu{database=\"production\"}":                        0,
+						"db_active_sessions_extension{database=\"postgres\"}":                    0,
+						"db_active_sessions_extension{database=\"production\"}":                  0,
+						"db_active_sessions_io{database=\"postgres\"}":                           1,
+						"db_active_sessions_io{database=\"production\"}":                         0,
+						"db_active_sessions_ipc{database=\"postgres\"}":                          0,
+						"db_active_sessions_ipc{database=\"production\"}":                        0,
+						"db_active_sessions_lock{database=\"postgres\"}":                         3,
+						"db_active_sessions_lock{database=\"production\"}":                       0,
+						"db_active_sessions_lwlock{database=\"postgres\"}":                       0,
+						"db_active_sessions_lwlock{database=\"production\"}":                     1,
+						"db_active_sessions_other{database=\"postgres\"}":                        0,
+						"db_active_sessions_other{database=\"production\"}":                      0,
+						"db_active_sessions_timeout{database=\"postgres\"}":                      0,
+						"db_active_sessions_timeout{database=\"production\"}":                    0,
 						"db_blks_hit{database=\"postgres\"}":                                     1.221125e+06,
 						"db_blks_hit{database=\"production\"}":                                   0,
 						"db_blks_read_perc{database=\"postgres\"}":                               0,
@@ -835,6 +870,142 @@ func TestCollector_VanishedEntitiesStopTheirSeries(t *testing.T) {
 		}
 	}
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestCollector_ActiveSessions(t *testing.T) {
+	const header = " datname | wait_event_type | sessions\n---------+-----------------+----------\n"
+	const (
+		server     = "postgres.active_sessions"
+		postgres   = "postgres.db_active_sessions,database=postgres"
+		production = "postgres.db_active_sessions,database=production"
+	)
+	type dimension struct{ chart, name string }
+	tests := map[string]struct {
+		pgVersion int
+		rows      string                // active-session rows below the header
+		noQuery   bool                  // the collector neither runs the query nor writes active-session series
+		want      map[dimension]float64 // nonzero chart dimensions
+	}{
+		"each wait event type counts in its class": {
+			pgVersion: 140004,
+			rows: `
+ postgres |                | 10
+ postgres | IO             | 9
+ postgres | Lock           | 8
+ postgres | LWLock         | 7
+ postgres | BufferPin      | 6
+ postgres | IPC            | 5
+ postgres | Client         | 4
+ postgres | Timeout        | 3
+ postgres | Extension      | 2
+ postgres | InjectionPoint | 1
+`,
+			want: map[dimension]float64{
+				{server, "cpu"}:         10,
+				{server, "io"}:          9,
+				{server, "lock"}:        8,
+				{server, "lwlock"}:      7,
+				{server, "buffer"}:      6,
+				{server, "ipc"}:         5,
+				{server, "client"}:      4,
+				{server, "timeout"}:     3,
+				{server, "extension"}:   2,
+				{server, "other"}:       1,
+				{postgres, "cpu"}:       10,
+				{postgres, "io"}:        9,
+				{postgres, "lock"}:      8,
+				{postgres, "lwlock"}:    7,
+				{postgres, "buffer"}:    6,
+				{postgres, "ipc"}:       5,
+				{postgres, "client"}:    4,
+				{postgres, "timeout"}:   3,
+				{postgres, "extension"}: 2,
+				{postgres, "other"}:     1,
+			},
+		},
+		"PostgreSQL 19 Buffer waits count as buffer": {
+			pgVersion: 190000,
+			rows:      " production | Buffer | 2\n",
+			want: map[dimension]float64{
+				{server, "buffer"}:     2,
+				{production, "buffer"}: 2,
+			},
+		},
+		"sessions in a database without database metrics count only for the server": {
+			pgVersion: 100000,
+			rows:      " postgres | IO | 1\n template1 | IO | 2\n",
+			want: map[dimension]float64{
+				{server, "io"}:   3,
+				{postgres, "io"}: 1,
+			},
+		},
+		"PostgreSQL 9.6 has no backend_type": {
+			pgVersion: 90600,
+			noQuery:   true,
+		},
+	}
+
+	classes := []string{"cpu", "io", "lock", "lwlock", "buffer", "ipc", "client", "timeout", "extension", "other"}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			require.NoError(t, c.Init(context.Background()))
+			defer c.Cleanup(context.Background())
+			db, mock := newRelationsMock(t)
+			c.db, c.pgVersion, c.superUser = db, test.pgVersion, new(false)
+
+			renderer := newChartRenderer()
+			// Render consecutive samples through the same chart engine.
+			cycle := func(rows string) map[dimension]float64 {
+				c.resetMetrics()
+				mockExpect(t, mock, queryServerCurrentConnectionsUsed(), dataVer140004ServerCurrentConnections)
+				mockExpect(t, mock, queryServerConnectionsState(), dataVer140004ServerConnectionsState)
+				mockExpect(t, mock, queryCheckpoints(test.pgVersion), dataVer140004Checkpoints)
+				mockExpect(t, mock, queryServerUptime(), dataVer140004ServerUptime)
+				mockExpect(t, mock, queryTXIDWraparound(), dataVer140004TXIDWraparound)
+				mockExpect(t, mock, queryWALWrites(test.pgVersion), dataVer140004WALWrites)
+				mockExpect(t, mock, queryCatalogRelations(), dataVer140004CatalogRelations)
+				mockExpect(t, mock, queryAutovacuumWorkers(), dataVer140004AutovacuumWorkers)
+				if !test.noQuery {
+					mockExpect(t, mock, queryXactQueryRunningTime(), dataVer140004XactQueryRunningTime)
+					mockExpect(t, mock, queryActiveSessions(), []byte(header+rows))
+				}
+				require.NoError(t, c.doQueryGlobalMetrics())
+				mockExpect(t, mock, queryDatabaseStats(), dataVer140004DatabaseStats)
+				require.NoError(t, c.doQueryDatabaseStats())
+
+				publishCycle(t, c)
+				got := make(map[dimension]float64)
+				for _, chart := range renderer.plan(t, c) {
+					if chart.Context != server && chart.Context != "postgres.db_active_sessions" {
+						continue
+					}
+					assert.Equal(t, "stacked", chart.Type, chart.key())
+					for _, dim := range chart.Dims {
+						require.NotNil(t, dim.Value, "%s/%s", chart.key(), dim.Name)
+						got[dimension{chart.key(), dim.Name}] = *dim.Value
+					}
+				}
+				return got
+			}
+
+			// Every class is written for the server and for each database with database metrics.
+			zeros := make(map[dimension]float64)
+			if !test.noQuery {
+				for _, chart := range []string{server, postgres, production} {
+					for _, class := range classes {
+						zeros[dimension{chart, class}] = 0
+					}
+				}
+			}
+			want := maps.Clone(zeros)
+			maps.Copy(want, test.want)
+
+			assert.Equal(t, want, cycle(test.rows), "cycle with active sessions")
+			assert.Equal(t, zeros, cycle(""), "next cycle without active sessions")
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
 
 func TestCollector_DurationHeatmaps(t *testing.T) {

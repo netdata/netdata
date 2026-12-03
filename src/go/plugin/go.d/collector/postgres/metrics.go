@@ -83,6 +83,8 @@ type srvMetrics struct {
 	autovacuumWorkersVacuum        int64
 	autovacuumWorkersVacuumFreeze  int64
 	autovacuumWorkersBrinSummarize int64
+
+	activeSessions [waitClassCount]int64
 }
 
 type dbMetrics struct {
@@ -138,6 +140,56 @@ type dbMetrics struct {
 	shareRowExclusiveLockAwaited    int64
 	exclusiveLockAwaited            int64
 	accessExclusiveLockAwaited      int64
+
+	activeSessions [waitClassCount]int64
+}
+
+// waitClass groups pg_stat_activity wait_event_type values into the active sessions dimensions, in chart order.
+type waitClass int
+
+const (
+	waitCPU waitClass = iota // not waiting: on CPU or runnable
+	waitIO
+	waitLock
+	waitLWLock
+	waitBuffer
+	waitIPC
+	waitClient
+	waitTimeout
+	waitExtension
+	waitOther // a wait event type this collector does not know
+	waitClassCount
+)
+
+// waitClassNames are the metric name suffixes and chart dimension names, indexed by waitClass.
+var waitClassNames = [waitClassCount]string{
+	"cpu", "io", "lock", "lwlock", "buffer", "ipc", "client", "timeout", "extension", "other",
+}
+
+// waitClassOf maps a wait_event_type ("" for NULL) to its class. PostgreSQL 19 renamed BufferPin to Buffer.
+func waitClassOf(waitEventType string) waitClass {
+	switch waitEventType {
+	case "":
+		return waitCPU
+	case "IO":
+		return waitIO
+	case "Lock":
+		return waitLock
+	case "LWLock":
+		return waitLWLock
+	case "BufferPin", "Buffer":
+		return waitBuffer
+	case "IPC":
+		return waitIPC
+	case "Client":
+		return waitClient
+	case "Timeout":
+		return waitTimeout
+	case "Extension":
+		return waitExtension
+	default:
+		return waitOther
+	}
 }
 
 type replStandbyAppMetrics struct {

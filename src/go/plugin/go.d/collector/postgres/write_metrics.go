@@ -2,6 +2,8 @@
 
 package postgres
 
+import "github.com/netdata/netdata/go/plugins/pkg/metrix"
+
 // writeMetrics writes this cycle's observations into the metric store. A family is written only when this cycle
 // observed it; its charts follow from what is written.
 func (c *Collector) writeMetrics() {
@@ -42,6 +44,7 @@ func (c *Collector) writeServerMetrics() {
 	if c.pgVersion >= pgVersion10 {
 		si.xactTimeHist.ObservePoint(mx.xactTimeHist.point)
 		si.queryTimeHist.ObservePoint(mx.queryTimeHist.point)
+		writeActiveSessions(&si.activeSessions, &mx.activeSessions)
 	}
 
 	si.uptime.Observe(float64(mx.uptime))
@@ -100,6 +103,13 @@ func (c *Collector) writeServerMetrics() {
 	si.locksUtilization.Observe(float64(calcPercentage(locksHeld, mx.maxLocksHeld)))
 }
 
+// writeActiveSessions writes every wait class, 0 when no session waits on it.
+func writeActiveSessions(gauges *[waitClassCount]metrix.SnapshotGauge, counts *[waitClassCount]int64) {
+	for i, n := range counts {
+		gauges[i].Observe(float64(n))
+	}
+}
+
 func (c *Collector) writeDatabaseMetrics(m *dbMetrics) {
 	if m.inst == nil {
 		m.inst = newDBInstruments(c.meter, m.name)
@@ -154,6 +164,10 @@ func (c *Collector) writeDatabaseMetrics(m *dbMetrics) {
 	for i := range lockModes {
 		di.locksHeld[i].Observe(float64(held[i]))
 		di.locksAwaited[i].Observe(float64(awaited[i]))
+	}
+
+	if c.pgVersion >= pgVersion10 {
+		writeActiveSessions(&di.activeSessions, &m.activeSessions)
 	}
 }
 

@@ -38,6 +38,9 @@ func (c *Collector) doQueryGlobalMetrics() error {
 		if err := c.doQueryXactQueryRunningTime(); err != nil {
 			return fmt.Errorf("querying xact/query running time: %v", err)
 		}
+		if err := c.doQueryActiveSessions(); err != nil {
+			return fmt.Errorf("querying active sessions: %v", err)
+		}
 	}
 
 	if !c.isSuperUser() {
@@ -260,6 +263,29 @@ func (c *Collector) doQueryAutovacuumWorkers() error {
 			c.mx.autovacuumWorkersVacuumFreeze = parseInt(value)
 		case "autovacuum_brin_summarize":
 			c.mx.autovacuumWorkersBrinSummarize = parseInt(value)
+		}
+	})
+}
+
+// doQueryActiveSessions counts active sessions per wait class for the server and for each database. Rows of databases
+// without database metrics (template databases) count only for the server: deriveMetrics drops their entries.
+func (c *Collector) doQueryActiveSessions() error {
+	q := queryActiveSessions()
+
+	var dbname, waitType string
+	return c.doQuery(q, func(column, value string, rowEnd bool) {
+		switch column {
+		case "datname":
+			dbname = value
+		case "wait_event_type":
+			waitType = value
+		case "sessions":
+			n := parseInt(value)
+			class := waitClassOf(waitType)
+			c.mx.activeSessions[class] += n
+			if dbname != "" {
+				c.getDBMetrics(dbname).activeSessions[class] += n
+			}
 		}
 	})
 }

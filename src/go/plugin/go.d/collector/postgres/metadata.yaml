@@ -32,10 +32,23 @@ modules:
       data_collection:
         metrics_description: |
           This collector monitors the activity and performance of Postgres servers, collects replication statistics, metrics for each database, table and index, and more.
+
+          Database load charts show how many sessions are running a statement and what they are waiting for, across the server and in each non-template database. Sessions in template databases count toward the server total only.
         method_description: |
           It establishes a connection to the Postgres instance via a TCP or UNIX socket.
           To collect metrics for database tables and indexes, it establishes an additional connection for each discovered database; when the server refuses one because of a connection limit, it tries that database again every 10 minutes.
           The Top Queries and Running Queries Functions open one more connection to the DSN database for each request and close it when the request ends, so they do not wait for metric collection and metric collection does not wait for them. They use the metrics connection instead, and the two wait for each other, in two cases: for 10 minutes after the server refuses a metrics or Function connection because of a connection limit (for example, a monitoring role created with `CONNECTION LIMIT 1`), and for a request that arrives while the metrics connection is closed between its 10-minute reconnects. On a server or role that allows one connection, a collection can still fail at most once in 10 minutes, when metrics reconnect during a Function request.
+
+          Database load (PostgreSQL 10 and later) is one `pg_stat_activity` sample per update interval: the client sessions, and the parallel workers of their queries, that are running a statement at that moment, by `wait_event_type`:
+
+          - `cpu` counts active sessions with no reported wait event. Use it as an estimate of sessions running or ready to run on CPU.
+          - `buffer`: `BufferPin`, or `Buffer` on PostgreSQL 19, which also reports the buffer content-lock waits that earlier versions report as `lwlock`.
+          - `other`: wait event types the collector does not know.
+          - Every other dimension is the wait event type of the same name.
+
+          The sample excludes the connection taking it, autovacuum workers and replication processes. PostgreSQL 10 reports parallel workers as background workers, so only their leader counts. A Function query counts if it is active on a separate connection when the sample is taken.
+
+          Averaging the samples estimates the average number of active sessions. Longer update intervals can miss short bursts. If a workload repeats in step with the sampling interval, the estimate can stay too high or too low.
       default_behavior:
         auto_detection:
           description: |
@@ -77,7 +90,7 @@ modules:
           - title: Create netdata user
             description: |
               Create a user with granted `pg_monitor`
-              or `pg_read_all_stat` [built-in role](https://www.postgresql.org/docs/current/predefined-roles.html).
+              or `pg_read_all_stats` [built-in role](https://www.postgresql.org/docs/current/predefined-roles.html).
 
               To create the `netdata` user with these permissions, execute the following in the psql session, as a user with CREATEROLE privileges:
 
@@ -798,6 +811,21 @@ modules:
                 - name: idle_in_transaction_aborted
                 - name: fastpath_function_call
                 - name: disabled
+            - name: postgres.active_sessions
+              description: Active sessions by wait event type
+              unit: sessions
+              chart_type: stacked
+              dimensions:
+                - name: cpu
+                - name: io
+                - name: lock
+                - name: lwlock
+                - name: buffer
+                - name: ipc
+                - name: client
+                - name: timeout
+                - name: extension
+                - name: other
             - name: postgres.transactions_duration
               description: Observed transactions time
               unit: transactions/s
@@ -1014,6 +1042,21 @@ modules:
               chart_type: line
               dimensions:
                 - name: connections
+            - name: postgres.db_active_sessions
+              description: Database active sessions by wait event type
+              unit: sessions
+              chart_type: stacked
+              dimensions:
+                - name: cpu
+                - name: io
+                - name: lock
+                - name: lwlock
+                - name: buffer
+                - name: ipc
+                - name: client
+                - name: timeout
+                - name: extension
+                - name: other
             - name: postgres.db_cache_io_ratio
               description: Database buffer cache miss ratio
               unit: percentage
