@@ -967,12 +967,24 @@ static void web_client_test_remove_web_dir(const char *web_dir)
     (void)rmdir(web_dir);
 }
 
-static bool web_client_test_make_web_dir(char *web_dir)
+// Creates a fresh directory under the OS temporary directory (UCRT64 has no /tmp).
+static bool web_client_test_make_web_dir(char *web_dir, size_t web_dir_size)
 {
     char path[FILENAME_MAX + 1];
+    char tmp_dir[FILENAME_MAX + 1];
+    size_t tmp_dir_length = sizeof(tmp_dir);
 
-    if (!mkdtemp(web_dir))
+    if (uv_os_tmpdir(tmp_dir, &tmp_dir_length) != 0 || !tmp_dir_length)
         return false;
+
+    snprintfz(path, sizeof(path), "%s/netdata-web-redirect-XXXXXX", tmp_dir);
+    uv_fs_t mkdtemp_req;
+    if (uv_fs_mkdtemp(NULL, &mkdtemp_req, path, NULL) < 0) {
+        uv_fs_req_cleanup(&mkdtemp_req);
+        return false;
+    }
+    strncpyz(web_dir, mkdtemp_req.path, web_dir_size - 1);
+    uv_fs_req_cleanup(&mkdtemp_req);
 
     for (size_t i = 0; i < sizeof(web_client_test_web_subdirs) / sizeof(web_client_test_web_subdirs[0]); i++) {
         snprintfz(path, sizeof(path), "%s/%s", web_dir, web_client_test_web_subdirs[i]);
@@ -1002,8 +1014,8 @@ int web_client_static_redirect_unittest(void)
 
     int errors = 0;
 
-    char web_dir[] = "/tmp/netdata-web-redirect-XXXXXX";
-    if (!web_client_test_make_web_dir(web_dir)) {
+    char web_dir[FILENAME_MAX + 1] = "";
+    if (!web_client_test_make_web_dir(web_dir, sizeof(web_dir))) {
         fprintf(stderr, "  FAILED: cannot create the temporary web directory '%s'\n", web_dir);
         return 1;
     }
