@@ -26,7 +26,7 @@ struct SelectionOutput<'a, S> {
     control: &'a Control,
     account: &'a QueryAccounting,
     sink: &'a mut S,
-    map_failure: Option<MapFailure>,
+    effects: MapEffects,
     tick: Option<ProductiveTick>,
 }
 
@@ -49,7 +49,7 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
             sample,
             time_ms,
             ordinal,
-            &mut self.map_failure,
+            &mut self.effects,
             self.control,
             self.account,
         )?
@@ -76,10 +76,14 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
         Ok(())
     }
 
-    fn finish<Q: QueryProvider>(self, catalog: &Catalog<'_, Q>) -> Result<(), ExecutionError> {
-        if let Some(failure) = self.map_failure {
-            return Err(failure.error);
-        }
+    fn finish<Q: QueryProvider>(
+        self,
+        catalog: &Catalog<'_, Q>,
+        query: &CompiledQuery,
+        notes: &mut AnnotationBuilder,
+    ) -> Result<(), ExecutionError> {
+        self.effects
+            .finish(query, notes, self.control, self.account)?;
         let Some(tick) = self.tick else {
             return Ok(());
         };
@@ -139,6 +143,7 @@ impl SelectionPlan {
         let arena = &expression.arena;
         let mut node = expression.root;
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut has_scalar = false;
         loop {
             control.check()?;
             account.work(1);
@@ -147,6 +152,7 @@ impl SelectionPlan {
                     let fixed = prepared.timestamp(node, &selector.modifiers).is_some();
                     if selector.anchored
                         || selector.smoothed
+                        || (has_scalar && !fixed && prepared.header.step_ms != 0)
                         || (!fixed && selector.modifiers.start_or_end.is_some())
                         || selector.modifiers.original_offset_expression.is_some()
                     {
@@ -231,6 +237,15 @@ impl SelectionPlan {
                     maps.push(Map::Negate);
                     node = *inner;
                 }
+                Expr::Binary { .. } if !has_scalar => {
+                    let Some((map, vector)) = Map::scalar_argument(query, node, control, account)?
+                    else {
+                        return Ok(None);
+                    };
+                    has_scalar = true;
+                    maps.push(map);
+                    node = vector;
+                }
                 Expr::Call {
                     function: Some(function),
                     arguments,
@@ -298,18 +313,38 @@ impl SelectionPlan {
             return Ok(());
         }
         let schedule = self.schedule;
-        let mut width = schedule.lookback_ms.max(1);
+        let width = schedule.lookback_ms.max(1);
         catalog
             .query()
             .set_forward_range(schedule.start_ms, schedule.step_ms, width);
-        *annotations = match catalog.expand(self.selector, control, account) {
-            Ok(notes) => notes.finish(),
+        let mut notes = match catalog.expand(self.selector, control, account) {
+            Ok(notes) => notes,
             Err(error) => {
                 *annotations = error.annotations.finish();
                 return Err(error.error.into());
             }
         };
-        let tick = self.productive_tick(query, prepared, catalog, control, account)?;
+        let result = self.run_selected(
+            query, catalog, scope, control, account, sink, width, &mut notes,
+        );
+        *annotations = notes.finish();
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_selected<Q: QueryProvider, S: OutputSink>(
+        &self,
+        query: &CompiledQuery,
+        catalog: &Catalog<'_, Q>,
+        scope: EvaluationScope<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+        sink: &mut S,
+        mut width: i64,
+        notes: &mut AnnotationBuilder,
+    ) -> Result<(), ExecutionError> {
+        let schedule = self.schedule;
+        let tick = self.productive_tick(query, scope.prepared, catalog, control, account)?;
         let _inner = account.phase(crate::statistics::Phase::Inner);
         let mut output = SelectionOutput {
             plan: self,
@@ -317,12 +352,12 @@ impl SelectionPlan {
             control,
             account,
             sink,
-            map_failure: None,
+            effects: MapEffects::default(),
             tick,
         };
         if self.clock_values {
             self.run_clocks(catalog, scope.data_bounds, &mut output)?;
-            return output.finish(catalog);
+            return output.finish(catalog, query, notes);
         }
         for ordinal in 0..catalog.len(self.selector) {
             control.check()?;
@@ -362,7 +397,7 @@ impl SelectionPlan {
                 })
                 .expect("expanded selector series")?;
         }
-        output.finish(catalog)
+        output.finish(catalog, query, notes)
     }
 
     fn run_clocks<Q: QueryProvider, S: OutputSink>(
@@ -432,39 +467,29 @@ impl SelectionPlan {
     ) -> Result<Option<ProductiveTick>, ExecutionError> {
         let delayed = query.options.delayed_name_removal;
         let fixed = self.invariant_output.is_some();
-        let output_collision = (fixed || self.labels != LabelProjection::All || delayed)
-            && projected_keys_collide(catalog, self.selector, self.labels, control, account)?;
-        let header = prepared.evaluator_header();
-        // rangeEval checks the original hash before delayed cleanup on an uncollapsed clock.
-        let raw_collision = !fixed
-            && delayed
-            && !self.maps.is_empty()
-            && header.start_ms != header.end_ms
-            && projected_keys_collide(
-                catalog,
-                self.selector,
-                LabelProjection::All,
-                control,
-                account,
-            )?;
-        if !output_collision && !raw_collision && !fixed {
+        let has_scalar = self
+            .maps
+            .iter()
+            .any(|map| matches!(map, Map::Scalar { .. }));
+        if self.maps.is_empty() && !fixed && !delayed {
             return Ok(None);
         }
-        // A histogram map may drop only the name before an outer map drops all reserved labels.
-        let inner_collision = fixed
-            && !delayed
-            && self.labels == LabelProjection::DropReserved
-            && matches!(self.maps.last(), Some(Map::Function(f)) if !f.drops_metadata())
-            && projected_keys_collide(
-                catalog,
-                self.selector,
-                LabelProjection::DropName,
-                control,
-                account,
-            )?;
-        if inner_collision
-            || (output_collision || raw_collision)
+        let header = prepared.evaluator_header();
+        // rangeEval checks the original hash before delayed cleanup on an uncollapsed clock.
+        let check_raw =
+            !fixed && delayed && !self.maps.is_empty() && header.start_ms != header.end_ms;
+        let keys = projection_collisions(
+            &self.maps,
+            LabelProjection::All,
+            check_raw.then_some(LabelProjection::All),
+            self.labels,
+            delayed,
+            |labels| projected_keys_collide(catalog, self.selector, labels, control, account),
+        )?;
+        if keys.intermediate
+            || (keys.output || keys.input)
                 && (fixed
+                    || has_scalar
                     || self.schedule.start_ms != self.schedule.end_ms
                     || !matches!(&*self.maps, [Map::Function(_)]))
         {
@@ -473,14 +498,17 @@ impl SelectionPlan {
             )
             .into());
         }
+        if !keys.output && !keys.input && !fixed && !has_scalar {
+            return Ok(None);
+        }
         let before_output = if delayed {
-            raw_collision.then_some(LabelProjection::All)
+            keys.input.then_some(LabelProjection::All)
         } else {
-            output_collision.then_some(self.labels)
+            keys.output.then_some(self.labels)
         };
         Ok(Some(ProductiveTick::new(
             before_output,
-            delayed && output_collision,
+            delayed && keys.output,
             delayed,
             account,
         )))
@@ -528,6 +556,58 @@ mod tests {
 
         fn abort(&mut self) {
             self.aborted = true;
+        }
+    }
+
+    #[test]
+    fn a_fixed_literal_map_preserves_filter_values_and_repeats_one_physical_result() {
+        let engine = Engine::default();
+        let control = Control::default();
+        let request = QueryRequest::Range {
+            start_ms: 7000,
+            end_ms: 10000,
+            step_ms: 1000,
+        };
+        for (expr, expected, keep_name) in [
+            ("3 < counter_total @ 4", 4.0_f64, true),
+            ("counter_total @ 4 < bool 3", 0.0, false),
+            ("(-2) * last_over_time(counter_total[3s] @ 4)", -8.0, false),
+        ] {
+            let query = engine
+                .compile(expr.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            let provider = FixtureProvider::new(8, 1, 2);
+            let output = query
+                .collect_streaming_reported(&provider, request, &control)
+                .result
+                .unwrap();
+            assert_eq!(output.series.len(), 2);
+            for series in &output.series {
+                assert_eq!(
+                    series
+                        .labels
+                        .0
+                        .iter()
+                        .any(|label| &label.name[..] == b"__name__"),
+                    keep_name
+                );
+                assert_eq!(series.points.len(), 4);
+                for (i, p) in series.points.iter().enumerate() {
+                    assert_eq!(p.time_ms, 7000 + i as i64 * 1000);
+                    assert!(
+                        matches!(p.value, crate::result::OwnedValue::Float(v) if v.to_bits() == expected.to_bits())
+                    );
+                }
+            }
+            assert_eq!(
+                provider.series[0]
+                    .source
+                    .counters
+                    .opened
+                    .load(Ordering::Relaxed),
+                2
+            );
+            provider.assert_closed();
         }
     }
 
@@ -706,6 +786,74 @@ mod tests {
             )
         });
         assert_eq!(peaks[0], peaks[1]);
+    }
+
+    #[test]
+    fn a_nested_map_defers_an_intermediate_collision_before_opening_either_series() {
+        let control = Control::default();
+        let engine = Engine::default();
+        let expression = b"abs(histogram_count({__name__=~\"a|b\"}))";
+        let request = QueryRequest::Instant { time_ms: 1000 };
+
+        // These different sets hash alike after dropping the name. Dropping the unit separates them.
+        let units: [&[u8]; 2] = [
+            b"Aaaaa\0\0\0\0\0\0\0\0pad!",
+            b"Bbbbb\x1d\x3d\x12\x15\x19\x40\x4c\x18\xf5ad!",
+        ];
+        for delayed in [false, true] {
+            let query = engine
+                .compile(
+                    expression,
+                    EngineOptions {
+                        delayed_name_removal: delayed,
+                        ..Default::default()
+                    },
+                    &control,
+                )
+                .unwrap();
+            let mut provider = FixtureProvider::new(1, 1, 2);
+            for (i, row) in provider.series.iter_mut().enumerate() {
+                let name = [b"a", b"b"][i];
+                row.labels = vec![
+                    (b"__name__".to_vec(), name.to_vec()),
+                    (b"__unit__".to_vec(), units[i].to_vec()),
+                    (b"z".to_vec(), name.to_vec()),
+                ];
+                row.source.sample = |index| Sample {
+                    value: crate::value::SampleValue::FloatHistogram(
+                        crate::histogram::FloatHistogram {
+                            schema: 0,
+                            count: 2.0,
+                            sum: 3.0,
+                            ..Default::default()
+                        },
+                    ),
+                    ..counter(index)
+                };
+            }
+            let mut sink = Sink::default();
+            let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+            if delayed {
+                assert!(report.result.is_ok());
+                assert_eq!(sink.points, [(1000, 2.0_f64.to_bits()); 2]);
+            } else {
+                assert!(matches!(
+                    report.result,
+                    Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
+                ));
+                assert_eq!(
+                    provider.series[0]
+                        .source
+                        .counters
+                        .opened
+                        .load(Ordering::Relaxed),
+                    0
+                );
+                assert!(sink.points.is_empty());
+            }
+            provider.assert_closed();
+            report.observations.assert_memory_released();
+        }
     }
 
     #[test]

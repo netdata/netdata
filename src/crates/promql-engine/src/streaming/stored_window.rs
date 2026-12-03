@@ -54,7 +54,7 @@ impl Plan {
         let projection = self.label_projection();
         let mut tick =
             ProductiveTick::new(None, false, compiled.options.delayed_name_removal, account);
-        let mut map_failure = None;
+        let mut effects = MapEffects::default();
         let progress = PrimaryProgress::new(account, 0, !window.invariant);
         let mut run = FoldRun {
             plan: self,
@@ -88,7 +88,7 @@ impl Plan {
                             sample,
                             window.value_time_ms,
                             ordinal,
-                            &mut map_failure,
+                            &mut effects,
                             control,
                             account,
                         )? {
@@ -99,9 +99,7 @@ impl Plan {
                 )
                 .expect("expanded range-function roster")?;
         }
-        if let Some(failure) = map_failure {
-            return Err(failure.error);
-        }
+        effects.finish(compiled, run.notes, control, account)?;
         if window.invariant {
             let copies = window
                 .output

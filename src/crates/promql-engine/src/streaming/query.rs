@@ -21,7 +21,7 @@ mod group;
 mod maps;
 #[path = "matrix.rs"]
 mod matrix;
-use maps::{Map, MapFailure, apply_maps, map_labels};
+use maps::{Map, MapEffects, apply_maps, map_labels, projection_collisions};
 #[path = "numeric.rs"]
 mod numeric;
 use numeric::NumericWindow;
@@ -330,7 +330,17 @@ impl Plan {
             return Err(unsupported().into());
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut has_scalar = false;
         let (function, parameters, argument) = loop {
+            if let Some((map, vector)) = Map::scalar_argument(query, node, control, account)? {
+                if has_scalar {
+                    return Err(unsupported().into());
+                }
+                has_scalar = true;
+                maps.push(map);
+                node = vector;
+                continue;
+            }
             let Expr::Call {
                 function: Some(function),
                 arguments,
@@ -497,7 +507,12 @@ impl Plan {
             })?;
         let result = (|| {
             let rows = catalog.len(self.selector);
-            if self.keys_collide(catalog, control, account)? {
+            if self.keys_collide(
+                compiled.options.delayed_name_removal,
+                catalog,
+                control,
+                account,
+            )? {
                 return Err(EvaluationError::Unsupported(
                     "streaming output has overlapping label keys",
                 )
@@ -644,55 +659,44 @@ impl Plan {
         result
     }
 
-    fn label_projection(&self) -> LabelProjection {
+    fn window_labels(&self) -> LabelProjection {
         let preserves_name = match self.operator {
-            Operator::Single(window) => {
-                return map_labels(&self.maps, window.labels(), window.delayed_names);
-            }
+            Operator::Single(window) => return window.labels(),
             Operator::Window(WindowOperator::Select(kind)) => kind.preserves_name(),
             Operator::Window(WindowOperator::Last) => true,
             _ => false,
         };
-        if preserves_name && self.maps.is_empty() {
+        if preserves_name {
             LabelProjection::All
         } else {
             LabelProjection::DropReserved
         }
     }
 
+    fn label_projection(&self) -> LabelProjection {
+        let delayed = matches!(self.operator, Operator::Single(window) if window.delayed_names);
+        map_labels(&self.maps, self.window_labels(), delayed)
+    }
+
     fn keys_collide<Q: QueryProvider>(
         &self,
+        delayed: bool,
         catalog: &Catalog<'_, Q>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<bool, ExecutionError> {
-        let collides =
-            |labels| projected_keys_collide(catalog, self.selector, labels, control, account);
-        if let Operator::Single(window) = self.operator
-            && !self.maps.is_empty()
-        {
-            // Each immediate call checks its own label set before an outer map may filter values.
-            let mut labels = if window.delayed_names {
-                LabelProjection::All
-            } else {
-                window.labels()
-            };
-            if collides(labels)? {
-                return Ok(true);
-            }
-            if !window.delayed_names {
-                for map in self.maps.iter().rev() {
-                    let next = map.projects(labels);
-                    if next != labels && collides(next)? {
-                        return Ok(true);
-                    }
-                    labels = next;
-                }
-            }
-            let output = self.label_projection();
-            return Ok(output != labels && collides(output)?);
-        }
-        collides(self.label_projection())
+        let input = self.window_labels();
+        let child =
+            (!self.maps.is_empty()).then_some(if delayed { LabelProjection::All } else { input });
+        let keys = projection_collisions(
+            &self.maps,
+            input,
+            child,
+            self.label_projection(),
+            delayed,
+            |labels| projected_keys_collide(catalog, self.selector, labels, control, account),
+        )?;
+        Ok(keys.input || keys.intermediate || keys.output)
     }
 
     fn receive(
