@@ -34,6 +34,67 @@ typedef struct LOG_FORWARDER {
     volatile bool initialized;  // Thread has fully initialized (atomic)
 } LOG_FORWARDER;
 
+// Non-blocking pipe I/O. POSIX pipes get O_NONBLOCK. UCRT64 cannot set it on a pipe (its fcntl() handles only
+// sockets), so on Windows a read is gated on PeekNamedPipe() and never asks for more than is queued, and the
+// notification pipe's write end is switched to PIPE_NOWAIT, so a full pipe returns instead of waiting.
+#if defined(OS_WINDOWS)
+static bool log_forwarder_set_nonblock(int fd, bool write_end) {
+    HANDLE handle = (HANDLE)_get_osfhandle(fd);
+    if(handle == INVALID_HANDLE_VALUE || GetFileType(handle) != FILE_TYPE_PIPE)
+        return false;
+
+    if(!write_end)
+        return true;
+
+    DWORD mode = PIPE_READMODE_BYTE | PIPE_NOWAIT;
+    return SetNamedPipeHandleState(handle, &mode, NULL, NULL) != 0;
+}
+
+// 0 when the writers are gone (or the fd is not a pipe), -1 with EAGAIN when nothing is queued
+static ssize_t log_forwarder_read_nonblock(int fd, void *buf, size_t len) {
+    HANDLE handle = (HANDLE)_get_osfhandle(fd);
+    DWORD available = 0;
+    if(handle == INVALID_HANDLE_VALUE || !PeekNamedPipe(handle, NULL, 0, NULL, &available, NULL))
+        return 0;
+
+    if(!available) {
+        errno = EAGAIN;
+        return -1;
+    }
+
+    return read(fd, buf, (unsigned int)MIN(len, (size_t)available));
+}
+
+// -1 with EAGAIN when the PIPE_NOWAIT pipe is full
+static ssize_t log_forwarder_write_nonblock(int fd, const void *buf, size_t len) {
+    HANDLE handle = (HANDLE)_get_osfhandle(fd);
+    DWORD written = 0;
+    if(handle == INVALID_HANDLE_VALUE || !WriteFile(handle, buf, (DWORD)len, &written, NULL)) {
+        errno = EPIPE;
+        return -1;
+    }
+
+    if(!written) {
+        errno = EAGAIN;
+        return -1;
+    }
+
+    return (ssize_t)written;
+}
+#else
+static inline bool log_forwarder_set_nonblock(int fd, bool write_end __maybe_unused) {
+    return sock_setnonblock(fd, true) == 1;
+}
+
+static inline ssize_t log_forwarder_read_nonblock(int fd, void *buf, size_t len) {
+    return read(fd, buf, len);
+}
+
+static inline ssize_t log_forwarder_write_nonblock(int fd, const void *buf, size_t len) {
+    return write(fd, buf, len);
+}
+#endif
+
 static void log_forwarder_thread_func(void *arg);
 
 static inline size_t log_forwarder_max_pfds(void) {
@@ -79,7 +140,7 @@ static void log_forwarder_waker_write_and_exit(LOG_FORWARDER *lf) {
     char ch = 0;
     ssize_t bytes_written;
     do {
-        bytes_written = write(lf->pipe_fds[PIPE_WRITE], &ch, 1);
+        bytes_written = log_forwarder_write_nonblock(lf->pipe_fds[PIPE_WRITE], &ch, 1);
     } while(bytes_written == -1 && errno == EINTR);
 
     int err = (bytes_written == -1) ? errno : 0;
@@ -111,8 +172,8 @@ LOG_FORWARDER *log_forwarder_start(void) {
     }
 
     // neither end may block: the worker drains until EAGAIN, and wakers must never wait on a full pipe
-    bool rd_nonblock = sock_setnonblock(lf->pipe_fds[PIPE_READ], true) == 1;
-    bool wr_nonblock = sock_setnonblock(lf->pipe_fds[PIPE_WRITE], true) == 1;
+    bool rd_nonblock = log_forwarder_set_nonblock(lf->pipe_fds[PIPE_READ], false);
+    bool wr_nonblock = log_forwarder_set_nonblock(lf->pipe_fds[PIPE_WRITE], true);
     if(!rd_nonblock || !wr_nonblock) {
         nd_log(NDLS_COLLECTORS, NDLP_ERR, "Log forwarder: Failed to set non-blocking mode on the notification pipe");
         close(lf->pipe_fds[PIPE_READ]);
@@ -199,7 +260,7 @@ LOG_FORWARDER_TOKEN log_forwarder_add_fd(LOG_FORWARDER *lf, int fd, const char *
     if(!lf || fd < 0) return LOG_FORWARDER_TOKEN_NONE;
 
     // the worker must never block on it
-    if(sock_setnonblock(fd, true) != 1) {
+    if(!log_forwarder_set_nonblock(fd, false)) {
         nd_log(NDLS_COLLECTORS, NDLP_ERR, "Log forwarder: Failed to set non-blocking mode on fd %d", fd);
         return LOG_FORWARDER_TOKEN_NONE;
     }
@@ -339,7 +400,7 @@ static ssize_t log_forwarder_read_entry(LOG_FORWARDER_ENTRY *entry) {
 
     ssize_t ret;
     do {
-        ret = read(entry->fd, &wb->buffer[wb->len], wb->size - wb->len - 1);
+        ret = log_forwarder_read_nonblock(entry->fd, &wb->buffer[wb->len], wb->size - wb->len - 1);
     } while(ret == -1 && errno == EINTR);
 
     if(ret > 0)
@@ -442,7 +503,74 @@ static void log_forwarder_thread_func(void *arg) {
         log_forwarder_retire_entries(gone);
 
         int timeout = 200; // 200ms
-        int ret = poll(pfds, nfds, timeout);
+        int ret;
+
+#ifdef OS_WINDOWS
+        // On Windows, WSAPoll() (which poll() maps to) only accepts sockets — pipe handles
+        // return WSAENOTSOCK (10038). Use WaitForMultipleObjects with the underlying HANDLEs.
+        {
+            size_t i;
+            for(i = 0; i < nfds; i++)
+                pfds[i].revents = 0;
+
+            if(nfds <= MAXIMUM_WAIT_OBJECTS) {
+                HANDLE handles[MAXIMUM_WAIT_OBJECTS];
+                bool ok = true;
+                for(i = 0; i < nfds && ok; i++) {
+                    handles[i] = (HANDLE)_get_osfhandle(pfds[i].fd);
+                    if(handles[i] == INVALID_HANDLE_VALUE) ok = false;
+                }
+
+                if(ok) {
+                    DWORD wr = WaitForMultipleObjects((DWORD)nfds, handles, FALSE, (DWORD)timeout);
+                    // Anonymous pipe handles do not reliably signal readability
+                    // through WaitForMultipleObjects. Always probe every pipe,
+                    // including WAIT_FAILED/WAIT_ABANDONED, so queued stderr is
+                    // drained even when the wait result is unusable.
+                    ret = 0;
+                    for(i = 0; i < nfds; i++) {
+                        DWORD avail = 0;
+                        if(!PeekNamedPipe(handles[i], NULL, 0, NULL, &avail, NULL))
+                            pfds[i].revents = POLLHUP;
+                        else if(avail > 0)
+                            pfds[i].revents = POLLIN;
+                        if(pfds[i].revents) ret++;
+                    }
+
+                    if(wr == WAIT_FAILED || wr == WAIT_ABANDONED_0) {
+                        Sleep((DWORD)timeout);
+                    }
+                    else if(ret == 0 && wr != WAIT_TIMEOUT) {
+                        // A signalled anonymous pipe can still have no bytes
+                        // available to PeekNamedPipe(); avoid a tight retry loop.
+                        Sleep(10);
+                    }
+                }
+                else {
+                    ret = poll(pfds, (nfds_t)nfds, timeout); // invalid handle — fall through
+                }
+            }
+            else {
+                // WaitForMultipleObjects is limited to MAXIMUM_WAIT_OBJECTS;
+                // anonymous pipes are not sockets, so WSAPoll cannot be used
+                // as a fallback for larger sets. Probe each pipe directly.
+                ret = 0;
+                for(i = 0; i < nfds; i++) {
+                    HANDLE handle = (HANDLE)_get_osfhandle(pfds[i].fd);
+                    DWORD avail = 0;
+                    if(handle == INVALID_HANDLE_VALUE || !PeekNamedPipe(handle, NULL, 0, NULL, &avail, NULL))
+                        pfds[i].revents = POLLHUP;
+                    else if(avail > 0)
+                        pfds[i].revents = POLLIN;
+                    if(pfds[i].revents) ret++;
+                }
+                if(ret == 0)
+                    Sleep((DWORD)timeout);
+            }
+        }
+#else
+        ret = poll(pfds, (nfds_t)nfds, timeout);
+#endif
 
         if (ret > 0) {
             // Check the notification pipe
@@ -466,7 +594,7 @@ static void log_forwarder_thread_func(void *arg) {
                 // Read and discard everything queued; wake-ups carry no data
                 char buf[256];
                 ssize_t bytes_read;
-                while((bytes_read = read(lf->pipe_fds[PIPE_READ], buf, sizeof(buf))) > 0)
+                while((bytes_read = log_forwarder_read_nonblock(lf->pipe_fds[PIPE_READ], buf, sizeof(buf))) > 0)
                     ;
 
                 if (bytes_read == -1 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
@@ -518,6 +646,15 @@ static void log_forwarder_thread_func(void *arg) {
 
 // --------------------------------------------------------------------------------------------------------------------
 // unittest
+
+#if defined(OS_WINDOWS)
+// The test stalls stderr through a full non-blocking pipe and watches pipes with ioctl(FIONREAD) and
+// fcntl(F_GETFD); UCRT64 offers none of these on pipes.
+int log_forwarder_unittest(void) {
+    fprintf(stderr, "logfw unittest: skipped on Windows\n");
+    return 0;
+}
+#else
 
 // Collector logs go to stderr before nd_log is initialized (the -W path), so the test points fd 2 at a pipe it
 // controls: full to stall the log sink, drained to capture what the forwarder logged.
@@ -740,3 +877,4 @@ int log_forwarder_unittest(void) {
     fprintf(stderr, "logfw unittest: %s (%d errors)\n", errors ? "FAILED" : "OK", errors);
     return errors ? 1 : 0;
 }
+#endif // OS_WINDOWS
