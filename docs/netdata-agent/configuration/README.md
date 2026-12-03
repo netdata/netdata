@@ -43,7 +43,7 @@ On Windows, the **Netdata config directory** is located at `C:\Program Files\Net
 
 :::note
 
-The **Netdata → Edit Netdata Configuration** Start Menu shortcut requests administrator approval and opens the selected file. You can also run `edit-config.ps1` from PowerShell; it prompts for elevation when needed. If your default editor is already running without administrator privileges, close it before using the shortcut so Windows starts an elevated editor instance. See the [Windows installer guide](/packaging/windows/WINDOWS_INSTALLER.md#working-with-netdata-on-windows).
+The **Netdata → Edit Netdata Configuration** Start Menu shortcut requests administrator approval and opens `netdata.conf`. To edit another file, run `edit-config.ps1 <file>` from PowerShell; it prompts for elevation when needed. If your default editor is already running without administrator privileges, close it before using the shortcut so Windows starts an elevated editor instance. See the [Windows installer guide](/packaging/windows/WINDOWS_INSTALLER.md#working-with-netdata-on-windows).
 
 :::
 
