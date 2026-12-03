@@ -210,8 +210,9 @@ Measured with the framework's runtime charts on, as under the Agent, for groups 
   one durable write per takeover.
 
 A group with a listener adds memberlist: per member one probe per probe interval and gossip to up to three members
-per gossip interval, small UDP packets, plus a TCP push/pull every 30 s. Its CPU and memory under an Agent are not
-measured yet.
+per gossip interval, small UDP packets, plus a TCP push/pull every 30 s. Measured under Agents in separate containers,
+one member each, in a group of five with the default timings (probe interval about 417 ms): about 24 to 26 MB RSS and
+0.4 s of CPU per minute per member.
 
 ## Tests
 
