@@ -433,7 +433,7 @@ struct rrdengine_instance {
 
     struct {
         PAD64(unsigned) last_fileno;                       // newest index of datafile and journalfile
-        PAD64(unsigned) next_fileno;                       // reserves failed-creation paths until queued cleanup completes
+        PAD64(unsigned) next_fileno;                       // monotonic allocator: numbers, failed creations included, are never reused while running
         PAD64(unsigned) last_flush_fileno;                 // newest index of datafile received data
 
         PAD64(size_t) collectors_running;
