@@ -2368,12 +2368,12 @@ size_t populate_metrics_from_database(void *mrg, void (*populate_cb)(void *mrg, 
         (void)db_execute(local_meta_db, "PRAGMA cache_size=10000", NULL);
     sqlite3 *query_db = local_meta_db ? local_meta_db : db_meta;
 #else
+    // On Windows, MRG construction is part of DBENGINE bootstrap, before
+    // metadata_sync_init() starts the metadata owner thread. Reuse the initialized
+    // connection instead of opening another handle to the same database.
     sqlite3 *query_db = db_meta;
 #endif
 
-    // MRG construction is part of DBENGINE bootstrap, before metadata_sync_init()
-    // starts the metadata owner thread. Reuse the initialized connection instead
-    // of opening another handle to the same database.
     if (!PREPARE_STATEMENT(query_db, GET_UUID_LIST, &res)) {
 #if !defined(OS_WINDOWS)
         sqlite3_close_v2(local_meta_db);
