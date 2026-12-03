@@ -1630,6 +1630,72 @@ for reset-free rate. Increase and delta have separate pinned-reference checks.
 
 [Signed source, exact comparisons and dense rate costs](streaming-moving-extrapolated-histograms-qualification.json)
 
+#### Moving rates with source start timestamps
+
+The optional source-start profile lets a counter report a reset even when
+its value rises. A single sample can produce a rate or increase if its
+start falls strictly between the left boundary and the sample. With a
+sample at 1.8 s and a start at 1 s, the test counter yields 2 at ticks 2 s
+and 3 s. At tick 4 s, the window starts at 1 s and the result is empty.
+Delta ignores the counter start. The public histogram provider exercises
+the same boundary. A productive singleton takes one replay per output
+tick on its existing handle. A mixed window emits its mixed-type warning.
+[Pinned float reset and first-start rules](https://github.com/prometheus/prometheus/blob/5241a27fe3c6/promql/functions.go#L514-L567) ·
+[Pinned histogram resets and overlap rule](https://github.com/prometheus/prometheus/blob/5241a27fe3c6/promql/functions.go#L724-L803)
+
+The reader settles each window before accepting a later sample. One
+timestamp per series records the latest overlapping pair. Its right
+endpoint must be later than the window's first sample to affect the
+answer. A still-open window supplies its newest end to calculate the next
+opening. After a gap, the reader gets that tick from the prepared grid.
+This kept the moving state at 160 B and a grouped member at 304 B.
+Each occupied rolling window fell from 72 to 64 B. The allocation made on
+first histogram input grew from 112 to 128 B. Float series do not pay it.
+
+The new evaluator completed 11,830 of 21,442 captured cases. All 88
+additions used the optional profile, including 44 rate, 37 increase and
+seven delta cases. All 199,104 previously completed response records
+matched across both evaluators, two profiles and three page sizes. The
+focused reference suite passed 2,772 comparisons. The public C provider
+passed 1,728 checks with at most one streaming handle and zero final
+owned and pinned bytes. Both optimized suites passed 1,225 unit tests
+with two ignored. The frozen nested-binary test with a 128 KiB caller
+stack overflows in unoptimized builds on both the predecessor and the
+candidate. Both optimized builds pass it. It remains in the stage 7
+inventory for the frozen evaluator.
+
+Netdata supplies zero source start times. With the optional profile
+enabled, six frozen and streaming HTTP requests matched all 4,032 values
+across rate, increase and delta. The comparable native workload used a
+dense reset-free counter. Each 33-second PromQL window covers the same
+32 increments as native AVG. All 53,760 values matched in four restored
+sets.
+
+| Evaluator | First / repeat HTTP time | First / repeat CPU time |
+|---|---:|---:|
+| Native Netdata AVG | 13.87 / 4.18 ms | 34.65 / 5.28 ms |
+| Frozen PromQL | 28.61 / 5.99 ms | 28.14 / 6.84 ms |
+| Previous streaming | 29.14 / 7.63 ms | 30.21 / 8.69 ms |
+| Streaming | 38.10 / 9.30 ms | 37.00 / 10.55 ms |
+
+The paired repeat CPU and wall ratios against previous streaming were
+1.24× and 1.25×. Both versions decoded 21,506 positions from 22 pages.
+First and repeat owned peaks fell by 16 B to 675,211 and 80,467 B.
+Request pins stayed at 299,489 and 3,272 B. A longer comparison used
+32 fresh restores in eight balanced blocks, including same-binary pairs.
+All 608,160 values matched. Repeat CPU was 1.04× previous streaming
+before adjustment and 0.89× after adjustment for those pairs. The
+adjusted 92.97% interval was 0.78–1.33×. The size of the live CPU
+difference is unresolved.
+
+In the public C fixture, the optimized release copied a 144-byte sample
+view once more per input. Four dense rate requests made 86,020 extra
+copies with identical provider work. Total instructions rose 7.45% in
+release and 0.79% in release-min. The latter build already avoided the
+extra copy. The private window callback is the measured cost to address.
+
+[Source binding, start-time witnesses and paired resource measurements](streaming-moving-rate-source-starts-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
