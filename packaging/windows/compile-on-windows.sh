@@ -43,6 +43,11 @@ while (($#)); do
     esac
 done
 
+if [[ -n "${EXTRA_CMAKE_OPTIONS:-}" ]]; then
+    read -r -a env_cmake_options <<< "${EXTRA_CMAKE_OPTIONS}"
+    extra_cmake_options=("${env_cmake_options[@]}" "${extra_cmake_options[@]}")
+fi
+
 netdata_use_ucrt64
 
 pkg_config_paths="$(cygpath -aw /ucrt64/lib/pkgconfig);$(cygpath -aw /ucrt64/share/pkgconfig)"
