@@ -57,7 +57,7 @@ $configureArgs += "-DCMAKE_INSTALL_PREFIX=$installPrefix"
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 $stageMarker = Join-Path $buildDir '.netdata-package-stage-ready'
 if (Test-Path -LiteralPath $stageMarker) { Remove-Item -LiteralPath $stageMarker -Force }
-& $cmake @configureArgs
+& $cmake @($configureArgs | ForEach-Object { ConvertTo-NativeArgument $_ })
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 & $cmake --build $buildDir
