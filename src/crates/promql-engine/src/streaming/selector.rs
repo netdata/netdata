@@ -6,7 +6,7 @@ use crate::{
     execution::ExecutionError,
     result::OwnedValue,
     statistics::{self, ValueParts},
-    storage::{Control, Series, StorageError, TimeBounds},
+    storage::{Control, SelectorSpan, Series, StorageError, TimeBounds},
     value::SampleRef,
 };
 
@@ -18,66 +18,133 @@ pub(crate) struct SelectorSchedule {
     pub(crate) lookback_ms: i64,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum SelectorProjection {
-    Value,
-    Timestamps,
+struct FullValue;
+
+impl crate::instant_select::Projector for FullValue {
+    // A validated future value has no decoder history. Copy it only when the selector needs it.
+    const ACCESS_UNSELECTED: bool = false;
+    type Value = ValueParts;
+    type Error = ExecutionError;
+
+    fn project(
+        &mut self,
+        value: crate::value::SampleValueRef<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<ValueParts, ExecutionError> {
+        Ok(ValueParts::new(
+            OwnedValue::from_sample_checked(value, control, account, MemoryKind::Workspace)?,
+            account,
+        ))
+    }
 }
 
-/// Emit each present tick with its source timestamps and logical sample weight.
-pub(crate) fn scan_series<S: Series>(
-    series: &S,
-    bounds: TimeBounds,
+/// Run a value selector at the logical iterator positions required by its lookup clock.
+pub(crate) fn scan_projected<S: SeriesSource>(
+    reader: SeriesReader<'_, S>,
     schedule: SelectorSchedule,
-    projection: SelectorProjection,
+    span: SelectorSpan,
+    statistics_only: bool,
     control: &Control,
     account: &QueryAccounting,
-    emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
-) -> Result<(), ExecutionError> {
-    scan_reader(
-        bounds,
-        schedule,
-        projection,
-        control,
-        account,
-        || open_cursor(series, bounds, control, account),
-        emit,
-    )
-}
-
-/// Consume stored or computed samples with the same clock and selection state.
-pub(super) fn scan_reader<'a, S: SeriesSource>(
-    bounds: TimeBounds,
-    schedule: SelectorSchedule,
-    projection: SelectorProjection,
-    control: &Control,
-    account: &'a QueryAccounting,
-    open: impl FnOnce() -> Result<SeriesReader<'a, S>, StorageError>,
     mut emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
 ) -> Result<(), ExecutionError> {
-    let mut state = State::new(schedule, projection)?;
-    let last = schedule.end_ms.min(bounds.end_ms);
-    if last < bounds.start_ms {
-        return Ok(());
-    }
+    schedule.validate()?;
     let _observation = control.observe(account);
-    let mut reader = open()?;
-    reader.consume_to_endpoint(last, control, |sample, interval_ms| {
-        state.receive(sample, interval_ms, control, account, &mut emit)
-    })?;
-    drop(reader);
-    // The pending ticks depend on successful examination of the endpoint.
-    state.finish(None, control, account, &mut emit)?;
+    let window = crate::instant_select::InstantWindow {
+        first_lookup_ms: schedule.start_ms,
+        lookup_ms: schedule.end_ms,
+        step_ms: schedule.step_ms,
+        lookback_ms: schedule.lookback_ms,
+        span,
+        delta_ms: span.scan_width(schedule.lookback_ms),
+        data_bounds: reader.bounds,
+        unit_weight: false,
+    };
+    let mut tick = schedule.start_ms;
+    let next = || {
+        let next = tick
+            .checked_add(schedule.step_ms)
+            .filter(|t| *t <= schedule.end_ms);
+        if let Some(time) = next {
+            tick = time;
+        }
+        Ok(next)
+    };
+    let mut selected = |tick, point: Option<(i64, i64, crate::value::SampleValueRef<'_>)>| {
+        if let Some((time_ms, start_time_ms, value)) = point {
+            emit(
+                tick,
+                SampleRef {
+                    time_ms,
+                    start_time_ms,
+                    value,
+                },
+                statistics::weight(value),
+            )?;
+        }
+        Ok::<(), ExecutionError>(())
+    };
+    // The final value becomes publishable only once the source has successfully finished.
+    let mut earlier = |tick, point: Option<(i64, i64, crate::value::SampleValueRef<'_>)>| {
+        if tick != schedule.end_ms {
+            selected(tick, point)?;
+        }
+        Ok(false)
+    };
+    if statistics_only {
+        let last = crate::instant_statistics::visit_scheduled(
+            reader, window, control, account, next, earlier,
+        )?;
+        selected(
+            schedule.end_ms,
+            last.as_ref()
+                .map(|(t, st, value)| (*t, *st, value.as_ref())),
+        )?;
+    } else {
+        let last = crate::instant_select::visit_scheduled(
+            reader,
+            window,
+            control,
+            account,
+            FullValue,
+            next,
+            |time, point| earlier(time, point.map(|(t, st, value)| (t, st, value.as_ref()))),
+        )?;
+        selected(
+            schedule.end_ms,
+            last.as_ref()
+                .map(|(t, st, value)| (*t, *st, value.as_ref())),
+        )?;
+    }
     control.check()?;
     Ok(())
+}
+
+impl SelectorSchedule {
+    fn validate(self) -> Result<(), StorageError> {
+        if self.start_ms > self.end_ms || self.step_ms <= 0 || self.lookback_ms < 0 {
+            return Err(StorageError::Invalid("invalid selector schedule"));
+        }
+        Ok(())
+    }
 }
 
 /// Direct clock functions visit each stored series at a tick before advancing the query clock.
 pub(crate) struct ClockMember<'a, S: SeriesSource> {
     reader: SeriesReader<'a, S>,
-    state: State,
+    lookback_ms: i64,
+    latest: Option<ClockPoint>,
     next_sample_ms: Option<i64>,
     exhausted: bool,
+}
+
+struct ClockPoint {
+    time_ms: i64,
+    start_time_ms: i64,
+    lookback_ms: i64,
+    used: bool,
+    _sample: statistics::OwnedSamples,
 }
 
 pub(crate) fn open_clock_member<'a, S: Series>(
@@ -87,13 +154,21 @@ pub(crate) fn open_clock_member<'a, S: Series>(
     control: &Control,
     account: &'a QueryAccounting,
 ) -> Result<ClockMember<'a, impl SeriesSource + 'a>, ExecutionError> {
-    let state = State::new(schedule, SelectorProjection::Timestamps)?;
+    schedule.validate()?;
     Ok(ClockMember {
         reader: open_cursor(series, bounds, control, account)?,
-        state,
+        lookback_ms: schedule.lookback_ms,
+        latest: None,
         next_sample_ms: None,
         exhausted: false,
     })
+}
+
+fn within_lookback(time_ms: i64, tick: i64, lookback_ms: i64) -> bool {
+    tick == time_ms
+        || tick
+            .checked_sub(time_ms)
+            .is_some_and(|age| age > 0 && age < lookback_ms)
 }
 
 impl<S: SeriesSource> ClockMember<'_, S> {
@@ -106,7 +181,6 @@ impl<S: SeriesSource> ClockMember<'_, S> {
         let account = self.reader.account;
         let _observation = control.observe(account);
         control.check()?;
-        self.state.next_tick = Some(tick);
         let bounds = self.reader.bounds;
         if tick >= bounds.start_ms
             && !self.exhausted
@@ -116,141 +190,32 @@ impl<S: SeriesSource> ClockMember<'_, S> {
             let endpoint =
                 self.reader
                     .advance_to_endpoint(through, control, |sample, interval_ms| {
-                        self.state.replace(sample, interval_ms, control, account)
+                        self.latest = None;
+                        let lookback_ms = self.lookback_ms.max(interval_ms);
+                        if !sample.value.is_stale()
+                            && within_lookback(sample.time_ms, tick, lookback_ms)
+                        {
+                            // A direct clock consumes one sample and never inspects its buckets.
+                            self.latest = Some(ClockPoint {
+                                time_ms: sample.time_ms,
+                                start_time_ms: sample.start_time_ms,
+                                lookback_ms,
+                                used: false,
+                                _sample: statistics::OwnedSamples::new(account, 1),
+                            });
+                        }
+                        Ok(())
                     })?;
             self.next_sample_ms = endpoint.next_sample_ms;
             self.exhausted = endpoint.exhausted;
             self.reader.release_through(through, control)?;
         }
-        self.state.emit_tick(tick, control, account, &mut emit)
-    }
-}
-
-struct Candidate {
-    time_ms: i64,
-    start_time_ms: i64,
-    lookback_ms: i64,
-    value: ValueParts,
-    units: u64,
-    used: bool,
-}
-
-struct State {
-    schedule: SelectorSchedule,
-    projection: SelectorProjection,
-    next_tick: Option<i64>,
-    latest: Option<Candidate>,
-}
-
-fn within_lookback(time_ms: i64, tick: i64, lookback_ms: i64) -> bool {
-    tick == time_ms
-        || tick
-            .checked_sub(time_ms)
-            .is_some_and(|age| age > 0 && age < lookback_ms)
-}
-
-impl State {
-    fn new(
-        schedule: SelectorSchedule,
-        projection: SelectorProjection,
-    ) -> Result<Self, ExecutionError> {
-        if schedule.start_ms > schedule.end_ms || schedule.step_ms <= 0 || schedule.lookback_ms < 0
-        {
-            return Err(StorageError::Invalid("invalid selector schedule").into());
-        }
-        Ok(Self {
-            schedule,
-            projection,
-            next_tick: Some(schedule.start_ms),
-            latest: None,
-        })
-    }
-
-    fn receive(
-        &mut self,
-        sample: SampleRef<'_>,
-        interval_ms: i64,
-        control: &Control,
-        account: &QueryAccounting,
-        emit: &mut impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
-    ) -> Result<(), ExecutionError> {
-        self.finish(Some(sample.time_ms), control, account, emit)?;
-        self.replace(sample, interval_ms, control, account)
-    }
-
-    fn replace(
-        &mut self,
-        sample: SampleRef<'_>,
-        interval_ms: i64,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), ExecutionError> {
-        // Every newer sample supersedes the older one, even if stale or too old for the next tick.
-        self.latest = None;
-        let lookback_ms = self.schedule.lookback_ms.max(interval_ms);
-        if sample.value.is_stale()
-            || !self
-                .next_tick
-                .is_some_and(|tick| within_lookback(sample.time_ms, tick, lookback_ms))
-        {
-            return Ok(());
-        }
-        let (value, units) = match self.projection {
-            SelectorProjection::Value => (
-                OwnedValue::from_sample_checked(
-                    sample.value,
-                    control,
-                    account,
-                    MemoryKind::Workspace,
-                )?,
-                statistics::weight(sample.value),
-            ),
-            // A direct timestamp selector consumes one sample and never inspects its buckets.
-            SelectorProjection::Timestamps => (OwnedValue::Float(0.0), 1),
-        };
-        self.latest = Some(Candidate {
-            time_ms: sample.time_ms,
-            start_time_ms: sample.start_time_ms,
-            lookback_ms,
-            value: ValueParts::new(value, account),
-            units,
-            used: false,
-        });
-        Ok(())
-    }
-
-    fn finish(
-        &mut self,
-        before: Option<i64>,
-        control: &Control,
-        account: &QueryAccounting,
-        emit: &mut impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
-    ) -> Result<(), ExecutionError> {
-        while let Some(tick) = self
-            .next_tick
-            .filter(|&tick| before.is_none_or(|t| tick < t))
-        {
-            self.emit_tick(tick, control, account, emit)?;
-            self.next_tick = tick
-                .checked_add(self.schedule.step_ms)
-                .filter(|&t| t <= self.schedule.end_ms);
-        }
-        Ok(())
-    }
-
-    fn emit_tick(
-        &mut self,
-        tick: i64,
-        control: &Control,
-        account: &QueryAccounting,
-        emit: &mut impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
-    ) -> Result<(), ExecutionError> {
         control.check()?;
         account.work(1);
         if let Some(point) = &mut self.latest {
             if within_lookback(point.time_ms, tick, point.lookback_ms) {
                 if !point.used {
-                    account.samples_read(point.units);
+                    account.samples_read(1);
                     point.used = true;
                 }
                 emit(
@@ -258,9 +223,9 @@ impl State {
                     SampleRef {
                         time_ms: point.time_ms,
                         start_time_ms: point.start_time_ms,
-                        value: point.value.as_ref(),
+                        value: crate::value::SampleValueRef::Float(0.0),
                     },
-                    point.units,
+                    1,
                 )?;
             } else {
                 self.latest = None;
@@ -303,6 +268,43 @@ mod tests {
         }
     }
 
+    fn scan_series(
+        series: &GeneratedSeries,
+        bounds: TimeBounds,
+        schedule: SelectorSchedule,
+        control: &Control,
+        account: &QueryAccounting,
+        emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        scan_projected(
+            open_cursor(series, bounds, control, account)?,
+            schedule,
+            series.native_selector_span(),
+            false,
+            control,
+            account,
+            emit,
+        )
+    }
+
+    fn scan_computed<'a, S: SeriesSource>(
+        schedule: SelectorSchedule,
+        control: &Control,
+        account: &'a QueryAccounting,
+        open: impl FnOnce() -> Result<SeriesReader<'a, S>, StorageError>,
+        emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        scan_projected(
+            open()?,
+            schedule,
+            SelectorSpan::default(),
+            false,
+            control,
+            account,
+            emit,
+        )
+    }
+
     fn float_bits(sample: SampleRef<'_>) -> (i64, i64, u64) {
         let SampleValueRef::Float(value) = sample.value else {
             panic!("expected a float");
@@ -313,8 +315,7 @@ mod tests {
     #[test]
     fn lookback_excludes_its_left_edge_and_includes_exact_matches() {
         for page_size in [1, 17, 1024] {
-            let mut series = GeneratedSeries::new(3, page_size, counter);
-            series.seek_index = Some(|_| panic!("a forward selector seeked its input"));
+            let series = GeneratedSeries::new(3, page_size, counter);
             for (tick, age, expected) in [
                 (1500, 500, None),
                 (1500, 501, Some(1000)),
@@ -326,7 +327,6 @@ mod tests {
                     &series,
                     bounds(999, 3000),
                     schedule(tick, tick, 1, age),
-                    SelectorProjection::Value,
                     &Control::default(),
                     &account,
                     |at, point, units| {
@@ -433,13 +433,16 @@ mod tests {
         )
         .unwrap();
         let mut selected = Vec::new();
-        scan_reader(
-            bounds(999, 3500),
+        scan_projected(
+            reader,
             schedule(1500, 3500, 500, 300),
-            SelectorProjection::Value,
+            SelectorSpan {
+                first_ms: 999,
+                widest_ms: 3_600_000,
+            },
+            false,
             &Control::default(),
             &account,
-            || Ok(reader),
             |tick, point, units| {
                 selected.push((tick, point.time_ms, units));
                 Ok(())
@@ -487,7 +490,6 @@ mod tests {
                 &series,
                 bounds(0, 8000),
                 schedule(0, 8000, 1000, 2100),
-                SelectorProjection::Value,
                 &Control::default(),
                 &account,
                 |tick, point, units| {
@@ -566,10 +568,8 @@ mod tests {
             SeriesReader::new(ComputedSamples(&histograms), bounds(1, 10), &account).unwrap();
         let weight = statistics::weight(histograms[0].as_ref().value);
         let mut selected = Vec::new();
-        scan_reader(
-            bounds(1, 10),
+        scan_computed(
             schedule(2, 10, 1, 2),
-            SelectorProjection::Value,
             &Control::default(),
             &account,
             || Ok(reader),
@@ -631,12 +631,13 @@ mod tests {
                 &series,
                 bounds(0, 1500),
                 schedule(1000, 1500, 500, 1000),
-                SelectorProjection::Value,
                 &control,
                 &account,
                 |tick, _, _| {
                     ticks.push(tick);
-                    control.cancellation.cancel();
+                    if cancel {
+                        control.cancellation.cancel();
+                    }
                     Ok(())
                 },
             );
@@ -655,7 +656,8 @@ mod tests {
                         StorageError::Provider(_)
                     )))
                 ));
-                assert!(ticks.is_empty());
+                // Only the earlier exact tick can be staged before the terminal provider error.
+                assert_eq!(ticks, [1000]);
             }
             drop(result);
             assert_eq!(series.counters.closed.load(Ordering::Relaxed), 1);
@@ -676,8 +678,7 @@ mod tests {
             scan_series(
                 &series,
                 bounds(0, last + 500),
-                schedule(1000, last, 1000, 0),
-                SelectorProjection::Value,
+                schedule(1000, last, 1000, 1000),
                 &Control::default(),
                 &account,
                 |tick, point, units| {
@@ -704,10 +705,8 @@ mod tests {
             let last = count * STEP;
             let input = bounds(0, last + STEP);
             let mut seen = 0;
-            scan_reader(
-                input,
+            scan_computed(
                 schedule(STEP, last, STEP, 0),
-                SelectorProjection::Value,
                 &Control::default(),
                 &account,
                 || {
@@ -755,10 +754,8 @@ mod tests {
             let account = EngineAccounting::default().query();
             let input = bounds(0, 2000);
             let mut seen = Vec::new();
-            let result = scan_reader(
-                input,
+            let result = scan_computed(
                 schedule(tick, tick, 1, 501),
-                SelectorProjection::Value,
                 &Control::default(),
                 &account,
                 || {
@@ -800,10 +797,8 @@ mod tests {
         let produced = Cell::new(0);
         let produced_count = &produced;
         let mut seen = Vec::new();
-        let result = scan_reader(
-            input,
+        let result = scan_computed(
             schedule(1000, 3000, 1000, 1000),
-            SelectorProjection::Value,
             &control,
             &account,
             || {
@@ -828,7 +823,7 @@ mod tests {
             )))
         ));
         assert_eq!(seen, [1000]);
-        assert_eq!(produced.get(), 2);
+        assert_eq!(produced.get(), 1);
         account.snapshot().assert_memory_released();
     }
 }

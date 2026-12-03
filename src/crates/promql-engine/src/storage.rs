@@ -1136,6 +1136,112 @@ pub(crate) fn validate_walk_sample<E: From<StorageError> + From<Interrupted>>(
     Ok(())
 }
 
+/// Validation and seek origin shared by storage and streaming page walks.
+pub(crate) struct PageWalk {
+    bounds: TimeBounds,
+    minimum: i64,
+    initial_floor: Option<i64>,
+    previous: Option<i64>,
+    origin: CursorOrigin,
+}
+
+impl PageWalk {
+    pub(crate) fn new(bounds: TimeBounds) -> Self {
+        Self {
+            bounds,
+            minimum: bounds.start_ms,
+            initial_floor: None,
+            previous: None,
+            origin: CursorOrigin::InitialNext,
+        }
+    }
+
+    pub(crate) fn after_seek(&mut self, time_ms: i64) {
+        self.minimum = time_ms.max(self.bounds.start_ms);
+        self.origin = CursorOrigin::SeekLanding;
+    }
+
+    pub(crate) fn visit<E: From<StorageError> + From<Interrupted>>(
+        &mut self,
+        samples: PageSamples<'_>,
+        local_seeks: bool,
+        control: &Control,
+        account: &QueryAccounting,
+        mut visit: impl for<'a> FnMut(SampleRef<'a>, CursorOrigin, i64) -> Result<CursorAction, E>,
+    ) -> Result<CursorAction, E> {
+        let mut stride = ControlStride::new(control);
+        let mut action = CursorAction::Next;
+        let rollup_interval_ms = samples.rollup_interval_ms();
+        let mut consumed = None;
+        let mut tail_validated = false;
+        for index in 0..samples.len() {
+            let sample = samples.sample(index);
+            if tail_validated {
+                stride.tick()?;
+                account.work(1);
+            } else {
+                validate_walk_sample::<E>(
+                    sample,
+                    self.bounds,
+                    self.minimum,
+                    self.initial_floor,
+                    &mut self.previous,
+                    &mut stride,
+                    account,
+                )?;
+            }
+            if local_seeks
+                && let CursorAction::Seek(target) = action
+                && sample.time_ms >= target
+            {
+                action = CursorAction::Next;
+                self.origin = CursorOrigin::SeekLanding;
+            }
+            if matches!(action, CursorAction::Next) {
+                let initial = self.origin == CursorOrigin::InitialNext;
+                action = visit(sample, self.origin, rollup_interval_ms)?;
+                self.origin = CursorOrigin::Next;
+                consumed = Some(sample.time_ms);
+                if let CursorAction::Seek(target) = action
+                    && target <= sample.time_ms
+                {
+                    return Err(StorageError::Invalid("nonadvancing cursor seek").into());
+                }
+                if let CursorAction::SeekInitial(target) = action
+                    && (!initial || target > sample.time_ms)
+                {
+                    return Err(StorageError::Invalid("invalid initial current seek").into());
+                }
+                if local_seeks && matches!(action, CursorAction::Seek(_)) && !tail_validated {
+                    // Preserve tail validation before advancing to another logical point.
+                    for remaining in index + 1..samples.len() {
+                        validate_walk_sample::<E>(
+                            samples.sample(remaining),
+                            self.bounds,
+                            self.minimum,
+                            self.initial_floor,
+                            &mut self.previous,
+                            &mut stride,
+                            account,
+                        )?;
+                    }
+                    tail_validated = true;
+                }
+            }
+        }
+        // A seek may revisit the validated but semantically unread tail.
+        match action {
+            CursorAction::Seek(_) => self.previous = consumed,
+            CursorAction::SeekInitial(_) => {
+                self.previous = None;
+                self.initial_floor = consumed;
+            }
+            CursorAction::Next | CursorAction::Stop => (),
+        }
+        Ok(action)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk_observed_inner<S: Series, E: From<StorageError> + From<Interrupted>>(
     series: &S,
@@ -1159,20 +1265,13 @@ fn walk_observed_inner<S: Series, E: From<StorageError> + From<Interrupted>>(
     if maximum == 0 {
         return Err(StorageError::Invalid("zero cursor page size").into());
     }
-    let mut previous = None;
+    let mut walk = PageWalk::new(bounds);
     let (mut seek, mut initial_failure) = match start {
         WalkStart::Next => (None, None),
         WalkStart::Seek(target) => (Some(target), None),
         WalkStart::Probe(failure) => (None, Some(failure)),
     };
-    let mut origin = if seek.is_some() {
-        CursorOrigin::SeekLanding
-    } else {
-        CursorOrigin::InitialNext
-    };
-    let mut initial_floor = None;
     let mut first = true;
-    let mut minimum = bounds.start_ms;
     loop {
         if let Some(target) = seek.take() {
             control.check()?;
@@ -1183,7 +1282,7 @@ fn walk_observed_inner<S: Series, E: From<StorageError> + From<Interrupted>>(
                 .map_err(|error| error.accounted(account));
             cursor.lease.update(cursor.value.resources());
             outcome?;
-            minimum = target.max(bounds.start_ms);
+            walk.after_seek(target);
         }
         control.check()?;
         account.provider_call();
@@ -1223,81 +1322,9 @@ fn walk_observed_inner<S: Series, E: From<StorageError> + From<Interrupted>>(
         }
         let mut borrow = account.hold(MemoryKind::BorrowedView, 0);
         page_bytes(page.samples, account, &mut borrow)?;
-        let mut stride = ControlStride::new(control);
-        let mut action = CursorAction::Next;
-        let rollup_interval_ms = page.samples.rollup_interval_ms();
-        let mut consumed = None;
-        let mut tail_validated = false;
-        for index in 0..page.samples.len() {
-            let sample = page.samples.sample(index);
-            if tail_validated {
-                stride.tick()?;
-                account.work(1);
-            } else {
-                validate_walk_sample::<E>(
-                    sample,
-                    bounds,
-                    minimum,
-                    initial_floor,
-                    &mut previous,
-                    &mut stride,
-                    account,
-                )?;
-            }
-            if local_seeks
-                && let CursorAction::Seek(target) = action
-                && sample.time_ms >= target
-            {
-                action = CursorAction::Next;
-                origin = CursorOrigin::SeekLanding;
-            }
-            if matches!(action, CursorAction::Next) {
-                let initial = origin == CursorOrigin::InitialNext;
-                action = visit(sample, origin, rollup_interval_ms)?;
-                origin = CursorOrigin::Next;
-                consumed = Some(sample.time_ms);
-                if let CursorAction::Seek(target) = action
-                    && target <= sample.time_ms
-                {
-                    return Err(StorageError::Invalid("nonadvancing cursor seek").into());
-                }
-                if let CursorAction::SeekInitial(target) = action
-                    && (!initial || target > sample.time_ms)
-                {
-                    return Err(StorageError::Invalid("invalid initial current seek").into());
-                }
-                if local_seeks && matches!(action, CursorAction::Seek(_)) && !tail_validated {
-                    // Preserve tail validation before advancing to another logical point.
-                    for remaining in index + 1..page.samples.len() {
-                        validate_walk_sample::<E>(
-                            page.samples.sample(remaining),
-                            bounds,
-                            minimum,
-                            initial_floor,
-                            &mut previous,
-                            &mut stride,
-                            account,
-                        )?;
-                    }
-                    tail_validated = true;
-                }
-            }
-        }
-        // A seek may revisit the validated but semantically unread tail.
-        match action {
+        match walk.visit(page.samples, local_seeks, control, account, &mut visit)? {
             CursorAction::Next => (),
-            CursorAction::Seek(target) => {
-                previous = consumed;
-                seek = Some(target);
-                origin = CursorOrigin::SeekLanding;
-            }
-            CursorAction::SeekInitial(target) => {
-                // Reset alone permits the same current point to be returned by Seek.
-                previous = None;
-                initial_floor = consumed;
-                seek = Some(target);
-                origin = CursorOrigin::SeekLanding;
-            }
+            CursorAction::Seek(target) | CursorAction::SeekInitial(target) => seek = Some(target),
             CursorAction::Stop => {
                 if let Some(observer) = observer.as_mut() {
                     control.check()?;

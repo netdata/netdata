@@ -14,6 +14,10 @@ pub(crate) struct OwnedProjection {
     samples: crate::statistics::OwnedSamples,
 }
 impl OwnedProjection {
+    pub(crate) fn as_ref(&self) -> SampleValueRef<'_> {
+        self.value.as_ref()
+    }
+
     fn new(value: Projection, account: &QueryAccounting) -> Self {
         Self {
             samples: crate::statistics::OwnedSamples::new(
@@ -74,14 +78,14 @@ impl<E: From<StorageError> + From<Interrupted>> Projector for VisitorDecoder<E> 
     }
 }
 
-pub(crate) fn visit_scheduled<S: Series, E: From<StorageError> + From<Interrupted>>(
-    series: &S,
+pub(crate) fn visit_scheduled<E: From<StorageError> + From<Interrupted>>(
+    series: impl instant_select::ScheduledInput<E>,
     window: InstantWindow,
     control: &Control,
     account: &QueryAccounting,
     next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
     mut visit: impl FnMut(i64, Option<(i64, i64, SampleValueRef<'_>)>) -> Result<bool, E>,
-) -> Result<(), E> {
+) -> Result<Option<(i64, i64, OwnedProjection)>, E> {
     instant_select::visit_scheduled(
         series,
         window,

@@ -8,7 +8,7 @@ use crate::{
     result::OwnedValue,
     statistics::ValueParts,
     storage::LabelsRef,
-    streaming::selector::{SelectorProjection, SelectorSchedule, open_clock_member, scan_series},
+    streaming::selector::{SelectorSchedule, open_clock_member, scan_projected},
 };
 
 pub(in crate::execution) struct SelectionPlan {
@@ -16,6 +16,8 @@ pub(in crate::execution) struct SelectionPlan {
     schedule: SelectorSchedule,
     offset_ms: i64,
     clock_values: bool,
+    labels: LabelProjection,
+    statistics_only: bool,
     maps: AccountedVec<Map>,
 }
 
@@ -25,6 +27,12 @@ struct SelectionOutput<'a, S> {
     control: &'a Control,
     account: &'a QueryAccounting,
     sink: &'a mut S,
+    map_failure: Option<MapFailure>,
+}
+
+struct MapFailure {
+    order: (usize, i64, usize),
+    error: ExecutionError,
 }
 
 impl<S: OutputSink> SelectionOutput<'_, S> {
@@ -38,7 +46,15 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
     ) -> Result<(), ExecutionError> {
         self.progress.add(units);
         let time_ms = lookup_ms + self.plan.offset_ms;
-        let Some(value) = self.plan.map(sample, time_ms, self.control, self.account)? else {
+        let Some(value) = self.plan.map(
+            sample,
+            time_ms,
+            ordinal,
+            &mut self.map_failure,
+            self.control,
+            self.account,
+        )?
+        else {
             return Ok(());
         };
         scheduled_output::emit_point(
@@ -62,6 +78,31 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
 enum Map {
     Negate,
     Function(PointwiseFunction),
+}
+
+impl Map {
+    fn apply<'a>(
+        self,
+        value: Value<'a>,
+        time_ms: i64,
+        start_time_ms: i64,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Option<Value<'a>>, ExecutionError> {
+        match self {
+            Self::Negate => value.negate(control, account).map(Some),
+            Self::Function(function) => {
+                let argument = SampleRef {
+                    time_ms,
+                    start_time_ms,
+                    value: value.as_ref(),
+                };
+                Ok(function
+                    .apply(argument, account, control)?
+                    .map(|number| Value::float(number, account)))
+            }
+        }
+    }
 }
 
 enum Value<'a> {
@@ -135,7 +176,6 @@ impl SelectionPlan {
                 Expr::Selector(selector) => {
                     if selector.anchored
                         || selector.smoothed
-                        || selector.skip_histogram_buckets
                         || selector.modifiers.timestamp.is_some()
                         || selector.modifiers.start_or_end.is_some()
                         || selector.modifiers.original_offset_expression.is_some()
@@ -155,6 +195,18 @@ impl SelectionPlan {
                     if start_ms.checked_sub(lookback_ms).is_none() {
                         return Ok(None);
                     }
+                    let labels = if maps.is_empty() {
+                        LabelProjection::All
+                    } else if query.options.delayed_name_removal
+                        || maps.iter().any(|map| match map {
+                            Map::Negate => true,
+                            Map::Function(f) => f.drops_metadata(),
+                        })
+                    {
+                        LabelProjection::DropReserved
+                    } else {
+                        LabelProjection::DropName
+                    };
                     return Ok(Some(Self {
                         selector: node,
                         schedule: SelectorSchedule {
@@ -165,6 +217,8 @@ impl SelectionPlan {
                         },
                         offset_ms,
                         clock_values: query.timestamp_selectors[node.0],
+                        labels,
+                        statistics_only: selector.skip_histogram_buckets,
                         maps,
                     }));
                 }
@@ -199,25 +253,26 @@ impl SelectionPlan {
                                 && matches!(arena[argument].expression, Expr::Selector(_)),
                         },
                         name if function.arguments.first() == Some(&ValueType::Vector) => {
-                            let Some(function) = FloatFunction::parse(name) else {
+                            let Some(mut function) = PointwiseFunction::parse(name) else {
                                 return Ok(None);
                             };
-                            let mut values = FloatFunction::DEFAULT_PARAMETERS;
-                            if parameters.len() > values.len() {
-                                return Ok(None);
-                            }
-                            for (&parameter, value) in parameters.iter().zip(&mut values) {
-                                let parameter = prepared
-                                    .preprocessing
-                                    .child(expression, node, parameter, control, account)?;
-                                let Expr::Number { value: literal, .. } =
-                                    arena[parameter].expression
-                                else {
+                            if let PointwiseFunction::Float(_, values) = &mut function {
+                                if parameters.len() > values.len() {
                                     return Ok(None);
-                                };
-                                *value = literal;
+                                }
+                                for (&parameter, value) in parameters.iter().zip(values) {
+                                    let parameter = prepared
+                                        .preprocessing
+                                        .child(expression, node, parameter, control, account)?;
+                                    let Expr::Number { value: literal, .. } =
+                                        arena[parameter].expression
+                                    else {
+                                        return Ok(None);
+                                    };
+                                    *value = literal;
+                                }
                             }
-                            PointwiseFunction::Float(function, values)
+                            function
                         }
                         _ => return Ok(None),
                     };
@@ -259,9 +314,8 @@ impl SelectionPlan {
                 return Err(error.error.into());
             }
         };
-        let drops_labels = !self.maps.is_empty();
-        if drops_labels || query.options.delayed_name_removal {
-            self.check_output_keys(catalog, drops_labels, control, account)?;
+        if self.labels != LabelProjection::All || query.options.delayed_name_removal {
+            self.check_output_keys(catalog, control, account)?;
         }
         let _inner = account.phase(crate::statistics::Phase::Inner);
         let mut output = SelectionOutput {
@@ -270,9 +324,13 @@ impl SelectionPlan {
             control,
             account,
             sink,
+            map_failure: None,
         };
         if self.clock_values {
-            return self.run_clocks(catalog, scope.data_bounds, &mut output);
+            self.run_clocks(catalog, scope.data_bounds, &mut output)?;
+            return output
+                .map_failure
+                .map_or(Ok(()), |failure| Err(failure.error));
         }
         for ordinal in 0..catalog.len(self.selector) {
             control.check()?;
@@ -293,12 +351,13 @@ impl SelectionPlan {
                         );
                         width = scan_width;
                     }
-                    let (_, labels) = projected_labels(series, drops_labels, control, account)?;
-                    scan_series(
-                        series,
-                        bounds,
+                    let (_, labels) = projected_labels(series, self.labels, control, account)?;
+                    let input = crate::streaming::open_cursor(series, bounds, control, account)?;
+                    scan_projected(
+                        input,
                         schedule,
-                        SelectorProjection::Value,
+                        span,
+                        self.statistics_only,
                         control,
                         account,
                         |time, sample, units| output.emit(ordinal, &labels, time, sample, units),
@@ -306,7 +365,9 @@ impl SelectionPlan {
                 })
                 .expect("expanded selector series")?;
         }
-        Ok(())
+        output
+            .map_failure
+            .map_or(Ok(()), |failure| Err(failure.error))
     }
 
     fn run_clocks<Q: QueryProvider, S: OutputSink>(
@@ -339,7 +400,7 @@ impl SelectionPlan {
                         span.scan_width(schedule.lookback_ms).max(1),
                     );
                 }
-                let (_, labels) = projected_labels(series, true, control, account)?;
+                let (_, labels) = projected_labels(series, self.labels, control, account)?;
                 let member = open_clock_member(series, bounds, schedule, control, account)?;
                 members.push((ordinal, labels, member));
             }
@@ -370,6 +431,8 @@ impl SelectionPlan {
         &self,
         sample: SampleRef<'a>,
         time_ms: i64,
+        ordinal: usize,
+        failure: &mut Option<MapFailure>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<Value<'a>>, ExecutionError> {
@@ -380,22 +443,31 @@ impl SelectionPlan {
             time_ms
         };
         let mut start_time_ms = sample.start_time_ms;
-        for map in self.maps.iter().rev() {
+        for (depth, map) in self.maps.iter().rev().enumerate() {
             control.check()?;
             account.work(1);
-            value = match *map {
-                Map::Negate => value.negate(control, account)?,
-                Map::Function(function) => {
-                    let argument = SampleRef {
-                        time_ms: source_ms,
-                        start_time_ms,
-                        value: value.as_ref(),
-                    };
-                    let Some(value) = function.apply(argument, account, control)? else {
-                        return Ok(None);
-                    };
-                    Value::float(value, account)
+            // Each map's input is evaluated before the map. Errors within it follow tick and roster order.
+            let order = (depth, time_ms, ordinal);
+            if failure
+                .as_ref()
+                .is_some_and(|earlier| earlier.order <= order)
+            {
+                return Ok(None);
+            }
+            value = match map.apply(value, source_ms, start_time_ms, control, account) {
+                Ok(Some(value)) => value,
+                Ok(None) => return Ok(None),
+                Err(
+                    error @ ExecutionError::Evaluation(
+                        EvaluationError::Runtime(_)
+                        | EvaluationError::WrappedRuntime(_)
+                        | EvaluationError::Storage(StorageError::Runtime { .. }),
+                    ),
+                ) => {
+                    *failure = Some(MapFailure { order, error });
+                    return Ok(None);
                 }
+                Err(error) => return Err(error),
             };
             source_ms = time_ms;
             start_time_ms = 0;
@@ -406,7 +478,6 @@ impl SelectionPlan {
     fn check_output_keys<Q: QueryProvider>(
         &self,
         catalog: &Catalog<'_, Q>,
-        drops_labels: bool,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
@@ -422,7 +493,7 @@ impl SelectionPlan {
                         (0..series.label_count()).map(|i| series.label(i)),
                         control,
                         account,
-                        |label| Ok(!drops_labels || !crate::evaluator::metadata(label.name)),
+                        |label| Ok(self.labels.keeps(label.name)),
                     )
                 })
                 .expect("expanded selector series")?;
@@ -437,7 +508,7 @@ impl SelectionPlan {
                         .with_series(self.selector, ordinal, |left| {
                             catalog
                                 .with_series(self.selector, other, |right| {
-                                    same_output_labels(left, right, drops_labels, control, account)
+                                    same_output_labels(left, right, self.labels, control, account)
                                 })
                                 .expect("expanded selector series")
                         })
@@ -662,6 +733,128 @@ mod tests {
             assert_eq!(result.series[0].points.len(), 4);
             assert_eq!(report.observations.samples_fetched, 4);
             provider.assert_closed();
+        }
+    }
+
+    #[test]
+    fn a_sparse_value_selector_seeks_only_when_the_borrowed_page_ends_before_its_target() {
+        use std::sync::atomic::AtomicUsize;
+        static SEEKS: AtomicUsize = AtomicUsize::new(0);
+        fn sample(i: usize) -> Sample {
+            Sample {
+                time_ms: [1000, 2000, 4000, 5000][i],
+                ..counter(i)
+            }
+        }
+        fn seek(time: i64) -> usize {
+            assert_eq!(time, 4500);
+            SEEKS.fetch_add(1, Ordering::Relaxed);
+            3
+        }
+        let control = Control::default();
+        let query = Engine::default()
+            .compile(
+                b"abs(counter_total)",
+                EngineOptions {
+                    lookback_ms: 500,
+                    ..Default::default()
+                },
+                &control,
+            )
+            .unwrap();
+        for page_size in [1, 17, 1024] {
+            let mut provider = FixtureProvider::new(4, page_size, 1);
+            let source = &mut provider.series[0].source;
+            source.sample = sample;
+            source.seek_index = Some(seek);
+            SEEKS.store(0, Ordering::Relaxed);
+            let report = query.collect_streaming_reported(
+                &provider,
+                QueryRequest::Range {
+                    start_ms: 1000,
+                    end_ms: 5000,
+                    step_ms: 4000,
+                },
+                &control,
+            );
+            let result = report.result.unwrap();
+            let points = &result.series[0].points;
+            assert_eq!(
+                points.iter().map(|p| p.time_ms).collect::<Vec<_>>(),
+                [1000, 5000]
+            );
+            assert_eq!(SEEKS.load(Ordering::Relaxed), usize::from(page_size == 1));
+            provider.assert_closed();
+        }
+    }
+
+    #[test]
+    fn histogram_map_errors_follow_the_completed_input_and_the_evaluation_clock() {
+        use crate::histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram, Span};
+        use crate::value::SampleValue;
+        fn histogram<const BAD_AT: usize, const INDEX: i32>(i: usize) -> Sample {
+            Sample {
+                time_ms: (i as i64 + 1) * 1000,
+                start_time_ms: 0,
+                value: SampleValue::FloatHistogram(FloatHistogram {
+                    schema: CUSTOM_BUCKETS_SCHEMA,
+                    count: 1.0,
+                    sum: 1.0,
+                    positive_spans: Some(
+                        vec![Span {
+                            offset: if i == BAD_AT { INDEX } else { 0 },
+                            length: 1,
+                        }]
+                        .into(),
+                    ),
+                    positive_buckets: Some(vec![1.0].into()),
+                    custom_values: Some(vec![1.0].into()),
+                    ..Default::default()
+                }),
+            }
+        }
+        let control = Control::default();
+        for expression in [
+            "histogram_stdvar(counter_total)",
+            "abs(histogram_stddev(counter_total))",
+        ] {
+            let query = Engine::default()
+                .compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            for failed_member in [None, Some(0), Some(1)] {
+                let mut provider = FixtureProvider::new(3, 1, 2);
+                // The first roster member fails arithmetic at 2s, the other at 1s.
+                provider.series[0].source.sample = histogram::<1, 3>;
+                provider.series[1].source.sample = histogram::<0, 2>;
+                if let Some(i) = failed_member {
+                    provider.series[i].source.fail_page = Some(2);
+                }
+                let report = query.collect_streaming_reported(
+                    &provider,
+                    QueryRequest::Range {
+                        start_ms: 1000,
+                        end_ms: 3000,
+                        step_ms: 1000,
+                    },
+                    &control,
+                );
+                match (&report.result, failed_member) {
+                    (
+                        Err(ExecutionError::Evaluation(EvaluationError::Storage(
+                            StorageError::Provider(message),
+                        ))),
+                        Some(_),
+                    ) => assert_eq!(&**message, b"injected page failure"),
+                    (Err(ExecutionError::Evaluation(EvaluationError::Runtime(message))), None) => {
+                        assert_eq!(
+                            &**message,
+                            b"index 2 out of bounds for custom bounds of length 1"
+                        )
+                    }
+                    other => panic!("unexpected histogram error priority: {other:?}"),
+                }
+                provider.assert_closed();
+            }
         }
     }
 }

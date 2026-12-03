@@ -79,7 +79,63 @@ pub(crate) struct FloatSeed {
 
 type Selected<T> = Option<(i64, i64, T)>;
 
+/// Drive the reference selector's logical Next, forward Seek and Stop operations.
+pub(crate) trait ScheduledInput<E> {
+    fn walk(
+        self,
+        bounds: TimeBounds,
+        control: &Control,
+        account: &QueryAccounting,
+        visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
+    ) -> Result<std::ops::ControlFlow<()>, E>;
+}
+
+struct ObservedInput<'a, 'b, 'c, S, E> {
+    series: &'a S,
+    observer: Option<&'b mut StopPageObserver<'c, E>>,
+}
+
+impl<S: Series, E: From<StorageError> + From<Interrupted>> ScheduledInput<E>
+    for ObservedInput<'_, '_, '_, S, E>
+{
+    fn walk(
+        self,
+        bounds: TimeBounds,
+        control: &Control,
+        account: &QueryAccounting,
+        visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
+    ) -> Result<std::ops::ControlFlow<()>, E> {
+        walk_scheduled_pages(
+            self.series,
+            bounds,
+            WalkStart::Next,
+            control,
+            account,
+            visit,
+            self.observer,
+        )
+    }
+}
+
+impl<S: Series, E: From<StorageError> + From<Interrupted>> ScheduledInput<E> for &S {
+    fn walk(
+        self,
+        bounds: TimeBounds,
+        control: &Control,
+        account: &QueryAccounting,
+        visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
+    ) -> Result<std::ops::ControlFlow<()>, E> {
+        ObservedInput {
+            series: self,
+            observer: None,
+        }
+        .walk(bounds, control, account, visit)
+    }
+}
+
 pub(crate) trait Projector {
+    /// Statistics decoders can change state even when the current future point is not elected.
+    const ACCESS_UNSELECTED: bool = true;
     type Value;
     type Error: From<StorageError> + From<Interrupted>;
     fn moved(&mut self) {}
@@ -231,7 +287,6 @@ pub(crate) fn select_mapped_after<S: Series, T, E: From<StorageError> + From<Int
         || Ok(None),
         |_, _| Ok(false),
         Some(seed),
-        None,
     )
 }
 
@@ -252,7 +307,6 @@ pub(crate) fn select_scheduled<S: Series, P: Projector>(
         next_lookup,
         |_, _| Ok(false),
         None,
-        None,
     )
 }
 
@@ -268,7 +322,7 @@ pub(crate) fn select_mapped_observed<S: Series, T, E: From<StorageError> + From<
     observer: Option<&mut StopPageObserver<'_, E>>,
 ) -> Result<Selected<T>, E> {
     scheduled(
-        series,
+        ObservedInput { series, observer },
         window,
         control,
         account,
@@ -276,7 +330,6 @@ pub(crate) fn select_mapped_observed<S: Series, T, E: From<StorageError> + From<
         next_lookup,
         |_, _| Ok(false),
         seed,
-        observer,
     )
 }
 
@@ -357,15 +410,15 @@ pub(crate) fn visit_future_floats(
     Ok(())
 }
 
-pub(crate) fn visit_scheduled<S: Series, P: Projector>(
-    series: &S,
+pub(crate) fn visit_scheduled<P: Projector>(
+    series: impl ScheduledInput<P::Error>,
     window: InstantWindow,
     control: &Control,
     account: &QueryAccounting,
     projector: P,
     next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
     visit: impl FnMut(i64, Option<(i64, i64, &P::Value)>) -> Result<bool, P::Error>,
-) -> Result<(), P::Error> {
+) -> Result<Selected<P::Value>, P::Error> {
     scheduled(
         series,
         window,
@@ -375,20 +428,18 @@ pub(crate) fn visit_scheduled<S: Series, P: Projector>(
         next_lookup,
         visit,
         None,
-        None,
     )
-    .map(|_| ())
 }
 
-pub(crate) fn visit_mapped<S: Series, T, E: From<StorageError> + From<Interrupted>>(
-    series: &S,
+pub(crate) fn visit_mapped<T, E: From<StorageError> + From<Interrupted>>(
+    series: impl ScheduledInput<E>,
     window: InstantWindow,
     control: &Control,
     account: &QueryAccounting,
     project: impl FnMut(SampleValueRef<'_>) -> Result<T, E>,
     next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
     visit: impl FnMut(i64, Option<(i64, i64, &T)>) -> Result<bool, E>,
-) -> Result<(), E> {
+) -> Result<Selected<T>, E> {
     visit_scheduled(
         series,
         window,
@@ -401,8 +452,8 @@ pub(crate) fn visit_mapped<S: Series, T, E: From<StorageError> + From<Interrupte
 }
 
 #[allow(clippy::too_many_arguments)]
-fn scheduled<S: Series, P: Projector>(
-    series: &S,
+fn scheduled<P: Projector>(
+    series: impl ScheduledInput<P::Error>,
     window: InstantWindow,
     control: &Control,
     account: &QueryAccounting,
@@ -410,7 +461,6 @@ fn scheduled<S: Series, P: Projector>(
     mut next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
     mut visit: impl FnMut(i64, Option<(i64, i64, &P::Value)>) -> Result<bool, P::Error>,
     seed: Option<FloatSeed>,
-    observer: Option<&mut StopPageObserver<'_, P::Error>>,
 ) -> Result<Selected<P::Value>, P::Error> {
     let mut lookup_ms = window.first_lookup_ms;
     let mut last_time = i64::MIN;
@@ -444,53 +494,35 @@ fn scheduled<S: Series, P: Projector>(
     } else {
         window.data_bounds
     };
-    let outcome = walk_scheduled_pages::<_, P::Error>(
-        series,
-        bounds,
-        WalkStart::Next,
-        control,
-        account,
-        |sample, interval_ms| {
-            let mut admitted = false;
-            projector.moved();
-            if !initial {
+    let outcome = series.walk(bounds, control, account, |sample, interval_ms| {
+        let mut admitted = false;
+        projector.moved();
+        if !initial {
+            last_time = sample.time_ms;
+        }
+        initial = false;
+        let mut stepped = false;
+        loop {
+            // Later iterations advance output steps without new samples and own the deadline.
+            if stepped {
+                control.check()?;
+            } else {
+                control.check_cancelled()?;
+            }
+            account.work(1);
+            let lower = lookup_ms.wrapping_sub(window.delta_ms);
+            if lower > last_time {
+                previous = None;
+                if lower > sample.time_ms {
+                    projector.clear();
+                    return Ok(CursorAction::Seek(lower));
+                }
                 last_time = sample.time_ms;
             }
-            initial = false;
-            let mut stepped = false;
-            loop {
-                // Later iterations advance output steps without new samples and own the deadline.
-                if stepped {
-                    control.check()?;
-                } else {
-                    control.check_cancelled()?;
-                }
-                account.work(1);
-                let lower = lookup_ms.wrapping_sub(window.delta_ms);
-                if lower > last_time {
-                    previous = None;
-                    if lower > sample.time_ms {
-                        projector.clear();
-                        return Ok(CursorAction::Seek(lower));
-                    }
-                    last_time = sample.time_ms;
-                }
-                if last_time < lookup_ms {
-                    // Release the old buffer before projecting its replacement.
-                    previous = None;
-                    previous = Some(access(
-                        &mut projector,
-                        sample,
-                        interval_ms,
-                        control,
-                        account,
-                        window.unit_weight,
-                        admitted,
-                    )?);
-                    return Ok(CursorAction::Next);
-                }
-                // Future access can mutate statistics state even when the predecessor wins.
-                let current = access(
+            if last_time < lookup_ms {
+                // Release the old buffer before projecting its replacement.
+                previous = None;
+                previous = Some(access(
                     &mut projector,
                     sample,
                     interval_ms,
@@ -498,41 +530,61 @@ fn scheduled<S: Series, P: Projector>(
                     account,
                     window.unit_weight,
                     admitted,
-                )?;
-                let offered = if current.time_ms > lookup_ms {
-                    previous
-                        .as_ref()
-                        .and_then(|point| point.valid_ref(lookup_ms, window))
-                } else {
-                    (!current.stale).then_some(&current)
-                };
-                if let Some(point) = offered {
-                    point.admit(account);
-                }
-                if visit(
-                    lookup_ms,
-                    offered.map(|point| (point.time_ms, point.start_time_ms, &point.value)),
-                )? {
-                    return Ok(CursorAction::Stop);
-                }
-                let Some(next) = next_lookup()? else {
-                    selected = if current.time_ms > lookup_ms {
-                        previous
-                            .take()
-                            .and_then(|point| point.valid(lookup_ms, window))
-                    } else {
-                        (!current.stale).then_some(current)
-                    };
-                    return Ok(CursorAction::Stop);
-                };
-                admitted = current.admitted.get();
-                drop(current);
-                lookup_ms = next;
-                stepped = true;
+                )?);
+                return Ok(CursorAction::Next);
             }
-        },
-        observer,
-    )?;
+            let future = sample.time_ms > lookup_ms;
+            let current = if future && !P::ACCESS_UNSELECTED {
+                None
+            } else {
+                if !future && !P::ACCESS_UNSELECTED {
+                    // This point supersedes the predecessor at every remaining lookup.
+                    drop(previous.take());
+                }
+                Some(access(
+                    &mut projector,
+                    sample,
+                    interval_ms,
+                    control,
+                    account,
+                    window.unit_weight,
+                    admitted,
+                )?)
+            };
+            let offered = if future {
+                previous
+                    .as_ref()
+                    .and_then(|point| point.valid_ref(lookup_ms, window))
+            } else {
+                current.as_ref().filter(|point| !point.stale)
+            };
+            if let Some(point) = offered {
+                point.admit(account);
+            }
+            if visit(
+                lookup_ms,
+                offered.map(|point| (point.time_ms, point.start_time_ms, &point.value)),
+            )? {
+                return Ok(CursorAction::Stop);
+            }
+            let Some(next) = next_lookup()? else {
+                selected = if future {
+                    previous
+                        .take()
+                        .and_then(|point| point.valid(lookup_ms, window))
+                } else {
+                    current.filter(|point| !point.stale)
+                };
+                return Ok(CursorAction::Stop);
+            };
+            if let Some(point) = &current {
+                admitted = point.admitted.get();
+            }
+            drop(current);
+            lookup_ms = next;
+            stepped = true;
+        }
+    })?;
     if outcome.is_continue() {
         // Successful EOF preserves the memoized predecessor; errors never reach fallback.
         loop {

@@ -532,6 +532,20 @@ mod tests {
 }
 
 impl<C: SampleCursor> SeriesSource for CursorSource<'_, C> {
+    fn seek_consuming(&mut self, time_ms: i64, control: &Control) -> Result<(), ExecutionError> {
+        seek(&mut self.cursor, time_ms, control, self.account)?;
+        self.next_at = Some(time_ms);
+        self.remainder = None;
+        if time_ms > self.bounds.end_ms {
+            // Seeking past the range still observes the provider's terminal operation.
+            if let Some(page) = next_page(&mut self.cursor, self.maximum, control, self.account)? {
+                validate_reset_page(page.samples, self.bounds, time_ms, control, self.account)?;
+            }
+            self.exhausted = true;
+        }
+        Ok(())
+    }
+
     // The cursor lease observes each physical operation, including seeks and terminal errors.
     fn resources(&self) -> ProviderResources {
         ProviderResources::default()

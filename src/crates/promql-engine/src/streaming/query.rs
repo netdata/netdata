@@ -173,7 +173,7 @@ impl FoldRun<'_> {
         let Some(mut value) = value else {
             return Ok(None);
         };
-        if self.plan.drops_metadata() {
+        if self.plan.label_projection() != LabelProjection::All {
             crate::evaluator::check_reserved_name(first_label, self.account, self.control)?;
         }
         if let Operator::Window(WindowOperator::Rolling(RollingOperator::Extrapolated(kind))) =
@@ -443,8 +443,12 @@ impl Plan {
                         self.selector,
                         ordinal,
                         |series| -> Result<(), ExecutionError> {
-                            let (name, labels) =
-                                projected_labels(series, self.drops_metadata(), control, account)?;
+                            let (name, labels) = projected_labels(
+                                series,
+                                self.label_projection(),
+                                control,
+                                account,
+                            )?;
                             let first_label =
                                 (series.label_count() != 0).then(|| series.label(0).name);
                             let mut run = FoldRun {
@@ -542,13 +546,17 @@ impl Plan {
         result
     }
 
-    fn drops_metadata(&self) -> bool {
+    fn label_projection(&self) -> LabelProjection {
         let preserves_name = match self.operator {
             Operator::Window(WindowOperator::Select(kind)) => kind.preserves_name(),
             Operator::Window(WindowOperator::Last) => true,
             _ => false,
         };
-        !preserves_name || !self.maps.is_empty()
+        if preserves_name && self.maps.is_empty() {
+            LabelProjection::All
+        } else {
+            LabelProjection::DropReserved
+        }
     }
 
     fn check_output_keys<Q: QueryProvider>(
@@ -567,9 +575,7 @@ impl Plan {
                         (0..s.label_count()).map(|i| s.label(i)),
                         control,
                         account,
-                        |label| {
-                            Ok(!self.drops_metadata() || !crate::evaluator::metadata(label.name))
-                        },
+                        |label| Ok(self.label_projection().keeps(label.name)),
                     )
                 })
                 .expect("expanded roster")?;
@@ -586,7 +592,7 @@ impl Plan {
                                     same_output_labels(
                                         left,
                                         right,
-                                        self.drops_metadata(),
+                                        self.label_projection(),
                                         control,
                                         account,
                                     )
@@ -691,16 +697,31 @@ fn window_schedule(grid: Grid, range_ns: i64) -> Option<(WindowSchedule, i64)> {
     Some((schedule, last))
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum LabelProjection {
+    All,
+    DropName,
+    DropReserved,
+}
+
+impl LabelProjection {
+    fn keeps(self, name: &[u8]) -> bool {
+        match self {
+            Self::All => true,
+            Self::DropName => name != b"__name__",
+            Self::DropReserved => !crate::evaluator::metadata(name),
+        }
+    }
+}
+
 fn same_output_labels(
     left: &impl Series,
     right: &impl Series,
-    drop_metadata: bool,
+    projection: LabelProjection,
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<bool, ExecutionError> {
-    let projected = |label: &crate::storage::LabelRef<'_>| {
-        !drop_metadata || !crate::evaluator::metadata(label.name)
-    };
+    let projected = |label: &crate::storage::LabelRef<'_>| projection.keeps(label.name);
     let mut left = (0..left.label_count())
         .map(|i| left.label(i))
         .filter(projected);
@@ -725,7 +746,7 @@ fn same_output_labels(
 
 fn projected_labels<'a>(
     series: &'a impl Series,
-    drop_metadata: bool,
+    projection: LabelProjection,
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<(&'a [u8], AccountedVec<crate::storage::LabelRef<'a>>), ExecutionError> {
@@ -737,7 +758,7 @@ fn projected_labels<'a>(
         if label.name == b"__name__" {
             name = label.value;
         }
-        if !drop_metadata || !crate::evaluator::metadata(label.name) {
+        if projection.keeps(label.name) {
             labels.push(label);
         }
     }

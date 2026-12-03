@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A consuming series walk whose operator can skip to its next required observation.
+use super::*;
+use crate::storage::{CursorAction, PageWalk};
+
+impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError>
+    for SeriesReader<'_, S>
+{
+    fn walk(
+        self,
+        bounds: TimeBounds,
+        control: &Control,
+        _: &QueryAccounting,
+        visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, ExecutionError>,
+    ) -> Result<ControlFlow<()>, ExecutionError> {
+        if self.bounds.start_ms != bounds.start_ms || self.bounds.end_ms != bounds.end_ms {
+            return Err(StorageError::Invalid("selector reader bounds changed").into());
+        }
+        self.consume_schedule(control, visit)
+    }
+}
+
+impl<S: SeriesSource> SeriesReader<'_, S> {
+    pub(crate) fn consume_schedule(
+        mut self,
+        control: &Control,
+        mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<CursorAction, ExecutionError>,
+    ) -> Result<ControlFlow<()>, ExecutionError> {
+        self.check(control)?;
+        if self.scanned_to.is_some() {
+            return Err(StorageError::Invalid("schedule requires a fresh series reader").into());
+        }
+        let bounds = self.bounds;
+        let account = self.account;
+        let mut start = bounds.start_ms;
+        let mut walk = PageWalk::new(bounds);
+        loop {
+            let source = self.source.as_mut().expect("checked stream");
+            let maximum = source.value.max_page_samples();
+            let mut action = CursorAction::Next;
+            let mut yielded = None;
+            let mut failure = None;
+            let mut computed_previous = None;
+            let mut stride = ControlStride::new(control);
+            let mut receive = |batch: Batch<'_>| -> Result<Option<i64>, ExecutionError> {
+                match batch {
+                    Batch::Computed(sample) => {
+                        validate_walk_sample::<ExecutionError>(
+                            sample,
+                            bounds,
+                            start,
+                            None,
+                            &mut computed_previous,
+                            &mut stride,
+                            account,
+                        )?;
+                        if matches!(action, CursorAction::Next)
+                            || matches!(action, CursorAction::Seek(target) if target <= sample.time_ms)
+                        {
+                            action = visit(sample, 0)?;
+                            if matches!(action, CursorAction::Seek(target) if target <= sample.time_ms)
+                                || matches!(action, CursorAction::SeekInitial(_))
+                            {
+                                return Err(StorageError::Invalid("invalid scheduled seek").into());
+                            }
+                        }
+                        // Complete the producer's interval so its own terminal error remains observable.
+                    }
+                    Batch::Page(page) => {
+                        source.lease.update(page.resources);
+                        let samples = page.samples;
+                        if samples.is_empty() || samples.len() > maximum {
+                            return Err(StorageError::Invalid("invalid stream page size").into());
+                        }
+                        if !matches!(samples, PageSamples::Adapted(_)) {
+                            account.page(samples.len());
+                        }
+                        let mut borrow = account.hold(MemoryKind::BorrowedView, 0);
+                        page_bytes(samples, account, &mut borrow)?;
+                        control.check()?;
+                        action =
+                            walk.visit(samples, true, control, account, |sample, _, interval| {
+                                visit(sample, interval)
+                            })?;
+                        let last = samples.sample(samples.len() - 1).time_ms;
+                        if last < bounds.end_ms || !matches!(action, CursorAction::Next) {
+                            return Ok(Some(last));
+                        }
+                    }
+                    Batch::CurrentPage(_) => {
+                        return Err(StorageError::Invalid(
+                            "unexpected partial page in fresh schedule",
+                        )
+                        .into());
+                    }
+                }
+                Ok(None)
+            };
+            let result = source.value.visit_consuming(
+                TimeBounds {
+                    start_ms: start,
+                    end_ms: bounds.end_ms,
+                },
+                control,
+                |batch| {
+                    if failure.is_none() && yielded.is_none() {
+                        match receive(batch) {
+                            Ok(through) => yielded = through,
+                            Err(error) => failure = Some(error),
+                        }
+                    }
+                    if failure.is_some() || yielded.is_some() {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                },
+            );
+            source.lease.update(source.value.resources());
+            self.finish(failure.map_or(result, Err), control)?;
+            let through = yielded.unwrap_or(bounds.end_ms);
+            self.scanned_to = Some(through);
+            self.release_through(through, control)?;
+            if matches!(action, CursorAction::Stop) {
+                return Ok(ControlFlow::Break(()));
+            }
+            if yielded.is_none() {
+                return Ok(ControlFlow::Continue(()));
+            }
+            match action {
+                CursorAction::Next => start = through + 1,
+                CursorAction::Seek(target) => {
+                    let source = self.source.as_mut().expect("checked stream");
+                    let result = source.value.seek_consuming(target, control);
+                    source.lease.update(source.value.resources());
+                    self.finish(result, control)?;
+                    if target > bounds.end_ms {
+                        self.scanned_to = Some(bounds.end_ms);
+                        self.release_through(bounds.end_ms, control)?;
+                        return Ok(ControlFlow::Continue(()));
+                    }
+                    walk.after_seek(target);
+                    start = target;
+                }
+                CursorAction::SeekInitial(_) | CursorAction::Stop => {
+                    return Err(StorageError::Invalid("invalid scheduled seek").into());
+                }
+            }
+        }
+    }
+}

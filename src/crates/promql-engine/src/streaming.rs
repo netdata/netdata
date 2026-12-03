@@ -16,6 +16,7 @@ pub use cursor::open_cursor;
 pub(crate) use cursor::read_matrix;
 mod computed;
 pub use computed::computed_floats;
+mod scheduled;
 pub(crate) mod selector;
 
 /// DBengine owns the retained pages. The lower anchor is independent of each visit's start.
@@ -86,7 +87,6 @@ enum Stop {
     Exhaust,
     AfterPage,
     AtEndpoint,
-    Consume,
 }
 
 #[derive(Default)]
@@ -123,6 +123,11 @@ pub trait SeriesSource {
         emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
     ) -> Result<(), ExecutionError> {
         self.visit(Read::Forward, bounds, control, emit)
+    }
+    /// Honor an explicit forward seek between released batches. A producer can start
+    /// its next interval directly. Cursor-backed sources own any resulting seek error.
+    fn seek_consuming(&mut self, _time_ms: i64, control: &Control) -> Result<(), ExecutionError> {
+        control.check().map_err(Into::into)
     }
     /// The consumer permanently releases positions through this timestamp, inclusively.
     fn release_through(&mut self, time_ms: i64, control: &Control) -> Result<(), ExecutionError>;
@@ -185,30 +190,6 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<Endpoint, ExecutionError> {
         self.advance(end_ms, Stop::AtEndpoint, control, visit)
-    }
-
-    pub(crate) fn consume_to_endpoint(
-        &mut self,
-        end_ms: i64,
-        control: &Control,
-        mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
-    ) -> Result<(), ExecutionError> {
-        self.check_forward(end_ms, control)?;
-        while self.scanned_to != Some(end_ms) {
-            let start_ms = self
-                .scanned_to
-                .map_or(self.bounds.start_ms, |last| last + 1);
-            let (through, _) = self.visit(
-                Read::Forward,
-                TimeBounds { start_ms, end_ms },
-                control,
-                Stop::Consume,
-                &mut visit,
-            )?;
-            self.scanned_to = Some(through);
-            self.release_through(through, control)?;
-        }
-        self.release_through(end_ms, control)
     }
 
     fn check_forward(&mut self, end_ms: i64, control: &Control) -> Result<(), ExecutionError> {
@@ -402,7 +383,6 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
                     Stop::Exhaust => None,
                     Stop::AfterPage => last.filter(|t| *t < bounds.end_ms),
                     Stop::AtEndpoint => last.filter(|t| *t >= bounds.end_ms).map(|_| bounds.end_ms),
-                    Stop::Consume => last.map(|t| t.min(bounds.end_ms)),
                 };
             }
             if consumer_error.is_some() || yielded.is_some() {
@@ -411,11 +391,7 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
                 ControlFlow::Continue(())
             }
         };
-        let result = if stop == Stop::Consume {
-            source.value.visit_consuming(bounds, control, dispatch)
-        } else {
-            source.value.visit(read, bounds, control, dispatch)
-        };
+        let result = source.value.visit(read, bounds, control, dispatch);
         let exhausted = stop == Stop::AtEndpoint && source.value.exhausted();
         source.lease.update(source.value.resources());
         self.finish(consumer_error.map_or(result, Err), control)?;
