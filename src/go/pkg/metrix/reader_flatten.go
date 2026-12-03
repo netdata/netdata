@@ -46,7 +46,7 @@ func flattenSnapshot(src *readSnapshot) *readSnapshot {
 		}
 	}
 
-	dst.index = buildSnapshotSeriesIndex(dst.series, dst.collectMeta)
+	dst.index = buildSnapshotSeriesIndex(dst.series, dst.collectMeta, nil)
 	return dst
 }
 

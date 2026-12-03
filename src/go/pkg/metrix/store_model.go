@@ -157,6 +157,10 @@ func (s *readSnapshot) copyOwnSeries(dst map[string]*committedSeries) {
 type collectorSnapshotState struct {
 	index     retryableLazyPointer[snapshotSeriesIndex]
 	flattened retryableLazyPointer[readSnapshot]
+	// scalarOrderHint is the replaced snapshot's scalar index order (see
+	// attachCollectorSnapshot). It is set before publish; afterwards only the index build
+	// reads and clears it, under index.mu.
+	scalarOrderHint []*committedSeries
 }
 
 type cycleFrame struct {

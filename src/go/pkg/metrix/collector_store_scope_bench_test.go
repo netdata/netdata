@@ -540,6 +540,69 @@ func BenchmarkCollectorStoreFlattenProjectionConcurrentFirst(b *testing.B) {
 	}
 }
 
+// BenchmarkCollectorStoreFirstReadAfterCommit times the first read of each published
+// snapshot of a 4096-series gauge store, which builds the snapshot's index; the commit runs
+// outside the timer. "stable" commits the same series every cycle, a collector's steady
+// state, where the index reuses the replaced snapshot's order. "changing" adds one series per
+// cycle while retention evicts one, so the order cannot be reused and the series are sorted.
+func BenchmarkCollectorStoreFirstReadAfterCommit(b *testing.B) {
+	const totalSeries = 4096
+
+	for _, mode := range []string{"stable", "changing"} {
+		for _, totalScopes := range []int{1, 64} {
+			b.Run(fmt.Sprintf("%s/series_%d/scopes_%d", mode, totalSeries, totalScopes), func(b *testing.B) {
+				benchmarkFirstReadAfterCommit(b, totalSeries, totalScopes, mode == "changing")
+			})
+		}
+	}
+}
+
+func benchmarkFirstReadAfterCommit(b *testing.B, totalSeries, totalScopes int, changing bool) {
+	store, cycle, writes := benchmarkScopedScalarFixture(b, totalSeries, totalScopes, false)
+	rotating := store.Write().SnapshotMeter("reader.scoped").Vec("id").Gauge("rotating")
+	wantSeries := totalSeries / totalScopes
+	commit := func(n int) {
+		cycle.BeginCycle()
+		for i, write := range writes {
+			write(SampleValue(i))
+		}
+		if changing {
+			rotating.WithLabelValues("r-" + strconv.Itoa(n)).Observe(1)
+		}
+		if err := cycle.CommitCycleSuccess(); err != nil {
+			b.Fatalf("commit first-read fixture: %v", err)
+		}
+	}
+	// Fill retention, so a changing store adds and evicts one series per commit.
+	for n := range defaultCollectorExpireAfterSuccessCycles + 1 {
+		commit(int(n))
+		benchmarkCountReaderSeries(store.Read(ReadRaw()))
+	}
+
+	n := int(defaultCollectorExpireAfterSuccessCycles) + 1
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		b.StopTimer()
+		commit(n)
+		n++
+		b.StartTimer()
+
+		// Family is the cheapest read that needs the index.
+		if _, ok := store.Read(ReadRaw()).Family("reader.scoped.value"); !ok {
+			b.Fatal("expected the scoped gauge family")
+		}
+	}
+	b.StopTimer()
+	if changing {
+		// Rotating series live in the default scope until retention evicts them.
+		wantSeries += int(defaultCollectorExpireAfterSuccessCycles)
+	}
+	if got := benchmarkCountReaderSeries(store.Read(ReadRaw())); got != wantSeries {
+		b.Fatalf("expected %d series, got %d", wantSeries, got)
+	}
+}
+
 func BenchmarkCollectorStoreScopedIteration(b *testing.B) {
 	const targetSeries = 16
 

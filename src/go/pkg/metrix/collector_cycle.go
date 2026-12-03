@@ -43,7 +43,7 @@ func (c *storeCycleController) abortWithError(oldSnap *readSnapshot, err error) 
 	abortSnap := attachCollectorSnapshot(&readSnapshot{
 		collectMeta: oldSnap.collectMeta,
 		series:      oldSnap.series,
-	})
+	}, oldSnap)
 	abortSnap.collectMeta.LastAttemptSeq = c.core.active.seq
 	abortSnap.collectMeta.LastAttemptStatus = CollectStatusFailed
 	c.core.snapshot.Store(abortSnap)
@@ -316,7 +316,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 	next.collectMeta.EvictedDescriptors += evicted
 	next.collectMeta.DroppedNames += uint64(len(resolution.drop))
 
-	c.core.snapshot.Store(attachCollectorSnapshot(next))
+	c.core.snapshot.Store(attachCollectorSnapshot(next, oldSnap))
 	// The settled scopes describe the published series, so they change only with the publish.
 	if settledHostScopes != nil {
 		c.core.settledHostScopes = settledHostScopes
@@ -381,7 +381,7 @@ func (c *storeCycleController) AbortCycle() {
 	abortSnap := attachCollectorSnapshot(&readSnapshot{
 		collectMeta: oldSnap.collectMeta,
 		series:      oldSnap.series,
-	})
+	}, oldSnap)
 
 	abortSnap.collectMeta.LastAttemptSeq = c.core.active.seq
 	abortSnap.collectMeta.LastAttemptStatus = CollectStatusFailed
