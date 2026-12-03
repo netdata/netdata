@@ -1101,13 +1101,14 @@ static bool daemon_status_file_refresh(DAEMON_STATUS status) {
     session_status.var_cache = os_disk_space(netdata_configured_cache_dir);
     session_status.system_cpus = os_get_system_cpus();
 
-    // rrd_rdlock() inside rrdstats_metadata_collect() can block while UV threads
-    // hold rrd_wrlock() loading metadata after rrd_init.  Restrict to background
-    // refreshes only (status == DAEMON_STATUS_NONE): status transitions — including
-    // the RUNNING transition at the end of netdata_main() — must never block here
-    // because the `session_status.status = status` assignment above already ran
-    // before this guard, so checking session_status.status alone is insufficient.
-    // Also skip when still initializing or during shutdown.
+    // On Windows a status transition runs on the SCM start/stop path, and
+    // rrd_rdlock() inside rrdstats_metadata_collect() can block there (UV threads
+    // hold rrd_wrlock() while loading metadata) past the SCM deadline (error 1053).
+    // So only background refreshes (status == DAEMON_STATUS_NONE, outside init and
+    // shutdown) collect metadata; transition snapshots may carry metadata from the
+    // last periodic save (up to 15 minutes old). `status` is tested, not
+    // session_status.status, because that was already assigned above.
+    // Linux has no such deadline and collects on every refresh.
     if(
 #if defined(OS_WINDOWS)
         status == DAEMON_STATUS_NONE && session_status.status != DAEMON_STATUS_INITIALIZING && !exit_initiated_get()

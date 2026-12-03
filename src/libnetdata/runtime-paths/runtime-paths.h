@@ -52,6 +52,8 @@ void nd_windows_set_install_prefix_for_unittest(const char *install_prefix);
 // netdata_configured_* directory globals to their correct installed locations.
 // Must be called before netdata_main() so that config loading and chdir()
 // use the real install tree rather than the compile-time staging paths.
+// If the install prefix cannot be detected, the globals keep their compile-time
+// defaults, resolved later below NETDATA_WINDOWS_PATH_PREFIX.
 void nd_windows_detect_prefix_and_override_paths(void);
 #endif
 
