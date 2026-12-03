@@ -537,7 +537,7 @@ static void log_forwarder_thread_func(void *arg) {
                         if(pfds[i].revents) ret++;
                     }
 
-                    if(wr == WAIT_FAILED || wr == WAIT_ABANDONED_0) {
+                    if((wr == WAIT_FAILED || wr == WAIT_ABANDONED_0) && ret == 0) {
                         Sleep((DWORD)timeout);
                     }
                     else if(ret == 0 && wr != WAIT_TIMEOUT) {
