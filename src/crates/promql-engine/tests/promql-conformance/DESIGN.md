@@ -1135,6 +1135,51 @@ opens. Frozen delivered 53,760 through 2,580 opens. Both held at most one
 cursor at once and released all query-owned bytes.
 [Signed source, full-panel coverage, Go behavior and measured resource costs](streaming-histogram-distributions-qualification.json)
 
+#### Absence over stored series
+
+`absent(m)` and `absent_over_time(m[range])` publish one series with a value
+of 1 at each evaluation time where every selected metric is missing. The
+evaluator scans members one at a time and subtracts productive ticks from
+sorted intervals of possible gaps. A long empty span takes one interval.
+The number of intervals grows when the data contains separate missing runs.
+A fixed `@` lookup decides presence once for the entire output grid.
+Publication starts after the last required read, so a later storage error
+aborts even when an earlier metric covers every tick.
+
+Both functions infer output labels from the selector's equality matchers.
+With delayed name removal, Prometheus marks the synthesized `absent_over_time`
+series for metadata cleanup. Plain `absent` preserves inferred `__type__`
+and `__unit__` in both profiles. The focused controls exercise both clocks,
+stale markers, histogram weights and this label distinction.
+
+Each streaming panel completed **11,191 of 21,442** queries. The 336 additions
+were 84 direct selectors and 252 stored windows. All 193,782 previously
+completed response records across the twelve cells were byte-identical.
+
+On a 384-tick DBengine fixture, 20 metrics alternate between presence and
+absence and share a 192-second gap. These are medians over four paired
+restores. First means the first request for that case within its restore.
+
+| Query | Frozen first / repeat | Streaming first / repeat | Frozen / streaming peak owned | Peak request pins in both |
+|---|---:|---:|---:|---:|
+| `absent` | 321.71 / 322.61 ms | 3.21 / 2.74 ms | 237,710 / 218,030 B | 1,934 B |
+| `absent_over_time`, 3 s | 321.87 / 316.82 ms | 2.95 / 2.42 ms | 136,400 / 122,018 B | 1,224 B |
+
+Both queries opened 20 cursors. Frozen opened 15,380 and 23,040 respectively.
+Native Netdata `latest` verified all 10,240 member-by-time positions. A
+client would still have to combine those series, invert presence and synthesize
+the result labels to answer the PromQL query. The frozen PromQL evaluator
+therefore supplies the timing comparison. The 288 checked HTTP responses
+covered 63,360 output-grid ticks and 37,664 emitted samples.
+
+The stage 3 cost review includes one shared cost for stored matrix windows.
+The initial reader probe and lower-bound seek can deliver the first page
+twice on the same ABI4 cursor. The public C fixture measured 88 repeated
+positions across 72 cursor lifetimes. Membership counted each source point
+once per applicable window. Any reduction in these deliveries must preserve
+the order of errors from the initial probe and the seek.
+[Signed source, Prometheus label rules, correctness checks and DBengine measurements](streaming-direct-absence-qualification.json)
+
 The private moving evaluator can still decline after reading a histogram in
 rate, increase, delta, sum, average, instantaneous rate or delta, changes
 and resets. For first- and last-value results, two cases remain open. A
