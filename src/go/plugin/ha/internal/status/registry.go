@@ -31,7 +31,7 @@ type Membership string
 const (
 	// MembershipAlive means the member answers. A member that falls silent stays alive until it is declared failed.
 	MembershipAlive Membership = "alive"
-	// MembershipFailed means the member stopped answering, or a configured peer was never reached.
+	// MembershipFailed means the member stopped answering, or a configured peer matches no known member.
 	MembershipFailed Membership = "failed"
 	// MembershipLeft means the member left the group.
 	MembershipLeft Membership = "left"
@@ -48,9 +48,9 @@ type Member struct {
 
 // MemberState is what a group knows about one of its members.
 type MemberState struct {
-	// Member is empty but for the name of a configured peer that was never reached.
+	// Member is empty for a configured peer that matches no known member; Address then holds its configured entry.
 	Member
-	// Address is the member's peer address, or the configured entry of a peer never reached.
+	// Address is the member's peer address, or the configured entry of a peer that matches no known member.
 	Address string
 	// Local is true for the local member.
 	Local      bool

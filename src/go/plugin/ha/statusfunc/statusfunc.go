@@ -70,8 +70,9 @@ func (h *handler) Handle(ctx context.Context, method string, _ funcapi.ResolvedP
 	return &funcapi.FunctionResponse{
 		Status: 200,
 		Help: "One row per member of every running group, as this Agent sees it: itself, every peer it knows and " +
-			"every configured peer it never reached. A member is alive until it is declared failed. Two active " +
-			"members in one group are a split. A group that is not running is not listed.",
+			"every configured peer that matches no member it knows (never reached, or forgotten after it departed). " +
+			"A member is alive until it is declared failed. Two active members in one group are a split. A group " +
+			"that is not running is not listed.",
 		Columns:           cols.BuildColumns(),
 		Data:              rows,
 		DefaultSortColumn: "Group",
@@ -82,7 +83,7 @@ func row(group string, m status.MemberState, now time.Time) []any {
 	key := group + "/" + m.ID
 	var epoch, timeInRole, since any
 	if m.ID == "" {
-		// A configured peer never reached: no identity, nothing advertised.
+		// A configured peer that matches no known member: no identity, nothing advertised.
 		key = group + "/" + m.Address
 	} else {
 		epoch = m.Epoch
@@ -115,19 +116,20 @@ func columns() []funcapi.ColumnMeta {
 	return []funcapi.ColumnMeta{
 		{
 			Name:      "Key",
-			Tooltip:   "Group and member ID, or group and address for a configured peer never reached",
+			Tooltip:   "Group and member ID, or group and address for a configured peer that matches no known member",
 			Type:      funcapi.FieldTypeString,
 			UniqueKey: true,
 		},
 		textColumn("Group", "High availability group, named after its job", true),
 		textColumn("Member", "Host name of the member's Agent", true),
 		textColumn("Member ID", "Unique ID of the member's Agent (its machine GUID)", false),
-		textColumn("Address", "Peer address of the member, or the configured entry of a peer never reached", true),
+		textColumn("Address", "Peer address of the member, or the configured entry of a peer that matches no known "+
+			"member", true),
 		textColumn("Local", "yes for this Agent's own member", true),
 		textColumn("Membership", "alive, failed or left. A silent member stays alive until it is declared failed, "+
 			"at most the group's failure timeout after it went silent. A member that failed or left is listed for 30 "+
-			"seconds; then a configured peer is listed by its address as failed and any other member is no longer "+
-			"listed. A configured peer never reached is failed", true),
+			"seconds or a little longer; then a configured peer is listed by its address as failed and any other "+
+			"member is no longer listed. A configured peer that matches no known member is failed", true),
 		textColumn("Role", "Role the member advertises: active, pending or standby; empty unless it is alive", true),
 		{
 			Name:      "Takeover Epoch",

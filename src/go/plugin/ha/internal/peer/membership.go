@@ -147,7 +147,7 @@ type MemberState uint8
 const (
 	// Alive means the member answers.
 	Alive MemberState = iota
-	// Failed means the member stopped answering, or a configured peer was never reached.
+	// Failed means the member stopped answering, or a configured peer matches no known member.
 	Failed
 	// Left means the member left the group.
 	Left
@@ -527,7 +527,8 @@ func (m *Membership) rejoinPeer(ctx context.Context, entry string) {
 
 // forgetDeparted drops the members that failed or left longer ago than memberlist keeps a dead node
 // (GossipToTheDeadTime), so the view holds the members memberlist knows: a departed member nobody configured leaves
-// the view, and a configured peer is shown by its address as never reached.
+// the view, and a configured peer is shown by its address as failed. It runs once per rejoin round, so a departed
+// member is listed a little longer than that.
 func (m *Membership) forgetDeparted() {
 	after := m.cfg.forgetAfter
 	if after == 0 {

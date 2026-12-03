@@ -186,7 +186,7 @@ func TestRejoinRoundIsBoundedByOneTimeout(t *testing.T) {
 }
 
 // A departed member is forgotten when memberlist forgets it: a member nobody configured leaves the view, and a
-// configured peer is shown by its address as never reached.
+// configured peer is shown by its address as failed.
 func TestDepartedMembersAreForgotten(t *testing.T) {
 	const forgetAfter = 2 * testFailureTimeout
 	g := newTestGroup(t, "g", "a", "b", "c")

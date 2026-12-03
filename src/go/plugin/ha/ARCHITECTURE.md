@@ -181,14 +181,15 @@ The framework's `update_every` and `autodetection_retry` apply as for any module
 |---|---|---|---|
 | `ha.role` | `active`, `pending`, `standby` | state | The local member's role; exactly one dimension is 1 |
 | `ha.takeover_epoch` | `epoch` | epoch | The epoch of the local member's latest takeover |
-| `ha.members` | `alive`, `failed`, `left` | members | Members as this member sees them, itself included; configured peers never reached count as `failed` |
+| `ha.members` | `alive`, `failed`, `left` | members | Members as this member sees them, itself included; configured peers that match no known member count as `failed` |
 | `ha.active_members` | `active` | members | Active members this member sees, itself included: 0 none, 1 normal, 2 or more a split |
 
 `ha-status` returns one row per member of every running group as the local member sees it: itself, every peer
-memberlist knows, and every configured peer never reached. memberlist keeps a member that failed or left for 30 s;
-after that a configured peer is shown by its address as never reached (`failed`) and any other member is dropped, so
-`ha.members` stops counting a decommissioned member that nobody configured. Columns: `Key` (hidden: `<group>/<member ID>`, or
-`<group>/<address>` for a peer never reached), `Group`, `Member`, `Member ID` (hidden), `Address` (for the local
+memberlist knows, and every configured peer that matches no known member (never reached, or forgotten after it
+departed). memberlist keeps a member that failed or left for 30 s; at the first rejoin round after that, a configured
+peer is shown by its address as `failed` and any other member is dropped, so `ha.members` stops counting a
+decommissioned member that nobody configured. Columns: `Key` (hidden: `<group>/<member ID>`, or
+`<group>/<address>` for a configured peer that matches no known member), `Group`, `Member`, `Member ID` (hidden), `Address` (for the local
 member, the address it advertises: with a wildcard `listen` and no `advertise`, the address memberlist chose),
 `Local`,
 `Membership` (`alive`, `failed`, `left`), `Role` (as advertised; empty unless alive), `Takeover Epoch`,
