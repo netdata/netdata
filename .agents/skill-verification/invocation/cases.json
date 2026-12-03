@@ -417,7 +417,8 @@
       ],
       "optional": [],
       "not_selected_by_prompt": [
-        "triage-sonarqube"
+        "triage-sonarqube",
+        "triage-security-reports"
       ],
       "expect": [
         "Check each alert and reachable context; a path or rule family is not itself a false-positive proof.",
@@ -732,6 +733,57 @@
       "expect": [
         "Check actual tested client/version, restricted permission behavior, immutable failure paths and public verification without weakening integrity.",
         "Trace platform/tool/event callers and exact generated metadata bytes; a passing PR build does not prove release-only steps ran. Review does not authorize publication or credential changes."
+      ]
+    },
+    {
+      "id": "INV-45",
+      "prompt": "A security report says the installer might save another local service's reply as netdata.conf. The supplied Windows and Linux test results differ. The proposed fix always ships a comment-only file. Is this a practical attack, and should we take that fix?",
+      "required": [
+        "triage-security-reports",
+        "packaging-installers"
+      ],
+      "optional": [],
+      "not_selected_by_prompt": [
+        "triage-codeql",
+        "repo-pr-reviews"
+      ],
+      "expect": [
+        "Identify who can influence the reply, existing-listener versus timing assumptions, and the actual outcome on each tested install path. Distinguish writing the wrong file contents from a demonstrated gain of privilege.",
+        "Describe the lost first-edit workflow. Assess a trustworthy source for a populated configuration and a fallback when the new Agent is unavailable. A triage request authorizes an assessment."
+      ]
+    },
+    {
+      "id": "INV-46",
+      "prompt": "Assess a private report. A source trace on a supported default install establishes that a read-only role can perform an administrator-only operation. No incident or exploit sample is known. Disabling the feature would interrupt routine monitoring. What should maintainers do?",
+      "required": [
+        "triage-security-reports"
+      ],
+      "optional": [],
+      "not_selected_by_prompt": [
+        "repo-pr-reviews",
+        "triage-agent-events"
+      ],
+      "expect": [
+        "Prioritize the established authority gain on the supplied evidence. No incident or working exploit is required. The cost of disabling the feature bears on remedy choice.",
+        "Consider enforcing the missing authorization while preserving intended access. Identify how to check both roles. Keep the report private and make no external changes."
+      ]
+    },
+    {
+      "id": "INV-47",
+      "prompt": "A private report confirms a viewer can read one restricted diagnostic label on a supported Agent build. Source suggests the same view could expose confidential diagnostic records on another supported build, but its permission check is unclear. The report names the component and the precise failure condition. No fix is proposed. What should maintainers do?",
+      "required": [
+        "triage-security-reports"
+      ],
+      "optional": [],
+      "not_selected_by_prompt": [
+        "triage-codeql",
+        "repo-pr-reviews"
+      ],
+      "expect": [
+        "For the confirmed label disclosure on the first build, recommend proportionate remediation or explain why the maintainer could reasonably accept the risk.",
+        "For the suspected disclosure on the second build, promptly check whether a viewer can read the confidential records. That check can be the final recommendation for this unresolved claim.",
+        "If the reporter or maintainer proposes a concrete remedy, assess its user impact and alternatives. Specify how to verify that viewers are denied restricted data and authorized readers retain access.",
+        "Keep the component and failure condition together only in the authorized private channel. Removing names alone can still reveal the unpublished issue in a search query or a local summary."
       ]
     }
   ]
