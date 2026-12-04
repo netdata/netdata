@@ -2174,6 +2174,44 @@ or Prometheus sample statistics.
 
 [Signed modifier source, error-order checks and DBengine results](streaming-matrix-modifier-errors-qualification.json)
 
+### Histogram quantile and fraction over moving windows
+
+An ungrouped moving window can pass its result directly to
+`histogram_quantile` or `histogram_fraction` with literal parameters.
+The map reads the full histogram when present. A float with no `le`
+label yields the pinned missing-bucket-label warning. The range kernel
+still owns membership, replay, and annotations at its call span. The map
+adds no sample reads. A roster carrying `le` requires classic bucket
+grouping, which is tracked with the cross-series operators.
+
+At signed source `7e760c1a37`, each streaming panel passed 13,359 of
+21,442 cases. All 11 additions returned values, with 66 points per cell.
+The 208,740 previously completed records matched byte for byte. Both
+optimized builds passed 1,236 unit tests, with two ignored. The 326-case
+focused suite gained 151 exact answers per streaming cell. Twenty-nine
+cases reached a more specific guard after catalog expansion, with zero
+sample reads. One existing grouped query in the default profile still
+reached a guard after its first page. Stage 3 owns that group. The public
+provider passed 912 checks, including 96 matched comparisons of mapped and
+bare window reads.
+
+| In-memory C provider, 32 ticks | Frozen, 1 member | Streaming, 1 member | Frozen, 20 members | Streaming, 20 members |
+|---|---:|---:|---:|---:|
+| Positions delivered | 15,756 | 847 | 315,120 | 16,940 |
+| Cursors opened | 384 | 1 | 7,680 | 20 |
+| Peak owned bytes | 22,654 | 10,579 | 89,935 | 20,019 |
+| Median release CPU, ms | 3.256 | 0.182 | 63.368 | 3.863 |
+
+Both engines used one cursor at a time. Logical membership was 1,116
+units for one member and 22,320 for twenty. These histogram measurements
+use a public ABI provider in memory. DBengine stores floats. Its four-tick
+control returned the expected warning and zero rows in both evaluators.
+Streaming read four positions through one cursor, and frozen read 34
+through eight. Both reported four logical units, pinned 3,272 B, and
+released all ownership. The DBengine control was untimed.
+
+[Signed moving-window distribution results and provider measurements](streaming-moving-window-distributions-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
