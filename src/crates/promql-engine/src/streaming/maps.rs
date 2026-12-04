@@ -208,7 +208,7 @@ pub(super) fn pointwise_call(
     node: NodeId,
     control: &Control,
     account: &QueryAccounting,
-) -> Result<Option<(Map, NodeId)>, Interrupted> {
+) -> Result<Option<(Map, NodeId)>, ExecutionError> {
     let expression = &query.expression;
     let Expr::Call {
         function: Some(function),
@@ -228,14 +228,21 @@ pub(super) fn pointwise_call(
         };
         let vector = child(vector)?;
         let parameter = child(parameters[0])?;
-        let Expr::Number { value: first, .. } = expression.arena[parameter].expression else {
+        let Some(first) =
+            streaming_scalar::parameter(query, prepared, parameter, control, account)?
+        else {
             return Ok(None);
         };
         let operation = if function.name == "histogram_quantile" {
             Distribution::Quantile(first)
         } else {
-            let Expr::Number { value: last, .. } =
-                expression.arena[child(parameters[1])?].expression
+            let Some(last) = streaming_scalar::parameter(
+                query,
+                prepared,
+                child(parameters[1])?,
+                control,
+                account,
+            )?
             else {
                 return Ok(None);
             };
@@ -275,7 +282,9 @@ pub(super) fn pointwise_call(
                 let id = prepared
                     .preprocessing
                     .child(expression, node, parameter, control, account)?;
-                let Expr::Number { value, .. } = expression.arena[id].expression else {
+                let Some(value) =
+                    streaming_scalar::parameter(query, prepared, id, control, account)?
+                else {
                     return Ok(None);
                 };
                 *slot = value;
@@ -344,6 +353,7 @@ impl Map {
 
     pub(super) fn scalar_argument(
         query: &CompiledQuery,
+        prepared: &Prepared<'_>,
         node: NodeId,
         control: &Control,
         account: &QueryAccounting,
@@ -367,10 +377,7 @@ impl Map {
             (ValueType::Vector, ValueType::Scalar) => (right, left, false),
             _ => return Ok(None),
         };
-        let Expr::Number {
-            value: literal,
-            duration: false,
-        } = arena[scalar].expression
+        let Some(literal) = streaming_scalar::parameter(query, prepared, scalar, control, account)?
         else {
             return Ok(None);
         };

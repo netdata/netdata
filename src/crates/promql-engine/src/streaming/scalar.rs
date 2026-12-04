@@ -51,6 +51,16 @@ enum Instruction {
 }
 
 impl Instruction {
+    fn constant_parameter(self) -> bool {
+        use TokenKind::*;
+        // Only fold operations with no source effects, runtime errors or inner cancellation work.
+        match self {
+            Self::Literal(_) | Self::Negate | Self::Binary(ADD | SUB | MUL | DIV) => true,
+            Self::Binary(operator) => operator.is_comparison(),
+            _ => false,
+        }
+    }
+
     fn inputs(self) -> usize {
         match self {
             Self::Literal(_) | Self::Time | Self::Calendar(_) => 0,
@@ -173,10 +183,27 @@ impl<'p> ScalarPlan<'p> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<Self>, ExecutionError> {
+        Self::prepare_node(
+            compiled,
+            prepared,
+            compiled.expression.root,
+            false,
+            control,
+            account,
+        )
+    }
+
+    fn prepare_node(
+        compiled: &'p CompiledQuery,
+        prepared: &Prepared<'_>,
+        root: NodeId,
+        constant_parameter: bool,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Option<Self>, ExecutionError> {
         use TokenKind::*;
         let expression = &compiled.expression;
         let arena = &expression.arena;
-        let root = expression.root;
         if arena[root].value_type == ValueType::String {
             let inner = arena.unparenthesized(root, control, account)?;
             let Expr::String(value) = &arena[inner].expression else {
@@ -285,6 +312,9 @@ impl<'p> ScalarPlan<'p> {
                 _ => return Ok(None),
             };
             if let Some(operation) = operation {
+                if constant_parameter && !operation.constant_parameter() {
+                    return Ok(None);
+                }
                 tasks.push(Task::Apply(operation));
             }
             for child in value.children().rev() {
@@ -337,20 +367,10 @@ impl<'p> ScalarPlan<'p> {
         };
         let mut traversal = Traversal::new(clock.into(), plan.shortcut);
         while let Some((time_ms, _)) = traversal.current() {
-            let mut values = Values {
-                stack: &mut plan.values,
-                samples: OwnedSamples::new(account, 0),
-            };
-            {
+            let values = {
                 let _inner = account.phase(Phase::Inner);
-                control.check()?;
-                for instruction in &*plan.instructions {
-                    control.check()?;
-                    account.work(1);
-                    let value = instruction.evaluate(&mut values, time_ms, control, account)?;
-                    values.push(value);
-                }
-            }
+                plan.evaluate(time_ms, control, account)?
+            };
             if let Some(value) = values.stack[0] {
                 match clock.value_type {
                     ValueType::Scalar => sink
@@ -375,6 +395,52 @@ impl<'p> ScalarPlan<'p> {
         }
         Ok(())
     }
+}
+
+impl NumericPlan {
+    fn evaluate(
+        &mut self,
+        time_ms: i64,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Values<'_>, ExecutionError> {
+        let mut values = Values {
+            stack: &mut self.values,
+            samples: OwnedSamples::new(account, 0),
+        };
+        control.check()?;
+        for instruction in &*self.instructions {
+            control.check()?;
+            account.work(1);
+            let value = instruction.evaluate(&mut values, time_ms, control, account)?;
+            values.push(value);
+        }
+        Ok(values)
+    }
+}
+
+/// Read a scalar argument whose value is independent of every series and evaluation tick.
+pub(super) fn parameter(
+    query: &CompiledQuery,
+    prepared: &Prepared<'_>,
+    node: NodeId,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<Option<f64>, ExecutionError> {
+    let source = &query.expression.arena[node];
+    if let Expr::Number { value, .. } = source.expression {
+        return Ok(Some(value));
+    }
+    if source.value_type != ValueType::Scalar || !prepared.flags().invariants[node.0] {
+        return Ok(None);
+    }
+    let Some(ScalarPlan(Program::Numeric(mut plan))) =
+        ScalarPlan::prepare_node(query, prepared, node, true, control, account)?
+    else {
+        return Ok(None);
+    };
+    let values = plan.evaluate(prepared.evaluator_header().start_ms, control, account)?;
+    Ok(values.stack[0])
 }
 
 fn arithmetic(operator: TokenKind) -> bool {

@@ -416,7 +416,9 @@ impl Plan {
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
         let (function, parameters, argument) = loop {
-            if let Some((map, vector)) = Map::scalar_argument(query, node, control, account)? {
+            if let Some((map, vector)) =
+                Map::scalar_argument(query, prepared, node, control, account)?
+            {
                 maps.push(map);
                 node = vector;
                 continue;
@@ -474,10 +476,8 @@ impl Plan {
             let mut values = [0.; 2];
             for (slot, &parameter) in values.iter_mut().zip(parameters) {
                 let id = arena.unparenthesized(parameter, control, account)?;
-                let Expr::Number {
-                    value,
-                    duration: false,
-                } = arena[id].expression
+                let Some(value) =
+                    streaming_scalar::parameter(query, prepared, id, control, account)?
                 else {
                     return Err(unsupported().into());
                 };
@@ -520,7 +520,11 @@ impl Plan {
             // Literal arguments have no source effects. A reached root rejects before expansion.
             if node == root
                 && let Some(error) = crate::evaluator::matrix_modifier_error(
-                    &query.expression, prepared, node, control, account,
+                    &query.expression,
+                    prepared,
+                    node,
+                    control,
+                    account,
                 )?
             {
                 return Ok(PreparedQuery::InvalidModifier(error));
@@ -588,11 +592,13 @@ impl Plan {
                     (false, [Map::Histogram { .. }]) => true,
                     (
                         true,
-                        [Map::Function(
-                            PointwiseFunction::HistogramCount
-                            | PointwiseFunction::HistogramSum
-                            | PointwiseFunction::HistogramAvg,
-                        )],
+                        [
+                            Map::Function(
+                                PointwiseFunction::HistogramCount
+                                | PointwiseFunction::HistogramSum
+                                | PointwiseFunction::HistogramAvg,
+                            ),
+                        ],
                     ) => matches!(
                         function,
                         RangeFunction::Rate(RateFunction::Instant { .. })

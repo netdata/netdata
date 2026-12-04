@@ -271,7 +271,8 @@ impl SelectionPlan {
                     node = *inner;
                 }
                 Expr::Binary { .. } => {
-                    let Some((map, vector)) = Map::scalar_argument(query, node, control, account)?
+                    let Some((map, vector)) =
+                        Map::scalar_argument(query, prepared, node, control, account)?
                     else {
                         return Ok(None);
                     };

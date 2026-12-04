@@ -1764,6 +1764,47 @@ fn nested_scalar_maps_keep_the_diagnostic_from_each_productive_input_type() {
 }
 
 #[test]
+fn scalar_parameters_match_literals_on_selector_and_window_clocks() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for (expression, literal) in [
+        (
+            "round(quantile_over_time((1 + 1) / 4, counter_total[2s]), 4 / 2) * (1 < bool 2)",
+            "round(quantile_over_time(0.5, counter_total[2s]), 2) * 1",
+        ),
+        (
+            "predict_linear(counter_total[2s], 1m)",
+            "predict_linear(counter_total[2s], 60)",
+        ),
+        ("counter_total / (2 * 1s)", "counter_total / 2"),
+    ] {
+        for request in [
+            QueryRequest::Instant { time_ms: 3000 },
+            range(2000, 4000, 1000),
+        ] {
+            let run = |source: &str| {
+                let query = engine
+                    .compile(source.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
+                let provider = FixtureProvider::new(4, 1, 1);
+                let (answer, cost) = collect(&query, &provider, request, true);
+                assert!(answer.annotations.is_empty());
+                assert_eq!(answer.series.len(), 1);
+                (
+                    floats(&answer.series[0]),
+                    cost.statistics.samples.total_queryable_samples,
+                    cost.samples_fetched,
+                )
+            };
+            let expected = run(literal);
+            assert!(!expected.0.is_empty());
+            assert_eq!(run(expression), expected, "{expression}");
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn literal_map_parameters_apply_after_the_window_is_evaluated() {
     let control = Control::default();
     for (expression, expected) in [
@@ -1999,19 +2040,40 @@ fn stored_extended_rates_keep_boundary_resets_in_reference_order() {
 #[test]
 fn anchored_transitions_count_the_widened_matrix_and_compare_only_its_last_baseline() {
     fn sample(i: usize) -> Sample {
-        let (seconds, value) = [(2, 1.), (4, 100.), (5, 0.), (7, 10.), (8, 8.), (9, 20.), (10, 2.)][i];
-        Sample { time_ms: seconds * 1000, value: SampleValue::Float(value), ..crate::test_storage::counter(i) }
+        let (seconds, value) = [
+            (2, 1.),
+            (4, 100.),
+            (5, 0.),
+            (7, 10.),
+            (8, 8.),
+            (9, 20.),
+            (10, 2.),
+        ][i];
+        Sample {
+            time_ms: seconds * 1000,
+            value: SampleValue::Float(value),
+            ..crate::test_storage::counter(i)
+        }
     }
     let engine = Engine::default();
     let control = Control::default();
-    let mut options = EngineOptions { lookback_ms: 5000, ..EngineOptions::default() };
+    let mut options = EngineOptions {
+        lookback_ms: 5000,
+        ..EngineOptions::default()
+    };
     options.parser.extended_range_selectors = true;
     for (name, expected) in [("changes", 3.0_f64), ("resets", 2.)] {
         for (modifier, request, ticks) in [
             ("", QueryRequest::Instant { time_ms: 10000 }, 1),
             (" @ 12 offset 2s", range(1000, 4000, 1000), 4),
         ] {
-            let query = engine.compile(format!("{name}(counter_total[3s] anchored{modifier})").as_bytes(), options, &control).unwrap();
+            let query = engine
+                .compile(
+                    format!("{name}(counter_total[3s] anchored{modifier})").as_bytes(),
+                    options,
+                    &control,
+                )
+                .unwrap();
             for (count, members, productive) in [(7, 6, true), (4, 3, false)] {
                 for private in [false, true] {
                     let mut data = FixtureProvider::new(count, 1, 1);
@@ -2020,13 +2082,27 @@ fn anchored_transitions_count_the_widened_matrix_and_compare_only_its_last_basel
                     assert_eq!(result.series.len(), usize::from(productive));
                     if productive {
                         assert_eq!(result.series[0].points.len(), ticks);
-                        assert!(floats(&result.series[0]).iter().all(|(_, bits)| *bits == expected.to_bits()));
+                        assert!(
+                            floats(&result.series[0])
+                                .iter()
+                                .all(|(_, bits)| *bits == expected.to_bits())
+                        );
                     }
                     assert!(result.annotations.is_empty());
-                    assert_eq!(observed.statistics.samples.total_queryable_samples, members * ticks as u64);
+                    assert_eq!(
+                        observed.statistics.samples.total_queryable_samples,
+                        members * ticks as u64
+                    );
                     if private {
                         assert_eq!(observed.statistics.samples.samples_read, members);
-                        assert_eq!(data.series[0].source.counters.opened.load(Ordering::Relaxed), 1);
+                        assert_eq!(
+                            data.series[0]
+                                .source
+                                .counters
+                                .opened
+                                .load(Ordering::Relaxed),
+                            1
+                        );
                     }
                     drop(result);
                     observed.assert_memory_released();
