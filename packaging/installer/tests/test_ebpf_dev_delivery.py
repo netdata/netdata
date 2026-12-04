@@ -119,7 +119,14 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
             for header in shared_headers:
                 (src / header).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / header, src / header)
-            (src / ebpf_dir / 'config').symlink_to(ROOT / ebpf_dir / 'config', target_is_directory=True)
+            config_dir = src / ebpf_dir / 'config'
+            shutil.copytree(ROOT / ebpf_dir / 'config', config_dir)
+            health_dir = config_dir / 'health.d'
+            (health_dir / 'fixture.conf').touch()
+            (health_dir / 'ignored.txt').touch()
+            stock_config = Path('usr/lib/netdata/conf.d')
+            alerts = {stock_config / rule.relative_to(config_dir)
+                      for rule in health_dir.rglob('*.conf') if rule.is_file()}
             (src / 'src/go/cmd').symlink_to(ROOT / 'src/go/cmd', target_is_directory=True)
             (src / 'packaging').symlink_to(ROOT / 'packaging', target_is_directory=True)
             # Stub compilers to make the chosen architecture and rebuild inputs observable.
@@ -266,10 +273,8 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
                     subprocess.run(['cmake', '--install', str(build), '--prefix', str(stage)],
                                    check=True, stdout=subprocess.DEVNULL)
                     binary = Path('usr/libexec/netdata/plugins.d/ebpf-dev.plugin')
-                    config = Path('usr/lib/netdata/conf.d/ebpf-dev.conf')
-                    alert = Path('usr/lib/netdata/conf.d/health.d/ebpf-dev-sync.conf')
                     self.assertEqual({p.relative_to(stage) for p in stage.rglob('*') if p.is_file()},
-                                     {binary, config, alert} if enabled else set())
+                                     {binary, stock_config / 'ebpf-dev.conf', *alerts} if enabled else set())
                     if enabled:
                         self.assertEqual((stage / binary).stat().st_mode & 0o7777, 0o755)
 
