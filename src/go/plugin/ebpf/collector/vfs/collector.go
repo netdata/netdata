@@ -53,15 +53,16 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	store       metrix.CollectorStore
-	meter       metrix.SnapshotMeter
-	host        counters
-	scopes      [3]counters
-	classifiers *workload.Service
-	scoped      *workload.Subscription
-	open        func() (native.Reader, error)
-	openScoped  func() (native.ScopedReader, error)
-	reader      native.Reader
+	store          metrix.CollectorStore
+	meter          metrix.SnapshotMeter
+	host           counters
+	scopes         [3]counters
+	classifiers    *workload.Service
+	scoped         *workload.Subscription
+	open           func() (native.Reader, error)
+	openScoped     func() (native.ScopedReader, error)
+	reader         native.Reader
+	fsyncAvailable bool
 }
 
 func newCounters(meter metrix.SnapshotMeter, prefix string) counters {
@@ -135,7 +136,8 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 			reader.Close()
 			return fmt.Errorf("start VFS classification: %w", err)
 		}
-		c.reader, c.scoped = reader, sub
+		c.scoped = sub
+		c.useReader(reader)
 		ready()
 		return sub.Run()
 	}
@@ -148,10 +150,19 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		reader.Close()
 		return err
 	}
-	c.reader = reader
+	c.useReader(reader)
 	ready()
 	<-ctx.Done()
 	return ctx.Err()
+}
+
+func (c *Collector) useReader(reader native.Reader) {
+	fsyncErr := reader.FsyncError()
+	c.fsyncAvailable = fsyncErr == nil
+	if fsyncErr != nil {
+		c.Warningf("omitting VFS fsync dimensions: %v", fsyncErr)
+	}
+	c.reader = reader
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
@@ -175,7 +186,7 @@ func (c *Collector) collectHost(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	c.host.observe(sample, c.ReportErrors)
+	c.observe(&c.host, sample)
 	return nil
 }
 
@@ -190,13 +201,16 @@ func (c *Collector) observeScope(s workload.Series) {
 			sample.Errors[i] = s.Total(process.VFSReadError + process.EventKind(i))
 		}
 	}
-	c.scopes[s.Class].observe(sample, c.ReportErrors, c.meter.LabelSet(s.Labels...))
+	c.observe(&c.scopes[s.Class], sample, c.meter.LabelSet(s.Labels...))
 }
 
-func (m *counters) observe(sample native.Snapshot, reportErrors bool, labels ...metrix.LabelSet) {
+func (c *Collector) observe(m *counters, sample native.Snapshot, labels ...metrix.LabelSet) {
 	for i, calls := range sample.Calls {
+		if i == int(native.Fsync) && !c.fsyncAvailable {
+			continue
+		}
 		m.calls[i].ObserveTotal(metrix.SampleValue(calls), labels...)
-		if reportErrors {
+		if c.ReportErrors {
 			m.errors[i].ObserveTotal(metrix.SampleValue(sample.Errors[i]), labels...)
 		}
 	}

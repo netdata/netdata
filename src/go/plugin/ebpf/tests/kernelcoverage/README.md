@@ -139,15 +139,22 @@ sudo env NETDATA_EBPF_TEST_VFS=1 NETDATA_EBPF_TEST_VFS_WORKER="$PWD/vfs-workload
 
 The worker checks results from scalar and vectored reads and writes, including
 short transfers, EOF and errors. It opens regular files and FIFOs, covers
-both ordinary and path-only opens, uses
-`mknod` with `S_IFREG` to exercise `vfs_create`, and issues successful and failed
-calls for each measured operation. It syncs a whole file with `fsync` and
+both ordinary and path-only opens, uses `mknod` with `S_IFREG` to exercise
+`vfs_create`, and issues successful and failed calls for each measured
+operation. It syncs a whole file with `fsync` and
 `fdatasync`, syncs part of a mapped file with `msync(MS_SYNC)`, and tries to
 sync a FIFO. The test compares exact deltas from both host counter modes and
 matches the worker's signed completion results to its proc identity. It
 confirms a FIFO read has entered `vfs_read`, moves the blocked worker to a
 second cgroup, then releases the read. The completion must carry the second
 cgroup and the three bytes actually returned.
+
+On a guest where the reader cannot verify full-file sync coverage, such as
+Debian 7.4-rc4 amd64, add `NETDATA_EBPF_TEST_VFS_NO_FSYNC=1` to the test command.
+The same worker exercises full-file and partial syncs. The test requires an
+fsync startup diagnostic from each reader, zero sync calls and errors, and
+zero scoped sync completions. It also checks the other five operations and
+completion-time cgroup attribution.
 
 ## Swap requests and workload ownership
 

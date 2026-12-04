@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -29,6 +30,7 @@ func TestVFS(t *testing.T) {
 	}
 	path := os.Getenv("NETDATA_EBPF_TEST_VFS_WORKER")
 	require.NotEmpty(t, path, "compile testdata/vfs/workload.c and supply its path")
+	wantNoFsync := os.Getenv("NETDATA_EBPF_TEST_VFS_NO_FSYNC") == "1"
 
 	fixture := filepath.Join(t.TempDir(), "fixture")
 	out, err := exec.CommandContext(t.Context(), path, "prepare", fixture).CombinedOutput()
@@ -49,6 +51,15 @@ func TestVFS(t *testing.T) {
 	scoped, err := vfs.OpenScoped()
 	require.NoError(t, err)
 	defer scoped.Close()
+	hostFsyncErr, scopedFsyncErr := host.FsyncError(), scoped.FsyncError()
+	if wantNoFsync {
+		require.Error(t, hostFsyncErr, "expected the host-only reader to report unavailable fsync coverage")
+		require.Error(t, scopedFsyncErr, "expected the scoped reader to report unavailable fsync coverage")
+		t.Logf("fsync unavailable in both modes: host-only: %v, scoped: %v", hostFsyncErr, scopedFsyncErr)
+	} else {
+		require.NoError(t, hostFsyncErr, "expected full fsync coverage in the host-only reader")
+		require.NoError(t, scopedFsyncErr, "expected full fsync coverage in the scoped reader")
+	}
 
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -62,6 +73,12 @@ func TestVFS(t *testing.T) {
 
 	// Socket commands and acknowledgments do not enter the measured VFS methods.
 	before := readVFSHostSnapshots(t, host, scoped)
+	if wantNoFsync {
+		for _, snapshot := range before {
+			require.Zero(t, snapshot.Calls[vfs.Fsync], "fsync calls before the workload")
+			require.Zero(t, snapshot.Errors[vfs.Fsync], "fsync errors before the workload")
+		}
+	}
 	worker.send(t, 'a')
 	worker.expect(t, 'd')
 	after := readVFSHostSnapshots(t, host, scoped)
@@ -70,6 +87,10 @@ func TestVFS(t *testing.T) {
 		Errors:     [vfs.OperationCount]uint64{vfs.Read: 2, vfs.Write: 3, vfs.OpenFile: 1, vfs.Create: 1, vfs.Unlink: 1, vfs.Fsync: 2},
 		ReadBytes:  35,
 		WriteBytes: 31,
+	}
+	if wantNoFsync {
+		want.Calls[vfs.Fsync] = 0
+		want.Errors[vfs.Fsync] = 0
 	}
 	checkVFSHostDeltas(t, "file workload", before, after, want)
 
@@ -103,6 +124,14 @@ func TestVFS(t *testing.T) {
 		{process.VFSUnlink, -int64(unix.EACCES), group},
 	}
 	events := drainVFS(t, scoped)
+	if wantNoFsync {
+		wantEvents = slices.DeleteFunc(wantEvents, func(event vfsCompletion) bool {
+			return event.kind == process.VFSFsync
+		})
+		for _, event := range events {
+			require.NotEqual(t, process.VFSFsync, event.Kind, "unexpected scoped sync completion")
+		}
+	}
 	assert.Equal(t, wantEvents, workerVFSCompletions(events, pid), "file operation completions")
 
 	worker.send(t, 'm')

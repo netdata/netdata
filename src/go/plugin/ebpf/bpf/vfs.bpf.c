@@ -30,6 +30,48 @@ struct {
     __type(value, __u64);
 } vfs_reader_filter SEC(".maps");
 
+struct {
+    __uint(type, PROCESS_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, struct nd_vfs_sync_check);
+} vfs_sync_check SEC(".maps");
+
+struct super_block {
+    __u32 s_dev;
+} __attribute__((preserve_access_index));
+
+struct inode {
+    unsigned long i_ino;
+    struct super_block *i_sb;
+} __attribute__((preserve_access_index));
+
+struct file {
+    struct inode *f_inode;
+} __attribute__((preserve_access_index));
+
+// Attached only while exercising sync calls on the private startup file.
+SEC("fexit")
+int vfs_check_sync(const volatile __u64 *ctx)
+{
+    if ((__s32)ctx[4] != 0)
+        return 0;
+
+    const __u32 key = 0;
+    struct nd_vfs_sync_check *check = bpf_map_lookup_elem(&vfs_sync_check, &key);
+    if (!check)
+        return 0;
+
+    const struct file *file = (const struct file *)ctx[0];
+    const struct inode *inode = BPF_CORE_READ(file, f_inode);
+    unsigned long ino;
+    __u32 dev;
+    if (inode && !BPF_CORE_READ_INTO(&ino, inode, i_ino) && ino == check->inode &&
+        !BPF_CORE_READ_INTO(&dev, inode, i_sb, s_dev) && dev == check->device)
+        __sync_fetch_and_add(&check->hits, 1);
+    return 0;
+}
+
 static __always_inline void vfs_emit(__u32 kind, __s64 result)
 {
     struct nd_process_event event = {

@@ -3,8 +3,10 @@
 package vfs
 
 import (
+	"errors"
 	"net"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,7 +21,7 @@ import (
 )
 
 type scopedReader struct {
-	*ebpftest.Reader[native.Snapshot]
+	*testReader
 	mu     sync.Mutex
 	events []process.Event
 }
@@ -37,10 +39,21 @@ func (r *scopedReader) Drain() (process.Batch, error) {
 }
 
 func TestManagedVFSScopes(t *testing.T) {
+	t.Run("with_fsync", func(t *testing.T) { testManagedVFSScopes(t, nil) })
+	t.Run("without_fsync", func(t *testing.T) {
+		testManagedVFSScopes(t, errors.New("full file sync was not observed"))
+	})
+}
+
+func testManagedVFSScopes(t *testing.T, fsyncErr error) {
+	t.Helper()
 	run := t.TempDir()
 	t.Setenv("NETDATA_RUN_DIR", run)
 	r := &scopedReader{
-		Reader: ebpftest.NewReader[native.Snapshot](t.Context()),
+		testReader: &testReader{
+			Reader:   ebpftest.NewReader[native.Snapshot](t.Context()),
+			fsyncErr: fsyncErr,
+		},
 	}
 	c := New(workload.New())
 	c.CollectPIDs, c.ReportErrors = true, true
@@ -113,7 +126,7 @@ func TestManagedVFSScopes(t *testing.T) {
 		completion(process.VFSOpen, 26, 17, 0),
 		completion(process.VFSCreate, 27, 21, -17),
 		completion(process.VFSUnlink, 28, 17, -2),
-		completion(process.VFSFsync, 29, 21, 0),
+		completion(process.VFSFsync, 29, 21, -5),
 	)
 	r.mu.Unlock()
 	send(apps, `{"type":"apps","rows":[{"pid":10,"from":19,"to":21,"id":"worker","name":"VFS worker"}]}`)
@@ -128,7 +141,7 @@ func TestManagedVFSScopes(t *testing.T) {
 			labels: []string{"'app_id' 'worker'", "'app_group' 'VFS worker'"},
 		},
 		"app.ebpf_vfs_errors": {
-			sample: "SET 'read' = 1\nSET 'write' = 0\nSET 'open' = 0\nSET 'create' = 1\nSET 'unlink' = 1\nSET 'fsync' = 0\n",
+			sample: "SET 'read' = 1\nSET 'write' = 0\nSET 'open' = 0\nSET 'create' = 1\nSET 'unlink' = 1\nSET 'fsync' = 1\n",
 		},
 		"app.ebpf_vfs_io_bytes": {
 			sample: "SET 'read' = 3\nSET 'write' = 8195\n",
@@ -148,7 +161,7 @@ func TestManagedVFSScopes(t *testing.T) {
 			labels: []string{"'scope_target' 'writer.service'", "'cgroup_id' '21'"},
 		},
 		"systemd.service.vfs_errors": {
-			sample: "SET 'read' = 0\nSET 'write' = 0\nSET 'open' = 0\nSET 'create' = 1\nSET 'unlink' = 0\nSET 'fsync' = 0\n",
+			sample: "SET 'read' = 0\nSET 'write' = 0\nSET 'open' = 0\nSET 'create' = 1\nSET 'unlink' = 0\nSET 'fsync' = 1\n",
 		},
 		"systemd.service.vfs_io_bytes": {
 			sample: "SET 'read' = 0\nSET 'write' = 8195\n",
@@ -166,7 +179,12 @@ func TestManagedVFSScopes(t *testing.T) {
 				ids[context], definitions[context] = id, def
 			}
 			assert.NotEmpty(collect, ids[context], context)
-			assert.Equal(collect, expected.sample, chartSample(wire, ids[context]), context)
+			sample := chartSample(wire, ids[context])
+			if strings.HasSuffix(context, "_io_bytes") {
+				assert.Equal(collect, expected.sample, sample, context)
+			} else {
+				assertOperationChart(collect, sample, definitions[context], fsyncErr == nil, expected.sample)
+			}
 			for _, label := range expected.labels {
 				assert.Contains(collect, definitions[context], label, context)
 			}
@@ -175,4 +193,5 @@ func TestManagedVFSScopes(t *testing.T) {
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 	job.Cleanup()
 	require.EqualValues(t, 1, r.CloseCount())
+	require.Equal(t, 1, r.fsyncChecks)
 }

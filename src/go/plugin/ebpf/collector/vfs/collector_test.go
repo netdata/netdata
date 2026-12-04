@@ -17,6 +17,17 @@ import (
 	"gopkg.in/yaml.v2"
 )
 
+type testReader struct {
+	*ebpftest.Reader[native.Snapshot]
+	fsyncErr    error
+	fsyncChecks int
+}
+
+func (r *testReader) FsyncError() error {
+	r.fsyncChecks++
+	return r.fsyncErr
+}
+
 func TestVFSConfiguration(t *testing.T) {
 	reg := collectorapi.Registry{}
 	Register(reg, workload.New())
@@ -39,15 +50,25 @@ func TestVFSConfiguration(t *testing.T) {
 }
 
 func TestManagedVFSHost(t *testing.T) {
-	for name, reportErrors := range map[string]bool{"default": false, "show_errors": true} {
+	for name, tc := range map[string]struct {
+		reportErrors bool
+		fsyncErr     error
+	}{
+		"default":       {},
+		"show_errors":   {reportErrors: true},
+		"without_fsync": {reportErrors: true, fsyncErr: errors.New("full file sync was not observed")},
+	} {
 		t.Run(name, func(t *testing.T) {
 			c := New(workload.New())
-			c.ReportErrors = reportErrors
+			c.ReportErrors = tc.reportErrors
 			c.open = func() (native.Reader, error) {
 				t.Fatal("configuration preflight attached VFS probes")
 				return nil, nil
 			}
-			r := ebpftest.NewReader[native.Snapshot](t.Context())
+			r := &testReader{
+				Reader:   ebpftest.NewReader[native.Snapshot](t.Context()),
+				fsyncErr: tc.fsyncErr,
+			}
 			job := ebpftest.NewJob[native.Snapshot](t, "vfs", c, c.UpdateEvery)
 			attaching, release := make(chan struct{}), make(chan struct{})
 			c.open = func() (native.Reader, error) {
@@ -74,7 +95,7 @@ func TestManagedVFSHost(t *testing.T) {
 				ReadBytes:  4097,
 				WriteBytes: 8195,
 			}
-			wire := job.Collect(r, ebpftest.ReadResult[native.Snapshot]{
+			wire := job.Collect(r.Reader, ebpftest.ReadResult[native.Snapshot]{
 				Snapshot: snapshot,
 			})
 			calls, callsDef := chartDeclaration(wire, "filesystem.vfs_calls")
@@ -85,42 +106,58 @@ func TestManagedVFSHost(t *testing.T) {
 			assert.Contains(t, throughputDef, "'bytes/s'")
 			assert.Contains(t, throughputDef, "DIMENSION 'read' 'read' 'incremental' '1' '1'")
 			assert.Contains(t, throughputDef, "DIMENSION 'write' 'write' 'incremental' '-1' '1'")
-			assert.Equal(
+			assertOperationChart(
 				t,
-				"SET 'read' = 8\nSET 'write' = 7\nSET 'open' = 6\nSET 'create' = 5\nSET 'unlink' = 4\nSET 'fsync' = 3\n",
 				chartSample(wire, calls),
+				callsDef,
+				tc.fsyncErr == nil,
+				"SET 'read' = 8\nSET 'write' = 7\nSET 'open' = 6\nSET 'create' = 5\nSET 'unlink' = 4\nSET 'fsync' = 3\n",
 			)
 			assert.Equal(t, "SET 'read' = 4097\nSET 'write' = 8195\n", chartSample(wire, throughput))
 			assert.NotContains(t, wire, "'app.ebpf_vfs_calls'")
 			assert.NotContains(t, wire, "'cgroup.vfs_calls'")
 			assert.NotContains(t, wire, "'systemd.service.vfs_calls'")
 			failures, failuresDef := chartDeclaration(wire, "filesystem.vfs_errors")
-			if reportErrors {
+			if tc.reportErrors {
 				require.NotEmpty(t, failures)
 				assert.Contains(t, failuresDef, "'errors/s'")
-				assert.Equal(
+				assertOperationChart(
 					t,
-					"SET 'read' = 1\nSET 'write' = 2\nSET 'open' = 3\nSET 'create' = 4\nSET 'unlink' = 0\nSET 'fsync' = 1\n",
 					chartSample(wire, failures),
+					failuresDef,
+					tc.fsyncErr == nil,
+					"SET 'read' = 1\nSET 'write' = 2\nSET 'open' = 3\nSET 'create' = 4\nSET 'unlink' = 0\nSET 'fsync' = 1\n",
 				)
 			} else {
 				assert.Empty(t, failures)
 			}
 
-			wire = job.Collect(r, ebpftest.ReadResult[native.Snapshot]{
+			wire = job.Collect(r.Reader, ebpftest.ReadResult[native.Snapshot]{
 				Err: errors.New("map read failed"),
 			})
 			assert.Empty(t, chartSample(wire, calls))
 			assert.Empty(t, chartSample(wire, throughput))
 			snapshot.ReadBytes += 3
-			wire = job.Collect(r, ebpftest.ReadResult[native.Snapshot]{
+			wire = job.Collect(r.Reader, ebpftest.ReadResult[native.Snapshot]{
 				Snapshot: snapshot,
 			})
 			assert.Equal(t, "SET 'read' = 4100\nSET 'write' = 8195\n", chartSample(wire, throughput))
 			job.Cleanup()
 			assert.EqualValues(t, 1, r.CloseCount())
+			assert.Equal(t, 1, r.fsyncChecks)
 		})
 	}
+}
+
+func assertOperationChart(t assert.TestingT, actual, definition string, fsyncAvailable bool, expected string) {
+	const fsyncDimension = "DIMENSION 'fsync'"
+	if fsyncAvailable {
+		assert.Contains(t, definition, fsyncDimension+" 'fsync' 'incremental'")
+	} else {
+		assert.NotContains(t, definition, fsyncDimension)
+		expected, _, _ = strings.Cut(expected, "SET 'fsync' = ")
+	}
+	assert.Equal(t, expected, actual)
 }
 
 func chartDeclaration(wire, context string) (string, string) {

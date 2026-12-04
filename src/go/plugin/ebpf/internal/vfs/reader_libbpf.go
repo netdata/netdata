@@ -21,6 +21,7 @@ import (
 type reader struct {
 	handle     *C.struct_nd_vfs_reader
 	witnessErr error
+	fsyncErr   error
 }
 
 var errClosed = errors.New("vfs reader is closed")
@@ -36,7 +37,7 @@ var operations = [OperationCount]int{
 
 // Open attaches host-only native VFS completion probes.
 func Open() (Reader, error) {
-	r, err := open(false, false)
+	r, err := open(false)
 	if err != nil {
 		return nil, err
 	}
@@ -45,12 +46,43 @@ func Open() (Reader, error) {
 
 // OpenScoped adds issuer and cgroup observations and attempts to enable proc witnesses.
 func OpenScoped() (ScopedReader, error) {
-	r, witnessErr := open(true, true)
-	if witnessErr == nil {
-		return r, nil
+	r, err := open(true)
+	if err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func open(scoped bool) (*reader, error) {
+	if err := kernelbtf.Require(); err != nil {
+		return nil, err
+	}
+	var operation *C.char
+	var fsyncErr error
+	if status := C.nd_vfs_check_sync(&operation); status != 0 {
+		fsyncErr = fmt.Errorf("%s: %w", C.GoString(operation), syscall.Errno(-status))
 	}
 
-	r, err := open(true, false)
+	r, err := openWithWitness(scoped, fsyncErr)
+	if err == nil || fsyncErr != nil {
+		return r, err
+	}
+
+	// libbpf loads the selected programs together. If opening works only
+	// with the sync program disabled, keep the other operations available.
+	r, fallbackErr := openWithWitness(scoped, err)
+	if fallbackErr == nil {
+		return r, nil
+	}
+	return nil, err
+}
+
+func openWithWitness(scoped bool, fsyncErr error) (*reader, error) {
+	r, witnessErr := attach(scoped, scoped, fsyncErr)
+	if !scoped || witnessErr == nil {
+		return r, witnessErr
+	}
+	r, err := attach(scoped, false, fsyncErr)
 	if err != nil {
 		return nil, err
 	}
@@ -58,18 +90,21 @@ func OpenScoped() (ScopedReader, error) {
 	return r, nil
 }
 
-func open(scoped, witness bool) (*reader, error) {
-	if err := kernelbtf.Require(); err != nil {
-		return nil, err
-	}
-	var r reader
+func attach(scoped, witness bool, fsyncErr error) (*reader, error) {
+	r := reader{fsyncErr: fsyncErr}
 	var operation, target *C.char
-	if status := C.nd_vfs_open(&r.handle, C.bool(scoped), C.bool(witness), &operation, &target); status != 0 {
+	var fsyncAttachError C.int
+	status := C.nd_vfs_open(&r.handle, C.bool(scoped), C.bool(witness), C.bool(fsyncErr == nil),
+		&operation, &target, &fsyncAttachError)
+	if status != 0 {
 		err := syscall.Errno(-status)
 		if target != nil {
 			return nil, fmt.Errorf("vfs: %s (%s): %w", C.GoString(operation), C.GoString(target), err)
 		}
 		return nil, fmt.Errorf("vfs: %s: %w", C.GoString(operation), err)
+	}
+	if fsyncAttachError != 0 {
+		r.fsyncErr = fmt.Errorf("attach vfs_fsync_range: %w", syscall.Errno(-fsyncAttachError))
 	}
 	return &r, nil
 }
@@ -93,6 +128,8 @@ func (r *reader) Read() (Snapshot, error) {
 	}
 	return snapshot, nil
 }
+
+func (r *reader) FsyncError() error { return r.fsyncErr }
 
 func (r *reader) Close() {
 	C.nd_vfs_close(r.handle)

@@ -8,8 +8,9 @@
 
 struct nd_vfs_reader;
 
-int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, const char **operation,
-                const char **target);
+int nd_vfs_check_sync(const char **operation);
+int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, bool fsync,
+                const char **operation, const char **target, int *fsync_attach_error);
 int nd_vfs_read(struct nd_vfs_reader *reader, struct nd_vfs_counts counts[ND_VFS_OPERATIONS],
                 uint32_t *failed_key);
 int nd_vfs_drain(struct nd_vfs_reader *reader, struct nd_scope_batch *batch);

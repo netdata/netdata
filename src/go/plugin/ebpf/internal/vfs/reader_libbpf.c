@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //go:build linux && (amd64 || arm64) && cgo && netdata_ebpf_libbpf
 
+#define _GNU_SOURCE
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unistd.h>
+
 #include <bpf/btf.h>
 
 #include "../bpf_object.h"
@@ -23,18 +29,22 @@ struct nd_vfs_target {
 
 #define VFS_PROGRAMS(name, slot) {slot, #name "_" #slot, #name "_" #slot "_scoped"}
 #define VFS_FIXED_TARGET(name, operation, kind, bits, slot) \
-    {#name, bits, {VFS_PROGRAMS(name, slot)}, false},
+    [ND_VFS_TARGET_##name] = {#name, bits, {VFS_PROGRAMS(name, slot)}, false},
 #define VFS_VARIABLE_TARGET(name, operation, kind, bits, first, second) \
-    {#name, bits, {VFS_PROGRAMS(name, first), VFS_PROGRAMS(name, second)}, false},
+    [ND_VFS_TARGET_##name] = {#name, bits, {VFS_PROGRAMS(name, first), VFS_PROGRAMS(name, second)}, false},
 
 #define VFS_OPTIONAL_TARGET(name, operation, kind, bits, slot) \
-    {#name, bits, {VFS_PROGRAMS(name, slot)}, true},
+    [ND_VFS_TARGET_##name] = {#name, bits, {VFS_PROGRAMS(name, slot)}, true},
+#define VFS_TARGET_INDEX(name, ...) ND_VFS_TARGET_##name,
 
-static const struct nd_vfs_target targets[] = {
-    ND_VFS_TARGETS(VFS_FIXED_TARGET, VFS_VARIABLE_TARGET, VFS_OPTIONAL_TARGET)
+enum {
+    ND_VFS_TARGETS(VFS_TARGET_INDEX, VFS_TARGET_INDEX, VFS_TARGET_INDEX)
+    ND_VFS_TARGET_COUNT,
 };
 
-enum { ND_VFS_TARGET_COUNT = sizeof(targets) / sizeof(targets[0]) };
+static const struct nd_vfs_target targets[ND_VFS_TARGET_COUNT] = {
+    ND_VFS_TARGETS(VFS_FIXED_TARGET, VFS_VARIABLE_TARGET, VFS_OPTIONAL_TARGET)
+};
 
 struct nd_vfs_reader {
     struct bpf_object *object;
@@ -88,8 +98,8 @@ static int target_return_slot(const struct btf *btf, const struct nd_vfs_target 
     return (int)count;
 }
 
-static int resolve_targets(const char *names[ND_VFS_TARGET_COUNT], bool scoped, const char **operation,
-                           const char **target_name)
+static int resolve_targets(const char *names[ND_VFS_TARGET_COUNT], bool scoped, bool fsync,
+                           const char **operation, const char **target_name)
 {
     *operation = "parse running-kernel BTF";
     struct btf *btf = btf__parse(ND_KERNEL_BTF_PATH, NULL);
@@ -99,6 +109,8 @@ static int resolve_targets(const char *names[ND_VFS_TARGET_COUNT], bool scoped, 
 
     *operation = "resolve a supported fexit return layout in running-kernel BTF";
     for (size_t i = 0; i < ND_VFS_TARGET_COUNT; i++) {
+        if (i == ND_VFS_TARGET_vfs_fsync_range && !fsync)
+            continue;
         const struct nd_vfs_target *target = &targets[i];
         *target_name = target->name;
         int slot = target_return_slot(btf, target);
@@ -124,6 +136,176 @@ static int resolve_targets(const char *names[ND_VFS_TARGET_COUNT], bool scoped, 
     return status;
 }
 
+static int disable_autoload(struct bpf_object *object)
+{
+    struct bpf_program *program;
+    bpf_object__for_each_program(program, object) {
+        int status = bpf_program__set_autoload(program, false);
+        if (status)
+            return status;
+    }
+    return 0;
+}
+
+static int read_sync_hits(int syscall_status, const struct bpf_map *check, uint32_t *previous)
+{
+    if (syscall_status)
+        return -errno;
+
+    uint32_t key = 0;
+    struct nd_vfs_sync_check state;
+    int status = bpf_map__lookup_elem(check, &key, sizeof(key), &state, sizeof(state), 0);
+    if (status)
+        return status;
+
+    bool matched = state.hits == *previous + 1;
+    *previous = state.hits;
+    return matched;
+}
+
+static int check_sync_calls(int fd, void *address, size_t length, const struct bpf_map *check,
+                            const char **operation)
+{
+    // Sample after each call so one path cannot mask the absence of another.
+    const char *missing = NULL;
+    uint32_t previous = 0;
+    *operation = "exercise fsync on a private memfd";
+    int status = read_sync_hits(fsync(fd), check, &previous);
+    if (status < 0)
+        return status;
+    if (!status)
+        missing = "fsync on the private memfd did not reach vfs_fsync_range exactly once";
+
+    *operation = "exercise fdatasync on a private memfd";
+    status = read_sync_hits(fdatasync(fd), check, &previous);
+    if (status < 0)
+        return status;
+    if (!status && !missing)
+        missing = "fdatasync on the private memfd did not reach vfs_fsync_range exactly once";
+
+    *operation = "exercise partial msync on a private memfd";
+    status = read_sync_hits(msync(address, length, MS_SYNC), check, &previous);
+    if (status < 0)
+        return status;
+    if (!status && !missing)
+        missing = "partial msync on the private memfd did not reach vfs_fsync_range exactly once";
+
+    *operation = missing;
+    return missing ? -ENODATA : 0;
+}
+
+int nd_vfs_check_sync(const char **operation)
+{
+    const struct nd_vfs_target *target = &targets[ND_VFS_TARGET_vfs_fsync_range];
+    *operation = "parse running-kernel BTF for vfs_fsync_range";
+    struct btf *btf = btf__parse(ND_KERNEL_BTF_PATH, NULL);
+    int status = (int)libbpf_get_error(btf);
+    if (status)
+        return status;
+
+    *operation = "resolve a supported vfs_fsync_range fexit layout";
+    int slot = target_return_slot(btf, target);
+    btf__free(btf);
+    if (slot < 0)
+        return slot;
+    if ((unsigned int)slot != target->programs[0].slot)
+        return -EOPNOTSUPP;
+
+    *operation = "open embedded VFS sync check probe";
+    struct bpf_object *object = nd_bpf_object_open(netdata_vfs_elf, sizeof(netdata_vfs_elf), "netdata_vfs_check");
+    status = (int)libbpf_get_error(object);
+    if (status)
+        return status;
+
+    int fd = -1;
+    void *address = MAP_FAILED;
+    size_t length = 0;
+    struct bpf_link *link = NULL;
+
+    *operation = "select the temporary VFS sync check program and map";
+    status = disable_autoload(object);
+    if (status)
+        goto done;
+    struct bpf_program *probe = bpf_object__find_program_by_name(object, "vfs_check_sync");
+    struct bpf_map *check = bpf_object__find_map_by_name(object, "vfs_sync_check");
+    if (!probe || !check) {
+        status = -ENOENT;
+        goto done;
+    }
+    status = bpf_program__set_autoload(probe, true);
+    if (status)
+        goto done;
+    struct bpf_map *map;
+    bpf_object__for_each_map(map, object) {
+        status = bpf_map__set_autocreate(map, map == check);
+        if (status)
+            goto done;
+    }
+
+    *operation = "load the temporary vfs_fsync_range fexit program";
+    status = bpf_program__set_attach_target(probe, 0, target->name);
+    if (!status)
+        status = bpf_object__load(object);
+    if (status)
+        goto done;
+
+    *operation = "create a private memfd for the VFS sync check";
+    fd = memfd_create("netdata-vfs-sync-check", MFD_CLOEXEC);
+    if (fd < 0) {
+        status = -errno;
+        goto done;
+    }
+
+    *operation = "prepare a partial mapping of the private memfd";
+    long page_size = sysconf(_SC_PAGESIZE);
+    if (page_size <= 0) {
+        status = -EINVAL;
+        goto done;
+    }
+    length = (size_t)page_size;
+    if (ftruncate(fd, 2 * (off_t)page_size)) {
+        status = -errno;
+        goto done;
+    }
+    address = mmap(NULL, length, PROT_READ, MAP_SHARED, fd, page_size);
+    if (address == MAP_FAILED) {
+        status = -errno;
+        goto done;
+    }
+    *operation = "identify the private memfd to the VFS sync check probe";
+    struct stat identity;
+    if (fstat(fd, &identity)) {
+        status = -errno;
+        goto done;
+    }
+    const uint32_t key = 0;
+    const struct nd_vfs_sync_check state = {
+        .inode = identity.st_ino,
+        // The kernel stores dev_t with 20 minor bits, unlike userspace st_dev.
+        .device = (major(identity.st_dev) << 20) | minor(identity.st_dev),
+    };
+    status = bpf_map__update_elem(check, &key, sizeof(key), &state, sizeof(state), 0);
+    if (status)
+        goto done;
+
+    *operation = "attach the temporary vfs_fsync_range fexit program";
+    struct bpf_link *attached = bpf_program__attach_trace(probe);
+    status = (int)libbpf_get_error(attached);
+    if (status)
+        goto done;
+    link = attached;
+    status = check_sync_calls(fd, address, length, check, operation);
+
+done:
+    bpf_link__destroy(link);
+    if (address != MAP_FAILED)
+        munmap(address, length);
+    if (fd >= 0)
+        close(fd);
+    bpf_object__close(object);
+    return status;
+}
+
 void nd_vfs_close(struct nd_vfs_reader *reader)
 {
     if (!reader)
@@ -139,11 +321,11 @@ void nd_vfs_close(struct nd_vfs_reader *reader)
     free(reader);
 }
 
-int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, const char **operation,
-                const char **target_name)
+int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, bool fsync,
+                const char **operation, const char **target_name, int *fsync_attach_error)
 {
     const char *program_names[ND_VFS_TARGET_COUNT] = {0};
-    int status = resolve_targets(program_names, scoped, operation, target_name);
+    int status = resolve_targets(program_names, scoped, fsync, operation, target_name);
     if (status)
         return status;
 
@@ -159,12 +341,9 @@ int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, const cha
         goto fail;
 
     *operation = "configure VFS program loading";
-    struct bpf_program *program;
-    bpf_object__for_each_program(program, reader->object) {
-        status = bpf_program__set_autoload(program, false);
-        if (status)
-            goto fail;
-    }
+    status = disable_autoload(reader->object);
+    if (status)
+        goto fail;
 
     struct bpf_program *selected[ND_VFS_TARGET_COUNT] = {0};
     for (size_t i = 0; i < ND_VFS_TARGET_COUNT; i++) {
@@ -268,8 +447,12 @@ int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, const cha
         *target_name = targets[i].name;
         struct bpf_link *link = bpf_program__attach_trace(selected[i]);
         status = (int)libbpf_get_error(link);
-        if (status)
-            goto fail;
+        if (status) {
+            if (i != ND_VFS_TARGET_vfs_fsync_range)
+                goto fail;
+            *fsync_attach_error = status;
+            continue;
+        }
         reader->links[i] = link;
     }
     *target_name = NULL;

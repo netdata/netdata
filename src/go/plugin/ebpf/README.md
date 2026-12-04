@@ -33,8 +33,8 @@ An enabled job reports a startup error if it cannot use kernel BTF. The shipped
 | `app.ebpf_process_start`, `app.ebpf_thread_start`, `app.ebpf_task_exit`, `app.ebpf_task_released` | `calls`, per app group | `calls/s` |
 | `cgroup.process_create`, `cgroup.thread_create`, `cgroup.task_exit`, `cgroup.task_close` | `calls`, per cgroup | `calls/s` |
 | `systemd.service.process_create`, `systemd.service.thread_create`, `systemd.service.task_exit`, `systemd.service.task_close` | `calls`, per service | `calls/s` |
-| `filesystem.vfs_calls`, `app.ebpf_vfs_calls`, `cgroup.vfs_calls`, `systemd.service.vfs_calls` | `read`, `write`, `open`, `create`, `unlink`, `fsync` | `calls/s` |
-| `filesystem.vfs_errors`, `app.ebpf_vfs_errors`, `cgroup.vfs_errors`, `systemd.service.vfs_errors` | same six operations | `errors/s` |
+| `filesystem.vfs_calls`, `app.ebpf_vfs_calls`, `cgroup.vfs_calls`, `systemd.service.vfs_calls` | `read`, `write`, `open`, `create`, `unlink`, and `fsync` when verified at startup | `calls/s` |
+| `filesystem.vfs_errors`, `app.ebpf_vfs_errors`, `cgroup.vfs_errors`, `systemd.service.vfs_errors` (when `report_errors: true`) | same operations as the calls chart | `errors/s` |
 | `filesystem.vfs_io_bytes`, `app.ebpf_vfs_io_bytes`, `cgroup.vfs_io_bytes`, `systemd.service.vfs_io_bytes` | `read`, `write` | `bytes/s` |
 | `system.shared_memory_calls`, `app.ebpf_shared_memory_calls`, `cgroup.shared_memory_calls`, `systemd.service.shared_memory_calls` | `get`, `at`, `dt`, `ctl` | `calls/s` |
 | `mem.swapcalls` | `read`, `write` | `calls/s` |
@@ -167,13 +167,19 @@ delivered to the MD driver on amd64 and arm64. Its counter map supports up to
 
 The `vfs` job measures Linux VFS methods at completion. Reads include
 `vfs_read` and `vfs_readv`. Writes include `vfs_write` and `vfs_writev`.
-The other four dimensions measure `vfs_open`, `vfs_create`, `vfs_unlink`
-and `vfs_fsync_range`. The `fsync` dimension includes both whole-file requests
-from `fsync` and `fdatasync` and partial file syncs such as `msync(MS_SYNC)`.
-On kernels that split pathname opens between `vfs_open` and `vfs_open_consume`,
-the `open` dimension counts both. The job requires traceable returns for the
-listed methods on Linux amd64 or arm64. Only calls that reach them contribute.
-For example, a failed pathname lookup can return before `vfs_open` runs.
+Opens, creates and unlinks count calls that reach `vfs_open`, `vfs_create`
+and `vfs_unlink`. Kernels that split pathname opens between `vfs_open` and
+`vfs_open_consume` contribute both to `open`. A failed pathname lookup can
+return before either open method runs. These operations require traceable
+method returns on Linux amd64 or arm64.
+
+The `fsync` dimension counts completed whole-file and partial-range sync
+requests. At startup the job issues `fsync`, `fdatasync` and a partial
+`msync(MS_SYNC)` on a private memory-backed file and checks that each reaches
+the range hook exactly once. If the check or sync probe is unavailable, the job
+logs the reason and omits `fsync` from its calls and errors for every scope.
+The five other operations and read/write throughput continue. Previously
+recorded `fsync` history remains available for its retention period.
 
 Each completion adds one call. A negative return also adds one error.
 Set `report_errors: true` to publish the error chart. Throughput uses the

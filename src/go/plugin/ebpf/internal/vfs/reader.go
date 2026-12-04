@@ -28,6 +28,8 @@ type Snapshot struct {
 // Reader owns the probes and counters. Its owner serializes calls.
 type Reader interface {
 	Read() (Snapshot, error)
+	// FsyncError reports why sync completions are unavailable, if any.
+	FsyncError() error
 	Close()
 }
 

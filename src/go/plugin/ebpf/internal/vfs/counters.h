@@ -19,4 +19,10 @@ struct nd_vfs_counts {
     unsigned long long bytes;
 };
 
+struct nd_vfs_sync_check {
+    unsigned long long inode;
+    unsigned int device;
+    unsigned int hits;
+};
+
 #endif
