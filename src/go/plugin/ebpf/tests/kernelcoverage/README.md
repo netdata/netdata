@@ -114,10 +114,14 @@ cc -mx32 -nostdlib -static "$fixture" -o shm-compat
 arm-linux-gnueabi-gcc -march=armv7-a -nostdlib -static "$fixture" -o shm-compat
 ```
 
-Add `NETDATA_EBPF_TEST_SHM_COMPAT_WORKER="$PWD/shm-compat"` to the guest
-environment. Both compatibility calls must return `EINVAL` while leaving
-the SHM counters and event stream idle. On a Debian amd64 guest with x32
-compiled in and disabled by default, boot with `syscall.x32=y`.
+On a Debian amd64 guest with x32 compiled in and disabled by default, boot
+with `syscall.x32=y`. Run the test with both workers. Both compatibility
+calls must return `EINVAL` while leaving the SHM counters and event stream idle.
+
+```sh
+sudo env NETDATA_EBPF_TEST_SHM=1 NETDATA_EBPF_TEST_SHM_WORKER="$PWD/shm-workload" \
+    NETDATA_EBPF_TEST_SHM_COMPAT_WORKER="$PWD/shm-compat" ./coverage.test -test.v -test.run '^TestSHM$'
+```
 
 ## Swap requests and workload ownership
 
