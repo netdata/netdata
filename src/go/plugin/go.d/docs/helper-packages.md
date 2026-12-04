@@ -531,15 +531,16 @@ it through a logs Function, such as received SNMP traps.
   A full queue returns `ErrQueueFull`. Size the queue from the producer's rate and entry size.
 - Shared stream: when every job of a collector writes one stream, build one `SharedWriter` at module composition
   (`collector.NewRegistry`), pass it to jobs through the module `Creator`, and close it from a process-service
-  finalizer at plugin shutdown. Jobs only call `Write`. Call `OpenExisting` at process start so retention runs
-  even when no job writes.
+  finalizer at plugin shutdown. Jobs only call `Write`, and treat `ErrClosed` as expected: the finalizer runs
+  before jobs stop. Call `OpenExisting` at process start so retention runs even when no job writes. Jobs stamp
+  monotonic time from `HostIdentity.CachedFallback`, because the stream's host stays inside the `SharedWriter`.
 - Retention: embed `RetentionConfig` and pass a positive default byte count to `Policy`. The default storage
   mode covers all machine IDs for an owner. The SNMP traps adapter selects the legacy machine-local mode to
   preserve existing filename and eviction behavior.
 - Reading: `NewLogsHandler` answers one raw logs method over the namespace directory, with one source per owner.
 - Host identity: open each stream with the host from `HostIdentity.Fresh` and stamp that stream's entries with the
   same host's monotonic clock. Use `HostIdentity.CachedFallback` only when no stream host exists, such as when the
-  journal is disabled.
+  journal is disabled or a `SharedWriter` owns the stream.
 
 The package documentation owns the details.
 

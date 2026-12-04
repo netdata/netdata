@@ -17,7 +17,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newTestSharedWriter(dir string, policy Policy, onFailure func(error)) *SharedWriter[*testEvent] {
+// newTestSharedWriter counts stream opens in opens when it is not nil.
+func newTestSharedWriter(
+	dir string,
+	policy Policy,
+	onFailure func(error),
+	opens *atomic.Int64,
+) *SharedWriter[*testEvent] {
 	return NewSharedWriter(SharedWriterConfig[*testEvent]{
 		Writer: WriterConfig[*testEvent]{
 			Dir:           dir,
@@ -27,7 +33,12 @@ func newTestSharedWriter(dir string, policy Policy, onFailure func(error)) *Shar
 			QueueCapacity: 16,
 			OnFailure:     onFailure,
 		},
-		Host: func() (Host, error) { return newTestHost(), nil },
+		Host: func() (Host, error) {
+			if opens != nil {
+				opens.Add(1)
+			}
+			return newTestHost(), nil
+		},
 	})
 }
 
@@ -81,7 +92,7 @@ func TestNewSharedWriterRejectsAmbiguousHost(t *testing.T) {
 
 func TestSharedWriterOpensOnFirstWriteAndClosesOnce(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "postgres", "plans")
-	sw := newTestSharedWriter(dir, testPolicy, nil)
+	sw := newTestSharedWriter(dir, testPolicy, nil, nil)
 	assert.NoDirExists(t, dir, "nothing is opened before the first write")
 
 	require.NoError(t, sw.Write(t.Context(), newTestEvent("first")))
@@ -97,7 +108,8 @@ func TestSharedWriterOpensOnFirstWriteAndClosesOnce(t *testing.T) {
 // Jobs start, write and stop in overlapping waves while the stream stays open; every accepted entry is stored.
 func TestSharedWriterConcurrentProducers(t *testing.T) {
 	dir := t.TempDir()
-	sw := newTestSharedWriter(dir, testPolicy, nil)
+	var opens atomic.Int64
+	sw := newTestSharedWriter(dir, testPolicy, nil, &opens)
 
 	const waves, jobsPerWave, entriesPerJob = 5, 4, 25
 	var accepted atomic.Int64
@@ -122,13 +134,15 @@ func TestSharedWriterConcurrentProducers(t *testing.T) {
 	require.NoError(t, sw.Close())
 	assert.EqualValues(t, waves*jobsPerWave*entriesPerJob, accepted.Load())
 	assert.EqualValues(t, accepted.Load(), streamEntries(t, dir))
+	assert.EqualValues(t, 1, opens.Load(), "producer starts and stops never reopen the stream")
 }
 
 // The first worker failure stops the stream; the next Write replaces it and history continues.
 func TestSharedWriterReopensAfterFailure(t *testing.T) {
 	dir := t.TempDir()
 	failures := make(chan error, 4)
-	sw := newTestSharedWriter(dir, testPolicy, func(err error) { failures <- err })
+	var opens atomic.Int64
+	sw := newTestSharedWriter(dir, testPolicy, func(err error) { failures <- err }, &opens)
 
 	require.NoError(t, sw.Write(t.Context(), newTestEvent("before")))
 	bad := newTestEvent("bad")
@@ -145,6 +159,7 @@ func TestSharedWriterReopensAfterFailure(t *testing.T) {
 	require.NoError(t, sw.Close())
 	assert.EqualValues(t, 2, streamEntries(t, dir))
 	assert.Empty(t, failures, "each failure is reported once")
+	assert.EqualValues(t, 2, opens.Load(), "the failed stream was replaced once")
 }
 
 // A failed open is returned to the producer; a later Write opens the stream once the cause is gone.
@@ -192,7 +207,7 @@ func TestSharedWriterOpenFailureRecovers(t *testing.T) {
 func TestSharedWriterCloseRacesWrites(t *testing.T) {
 	for round := range 20 {
 		dir := t.TempDir()
-		sw := newTestSharedWriter(dir, testPolicy, nil)
+		sw := newTestSharedWriter(dir, testPolicy, nil, nil)
 		var accepted atomic.Int64
 		var producers sync.WaitGroup
 		for range 4 {
@@ -240,31 +255,38 @@ func TestSharedWriterOpenExistingSkipsMissingStream(t *testing.T) {
 	require.NoError(t, sw.Close())
 }
 
-// After a restart, OpenExisting lets the stream's age limit delete expired files without any new entry.
+// After a restart, OpenExisting deletes already expired files at open and keeps the stream open, so files that expire
+// later are deleted by the idle retention sweep, all without a new entry.
 func TestSharedWriterOpenExistingEnforcesRetention(t *testing.T) {
 	dir := t.TempDir()
-	seed, err := OpenWriter(t.Context(), WriterConfig[*testEvent]{
-		Dir:     dir,
-		Source:  testSource,
-		Policy:  testPolicy,
-		Host:    newTestHost(),
-		Encoder: testEncoder{},
-	})
-	require.NoError(t, err)
-	require.NoError(t, seed.Start())
-	expired := newTestEvent("expired")
-	expired.realtime = time.Now().Add(-48 * time.Hour).UnixMicro()
-	require.NoError(t, seed.Write(expired))
-	require.NoError(t, seed.Close())
-	require.EqualValues(t, 1, streamEntries(t, dir))
+	seedArchivedFile := func(realtime time.Time) {
+		seed, err := OpenWriter(t.Context(), WriterConfig[*testEvent]{
+			Dir:     dir,
+			Source:  testSource,
+			Policy:  testPolicy,
+			Host:    newTestHost(),
+			Encoder: testEncoder{},
+		})
+		require.NoError(t, err)
+		require.NoError(t, seed.Start())
+		entry := newTestEvent("seed")
+		entry.realtime = realtime.UnixMicro()
+		require.NoError(t, seed.Write(entry))
+		require.NoError(t, seed.Close())
+	}
+	seedArchivedFile(time.Now().Add(-48 * time.Hour))
+	seedArchivedFile(time.Now())
+	require.EqualValues(t, 2, streamEntries(t, dir))
 
 	sw := newTestSharedWriter(dir, Policy{
 		MaxDuration:  2 * time.Second,
 		RotationSize: testPolicy.RotationSize,
-	}, nil)
+	}, nil, nil)
 	defer func() { assert.NoError(t, sw.Close()) }()
 	require.NoError(t, sw.OpenExisting(t.Context()))
 	require.NoError(t, sw.OpenExisting(t.Context()), "a second call keeps the open stream")
+	assert.EqualValues(t, 1, streamEntries(t, dir), "the expired file is deleted at open")
 
-	assert.Eventually(t, func() bool { return streamEntries(t, dir) == 0 }, 5*time.Second, 50*time.Millisecond)
+	assert.Eventually(t, func() bool { return streamEntries(t, dir) == 0 }, 6*time.Second, 50*time.Millisecond,
+		"the idle sweep deletes the file that expired after the open")
 }

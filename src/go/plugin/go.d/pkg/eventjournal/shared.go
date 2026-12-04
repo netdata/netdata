@@ -14,9 +14,11 @@ import (
 // SharedWriterConfig configures a SharedWriter.
 type SharedWriterConfig[T any] struct {
 	// Writer configures the stream. Leave Writer.Host nil: Host supplies it on every open. Writer.OnFailure MUST NOT
-	// block or call the SharedWriter, because it can run while the SharedWriter holds its lock.
+	// block or call the SharedWriter: it runs on the stream worker, which Write and Close wait for, or on a goroutine
+	// that holds the SharedWriter lock.
 	Writer WriterConfig[T]
-	// Host loads the host identity on every open, normally (*HostIdentity).Fresh. Required.
+	// Host loads the host identity on every open, normally (*HostIdentity).Fresh. Required. Producers never see the
+	// stream's host, so they stamp monotonic time from (*HostIdentity).CachedFallback; one process runs in one boot.
 	Host func() (Host, error)
 }
 
@@ -51,7 +53,8 @@ func NewSharedWriter[T any](cfg SharedWriterConfig[T]) *SharedWriter[T] {
 
 // Write enqueues entry under the rules of Writer.Write, first opening the stream when none is open or the open one
 // failed. Opening loads the host identity, takes the stream lease and may verify a journal left open by an earlier
-// process, so this call can block. The worker failure itself was already reported through OnFailure.
+// process or by the replaced writer, so this call can block. ctx bounds only that open, including the verify: pass a
+// context without a short per-cycle deadline. The worker failure itself was already reported through OnFailure.
 func (s *SharedWriter[T]) Write(ctx context.Context, entry T) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -64,8 +67,8 @@ func (s *SharedWriter[T]) Write(ctx context.Context, entry T) error {
 		if err == nil || errors.Is(err, ErrQueueFull) {
 			return err
 		}
-		// Only a worker failure gets here. Close returns that failure again, joined with any close error; a lease it
-		// could not release fails the reopen below with its own error.
+		// Only a worker failure gets here. Close returns that failure again, joined with any close error, and always
+		// releases the lease. The close result is dropped: a problem it leaves on disk fails the reopen below.
 		_ = s.writer.Close()
 		s.writer = nil
 	}
@@ -76,8 +79,9 @@ func (s *SharedWriter[T]) Write(ctx context.Context, entry T) error {
 }
 
 // OpenExisting opens the stream when its directory already exists, so retention runs after a restart even when no
-// producer writes. Call it once at process start. It returns nil without touching the filesystem or loading the
-// host identity when the directory is missing, nil when the stream is open, and ErrClosed after Close.
+// producer writes. Call it once at process start. It returns nil without creating anything or loading the host
+// identity when the directory is missing, nil when a writer is open (a failed one is replaced by the next Write), and
+// ErrClosed after Close.
 func (s *SharedWriter[T]) OpenExisting(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
