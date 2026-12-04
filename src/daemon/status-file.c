@@ -1730,7 +1730,7 @@ static void daemon_status_file_save_twice_if_we_can_get_stack_trace(BUFFER *wb, 
 // ng_log() hook for receiving fatal message information
 
 NEVER_INLINE
-void daemon_status_file_register_fatal(const char *filename, const char *function, const char *message, const char *errno_str, const char *stack_trace, long line) {
+void daemon_status_file_register_fatal(const char *filename, const char *function, const char *message, const char *errno_str, long line) {
     FUNCTION_RUN_ONCE();
 
     daemon_status_file_session_status_writer_enter();
@@ -1757,9 +1757,6 @@ void daemon_status_file_register_fatal(const char *filename, const char *functio
     if(errno_str && *errno_str)
         safecpy(session_status.fatal.errno_str, errno_str);
 
-    if(stack_trace && *stack_trace && stack_trace_is_empty(&session_status))
-        safecpy(session_status.fatal.stack_trace, stack_trace);
-
     if(!session_status.fatal.worker_job_id)
         session_status.fatal.worker_job_id = workers_get_last_job_id();
 
@@ -1779,7 +1776,6 @@ void daemon_status_file_register_fatal(const char *filename, const char *functio
     freez((void *)function);
     freez((void *)message);
     freez((void *)errno_str);
-    freez((void *)stack_trace);
 
 #ifdef ENABLE_SENTRY
     nd_sentry_add_fatal_message_as_breadcrumb();

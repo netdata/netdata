@@ -6,7 +6,6 @@
 
 #include "../libnetdata.h"
 #include "nd_log-internals.h"
-#include "../stacktrace/stacktrace.h"
 
 const char *program_name = "";
 int aclklog_enabled = 0;
@@ -158,11 +157,10 @@ static void nd_log_fatal_hook(struct log_field *fields, size_t fields_max __mayb
     const char *filename = fields[NDF_FILE].entry.set ? log_field_strdupz(&fields[NDF_FILE]) : NULL;
     const char *message = fields[NDF_MESSAGE].entry.set ? log_field_strdupz(&fields[NDF_MESSAGE]) : NULL;
     const char *function = fields[NDF_FUNC].entry.set ? log_field_strdupz(&fields[NDF_FUNC]) : NULL;
-    const char *stack_trace = fields[NDF_STACK_TRACE].entry.set ? log_field_strdupz(&fields[NDF_STACK_TRACE]) : NULL;
     const char *errno_str = fields[NDF_ERRNO].entry.set ? log_field_strdupz(&fields[NDF_ERRNO]) : NULL;
     long line = fields[NDF_LINE].entry.set ? log_field_to_int64(&fields[NDF_LINE]) : 0;
 
-    fatal_hook_cb(filename, function, message, errno_str, stack_trace, line);
+    fatal_hook_cb(filename, function, message, errno_str, line);
 }
 
 void nd_log_register_fatal_hook_cb(log_event_t cb) {
@@ -284,11 +282,7 @@ static void nd_logger(const char *file, const char *function, const unsigned lon
 
     // set the common fields that are automatically set by the logging subsystem
 
-#if 0
-    // getting stack traces is crashing on some architectures, so we get them only for daemon status file
-    if(likely(!thread_log_fields[NDF_STACK_TRACE].entry.set) && priority <= NDLP_ALERT) // only on fatal errors
-        thread_log_fields[NDF_STACK_TRACE].entry = ND_LOG_FIELD_CB(NDF_STACK_TRACE, stack_trace_formatter, NULL);
-#endif
+    // no stack trace field here: capturing one crashes on some architectures, so only the daemon status file gets it
 
     if(likely(!thread_log_fields[NDF_INVOCATION_ID].entry.set))
         thread_log_fields[NDF_INVOCATION_ID].entry = ND_LOG_FIELD_UUID(NDF_INVOCATION_ID, &nd_log.invocation_id);
