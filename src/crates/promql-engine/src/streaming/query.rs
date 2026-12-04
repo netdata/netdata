@@ -606,33 +606,17 @@ impl Plan {
                 extended_rate,
             })
         } else {
-            let mut value_maps = maps.iter().filter(|map| !matches!(map, Map::Labels(_)));
-            let single_map = value_maps.next().filter(|_| value_maps.next().is_none());
-            let histogram_map = aggregate.is_none()
-                && match (s.skip_histogram_buckets, single_map) {
-                    (false, Some(Map::Histogram { .. })) => true,
-                    (
-                        false,
-                        Some(Map::Function(
-                            PointwiseFunction::HistogramStdVar | PointwiseFunction::HistogramStdDev,
-                        )),
-                    ) => matches!(function, RangeFunction::Rate(RateFunction::Extrapolated(_))),
-                    (
-                        true,
-                        Some(Map::Function(
-                            PointwiseFunction::HistogramCount
-                            | PointwiseFunction::HistogramSum
-                            | PointwiseFunction::HistogramAvg,
-                        )),
-                    ) => matches!(
+            // The selector's prepared decode mode applies to the whole map stack.
+            let typed_maps = aggregate.is_none()
+                && !maps.iter().copied().any(Map::needs_tick_diagnostics)
+                && (!s.skip_histogram_buckets
+                    || matches!(
                         function,
                         RangeFunction::Rate(_)
                             | RangeFunction::Fold(
                                 FoldKind::First | FoldKind::Last | FoldKind::Sum | FoldKind::Avg
                             )
-                    ),
-                    _ => false,
-                };
+                    ));
             let mapped_profile = node != input
                 && (query.options.start_timestamps || query.options.delayed_name_removal);
             let ordinary_maps = (!mapped_profile
@@ -645,7 +629,7 @@ impl Plan {
                     Map::Histogram { .. } => !mapped_profile,
                     _ => false,
                 });
-            if (!histogram_map && !ordinary_maps)
+            if (!typed_maps && !ordinary_maps)
                 || !plain_time(&s.modifiers, offset_ns)
                 || (aggregate.is_some()
                     && !s.matchers.iter().flatten().any(|m| {

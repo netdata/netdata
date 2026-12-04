@@ -1596,6 +1596,10 @@ fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
             "histogram_fraction(0, 2, last_over_time(counter_total[3s]))",
             0.5,
         ),
+        ("histogram_count(-last_over_time(counter_total[3s]))", -4.0),
+        ("histogram_sum(last_over_time(counter_total[3s]) * 2)", 24.0),
+        ("abs(histogram_count(last_over_time(counter_total[3s])))", 4.0),
+        ("abs(histogram_stdvar(last_over_time(counter_total[3s])))", 1.0),
     ] {
         let query = engine
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
