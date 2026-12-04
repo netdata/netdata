@@ -1,1 +1,1 @@
-integrations/ioping_go.md
+integrations/ioping.md
