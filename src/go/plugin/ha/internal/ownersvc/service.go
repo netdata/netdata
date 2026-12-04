@@ -418,7 +418,8 @@ func (s *Service) HandleOwnership(req *ownership.Request) (ownership.Reply, bool
 			statuses[i] = status
 			continue
 		}
-		if g := s.groups[group]; h == nil && g.count[key.unit] == 0 && len(g.count) >= peer.MaxUnits {
+		if g := s.groups[group]; h == nil && g.count[key.unit] == 0 && len(g.count) >= peer.MaxUnits &&
+			s.expireLocked(group, now, changed) >= peer.MaxUnits {
 			s.log.Limit("ha-ownership-limit:"+group, 1, time.Minute).Warningf(
 				"group %s holds %d units, the most a group can: unit %s is refused", group, peer.MaxUnits, item.Unit.ID)
 			statuses[i] = ownership.StatusInvalidUnit
@@ -494,6 +495,17 @@ func (s *Service) resolveLocked(spelling string, now time.Time) (string, ownersh
 		return "", ownership.StatusPending
 	}
 	return "", ownership.StatusNoGroup
+}
+
+// expireLocked drops the group's holders whose lease ended, which otherwise stay until its runtime reads its units,
+// and returns the group's unit count.
+func (s *Service) expireLocked(group string, now time.Time, changed map[string]uint64) int {
+	for key, h := range s.holders {
+		if h.group == group && !now.Before(h.expires) {
+			s.dropAndMark(key, h, changed)
+		}
+	}
+	return len(s.groups[group].count)
 }
 
 // renewLocked starts or renews a holder of group and reports whether the group's unit list or nodes changed.

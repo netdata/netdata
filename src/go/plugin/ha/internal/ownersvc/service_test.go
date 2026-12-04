@@ -272,6 +272,11 @@ func TestServiceRefusesUnitsPeersCannotCarry(t *testing.T) {
 	ask(t, s, 1, release("dc1", "manual:00001"))
 	assert.Equal(t, []ownership.Status{ownership.StatusOwned}, ask(t, s, 2, renewal("dc1", "manual:extra")))
 	assert.Len(t, rt.reg.Units(clock.Now()).Units, peer.MaxUnits)
+
+	// Room made by leases that ended takes a new unit before the runtime reads its units again.
+	clock.Add(ownership.DefaultLease)
+	assert.Equal(t, []ownership.Status{ownership.StatusOwned}, ask(t, s, 2, renewal("dc1", "manual:after-expiry")))
+	assert.Equal(t, []string{"manual:after-expiry"}, rt.reg.Units(clock.Now()).IDs())
 }
 
 func TestServiceVersionFollowsUnitsAndNodes(t *testing.T) {
