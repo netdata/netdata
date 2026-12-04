@@ -68,6 +68,8 @@ creator, which holds only the collector's defaults, and passes a decoder (`Confi
 
 The target hash is SHA-256 over `netdata-ownership-target-v1`, a NUL byte, then each input key in byte order followed
 by its value, each preceded by its length as an unsigned varint. The first 16 bytes are kept as lowercase hex.
+The hash is unkeyed so that every Agent computes it alone. It keeps the input out of view, not secret: a guess of the
+input, such as an IPv4 address and port, can be confirmed against it.
 
 - Tests use `ownershipunittest`: `FromYAML` and `FromJSON` run the declaration with the job manager's decoder, and
   `AssertDecodedKeys` checks that every decoded key is a key of the collector's configuration, so a renamed option

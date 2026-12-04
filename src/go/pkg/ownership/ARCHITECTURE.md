@@ -123,8 +123,10 @@ with an empty group can therefore be answered for the first group that runs and 
 - Labels: `module` (1 to 64 bytes) and `job` (1 to 255 bytes) name the job for operators; `node_id` is the node the job
   reports into, all zero until known. Labels do not identify the unit; the last writer wins.
 - Identifiers and labels are shown to operators. A consumer copies no secret, credential or target address into them
-  from configuration: they hold names as written (plugin, module, job, a manual unit name) and node GUIDs. A name is
-  the operator's choice, so a job or unit named after a host shows that host.
+  from configuration: they hold names as written (plugin, module, job, a manual unit name), node GUIDs, and for a
+  declared target an unkeyed hash of its identifying settings. A name is the operator's choice, so a job or unit named
+  after a host shows that host. The hash keeps an address out of view, not secret: whoever guesses the settings, such
+  as an IPv4 address and port, can confirm the guess.
 
 ## Answers And Consumer Actions
 
