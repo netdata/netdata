@@ -100,6 +100,32 @@ func TestMemoryProviderLeases(t *testing.T) {
 	assert.Equal(t, 3, p.Calls())
 }
 
+func TestMemoryProviderPendingRenewsLease(t *testing.T) {
+	clock := newFakeClock()
+	p := NewMemoryProvider()
+	p.SetClock(clock.Now)
+	_, ok := p.HandleOwnership(&Request{ConsumerID: 1, ConsumerName: "go.d", Items: []Item{renewItem("dc1", "manual:a")}})
+	require.True(t, ok)
+
+	// A renewal answered PENDING is still a heartbeat: it renews the lease
+	// the consumer holds, and starts none for a unit without one.
+	clock.Advance(DefaultLease / 2)
+	p.SetPending(true)
+	reply, ok := p.HandleOwnership(&Request{ConsumerID: 1, ConsumerName: "go.d", Items: []Item{renewItem("dc1", "manual:a"), renewItem("dc1", "manual:b")}})
+	require.True(t, ok)
+	assert.Equal(t, []Status{StatusPending, StatusPending}, reply.Statuses)
+
+	clock.Advance(DefaultLease / 2)
+	want := Lease{
+		ConsumerID:   1,
+		ConsumerName: "go.d",
+		Unit:         Unit{ID: "manual:a", Group: "dc1", Module: "snmp", Job: "job-manual:a"},
+		Collecting:   true,
+		Expires:      clock.Now().Add(DefaultLease / 2),
+	}
+	assert.Equal(t, []Lease{want}, p.Leases())
+}
+
 func TestMemoryProviderFail(t *testing.T) {
 	p := NewMemoryProvider()
 	p.SetFail(true)

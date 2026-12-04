@@ -153,23 +153,29 @@ func (p *MemoryProvider) applyLocked(req *Request, item Item) Status {
 		delete(p.leases, key)
 		return StatusReleased
 	}
-	switch {
-	case p.pending:
-		return StatusPending
-	case !ValidUnitID(item.Unit.ID):
-		return StatusInvalidUnit
-	case !ok:
-		return StatusNoGroup
-	}
 	unit := item.Unit
 	unit.Group = group
-	p.leases[key] = &Lease{
+	lease := &Lease{
 		ConsumerID:   req.ConsumerID,
 		ConsumerName: req.ConsumerName,
 		Unit:         unit,
 		Collecting:   item.Collecting,
 		Expires:      p.now().Add(p.lease),
 	}
+	switch {
+	case p.pending:
+		// Still a heartbeat for a lease the consumer holds; no new lease is
+		// started while undecided.
+		if _, held := p.leases[key]; held {
+			p.leases[key] = lease
+		}
+		return StatusPending
+	case !ValidUnitID(item.Unit.ID):
+		return StatusInvalidUnit
+	case !ok:
+		return StatusNoGroup
+	}
+	p.leases[key] = lease
 	if status, ok := p.verdicts[key.unit]; ok {
 		return status
 	}
