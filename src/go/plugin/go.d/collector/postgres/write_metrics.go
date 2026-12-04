@@ -23,6 +23,28 @@ func (c *Collector) writeMetrics() {
 	for _, m := range c.mx.replSlots {
 		c.writeReplSlotMetrics(m)
 	}
+	c.writeStatementMetrics()
+}
+
+// writeStatementMetrics writes the values of the last pg_stat_statements window at every update interval until
+// the next snapshot replaces them.
+func (c *Collector) writeStatementMetrics() {
+	s, si := &c.stmts, c.stmtInst
+	if s.serverOn {
+		si.server.ObservePoint(metrix.MeasureSetPoint{Values: s.server[:]})
+	}
+	if s.entriesOn {
+		si.entries.ObservePoint(metrix.MeasureSetPoint{Values: s.entries[:]})
+	}
+	if s.deallocOn {
+		si.dealloc.ObservePoint(metrix.MeasureSetPoint{Values: s.dealloc[:]})
+	}
+	for key, st := range s.selected {
+		if st.inst == nil {
+			st.inst = newSelectedStatementInstrument(c.meter, key, st)
+		}
+		st.inst.ObservePoint(metrix.MeasureSetPoint{Values: st.values[:]})
+	}
 }
 
 func (c *Collector) writeServerMetrics() {

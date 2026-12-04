@@ -38,6 +38,15 @@ When you cannot measure a value this iteration, emit nothing for that dimension.
 knows collection is broken. Defaulting to `0` fabricates a working state and hides the bug. Past pain in
 `src/collectors/proc.plugin/proc_net_dev.c` (search `shouldn't use 0 value, but NULL`).
 
+Sources that keep cumulative counters per entry and evict or reset entries independently (`pg_stat_statements`,
+statement-digest tables, plan caches) can lose entries between reads. Compute deltas per entry. A lower counter
+signals a whole-entry reset only when the source resets the counters together and wrapping is excluded. If a separate
+query supplies reset or visibility metadata, verify that it applies to the scanned rows before publishing deltas
+or updating rankings. Discard a read that fails mid-rows. When the
+previous snapshot is not comparable (another server instance, changed row visibility, a window much longer than the
+read interval), start a new baseline and publish a gap for that window. Example:
+`src/go/plugin/go.d/collector/postgres/statements.go`.
+
 ### 1.5 Obsolete what's gone
 
 End an entity's chart lifecycle when the source establishes that it was removed or the operator intentionally

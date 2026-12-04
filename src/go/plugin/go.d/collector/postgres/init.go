@@ -14,8 +14,8 @@ func (c *Collector) validateConfig() error {
 	if c.DSN == "" {
 		return errors.New("DSN not set")
 	}
-	if c.MaxDBTables < 0 || c.MaxDBIndexes < 0 {
-		return errors.New("max_db_tables and max_db_indexes must be non-negative")
+	if c.MaxDBTables < 0 || c.MaxDBIndexes < 0 || c.MaxStatements < 0 {
+		return errors.New("max_db_tables, max_db_indexes and max_statements must be non-negative")
 	}
 	nonFinite := func(b float64) bool { return math.IsNaN(b) || math.IsInf(b, 0) }
 	if slices.ContainsFunc(c.XactTimeHistogram, nonFinite) {

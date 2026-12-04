@@ -278,8 +278,12 @@ func runManifestScenario(t *testing.T, sc manifestScenario, collectCycle func(t 
 	}
 
 	var cycles [][]manifestChart
-	for _, expect := range sc.cycles {
+	for i, expect := range sc.cycles {
 		expect(t, mock)
+		if i == 0 {
+			// TestCollector_StatementColumnSets covers pg_stat_statements; these scenarios have none.
+			expectStatementsNotInstalled(t, mock)
+		}
 		charts := collectCycle(t, collr)
 		sortManifestCharts(charts)
 		cycles = append(cycles, charts)
