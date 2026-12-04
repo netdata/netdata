@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidmap"
 )
@@ -29,19 +30,21 @@ type mapObservation[C comparable] struct {
 type MapRows uint8
 
 const (
-	ChangedMapRows MapRows = iota // Publish new identities and changed counters.
-	AllMapRows                    // Keep idle processes in cumulative group totals.
+	ChangedMapRows  MapRows = iota // Publish new identities and changed counters.
+	AllMapRows                     // Keep idle processes in cumulative group totals.
+	WindowedMapRows                // Publish changes over a common interval, resetting unverifiable identities.
 )
 
 type mapTracker[C comparable, R any] struct {
-	rowPolicy MapRows
-	reader    pidmap.Source[C]
-	output    Output[R]
-	sources   Sources
-	row       func(Row[C], C) R
-	baselines map[uint32]mapBaseline[C]
-	pending   []mapObservation[C]
-	rows      []R
+	rowPolicy  MapRows
+	lastSample time.Time // Start of the last successfully published windowed scan.
+	reader     pidmap.Source[C]
+	output     Output[R]
+	sources    Sources
+	row        func(Row[C], C) R
+	baselines  map[uint32]mapBaseline[C]
+	pending    []mapObservation[C]
+	rows       []R
 }
 
 // NewMap passes absolute map counters and the verified identity's origin to row.
@@ -61,6 +64,14 @@ func (p *mapTracker[C, R]) Close() { p.output.Close() }
 func (p *mapTracker[C, R]) Collect(ctx context.Context) error {
 	finish := p.output.BeginScan()
 	defer finish()
+	var sampledAt time.Time
+	var window time.Duration
+	if p.rowPolicy == WindowedMapRows {
+		sampledAt = time.Now()
+		if !p.lastSample.IsZero() {
+			window = sampledAt.Sub(p.lastSample)
+		}
+	}
 	samples, err := p.reader.ReadPIDs(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -93,7 +104,7 @@ func (p *mapTracker[C, R]) Collect(ctx context.Context) error {
 			base := p.baselines[obs.pid]
 			p.rows = append(p.rows, p.row(Row[C]{
 				PID: obs.pid, Start: obs.start, Comm: obs.comm, CT: stamp,
-				Current: obs.current, Previous: base.previous,
+				Current: obs.current, Previous: base.previous, Window: window,
 			}, base.origin))
 		}
 	}
@@ -102,6 +113,9 @@ func (p *mapTracker[C, R]) Collect(ctx context.Context) error {
 	}
 	if err := p.output.Publish(p.rows); err != nil {
 		return fmt.Errorf("publish PID snapshot: %w", err)
+	}
+	if p.rowPolicy == WindowedMapRows {
+		p.lastSample = sampledAt
 	}
 	for _, obs := range p.pending {
 		if base, ok := p.baselines[obs.pid]; ok {
@@ -121,11 +135,15 @@ func (p *mapTracker[C, R]) observe(sample pidmap.Sample[C]) error {
 		return p.reader.DeletePID(pid)
 	}
 	if task.Err != nil || !task.Present {
+		if p.rowPolicy == WindowedMapRows {
+			delete(p.baselines, pid)
+		}
 		return task.Err
 	}
 	obs := mapObservation[C]{pid: pid, start: task.Start, comm: task.Comm}
 	base, known := p.baselines[pid]
-	if !known || base.start != task.Start {
+	// An unpublished origin may fall between two successful group samples.
+	if !known || base.start != task.Start || (p.rowPolicy == WindowedMapRows && !base.published) {
 		// The old process could have incremented the map between traversal
 		// and identity verification. Start the new identity after both.
 		origin, err := p.reader.ReadPID(pid)
@@ -138,7 +156,7 @@ func (p *mapTracker[C, R]) observe(sample pidmap.Sample[C]) error {
 		p.baselines[pid] = mapBaseline[C]{start: task.Start, origin: origin, previous: origin}
 		obs.current = origin
 	} else {
-		if p.rowPolicy == ChangedMapRows && base.published && base.previous == sample.Counters {
+		if p.rowPolicy != AllMapRows && base.published && base.previous == sample.Counters {
 			return nil
 		}
 		obs.current = sample.Counters

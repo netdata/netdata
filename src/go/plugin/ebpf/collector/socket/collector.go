@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package socket reports host-wide Linux TCP and UDP activity through a Function.
+// Package socket reports Linux TCP and UDP activity for the host and optionally for processes.
 package socket
 
 import (
@@ -15,7 +15,9 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/socket/socketfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/jobconfig"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidtracker"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/socket"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -25,17 +27,18 @@ var configSchema string
 const defaultUpdateEvery = 10
 
 type Config struct {
-	UpdateEvery int `yaml:"update_every,omitempty" json:"update_every"`
+	UpdateEvery int  `yaml:"update_every,omitempty" json:"update_every"`
+	CollectPIDs bool `yaml:"collect_pids,omitempty" json:"collect_pids,omitempty"`
 }
 
-func Register(reg collectorapi.Registry) {
+func Register(reg collectorapi.Registry, publisher *pidpublish.Service) {
 	reg.Register("socket", collectorapi.Creator{
 		Defaults: collectorapi.Defaults{
 			UpdateEvery: defaultUpdateEvery,
 			Disabled:    true,
 		},
 		InstancePolicy:  collectorapi.InstancePolicySingle,
-		CreateV2:        func() collectorapi.CollectorV2 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New(publisher) },
 		Config:          func() any { return &Config{} },
 		JobConfigSchema: configSchema,
 		FunctionOnly:    true,
@@ -46,12 +49,13 @@ func Register(reg collectorapi.Registry) {
 	})
 }
 
-func New() *Collector {
+func New(publisher *pidpublish.Service) *Collector {
 	return &Collector{
 		Config: Config{
 			UpdateEvery: defaultUpdateEvery,
 		},
-		open: native.Open,
+		open:      native.Open,
+		startPIDs: func(interval int) (pidOutput, error) { return publisher.StartSocket(interval) },
 	}
 }
 
@@ -59,7 +63,9 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	open func() (native.Reader, error)
+	open       func(bool) (native.Reader, error)
+	startPIDs  func(int) (pidOutput, error)
+	pidSources pidtracker.Sources
 
 	mu           sync.RWMutex
 	sample       native.Snapshot
@@ -75,8 +81,12 @@ func (c *Collector) UnmarshalYAML(decode func(any) error) error {
 }
 
 func (c *Collector) Init(ctx context.Context) error {
-	if c.UpdateEvery <= 0 || uint64(c.UpdateEvery) > uint64(math.MaxInt64/time.Second) {
-		return fmt.Errorf("update_every must be between 1 and %d seconds", math.MaxInt64/time.Second)
+	maxSeconds := uint64(math.MaxInt64 / time.Second)
+	if c.CollectPIDs {
+		maxSeconds = math.MaxUint32 // v6 shared-memory freshness interval
+	}
+	if c.UpdateEvery <= 0 || uint64(c.UpdateEvery) > maxSeconds {
+		return fmt.Errorf("update_every must be between 1 and %d seconds", maxSeconds)
 	}
 	return ctx.Err()
 }
@@ -87,7 +97,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	reader, err := c.open()
+	reader, err := c.open(c.CollectPIDs)
 	if err != nil {
 		return fmt.Errorf("attach socket probes: %w", err)
 	}
@@ -95,13 +105,27 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	var pids pidtracker.Collection
+	if c.CollectPIDs {
+		pids, err = c.openPIDTracker(reader)
+		if err != nil {
+			return err
+		}
+		defer pids.Close()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	ready()
+	return c.sampleLoop(ctx, reader, pids)
+}
 
+func (c *Collector) sampleLoop(ctx context.Context, reader native.Reader, pids pidtracker.Collection) error {
 	// Function-only jobs skip Collect. The runner owns both the probes and
 	// the sampling cadence, independently of requests for the latest sample.
 	var prev native.Snapshot
 	var lastRead time.Time
-	sample := func() {
+	sampleHost := func() {
 		if ctx.Err() != nil {
 			return
 		}
@@ -133,6 +157,14 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		c.mu.Unlock()
 	}
 
+	sample := func() {
+		sampleHost()
+		if pids != nil && ctx.Err() == nil {
+			if err := pids.Collect(ctx); err != nil && ctx.Err() == nil {
+				c.Limit("socket-pids", 1, time.Minute).Warningf("collect socket PID counters: %v", err)
+			}
+		}
+	}
 	sample()
 	ticker := time.NewTicker(time.Duration(c.UpdateEvery) * time.Second)
 	defer ticker.Stop()

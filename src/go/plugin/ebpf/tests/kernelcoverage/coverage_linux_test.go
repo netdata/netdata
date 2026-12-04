@@ -20,6 +20,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dcstat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/fd"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidring"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/socket"
 )
 
 const files = 128
@@ -58,6 +59,7 @@ func TestNoKernelBTF(t *testing.T) {
 	t.Run("cachestat", func(t *testing.T) { checkNoBTF(t, cachestat.Open) })
 	t.Run("dcstat", func(t *testing.T) { checkNoBTF(t, dcstat.Open) })
 	t.Run("fd", func(t *testing.T) { checkNoBTF(t, fd.Open) })
+	t.Run("socket", func(t *testing.T) { checkNoBTF(t, socket.Open) })
 }
 
 func checkNoBTF[R interface{ Close() }](t *testing.T, open func(bool) (R, error)) {

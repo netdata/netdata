@@ -10,10 +10,11 @@ reader must also attribute it to the worker.
 
 | Kernel | Architecture | Result |
 | --- | --- | --- |
-| Debian 6.1.0-57 | amd64 | All six host and PID cases passed. |
-| Debian 6.12.111 | amd64 | All three UDP address cases passed. |
-| Debian 6.12.117+deb13-cloud | arm64 | All six file workloads and three UDP address cases passed. |
-| Fedora 5.6.6-300.fc32 | amd64 | All six file workloads and three UDP address cases passed. The file readers used process maps on this ringless kernel. |
+| Debian 6.1.0-57 | amd64 | All six file workloads passed. |
+| Debian 6.12.111 | amd64 | All four host UDP and seven per-process socket cases passed, as did kernel TLS transfers, isolated retransmission, and TCP zero-copy receive. |
+| Debian 6.12.117+deb13-cloud | arm64 | All six file workloads, four host UDP cases, seven per-process socket cases, and TCP zero-copy receive passed. |
+| Fedora 5.6.6-300.fc32 | amd64 | All six file workloads, four host UDP cases, seven per-process socket cases, and legacy TCP zero-copy receive passed. The file readers used process maps on this ringless kernel. |
+| Ubuntu 5.4.0-216 | arm64 | All four host UDP and seven per-process socket cases passed. The native syscall wrapper accounted for legacy TCP zero-copy receive and its final copyout error. |
 | Ubuntu 4.15.0-20 | amd64 | All three readers reported the missing kernel BTF. |
 | Ubuntu 4.15.0-213 | arm64 | All three readers reported the missing kernel BTF. |
 
@@ -72,4 +73,81 @@ The IPv4 sendfile case checks the kernel’s direct UDP sendpage path on Fedora
 
 ```sh
 sudo env NETDATA_EBPF_TEST_SOCKET_UDP=1 ./coverage.test -test.v -test.run '^TestSocketUDP$'
+```
+
+## Check per-process socket accounting
+
+Run the same test binary in a privileged BTF-enabled amd64 or arm64 guest with
+both loopback families up and an ordinary writable temporary directory for
+sendfile. Each sender and receiver runs in a separate process and issues its
+socket calls on a non-leader thread. The test checks the issuing TGIDs and
+verifies that the parent process has no row.
+
+TCP covers IPv4 and native IPv6, a rejected send, a failed receive, and two
+reads with a short second read. It checks successful byte totals separately
+from send and receive cleanup call counts. The TCP splice case transfers bytes
+through sendfile and pipe-to-socket splice, then receives them through
+socket-to-pipe splice. UDP covers unconnected IPv4, native IPv6 and IPv4-mapped
+destinations, plus a connected sendfile case. Each UDP transfer must increment
+one call for the sender and one for the receiver, with TCP byte fields at zero.
+The test also checks the host counters, enumerates the real PID rows and
+verifies that retired rows can be removed.
+
+```sh
+sudo env NETDATA_EBPF_TEST_SOCKET_PIDS=1 \
+    ./coverage.test -test.v -test.run '^TestSocketPIDs$'
+```
+
+### Kernel TLS and retransmission workloads
+
+The kernel TLS test needs IPv4 loopback, kernel TLS with AES-GCM support, and
+a writable temporary directory. If TLS is modular, load `tls` and its
+dependencies on the guest first. The test installs matching test keys on its
+TCP sockets and checks the plaintext byte totals after sending and reading
+through kernel TLS, including sendfile and splice in both directions.
+
+```sh
+sudo env NETDATA_EBPF_TEST_SOCKET_TLS=1 \
+    ./coverage.test -test.v -test.run '^TestSocketTLS$'
+```
+
+The retransmission test needs a disposable guest with network namespaces,
+`sch_netem` available, and iproute2's `tc` on the test process's `PATH`. It
+drops packets on loopback in a new network namespace and waits for TCP_INFO to
+record a retransmission while a second process holds the connected descriptor.
+The test disables tail-loss probes in that namespace to exercise the kernel's
+retransmission timer directly.
+The host retransmission counter must increase and the only PID contribution
+must be the original send. The test restores packet delivery and verifies the
+receiver gets the payload.
+
+```sh
+sudo env NETDATA_EBPF_TEST_SOCKET_RETRANSMITS=1 \
+    ./coverage.test -test.v -test.run '^TestSocketRetransmits$'
+```
+
+### TCP zero-copy receive workload
+
+On a guest with `TCP_ZEROCOPY_RECEIVE` and its copy-buffer support, the test
+receives a short loopback payload exclusively through that socket option. It
+checks the received bytes, the empty socket queue and the receiver's byte
+counter. When copying the option result back to userspace fails, the syscall
+must contribute zero bytes even though the payload was already consumed. Run
+the optional mapped-page cases on a guest where loopback preserves a page
+fragment sent by splicing a pipe into the TCP socket.
+
+```sh
+sudo env NETDATA_EBPF_TEST_SOCKET_ZEROCOPY=1 \
+    ./coverage.test -test.v -test.run '^TestSocketZeroCopyReceive$'
+# Also exercise the mapped-page receive path on a compatible guest.
+sudo env NETDATA_EBPF_TEST_SOCKET_ZEROCOPY=1 NETDATA_EBPF_TEST_SOCKET_ZEROCOPY_MMAP=1 \
+    ./coverage.test -test.v -test.run '^TestSocketZeroCopyReceive$'
+```
+
+For kernels such as Linux 5.6 that only support the original 16-byte option
+structure, select the legacy mapped-page success and copyout-failure cases.
+
+```sh
+sudo env NETDATA_EBPF_TEST_SOCKET_ZEROCOPY=1 NETDATA_EBPF_TEST_SOCKET_ZEROCOPY_MMAP=1 \
+    ./coverage.test -test.v -test.run '^TestSocketZeroCopyReceive$/^mapped-page-legacy'
 ```

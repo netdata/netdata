@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidring"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidshm"
@@ -80,6 +81,7 @@ type Row[C comparable] struct {
 	CT       uint64
 	Current  C
 	Previous C
+	Window   time.Duration // Elapsed between successful group samples for WindowedMapRows.
 }
 
 // Tracker allows one event reader to call Consume concurrently with the collector's

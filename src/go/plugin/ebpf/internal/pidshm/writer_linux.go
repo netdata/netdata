@@ -77,6 +77,9 @@ func (w *linuxWriter) Publish(snapshot Snapshot) error {
 			flags |= C.EBPFGO_SHM_FLAG_FD_ERRORS
 		}
 	}
+	if snapshot.SocketInterval > 0 {
+		flags |= C.EBPFGO_SHM_FLAG_SOCKET
+	}
 	if flags == 0 {
 		return fmt.Errorf("v6 PID SHM snapshot has no live contributors")
 	}
@@ -114,9 +117,16 @@ func (w *linuxWriter) Publish(snapshot Snapshot) error {
 		if fd := sample.FD; fd != nil {
 			pid = fd.PID
 			if fd.Comm != "" && (comm == "" || fd.CT >= commCT) {
-				comm = fd.Comm
+				comm, commCT = fd.Comm, fd.CT
 			}
 			row.fd = nativeFD(fd, snapshot.FDInterval, flags&C.EBPFGO_SHM_FLAG_FD_ERRORS != 0)
+		}
+		if socket := sample.Socket; socket != nil {
+			pid = socket.PID
+			if socket.Comm != "" && (comm == "" || socket.CT >= commCT) {
+				comm = socket.Comm
+			}
+			row.socket = nativeSocket(socket)
 		}
 		if pid <= previousPID {
 			return fmt.Errorf("v6 PID SHM rows must have positive, strictly ascending PIDs")
@@ -129,7 +139,7 @@ func (w *linuxWriter) Publish(snapshot Snapshot) error {
 	}
 
 	// Give a slower live contributor its full stale window if the faster job stalls.
-	interval := C.uint32_t(max(snapshot.CachestatInterval, snapshot.DCStatInterval, snapshot.FDInterval))
+	interval := C.uint32_t(max(snapshot.CachestatInterval, snapshot.DCStatInterval, snapshot.FDInterval, snapshot.SocketInterval))
 	var operation *C.char
 	if result := C.pid_shm_publish(w.native, unsafe.SliceData(w.rows), C.size_t(len(w.rows)), flags, interval, &operation); result != 0 {
 		return fmt.Errorf("%s: %w", C.GoString(operation), syscall.Errno(result))
@@ -171,6 +181,22 @@ func nativeFD(row *FDRow, interval uint32, reportErrors bool) C.struct_ebpf_publ
 		fd.close_err = C.uint32_t(row.CloseErrors)
 	}
 	return fd
+}
+
+func nativeSocket(row *SocketRow) C.struct_ebpf_socket_publish_apps {
+	return C.struct_ebpf_socket_publish_apps{
+		bytes_sent:             C.uint64_t(row.BytesSent),
+		bytes_received:         C.uint64_t(row.BytesReceived),
+		call_tcp_sent:          C.uint64_t(row.TCPSent),
+		call_tcp_received:      C.uint64_t(row.TCPReceived),
+		retransmit:             0, // Timer-driven retransmits are published only at host scope.
+		call_udp_sent:          C.uint64_t(row.UDPSent),
+		call_udp_received:      C.uint64_t(row.UDPReceived),
+		call_close:             C.uint64_t(row.TCPClose),
+		call_tcp_v4_connection: C.uint64_t(row.TCPConnectIPv4),
+		call_tcp_v6_connection: C.uint64_t(row.TCPConnectIPv6),
+		socket_update_every_s:  C.uint32_t(row.WindowSeconds),
+	}
 }
 
 func nativeCounters(c Counters) C.struct_ebpf_cachestat {

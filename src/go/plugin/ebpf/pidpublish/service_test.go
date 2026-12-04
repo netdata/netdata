@@ -37,6 +37,10 @@ func (w *memoryWriter) Publish(snapshot pidshm.Snapshot) error {
 			fd := *row.FD
 			snapshot.Rows[i].FD = &fd
 		}
+		if row.Socket != nil {
+			socket := *row.Socket
+			snapshot.Rows[i].Socket = &socket
+		}
 	}
 	w.snapshot = snapshot
 	return nil
@@ -444,7 +448,7 @@ func TestFDGenerationCadenceAndErrorMode(t *testing.T) {
 	require.True(t, w.closed)
 }
 
-func TestThreeContributorsKeepOnlyNewestPID(t *testing.T) {
+func TestFourContributorsKeepOnlyNewestPID(t *testing.T) {
 	s, writers, _ := testService()
 	cache, err := s.StartCachestat(2)
 	require.NoError(t, err)
@@ -452,21 +456,123 @@ func TestThreeContributorsKeepOnlyNewestPID(t *testing.T) {
 	require.NoError(t, err)
 	fd, err := s.StartFD(10, true)
 	require.NoError(t, err)
+	socket, err := s.StartSocket(3)
+	require.NoError(t, err)
 
 	pages := []pidshm.CachestatRow{{PID: 1, Start: 6, CT: 10}, {PID: 5, Start: 8, CT: 10}, {PID: 7, Start: 9, CT: 10}}
 	dirs := []pidshm.DCStatRow{{PID: 1, Start: 6, CT: 11}, {PID: 5, Start: 6, CT: 11}, {PID: 7, Start: 10, CT: 11}}
 	files := []pidshm.FDRow{{PID: 1, Start: 7, CT: 12}, {PID: 5, Start: 6, CT: 12}, {PID: 7, Start: 10, CT: 12}}
+	sockets := []pidshm.SocketRow{
+		{PID: 1, Start: 8, CT: 13, TCPReceived: 2},
+		{PID: 5, Start: 7, CT: 13, UDPSent: 3},
+		{PID: 7, Start: 10, CT: 13, BytesSent: 4000},
+	}
 	require.NoError(t, cache.Publish(pages))
 	require.NoError(t, dc.Publish(dirs))
 	require.NoError(t, fd.Publish(files))
+	require.NoError(t, socket.Publish(sockets))
 	w := (*writers)[0]
-	require.Equal(t, []pidshm.Row{{FD: &files[0]}, {Cachestat: &pages[1]}, {DCStat: &dirs[2], FD: &files[2]}}, w.snapshot.Rows)
+	require.Equal(t, []pidshm.Row{
+		{Socket: &sockets[0]},
+		{Cachestat: &pages[1]},
+		{DCStat: &dirs[2], FD: &files[2], Socket: &sockets[2]},
+	}, w.snapshot.Rows)
+	socket.Close()
+	require.Zero(t, w.snapshot.SocketInterval)
+	require.Equal(t, []pidshm.Row{{Cachestat: &pages[1]}, {DCStat: &dirs[2], FD: &files[2]}}, w.snapshot.Rows)
 	fd.Close()
 	require.Equal(t, []pidshm.Row{{Cachestat: &pages[1]}, {DCStat: &dirs[2]}}, w.snapshot.Rows)
 }
 
-func TestFailedThreeContributorPublicationDiscardsReusedPID(t *testing.T) {
-	for _, module := range []string{"cachestat", "dcstat", "fd"} {
+func TestSocketCadenceAndGenerationWithdrawal(t *testing.T) {
+	s, writers, now := testService()
+	peer, err := s.StartFD(10, true)
+	require.NoError(t, err)
+	socket, err := s.StartSocket(1)
+	require.NoError(t, err)
+	file := pidshm.FDRow{PID: 20, Start: 6, CT: 10, Open: 1}
+	rows := []pidshm.SocketRow{{PID: 20, Start: 6, CT: 11, TCPSent: 2}}
+	require.NoError(t, peer.Publish([]pidshm.FDRow{file}))
+	require.NoError(t, socket.Publish(rows))
+	w := (*writers)[0]
+	conn := rows[0]
+	rows[0].TCPSent = 10
+	*now = now.Add(7 * time.Second)
+	require.NoError(t, peer.Publish([]pidshm.FDRow{file}))
+	require.Equal(t, uint32(1), w.snapshot.SocketInterval)
+	require.Equal(t, []pidshm.Row{{FD: &file, Socket: &conn}}, w.snapshot.Rows)
+
+	*now = now.Add(time.Second)
+	require.NoError(t, peer.Publish([]pidshm.FDRow{file}))
+	peers := pidshm.Snapshot{FDInterval: 10, FDReportErrors: true, Rows: []pidshm.Row{{FD: &file}}}
+	require.Equal(t, peers, w.snapshot)
+	require.NoError(t, socket.Publish(rows))
+	finishOld := socket.BeginScan()
+	defer finishOld()
+
+	next, err := s.StartSocket(5)
+	require.NoError(t, err)
+	require.ErrorIs(t, socket.Publish(rows), context.Canceled)
+	require.Equal(t, peers, w.snapshot)
+	require.NoError(t, next.Publish(nil))
+	socket.Invalidate()
+	socket.Close()
+	require.Equal(t, uint32(5), w.snapshot.SocketInterval)
+	require.Equal(t, peers.Rows, w.snapshot.Rows)
+	next.Invalidate()
+	require.Equal(t, peers, w.snapshot)
+	require.NoError(t, next.Publish(rows))
+
+	peer.Close()
+	require.Equal(t, pidshm.Snapshot{SocketInterval: 5, Rows: []pidshm.Row{{Socket: &rows[0]}}}, w.snapshot)
+	require.False(t, w.closed)
+	next.Close()
+	require.True(t, w.closed)
+}
+
+func TestSocketExchangesObservationsWithInFlightPeers(t *testing.T) {
+	s, writers, _ := testService()
+	cache, err := s.StartCachestat(2)
+	require.NoError(t, err)
+	dc, err := s.StartDCStat(5)
+	require.NoError(t, err)
+	fd, err := s.StartFD(10, true)
+	require.NoError(t, err)
+	socket, err := s.StartSocket(3)
+	require.NoError(t, err)
+
+	finishSocket := socket.BeginScan()
+	defer finishSocket()
+	// Socket observed PID 21 before FD saw its newer task.
+	stale := pidshm.SocketRow{PID: 21, Start: 6, CT: 10, TCPSent: 1}
+	reused := pidshm.FDRow{PID: 21, Start: 7, CT: 11, Open: 2}
+	require.NoError(t, fd.Publish([]pidshm.FDRow{reused}))
+	fd.Invalidate()
+
+	finishCache, finishDC, finishFD := cache.BeginScan(), dc.BeginScan(), fd.BeginScan()
+	defer finishCache()
+	defer finishDC()
+	defer finishFD()
+	// All peers had seen the old PID 20 before socket observed its new task.
+	conn := pidshm.SocketRow{PID: 20, Start: 8, CT: 10, TCPConnectIPv4: 1}
+	require.NoError(t, socket.Publish([]pidshm.SocketRow{conn, stale}))
+	require.Len(t, *writers, 2)
+	w := (*writers)[1]
+	require.Equal(t, []pidshm.Row{{Socket: &conn}}, w.snapshot.Rows)
+
+	socket.Close()
+	require.True(t, w.closed)
+	require.NoError(t, cache.Publish([]pidshm.CachestatRow{{PID: 20, Start: 7, CT: 12}}))
+	require.NoError(t, dc.Publish([]pidshm.DCStatRow{{PID: 20, Start: 7, CT: 13}}))
+	require.NoError(t, fd.Publish([]pidshm.FDRow{{PID: 20, Start: 7, CT: 14, Open: 1}}))
+	require.Len(t, *writers, 3)
+	w = (*writers)[2]
+	require.Empty(t, w.snapshot.Rows)
+	require.Zero(t, w.snapshot.SocketInterval)
+}
+
+func TestFailedFourContributorPublicationDiscardsReusedPID(t *testing.T) {
+	for _, module := range []string{"cachestat", "dcstat", "fd", "socket"} {
 		t.Run(module, func(t *testing.T) {
 			s, writers, _ := testService()
 			cache, err := s.StartCachestat(2)
@@ -475,13 +581,17 @@ func TestFailedThreeContributorPublicationDiscardsReusedPID(t *testing.T) {
 			require.NoError(t, err)
 			fd, err := s.StartFD(10, true)
 			require.NoError(t, err)
+			socket, err := s.StartSocket(3)
+			require.NoError(t, err)
 			page := pidshm.CachestatRow{PID: 2, Start: 5, CT: 10}
 			dir := pidshm.DCStatRow{PID: 2, Start: 5, CT: 11}
 			file := pidshm.FDRow{PID: 2, Start: 5, CT: 12}
 			keep := pidshm.FDRow{PID: 3, Start: 7, CT: 12}
+			conn := pidshm.SocketRow{PID: 2, Start: 5, CT: 13, TCPConnectIPv4: 1}
 			require.NoError(t, cache.Publish([]pidshm.CachestatRow{page}))
 			require.NoError(t, dc.Publish([]pidshm.DCStatRow{dir}))
 			require.NoError(t, fd.Publish([]pidshm.FDRow{file, keep}))
+			require.NoError(t, socket.Publish([]pidshm.SocketRow{conn}))
 			w := (*writers)[0]
 
 			busy := errors.New("publication busy")
@@ -505,9 +615,14 @@ func TestFailedThreeContributorPublicationDiscardsReusedPID(t *testing.T) {
 				publishNew = func() error { return fd.Publish([]pidshm.FDRow{reused, keep}) }
 				publishPeer = func() error { return cache.Publish(nil) }
 				combined.FD = &reused
+			case "socket":
+				reused := pidshm.SocketRow{PID: 2, Start: 6, CT: 14, TCPConnectIPv6: 1}
+				publishNew = func() error { return socket.Publish([]pidshm.SocketRow{reused}) }
+				publishPeer = func() error { return cache.Publish(nil) }
+				combined.Socket = &reused
 			}
 			require.ErrorIs(t, publishNew(), busy)
-			require.Equal(t, []pidshm.Row{{Cachestat: &page, DCStat: &dir, FD: &file}, {FD: &keep}}, w.snapshot.Rows)
+			require.Equal(t, []pidshm.Row{{Cachestat: &page, DCStat: &dir, FD: &file, Socket: &conn}, {FD: &keep}}, w.snapshot.Rows)
 
 			w.err = nil
 			require.NoError(t, publishPeer())
