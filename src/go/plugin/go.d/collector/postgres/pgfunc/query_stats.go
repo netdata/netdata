@@ -57,6 +57,16 @@ func (r *router) beginStatsRead(ctx context.Context, timeout functionTimeout) (*
 	if resp != nil {
 		return nil, resp
 	}
+	return beginStatsReadOn(ctx, conn, usingMetrics, timeout)
+}
+
+// beginStatsReadOn starts a statistics read on conn, which it closes when the read cannot start.
+func beginStatsReadOn(
+	ctx context.Context,
+	conn *sql.Conn,
+	usingMetrics bool,
+	timeout functionTimeout,
+) (*statsRead, *funcapi.FunctionResponse) {
 	// The catalog check after LOCK must see commits that occurred while waiting for the lock.
 	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
 	if err != nil {

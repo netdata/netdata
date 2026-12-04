@@ -319,6 +319,55 @@ func TestPlanCapture_GenericWriteFailure(t *testing.T) {
 	assert.Equal(t, []PlanEvent{genericEvent(next, PlanEventObserved, plan, fingerprint, "")}, events)
 }
 
+func TestPlanCapture_GenericWriteFailureThenAnotherPlan(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	pt.conn.params = "2"
+	join := pt.conn.plan
+	merge := strings.Replace(join, `"Node Type": "Hash Join"`, `"Node Type": "Merge Join"`, 1)
+	joinPlan, joinFP := genericJoinPlan(t, join)
+	mergePlan, mergeFP := genericJoinPlan(t, merge)
+	capture := newTestCapture(pt)
+	stmt := charted(stmtJoin, captureJoinID)
+	due := []CaptureStatement{captureJoinID}
+
+	// A refused event is decided again the next round its plan is in use, from the plans in use by then.
+	steps := []struct {
+		name    string
+		at      time.Time
+		plan    string
+		failing bool
+		want    []PlanEvent
+	}{
+		{
+			name:    "the journal refuses the event",
+			at:      captureAt,
+			plan:    join,
+			failing: true,
+		},
+		{
+			name: "another plan replaces it",
+			at:   captureAt.Add(captureRound),
+			plan: merge,
+			want: []PlanEvent{genericEvent(captureAt.Add(captureRound), PlanEventChanged, mergePlan, mergeFP, joinFP)},
+		},
+		{
+			name: "back to the plan whose event was refused",
+			at:   captureAt.Add(2 * captureRound),
+			plan: join,
+			want: []PlanEvent{genericEvent(captureAt.Add(2*captureRound), PlanEventChanged, joinPlan, joinFP, mergeFP)},
+		},
+	}
+	var log eventLog
+	for _, s := range steps {
+		pt.conn.plan = s.plan
+		log.failing = s.failing
+		pt.expectGenericCapture(due, stmt)
+		round, events := log.run(t, capture, s.at, captureJoinID)
+		assert.Equal(t, CaptureRound{}, round, s.name)
+		assert.Equal(t, s.want, events, s.name)
+	}
+}
+
 func TestPlanCapture_RefusedStatementWaitsADay(t *testing.T) {
 	pt := newPlanTest(t, Config{})
 	updateID := CaptureStatement{
@@ -404,13 +453,44 @@ func TestPlanCapture_StatementLeavesTheCharts(t *testing.T) {
 
 	_, events = log.run(t, capture, captureAt.Add(captureRound))
 	assert.Empty(t, events)
+
+	// Back in the charts within a day of its event, the plan has no new one.
+	pt.expectGenericCapture(due, stmt)
+	_, events = log.run(t, capture, captureAt.Add(2*captureRound), captureJoinID)
+	assert.Empty(t, events)
+
+	// Out of the charts a day after its event, the statement is forgotten.
+	_, events = log.run(t, capture, captureAt.Add(planConfirmInterval))
+	assert.Empty(t, events)
 	assert.Empty(t, capture.states)
 
-	// Back in the charts, the statement starts over.
-	back := captureAt.Add(2 * captureRound)
+	back := captureAt.Add(planConfirmInterval + captureRound)
 	pt.expectGenericCapture(due, stmt)
 	_, events = log.run(t, capture, back, captureJoinID)
 	assert.Equal(t, []PlanEvent{genericEvent(back, PlanEventObserved, plan, fingerprint, "")}, events)
+}
+
+func TestPlanCapture_RecordedStatementLeavesTheCharts(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	capture := newTestCapture(pt)
+	var log eventLog
+	stmt := pgsmCaptureStatement()
+
+	pt.expectPgsmCapture(stmt, []string{},
+		capturePlan{id: "7", calls: 10, totalTime: 50, seen: seenAt, text: captureIndexOnly, withText: true})
+	_, events := log.run(t, capture, captureAt, captureJoinID)
+	assert.Equal(t, []PlanEvent{
+		recordedEvent(captureAt, PlanSourcePgStatMonitor, PlanEventObserved, captureIndexOnly, "", "7", 10, 50),
+	}, events)
+
+	_, events = log.run(t, capture, captureAt.Add(captureRound))
+	assert.Empty(t, events)
+
+	// Back in the charts, the plans are read again with their text, and the plan's event is less than a day old.
+	pt.expectPgsmCapture(stmt, []string{},
+		capturePlan{id: "7", calls: 12, totalTime: 60, seen: seenAt, text: captureIndexOnly, withText: true})
+	_, events = log.run(t, capture, captureAt.Add(2*captureRound), captureJoinID)
+	assert.Empty(t, events)
 }
 
 func TestPlanCapture_StatementNotInTheView(t *testing.T) {
@@ -452,8 +532,7 @@ func TestPlanCapture_Skipped(t *testing.T) {
 		}, Config{
 			Timeout: time.Second,
 		})
-		expectSafeReadTransaction(pt.mock)
-		pt.mock.ExpectRollback()
+		// The connection goes back before any statement runs on it.
 		var log eventLog
 		round, events := log.run(t, newTestCapture(pt), captureAt, captureJoinID)
 		assert.Equal(t, CaptureRound{
@@ -741,9 +820,60 @@ func TestPlanCapture_AuroraFirstRead(t *testing.T) {
 	)
 	pt.mock.ExpectRollback()
 
-	// Aurora keeps plans until a reset: only the plan with the most time is surely in use.
+	// Aurora keeps plans until a reset: the plan with the most time may be one no longer in use. The first read is
+	// the baseline.
 	_, events := log.run(t, capture, captureAt, captureJoinID)
+	assert.Empty(t, events)
+
+	next := captureAt.Add(captureRound)
+	pt.expectVersion("170002")
+	pt.expectVerifiedView(pgssSource, pgssColumns111)
+	pt.expectAuroraPlans(&auroraPlans{
+		canExecute: true,
+		setting:    "on",
+		columns:    auroraPlanFunctionColumns,
+	})
+	pt.expectCaptureStatements([]CaptureStatement{captureJoinID}, stmt)
+	pt.expectCapturePlans(auroraCapturePlansPattern, captureJoinID, []string{"-2054628807", "1602979607"},
+		capturePlan{
+			id:        "1602979607",
+			calls:     100,
+			totalTime: 900,
+			seen:      seenAt,
+		},
+		capturePlan{
+			id:        "-2054628807",
+			calls:     60,
+			totalTime: 350,
+			seen:      seenAt,
+		},
+	)
+	pt.mock.ExpectRollback()
+	_, events = log.run(t, capture, next, captureJoinID)
 	assert.Equal(t, []PlanEvent{
-		recordedEvent(captureAt, PlanSourceAurora, PlanEventObserved, captureIndexOnly, "", "1602979607", 100, 900),
+		recordedEvent(next, PlanSourceAurora, PlanEventObserved, captureSeqScan, "", "-2054628807", 60, 350),
+	}, events)
+}
+
+func TestPlanCapture_RecordedEventPlanText(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	capture := newTestCapture(pt)
+	var log eventLog
+	stmt := pgsmCaptureStatement()
+	require.Equal(t, planFingerprint(parseTextPlan(captureIndexOnly)), planFingerprint(parseTextPlan(captureIndexOnlyOther)))
+
+	pt.expectPgsmCapture(stmt, []string{},
+		capturePlan{id: "7", calls: 10, totalTime: 50, seen: seenAt, text: captureIndexOnly, withText: true})
+	_, events := log.run(t, capture, captureAt, captureJoinID)
+	require.Len(t, events, 1)
+
+	// A day later, another plan ID with the same fingerprint is in use: the event shows its own text.
+	later := captureAt.Add(planConfirmInterval)
+	pt.expectPgsmCapture(stmt, []string{"7"},
+		capturePlan{id: "7", calls: 10, totalTime: 50, seen: seenAt},
+		capturePlan{id: "9", calls: 1, totalTime: 1, seen: seenAt, text: captureIndexOnlyOther, withText: true})
+	_, events = log.run(t, capture, later, captureJoinID)
+	assert.Equal(t, []PlanEvent{
+		recordedEvent(later, PlanSourcePgStatMonitor, PlanEventObserved, captureIndexOnlyOther, "", "9", 11, 51),
 	}, events)
 }

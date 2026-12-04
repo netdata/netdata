@@ -108,7 +108,9 @@ func NewPlanCapture(deps Deps, cfg Config) *PlanCapture {
 	}
 }
 
-// captureState is what capture remembers about one statement between rounds.
+// captureState is what capture remembers about one statement between rounds. A statement out of the charts keeps
+// only its event and use times, while an event younger than planConfirmInterval still holds back another, so that a
+// statement back in the charts gets no event its plans already had.
 type captureState struct {
 	source string // the plan source this state belongs to
 
@@ -147,6 +149,23 @@ func (st *captureState) eventFor(now time.Time, f string) (event, previous strin
 	return event, previous, true
 }
 
+// holdsEvents reports whether an event of the statement is younger than planConfirmInterval at now.
+func (st *captureState) holdsEvents(now time.Time) bool {
+	for _, t := range st.written {
+		if now.Sub(t) < planConfirmInterval {
+			return true
+		}
+	}
+	return false
+}
+
+// leaveCharts drops what capture keeps only for a charted statement: its retry state and its recorded plans, which
+// are read again, with their text, when it is back.
+func (st *captureState) leaveCharts() {
+	st.failures, st.skip = 0, 0
+	st.plans, st.texts = nil, nil
+}
+
 type capturedPlanState struct {
 	fingerprint string
 	calls       int64
@@ -154,14 +173,16 @@ type capturedPlanState struct {
 }
 
 type capturedPlanText struct {
+	planID    string
 	text      string
 	truncated bool
 }
 
-// Round captures the plans of stmts, in their order, and passes each event to write. An event that write refuses is
-// retried as an observed event in a later round. An event that write accepted but the journal then failed to store is
-// lost: the plan gets its next event at the daily confirmation. Round returns an error when the statistics view
-// cannot be read.
+// Round captures the plans of stmts, in their order, and passes each event to write. An event that write refuses
+// leaves its plan without one: the next round that finds the plan in use decides its event again, from the plans in
+// use by then, so a recorded plan that does not run again gets none. An event that write accepted but the journal
+// then failed to store is lost: the plan gets its next event at the daily confirmation. Round returns an error when
+// the statistics view cannot be read.
 func (p *PlanCapture) Round(
 	ctx context.Context,
 	now time.Time,
@@ -172,8 +193,12 @@ func (p *PlanCapture) Round(
 	for _, stmt := range stmts {
 		charted[stmt.identity()] = true
 	}
-	for id := range p.states {
-		if !charted[id] {
+	for id, st := range p.states {
+		switch {
+		case charted[id]:
+		case st.holdsEvents(now):
+			st.leaveCharts()
+		default:
 			delete(p.states, id)
 		}
 	}
@@ -248,14 +273,19 @@ func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([
 	ctx, cancel := context.WithTimeout(ctx, timeout.value)
 	defer cancel()
 
-	read, resp := p.router.beginStatsRead(ctx, timeout)
+	conn, usingMetrics, resp := p.router.conn(ctx, timeout)
+	if resp != nil {
+		return nil, "", fmt.Errorf("opening the statistics view: %s", resp.Message)
+	}
+	if usingMetrics {
+		_ = conn.Close() // before any statement runs on it
+		return nil, skippedReserved, nil
+	}
+	read, resp := beginStatsReadOn(ctx, conn, false, timeout)
 	if resp != nil {
 		return nil, "", fmt.Errorf("opening the statistics view: %s", resp.Message)
 	}
 	defer read.close()
-	if read.usingMetrics {
-		return nil, skippedReserved, nil
-	}
 	source, resp := p.router.openListingSource(ctx, read.tx, timeout)
 	if resp != nil {
 		return nil, "", fmt.Errorf("opening the statistics view: %s", resp.Message)
@@ -382,7 +412,7 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 	texts := make(map[string]capturedPlanText)
 	type inUse struct {
 		fingerprint string
-		planID      string // the plan with the most time among those in use
+		text        *capturedPlanText // of the plan with the most time among those in use, when read now
 	}
 	var order []*inUse
 	byFingerprint := make(map[string]*inUse)
@@ -393,8 +423,9 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 	}
 	stats := make(map[string]planStats) // of all plans with a fingerprint
 
-	for i, plan := range item.recorded { // ranked by total time
+	for _, plan := range item.recorded { // ranked by total time
 		state, known := st.plans[plan.id]
+		var read *capturedPlanText
 		if !known || plan.hasText {
 			text := plan.text
 			truncated := item.source.kind == recordedPlansPgStatMonitor && plan.textBytes >= pgsmPlanTextLimit
@@ -405,18 +436,21 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 			if fingerprint == "" {
 				continue // nothing complete to fingerprint
 			}
+			read = &capturedPlanText{
+				planID:    plan.id,
+				text:      plan.text,
+				truncated: truncated,
+			}
 			if _, ok := texts[fingerprint]; !ok {
-				texts[fingerprint] = capturedPlanText{
-					text:      plan.text,
-					truncated: truncated,
-				}
+				texts[fingerprint] = *read
 			}
 			state.fingerprint = fingerprint
 		}
 		used := false
 		switch {
 		case first && item.source.kind == recordedPlansAurora:
-			used = i == 0 // Aurora keeps plans until reset: only the top plan is surely in use
+			// Aurora keeps plans and their statistics until a reset, so the plan with the most time may be one no
+			// longer in use: the first read is the baseline.
 		case first:
 			used = true // pg_stat_monitor keeps recent buckets only
 		case !known:
@@ -438,7 +472,7 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 		if used && byFingerprint[state.fingerprint] == nil {
 			u := &inUse{
 				fingerprint: state.fingerprint,
-				planID:      plan.id,
+				text:        read,
 			}
 			byFingerprint[state.fingerprint] = u
 			order = append(order, u)
@@ -452,17 +486,22 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 		if !due {
 			continue
 		}
+		// The event shows the text of the plan in use when this read returned it, else the text kept for f, and the
+		// ID of the plan that text belongs to.
+		text := st.texts[f]
+		if u.text != nil {
+			text = *u.text
+		}
 		ev := PlanEvent{
 			Event:               event,
 			Source:              st.source,
 			Fingerprint:         f,
 			PreviousFingerprint: previous,
-			EnginePlanID:        u.planID,
+			EnginePlanID:        text.planID,
 			HasStats:            true,
 			Calls:               stats[f].calls,
 			TotalTime:           stats[f].totalTime,
 		}
-		text := st.texts[f]
 		plan, cut := capText(text.text, maxEventPlanBytes)
 		ev.Plan, ev.PlanTruncated = plan, cut || text.truncated
 		root := textPlanRootLabel(strings.SplitN(text.text, "\n", 2)[0])
