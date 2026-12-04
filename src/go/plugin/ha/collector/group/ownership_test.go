@@ -201,13 +201,11 @@ func TestOwnershipOneOwnerFailoverNoFailback(t *testing.T) {
 		return consumers[other].decision("job") == ownedAnswer
 	})
 
-	// The failed host returns with its plugin: the unit does not move back. A restarted process carries nothing over.
+	// The failed host returns with its plugin: the unit does not move back. Its coordinator restarts with a new
+	// endpoint and carries nothing over.
 	tc.net.Heal()
-	tc.stop(active)
-	deps := tc.deps[active]
-	deps.Handoffs = NewHandoffs()
-	tc.deps[active] = deps
-	tc.start(active)
+	tc.stopCoordinator(active)
+	tc.startCoordinator(active, runDirs[active])
 	consumers[active] = tc.startConsumer(active, runDirs[active], map[string]ownership.Unit{"job": unit("manual:x", 0)})
 	tc.wait(testFailureTimeout+testHoldDown+ownershipWait, "the returning member stands by", func() bool {
 		return consumers[active].decision("job") == standbyAnswer
