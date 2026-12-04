@@ -2212,6 +2212,59 @@ released all ownership. The DBengine control was untimed.
 
 [Signed moving-window distribution results and provider measurements](streaming-moving-window-distributions-qualification.json)
 
+#### Moving windows over a regex or a label-only selector
+
+The common series reader now accepts ungrouped moving windows without a
+literal metric name. The catalog supplies the matching series. The same
+output-label check runs before opening a sample cursor. Grouped windows
+keep their existing admission until the aggregation scheduler governs
+their error order.
+
+Source `c9728f45fe` completed 13,371 of 21,442 cases in each streaming
+cell, up by 12. All 208,806 previously completed responses were
+byte-identical across the two builds, three page sizes and two evaluators.
+Both builds passed 1,237 units with two ignored. The 218-expression
+focused suite gained 145 exact results per streaming cell. Thirty-three
+cases reached the label check, including the original
+`present_over_time` case at `functions.test:1939`. Each declined before
+reading samples. The public provider passed 972 checks, including 72
+metadata collision guards and per-series counter-name annotations.
+
+Four crossed fresh restores per size measured four aligned one-second
+ticks. Each physical metric has two exported names. The regex selects
+the canonical spelling. The label-only query publishes both spellings
+and can be compared directly with frozen PromQL. The scored requests
+returned 993,120 values. A separate audit compared full labels and
+floating-point bits for the scored responses, diagnostics and observers.
+
+| Physical metrics | Regex frozen first / repeat, ms | Regex streaming first / repeat, ms | Label-only frozen first / repeat, ms | Label-only streaming first / repeat, ms |
+|---:|---:|---:|---:|---:|
+| 1 | 4.17 / 1.80 | 4.76 / 1.65 | 5.14 / 2.55 | 3.56 / 1.53 |
+| 20 | 16.96 / 7.08 | 12.45 / 2.82 | 28.68 / 14.41 | 13.64 / 3.77 |
+| 2,048 | 1,558.93 / 475.50 | 1,267.85 / 150.94 | 2,198.25 / 850.18 | 1,197.74 / 262.72 |
+
+On the 2,048-metric regex the paired streaming/native HTTP ratios were
+7.22× first use and 4.77× repeat. Native produced the same numeric
+values at 8,192 positions. On the label-only query the paired
+streaming/frozen ratios were 0.553× and 0.309×. The 4,096 returned
+series used 4,096 cursor opens and 16,384 fetched positions against
+32,768 and 139,264 in frozen. The first observer recorded peak owned
+bytes of 7,567,143 and 15,182,370 respectively, with 208,301 pinned bytes
+in each arm. The repeat streaming peak was 7,299,970 owned bytes with
+2,248 pinned. Final owned and pinned bytes were zero.
+
+An expression that removed the distinguishing names reached its
+metadata guard with 6,739,624 peak owned bytes and zero sample cursors or
+pins. Its HTTP time was 37.90 ms on first use and 30.29 ms on repeat.
+Stage 3 will price this preflight alongside the label-rewrite checks.
+The wide exact-name control also retained a cold cost from the previous
+streaming source. Both streaming versions decompressed 2,048 extents on
+the first observer against 20 in frozen. The paired current/frozen HTTP
+ratios were 5.73× first use and 1.00× repeat. Host CPU pressure on the
+wide runs ranged from 1.45% to 15.89%.
+
+[Signed matcher, identity and DBengine measurements](streaming-moving-selector-rosters-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
