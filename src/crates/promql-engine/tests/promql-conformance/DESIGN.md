@@ -2359,6 +2359,51 @@ request, respectively. The cause of the HTTP CPU difference remains open.
 
 [Scalar parameter qualification and matched costs](streaming-constant-parameters-qualification.json)
 
+#### Absence over computed series values
+
+`absent` receives the points that survive its child's computation. For
+example, `absent(m > 32)` emits 1 whenever every member is missing or
+fails the comparison. A zero from a `bool` comparison still counts as a
+present value. When a series contributes a value, the scheduler removes
+that tick from the shared missing intervals. It visits the remaining
+series even if those intervals become empty, so a later storage error
+and the child's complete logical sample count remain observable.
+A computed child gives `absent` an empty label set. A parenthesized
+selector preserves its inferred equality labels.
+
+Source `c828c61038` brought each private panel to 13,499 of 21,442 cases,
+adding 24. Across both drivers, all 209,502 previously completed responses
+were byte-identical. Both optimized builds passed 1,240 units with two
+ignored. The 316-expression pinned suite returned 1,404 exact streaming
+results and 492 pre-read declines. In each private cell 44 potential
+identity conflicts reached metadata. In immediate name-removal mode,
+20 corresponded to a reference duplicate error and two to a successful
+result. All 22 in delayed mode corresponded to successful results. The
+other 38 declines per cell were outside the child's supported plan.
+On the public provider, all 1,404 controls matched their expected
+outcomes, including a late read failure after an earlier child note.
+Failed queries committed zero points and annotations.
+
+The tier-zero DBengine fixture had 390 one-second output ticks and used
+four crossed restores per size. Native latest independently verified the
+10,240 underlying stored positions. Both PromQL evaluators returned the
+same labels, annotations and 30,360 scored absence values.
+
+| Child | Members | Missing ticks | Frozen first / repeat, ms | Streaming first / repeat, ms | Fetched positions, frozen / streaming |
+|---|---:|---:|---:|---:|---:|
+| `m > 32` | 1 | 376 | 28.76 / 26.05 | 3.40 / 1.72 | 233,288 / 390 |
+| `rate(m[3s])` | 1 | 287 | 27.29 / 22.89 | 3.53 / 2.05 | 142,254 / 392 |
+| `m > 32` | 20 | 315 | 366.75 / 361.56 | 7.82 / 4.10 | 4,200,744 / 7,800 |
+| `rate(m[3s])` | 20 | 287 | 347.41 / 337.08 | 8.28 / 4.45 | 2,845,080 / 7,840 |
+
+The 20-member filtered query used 20 storage readers against 14,080 in
+frozen. The rate used 20 against 23,400. First-request owned peaks fell
+from 254,068 to 219,308 B and from 267,326 to 221,146 B, respectively.
+The two implementations had equal request pins and zero owned and pinned
+bytes at close. The timed comparison is between the two PromQL evaluators.
+
+[Computed absence qualification and restored storage results](streaming-computed-absence-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
