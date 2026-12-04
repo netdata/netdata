@@ -33,7 +33,7 @@ Function NetdataDownloadNetdataConfig {
 }
 
 # The MSI installs this script in <INSTALLFOLDER>\usr\libexec\netdata, and INSTALLFOLDER can be changed
-$installPath = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..\.." -ErrorAction Stop).Path
+$installPath = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..\.." -ErrorAction Stop).ProviderPath
 $confPath = "$installPath\etc\netdata";
 $stockStreamPath = "$installPath\usr\lib\netdata\conf.d";
 
