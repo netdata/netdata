@@ -18,20 +18,16 @@ import (
 )
 
 // explain plans the statement on a private connection to its database, inside a read-only transaction.
-//
-// The simple query protocol runs every statement of a text, and GENERIC_PLAN needs it. So the server checks that
-// the text is one statement first: PostgreSQL 16+ parse PREPARE of it without running it, and 12-15 run PREPARE,
-// both over the extended protocol, which rejects a text holding several statements.
 func (f *funcQueryPlan) explain(
 	ctx context.Context,
 	timeout functionTimeout,
-	target *planTarget,
+	selection *planSelection,
 ) *funcapi.FunctionResponse {
 	checkAdmission := func() *funcapi.FunctionResponse {
 		if resp := timeout.interruption(ctx, nil); resp != nil {
 			return resp
 		}
-		if target.listedOnMetrics || !f.router.deps.PlanConnAllowed() {
+		if selection.usedMetricsConnection || !f.router.deps.PlanConnAllowed() {
 			return funcapi.ErrorResponse(503, "Query Plan is reserving the connection for metrics collection. Retry when a separate connection is available.")
 		}
 		return nil
@@ -39,7 +35,7 @@ func (f *funcQueryPlan) explain(
 	if resp := checkAdmission(); resp != nil {
 		return resp
 	}
-	stmt := target.stmt
+	stmt := selection.statement
 	conn, err := f.router.deps.ConnectDatabase(ctx, stmt.startupName)
 	if err != nil {
 		return timeout.targetAcquisitionError(ctx, err, stmt.database, "failed to connect to database")
@@ -54,42 +50,22 @@ func (f *funcQueryPlan) explain(
 	if resp := checkAdmission(); resp != nil {
 		return resp
 	}
-	if _, err := conn.SimpleQuery(ctx, planClientEncodingSQL); err != nil {
-		return timeout.queryError(ctx, err, "setting the planning connection's client encoding")
-	}
-	// Verify the database route and capture the original search_path before changing session settings.
-	startup, err := conn.QueryRow(ctx, planStartupSQL)
-	if err != nil {
-		return timeout.verificationError(ctx, err, "failed to verify the planning connection for database %q (OID %d)", stmt.database, stmt.databaseOID)
-	}
-	if len(startup) != 7 || startup[2] == "" || startup[3] == "" || startup[4] == "" || startup[5] == "" || startup[6] == "" {
-		return funcapi.ErrorResponse(503, "incomplete startup information on the planning connection for database %q (OID %d)", stmt.database, stmt.databaseOID)
-	}
-	targetDatabase, targetOID := startup[4], startup[5]
-	if targetOID != strconv.FormatUint(uint64(stmt.databaseOID), 10) {
-		return funcapi.ErrorResponse(503, "expected database %q (OID %d) but the planning connection reached %q (OID %s)",
-			stmt.database, stmt.databaseOID, targetDatabase, targetOID)
-	}
-	// A shared catalog name may render differently in two database encodings. Keep its listing
-	// label unless the database was renamed or only the target can supply a UTF8 label.
-	if startup[6] != hex.EncodeToString([]byte(stmt.startupName)) || !utf8.ValidString(stmt.database) {
-		stmt.database = targetDatabase
-	}
-	version, err := strconv.Atoi(startup[0])
-	if err != nil {
-		return funcapi.InternalErrorResponse("invalid plan server version %q", startup[0])
-	}
-	if resp := unsupportedPlanVersion(version); resp != nil {
+	startup, resp := readPlanStartup(ctx, conn, timeout, stmt)
+	if resp != nil {
 		return resp
 	}
+	stmt.database = startup.databaseLabel
 	if _, err := conn.SimpleQuery(ctx, catalogSearchPathSQL); err != nil {
 		return timeout.queryError(ctx, err, "failed to set the plan connection's catalog search path")
 	}
-	if resp := authorizePlanRole(ctx, conn, timeout, version, f.router.cfg.Functions.QueryPlan.PlanAllStatements, stmt); resp != nil {
+	roleName, resp := authorizePlanRole(
+		ctx, conn, timeout, startup.version, f.router.cfg.Functions.QueryPlan.PlanAllStatements, stmt.roleOID)
+	if resp != nil {
 		return resp
 	}
-	startupPath := planSearchPath{value: startup[1], source: startup[2]}
-	path, resp := statementSearchPath(ctx, conn, timeout, stmt, version, startupPath, startup[3])
+	// The recorded role may have been renamed since listing. Use the name resolved from its OID.
+	stmt.roleName = roleName
+	path, resp := statementSearchPath(ctx, conn, timeout, stmt, startup.version, startup.searchPath, startup.planningRole)
 	if resp != nil {
 		return resp
 	}
@@ -108,30 +84,111 @@ func (f *funcQueryPlan) explain(
 		return funcapi.InternalErrorResponse("could not determine the plan session's effective schemas")
 	}
 
-	prepare := "PREPARE " + preparedPlanName + " AS " + stmt.check.text
+	plan, resp := readExplainPlan(ctx, conn, timeout, startup.version, stmt.planSQL)
+	if resp != nil {
+		return resp
+	}
+	if resp := releasePlanTransaction(ctx, conn, timeout, startup.version); resp != nil {
+		return resp
+	}
+
+	cs := planColumnSet()
+	return &funcapi.FunctionResponse{
+		Status:            200,
+		Help:              planHelp(startup.version, stmt, startup.planningRole, path, schemas[0], plan),
+		Columns:           cs.BuildColumns(),
+		Data:              planData(planRows(plan.root)),
+		DefaultSortColumn: "rowId",
+	}
+}
+
+type planSessionStartup struct {
+	version       int
+	searchPath    planSearchPath
+	planningRole  string
+	databaseLabel string
+}
+
+// readPlanStartup verifies the database route and captures the original search_path before session setup.
+func readPlanStartup(
+	ctx context.Context, conn PlanConn, timeout functionTimeout, stmt *planStatement,
+) (planSessionStartup, *funcapi.FunctionResponse) {
+	if _, err := conn.SimpleQuery(ctx, planClientEncodingSQL); err != nil {
+		return planSessionStartup{}, timeout.queryError(ctx, err, "setting the planning connection's client encoding")
+	}
+	row, err := conn.QueryRow(ctx, planStartupSQL)
+	if err != nil {
+		return planSessionStartup{}, timeout.verificationError(ctx, err,
+			"failed to verify the planning connection for database %q (OID %d)", stmt.database, stmt.databaseOID)
+	}
+	// The path may be empty, and the version has its own diagnostic.
+	if len(row) != 7 || slices.Contains(row[2:], "") {
+		return planSessionStartup{}, funcapi.ErrorResponse(503,
+			"incomplete startup information on the planning connection for database %q (OID %d)",
+			stmt.database, stmt.databaseOID)
+	}
+	targetName, targetOID, nameHex := row[4], row[5], row[6]
+	if targetOID != strconv.FormatUint(uint64(stmt.databaseOID), 10) {
+		return planSessionStartup{}, funcapi.ErrorResponse(503,
+			"expected database %q (OID %d) but the planning connection reached %q (OID %s)",
+			stmt.database, stmt.databaseOID, targetName, targetOID)
+	}
+	version, err := strconv.Atoi(row[0])
+	if err != nil {
+		return planSessionStartup{}, funcapi.InternalErrorResponse("invalid plan server version %q", row[0])
+	}
+	if resp := unsupportedPlanVersion(version); resp != nil {
+		return planSessionStartup{}, resp
+	}
+	// The same catalog name can render differently in two database encodings. Keep its listing
+	// label unless the name changed or only the target can supply a UTF8 label.
+	databaseLabel := stmt.database
+	if nameHex != hex.EncodeToString([]byte(stmt.startupName)) || !utf8.ValidString(databaseLabel) {
+		databaseLabel = targetName
+	}
+	startup := planSessionStartup{
+		version:       version,
+		searchPath:    planSearchPath{value: row[1], source: row[2]},
+		planningRole:  row[3],
+		databaseLabel: databaseLabel,
+	}
+	return startup, nil
+}
+
+// readExplainPlan asks PostgreSQL for one generic plan and checks it before any rows are rendered.
+// GENERIC_PLAN needs the simple protocol, which can run multiple statements. First use the extended
+// protocol to require a single statement: parse PREPARE on PostgreSQL 16+, or run PREPARE on 12–15.
+func readExplainPlan(
+	ctx context.Context, conn PlanConn, timeout functionTimeout, version int, statementSQL string,
+) (*explainPlan, *funcapi.FunctionResponse) {
+	prepare := "PREPARE " + preparedPlanName + " AS " + statementSQL
 	var out []string
+	var err error
 	if version >= pgVersion16 {
 		if err := conn.Parse(ctx, prepare); err != nil {
-			return planError(ctx, timeout, err, "failed to parse the statement")
+			return nil, planError(ctx, timeout, err, "failed to parse the statement")
 		}
-		out, err = conn.SimpleQuery(ctx, "EXPLAIN (GENERIC_PLAN, FORMAT JSON, VERBOSE, SETTINGS) "+stmt.check.text)
+		out, err = conn.SimpleQuery(ctx, "EXPLAIN (GENERIC_PLAN, FORMAT JSON, VERBOSE, SETTINGS) "+statementSQL)
 	} else {
 		out, err = explainPrepared(ctx, conn, prepare)
 	}
 	if err != nil {
-		return planError(ctx, timeout, err, "failed to plan the statement")
+		return nil, planError(ctx, timeout, err, "failed to plan the statement")
 	}
 	if len(out) != 1 {
-		return funcapi.InternalErrorResponse("EXPLAIN returned %d rows, want 1", len(out))
+		return nil, funcapi.InternalErrorResponse("EXPLAIN returned %d rows, want 1", len(out))
 	}
 	plan, err := parseExplainJSON([]byte(out[0]))
 	if err != nil {
-		return funcapi.InternalErrorResponse("%v", err)
+		return nil, funcapi.InternalErrorResponse("%v", err)
 	}
 	if reason := plan.refusalReason(version); reason != "" {
-		return funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reason)
+		return nil, funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reason)
 	}
+	return plan, nil
+}
 
+func releasePlanTransaction(ctx context.Context, conn PlanConn, timeout functionTimeout, version int) *funcapi.FunctionResponse {
 	// A transaction pooler can release the backend as soon as ROLLBACK succeeds.
 	// Remove the named SQL statement while still pinned. Native EXPLAIN uses an unnamed protocol statement.
 	if version < pgVersion16 {
@@ -142,16 +199,10 @@ func (f *funcQueryPlan) explain(
 	if _, err := conn.SimpleQuery(ctx, "ROLLBACK"); err != nil {
 		return timeout.queryError(ctx, err, "ending the plan transaction")
 	}
-
-	cs := planColumnSet()
-	return &funcapi.FunctionResponse{
-		Status:            200,
-		Help:              planHelp(version, stmt, startup[3], path, schemas[0], plan),
-		Columns:           cs.BuildColumns(),
-		Data:              planData(planRows(plan.root)),
-		DefaultSortColumn: "rowId",
-	}
+	return nil
 }
+
+const preparedPlanName = "netdata_query_plan"
 
 // planSessionSQL configures the plan transaction: the statement and lock timeouts in milliseconds, the statement's
 // search_path, the string syntax the statement check assumes, and generic plans for prepared statements.
@@ -275,7 +326,7 @@ func planHelp(version int, stmt *planStatement, planningRole string, path planSe
 		value = "(empty)"
 	}
 	fmt.Fprintf(&b, "Database: %s. Recorded role: %s. Planning role: %s. search_path: %s. Source: %s. Effective schemas: %s.\n",
-		orUnknown(stmt.database), orUnknown(stmt.user), planningRole, value, path.source, schemas)
+		orUnknown(stmt.database), orUnknown(stmt.roleName), planningRole, value, path.source, schemas)
 	b.WriteString("The search path uses current defaults. The statistics view omits application-session overrides. Row-level security and other planner settings follow the planning session.\n")
 
 	// The plan session sets plan_cache_mode and search_path itself; the route and the line above name them.
@@ -289,13 +340,19 @@ func planHelp(version int, stmt *planStatement, planningRole string, path planSe
 		slices.Sort(settings)
 		fmt.Fprintf(&b, "Planner settings that differ from their defaults: %s.\n", strings.Join(settings, ", "))
 	}
-	if stmt.check.squashedList {
+	if stmt.squashedList {
 		b.WriteString("pg_stat_statements merged a list of constants into one placeholder, so this is the plan " +
 			"for a one-element list.\n")
 	}
 	fmt.Fprintf(&b, "\nStatement: %s", strmutil.TruncateText(stmt.text, maxQueryTextLength))
 	return b.String()
 }
+
+// StartupMessage uses the catalog bytes of datname, even when the client reads SQL results in UTF8.
+// On a UTF8 server namesend already returns those bytes, including shared names created in another encoding.
+const databaseStartupBytesSQL = `CASE WHEN pg_catalog.getdatabaseencoding() OPERATOR(pg_catalog.=) 'UTF8'::pg_catalog.name
+  THEN pg_catalog.namesend(d.datname)
+  ELSE pg_catalog.convert_to(d.datname::pg_catalog.text, pg_catalog.getdatabaseencoding()) END`
 
 // This query runs under the startup path, before collector setup pins pg_catalog.
 const planStartupSQL = `SELECT pg_catalog.current_setting('server_version_num'::pg_catalog.text),

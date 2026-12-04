@@ -29,6 +29,10 @@ type queryStatsSource struct {
 
 func (s queryStatsSource) found() bool { return s.name != "" }
 
+func (s queryStatsSource) qualifiedView() string {
+	return pgx.Identifier{s.schema, string(s.name)}.Sanitize()
+}
+
 // Choose the installed provider before testing its view. An unusable preferred provider must be reported.
 const preferredStatsProviderSQL = `
 SELECT e.oid, e.extname, e.extversion, e.extnamespace, n.nspname
@@ -121,7 +125,7 @@ func lockStatsView(ctx context.Context, tx *sql.Tx, timeout functionTimeout) (st
 	if err != nil {
 		return statsViewIdentity{}, timeout.queryError(ctx, err, "verifying the query statistics extension")
 	}
-	qualified := pgx.Identifier{view.schema, string(view.name)}.Sanitize()
+	qualified := view.qualifiedView()
 	if view.viewOID == 0 {
 		return statsViewIdentity{}, funcapi.ErrorResponse(503, "Query Plan requires %s to be a member view of the %s extension", qualified, view.name)
 	}

@@ -4,8 +4,6 @@ package pgfunc
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,9 +14,7 @@ import (
 
 func readPlanFixture(t *testing.T, name string) *explainPlan {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "query_plan", name))
-	require.NoError(t, err)
-	plan, err := parseExplainJSON(data)
+	plan, err := parseExplainJSON([]byte(readPlanJSON(t, name)))
 	require.NoError(t, err)
 	return plan
 }
@@ -138,10 +134,47 @@ var joinPlanRows = []planRow{
 	},
 }
 
-func TestParseExplainJSON(t *testing.T) {
-	for _, fixture := range []string{"pg17_generic_join.json", "pg13_prepare_join.json"} {
+func TestPlanRows_JoinFixtures(t *testing.T) {
+	columns := []string{
+		"rowId", "node", "nodeType", "relation", "index", "startupCost", "totalCost", "rows", "width",
+		"conditions", "details", "output", "depth", "parent", "relationship",
+	}
+	for fixture, version := range map[string]string{
+		"pg17_generic_join.json": "170002",
+		"pg13_prepare_join.json": "130016",
+	} {
 		t.Run(fixture, func(t *testing.T) {
-			assert.Equal(t, joinPlanRows, planRows(readPlanFixture(t, fixture).root))
+			pt := newPlanTest(t, Config{})
+			pt.conn.plan = readPlanJSON(t, fixture)
+			pt.conn.version = version
+			pt.conn.params = "2"
+			pt.expectVersion(version)
+			pt.expectStatements(stmtJoin)
+
+			wire := readPlanWire(t, pt.handle(funcapi.RawMethodRequest{}))
+			require.Len(t, wire.Columns, len(columns))
+			for index, name := range columns {
+				require.Contains(t, wire.Columns, name)
+				assert.Equal(t, index, wire.Columns[name].Index, "column %s", name)
+			}
+			require.Len(t, wire.Data, len(joinPlanRows))
+			for rowIndex, row := range joinPlanRows {
+				var parent any
+				if row.parent != 0 {
+					parent = row.parent
+				}
+				want := []any{
+					row.id, row.node, row.nodeType, row.relation, row.index, row.startupCost, row.totalCost,
+					row.rows, row.width, row.conditions, row.details, row.output, row.depth, parent, row.relationship,
+				}
+				require.Len(t, wire.Data[rowIndex], len(want))
+				for colIndex, cell := range want {
+					expected, err := json.Marshal(cell)
+					require.NoError(t, err)
+					assert.Equal(t, string(expected), string(wire.Data[rowIndex][colIndex]),
+						"row %d, column %s", row.id, columns[colIndex])
+				}
+			}
 		})
 	}
 }
@@ -156,26 +189,31 @@ func TestPlanRows_ExactJSONNumbers(t *testing.T) {
 	pt.expectVersion("170002")
 	pt.expectStatements(stmtJoin)
 
-	resp := pt.handle(funcapi.RawMethodRequest{})
-	require.Equal(t, 200, resp.Status, resp.Message)
-	require.NoError(t, pt.mock.ExpectationsWereMet())
-
-	// The managed Function response puts these values in a JSON object and marshals it with encoding/json.
-	data, err := json.Marshal(map[string]any{"columns": resp.Columns, "data": resp.Data})
-	require.NoError(t, err)
-	var wire struct {
-		Columns map[string]struct {
-			Index int `json:"index"`
-		} `json:"columns"`
-		Data [][]json.RawMessage `json:"data"`
-	}
-	require.NoError(t, json.Unmarshal(data, &wire))
+	wire := readPlanWire(t, pt.handle(funcapi.RawMethodRequest{}))
 	require.Contains(t, wire.Columns, "rows")
 	require.Len(t, wire.Data, 3)
 	col := wire.Columns["rows"].Index
 	assert.Equal(t, "9223372036854775808", string(wire.Data[0][col]))
 	assert.Equal(t, "9007199254740993", string(wire.Data[1][col]))
 	assert.Equal(t, "0", string(wire.Data[2][col]))
+}
+
+type planWire struct {
+	Columns map[string]struct {
+		Index int `json:"index"`
+	} `json:"columns"`
+	Data [][]json.RawMessage `json:"data"`
+}
+
+func readPlanWire(t *testing.T, resp *funcapi.FunctionResponse) planWire {
+	t.Helper()
+	require.Equal(t, 200, resp.Status, resp.Message)
+	// The managed Function response marshals these values with encoding/json.
+	data, err := json.Marshal(map[string]any{"columns": resp.Columns, "data": resp.Data})
+	require.NoError(t, err)
+	var wire planWire
+	require.NoError(t, json.Unmarshal(data, &wire))
+	return wire
 }
 
 func TestPlanRows_TreeShape(t *testing.T) {

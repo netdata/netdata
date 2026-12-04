@@ -14,6 +14,11 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
+const (
+	maxLabelLength     = 160
+	fullReadBatchBytes = 256 << 10 // target source-text bytes after checking the first candidate
+)
+
 func statementParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 	return funcapi.ParamConfig{
 		ID:   paramStatement,
@@ -26,18 +31,18 @@ func statementParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 	}
 }
 
-// planTarget holds the ranked previews and, for a data request, the statement to plan.
-type planTarget struct {
-	ranked          []funcapi.ParamOption
-	stmt            *planStatement
-	listedOnMetrics bool
+// planSelection holds the ranked previews and, for a data request, the statement to plan.
+type planSelection struct {
+	options               []funcapi.ParamOption
+	statement             *planStatement
+	usedMetricsConnection bool
 }
 
 // The dashboard replaces its options on every successful response and needs the displayed ID for its next refresh.
-func (t planTarget) selector() []funcapi.ParamConfig {
-	options := t.ranked
-	if t.stmt != nil {
-		displayed := t.stmt.option("") // The target authorized and planned this statement.
+func (s planSelection) selector() []funcapi.ParamConfig {
+	options := s.options
+	if s.statement != nil {
+		displayed := s.statement.option("") // The target authorized and planned this statement.
 		i := slices.IndexFunc(options, func(opt funcapi.ParamOption) bool { return opt.ID == displayed.ID })
 		if i >= 0 {
 			options[i] = displayed
@@ -50,7 +55,7 @@ func (t planTarget) selector() []funcapi.ParamConfig {
 
 func (s planStatement) option(reason string) funcapi.ParamOption {
 	return funcapi.ParamOption{
-		ID:       statementOptionID(s.id),
+		ID:       statementOptionID(s.rowID),
 		Name:     s.label(reason),
 		Disabled: reason != "",
 	}
@@ -76,8 +81,8 @@ func requestedRowID(requested string) (string, bool) {
 }
 
 func (s planStatement) listingReason() string {
-	if s.reason != "" {
-		return s.reason
+	if s.refusal != "" {
+		return s.refusal
 	}
 	return s.rolePreview.reason()
 }
@@ -85,27 +90,22 @@ func (s planStatement) listingReason() string {
 // The label reads "database · user · statement", with the statement on one line and shortened. A statement
 // Netdata does not explain shows its command keyword and the reason instead.
 func (s planStatement) label(reason string) string {
+	prefix := orUnknown(s.database) + " · " + orUnknown(s.roleName) + " · "
+	command := s.command
+	if command == "" {
+		command = "statement"
+	}
 	if reason != "" {
-		// Only the command keyword: pg_stat_statements keeps the literals of utility statements, such as
-		// CREATE ROLE ... PASSWORD, and the reason is all the operator can act on.
-		command := s.check.command
-		if command == "" || reason == reasonHiddenText {
-			command = "statement"
-		}
-		return fmt.Sprintf("%s · %s · %s (not explained: %s)", orUnknown(s.database), orUnknown(s.user), command,
-			reason)
+		// Utility statements may retain literals. Show only the command and refusal.
+		return fmt.Sprintf("%s%s (not explained: %s)", prefix, command, reason)
 	}
 	if s.previewOnly {
-		command := s.check.command
-		if command == "" {
-			command = "statement"
-		}
-		return fmt.Sprintf("%s · %s · %s · %s (full text checked on selection)", orUnknown(s.database), orUnknown(s.user), command, s.id)
+		return fmt.Sprintf("%s%s · %s (full text checked on selection)", prefix, command, s.rowID)
 	}
 	// A direct lookup can return the full statement. Bound the text before normalizing whitespace.
 	preview := strmutil.TruncateText(s.text, maxQueryTextLength)
 	text := strmutil.TruncateText(strings.Join(strings.Fields(preview), " "), maxLabelLength)
-	return fmt.Sprintf("%s · %s · %s", orUnknown(s.database), orUnknown(s.user), text)
+	return prefix + text
 }
 
 func orUnknown(name string) string {
@@ -115,17 +115,13 @@ func orUnknown(name string) string {
 	return name
 }
 
-// selectStatement resolves an explicit ID or finds the first eligible statement in the ranking.
-func (t *planTarget) selectStatement(
+// firstEligibleStatement updates the ranked options as it checks their complete text.
+func (s *statementSource) firstEligibleStatement(
 	ctx context.Context,
 	timeout functionTimeout,
-	source *statementSource,
 	listed []planStatement,
-	rowID string,
+	options []funcapi.ParamOption,
 ) (*planStatement, *funcapi.FunctionResponse) {
-	if rowID != "" {
-		return source.requestedStatement(ctx, timeout, listed, rowID)
-	}
 	// Fetch the first provisional row alone so a successful lookup needs no speculative reads.
 	var budget int64
 	for i := 0; i < len(listed); {
@@ -137,22 +133,22 @@ func (t *planTarget) selectStatement(
 			return &listed[i], nil
 		}
 		ids, end := fullReadBatch(listed, i, budget)
-		full, err := source.byIDs(ctx, ids)
+		full, err := s.statementsByID(ctx, ids)
 		if err != nil {
-			return nil, source.readError(ctx, timeout, err, "failed to look up ranked statements")
+			return nil, s.readError(ctx, timeout, err, "failed to look up ranked statements")
 		}
 		var winner *planStatement
 		for ; i < end; i++ {
 			if listed[i].listingReason() != "" {
 				continue
 			}
-			stmt, ok := full[listed[i].id]
+			stmt, ok := full[listed[i].rowID]
 			if !ok {
-				t.ranked[i] = listed[i].option("it is no longer in the statistics view")
+				options[i] = listed[i].option("it is no longer in the statistics view")
 				continue
 			}
 			reason := stmt.listingReason()
-			t.ranked[i] = stmt.option(reason)
+			options[i] = stmt.option(reason)
 			if winner == nil && reason == "" {
 				winner = &stmt
 			}
@@ -160,15 +156,15 @@ func (t *planTarget) selectStatement(
 		if winner != nil {
 			return winner, nil
 		}
-		budget = 256 << 10 // target source-text bytes per subsequent lookup
+		budget = fullReadBatchBytes
 	}
-	return nil, funcapi.ErrorResponse(404, "the ranked list from %s contains no statement Netdata can explain", source.src.name)
+	return nil, funcapi.ErrorResponse(404, "the ranked list from %s contains no statement Netdata can explain", s.view.name)
 }
 
 // fullReadBatch starts with a provisional row, even when it exceeds the budget. A complete
 // eligible row ends the search window because no lower-ranked candidate could win.
 func fullReadBatch(listed []planStatement, start int, budget int64) ([]string, int) {
-	ids := []string{listed[start].id}
+	ids := []string{listed[start].rowID}
 	remaining := budget - listed[start].sourceBytes
 	end := start + 1
 	for ; remaining > 0 && end < len(listed); end++ {
@@ -179,7 +175,7 @@ func fullReadBatch(listed []planStatement, start int, budget int64) ([]string, i
 		if !row.previewOnly || row.sourceBytes > remaining {
 			break
 		}
-		ids = append(ids, row.id)
+		ids = append(ids, row.rowID)
 		remaining -= row.sourceBytes
 	}
 	return ids, end
@@ -192,22 +188,22 @@ func (s *statementSource) requestedStatement(
 	id string,
 ) (*planStatement, *funcapi.FunctionResponse) {
 	var stmt planStatement
-	i := slices.IndexFunc(listed, func(stmt planStatement) bool { return stmt.id == id })
-	if i >= 0 && (!listed[i].previewOnly || listed[i].reason != "") {
+	i := slices.IndexFunc(listed, func(stmt planStatement) bool { return stmt.rowID == id })
+	if i >= 0 && (!listed[i].previewOnly || listed[i].refusal != "") {
 		stmt = listed[i]
 	} else {
-		rows, err := s.byIDs(ctx, []string{id})
+		rows, err := s.statementsByID(ctx, []string{id})
 		if err != nil {
 			return nil, s.readError(ctx, timeout, err, "failed to look up the statement")
 		}
 		var ok bool
 		if stmt, ok = rows[id]; !ok {
 			return nil, funcapi.ErrorResponse(404,
-				"the statement is no longer in %s. Request info again to refresh the statement choices.", s.src.name)
+				"the statement is no longer in %s. Request info again to refresh the statement choices.", s.view.name)
 		}
 	}
-	if stmt.reason != "" {
-		return nil, funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", stmt.reason)
+	if stmt.refusal != "" {
+		return nil, funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", stmt.refusal)
 	}
 	return &stmt, nil
 }

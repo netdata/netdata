@@ -22,14 +22,10 @@ type TopQueriesConfig struct {
 }
 
 type QueryPlanConfig struct {
-	// Disabled turns the query-plan Function off. It is on by default: by default it plans a statement only when the
-	// statement's role can already act as the monitoring role, so planning its functions (EXPLAIN constant-folds
-	// IMMUTABLE functions and evaluates STABLE ones while planning) grants no privileges the statement did not have.
+	// Disabled turns off Query Plan. By default, the recorded role must be able to assume the monitoring role.
 	Disabled bool `yaml:"disabled" json:"disabled"`
-	// PlanAllStatements widens planning to every listed statement regardless of its role, but only when the monitoring
-	// role is not a superuser and is not a member of a superuser, server-program or server-file role. It is off by
-	// default: with it on, planning can run functions defined in the monitored database with the monitoring role's
-	// privileges, so grant that role only what you would trust view and function authors with, and never use a superuser.
+	// PlanAllStatements also permits other recorded roles when the monitoring identities pass the privilege
+	// checks in planRoleDecisionSQL. PostgreSQL may call database functions while planning.
 	PlanAllStatements bool             `yaml:"plan_all_statements" json:"plan_all_statements"`
 	Timeout           confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
 }

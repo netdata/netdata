@@ -22,8 +22,6 @@ type statementCheck struct {
 	squashedList bool
 }
 
-func (c statementCheck) explainable() bool { return c.reason == "" }
-
 // Reasons a statement is not explained. They are shown to the operator.
 const (
 	reasonUnreadable   = "Netdata could not read the statement text (an unterminated quote or comment, or junk after a number)"
@@ -39,7 +37,7 @@ const (
 // one placeholder.
 const squashedListComment = "/*, ... */"
 
-func checkStatementContext(ctx context.Context, text string) (statementCheck, error) {
+func checkFullStatement(ctx context.Context, text string) (statementCheck, error) {
 	return classifyStatement(ctx, text, false)
 }
 
@@ -323,7 +321,11 @@ func (c *statementClassifier) advance() {
 		c.current = token{}
 	}
 
-	// Match the four row-lock strengths described in SELECT's FOR clause.
+	c.checkRowLock()
+}
+
+// checkRowLock recognizes PostgreSQL's four SELECT row-lock strengths as the tokens arrive.
+func (c *statementClassifier) checkRowLock() {
 	switch {
 	case c.current.is("FOR") && !c.atForArgumentDepth():
 		c.lock = "FOR"

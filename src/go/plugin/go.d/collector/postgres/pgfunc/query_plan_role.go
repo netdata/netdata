@@ -12,6 +12,8 @@ import (
 type planRoleDecision string
 
 const (
+	reasonRolePrivilege   = "its role cannot assume the monitoring role, so planning it could run its code with more privileges"
+	reasonPlanAllRole     = "plan_all_statements needs a non-superuser monitoring role without server-file access; see the setup documentation"
 	reasonSwitchedMonitor = "default planning requires the monitoring login, session role and effective role to match"
 	reasonMissingPlanRole = "the recorded statement role no longer exists or its identity is unavailable"
 	reasonUnknownMonitor  = "could not establish the login, session and effective roles of the monitoring connection"
@@ -77,28 +79,28 @@ FROM (SELECT $1::oid AS "roleOID", (SELECT rolname FROM pg_catalog.pg_roles WHER
 LEFT JOIN monitor m ON true`
 }
 
-func authorizePlanRole(ctx context.Context, conn PlanConn, timeout functionTimeout, version int, widen bool, stmt *planStatement) *funcapi.FunctionResponse {
-	row, err := conn.QueryRow(ctx, targetRoleSQL(version, widen), strconv.FormatUint(uint64(stmt.roleOID), 10))
+func authorizePlanRole(
+	ctx context.Context, conn PlanConn, timeout functionTimeout, version int, widen bool, roleOID uint32,
+) (string, *funcapi.FunctionResponse) {
+	row, err := conn.QueryRow(ctx, targetRoleSQL(version, widen), strconv.FormatUint(uint64(roleOID), 10))
 	if err != nil {
-		return timeout.verificationError(ctx, err, "failed to verify roles on the planning connection")
+		return "", timeout.verificationError(ctx, err, "failed to verify roles on the planning connection")
 	}
 	if len(row) != 2 {
-		return funcapi.UnavailableResponse("the planning connection returned an incomplete role check")
+		return "", funcapi.UnavailableResponse("the planning connection returned an incomplete role check")
 	}
 	decision := planRoleDecision(row[0])
 	switch decision {
 	case "allowed":
 		if row[1] == "" {
-			return funcapi.UnavailableResponse("the planning connection returned no name for the authorized role")
+			return "", funcapi.UnavailableResponse("the planning connection returned no name for the authorized role")
 		}
-		// A role can be renamed between listing and planning. Use the name resolved from the recorded OID.
-		stmt.user = row[1]
-		return nil
+		return row[1], nil
 	case "denied", "switched", "missing":
-		return funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", decision.reason())
+		return "", funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", decision.reason())
 	case "unsafe":
-		return funcapi.ErrorResponse(503, "refusing to plan: %s. Check the monitoring login, session and effective roles", reasonPlanAllRole)
+		return "", funcapi.ErrorResponse(503, "refusing to plan: %s. Check the monitoring login, session and effective roles", reasonPlanAllRole)
 	default:
-		return funcapi.UnavailableResponse(reasonUnknownMonitor)
+		return "", funcapi.UnavailableResponse(reasonUnknownMonitor)
 	}
 }

@@ -12,10 +12,6 @@ import (
 const (
 	queryPlanMethodID = "query-plan"
 	paramStatement    = "statement"
-	// preparedPlanName names the prepared statement of a plan session; the session ends with the request.
-	preparedPlanName = "netdata_query_plan"
-	// maxLabelLength bounds the statement text shown in a selector option.
-	maxLabelLength = 160
 )
 
 const queryPlanHelp = "Estimated generic plan of a statement from the query statistics view: the plan PostgreSQL " +
@@ -84,30 +80,30 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 	ctx, cancel := context.WithTimeout(ctx, timeout.value)
 	defer cancel()
 
-	target, resp := f.findTarget(ctx, timeout, req.Info, rowID)
+	selection, resp := f.readPlanSelection(ctx, timeout, req.Info, rowID)
 	if resp != nil {
 		return resp
 	}
 	if req.Info {
 		resp = &funcapi.FunctionResponse{Status: 200, Help: queryPlanHelp}
 	} else {
-		resp = f.explain(ctx, timeout, target)
+		resp = f.explain(ctx, timeout, selection)
 		if resp.Status != 200 {
 			return resp
 		}
 	}
-	resp.RequiredParams = target.selector()
+	resp.RequiredParams = selection.selector()
 	return resp
 }
 
-// findTarget reads the server version, the statement selector and, for a data request, the requested statement. It
+// readPlanSelection reads the server version, the statement selector and, for a data request, the requested statement. It
 // releases its connection before returning, so a plan request holds one connection at a time.
-func (f *funcQueryPlan) findTarget(
+func (f *funcQueryPlan) readPlanSelection(
 	ctx context.Context,
 	timeout functionTimeout,
 	info bool,
 	rowID string,
-) (*planTarget, *funcapi.FunctionResponse) {
+) (*planSelection, *funcapi.FunctionResponse) {
 	read, resp := f.router.beginStatsRead(ctx, timeout)
 	if resp != nil {
 		return nil, resp
@@ -127,25 +123,33 @@ func (f *funcQueryPlan) findTarget(
 	if encoding == "SQL_ASCII" {
 		return nil, funcapi.UnavailableResponse("Query Plan requires a listing database with a declared character encoding. The listing database uses SQL_ASCII.")
 	}
-	source, resp := f.statementSource(ctx, read.tx, timeout, version)
+	source, resp := f.openStatementSource(ctx, read.tx, timeout, version)
 	if resp != nil {
 		return nil, resp
 	}
-	listed, err := source.top(ctx, f.router.cfg.topQueriesLimit())
+	listed, err := source.rankedStatements(ctx, f.router.cfg.topQueriesLimit())
 	if err != nil {
 		return nil, source.readError(ctx, timeout, err, "failed to list statements")
 	}
-	target := &planTarget{ranked: make([]funcapi.ParamOption, len(listed)), listedOnMetrics: read.usingMetrics}
-	for i, s := range listed {
-		target.ranked[i] = s.option(s.listingReason())
+	selection := &planSelection{
+		options:               make([]funcapi.ParamOption, len(listed)),
+		usedMetricsConnection: read.usingMetrics,
 	}
-	if !info {
-		target.stmt, resp = target.selectStatement(ctx, timeout, source, listed, rowID)
-		if resp != nil {
-			return nil, resp
-		}
+	for i, stmt := range listed {
+		selection.options[i] = stmt.option(stmt.listingReason())
 	}
-	return target, nil
+	if info {
+		return selection, nil
+	}
+	if rowID != "" {
+		selection.statement, resp = source.requestedStatement(ctx, timeout, listed, rowID)
+	} else {
+		selection.statement, resp = source.firstEligibleStatement(ctx, timeout, listed, selection.options)
+	}
+	if resp != nil {
+		return nil, resp
+	}
+	return selection, nil
 }
 
 func unsupportedPlanVersion(version int) *funcapi.FunctionResponse {

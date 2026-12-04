@@ -47,8 +47,12 @@ func TestFuncQueryPlan_RefusesUnsupportedRecordedEncoding(t *testing.T) {
 			pt.expectVersion("170002")
 			pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
 			pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
-			rows := newStatementRows().AddRow("[1]", nil, "shop", "app", 50, "allowed", 10, 16384, "shop", true, encoding, nil)
-			pt.expectRankedRead(500).WillReturnRows(rows)
+			statement := shopStatement("[1]", "")
+			statement.text = nil
+			statement.sourceBytes = 50
+			statement.unsupportedEncoding = &encoding
+			statement.previewOnly = nil
+			pt.expectRankedRead(500).WillReturnRows(statementRows(statement))
 			pt.mock.ExpectRollback()
 			resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:[1]"}})
 			require.Equal(t, 400, resp.Status, resp.Message)
@@ -278,7 +282,7 @@ func TestFuncQueryPlan_InterruptionDuringStatisticsRead(t *testing.T) {
 	expired, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer stop()
 
-	source := statementSource{src: statsViewIdentity{queryStatsSource: pgssSource}}
+	source := statementSource{view: statsViewIdentity{queryStatsSource: pgssSource}}
 	err := &pgconn.PgError{Code: "22021", Message: "invalid byte sequence"}
 	for _, tc := range []struct {
 		ctx    context.Context
@@ -386,10 +390,10 @@ func TestFuncQueryPlan_PgStatMonitorTruncation(t *testing.T) {
 	// A text of the given length in bytes.
 	text := func(n int) string { return "SELECT " + strings.Repeat("x", n-len("SELECT ")) }
 	pt.expectRankedRead(500).WillReturnRows(statementRows(
-		[]any{"[1]", text(40), "shop", "app"}, // at the limit
-		[]any{"[2]", text(37), "shop", "app"}, // cut before a 4-byte character
-		[]any{"[3]", text(36), "shop", "app"}, // shorter than any cut text
-		[]any{"[4]", text(21), "shop", "app"},
+		shopStatement("[1]", text(40)), // at the limit
+		shopStatement("[2]", text(37)), // cut before a 4-byte character
+		shopStatement("[3]", text(36)), // shorter than any cut text
+		shopStatement("[4]", text(21)),
 	))
 	pt.mock.ExpectRollback()
 

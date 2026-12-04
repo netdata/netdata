@@ -7,22 +7,20 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-// Reasons a listed statement is not explained, besides those of checkStatement. They are shown to the operator.
+// Provider refusals shown for statements whose complete text cannot be used.
 const (
-	reasonHiddenText    = "the monitoring user cannot see its text (grant it pg_read_all_stats)"
-	reasonTruncated     = "pg_stat_monitor shortened its text (pg_stat_monitor.pgsm_query_max_len)"
-	reasonSQLASCII      = "SQL_ASCII has no declared character encoding for the statement"
-	reasonNoDatabase    = "its database no longer exists"
-	reasonRolePrivilege = "its role cannot assume the monitoring role, so planning it could run its code with more privileges"
-	reasonPlanAllRole   = "plan_all_statements needs a non-superuser monitoring role without server-file access; see the setup documentation"
+	reasonHiddenText = "the monitoring user cannot see its text (grant it pg_read_all_stats)"
+	reasonTruncated  = "pg_stat_monitor shortened its text (pg_stat_monitor.pgsm_query_max_len)"
+	reasonSQLASCII   = "SQL_ASCII has no declared character encoding for the statement"
+	reasonNoDatabase = "its database no longer exists"
 )
 
 // insufficientPrivilegeText is what the statistics views show instead of another role's statement text.
@@ -30,24 +28,26 @@ const insufficientPrivilegeText = "<insufficient privilege>"
 
 // planStatement is a statement of the statistics view that a plan request can name.
 type planStatement struct {
-	id          string // the top-queries Row ID
-	text        string
-	database    string           // "" when the database was dropped
-	startupName string           // opaque database name used by StartupMessage and pgpass
-	databaseOID uint32           // OID of the joined database, zero when unavailable
-	user        string           // "" when the role was dropped
-	roleOID     uint32           // effective role recorded by the provider, zero when unavailable
-	sourceBytes int64            // length of the full text in the provider's encoding
-	previewOnly bool             // the selector has only a prefix and must fetch the selected row again
-	rolePreview planRoleDecision // the listing server's estimate for the selector
-	check       statementCheck
-	reason      string // text, database or provenance refusal, independent of the role preview
+	rowID        string // the top-queries Row ID
+	text         string
+	database     string           // "" when the database was dropped
+	startupName  string           // opaque database name used by StartupMessage and pgpass
+	databaseOID  uint32           // OID of the joined database, zero when unavailable
+	roleName     string           // "" when the role was dropped
+	roleOID      uint32           // effective role recorded by the provider, zero when unavailable
+	sourceBytes  int64            // length of the full text in the provider's encoding
+	previewOnly  bool             // the selector has only a prefix and must fetch the selected row again
+	rolePreview  planRoleDecision // the listing server's estimate for the selector
+	command      string           // safe leading keyword for a selector label
+	planSQL      string           // checked complete SQL, with the trailing separator removed
+	squashedList bool
+	refusal      string // text, database or provenance refusal, independent of the role preview
 }
 
 // statementSource reads the verified view using the transaction that holds its lock.
 type statementSource struct {
 	tx         *sql.Tx
-	src        statsViewIdentity
+	view       statsViewIdentity
 	statements string // grouped source rows used by both ranking and ID lookup
 	// maxTextLen is pg_stat_monitor's text limit in bytes, 0 for pg_stat_statements, which keeps the whole text.
 	maxTextLen int
@@ -55,11 +55,11 @@ type statementSource struct {
 	planAll    bool
 }
 
-// statementColumns are the top-queries columns a plan request reads, in scan order.
-var statementColumns = []string{"rowId", "query", "database", "user", "totalTime"}
+// These public columns share their SQL definitions with Top Queries.
+var planSourceColumns = []string{"rowId", "query", "database", "user", "totalTime"}
 
-// statementSource detects the statistics view, its columns and, for pg_stat_monitor, its text limit.
-func (f *funcQueryPlan) statementSource(
+// openStatementSource detects the statistics view, its columns and, for pg_stat_monitor, its text limit.
+func (f *funcQueryPlan) openStatementSource(
 	ctx context.Context,
 	tx *sql.Tx,
 	timeout functionTimeout,
@@ -78,15 +78,10 @@ func (f *funcQueryPlan) statementSource(
 	if err != nil {
 		return nil, funcapi.UnavailableResponse(err.Error())
 	}
-	cols := make([]pgColumn, 0, len(statementColumns)+4)
-	for _, name := range statementColumns {
-		for _, col := range available {
-			if col.Name == name {
-				cols = append(cols, col)
-			}
-		}
-	}
-	if len(cols) != len(statementColumns) {
+	cols := slices.DeleteFunc(available, func(col pgColumn) bool {
+		return !slices.Contains(planSourceColumns, col.Name)
+	})
+	if len(cols) != len(planSourceColumns) {
 		return nil, funcapi.InternalErrorResponse("%s lacks the columns a plan request reads", src.name)
 	}
 
@@ -98,7 +93,7 @@ func (f *funcQueryPlan) statementSource(
 	)
 	source := &statementSource{
 		tx:      tx,
-		src:     locked,
+		view:    locked,
 		version: version,
 		planAll: f.router.cfg.Functions.QueryPlan.PlanAllStatements,
 	}
@@ -146,21 +141,25 @@ func pgsmTextLimit(ctx context.Context, db Queryer) (int, error) {
 	return n, nil
 }
 
-// top returns the statements with the largest total execution time.
-func (s *statementSource) top(ctx context.Context, limit int) ([]planStatement, error) {
-	return s.query(ctx, rankStatementsSQL(s.statements, "totalTime", limit), true)
+// rankedStatements returns the statements with the largest total execution time.
+func (s *statementSource) rankedStatements(ctx context.Context, limit int) ([]planStatement, error) {
+	inner := rankStatementsSQL(s.statements, "totalTime", limit)
+	preview := fmt.Sprintf(`pg_catalog.left(s."query", %d)`, maxQueryTextLength)
+	// Compare lengths on the server, before client encoding conversion.
+	query := s.verifiedRowsSQL(inner, preview, `pg_catalog.octet_length(p.text) < pg_catalog.octet_length(s."query")`)
+	return s.readStatements(ctx, query+` ORDER BY s."totalTime" DESC NULLS LAST`)
 }
 
-// byIDs returns the current full rows from the same verified source as the ranking.
-func (s *statementSource) byIDs(ctx context.Context, ids []string) (map[string]planStatement, error) {
+// statementsByID returns the current full rows from the same verified source as the ranking.
+func (s *statementSource) statementsByID(ctx context.Context, ids []string) (map[string]planStatement, error) {
 	inner := `SELECT * FROM (` + s.statements + `) s WHERE s."rowId" = ANY($3::pg_catalog.text[])`
-	rows, err := s.query(ctx, inner, false, ids)
+	rows, err := s.readStatements(ctx, s.verifiedRowsSQL(inner, `s."query"`, "false"), ids)
 	if err != nil {
 		return nil, err
 	}
 	found := make(map[string]planStatement, len(rows))
 	for _, row := range rows {
-		found[row.id] = row
+		found[row.rowID] = row
 	}
 	return found, nil
 }
@@ -169,7 +168,7 @@ var errStatsViewChanged = errors.New("statistics view membership or access chang
 
 func (s *statementSource) readError(ctx context.Context, timeout functionTimeout, err error, operation string) *funcapi.FunctionResponse {
 	if ctx.Err() == nil {
-		qualified := pgx.Identifier{s.src.schema, string(s.src.name)}.Sanitize()
+		qualified := s.view.qualifiedView()
 		if errors.Is(err, errStatsViewChanged) {
 			return funcapi.ErrorResponse(503, "The statistics view changed during the request. Check extension membership and view-level SELECT on %s, then retry", qualified)
 		}
@@ -189,23 +188,17 @@ func (s *statementSource) readError(ctx context.Context, timeout functionTimeout
 	return timeout.queryError(ctx, err, "%s", operation)
 }
 
-// query returns bounded previews for the ranking, or complete text for the requested Row IDs.
-// Compare lengths on the server, before client encoding conversion. The full byte length also checks the provider's capture limit.
-func (s *statementSource) query(ctx context.Context, inner string, listing bool, lookupArgs ...any) ([]planStatement, error) {
-	textExpr := `s."query"`
-	previewOnly := "false"
-	orderBy := ""
-	if listing {
-		textExpr = fmt.Sprintf(`pg_catalog.left(s."query", %d)`, maxQueryTextLength)
-		previewOnly = `pg_catalog.octet_length(p.text) < pg_catalog.octet_length(s."query")`
-		orderBy = ` ORDER BY s."totalTime" DESC NULLS LAST`
-	}
-	query := verifiedStatsReadSQL + ", " + monitorRolesCTE + ` SELECT s."rowId", p.text, s."database", s."user", pg_catalog.octet_length(s."query"),
+// Both the ranked preview and the full lookup verify membership and access in the same statement that reads the text.
+func (s *statementSource) verifiedRowsSQL(inner, textExpr, previewOnly string) string {
+	return verifiedStatsReadSQL + ", " + monitorRolesCTE + ` SELECT s."rowId", p.text, s."database", s."user", pg_catalog.octet_length(s."query"),
 		` + planRoleDecisionSQL(s.version, s.planAll) + `,
 		s."roleOID", s."databaseOID", s."startupName", verified.ok, s."unsupportedEncoding", ` + previewOnly + `
 		FROM verified LEFT JOIN (` + inner + `) s ON verified.ok LEFT JOIN monitor m ON true
-		CROSS JOIN LATERAL (SELECT CASE WHEN s."databaseOID" IS NOT NULL AND s."unsupportedEncoding" IS NULL THEN ` + textExpr + ` END AS text) p` + orderBy
-	args := append([]any{s.src.extensionOID, s.src.viewOID}, lookupArgs...)
+		CROSS JOIN LATERAL (SELECT CASE WHEN s."databaseOID" IS NOT NULL AND s."unsupportedEncoding" IS NULL THEN ` + textExpr + ` END AS text) p`
+}
+
+func (s *statementSource) readStatements(ctx context.Context, query string, lookupArgs ...any) ([]planStatement, error) {
+	args := append([]any{s.view.extensionOID, s.view.viewOID}, lookupArgs...)
 	rows, err := s.tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -230,19 +223,24 @@ func (s *statementSource) query(ctx context.Context, inner string, listing bool,
 			continue
 		}
 		stmt := planStatement{
-			id: id.String, text: text.String, database: database.String,
-			databaseOID: databaseOID.V, startupName: startupName.String,
-			user: user.String, roleOID: roleOID.V,
+			rowID:       id.String,
+			text:        text.String,
+			database:    database.String,
+			databaseOID: databaseOID.V,
+			startupName: startupName.String,
+			roleName:    user.String,
+			roleOID:     roleOID.V,
 			rolePreview: decision,
-			previewOnly: partial.Bool, sourceBytes: sourceBytes.Int64,
+			previewOnly: partial.Bool,
+			sourceBytes: sourceBytes.Int64,
 		}
 		switch {
 		case stmt.databaseOID == 0:
-			stmt.reason = reasonNoDatabase
+			stmt.refusal = reasonNoDatabase
 		case unsupportedEncoding.String == "SQL_ASCII":
-			stmt.reason = reasonSQLASCII
+			stmt.refusal = reasonSQLASCII
 		case unsupportedEncoding.Valid:
-			stmt.reason = fmt.Sprintf("pg_stat_monitor recorded its text in %s, which differs from the listing database encoding", unsupportedEncoding.String)
+			stmt.refusal = fmt.Sprintf("pg_stat_monitor recorded its text in %s, which differs from the listing database encoding", unsupportedEncoding.String)
 		default:
 			if err := s.check(ctx, &stmt); err != nil {
 				return nil, err
@@ -257,24 +255,26 @@ func (s *statementSource) check(ctx context.Context, stmt *planStatement) error 
 	var err error
 	switch {
 	case stmt.text == insufficientPrivilegeText:
-		stmt.reason = reasonHiddenText
+		stmt.refusal = reasonHiddenText
 		return nil
 	case s.maxTextLen > 0 && stmt.sourceBytes > int64(s.maxTextLen-utf8.UTFMax):
 		// pg_stat_monitor cuts text on a character boundary.
-		stmt.reason = reasonTruncated
+		stmt.refusal = reasonTruncated
 		return nil
 	case stmt.previewOnly:
-		stmt.check.command, stmt.check.reason, err = checkStatementPrefix(ctx, stmt.text)
+		stmt.command, stmt.refusal, err = checkStatementPrefix(ctx, stmt.text)
 	default:
-		stmt.check, err = checkStatementContext(ctx, stmt.text)
+		var checked statementCheck
+		checked, err = checkFullStatement(ctx, stmt.text)
+		stmt.command = checked.command
+		stmt.refusal = checked.reason
+		if checked.reason == "" {
+			stmt.planSQL = checked.text
+			stmt.squashedList = checked.squashedList
+		}
 	}
-	switch {
-	case err != nil:
-		return err
-	case !stmt.check.explainable():
-		stmt.reason = stmt.check.reason
-	case stmt.roleOID == 0:
-		stmt.reason = reasonMissingPlanRole
+	if stmt.refusal == "" && stmt.roleOID == 0 {
+		stmt.refusal = reasonMissingPlanRole
 	}
-	return nil
+	return err
 }

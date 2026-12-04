@@ -19,12 +19,6 @@ type planSearchPath struct {
 	source string
 }
 
-// StartupMessage uses the catalog bytes of datname, even when the client reads SQL results in UTF8.
-// On a UTF8 server namesend already returns those bytes, including shared names created in another encoding.
-const databaseStartupBytesSQL = `CASE WHEN pg_catalog.getdatabaseencoding() OPERATOR(pg_catalog.=) 'UTF8'::pg_catalog.name
-  THEN pg_catalog.namesend(d.datname)
-  ELSE pg_catalog.convert_to(d.datname::pg_catalog.text, pg_catalog.getdatabaseencoding()) END`
-
 // PostgreSQL applies role-in-database, role, database and all-roles settings in that order.
 const searchPathSQL = `
 SELECT substr(c, strpos(c, '=') + 1),
@@ -55,20 +49,20 @@ func statementSearchPath(
 			path = planSearchPath{value: startup.value, source: "server " + startup.source}
 		default:
 			return path, funcapi.ErrorResponse(400, "cannot determine the search_path for role %q in database %q from shared defaults "+
-				"(planning connection source: %s). Set search_path for the application role or database", stmt.user, stmt.database, startup.source)
+				"(planning connection source: %s). Set search_path for the application role or database", stmt.roleName, stmt.database, startup.source)
 		}
 	case err != nil:
-		return path, timeout.queryError(ctx, err, "failed to read the search_path of role %q", stmt.user)
+		return path, timeout.queryError(ctx, err, "failed to read the search_path of role %q", stmt.roleName)
 	case len(row) != 2 || row[1] == "":
 		return path, funcapi.InternalErrorResponse("the plan connection returned an incomplete search_path setting")
 	default:
 		path = planSearchPath{value: row[0], source: row[1]}
 	}
 
-	expanded, ok := replaceUserInSearchPath(path.value, stmt.user, monitor, version)
+	expanded, ok := replaceUserInSearchPath(path.value, stmt.roleName, monitor, version)
 	if !ok {
 		return path, funcapi.ErrorResponse(400, "cannot expand $user for role %q on the planning connection. "+
-			"Set an explicit search_path for the application role", stmt.user)
+			"Set an explicit search_path for the application role", stmt.roleName)
 	}
 	path.value = expanded
 	return path, nil

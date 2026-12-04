@@ -30,7 +30,7 @@ func targetRoleCalls(version int, widen bool, roleOID string) []planCall {
 }
 
 func TestFuncQueryPlan_Routes(t *testing.T) {
-	joinText := strings.TrimSuffix(stmtJoin[1].(string), ";")
+	joinText := strings.TrimSuffix(*stmtJoin.text, ";")
 	tests := map[string]struct {
 		version   string
 		fixture   string
@@ -189,9 +189,10 @@ func TestFuncQueryPlan_DatabaseStartupName(t *testing.T) {
 			pt := newPlanTest(t, Config{})
 			pt.expectVersion("170002")
 			pt.expectVerifiedProvider(pgssSource, pgssColumns111)
-			rows := newStatementRows().AddRow("[1]", "SELECT 1", tc.listing, "app", 8,
-				"allowed", 10, 16384, []byte(tc.startup), true, nil, false)
-			pt.expectRankedRead(500).WillReturnRows(rows)
+			statement := shopStatement("[1]", "SELECT 1")
+			statement.database = &tc.listing
+			statement.startupName = []byte(tc.startup)
+			pt.expectRankedRead(500).WillReturnRows(statementRows(statement))
 			pt.mock.ExpectRollback()
 			pt.conn.database = []string{tc.target, "16384", hex.EncodeToString([]byte(tc.targetStartup))}
 			resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:[1]"}})
@@ -328,7 +329,7 @@ func TestFuncQueryPlan_SharedListing(t *testing.T) {
 		status int
 	}{
 		{funcapi.RawMethodRequest{Info: true}, 200},
-		{funcapi.RawMethodRequest{Args: []string{"statement:" + statementOptionID(stmtUpdate[0].(string))}}, 400},
+		{funcapi.RawMethodRequest{Args: []string{"statement:" + statementOptionID(stmtUpdate.rowID)}}, 400},
 		{funcapi.RawMethodRequest{}, 503},
 	} {
 		pt.expectVersion("170002")
@@ -355,7 +356,7 @@ func TestFuncQueryPlan_TargetBelowMinimum(t *testing.T) {
 func TestFuncQueryPlan_RewrittenRowLock(t *testing.T) {
 	pt := newPlanTest(t, Config{})
 	pt.expectVersion("170002")
-	pt.expectStatements([]any{"view-id", "SELECT id FROM reserved_orders", "shop", "app"})
+	pt.expectStatements(shopStatement("view-id", "SELECT id FROM reserved_orders"))
 	pt.conn.plan = `[{"Plan":{"Node Type":"Limit","Plans":[{"Node Type":"LockRows"}]}}]`
 	resp := pt.handle(funcapi.RawMethodRequest{})
 	require.Equal(t, 400, resp.Status, resp.Message)
@@ -382,7 +383,7 @@ func TestFuncQueryPlan_PartitionPruning(t *testing.T) {
 			pt.conn.version, pt.conn.params = tc.version, "1"
 			pt.conn.plan = `[{"Plan":` + tc.root + `}]`
 			pt.expectVersion("170002")
-			pt.expectStatements([]any{"partition-id", "SELECT id FROM readings WHERE id = $1", "shop", "app"})
+			pt.expectStatements(shopStatement("partition-id", "SELECT id FROM readings WHERE id = $1"))
 			resp := pt.handle(funcapi.RawMethodRequest{})
 			if tc.refused {
 				require.Equal(t, 400, resp.Status, resp.Message)
@@ -404,7 +405,7 @@ func TestFuncQueryPlan_LegacyNullDomain(t *testing.T) {
 			pt.expectVersion("130016")
 			pt.conn.version, pt.conn.params = "130016", "1"
 			pt.conn.fail = map[string]error{"EXPLAIN": &pgconn.PgError{Code: code, SchemaName: "app", DataTypeName: "order_id", Message: "domain constraint violation"}}
-			pt.expectStatements([]any{"domain-id", "SELECT $1::app.order_id", "shop", "app"})
+			pt.expectStatements(shopStatement("domain-id", "SELECT $1::app.order_id"))
 			resp := pt.handle(funcapi.RawMethodRequest{})
 			require.Equal(t, 400, resp.Status, resp.Message)
 			assert.Contains(t, resp.Message, "NULL")
@@ -509,7 +510,9 @@ func TestFuncQueryPlan_RolePrivilege(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					cfg := Config{}
 					cfg.Functions.QueryPlan.PlanAllStatements = tc.widen
-					row := []any{rowID, subject, "shop", "app", tc.previewDecision, 12}
+					row := shopStatement(rowID, subject)
+					row.roleDecision = tc.previewDecision
+					row.roleOID = new(12)
 					setup := func() *planTest {
 						pt := newPlanTest(t, cfg)
 						pt.expectVersion("170002")
@@ -615,7 +618,7 @@ func TestPlanHelp_Settings(t *testing.T) {
 	stmt := &planStatement{
 		text:     "SELECT 1",
 		database: "shop",
-		user:     "app",
+		roleName: "app",
 	}
 
 	help := planHelp(170002, stmt, "monitor", planSearchPath{value: `"app", public`, source: "role"}, `["pg_catalog","app","public"]`, plan)

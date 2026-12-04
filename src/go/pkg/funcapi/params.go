@@ -180,7 +180,7 @@ func (p ResolvedParams) Column(id string) string {
 	return opt.ID
 }
 
-// ResolveParam resolves user values against a ParamConfig, applying defaults or the first option when needed.
+// ResolveParam resolves explicit option IDs. If none match, it uses enabled defaults or the first enabled option.
 func ResolveParam(cfg ParamConfig, values []string) ResolvedParam {
 	byID := make(map[string]ParamOption, len(cfg.Options))
 	for _, opt := range cfg.Options {

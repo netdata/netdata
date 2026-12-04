@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/stretchr/testify/assert"
@@ -57,11 +56,14 @@ func TestFuncQueryPlan_Info(t *testing.T) {
 }
 
 func TestFuncQueryPlan_SelectStatement(t *testing.T) {
-	joinID := statementOptionID(stmtJoin[0].(string))
+	joinID := statementOptionID(stmtJoin.rowID)
+	missingRole := shopStatement(`[5, 0, "0", true]`, "SELECT 0")
+	missingRole.roleDecision = "missing"
+	missingRole.roleOID = new(0)
 	tests := map[string]struct {
 		req        funcapi.RawMethodRequest
-		lookup     []any // the statement found by ID outside the list; nil when the lookup is not expected
-		lookupNone bool  // the lookup finds nothing
+		lookup     providerStatement // empty row ID when no result is expected
+		lookupNone bool              // the lookup finds nothing
 		wantStatus int
 		wantMsg    string // a part of the error message
 	}{
@@ -96,21 +98,21 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 		},
 		"statement Netdata does not explain": {
 			req: funcapi.RawMethodRequest{
-				Args: []string{"statement:" + statementOptionID(stmtUpdate[0].(string))},
+				Args: []string{"statement:" + statementOptionID(stmtUpdate.rowID)},
 			},
 			wantStatus: 400,
 			wantMsg:    reasonModifiesData,
 		},
 		"statement text is hidden": {
 			req: funcapi.RawMethodRequest{
-				Args: []string{"statement:" + statementOptionID(stmtHidden[0].(string))},
+				Args: []string{"statement:" + statementOptionID(stmtHidden.rowID)},
 			},
 			wantStatus: 400,
 			wantMsg:    reasonHiddenText,
 		},
 		"statement database no longer exists": {
 			req: funcapi.RawMethodRequest{
-				Args: []string{"statement:" + statementOptionID(stmtNoDB[0].(string))},
+				Args: []string{"statement:" + statementOptionID(stmtNoDB.rowID)},
 			},
 			wantStatus: 400,
 			wantMsg:    reasonNoDatabase,
@@ -119,7 +121,7 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 			req: funcapi.RawMethodRequest{
 				Args: []string{"statement:" + statementOptionID(`[5, 0, "0", true]`)},
 			},
-			lookup:     []any{`[5, 0, "0", true]`, "SELECT 0", "shop", "app", "missing", 0},
+			lookup:     missingRole,
 			wantStatus: 400,
 		},
 	}
@@ -130,8 +132,8 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 			pt.expectVersion("170002")
 			pt.expectStatementList(stmtUpdate, stmtJoin, stmtHidden, stmtNoDB)
 			switch {
-			case tc.lookup != nil:
-				pt.expectFullRead(tc.lookup[0].(string)).
+			case tc.lookup.rowID != "":
+				pt.expectFullRead(tc.lookup.rowID).
 					WillReturnRows(statementRows(tc.lookup)).RowsWillBeClosed()
 			case tc.lookupNone:
 				pt.expectFullRead(`[5, 10, "1", true]`).WillReturnRows(statementRows())
@@ -161,10 +163,11 @@ func TestFuncQueryPlan_RefreshDisplayedStatement(t *testing.T) {
 	pt := newPlanTest(t, cfg)
 	const rawID = `[16384, 10, "1", true]`
 	const subject = "SELECT * FROM orders"
-	a := []any{rawID, subject, "shop", "app", "denied"}
-	b := []any{"[2]", "SELECT * FROM customers", "shop", "app"}
-	c := []any{"[3]", "SELECT * FROM suppliers", "shop", "app"}
-	rank := func(first, second []any) {
+	a := shopStatement(rawID, subject)
+	a.roleDecision = "denied"
+	b := shopStatement("[2]", "SELECT * FROM customers")
+	c := shopStatement("[3]", "SELECT * FROM suppliers")
+	rank := func(first, second providerStatement) {
 		pt.expectVersion("170002")
 		pt.expectVerifiedProvider(pgssSource, pgssColumns111)
 		pt.expectRankedRead(2).WillReturnRows(statementRows(first, second))
@@ -273,13 +276,17 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 			if tc.negativeRole {
 				decision = "denied"
 			}
-			row := func(sql string) []any { return []any{id, sql, "shop", "app", decision} }
-			pt.expectRankedRead(500).WillReturnRows(statementRows(append(row(prefix), 10, true), stmtJoin))
+			preview := shopStatement(id, prefix)
+			preview.roleDecision = decision
+			preview.previewOnly = new(true)
+			pt.expectRankedRead(500).WillReturnRows(statementRows(preview, stmtJoin))
 			req := funcapi.RawMethodRequest{Info: tc.info}
 			if !tc.info {
 				full := statementRows()
 				if tc.suffix != "" {
-					full = statementRows(row(prefix + tc.suffix))
+					statement := shopStatement(id, prefix+tc.suffix)
+					statement.roleDecision = decision
+					full = statementRows(statement)
 				}
 				pt.expectFullRead(id).WillReturnRows(full)
 				if !tc.auto {
@@ -305,7 +312,7 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 			default:
 				expectedText := prefix + tc.suffix
 				if tc.auto {
-					expectedText = strings.TrimSuffix(stmtJoin[1].(string), ";")
+					expectedText = strings.TrimSuffix(*stmtJoin.text, ";")
 					options := resp.RequiredParams[0].RequiredParam()["options"].([]map[string]any)
 					require.Len(t, options, 2)
 					assert.Equal(t, true, options[0]["disabled"])
@@ -315,7 +322,7 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 					} else {
 						assert.Contains(t, options[0]["name"], reasonLocksRows)
 					}
-					assert.Equal(t, statementOptionID(stmtJoin[0].(string)), options[1]["id"])
+					assert.Equal(t, statementOptionID(stmtJoin.rowID), options[1]["id"])
 					assert.Equal(t, true, options[1]["defaultSelected"])
 				} else {
 					assert.Equal(t, funcapi.ParamOption{
@@ -331,10 +338,13 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 func TestFuncQueryPlan_AutomaticSelectionUsesRolePreview(t *testing.T) {
 	pt := newPlanTest(t, Config{})
 	pt.expectVersion("170002")
-	pt.expectStatements(
-		[]any{"[7]", "SELECT 7 AS negative_role_preview", "skipme", "other", "denied", 12},
-		stmtJoin,
-	)
+	statement := shopStatement("[7]", "SELECT 7 AS negative_role_preview")
+	statement.database = new("skipme")
+	statement.startupName = "skipme"
+	statement.roleName = new("other")
+	statement.roleDecision = "denied"
+	statement.roleOID = new(12)
+	pt.expectStatements(statement, stmtJoin)
 
 	resp := pt.handle(funcapi.RawMethodRequest{})
 	require.Equal(t, 200, resp.Status, resp.Message)
@@ -346,28 +356,7 @@ func TestFuncQueryPlan_AutomaticSelectionUsesRolePreview(t *testing.T) {
 	assert.Equal(t, true, wire[1]["defaultSelected"])
 	assert.Equal(t, []string{"shop"}, pt.databases)
 	assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " +
-		strings.TrimSuffix(stmtJoin[1].(string), ";")})
-}
-
-type selectionStatement struct {
-	id, text string
-}
-
-// The fixtures contain ASCII so the source byte count is also the PostgreSQL character count.
-func selectionRows(previews bool, stmts ...selectionStatement) *sqlmock.Rows {
-	if len(stmts) == 0 {
-		return emptyStatementRows(true)
-	}
-	rows := newStatementRows()
-	for _, stmt := range stmts {
-		text := stmt.text
-		partial := previews && len(text) > maxQueryTextLength
-		if partial {
-			text = text[:maxQueryTextLength]
-		}
-		rows.AddRow(stmt.id, text, "shop", "app", len(stmt.text), "allowed", 10, 16384, "shop", true, nil, partial)
-	}
-	return rows
+		strings.TrimSuffix(*stmtJoin.text, ";")})
 }
 
 func TestFuncQueryPlan_AutomaticSelectionRoundTrips(t *testing.T) {
@@ -381,25 +370,25 @@ func TestFuncQueryPlan_AutomaticSelectionRoundTrips(t *testing.T) {
 		columns = append(columns, fmt.Sprintf("customer_property_%03d", i))
 	}
 	projection := "SELECT " + strings.Join(columns, ", ")
-	var ranked []selectionStatement
+	var ranked []providerStatement
 	for i := range 105 {
 		id := fmt.Sprintf("[16384, 10, %d, true]", i+1)
 		text := projection + fmt.Sprintf(" FROM customer_archive_%03d FOR SHARE", i)
-		ranked = append(ranked, selectionStatement{id, text})
+		ranked = append(ranked, shopStatement(id, text))
 	}
-	require.Len(t, ranked[0].text, 8091)
-	winner := selectionStatement{"[106]", "SELECT id FROM orders"}
+	require.Len(t, *ranked[0].text, 8091)
+	winner := shopStatement("[106]", "SELECT id FROM orders")
 	ranked = append(ranked, winner)
-	pt.expectRankedRead(500).WillDelayFor(latency).WillReturnRows(selectionRows(true, ranked...))
+	pt.expectRankedRead(500).WillDelayFor(latency).WillReturnRows(previewStatementRows(ranked...))
 	// Each read after the singleton fits 32 full texts. An unexpected sixth read fails the test.
 	var offset int
 	for _, count := range []int{1, 32, 32, 32, 8} {
 		batch := ranked[offset : offset+count]
 		var ids []string
 		for _, stmt := range batch {
-			ids = append(ids, stmt.id)
+			ids = append(ids, stmt.rowID)
 		}
-		pt.expectFullRead(ids...).WillDelayFor(latency).WillReturnRows(selectionRows(false, batch...))
+		pt.expectFullRead(ids...).WillDelayFor(latency).WillReturnRows(statementRows(batch...))
 		offset += count
 	}
 	pt.mock.ExpectRollback()
@@ -411,43 +400,43 @@ func TestFuncQueryPlan_AutomaticSelectionRoundTrips(t *testing.T) {
 	for _, option := range options[:len(ranked)-1] {
 		require.True(t, option.Disabled)
 	}
-	assert.Equal(t, statementOptionID(winner.id), options[len(ranked)-1].ID)
-	assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " + winner.text})
+	assert.Equal(t, statementOptionID(winner.rowID), options[len(ranked)-1].ID)
+	assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " + *winner.text})
 }
 
 func TestFuncQueryPlan_AutomaticSelectionRankOrder(t *testing.T) {
 	selectPrefix := "SELECT " + strings.Repeat(" ", maxQueryTextLength)
-	ranked := []selectionStatement{
-		{"[1]", selectPrefix + "1"},
-		{"[2]", selectPrefix + "2"},
-		{"[3]", "UPDATE orders SET status = 0"},
-		{"[4]", selectPrefix + "4"},
-		{"[5]", selectPrefix + "5"},
-		{"[6]", selectPrefix + "6 FROM orders FOR SHARE"},
-		{"[7]", "SELECT 7"},
-		{"[8]", selectPrefix + "8"},
+	ranked := []providerStatement{
+		shopStatement("[1]", selectPrefix+"1"),
+		shopStatement("[2]", selectPrefix+"2"),
+		shopStatement("[3]", "UPDATE orders SET status = 0"),
+		shopStatement("[4]", selectPrefix+"4"),
+		shopStatement("[5]", selectPrefix+"5"),
+		shopStatement("[6]", selectPrefix+"6 FROM orders FOR SHARE"),
+		shopStatement("[7]", "SELECT 7"),
+		shopStatement("[8]", selectPrefix+"8"),
 	}
 	for _, firstWins := range []bool{true, false} {
 		t.Run(fmt.Sprintf("firstWins=%t", firstWins), func(t *testing.T) {
 			pt := newPlanTest(t, Config{})
 			pt.expectVersion("170002")
 			pt.expectVerifiedProvider(pgssSource, pgssColumns111)
-			pt.expectRankedRead(500).WillReturnRows(selectionRows(true, ranked...))
+			pt.expectRankedRead(500).WillReturnRows(previewStatementRows(ranked...))
 			winner := ranked[0]
 			if firstWins {
-				pt.expectFullRead("[1]").WillReturnRows(selectionRows(false, winner))
+				pt.expectFullRead("[1]").WillReturnRows(statementRows(winner))
 			} else {
 				pt.expectFullRead("[1]").WillReturnRows(emptyStatementRows(true))
-				winner = selectionStatement{"[4]", ranked[3].text + " /* current representative */"}
+				winner = shopStatement("[4]", *ranked[3].text+" /* current representative */")
 				// [2] disappeared, [3] was already disabled, and [7] stops speculative reads.
 				pt.expectFullRead("[2]", "[4]", "[5]", "[6]").
-					WillReturnRows(selectionRows(false, ranked[5], ranked[4], winner))
+					WillReturnRows(statementRows(ranked[5], ranked[4], winner))
 			}
 			pt.mock.ExpectRollback()
 
 			resp := pt.handle(funcapi.RawMethodRequest{})
 			require.Equal(t, 200, resp.Status, resp.Message)
-			assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " + winner.text})
+			assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " + *winner.text})
 			options := resp.RequiredParams[0].RequiredParam()["options"].([]map[string]any)
 			require.Len(t, options, len(ranked))
 			if firstWins {
@@ -466,15 +455,19 @@ func TestFuncQueryPlan_AutomaticSelectionRankOrder(t *testing.T) {
 
 func TestFuncQueryPlan_AutomaticSelectionLargeRow(t *testing.T) {
 	long := "SELECT " + strings.Repeat(" ", maxQueryTextLength) + "1"
-	ranked := []selectionStatement{
-		{"[1]", long}, {"[2]", long}, {"[3]", long + strings.Repeat(" ", 256<<10)}, {"[4]", long}, {"[5]", long},
+	ranked := []providerStatement{
+		shopStatement("[1]", long),
+		shopStatement("[2]", long),
+		shopStatement("[3]", long+strings.Repeat(" ", 256<<10)),
+		shopStatement("[4]", long),
+		shopStatement("[5]", long),
 	}
 	for _, status := range []int{404, 503} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			pt := newPlanTest(t, Config{})
 			pt.expectVersion("170002")
 			pt.expectVerifiedProvider(pgssSource, pgssColumns111)
-			pt.expectRankedRead(500).WillReturnRows(selectionRows(true, ranked...))
+			pt.expectRankedRead(500).WillReturnRows(previewStatementRows(ranked...))
 			for _, id := range []string{"[1]", "[2]", "[3]"} {
 				pt.expectFullRead(id).WillReturnRows(emptyStatementRows(true))
 			}

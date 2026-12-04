@@ -428,7 +428,7 @@ FROM t`,
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := checkStatementContext(context.Background(), tc.text)
+			got, err := checkFullStatement(context.Background(), tc.text)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 		})
@@ -464,7 +464,7 @@ func TestCheckStatementFunctionForArgument(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := checkStatementContext(context.Background(), tc.text)
+			got, err := checkFullStatement(context.Background(), tc.text)
 			require.NoError(t, err)
 			assert.Equal(t, statementCheck{text: tc.text, command: "SELECT", reason: tc.reason}, got)
 
@@ -520,7 +520,7 @@ func TestCheckStatementCancellation(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			scanCtx := &statementCancellationContext{Context: ctx, cancel: cancel, remainingChecks: 3}
-			_, err := checkStatementContext(scanCtx, text)
+			_, err := checkFullStatement(scanCtx, text)
 			require.ErrorIs(t, err, context.Canceled)
 		})
 	}
@@ -529,7 +529,7 @@ func TestCheckStatementCancellation(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		scanCtx := &statementCancellationContext{Context: ctx, cancel: cancel, remainingChecks: 3}
-		check, err := checkStatementContext(scanCtx, "UPDATE t SET a = 1 /* "+long+" */")
+		check, err := checkFullStatement(scanCtx, "UPDATE t SET a = 1 /* "+long+" */")
 		require.NoError(t, err)
 		assert.Equal(t, reasonModifiesData, check.reason)
 	})

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
@@ -102,11 +101,10 @@ func rankStatementsSQL(statements, sortCol string, limit int) string {
 	return statements + fmt.Sprintf("ORDER BY q.\"%s\" DESC NULLS LAST\nLIMIT %d\n", sortCol, limit)
 }
 
-// statementsSQL aggregates the view rows per statement identity, then resolves database and user names; the inner
-// query is aliased q. Top Queries runs in autocommit, including through statement poolers, so the SQL
-// qualifies its built-in functions, types and operators independently of the connection's search_path. The catalogs are LEFT JOINed: statements of NOLOGIN roles (reached through SET ROLE) and of
-// dropped objects keep their rows. Every column name comes from pgAllColumns and the view's own column list, never
-// from a request.
+// statementsSQL groups provider rows by their shared statement identity before joining database and role
+// names. LEFT JOIN preserves rows for missing catalog objects. Top Queries runs in autocommit, including
+// through statement poolers, so built-in functions, types and operators must be independent of search_path.
+// Both callers supply their own column definitions; no request value becomes a SQL identifier.
 func statementsSQL(src queryStatsSource, view map[string]bool, cols []pgColumn, where string) string {
 	keys := identityKeys(view)
 	dbKey, dbCatalogColumn := keys[0], "oid"
@@ -147,7 +145,7 @@ LEFT JOIN pg_catalog.pg_roles r ON r.oid OPERATOR(pg_catalog.=) q.k_userid
 `,
 		strings.Join(outer, ", "),
 		strings.Join(inner, ", "),
-		pgx.Identifier{src.schema, string(src.name)}.Sanitize(),
+		src.qualifiedView(),
 		where,
 		strings.Join(groupBy, ", "),
 		dbCatalogColumn, dbKey,

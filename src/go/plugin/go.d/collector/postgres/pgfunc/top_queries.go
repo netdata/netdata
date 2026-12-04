@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlquery"
@@ -436,7 +435,7 @@ func availableTopQueriesColumns(src queryStatsSource, view map[string]bool) ([]p
 	// without any statistics column is one the user cannot read.
 	unreadable := func() error {
 		return fmt.Errorf("the monitoring user cannot read %s: grant it SELECT on that view",
-			pgx.Identifier{src.schema, string(src.name)}.Sanitize())
+			src.qualifiedView())
 	}
 	if len(view) == 0 {
 		return nil, unreadable()
@@ -462,7 +461,7 @@ func availableTopQueriesColumns(src queryStatsSource, view map[string]bool) ([]p
 	var cols []pgColumn
 	for _, col := range pgAllColumns {
 		if len(col.sources) > 0 {
-			if col.src = firstAvailable(col.sources); col.src == "" {
+			if col.src = resolved[col.Name]; col.src == "" {
 				continue
 			}
 		}

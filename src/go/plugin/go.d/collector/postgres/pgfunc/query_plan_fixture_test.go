@@ -257,12 +257,12 @@ func (pt *planTest) expectVerifiedProvider(src queryStatsSource, view map[string
 }
 
 // expectStatementList scripts provider verification and the statement list, which may be followed by a by-ID lookup.
-func (pt *planTest) expectStatementList(stmts ...[]any) {
+func (pt *planTest) expectStatementList(stmts ...providerStatement) {
 	pt.expectVerifiedProvider(pgssSource, pgssColumns111)
 	pt.expectRankedRead(500).WillReturnRows(statementRows(stmts...)).RowsWillBeClosed()
 }
 
-func (pt *planTest) expectStatements(stmts ...[]any) {
+func (pt *planTest) expectStatements(stmts ...providerStatement) {
 	pt.expectStatementList(stmts...)
 	pt.mock.ExpectRollback()
 }
@@ -275,30 +275,59 @@ func emptyStatementRows(verified bool) *sqlmock.Rows {
 	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, nil, nil, verified, nil, nil)
 }
 
-// statementRows scripts the provider's Row ID, text, database, user, optional role decision and optional raw role OID.
-func statementRows(stmts ...[]any) *sqlmock.Rows {
+// providerStatement describes one verified row from the statistics view.
+type providerStatement struct {
+	rowID               string
+	text                *string
+	database            *string
+	roleName            *string
+	sourceBytes         int
+	roleDecision        string
+	roleOID             *int
+	databaseOID         *int
+	startupName         driver.Value
+	unsupportedEncoding *string
+	previewOnly         *bool
+}
+
+func shopStatement(rowID, text string) providerStatement {
+	return providerStatement{
+		rowID:        rowID,
+		text:         &text,
+		database:     new("shop"),
+		roleName:     new("app"),
+		sourceBytes:  len(text),
+		roleDecision: "allowed",
+		roleOID:      new(10),
+		databaseOID:  new(16384),
+		startupName:  "shop",
+		previewOnly:  new(false),
+	}
+}
+
+func statementRows(stmts ...providerStatement) *sqlmock.Rows {
 	if len(stmts) == 0 {
 		return emptyStatementRows(true)
 	}
 	rows := newStatementRows()
-	for _, s := range stmts {
-		decision := "allowed"
-		if len(s) > 4 {
-			decision = s[4].(string)
-		}
-		roleOID := 10
-		if len(s) > 5 {
-			roleOID = s[5].(int)
-		}
-		text, _ := s[1].(string)
-		var databaseOID driver.Value
-		if s[2] != nil {
-			databaseOID = 16384
-		}
-		partial := len(s) > 6 && s[6].(bool)
-		rows.AddRow(s[0], s[1], s[2], s[3], len(text), decision, roleOID, databaseOID, s[2], true, nil, partial)
+	for _, stmt := range stmts {
+		rows.AddRow(stmt.rowID, stmt.text, stmt.database, stmt.roleName, stmt.sourceBytes, stmt.roleDecision,
+			stmt.roleOID, stmt.databaseOID, stmt.startupName, true, stmt.unsupportedEncoding, stmt.previewOnly)
 	}
 	return rows
+}
+
+// previewStatementRows truncates ASCII fixtures by character and keeps their full byte count.
+func previewStatementRows(stmts ...providerStatement) *sqlmock.Rows {
+	previews := make([]providerStatement, len(stmts))
+	for i, stmt := range stmts {
+		if stmt.text != nil && len(*stmt.text) > maxQueryTextLength {
+			stmt.text = new((*stmt.text)[:maxQueryTextLength])
+			stmt.previewOnly = new(true)
+		}
+		previews[i] = stmt
+	}
+	return statementRows(previews...)
 }
 
 func (pt *planTest) handle(req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
@@ -306,16 +335,34 @@ func (pt *planTest) handle(req funcapi.RawMethodRequest) *funcapi.FunctionRespon
 	return pt.router.HandleRaw(context.Background(), req)
 }
 
-// Statements of the scripted view: Row ID, text, database, user.
 var (
-	stmtJoin = []any{"[16384, 10, \"-42\", true]",
-		"SELECT c.region, count(*), sum(o.total) FROM orders o JOIN customers c ON c.id = o.customer_id " +
-			"WHERE o.status = $1 AND o.customer_id > $2 GROUP BY c.region ORDER BY 2 DESC LIMIT 1;", "shop", "app"}
-	stmtUpdate = []any{"[16384, 10, \"7\", true]", "UPDATE orders SET status = $1 WHERE id = $2", "shop", "app"}
-	stmtHidden = []any{"[16384, 11, \"8\", true]", "<insufficient privilege>", "shop", "other", "denied", 11}
-	stmtNoDB   = []any{"[1, 10, \"9\", true]", "SELECT 1", nil, "app"}
+	stmtJoin = shopStatement(`[16384, 10, "-42", true]`,
+		"SELECT c.region, count(*), sum(o.total) FROM orders o JOIN customers c ON c.id = o.customer_id "+
+			"WHERE o.status = $1 AND o.customer_id > $2 GROUP BY c.region ORDER BY 2 DESC LIMIT 1;")
+	stmtUpdate = shopStatement(`[16384, 10, "7", true]`, "UPDATE orders SET status = $1 WHERE id = $2")
+	stmtHidden = providerStatement{
+		rowID:        `[16384, 11, "8", true]`,
+		text:         new(insufficientPrivilegeText),
+		database:     new("shop"),
+		roleName:     new("other"),
+		sourceBytes:  len(insufficientPrivilegeText),
+		roleDecision: "denied",
+		roleOID:      new(11),
+		databaseOID:  new(16384),
+		startupName:  "shop",
+		previewOnly:  new(false),
+	}
+	stmtNoDB = providerStatement{
+		rowID:        `[1, 10, "9", true]`,
+		text:         new("SELECT 1"),
+		roleName:     new("app"),
+		sourceBytes:  len("SELECT 1"),
+		roleDecision: "allowed",
+		roleOID:      new(10),
+		previewOnly:  new(false),
+	}
 	// pg_stat_statements keeps the literals of utility statements.
-	stmtUtility = []any{"[16384, 10, \"5\", true]", "CREATE ROLE r PASSWORD 'secret'", "shop", "app"}
+	stmtUtility = shopStatement(`[16384, 10, "5", true]`, "CREATE ROLE r PASSWORD 'secret'")
 )
 
 func selectorOptions(t *testing.T, resp *funcapi.FunctionResponse) []funcapi.ParamOption {
