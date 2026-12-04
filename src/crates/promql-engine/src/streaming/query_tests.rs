@@ -98,6 +98,90 @@ fn interleaved_label_calls_observe_each_window_and_selector_map_projection() {
 }
 
 #[test]
+fn moving_source_timestamps_publish_the_complete_rewritten_row_on_every_callback() {
+    #[derive(Default)]
+    struct Sink {
+        points: Vec<(usize, i64, u64)>,
+    }
+
+    impl OutputSink for Sink {
+        fn begin(&mut self, _: OutputHeader) -> Result<(), AccountedVec<u8>> {
+            Ok(())
+        }
+        fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), AccountedVec<u8>> {
+            if let OutputChunk::Series {
+                series_id,
+                labels,
+                points,
+            } = chunk
+            {
+                let id = series_id.to_string();
+                let source = format!("worker/{id}");
+                let expected = [
+                    (&b"instance"[..], id.as_bytes()),
+                    (&b"job"[..], &b"worker"[..]),
+                    (&b"source"[..], source.as_bytes()),
+                ];
+                assert!(labels.iter().map(|l| (l.name, l.value)).eq(expected));
+                for point in points {
+                    let SampleValueRef::Float(value) = point.value else {
+                        panic!("expected timestamp")
+                    };
+                    self.points
+                        .push((series_id, point.time_ms, value.to_bits()));
+                }
+            }
+            Ok(())
+        }
+        fn commit(&mut self, _: &QueryObservations) -> Result<(), AccountedVec<u8>> {
+            Ok(())
+        }
+        fn abort(&mut self) {
+            self.points.clear();
+        }
+    }
+
+    let engine = Engine::default();
+    let control = Control::default();
+    let expression = br#"abs(label_replace(label_join(timestamp(counter_total),"source","/","job","instance"),"__name__","clock","job","worker"))"#;
+    for delayed in [false, true] {
+        let query = engine
+            .compile(
+                expression,
+                EngineOptions {
+                    delayed_name_removal: delayed,
+                    ..Default::default()
+                },
+                &control,
+            )
+            .unwrap();
+        let provider = FixtureProvider::new(4, 1, 2);
+        let mut sink = Sink::default();
+        let report = query.execute_streaming_reported(
+            &provider,
+            range(1500, 3500, 1000),
+            &control,
+            &mut sink,
+        );
+        report.result.unwrap();
+        let expected = [1500, 2500, 3500]
+            .into_iter()
+            .flat_map(|time| [0, 1].map(|id| (id, time, ((time / 1000) as f64).to_bits())));
+        assert!(sink.points.into_iter().eq(expected));
+        assert_eq!(
+            report
+                .observations
+                .statistics
+                .samples
+                .total_queryable_samples,
+            6
+        );
+        provider.assert_closed();
+        report.observations.assert_memory_released();
+    }
+}
+
+#[test]
 fn nested_histogram_notes_use_the_metric_name_at_each_label_call() {
     use crate::histogram::{FloatHistogram, Span};
 

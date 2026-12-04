@@ -241,10 +241,6 @@ impl SelectionPlan {
                     let clock_values = query.timestamp_selectors[node.0];
                     let smoothed = selector.smooths_values(clock_values);
                     if clock_values && root.absence().is_some()
-                        || clock_values
-                            && !fixed
-                            && prepared.header.step_ms != 0
-                            && maps.iter().any(|map| matches!(map, Map::Labels(_)))
                         || smoothed && !matches!(root, SeriesRoot::Values)
                         || (!fixed
                             && prepared.header.step_ms != 0
@@ -671,6 +667,7 @@ impl SelectionPlan {
     ) -> Result<(), ExecutionError> {
         let schedule = self.schedule;
         let (control, account) = (output.control, output.account);
+        let series_labels = output.labels;
         catalog.with_roster(self.selector, |roster| {
             let fixed = self.invariant_output.is_some();
             if fixed || roster.len() > 1 {
@@ -701,10 +698,12 @@ impl SelectionPlan {
                         );
                     }
                 }
-                let labels = if matches!(output.target, SelectionTarget::Direct) {
+                let labels = if matches!(output.target, SelectionTarget::Direct)
+                    && matches!(series_labels, SeriesLabels::Projected(_))
+                {
                     projected_labels(series, self.labels, control, account)?.1
                 } else {
-                    // Staged output resolves labels once at publication.
+                    // Staged and rewritten output resolve labels at publication.
                     AccountedVec::new(account, MemoryKind::Workspace)
                 };
                 let member = open_clock_member(series, bounds, schedule, control, account)?;
@@ -743,11 +742,19 @@ impl SelectionPlan {
                 control.check()?;
                 account.work(1);
                 for (ordinal, labels, member) in &mut *members {
+                    let series = &roster[*ordinal].value;
                     member.visit(tick, control, |time_ms, point, units| {
+                        // Each public callback carries the full row. Share its lifetime with this point.
+                        let rewritten = std::cell::OnceCell::new();
+                        let views = std::cell::OnceCell::new();
                         output.emit(
                             *ordinal,
-                            &roster[*ordinal].value,
-                            || Ok(labels),
+                            series,
+                            || match series_labels {
+                                SeriesLabels::Projected(_) => Ok(&labels[..]),
+                                SeriesLabels::Rewritten(_) => series_labels
+                                    .cached_views(series, &rewritten, &views, control, account),
+                            },
                             time_ms,
                             point.into(),
                             units,
