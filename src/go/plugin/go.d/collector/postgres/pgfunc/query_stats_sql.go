@@ -210,8 +210,10 @@ func aggregateExpr(col pgColumn, view map[string]bool) string {
 	}
 }
 
-// latestExpr picks the value of the most recent bucket among the rows matching filter. Without buckets
-// (pg_stat_statements) the rows of one identity carry one statement, so any value will do.
+// latestExpr picks the value of the most recent bucket among the rows matching filter. Rows of one bucket can carry
+// different values, for example the text of each plan's first execution, so the smallest value breaks the tie and a
+// repeated read returns the same value. Without buckets (pg_stat_statements) the rows of one identity carry one
+// statement, so any value will do.
 func latestExpr(value, filter string, view map[string]bool) string {
 	var where string
 	if filter != "" {
@@ -220,5 +222,5 @@ func latestExpr(value, filter string, view map[string]bool) string {
 	if !view[bucketColumn] {
 		return fmt.Sprintf("pg_catalog.max(%s)%s", value, where)
 	}
-	return fmt.Sprintf("(pg_catalog.array_agg(%s ORDER BY s.%s DESC)%s)[1]", value, bucketColumn, where)
+	return fmt.Sprintf("(pg_catalog.array_agg(%[1]s ORDER BY s.%[2]s DESC, %[1]s)%[3]s)[1]", value, bucketColumn, where)
 }
