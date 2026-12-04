@@ -267,8 +267,9 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target-present" CONTENT "$<TARGET_EXIS
                                    check=True, stdout=subprocess.DEVNULL)
                     binary = Path('usr/libexec/netdata/plugins.d/ebpf-dev.plugin')
                     config = Path('usr/lib/netdata/conf.d/ebpf-dev.conf')
+                    alert = Path('usr/lib/netdata/conf.d/health.d/ebpf-dev-sync.conf')
                     self.assertEqual({p.relative_to(stage) for p in stage.rglob('*') if p.is_file()},
-                                     {binary, config} if enabled else set())
+                                     {binary, config, alert} if enabled else set())
                     if enabled:
                         self.assertEqual((stage / binary).stat().st_mode & 0o7777, 0o755)
 

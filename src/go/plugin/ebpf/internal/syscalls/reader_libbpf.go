@@ -30,17 +30,10 @@ func OpenMount() (Reader, error) {
 	return open(1<<C.ND_MOUNT | 1<<C.ND_UMOUNT | 1<<C.ND_MOUNT_ERRORS | 1<<C.ND_UMOUNT_ERRORS)
 }
 
-func OpenSync(names []string) (Reader, error) {
+func OpenSync() (Reader, error) {
 	var wanted uint32
-	for _, name := range names {
-		key, ok := syncKeys[name]
-		if !ok {
-			return nil, fmt.Errorf("unknown sync syscall %q", name)
-		}
+	for _, key := range syncKeys {
 		wanted |= 1 << key
-	}
-	if wanted == 0 {
-		return nil, errors.New("select at least one sync syscall")
 	}
 	return open(wanted)
 }

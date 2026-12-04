@@ -10,18 +10,6 @@
         "type": "integer",
         "minimum": 1,
         "default": 10
-      },
-      "syscalls": {
-        "title": "Synchronization syscalls",
-        "description": "Choose one or more syscalls to monitor. All six are selected by default, and the collector reports each selected syscall it can trace on this host.",
-        "type": "array",
-        "minItems": 1,
-        "uniqueItems": true,
-        "items": {
-          "type": "string",
-          "enum": ["sync", "syncfs", "msync", "fsync", "fdatasync", "sync_file_range"]
-        },
-        "default": ["sync", "syncfs", "msync", "fsync", "fdatasync", "sync_file_range"]
       }
     }
   },
