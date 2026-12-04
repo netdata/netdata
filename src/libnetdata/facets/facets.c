@@ -161,16 +161,11 @@ typedef enum {
     FACET_KEY_VALUE_NONE        = 0,
     FACET_KEY_VALUE_UPDATED     = (1 << 0),
     FACET_KEY_VALUE_EMPTY       = (1 << 1),
-    FACET_KEY_VALUE_UNSAMPLED   = (1 << 2),
-    FACET_KEY_VALUE_ESTIMATED   = (1 << 3),
-    FACET_KEY_VALUE_COPIED      = (1 << 4),
+    FACET_KEY_VALUE_COPIED      = (1 << 2),
 } FACET_KEY_VALUE_FLAGS;
 
 #define facet_key_value_updated(k) ((k)->current_value.flags & FACET_KEY_VALUE_UPDATED)
 #define facet_key_value_empty(k) ((k)->current_value.flags & FACET_KEY_VALUE_EMPTY)
-#define facet_key_value_unsampled(k) ((k)->current_value.flags & FACET_KEY_VALUE_UNSAMPLED)
-#define facet_key_value_estimated(k) ((k)->current_value.flags & FACET_KEY_VALUE_ESTIMATED)
-#define facet_key_value_empty_or_unsampled_or_estimated(k) ((k)->current_value.flags & (FACET_KEY_VALUE_EMPTY|FACET_KEY_VALUE_UNSAMPLED|FACET_KEY_VALUE_ESTIMATED))
 #define facet_key_value_copied(k) ((k)->current_value.flags & FACET_KEY_VALUE_COPIED)
 
 struct facet_key {
@@ -1992,29 +1987,6 @@ void facets_set_additional_options(FACETS *facets, FACETS_OPTIONS options) {
 
 // ----------------------------------------------------------------------------
 
-static inline void facets_key_set_unsampled_value(FACETS *facets, FACET_KEY *k) {
-    facets_track_key_in_current_row(facets, k);
-
-    k->current_value.flags |= FACET_KEY_VALUE_UPDATED | FACET_KEY_VALUE_UNSAMPLED;
-
-    facets->operations.values.registered++;
-    facets->operations.values.unsampled++;
-
-    // no need to copy the UNSET value
-    // empty values are exported as empty
-    k->current_value.raw = NULL;
-    k->current_value.raw_len = 0;
-    k->current_value.b->len = 0;
-    k->current_value.flags &= ~FACET_KEY_VALUE_COPIED;
-
-    if(unlikely(k->values.enabled))
-        FACET_VALUE_ADD_UNSAMPLED_VALUE_TO_INDEX(k);
-    else {
-        k->key_found_in_row++;
-        k->key_values_selected_in_row++;
-    }
-}
-
 static inline void facets_key_set_empty_value(FACETS *facets, FACET_KEY *k) {
     facets_track_key_in_current_row(facets, k);
 
@@ -2042,7 +2014,7 @@ static inline void facets_key_check_value(FACETS *facets, FACET_KEY *k) {
     facets_track_key_in_current_row(facets, k);
 
     k->current_value.flags |= FACET_KEY_VALUE_UPDATED;
-    k->current_value.flags &= ~(FACET_KEY_VALUE_EMPTY|FACET_KEY_VALUE_UNSAMPLED|FACET_KEY_VALUE_ESTIMATED);
+    k->current_value.flags &= ~FACET_KEY_VALUE_EMPTY;
 
     facets->operations.values.registered++;
 
@@ -2056,7 +2028,7 @@ static inline void facets_key_check_value(FACETS *facets, FACET_KEY *k) {
 //    if(strstr(buffer_tostring(k->current_value), "fprintd") != NULL)
 //        found = true;
 
-    if(facets->query && !facet_key_value_empty_or_unsampled_or_estimated(k) && ((k->options & FACET_KEY_OPTION_FTS) || facets->options & FACETS_OPTION_ALL_KEYS_FTS)) {
+    if(facets->query && !facet_key_value_empty(k) && ((k->options & FACET_KEY_OPTION_FTS) || facets->options & FACETS_OPTION_ALL_KEYS_FTS)) {
         facets->operations.fts.searches++;
         facets_key_value_copy_to_buffer(k);
         switch(simple_pattern_matches_extract(facets->query, buffer_tostring(k->current_value.b), NULL, 0)) {
@@ -2179,7 +2151,7 @@ static FACET_ROW *facets_row_create(FACETS *facets, usec_t usec, FACET_ROW *into
                 .empty = true,
         };
 
-        if(facet_key_value_updated(k) && !facet_key_value_empty_or_unsampled_or_estimated(k)) {
+        if(facet_key_value_updated(k) && !facet_key_value_empty(k)) {
             t.tmp = facets_key_get_value(k);
             t.tmp_len = facets_key_get_value_length(k);
             t.empty = false;
