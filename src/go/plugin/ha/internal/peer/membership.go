@@ -31,7 +31,7 @@ const KeySize = 32
 // Timing derived from the failure timeout, for a group of n configured members (see ProbeInterval):
 //
 //   - memberlist probes one other member per probe interval, in rounds over a shuffled list, so after a member falls
-//     silent this member starts probing it within 2n-3 probe intervals;
+//     silent this member starts probing it within probeWait(n) probe intervals;
 //   - the probe fails within one more probe interval (direct ping, then indirect pings, until the interval ends);
 //   - the suspicion then lasts suspicionMult x max(1, log10 n) probe intervals, with no extension (the maximum
 //     suspicion multiplier is 1) and no slowdown of a degraded member (the maximum awareness multiplier is 1).
@@ -111,9 +111,22 @@ func (c Config) Validate() error {
 
 // ProbeInterval is the memberlist probe interval the configuration maps to.
 func (c Config) ProbeInterval() time.Duration {
-	n := float64(max(len(c.Peers)+1, 2))
-	intervals := 2*n - 2 + suspicionMult*max(1, math.Log10(n))
+	n := max(len(c.Peers)+1, 2)
+	intervals := float64(probeWait(n)+1) + suspicionMult*max(1, math.Log10(float64(n)))
 	return time.Duration(float64(c.FailureTimeout) / intervals)
+}
+
+// probeWait is the longest time, in probe intervals, between two probes of one member in a group of n members.
+// memberlist probes one other member per interval in rounds over a shuffled list, so a member probed first in one
+// round and last in the next waits 2n-3 intervals. A probe attempt also gives up after n checks, counting the
+// reshuffle at the end of a round and every skip of this member's own entry. In a group of two, the reshuffle and one
+// skip use them all, and in a group of three the reshuffle and a skip on each side of it, so that interval probes
+// nobody.
+func probeWait(n int) int {
+	if n <= 3 {
+		return 2*n - 2
+	}
+	return 2*n - 3
 }
 
 // peerAddress returns a peer entry as host:port, with the Listen port when the entry has none.

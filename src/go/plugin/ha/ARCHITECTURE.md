@@ -157,11 +157,13 @@ For a group of n configured members (`peers` plus this member, at least 2), `fai
 member declares a silent member failed within it, for every group size.
 
 - memberlist probes one other member per probe interval, in rounds over a shuffled list, so it starts probing a
-  member that fell silent within 2n-3 probe intervals; the probe fails within one more.
+  member that fell silent within w probe intervals: w = 2n-3, and 2n-2 in groups of two and three. A probe attempt
+  gives up after n checks, counting the reshuffle and each skip of this member's own entry; in groups that small
+  they can all fall in one interval, which then probes nobody. The probe fails within one more.
 - The suspicion lasts 4 x max(1, log10 n) probe intervals, with no extension (maximum suspicion multiplier 1) and no
   slowdown of a degraded member (maximum awareness multiplier 1).
-- Probe interval = `failure_timeout` / (2n - 2 + 4 x max(1, log10 n)); probe timeout = half of it; gossip interval =
-  a quarter of it, at most 200 ms. With the defaults: 833 ms for two members, 500 ms for four.
+- Probe interval = `failure_timeout` / (w + 1 + 4 x max(1, log10 n)); probe timeout = half of it; gossip interval =
+  a quarter of it, at most 200 ms. With the defaults: 714 ms for two members, 556 ms for three, 500 ms for four.
 - Members that join without being listed in `peers` make the group larger than configured, and the bound longer.
 - A member shows `alive` until it is declared failed: memberlist has no suspect event, and reading its internal node
   state is a data race, so there is no intermediate state.
@@ -172,7 +174,12 @@ member declares a silent member failed within it, for every group size.
   connection, state exchange). Entries that name one address in any spelling (any form of
   an IP literal, a host name in any letter case) are one peer.
 - Failover bound: a failed active member is replaced within `failure_timeout + hold_down` plus one exchange of
-  advertisements (15 s and a little with the defaults); a graceful stop within `hold_down`.
+  advertisements and the write of the new takeover epoch (15 s and a little with the defaults); a graceful stop within
+  `hold_down` plus that write.
+- The epoch write is durable: a member that takes over reports itself active only after the state file is written and
+  synced. On Windows Server with real-time antivirus scanning, a program repeating the plugin's state-file write
+  measured 380 writes at 4 to 551 ms, with medians of 11 to 19 ms per host and run; in 14 timed takeovers the write and
+  the decision step added 12 to 191 ms.
 
 ## Operator surface
 

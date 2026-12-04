@@ -81,7 +81,7 @@
       "ui:help": "Generate one with `openssl rand -base64 32`. Every message between members is encrypted and authenticated with it; a member with another key, or of another group, is refused. A key typed here is stored in the job's configuration in plain text; a secret reference is stored as the reference."
     },
     "hold_down": {
-      "ui:help": "A failed active member is replaced within the failure timeout plus the hold-down. A longer hold-down rides out longer network glitches without moving the active role."
+      "ui:help": "A failed active member is replaced within the failure timeout plus the hold-down, plus one exchange of advertisements between members and the time to save the takeover to disk, usually milliseconds. A longer hold-down rides out longer network glitches without moving the active role."
     },
     "failure_timeout": {
       "ui:help": "A silent member stays alive in the status until it is declared failed. A shorter timeout detects failures sooner and probes more often."
