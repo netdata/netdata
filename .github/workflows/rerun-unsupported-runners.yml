@@ -18,8 +18,10 @@ permissions:
 jobs:
   rerun:
     name: Re-run jobs that ran on unsupported runners
-    if: github.event.workflow_run.conclusion == 'failure'
+    # The script waits for each re-run and decides again, so later attempts need no run of their own.
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
     runs-on: ubuntu-latest
+    timeout-minutes: 300
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

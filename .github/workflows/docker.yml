@@ -686,6 +686,7 @@ jobs:
       - matrix
     strategy:
       matrix: ${{ fromJson(needs.matrix.outputs.matrix) }}
+      fail-fast: false
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
@@ -901,6 +902,7 @@ jobs:
       - matrix
     strategy:
       matrix: ${{ fromJson(needs.matrix.outputs.matrix) }}
+      fail-fast: false
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
@@ -1118,6 +1120,7 @@ jobs:
       - matrix
     strategy:
       matrix: ${{ fromJson(needs.matrix.outputs.matrix) }}
+      fail-fast: false
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
