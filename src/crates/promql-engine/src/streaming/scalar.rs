@@ -31,6 +31,8 @@ struct NumericPlan {
     shortcut: bool,
 }
 
+pub(super) struct OperandPlan(NumericPlan);
+
 #[derive(Clone, Copy)]
 enum Instruction {
     Literal(f64),
@@ -53,9 +55,11 @@ enum Instruction {
 impl Instruction {
     fn constant_parameter(self) -> bool {
         use TokenKind::*;
-        // Only fold operations with no source effects, runtime errors or inner cancellation work.
+        // Fold operations with no source effects or runtime errors; arithmetic polls at preparation.
         match self {
-            Self::Literal(_) | Self::Negate | Self::Binary(ADD | SUB | MUL | DIV) => true,
+            Self::Literal(_)
+            | Self::Negate
+            | Self::Binary(ADD | SUB | MUL | DIV | MOD | POW | ATAN2) => true,
             Self::Binary(operator) => operator.is_comparison(),
             _ => false,
         }
@@ -67,6 +71,18 @@ impl Instruction {
             Self::Negate | Self::ToScalar => 1,
             Self::Binary(_) | Self::MixedBinary { .. } => 2,
             Self::Map { parameters, .. } => usize::from(parameters) + 1,
+        }
+    }
+
+    fn operand_safe(self) -> bool {
+        use TokenKind::*;
+        match self {
+            Self::Literal(_) | Self::Time | Self::Negate => true,
+            Self::Binary(operator) => {
+                !matches!(operator, TRIM_LOWER | TRIM_UPPER)
+                    && (arithmetic(operator) || operator.is_comparison())
+            }
+            _ => false,
         }
     }
 
@@ -416,6 +432,47 @@ impl NumericPlan {
             values.push(value);
         }
         Ok(values)
+    }
+}
+
+/// Prepare a tick-varying scalar operand with no effects or runtime failures.
+pub(super) fn operand(
+    query: &CompiledQuery,
+    prepared: &Prepared<'_>,
+    node: NodeId,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<Option<OperandPlan>, ExecutionError> {
+    if query.expression.arena[node].value_type != ValueType::Scalar
+        || prepared.flags().invariants[node.0]
+    {
+        return Ok(None);
+    }
+    let Some(ScalarPlan(Program::Numeric(plan))) =
+        ScalarPlan::prepare_node(query, prepared, node, false, control, account)?
+    else {
+        return Ok(None);
+    };
+    if !plan
+        .instructions
+        .iter()
+        .copied()
+        .all(Instruction::operand_safe)
+    {
+        return Ok(None);
+    }
+    Ok(Some(OperandPlan(plan)))
+}
+
+impl OperandPlan {
+    pub(super) fn evaluate(
+        &mut self,
+        time_ms: i64,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<f64, ExecutionError> {
+        let values = self.0.evaluate(time_ms, control, account)?;
+        Ok(values.stack[0].expect("total scalar operand"))
     }
 }
 

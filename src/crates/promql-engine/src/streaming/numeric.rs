@@ -21,6 +21,19 @@ struct ActiveWindow {
     step: NumericStep,
 }
 
+fn at_time(
+    mut window: NumericWindow,
+    tick: i64,
+    operands: &mut RangeOperands,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<NumericWindow, ExecutionError> {
+    for (slot, operand) in operands {
+        window.parameters[*slot] = operand.evaluate(tick, control, account)?;
+    }
+    Ok(window)
+}
+
 impl Plan {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn scan_numeric(
@@ -31,15 +44,25 @@ impl Plan {
         bounds: TimeBounds,
         control: &Control,
         account: &QueryAccounting,
+        range_operands: &mut RangeOperands,
         work: &mut WindowWork,
-        emit: &mut impl FnMut(i64, Output, u64) -> Result<(), ExecutionError>,
+        emit: &mut impl FnMut(i64, Output, u64, Option<f64>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         if !matches!(
             window.kind,
             NumericRangeFunction::Mad | NumericRangeFunction::Quantile
         ) {
             let reader = crate::streaming::open_cursor(series, bounds, control, account)?;
-            return self.reduce_windows(window, reader, bounds, control, account, work, emit);
+            return self.reduce_windows(
+                window,
+                reader,
+                bounds,
+                control,
+                account,
+                range_operands,
+                work,
+                emit,
+            );
         }
         #[cfg(feature = "qualification")]
         if query.has_retained_gauge() {
@@ -51,13 +74,33 @@ impl Plan {
             if query.with_retained_gauge(&member, control, |native| {
                 let source = crate::streaming::RetainedSource::new(native, bounds, self.last);
                 let reader = SeriesReader::new(source, bounds, account)?;
-                self.rank_windows(window, reader, query, bounds, control, account, work, emit)
+                self.rank_windows(
+                    window,
+                    reader,
+                    query,
+                    bounds,
+                    control,
+                    account,
+                    range_operands,
+                    work,
+                    emit,
+                )
             })? {
                 return Ok(());
             }
         }
         let reader = crate::streaming::open_cursor(series, bounds, control, account)?;
-        self.rank_windows(window, reader, query, bounds, control, account, work, emit)
+        self.rank_windows(
+            window,
+            reader,
+            query,
+            bounds,
+            control,
+            account,
+            range_operands,
+            work,
+            emit,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -68,12 +111,14 @@ impl Plan {
         bounds: TimeBounds,
         control: &Control,
         account: &QueryAccounting,
+        range_operands: &mut RangeOperands,
         work: &mut WindowWork,
-        emit: &mut impl FnMut(i64, Output, u64) -> Result<(), ExecutionError>,
+        emit: &mut impl FnMut(i64, Output, u64, Option<f64>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let mut active = AccountedVec::new(account, MemoryKind::Workspace);
         let mut next = self.first;
         let mut distinct = 0;
+        let mut operand_error = None;
         let scanned = reader.advance_window(self.last, control, |sample, _| {
             finish_before(&mut active, sample.time_ms, control, account, emit)?;
             if !sample.value.is_stale() {
@@ -83,21 +128,30 @@ impl Plan {
                     self.last,
                     control,
                     |tick| {
-                        active.push_with_capacity_hint(
-                            ActiveWindow {
-                                tick,
-                                units: 0,
-                                step: NumericStep::new(
-                                    window.kind,
-                                    window.parameters,
+                        if operand_error.is_some() {
+                            return;
+                        }
+                        match at_time(window, tick, range_operands, control, account) {
+                            Ok(opened) => active.push_with_capacity_hint(
+                                ActiveWindow {
                                     tick,
-                                    account,
-                                ),
-                            },
-                            self.schedule.max_windows,
-                        );
+                                    units: 0,
+                                    step: NumericStep::new(
+                                        opened.kind,
+                                        opened.parameters,
+                                        tick,
+                                        account,
+                                    ),
+                                },
+                                self.schedule.max_windows,
+                            ),
+                            Err(error) => operand_error = Some(error),
+                        }
                     },
                 )?;
+                if let Some(error) = operand_error.take() {
+                    return Err(error);
+                }
                 work.max_windows = work.max_windows.max(active.len() as u64);
                 let Some(first) = active.first() else {
                     return Ok(());
@@ -140,8 +194,9 @@ impl Plan {
         bounds: TimeBounds,
         control: &Control,
         account: &QueryAccounting,
+        range_operands: &mut RangeOperands,
         work: &mut WindowWork,
-        emit: &mut impl FnMut(i64, Output, u64) -> Result<(), ExecutionError>,
+        emit: &mut impl FnMut(i64, Output, u64, Option<f64>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let mut tick = self.first;
         loop {
@@ -151,6 +206,8 @@ impl Plan {
                 end_ms: tick.min(bounds.end_ms),
             };
             if range.start_ms <= range.end_ms {
+                let window = at_time(window, tick, range_operands, control, account)?;
+                let quantile = window.parameters[0];
                 let grid = Grid {
                     start_ms: self.first,
                     end_ms: tick,
@@ -166,7 +223,7 @@ impl Plan {
                     account,
                     work,
                 )?;
-                emit(tick, result, units)?;
+                emit(tick, result, units, Some(quantile))?;
             }
             let next = tick
                 .checked_add(self.schedule.step_ms)
@@ -191,7 +248,7 @@ fn finish_before(
     time: i64,
     control: &Control,
     account: &QueryAccounting,
-    emit: &mut impl FnMut(i64, Output, u64) -> Result<(), ExecutionError>,
+    emit: &mut impl FnMut(i64, Output, u64, Option<f64>) -> Result<(), ExecutionError>,
 ) -> Result<(), ExecutionError> {
     let expired = active.partition_point(|window| window.tick < time);
     for window in active.drain(..expired) {
@@ -200,7 +257,7 @@ fn finish_before(
             .step
             .finish(account)
             .map_err(|error| crate::evaluator::numeric_range_error(error, account))?;
-        emit(window.tick, result.into(), window.units)?;
+        emit(window.tick, result.into(), window.units, None)?;
     }
     Ok(())
 }
@@ -349,8 +406,14 @@ mod tests {
             statistics_only: false,
             projection: LabelProjection::DropReserved,
             maps: AccountedVec::new(account, MemoryKind::Workspace),
+            parameter_nodes: [None; 2],
             aggregate: None,
             outer: None,
+            map_grid: Grid {
+                start_ms: first,
+                end_ms: last,
+                interval_ms: 1000,
+            },
             schedule: WindowSchedule {
                 step_ms: 1000,
                 width: 3000,
@@ -403,8 +466,9 @@ mod tests {
                     },
                     &Control::default(),
                     &account,
+                    &mut AccountedVec::new(&account, MemoryKind::Workspace),
                     &mut WindowWork::default(),
-                    &mut |_, _, units| {
+                    &mut |_, _, units, _| {
                         memberships.push(units);
                         Ok(())
                     },
@@ -469,8 +533,9 @@ mod tests {
                         },
                         &Control::default(),
                         &account,
+                        &mut AccountedVec::new(&account, MemoryKind::Workspace),
                         &mut work,
-                        &mut |tick, result, units| {
+                        &mut |tick, result, units, _| {
                             let Some(OwnedValue::Float(value)) = result.value else {
                                 panic!("expected numeric window result");
                             };
@@ -534,8 +599,9 @@ mod tests {
                     },
                     &Control::default(),
                     &account,
+                    &mut AccountedVec::new(&account, MemoryKind::Workspace),
                     &mut WindowWork::default(),
-                    &mut |tick, result, units| {
+                    &mut |tick, result, units, _| {
                         let value = result.value.map(|value| match value {
                             OwnedValue::Float(value) => value,
                             _ => panic!("expected numeric window result"),
@@ -588,8 +654,9 @@ mod tests {
                 },
                 &Control::default(),
                 &account,
+                &mut AccountedVec::new(&account, MemoryKind::Workspace),
                 &mut WindowWork::default(),
-                &mut |_, _, _| panic!("the unfinished window emitted"),
+                &mut |_, _, _, _| panic!("the unfinished window emitted"),
             );
             if parameter_error {
                 assert!(

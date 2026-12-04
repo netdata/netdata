@@ -2491,6 +2491,127 @@ fn scalar_parameters_match_literals_on_selector_and_window_clocks() {
 }
 
 #[test]
+fn source_free_scalar_operands_use_the_owning_request_tick() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for expression in [
+        "counter_total - time()",
+        "counter_total @ 3 + time()",
+        "time() - counter_total @ 3",
+        "clamp_min(counter_total, time())",
+        "round(counter_total @ 3, time() - 3)",
+        "predict_linear(counter_total[2s], time())",
+        "predict_linear(counter_total[2s] @ 3, time())",
+        "quantile_over_time(time() / 10, counter_total[2s])",
+        "quantile_over_time(time() / 10, counter_total[2s] @ 3)",
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let request = range(2000, 4000, 1000);
+        let (expected, baseline) = collect(&query, &FixtureProvider::new(5, 1, 1), request, false);
+        let (actual, observed) = collect(&query, &FixtureProvider::new(5, 1, 1), request, true);
+        assert_eq!(actual.series.len(), expected.series.len(), "{expression}");
+        for (actual, expected) in actual.series.iter().zip(&expected.series) {
+            assert_eq!(floats(actual), floats(expected), "{expression}");
+            assert_eq!(actual.labels.0.len(), expected.labels.0.len());
+            for (actual, expected) in actual.labels.0.iter().zip(&expected.labels.0) {
+                assert_eq!(
+                    (&actual.name, &actual.value),
+                    (&expected.name, &expected.value)
+                );
+            }
+        }
+        assert!(actual.annotations.is_empty(), "{expression}");
+        assert_eq!(
+            observed.statistics.samples.total_queryable_samples,
+            baseline.statistics.samples.total_queryable_samples,
+            "{expression}"
+        );
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"histogram_quantile(time(), missing @ 3)",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let request = range(2000, 4000, 1000);
+    let (expected, _) = collect(&query, &FixtureProvider::new(0, 1, 0), request, false);
+    let (actual, observed) = collect(&query, &FixtureProvider::new(0, 1, 0), request, true);
+    assert!(actual.series.is_empty());
+    assert_eq!(actual.annotations.len(), 3);
+    assert_eq!(actual.annotations.len(), expected.annotations.len());
+    for (actual, expected) in actual.annotations.iter().zip(expected.annotations.iter()) {
+        assert_eq!(actual.kind, AnnotationKind::InvalidQuantile);
+        assert_eq!(
+            (actual.message, actual.span),
+            (expected.message, expected.span)
+        );
+    }
+    assert_eq!(observed.statistics.samples.total_queryable_samples, 0);
+    drop((actual, expected, query, observed));
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn subquery_quantile_warnings_use_the_inner_request_clock() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"avg_over_time((sum(histogram_quantile(time(), last_over_time(missing[2s]))))[4s:1s])",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let request = range(10_000, 14_000, 2_000);
+    let (expected, _) = collect(&query, &FixtureProvider::new(0, 1, 0), request, false);
+    let (actual, _) = collect(&query, &FixtureProvider::new(0, 1, 0), request, true);
+    assert_eq!(expected.annotations.len(), 8);
+    assert_eq!(actual.annotations.len(), 8);
+    for (actual, expected) in actual.annotations.iter().zip(expected.annotations.iter()) {
+        assert_eq!(
+            (actual.message, actual.span),
+            (expected.message, expected.span)
+        );
+    }
+    drop((actual, expected, query));
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn effectful_scalar_operands_stay_unsupported_before_source_reads() {
+    let control = Control::default();
+    for expression in [
+        "counter_total + scalar(vector(time()))",
+        "counter_total + (1 >/ time())",
+    ] {
+        let query = Engine::default()
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 1);
+        provider.series[0].source.fail_page = Some(0);
+        let report = query.collect_streaming_reported(&provider, range(2000, 4000, 1000), &control);
+        assert!(matches!(
+            report.result,
+            Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
+        ));
+        assert_eq!(report.observations.samples_fetched, 0);
+        assert_eq!(provider.counts.selections_opened.load(Ordering::Relaxed), 0);
+        assert_eq!(provider.counts.series_opened.load(Ordering::Relaxed), 0);
+        provider.assert_closed();
+    }
+}
+
+#[test]
 fn literal_map_parameters_apply_after_the_window_is_evaluated() {
     let control = Control::default();
     for (expression, expected) in [

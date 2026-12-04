@@ -222,12 +222,16 @@ pub(super) struct Plan {
     statistics_only: bool,
     projection: LabelProjection,
     maps: AccountedVec<Map>,
+    parameter_nodes: [Option<NodeId>; 2],
     aggregate: Option<NodeId>,
     outer: Option<subquery::Average>,
+    map_grid: Grid,
     schedule: WindowSchedule,
     first: i64,
     last: i64,
 }
+
+pub(super) type RangeOperands = AccountedVec<(usize, streaming_scalar::OperandPlan)>;
 
 struct FoldRun<'a> {
     plan: &'a Plan,
@@ -263,7 +267,7 @@ impl FoldRun<'_> {
     fn annotations(
         &mut self,
         result: &crate::range_step::Output,
-        quantile: f64,
+        quantile: Option<f64>,
         metric: &[u8],
     ) -> Result<(), ExecutionError> {
         if !result.invalid_quantile && result.annotations.iter().all(Option::is_none) {
@@ -283,7 +287,7 @@ impl FoldRun<'_> {
         let span = expression.arena[id].span;
         if result.invalid_quantile {
             self.notes.add_invalid_quantile(
-                quantile,
+                quantile.expect("ranked quantile parameter"),
                 span,
                 &expression.source,
                 self.control,
@@ -415,6 +419,7 @@ impl Plan {
                 node = arena.unparenthesized(*expression, control, account)?;
             }
         }
+        let map_grid = inner_grid;
         let aggregate = match &arena[node].expression {
             Expr::Aggregate {
                 operator: TokenKind::SUM | TokenKind::AVG,
@@ -436,7 +441,7 @@ impl Plan {
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
         let mut invariant_depth = None;
-        let (function, parameters, argument) = loop {
+        let (function, parameters, parameter_nodes, argument) = loop {
             if invariant_depth.is_none() && prepared.flags().invariants[node.0] {
                 invariant_depth = Some(maps.len());
             }
@@ -492,18 +497,33 @@ impl Plan {
                 return Err(unsupported().into());
             }
             let mut values = [0.; 2];
-            for (slot, &parameter) in values.iter_mut().zip(parameters) {
+            let mut nodes = [None; 2];
+            for (index, (slot, &parameter)) in values.iter_mut().zip(parameters).enumerate() {
                 let id = arena.unparenthesized(parameter, control, account)?;
-                let Some(value) =
+                if let Some(value) =
                     streaming_scalar::parameter(query, prepared, id, control, account)?
-                else {
+                {
+                    *slot = value;
+                    continue;
+                }
+                if !matches!(
+                    function,
+                    RangeFunction::Numeric(
+                        NumericRangeFunction::PredictLinear | NumericRangeFunction::Quantile
+                    )
+                ) || aggregate.is_some()
+                {
                     return Err(unsupported().into());
-                };
-                *slot = value;
+                }
+                if streaming_scalar::operand(query, prepared, id, control, account)?.is_none() {
+                    return Err(unsupported().into());
+                }
+                nodes[index] = Some(id);
             }
             break (
                 function,
                 values,
+                nodes,
                 arena.unparenthesized(*matrix, control, account)?,
             );
         };
@@ -579,13 +599,16 @@ impl Plan {
             let fixed_prediction =
                 fixed && function == RangeFunction::Numeric(NumericRangeFunction::PredictLinear);
             let root_invariant = prepared.flags().invariants[query.expression.root.0];
-            let request_maps = if fixed && !root_invariant && !fixed_prediction {
+            let dynamic_range = parameter_nodes.iter().any(Option::is_some);
+            let request_maps = if fixed && dynamic_range {
+                0
+            } else if fixed && !root_invariant && !fixed_prediction {
                 maps::request_map_depth(&maps, invariant_depth, series_root)
                     .ok_or_else(unsupported)?
             } else {
                 0
             };
-            let invariant = fixed && (root_invariant || request_maps != 0);
+            let invariant = fixed && !dynamic_range && (root_invariant || request_maps != 0);
             if aggregate.is_some()
                 || outer.is_some()
                 || offset_ns % 1_000_000 != 0
@@ -598,7 +621,7 @@ impl Plan {
             }
             let header = prepared.evaluator_header();
             inner_grid = Grid::from(prepared.scope_header(selector, header));
-            if fixed_prediction {
+            if fixed_prediction || dynamic_range {
                 // All request ticks evaluate the same physical matrix.
                 inner_grid.end_ms = inner_grid.start_ms;
             }
@@ -710,12 +733,33 @@ impl Plan {
             statistics_only: s.skip_histogram_buckets,
             projection,
             maps,
+            parameter_nodes,
             aggregate,
             outer,
+            map_grid,
             schedule,
             first: inner_grid.start_ms,
             last,
         }))
+    }
+
+    fn range_operands(
+        &self,
+        query: &CompiledQuery,
+        prepared: &Prepared<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<RangeOperands, ExecutionError> {
+        let mut operands = AccountedVec::new(account, MemoryKind::Workspace);
+        for (slot, node) in self.parameter_nodes.iter().enumerate() {
+            let Some(node) = *node else {
+                continue;
+            };
+            let plan = streaming_scalar::operand(query, prepared, node, control, account)?
+                .expect("admitted range scalar operand");
+            operands.push((slot, plan));
+        }
+        Ok(operands)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -780,7 +824,16 @@ impl Plan {
                     &mut notes,
                 );
             }
-            let mut map_effects = MapEffects::new(&self.maps, compiled, control, account);
+            let mut map_effects = MapEffects::new_request(
+                &self.maps,
+                compiled,
+                scope.prepared,
+                self.map_grid,
+                control,
+                account,
+            )?;
+            let mut range_operands =
+                self.range_operands(compiled, scope.prepared, control, account)?;
             let typed_trim = if self.aggregate.is_none() {
                 let single_kind =
                     !matches!(self.operator, Operator::Window(op) if op.can_return_histograms());
@@ -1013,9 +1066,10 @@ impl Plan {
                                     bounds,
                                     control,
                                     account,
+                                    &mut range_operands,
                                     &mut work,
-                                    &mut |tick, result, units| {
-                                        run.annotations(&result, window.parameters[0], name)?;
+                                    &mut |tick, result, units, quantile| {
+                                        run.annotations(&result, quantile, name)?;
                                         if result.nonempty {
                                             output(
                                                 &mut run,
@@ -1106,9 +1160,9 @@ impl Plan {
         (!mapped_profile || (!grouped && !headers))
             && maps.iter().copied().all(|map| match map {
                 Map::Labels(_) | Map::Negate => !grouped,
-                Map::Function(PointwiseFunction::Float(..)) | Map::Scalar { .. } => {
-                    !mapped_profile || !map.needs_tick_diagnostics()
-                }
+                Map::Function(PointwiseFunction::Float(..))
+                | Map::FunctionParameters { .. }
+                | Map::Scalar { .. } => !mapped_profile || !map.needs_tick_diagnostics(),
                 Map::Histogram { .. } => !mapped_profile,
                 _ => false,
             })
@@ -1130,7 +1184,9 @@ impl Plan {
                 ) && self.maps.iter().any(|map| {
                     matches!(
                         map,
-                        Map::Function(PointwiseFunction::Float(..)) | Map::Histogram { .. }
+                        Map::Function(PointwiseFunction::Float(..))
+                            | Map::FunctionParameters { .. }
+                            | Map::Histogram { .. }
                     )
                 }));
         MovingWindows::new(operator, self.first, account, accepts_histograms)

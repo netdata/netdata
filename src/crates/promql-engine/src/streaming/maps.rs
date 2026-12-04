@@ -6,6 +6,7 @@ use crate::{
     frontend::bytes::Bytes,
     histogram_functions::Distribution,
     pointwise::PointwiseFunction,
+    query_scopes::Traversal,
     result::OwnedValue,
     statistics::ValueParts,
     streaming::selector::{SelectorPoint, SelectorValue},
@@ -33,6 +34,14 @@ pub(super) struct MapEffects<'a> {
     failure: Option<MapFailure>,
     // Allocate on the first diagnostic. At completion each child merges before its parent.
     by_depth: AccountedVec<Option<MapNotes>>,
+    operands: AccountedVec<(NodeId, streaming_scalar::OperandPlan)>,
+    grid: Option<Grid>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ScalarParameter {
+    Literal(f64),
+    Tick(NodeId),
 }
 
 impl<'a> MapEffects<'a> {
@@ -56,6 +65,70 @@ impl<'a> MapEffects<'a> {
             account,
             failure: None,
             by_depth: AccountedVec::new(account, MemoryKind::Workspace),
+            operands: AccountedVec::new(account, MemoryKind::Workspace),
+            grid: None,
+        }
+    }
+
+    pub(super) fn new_request(
+        maps: &'a [Map],
+        query: &'a CompiledQuery,
+        prepared: &Prepared<'_>,
+        grid: Grid,
+        control: &'a Control,
+        account: &'a QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
+        let mut result = Self::new(maps, query, control, account);
+        for map in maps {
+            let parameters: &[ScalarParameter] = match map {
+                Map::Scalar { parameter, .. } => std::slice::from_ref(parameter),
+                Map::Histogram { parameters, .. } | Map::FunctionParameters { parameters, .. } => {
+                    parameters
+                }
+                _ => continue,
+            };
+            for parameter in parameters {
+                if let ScalarParameter::Tick(node) = *parameter {
+                    result.prepare_operand(node, prepared)?;
+                }
+            }
+        }
+        result.grid = Some(grid);
+        Ok(result)
+    }
+
+    fn prepare_operand(
+        &mut self,
+        node: NodeId,
+        prepared: &Prepared<'_>,
+    ) -> Result<(), ExecutionError> {
+        if self
+            .operands
+            .iter()
+            .any(|(candidate, _)| *candidate == node)
+        {
+            return Ok(());
+        }
+        let plan =
+            streaming_scalar::operand(self.query, prepared, node, self.control, self.account)?
+                .expect("admitted request scalar operand");
+        self.operands.push((node, plan));
+        Ok(())
+    }
+
+    fn scalar(&mut self, parameter: ScalarParameter, time_ms: i64) -> Result<f64, ExecutionError> {
+        match parameter {
+            ScalarParameter::Literal(value) => Ok(value),
+            ScalarParameter::Tick(node) => {
+                let index = self
+                    .operands
+                    .iter()
+                    .position(|(candidate, _)| *candidate == node)
+                    .expect("prepared request scalar operand");
+                self.operands[index]
+                    .1
+                    .evaluate(time_ms, self.control, self.account)
+            }
         }
     }
 
@@ -81,7 +154,7 @@ impl<'a> MapEffects<'a> {
                 return Ok(members <= 1 || single_kind);
             }
             single_kind |= match map {
-                Map::Function(_) | Map::Histogram { .. } => true,
+                Map::Function(_) | Map::FunctionParameters { .. } | Map::Histogram { .. } => true,
                 Map::Scalar {
                     operator,
                     scalar_left,
@@ -97,27 +170,64 @@ impl<'a> MapEffects<'a> {
     }
 
     pub(super) fn finish(self, notes: &mut AnnotationBuilder) -> Result<(), ExecutionError> {
-        if let Some(failure) = self.failure {
+        let Self {
+            maps,
+            query,
+            control,
+            account,
+            failure,
+            by_depth,
+            mut operands,
+            grid,
+        } = self;
+        if let Some(failure) = failure {
             return Err(failure.error);
         }
-        let (query, control, account) = (self.query, self.control, self.account);
-        let mut children = self.by_depth.into_iter();
-        for map in self.maps.iter().rev() {
+        let mut children = by_depth.into_iter();
+        for map in maps.iter().rev() {
             control.check()?;
             if let Map::Histogram {
-                operation: Distribution::Quantile(q),
+                operation: Distribution::Quantile(_),
+                parameters,
                 parameter,
                 ..
             } = *map
-                && !(0.0..=1.0).contains(&q)
             {
-                notes.add_invalid_quantile(
-                    q,
-                    query.expression.arena[parameter].span,
-                    &query.expression.source,
-                    control,
-                    account,
-                )?;
+                let span = query.expression.arena[parameter].span;
+                match parameters[0] {
+                    ScalarParameter::Literal(q) => {
+                        if !(0.0..=1.0).contains(&q) {
+                            notes.add_invalid_quantile(
+                                q,
+                                span,
+                                &query.expression.source,
+                                control,
+                                account,
+                            )?;
+                        }
+                    }
+                    ScalarParameter::Tick(node) => {
+                        let index = operands
+                            .iter()
+                            .position(|(candidate, _)| *candidate == node)
+                            .expect("prepared quantile operand");
+                        let mut clock =
+                            Traversal::new(grid.expect("dynamic quantile request grid"), true);
+                        while let Some((time_ms, _)) = clock.current() {
+                            let q = operands[index].1.evaluate(time_ms, control, account)?;
+                            if !(0.0..=1.0).contains(&q) {
+                                notes.add_invalid_quantile(
+                                    q,
+                                    span,
+                                    &query.expression.source,
+                                    control,
+                                    account,
+                                )?;
+                            }
+                            clock.advance();
+                        }
+                    }
+                }
             }
             let scalar = match children.next().flatten() {
                 Some(MapNotes::Scalar(node, Diagnostic::Annotation(kind))) => {
@@ -267,15 +377,20 @@ pub(super) enum Map {
     Negate,
     Labels(NodeId),
     Function(PointwiseFunction),
+    FunctionParameters {
+        function: PointwiseFunction,
+        parameters: [ScalarParameter; 2],
+    },
     Histogram {
         operation: Distribution,
+        parameters: [ScalarParameter; 2],
         parameter: NodeId,
         vector: NodeId,
     },
     Scalar {
         node: NodeId,
         operator: TokenKind,
-        literal: f64,
+        parameter: ScalarParameter,
         scalar_left: bool,
         return_bool: bool,
     },
@@ -289,18 +404,20 @@ pub(super) fn request_map_depth(
 ) -> Option<usize> {
     let depth = invariant_depth?;
     let outer = &maps[..depth];
+    let dynamic = outer.iter().copied().any(Map::dynamic);
     (matches!(root, SeriesRoot::Values)
         && !outer.iter().copied().any(Map::needs_tick_diagnostics)
-        && matches!(
-            outer.last(),
-            Some(Map::Function(
-                PointwiseFunction::Timestamp
-                    | PointwiseFunction::Float(
-                        crate::float_functions::FloatFunction::Calendar(_),
-                        _
-                    )
-            ))
-        ))
+        && (dynamic
+            || matches!(
+                outer.last(),
+                Some(Map::Function(
+                    PointwiseFunction::Timestamp
+                        | PointwiseFunction::Float(
+                            crate::float_functions::FloatFunction::Calendar(_),
+                            _
+                        )
+                ))
+            )))
     .then_some(depth)
 }
 
@@ -344,6 +461,22 @@ pub(super) fn map_child(
     }))
 }
 
+fn scalar_parameter(
+    query: &CompiledQuery,
+    prepared: &Prepared<'_>,
+    node: NodeId,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<Option<ScalarParameter>, ExecutionError> {
+    if let Some(value) = streaming_scalar::parameter(query, prepared, node, control, account)? {
+        return Ok(Some(ScalarParameter::Literal(value)));
+    }
+    Ok(
+        streaming_scalar::operand(query, prepared, node, control, account)?
+            .map(|_| ScalarParameter::Tick(node)),
+    )
+}
+
 fn pointwise_call(
     query: &CompiledQuery,
     prepared: &Prepared<'_>,
@@ -370,29 +503,29 @@ fn pointwise_call(
         };
         let vector = child(vector)?;
         let parameter = child(parameters[0])?;
-        let Some(first) =
-            streaming_scalar::parameter(query, prepared, parameter, control, account)?
-        else {
+        let Some(first) = scalar_parameter(query, prepared, parameter, control, account)? else {
             return Ok(None);
         };
+        let literal = |parameter| match parameter {
+            ScalarParameter::Literal(value) => value,
+            ScalarParameter::Tick(_) => 0.0,
+        };
+        let mut values = [first, ScalarParameter::Literal(0.0)];
         let operation = if function.name == "histogram_quantile" {
-            Distribution::Quantile(first)
+            Distribution::Quantile(literal(first))
         } else {
-            let Some(last) = streaming_scalar::parameter(
-                query,
-                prepared,
-                child(parameters[1])?,
-                control,
-                account,
-            )?
+            let Some(second) =
+                scalar_parameter(query, prepared, child(parameters[1])?, control, account)?
             else {
                 return Ok(None);
             };
-            Distribution::Fraction(first, last)
+            values[1] = second;
+            Distribution::Fraction(literal(first), literal(second))
         };
         return Ok(Some((
             Map::Histogram {
                 operation,
+                parameters: values,
                 parameter,
                 vector,
             },
@@ -411,6 +544,8 @@ fn pointwise_call(
     let child = prepared
         .preprocessing
         .child(expression, node, child, control, account)?;
+    let mut dynamic = false;
+    let mut operand_parameters = [ScalarParameter::Literal(0.0); 2];
     match &mut map {
         PointwiseFunction::StartTimestamp { propagate } => {
             *propagate = query.options.start_timestamps
@@ -420,19 +555,30 @@ fn pointwise_call(
             if parameters.len() > values.len() {
                 return Ok(None);
             }
-            for (&parameter, slot) in parameters.iter().zip(values) {
+            for (index, (&parameter, slot)) in parameters.iter().zip(values).enumerate() {
                 let id = prepared
                     .preprocessing
                     .child(expression, node, parameter, control, account)?;
-                let Some(value) =
-                    streaming_scalar::parameter(query, prepared, id, control, account)?
-                else {
+                let Some(value) = scalar_parameter(query, prepared, id, control, account)? else {
                     return Ok(None);
                 };
-                *slot = value;
+                match value {
+                    ScalarParameter::Literal(value) => *slot = value,
+                    ScalarParameter::Tick(_) => dynamic = true,
+                }
+                operand_parameters[index] = value;
             }
         }
         _ => {}
+    }
+    if dynamic {
+        return Ok(Some((
+            Map::FunctionParameters {
+                function: map,
+                parameters: operand_parameters,
+            },
+            child,
+        )));
     }
     Ok(Some((Map::Function(map), child)))
 }
@@ -486,6 +632,17 @@ pub(super) fn classic_buckets() -> EvaluationError {
 }
 
 impl Map {
+    pub(super) fn dynamic(self) -> bool {
+        match self {
+            Self::FunctionParameters { .. } => true,
+            Self::Histogram { parameters, .. } => parameters
+                .iter()
+                .any(|parameter| matches!(parameter, ScalarParameter::Tick(_))),
+            Self::Scalar { parameter, .. } => matches!(parameter, ScalarParameter::Tick(_)),
+            _ => false,
+        }
+    }
+
     pub(super) fn needs_tick_diagnostics(self) -> bool {
         // A left-hand scalar trim can reject both floats and histograms with different messages.
         matches!(
@@ -524,15 +681,14 @@ impl Map {
             (ValueType::Vector, ValueType::Scalar) => (right, left, false),
             _ => return Ok(None),
         };
-        let Some(literal) = streaming_scalar::parameter(query, prepared, scalar, control, account)?
-        else {
+        let Some(parameter) = scalar_parameter(query, prepared, scalar, control, account)? else {
             return Ok(None);
         };
         Ok(Some((
             Self::Scalar {
                 node,
                 operator,
-                literal,
+                parameter,
                 scalar_left,
                 return_bool,
             },
@@ -553,6 +709,11 @@ impl Map {
             {
                 LabelProjection::DropName
             }
+            Self::FunctionParameters { function, .. }
+                if input != LabelProjection::DropReserved && !function.drops_metadata() =>
+            {
+                LabelProjection::DropName
+            }
             _ => LabelProjection::DropReserved,
         }
     }
@@ -562,7 +723,7 @@ impl Map {
         value: SelectorValue<'a>,
         time_ms: i64,
         start_time_ms: i64,
-        (depth, ordinal): (usize, usize),
+        (depth, request_time_ms, ordinal): (usize, i64, usize),
         name: &impl Fn(NodeId) -> Result<Bytes<'n>, ExecutionError>,
         effects: &mut MapEffects,
     ) -> Result<Option<SelectorValue<'a>>, ExecutionError> {
@@ -572,8 +733,20 @@ impl Map {
                 unreachable!("label operations are resolved on the member's identity")
             }
             Self::Histogram {
-                operation, vector, ..
+                operation,
+                parameters,
+                vector,
+                ..
             } => {
+                let operation = match operation {
+                    Distribution::Quantile(_) => {
+                        Distribution::Quantile(effects.scalar(parameters[0], request_time_ms)?)
+                    }
+                    Distribution::Fraction(_, _) => Distribution::Fraction(
+                        effects.scalar(parameters[0], request_time_ms)?,
+                        effects.scalar(parameters[1], request_time_ms)?,
+                    ),
+                };
                 let converted;
                 let histogram = match value.as_ref() {
                     SampleValueRef::Float(_) => {
@@ -609,13 +782,14 @@ impl Map {
             Self::Scalar {
                 node,
                 operator,
-                literal,
+                parameter,
                 scalar_left,
                 return_bool,
             } => {
+                let scalar = effects.scalar(parameter, request_time_ms)?;
                 let pair = crate::binary_value::evaluate_scalar(
                     operator,
-                    literal,
+                    scalar,
                     scalar_left,
                     return_bool,
                     value.into_owned(control, account)?,
@@ -644,6 +818,27 @@ impl Map {
                     .map(|v| SelectorValue::Owned(ValueParts::new(v, account))))
             }
             Self::Negate => value.negate(control, account).map(Some),
+            Self::FunctionParameters {
+                mut function,
+                parameters,
+            } => {
+                let PointwiseFunction::Float(_, values) = &mut function else {
+                    unreachable!("only float functions have dynamic parameters")
+                };
+                for (slot, parameter) in values.iter_mut().zip(parameters) {
+                    if let ScalarParameter::Tick(_) = parameter {
+                        *slot = effects.scalar(parameter, request_time_ms)?;
+                    }
+                }
+                let argument = SampleRef {
+                    time_ms,
+                    start_time_ms,
+                    value: value.as_ref(),
+                };
+                Ok(function
+                    .apply(argument, account, control)?
+                    .map(|number| SelectorValue::float(number, account)))
+            }
             Self::Function(function) => {
                 let argument = SampleRef {
                     time_ms,
@@ -731,7 +926,7 @@ impl MapEffects<'_> {
                 value,
                 source_ms,
                 start_time_ms,
-                (depth, ordinal),
+                (depth, time_ms, ordinal),
                 &name,
                 self,
             ) {

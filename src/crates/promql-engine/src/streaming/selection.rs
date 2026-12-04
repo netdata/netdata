@@ -97,6 +97,7 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
         query: &CompiledQuery,
         catalog: &Catalog<'_, Q>,
         labels: SeriesLabels<'_>,
+        prepared: &Prepared<'_>,
         notes: &mut AnnotationBuilder,
     ) -> Result<(), ExecutionError> {
         self.effects.finish(notes)?;
@@ -128,6 +129,7 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
                     self.plan.selector,
                     labels,
                     grid,
+                    prepared,
                     self.sink,
                     control,
                     account,
@@ -412,7 +414,14 @@ impl SelectionPlan {
             account,
         )?;
         let _inner = account.phase(crate::statistics::Phase::Inner);
-        let mut effects = MapEffects::new(&self.maps[self.request_maps..], query, control, account);
+        let mut effects = MapEffects::new_request(
+            &self.maps[self.request_maps..],
+            query,
+            scope.prepared,
+            Grid::from(scope.prepared.evaluator_header()),
+            control,
+            account,
+        )?;
         if self.invariant_output.is_none()
             && scope.prepared.header.step_ms != 0
             && !effects.prepare_moving_trim(catalog.len(self.selector), self.clock_values)?
@@ -450,7 +459,7 @@ impl SelectionPlan {
             });
         if self.clock_values {
             self.run_clocks(catalog, scope.data_bounds, &mut output)?;
-            return output.finish(query, catalog, labels, notes);
+            return output.finish(query, catalog, labels, scope.prepared, notes);
         }
         for ordinal in 0..catalog.len(self.selector) {
             control.check()?;
@@ -612,7 +621,7 @@ impl SelectionPlan {
                 missing.finish_member(control, account)?;
             }
         }
-        output.finish(query, catalog, labels, notes)
+        output.finish(query, catalog, labels, scope.prepared, notes)
     }
 
     fn run_clocks<Q: QueryProvider, S: OutputSink>(

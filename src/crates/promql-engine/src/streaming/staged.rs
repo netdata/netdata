@@ -205,13 +205,15 @@ impl ProductiveTick {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
+        let dynamic = request_maps.iter().copied().any(Map::dynamic);
         let value = match request_maps.last() {
-            // The first request-side timestamp needs only the presence of the completed child.
-            Some(Map::Function(PointwiseFunction::Timestamp)) => OwnedValue::Float(0.0),
-            Some(_) => match value.as_ref() {
+            // Literal request timestamps need only the presence of the completed child.
+            Some(Map::Function(PointwiseFunction::Timestamp)) if !dynamic => OwnedValue::Float(0.0),
+            Some(_) if !dynamic => match value.as_ref() {
                 SampleValueRef::Float(number) => OwnedValue::Float(number),
-                _ => return Ok(()), // A calendar function ignores histograms.
+                _ => return Ok(()), // Literal calendar functions ignore histograms.
             },
+            Some(_) => value.into_owned(control, account)?,
             None => value.into_owned(control, account)?,
         };
         if matches!(value, OwnedValue::Float(_)) {
@@ -250,6 +252,7 @@ impl ProductiveTick {
         selector: NodeId,
         series_labels: SeriesLabels<'_>,
         grid: Grid,
+        prepared: &Prepared<'_>,
         sink: &mut S,
         control: &Control,
         account: &QueryAccounting,
@@ -269,7 +272,7 @@ impl ProductiveTick {
                 |_, _, point| Ok(Some(SelectorValue::Borrowed(point.value))),
             );
         }
-        let mut effects = MapEffects::new(maps, query, control, account);
+        let mut effects = MapEffects::new_request(maps, query, prepared, grid, control, account)?;
         self.publish_with(
             catalog,
             selector,

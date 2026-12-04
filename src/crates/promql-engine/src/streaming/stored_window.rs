@@ -45,6 +45,18 @@ pub(super) fn matrix_interval(
     })
 }
 
+fn at_time(
+    mut window: StoredWindow,
+    operands: &mut RangeOperands,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<StoredWindow, ExecutionError> {
+    for (slot, operand) in operands {
+        window.parameters[*slot] = operand.evaluate(window.value_time_ms, control, account)?;
+    }
+    Ok(window)
+}
+
 impl StoredWindow {
     pub(super) fn labels(self) -> LabelProjection {
         if matches!(self.function, RangeFunction::Fold(kind) if kind.preserves_name()) {
@@ -80,6 +92,7 @@ impl Plan {
             .absence()
             .map(|arg| MissingTicks::new(arg, window.output, window.invariant, account));
         let progress = PrimaryProgress::new(account, 0, !window.invariant);
+        let mut range_operands = self.range_operands(compiled, scope.prepared, control, account)?;
         let (request_maps, child_maps) = self.maps.split_at(window.request_maps);
         let mut run = FoldRun {
             plan: self,
@@ -90,7 +103,14 @@ impl Plan {
             control,
             account,
             work: WindowWork::default(),
-            map_effects: MapEffects::new(child_maps, compiled, control, account),
+            map_effects: MapEffects::new_request(
+                child_maps,
+                compiled,
+                scope.prepared,
+                window.output,
+                control,
+                account,
+            )?,
         };
         let changing = !window.invariant
             && window.output.start_ms + window.output.interval_ms <= window.output.end_ms;
@@ -149,6 +169,7 @@ impl Plan {
                             physical,
                             series,
                             catalog.query(),
+                            &mut range_operands,
                             changing.then_some(&mut consume),
                         )? {
                             consume(&mut run.map_effects, window.value_time_ms, value)?;
@@ -186,6 +207,7 @@ impl Plan {
             self.selector,
             labels,
             window.output,
+            scope.prepared,
             sink,
             control,
             account,
@@ -206,6 +228,7 @@ impl FoldRun<'_> {
         physical: RateWindow,
         series: &impl Series,
         query: &impl QueryProvider,
+        range_operands: &mut RangeOperands,
         mut predictions: Option<PredictionSink<'_>>,
     ) -> Result<Option<ValueParts>, ExecutionError> {
         let bounds = self.scope.data_bounds;
@@ -238,6 +261,7 @@ impl FoldRun<'_> {
                     physical,
                     series,
                     query,
+                    range_operands,
                     MatrixStream::new(reader, window.matrix.lower_ms, window.matrix.end_ms),
                     predictions.take(),
                 )?;
@@ -250,19 +274,29 @@ impl FoldRun<'_> {
         else {
             return Ok(None);
         };
-        self.evaluate_stored(window, physical, series, query, reader, predictions.take())
+        self.evaluate_stored(
+            window,
+            physical,
+            series,
+            query,
+            range_operands,
+            reader,
+            predictions.take(),
+        )
     }
 
     fn evaluate_stored(
         &mut self,
-        mut window: StoredWindow,
+        window: StoredWindow,
         physical: RateWindow,
         series: &impl Series,
         query: &impl QueryProvider,
+        range_operands: &mut RangeOperands,
         reader: MatrixStream<'_, impl SeriesSource>,
         predictions: Option<PredictionSink<'_>>,
     ) -> Result<Option<ValueParts>, ExecutionError> {
         let (control, account) = (self.control, self.account);
+        let mut window = at_time(window, range_operands, control, account)?;
         let mut reader = reader.with_statistics(self.plan.statistics_only);
         let (mut result, units) =
             self.reduce_stored(window, physical, query, &mut reader, Read::Forward)?;
@@ -300,6 +334,7 @@ impl FoldRun<'_> {
             emit(&mut self.map_effects, time, value)?;
             // The request time changes the rounded terms of the regression, even for a fixed matrix.
             window.value_time_ms = next;
+            window = at_time(window, range_operands, control, account)?;
             let (replayed, observed) =
                 self.reduce_stored(window, physical, query, &mut reader, Read::Replay)?;
             if observed != units || replayed.value.is_none() {
@@ -414,7 +449,7 @@ impl FoldRun<'_> {
         {
             let name = projected_labels(series, LabelProjection::All, control, account)?.0;
             result.check_counter_name(window.function, name);
-            self.annotations(&result, window.parameters[0], name)?;
+            self.annotations(&result, Some(window.parameters[0]), name)?;
         }
         if let Some(value) = result.value {
             if window.labels() != LabelProjection::All {
