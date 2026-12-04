@@ -2919,6 +2919,56 @@ The storage traces were identical. The origin of the first-use spread
 remains open.
 [Unary window regressions, provider traces and timing](streaming-unary-window-maps-qualification.json)
 
+At `08315c6f63`, label rewrites and value maps on a single series execute
+in expression order. Each label function validates its literals before
+catalog expansion. The preflight then rewrites one member at a time and
+checks the current labels at each merge, at each immediate name removal
+and at delayed root cleanup. A distribution reads its input's current
+`le` label. A diagnostic uses the metric name visible at its own call.
+The evaluator releases the hashes before opening sample readers and creates
+the final label row once for each productive series on these clocks.
+
+Across two release builds, three page sizes and both evaluators, 21,900
+focused responses were compared with 1,825 pinned Go requests. Per
+streaming cell, the ordered composition suite advanced from 32 to 234
+of 276. Of its 42 remaining pre-read declines, 24 need classic bucket
+grouping and 18 have potentially equal output labels. The 995-request
+catalog advanced from 741 to 767 and the 346-request clock suite from
+125 to 291. Both builds passed 1,256 units with two ignored. All 210,780
+previously completed whole-panel responses were identical and the 124
+identity cases passed their expected outcomes in each cell.
+
+The public ABI supplied 2,160 executions. With 2,048 members and nine
+ticks, streaming peaked at 1,176,194 B of workspace against 17,151,736 B
+for frozen. On a subsequent required EOF failure, twelve C comparisons
+counted 31 live reads while Go counted 29. The signed bare twin had
+the same C trace, both logical totals were 48 and the sink discarded
+three provisional points. This belongs with the earlier failed-read
+accounting difference of 63 against 62. The HTTP error body omits statistics.
+
+In stock DBengine, the direct rewrite, stored-window rewrite and ordered
+chain returned byte-identical bodies on positive one-second gauges.
+Native latest verified the underlying member, time and value. The trial
+checked 1,424,696 values across 399 measured bodies plus 60 controls.
+Warm HTTP medians in milliseconds were as follows.
+
+| Members × ticks | Streaming direct | Streaming stored window | Streaming ordered | Frozen ordered |
+|---|---:|---:|---:|---:|
+| 1 × 120 | 1.73 | 2.00 | 1.70 | 6.65 |
+| 20 × 120 | 10.21 | 12.66 | 11.64 | 101.86 |
+| 2,048 × 4 | 182.42 | 184.25 | 228.20 | 590.30 |
+
+At 2,048 members all three streaming forms read 8,192 positions with
+2,048 readers. Frozen read 24,576 with 6,144 readers. The ordered form
+peaked at 4,925,853 B owned on repeat, 4,362 B above direct and 682 B
+above the stored window. Each peaked at 2,248 B of pins and released
+them. The four paired ordered-to-direct warm CPU ratios ranged from
+1.172× to 1.289×, with a median of 1.224×. Against the stored window
+the paired median was 1.217×. Include the large productive roster in
+the stage 3 profile. Moving direct source-clock rewrites have a separate
+qualification because the sink receives the full labels on every callback.
+[Ordered rewrite conformance, ownership and timing](streaming-ordered-label-map-chains-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
