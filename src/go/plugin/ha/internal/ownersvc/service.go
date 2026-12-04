@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"maps"
 	"slices"
 	"sync"
@@ -82,13 +83,12 @@ type holderKey struct {
 
 type holder struct {
 	// group is the group the spelling resolved to at the latest renewal.
-	group      string
-	collecting bool
-	module     string
-	job        string
-	node       NodeID
-	renewed    time.Time
-	expires    time.Time
+	group   string
+	module  string
+	job     string
+	node    NodeID
+	renewed time.Time
+	expires time.Time
 }
 
 // groupState is what the service knows of one group: its running runtime, if any, and the answers it published.
@@ -156,6 +156,9 @@ func (s *Service) Run(ctx context.Context) {
 		err := s.serve(ctx, func() { listened.Do(func() { close(s.listening) }) })
 		if ctx.Err() != nil {
 			return
+		}
+		if err == nil {
+			err = errors.New("the endpoint stopped")
 		}
 		s.log.Limit("ha-ownership-serve", 1, time.Minute).Errorf("serving collection ownership: %v", err)
 		select {
@@ -260,8 +263,6 @@ type Unit struct {
 	ID string
 	// Consumers is the number of live lease holders: consumers and group spellings.
 	Consumers int
-	// Collecting reports whether any holder collects the unit now.
-	Collecting bool
 	// Module and Job label the unit's job, from the latest renewal.
 	Module string
 	Job    string
@@ -317,7 +318,6 @@ func (r *Registration) Units(now time.Time) Units {
 			units[key.unit] = a
 		}
 		a.unit.Consumers++
-		a.unit.Collecting = a.unit.Collecting || h.collecting
 		// The latest renewal labels the unit; of equal renewals the smaller value wins, so the result does not
 		// depend on map order.
 		label := h.module + "\x00" + h.job
@@ -508,7 +508,6 @@ func (s *Service) renewLocked(key holderKey, h *holder, group string, item owner
 	}
 	node := NodeID(item.Unit.NodeID)
 	changed = changed || node != h.node
-	h.collecting = item.Collecting
 	h.module, h.job = item.Unit.Module, item.Unit.Job
 	h.node = node
 	h.renewed = now

@@ -223,7 +223,6 @@ func TestServiceUnits(t *testing.T) {
 	node := [16]byte{7}
 
 	a := renewal("dc1", "manual:a")
-	a.Collecting = true
 	aOther := renewal("", "manual:a") // the empty group is the only group: the same unit
 	aOther.Unit.Job = "other"
 	aOther.Unit.NodeID = node
@@ -233,7 +232,7 @@ func TestServiceUnits(t *testing.T) {
 
 	units := rt.reg.Units(clock.Now())
 	assert.Equal(t, []Unit{
-		{ID: "manual:a", Consumers: 2, Collecting: true, Module: "snmp", Job: "other", Node: node},
+		{ID: "manual:a", Consumers: 2, Module: "snmp", Job: "other", Node: node},
 		{ID: "manual:b", Consumers: 1, Module: "snmp", Job: "job-manual:b"},
 	}, units.Units)
 	assert.Equal(t, []string{"manual:a", "manual:b"}, units.IDs())

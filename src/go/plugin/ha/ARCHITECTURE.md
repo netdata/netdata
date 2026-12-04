@@ -63,9 +63,9 @@ The Functions are process Function providers, so the plugin runs, and answers th
   is live, so they never open a socket or touch the state directory.
 - `Run` claims the port, reads the group's state file, and starts the decision core: resumed from the hand-off
   registry when the previous runtime of the group stopped within the carry-over lifetime, `pending` otherwise. A
-  group without a listener promotes itself at once. `Run` makes the first decision, persisting a new epoch first,
-  registers with the ownership service, opens the listener, publishes again with the listener's status and advertised
-  address, and only then signals readiness.
+  group without a listener promotes itself at once. `Run` registers with the ownership service, makes the first
+  decision from the units the service holds, persisting a new epoch first, opens the listener, publishes again with
+  the listener's status and advertised address, and only then signals readiness.
 - `Run` then evaluates the core on every view change, at the core's next deadline, on a takeover request, when the
   local unit list changes and when a local lease ends; a new takeover epoch is written durably before it is
   advertised, reported or answered.
@@ -119,6 +119,10 @@ and the node its jobs report into. This member's answer for a unit decides wheth
 - Routing: an explicit group goes to that group; the empty group to the only running group, or, while none runs, to
   the only one that stopped in the last 30 s. The empty group and the explicit name of the only group are therefore
   one unit, with one holder per spelling.
+- The empty group is routed as soon as one group runs, also within the start window, so the usual host with one group
+  answers its units at once. While further groups are still being replayed it routes to the first one; once a second
+  group runs, the empty group is answered `NO_GROUP`. Answering `PENDING` for the empty group for the whole window
+  instead would leave every empty-group unit uncollected for 30 s at each start.
 - A group that cannot be routed is answered `PENDING` within the start window, 30 s from the process start, and
   `NO_GROUP` after (the consumer then collects and logs an error). A group whose runtime stopped is answered `PENDING`
   for 30 s and keeps its leases, so a configuration change does not turn its consumers to collect; then it is
@@ -150,17 +154,24 @@ and the node its jobs report into. This member's answer for a unit decides wheth
   telling them to stop, and still starts nothing new. A quick restart of the active member's coordinator therefore
   stops nothing: it takes the role back after the hold-down and answers `OWNED` again. After a restart long enough
   for a peer to take over, its consumers stand by as soon as it sees the active peer.
+- The collecting flag a consumer reports is not used: a member claims only units its own decisions gave it, so a
+  restarted coordinator claims nothing its consumers collect.
 - A renewal that adds or removes a unit, or changes its node, wakes the runtime and waits up to 1 s for its
   decision, so a new unit is answered at once. Other renewals get the latest published answers without waiting; a
   change of owner reaches a consumer at its next renewal.
+- A unit added on several members at once, for example by one configuration pushed to all of them, can be owned by
+  two of them until each has seen the other's list (decision core, "A unit is added to two members at different
+  times"). A member that decides before the active member's list reaches it answers `OWNED`, and its consumer keeps
+  collecting until its next renewal, so the unit can be collected twice for up to one renewal interval (5 s) plus the
+  list's delivery.
 - Units that report into a node another unit also reports into, by the local consumers or any alive peer's list,
   are most likely one target configured under two identities and collected twice. They are counted in
   `ha.unit_issues` and logged once per change.
 
 ### Size limit
 
-A group holds at most 10,000 units (the peer unit list's limit; the service refuses more). Measured on a development machine (dev-machine
-trend figures, not CI gates):
+A group holds at most 10,000 units (the peer unit list's limit; the service refuses more). Measured on a development
+machine (dev-machine trend figures, not CI gates):
 
 - The largest list, 10,000 units of 255-byte identifiers with nodes, is 2.73 MB; it reached a peer and was decoded
   in about 0.3 s over the encrypted loopback transport (`TestLargestUnitListExchange`). Encoding and decoding take
