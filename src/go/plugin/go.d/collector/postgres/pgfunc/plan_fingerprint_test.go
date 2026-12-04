@@ -4,6 +4,7 @@ package pgfunc
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,13 +40,6 @@ func TestPlanFingerprint_TextPlans(t *testing.T) {
 			variant: `Index Scan using orders_pkey on orders o  (cost=0.42..12.50 rows=3 width=8)
   Index Cond: (id = 7)
   Filter: (status = 'closed'::text)`,
-			same: true,
-		},
-		"parameters instead of literals": {
-			base: fingerprintIndexScan,
-			variant: `Index Scan using orders_pkey on orders o  (cost=0.29..8.31 rows=1 width=8)
-  Index Cond: (id = $1)
-  Filter: (status = $2::text)`,
 			same: true,
 		},
 		"another relation alias": {
@@ -156,6 +150,173 @@ func TestPlanFingerprint_TextPlans(t *testing.T) {
 	}
 }
 
+// valuePlan returns a plan of one condition, as PostgreSQL prints a plan of "SELECT count(*) FROM t WHERE ..." without
+// costs.
+func valuePlan(scan, condition string) string {
+	return "Aggregate\n  ->  " + scan + "\n        " + condition
+}
+
+// The plans PostgreSQL 14 and 17 print alike for one statement with other values: the statement with literals, the
+// custom plans of the prepared statement and its generic plan.
+func TestPlanFingerprint_OtherValues(t *testing.T) {
+	const (
+		seqScan  = "Seq Scan on t"
+		pkeyScan = "Index Only Scan using t_pkey on t"
+		tsScan   = "Index Only Scan using t_ts on t"
+	)
+	tests := map[string]struct {
+		plans []string
+		same  bool
+	}{
+		"integer": {
+			plans: []string{
+				valuePlan(pkeyScan, "Index Cond: (id = 5)"),
+				valuePlan(pkeyScan, "Index Cond: (id = '-5'::integer)"),
+				valuePlan(pkeyScan, "Index Cond: (id = $1)"),
+			},
+			same: true,
+		},
+		"numeric": {
+			plans: []string{
+				valuePlan(seqScan, "Filter: (n > 1.5)"),
+				valuePlan(seqScan, "Filter: (n > '-1.5'::numeric)"),
+				valuePlan(seqScan, "Filter: (n > '7'::numeric)"),
+				valuePlan(seqScan, "Filter: (n > $1)"),
+			},
+			same: true,
+		},
+		"text": {
+			plans: []string{
+				valuePlan("Index Only Scan using t_s on t", "Index Cond: (s = 'abc'::text)"),
+				valuePlan("Index Only Scan using t_s on t", "Index Cond: (s = 'it''s'::text)"),
+				valuePlan("Index Only Scan using t_s on t", "Index Cond: (s = $1)"),
+			},
+			same: true,
+		},
+		"a type name in several words": {
+			plans: []string{
+				valuePlan(tsScan, "Index Cond: ((ts >= '2026-01-02 00:00:00'::timestamp without time zone) AND "+
+					"(ts < '2026-01-03 00:00:00'::timestamp without time zone))"),
+				valuePlan(tsScan, "Index Cond: ((ts >= $1) AND (ts < $2))"),
+			},
+			same: true,
+		},
+		"timestamp with time zone": {
+			plans: []string{
+				valuePlan(seqScan, "Filter: (tz > '2026-01-30 00:00:00+00'::timestamp with time zone)"),
+				valuePlan(seqScan, "Filter: (tz > $1)"),
+			},
+			same: true,
+		},
+		"double precision": {
+			plans: []string{
+				valuePlan(seqScan, "Filter: (f > '74000.5'::double precision)"),
+				valuePlan(seqScan, "Filter: (f > '-1'::double precision)"),
+				valuePlan(seqScan, "Filter: (f > $1)"),
+			},
+			same: true,
+		},
+		"bigint column": {
+			plans: []string{
+				valuePlan("Index Only Scan using t_b on t", "Index Cond: (b = 5000)"),
+				valuePlan("Index Only Scan using t_b on t", "Index Cond: (b = '5000'::bigint)"),
+				valuePlan("Index Only Scan using t_b on t", "Index Cond: (b = '-5'::integer)"),
+				valuePlan("Index Only Scan using t_b on t", "Index Cond: (b = '-5'::bigint)"),
+				valuePlan("Index Only Scan using t_b on t", "Index Cond: (b = $1)"),
+			},
+			same: true,
+		},
+		"array": {
+			plans: []string{
+				valuePlan(pkeyScan, "Index Cond: (id = ANY ('{1,2,3}'::integer[]))"),
+				valuePlan(pkeyScan, "Index Cond: (id = ANY ($1))"),
+			},
+			same: true,
+		},
+		"IN list": {
+			plans: []string{
+				valuePlan(pkeyScan, "Index Cond: (id = ANY ('{1,2,3}'::integer[]))"),
+				valuePlan(pkeyScan, "Index Cond: (id = ANY ('{-1,2,3}'::integer[]))"),
+				valuePlan(pkeyScan, "Index Cond: (id = ANY (ARRAY[$1, $2, $3]))"),
+			},
+			same: true,
+		},
+		"parameter cast": {
+			plans: []string{
+				valuePlan("Index Only Scan using t_v on t", "Index Cond: (v = 'v7'::text)"),
+				valuePlan("Index Only Scan using t_v on t", "Index Cond: (v = ($1)::text)"),
+			},
+			same: true,
+		},
+		"array constructor": {
+			plans: []string{
+				valuePlan(seqScan, "Filter: (arr @> '{3}'::integer[])"),
+				valuePlan(seqScan, "Filter: (arr @> ARRAY[$1])"),
+			},
+			same: true,
+		},
+		"parameter expression": {
+			plans: []string{
+				valuePlan(tsScan, "Index Cond: (ts > '2026-01-31 00:00:00'::timestamp without time zone)"),
+				valuePlan(tsScan, "Index Cond: (ts > ($1 - $2))"),
+			},
+			same: true,
+		},
+		"index condition and filter": {
+			plans: []string{
+				valuePlan("Index Scan using t_s on t", "Index Cond: (s = 'x5'::text)\n"+
+					"        Filter: ((b > 10) AND (f < '100.5'::double precision))"),
+				valuePlan("Index Scan using t_s on t", "Index Cond: (s = 'x5'::text)\n"+
+					"        Filter: ((b > '10'::bigint) AND (f < '100.5'::double precision))"),
+				valuePlan("Index Scan using t_s on t", "Index Cond: (s = $2)\n"+
+					"        Filter: ((b > $1) AND (f < $3))"),
+			},
+			same: true,
+		},
+		"conditions in another order": {
+			// The generic plan does not know the array's length: it estimates the array condition dearer and puts it last.
+			plans: []string{
+				valuePlan(seqScan, "Filter: ((n = ANY ('{1,2}'::numeric[])) AND (lower(s) = 'x'::text))"),
+				valuePlan(seqScan, "Filter: ((lower(s) = lower($1)) AND (n = ANY ($2)))"),
+			},
+			same: true,
+		},
+		"partitions pruned for the values": {
+			plans: []string{
+				valuePlan("Seq Scan on p1 p", "Filter: (k = 5)"),
+				valuePlan("Seq Scan on p2 p", "Filter: (k = 150)"),
+				`Aggregate
+  ->  Append
+        Subplans Removed: 1
+        ->  Seq Scan on p1 p_1
+              Filter: (k = $1)`,
+			},
+		},
+		"a condition simplified for the values": {
+			plans: []string{
+				valuePlan(seqScan, "Filter: ok"),
+				valuePlan(seqScan, "Filter: (NOT ok)"),
+				valuePlan(seqScan, "Filter: (ok = $1)"),
+			},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			var fingerprints []string
+			for _, plan := range tc.plans {
+				fingerprints = append(fingerprints, planFingerprint(parseTextPlan(plan)))
+			}
+			if tc.same {
+				for i, f := range fingerprints[1:] {
+					assert.Equal(t, fingerprints[0], f, tc.plans[i+1])
+				}
+			} else {
+				assert.Len(t, slices.Compact(slices.Sorted(slices.Values(fingerprints))), len(fingerprints))
+			}
+		})
+	}
+}
+
 func TestPlanFingerprint_JSONPlans(t *testing.T) {
 	estimate := regexp.MustCompile(`"(Startup Cost|Total Cost|Plan Rows|Plan Width)": [0-9.]+`)
 	join := readPlanJSON(t, "pg17_generic_join.json")
@@ -220,16 +381,77 @@ func TestPlanFingerprint_Empty(t *testing.T) {
 	assert.Empty(t, planFingerprint(parseTextPlan("")))
 }
 
-func TestPlanFingerprint_TruncatedText(t *testing.T) {
-	full := readRecordedPlan(t, "recorded_pgsm24_subplan.txt")
-	complete := full[:strings.LastIndexByte(full, '\n')]
-	cut := full[:len(full)-5] // inside the last line
+func TestPgsmFingerprintText(t *testing.T) {
+	// The top of the three cut plans, which all of them hold whole: the first node that follows does not fit the budget.
+	covered := `Aggregate
+  Filter: (max(a.status) <> 'x'::text)
+  ->  Nested Loop
+        ->  Nested Loop
+              ->  Nested Loop
+                    ->  Nested Loop
+                          ->  Nested Loop
+                                ->  Nested Loop
+                                      ->  Nested Loop
+                                            ->  Nested Loop
+                                                  ->  Nested Loop`
 
-	assert.Equal(t, complete, completePlanLines(cut))
-	assert.Equal(t, planFingerprint(parseTextPlan(complete)), planFingerprint(parseTextPlan(completePlanLines(cut))))
-	assert.NotEqual(t, planFingerprint(parseTextPlan(full)), planFingerprint(parseTextPlan(cut)),
-		"a cut last line must not pass for a complete plan")
-	assert.Empty(t, completePlanLines("Seq Scan on orders"))
+	// A condition of 50 alternatives takes 600 bytes with its constants replaced.
+	overBudget := "Filter: (" + strings.TrimSuffix(strings.Repeat("(x = 1) OR ", 50), " OR ") + ")"
+	require.Greater(t, len(normalizePlanExpr(overBudget, false)), pgsmFingerprintBudget)
+
+	tests := map[string]struct {
+		text      string
+		truncated bool
+		want      string
+	}{
+		"a plan within the budget": {
+			text: fingerprintHashJoin,
+			want: fingerprintHashJoin,
+		},
+		"a plan over the budget": {
+			text: readRecordedPlan(t, "recorded_pgsm24_cut_short_literal.txt"),
+			want: covered,
+		},
+		"a top node over the budget": {
+			text: "Seq Scan on t\n  " + overBudget + "\n  ->  Seq Scan on u",
+			want: "Seq Scan on t\n  " + overBudget,
+		},
+		"a cut top node keeps its line": {
+			text:      "Seq Scan on t\n  Filter: (s = ANY ('{" + strings.Repeat("a,", 600),
+			truncated: true,
+			want:      "Seq Scan on t",
+		},
+		"a cut line alone": {
+			text:      "Seq Scan on t",
+			truncated: true,
+			want:      "",
+		},
+	}
+	// pg_stat_monitor 2.4 recorded these for one statement with a literal of 1, 120 and 400 characters: each cut
+	// after other nodes.
+	for _, name := range []string{"short", "longer", "long"} {
+		tests["a plan cut with a "+name+" literal"] = struct {
+			text      string
+			truncated bool
+			want      string
+		}{
+			text:      readRecordedPlan(t, "recorded_pgsm24_cut_"+name+"_literal.txt"),
+			truncated: true,
+			want:      covered,
+		}
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := pgsmFingerprintText(tc.text, tc.truncated)
+			if tc.want == covered {
+				// The literal of the plan stays as recorded: compare the fingerprints.
+				assert.Equal(t, planFingerprint(parseTextPlan(tc.want)), planFingerprint(parseTextPlan(got)), got)
+				assert.Len(t, parseTextPlan(got), len(parseTextPlan(covered)))
+				return
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func TestNormalizePlanExpr(t *testing.T) {
@@ -239,16 +461,48 @@ func TestNormalizePlanExpr(t *testing.T) {
 		want        string
 	}{
 		"integer":                   {expr: "(id = 42)", want: "(id = ?)"},
-		"negative number":           {expr: "(v > -5)", want: "(v > -?)"},
+		"negative integer":          {expr: "(t.id = '-5'::integer)", want: "(t.id = ?)"},
 		"decimal and exponent":      {expr: "(x = 1.5e-3)", want: "(x = ?)"},
-		"string with cast":          {expr: "(status = 'open'::text)", want: "(status = ?::text)"},
+		"string with cast":          {expr: "(status = 'open'::text)", want: "(status = ?)"},
 		"string with doubled quote": {expr: "(name = 'it''s')", want: "(name = ?)"},
-		"date literal":              {expr: "(ts >= '2026-01-01'::date)", want: "(ts >= ?::date)"},
+		"type in several words":     {expr: "(f > '-1'::double precision)", want: "(f > ?)"},
+		"type modifier":             {expr: "(v = 'a'::character varying(20))", want: "(v = ?)"},
+		"type modifier inside":      {expr: "(ts > '2026-01-02'::timestamp(3) without time zone)", want: "(ts > ?)"},
+		"qualified type":            {expr: "(m = 'ok'::app.mood)", want: "(m = ?)"},
+		"quoted type":               {expr: `(m = 'ok'::"Mood")`, want: "(m = ?)"},
+		"array type":                {expr: "(t.id = ANY ('{1,2,3}'::integer[]))", want: "(t.id = ANY ?)"},
+		"boolean":                   {expr: "(COALESCE(ok, false) = flag)", want: "(COALESCE(ok, ?) = flag)"},
 		"parameter":                 {expr: "(o.v > $12)", want: "(o.v > ?)"},
-		"identifier with digits":    {expr: "(col2 = c3.col4)", want: "(col2 = c3.col4)"},
-		"quoted identifier":         {expr: `("Weird 1" = 'x')`, want: `("Weird 1" = ?)`},
-		"array":                     {expr: "(id = ANY ('{1,2,3}'::integer[]))", want: "(id = ANY (?::integer[]))"},
-		"initplan reference":        {expr: "(c.region = (InitPlan 2).col1)", want: "(c.region = (InitPlan ?).col1)"},
+		"parameter cast":            {expr: "(t.v = ($1)::text)", want: "(t.v = ?)"},
+		"array of parameters":       {expr: "(id = ANY (ARRAY[$1, $2]))", want: "(id = ANY ?)"},
+		"parameter expression":      {expr: "(ts > ($1 - $2))", want: "(ts > ?)"},
+		"function of a parameter":   {expr: "(lower(s) = lower($1))", want: "(lower(s) = ?)"},
+		"function of constants":     {expr: "(ts > pg_catalog.make_date(2026, 1, 2))", want: "(ts > ?)"},
+		"column cast kept":          {expr: "((v)::text = $1)", want: "((v)::text = ?)"},
+		"column cast in words kept": {
+			expr: "((ts)::timestamp with time zone > '2026-01-30 00:00:00+00'::timestamp with time zone)",
+			want: "((ts)::timestamp with time zone > ?)",
+		},
+		"subscript kept":         {expr: "(arr[1] = 3)", want: "(arr[?] = ?)"},
+		"identifier with digits": {expr: "(col2 = c3.col4)", want: "(col2 = c3.col4)"},
+		"quoted identifier":      {expr: `("Weird (1)" = 'x')`, want: `("Weird (1)" = ?)`},
+		"initplan reference":     {expr: "(c.region = (InitPlan 2).col1)", want: "(c.region = (InitPlan ?).col1)"},
+		"conjuncts sorted": {
+			expr: "((n = ANY ('{1,2}'::numeric[])) AND (lower(s) = 'x'::text) AND (b > 10))",
+			want: "((b > ?) AND (lower(s) = ?) AND (n = ANY ?))",
+		},
+		"conditions sorted each": {
+			expr: "Index Cond: ((ts < $2) AND (ts >= $1)); Filter: ((s = $3) AND (b > $4))",
+			want: "Index Cond: ((ts < ?) AND (ts >= ?)); Filter: ((b > ?) AND (s = ?))",
+		},
+		"conjuncts of a disjunction kept": {
+			expr: "(((b > 1) AND (a > 2)) OR (c > 3))",
+			want: "(((b > ?) AND (a > ?)) OR (c > ?))",
+		},
+		"parentheses around part of a condition": {
+			expr: "(b > 1) AND (a > 2)",
+			want: "(b > ?) AND (a > ?)",
+		},
 		"qualifiers kept": {
 			expr: "((ev_1.ts >= $1) AND (ev_1.v > $2))",
 			want: "((ev_1.ts >= ?) AND (ev_1.v > ?))",
@@ -266,6 +520,7 @@ func TestNormalizePlanExpr(t *testing.T) {
 			want:        "(region = (InitPlan ?).col1)",
 		},
 		"unterminated string":        {expr: "(name = 'open", want: "(name = ?"},
+		"unterminated group":         {expr: "(name = ANY (ARRAY[$1, $2", want: "(name = ANY (ARRAY[?, ?"},
 		"text without any constants": {expr: "(a.x = b.y)", want: "(a.x = b.y)"},
 	}
 	for name, tc := range tests {

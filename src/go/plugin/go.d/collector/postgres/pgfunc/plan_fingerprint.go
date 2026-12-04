@@ -14,8 +14,13 @@ import (
 
 // A plan fingerprint identifies the shape and conditions of a plan. It covers each node's name (with its join type,
 // strategy, parallel and scan direction), the object it reads, the index it uses, the subplan it belongs to and its
-// condition expressions with constants and parameters replaced by "?". Costs, estimates, output lists, aliases and
-// other details do not count, so the plans one statement gets for different literal values share a fingerprint.
+// condition expressions in a form the values of the statement do not change (normalizePlanExpr). Costs, estimates,
+// output lists, aliases and other details do not count, so the plans one statement gets for different values share a
+// fingerprint: custom plans, which hold the values as constants, and the generic plan, which holds parameters.
+//
+// Values still change the fingerprint when the planner uses them to change the plan: a partitioned table pruned to the
+// partitions the values select reads other partitions for other values, and a condition the values simplify (a boolean
+// column compared with true is the column alone) reads otherwise.
 //
 // The children of an Append or Merge Append are partitions or union members. They count without their relation and
 // index names and their column qualifiers, as a set, so a new partition scanned like the others leaves the
@@ -95,10 +100,32 @@ func fingerprintLabel(line string) (name, object, index string) {
 	return name, object, index
 }
 
-// normalizePlanExpr replaces the constants and parameters of a plan expression with "?": quoted strings (a cast after
-// one stays), numbers and $n parameters. With unqualified, it also drops the qualifiers of column references, which
-// name each partition differently.
+// normalizePlanExpr returns a plan expression the way its fingerprint covers it, the same for every value of the
+// constants and parameters in it:
+//   - each constant or parameter, with what PostgreSQL prints around it, becomes one "?": a quoted literal with its
+//     cast ('-5'::integer, '2026-01-02 00:00:00'::timestamp without time zone, '{1,2}'::integer[]), a number, a
+//     boolean, $n, a parameter in parentheses with a cast (($1)::text), an ARRAY[...] of them, and an arithmetic
+//     expression of them (($1 - $2)) or a function called with them (lower($1)), which a custom plan folds into one
+//     constant;
+//   - casts of columns and other expressions stay;
+//   - the conjuncts of a condition "(a AND b)" are sorted, because the planner orders them by their estimated cost.
+//
+// The expression may hold several "Key: expression" conditions joined by "; ". With unqualified, it also drops the
+// qualifiers of column references, which name each partition differently.
 func normalizePlanExpr(s string, unqualified bool) string {
+	parts := strings.Split(collapseConstants(replaceConstants(s, unqualified)), "; ")
+	for i, part := range parts {
+		if key, expr, ok := strings.Cut(part, ": "); ok {
+			parts[i] = key + ": " + sortConjuncts(expr)
+		} else {
+			parts[i] = sortConjuncts(part)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+// replaceConstants replaces quoted strings, numbers, booleans and $n parameters with "?". A cast after one stays.
+func replaceConstants(s string, unqualified bool) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		c := s[i]
@@ -132,7 +159,11 @@ func normalizePlanExpr(s string, unqualified bool) string {
 				i = end + 1
 				continue
 			}
-			b.WriteString(s[i:end])
+			if word := s[i:end]; word == "true" || word == "false" {
+				b.WriteByte('?') // a column of that name is printed quoted
+			} else {
+				b.WriteString(word)
+			}
 			i = end
 		default:
 			b.WriteByte(c)
@@ -140,6 +171,160 @@ func normalizePlanExpr(s string, unqualified bool) string {
 		}
 	}
 	return b.String()
+}
+
+// collapseConstants turns what PostgreSQL prints around the "?" of replaceConstants into one "?": casts, parentheses,
+// ARRAY[...], arithmetic operators and function calls with nothing but them inside.
+func collapseConstants(s string) string {
+	out, _, _ := collapseGroup(s, 0, 0)
+	return out
+}
+
+// collapseGroup rewrites s from i up to the byte end, or to the end of s when end is 0 or missing. It returns the
+// rewritten text, the index after it and whether end closed it.
+func collapseGroup(s string, i int, end byte) (out string, next int, closed bool) {
+	var b strings.Builder
+	for i < len(s) {
+		c := s[i]
+		switch {
+		case c == end:
+			return b.String(), i + 1, true
+		case c == '?':
+			b.WriteByte('?')
+			i = skipCasts(s, i+1)
+		case c == '(' || c == '[':
+			closing := byte(')')
+			if c == '[' {
+				closing = ']'
+			}
+			inner, after, innerClosed := collapseGroup(s, i+1, closing)
+			prefix := b.String()
+			if innerClosed && isConstantText(inner) {
+				// A function called with constants counts as one: a custom plan folds an immutable one.
+				head := strings.TrimRightFunc(prefix, isNameRune)
+				if c == '(' || head != prefix && prefix[len(head):] == "ARRAY" {
+					b.Reset()
+					b.WriteString(head)
+					b.WriteByte('?')
+					i = skipCasts(s, after)
+					continue
+				}
+			}
+			b.WriteByte(c)
+			b.WriteString(inner)
+			if innerClosed {
+				b.WriteByte(closing)
+			}
+			i = after
+		case c == '"':
+			after := skipQuoted(s, i, '"')
+			b.WriteString(s[i:after])
+			i = after
+		default:
+			b.WriteByte(c)
+			i++
+		}
+	}
+	return b.String(), i, false
+}
+
+// isConstantText reports whether text holds a "?" and nothing else but more of them, arithmetic operators, commas and
+// spaces.
+func isConstantText(text string) bool {
+	return strings.Contains(text, "?") && strings.Trim(text, "? ,+-*/%|^") == ""
+}
+
+// isNameRune reports whether r can be a part of a function name, possibly qualified.
+func isNameRune(r rune) bool {
+	return r >= 0x80 || isIdentCont(byte(r)) || r == '.'
+}
+
+// castTypeWords continue a type name PostgreSQL prints in several words, such as "timestamp without time zone",
+// "double precision", "character varying" and "interval day to second".
+var castTypeWords = map[string]bool{
+	"varying": true, "precision": true, "with": true, "without": true, "time": true, "zone": true,
+	"year": true, "month": true, "day": true, "hour": true, "minute": true, "second": true, "to": true,
+}
+
+// skipCasts returns the index after the "::type" casts at s[i:], if any: a possibly qualified or quoted type name, the
+// words of a type name in several words, type modifiers in parentheses and array brackets.
+func skipCasts(s string, i int) int {
+	for strings.HasPrefix(s[i:], "::") {
+		i = skipTypeName(s, i+2)
+		for {
+			if i < len(s) && s[i] == '(' {
+				if end := strings.IndexByte(s[i:], ')'); end >= 0 {
+					i += end + 1
+				}
+			}
+			if i >= len(s) || s[i] != ' ' {
+				break
+			}
+			end := i + 1
+			for end < len(s) && isIdentCont(s[end]) {
+				end++
+			}
+			if !castTypeWords[s[i+1:end]] {
+				break
+			}
+			i = end
+		}
+		for strings.HasPrefix(s[i:], "[]") {
+			i += 2
+		}
+	}
+	return i
+}
+
+// skipTypeName returns the index after the possibly qualified and quoted type name at s[i:].
+func skipTypeName(s string, i int) int {
+	for {
+		if i < len(s) && s[i] == '"' {
+			i = skipQuoted(s, i, '"')
+		} else {
+			for i < len(s) && isIdentCont(s[i]) {
+				i++
+			}
+		}
+		if !qualifierAt(s, i) {
+			return i
+		}
+		i++
+	}
+}
+
+// sortConjuncts sorts the conjuncts of a condition "(a AND b AND c)".
+func sortConjuncts(expr string) string {
+	if len(expr) < 2 || expr[0] != '(' || expr[len(expr)-1] != ')' {
+		return expr
+	}
+	inner := expr[1 : len(expr)-1]
+	var conjuncts []string
+	depth, start := 0, 0
+	for i := 0; i < len(inner); i++ {
+		switch inner[i] {
+		case '"':
+			i = skipQuoted(inner, i, '"') - 1
+		case '(', '[':
+			depth++
+		case ')', ']':
+			if depth--; depth < 0 {
+				return expr // the parentheses do not enclose the whole condition
+			}
+		case ' ':
+			if depth == 0 && strings.HasPrefix(inner[i:], " AND ") {
+				conjuncts = append(conjuncts, inner[start:i])
+				start = i + len(" AND ")
+				i = start - 1
+			}
+		}
+	}
+	if depth != 0 || conjuncts == nil {
+		return expr
+	}
+	conjuncts = append(conjuncts, inner[start:])
+	slices.Sort(conjuncts)
+	return "(" + strings.Join(conjuncts, " AND ") + ")"
 }
 
 // skipQuoted returns the index after the quoted text starting at s[start], where a doubled quote is part of the text.
@@ -188,13 +373,51 @@ func qualifierAt(s string, i int) bool {
 	return i+1 < len(s) && s[i] == '.' && (isIdentStart(s[i+1]) || s[i+1] == '"')
 }
 
-// completePlanLines drops the last line of a plan text that was cut at a byte limit, which may hold a part of a node
-// or a property.
-func completePlanLines(text string) string {
-	if i := strings.LastIndexByte(text, '\n'); i >= 0 {
-		return text[:i]
+// pgsmFingerprintBudget is how much of a pg_stat_monitor plan its fingerprint covers, in bytes of plan text with its
+// constants replaced (normalizePlanExpr): its first nodes, while they fit. pg_stat_monitor cuts plan text at
+// pgsmPlanTextLimit bytes, so the plans of one statement for longer or shorter constants are cut after other nodes.
+// They share the nodes within the budget as long as their constants take less than the rest of the limit.
+const pgsmFingerprintBudget = 512
+
+// pgsmFingerprintText returns the part of a pg_stat_monitor plan text its fingerprint covers: whole nodes, the first
+// one always, while the text with its constants replaced stays within pgsmFingerprintBudget bytes.
+//
+// A cut text first loses its last line, which may hold a part of a node or a property, and its last node, which may
+// have lost properties or children: whether all of it fits the budget is unknown. Only the top node, when it is the
+// last, keeps its line.
+func pgsmFingerprintText(text string, truncated bool) string {
+	lines := strings.Split(text, "\n")
+	if truncated {
+		lines = lines[:len(lines)-1]
+		last := 0
+		for i := 1; i < len(lines); i++ {
+			if isTextPlanNodeLine(lines[i]) {
+				last = i
+			}
+		}
+		lines = lines[:min(max(last, 1), len(lines))]
 	}
-	return ""
+	end := len(lines)
+	size, start := 0, 0 // start is the first line of the node being measured
+	for i, line := range lines {
+		if i > 0 && isTextPlanNodeLine(line) {
+			if size > pgsmFingerprintBudget {
+				end = i
+				break
+			}
+			start = i
+		}
+		size += len(normalizePlanExpr(line, false)) + 1
+	}
+	if size > pgsmFingerprintBudget && start > 0 {
+		end = start // the node being measured does not fit
+	}
+	return strings.Join(lines[:end], "\n")
+}
+
+// isTextPlanNodeLine reports whether a line of a text plan starts a node below the top one.
+func isTextPlanNodeLine(line string) bool {
+	return strings.HasPrefix(strings.TrimLeft(line, " "), "->  ")
 }
 
 // renderPlanText writes a JSON plan the way psql prints a text plan with costs: each node with its estimates, then

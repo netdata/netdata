@@ -696,7 +696,11 @@ func TestPlanCapture_PgStatMonitorCutText(t *testing.T) {
 	require.Len(t, events, 1)
 	assert.True(t, events[0].PlanTruncated)
 	assert.Equal(t, cut, events[0].Plan)
-	assert.Equal(t, planFingerprint(parseTextPlan(completePlanLines(cut))), events[0].Fingerprint)
+	// The cut line goes, and so does the last node, which the cut may have reached.
+	covered := `Aggregate
+  ->  Bitmap Heap Scan on p3_orders
+        Recheck Cond: (customer = 700)`
+	assert.Equal(t, planFingerprint(parseTextPlan(covered)), events[0].Fingerprint)
 }
 
 func TestPlanCapture_AuroraFirstRead(t *testing.T) {

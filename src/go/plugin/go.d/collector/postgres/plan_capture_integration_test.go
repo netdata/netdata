@@ -213,11 +213,31 @@ WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 		assert.Empty(t, events(t, "default", otherWant), "default mode does not plan another role's statement")
 	})
 
+	// Other values of the statement: pg_stat_monitor keeps its latest text and its plans with the literals in them,
+	// '-7'::integer among them. The plan keeps its fingerprint, so the round writes no event.
+	run(t)
+	for _, value := range []string{"700", "-7"} {
+		for range 20 {
+			exec(t, workload, "SELECT count(*) FROM sample.readings WHERE value = "+value)
+		}
+	}
+	rank(t, statementRankEvery)
+
 	exec(t, db, "DROP INDEX sample.readings_value")
 	run(t) // a recorded plan is in use only once executions use it
 	rank(t, statementRankEvery)
 
-	changed := waitEvents(t, "default", want, 2)[0]
+	// The writer appends in order: once the change is in the journal, so is any event of the rounds before it.
+	var got []map[string]any
+	require.Eventually(t, func() bool {
+		if got = events(t, "default", want); len(got) == 0 {
+			return false
+		}
+		plan, _ := got[0]["PGPLAN_PLAN"].(string)
+		return strings.Contains(plan, "Seq Scan")
+	}, 10*time.Second, 50*time.Millisecond)
+	require.Len(t, got, 2, "other values of the statement get no event")
+	changed := got[0]
 	assert.Equal(t, pgfunc.PlanEventChanged, changed["PGPLAN_EVENT"])
 	assert.Equal(t, source, changed["PGPLAN_SOURCE"])
 	assert.Equal(t, first["PGPLAN_FINGERPRINT"], changed["PGPLAN_PREVIOUS_FINGERPRINT"])

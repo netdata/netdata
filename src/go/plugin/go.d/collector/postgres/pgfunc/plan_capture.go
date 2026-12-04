@@ -398,8 +398,8 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 		if !known || plan.hasText {
 			text := plan.text
 			truncated := item.source.kind == recordedPlansPgStatMonitor && plan.textBytes >= pgsmPlanTextLimit
-			if truncated {
-				text = completePlanLines(text)
+			if item.source.kind == recordedPlansPgStatMonitor {
+				text = pgsmFingerprintText(text, truncated)
 			}
 			fingerprint := planFingerprint(parseTextPlan(text))
 			if fingerprint == "" {
