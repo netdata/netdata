@@ -53,6 +53,27 @@ host snapshots at each boundary before subtracting the errors from the totals.
 Ring tests stop reading once they have observed enough events. Use the separate
 [ring loss check](../../dcstat-ring-loss.md) to measure delivery loss.
 
+## Filesystem method latency
+
+On a quiet, disposable BTF-enabled amd64 or arm64 guest, mount a writable
+scratch filesystem and select its type. The test starts the native job,
+runs four concurrent workers on an isolated temporary file, and checks the
+change in each operation's histogram. Repeat with ext4, XFS, Btrfs, NFS
+and ZFS on guests that expose traceable BTF for the driver methods. For NFS,
+both protocol versions use `NETDATA_EBPF_TEST_FILESYSTEM=nfs`. The workload
+forces an attribute refresh and reopens the existing file. Use an NFSv4 fixture
+where those reopens reach its file-open method so the test exercises that
+histogram too.
+On a guest whose loaded filesystem module lacks BTF, add
+`NETDATA_EBPF_TEST_FILESYSTEM_NO_MODULE_BTF=1` to check that the workload
+succeeds and the unavailable methods produce no histograms.
+
+```sh
+sudo env NETDATA_EBPF_TEST_FILESYSTEM=ext4 \
+    NETDATA_EBPF_TEST_FILESYSTEM_DIR=/mnt/fixture \
+    ./coverage.test -test.v -test.run '^TestFilesystemLatency$'
+```
+
 ## Disk request latency
 
 On a quiet disposable BTF-enabled amd64 or arm64 guest with disk sequence

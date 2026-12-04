@@ -14,6 +14,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	probe "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/disk"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/jobconfig"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/latency"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -152,23 +153,10 @@ func (c *Collector) sample(ctx context.Context, publish bool) error {
 				metrix.Label{Key: "boot_id", Value: c.bootID},
 				metrix.Label{Key: "diskseq", Value: strconv.FormatUint(seq, 10)},
 			)
-			c.latency.ObservePoint(histogramPoint(s), labels)
+			c.latency.ObservePoint(latency.Point(s.Buckets, s.SumNanoseconds), labels)
 		}
 	}
 	return nil
-}
-
-func histogramPoint(s probe.Snapshot) metrix.HistogramPoint {
-	// Metrix expects cumulative counts at finite bounds and derives the overflow
-	// bucket from Count. The kernel increments just one bucket per completion.
-	point := metrix.HistogramPoint{Sum: float64(s.SumNanoseconds) / 1000, Buckets: make([]metrix.BucketPoint, len(s.Buckets)-1)}
-	var count uint64
-	for i := range point.Buckets {
-		count += s.Buckets[i]
-		point.Buckets[i] = metrix.BucketPoint{UpperBound: float64(uint64(2) << i), CumulativeCount: float64(count)}
-	}
-	point.Count = float64(count + s.Buckets[len(s.Buckets)-1])
-	return point
 }
 
 func (c *Collector) Cleanup(context.Context) {

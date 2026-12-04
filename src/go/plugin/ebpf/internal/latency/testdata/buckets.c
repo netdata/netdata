@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "../layout.h"
+#include "../buckets.h"
 
 #include <limits.h>
 #include <stdio.h>
 
 static int check(unsigned long long ns, unsigned int want)
 {
-    unsigned int got = nd_disk_bucket(ns);
+    unsigned int got = nd_latency_bucket(ns);
     if (got == want)
         return 0;
     fprintf(stderr, "%llu ns landed in bucket %u, expected %u\n", ns, got, want);
