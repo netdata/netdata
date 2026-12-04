@@ -337,7 +337,6 @@ func TestGroupPendingTimeIsCarriedOnlyWithinTheLifetime(t *testing.T) {
 			core, err := decision.New(decision.Config{
 				Self:     "a",
 				HoldDown: testHoldDown,
-				LeaseTTL: testHoldDown,
 			}, 0, pendingSince)
 			require.NoError(t, err)
 			deps.Handoffs.Put(testGroup, "a", handoff{

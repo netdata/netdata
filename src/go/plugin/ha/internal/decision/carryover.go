@@ -18,7 +18,6 @@ type Snapshot struct {
 	state      State
 	epoch      uint64
 	maxSeen    uint64
-	leases     map[string]time.Time
 	collecting map[string]bool
 }
 
@@ -32,7 +31,6 @@ func (c *Core) Snapshot(now time.Time) Snapshot {
 		state:      c.state,
 		epoch:      c.epoch,
 		maxSeen:    c.maxSeen,
-		leases:     maps.Clone(c.leases),
 		collecting: maps.Clone(c.collecting),
 	}
 }
@@ -58,10 +56,11 @@ func Resumes(s Snapshot, cfg Config, now time.Time) bool {
 
 // Resume returns the core of a member that continues from a snapshot of its previous runtime at now.
 //
-// Within the carry-over lifetime, the member continues in the snapshot's state, with its epochs, claims and leases:
-// an active member stays active with the same epoch. A pending member waits a full hold-down from now, as its first
-// evaluation comes before it sees any peer. After the lifetime, the member starts pending as New does, with the
-// snapshot's epochs and leases but no claims. The snapshot MUST belong to the same member.
+// Within the carry-over lifetime, the member continues in the snapshot's state, with its epochs and claims: an active
+// member stays active with the same epoch. A pending member waits a full hold-down from now, as its first evaluation
+// comes before it sees any peer. After the lifetime, the member starts pending as New does, with the snapshot's
+// epochs but no claims. Units are the caller's: it sets them before the first evaluation. The snapshot MUST belong
+// to the same member.
 func Resume(cfg Config, s Snapshot, now time.Time) (*Core, error) {
 	if s.self != cfg.Self {
 		return nil, errors.New("decision: snapshot belongs to another member")
@@ -71,7 +70,6 @@ func Resume(cfg Config, s Snapshot, now time.Time) (*Core, error) {
 		return nil, err
 	}
 	c.maxSeen = max(s.maxSeen, s.epoch)
-	maps.Copy(c.leases, s.leases)
 	if !Resumes(s, cfg, now) {
 		return c, nil
 	}

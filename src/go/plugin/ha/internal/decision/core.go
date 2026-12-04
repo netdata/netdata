@@ -26,8 +26,8 @@ type Core struct {
 	// promote is a handover request applied by the next evaluation.
 	promote bool
 
-	// leases maps a unit to the time of its last local renewal.
-	leases map[string]time.Time
+	// units holds the units this member has: those its local consumers hold a lease on, as the caller last set them.
+	units map[string]bool
 	// collecting holds the units this member owned by its previous decision: what it advertised as collected.
 	collecting map[string]bool
 }
@@ -41,28 +41,25 @@ func New(cfg Config, epoch uint64, now time.Time) (*Core, error) {
 	if cfg.HoldDown <= 0 {
 		return nil, errors.New("decision: hold-down must be positive")
 	}
-	if cfg.LeaseTTL <= 0 {
-		return nil, errors.New("decision: lease duration must be positive")
-	}
 	return &Core{
 		cfg:           cfg,
 		state:         StatePending,
 		epoch:         epoch,
 		maxSeen:       epoch,
 		noActiveSince: now,
-		leases:        make(map[string]time.Time),
+		units:         make(map[string]bool),
 		collecting:    make(map[string]bool),
 	}, nil
 }
 
-// Lease records that a local consumer asked about the unit at now. The unit stays in this member's list until the
-// lease expires without renewal. An empty unit is ignored.
-func (c *Core) Lease(unit string, now time.Time) {
-	if unit == "" {
-		return
-	}
-	if prev, ok := c.leases[unit]; !ok || now.After(prev) {
-		c.leases[unit] = now
+// SetUnits replaces the units this member has: the units its local consumers hold a live lease on. The caller owns
+// the leases; the next evaluation decides with this set. Empty units are ignored.
+func (c *Core) SetUnits(units []string) {
+	clear(c.units)
+	for _, u := range units {
+		if u != "" {
+			c.units[u] = true
+		}
 	}
 }
 
@@ -77,7 +74,6 @@ func (c *Core) Promote() {
 // empty ID or this member's ID are ignored, and of two entries with one ID the first-ranked is used, the more
 // advanced state (active, then standby, then pending) breaking a tie.
 func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
-	c.expireLeases(now)
 	view := c.normalize(peers)
 	for _, p := range view {
 		c.maxSeen = max(c.maxSeen, p.Epoch)
@@ -91,7 +87,7 @@ func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
 		State: c.state,
 		Epoch: c.epoch,
 	}
-	for _, id := range slices.Sorted(maps.Keys(c.leases)) {
+	for _, id := range slices.Sorted(maps.Keys(c.units)) {
 		self.Units = append(self.Units, HeldUnit{
 			ID:         id,
 			Collecting: c.collecting[id],
@@ -122,12 +118,6 @@ func (c *Core) Evaluate(now time.Time, peers []Member) Decision {
 	}
 	c.epochChanged = false
 	return d
-}
-
-func (c *Core) expireLeases(now time.Time) {
-	maps.DeleteFunc(c.leases, func(_ string, renewed time.Time) bool {
-		return !now.Before(renewed.Add(c.cfg.LeaseTTL))
-	})
 }
 
 // normalize drops invalid entries and keeps one entry per peer, sorted by ID.
@@ -273,9 +263,6 @@ func (c *Core) nextEvaluation(now time.Time) time.Time {
 	if c.state == StatePending {
 		earlier(c.noActiveSince.Add(c.cfg.HoldDown))
 		earlier(c.noActiveSince.Add(2 * c.cfg.HoldDown))
-	}
-	for _, renewed := range c.leases {
-		earlier(renewed.Add(c.cfg.LeaseTTL))
 	}
 	return next
 }

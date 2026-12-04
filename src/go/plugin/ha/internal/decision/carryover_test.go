@@ -14,7 +14,6 @@ func TestResume(t *testing.T) {
 	cfg := Config{
 		Self:     "a",
 		HoldDown: testHoldDown,
-		LeaseTTL: time.Minute,
 	}
 	lifetime := testHoldDown / 2
 
@@ -22,7 +21,7 @@ func TestResume(t *testing.T) {
 	activeSnapshot := func(t *testing.T) (Snapshot, time.Time) {
 		core, err := New(cfg, 4, testStart)
 		require.NoError(t, err)
-		core.Lease("u", testStart)
+		core.SetUnits([]string{"u"})
 		stop := testStart.Add(testHoldDown)
 		d := core.Evaluate(stop, nil)
 		require.Equal(t, StateActive, d.Self.State)
@@ -47,7 +46,7 @@ func TestResume(t *testing.T) {
 				Units: []HeldUnit{{ID: "u", Collecting: true}},
 			},
 		},
-		"at the lifetime it starts pending, keeps its epoch and lease, and claims nothing": {
+		"at the lifetime it starts pending, keeps its epoch, and claims nothing": {
 			resumeAfter: lifetime,
 			cfg:         cfg,
 			want: Member{
@@ -62,7 +61,6 @@ func TestResume(t *testing.T) {
 			cfg: Config{
 				Self:     "a",
 				HoldDown: testHoldDown / 2,
-				LeaseTTL: time.Minute,
 			},
 			want: Member{
 				ID:    "a",
@@ -91,7 +89,6 @@ func TestResume(t *testing.T) {
 			cfg: Config{
 				Self:     "b",
 				HoldDown: testHoldDown,
-				LeaseTTL: time.Minute,
 			},
 			wantErr: true,
 		},
@@ -107,6 +104,8 @@ func TestResume(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			// The leases are the caller's and outlive the runtime: it sets the same units again.
+			core.SetUnits([]string{"u"})
 			d := core.Evaluate(now, tc.peers)
 			assert.Equal(t, tc.want, d.Self)
 			assert.False(t, d.PersistEpoch)
@@ -118,7 +117,6 @@ func TestResumeKeepsHighestEpochSeen(t *testing.T) {
 	cfg := Config{
 		Self:     "a",
 		HoldDown: testHoldDown,
-		LeaseTTL: time.Minute,
 	}
 	core, err := New(cfg, 1, testStart)
 	require.NoError(t, err)
@@ -145,7 +143,6 @@ func TestResumedPendingMemberWaitsAgain(t *testing.T) {
 	cfg := Config{
 		Self:     "a",
 		HoldDown: testHoldDown,
-		LeaseTTL: time.Minute,
 	}
 	core, err := New(cfg, 4, testStart)
 	require.NoError(t, err)

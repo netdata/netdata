@@ -18,24 +18,12 @@ func TestNew(t *testing.T) {
 		"valid": {cfg: Config{
 			Self:     "a",
 			HoldDown: time.Second,
-			LeaseTTL: time.Second,
 		}},
 		"empty identity": {cfg: Config{
 			HoldDown: time.Second,
-			LeaseTTL: time.Second,
 		}, wantErr: true},
 		"zero hold-down": {cfg: Config{
-			Self:     "a",
-			LeaseTTL: time.Second,
-		}, wantErr: true},
-		"negative lease": {cfg: Config{
-			Self:     "a",
-			HoldDown: time.Second,
-			LeaseTTL: -time.Second,
-		}, wantErr: true},
-		"zero lease length": {cfg: Config{
-			Self:     "a",
-			HoldDown: time.Second,
+			Self: "a",
 		}, wantErr: true},
 	}
 	for name, tc := range tests {
@@ -57,7 +45,6 @@ func newTestCore(t *testing.T, self string, epoch uint64) *Core {
 	core, err := New(Config{
 		Self:     self,
 		HoldDown: testHoldDown,
-		LeaseTTL: testLeaseTTL,
 	}, epoch, testStart)
 	require.NoError(t, err)
 	return core
@@ -67,16 +54,16 @@ func TestEvaluate(t *testing.T) {
 	at := func(d time.Duration) time.Time { return testStart.Add(d) }
 
 	tests := map[string]struct {
-		epoch  uint64
-		leases []string
-		prep   func(c *Core)
-		now    time.Time
-		peers  []Member
-		want   Decision
+		epoch uint64
+		units []string
+		prep  func(c *Core)
+		now   time.Time
+		peers []Member
+		want  Decision
 	}{
-		"pending at start owns nothing and wakes at the first deadline": {
-			leases: []string{"u"},
-			now:    at(time.Second),
+		"pending at start owns nothing": {
+			units: []string{"u"},
+			now:   at(time.Second),
 			want: Decision{
 				Self: Member{
 					ID:    "a",
@@ -84,10 +71,10 @@ func TestEvaluate(t *testing.T) {
 					Units: []HeldUnit{{ID: "u"}},
 				},
 				Units:          []Unit{{ID: "u", Candidates: []string{"a"}}},
-				NextEvaluation: at(3 * time.Second),
+				NextEvaluation: at(testHoldDown),
 			},
 		},
-		"pending without leases wakes at the end of the hold-down": {
+		"pending without units wakes at the end of the hold-down": {
 			now: at(time.Second),
 			want: Decision{
 				Self: Member{
@@ -170,8 +157,8 @@ func TestEvaluate(t *testing.T) {
 			},
 		},
 		"with no collector the first-ranked holder owns the unit and advertises it": {
-			leases: []string{"x"},
-			now:    at(time.Second),
+			units: []string{"x"},
+			now:   at(time.Second),
 			peers: []Member{
 				{ID: "b", State: StateActive, Epoch: 1},
 				{ID: "c", State: StateStandby, Units: []HeldUnit{{ID: "x"}}},
@@ -182,17 +169,16 @@ func TestEvaluate(t *testing.T) {
 					State: StateStandby,
 					Units: []HeldUnit{{ID: "x", Collecting: true}},
 				},
-				Active:         "b",
-				ActiveMembers:  []string{"b"},
-				Units:          []Unit{{ID: "x", Owner: "a", Candidates: []string{"a", "c"}}},
-				NextEvaluation: at(3 * time.Second),
+				Active:        "b",
+				ActiveMembers: []string{"b"},
+				Units:         []Unit{{ID: "x", Owner: "a", Candidates: []string{"a", "c"}}},
 			},
 		},
 		"with no active member visible a member keeps what it collects and claims nothing new": {
-			leases: []string{"u"},
+			units: []string{"u"},
 			prep: func(c *Core) {
 				c.Evaluate(at(time.Second), []Member{{ID: "b", State: StateActive, Epoch: 1}})
-				c.Lease("w", at(time.Second))
+				c.SetUnits([]string{"u", "w"})
 			},
 			now:   at(2 * time.Second),
 			peers: []Member{{ID: "c", Units: []HeldUnit{{ID: "v", Collecting: true}}}},
@@ -207,7 +193,7 @@ func TestEvaluate(t *testing.T) {
 					{ID: "v", Owner: "c", Candidates: []string{"c"}},
 					{ID: "w", Candidates: []string{"a"}},
 				},
-				NextEvaluation: at(3 * time.Second),
+				NextEvaluation: at(2*time.Second + testHoldDown),
 			},
 		},
 		"takeover epoch is above every epoch seen": {
@@ -325,11 +311,10 @@ func TestEvaluate(t *testing.T) {
 				Units:         []Unit{},
 			},
 		},
-		"expired leases leave the unit list and renewed ones set the wake time": {
-			leases: []string{"u"},
+		"a new unit set replaces the previous one": {
+			units: []string{"u"},
 			prep: func(c *Core) {
-				c.Lease("v", at(2*time.Second))
-				c.Lease("v", at(time.Second)) // an older renewal does not shorten the lease
+				c.SetUnits([]string{"v", "", "v"})
 			},
 			now: at(4 * time.Second),
 			want: Decision{
@@ -347,9 +332,7 @@ func TestEvaluate(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			core := newTestCore(t, "a", tc.epoch)
-			for _, u := range tc.leases {
-				core.Lease(u, testStart)
-			}
+			core.SetUnits(tc.units)
 			if tc.prep != nil {
 				tc.prep(core)
 			}

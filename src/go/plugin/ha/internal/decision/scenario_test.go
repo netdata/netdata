@@ -263,11 +263,7 @@ func TestScenarios(t *testing.T) {
 					"b": bStandby,
 				}},
 				{do: setUnits("a", "s", "ua"), run: 2 * time.Second, want: map[string]memberView{
-					// The lease on x lasts until it expires.
-					"a": {State: StateActive, Epoch: 1, Active: "a", Owned: []string{"s", "ua", "x"}},
-					"b": bStandby,
-				}},
-				{run: 2 * time.Second, want: map[string]memberView{
+					// A unit leaves the member's list as soon as its last local lease ends; the other holder takes it.
 					"a": aActive,
 					"b": {State: StateStandby, Active: "a", Owned: []string{"ub", "x"}},
 				}},

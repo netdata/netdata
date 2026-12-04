@@ -125,8 +125,6 @@ func (c *Collector) newCore(epoch uint64) (*decision.Core, handoff, error) {
 	cfg := decision.Config{
 		Self:     c.deps.Member.ID,
 		HoldDown: c.HoldDown.Duration(),
-		// No local consumer takes leases yet, so any positive duration serves.
-		LeaseTTL: c.HoldDown.Duration(),
 	}
 	now := c.now()
 	// A snapshot whose epoch is not the persisted one is not this member's latest state.

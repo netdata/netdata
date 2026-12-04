@@ -14,16 +14,15 @@ import (
 
 const (
 	testHoldDown = 5 * time.Second
-	testLeaseTTL = 3 * time.Second
 	testTick     = time.Second
 )
 
 var testStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// cluster simulates a group in synchronous rounds of one tick. In every round each live member renews the leases
-// of its units, evaluates with what its peers published in the previous round, and publishes its own advertisement.
+// cluster simulates a group in synchronous rounds of one tick. In every round each live member sets its units,
+// evaluates with what its peers published in the previous round, and publishes its own advertisement.
 // A member that crashed or is paused is invisible to the others at once, as if failure detection were instant. A
-// stalled member stays visible with its last advertisement but neither renews leases nor evaluates, like a member
+// stalled member stays visible with its last advertisement but neither sets its units nor evaluates, like a member
 // whose failure is not detected yet or whose decision loop is stuck.
 //
 // Every round also checks two invariants: the persisted epoch equals the advertised one, and no evaluating member
@@ -78,7 +77,6 @@ func (c *cluster) newCore(id string, epoch uint64) *Core {
 	core, err := New(Config{
 		Self:     id,
 		HoldDown: testHoldDown,
-		LeaseTTL: testLeaseTTL,
 	}, epoch, c.now)
 	require.NoError(c.t, err)
 	return core
@@ -107,9 +105,7 @@ func (c *cluster) tick() {
 		if !n.evaluates() {
 			continue
 		}
-		for _, u := range n.units {
-			n.core.Lease(u, c.now)
-		}
+		n.core.SetUnits(n.units)
 		var view []Member
 		for _, peer := range ids {
 			if peer != id && c.visible(id, peer) {
