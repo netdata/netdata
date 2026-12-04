@@ -962,6 +962,39 @@ fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
         work.assert_memory_released();
     }
 
+    let expression = b"histogram_fraction(0, 2, last_over_time(counter_total[3s]))";
+    let ticks = range(2000, 4000, 1000);
+    for delayed in [false, true] {
+        let options = EngineOptions {
+            start_timestamps: true,
+            delayed_name_removal: delayed,
+            ..EngineOptions::default()
+        };
+        let query = engine.compile(expression, options, &control).unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 2);
+        provider.series[0].source.sample = histogram;
+        let (reference, baseline) = collect(&query, &provider, ticks, false);
+        let (answer, work) = collect(&query, &provider, ticks, true);
+        let [row] = &answer.series[..] else {
+            panic!("expected the member with histogram samples");
+        };
+        assert_eq!(
+            floats(row),
+            [2000, 3000, 4000].map(|t| (t, 0.5_f64.to_bits()))
+        );
+        assert_eq!(answer.annotations.len(), 1);
+        let note = answer.annotations.get(0).expect("missing bucket label");
+        assert_eq!(note.kind, AnnotationKind::BadBucketLabel);
+        let expected = reference.annotations.iter().next().unwrap();
+        assert_eq!((note.message, note.span), (expected.message, expected.span));
+        assert_eq!(
+            work.statistics.samples.total_queryable_samples,
+            baseline.statistics.samples.total_queryable_samples
+        );
+        drop((answer, reference, query));
+        engine.accounting.snapshot().assert_memory_released();
+    }
+
     let query = engine
         .compile(
             b"histogram_quantile(2, missing)",

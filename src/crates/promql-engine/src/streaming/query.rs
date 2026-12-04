@@ -559,21 +559,23 @@ impl Plan {
                 extended_rate,
             })
         } else {
-            let header_map = s.skip_histogram_buckets
-                && aggregate.is_none()
-                && matches!(
-                    function,
-                    RangeFunction::Rate(RateFunction::Instant { .. })
-                        | RangeFunction::Fold(FoldKind::First | FoldKind::Last)
-                )
-                && matches!(
-                    &maps[..],
-                    [Map::Function(
-                        PointwiseFunction::HistogramCount
+            let histogram_map = aggregate.is_none()
+                && match (s.skip_histogram_buckets, &maps[..]) {
+                    (false, [Map::Histogram { .. }]) => true,
+                    (
+                        true,
+                        [Map::Function(
+                            PointwiseFunction::HistogramCount
                             | PointwiseFunction::HistogramSum
-                            | PointwiseFunction::HistogramAvg
-                    )]
-                );
+                            | PointwiseFunction::HistogramAvg,
+                        )],
+                    ) => matches!(
+                        function,
+                        RangeFunction::Rate(RateFunction::Instant { .. })
+                            | RangeFunction::Fold(FoldKind::First | FoldKind::Last)
+                    ),
+                    _ => false,
+                };
             let terminal_window = node == root;
             let ordinary_maps = maps.iter().all(|map| {
                 matches!(
@@ -585,7 +587,7 @@ impl Plan {
             });
             let profile_needs_terminal =
                 query.options.start_timestamps || query.options.delayed_name_removal;
-            if (!header_map && (!ordinary_maps || (profile_needs_terminal && !terminal_window)))
+            if (!histogram_map && (!ordinary_maps || (profile_needs_terminal && !terminal_window)))
                 || !plain_time(&s.modifiers, offset_ns)
                 || !s.matchers.iter().flatten().any(|m| {
                     m.kind == MatchType::Equal && &*m.name == b"__name__" && !m.value.is_empty()
