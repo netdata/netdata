@@ -213,9 +213,16 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 		return nil
 	}
 
+	// pg_stat_statements sets stats_reset only when pg_stat_statements_reset() removed every entry: all entries are
+	// new then, and the evictions count restarted.
+	fullReset := facts.deallocReset != s.facts.deallocReset
+	prev := s.prev
+	if fullReset {
+		prev = nil
+	}
 	var total statementCounters
 	for key, v := range s.cur {
-		d := statementDelta(src, s.prev, key, v)
+		d := statementDelta(src, prev, key, v)
 		total.calls += d.calls
 		total.plans += d.plans
 		total.rows += d.rows
@@ -234,8 +241,7 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 	s.deallocOn = facts.dealloc.Valid && s.facts.dealloc.Valid
 	if s.deallocOn {
 		evictions := facts.dealloc.Int64 - s.facts.dealloc.Int64
-		if facts.deallocReset != s.facts.deallocReset {
-			// pg_stat_statements_reset() without arguments restarted the count: every eviction counted is new.
+		if fullReset {
 			evictions = facts.dealloc.Int64
 		}
 		s.dealloc[0] = float64(max(evictions, 0)) / window
@@ -247,7 +253,7 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 	for key, st := range s.selected {
 		st.values = emptyStatementValues()
 		if v, present := s.cur[key]; present {
-			st.values = statementValues(statementDelta(src, s.prev, key, v), window, planning, src.blockSize)
+			st.values = statementValues(statementDelta(src, prev, key, v), window, planning, src.blockSize)
 		}
 	}
 

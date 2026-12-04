@@ -719,22 +719,38 @@ func TestStatementTrackSettings(t *testing.T) {
 	})
 }
 
-func TestStatementEvictions(t *testing.T) {
-	h := newStatementHarness(t, statementSourceV17)
-	h.expectRead(entry(1, 10))
-	h.cycle(10 * time.Second)
-	h.facts.dealloc.Int64 = 9
-	h.expectRead(entry(1, 20))
-	assert.InDelta(t, 0.2, h.cycle(10 * time.Second)[evictionsSeries], 1e-9, "two evictions in 10 s")
+// TestStatementFullReset covers pg_stat_statements_reset() removing every entry, which sets a new stats_reset.
+func TestStatementFullReset(t *testing.T) {
+	t.Run("the evictions count restarts", func(t *testing.T) {
+		h := newStatementHarness(t, statementSourceV17)
+		h.expectRead(entry(1, 10))
+		h.cycle(10 * time.Second)
+		h.facts.dealloc.Int64 = 9
+		h.expectRead(entry(1, 20))
+		assert.InDelta(t, 0.2, h.cycle(10 * time.Second)[evictionsSeries], 1e-9, "two evictions in 10 s")
 
-	// pg_stat_statements_reset() without arguments removes every entry and restarts the count.
-	h.facts.dealloc.Int64, h.facts.deallocReset.Float64 = 3, h.serverNow()-5
-	h.expectRead(entry(1, 4))
-	assert.InDelta(t, 0.3, h.cycle(10 * time.Second)[evictionsSeries], 1e-9, "the evictions since the reset")
+		h.facts.dealloc.Int64, h.facts.deallocReset.Float64 = 3, h.serverNow()-5
+		h.expectRead(entry(1, 4))
+		assert.InDelta(t, 0.3, h.cycle(10 * time.Second)[evictionsSeries], 1e-9, "the evictions since the reset")
 
-	h.facts.dealloc.Int64 = 4
-	h.expectRead(entry(1, 14))
-	assert.InDelta(t, 0.1, h.cycle(10 * time.Second)[evictionsSeries], 1e-9, "the next window")
+		h.facts.dealloc.Int64 = 4
+		h.expectRead(entry(1, 14))
+		assert.InDelta(t, 0.1, h.cycle(10 * time.Second)[evictionsSeries], 1e-9, "the next window")
+	})
+
+	t.Run("an entry that regrows past its old counters counts its whole value before 1.11", func(t *testing.T) {
+		src := statementSourceV17
+		src.statsSince = false
+		h := newStatementHarness(t, src)
+		h.expectRead(entry(1, 2))
+		h.cycle(10 * time.Second)
+		h.expectRead(entry(1, 3))
+		h.cycle(10 * time.Second)
+
+		h.facts.dealloc.Int64, h.facts.deallocReset.Float64 = 0, h.serverNow()-5
+		h.expectRead(entry(1, 5))
+		assertStatementSeries(t, serverValues(0.5, 1), h.cycle(10*time.Second), "five calls since the reset")
+	})
 }
 
 func TestStatementValuesHeldBetweenReads(t *testing.T) {
