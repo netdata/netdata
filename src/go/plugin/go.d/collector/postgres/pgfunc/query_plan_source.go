@@ -42,6 +42,8 @@ type planStatement struct {
 	planSQL      string           // checked complete SQL, with the trailing separator removed
 	squashedList bool
 	refusal      string // text, database or provenance refusal, independent of the role preview
+	// recordedPlans counts the plan IDs the provider recorded for the statement, 0 when its text is unavailable.
+	recordedPlans int64
 }
 
 // statementSource reads the verified view using the transaction that holds its lock.
@@ -53,6 +55,7 @@ type statementSource struct {
 	maxTextLen int
 	version    int
 	planAll    bool
+	recorded   recordedPlanSource
 }
 
 // These public columns share their SQL definitions with Top Queries.
@@ -118,6 +121,12 @@ func (f *funcQueryPlan) openStatementSource(
 		agg:        aggCatalog,
 		expr:       "CASE WHEN " + unsupportedEncoding + " THEN pg_catalog.pg_encoding_to_char(d.encoding) END",
 	})
+	if source.recorded, err = detectRecordedPlans(ctx, tx, src, view); err != nil {
+		return nil, timeout.queryError(ctx, err, "failed to detect recorded plans")
+	}
+	if col, ok := source.recorded.countColumn(); ok {
+		cols = append(cols, col)
+	}
 	source.statements = statementsSQL(src, view, cols, where)
 	return source, nil
 }
@@ -190,10 +199,11 @@ func (s *statementSource) readError(ctx context.Context, timeout functionTimeout
 
 // Both the ranked preview and the full lookup verify membership and access in the same statement that reads the text.
 func (s *statementSource) verifiedRowsSQL(inner, textExpr, previewOnly string) string {
-	return verifiedStatsReadSQL + ", " + monitorRolesCTE + ` SELECT s."rowId", p.text, s."database", s."user", pg_catalog.octet_length(s."query"),
+	plansCTE, plansJoin, plansCount := s.recorded.listingCount()
+	return verifiedStatsReadSQL + ", " + monitorRolesCTE + plansCTE + ` SELECT s."rowId", p.text, s."database", s."user", pg_catalog.octet_length(s."query"),
 		` + planRoleDecisionSQL(s.version, s.planAll) + `,
-		s."roleOID", s."databaseOID", s."startupName", verified.ok, s."unsupportedEncoding", ` + previewOnly + `
-		FROM verified LEFT JOIN (` + inner + `) s ON verified.ok LEFT JOIN monitor m ON true
+		s."roleOID", s."databaseOID", s."startupName", verified.ok, s."unsupportedEncoding", ` + previewOnly + `, ` + plansCount + `
+		FROM verified LEFT JOIN (` + inner + `) s ON verified.ok LEFT JOIN monitor m ON true` + plansJoin + `
 		CROSS JOIN LATERAL (SELECT CASE WHEN s."databaseOID" IS NOT NULL AND s."unsupportedEncoding" IS NULL THEN ` + textExpr + ` END AS text) p`
 }
 
@@ -210,10 +220,12 @@ func (s *statementSource) readStatements(ctx context.Context, query string, look
 		var id, text, database, startupName, user, unsupportedEncoding sql.NullString
 		var partial sql.NullBool
 		var verified bool
-		var sourceBytes sql.NullInt64
+		var sourceBytes, recordedPlans sql.NullInt64
 		var decision planRoleDecision
 		var roleOID, databaseOID sql.Null[uint32]
-		if err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &decision, &roleOID, &databaseOID, &startupName, &verified, &unsupportedEncoding, &partial); err != nil {
+		err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &decision, &roleOID, &databaseOID, &startupName,
+			&verified, &unsupportedEncoding, &partial, &recordedPlans)
+		if err != nil {
 			return nil, err
 		}
 		if !verified {
@@ -233,6 +245,10 @@ func (s *statementSource) readStatements(ctx context.Context, query string, look
 			rolePreview: decision,
 			previewOnly: partial.Bool,
 			sourceBytes: sourceBytes.Int64,
+		}
+		// Recorded plans are shown only with the statement text they belong to.
+		if stmt.databaseOID != 0 && !unsupportedEncoding.Valid && stmt.text != insufficientPrivilegeText {
+			stmt.recordedPlans = recordedPlans.Int64
 		}
 		switch {
 		case stmt.databaseOID == 0:

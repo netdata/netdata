@@ -82,7 +82,7 @@ var planColumns = []planColumn{
 		Visible:       false,
 		Summary:       funcapi.FieldSummaryMax,
 		Filter:        funcapi.FieldFilterRange,
-	}, value: func(r *planRow) any { return r.startupCost }},
+	}, value: func(r *planRow) any { return estimate(r, r.startupCost) }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:          "totalCost",
 		Tooltip:       "Total Cost",
@@ -94,7 +94,7 @@ var planColumns = []planColumn{
 		Visible:       true,
 		Summary:       funcapi.FieldSummaryMax,
 		Filter:        funcapi.FieldFilterRange,
-	}, value: func(r *planRow) any { return r.totalCost }},
+	}, value: func(r *planRow) any { return estimate(r, r.totalCost) }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:      "rows",
 		Tooltip:   "Rows",
@@ -105,7 +105,7 @@ var planColumns = []planColumn{
 		Visible:   true,
 		Summary:   funcapi.FieldSummaryMax,
 		Filter:    funcapi.FieldFilterRange,
-	}, value: func(r *planRow) any { return r.rows }},
+	}, value: func(r *planRow) any { return estimate(r, r.rows) }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:      "width",
 		Tooltip:   "Width",
@@ -117,7 +117,7 @@ var planColumns = []planColumn{
 		Visible:   false,
 		Summary:   funcapi.FieldSummaryMax,
 		Filter:    funcapi.FieldFilterRange,
-	}, value: func(r *planRow) any { return r.width }},
+	}, value: func(r *planRow) any { return estimate(r, r.width) }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:      "conditions",
 		Tooltip:   "Conditions",
@@ -192,6 +192,14 @@ var planColumns = []planColumn{
 		Summary:   funcapi.FieldSummaryCount,
 		Filter:    funcapi.FieldFilterMultiselect,
 	}, value: func(r *planRow) any { return r.relationship }},
+}
+
+// estimate returns an estimate column's value, or nil when the node has none: recorded plans can lack costs.
+func estimate[T any](r *planRow, value T) any {
+	if !r.estimated {
+		return nil
+	}
+	return value
 }
 
 func planColumnSet() funcapi.ColumnSet[planColumn] {

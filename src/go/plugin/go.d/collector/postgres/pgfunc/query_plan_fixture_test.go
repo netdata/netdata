@@ -205,7 +205,8 @@ const planStatementReadVerificationPattern = `^WITH verified AS MATERIALIZED \(.
 	preferredStatsProviderPattern + planProviderMembershipPattern +
 	`.*p\.oid = \$1 AND p\.view_oid = \$2 AND p\.can_select.*AS ok`
 
-const planStatementDataJoinPattern = ` FROM verified LEFT JOIN \(.*d\.oid AS "databaseOID".*`
+// The statement columns end with the recorded plan count of the provider.
+const planStatementDataJoinPattern = `, (?:0|s\."recordedPlans"|COALESCE\(ap\.n, 0\)) FROM verified LEFT JOIN \(.*d\.oid AS "databaseOID".*`
 
 const planStatementListPattern = `pg_catalog\.octet_length\(p\.text\) < pg_catalog\.octet_length\(s\."query"\)` + planStatementDataJoinPattern +
 	`ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT `
@@ -240,6 +241,14 @@ func (pt *planTest) expectProviderLock(src queryStatsSource) {
 }
 
 func (pt *planTest) expectVerifiedProvider(src queryStatsSource, view map[string]bool) {
+	pt.expectVerifiedView(src, view)
+	if src.name == queryStatsSourcePgStatStatements {
+		pt.expectAuroraPlans(nil)
+	}
+}
+
+// expectVerifiedView scripts provider verification up to the view columns.
+func (pt *planTest) expectVerifiedView(src queryStatsSource, view map[string]bool) {
 	version := "1.11"
 	if src.name == queryStatsSourcePgStatMonitor {
 		version = "2.4"
@@ -256,6 +265,28 @@ func (pt *planTest) expectVerifiedProvider(src queryStatsSource, view map[string
 		WithArgs(planProviderViewOID).WillReturnRows(rows).RowsWillBeClosed()
 }
 
+// auroraPlans scripts pg_catalog.aurora_stat_plans: absent when nil.
+type auroraPlans struct {
+	canExecute bool
+	setting    any
+	columns    []string
+}
+
+// auroraPlanFunctionColumns are the documented aurora_stat_plans columns a recorded plan read uses.
+var auroraPlanFunctionColumns = []string{"userid", "dbid", "toplevel", "queryid", "query", "calls", "total_exec_time",
+	"mean_exec_time", "rows", "planid", "explain_plan", "plan_type", "plan_captured_time"}
+
+func (pt *planTest) expectAuroraPlans(fn *auroraPlans) {
+	rows := sqlmock.NewRows([]string{"can_execute", "setting", "name"})
+	if fn != nil {
+		for _, name := range fn.columns {
+			rows.AddRow(fn.canExecute, fn.setting, name)
+		}
+	}
+	pt.mock.ExpectQuery(`^SELECT pg_catalog\.has_function_privilege\(p\.oid, 'EXECUTE'\).*p\.proname = 'aurora_stat_plans'`).
+		WillReturnRows(rows).RowsWillBeClosed()
+}
+
 // expectStatementList scripts provider verification and the statement list, which may be followed by a by-ID lookup.
 func (pt *planTest) expectStatementList(stmts ...providerStatement) {
 	pt.expectVerifiedProvider(pgssSource, pgssColumns111)
@@ -268,11 +299,11 @@ func (pt *planTest) expectStatements(stmts ...providerStatement) {
 }
 
 func newStatementRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleDecision", "roleOID", "databaseOID", "startupName", "verified", "unsupportedEncoding", "previewOnly"})
+	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleDecision", "roleOID", "databaseOID", "startupName", "verified", "unsupportedEncoding", "previewOnly", "recordedPlans"})
 }
 
 func emptyStatementRows(verified bool) *sqlmock.Rows {
-	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, nil, nil, verified, nil, nil)
+	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, nil, nil, verified, nil, nil, 0)
 }
 
 // providerStatement describes one verified row from the statistics view.
@@ -288,6 +319,7 @@ type providerStatement struct {
 	startupName         driver.Value
 	unsupportedEncoding *string
 	previewOnly         *bool
+	recordedPlans       int
 }
 
 func shopStatement(rowID, text string) providerStatement {
@@ -312,7 +344,7 @@ func statementRows(stmts ...providerStatement) *sqlmock.Rows {
 	rows := newStatementRows()
 	for _, stmt := range stmts {
 		rows.AddRow(stmt.rowID, stmt.text, stmt.database, stmt.roleName, stmt.sourceBytes, stmt.roleDecision,
-			stmt.roleOID, stmt.databaseOID, stmt.startupName, true, stmt.unsupportedEncoding, stmt.previewOnly)
+			stmt.roleOID, stmt.databaseOID, stmt.startupName, true, stmt.unsupportedEncoding, stmt.previewOnly, stmt.recordedPlans)
 	}
 	return rows
 }
@@ -367,7 +399,8 @@ var (
 
 func selectorOptions(t *testing.T, resp *funcapi.FunctionResponse) []funcapi.ParamOption {
 	t.Helper()
-	require.Len(t, resp.RequiredParams, 1)
+	require.Len(t, resp.RequiredParams, 2)
 	require.Equal(t, paramStatement, resp.RequiredParams[0].ID)
+	require.Equal(t, paramPlan, resp.RequiredParams[1].ID)
 	return resp.RequiredParams[0].Options
 }

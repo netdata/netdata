@@ -320,7 +320,7 @@ func planHelp(version int, stmt *planStatement, planningRole string, path planSe
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s For placeholders such as $1, PostgreSQL infers the type from the recorded SQL. "+
 		"A different type in the original statement can change the comparison operator and whether PostgreSQL uses an index. "+
-		"Planned with %s on PostgreSQL %d.\n\n", queryPlanHelp, route, version/10000)
+		"Planned with %s on PostgreSQL %d.\n\n", genericPlanHelp, route, version/10000)
 	value := path.value
 	if value == "" {
 		value = "(empty)"

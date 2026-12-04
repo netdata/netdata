@@ -260,7 +260,7 @@
               },
               "limit": {
                 "title": "Limit",
-                "description": "Maximum number of queries to return. Set to 0 to use the default (500).",
+                "description": "Maximum number of queries to return, and of the statements and recorded plans the query-plan selectors list. Set to 0 to use the default (500).",
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 5000,
@@ -393,7 +393,7 @@
       },
       "query_plan": {
         "disabled": {
-          "ui:help": "The query-plan function plans a selected statement in a read-only transaction, without running it, and shows the statement text and its conditions, which can contain literal values (PII)."
+          "ui:help": "The query-plan function shows a plan of a selected statement: one pg_stat_monitor or Aurora PostgreSQL recorded, or one it plans in a read-only transaction without running the statement. It shows the statement text and the plan conditions, which can contain literal values (PII)."
         },
         "plan_all_statements": {
           "ui:help": "Only enable this if you trust the authors of views and functions in the monitored database with the monitoring role's read access. Widening is refused if the monitoring login, session role or effective role is a superuser or belongs to a superuser, server-program or server-file role."

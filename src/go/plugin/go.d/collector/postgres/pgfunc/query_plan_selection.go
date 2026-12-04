@@ -23,26 +23,38 @@ func statementParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 	return funcapi.ParamConfig{
 		ID:   paramStatement,
 		Name: "Statement",
-		Help: "Supply a nonempty statement ID, or omit the statement field to select the first eligible read statement in the ranked list, ordered by total execution time. " +
-			"The selector lists up to functions.top_queries.limit ranked statements, plus the displayed statement if it falls outside that list.",
+		Help: "Supply a nonempty statement ID, or omit the statement field to select the first statement in the ranked " +
+			"list, ordered by total execution time, that has a plan to show: a recorded plan, or a read statement " +
+			"Netdata can explain. The selector lists up to functions.top_queries.limit ranked statements, plus the " +
+			"displayed statement if it falls outside that list.",
 		Selection:  funcapi.ParamSelect,
 		Options:    options,
 		UniqueView: true,
 	}
 }
 
-// planSelection holds the ranked previews and, for a data request, the statement to plan.
+// planSelection holds the ranked previews and, for a data request, the statement and the plan to show.
 type planSelection struct {
 	options               []funcapi.ParamOption
 	statement             *planStatement
 	usedMetricsConnection bool
+
+	recordedSource recordedPlanSource
+	choice         string         // the plan selector value
+	plans          []recordedPlan // the statement's recorded plans
+	recorded       *recordedPlan  // the recorded plan to show; nil to explain the statement
 }
 
 // The dashboard replaces its options on every successful response and needs the displayed ID for its next refresh.
 func (s planSelection) selector() []funcapi.ParamConfig {
 	options := s.options
 	if s.statement != nil {
-		displayed := s.statement.option("") // The target authorized and planned this statement.
+		// An explained statement passed the target's checks; a recorded plan shows without them.
+		reason := ""
+		if s.recorded != nil {
+			reason = s.statement.listingReason()
+		}
+		displayed := s.statement.option(reason)
 		i := slices.IndexFunc(options, func(opt funcapi.ParamOption) bool { return opt.ID == displayed.ID })
 		if i >= 0 {
 			options[i] = displayed
@@ -50,13 +62,19 @@ func (s planSelection) selector() []funcapi.ParamConfig {
 			options = append(options, displayed)
 		}
 	}
-	return []funcapi.ParamConfig{statementParam(options)}
+	return []funcapi.ParamConfig{statementParam(options), planParam(s.planOptions())}
 }
 
+// option is the statement's selector choice. A statement Netdata does not explain stays selectable when it has
+// recorded plans.
 func (s planStatement) option(reason string) funcapi.ParamOption {
+	name := s.label(reason)
+	if reason != "" && s.recordedPlans > 0 {
+		name, reason = s.label("")+" (recorded plans only)", ""
+	}
 	return funcapi.ParamOption{
 		ID:       statementOptionID(s.rowID),
-		Name:     s.label(reason),
+		Name:     name,
 		Disabled: reason != "",
 	}
 }
@@ -115,41 +133,59 @@ func orUnknown(name string) string {
 	return name
 }
 
+// statementFilter says which statements a request can show: with acceptRecorded, a statement with recorded plans
+// needs neither an explainable text nor its complete text.
+type statementFilter struct {
+	acceptRecorded bool
+}
+
+func (f statementFilter) recorded(s *planStatement) bool {
+	return f.acceptRecorded && s.recordedPlans > 0
+}
+
+func (f statementFilter) skip(s *planStatement) bool {
+	return s.listingReason() != "" && !f.recorded(s)
+}
+
+func (f statementFilter) complete(s *planStatement) bool { return !s.previewOnly || f.recorded(s) }
+
 // firstEligibleStatement updates the ranked options as it checks their complete text.
 func (s *statementSource) firstEligibleStatement(
 	ctx context.Context,
 	timeout functionTimeout,
 	listed []planStatement,
 	options []funcapi.ParamOption,
+	filter statementFilter,
 ) (*planStatement, *funcapi.FunctionResponse) {
 	// Fetch the first provisional row alone so a successful lookup needs no speculative reads.
 	var budget int64
 	for i := 0; i < len(listed); {
-		if listed[i].listingReason() != "" {
+		if filter.skip(&listed[i]) {
 			i++
 			continue
 		}
-		if !listed[i].previewOnly {
+		if filter.complete(&listed[i]) {
 			return &listed[i], nil
 		}
-		ids, end := fullReadBatch(listed, i, budget)
+		ids, end := fullReadBatch(listed, i, budget, filter)
 		full, err := s.statementsByID(ctx, ids)
 		if err != nil {
 			return nil, s.readError(ctx, timeout, err, "failed to look up ranked statements")
 		}
 		var winner *planStatement
 		for ; i < end; i++ {
-			if listed[i].listingReason() != "" {
+			if filter.skip(&listed[i]) {
 				continue
 			}
 			stmt, ok := full[listed[i].rowID]
 			if !ok {
-				options[i] = listed[i].option("it is no longer in the statistics view")
+				gone := listed[i]
+				gone.recordedPlans = 0
+				options[i] = gone.option("it is no longer in the statistics view")
 				continue
 			}
-			reason := stmt.listingReason()
-			options[i] = stmt.option(reason)
-			if winner == nil && reason == "" {
+			options[i] = stmt.option(stmt.listingReason())
+			if winner == nil && !filter.skip(&stmt) {
 				winner = &stmt
 			}
 		}
@@ -158,21 +194,25 @@ func (s *statementSource) firstEligibleStatement(
 		}
 		budget = fullReadBatchBytes
 	}
+	if filter.acceptRecorded {
+		return nil, funcapi.ErrorResponse(404,
+			"the ranked list from %s contains no statement with a recorded plan or that Netdata can explain", s.view.name)
+	}
 	return nil, funcapi.ErrorResponse(404, "the ranked list from %s contains no statement Netdata can explain", s.view.name)
 }
 
 // fullReadBatch starts with a provisional row, even when it exceeds the budget. A complete
 // eligible row ends the search window because no lower-ranked candidate could win.
-func fullReadBatch(listed []planStatement, start int, budget int64) ([]string, int) {
+func fullReadBatch(listed []planStatement, start int, budget int64, filter statementFilter) ([]string, int) {
 	ids := []string{listed[start].rowID}
 	remaining := budget - listed[start].sourceBytes
 	end := start + 1
 	for ; remaining > 0 && end < len(listed); end++ {
 		row := &listed[end]
-		if row.listingReason() != "" {
+		if filter.skip(row) {
 			continue
 		}
-		if !row.previewOnly || row.sourceBytes > remaining {
+		if filter.complete(row) || row.sourceBytes > remaining {
 			break
 		}
 		ids = append(ids, row.rowID)
@@ -202,7 +242,8 @@ func (s *statementSource) requestedStatement(
 				"the statement is no longer in %s. Request info again to refresh the statement choices.", s.view.name)
 		}
 	}
-	if stmt.refusal != "" {
+	// The plan choice decides whether a statement with recorded plans needs to be explainable.
+	if stmt.refusal != "" && stmt.recordedPlans == 0 {
 		return nil, funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", stmt.refusal)
 	}
 	return &stmt, nil

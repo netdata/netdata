@@ -278,7 +278,7 @@ modules:
               required: false
               group: Functions
             - name: functions.top_queries.limit
-              description: Maximum number of queries to return.
+              description: Maximum number of queries to return, and of the statements and recorded plans the [query-plan](#query-plan) selectors list.
               default_value: 500
               required: false
               group: Functions
@@ -443,6 +443,14 @@ modules:
             when: Query Plan returns HTTP 503 while listing statements or looking up a selected statement. The message names the view and includes PostgreSQL's encoding diagnostic.
             cause: PostgreSQL encountered invalid bytes (SQLSTATE 22021) or a character it could not convert (SQLSTATE 22P05) while reading the view. A different visible statement can prevent even a previously working plan from loading.
             fix: Check `SHOW server_encoding` in the listing and source databases. For invalid bytes, check that the application sends text in its declared `client_encoding`. For a conversion failure, check that the listing database encoding can represent the recorded character. After correcting the cause, retry when the offending entry is gone or readable.
+          - error: "No recorded plan for this statement: pg_stat_monitor records plans only for SELECT statements that run while pg_stat_monitor.pgsm_enable_query_plan is on (off by default)."
+            when: Query Plan shows the estimated plan of a statement from `pg_stat_monitor`, with this note at the end of its help text.
+            cause: "`pg_stat_monitor` has no plan for the statement: plan capture was off for its sessions, it is not a `SELECT`, or its entries left the retained buckets."
+            fix: Turn on plan capture as described in the Query Plan prerequisites, let the application run the statement again, and request `info` to refresh the plan choices.
+          - error: "No recorded plan: Aurora PostgreSQL records plans in aurora_stat_plans while aurora_compute_plan_id is on. It is off on this server."
+            when: Query Plan shows the estimated plan on Aurora PostgreSQL, with this note at the end of its help text.
+            cause: Aurora computes plan IDs and records plans only while `aurora_compute_plan_id` is on, and it is off by default. When the note says the monitoring user cannot execute `pg_catalog.aurora_stat_plans`, the user lacks `EXECUTE` on it.
+            fix: Turn on plan capture as described in the Query Plan prerequisites, or grant the monitoring user `EXECUTE` on `aurora_stat_plans`.
           - error: "not explained: the monitoring user cannot see its text (grant it pg_read_all_stats)"
             when: The Query Plan statement selector lists statements of other users as unavailable.
             cause: Without `pg_read_all_stats`, the statistics view hides the text of other users' statements.
@@ -966,23 +974,34 @@ modules:
         - id: query-plan
           name: Query Plan
           description: |
-            Shows how PostgreSQL would run a statement from [Top Queries](#top-queries) now: its estimated plan, one row per plan node, with the planner's costs and row counts, without running the statement. Use it to see which scans, joins, and sorts make a slow statement expensive, or whether it uses the index you expect.
+            Shows how PostgreSQL runs a statement from [Top Queries](#top-queries), one row per plan node: a plan the server recorded while it ran the statement, or the estimated plan PostgreSQL makes now, with the planner's costs and row counts, without running the statement. Use it to see which scans, joins, and sorts make a slow statement expensive, whether it uses the index you expect, and whether its executions used different plans.
+
+            Recorded plans come from `pg_stat_monitor` and, on Aurora PostgreSQL, from `aurora_stat_plans`, when the server's plan capture is on. Netdata only reads them and never turns capture on. Each recorded plan comes with the statistics of the executions that used it. `pg_stat_monitor` records plans only for `SELECT` statements, without costs, and keeps at most 1023 bytes of each plan's text; the response marks a plan cut at that limit. Aurora records the estimated costs, and the measured values of one execution when `aurora_stat_plans.with_analyze` is on.
 
             For placeholders such as `$1`, PostgreSQL infers the type from the recorded SQL. A different type in the original statement can change the comparison operator and whether PostgreSQL uses an index. A placeholder can represent an application parameter or a literal replaced by the statistics provider. If the application uses a different scan, compare this estimate with a generic plan prepared using the original SQL and the application's parameter types.
 
-            The plan is the generic plan, made for unknown parameter values (`EXPLAIN (GENERIC_PLAN)` on PostgreSQL 16 and later, a prepared statement planned with `plan_cache_mode = force_generic_plan` on 12 to 15), so an execution with particular values can use another plan. On PostgreSQL 12 to 15, Query Plan supplies `NULL` for the prepared parameters. It returns HTTP 400 if a domain parameter rejects `NULL` or if PostgreSQL omits partition scans when initializing the plan.
+            The estimated plan is the generic plan, made for unknown parameter values (`EXPLAIN (GENERIC_PLAN)` on PostgreSQL 16 and later, a prepared statement planned with `plan_cache_mode = force_generic_plan` on 12 to 15), so an execution with particular values can use another plan. On PostgreSQL 12 to 15, Query Plan supplies `NULL` for the prepared parameters. It returns HTTP 400 if a domain parameter rejects `NULL` or if PostgreSQL omits partition scans when initializing the plan.
 
             For the actual plans of slow executions, with measured times and rows, enable [auto_explain](https://www.postgresql.org/docs/current/auto-explain.html) on the server, which writes them to the PostgreSQL log.
           parameters:
             - id: statement
               name: Statement
-              description: "The statement to explain. Lists the statements of `pg_stat_statements` or `pg_stat_monitor` by total execution time, up to `functions.top_queries.limit`. If the displayed statement falls outside that ranking, the selector adds it as one extra choice so the dashboard can refresh its plan. Netdata lists write statements, explicit row-locking queries such as `SELECT ... FOR UPDATE` or `SELECT ... FOR SHARE`, `SELECT INTO` queries, and multi-statement entries as unavailable. Each unavailable entry shows its command keyword and the reason. Long statements whose preview cannot establish eligibility show their Top Queries row ID and “full text checked on selection”. Selecting one checks the entire statement. Omit the statement field to check candidates in ranked order, up to the configured limit. If none is eligible, the request returns HTTP 404. You can still request a statement outside the ranked list by its exact ID. When supplying the field, use one nonempty statement ID. An empty or malformed selection returns HTTP 400."
+              description: "The statement whose plan to show. Lists the statements of `pg_stat_statements` or `pg_stat_monitor` by total execution time, up to `functions.top_queries.limit`. If the displayed statement falls outside that ranking, the selector adds it as one extra choice so the dashboard can refresh its plan. Netdata lists write statements, explicit row-locking queries such as `SELECT ... FOR UPDATE` or `SELECT ... FOR SHARE`, `SELECT INTO` queries, and multi-statement entries as unavailable, unless the server recorded plans for them; such a statement offers only its recorded plans and its label ends with “(recorded plans only)”. Each unavailable entry shows its command keyword and the reason. Long statements whose preview cannot establish eligibility show their Top Queries row ID and “full text checked on selection”. Selecting one checks the entire statement. Omit the statement field to check candidates in ranked order, up to the configured limit, and show the first one that has a recorded plan or that Netdata can explain (only the latter when `plan` is `generic`). If none is eligible, the request returns HTTP 404. You can still request a statement outside the ranked list by its exact ID. When supplying the field, use one nonempty statement ID. An empty or malformed selection returns HTTP 400."
               type: select
               required: true
               default: ""
               options: []
+            - id: plan
+              name: Plan
+              description: "Which plan of the statement to show. `auto` shows the recorded plan with the most total execution time, or the estimated generic plan when the statement has no recorded plan; the help text then says why none was recorded. `generic` shows the estimated generic plan and returns HTTP 400 for a statement Netdata does not explain. The other choices are the statement's recorded plans, ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its plan ID, first plan node, calls, mean execution time, share of the statement's recorded time, and when `pg_stat_monitor` last saw it or Aurora captured it. `pg_stat_monitor` plan IDs change with the literal values in a plan, so a statement run with different values can list many similar plans. A recorded plan that is no longer in the view returns HTTP 404."
+              type: select
+              required: true
+              default: auto
+              options:
+                - {id: auto, name: "Automatic: the recorded plan with the most time, else the estimated generic plan", default: true}
+                - {id: generic, name: Estimated generic plan}
           returns:
-            description: The estimated plan of the selected statement. Each row is one plan node, in the order `EXPLAIN` prints them. The help text identifies the statement, its database, the recorded role, the role used for planning, the PostgreSQL version, and any non-default planner settings. It shows where the search path came from and lists the schemas PostgreSQL searched in order. Netdata reconstructs the search path from current role, database or shared server defaults. The monitoring role’s row-level security policies and planner settings can produce a different plan from the application’s. The statistics view omits application-session overrides. The monitoring role’s schema privileges determine which schemas the plan can use.
+            description: The selected plan of the statement. Each row is one plan node, in the order `EXPLAIN` prints them. For a recorded plan, the help text names its source and plan ID, the statistics of its executions and their share of the statement's recorded time, the database, the recorded role, and the statement. For the estimated plan, the help text identifies the statement, its database, the recorded role, the role used for planning, the PostgreSQL version, and any non-default planner settings. It shows where the search path came from and lists the schemas PostgreSQL searched in order. Netdata reconstructs the search path from current role, database or shared server defaults. The monitoring role’s row-level security policies and planner settings can produce a different plan from the application’s. The statistics view omits application-session overrides. The monitoring role’s schema privileges determine which schemas the plan can use.
             columns:
               - name: Row ID
                 type: integer
@@ -992,16 +1011,16 @@ modules:
               - name: Node
                 type: string
                 unit: ""
-                description: "The operation, index and scan target in a psql-style label, indented under the parent node."
+                description: "The operation, index and scan target in a psql-style label, indented under the parent node. A recorded plan shows each node line as the server recorded it."
               - name: Node Type
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Node type as `EXPLAIN (FORMAT JSON)` names it, such as `Seq Scan`, `Hash Join`, or `Aggregate`."
+                description: "Node type as `EXPLAIN (FORMAT JSON)` names it, such as `Seq Scan`, `Hash Join`, or `Aggregate`. A recorded plan shows the name its text prints, such as `Hash Left Join`."
               - name: Relation
                 type: string
                 unit: ""
-                description: "Table, view, or other relation the node reads, with its schema."
+                description: "Table, view, or other relation the node reads, with its schema. A recorded plan shows the name as recorded, usually without the schema."
               - name: Index
                 type: string
                 unit: ""
@@ -1010,20 +1029,20 @@ modules:
                 type: float
                 unit: ""
                 visibility: hidden
-                description: "Estimated cost before the node returns its first row, in planner cost units."
+                description: "Estimated cost before the node returns its first row, in planner cost units. Empty when a recorded plan has no costs."
               - name: Total Cost
                 type: float
                 unit: ""
-                description: "Estimated cost of the node including its children, in planner cost units. Compare costs within one plan, not across servers."
+                description: "Estimated cost of the node including its children, in planner cost units. Compare costs within one plan, not across servers. Empty when a recorded plan has no costs."
               - name: Rows
                 type: integer
                 unit: ""
-                description: "Estimated number of rows the node returns."
+                description: "Estimated number of rows the node returns. Empty when a recorded plan has no costs."
               - name: Width
                 type: integer
                 unit: "bytes"
                 visibility: hidden
-                description: "Estimated average width of the node's rows."
+                description: "Estimated average width of the node's rows. Empty when a recorded plan has no costs."
               - name: Conditions
                 type: string
                 unit: ""
@@ -1032,7 +1051,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Other node properties, such as sort and group keys, parallel workers, and the number of subplans PostgreSQL removed during initialization."
+                description: "Other node properties, such as sort and group keys, parallel workers, and the number of subplans PostgreSQL removed during initialization. For a recorded plan with measurements, also the measured time, rows and loops."
               - name: Output
                 type: string
                 unit: ""
@@ -1052,11 +1071,11 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "How the node feeds its parent (`Outer`, `Inner`, `Member`, `InitPlan`, `SubPlan`), or the name of the subplan it computes."
+                description: "How the node feeds its parent (`Outer`, `Inner`, `Member`, `InitPlan`, `SubPlan`), or the name of the subplan it computes. A recorded plan shows only subplan names, such as `InitPlan 1` or `CTE c`."
           performance: |
-            Plans the statement without running it, on a connection of its own to the statement's database, opened for the request:<br/>• Planning reads table statistics and takes the same share locks on the tables a query takes, so it waits behind a schema change on them<br/>• The wait for a lock is limited to half of `functions.query_plan.timeout` (the collector `timeout` when not set), and planning to all of it<br/>• Listing the statements queries `pg_stat_statements` or `pg_stat_monitor` like Top Queries
+            For the estimated plan, plans the statement without running it, on a connection of its own to the statement's database, opened for the request:<br/>• Planning reads table statistics and takes the same share locks on the tables a query takes, so it waits behind a schema change on them<br/>• The wait for a lock is limited to half of `functions.query_plan.timeout` (the collector `timeout` when not set), and planning to all of it<br/>• Listing the statements queries `pg_stat_statements` or `pg_stat_monitor` like Top Queries<br/>• A recorded plan needs no planning and no connection to the statement's database: Query Plan reads it from `pg_stat_monitor` or `aurora_stat_plans` with the listing<br/>• On Aurora PostgreSQL with plan IDs on, each listing also reads `aurora_stat_plans` once to count the recorded plans of every statement
           security: |
-            Query Plan verifies the database OID and the recorded effective role on the planning connection before sending statement text. By default, that role must be able to assume the monitoring login, and the login, session role and effective role of the monitoring connection must match. This check uses the grants in effect at authorization time. The statistics entry identifies the effective role and does not identify the original application login.<br/>• With `functions.query_plan.plan_all_statements` enabled, a statement outside the default rule can be planned only if the monitoring login, session role and effective role all pass the widening check. Widening is refused for a superuser or a direct or indirect member of a superuser role, `pg_execute_server_program`, `pg_write_server_files` or `pg_read_server_files`.<br/>• PostgreSQL can evaluate database functions with the monitoring role's privileges while planning. Views can contain these expressions too. Grant the dedicated monitoring login only the read access you trust view and function authors to use.<br/>• Netdata plans in a read-only transaction. It rejects explicit row-locking clauses before planning and withholds plans that contain a row-locking node after PostgreSQL rewrites the statement, for example when it expands a view<br/>• The response shows the statement text and the plan's conditions, which hold literal values where the statement text does (pg_stat_monitor keeps them unless `pg_stat_monitor.pgsm_normalized_query` is on)<br/>• Turn the function off with `functions.query_plan.disabled`; restrict access to authorized personnel only
+            Query Plan verifies the database OID and the recorded effective role on the planning connection before sending statement text. By default, that role must be able to assume the monitoring login, and the login, session role and effective role of the monitoring connection must match. This check uses the grants in effect at authorization time. The statistics entry identifies the effective role and does not identify the original application login.<br/>• With `functions.query_plan.plan_all_statements` enabled, a statement outside the default rule can be planned only if the monitoring login, session role and effective role all pass the widening check. Widening is refused for a superuser or a direct or indirect member of a superuser role, `pg_execute_server_program`, `pg_write_server_files` or `pg_read_server_files`.<br/>• PostgreSQL can evaluate database functions with the monitoring role's privileges while planning. Views can contain these expressions too. Grant the dedicated monitoring login only the read access you trust view and function authors to use.<br/>• Netdata plans in a read-only transaction. It rejects explicit row-locking clauses before planning and withholds plans that contain a row-locking node after PostgreSQL rewrites the statement, for example when it expands a view<br/>• The response shows the statement text and the plan's conditions, which hold literal values where the statement text does (pg_stat_monitor keeps them unless `pg_stat_monitor.pgsm_normalized_query` is on)<br/>• Query Plan shows the recorded plans of every statement whose text the monitoring role can read, including statements it would not plan, because reading them runs no planner. Recorded plan text holds literal values: `pg_stat_monitor` keeps those of custom plans, and Aurora normalizes the statement text but its `explain_plan` keeps the values of the execution it captured, so a recorded plan can show values that Top Queries does not<br/>• Turn the function off with `functions.query_plan.disabled`; restrict access to authorized personnel only
           prerequisites:
             list:
               - title: Use a non-superuser monitoring role
@@ -1093,6 +1112,21 @@ modules:
                   A database name created under another encoding can display differently in the selector. Query Plan uses the original catalog name bytes to connect and verifies the database OID.
 
                   Query Plan omits `pg_stat_monitor` diagnostic entries with an unknown command type. These entries can contain the surrounding statement's text.
+              - title: Turn on plan capture to see recorded plans (optional)
+                description: |
+                  Query Plan shows recorded plans only when the server records them, and Netdata never changes these settings. Capture adds work and statistics entries on the server, so review the provider's guidance before turning it on.
+
+                  For `pg_stat_monitor`, turn on `pg_stat_monitor.pgsm_enable_query_plan` for the server, a database, or the application role. For example, for the role `app_user`:
+
+                  ```sql
+                  ALTER ROLE app_user SET pg_stat_monitor.pgsm_enable_query_plan = on;
+                  ```
+
+                  New sessions of that role then record the plans of their `SELECT` statements. `pg_stat_monitor` plan IDs change with the literal values in a plan, so a statement run with many different values can take one entry per value.
+
+                  On Aurora PostgreSQL 14.10, 15.5 and later, turn on `aurora_compute_plan_id` in the parameter group, as described in [Monitoring query execution plans for Aurora PostgreSQL](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraPostgreSQL.Monitoring.Query.Plans.html). The monitoring user needs `EXECUTE` on `aurora_stat_plans`.
+
+                  To verify, request Query Plan for a statement that ran after the change: the Plan selector lists its recorded plans.
               - title: Grant the monitoring user read access to the planned tables
                 description: |
                   PostgreSQL checks table privileges when it plans a statement, so the monitoring user needs `SELECT` on the tables the statements read, and must be able to connect to their databases (`pg_hba.conf` and the `CONNECT` privilege).
@@ -1118,7 +1152,7 @@ modules:
 
                   :::
           availability: |
-            Available when:<br/>• The function is not turned off with `functions.query_plan.disabled` (HTTP 503 otherwise; it is on by default)<br/>• The server runs PostgreSQL 12 or later (HTTP 503 otherwise)<br/>• The preferred statistics extension is installed in the DSN database and the monitoring role has view-level `SELECT` on its statistics view (HTTP 503 otherwise)<br/>• Returns HTTP 400 if the selected statement fails the default role check, its recorded role is missing, its search path cannot be reconstructed, or PostgreSQL cannot plan it from its text<br/>• On PostgreSQL 12 to 15, returns HTTP 400 if the prepared plan omits partition scans during initialization<br/>• Returns HTTP 503 if the connected database OID differs from the selected database OID, database or monitoring identities cannot be verified, or a widened request fails the privilege check<br/>• Returns HTTP 404 if the statement is no longer in the statistics view. To reload the statement selector, request `info` with `__job` set to the same collector instance<br/>• Returns HTTP 503 if the statistics view is unavailable during listing or selection, a table the statement reads is locked, or the server refuses the plan connection because of a connection limit<br/>• Returns HTTP 504 if the request times out or PostgreSQL cancels a query during listing or planning<br/>• Returns HTTP 500 if a query fails, including the connection to the statement's database<br/>• Returns HTTP 499 if the request is canceled
+            Available when:<br/>• The function is not turned off with `functions.query_plan.disabled` (HTTP 503 otherwise; it is on by default)<br/>• The server runs PostgreSQL 12 or later (HTTP 503 otherwise)<br/>• The preferred statistics extension is installed in the DSN database and the monitoring role has view-level `SELECT` on its statistics view (HTTP 503 otherwise)<br/>• Returns HTTP 400 if the selected statement fails the default role check, its recorded role is missing, its search path cannot be reconstructed, or PostgreSQL cannot plan it from its text<br/>• On PostgreSQL 12 to 15, returns HTTP 400 if the prepared plan omits partition scans during initialization<br/>• Returns HTTP 503 if the connected database OID differs from the selected database OID, database or monitoring identities cannot be verified, or a widened request fails the privilege check<br/>• Returns HTTP 400 if `plan` is malformed, or is `generic` for a statement Netdata does not explain<br/>• Returns HTTP 404 if the statement is no longer in the statistics view. To reload the statement selector, request `info` with `__job` set to the same collector instance<br/>• Returns HTTP 404 if the selected recorded plan, or every recorded plan of a statement Netdata does not explain, is no longer in the statistics view. Request `info` again to refresh the plan choices<br/>• Returns HTTP 503 if the statistics view is unavailable during listing or selection, a table the statement reads is locked, or the server refuses the plan connection because of a connection limit<br/>• Returns HTTP 504 if the request times out or PostgreSQL cancels a query during listing or planning<br/>• Returns HTTP 500 if a query fails, including the connection to the statement's database<br/>• Returns HTTP 499 if the request is canceled
           require_cloud: true
     metrics:
       folding:
