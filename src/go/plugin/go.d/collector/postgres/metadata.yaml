@@ -158,6 +158,10 @@ modules:
               time, also set `pg_stat_statements.track_planning = on` (PostgreSQL 13 and later); PostgreSQL documents a
               measurable overhead for it on some workloads.
 
+              Netdata reads `pg_stat_statements.track` and `pg_stat_statements.track_planning` in its own session, so
+              set them for the whole server rather than per role or database. For example, with `track = none` set for
+              the Netdata role, there are no query statistics charts while other sessions keep recording.
+
               To turn query statistics off and keep the extension, take `EXECUTE` on the `pg_stat_statements(boolean)`
               function away from the Netdata role. PostgreSQL grants it to `PUBLIC`, so revoke it from `PUBLIC` and
               grant it to the roles that still need it. The Top Queries and Query Plan Functions read the same view
