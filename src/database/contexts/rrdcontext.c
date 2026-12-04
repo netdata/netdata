@@ -188,8 +188,16 @@ int rrdcontext_find_dimension_uuid(RRDSET *st, const char *id, nd_uuid_t *store_
 
     RRDMETRIC *rm = rrdmetric_acquired_value(rma);
 
-    // the uuid can be swapped and its old entry freed meanwhile: a miss means not found, not a zero uuid
-    int ret = uuidmap_uuid(rrdmetric_uuid_id(rm), *store_uuid) ? 0 : 6;
+    // the conflict callback may swap the uuid and free the old entry between the read and the copy: on a miss,
+    // retry with the id the metric holds now; stop when it no longer changes
+    UUIDMAP_ID uuid_id = rrdmetric_uuid_id(rm), tried;
+    bool found;
+    do {
+        tried = uuid_id;
+        found = uuidmap_uuid(tried, *store_uuid);
+        uuid_id = rrdmetric_uuid_id(rm);
+    } while(!found && uuid_id != tried);
+    int ret = found ? 0 : 6;
 
     rrdmetric_release(rma);
     rrdinstance_release(ria);
