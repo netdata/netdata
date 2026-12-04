@@ -5,6 +5,7 @@ package workload
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -321,11 +322,12 @@ func TestTemporaryWitnessErrorRetriesWithoutDisconnectingPeer(t *testing.T) {
 
 func TestCompletedAppsScanSurvivesDisconnectBeforeDelivery(t *testing.T) {
 	for _, tt := range []struct {
-		name      string
-		reconnect bool
+		name         string
+		replacements int
 	}{
 		{name: "disconnect"},
-		{name: "reconnect", reconnect: true},
+		{name: "reconnect", replacements: 1},
+		{name: "repeated reconnect", replacements: 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s, opened, _ := testFeed()
@@ -341,24 +343,175 @@ func TestCompletedAppsScanSurvivesDisconnectBeforeDelivery(t *testing.T) {
 			reader.put(native.ProcessStart, 10, 0)
 			publish(appSnapshot(10))
 			publish(classification{role: "apps", closed: true})
-			if tt.reconnect {
+			if tt.replacements != 0 {
 				otherReader := newServiceReader()
 				other, err := s.Subscribe(t.Context(), otherReader, t.Logf, "swap")
 				require.NoError(t, err)
 				t.Cleanup(other.remove)
-				ack := make(chan struct{})
-				publish(appEnrollment(ack))
-				other.update()
-				ebpftest.Receive(t, ack)
-				otherReader.put(native.SwapRead, 20, 0)
-				publish(appSnapshot(20))
-				other.update()
-				require.EqualValues(t, 1, totalFor(other, Application, native.SwapRead))
+				for i := 1; i <= tt.replacements; i++ {
+					ack := make(chan struct{})
+					publish(appEnrollment(ack))
+					other.update()
+					ebpftest.Receive(t, ack)
+					at := uint64(10 + 10*i)
+					otherReader.put(native.SwapRead, at, 0)
+					publish(appSnapshot(at))
+					other.update()
+					require.EqualValues(t, i, totalFor(other, Application, native.SwapRead))
+					if i < tt.replacements {
+						publish(classification{role: "apps", closed: true})
+					}
+				}
 			}
 			sub.update()
 			require.EqualValues(t, 1, totalFor(sub, Application, native.ProcessStart))
 		})
 	}
+}
+
+func TestOrderedCgroupScansSurviveDelayedDelivery(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		reconnect bool
+	}{
+		{name: "back-to-back snapshots"},
+		{name: "repeated publisher retirement", reconnect: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, opened, _ := testFeed()
+			reader := newServiceReader()
+			sub, err := s.Subscribe(t.Context(), reader, t.Logf, "process")
+			require.NoError(t, err)
+			t.Cleanup(sub.remove)
+			publish := ebpftest.Receive(t, opened)
+			first, second := native.ExitIdentity{Sequence: 1}, native.ExitIdentity{Sequence: 2}
+			reader.batch.Events = []native.Event{
+				{Kind: native.TaskExit, CgroupID: 9, ExitID: first},
+				{Kind: native.TaskExit, CgroupID: 10, ExitID: second},
+			}
+			sub.runtime.drainAvailable()
+
+			publish(classification{role: "cgroups", cgroups: []cgroupRow{{Cgroup: 9, ID: "first"}}})
+			if tt.reconnect {
+				publish(classification{role: "cgroups", closed: true})
+			}
+			publish(classification{role: "cgroups", cgroups: []cgroupRow{{Cgroup: 10, ID: "second"}}})
+			publish(classification{role: "cgroups", closed: true})
+			sub.update()
+
+			reader.batch.Events = []native.Event{
+				{Kind: native.TaskRelease, CgroupID: 1, ExitID: first},
+				{Kind: native.TaskRelease, CgroupID: 1, ExitID: second},
+			}
+			sub.runtime.drainAvailable()
+			var totals = make(map[string][2]uint64)
+			require.NoError(t, sub.Collect(func() error { return nil }, func(series Series) {
+				for _, label := range series.Labels {
+					if label.Key == "scope_target" {
+						totals[label.Value] = [2]uint64{series.Total(native.TaskExit), series.Total(native.TaskRelease)}
+					}
+				}
+			}))
+			require.Equal(t, map[string][2]uint64{"first": {1, 1}, "second": {1, 1}}, totals)
+		})
+	}
+}
+
+func TestCgroupHistoryBootstrapsOnlyCurrentSnapshotAndPrunesDelivery(t *testing.T) {
+	s, opened, _ := testFeed()
+	early, err := s.Subscribe(t.Context(), newServiceReader(), t.Logf, "process")
+	require.NoError(t, err)
+	t.Cleanup(early.remove)
+	publish := ebpftest.Receive(t, opened)
+	publish(classification{role: "cgroups", cgroups: []cgroupRow{{Cgroup: 9, ID: "retired"}}})
+	publish(classification{role: "cgroups", closed: true})
+
+	lateReader := newServiceReader()
+	late, err := s.Subscribe(t.Context(), lateReader, t.Logf, "swap")
+	require.NoError(t, err)
+	t.Cleanup(late.remove)
+	lateReader.batch.Events = []native.Event{{Kind: native.SwapRead, CgroupID: 9}}
+	late.update()
+	require.False(t, hasCgroup(late, "retired"))
+	require.Zero(t, totalFor(late, Cgroup, native.SwapRead))
+
+	publish(classification{role: "cgroups", cgroups: []cgroupRow{{Cgroup: 10, ID: "current"}}})
+	late.update()
+	require.True(t, hasCgroup(late, "current"))
+	early.update()
+	require.Equal(t, [cgroupHistoryCapacity]*classification{}, early.feed.cgroups.frames)
+	require.NotNil(t, early.feed.cgroups.latest)
+
+	newReader := newServiceReader()
+	newcomer, err := s.Subscribe(t.Context(), newReader, t.Logf, "swap")
+	require.NoError(t, err)
+	t.Cleanup(newcomer.remove)
+	newReader.batch.Events = []native.Event{{Kind: native.SwapRead, CgroupID: 10}}
+	newcomer.update()
+	require.True(t, hasCgroup(newcomer, "current"))
+	require.EqualValues(t, 1, totalFor(newcomer, Cgroup, native.SwapRead))
+}
+
+func TestCgroupHistoryOverrunWarnsAndRecoversWithoutStaleAssignments(t *testing.T) {
+	s, opened, _ := testFeed()
+	var slowWarnings, peerWarnings []string
+	slowReader := newServiceReader()
+	slow, err := s.Subscribe(t.Context(), slowReader, func(format string, args ...any) {
+		slowWarnings = append(slowWarnings, fmt.Sprintf(format, args...))
+	}, "process")
+	require.NoError(t, err)
+	t.Cleanup(slow.remove)
+	peer, err := s.Subscribe(t.Context(), newServiceReader(), func(format string, args ...any) {
+		peerWarnings = append(peerWarnings, fmt.Sprintf(format, args...))
+	}, "swap")
+	require.NoError(t, err)
+	t.Cleanup(peer.remove)
+	publish := ebpftest.Receive(t, opened)
+	publish(classification{role: "cgroups", cgroups: []cgroupRow{{Cgroup: 9, ID: "prior"}}})
+	slow.update()
+	peer.update()
+
+	exitID := native.ExitIdentity{Sequence: 1}
+	slowReader.batch.Events = []native.Event{
+		{Kind: native.TaskExit, CgroupID: 9, ExitID: exitID},
+		{Kind: native.ThreadStart, CgroupID: 10},
+	}
+	slow.runtime.drainAvailable()
+
+	publish(classification{role: "cgroups", cgroups: []cgroupRow{{Cgroup: 9, ID: "skipped"}}})
+	peer.update()
+	for range cgroupHistoryCapacity {
+		publish(classification{role: "cgroups", cgroups: []cgroupRow{{Cgroup: 10, ID: "current"}}})
+		peer.update()
+	}
+	require.True(t, hasCgroup(peer, "current"))
+	require.Empty(t, peerWarnings)
+
+	slowReader.batch.Events = []native.Event{
+		{Kind: native.ProcessStart, CgroupID: 9},
+		{Kind: native.ProcessStart, CgroupID: 10},
+		{Kind: native.TaskRelease, CgroupID: 1, ExitID: exitID},
+	}
+	slow.update()
+
+	totals := make(map[string][4]uint64)
+	require.NoError(t, slow.Collect(func() error { return nil }, func(series Series) {
+		for _, label := range series.Labels {
+			if label.Key == "scope_target" {
+				totals[label.Value] = [4]uint64{
+					series.Total(native.ProcessStart), series.Total(native.ThreadStart),
+					series.Total(native.TaskExit), series.Total(native.TaskRelease),
+				}
+			}
+		}
+	}))
+	require.Equal(t, map[string][4]uint64{
+		"prior":   {0, 0, 1, 1},
+		"current": {1, 0, 0, 0},
+	}, totals)
+	require.True(t, hasCgroup(slow, "current"))
+	require.Equal(t, []string{"process missed 1 cgroup classification updates; cgroup rates may undercount"}, slowWarnings)
+	require.Equal(t, [cgroupHistoryCapacity]*classification{}, slow.feed.cgroups.frames)
 }
 
 func TestMissedAppsScanDoesNotChargeItsEventsToALaterAssignment(t *testing.T) {

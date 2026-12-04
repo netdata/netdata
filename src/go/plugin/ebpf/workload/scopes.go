@@ -166,6 +166,19 @@ func (s *scopedCounts) setCgroups(rows []cgroupRow) {
 	s.cgroups = next
 }
 
+func (s *scopedCounts) withdrawCgroups() {
+	for id, g := range s.cgroups {
+		if g != nil {
+			if g.key.id == "" {
+				// Only complete scans age unmatched directory IDs.
+				continue
+			}
+			g.active = false
+		}
+		delete(s.cgroups, id)
+	}
+}
+
 func (s *scopedCounts) chargeCgroup(e native.Event, pin bool) {
 	if e.CgroupID == 0 {
 		return

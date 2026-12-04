@@ -32,38 +32,24 @@ func New() *Service {
 type readerEnrollment struct {
 	message classification
 	waiting map[*Subscription]struct{}
+	latest  *appClassification
 	retry   bool
 	ready   bool
 }
 
 type appClassification struct {
 	message     classification
-	enrollment  *readerEnrollment
 	previousEnd uint64
 	number      uint64
 }
 
-// Keep the final complete frame of the retired connection available alongside
-// the current frame. The publisher can reconnect before a subscriber wakes.
-type publisherFrames[T any] struct {
-	current *T
-	retired *T
-}
-
-func (f *publisherFrames[T]) retire() {
-	if f.current != nil {
-		f.retired, f.current = f.current, nil
-	}
-}
-
 type sharedFeed struct {
 	mu          sync.Mutex
-	subscribers map[*Subscription]struct{}
+	subscribers map[*Subscription]uint64
 	close       func()
 
 	enrollment  *readerEnrollment
-	apps        publisherFrames[appClassification]
-	cgroups     publisherFrames[classification]
+	cgroups     cgroupHistory
 	appScan     uint64
 	appBoundary uint64
 }
@@ -76,8 +62,8 @@ type Subscription struct {
 	runtime scopedRuntime
 
 	enrollment      *readerEnrollment
-	cgroups         *classification
-	cgroupsRetired  *classification
+	cgroupsInitial  *classification
+	cgroupsCursor   uint64
 	appScan         uint64
 	skipUntil       uint64
 	retryEnrollment bool
@@ -92,7 +78,7 @@ func (s *Service) Subscribe(ctx context.Context, reader Reader, warn func(string
 		return nil, err
 	}
 	if s.feed == nil {
-		f := &sharedFeed{subscribers: make(map[*Subscription]struct{})}
+		f := &sharedFeed{subscribers: make(map[*Subscription]uint64)}
 		closeFeed, err := s.open(context.Background(), f.publish, warn)
 		if err != nil {
 			return nil, err
@@ -115,9 +101,11 @@ func (s *Service) Subscribe(ctx context.Context, reader Reader, warn func(string
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.subscribers[sub] = struct{}{}
+	sub.cgroupsCursor = f.cgroups.sequence
+	sub.cgroupsInitial = f.cgroups.latest
+	f.subscribers[sub] = sub.cgroupsCursor
 	sub.appScan = f.appScan
-	sub.cgroupsRetired = f.cgroups.retired
+	f.pruneCgroupHistory()
 	if e := f.enrollment; e != nil && !e.ready {
 		e.waiting[sub] = struct{}{}
 	}
@@ -130,6 +118,7 @@ func (s *Subscription) remove() {
 	f := s.feed
 	f.mu.Lock()
 	delete(f.subscribers, s)
+	f.pruneCgroupHistory()
 	if e := f.enrollment; e != nil {
 		delete(e.waiting, s)
 		e.retryIfNeeded()
@@ -146,12 +135,12 @@ func (f *sharedFeed) publish(m classification) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
-	case m.role == "cgroups" && m.closed:
-		f.cgroups.retire()
 	case m.role == "cgroups":
-		f.cgroups.current = &m
+		f.cgroups.publish(m)
 	case m.closed:
-		f.apps.retire()
+		if f.enrollment != nil {
+			clear(f.enrollment.waiting)
+		}
 		f.enrollment = nil
 		f.appBoundary = f.appScan
 	case m.readerTID != 0:
@@ -164,17 +153,16 @@ func (f *sharedFeed) publish(m classification) {
 		}
 		f.enrollment = e
 		f.appBoundary = f.appScan
-	default:
+	case f.enrollment != nil:
 		f.appScan++
 		scan := &appClassification{
-			message:    m,
-			enrollment: f.enrollment,
-			number:     f.appScan,
+			message: m,
+			number:  f.appScan,
 		}
-		if previous := f.apps.current; previous != nil {
+		if previous := f.enrollment.latest; previous != nil {
 			scan.previousEnd = previous.message.end
 		}
-		f.apps.current = scan
+		f.enrollment.latest = scan
 	}
 	for s := range f.subscribers {
 		// Each publisher sends complete snapshots. A slow reader can miss a
@@ -227,19 +215,30 @@ func (s *Subscription) update() {
 	}
 	f := s.feed
 	f.mu.Lock()
-	e, apps := f.enrollment, f.apps
+	e := f.enrollment
+	var current, final *appClassification
+	if e != nil {
+		current = e.latest
+	}
+	if s.enrollment != nil && s.enrollment != e {
+		final = s.enrollment.latest
+	}
 	appScan, appBoundary, cgroups := f.appScan, f.appBoundary, f.cgroups
 	f.mu.Unlock()
 
+	if oldest := cgroups.oldestCursor(); s.cgroupsCursor < oldest {
+		s.runtime.invalidateCgroups(oldest - s.cgroupsCursor)
+		s.cgroupsCursor, s.cgroupsInitial = oldest, nil
+	}
 	changed := e != s.enrollment
-	if final := apps.retired; changed && final != nil && final.enrollment == s.enrollment && final.number > s.appScan {
-		// The last complete frame remains valid even when its publisher
-		// disconnects before the consumer starts processing it.
+	if final != nil && final.number > s.appScan {
+		// Each reader's enrollment keeps its own last complete scan even
+		// if several replacement publishers have since published scans.
 		s.applyScan(final)
 	}
 	if appBoundary > s.appScan {
-		// A newer connection replaced scans from the old one before this
-		// job could apply them. Its previous app assignments may be stale.
+		// The job may have missed entire intervening enrollments. Clear
+		// the unverified observations across those scans.
 		s.runtime.invalidateApps(appBoundary - s.appScan)
 		s.appScan = appBoundary
 	}
@@ -262,20 +261,10 @@ func (s *Subscription) update() {
 			s.skipUntil = max(appScan, f.armed(s, e, err))
 		}
 	}
-	if current := apps.current; current != nil && current.enrollment == e && current.number > s.appScan {
+	if current != nil && current.number > s.appScan {
 		s.applyScan(current)
 	}
-	if final := cgroups.retired; final != nil && final != s.cgroupsRetired {
-		if final != s.cgroups {
-			s.runtime.setCgroups(s.ctx, final.cgroups)
-		}
-		s.runtime.setCgroups(s.ctx, nil)
-		s.cgroups, s.cgroupsRetired = nil, final
-	}
-	if current := cgroups.current; current != nil && current != s.cgroups {
-		s.runtime.setCgroups(s.ctx, current.cgroups)
-		s.cgroups = current
-	}
+	s.applyCgroups(cgroups)
 }
 
 func (s *Subscription) applyScan(scan *appClassification) {

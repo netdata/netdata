@@ -25,6 +25,7 @@ type scopedRuntime struct {
 	lost, lostWitness, lostReleases   uint64
 	reportedLoss, reportedWitnessLoss uint64
 	missedAppScans                    uint64
+	missedCgroupUpdates               uint64
 	appGap                            bool
 	unreadable                        bool
 	recovering                        bool
@@ -126,14 +127,28 @@ func (s *scopedRuntime) syncEvents(ctx context.Context) bool {
 	return err == nil && ctx.Err() == nil
 }
 
-func (s *scopedRuntime) setCgroups(ctx context.Context, rows []cgroupRow) {
+func (s *scopedRuntime) setCgroups(ctx context.Context, m *classification) {
 	s.syncEvents(ctx)
 	if ctx.Err() != nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.counts.setCgroups(rows)
+	if m.closed {
+		s.counts.withdrawCgroups()
+	} else {
+		s.counts.setCgroups(m.cgroups)
+	}
+}
+
+func (s *scopedRuntime) invalidateCgroups(missed uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.missedCgroupUpdates += missed
+	s.counts.withdrawCgroups()
+	// Discard unresolved observations across the gap. A previously verified
+	// exit remains pinned to its original scope until its release.
+	clear(s.counts.cgroups)
 }
 
 func (s *scopedRuntime) setWitnessReader(ctx context.Context, r native.ProcReader) error {
@@ -240,6 +255,10 @@ func (sub *Subscription) Collect(read func() error, observe func(Series)) error 
 	if s.missedAppScans != 0 {
 		s.warn("%s missed %d apps classification scans; app rates may undercount", s.job, s.missedAppScans)
 		s.missedAppScans = 0
+	}
+	if s.missedCgroupUpdates != 0 {
+		s.warn("%s missed %d cgroup classification updates; cgroup rates may undercount", s.job, s.missedCgroupUpdates)
+		s.missedCgroupUpdates = 0
 	}
 
 	for key, t := range s.counts.series {
