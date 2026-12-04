@@ -535,13 +535,18 @@ impl Plan {
             return Err(unsupported().into());
         }
         let operator = if instant || fixed {
+            let invariant = fixed && prepared.flags().invariants[query.expression.root.0];
+            let fixed_prediction = fixed
+                && function == RangeFunction::Numeric(NumericRangeFunction::PredictLinear)
+                && node == root
+                && matches!(series_root, SeriesRoot::Values);
             if aggregate.is_some()
                 || outer.is_some()
                 || offset_ns % 1_000_000 != 0
                 || range_ns <= 0
                 || range_ns % 1_000_000 != 0
                 || s.modifiers.start_or_end.is_some() && !fixed
-                || fixed && !prepared.flags().invariants[query.expression.root.0]
+                || fixed && !invariant && !fixed_prediction
                 || !grid.steps().is_ok_and(|steps| steps > 0)
             {
                 return Err(unsupported().into());
@@ -559,6 +564,10 @@ impl Plan {
             };
             let header = prepared.evaluator_header();
             inner_grid = Grid::from(prepared.scope_header(selector, header));
+            if fixed_prediction {
+                // All request ticks evaluate the same physical matrix.
+                inner_grid.end_ms = inner_grid.start_ms;
+            }
             if inner_grid.start_ms != inner_grid.end_ms
                 || !crate::evaluator::supports_selector_clock(
                     selector,
@@ -583,7 +592,7 @@ impl Plan {
                 function,
                 parameters,
                 output: grid,
-                invariant: fixed,
+                invariant,
                 value_time_ms: prepared.scope_header(node, header).start_ms,
                 source_end_ms,
                 matrix,

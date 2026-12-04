@@ -733,6 +733,61 @@ fn a_stored_window_counts_completed_members_and_stages_only_productive_values() 
 }
 
 #[test]
+fn a_fixed_prediction_fits_at_each_request_tick_on_one_reader() {
+    fn sample(index: usize) -> Sample {
+        let (time_ms, value) = [(6100, 0.1), (7177, 0.2), (8000, 0.4)][index];
+        Sample {
+            time_ms,
+            start_time_ms: 0,
+            value: SampleValue::Float(value),
+        }
+    }
+
+    let control = Control::default();
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"predict_linear(counter_total[2s] @ 8, 300.5)",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(3, 1, 1);
+    provider.series[0].source.sample = sample;
+    let account = EngineAccounting::default().query();
+    let report = query.collect_request_reported_in(
+        &provider,
+        range(8192, 11000, 1237).into(),
+        &control,
+        &account,
+        Driver::Streaming,
+    );
+    let answer = report.result.as_ref().unwrap();
+    assert_eq!(answer.series.len(), 1);
+    assert_eq!(
+        floats(&answer.series[0]),
+        [
+            (8192, 0x4047_6f40_c04e_a67e),
+            (9429, 0x4047_87bc_7493_13a7),
+            (10666, 0x4047_a038_28d7_80db),
+        ]
+    );
+    let stats = report.observations.statistics.samples;
+    assert_eq!((stats.total_queryable_samples, stats.samples_read), (9, 3));
+    assert_eq!(
+        provider.series[0]
+            .source
+            .counters
+            .opened
+            .load(Ordering::Relaxed),
+        1
+    );
+    provider.assert_closed();
+    drop(report);
+    account.snapshot().assert_memory_released();
+}
+
+#[test]
 fn a_fixed_histogram_sum_replays_one_handle_and_publishes_once_per_tick() {
     let control = Control::default();
     let query = Engine::default()
