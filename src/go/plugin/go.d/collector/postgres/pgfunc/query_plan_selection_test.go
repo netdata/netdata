@@ -10,11 +10,344 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
+
+func TestFuncQueryPlan_Info(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	pt.expectVersion("170002")
+	pt.expectStatements(stmtHidden, stmtUpdate, stmtJoin, stmtNoDB, stmtUtility)
+
+	resp := pt.handle(funcapi.RawMethodRequest{
+		Info: true,
+		Args: []string{"statement:"},
+	})
+	require.Equal(t, 200, resp.Status, resp.Message)
+	assert.Nil(t, resp.Data)
+	assert.Empty(t, pt.databases, "an info request opens no plan connection")
+	assert.Zero(t, pt.db.Stats().InUse, "an info request returns the pool connection")
+
+	joinLabel := "shop · app · SELECT c.region, count(*), sum(o.total) FROM orders o JOIN customers c ON c.id = " +
+		"o.customer_id WHERE o.status = $1 AND o.customer_id > $2 GROUP BY c.region O..."
+	assert.Equal(t, []funcapi.ParamOption{
+		{
+			ID:       "WzE2Mzg0LCAxMSwgIjgiLCB0cnVlXQ",
+			Name:     "shop · other · statement (not explained: " + reasonHiddenText + ")",
+			Disabled: true,
+		},
+		{
+			ID:       "WzE2Mzg0LCAxMCwgIjciLCB0cnVlXQ",
+			Name:     "shop · app · UPDATE (not explained: " + reasonModifiesData + ")",
+			Disabled: true,
+		},
+		{ID: "WzE2Mzg0LCAxMCwgIi00MiIsIHRydWVd", Name: joinLabel},
+		{
+			ID:       "WzEsIDEwLCAiOSIsIHRydWVd",
+			Name:     "unknown · app · statement (not explained: " + reasonNoDatabase + ")",
+			Disabled: true,
+		},
+		{
+			ID:       "WzE2Mzg0LCAxMCwgIjUiLCB0cnVlXQ",
+			Name:     "shop · app · CREATE (not explained: " + reasonNotRead + ")",
+			Disabled: true,
+		},
+	}, selectorOptions(t, resp))
+}
+
+func TestFuncQueryPlan_SelectStatement(t *testing.T) {
+	joinID := statementOptionID(stmtJoin[0].(string))
+	tests := map[string]struct {
+		req        funcapi.RawMethodRequest
+		lookup     []any // the statement found by ID outside the list; nil when the lookup is not expected
+		lookupNone bool  // the lookup finds nothing
+		wantStatus int
+		wantMsg    string // a part of the error message
+	}{
+		"empty selections object omits the statement": {
+			req:        funcapi.RawMethodRequest{Payload: []byte(`{"selections":{}}`)},
+			wantStatus: 200,
+		},
+		"null selections envelope omits the statement": {
+			req:        funcapi.RawMethodRequest{Payload: []byte(`{"selections":null}`)},
+			wantStatus: 200,
+		},
+		"option ID as an argument": {
+			req: funcapi.RawMethodRequest{
+				Args: []string{"statement:" + joinID},
+			},
+			wantStatus: 200,
+		},
+		"top-queries Row ID in the payload": {
+			req: funcapi.RawMethodRequest{
+				Payload: []byte(`{"selections":{"statement":["[16384, 10, \"-42\", true]"]}}`),
+			},
+			wantStatus: 200,
+		},
+		"statement no longer in the view": {
+			req: funcapi.RawMethodRequest{
+				Args:    []string{"statement=" + statementOptionID(`[5, 10, "1", true]`)},
+				Payload: []byte(`{"selections":{"statement":["` + joinID + `"]}}`),
+			},
+			lookupNone: true,
+			wantStatus: 404,
+			wantMsg:    "no longer in pg_stat_statements",
+		},
+		"statement Netdata does not explain": {
+			req: funcapi.RawMethodRequest{
+				Args: []string{"statement:" + statementOptionID(stmtUpdate[0].(string))},
+			},
+			wantStatus: 400,
+			wantMsg:    reasonModifiesData,
+		},
+		"statement text is hidden": {
+			req: funcapi.RawMethodRequest{
+				Args: []string{"statement:" + statementOptionID(stmtHidden[0].(string))},
+			},
+			wantStatus: 400,
+			wantMsg:    reasonHiddenText,
+		},
+		"statement database no longer exists": {
+			req: funcapi.RawMethodRequest{
+				Args: []string{"statement:" + statementOptionID(stmtNoDB[0].(string))},
+			},
+			wantStatus: 400,
+			wantMsg:    reasonNoDatabase,
+		},
+		"statement has no recorded role OID": {
+			req: funcapi.RawMethodRequest{
+				Args: []string{"statement:" + statementOptionID(`[5, 0, "0", true]`)},
+			},
+			lookup:     []any{`[5, 0, "0", true]`, "SELECT 0", "shop", "app", "missing", 0},
+			wantStatus: 400,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.expectVersion("170002")
+			pt.expectStatementList(stmtUpdate, stmtJoin, stmtHidden, stmtNoDB)
+			switch {
+			case tc.lookup != nil:
+				pt.expectFullRead(tc.lookup[0].(string)).
+					WillReturnRows(statementRows(tc.lookup)).RowsWillBeClosed()
+			case tc.lookupNone:
+				pt.expectFullRead(`[5, 10, "1", true]`).WillReturnRows(statementRows())
+			}
+
+			pt.mock.ExpectRollback()
+
+			resp := pt.handle(tc.req)
+			require.Equal(t, tc.wantStatus, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, tc.wantMsg)
+			assert.Zero(t, pt.db.Stats().InUse)
+			if tc.wantStatus == 200 {
+				assert.Len(t, selectorOptions(t, resp), 4)
+				assert.Equal(t, []int{0}, pt.poolInUse, "the listing transaction releases its connection before the target dial")
+			} else {
+				assert.Empty(t, resp.RequiredParams)
+				assert.Empty(t, pt.databases)
+				assert.Empty(t, pt.conn.calls)
+			}
+		})
+	}
+}
+
+func TestFuncQueryPlan_RefreshDisplayedStatement(t *testing.T) {
+	var cfg Config
+	cfg.Functions.TopQueries.Limit = 2
+	pt := newPlanTest(t, cfg)
+	const rawID = `[16384, 10, "1", true]`
+	const subject = "SELECT * FROM orders"
+	a := []any{rawID, subject, "shop", "app", "denied"}
+	b := []any{"[2]", "SELECT * FROM customers", "shop", "app"}
+	c := []any{"[3]", "SELECT * FROM suppliers", "shop", "app"}
+	rank := func(first, second []any) {
+		pt.expectVersion("170002")
+		pt.expectVerifiedProvider(pgssSource, pgssColumns111)
+		pt.expectRankedRead(2).WillReturnRows(statementRows(first, second))
+	}
+	selectID := func(id string) *funcapi.FunctionResponse {
+		return pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:" + id}})
+	}
+
+	rank(a, b)
+	pt.mock.ExpectRollback()
+	resp := selectID(rawID)
+	require.Equal(t, 200, resp.Status, resp.Message)
+	displayed := funcapi.ParamOption{ID: statementOptionID(rawID), Name: "shop · app · " + subject}
+	customers := funcapi.ParamOption{ID: statementOptionID("[2]"), Name: "shop · app · SELECT * FROM customers"}
+	options := selectorOptions(t, resp)
+	require.Equal(t, []funcapi.ParamOption{displayed, customers}, options)
+	activeID := options[0].ID
+
+	// The dashboard sends its current option ID on each refresh, even as the ranking changes.
+	suppliers := funcapi.ParamOption{ID: statementOptionID("[3]"), Name: "shop · app · SELECT * FROM suppliers"}
+	for range 2 {
+		rank(b, c)
+		pt.expectFullRead(rawID).WillReturnRows(statementRows(a))
+		pt.mock.ExpectRollback()
+		resp = selectID(activeID)
+		require.Equal(t, 200, resp.Status, resp.Message)
+		require.Contains(t, resp.Help, "Statement: "+subject)
+		require.Contains(t, pt.conn.calls, planCall{kind: "simple", sql: "EXPLAIN (GENERIC_PLAN, FORMAT JSON, VERBOSE, SETTINGS) " + subject})
+		options = selectorOptions(t, resp)
+		require.Equal(t, []funcapi.ParamOption{customers, suppliers, displayed}, options)
+		activeID = options[2].ID
+	}
+
+	rank(b, c)
+	pt.mock.ExpectRollback()
+	info := pt.handle(funcapi.RawMethodRequest{Info: true, Args: []string{"statement:" + activeID}})
+	require.Equal(t, 200, info.Status, info.Message)
+	assert.Equal(t, []funcapi.ParamOption{customers, suppliers}, selectorOptions(t, info))
+
+	rank(b, c)
+	pt.expectFullRead(rawID).WillReturnRows(statementRows())
+	pt.mock.ExpectRollback()
+	resp = selectID(activeID)
+	require.Equal(t, 404, resp.Status, resp.Message)
+	assert.Empty(t, resp.RequiredParams)
+	assert.Len(t, pt.databases, 3, "eviction opens no target connection")
+}
+
+func TestFuncQueryPlan_InvalidSelectionBeforeListing(t *testing.T) {
+	tests := map[string]funcapi.RawMethodRequest{
+		"null":                {Payload: []byte(`{"statement":null}`)},
+		"null selection":      {Payload: []byte(`{"selections":{"statement":[null]}}`)},
+		"blank":               {Payload: []byte(`{"statement":""}`)},
+		"whitespace":          {Payload: []byte(`{"statement":"  "}`)},
+		"blank selection":     {Payload: []byte(`{"selections":{"statement":[""]}}`)},
+		"empty selection":     {Payload: []byte(`{"selections":{"statement":[]}}`)},
+		"multiple selections": {Payload: []byte(`{"selections":{"statement":["[1]","[2]"]}}`)},
+		"non-string":          {Payload: []byte(`{"statement":1}`)},
+		"empty argument":      {Args: []string{"statement:"}},
+		"empty equals argument overrides payload": {
+			Args: []string{"statement="}, Payload: []byte(`{"selections":{"statement":["[1]"]}}`),
+		},
+		"equals argument containing colon": {Args: []string{"__job:primary", "statement=bad:id"}},
+		"invalid base64":                   {Args: []string{"statement:not*base64"}},
+		"invalid JSON":                     {Args: []string{"statement:[broken"}},
+		"decoded ID is not an array":       {Args: []string{"statement:" + statementOptionID("not an array")}},
+	}
+	for name, req := range tests {
+		t.Run(name, func(t *testing.T) {
+			db := &planConnectionAttempts{}
+			r := newRouter(db, Config{})
+			req.Method = queryPlanMethodID
+			resp := r.HandleRaw(t.Context(), req)
+			assert.Equal(t, 400, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, "statement")
+			assert.Zero(t, db.listing)
+			assert.Zero(t, db.target)
+		})
+	}
+}
+
+func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
+	id := `[5, 10, "301", true]`
+	// The first result contains only the prefix returned by the listing query.
+	prefix := "SELECT " + strings.Repeat(" ", maxQueryTextLength-len("SELECT "))
+	for _, tc := range []struct {
+		name, suffix string
+		info, auto   bool
+		negativeRole bool
+		wantStatus   int
+	}{
+		{name: "info does not fetch full text", info: true, wantStatus: 200},
+		{name: "selected candidate uses whole query", suffix: "id FROM orders", wantStatus: 200},
+		{name: "negative role preview checks the full statement", negativeRole: true, suffix: "id FROM orders", wantStatus: 200},
+		{name: "locking suffix refuses before target dial", suffix: "id FROM orders FOR SHARE", wantStatus: 400},
+		{name: "negative role preview with row locking in full text", negativeRole: true, suffix: "id FROM orders FOR SHARE", wantStatus: 400},
+		{name: "automatic selection skips a refused candidate", auto: true, suffix: "id FROM orders FOR SHARE", wantStatus: 200},
+		{name: "automatic selection skips an evicted candidate", auto: true, wantStatus: 200},
+		{name: "candidate evicted before selection", wantStatus: 404},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.expectVersion("170002")
+			pt.expectVerifiedProvider(pgssSource, pgssColumns111)
+			decision := "allowed"
+			if tc.negativeRole {
+				decision = "denied"
+			}
+			row := func(sql string) []any { return []any{id, sql, "shop", "app", decision} }
+			pt.expectRankedRead(500).WillReturnRows(statementRows(append(row(prefix), 10, true), stmtJoin))
+			req := funcapi.RawMethodRequest{Info: tc.info}
+			if !tc.info {
+				full := statementRows()
+				if tc.suffix != "" {
+					full = statementRows(row(prefix + tc.suffix))
+				}
+				pt.expectFullRead(id).WillReturnRows(full)
+				if !tc.auto {
+					req.Args = []string{"statement:" + statementOptionID(id)}
+				}
+			}
+			pt.mock.ExpectRollback()
+
+			resp := pt.handle(req)
+			require.Equal(t, tc.wantStatus, resp.Status, resp.Message)
+			switch {
+			case tc.info:
+				opt := selectorOptions(t, resp)[0]
+				assert.False(t, opt.Disabled)
+				assert.Contains(t, opt.Name, "full text checked on selection")
+				assert.Contains(t, opt.Name, id)
+				assert.Empty(t, pt.databases)
+			case tc.wantStatus != 200:
+				assert.Empty(t, pt.databases)
+				if strings.HasSuffix(tc.suffix, "FOR SHARE") {
+					assert.Contains(t, resp.Message, reasonLocksRows)
+				}
+			default:
+				expectedText := prefix + tc.suffix
+				if tc.auto {
+					expectedText = strings.TrimSuffix(stmtJoin[1].(string), ";")
+					options := resp.RequiredParams[0].RequiredParam()["options"].([]map[string]any)
+					require.Len(t, options, 2)
+					assert.Equal(t, true, options[0]["disabled"])
+					assert.NotContains(t, options[0], "defaultSelected")
+					if tc.suffix == "" {
+						assert.Contains(t, options[0]["name"], "no longer in the statistics view")
+					} else {
+						assert.Contains(t, options[0]["name"], reasonLocksRows)
+					}
+					assert.Equal(t, statementOptionID(stmtJoin[0].(string)), options[1]["id"])
+					assert.Equal(t, true, options[1]["defaultSelected"])
+				} else {
+					assert.Equal(t, funcapi.ParamOption{
+						ID: statementOptionID(id), Name: "shop · app · SELECT ...",
+					}, selectorOptions(t, resp)[0])
+				}
+				assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " + expectedText})
+			}
+		})
+	}
+}
+
+func TestFuncQueryPlan_AutomaticSelectionUsesRolePreview(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	pt.expectVersion("170002")
+	pt.expectStatements(
+		[]any{"[7]", "SELECT 7 AS negative_role_preview", "skipme", "other", "denied", 12},
+		stmtJoin,
+	)
+
+	resp := pt.handle(funcapi.RawMethodRequest{})
+	require.Equal(t, 200, resp.Status, resp.Message)
+	options := selectorOptions(t, resp)
+	require.Len(t, options, 2)
+	assert.True(t, options[0].Disabled)
+	wire := resp.RequiredParams[0].RequiredParam()["options"].([]map[string]any)
+	assert.NotContains(t, wire[0], "defaultSelected")
+	assert.Equal(t, true, wire[1]["defaultSelected"])
+	assert.Equal(t, []string{"shop"}, pt.databases)
+	assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " +
+		strings.TrimSuffix(stmtJoin[1].(string), ";")})
+}
 
 type selectionStatement struct {
 	id, text string

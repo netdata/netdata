@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
@@ -25,13 +24,6 @@ type planSearchPath struct {
 const databaseStartupBytesSQL = `CASE WHEN pg_catalog.getdatabaseencoding() OPERATOR(pg_catalog.=) 'UTF8'::pg_catalog.name
   THEN pg_catalog.namesend(d.datname)
   ELSE pg_catalog.convert_to(d.datname::pg_catalog.text, pg_catalog.getdatabaseencoding()) END`
-
-// This query runs under the startup path, before collector setup pins pg_catalog.
-const planStartupSQL = `SELECT pg_catalog.current_setting('server_version_num'::pg_catalog.text),
-  s.setting, s.source, current_user, d.datname, d.oid, pg_catalog.encode(` + databaseStartupBytesSQL + `, 'hex'::pg_catalog.text)
-FROM pg_catalog.pg_settings s
-JOIN pg_catalog.pg_database d ON d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()
-WHERE s.name OPERATOR(pg_catalog.=) 'search_path'::pg_catalog.text`
 
 // PostgreSQL applies role-in-database, role, database and all-roles settings in that order.
 const searchPathSQL = `
