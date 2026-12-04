@@ -2578,6 +2578,39 @@ checked the stored input at 69 and 1,380 positions for one and 20 members.
 
 [Invariant-child output maps and restored storage costs](streaming-invariant-output-maps-qualification.json)
 
+A bare `predict_linear` over a fixed matrix fits the same observations at
+each request tick. The reference time enters the compensated sums used by
+linear regression. Shifting a previous fit changes the result by up to
+12 ULP on the three-sample off-grid control. The streaming evaluator
+acquires one member at a time and replays its window through the existing
+regression for each further productive tick. Fewer than two floats give
+the same empty outcome and annotations on every tick. A failure during
+replay aborts the transaction, including all provisional values and notes.
+
+At `299e5bd7b4`, streaming completed 13,540 of 21,442 cases in each
+panel, an increase of eight. All 209,844 previously completed wire
+responses remained byte-identical across the twelve cells. Both profiles
+passed 1,245 unit tests with two ignored. The 284 focused requests
+produced 1,584 exact streaming outcomes and 120 expected pre-read
+declines. The public provider ran 480 semantic and fault checks plus
+24 cost checks. At 256 inputs and 32 ticks it delivered 8,209 positions
+through one streaming cursor, against 18,033 through 97 frozen cursors.
+Owned peaks were 9,303 and 17,993 bytes, respectively.
+
+On restored DBengine tier-zero gauges, all 4,820 forecasts over 20
+members and 241 ticks matched the pinned Prometheus values. Native
+latest verified all 6,040 stored fixture positions. Streaming took
+253.24 ms on first use and 216.94 ms on repeat, against 971.06 and
+943.08 ms for frozen. The generic reader acquired 25 pages for a
+single fit per member and 2,425 for the hour. The 4,800 replays incurred
+2,400 additional acquisitions. The hour required 2,276,978 codec-prefix
+positions, compared with 18,818 for one fit per member. Both drivers
+decompressed 25 extents on first use and zero on repeat. This acquisition
+cost qualifies fixed predictions for the existing per-member retained
+reader when the five-minute window covers its complete bounds.
+
+[Fixed-matrix prediction values, fault controls and generic replay costs](streaming-fixed-prediction-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
