@@ -26,8 +26,9 @@ func largestUnits() ([]decision.HeldUnit, map[string]NodeID) {
 	return units, nodes
 }
 
-// The largest unit list reaches a peer over the encrypted transport well within one failure timeout, so the size
-// limit of a unit list does not slow down failover. The time is logged as the measurement of the limit.
+// The largest unit list reaches a peer over the encrypted transport. The time is logged as the measurement of the
+// limit, compared in the plugin's ARCHITECTURE.md with the default failure timeout (5 s); the wait is not that bound,
+// so a loaded test runner does not fail it.
 func TestLargestUnitListExchange(t *testing.T) {
 	g := newTestGroup(t, "g", "a", "b")
 	g.startAll(t)

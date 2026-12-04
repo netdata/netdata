@@ -504,9 +504,9 @@ func TestTakeoverFunction(t *testing.T) {
 }
 
 // The Agent replays every saved Dynamic Configuration group as soon as the plugin registers the group template. This
-// measures how long the plugin takes from its start to that moment, and from then until every replayed group runs,
-// which is what the ownership service's start window must cover. The requests are sent one after another, as a slower stand-in for the Agent's
-// replay; the groups have no listener.
+// measures how long the plugin takes from its start to that moment, and from then until every replayed group runs:
+// the whole path the ownership service's start window, counted from the process start, must cover. The requests are
+// sent one after another, as a slower stand-in for the Agent's replay; the groups have no listener.
 func TestReplayedGroupsStartWithinTheStartWindow(t *testing.T) {
 	for _, groups := range []int{5, 50} {
 		t.Run(fmt.Sprintf("%d groups", groups), func(t *testing.T) {
@@ -523,10 +523,12 @@ func TestReplayedGroupsStartWithinTheStartWindow(t *testing.T) {
 				want[name] = 1
 			}
 			a.waitEpochs(t, want)
-			took := time.Since(start)
-			t.Logf("%d replayed groups running after %v", groups, took)
-			// The service answers PENDING to an unknown group for 30 s after the process starts.
-			assert.Less(t, took, 10*time.Second)
+			t.Logf("%d replayed groups running %v after the template, %v after the plugin started",
+				groups, time.Since(start), time.Since(started))
+			// The service answers PENDING to a group it cannot route for 30 s after the process starts; the replay
+			// must take a small part of that, so a loaded host stays inside it.
+			const startWindow = 30 * time.Second
+			assert.Less(t, time.Since(started), startWindow/3)
 			a.stop(t)
 		})
 	}
