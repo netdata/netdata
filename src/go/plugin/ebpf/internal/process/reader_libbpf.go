@@ -110,7 +110,8 @@ func DecodeScopeBatch(native unsafe.Pointer, count int) Batch {
 		batch.Events = make([]Event, count)
 	}
 	for i, record := range unsafe.Slice(raw.events, count) {
-		batch.Events[i] = Event{
+		event := &batch.Events[i]
+		*event = Event{
 			Kind:   EventKind(record.kind),
 			TimeNS: uint64(record.time_ns),
 			Process: ProcessIdentity{
@@ -119,15 +120,17 @@ func DecodeScopeBatch(native unsafe.Pointer, count int) Batch {
 			},
 			ImageID:  uint64(record.image_id),
 			CgroupID: uint64(record.cgroup_id),
-			ExitID: ExitIdentity{
-				CPU:      uint32(record.exit_cpu),
-				Sequence: uint64(record.exit_sequence),
-			},
 			Reader: ProcReader{
 				PIDNamespace: uint32(record.reader_pidns),
 				TID:          uint32(record.reader_tid),
 			},
 			SubjectPID: uint32(record.subject_pid),
+		}
+		switch event.Kind {
+		case TaskExit, TaskRelease:
+			event.ExitID = ExitIdentity{CPU: uint32(record.exit_cpu), Sequence: uint64(record.detail)}
+		case VFSRead, VFSWrite, VFSOpen, VFSCreate, VFSUnlink, VFSFsync:
+			event.Result = int64(record.detail)
 		}
 	}
 	return batch

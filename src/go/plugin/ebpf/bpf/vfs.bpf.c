@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "process_identity.h"
+#include "../internal/vfs/counters.h"
+#include "../internal/vfs/targets.h"
+
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, ND_VFS_OPERATIONS);
+    __type(key, __u32);
+    __type(value, struct nd_vfs_counts);
+} vfs_counts SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_RINGBUF);
+    __uint(max_entries, RING_SIZE);
+} vfs_events SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, ND_PROCESS_SCOPE_COUNTERS);
+    __type(key, __u32);
+    __type(value, __u64);
+} vfs_scoped_counts SEC(".maps");
+
+struct {
+    __uint(type, PROCESS_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, __u64);
+} vfs_reader_filter SEC(".maps");
+
+static __always_inline void vfs_emit(__u32 kind, __s64 result)
+{
+    struct nd_process_event event = {
+        .time_ns = bpf_ktime_get_ns(),
+        .kind = kind,
+        .detail = (__u64)result,
+    };
+    if (bpf_core_field_exists(((struct task_struct *)0)->cgroups))
+        event.cgroup_id = bpf_get_current_cgroup_id();
+
+    // An unsettled executable invalidates only the app identity.
+    if (process_stable_image(bpf_get_current_task_btf(), &event)) {
+        event.tgid = 0;
+        event.group_birth_ns = 0;
+        event.image_id = 0;
+    }
+    if (bpf_ringbuf_output(&vfs_events, &event, sizeof(event), 0))
+        count_event(&vfs_scoped_counts, ND_PROCESS_SCOPE_LOSS);
+}
+
+static __always_inline void vfs_complete(__u32 operation, __s64 result)
+{
+    struct nd_vfs_counts *counts = bpf_map_lookup_elem(&vfs_counts, &operation);
+    if (!counts)
+        return;
+
+    __sync_fetch_and_add(&counts->calls, 1);
+    if (result < 0)
+        __sync_fetch_and_add(&counts->errors, 1);
+    else if ((operation == ND_VFS_READ || operation == ND_VFS_WRITE) && result > 0)
+        __sync_fetch_and_add(&counts->bytes, (__u64)result);
+}
+
+// The loader checks the BTF layout before selecting a fixed return slot.
+// Read the full context slot and then sign-extend int returns from the low bits.
+#define VFS_PROBES(name, operation, kind, bits, slot)                     \
+    SEC("fexit")                                                        \
+    int name##_##slot(const volatile __u64 *ctx)                         \
+    {                                                                   \
+        vfs_complete(operation, (__s##bits)ctx[slot]);                  \
+        return 0;                                                       \
+    }                                                                   \
+                                                                        \
+    SEC("fexit")                                                        \
+    int name##_##slot##_scoped(const volatile __u64 *ctx)                \
+    {                                                                   \
+        __s64 result = (__s##bits)ctx[slot];                             \
+        vfs_complete(operation, result);                                \
+        vfs_emit(kind, result);                                         \
+        return 0;                                                       \
+    }
+
+#define VFS_VARIABLE_PROBES(name, operation, kind, bits, first, second) \
+    VFS_PROBES(name, operation, kind, bits, first)                    \
+    VFS_PROBES(name, operation, kind, bits, second)
+
+ND_VFS_TARGETS(VFS_PROBES, VFS_VARIABLE_PROBES)
+
+SEC("fentry/proc_tgid_stat")
+int BPF_PROG(vfs_proc_witness, void *seq, const struct pid_namespace *proc_ns,
+             const struct pid *subject_pid, const struct task_struct *subject)
+{
+    return process_proc_observation(proc_ns, subject_pid, subject, &vfs_reader_filter,
+                                    &vfs_events, &vfs_scoped_counts);
+}
+
+char LICENSE[] SEC("license") = "GPL";

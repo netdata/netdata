@@ -132,13 +132,13 @@ int BPF_PROG(process_scoped_exit, struct task_struct *task)
     if (exit && sequence) {
         // Only publish a pairing key when the eventual release can return it.
         // A task exit cannot interrupt another task exit on the same CPU.
-        event.exit_sequence = ++*sequence;
+        event.detail = ++*sequence;
         event.exit_cpu = bpf_get_smp_processor_id();
         *exit = (struct process_exit_identity){
             .group_birth_ns = event.group_birth_ns,
             .image_id = event.image_id,
             .cgroup_id = event.cgroup_id,
-            .sequence = event.exit_sequence,
+            .sequence = event.detail,
             .tgid = event.tgid,
             .cpu = event.exit_cpu,
         };
@@ -159,7 +159,7 @@ int BPF_PROG(process_scoped_release, struct task_struct *task)
         event.group_birth_ns = exit->group_birth_ns;
         event.image_id = exit->image_id;
         event.cgroup_id = exit->cgroup_id;
-        event.exit_sequence = exit->sequence;
+        event.detail = exit->sequence;
         event.tgid = exit->tgid;
         event.exit_cpu = exit->cpu;
     } else {

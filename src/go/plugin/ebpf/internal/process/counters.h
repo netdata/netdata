@@ -25,6 +25,12 @@ enum nd_process_event_kind {
     ND_PROCESS_EVENT_SHM_AT,
     ND_PROCESS_EVENT_SHM_DT,
     ND_PROCESS_EVENT_SHM_CTL,
+    ND_PROCESS_EVENT_VFS_READ,
+    ND_PROCESS_EVENT_VFS_WRITE,
+    ND_PROCESS_EVENT_VFS_OPEN,
+    ND_PROCESS_EVENT_VFS_CREATE,
+    ND_PROCESS_EVENT_VFS_UNLINK,
+    ND_PROCESS_EVENT_VFS_FSYNC,
 };
 
 enum nd_process_scoped_counter {
@@ -42,7 +48,7 @@ struct nd_process_event {
     unsigned long long group_birth_ns;
     unsigned long long image_id;
     unsigned long long cgroup_id;
-    unsigned long long exit_sequence;
+    unsigned long long detail; // exit sequence for exit/release, signed return bits for VFS
     unsigned int kind;
     unsigned int tgid;
     unsigned int exit_cpu;

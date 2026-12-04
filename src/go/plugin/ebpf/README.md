@@ -4,7 +4,7 @@
 activity (`dcstat`), file opens and closes (`fd`), mount operations (`mount`),
 filesystem synchronization calls (`sync`), MD array flush requests (`mdflush`),
 block request latency (`disk`), filesystem method latency (`filesystem`),
-System V shared-memory calls (`shm`), task lifecycle events (`process`), logical swap requests (`swap`), interrupt handler time (`softirq`, `hardirq`),
+VFS operations (`vfs`), System V shared-memory calls (`shm`), task lifecycle events (`process`), logical swap requests (`swap`), interrupt handler time (`softirq`, `hardirq`),
 TCP and UDP activity (`socket`), and DNS queries (`dns`) through the shared Go Agent.
 Each collector runs as a singleton job with its own update interval. All jobs
 require the running kernel to expose readable BTF at `/sys/kernel/btf/vmlinux`.
@@ -33,6 +33,9 @@ An enabled job reports a startup error if it cannot use kernel BTF. The shipped
 | `app.ebpf_process_start`, `app.ebpf_thread_start`, `app.ebpf_task_exit`, `app.ebpf_task_released` | `calls`, per app group | `calls/s` |
 | `cgroup.process_create`, `cgroup.thread_create`, `cgroup.task_exit`, `cgroup.task_close` | `calls`, per cgroup | `calls/s` |
 | `systemd.service.process_create`, `systemd.service.thread_create`, `systemd.service.task_exit`, `systemd.service.task_close` | `calls`, per service | `calls/s` |
+| `filesystem.vfs_calls`, `app.ebpf_vfs_calls`, `cgroup.vfs_calls`, `systemd.service.vfs_calls` | `read`, `write`, `open`, `create`, `unlink`, `fsync` | `calls/s` |
+| `filesystem.vfs_errors`, `app.ebpf_vfs_errors`, `cgroup.vfs_errors`, `systemd.service.vfs_errors` | same six operations | `errors/s` |
+| `filesystem.vfs_io_bytes`, `app.ebpf_vfs_io_bytes`, `cgroup.vfs_io_bytes`, `systemd.service.vfs_io_bytes` | `read`, `write` | `bytes/s` |
 | `system.shared_memory_calls`, `app.ebpf_shared_memory_calls`, `cgroup.shared_memory_calls`, `systemd.service.shared_memory_calls` | `get`, `at`, `dt`, `ctl` | `calls/s` |
 | `mem.swapcalls` | `read`, `write` | `calls/s` |
 | `app.ebpf_call_swap_readpage`, `app.ebpf_call_swap_writepage` | `calls`, per app group | `calls/s` |
@@ -160,6 +163,32 @@ and holds no MD probe. With arrays present, the probe checks the flags on I/O
 delivered to the MD driver on amd64 and arm64. Its counter map supports up to
 4,096 arrays. Exceeding that limit makes collection fail for the job.
 
+## VFS operations
+
+The `vfs` job measures Linux VFS methods at completion. Reads include
+`vfs_read` and `vfs_readv`. Writes include `vfs_write` and `vfs_writev`.
+The other four dimensions measure `vfs_open`, `vfs_create`, `vfs_unlink`
+and `vfs_fsync_range`. The `fsync` dimension includes both whole-file requests
+from `fsync` and `fdatasync` and partial file syncs such as `msync(MS_SYNC)`.
+The job requires traceable returns for all eight methods
+on Linux amd64 or arm64. Only operations that reach these methods contribute.
+For example, a failed pathname lookup can return before `vfs_open` runs.
+
+Each completion adds one call. A negative return also adds one error.
+Set `report_errors: true` to publish the error chart. Throughput uses the
+actual number of bytes returned by read and write methods. A 4,096-byte
+request that returns 3 contributes 3 bytes. EOF and failures contribute zero.
+The chart plots writes below zero. Dashboards migrating from the C plugin can
+keep the `filesystem.vfs_io_bytes` context. Its native values use transferred
+bytes. Replace per-operation call and error contexts with the corresponding
+dimensions in the grouped charts above.
+
+Set `collect_pids: true` to publish the same measurements for verified apps,
+unified v2 cgroups and services. A blocked read appears when it returns. If the
+worker moved to another cgroup while waiting, that cgroup receives the call
+and its bytes. Host counters include every observed completion. Scoped counts
+can fall short if the event ring fills or classification is unavailable.
+
 ## System V shared-memory calls
 
 The `shm` job counts entries to the native `shmget`, `shmat`, `shmdt` and
@@ -207,7 +236,7 @@ the missing capability and continues collecting host and application activity.
 
 Host totals include requests with no verified workload. Scoped rates can
 undercount if the event buffer fills or a task exits before apps.plugin can
-identify it. The job reports capture losses. The process, shm and swap jobs share
+identify it. The job reports capture losses. The process, shm, swap and vfs jobs share
 the classifier sockets and can run independently with different sampling intervals.
 
 ## Process lifecycle
@@ -502,6 +531,7 @@ modules:
   socket: yes
   swap: yes
   sync: yes
+  vfs: yes
 ```
 
 All jobs default to 10 seconds. Use Dynamic Configuration to change a job's
