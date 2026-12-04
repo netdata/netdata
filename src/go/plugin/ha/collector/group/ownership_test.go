@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,23 +28,49 @@ const testAuthToken = 0x5eed
 const ownershipWait = ownership.DefaultRenew + 2*testSlack
 
 // withOwnership gives every member of the cluster its own ownership service on its own endpoint, as each member is a
-// separate Agent, and serves it for the test's lifetime.
+// separate Agent, and serves it until the member's coordinator stops or the test ends. It returns each member's run
+// directory.
 func withOwnership(t *testing.T, tc *testCluster) map[string]string {
 	t.Helper()
 	runDirs := make(map[string]string)
+	tc.services = make(map[string]func())
 	for _, id := range tc.ids {
-		runDir := shortRunDir(t)
-		svc := ownersvc.New(ownersvc.Endpoint{RunDir: runDir, AuthToken: testAuthToken}, mutedLogger())
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		go func() { svc.Run(ctx); close(done) }()
-		t.Cleanup(func() { cancel(); <-done })
-		deps := tc.deps[id]
-		deps.Ownership = svc
-		tc.deps[id] = deps
-		runDirs[id] = runDir
+		runDirs[id] = shortRunDir(t)
+		tc.serveOwnership(id, runDirs[id])
 	}
 	return runDirs
+}
+
+// serveOwnership starts a new ownership service for the member on runDir, as a new coordinator process does.
+func (tc *testCluster) serveOwnership(id, runDir string) {
+	svc := ownersvc.New(ownersvc.Endpoint{RunDir: runDir, AuthToken: testAuthToken}, mutedLogger())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { svc.Run(ctx); close(done) }()
+	var once sync.Once
+	stop := func() { once.Do(func() { cancel(); <-done }) }
+	tc.t.Cleanup(stop)
+	tc.services[id] = stop
+	deps := tc.deps[id]
+	deps.Ownership = svc
+	tc.deps[id] = deps
+}
+
+// stopCoordinator stops the member's coordinator process: its group first, then its endpoint. Its plugins keep
+// running.
+func (tc *testCluster) stopCoordinator(id string) {
+	tc.stop(id)
+	tc.services[id]()
+}
+
+// startCoordinator starts the member's coordinator process again: a new ownership service on the same run directory
+// and a group runtime with nothing carried over.
+func (tc *testCluster) startCoordinator(id, runDir string) {
+	tc.serveOwnership(id, runDir)
+	deps := tc.deps[id]
+	deps.Handoffs = NewHandoffs()
+	tc.deps[id] = deps
+	tc.start(id)
 }
 
 // shortRunDir returns a run directory short enough for a Unix socket path.
@@ -234,25 +261,11 @@ func TestOwnershipSharedNode(t *testing.T) {
 func TestOwnershipCoordinatorStopKeepsConsumers(t *testing.T) {
 	ids := []string{"a", "b"}
 	tc := newTestCluster(t, ids...)
-	svcRunDirs := make(map[string]string)
-	stops := make(map[string]func())
-	for _, id := range ids {
-		runDir := shortRunDir(t)
-		svc := ownersvc.New(ownersvc.Endpoint{RunDir: runDir, AuthToken: testAuthToken}, mutedLogger())
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		go func() { svc.Run(ctx); close(done) }()
-		stops[id] = func() { cancel(); <-done }
-		t.Cleanup(stops[id])
-		deps := tc.deps[id]
-		deps.Ownership = svc
-		tc.deps[id] = deps
-		svcRunDirs[id] = runDir
-	}
+	runDirs := withOwnership(t, tc)
 	tc.startAll()
 	consumers := map[string]*testConsumer{}
 	for _, id := range ids {
-		consumers[id] = startConsumer(t, svcRunDirs[id], map[string]ownership.Unit{"job": unit("manual:x", 0)})
+		consumers[id] = startConsumer(t, runDirs[id], map[string]ownership.Unit{"job": unit("manual:x", 0)})
 	}
 	active := tc.waitOneActive(2*testHoldDown+testSlack, ids...)
 	other := tc.others(active)[0]
@@ -260,17 +273,92 @@ func TestOwnershipCoordinatorStopKeepsConsumers(t *testing.T) {
 		return consumers[active].decision("job") == ownedAnswer && consumers[other].decision("job") == standbyAnswer
 	})
 
-	// The coordinators stop: the groups first, then the endpoints, as the process does.
 	for _, id := range ids {
-		tc.stop(id)
-	}
-	for _, id := range ids {
-		stops[id]()
+		tc.stopCoordinator(id)
 	}
 	for deadline := time.Now().Add(2 * ownershipWait); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 		require.True(t, consumers[active].decision("job").Collect, "the owner's plugin keeps collecting")
 		require.False(t, consumers[other].decision("job").Collect, "the other plugin keeps standing by")
 	}
+}
+
+// A quick restart of the active member's coordinator stops nothing: while no active member is visible, every unit
+// is answered PENDING, so the plugin that collected keeps collecting, the one that stood by keeps standing by, and a
+// unit added meanwhile is not collected. The restarted member, ranking first, takes the active role back after its
+// hold-down and owns the unit again.
+func TestOwnershipQuickCoordinatorRestart(t *testing.T) {
+	ids := []string{"a", "b"}
+	tc := newTestCluster(t, ids...)
+	// A hold-down well above the restart time, so the peer cannot take over meanwhile.
+	tc.holdDown = 5 * time.Second
+	runDirs := withOwnership(t, tc)
+	tc.startAll()
+	consumers := map[string]*testConsumer{}
+	for _, id := range ids {
+		consumers[id] = startConsumer(t, runDirs[id], map[string]ownership.Unit{"job": unit("manual:x", 0)})
+	}
+	active := tc.waitOneActive(2*tc.holdDown+testSlack, ids...)
+	other := tc.others(active)[0]
+	tc.wait(ownershipWait, "one owner of the unit", func() bool {
+		return consumers[active].decision("job") == ownedAnswer && consumers[other].decision("job") == standbyAnswer
+	})
+
+	tc.stopCoordinator(active)
+	tc.startCoordinator(active, runDirs[active])
+	consumers[active].Set("new", unit("manual:new", 0))
+
+	// Until the restarted member is active again, nothing starts or stops.
+	deadline := time.Now().Add(2*tc.holdDown + testSlack)
+	for {
+		kept := consumers[active].decision("job")
+		added := consumers[active].decision("new")
+		stood := consumers[other].decision("job")
+		if m, ok := tc.local(active); ok && m.Role == status.RoleActive {
+			break
+		}
+		require.True(t, kept.Collect, "the owner's plugin keeps collecting: %+v", kept)
+		require.False(t, added.Collect, "a unit added meanwhile is not collected: %+v", added)
+		require.False(t, stood.Collect, "the other plugin keeps standing by: %+v", stood)
+		require.False(t, time.Now().After(deadline), "the restarted member did not take the active role back")
+		time.Sleep(20 * time.Millisecond)
+	}
+	assert.Equal(t, active, tc.waitOneActive(testSlack, ids...))
+	tc.wait(ownershipWait, "the restarted member owns its units", func() bool {
+		return consumers[active].decision("job") == ownedAnswer && consumers[active].decision("new") == ownedAnswer &&
+			consumers[other].decision("job") == standbyAnswer
+	})
+}
+
+// A coordinator that restarts after a peer took over finds the peer active: its plugin, which kept collecting while
+// it had no provider, stands by as soon as the restarted member sees the active peer.
+func TestOwnershipCoordinatorRestartAfterTakeover(t *testing.T) {
+	ids := []string{"a", "b"}
+	tc := newTestCluster(t, ids...)
+	runDirs := withOwnership(t, tc)
+	tc.startAll()
+	consumers := map[string]*testConsumer{}
+	for _, id := range ids {
+		consumers[id] = startConsumer(t, runDirs[id], map[string]ownership.Unit{"job": unit("manual:x", 0)})
+	}
+	active := tc.waitOneActive(2*testHoldDown+testSlack, ids...)
+	other := tc.others(active)[0]
+	tc.wait(ownershipWait, "one owner of the unit", func() bool {
+		return consumers[active].decision("job") == ownedAnswer && consumers[other].decision("job") == standbyAnswer
+	})
+
+	tc.stopCoordinator(active)
+	tc.waitOneActive(testHoldDown+testSlack, other)
+	tc.wait(ownershipWait, "the peer takes the unit over", func() bool {
+		return consumers[other].decision("job") == ownedAnswer
+	})
+	require.True(t, consumers[active].decision("job").Collect, "without a provider the plugin keeps its last state")
+
+	tc.startCoordinator(active, runDirs[active])
+	tc.wait(testFailureTimeout+ownershipWait, "the restarted member's plugin stands by", func() bool {
+		return consumers[active].decision("job") == standbyAnswer
+	})
+	assert.Equal(t, other, tc.waitOneActive(testSlack, ids...))
+	assert.Equal(t, ownedAnswer, consumers[other].decision("job"))
 }
 
 // consumerChildEnv makes the test binary act as the collection plugin of TestOwnershipAcrossProcesses.

@@ -44,6 +44,8 @@ type testCluster struct {
 	addrs    map[string]string
 	deps     map[string]Dependencies
 	running  map[string]*runningGroup
+	// services stops each member's ownership service; set by withOwnership.
+	services map[string]func()
 }
 
 func newTestCluster(t *testing.T, ids ...string) *testCluster {
