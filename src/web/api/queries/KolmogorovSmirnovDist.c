@@ -658,12 +658,6 @@ static double DurbinMatrix (int n, double d)
 {
    int k, m, i, j, g, eH, eQ;
    double h, s, *H, *Q;
-   /* OMIT NEXT TWO LINES IF YOU REQUIRE >7 DIGIT ACCURACY IN THE RIGHT TAIL */
-#if 0
-   s = d * d * n;
-   if (s > 7.24 || (s > 3.76 && n > 99))
-      return 1 - 2 * exp (-(2.000071 + .331 / sqrt (n) + 1.409 / n) * s);
-#endif
    k = (int) (n * d) + 1;
    m = 2 * k - 1;
    h = k - n * d;
