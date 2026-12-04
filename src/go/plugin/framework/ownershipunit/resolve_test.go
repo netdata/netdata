@@ -162,6 +162,10 @@ func TestResolve(t *testing.T) {
 			job:     Job{Plugin: "go.d", Module: "snmp", Name: strings.Repeat("j", 250), Option: enabled},
 			wantErr: "set ha.name",
 		},
+		"job name with a NUL byte": {
+			job:     Job{Plugin: "go.d", Module: "snmp", Name: "co\x00re", Option: enabled},
+			wantErr: "job name contains a NUL byte",
+		},
 		"invalid option": {
 			job:     Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: &Option{Group: "dc1"}},
 			wantErr: "must set enabled or name",

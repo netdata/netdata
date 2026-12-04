@@ -203,21 +203,21 @@ func TestCollector_TargetIdentitySources(t *testing.T) {
 	baseline, err := snmpTargetIdentity(t, "hostname: 192.0.2.10\ncreate_vnode: no\n")
 	require.NoError(t, err)
 
-	sources := map[string]func() (ownershipunit.TargetIdentity, error){
-		"YAML number": func() (ownershipunit.TargetIdentity, error) {
+	sources := map[string]func(t *testing.T) (ownershipunit.TargetIdentity, error){
+		"YAML number": func(t *testing.T) (ownershipunit.TargetIdentity, error) {
 			return snmpTargetIdentity(t, "hostname: 192.0.2.10\ncreate_vnode: no\noptions:\n  port: 161\n")
 		},
-		"YAML quoted number": func() (ownershipunit.TargetIdentity, error) {
+		"YAML quoted number": func(t *testing.T) (ownershipunit.TargetIdentity, error) {
 			return snmpTargetIdentity(t, "hostname: 192.0.2.10\ncreate_vnode: no\noptions:\n  port: '161'\n")
 		},
-		"JSON number": func() (ownershipunit.TargetIdentity, error) {
+		"JSON number": func(t *testing.T) (ownershipunit.TargetIdentity, error) {
 			return ownershipunittest.FromJSON(t, declare,
 				`{"hostname": "192.0.2.10", "create_vnode": false, "options": {"port": 161, "timeout": 5}}`)
 		},
 	}
 	for name, source := range sources {
 		t.Run(name, func(t *testing.T) {
-			got, err := source()
+			got, err := source(t)
 			require.NoError(t, err)
 			assert.Equal(t, baseline, got)
 		})

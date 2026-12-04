@@ -38,7 +38,8 @@ vnode definition, with one grammar everywhere (`Option`, `ParseOption`).
 - The plugin name comes from the executable name with `.exe` and `.plugin` trimmed (`pkg/executable`), so Linux and
   Windows Agents produce the same identifier.
 - Every identifier MUST pass `ownership.ValidUnitID`. The unit also carries a label (plugin, module, job) for
-  operators; neither the identifier nor the label holds a configured value in clear.
+  operators. Besides those names and a manual unit name, neither the identifier nor the label holds a configured value
+  in clear: no address, endpoint, credential or secret reference.
 - The unit is fixed when the job is constructed (`joboutput.ConstructedJob.OwnershipUnit`). Resolution errors fail
   construction as invalid configuration with a public message.
 
@@ -74,5 +75,5 @@ by its value, each preceded by its length as an unsigned varint. The first 16 by
 | Collector | Declares |
 |---|---|
 | go.d `snmp` | the node it creates (`create_vnode` without a `vnode` name; a legacy inline `vnode` object counts as `local_vnode`): `local_vnode.guid`, else the hostname-derived GUID; otherwise, or when that GUID is not a UUID as written (a reference), `address` (hostname, trimmed) and `port` as written. A job with a referenced GUID names its node only once it starts. |
-| wmi `windows` | `endpoint`: the host, normalized like the generated node's fallback identity |
+| wmi `windows` | `endpoint`: an IP address or host name, normalized like the generated node's fallback identity; anything else, such as a secret reference, as written |
 | go.d `mysql` | `network` and `address` of the DSN; nothing for `my.cnf`, an empty DSN or a DSN that does not parse |

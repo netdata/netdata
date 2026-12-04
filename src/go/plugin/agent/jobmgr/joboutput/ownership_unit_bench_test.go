@@ -12,8 +12,10 @@ import (
 )
 
 // BenchmarkFactoryValidateConfigUnshared measures validation of a job that is
-// not shared for high availability. Allocations are the gate; ns/op is a
-// development-machine trend only.
+// not shared for high availability. Compare allocations against the base
+// commit with benchstat; ns/op is a development-machine trend only. The
+// zero-allocation fast path is asserted by
+// TestFactoryResolveOwnershipUnitUnsharedDoesNotAllocate.
 func BenchmarkFactoryValidateConfigUnshared(b *testing.B) {
 	resolver, err := secretresolver.NewAtomicResolver(nil)
 	require.NoError(b, err)

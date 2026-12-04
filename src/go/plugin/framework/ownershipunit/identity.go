@@ -103,6 +103,9 @@ func jobID(plugin, module, job string) (string, error) {
 	if strings.Contains(job, ":") {
 		return "", errors.New("job name contains ':'")
 	}
+	if strings.ContainsRune(job, 0) {
+		return "", errors.New("job name contains a NUL byte")
+	}
 	id := TypeJob + ":" + plugin + ":" + module + ":" + job
 	if !ownership.ValidUnitID(id) {
 		return "", fmt.Errorf("the job name is too long to identify a shared job; set %s.name", OptionKey)

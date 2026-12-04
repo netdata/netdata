@@ -16,7 +16,8 @@ type Unit struct {
 	ID string
 	// Group is the job's group; empty means the provider's only group.
 	Group string
-	// Label names the job for operators. It holds no configured value.
+	// Label names the job for operators by its plugin, module and job names;
+	// it holds no address, credential or other target value.
 	Label Label
 }
 
