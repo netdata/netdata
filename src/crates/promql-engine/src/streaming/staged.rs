@@ -197,11 +197,28 @@ impl ProductiveTick {
         }
     }
 
-    pub(super) fn push(&mut self, ordinal: usize, value: OwnedValue) {
+    pub(super) fn stage(
+        &mut self,
+        ordinal: usize,
+        value: SelectorValue<'_>,
+        request_maps: &[Map],
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        let value = match request_maps.last() {
+            // The first request-side timestamp needs only the presence of the completed child.
+            Some(Map::Function(PointwiseFunction::Timestamp)) => OwnedValue::Float(0.0),
+            Some(_) => match value.as_ref() {
+                SampleValueRef::Float(number) => OwnedValue::Float(number),
+                _ => return Ok(()), // A calendar function ignores histograms.
+            },
+            None => value.into_owned(control, account)?,
+        };
         if matches!(value, OwnedValue::Float(_)) {
             self.floats.add(1);
         }
         self.values.push((ordinal, value));
+        Ok(())
     }
 
     pub(super) fn check_before<Q: QueryProvider>(
@@ -236,7 +253,23 @@ impl ProductiveTick {
         sink: &mut S,
         control: &Control,
         account: &QueryAccounting,
+        maps: &[Map],
+        query: &CompiledQuery,
+        notes: &mut AnnotationBuilder,
     ) -> Result<(), ExecutionError> {
+        if maps.is_empty() {
+            return self.publish_with(
+                catalog,
+                selector,
+                series_labels,
+                grid,
+                sink,
+                control,
+                account,
+                |_, _, point| Ok(Some(SelectorValue::Borrowed(point.value))),
+            );
+        }
+        let mut effects = MapEffects::new(maps, query, control, account);
         self.publish_with(
             catalog,
             selector,
@@ -245,12 +278,17 @@ impl ProductiveTick {
             sink,
             control,
             account,
-            |_, _, point| Ok(Some(SelectorValue::Borrowed(point.value))),
-        )
+            |ordinal, series, point| {
+                effects.apply(point.into(), point.time_ms, ordinal, |vector| {
+                    series_labels.metric_at(series, vector, control, account)
+                })
+            },
+        )?;
+        effects.finish(notes)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn publish_with<'q, Q: QueryProvider, S: OutputSink>(
+    fn publish_with<'q, Q: QueryProvider, S: OutputSink>(
         mut self,
         catalog: &Catalog<'q, Q>,
         selector: NodeId,

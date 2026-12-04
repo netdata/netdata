@@ -418,16 +418,22 @@ impl Plan {
             return Err(unsupported().into());
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut invariant_depth = None;
         let (function, parameters, argument) = loop {
+            if invariant_depth.is_none() && prepared.flags().invariants[node.0] {
+                invariant_depth = Some(maps.len());
+            }
             if let Some(child) =
                 maps::map_child(query, prepared, node, &mut maps, control, account)?
             {
-                if matches!(
-                    maps.last(),
-                    Some(Map::Function(
-                        PointwiseFunction::Timestamp | PointwiseFunction::StartTimestamp { .. }
-                    ))
-                ) {
+                if aggregate.is_some()
+                    && matches!(
+                        maps.last(),
+                        Some(Map::Function(
+                            PointwiseFunction::Timestamp | PointwiseFunction::StartTimestamp { .. }
+                        ))
+                    )
+                {
                     return Err(unsupported().into());
                 }
                 node = arena.unparenthesized(child, control, account)?;
@@ -553,18 +559,24 @@ impl Plan {
             0
         };
         let operator = if instant || fixed {
-            let invariant = fixed && prepared.flags().invariants[query.expression.root.0];
             let fixed_prediction = fixed
                 && function == RangeFunction::Numeric(NumericRangeFunction::PredictLinear)
                 && node == root
                 && matches!(series_root, SeriesRoot::Values);
+            let root_invariant = prepared.flags().invariants[query.expression.root.0];
+            let request_maps = if fixed && !root_invariant && !fixed_prediction {
+                maps::request_map_depth(&maps, invariant_depth, series_root)
+                    .ok_or_else(unsupported)?
+            } else {
+                0
+            };
+            let invariant = fixed && (root_invariant || request_maps != 0);
             if aggregate.is_some()
                 || outer.is_some()
                 || offset_ns % 1_000_000 != 0
                 || range_ns <= 0
                 || range_ns % 1_000_000 != 0
                 || s.modifiers.start_or_end.is_some() && !fixed
-                || fixed && !invariant && !fixed_prediction
                 || !grid.steps().is_ok_and(|steps| steps > 0)
             {
                 return Err(unsupported().into());
@@ -600,6 +612,7 @@ impl Plan {
                 parameters,
                 output: grid,
                 invariant,
+                request_maps,
                 value_time_ms: prepared.scope_header(node, header).start_ms,
                 source_end_ms,
                 matrix,

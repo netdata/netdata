@@ -3,9 +3,7 @@
 
 use super::*;
 use crate::{
-    pointwise::PointwiseFunction,
     query_scopes::Traversal,
-    result::OwnedValue,
     storage::LabelsRef,
     streaming::selector::{SelectorPoint, SelectorSchedule, open_clock_member, scan_projected},
 };
@@ -68,17 +66,13 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
                 return Ok(missing.present(time_ms, self.control, self.account)?);
             }
             SelectionTarget::Staged(tick) => {
-                let value = match self.plan.maps[..self.plan.request_maps].last() {
-                    // A request timestamp needs only the presence of the completed child.
-                    Some(Map::Function(PointwiseFunction::Timestamp)) => OwnedValue::Float(0.0),
-                    Some(_) => match value.as_ref() {
-                        SampleValueRef::Float(number) => OwnedValue::Float(number),
-                        _ => return Ok(()), // Calendar functions ignore histograms.
-                    },
-                    None => value.into_owned(self.control, self.account)?,
-                };
-                tick.push(ordinal, value);
-                return Ok(());
+                return tick.stage(
+                    ordinal,
+                    value,
+                    &self.plan.maps[..self.plan.request_maps],
+                    self.control,
+                    self.account,
+                );
             }
             SelectionTarget::Direct => {}
         }
@@ -129,20 +123,7 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
                     end_ms: first,
                     interval_ms: self.plan.schedule.step_ms,
                 });
-                let maps = &self.plan.maps[..self.plan.request_maps];
-                if maps.is_empty() {
-                    return tick.publish(
-                        catalog,
-                        self.plan.selector,
-                        labels,
-                        grid,
-                        self.sink,
-                        control,
-                        account,
-                    );
-                }
-                let mut effects = MapEffects::new(maps, query, control, account);
-                tick.publish_with(
+                tick.publish(
                     catalog,
                     self.plan.selector,
                     labels,
@@ -150,14 +131,10 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
                     self.sink,
                     control,
                     account,
-                    |ordinal, series, point| {
-                        effects.apply(point.into(), point.time_ms, ordinal, |vector| {
-                            labels.metric_at(series, vector, control, account)
-                        })
-                    },
-                )?;
-                effects.finish(notes)?;
-                Ok(())
+                    &self.plan.maps[..self.plan.request_maps],
+                    query,
+                    notes,
+                )
             }
             SelectionTarget::Direct => Ok(()),
         }
@@ -250,25 +227,10 @@ impl SelectionPlan {
                         return Ok(None);
                     }
                     let request_maps = if fixed && !prepared.flags().invariants[expression.root.0] {
-                        let Some(depth) = invariant_depth else {
+                        let Some(depth) = maps::request_map_depth(&maps, invariant_depth, root)
+                        else {
                             return Ok(None);
                         };
-                        let outer = &maps[..depth];
-                        if !matches!(root, SeriesRoot::Values)
-                            || outer.iter().copied().any(Map::needs_tick_diagnostics)
-                            || !matches!(
-                                outer.last(),
-                                Some(Map::Function(
-                                    PointwiseFunction::Timestamp
-                                        | PointwiseFunction::Float(
-                                            crate::float_functions::FloatFunction::Calendar(_),
-                                            _
-                                        )
-                                ))
-                            )
-                        {
-                            return Ok(None);
-                        }
                         depth
                     } else {
                         0
@@ -279,16 +241,6 @@ impl SelectionPlan {
                             || !grid.steps().is_ok_and(|steps| steps > 0)
                             || prepared.offset(node, selector.modifiers.original_offset) % 1_000_000
                                 != 0
-                            || !clock_values
-                                && maps[request_maps..].iter().any(|map| {
-                                    matches!(
-                                        map,
-                                        Map::Function(
-                                            PointwiseFunction::Timestamp
-                                                | PointwiseFunction::StartTimestamp { .. }
-                                        )
-                                    )
-                                })
                             || !crate::evaluator::supports_selector_clock(
                                 node,
                                 &selector.modifiers,

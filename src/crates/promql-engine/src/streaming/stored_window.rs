@@ -17,6 +17,7 @@ pub(super) struct StoredWindow {
     pub(super) parameters: [f64; 2],
     pub(super) output: Grid,
     pub(super) invariant: bool,
+    pub(super) request_maps: usize,
     pub(super) value_time_ms: i64,
     pub(super) source_end_ms: i64,
     pub(super) matrix: MatrixInterval,
@@ -78,6 +79,7 @@ impl Plan {
             .absence()
             .map(|arg| MissingTicks::new(arg, window.output, window.invariant, account));
         let progress = PrimaryProgress::new(account, 0, !window.invariant);
+        let (request_maps, child_maps) = self.maps.split_at(window.request_maps);
         let mut run = FoldRun {
             plan: self,
             compiled,
@@ -87,7 +89,7 @@ impl Plan {
             control,
             account,
             work: WindowWork::default(),
-            map_effects: MapEffects::new(&self.maps, compiled, control, account),
+            map_effects: MapEffects::new(child_maps, compiled, control, account),
         };
         let changing = !window.invariant
             && window.output.start_ms + window.output.interval_ms <= window.output.end_ms;
@@ -163,7 +165,7 @@ impl Plan {
                                 missing.present(window.value_time_ms, control, account)?;
                                 missing.finish_member(control, account)?;
                             } else {
-                                tick.push(ordinal, value.into_owned(control, account)?);
+                                tick.stage(ordinal, value, request_maps, control, account)?;
                             }
                         }
                         Ok(())
@@ -198,6 +200,9 @@ impl Plan {
             sink,
             control,
             account,
+            request_maps,
+            compiled,
+            notes,
         )
     }
 }

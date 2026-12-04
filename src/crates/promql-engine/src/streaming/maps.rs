@@ -240,6 +240,29 @@ pub(super) enum Map {
     },
 }
 
+/// Outer request maps consume a completed invariant child on its caller's clock.
+pub(super) fn request_map_depth(
+    maps: &[Map],
+    invariant_depth: Option<usize>,
+    root: SeriesRoot,
+) -> Option<usize> {
+    let depth = invariant_depth?;
+    let outer = &maps[..depth];
+    (matches!(root, SeriesRoot::Values)
+        && !outer.iter().copied().any(Map::needs_tick_diagnostics)
+        && matches!(
+            outer.last(),
+            Some(Map::Function(
+                PointwiseFunction::Timestamp
+                    | PointwiseFunction::Float(
+                        crate::float_functions::FloatFunction::Calendar(_),
+                        _
+                    )
+            ))
+        ))
+    .then_some(depth)
+}
+
 pub(super) fn map_child(
     query: &CompiledQuery,
     prepared: &Prepared<'_>,

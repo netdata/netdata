@@ -1105,6 +1105,60 @@ fn a_stored_window_counts_completed_members_and_stages_only_productive_values() 
 }
 
 #[test]
+fn computed_clock_maps_preserve_the_fixed_child_and_the_request_ticks() {
+    let engine = Engine::default();
+    let mut options = EngineOptions {
+        start_timestamps: true,
+        ..EngineOptions::default()
+    };
+    options.parser.experimental_functions = true;
+    let ticks = [(1500, 1.5_f64), (2500, 2.5), (3500, 3.5)];
+    for (expression, productive) in [
+        ("timestamp(last_over_time(counter_total[2s] @ 3))", true),
+        (
+            "timestamp(last_over_time(counter_total[2s] @ 3) > 100)",
+            false,
+        ),
+        (
+            "start_timestamp(last_over_time(counter_total[2s] @ 3))",
+            false,
+        ),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), options, &Control::default())
+            .unwrap();
+        let provider = FixtureProvider::new(5, 1, 1);
+        let (answer, cost) = collect(&query, &provider, range(1500, 3500, 1000), true);
+        assert!(answer.annotations.is_empty(), "{expression}");
+        if productive {
+            assert_eq!(answer.series.len(), 1);
+            assert_eq!(
+                floats(&answer.series[0]),
+                ticks.map(|(t, v)| (t, v.to_bits()))
+            );
+        } else {
+            assert!(answer.series.is_empty(), "{expression}");
+        }
+        let samples = cost.statistics.samples;
+        assert_eq!(
+            (samples.total_queryable_samples, samples.samples_read),
+            (6, 2)
+        );
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            1,
+            "{expression}"
+        );
+        drop(answer);
+        cost.assert_memory_released();
+    }
+}
+
+#[test]
 fn a_fixed_prediction_fits_at_each_request_tick_on_one_reader() {
     fn sample(index: usize) -> Sample {
         let (time_ms, value) = [(6100, 0.1), (7177, 0.2), (8000, 0.4)][index];
@@ -1598,8 +1652,14 @@ fn histogram_distribution_maps_compose_and_warn_on_empty_input() {
         ),
         ("histogram_count(-last_over_time(counter_total[3s]))", -4.0),
         ("histogram_sum(last_over_time(counter_total[3s]) * 2)", 24.0),
-        ("abs(histogram_count(last_over_time(counter_total[3s])))", 4.0),
-        ("abs(histogram_stdvar(last_over_time(counter_total[3s])))", 1.0),
+        (
+            "abs(histogram_count(last_over_time(counter_total[3s])))",
+            4.0,
+        ),
+        (
+            "abs(histogram_stdvar(last_over_time(counter_total[3s])))",
+            1.0,
+        ),
     ] {
         let query = engine
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
