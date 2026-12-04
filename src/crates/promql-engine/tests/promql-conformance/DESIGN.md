@@ -2611,6 +2611,38 @@ reader when the five-minute window covers its complete bounds.
 
 [Fixed-matrix prediction values, fault controls and generic replay costs](streaming-fixed-prediction-qualification.json)
 
+At `4c231ed77f`, a fixed `predict_linear` over eligible tier-zero gauges
+keeps the acquired compressed pages until that member's last fit. Each
+request tick still feeds the same regression in chronological order with
+its own reference time. External providers use their existing cursor.
+Streaming completed 13,540 of 21,442 cases in each panel. All 209,892
+previously completed responses and 3,408 external fixture observations
+were identical. Both optimized suites passed 1,245 tests with two ignored.
+
+On the one-hour grid, 20 series each produced 241 exact forecasts from a
+fixed five-minute window. Native latest independently verified the input.
+Each series retained one or two pages and released them before the next
+series opened. All 4,800 replays used the original pages, with zero replay
+acquisitions and lookups. Four paired restores gave the following medians.
+
+| Reader | First / repeat HTTP ms | Repeat CPU ms | Page acquisitions | Codec-prefix positions | Warm owned / pinned B |
+|---|---:|---:|---:|---:|---:|
+| Frozen | 990.42 / 965.27 | 988.62 | 16,890 | 11,347,254 | 213,313 / 3,272 |
+| Streaming, generic cursor | 237.19 / 218.70 | 226.56 | 2,425 | 2,276,978 | 169,377 / 3,272 |
+| Streaming, retained pages | 283.25 / 261.53 | 270.15 | 25 | 2,267,569 | 169,380 / 6,544 |
+
+Retaining the pages raised repeat CPU by 19%. In the warmed 20-member
+Callgrind run the engine executed 2.744 billion instructions, up from
+2.521 billion. Deadline checks increased from 80,829 to 1,507,589 because
+the retained visitor polled per decoded point. The regression arithmetic
+took 596 million instructions in both arms. Positioning the compressed
+decoder took 504 million instructions, 18.4% of the retained total.
+Those are instruction shares. The elapsed and CPU times above came from
+uninstrumented requests. The page and batch polling change is being
+qualified separately. The stage 3 replay cost register retains the
+decoder-prefix measurement.
+[Storage traces, matched timings and instruction attribution](streaming-retained-fixed-prediction-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
