@@ -272,6 +272,25 @@ func TestEvaluate(t *testing.T) {
 				Units:         []Unit{},
 			},
 		},
+		"a takeover request on an active member changes nothing": {
+			epoch: 4,
+			prep: func(c *Core) {
+				c.Promote()
+				c.Evaluate(at(time.Second), nil)
+				c.Promote()
+			},
+			now: at(2 * time.Second),
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateActive,
+					Epoch: 5,
+				},
+				Active:        "a",
+				ActiveMembers: []string{"a"},
+				Units:         []Unit{},
+			},
+		},
 		"an active member steps down for a higher-ranked active peer": {
 			prep:  func(c *Core) { c.Promote(); c.Evaluate(at(time.Second), nil) },
 			now:   at(2 * time.Second),

@@ -16,3 +16,23 @@ groups:
         dimensions:
           - selector: takeover_epoch
             name: epoch
+  - family: Members
+    metrics: [members_alive, members_failed, members_left, active_members]
+    charts:
+      - context: members
+        title: High availability group members
+        units: members
+        type: stacked
+        dimensions:
+          - selector: members_alive
+            name: alive
+          - selector: members_failed
+            name: failed
+          - selector: members_left
+            name: left
+      - context: active_members
+        title: High availability group active members
+        units: members
+        dimensions:
+          - selector: active_members
+            name: active

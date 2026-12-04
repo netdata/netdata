@@ -61,6 +61,7 @@ import (
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/httpcheck"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/icecast"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/intelgpu"
+	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/ioping"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/ipfs"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/isc_dhcpd"
 	_ "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/jetson"

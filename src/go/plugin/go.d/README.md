@@ -23,7 +23,7 @@ All capabilities are set automatically during Netdata installation using the [of
 |:--------------------|:---------------------------------------------------------------------------------------------------------:|
 | CAP_NET_RAW         |      [Ping](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/ping#readme)      |
 | CAP_NET_ADMIN       | [Wireguard](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/wireguard#readme) |
-| CAP_DAC_READ_SEARCH | [Filecheck](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/filecheck#readme) |
+| CAP_DAC_READ_SEARCH | [Filecheck](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/filecheck#readme), [IOPing](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/ioping#readme) |
 
 ## Available collectors
 
@@ -75,6 +75,7 @@ All capabilities are set automatically during Netdata installation using the [of
 | [httpcheck](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/httpcheck)                   |       Any HTTP Endpoint       |
 | [icecast](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/icecast)                       |            Icecast            |
 | [intelgpu](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/intelgpu)                     |     Intel integrated GPU      |
+| [ioping](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/ioping)                       |      Storage I/O latency      |
 | [ipfs](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/ipfs)                             |             IPFS              |
 | [isc_dhcpd](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/isc_dhcpd)                   |           ISC DHCP            |
 | [jetson](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/jetson)                         |         NVIDIA Jetson         |
