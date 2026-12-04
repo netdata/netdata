@@ -31,8 +31,10 @@ func TestCollector_TargetIdentity(t *testing.T) {
 	}{
 		"IPv4":                        {config: "host: 192.0.2.10\n", want: endpoint("192.0.2.10")},
 		"IPv4-mapped IPv6":            {config: "host: '::ffff:192.0.2.10'\n", want: endpoint("192.0.2.10")},
+		"IPv6 with a zone":            {config: "host: 'FE80::1%eth0'\n", want: endpoint("fe80::1%eth0")},
 		"DNS name case and dot":       {config: "host: ' Win-Host.Example.  '\n", want: endpoint("win-host.example")},
-		"secret reference as written": {config: "host: ${env:WINDOWS_HOST}\n", want: endpoint("${env:windows_host}")},
+		"secret reference as written": {config: "host: ${env:WINDOWS_HOST}\n", want: endpoint("${env:WINDOWS_HOST}")},
+		"reference inside a name":     {config: "host: ${env:SITE}.Example\n", want: endpoint("${env:SITE}.Example")},
 		"no host":                     {config: "username: monitor\n", wantErr: true},
 	}
 	for name, test := range tests {
@@ -106,4 +108,18 @@ func TestCollector_TargetIdentitySources(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, fromYAML, fromJSON)
+}
+
+// References that differ only in case name different values, so they are
+// different targets; host names that differ only in case are one host.
+func TestCollector_TargetIdentityCase(t *testing.T) {
+	identity := func(config string) ownershipunit.TargetIdentity {
+		t.Helper()
+		got, err := wmiTargetIdentity(t, config)
+		require.NoError(t, err)
+		return got
+	}
+
+	assert.NotEqual(t, identity("host: ${env:WINDOWS_HOST}\n"), identity("host: ${env:windows_host}\n"))
+	assert.Equal(t, identity("host: Win-Host.Example\n"), identity("host: win-host.example\n"))
 }
