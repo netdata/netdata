@@ -175,6 +175,9 @@ member declares a silent member failed within it, for every group size.
   an IP literal, a host name in any letter case) are one peer.
 - Failover bound: a failed active member is replaced within `failure_timeout + hold_down` plus one exchange of
   advertisements (15 s and a little with the defaults); a graceful stop within `hold_down`.
+- Both bounds include the durable write of the new takeover epoch: a member that takes over reports itself active only
+  after the state file is written and synced. On Windows Server with real-time antivirus scanning, 300 such writes took
+  4 to 172 ms, a median of 11 to 15 ms.
 
 ## Operator surface
 
