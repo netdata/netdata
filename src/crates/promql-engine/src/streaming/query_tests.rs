@@ -2247,6 +2247,75 @@ fn stored_extended_rates_keep_boundary_resets_in_reference_order() {
 }
 
 #[test]
+fn moving_anchored_transitions_expire_a_shared_predecessor_at_each_ticks_left_edge() {
+    fn sample(index: usize) -> Sample {
+        let (time_ms, value) = [
+            (0, 9.0),
+            (2000, f64::from_bits(STALE_NAN_BITS)),
+            (4000, 2.0),
+        ][index];
+        Sample {
+            time_ms,
+            value: SampleValue::Float(value),
+            ..crate::test_storage::counter(index)
+        }
+    }
+
+    let engine = Engine::default();
+    for (width, lookback, last, expected, units) in [
+        (
+            "3s",
+            2000,
+            7000,
+            vec![(4000, 1.0_f64), (5000, 0.), (6000, 0.)],
+            5,
+        ),
+        ("2s", 3000, 6000, vec![(4000, 1.0_f64), (5000, 0.)], 4),
+    ] {
+        let mut options = EngineOptions {
+            lookback_ms: lookback,
+            ..EngineOptions::default()
+        };
+        options.parser.extended_range_selectors = true;
+        for name in ["changes", "resets"] {
+            let query = engine
+                .compile(
+                    format!("{name}(counter_total[{width}] anchored)").as_bytes(),
+                    options,
+                    &Control::default(),
+                )
+                .unwrap();
+            for private in [false, true] {
+                let mut provider = FixtureProvider::new(3, 1, 1);
+                provider.series[0].source.sample = sample;
+                let (answer, cost) = collect(&query, &provider, range(4000, last, 1000), private);
+                assert_eq!(
+                    floats(&answer.series[0]),
+                    expected
+                        .iter()
+                        .map(|(t, v)| (*t, v.to_bits()))
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(cost.statistics.samples.total_queryable_samples, units);
+                if private {
+                    assert_eq!(cost.statistics.samples.samples_read, 2);
+                    assert_eq!(
+                        provider.series[0]
+                            .source
+                            .counters
+                            .opened
+                            .load(Ordering::Relaxed),
+                        1
+                    );
+                }
+                drop(answer);
+                cost.assert_memory_released();
+            }
+        }
+    }
+}
+
+#[test]
 fn anchored_transitions_count_the_widened_matrix_and_compare_only_its_last_baseline() {
     fn sample(i: usize) -> Sample {
         let (seconds, value) = [

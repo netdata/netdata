@@ -347,6 +347,10 @@ pub(crate) struct Previous {
     float_samples: Option<crate::statistics::OwnedSamples>,
 }
 impl Previous {
+    pub(crate) fn time_ms(&self) -> i64 {
+        self.time_ms
+    }
+
     pub(crate) fn advance(
         slot: &mut Option<Self>,
         sample: SampleRef<'_>,

@@ -32,6 +32,7 @@ pub(crate) enum WindowOperator {
         kind: FoldKind,
         start_timestamps: bool,
         histogram_resets: bool,
+        anchored: bool,
     },
     Instant {
         counter: bool,
@@ -239,6 +240,7 @@ pub(crate) enum FloatWindows {
         kind: FoldKind,
         start_timestamps: bool,
         histogram_resets: bool,
+        anchored: bool,
     },
     Instant {
         windows: OccupiedWindows<()>,
@@ -282,6 +284,7 @@ impl WindowOperator {
                 kind,
                 start_timestamps,
                 histogram_resets,
+                anchored,
             } => FloatWindows::Transitions {
                 windows: OccupiedWindows::new(first, account),
                 previous: None,
@@ -290,6 +293,7 @@ impl WindowOperator {
                 kind,
                 start_timestamps,
                 histogram_resets,
+                anchored,
             },
             Self::Instant {
                 counter,
@@ -418,6 +422,7 @@ impl FloatWindows {
                     kind,
                     start_timestamps,
                     histogram_resets,
+                    anchored,
                 },
                 value,
             ) if *kind == FoldKind::Changes
@@ -441,7 +446,16 @@ impl FloatWindows {
                     return Ok(());
                 }
                 let value = window_value(value, time, end);
+                let previous_time = previous.as_ref().map(Previous::time_ms);
+                let before_pair = windows.position;
                 if failure.is_none() {
+                    if *anchored
+                        && (time <= end - schedule.range_ns / 1_000_000
+                            || previous_time.is_some_and(|p| p <= end - schedule.width))
+                    {
+                        // No tick can use this incoming pair. Keep the current sample as the new anchor.
+                        *previous = None;
+                    }
                     if previous.is_some() {
                         work.folds = work.folds.saturating_add(1);
                     }
@@ -468,8 +482,30 @@ impl FloatWindows {
                         Err(error) => return Err(crate::range_step::fold_error(error).into()),
                     }
                 }
-                // Exclude the pair entering the first member and include that member's weight.
+                // Ordinary windows exclude the pair entering their first member.
                 windows.open_at_position(time, last, schedule, *units, control, work)?;
+                if *anchored && failure.is_none() {
+                    let width = schedule.range_ns / 1_000_000;
+                    // Settle-before-receive keeps each open tick at or after this sample.
+                    // The preceding live point identifies the prefix already holding an interior member.
+                    let first = previous_time.map_or(0, |p| {
+                        windows
+                            .active
+                            .partition_point(|(tick, _, _)| p > tick - width)
+                    });
+                    let mut stride = ControlStride::new(control);
+                    for (tick, baseline, _) in &mut windows.active[first..] {
+                        if time <= *tick - width {
+                            break;
+                        }
+                        stride.tick()?;
+                        *baseline = if previous_time.is_some_and(|p| p > *tick - schedule.width) {
+                            before_pair
+                        } else {
+                            windows.position
+                        };
+                    }
+                }
                 *units += u128::from(weight(value));
             }
             _ => {
@@ -584,15 +620,20 @@ impl FloatWindows {
                 previous,
                 failure,
                 units,
+                anchored,
                 ..
             } => {
                 windows.finish_before(time, control, |end, before_units, transitions| {
                     if let Some(error) = failure.take() {
                         return Err(error.into_inner().into());
                     }
+                    let productive = !*anchored
+                        || previous
+                            .as_ref()
+                            .is_some_and(|p| p.time_ms() > end - schedule.range_ns / 1_000_000);
                     emit(
                         end,
-                        Some(transitions as i64 as f64),
+                        productive.then_some(transitions as i64 as f64),
                         report_units(*units - before_units, captures.accounting()),
                         false,
                     )
@@ -1220,6 +1261,7 @@ mod tests {
                 kind: FoldKind::Changes,
                 start_timestamps: false,
                 histogram_resets: false,
+                anchored: false,
             }
             .open(2000, &account);
             let mut ticks = Vec::new();
@@ -1270,6 +1312,71 @@ mod tests {
     }
 
     #[test]
+    fn anchored_resets_skip_comparisons_between_discarded_histogram_anchors() {
+        let account = EngineAccounting::default().query();
+        let control = Control::default();
+        let schedule = WindowSchedule {
+            step_ms: 1000,
+            width: 6000,
+            range_ns: 2_000_000_000,
+            max_windows: 6,
+        };
+        let ticks = TimeBounds {
+            start_ms: 6000,
+            end_ms: 6000,
+        };
+        let mut windows = WindowOperator::Transitions {
+            kind: FoldKind::Resets,
+            start_timestamps: false,
+            histogram_resets: true,
+            anchored: true,
+        }
+        .open(6000, &account);
+        let mut captures = OwnedSamples::new(&account, 0);
+        let mut work = WindowWork::default();
+        let mut units = 0;
+        for (time_ms, count) in [(1000, 9.), (3000, 5.), (5000, 2.)] {
+            let h = crate::histogram::FloatHistogram {
+                count,
+                ..Default::default()
+            };
+            let value = SampleValueRef::FloatHistogram(h.as_ref());
+            units += weight(value);
+            windows
+                .receive(
+                    &SampleRef {
+                        time_ms,
+                        start_time_ms: 0,
+                        value,
+                    },
+                    ticks,
+                    schedule,
+                    &control,
+                    &mut captures,
+                    &mut work,
+                )
+                .unwrap();
+            assert_eq!(work.folds, u64::from(time_ms == 5000));
+        }
+        let mut points = Vec::new();
+        windows
+            .finish_before(
+                6001,
+                schedule,
+                &control,
+                &mut captures,
+                &mut |_, v, n, _| {
+                    points.push((v, n));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(points, [(Some(1.), units)]);
+        drop((windows, captures));
+        account.snapshot().assert_memory_released();
+    }
+
+    #[test]
     fn a_checked_reset_error_surfaces_when_the_first_affected_window_completes() {
         let account = EngineAccounting::default().query();
         let control = Control::default();
@@ -1284,6 +1391,7 @@ mod tests {
             kind: FoldKind::Resets,
             start_timestamps: false,
             histogram_resets: true,
+            anchored: false,
         }
         .open(2000, &account);
         let mut work = WindowWork::default();
@@ -1355,6 +1463,7 @@ mod tests {
                 kind,
                 start_timestamps,
                 histogram_resets: false,
+                anchored: false,
             }
             .open(2000, &account);
             let mut work = WindowWork::default();

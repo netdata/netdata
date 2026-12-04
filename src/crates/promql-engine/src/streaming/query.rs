@@ -150,6 +150,7 @@ impl Operator {
         parameters: [f64; 2],
         start_timestamps: bool,
         histogram_resets: bool,
+        anchored: bool,
     ) -> Self {
         let operator = match function {
             RangeFunction::Numeric(kind) => {
@@ -183,6 +184,7 @@ impl Operator {
                     kind,
                     start_timestamps,
                     histogram_resets,
+                    anchored,
                 }
             }
             RangeFunction::Fold(FoldKind::Count) => WindowOperator::Count,
@@ -386,7 +388,7 @@ impl Plan {
                 {
                     return Err(unsupported().into());
                 }
-                let (schedule, last) = window_schedule(grid, *range).ok_or_else(unsupported)?;
+                let (schedule, last) = window_schedule(grid, *range, 0).ok_or_else(unsupported)?;
                 outer = Some(subquery::Average {
                     node: root,
                     first: grid.start_ms,
@@ -518,7 +520,19 @@ impl Plan {
                 function,
                 RangeFunction::Fold(FoldKind::Changes | FoldKind::Resets)
             );
-        if extended && (!(instant || fixed) || (extended_rate.is_none() && !anchored_transition)) {
+        let moving_anchor = anchored_transition
+            && !s.smoothed
+            && !instant
+            && !fixed
+            && aggregate.is_none()
+            && outer.is_none()
+            && !s.skip_histogram_buckets
+            && range_ns > 0
+            && range_ns % 1_000_000 == 0;
+        if extended
+            && !moving_anchor
+            && (!(instant || fixed) || (extended_rate.is_none() && !anchored_transition))
+        {
             // Literal arguments have no source effects. A reached root rejects before expansion.
             if node == root
                 && matches!(series_root, SeriesRoot::Values)
@@ -534,6 +548,17 @@ impl Plan {
             }
             return Err(unsupported().into());
         }
+        let lookback_ns = if extended {
+            let lookback = prepared.lookback_ns(query.options.lookback_ms);
+            if lookback < 0
+                || lookback / 1_000_000 != prepared.lookback_ms(query.options.lookback_ms)
+            {
+                return Err(unsupported().into());
+            }
+            lookback
+        } else {
+            0
+        };
         let operator = if instant || fixed {
             let invariant = fixed && prepared.flags().invariants[query.expression.root.0];
             let fixed_prediction = fixed
@@ -551,17 +576,6 @@ impl Plan {
             {
                 return Err(unsupported().into());
             }
-            let lookback_ns = if extended {
-                let lookback = prepared.lookback_ns(query.options.lookback_ms);
-                if lookback < 0
-                    || lookback / 1_000_000 != prepared.lookback_ms(query.options.lookback_ms)
-                {
-                    return Err(unsupported().into());
-                }
-                lookback
-            } else {
-                0
-            };
             let header = prepared.evaluator_header();
             inner_grid = Grid::from(prepared.scope_header(selector, header));
             if fixed_prediction {
@@ -655,9 +669,17 @@ impl Plan {
                 parameters,
                 query.options.start_timestamps,
                 aggregate.is_none(),
+                moving_anchor,
             )
         };
-        let (schedule, last) = window_schedule(inner_grid, range_ns).ok_or_else(unsupported)?;
+        // Anchored transitions count the widened matrix but need an interior member to emit.
+        let extra_lookback_ms = if moving_anchor {
+            lookback_ns / 1_000_000
+        } else {
+            0
+        };
+        let (schedule, last) =
+            window_schedule(inner_grid, range_ns, extra_lookback_ms).ok_or_else(unsupported)?;
         let projection = map_labels(&maps, operator.labels(), query.options.delayed_name_removal);
         Ok(PreparedQuery::Windows(Self {
             selector,
@@ -995,7 +1017,9 @@ impl Plan {
             &[Option<AnnotationKind>],
         ) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        let initial_matrix = self.statistics_only.then_some(TimeBounds {
+        let prime_matrix = self.statistics_only
+            || matches!(operator, WindowOperator::Transitions { anchored: true, .. });
+        let initial_matrix = prime_matrix.then_some(TimeBounds {
             start_ms: self.first - self.schedule.width,
             end_ms: self.first,
         });
@@ -1277,13 +1301,14 @@ fn plain_time(m: &crate::frontend::ast::SelectorModifiers, offset_ns: i64) -> bo
     offset_ns == 0 && m.timestamp.is_none() && m.start_or_end.is_none()
 }
 
-fn window_schedule(grid: Grid, range_ns: i64) -> Option<(WindowSchedule, i64)> {
-    let width = range_ns / 1_000_000;
+fn window_schedule(grid: Grid, range_ns: i64, lookback_ms: i64) -> Option<(WindowSchedule, i64)> {
+    let interior_width = range_ns / 1_000_000;
+    let width = interior_width.checked_add(lookback_ms)?;
     let span = grid.end_ms.checked_sub(grid.start_ms)?;
     if !grid.forward_without_wrap()
-        || width <= 0
+        || interior_width <= 0
         || grid.start_ms.checked_sub(width).is_none()
-        || (span >= grid.interval_ms && grid.interval_ms > width)
+        || (span >= grid.interval_ms && grid.interval_ms > interior_width)
     {
         return None;
     }
