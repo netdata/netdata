@@ -12,6 +12,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/jobconfig"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/process"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/workload"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -23,17 +24,20 @@ var configSchema string
 
 const defaultUpdateEvery = 10
 
+var scopeNames = [...]string{"app", "cgroup", "service"}
+var eventNames = [...]string{"process_starts", "thread_starts", "task_exits", "task_releases", "failed_task_creations"}
+
 type Config struct {
 	UpdateEvery  int  `yaml:"update_every,omitempty" json:"update_every"`
 	CollectPIDs  bool `yaml:"collect_pids,omitempty" json:"collect_pids"`
 	ReportErrors bool `yaml:"report_errors,omitempty" json:"report_errors"`
 }
 
-func Register(reg collectorapi.Registry) {
+func Register(reg collectorapi.Registry, classifiers *workload.Service) {
 	reg.Register("process", collectorapi.Creator{
 		Defaults:        collectorapi.Defaults{UpdateEvery: defaultUpdateEvery, Disabled: true},
 		InstancePolicy:  collectorapi.InstancePolicySingle,
-		CreateV2:        func() collectorapi.CollectorV2 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New(classifiers) },
 		Config:          func() any { return &Config{} },
 		JobConfigSchema: configSchema,
 	})
@@ -46,9 +50,9 @@ type Collector struct {
 	store         metrix.CollectorStore
 	meter         metrix.SnapshotMeter
 	scopedMetrics [3][5]metrix.SnapshotCounter
-	scoped        *scopedRuntime
+	scoped        *workload.Subscription
+	classifiers   *workload.Service
 	openScoped    func(bool) (native.ScopedReader, error)
-	openFeed      func(context.Context, func(string, ...any)) (*scopeFeed, error)
 	processes     metrix.SnapshotCounter
 	threads       metrix.SnapshotCounter
 	exited        metrix.SnapshotCounter
@@ -59,21 +63,21 @@ type Collector struct {
 	reader native.Reader
 }
 
-func New() *Collector {
+func New(classifiers *workload.Service) *Collector {
 	store := metrix.NewCollectorStore()
 	meter := store.Write().SnapshotMeter("")
 	c := &Collector{
-		Config:     Config{UpdateEvery: defaultUpdateEvery},
-		store:      store,
-		meter:      meter,
-		openScoped: native.OpenScoped,
-		openFeed:   openScopeFeed,
-		processes:  meter.Counter("process_starts"),
-		threads:    meter.Counter("thread_starts"),
-		exited:     meter.Counter("task_exits"),
-		released:   meter.Counter("task_releases"),
-		failed:     meter.Counter("failed_task_creations"),
-		open:       native.Open,
+		Config:      Config{UpdateEvery: defaultUpdateEvery},
+		store:       store,
+		meter:       meter,
+		openScoped:  native.OpenScoped,
+		classifiers: classifiers,
+		processes:   meter.Counter("process_starts"),
+		threads:     meter.Counter("thread_starts"),
+		exited:      meter.Counter("task_exits"),
+		released:    meter.Counter("task_releases"),
+		failed:      meter.Counter("failed_task_creations"),
+		open:        native.Open,
 	}
 	for i, scope := range scopeNames {
 		for j, name := range eventNames {
@@ -109,15 +113,15 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		if err != nil {
 			return fmt.Errorf("attach scoped process probes: %w", err)
 		}
-		feed, err := c.openFeed(ctx, c.Warningf)
+		subscription, err := c.classifiers.Subscribe(ctx, reader, c.Warningf, "process")
 		if err != nil {
 			reader.Close()
 			return fmt.Errorf("start process classification feed: %w", err)
 		}
 		c.reader = reader
-		c.scoped = &scopedRuntime{reader: reader, feed: feed, counts: newScopedCounts(), warn: c.Warningf}
+		c.scoped = subscription
 		ready()
-		return c.scoped.run(ctx)
+		return subscription.Run()
 	}
 	reader, err := c.open(c.ReportErrors)
 	if err != nil {
@@ -141,18 +145,18 @@ func (c *Collector) Collect(ctx context.Context) error {
 		return errors.New("process probes are not attached")
 	}
 	if c.scoped != nil {
-		c.scoped.mu.Lock()
-		defer c.scoped.mu.Unlock()
+		return c.scoped.Collect(func() error { return c.collectHost(ctx) }, c.observeScope)
 	}
+	return c.collectHost(ctx)
+}
+
+func (c *Collector) collectHost(ctx context.Context) error {
 	snapshot, err := c.reader.Read()
 	if err != nil {
 		return fmt.Errorf("read process counters: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
-	}
-	if c.scoped != nil {
-		c.observeScopes()
 	}
 	c.processes.ObserveTotal(metrix.SampleValue(snapshot.Processes))
 	c.threads.ObserveTotal(metrix.SampleValue(snapshot.Threads))
@@ -162,6 +166,16 @@ func (c *Collector) Collect(ctx context.Context) error {
 		c.failed.ObserveTotal(metrix.SampleValue(snapshot.Failed))
 	}
 	return nil
+}
+
+func (c *Collector) observeScope(series workload.Series) {
+	labels := c.meter.LabelSet(series.Labels...)
+	for kind, counter := range c.scopedMetrics[series.Class] {
+		if native.EventKind(kind) == native.FailedCreate && !c.ReportErrors {
+			continue
+		}
+		counter.ObserveTotal(metrix.SampleValue(series.Total(native.EventKind(kind))), labels)
+	}
 }
 
 func (c *Collector) Cleanup(context.Context) {

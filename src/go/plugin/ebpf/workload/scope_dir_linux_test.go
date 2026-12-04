@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package process
+package workload
 
 import (
 	"encoding/binary"
@@ -17,8 +17,9 @@ import (
 
 func TestScopeSocketRestarts(t *testing.T) {
 	const child = "NETDATA_TEST_PROCESS_SCOPE_EXIT"
+	discard := func(classification) {}
 	if os.Getenv(child) == "1" {
-		_, err := openScopeFeed(t.Context(), t.Logf)
+		_, err := openScopeFeed(t.Context(), discard, t.Logf)
 		require.NoError(t, err)
 		os.Exit(0) // leave the live socket files behind
 	}
@@ -34,10 +35,10 @@ func TestScopeSocketRestarts(t *testing.T) {
 		require.NoError(t, err)
 		require.NotZero(t, st.Mode()&os.ModeSocket)
 	}
-	feed, err := openScopeFeed(t.Context(), t.Logf)
+	closeFeed, err := openScopeFeed(t.Context(), discard, t.Logf)
 	require.NoError(t, err)
-	t.Cleanup(feed.close)
-	_, err = openScopeFeed(t.Context(), t.Logf)
+	t.Cleanup(closeFeed)
+	_, err = openScopeFeed(t.Context(), discard, t.Logf)
 	require.ErrorIs(t, err, unix.EWOULDBLOCK)
 	for _, name := range []string{"apps.sock", "cgroups.sock"} {
 		c, err := net.Dial("unixpacket", filepath.Join(dir, name))
@@ -121,7 +122,7 @@ func TestScopeSocketPermissions(t *testing.T) {
 	target := filepath.Join(run, "untouched")
 	require.NoError(t, os.WriteFile(target, []byte("keep"), 0o600))
 	require.NoError(t, os.Symlink(target, filepath.Join(dir, "apps.sock")))
-	_, err = openScopeFeed(t.Context(), t.Logf)
+	_, err = openScopeFeed(t.Context(), func(classification) {}, t.Logf)
 	require.ErrorContains(t, err, "unexpected file")
 	got, err := os.ReadFile(target)
 	require.NoError(t, err)

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package process
+package workload
 
 import (
 	"context"
@@ -28,13 +28,12 @@ func trustedPublisher(c *net.UnixConn) bool {
 	return err == nil && trusted
 }
 
-func openScopeFeed(parent context.Context, warn func(string, ...any)) (*scopeFeed, error) {
+func openScopeFeed(parent context.Context, publish func(classification), warn func(string, ...any)) (func(), error) {
 	dir, err := openScopeDirectory()
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(parent)
-	messages := make(chan classification)
 	var wg sync.WaitGroup
 	var listeners []*net.UnixListener
 	closeFeed := func() {
@@ -55,14 +54,6 @@ func openScopeFeed(parent context.Context, warn func(string, ...any)) (*scopeFee
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			send := func(m classification) error {
-				select {
-				case messages <- m:
-					return nil
-				case <-ctx.Done():
-					return ctx.Err()
-				}
-			}
 			for ctx.Err() == nil {
 				c, err := l.AcceptUnix()
 				if err != nil {
@@ -74,28 +65,15 @@ func openScopeFeed(parent context.Context, warn func(string, ...any)) (*scopeFee
 				}
 				stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 				err = readClassifications(ctx, role, c.Read, func(m classification) error {
-					if m.readerTID == 0 {
-						return send(m)
-					}
-					m.armed = make(chan error, 1)
-					if err := send(m); err != nil {
-						return err
-					}
-					select {
-					case <-ctx.Done():
-						return ctx.Err()
-					case err := <-m.armed:
-						// No scoped reads are requested when this kernel cannot
-						// witness the classifier. Keep ordinary apps scans active.
-						if errors.Is(err, errors.ErrUnsupported) {
-							return nil
-						}
-						if err != nil {
+					if m.readerTID != 0 {
+						m.ready = func() error {
+							_, err := c.Write([]byte{'R'})
 							return err
 						}
-						_, err = c.Write([]byte{'R'})
-						return err
+						m.retry = func() { _ = c.Close() }
 					}
+					publish(m)
+					return ctx.Err()
 				})
 				stop()
 				_ = c.Close()
@@ -105,11 +83,9 @@ func openScopeFeed(parent context.Context, warn func(string, ...any)) (*scopeFee
 				if err != nil && !errors.Is(err, io.EOF) {
 					warn("%s process classifications: %v", role, err)
 				}
-				if err := send(classification{role: role, closed: true}); err != nil {
-					return
-				}
+				publish(classification{role: role, closed: true})
 			}
 		}()
 	}
-	return &scopeFeed{messages, closeFeed}, nil
+	return closeFeed, nil
 }

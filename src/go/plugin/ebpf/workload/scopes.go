@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package process
+package workload
 
 import (
 	"sort"
@@ -26,16 +26,16 @@ type cgroupRow struct {
 	Labels  map[string]string `json:"labels"`
 }
 
-type scopeClass uint8
+type ScopeClass uint8
 
 const (
-	application scopeClass = iota
-	cgroup
-	service
+	Application ScopeClass = iota
+	Cgroup
+	ServiceScope
 )
 
 type scopeKey struct {
-	class    scopeClass
+	class    ScopeClass
 	id       string
 	name     string
 	cgroupID uint64
@@ -44,7 +44,7 @@ type scopeKey struct {
 type scopeTotals struct {
 	key         scopeKey
 	labels      map[string]string
-	counts      [5]uint64
+	counts      eventTotals
 	active      bool
 	outstanding int
 	dirty       bool
@@ -136,9 +136,9 @@ func (s *scopedCounts) setCgroups(rows []cgroupRow) {
 			next[id] = g
 			continue
 		}
-		class := cgroup
+		class := Cgroup
 		if row.Service {
-			class = service
+			class = ServiceScope
 		}
 		key := scopeKey{class: class, id: row.ID, cgroupID: id}
 		if before := s.cgroups[id]; before != nil && before.key.id == "" {
@@ -166,6 +166,19 @@ func (s *scopedCounts) setCgroups(rows []cgroupRow) {
 	s.cgroups = next
 }
 
+func (s *scopedCounts) withdrawCgroups() {
+	for id, g := range s.cgroups {
+		if g != nil {
+			if g.key.id == "" {
+				// Only complete scans age unmatched directory IDs.
+				continue
+			}
+			g.active = false
+		}
+		delete(s.cgroups, id)
+	}
+}
+
 func (s *scopedCounts) chargeCgroup(e native.Event, pin bool) {
 	if e.CgroupID == 0 {
 		return
@@ -185,22 +198,7 @@ func (s *scopedCounts) chargeCgroup(e native.Event, pin bool) {
 	s.charge(e, g, false)
 }
 
-func countIndex(kind native.EventKind) int {
-	switch kind {
-	case native.ProcessStart:
-		return 0
-	case native.ThreadStart:
-		return 1
-	case native.TaskExit:
-		return 2
-	case native.TaskRelease:
-		return 3
-	case native.FailedCreate:
-		return 4
-	default:
-		return -1
-	}
-}
+type eventTotals [native.SwapWrite + 1]uint64
 
 func (s *scopedCounts) charge(e native.Event, g *scopeTotals, app bool) {
 	if e.ExitID != (native.ExitIdentity{}) && (e.Kind == native.TaskExit || e.Kind == native.TaskRelease) {
@@ -231,8 +229,8 @@ func (s *scopedCounts) charge(e native.Event, g *scopeTotals, app bool) {
 	} else if app && e.Kind == native.TaskRelease {
 		g = nil
 	}
-	if i := countIndex(e.Kind); i >= 0 && g != nil {
-		g.counts[i]++
+	if g != nil && e.Kind < native.EventKind(len(g.counts)) && e.Kind != native.ProcWitness {
+		g.counts[e.Kind]++
 		g.dirty = true
 	}
 }
@@ -252,14 +250,6 @@ func (s *scopedCounts) receive(e native.Event) {
 	}
 }
 
-// Account for final events from known workers before withdrawing a publisher.
-func (s *scopedCounts) finishReader() {
-	sort.SliceStable(s.pending, func(i, j int) bool { return s.pending[i].TimeNS < s.pending[j].TimeNS })
-	for _, e := range s.pending {
-		s.charge(e, s.apps[imageOf(e)], true)
-	}
-}
-
 // A release paired with a previously verified exit is independent of every
 // in-flight app scan. Consume it before throwing away uncertain assignments.
 func (s *scopedCounts) finishVerifiedReleases() {
@@ -270,11 +260,15 @@ func (s *scopedCounts) finishVerifiedReleases() {
 	}
 }
 
-func (s *scopedCounts) setReader(r native.ProcReader) {
+func (s *scopedCounts) clearAppAssignments() {
 	for _, g := range s.apps {
 		g.active = false
 	}
 	s.apps = nil
+}
+
+func (s *scopedCounts) setReader(r native.ProcReader) {
+	s.clearAppAssignments()
 	s.reader = r
 	clear(s.witness)
 	s.pending = nil
@@ -319,7 +313,7 @@ func (s *scopedCounts) setApps(rows []appRow, end uint64) {
 		if !ok {
 			continue
 		}
-		g := s.group(scopeKey{class: application, id: row.ID, name: row.Name}, nil)
+		g := s.group(scopeKey{class: Application, id: row.ID, name: row.Name}, nil)
 		image := imageOf(match)
 		observed[image] = observedApp{g, match.TimeNS}
 		next[image] = g

@@ -84,6 +84,28 @@ sudo env NETDATA_EBPF_TEST_SCOPED_PROCESS_WORKER="$PWD/scoped-process-workload" 
 The tests cover direct creation in a cgroup, migration, delayed release after
 cgroup removal, app identity in a nested proc mount, PID reuse and ring overflow.
 
+## Swap requests and workload ownership
+
+Use a quiet disposable guest with one idle swap device, a writable unified
+cgroup hierarchy, a kernel BTF layout supported for folio ownership, and the
+memory controller enabled for its children. The
+default workload exercises backing-store I/O and zero pages with zswap disabled.
+Compile the helper for the guest architecture from `src/go`.
+
+```sh
+cc -O2 -Wall -Wextra -Werror plugin/ebpf/tests/kernelcoverage/testdata/swap/workload.c -o swap-workload
+sudo env NETDATA_EBPF_TEST_SWAP=1 NETDATA_EBPF_TEST_SWAP_WORKER="$PWD/swap-workload" \
+    ./coverage.test -test.v -test.run '^TestSwap$'
+```
+
+For compressed swap, repeat in a guest with zswap enabled and set
+`NETDATA_EBPF_TEST_SWAP_ZSWAP=1`. The test allocates memory in one group,
+triggers reclaim from a second group and moves the worker to a third before
+faulting the pages back in. It compares both native readers with the guest's
+`/proc/vmstat` counters and checks each event's caller and charged memory group.
+Backing-store and zero-page cases passed on Debian 6.12 amd64 and arm64,
+Ubuntu 6.17 amd64 and Debian 7.3 amd64. Debian 6.12 amd64 also passed with zswap.
+
 ## Filesystem method latency
 
 On a quiet, disposable BTF-enabled amd64 or arm64 guest, mount a writable

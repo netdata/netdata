@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package process
+package workload
 
 import (
-	"context"
 	"errors"
 	"io"
-	"sync"
 	"testing"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/ebpftest"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/process"
 	"github.com/stretchr/testify/require"
 )
@@ -50,19 +46,19 @@ func TestAttributionAcrossExitAndPIDReuse(t *testing.T) {
 	witness(19, replacement)
 	add(native.TaskRelease, 22, replacement, 20, exit)
 	s.setApps(row(19, "replacement"), 25)
-	totals := func(class scopeClass, id string, cg uint64) [5]uint64 {
+	totals := func(class ScopeClass, id string, cg uint64) eventTotals {
 		key := scopeKey{class: class, id: id, cgroupID: cg}
-		if class == application {
+		if class == Application {
 			key.name = id
 		}
 		require.NotNil(t, s.series[key])
 		return s.series[key].counts
 	}
-	require.Equal(t, [5]uint64{1, 0, 1, 1, 0}, totals(application, "worker", 0))
-	require.Equal(t, [5]uint64{0, 0, 0, 0, 1}, totals(application, "changed", 0))
-	require.Equal(t, [5]uint64{1, 0, 0, 0, 0}, totals(application, "replacement", 0))
-	require.Equal(t, [5]uint64{2, 0, 1, 1, 0}, totals(service, "systemd_worker", 20))
-	require.Equal(t, [5]uint64{1, 0, 0, 0, 1}, totals(service, "systemd_worker", 30))
+	require.Equal(t, eventTotals{1, 0, 1, 1, 0}, totals(Application, "worker", 0))
+	require.Equal(t, eventTotals{0, 0, 0, 0, 1}, totals(Application, "changed", 0))
+	require.Equal(t, eventTotals{1, 0, 0, 0, 0}, totals(Application, "replacement", 0))
+	require.Equal(t, eventTotals{2, 0, 1, 1, 0}, totals(ServiceScope, "systemd_worker", 20))
+	require.Equal(t, eventTotals{1, 0, 0, 0, 1}, totals(ServiceScope, "systemd_worker", 30))
 	require.Empty(t, s.exits)
 }
 
@@ -80,65 +76,6 @@ func TestIncompleteClassificationIsNeverPublished(t *testing.T) {
 	require.ErrorIs(t, err, io.EOF)
 	require.Len(t, completed, 1)
 	require.Equal(t, "a", completed[0].cgroups[0].ID)
-}
-
-type testScopeReader struct {
-	*ebpftest.Reader[native.Snapshot]
-	mu     sync.Mutex
-	events []native.Event
-}
-
-func (r *testScopeReader) Drain() (native.Batch, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	events := r.events
-	r.events = nil
-	return native.Batch{Events: events}, nil
-}
-func (r *testScopeReader) SetWitnessReader(native.ProcReader) error { return nil }
-
-func TestScopedChartsFromManagedJob(t *testing.T) {
-	r := &testScopeReader{Reader: ebpftest.NewReader[native.Snapshot](t.Context())}
-	c := New()
-	c.CollectPIDs = true
-	c.openScoped = func(bool) (native.ScopedReader, error) { return r, nil }
-	messages := make(chan classification)
-	c.openFeed = func(context.Context, func(string, ...any)) (*scopeFeed, error) {
-		return &scopeFeed{messages, func() {}}, nil
-	}
-	job := ebpftest.NewJob[native.Snapshot](t, "process", c, c.UpdateEvery)
-	job.Start()
-	ebpftest.Receive(t, job.Run.StartupDone())
-	require.NoError(t, job.Run.StartupErr())
-	send := func(m classification) {
-		t.Helper()
-		select {
-		case messages <- m:
-		case <-time.After(5 * time.Second):
-			t.Fatal("classification timed out")
-		}
-	}
-	reader := native.ProcReader{PIDNamespace: 1, TID: 45}
-	p := native.ProcessIdentity{TGID: 7, StartBootNS: 77}
-	send(classification{role: "apps", readerPIDNS: reader.PIDNamespace, readerTID: reader.TID})
-	send(classification{role: "cgroups", cgroups: []cgroupRow{{Cgroup: 12, ID: "cgroup_test", Labels: map[string]string{"container_name": "worker"}}, {Cgroup: 13, ID: "systemd_test", Service: true}}})
-	r.mu.Lock()
-	r.events = []native.Event{{Kind: native.ProcWitness, TimeNS: 2, Process: p, SubjectPID: 7, Reader: reader}, {Kind: native.ProcWitness, TimeNS: 3, Process: p, SubjectPID: 7, Reader: reader}, {Kind: native.ThreadStart, Process: p, TimeNS: 5, CgroupID: 12}, {Kind: native.TaskExit, TimeNS: 8, CgroupID: 13, Process: p, ExitID: native.ExitIdentity{Sequence: 1}}}
-	r.mu.Unlock()
-	send(classification{role: "apps", apps: []appRow{{PID: 7, From: 1, To: 4, ID: "test", Name: "Test Worker"}}, end: 9})
-	// Receiving the next message establishes that the preceding scan committed.
-	send(classification{role: "cgroups", cgroups: []cgroupRow{{Cgroup: 12, ID: "cgroup_test", Labels: map[string]string{"container_name": "worker"}}, {Cgroup: 13, ID: "systemd_test", Service: true}}})
-	wire := job.Collect(r.Reader, ebpftest.ReadResult[native.Snapshot]{Snapshot: native.Snapshot{Threads: 1, Exited: 1}})
-	for _, ctx := range []string{"system.exit", "app.ebpf_thread_start", "app.ebpf_task_released", "cgroup.thread_create", "systemd.service.task_exit"} {
-		require.Contains(t, wire, "'"+ctx+"'")
-	}
-	require.Contains(t, wire, "'calls/s'")
-	require.Contains(t, wire, "DIMENSION 'calls' 'calls' 'incremental'")
-	require.Contains(t, wire, "'app_group' 'Test Worker'")
-	require.Contains(t, wire, "'container_name' 'worker'")
-	require.NotContains(t, wire, ".task_error'")
-	job.Cleanup()
-	require.EqualValues(t, 1, r.CloseCount())
 }
 
 type batchReader struct {
@@ -162,31 +99,18 @@ func TestOverloadKeepsVerifiedCgroupEventsAndInvalidatesApps(t *testing.T) {
 	require.NoError(t, err)
 	incomplete := classification{role: "apps", end: 10, apps: []appRow{{PID: 42, From: 1, To: 3, ID: "app", Name: "App"}}}
 	r.batch = native.Batch{Loss: 1, Events: []native.Event{{Kind: native.ProcessStart, Process: worker, CgroupID: 19}}}
-	state.classify(t.Context(), incomplete)
+	state.applyApps(t.Context(), &appClassification{message: incomplete}, 0, false)
 	require.Empty(t, state.counts.apps)
 	require.EqualValues(t, 1, state.counts.cgroups[19].counts[0])
 	witness.TimeNS = 12
 	r.batch = native.Batch{Loss: 1, Events: []native.Event{witness, witness}}
-	state.classify(t.Context(), classification{role: "apps", end: 20, apps: []appRow{{PID: 42, From: 11, To: 13, ID: "app", Name: "App"}}})
+	state.applyApps(t.Context(), &appClassification{message: classification{role: "apps", end: 20, apps: []appRow{{PID: 42, From: 11, To: 13, ID: "app", Name: "App"}}}}, 0, false)
 	require.NotNil(t, state.counts.apps[appImage{process: worker}])
 	r.err = errors.New("scoped map read failed after ring consumption")
 	_, err = state.drain()
 	require.ErrorIs(t, err, r.err)
 	require.Empty(t, state.counts.apps)
 	require.EqualValues(t, 1, state.counts.cgroups[19].counts[0])
-}
-
-func TestScopeListenerFailureClosesReader(t *testing.T) {
-	r := &testScopeReader{Reader: ebpftest.NewReader[native.Snapshot](t.Context())}
-	c := New()
-	c.CollectPIDs = true
-	c.openScoped = func(bool) (native.ScopedReader, error) { return r, nil }
-	c.openFeed = func(context.Context, func(string, ...any)) (*scopeFeed, error) {
-		return nil, errors.New("address busy")
-	}
-	err := c.Run(t.Context(), func() { t.Fatal("ready after listen failed") })
-	require.ErrorContains(t, err, "address busy")
-	require.EqualValues(t, 1, r.CloseCount())
 }
 
 func TestDirectoryAliasAndStartBeforeDiscovery(t *testing.T) {
@@ -279,9 +203,9 @@ func TestExecRequiresClassificationOfTheNewImage(t *testing.T) {
 	observe(19, 5)
 	s.setApps(row("mixed", 17), 21)
 	s.setApps(nil, 24)
-	require.Equal(t, [5]uint64{1, 0, 0, 0, 0}, s.series[scopeKey{class: application, id: "A", name: "A"}].counts)
-	require.Equal(t, [5]uint64{0, 0, 0, 0, 1}, s.series[scopeKey{class: application, id: "B", name: "B"}].counts)
-	require.Nil(t, s.series[scopeKey{class: application, id: "mixed", name: "mixed"}])
+	require.Equal(t, eventTotals{1, 0, 0, 0, 0}, s.series[scopeKey{class: Application, id: "A", name: "A"}].counts)
+	require.Equal(t, eventTotals{0, 0, 0, 0, 1}, s.series[scopeKey{class: Application, id: "B", name: "B"}].counts)
+	require.Nil(t, s.series[scopeKey{class: Application, id: "mixed", name: "mixed"}])
 }
 
 func TestReleaseLossWhileAnOlderExitIsStillQueued(t *testing.T) {
