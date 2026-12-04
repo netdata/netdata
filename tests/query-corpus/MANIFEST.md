@@ -361,6 +361,7 @@ set at the end.
 | CASE-048/fold-view-range | after a cardinality fold the reported min/max (v1 jsonwrap min/max, v2/v3 view.min/max) equal the extrema of every value the reduced result returns, the "remaining N dimensions" row sums included, hidden columns counted as in unfolded results | n/a |  |
 | CASE-048/fold-remaining-nonzero | with options=nonzero the "remaining N dimensions" column of a cardinality fold is exposed only when some row sum is nonzero (folded zeros, or signed values that cancel, hide it), and options=raw still exposes it | n/a |  |
 | CASE-048/fold-nonzero-never-empty | options=nonzero never hides every column of a cardinality-folded result: when no exposed column of the reduced result is nonzero the effective options drop nonzero and the zero columns are returned | n/a |  |
+| CASE-049/late-contributors | single-pass, two-pass, raw two-pass, and cardinality-folded groups mark gaps after the first sample partial and leave rows before a contributor's first sample complete | n/a |  |
 
 ## Corpus-wide pusher discipline
 

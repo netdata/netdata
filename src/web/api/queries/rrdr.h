@@ -74,6 +74,7 @@ typedef struct rrdresult {
     STRING **result_units;    // optional normalized units for groups keyed by result units
     uint32_t *dgbs;           // array of d dimension group by slots - NOT ALLOCATED when RRDR is created
     uint32_t *dgbc;           // array of d dimension group by counts - NOT ALLOCATED when RRDR is created
+    size_t *first_expected_row; // first row with an expected visible contribution per grouped dimension
     uint32_t *dp;             // array of d dimension priority - NOT ALLOCATED when RRDR is created
     DICTIONARY **dl;          // array of d dimension labels - NOT ALLOCATED when RRDR is created
     STORAGE_POINT *dqp;       // array of d dimensions query points - NOT ALLOCATED when RRDR is created

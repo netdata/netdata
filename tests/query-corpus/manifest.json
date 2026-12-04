@@ -1863,5 +1863,15 @@
       "limit-1-cancel",
       "tie-cancel"
     ]
+  },
+  {
+    "name": "CASE-049/late-contributors",
+    "proves": "single-pass, two-pass, raw two-pass, and cardinality-folded groups mark gaps after the first sample partial and leave rows before a contributor's first sample complete",
+    "components": [
+      "one-pass",
+      "two-pass",
+      "two-pass-raw",
+      "cardinality-fold"
+    ]
   }
 ]

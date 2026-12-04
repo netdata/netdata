@@ -404,7 +404,7 @@ RRDR *rrd2rrdr_cardinality_limit(RRDR *r) {
                     else
                         has_empty = true;
                 }
-                else
+                else if(!r->first_expected_row || row >= r->first_expected_row[src_d])
                     has_empty = true;
             }
 

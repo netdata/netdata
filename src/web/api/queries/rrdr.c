@@ -88,6 +88,7 @@ inline void rrdr_free(ONEWAYALLOC *owa, RRDR *r) {
     onewayalloc_freez(owa, r->arc);
     onewayalloc_freez(owa, r->hgbc);
     onewayalloc_freez(owa, r->dgbc);
+    onewayalloc_freez(owa, r->first_expected_row);
     onewayalloc_freez(owa, r->dgbs);
     onewayalloc_freez(owa, r->cardinality.source_metric);
 
