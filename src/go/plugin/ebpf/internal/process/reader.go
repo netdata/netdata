@@ -33,7 +33,27 @@ const (
 	ShmAt
 	ShmDt
 	ShmCtl
+	VFSRead
+	VFSWrite
+	VFSOpen
+	VFSCreate
+	VFSUnlink
+	VFSFsync
 	EventKindCount
+)
+
+// A VFS completion updates its call total and, depending on its result, an
+// error or byte total. These additional indexes are never sent by the kernel.
+const (
+	VFSReadError EventKind = EventKindCount + iota
+	VFSWriteError
+	VFSOpenError
+	VFSCreateError
+	VFSUnlinkError
+	VFSFsyncError
+	VFSReadBytes
+	VFSWriteBytes
+	ScopeTotalCount
 )
 
 // ProcessIdentity identifies a thread group across exec and PID reuse.
@@ -61,6 +81,7 @@ type Event struct {
 	Process    ProcessIdentity // a witness with a zero TGID is invalid
 	ImageID    uint64          // process exec generation, frozen at exit for a paired release
 	CgroupID   uint64
+	Result     int64 // signed return value for a VFS completion
 	ExitID     ExitIdentity
 	Reader     ProcReader // ProcWitness only
 	SubjectPID uint32     // ProcWitness only, in the proc mount's PID namespace

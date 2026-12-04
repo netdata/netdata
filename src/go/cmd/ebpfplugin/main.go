@@ -36,6 +36,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/socket"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/swap"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/sync"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/vfs"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/workload"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -90,6 +91,7 @@ func main() {
 	socket.Register(registry, publisher)
 	swap.Register(registry, classifiers)
 	sync.Register(registry)
+	vfs.Register(registry, classifiers)
 
 	a := agent.New(agent.Config{
 		Name:                      executable.Name,

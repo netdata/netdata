@@ -198,7 +198,22 @@ func (s *scopedCounts) chargeCgroup(e native.Event, pin bool) {
 	s.charge(e, g, false)
 }
 
-type eventTotals [native.EventKindCount]uint64
+type eventTotals [native.ScopeTotalCount]uint64
+
+func (totals *eventTotals) add(e native.Event) {
+	totals[e.Kind]++
+	if e.Kind < native.VFSRead || e.Kind > native.VFSFsync {
+		return
+	}
+	switch {
+	case e.Result < 0:
+		totals[native.VFSReadError+(e.Kind-native.VFSRead)]++
+	case e.Kind == native.VFSRead:
+		totals[native.VFSReadBytes] += uint64(e.Result)
+	case e.Kind == native.VFSWrite:
+		totals[native.VFSWriteBytes] += uint64(e.Result)
+	}
+}
 
 func (s *scopedCounts) charge(e native.Event, g *scopeTotals, app bool) {
 	if e.ExitID != (native.ExitIdentity{}) && (e.Kind == native.TaskExit || e.Kind == native.TaskRelease) {
@@ -229,8 +244,8 @@ func (s *scopedCounts) charge(e native.Event, g *scopeTotals, app bool) {
 	} else if app && e.Kind == native.TaskRelease {
 		g = nil
 	}
-	if g != nil && e.Kind < native.EventKind(len(g.counts)) && e.Kind != native.ProcWitness {
-		g.counts[e.Kind]++
+	if g != nil && e.Kind < native.EventKindCount && e.Kind != native.ProcWitness {
+		g.counts.add(e)
 		g.dirty = true
 	}
 }

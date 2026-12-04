@@ -123,6 +123,39 @@ sudo env NETDATA_EBPF_TEST_SHM=1 NETDATA_EBPF_TEST_SHM_WORKER="$PWD/shm-workload
     NETDATA_EBPF_TEST_SHM_COMPAT_WORKER="$PWD/shm-compat" ./coverage.test -test.v -test.run '^TestSHM$'
 ```
 
+## Completed VFS operations
+
+Use a quiet, privileged disposable amd64 or arm64 guest with kernel BTF,
+fexit support, a writable unified cgroup hierarchy and access to the workload's
+kernel stack through procfs. Use a writable temporary filesystem that supports
+regular files and FIFOs. Compile the worker for the guest architecture from
+`src/go`.
+
+```sh
+cc -O2 -Wall -Wextra -Werror plugin/ebpf/tests/kernelcoverage/testdata/vfs/workload.c -o vfs-workload
+sudo env NETDATA_EBPF_TEST_VFS=1 NETDATA_EBPF_TEST_VFS_WORKER="$PWD/vfs-workload" \
+    ./coverage.test -test.v -test.run '^TestVFS$'
+```
+
+The worker checks results from scalar and vectored reads and writes, including
+short transfers, EOF and errors. It opens regular files and FIFOs, covers
+both ordinary and path-only opens, uses `mknod` with `S_IFREG` to exercise
+`vfs_create`, and issues successful and failed calls for each measured
+operation. It syncs a whole file with `fsync` and
+`fdatasync`, syncs part of a mapped file with `msync(MS_SYNC)`, and tries to
+sync a FIFO. The test compares exact deltas from both host counter modes and
+matches the worker's signed completion results to its proc identity. It
+confirms a FIFO read has entered `vfs_read`, moves the blocked worker to a
+second cgroup, then releases the read. The completion must carry the second
+cgroup and the three bytes actually returned.
+
+On a guest where the reader cannot verify full-file sync coverage, such as
+Debian 7.4-rc4 amd64, add `NETDATA_EBPF_TEST_VFS_NO_FSYNC=1` to the test command.
+The same worker exercises full-file and partial syncs. The test requires an
+fsync startup diagnostic from each reader, zero sync calls and errors, and
+zero scoped sync completions. It also checks the other five operations and
+completion-time cgroup attribution.
+
 ## Swap requests and workload ownership
 
 Use a quiet disposable guest with one idle swap device, a writable unified
