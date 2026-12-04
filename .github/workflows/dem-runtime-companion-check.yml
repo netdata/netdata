@@ -66,6 +66,7 @@ jobs:
         env:
           COMPANION_RUN: ${{ inputs.companion_run_id }}
         with:
+          retries: 3
           script: |
             const request = {...context.repo, run_id: Number(process.env.COMPANION_RUN)};
             const run = (await github.rest.actions.getWorkflowRun(request)).data;
