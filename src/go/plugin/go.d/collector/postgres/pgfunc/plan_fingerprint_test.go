@@ -151,6 +151,42 @@ func TestPlanFingerprint_TextPlans(t *testing.T) {
 	}
 }
 
+// pg_stat_monitor records a plan for each alias spelling even when the query ID and the scan inputs agree.
+func TestPlanFingerprint_SelfJoinBindings(t *testing.T) {
+	plan := func(left, right, condition string) string {
+		return "Hash Join\n  Hash Cond: (" + condition + ")\n  ->  Seq Scan on orders " + left +
+			"\n  ->  Hash\n        ->  Seq Scan on orders " + right
+	}
+	fp := func(text string) string { return planFingerprint(parseTextPlan(pgsmFingerprintText(text, false))) }
+	want := fp(plan("a", "b", "a.customer = b.seller"))
+	assert.Equal(t, want, fp(plan(`"buyer orders"`, "s", `"buyer orders".customer = s.seller`)))
+	assert.NotEqual(t, want, fp(plan("a", "b", "b.customer = a.seller")))
+
+	const raw = `[{"Plan":{"Node Type":"Hash Join","Hash Cond":"(a.customer = b.seller)","Plans":[
+		{"Node Type":"Seq Scan","Schema":"app","Relation Name":"orders","Alias":"a"},
+		{"Node Type":"Seq Scan","Schema":"app","Relation Name":"orders","Alias":"b"}]}}]`
+	renamed := strings.NewReplacer(`"a"`, `"buyer"`, "a.customer", "buyer.customer",
+		`"b"`, `"seller"`, "b.seller", "seller.seller").Replace(raw)
+	assert.Equal(t, jsonPlanFingerprint(t, raw), jsonPlanFingerprint(t, renamed))
+}
+
+func TestPlanFingerprint_QuotedIdentifiersAndLiterals(t *testing.T) {
+	a := `[{"Plan":{"Node Type":"Seq Scan","Schema":"app.schema","Relation Name":"orders"}}]`
+	b := `[{"Plan":{"Node Type":"Seq Scan","Schema":"app","Relation Name":"schema.orders"}}]`
+	assert.NotEqual(t, jsonPlanFingerprint(t, a), jsonPlanFingerprint(t, b))
+	fp := func(text string) string { return planFingerprint(parseTextPlan(pgsmFingerprintText(text, false))) }
+	assert.NotEqual(t, fp(`Seq Scan on "app.schema".orders`), fp(`Seq Scan on app."schema.orders"`))
+	assert.Equal(t, fp("Seq Scan on t\n  Filter: (s = 'abc'::text)"),
+		fp("Seq Scan on t\n  Filter: (s = 'a\n  ->  Result\nb'::text)"))
+}
+
+func TestPgsmFingerprintText_AliasLength(t *testing.T) {
+	text := readRecordedPlan(t, "recorded_pgsm24_cte_initplan.txt")
+	long := strings.Replace(text, "p3_orders p3_orders_1\n", "p3_orders "+strings.Repeat("x", 63)+"\n", 1)
+	fp := func(text string) string { return planFingerprint(parseTextPlan(pgsmFingerprintText(text, false))) }
+	assert.Equal(t, fp(text), fp(long))
+}
+
 // valuePlan returns a plan of one condition, as PostgreSQL prints a plan of "SELECT count(*) FROM t WHERE ..." without
 // costs.
 func valuePlan(scan, condition string) string {
@@ -398,7 +434,7 @@ func TestPgsmFingerprintText(t *testing.T) {
 
 	// A condition of 50 alternatives takes 600 bytes with its constants replaced.
 	overBudget := "Filter: (" + strings.TrimSuffix(strings.Repeat("(x = 1) OR ", 50), " OR ") + ")"
-	require.Greater(t, len(normalizePlanExpr(overBudget, false)), pgsmFingerprintBudget)
+	require.Greater(t, len(normalizePlanExpr(overBudget, nil)), pgsmFingerprintBudget)
 
 	tests := map[string]struct {
 		text      string
@@ -579,6 +615,9 @@ func TestNormalizePlanExpr(t *testing.T) {
 			unqualified: true,
 			want:        "((ts >= ?) AND (v > ?))",
 		},
+		"schema of function kept":  {expr: "(app.f(t.x) > $1)", unqualified: true, want: "(app.f(x) > ?)"},
+		"schema of collation kept": {expr: `(t.x COLLATE app."fr")`, unqualified: true, want: `(x COLLATE app."fr")`},
+		"escape string":            {expr: `(x = E'it\'s'::text)`, want: "(x = ?)"},
 		"quoted qualifier dropped": {expr: `("Ev 1".ts = $1)`, unqualified: true, want: "(ts = ?)"},
 		"schema and table dropped": {expr: "(app.ev1.v > 5)", unqualified: true, want: "(v > ?)"},
 		"initplan column kept": {
@@ -592,7 +631,11 @@ func TestNormalizePlanExpr(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, normalizePlanExpr(tc.expr, tc.unqualified))
+			var resolve qualifierResolver
+			if tc.unqualified {
+				resolve = omitQualifier
+			}
+			assert.Equal(t, tc.want, normalizePlanExpr(tc.expr, resolve))
 		})
 	}
 }

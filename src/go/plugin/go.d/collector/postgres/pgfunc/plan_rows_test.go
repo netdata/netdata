@@ -385,6 +385,64 @@ func TestNodeLabel(t *testing.T) {
 	}
 }
 
+func TestPlanSemanticLabels(t *testing.T) {
+	tests := map[string]struct {
+		fields string
+		text   string
+		want   planLabel
+	}{
+		"implicit alias of qualified object": {
+			fields: `{"Node Type":"Seq Scan","Schema":"app","Relation Name":"orders","Alias":"orders"}`,
+			text:   "Seq Scan on app.orders",
+			want:   planLabel{name: "Seq Scan", object: "app.orders", alias: "orders"},
+		},
+		"dotted name in one component": {
+			fields: `{"Node Type":"Seq Scan","Relation Name":"app.orders","Alias":"app.orders"}`,
+			text:   `Seq Scan on "app.orders"`,
+			want:   planLabel{name: "Seq Scan", object: `"app.orders"`, alias: "app.orders"},
+		},
+		"quoted explicit alias and index": {
+			fields: `{"Node Type":"Index Scan","Parallel Aware":true,"Async Capable":true,"Scan Direction":"Backward",
+			           "Index Name":"idx on t","Schema":"schema.name","Relation Name":"dotted.name","Alias":"a \"b\""}`,
+			text: `Parallel Async Index Scan Backward using "idx on t" on "schema.name"."dotted.name" "a ""b"""`,
+			want: planLabel{name: "Parallel Async Index Scan Backward", object: `"schema.name"."dotted.name"`, index: `"idx on t"`, alias: `a "b"`},
+		},
+		"alias-only scan": {
+			fields: `{"Node Type":"Subquery Scan","Alias":"a b"}`,
+			text:   `Subquery Scan on "a b"`,
+			want:   planLabel{name: "Subquery Scan", alias: "a b"},
+		},
+		"bitmap index carries no source alias": {
+			fields: `{"Node Type":"Bitmap Index Scan","Index Name":"idx.t"}`,
+			text:   `Bitmap Index Scan on "idx.t"`,
+			want:   planLabel{name: "Bitmap Index Scan", index: `"idx.t"`},
+		},
+		"join type": {
+			fields: `{"Node Type":"Hash Join","Join Type":"Left","Parallel Aware":true}`,
+			text:   "Parallel Hash Left Join",
+			want:   planLabel{name: "Parallel Hash Left Join"},
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			jsonPlan, err := parseExplainJSON([]byte(`[{"Plan":` + tc.fields + `}]`))
+			require.NoError(t, err)
+			jsonRows := planRows(jsonPlan.root)
+			require.Len(t, jsonRows, 1)
+			assert.Equal(t, tc.want, jsonRows[0].label)
+			assert.Equal(t, tc.text, jsonRows[0].node)
+
+			text := "  ->  " + tc.text + "  (cost=0.00..0.00 rows=0 width=0)"
+			assert.Equal(t, tc.want, parsePlanLabel(text))
+			textRows := parseTextPlan("Append\n" + text)
+			require.Len(t, textRows, 2)
+			assert.Equal(t, tc.want, textRows[1].label)
+			assert.Equal(t, text, textRows[1].node)
+		})
+	}
+}
+
 func TestParseExplainJSON_Invalid(t *testing.T) {
 	tests := map[string]string{
 		"empty":            ``,

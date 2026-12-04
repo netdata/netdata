@@ -21,8 +21,7 @@ import (
 // Values still change the fingerprint when the planner uses them to change the plan: a partitioned table pruned to the
 // one partition the values select (or to none) has no Append, and a condition the values simplify (a boolean column
 // compared with true is the column alone) reads otherwise. Pruned to several partitions, the plan reads them as a
-// set, and its fingerprint stays while they are scanned alike. A text plan (parseTextPlan) breaks its lines inside a
-// value that holds a newline, so such a value changes the fingerprint too.
+// set, and its fingerprint stays while they are scanned alike.
 //
 // The children of an Append or Merge Append are partitions or union members. They count without their relation and
 // index names and their column qualifiers, as a set, so a new partition scanned like the others leaves the
@@ -49,24 +48,46 @@ func planFingerprint(rows []planRow) string {
 		return ""
 	}
 	children := make(map[int][]int, len(rows))
+	members := make(map[int]bool)
+	bindings := make(map[string]string)
 	for i, row := range rows {
 		children[row.parent] = append(children[row.parent], i)
+		if alias := row.label.alias; !members[row.parent] && alias != "" && bindings[alias] == "" {
+			// Number scan occurrences outside Append members. Additional alike partitions then leave the
+			// bindings of later siblings unchanged, while two scans of one relation have distinct bindings.
+			bindings[alias] = fmt.Sprintf("@r%d", len(bindings)+1)
+		}
+		members[row.id] = members[row.parent] || isAppendNode(row.label.name)
 	}
-	var encode func(i int, member bool) json.RawMessage
-	encode = func(i int, member bool) json.RawMessage {
+	unbound := make(map[string]string)
+	qualifier := func(name string) string {
+		if binding, ok := bindings[name]; ok {
+			return binding
+		}
+		// In a recorded prefix a condition can precede scans that never fit. Keep distinct references
+		// distinct in the visible expression, without depending on the spelling of an unseen alias.
+		if unbound[name] == "" {
+			unbound[name] = fmt.Sprintf("@u%d", len(unbound)+1)
+		}
+		return unbound[name]
+	}
+	var encode func(i int) json.RawMessage
+	encode = func(i int) json.RawMessage {
 		row := rows[i]
-		name, object, index := fingerprintLabel(row.node)
+		resolve := qualifier
 		node := fingerprintNode{
-			Name:         name,
-			Relationship: normalizePlanExpr(row.relationship, false),
-			Conditions:   normalizePlanExpr(row.conditions, member),
+			Name:         row.label.name,
+			Relationship: normalizePlanExpr(row.relationship, nil),
 		}
-		if !member {
-			node.Object, node.Index = object, index
+		if members[row.parent] {
+			resolve = omitQualifier
+		} else {
+			node.Object, node.Index = row.label.object, row.label.index
 		}
-		isAppend := isAppendNode(name)
+		node.Conditions = normalizePlanExpr(row.conditions, resolve)
+		isAppend := isAppendNode(row.label.name)
 		for _, c := range children[row.id] {
-			node.Children = append(node.Children, encode(c, member || isAppend))
+			node.Children = append(node.Children, encode(c))
 		}
 		if isAppend {
 			slices.SortFunc(node.Children, func(a, b json.RawMessage) int { return bytes.Compare(a, b) })
@@ -81,25 +102,14 @@ func planFingerprint(rows []planRow) string {
 		}
 		return data
 	}
-	sum := sha256.Sum256(encode(0, false))
+	sum := sha256.Sum256(encode(0))
 	return hex.EncodeToString(sum[:])[:fingerprintHexLength]
 }
 
-// fingerprintLabel reads the node name, the object after "on" without its alias, and the index after "using" from a
-// node line, which planRows builds from JSON and parseTextPlan keeps as recorded.
-func fingerprintLabel(line string) (name, object, index string) {
-	content := strings.TrimPrefix(strings.TrimLeft(line, " "), "->  ")
-	label, _ := cutTextPlanSuffix(content)
-	name, target, hasTarget := cutUnquoted(label, " on ")
-	name, index, hasIndex := cutUnquoted(name, " using ")
-	if hasTarget {
-		object = textPlanIdentifier(target)
-	}
-	if hasIndex {
-		index = textPlanIdentifier(index)
-	}
-	return name, object, index
-}
+// A qualifierResolver returns the canonical name of a column's source. An empty name removes the qualifier.
+type qualifierResolver func(string) string
+
+func omitQualifier(string) string { return "" }
 
 // normalizePlanExpr returns a plan expression the way its fingerprint covers it, the same for every value of the
 // constants and parameters in it:
@@ -114,10 +124,10 @@ func fingerprintLabel(line string) (name, object, index string) {
 // A function called with named arguments (f(x => $1)) and a CASE over parameters stay, with each parameter a "?":
 // their custom plans, which fold them, differ.
 //
-// The expression may hold several "Key: expression" conditions joined by "; ". With unqualified, it also drops the
-// qualifiers of column references, which name each partition differently.
-func normalizePlanExpr(s string, unqualified bool) string {
-	parts := strings.Split(collapseConstants(replaceConstants(s, unqualified)), "; ")
+// The expression may hold several "Key: expression" conditions joined by "; ". The resolver handles column qualifiers
+// independently from function and type qualifications. A nil resolver preserves the printed names.
+func normalizePlanExpr(s string, resolve qualifierResolver) string {
+	parts := strings.Split(collapseConstants(replaceConstants(s, resolve)), "; ")
 	for i, part := range parts {
 		if key, expr, ok := strings.Cut(part, ": "); ok {
 			parts[i] = key + ": " + sortConjuncts(expr)
@@ -130,7 +140,7 @@ func normalizePlanExpr(s string, unqualified bool) string {
 
 // replaceConstants replaces quoted strings, numbers, booleans, NULL values and $n parameters with "?". Casts stay
 // whole, type modifiers included, and so does the NULL of IS NULL and IS NOT NULL, a condition rather than a value.
-func replaceConstants(s string, unqualified bool) string {
+func replaceConstants(s string, resolve qualifierResolver) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		c := s[i]
@@ -139,17 +149,12 @@ func replaceConstants(s string, unqualified bool) string {
 			end := skipCasts(s, i)
 			b.WriteString(s[i:end])
 			i = end
-		case c == '\'':
-			i = skipQuoted(s, i, '\'')
-			b.WriteByte('?')
-		case c == '"':
-			end := skipQuoted(s, i, '"')
-			if unqualified && qualifierAt(s, end) {
-				i = end + 1
-				continue
+		case c == '\'' || (c == 'E' || c == 'e') && strings.HasPrefix(s[i+1:], "'"):
+			if c != '\'' {
+				i++ // escape-string prefix
 			}
-			b.WriteString(s[i:end])
-			i = end
+			i = planQuoteEnd(s, i)
+			b.WriteByte('?')
 		case c == '$' && i+1 < len(s) && isDigit(s[i+1]):
 			i++
 			for i < len(s) && isDigit(s[i]) {
@@ -159,13 +164,12 @@ func replaceConstants(s string, unqualified bool) string {
 		case isDigit(c):
 			i = skipNumber(s, i)
 			b.WriteByte('?')
-		case isIdentStart(c):
-			end := i + 1
-			for end < len(s) && isIdentCont(s[end]) {
-				end++
-			}
-			if unqualified && qualifierAt(s, end) {
-				i = end + 1
+		case c == '"' || isIdentStart(c):
+			end := skipPlanIdent(s, i)
+			if qualifierAt(s, end) {
+				value, after := qualifiedPlanExpr(s, i, end, strings.HasSuffix(b.String(), "COLLATE "), resolve)
+				b.WriteString(value)
+				i = after
 				continue
 			}
 			if word := s[i:end]; word == "true" || word == "false" || word == "NULL" && !isNullTest(b.String()) {
@@ -180,6 +184,27 @@ func replaceConstants(s string, unqualified bool) string {
 		}
 	}
 	return b.String()
+}
+
+// qualifiedPlanExpr keeps SQL function and collation names. For a column it replaces the qualifier and
+// retains the last component, so different columns or different inputs of a self-join stay distinct.
+func qualifiedPlanExpr(s string, start, firstEnd int, collation bool, resolve qualifierResolver) (string, int) {
+	last, end := start, firstEnd
+	for qualifierAt(s, end) {
+		last = end + 1
+		end = skipPlanIdent(s, last)
+	}
+	if resolve == nil || collation || strings.HasPrefix(s[end:], "(") {
+		return s[start:end], end
+	}
+	qualifier := s[start : last-1]
+	if firstEnd == last-1 && qualifier[0] == '"' {
+		qualifier, _ = cutPlanIdentifierPart(qualifier)
+	}
+	if binding := resolve(qualifier); binding != "" {
+		return binding + "." + s[last:end], end
+	}
+	return s[last:end], end
 }
 
 // isNullTest reports whether a NULL after prefix is the one of IS NULL or IS NOT NULL.
@@ -240,7 +265,7 @@ func collapseGroup(s string, i int, end byte) (out string, next int, closed bool
 			i = after
 			nameStart = b.Len()
 		case c == '"':
-			after := skipQuoted(s, i, '"')
+			after := planQuoteEnd(s, i)
 			b.WriteString(s[i:after])
 			i = after
 		default:
@@ -299,18 +324,23 @@ func skipCasts(s string, i int) int {
 // skipTypeName returns the index after the possibly qualified and quoted type name at s[i:].
 func skipTypeName(s string, i int) int {
 	for {
-		if i < len(s) && s[i] == '"' {
-			i = skipQuoted(s, i, '"')
-		} else {
-			for i < len(s) && isIdentCont(s[i]) {
-				i++
-			}
-		}
+		i = skipPlanIdent(s, i)
 		if !qualifierAt(s, i) {
 			return i
 		}
 		i++
 	}
+}
+
+// skipPlanIdent advances over one quoted or unquoted identifier component.
+func skipPlanIdent(s string, i int) int {
+	if i < len(s) && s[i] == '"' {
+		return planQuoteEnd(s, i)
+	}
+	for i < len(s) && isIdentCont(s[i]) {
+		i++
+	}
+	return i
 }
 
 // sortConjuncts sorts the conjuncts of a condition "(a AND b AND c)".
@@ -324,7 +354,7 @@ func sortConjuncts(expr string) string {
 	for i := 0; i < len(inner); i++ {
 		switch inner[i] {
 		case '"':
-			i = skipQuoted(inner, i, '"') - 1
+			i = planQuoteEnd(inner, i) - 1
 		case '(', '[':
 			depth++
 		case ')', ']':
@@ -345,22 +375,6 @@ func sortConjuncts(expr string) string {
 	conjuncts = append(conjuncts, inner[start:])
 	slices.Sort(conjuncts)
 	return "(" + strings.Join(conjuncts, " AND ") + ")"
-}
-
-// skipQuoted returns the index after the quoted text starting at s[start], where a doubled quote is part of the text.
-// An unterminated quote runs to the end.
-func skipQuoted(s string, start int, quote byte) int {
-	for i := start + 1; i < len(s); i++ {
-		if s[i] != quote {
-			continue
-		}
-		if i+1 < len(s) && s[i+1] == quote {
-			i++
-			continue
-		}
-		return i + 1
-	}
-	return len(s)
 }
 
 func skipNumber(s string, i int) int {
@@ -411,7 +425,7 @@ const pgsmFingerprintBudget = 512
 // have lost properties or children: whether all of it fits the budget is unknown. Only the top node, when it is the
 // last, keeps its line.
 func pgsmFingerprintText(text string, truncated bool) string {
-	lines := strings.Split(text, "\n")
+	lines := textPlanLines(text)
 	if truncated {
 		lines = lines[:len(lines)-1]
 		last := 0
@@ -454,14 +468,19 @@ func pgsmFingerprintText(text string, truncated bool) string {
 				node.counted = false // the shape counted the member's lines
 			}
 		}
-		if name, _, _ := fingerprintLabel(lines[start]); isAppendNode(name) {
+		label := parsePlanLabel(lines[start])
+		if isAppendNode(label.name) {
 			node.members = make(map[string]bool)
 		}
 		open = append(open, node)
 
 		if node.counted {
-			for _, line := range lines[start:next] {
-				size += len(normalizePlanExpr(line, false)) + 1
+			// Count the printed layout and the physical object/index, with no charge for a scan alias.
+			// In property lines every column qualifier occupies one byte regardless of its spelling.
+			prefix := len(lines[start]) - len(strings.TrimPrefix(strings.TrimLeft(lines[start], " "), "->  "))
+			size += prefix + len(label.physicalText()) + 1
+			for _, line := range lines[start+1 : next] {
+				size += len(normalizePlanExpr(line, func(string) string { return "r" })) + 1
 			}
 		}
 		if size > pgsmFingerprintBudget && start > 0 {
@@ -484,10 +503,9 @@ func pgsmMemberShape(lines []string, col int) string {
 			break // a sibling, or a line of an ancestor
 		}
 		if i == 0 || isTextPlanNodeLine(line) {
-			name, _, _ := fingerprintLabel(line)
-			b.WriteString(line[:indent] + name)
+			b.WriteString(line[:indent] + parsePlanLabel(line).name)
 		} else {
-			b.WriteString(normalizePlanExpr(line, true))
+			b.WriteString(normalizePlanExpr(line, omitQualifier))
 		}
 		b.WriteByte('\n')
 	}
