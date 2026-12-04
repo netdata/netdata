@@ -324,8 +324,17 @@ static uint32_t checkpoint_begin(void *handle, const netdata_promql_output_heade
     if(test->mode == 23) {
         netdata_promql_page_t held, page;
         netdata_promql_resources_t resources;
-        if(provider.cursor_open(provider.context, series.handle, bounds, control, &second, error) != NETDATA_PROMQL_OK ||
-           provider.cursor_next(provider.context, cursor.handle, control, &held, &resources, error) != NETDATA_PROMQL_OK ||
+        netdata_promql_engine_observations_t before = {0}, opened = {0};
+        if(netdata_promql_engine_observations(test->engine, &before) != NETDATA_PROMQL_OK ||
+           provider.cursor_open(provider.context, series.handle, bounds, control, &second, error) != NETDATA_PROMQL_OK ||
+           netdata_promql_engine_observations(test->engine, &opened) != NETDATA_PROMQL_OK) {
+            test->errors++; goto finished;
+        }
+        // Opening a peer holds its cursor. Decoded samples are charged on its first read.
+        uint64_t extra = opened.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current -
+                         before.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current;
+        test->errors += extra >= second.max_page_samples * sizeof(netdata_promql_sample_t);
+        if(provider.cursor_next(provider.context, cursor.handle, control, &held, &resources, error) != NETDATA_PROMQL_OK ||
            !held.samples.len ||
            provider.cursor_seek(provider.context, second.handle, (int64_t)(PROVIDER_BASE + 17) * 1000, control, error) != NETDATA_PROMQL_OK ||
            provider.cursor_next(provider.context, second.handle, control, &page, &resources, error) != NETDATA_PROMQL_OK ||

@@ -75,6 +75,9 @@ typedef struct {
     time_t next, wanted, last, recent_start;
     double counter;
     bool projection_started, ended;
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    bool separate_samples;
+#endif
     uint32_t error_status;
     netdata_promql_sample_t *samples;
     int64_t window_end_ms;
@@ -306,13 +309,21 @@ static uint32_t open_sample_cursor(void *context, void *handle, netdata_promql_b
         query->forward_batch = promql_malloc(frame.account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD, bytes);
         if(!query->forward_batch) return promql_provider_error(context, "cannot account forward sample batch", error);
     }
+    bool compact = false;
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    compact = !group_cursor && !forward && sample_capacity == PROMQL_CONCURRENT_CURSOR_SAMPLES;
+#endif
     PROMQL_CURSOR *cursor = group_cursor;
     if(!cursor) cursor = promql_malloc(frame.account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD,
-                                       sizeof(*cursor) + (forward ? 0 : bytes));
+                                       sizeof(*cursor) + (forward || compact ? 0 : bytes));
     if(!cursor) return promql_provider_error(context, "cannot account bounded sample cursor", error);
     cursor->physical = physical;
     cursor->sample_capacity = sample_capacity;
-    cursor->samples = forward ? query->forward_batch : (netdata_promql_sample_t *)(cursor + 1);
+    if(forward) cursor->samples = query->forward_batch;
+    else if(!compact) cursor->samples = (netdata_promql_sample_t *)(cursor + 1);
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    cursor->separate_samples = compact;
+#endif
     cursor->window_end_ms = query->forward_first_ms;
     cursor->physical->references++;
     cursor->bounds = bounds;
@@ -392,8 +403,9 @@ static void cursor_close(void *context __maybe_unused, void *handle,
                          const netdata_promql_accounting_context_t *account __maybe_unused) {
     PROMQL_CURSOR *cursor = handle;
     PROMQL_PROVIDER_QUERY *query = cursor->physical->query;
-    if(cursor->samples == query->forward_batch) query->forward_batch_in_use = false;
+    if(cursor->samples && cursor->samples == query->forward_batch) query->forward_batch_in_use = false;
 #ifdef NETDATA_PROMQL_QUALIFICATION
+    if(cursor->separate_samples) freez(cursor->samples);
     if(cursor == query->full_size_cursor) query->full_size_cursor = NULL;
 #endif
     cursor_release(cursor);
@@ -612,6 +624,17 @@ static uint32_t cursor_batch(void *context __maybe_unused, void *handle,
     PROMQL_PROVIDER_CONTEXT *owner = physical->query->context;
     PROMQL_READ_FRAME frame;
     RRDENG_READ_OPERATION operation = promql_read_operation(&frame, control);
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    // Fixed source clocks open all handles before they visit any of them.
+    if(!cursor->samples) {
+        if(!promql_read_poll(&frame)) { cursor->error_status = frame.interrupted; return frame.interrupted; }
+        cursor->samples = promql_attach_buffer(cursor, sizeof(*cursor->samples) * cursor->sample_capacity);
+        if(!cursor->samples) {
+            cursor->error_status = promql_provider_error(owner, "cannot account bounded sample cursor", error);
+            return cursor->error_status;
+        }
+    }
+#endif
     size_t count = 0;
     PROMQL_CHECKPOINT recent = {0};
     bool remember = false;

@@ -598,7 +598,12 @@ impl SelectionPlan {
                         );
                     }
                 }
-                let (_, labels) = projected_labels(series, self.labels, control, account)?;
+                let labels = if matches!(output.target, SelectionTarget::Direct) {
+                    projected_labels(series, self.labels, control, account)?.1
+                } else {
+                    // Staged output resolves labels once at publication.
+                    AccountedVec::new(account, MemoryKind::Workspace)
+                };
                 let member = open_clock_member(series, bounds, schedule, control, account)?;
                 members.push((ordinal, labels, member));
             }

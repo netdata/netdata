@@ -29,6 +29,18 @@ static inline void *promql_malloc(const netdata_promql_accounting_context_t *acc
     return block + 1;
 }
 
+#ifdef NETDATA_PROMQL_QUALIFICATION
+// One buffer may share its owner's lease when freed directly before the owner.
+static inline void *promql_attach_buffer(void *owner, size_t bytes) {
+    PROMQL_MEMORY *block = (PROMQL_MEMORY *)owner - 1;
+    const size_t charged = sizeof(*block) + block->owner.bytes;
+    if(bytes > SIZE_MAX - charged ||
+       netdata_promql_allocation_resize(block->owner.lease, charged + bytes) != NETDATA_PROMQL_OK)
+        return NULL;
+    return callocz(1, bytes);
+}
+#endif
+
 static inline void promql_free(void *data) {
     if(!data) return;
     PROMQL_MEMORY *block = (PROMQL_MEMORY *)data - 1;
