@@ -91,6 +91,18 @@ func mutedLogger() *logger.Logger {
 	return l
 }
 
+// startConsumer starts a collection plugin of member id once the member's endpoint accepts connections, as a plugin
+// that starts after its coordinator. A plugin that starts earlier reaches the endpoint one renewal later.
+func (tc *testCluster) startConsumer(id, runDir string, units map[string]ownership.Unit) *testConsumer {
+	tc.t.Helper()
+	select {
+	case <-tc.deps[id].Ownership.Listening():
+	case <-time.After(ownershipWait):
+		tc.t.Fatalf("member %s: the ownership endpoint is not listening within %v", id, ownershipWait)
+	}
+	return startConsumer(tc.t, runDir, units)
+}
+
 // testConsumer is one collection plugin of a member, holding units through its member's endpoint.
 type testConsumer struct {
 	*ownership.Consumer
@@ -161,7 +173,7 @@ func TestOwnershipOneOwnerFailoverNoFailback(t *testing.T) {
 	tc.startAll()
 	consumers := map[string]*testConsumer{}
 	for _, id := range ids {
-		consumers[id] = startConsumer(t, runDirs[id], map[string]ownership.Unit{"job": unit("manual:x", 0)})
+		consumers[id] = tc.startConsumer(id, runDirs[id], map[string]ownership.Unit{"job": unit("manual:x", 0)})
 	}
 	active := tc.waitOneActive(2*testHoldDown+testSlack, ids...)
 	other := tc.others(active)[0]
@@ -196,7 +208,7 @@ func TestOwnershipOneOwnerFailoverNoFailback(t *testing.T) {
 	deps.Handoffs = NewHandoffs()
 	tc.deps[active] = deps
 	tc.start(active)
-	consumers[active] = startConsumer(t, runDirs[active], map[string]ownership.Unit{"job": unit("manual:x", 0)})
+	consumers[active] = tc.startConsumer(active, runDirs[active], map[string]ownership.Unit{"job": unit("manual:x", 0)})
 	tc.wait(testFailureTimeout+testHoldDown+ownershipWait, "the returning member stands by", func() bool {
 		return consumers[active].decision("job") == standbyAnswer
 	})
@@ -214,7 +226,7 @@ func TestOwnershipSingleCandidate(t *testing.T) {
 	runDirs := withOwnership(t, tc)
 	tc.startAll()
 	tc.waitOneActive(2*testHoldDown+testSlack, ids...)
-	only := startConsumer(t, runDirs["b"], map[string]ownership.Unit{"job": unit("manual:y", 0)})
+	only := tc.startConsumer("b", runDirs["b"], map[string]ownership.Unit{"job": unit("manual:y", 0)})
 
 	tc.wait(ownershipWait, "the only candidate owns the unit", func() bool {
 		return only.decision("job") == ownedAnswer
@@ -242,8 +254,8 @@ func TestOwnershipSharedNode(t *testing.T) {
 	runDirs := withOwnership(t, tc)
 	tc.startAll()
 	tc.waitOneActive(2*testHoldDown+testSlack, ids...)
-	startConsumer(t, runDirs["a"], map[string]ownership.Unit{"job": unit("manual:core-a", 9)})
-	startConsumer(t, runDirs["b"], map[string]ownership.Unit{
+	tc.startConsumer("a", runDirs["a"], map[string]ownership.Unit{"job": unit("manual:core-a", 9)})
+	tc.startConsumer("b", runDirs["b"], map[string]ownership.Unit{
 		"job":   unit("manual:core-b", 9),
 		"other": unit("manual:edge", 8),
 	})
@@ -265,7 +277,7 @@ func TestOwnershipCoordinatorStopKeepsConsumers(t *testing.T) {
 	tc.startAll()
 	consumers := map[string]*testConsumer{}
 	for _, id := range ids {
-		consumers[id] = startConsumer(t, runDirs[id], map[string]ownership.Unit{"job": unit("manual:x", 0)})
+		consumers[id] = tc.startConsumer(id, runDirs[id], map[string]ownership.Unit{"job": unit("manual:x", 0)})
 	}
 	active := tc.waitOneActive(2*testHoldDown+testSlack, ids...)
 	other := tc.others(active)[0]
@@ -295,7 +307,7 @@ func TestOwnershipQuickCoordinatorRestart(t *testing.T) {
 	tc.startAll()
 	consumers := map[string]*testConsumer{}
 	for _, id := range ids {
-		consumers[id] = startConsumer(t, runDirs[id], map[string]ownership.Unit{"job": unit("manual:x", 0)})
+		consumers[id] = tc.startConsumer(id, runDirs[id], map[string]ownership.Unit{"job": unit("manual:x", 0)})
 	}
 	active := tc.waitOneActive(2*tc.holdDown+testSlack, ids...)
 	other := tc.others(active)[0]
@@ -338,7 +350,7 @@ func TestOwnershipCoordinatorRestartAfterTakeover(t *testing.T) {
 	tc.startAll()
 	consumers := map[string]*testConsumer{}
 	for _, id := range ids {
-		consumers[id] = startConsumer(t, runDirs[id], map[string]ownership.Unit{"job": unit("manual:x", 0)})
+		consumers[id] = tc.startConsumer(id, runDirs[id], map[string]ownership.Unit{"job": unit("manual:x", 0)})
 	}
 	active := tc.waitOneActive(2*testHoldDown+testSlack, ids...)
 	other := tc.others(active)[0]
