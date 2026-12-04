@@ -7,19 +7,17 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v2"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit/ownershipunittest"
 )
 
 var _ collectorapi.TargetIdentifier = (*Collector)(nil)
 
 func mysqlTargetIdentity(t *testing.T, config string) ownershipunit.TargetIdentity {
 	t.Helper()
-	c := New()
-	require.NoError(t, yaml.Unmarshal([]byte(config), c))
-	identity, err := c.TargetIdentity()
+	identity, err := ownershipunittest.FromYAML(t, New().TargetIdentity, config)
 	require.NoError(t, err)
 	return identity
 }
@@ -34,6 +32,10 @@ func TestCollector_TargetIdentity(t *testing.T) {
 	}{
 		"default DSN": {
 			config: "name: local\n",
+			want:   target("tcp", "localhost:3306"),
+		},
+		"default DSN written out": {
+			config: "dsn: 'root@tcp(localhost:3306)/'\n",
 			want:   target("tcp", "localhost:3306"),
 		},
 		"tcp with credentials and database": {
@@ -132,4 +134,20 @@ func TestCollector_TargetIdentityUnit(t *testing.T) {
 			assert.NotContains(t, unit.ID, "sentinel")
 		})
 	}
+}
+
+// The declaration decodes only keys of the collector's configuration.
+func TestCollector_TargetIdentityDecodedKeys(t *testing.T) {
+	ownershipunittest.AssertDecodedKeys(t, New().TargetIdentity, Config{})
+}
+
+// A job file and the same job submitted as JSON through DynCfg declare one
+// target.
+func TestCollector_TargetIdentitySources(t *testing.T) {
+	fromYAML, err := ownershipunittest.FromYAML(t, New().TargetIdentity, "dsn: 'netdata@tcp(192.0.2.20:3306)/'\ntimeout: 3\n")
+	require.NoError(t, err)
+	fromJSON, err := ownershipunittest.FromJSON(t, New().TargetIdentity, `{"dsn": "netdata@tcp(192.0.2.20:3306)/", "timeout": 3}`)
+	require.NoError(t, err)
+
+	assert.Equal(t, fromYAML, fromJSON)
 }

@@ -7,19 +7,17 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v2"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit/ownershipunittest"
 )
 
 var _ collectorapi.TargetIdentifier = (*Collector)(nil)
 
 func wmiTargetIdentity(t *testing.T, config string) (ownershipunit.TargetIdentity, error) {
 	t.Helper()
-	c := New()
-	require.NoError(t, yaml.Unmarshal([]byte(config), c))
-	return c.TargetIdentity()
+	return ownershipunittest.FromYAML(t, New().TargetIdentity, config)
 }
 
 func TestCollector_TargetIdentity(t *testing.T) {
@@ -92,4 +90,20 @@ func TestCollector_TargetIdentityUnit(t *testing.T) {
 	assert.Equal(t, "target:wmi:windows:13b53a0a955156fbb4be3ef2d80e1950", unit.ID)
 	assert.NotContains(t, unit.ID, "192.0.2.10")
 	assert.NotContains(t, unit.ID, "sentinel")
+}
+
+// The declaration decodes only keys of the collector's configuration.
+func TestCollector_TargetIdentityDecodedKeys(t *testing.T) {
+	ownershipunittest.AssertDecodedKeys(t, New().TargetIdentity, Config{})
+}
+
+// A job file and the same job submitted as JSON through DynCfg declare one
+// target.
+func TestCollector_TargetIdentitySources(t *testing.T) {
+	fromYAML, err := wmiTargetIdentity(t, "host: Win-Host.Example\ntimeout: 20s\n")
+	require.NoError(t, err)
+	fromJSON, err := ownershipunittest.FromJSON(t, New().TargetIdentity, `{"host": "Win-Host.Example", "timeout": 20}`)
+	require.NoError(t, err)
+
+	assert.Equal(t, fromYAML, fromJSON)
 }

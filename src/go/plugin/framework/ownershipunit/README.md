@@ -44,11 +44,19 @@ vnode definition, with one grammar everywhere (`Option`, `ParseOption`).
 
 ## Target identity
 
-Collectors opt in with `collectorapi.TargetIdentifier`. The job manager calls it on a separate collector instance that
-has the job's configuration applied as written:
+Collectors opt in with `collectorapi.TargetIdentifier`. The job manager calls it on a fresh instance from the module's
+creator, which holds only the collector's defaults, and passes a decoder (`ConfigDecoder`):
 
+- The collector decodes into a struct that names only its identifying fields, pre-filled from its defaults. Keys the
+  struct does not name are never decoded, so no other field, typed or holding a reference, can fail a shared job. An
+  omitted key keeps its default, so an omitted default and the same value written out are one identity.
 - Secret references are not resolved: a reference is hashed as written. Agents that share a job MUST share its
-  configuration text, not only what it resolves to.
+  configuration text, not only what it resolves to. A typed identifying value, such as a port, SHOULD decode into a
+  string so that a reference decodes too.
+- The configuration goes through YAML text once. A job file and the same job submitted as JSON through DynCfg decode
+  alike: a port written `161`, `'161'` or JSON `161` is `161`; spellings YAML keeps apart, such as `161.0` or `0xA1`,
+  are different identities.
+- A decoder error, or a collector error without a public message, fails construction with a value-free message.
 - The method MUST NOT do I/O, read files or use credentials. Its result MUST depend only on configuration.
 - The input identifies the monitored target only: an address, a port, an endpoint. Credentials, protocol options,
   timing and display settings MUST NOT be part of it, so changing them keeps the unit.
@@ -59,8 +67,12 @@ has the job's configuration applied as written:
 The target hash is SHA-256 over `netdata-ownership-target-v1`, a NUL byte, then each input key in byte order followed
 by its value, each preceded by its length as an unsigned varint. The first 16 bytes are kept as lowercase hex.
 
+- Tests use `ownershipunittest`: `FromYAML` and `FromJSON` run the declaration with the job manager's decoder, and
+  `AssertDecodedKeys` checks that every decoded key is a key of the collector's configuration, so a renamed option
+  cannot leave the identity on its default.
+
 | Collector | Declares |
 |---|---|
-| go.d `snmp` | the node it creates (`create_vnode` without `vnode`): `local_vnode.guid`, else the hostname-derived GUID; otherwise `address` (hostname, trimmed) and `port` |
+| go.d `snmp` | the node it creates (`create_vnode` without a `vnode` name; a legacy inline `vnode` object counts as `local_vnode`): `local_vnode.guid`, else the hostname-derived GUID; otherwise, or when that GUID is not a UUID as written (a reference), `address` (hostname, trimmed) and `port` as written. A job with a referenced GUID names its node only once it starts. |
 | wmi `windows` | `endpoint`: the host, normalized like the generated node's fallback identity |
 | go.d `mysql` | `network` and `address` of the DSN; nothing for `my.cnf`, an empty DSN or a DSN that does not parse |

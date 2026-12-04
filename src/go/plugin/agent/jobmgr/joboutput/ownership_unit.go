@@ -81,10 +81,12 @@ func ownershipOptionError(err error) error {
 	)
 }
 
-// TargetIdentity returns the collector's target identity for a job, read from
-// a short-lived module with the job's configuration applied as written:
-// secret references are not resolved, so a reference is hashed as written. A
-// collector without the capability declares nothing.
+// TargetIdentity returns the collector's target identity for a job. The
+// collector declares it on a fresh module that holds only its defaults,
+// decoding just its identifying fields from the configuration as written:
+// secret references are not resolved, and no other field is decoded. A
+// collector without the capability declares nothing. Every error quotes no
+// configured value.
 func (cmf *ConfigModuleFactory) TargetIdentity(
 	ctx context.Context,
 	config confgroup.Config,
@@ -94,29 +96,33 @@ func (cmf *ConfigModuleFactory) TargetIdentity(
 	}
 	probe, err := cmf.construct(config.Module())
 	if err != nil {
-		return ownershipunit.TargetIdentity{}, err
+		return ownershipunit.TargetIdentity{}, errors.New("the collector cannot be created")
 	}
 	defer func() {
-		err = errors.Join(err, probe.cleanup(context.WithoutCancel(ctx)))
+		if cleanupErr := probe.cleanup(context.WithoutCancel(ctx)); cleanupErr != nil && err == nil {
+			identity, err = ownershipunit.TargetIdentity{}, errors.New("the collector failed to clean up")
+		}
 	}()
 	identifier, ok := probe.module.(collectorapi.TargetIdentifier)
 	if !ok {
 		return ownershipunit.TargetIdentity{}, nil
 	}
-	if err := applyConfigModuleRaw(config, probe.module); err != nil {
-		// The YAML error may quote a configured value.
-		return ownershipunit.TargetIdentity{}, errors.New("the configuration does not decode into the collector")
-	}
-	return callTargetIdentity(identifier)
+	return callTargetIdentity(identifier, ownershipunit.ConfigDecoder(config))
 }
 
-func callTargetIdentity(identifier collectorapi.TargetIdentifier) (identity ownershipunit.TargetIdentity, err error) {
+func callTargetIdentity(
+	identifier collectorapi.TargetIdentifier,
+	decode func(into any) error,
+) (identity ownershipunit.TargetIdentity, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			identity, err = ownershipunit.TargetIdentity{}, errors.New("the collector panicked declaring its target")
 		}
 	}()
-	if identity, err = identifier.TargetIdentity(); err != nil {
+	if identity, err = identifier.TargetIdentity(decode); err != nil {
+		if errors.Is(err, ownershipunit.ErrConfigDecode) {
+			return ownershipunit.TargetIdentity{}, ownershipunit.ErrConfigDecode
+		}
 		// Collector messages may quote configured values; keep only a public one.
 		if public, ok := dyncfg.PublicMessage(err); ok {
 			return ownershipunit.TargetIdentity{}, errors.New(public)

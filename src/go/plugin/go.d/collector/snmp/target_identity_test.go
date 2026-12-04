@@ -11,6 +11,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit/ownershipunittest"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp/ddsnmp"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/snmputils"
 )
@@ -19,9 +20,7 @@ var _ collectorapi.TargetIdentifier = (*Collector)(nil)
 
 func snmpTargetIdentity(t *testing.T, config string) (ownershipunit.TargetIdentity, error) {
 	t.Helper()
-	c := New(ddsnmp.NewDeviceStore())
-	require.NoError(t, yaml.Unmarshal([]byte(config), c))
-	return c.TargetIdentity()
+	return ownershipunittest.FromYAML(t, New(ddsnmp.NewDeviceStore()).TargetIdentity, config)
 }
 
 func TestCollector_TargetIdentity(t *testing.T) {
@@ -42,6 +41,14 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			config: "hostname: ' 192.0.2.10 '\ncreate_vnode: no\n",
 			want:   ownershipunit.TargetIdentity{Input: map[string]string{"address": "192.0.2.10", "port": "161"}},
 		},
+		"legacy inline vnode object: its GUID": {
+			config: "hostname: 192.0.2.10\nvnode:\n  guid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\n  hostname: router\n",
+			want:   ownershipunit.TargetIdentity{NodeGUID: "3f2504e0-4f89-11d3-9a0c-0305e82c3301"},
+		},
+		"legacy inline vnode object without a GUID: GUID from the hostname": {
+			config: "hostname: 192.0.2.10\nvnode:\n  hostname: router\n",
+			want:   ownershipunit.TargetIdentity{NodeGUID: "a17ae22f-d7f5-50b2-bdb1-ecfd0d321ed6"},
+		},
 		"configured vnode reference: address and port": {
 			config: "hostname: router.example\nvnode: router\noptions:\n  port: 1161\n",
 			want:   ownershipunit.TargetIdentity{Input: map[string]string{"address": "router.example", "port": "1161"}},
@@ -51,6 +58,26 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			want: ownershipunit.TargetIdentity{
 				Input: map[string]string{"address": "${env:ROUTER_ADDRESS}", "port": "161"},
 			},
+		},
+		"secret reference in the port, as written": {
+			config: "hostname: 192.0.2.10\ncreate_vnode: no\noptions:\n  port: ${env:ROUTER_PORT}\n",
+			want: ownershipunit.TargetIdentity{
+				Input: map[string]string{"address": "192.0.2.10", "port": "${env:ROUTER_PORT}"},
+			},
+		},
+		// The node is known only once the reference resolves, after the job
+		// starts: the device address and port identify the job.
+		"created vnode with a GUID reference: address and port": {
+			config: "hostname: 192.0.2.10\nlocal_vnode:\n  guid: ${store:vault:routers:guid}\n",
+			want:   ownershipunit.TargetIdentity{Input: map[string]string{"address": "192.0.2.10", "port": "161"}},
+		},
+		"create_vnode as a reference: address and port": {
+			config: "hostname: 192.0.2.10\ncreate_vnode: ${env:CREATE_VNODE}\n",
+			want:   ownershipunit.TargetIdentity{Input: map[string]string{"address": "192.0.2.10", "port": "161"}},
+		},
+		"typed fields that do not identify the device are not decoded": {
+			config: "hostname: 192.0.2.10\ncreate_vnode: no\nupdate_every: ${env:EVERY}\nlocal_vnode:\n  stale_after: ${env:STALE}\n",
+			want:   ownershipunit.TargetIdentity{Input: map[string]string{"address": "192.0.2.10", "port": "161"}},
 		},
 		"no hostname": {
 			config:  "community: public\n",
@@ -111,20 +138,28 @@ func TestCollector_TargetIdentityInputs(t *testing.T) {
 // The identity of a job is equal on every Agent and never shows a
 // configured value in clear.
 func TestCollector_TargetIdentityUnit(t *testing.T) {
-	identity, err := snmpTargetIdentity(t, "hostname: 192.0.2.10\ncreate_vnode: no\ncommunity: sentinel-community\n")
-	require.NoError(t, err)
-	unit, shared, err := ownershipunit.Resolve(ownershipunit.Job{
-		Plugin: "go.d",
-		Module: "snmp",
-		Name:   "core",
-		Option: &ownershipunit.Option{Enabled: new(true)},
-	}, func() (ownershipunit.TargetIdentity, error) { return identity, nil })
-	require.NoError(t, err)
-	require.True(t, shared)
+	tests := map[string]string{
+		"no vnode":                          "hostname: 192.0.2.10\ncreate_vnode: no\ncommunity: sentinel-community\n",
+		"created vnode GUID as a reference": "hostname: 192.0.2.10\ncommunity: sentinel-community\nlocal_vnode:\n  guid: ${env:sentinel}\n",
+	}
+	for name, config := range tests {
+		t.Run(name, func(t *testing.T) {
+			identity, err := snmpTargetIdentity(t, config)
+			require.NoError(t, err)
+			unit, shared, err := ownershipunit.Resolve(ownershipunit.Job{
+				Plugin: "go.d",
+				Module: "snmp",
+				Name:   "core",
+				Option: &ownershipunit.Option{Enabled: new(true)},
+			}, func() (ownershipunit.TargetIdentity, error) { return identity, nil })
+			require.NoError(t, err)
+			require.True(t, shared)
 
-	assert.Equal(t, "target:go.d:snmp:6bbc93e339e29bdd80caafeb1325d498", unit.ID)
-	assert.NotContains(t, unit.ID, "192.0.2.10")
-	assert.NotContains(t, unit.ID, "sentinel")
+			assert.Equal(t, "target:go.d:snmp:6bbc93e339e29bdd80caafeb1325d498", unit.ID)
+			assert.NotContains(t, unit.ID, "192.0.2.10")
+			assert.NotContains(t, unit.ID, "sentinel")
+		})
+	}
 }
 
 // The declared node is the node the device refresh creates.
@@ -132,11 +167,12 @@ func TestCollector_TargetIdentityMatchesCreatedNode(t *testing.T) {
 	for name, config := range map[string]string{
 		"hostname":   "hostname: 192.0.2.10\n",
 		"configured": "hostname: 192.0.2.10\nlocal_vnode:\n  guid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\n",
+		"legacy":     "hostname: 192.0.2.10\nvnode:\n  guid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := New(ddsnmp.NewDeviceStore())
 			require.NoError(t, yaml.Unmarshal([]byte(config), c))
-			declared, err := c.TargetIdentity()
+			declared, err := snmpTargetIdentity(t, config)
 			require.NoError(t, err)
 
 			created, err := ddsnmp.ComposeDeviceIdentity(&snmputils.SysInfo{Name: "router"}, nil, ddsnmp.DeviceIdentityOptions{
@@ -147,4 +183,46 @@ func TestCollector_TargetIdentityMatchesCreatedNode(t *testing.T) {
 			assert.Equal(t, created.GUID, declared.NodeGUID)
 		})
 	}
+}
+
+// The declaration decodes only keys of the collector's configuration.
+func TestCollector_TargetIdentityDecodedKeys(t *testing.T) {
+	ownershipunittest.AssertDecodedKeys(t, New(ddsnmp.NewDeviceStore()).TargetIdentity, Config{})
+}
+
+// A job file and the same job submitted as JSON through DynCfg declare one
+// target: a port written as a number, as a quoted number, as a JSON number or
+// left at its default is one port.
+func TestCollector_TargetIdentitySources(t *testing.T) {
+	declare := New(ddsnmp.NewDeviceStore()).TargetIdentity
+	baseline, err := snmpTargetIdentity(t, "hostname: 192.0.2.10\ncreate_vnode: no\n")
+	require.NoError(t, err)
+
+	sources := map[string]func() (ownershipunit.TargetIdentity, error){
+		"YAML number": func() (ownershipunit.TargetIdentity, error) {
+			return snmpTargetIdentity(t, "hostname: 192.0.2.10\ncreate_vnode: no\noptions:\n  port: 161\n")
+		},
+		"YAML quoted number": func() (ownershipunit.TargetIdentity, error) {
+			return snmpTargetIdentity(t, "hostname: 192.0.2.10\ncreate_vnode: no\noptions:\n  port: '161'\n")
+		},
+		"JSON number": func() (ownershipunit.TargetIdentity, error) {
+			return ownershipunittest.FromJSON(t, declare,
+				`{"hostname": "192.0.2.10", "create_vnode": false, "options": {"port": 161, "timeout": 5}}`)
+		},
+	}
+	for name, source := range sources {
+		t.Run(name, func(t *testing.T) {
+			got, err := source()
+			require.NoError(t, err)
+			assert.Equal(t, baseline, got)
+		})
+	}
+
+	t.Run("JSON created vnode", func(t *testing.T) {
+		fromYAML, err := snmpTargetIdentity(t, "hostname: 192.0.2.10\n")
+		require.NoError(t, err)
+		fromJSON, err := ownershipunittest.FromJSON(t, declare, `{"hostname": "192.0.2.10", "create_vnode": true}`)
+		require.NoError(t, err)
+		assert.Equal(t, fromYAML, fromJSON)
+	})
 }

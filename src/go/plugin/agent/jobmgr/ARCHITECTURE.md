@@ -917,8 +917,8 @@ gets an ownership unit when the factory constructs it, from configuration alone:
 
 - `Factory.ValidateConfig` checks the option grammar and rejects a job-level option on a job that references a vnode.
 - `Factory.build` resolves the unit right after the vnode lookup. A collector that implements
-  `collectorapi.TargetIdentifier` is asked on a short-lived instance with the configuration applied as written; secret
-  references are not resolved on this path.
+  `collectorapi.TargetIdentifier` is asked on a fresh instance that holds only its defaults; it decodes just its
+  identifying fields from the configuration as written. Secret references are not resolved on this path.
 - The unit is fixed per constructed job (`ConstructedJob.OwnershipUnit`) and carried through candidate attachment.
   Resolution errors fail construction as public invalid-configuration errors.
 - A job without the option, reporting into no shared vnode, takes no new allocation or collector call.

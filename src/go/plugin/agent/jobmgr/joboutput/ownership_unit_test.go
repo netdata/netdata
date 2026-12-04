@@ -7,6 +7,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
 	secretresolver "github.com/netdata/netdata/go/plugins/plugin/agent/secrets/resolver"
@@ -22,37 +23,59 @@ import (
 
 const ownershipTestGUID = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
 
-// ownershipTestV2 is a collector that declares its target from its configured
-// address.
+// ownershipTestV2 is a collector that declares its target from its address,
+// whose default is the module's Address.
 type ownershipTestV2 struct {
 	factoryTestV2 `yaml:",inline"`
-	Address       string `yaml:"address"`
+	Address       string           `yaml:"address"`
+	Timeout       confopt.Duration `yaml:"timeout"`
 	declareErr    error
 	declarePanic  bool
+	cleanupPanic  bool
+	declaredOn    *ownershipTestV2
 }
 
-func (c *ownershipTestV2) TargetIdentity() (ownershipunit.TargetIdentity, error) {
+func (c *ownershipTestV2) TargetIdentity(decode func(into any) error) (ownershipunit.TargetIdentity, error) {
+	c.declaredOn = c
 	if c.declarePanic {
 		panic("declaration panic")
 	}
 	if c.declareErr != nil {
 		return ownershipunit.TargetIdentity{}, c.declareErr
 	}
-	if c.Address == "" {
+	target := struct {
+		Address string `yaml:"address"`
+	}{Address: c.Address}
+	if err := decode(&target); err != nil {
+		return ownershipunit.TargetIdentity{}, err
+	}
+	if target.Address == "" {
 		return ownershipunit.TargetIdentity{}, nil
 	}
-	return ownershipunit.TargetIdentity{Input: map[string]string{"address": c.Address}}, nil
+	return ownershipunit.TargetIdentity{Input: map[string]string{"address": target.Address}}, nil
+}
+
+func (c *ownershipTestV2) Cleanup(ctx context.Context) {
+	if c.cleanupPanic {
+		panic("cleanup panic with secret-value")
+	}
+	c.factoryTestV2.Cleanup(ctx)
 }
 
 type ownershipTestModules struct {
-	created int
-	modify  func(*ownershipTestV2)
+	created     int
+	createPanic bool
+	modify      func(*ownershipTestV2)
+	last        *ownershipTestV2
 }
 
 func (m *ownershipTestModules) creator(declares bool) collectorapi.Creator {
 	return collectorapi.Creator{
 		CreateV2: func() collectorapi.CollectorV2 {
 			m.created++
+			if m.createPanic {
+				panic("create panic with secret-value")
+			}
 			base := factoryTestV2{
 				state:    &factoryTestState{},
 				store:    metrix.NewCollectorStore(),
@@ -65,6 +88,7 @@ func (m *ownershipTestModules) creator(declares bool) collectorapi.Creator {
 			if m.modify != nil {
 				m.modify(module)
 			}
+			m.last = module
 			return module
 		},
 	}
@@ -190,8 +214,10 @@ func TestFactoryOwnershipUnitIsEqualAcrossAgents(t *testing.T) {
 
 func TestFactoryOwnershipUnitDeclarationFailures(t *testing.T) {
 	tests := map[string]struct {
-		modify  func(*ownershipTestV2)
-		wantErr string
+		modify      func(*ownershipTestV2)
+		createPanic bool
+		address     any
+		wantErr     string
 	}{
 		"private error": {
 			modify:  func(m *ownershipTestV2) { m.declareErr = errors.New("cannot parse secret-value") },
@@ -207,12 +233,27 @@ func TestFactoryOwnershipUnitDeclarationFailures(t *testing.T) {
 			modify:  func(m *ownershipTestV2) { m.declarePanic = true },
 			wantErr: "the collector panicked declaring its target",
 		},
+		"identifying field does not decode": {
+			address: []any{"secret-value"},
+			wantErr: "the configuration does not decode into the collector's target fields",
+		},
+		"creation panic": {
+			createPanic: true,
+			wantErr:     "the collector cannot be created",
+		},
+		"cleanup panic": {
+			modify:  func(m *ownershipTestV2) { m.cleanupPanic = true },
+			wantErr: "the collector failed to clean up",
+		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			modules := &ownershipTestModules{modify: test.modify}
+			modules := &ownershipTestModules{modify: test.modify, createPanic: test.createPanic}
 			factory, _ := newFactoryTestHarness(t, modules.creator(true), nil)
 			config := ownershipTestConfig(map[string]any{"ha": map[any]any{"enabled": true}})
+			if test.address != nil {
+				config["address"] = test.address
+			}
 
 			_, err := factory.resolveOwnershipUnit(context.Background(), config, jobruntime.VnodeSnapshot{})
 
@@ -359,4 +400,54 @@ func TestFactoryResolveOwnershipUnitUnsharedDoesNotAllocate(t *testing.T) {
 
 	assert.Zero(t, allocs)
 	assert.Zero(t, modules.created)
+}
+
+// A secret reference in a field that does not identify the target, here a
+// typed duration that only decodes once resolved, does not prevent sharing:
+// the job is valid when not shared, so it is valid when shared.
+func TestConfigModuleFactoryTargetIdentityIgnoresUnresolvedTypedFields(t *testing.T) {
+	modules := &ownershipTestModules{}
+	unavailableScope := func([]string) (secretresolver.AtomicScope, error) {
+		return nil, errors.New("store unavailable")
+	}
+	configModules, err := NewConfigModuleFactory(ConfigModuleFactoryConfig{
+		Modules: collectorapi.Registry{"module": modules.creator(true)},
+		Configs: testConfigResolver(t, testAtomicResolver(t), unavailableScope),
+	})
+	require.NoError(t, err)
+	config := ownershipTestConfig(map[string]any{
+		"address": "192.0.2.10:161",
+		"timeout": "${store:vault:collectors:timeout}",
+		"ha":      map[any]any{"enabled": true},
+	})
+	ctx := context.Background()
+
+	require.NoError(t, configModules.Validate(ctx, config))
+	identity, err := configModules.TargetIdentity(ctx, config)
+
+	require.NoError(t, err)
+	assert.Equal(t, ownershipunit.TargetIdentity{Input: map[string]string{"address": "192.0.2.10:161"}}, identity)
+}
+
+// The declaration runs on a fresh module that holds only the collector's
+// defaults: an omitted identifying field and the same value written out give
+// one identifier, and nothing else of the configuration is applied.
+func TestConfigModuleFactoryTargetIdentityUsesDefaults(t *testing.T) {
+	modules := &ownershipTestModules{modify: func(m *ownershipTestV2) { m.Address = "192.0.2.10:161" }}
+	factory, _ := newFactoryTestHarness(t, modules.creator(true), nil)
+	resolve := func(extra map[string]any) ownershipunit.Unit {
+		t.Helper()
+		extra["ha"] = map[any]any{"enabled": true}
+		unit, err := factory.resolveOwnershipUnit(context.Background(), ownershipTestConfig(extra), jobruntime.VnodeSnapshot{})
+		require.NoError(t, err)
+		require.NotNil(t, unit)
+		return *unit
+	}
+
+	omitted := resolve(map[string]any{"option_str": "configured"})
+	require.NotNil(t, modules.last.declaredOn)
+	assert.Empty(t, modules.last.OptionStr, "the declaration ran on a configured module")
+
+	assert.Equal(t, omitted, resolve(map[string]any{"address": "192.0.2.10:161"}))
+	assert.NotEqual(t, omitted, resolve(map[string]any{"address": "192.0.2.11:161"}))
 }
