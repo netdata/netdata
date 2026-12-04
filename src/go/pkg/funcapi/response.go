@@ -14,12 +14,13 @@ type FunctionConfig struct {
 	Name         string   // Display name (e.g., "Top Queries")
 	UpdateEvery  int      // Default UI refresh interval
 	Help         string   // Description for UI
-	RequireCloud bool     // Indicates whether the method requires cloud connection
 	Tags         string   // Function tags for registration; empty defaults to "top"
 	ResponseType string   // Response schema type; empty defaults to "table" when dispatched
-	// RequireCommercial restricts viewing to members of a paid Netdata Cloud Space.
-	// It implies RequireCloud.
-	RequireCommercial bool
+
+	RequireSameSpace  bool // Requires a signed-in member of the Agent's Space.
+	RequireCloud      bool // Requires same-Space membership and sensitive-data access.
+	RequireCommercial bool // Implies RequireCloud and also requires a commercial Space.
+
 	// Available gates publication of agent/process-backed Functions. Nil means available.
 	// Process providers are rechecked on the process tick even without jobs;
 	// collector AgentFunctions are rechecked while their module has scheduled jobs.

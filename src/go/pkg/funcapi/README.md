@@ -4,6 +4,19 @@
 Job Manager owns publication, job routing, execution and response framing. The
 [process boundary](../../plugin/framework/functions/README.md) owns protocol input.
 
+## Function access
+
+The Agent checks the access mask from the Function registration before invoking the handler.
+Set the `FunctionConfig` flag that describes the intended audience. When flags are combined,
+the strongest requirement applies.
+
+| Flag | Required permissions | Published mask |
+|---|---|---|
+| None | No Function-specific permissions | `0x0000` |
+| `RequireSameSpace` | Signed in and a member of the Agent's Space | `0x0003` |
+| `RequireCloud` | Same-Space membership and sensitive-data access | `0x0013` |
+| `RequireCommercial` | Same-Space membership, sensitive-data access, and a commercial Space | `0x0017` |
+
 ## Accepted selector forms
 
 `ParamOption.Aliases` and `ParamConfig.ValueSeparator` serialize optional discovery metadata for alternate input

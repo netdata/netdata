@@ -15,25 +15,40 @@ func TestMethodPublicationRecordAccess(t *testing.T) {
 		want   string
 	}{
 		"public": {
-			method: funcapi.FunctionConfig{ID: "public"},
-			want:   "0x0000",
+			want: "0x0000",
 		},
 		"signed-in Space member": {
-			method: funcapi.FunctionConfig{ID: "member", RequireCloud: true},
+			method: funcapi.FunctionConfig{RequireSameSpace: true},
+			want:   "0x0003",
+		},
+		"sensitive data": {
+			method: funcapi.FunctionConfig{RequireCloud: true},
 			want:   "0x0013",
 		},
-		"paid Space member": {
-			method: funcapi.FunctionConfig{ID: "paid", RequireCloud: true, RequireCommercial: true},
+		"sensitive data and same Space": {
+			method: funcapi.FunctionConfig{RequireCloud: true, RequireSameSpace: true},
+			want:   "0x0013",
+		},
+		"paid and sensitive data": {
+			method: funcapi.FunctionConfig{RequireCloud: true, RequireCommercial: true},
 			want:   "0x0017",
 		},
-		"paid implies signed-in": {
-			method: funcapi.FunctionConfig{ID: "paid-only", RequireCommercial: true},
+		"paid Space member": {
+			method: funcapi.FunctionConfig{RequireCommercial: true},
+			want:   "0x0017",
+		},
+		"paid and same Space": {
+			method: funcapi.FunctionConfig{RequireCommercial: true, RequireSameSpace: true},
+			want:   "0x0017",
+		},
+		"all requirements": {
+			method: funcapi.FunctionConfig{RequireCommercial: true, RequireCloud: true, RequireSameSpace: true},
 			want:   "0x0017",
 		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			record := methodPublicationRecord("module:"+tc.method.ID, "module", tc.method, 1)
+			record := methodPublicationRecord("module:method", "module", tc.method, 1)
 			assert.Equal(t, tc.want, record.Access)
 		})
 	}

@@ -1039,6 +1039,7 @@ func controllerGroupSignature(
 		writeDigestString(digest, method.Name)
 		writeDigestUint64(digest, uint64(method.UpdateEvery))
 		writeDigestString(digest, method.Help)
+		writeDigestBool(digest, method.RequireSameSpace)
 		writeDigestBool(digest, method.RequireCloud)
 		writeDigestBool(digest, method.RequireCommercial)
 		writeDigestString(digest, method.Tags)
@@ -1119,15 +1120,15 @@ func methodPublicationRecord(
 	}
 }
 
-// methodAccess returns the HTTP_ACCESS mask published for a method:
-// signed-in (0x01), same Space (0x02) and sensitive data (0x10), plus
-// commercial Space (0x04) for Functions that require a paid plan.
+// Check the strongest requirement first so combining flags cannot relax access.
 func methodAccess(method funcapi.FunctionConfig) string {
 	switch {
 	case method.RequireCommercial:
 		return "0x0017"
 	case method.RequireCloud:
 		return "0x0013"
+	case method.RequireSameSpace:
+		return "0x0003"
 	default:
 		return "0x0000"
 	}
