@@ -119,11 +119,20 @@ and the node its jobs report into. This member's answer for a unit decides wheth
 - Routing: an explicit group goes to that group; the empty group to the only running group, or, while none runs, to
   the only one that stopped in the last 30 s. The empty group and the explicit name of the only group are therefore
   one unit, with one holder per spelling.
-- A group that cannot be routed is answered `PENDING` within 30 s of the process start, as the Agent replays saved
-  configurations with no end marker, and `NO_GROUP` after (the consumer then collects and logs an error). A group
-  whose runtime stopped is answered `PENDING` for 30 s and keeps its leases, so a configuration change does not turn
-  its consumers to collect; then it is `NO_GROUP` and its leases end. Both waits are shorter than the consumer's
-  60 s no-answer grace.
+- A group that cannot be routed is answered `PENDING` within the start window, 30 s from the process start, and
+  `NO_GROUP` after (the consumer then collects and logs an error). A group whose runtime stopped is answered `PENDING`
+  for 30 s and keeps its leases, so a configuration change does not turn its consumers to collect; then it is
+  `NO_GROUP` and its leases end. Both waits are shorter than the consumer's 60 s no-answer grace.
+- The start window stands in for a signal that does not exist: neither the framework nor the Agent says when the
+  initial configuration is applied. The Agent replays every saved Dynamic Configuration group as soon as the plugin
+  registers the group template (`src/daemon/dyncfg/dyncfg.c`, `dyncfg_send_updates`). Measured with the plugin
+  harness (`TestReplayedGroupsStartWithinTheStartWindow`): the template is registered within a few milliseconds of the
+  plugin's start, and 5 replayed groups run within about 60 ms, 50 within about 0.4 s. The 30 s leave room for a loaded
+  host. Its two failure directions:
+  - Too short: a unit of a group that is still loading is answered `NO_GROUP`, so its consumer collects and logs an
+    error until the group runs, which can collect it twice meanwhile.
+  - Too long: a unit of a group that is not configured on this host is answered `PENDING` for the whole window, so a
+    new unit stays uncollected that long (`PENDING` turns off the consumer's 60 s rule); then `NO_GROUP` collects it.
 - The units of a group on this member are the units with at least one live lease routed to it. A unit's node is the
   latest one a renewal reported.
 
@@ -132,9 +141,11 @@ and the node its jobs report into. This member's answer for a unit decides wheth
 - Before every evaluation the runtime reads its units, expiring ended leases, and gives their identifiers to the
   decision core. It advertises them to its peers with their nodes, then publishes its answers to the service.
 - Answers per unit, the same for every local consumer: `OWNED` when this member owns the unit, `STANDBY` when
-  another member does, `PENDING` when no owner is decided. No owner happens only while no active member is visible;
-  `PENDING` keeps the consumers' state, so a member that starts claims nothing, and a restarted coordinator does not
-  stop the units its plugins still collect.
+  another member does, `PENDING` when no owner is decided. No owner happens only while no active member is visible.
+- Start-up rule: a member that starts tells its consumers to keep their state for units nobody owns yet, instead of
+  telling them to stop, and still starts nothing new. A quick restart of the active member's coordinator therefore
+  stops nothing: it takes the role back after the hold-down and answers `OWNED` again. After a restart long enough
+  for a peer to take over, its consumers stand by as soon as it sees the active peer.
 - A renewal that adds or removes a unit, or changes its node, wakes the runtime and waits up to 1 s for its
   decision, so a new unit is answered at once. Other renewals get the latest published answers without waiting; a
   change of owner reaches a consumer at its next renewal.
@@ -155,6 +166,9 @@ trend figures, not CI gates):
   0.6 ms per renewal interval (`internal/ownersvc` benchmarks).
 - A consumer that starts with 10,000 units sends them in several requests, and each one that adds units triggers one
   evaluation and one advertisement of the whole list; that burst happens once per start.
+- The `ha-status` units view of a group at the limit, three candidates per unit, is about 3.7 MB of JSON and takes
+  about 9 ms to build and encode (`BenchmarkUnitsViewAtTheUnitLimit`); the Function's UI refreshes it every second
+  while open.
 
 ## Takeover epoch and state
 
@@ -315,7 +329,8 @@ one member each, in a group of five with the default timings (probe interval abo
   fighting, a takeover. With `pkg/ownership` consumers over the real endpoint (`ownership_test.go`): one owner of a
   unit two members have, failover when the owner's host fails and no failback when it returns, a unit only one member
   has owned there and shown with one candidate on every member, two units reporting into one node flagged on every
-  member, and consumers keeping their state when the coordinator stops.
+  member, consumers keeping their state when the coordinator stops, a quick coordinator restart that starts and
+  stops nothing, a restart after a peer took over ending in standby, and a consumer in another process.
 - `internal/ownersvc`: routing (unknown, empty and known groups, the start window), answers from the published
   decision and the bounded wait, the unit list with shared leases, labels, nodes and expiry, version changes, runtime
   replacement and a removed group, the empty group following a renamed group, sweeping, the endpoint's lifecycle;
@@ -325,5 +340,5 @@ one member each, in a group of five with the default timings (probe interval abo
   restart, disable, remove and test with groups from files and DynCfg side by side; epochs across a plugin restart;
   the plugin staying up with no group; a key given as a secret reference staying a reference in DynCfg `get` and
   never reaching the wire; role changes logged as written with the key as a reference or literal, and the key in
-  neither the log nor the wire; every `ha-takeover` refusal; both Functions checked against
-  `src/plugins.d/FUNCTION_UI_SCHEMA.json`.
+  neither the log nor the wire; every `ha-takeover` refusal; both Functions, and both `ha-status` views, checked
+  against `src/plugins.d/FUNCTION_UI_SCHEMA.json`; the time replayed groups take to run (the start window).
