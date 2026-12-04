@@ -110,6 +110,15 @@ impl WindowSchedule {
         control: &Control,
         mut open: impl FnMut(i64),
     ) -> Result<(), Interrupted> {
+        if *next < time && *next <= last {
+            // Ticks before the sample cannot hold it, so a sparse gap costs one poll, not one per tick.
+            control.check()?;
+            let step = i128::from(self.step_ms);
+            let to_sample = (i128::from(time) - i128::from(*next) + step - 1) / step;
+            let past_last = (i128::from(last) - i128::from(*next)) / step + 1;
+            let skipped = i128::from(*next) + to_sample.min(past_last) * step;
+            *next = i64::try_from(skipped).unwrap_or(i64::MAX);
+        }
         while *next <= last && *next - self.width < time {
             control.check()?;
             if time <= *next {
@@ -357,6 +366,64 @@ impl Windows {
 mod tests {
     use super::*;
     use crate::accounting::EngineAccounting;
+
+    #[test]
+    fn sparse_openings_poll_only_the_gap_and_occupied_windows() {
+        let control = Control {
+            deadline: Some(std::time::Instant::now() + std::time::Duration::from_secs(600)),
+            ..Control::default()
+        };
+        let high = i64::MAX;
+        for (start, time, last, width, expected, following) in [
+            (-10_003, 3, 36, 12, &[7, 14][..], 21),
+            (-10_003, 7, 36, 12, &[7, 14], 21),
+            (-10_003, -99, 36, 12, &[-98, -91], -84),
+            (-10_003, -10_006, 36, 12, &[-10_003, -9_996], -9_989),
+            (-10_003, 9, 10, 12, &[], 14),
+            (-10_003, 11, 10, 12, &[], 14),
+            (14, 18, 10, 12, &[], 14),
+            (-10_003, 3, 36, 1, &[], 7),
+            (
+                high - 10_005,
+                high - 13,
+                high - 8,
+                12,
+                &[high - 9],
+                high - 2,
+            ),
+        ] {
+            let schedule = WindowSchedule {
+                step_ms: 7,
+                width,
+                range_ns: width * 1_000_000,
+                max_windows: 2,
+            };
+            let mut next = start;
+            let mut opened = Vec::new();
+            crate::storage::clock_reads::take();
+            schedule
+                .open_for_sample(time, &mut next, last, &control, |end| opened.push(end))
+                .unwrap();
+            let polls: u64 = crate::storage::clock_reads::take().values().sum();
+            assert_eq!(opened, expected);
+            assert_eq!(next, following);
+            assert!(polls <= opened.len() as u64 + 2, "{polls} polls at {time}");
+        }
+
+        let schedule = WindowSchedule {
+            step_ms: 7,
+            width: 1,
+            range_ns: 1_000_000,
+            max_windows: 1,
+        };
+        let mut next = -10_003;
+        control.cancellation.cancel();
+        assert_eq!(
+            schedule.open_for_sample(3, &mut next, 10, &control, |_| panic!("empty window")),
+            Err(Interrupted::Cancelled)
+        );
+        assert_eq!(next, -10_003);
+    }
 
     #[test]
     fn extended_boundaries_fit_in_the_ordinary_rolling_window() {
