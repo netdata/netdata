@@ -38,10 +38,10 @@ vnode definition, with one grammar everywhere (`Option`, `ParseOption`).
 - The plugin name comes from the executable name with `.exe` and `.plugin` trimmed (`pkg/executable`), so Linux and
   Windows Agents produce the same identifier.
 - Every identifier MUST pass `ownership.ValidUnitID`. The unit also carries a label (plugin, module, job) for
-  operators. Neither is confidential ([`pkg/ownership`](../../../pkg/ownership/ARCHITECTURE.md)). Resolution copies no address, endpoint,
-  credential or secret reference into either in clear: they hold names as written (plugin, module, job, a manual unit
-  name), a node GUID (a configured vnode's, or the one a collector declares) or a target hash. A name is the operator's
-  choice, so a job or unit named after a host shows that host.
+  operators. Neither is confidential ([`pkg/ownership`](../../../pkg/ownership/ARCHITECTURE.md)). Resolution copies
+  no address, endpoint, credential or secret reference into either in clear: they hold names as written (plugin,
+  module, job, a manual unit name), a node GUID (a configured vnode's, or the one a collector declares) or a target
+  hash. A name is the operator's choice, so a job or unit named after a host shows that host.
 - The unit is fixed when the job is constructed (`joboutput.ConstructedJob.OwnershipUnit`). Resolution errors fail
   construction as invalid configuration with a public message.
 
