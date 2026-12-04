@@ -96,48 +96,46 @@ func TestQueryPlanMetricsPriorityPostgreSQL(t *testing.T) {
 		require.NoError(t, collectCycle(t, c))
 	})
 
+	withDatabaseLimit := func(t *testing.T, databaseIdent, limit string, check func()) {
+		t.Helper()
+		exec(t, admin, "ALTER DATABASE "+databaseIdent+" CONNECTION LIMIT "+limit)
+		defer exec(t, admin, "ALTER DATABASE "+databaseIdent+" CONNECTION LIMIT -1")
+		check()
+	}
 	t.Run("listing database alone is full", func(t *testing.T) {
-		exec(t, admin, "ALTER DATABASE "+listingIdent+" CONNECTION LIMIT 1")
 		previousSharing := c.functionsShareMetricsUntil.Load()
 		t.Cleanup(func() {
-			_, err := admin.ExecContext(ctx, "ALTER DATABASE "+listingIdent+" CONNECTION LIMIT -1")
-			assert.NoError(t, err)
 			c.functionsShareMetricsUntil.Store(previousSharing)
 			deps.afterListingConn = nil
 		})
-		require.Equal(t, id, info(t))
-		require.Greater(t, c.functionsShareMetricsUntil.Load(), time.Now().UnixNano())
-		opens := deps.targetOpens
-		plan(t, http.StatusServiceUnavailable)
-		assert.Equal(t, opens, deps.targetOpens, "target still has a free slot")
+		withDatabaseLimit(t, listingIdent, "1", func() {
+			require.Equal(t, id, info(t))
+			require.Greater(t, c.functionsShareMetricsUntil.Load(), time.Now().UnixNano())
+			opens := deps.targetOpens
+			plan(t, http.StatusServiceUnavailable)
+			assert.Equal(t, opens, deps.targetOpens, "target still has a free slot")
 
-		// Expire the sharing window after acquiring the borrowed lease but before reading its statistics.
-		deps.afterListingConn = func() { c.functionsShareMetricsUntil.Store(time.Now().Add(-time.Second).UnixNano()) }
-		plan(t, http.StatusServiceUnavailable)
-		deps.afterListingConn = nil
-		assert.Equal(t, opens, deps.targetOpens, "the current request still borrowed its listing connection")
-		require.NoError(t, collectCycle(t, c))
-	})
-	t.Run("listing capacity restored", func(t *testing.T) {
+			// Expire the sharing window after acquiring the borrowed lease but before reading its statistics.
+			deps.afterListingConn = func() { c.functionsShareMetricsUntil.Store(time.Now().Add(-time.Second).UnixNano()) }
+			plan(t, http.StatusServiceUnavailable)
+			deps.afterListingConn = nil
+			assert.Equal(t, opens, deps.targetOpens, "the current request still borrowed its listing connection")
+			require.NoError(t, collectCycle(t, c))
+		})
 		require.NotEmpty(t, functionRows(t, plan(t, http.StatusOK)))
 	})
 
 	t.Run("target database alone refuses", func(t *testing.T) {
-		exec(t, admin, "ALTER DATABASE "+targetIdent+" CONNECTION LIMIT 0")
 		previousSharing := c.functionsShareMetricsUntil.Swap(0)
-		t.Cleanup(func() {
-			_, err := admin.ExecContext(ctx, "ALTER DATABASE "+targetIdent+" CONNECTION LIMIT -1")
-			assert.NoError(t, err)
-			c.functionsShareMetricsUntil.Store(previousSharing)
+		t.Cleanup(func() { c.functionsShareMetricsUntil.Store(previousSharing) })
+		withDatabaseLimit(t, targetIdent, "0", func() {
+			opens := deps.targetOpens
+			r := plan(t, http.StatusServiceUnavailable)
+			assert.Contains(t, r.Message, "the server refused a connection")
+			assert.Equal(t, opens+1, deps.targetOpens)
+			assert.Zero(t, c.functionsShareMetricsUntil.Load())
+			require.NoError(t, collectCycle(t, c))
 		})
-		opens := deps.targetOpens
-		r := plan(t, http.StatusServiceUnavailable)
-		assert.Contains(t, r.Message, "the server refused a connection")
-		assert.Equal(t, opens+1, deps.targetOpens)
-		assert.Zero(t, c.functionsShareMetricsUntil.Load())
-		require.NoError(t, collectCycle(t, c))
-	})
-	t.Run("target capacity restored", func(t *testing.T) {
 		require.NotEmpty(t, functionRows(t, plan(t, http.StatusOK)))
 	})
 
