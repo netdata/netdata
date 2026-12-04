@@ -472,6 +472,12 @@ if(NOT OS_WINDOWS)
               DESTINATION ${HOST_SYSTEMD_UNIT_DEST})
     endif()
   endif()
+else()
+  # packaging/windows/copy_files.ps1 creates etc\netdata\netdata.conf from this stock copy.
+  install(FILES
+          system/netdata.conf
+          COMPONENT netdata
+          DESTINATION ${LIBCONFIG_DEST})
 endif()
 
 #

@@ -1107,55 +1107,23 @@ install_netdata_journald_conf() {
 }
 
 # -----------------------------------------------------------------------------
-# create netdata.conf
+# create netdata.conf from the shipped stub (comments only, the same file native packages install)
 
 create_netdata_conf() {
   path="${1}"
-  url="${2}"
+  stub="${2}"
 
   if [ -s "${path}" ]; then
     return 0
   fi
 
-  if [ -n "$url" ]; then
-    echo >&2 "Downloading default configuration from netdata..."
-    sleep 5
-
-    # remove a possibly obsolete configuration file
-    [ -f "${path}.new" ] && rm "${path}.new"
-
-    # disable a proxy to get data from the local netdata
-    export http_proxy=
-    export https_proxy=
-
-    check_for_curl
-
-    if [ -n "${curl}" ]; then
-      run "${curl}" -sSL --connect-timeout 10 --retry 3 "${url}" > "${path}.new"
-    elif command -v wget 1> /dev/null 2>&1; then
-      run wget -T 15 -O - "${url}" > "${path}.new"
-    fi
-
-    if [ -s "${path}.new" ]; then
-      run mv "${path}.new" "${path}"
-      run_ok "New configuration saved for you to edit at ${path}"
-    else
-      [ -f "${path}.new" ] && rm "${path}.new"
-      run_failed "Cannot download configuration from netdata daemon using url '${url}'"
-      url=''
-    fi
+  # write through a symlinked config; every line of the stub is a comment, so even a partial copy configures nothing
+  if [ -r "${stub}" ] && cat "${stub}" > "${path}" && chmod 0644 "${path}"; then
+    return 0
   fi
 
-  if [ -z "$url" ]; then
-    cat << EOF > "${path}"
-# netdata can generate its own config which is available at 'http://<IP>:19999/netdata.conf'
-# You can download it using:
-#    curl -o ${path} http://localhost:19999/netdata.conf
-# or
-#    wget -O ${path} http://localhost:19999/netdata.conf
-EOF
-  fi
-
+  warning "Cannot create ${path} from ${stub}. Netdata will use its built-in defaults."
+  [ -e "${path}" ] || touch "${path}"
 }
 
 # -----------------------------------------------------------------------------

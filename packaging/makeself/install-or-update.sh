@@ -446,18 +446,17 @@ REINSTALL_OPTIONS="$(echo "${REINSTALL_OPTIONS}" | awk '{gsub("/", "\\/"); print
 sed -i "s/REINSTALL_OPTIONS=\".*\"/REINSTALL_OPTIONS=\"${REINSTALL_OPTIONS}\"/" "${NETDATA_PREFIX}/etc/netdata/.environment"
 
 # -----------------------------------------------------------------------------
+create_netdata_conf "${NETDATA_PREFIX}/etc/netdata/netdata.conf" "${NETDATA_PREFIX}/usr/lib/netdata/conf.d/netdata.conf"
+
 if [ ${STARTIT} -eq 0 ]; then
-  create_netdata_conf "${NETDATA_PREFIX}/etc/netdata/netdata.conf"
   netdata_banner "is installed now!"
 else
   progress "starting netdata"
 
   if restart_netdata "${NETDATA_PREFIX}/bin/netdata"; then
-    create_netdata_conf "${NETDATA_PREFIX}/etc/netdata/netdata.conf" "http://localhost:19999/netdata.conf"
     netdata_banner "is installed and running now!"
   else
     static_start_status=$?
-    create_netdata_conf "${NETDATA_PREFIX}/etc/netdata/netdata.conf"
     printf 'Netdata failed to start (status %s).\n' "$static_start_status" >&2
     exit "$static_start_status"
   fi

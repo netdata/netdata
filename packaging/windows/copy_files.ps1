@@ -6,37 +6,60 @@ Function NetdataCopyConfig {
 
     $testDST = "$dst\$file"
     $testSRC = "$src\$file"
-    if (-Not (Test-Path $testDST)) {
-        if (Test-Path $testSRC) {
+    if (-Not (Test-Path -LiteralPath $testDST)) {
+        if (Test-Path -LiteralPath $testSRC) {
             robocopy /xc /xn /xo $src $dst $file
         }
     }
 }
 
-Function NetdataDownloadNetdataConfig {
-    param ($path)
+Function NetdataCreateNetdataConfig {
+    param ($dst, $src)
 
     Write-Host "Creating netdata.conf if it does not exist!"
 
-    $netdataConfPATH = "$path\netdata.conf"
-    $netdataConfURL = "http://localhost:19999/netdata.conf"
-    if (Test-Path $netdataConfPATH) {
-        exit 0
+    $netdataConfPATH = "$dst\netdata.conf"
+    $netdataConfSTUB = "$src\netdata.conf"
+    if (Test-Path -LiteralPath $netdataConfPATH) {
+        # Measure the content a copy would replace: Get-Item reports 0 for a symbolic link,
+        # and without -Force it does not see a Hidden file
+        try {
+            $netdataConfStream = [System.IO.File]::OpenRead($netdataConfPATH)
+            try {
+                $netdataConfLength = $netdataConfStream.Length
+            }
+            finally {
+                $netdataConfStream.Dispose()
+            }
+        }
+        catch {
+            Write-Host "Cannot inspect ${netdataConfPATH}, leaving it unchanged: $_"
+            return
+        }
+        if ($netdataConfLength -gt 0) {
+            return
+        }
     }
 
     try {
-        Invoke-WebRequest $netdataConfURL -OutFile $netdataConfPATH
+        Copy-Item -LiteralPath $netdataConfSTUB -Destination $netdataConfPATH -Force -ErrorAction Stop
     }
     catch {
-        New-Item -Path "$netdataConfPATH" -ItemType File
+        Write-Host "Cannot create $netdataConfPATH from ${netdataConfSTUB}: $_"
+        # leave an empty file, as the Linux installers do; Netdata then uses its defaults
+        if (-Not (Test-Path -LiteralPath $netdataConfPATH)) {
+            New-Item -Path $netdataConfPATH -ItemType File | Out-Null
+        }
     }
 }
 
-$confPath = "C:\Program Files\Netdata\etc\netdata";
-$stockStreamPath = "C:\Program Files\Netdata\usr\lib\netdata\conf.d";
+# The MSI installs this script in <INSTALLFOLDER>\usr\libexec\netdata, and INSTALLFOLDER can be changed
+$installPath = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..\..").Path
+$confPath = "$installPath\etc\netdata";
+$stockConfPath = "$installPath\usr\lib\netdata\conf.d";
 
-NetdataCopyConfig $confPath $stockStreamPath "stream.conf"
+NetdataCopyConfig $confPath $stockConfPath "stream.conf"
 
-NetdataDownloadNetdataConfig $confPath
+NetdataCreateNetdataConfig $confPath $stockConfPath
 
 exit 0;

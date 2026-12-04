@@ -924,9 +924,8 @@ install_netdata_journald_conf
 # -----------------------------------------------------------------------------
 progress "Read installation options from netdata.conf"
 
-# create an empty config if it does not exist
-[ ! -f "${NETDATA_PREFIX}/etc/netdata/netdata.conf" ] &&
-  touch "${NETDATA_PREFIX}/etc/netdata/netdata.conf"
+# create the config from the shipped stub if it is missing or empty
+create_netdata_conf "${NETDATA_PREFIX}/etc/netdata/netdata.conf" "${NETDATA_PREFIX}/usr/lib/netdata/conf.d/netdata.conf"
 
 # port
 defport=19999
@@ -1273,18 +1272,14 @@ fi
 # -----------------------------------------------------------------------------
 # check if we can re-start netdata
 
-# TODO: Creation of configuration file should be handled by a build system. Additionally we shouldn't touch configuration files in /etc/netdata/...
 started=0
-if [ ${DONOTSTART} -eq 1 ]; then
-  create_netdata_conf "${NETDATA_PREFIX}/etc/netdata/netdata.conf"
-else
+if [ ${DONOTSTART} -eq 0 ]; then
   if ! restart_netdata "${NETDATA_PREFIX}/usr/sbin/netdata" "${@}"; then
     fatal "Cannot start netdata!" I000D
   fi
 
   started=1
   run_ok "netdata started!"
-  create_netdata_conf "${NETDATA_PREFIX}/etc/netdata/netdata.conf" "http://localhost:${NETDATA_PORT}/netdata.conf"
 fi
 run chmod 0644 "${NETDATA_PREFIX}/etc/netdata/netdata.conf"
 
