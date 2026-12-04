@@ -3,8 +3,9 @@
 """Print the packages of a Go module with Windows-specific code that the Linux tests never run.
 
 A package is selected when its Windows build has files the Linux build lacks (`_windows.go`, `//go:build windows`,
-`!unix` fallbacks and their tests), or when a non-test file of its Windows build reads `runtime.GOOS` and names
-"windows", which marks a Windows code path picked at run time. CI runs these packages' tests on Windows.
+`!unix` fallbacks and their tests), when a non-test file of its Windows build reads `runtime.GOOS` and names
+"windows", which marks a Windows code path picked at run time, or when a non-test file imports a package of a module
+listed in WINDOWS_PATH_MODULES. CI runs these packages' tests on Windows.
 
 Usage: go-windows-test-packages.py [module-dir]
 """
@@ -23,6 +24,13 @@ LINUX_ONLY = [
     'plugin/dem',
 ]
 
+# Modules that pick their Windows code path inside themselves: a package importing one of their packages runs on
+# Windows through that path (for netipc, named pipes instead of UNIX sockets) without Windows-specific code of its own.
+# Only direct non-test imports count; a rule over every dependency would select most of the module.
+WINDOWS_PATH_MODULES = [
+    'github.com/netdata/plugin-ipc/src/go',  # netipc transport.
+]
+
 # A run-time Windows branch is recognized by text, not by parsing Go: the file reads `runtime.GOOS` and names
 # "windows" anywhere. Every way to write the check (`==`, `!=`, a `switch` case list across lines or comments, a
 # local copy of GOOS) matches; a file that names both for another reason only adds a package to the Windows tests.
@@ -32,7 +40,7 @@ WINDOWS_LITERAL = '"windows"'
 
 def list_packages(module_dir, goos, tolerate_errors):
     """Return the go list records of the module's packages for goos/amd64, as the CMake build sees them."""
-    args = ['go', 'list', '-json=ImportPath,Dir,GoFiles,TestGoFiles,XTestGoFiles']
+    args = ['go', 'list', '-json=ImportPath,Dir,GoFiles,TestGoFiles,XTestGoFiles,Imports']
     if tolerate_errors:
         # A package can have no Go files for this platform; -e reports it instead of failing the listing.
         args.append('-e')
@@ -72,6 +80,12 @@ def checks_goos_windows(package):
     return False
 
 
+def imports_windows_path_module(package):
+    """Report whether a non-test file of the package's Windows build imports a package of WINDOWS_PATH_MODULES."""
+    return any(path == module or path.startswith(f'{module}/')
+               for path in package.get('Imports') or [] for module in WINDOWS_PATH_MODULES)
+
+
 def windows_packages(module_dir):
     root = Path(module_dir).resolve()
     # Windows is listed strictly: a load error there must fail the selection, not shrink it.
@@ -84,7 +98,8 @@ def windows_packages(module_dir):
         directory = Path(package['Dir']).resolve().relative_to(root).as_posix()
         if linux_only(directory):
             continue
-        if go_files(package) - linux.get(package['ImportPath'], set()) or checks_goos_windows(package):
+        if (go_files(package) - linux.get(package['ImportPath'], set()) or checks_goos_windows(package)
+                or imports_windows_path_module(package)):
             selected.append(package['ImportPath'])
     return sorted(selected)
 

@@ -181,8 +181,9 @@ consumer learns of a takeover within 5 s.
 ## Validation
 
 - `go test -race -count=1 ./pkg/ownership/ ./pkg/netipcenv/`: contract types, provider, and consumer behaviour over
-  the real transport (UDS), including a session for one more consumer than a host's consumer plugins.
+  the real transport (UDS, named pipes on Windows), including a session for one more consumer than a host's consumer
+  plugins.
 - `go test -tags soak -run Soak ./pkg/ownership/`: about a minute of provider restarts under renewing consumers;
   consumers reconnect, keep their decisions while the provider is down, and leave no goroutine behind.
-- `GOOS=windows go build ./pkg/ownership/ ./pkg/netipcenv/`: Windows compile check (named pipes; the pipe name hashes
-  the run directory string, so both sides use `NETDATA_RUN_DIR` verbatim).
+- Windows: CI runs the tests of both packages on Windows too (`.github/scripts/go-windows-test-packages.py` selects
+  them). The pipe name hashes the run directory string, so both sides use `NETDATA_RUN_DIR` verbatim.
