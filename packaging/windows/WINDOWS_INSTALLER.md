@@ -335,6 +335,17 @@ Run these commands from the repository root in an MSYS2 terminal. The scripts se
 
 `compile-on-windows.sh` runs `build.ps1`, so both workflows configure the same build; options after `--` are passed to CMake. The terminal workflow uses UCRT64 CMake, Ninja, GCC, Go, Rust, and WiX. The packaging script recreates only `build/stage/opt/netdata`, and the final script writes `packaging/windows/netdata-x64.msi`. Both workflows keep the MSYS2 runtime out of the installed product.
 
+### Running the unit tests
+
+Run the unit tests from the staged tree, not from `build/`. The Agent finds its directories from the install layout around `netdata.exe`; in `build/` there is none, and some tests then read and write different directories.
+
+```bash
+./packaging/windows/package-windows.sh
+cd build/stage/opt/netdata/usr/bin && ./netdata.exe -W unittest
+```
+
+The tests write data under the staged tree, so run `package-windows.sh` again before `wix-installer.sh`.
+
 ## Uninstalling Netdata on Windows
 
 The MSI uninstall removes the Netdata binaries and the Windows service, but it does **not** remove your metric database, cache, or edited configuration files. To uninstall the Agent and completely delete the data it leaves behind, see [Uninstall Netdata](/packaging/installer/UNINSTALL.md).
