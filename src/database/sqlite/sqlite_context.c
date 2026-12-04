@@ -83,17 +83,18 @@ extern __thread sqlite3 *db_context_thread;
 #define CTX_GET_CHART_LIST  "SELECT c.chart_id, c.type||'.'||c.id, c.name, c.context, c.title, c.unit, c.priority, " \
     "c.update_every, c.chart_type, c.family FROM chart c WHERE c.host_id = @host_id AND c.chart_id IS NOT NULL"
 
-void ctx_get_chart_list(nd_uuid_t *host_uuid, void (*dict_cb)(SQL_CHART_DATA *, void *), void *data)
+bool ctx_get_chart_list(nd_uuid_t *host_uuid, void (*dict_cb)(SQL_CHART_DATA *, void *), void *data)
 {
     sqlite3_stmt *res = NULL;
+    int rc = SQLITE_ERROR;
 
     if (unlikely(!host_uuid)) {
        internal_error(true, "Requesting context chart list without host_id");
-       return;
+       return false;
     }
 
     if (!PREPARE_STATEMENT(db_meta_thread ? db_meta_thread : db_meta, CTX_GET_CHART_LIST, &res))
-        return;
+        return false;
 
     int param = 0;
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, host_uuid, sizeof(*host_uuid), SQLITE_STATIC));
@@ -103,7 +104,7 @@ void ctx_get_chart_list(nd_uuid_t *host_uuid, void (*dict_cb)(SQL_CHART_DATA *, 
 
     param = 0;
     SQL_CHART_DATA chart_data = { 0 };
-    while (sqlite3_step_monitored(res) == SQLITE_ROW) {
+    while ((rc = sqlite3_step_monitored(res)) == SQLITE_ROW) {
         if (unlikely(exit_initiated_get()))
             break;
 
@@ -127,17 +128,26 @@ void ctx_get_chart_list(nd_uuid_t *host_uuid, void (*dict_cb)(SQL_CHART_DATA *, 
 done:
     REPORT_BIND_FAIL(res, param);
     SQLITE_FINALIZE(res);
+    return rc == SQLITE_DONE;
 }
 
 // Dimension list
-#define CTX_GET_DIMENSION_LIST  "SELECT d.dim_id, d.id, d.name, CASE WHEN INSTR(d.options,\"hidden\") > 0 THEN 1 ELSE 0 END, c.type||'.'||c.id, c.context, d.algorithm " \
-    "FROM dimension d, chart c WHERE c.host_id = @host_id AND d.chart_id = c.chart_id AND d.dim_id IS NOT NULL ORDER BY d.rowid ASC"
-void ctx_get_dimension_list(nd_uuid_t *host_uuid, void (*dict_cb)(SQL_DIMENSION_DATA *, void *), void *data)
+// The rows stream chart by chart and, within a chart, in dimension rowid (creation) order, which is the order
+// the dimensions are shown in. CROSS JOIN fixes chart as the outer loop: both orders then come from the
+// chart(host_id) and dimension(chart_id) indexes, so SQLite never sorts the whole host in memory (a host-wide
+// ORDER BY d.rowid needs a temp b-tree that fails with SQLITE_NOMEM past the heap limit on large databases).
+#define CTX_GET_DIMENSION_LIST                                                                                     \
+    "SELECT d.dim_id, d.id, d.name, CASE WHEN INSTR(d.options,\"hidden\") > 0 THEN 1 ELSE 0 END, "                    \
+    "c.type||'.'||c.id, c.context, d.algorithm, d.rowid FROM chart c CROSS JOIN dimension d "                      \
+    "WHERE c.host_id = @host_id AND d.chart_id = c.chart_id AND d.dim_id IS NOT NULL "                             \
+    "ORDER BY c.rowid ASC, d.rowid ASC"
+bool ctx_get_dimension_list(nd_uuid_t *host_uuid, void (*dict_cb)(SQL_DIMENSION_DATA *, void *), void *data)
 {
     sqlite3_stmt *res = NULL;
+    int rc = SQLITE_ERROR;
 
     if (!PREPARE_STATEMENT(db_meta_thread ? db_meta_thread : db_meta, CTX_GET_DIMENSION_LIST, &res))
-        return;
+        return false;
 
     int param = 0;
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, host_uuid, sizeof(*host_uuid), SQLITE_STATIC));
@@ -148,7 +158,7 @@ void ctx_get_dimension_list(nd_uuid_t *host_uuid, void (*dict_cb)(SQL_DIMENSION_
     SQL_DIMENSION_DATA dimension_data;
 
     param = 0;
-    while (sqlite3_step_monitored(res) == SQLITE_ROW) {
+    while ((rc = sqlite3_step_monitored(res)) == SQLITE_ROW) {
         if (unlikely(exit_initiated_get()))
             break;
 
@@ -163,12 +173,43 @@ void ctx_get_dimension_list(nd_uuid_t *host_uuid, void (*dict_cb)(SQL_DIMENSION_
         dimension_data.chart_id = (char *) sqlite3_column_text(res, 4);
         dimension_data.context = (char *) sqlite3_column_text(res, 5);
         dimension_data.algorithm = sqlite3_column_int(res, 6);
+        dimension_data.rowid = sqlite3_column_int64(res, 7);
         dict_cb(&dimension_data, data);
     }
 
 done:
     REPORT_BIND_FAIL(res, param);
     SQLITE_FINALIZE(res);
+    return rc == SQLITE_DONE;
+}
+
+// the rowid of a dimension row: 1 found, 0 no such row, -1 failed; runs on the connection of the dimension list,
+// while that is still stepping
+#define CTX_GET_DIMENSION_ROWID  "SELECT rowid FROM dimension WHERE dim_id = @dim_id"
+int ctx_get_dimension_rowid(nd_uuid_t *dim_uuid, int64_t *rowid)
+{
+    sqlite3_stmt *res = NULL;
+    int found = -1;
+
+    if (!PREPARE_STATEMENT(db_meta_thread ? db_meta_thread : db_meta, CTX_GET_DIMENSION_ROWID, &res))
+        return -1;
+
+    int param = 0;
+    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, dim_uuid, sizeof(*dim_uuid), SQLITE_STATIC));
+    param = 0;
+
+    int rc = sqlite3_step_monitored(res);
+    if (rc == SQLITE_ROW) {
+        *rowid = sqlite3_column_int64(res, 0);
+        found = 1;
+    }
+    else if (rc == SQLITE_DONE)
+        found = 0;
+
+done:
+    REPORT_BIND_FAIL(res, param);
+    SQLITE_FINALIZE(res);
+    return found;
 }
 
 // LABEL LIST
@@ -203,15 +244,16 @@ done:
 #define CTX_GET_CONTEXT_LIST  "SELECT id, version, title, chart_type, unit, priority, first_time_t, " \
     "last_time_t, deleted, family FROM context c WHERE c.host_id = @host_id"
 
-void ctx_get_context_list(nd_uuid_t *host_uuid, void (*dict_cb)(VERSIONED_CONTEXT_DATA *, void *), void *data)
+bool ctx_get_context_list(nd_uuid_t *host_uuid, void (*dict_cb)(VERSIONED_CONTEXT_DATA *, void *), void *data)
 {
     if (unlikely(!host_uuid))
-        return;
+        return false;
 
     sqlite3_stmt *res = NULL;
+    int rc = SQLITE_ERROR;
 
     if (!PREPARE_STATEMENT(db_context_thread ? db_context_thread : db_context_meta, CTX_GET_CONTEXT_LIST, &res))
-        return;
+        return false;
 
     VERSIONED_CONTEXT_DATA context_data = {0};
 
@@ -219,7 +261,7 @@ void ctx_get_context_list(nd_uuid_t *host_uuid, void (*dict_cb)(VERSIONED_CONTEX
     SQLITE_BIND_FAIL(done,  sqlite3_bind_blob(res, ++param, host_uuid, sizeof(*host_uuid), SQLITE_STATIC));
     param = 0;
 
-    while (sqlite3_step_monitored(res) == SQLITE_ROW) {
+    while ((rc = sqlite3_step_monitored(res)) == SQLITE_ROW) {
         if (unlikely(exit_initiated_get()))
             break;
 
@@ -239,6 +281,7 @@ void ctx_get_context_list(nd_uuid_t *host_uuid, void (*dict_cb)(VERSIONED_CONTEX
 done:
     REPORT_BIND_FAIL(res, param);
     SQLITE_FINALIZE(res);
+    return rc == SQLITE_DONE;
 }
 
 
@@ -575,7 +618,11 @@ static void ctx_sql_queue_unittest_cb(VERSIONED_CONTEXT_DATA *context_data, void
 static uint64_t ctx_sql_queue_unittest_version(nd_uuid_t *host_uuid, const char *id, size_t *found)
 {
     struct ctx_sql_queue_unittest_row row = { .id = id };
-    ctx_get_context_list(host_uuid, ctx_sql_queue_unittest_cb, &row);
+    if (!ctx_get_context_list(host_uuid, ctx_sql_queue_unittest_cb, &row)) {
+        // a failed read matches no expectation, not even "no row"
+        *found = SIZE_MAX;
+        return UINT64_MAX;
+    }
     *found = row.found;
     return row.version;
 }

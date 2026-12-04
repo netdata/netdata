@@ -91,9 +91,12 @@ static inline int rrdmetric_to_json_callback(const DICTIONARY_ITEM *item, void *
     buffer_json_member_add_object(wb, id);
 
     if(options & RRDCONTEXT_OPTION_SHOW_UUIDS) {
-        char uuid[UUID_STR_LEN];
-        uuid_unparse(*uuidmap_uuid_ptr(rm->uuid), uuid);
-        buffer_json_member_add_string(wb, "uuid", uuid);
+        nd_uuid_t rm_uuid;
+        if(rrdmetric_uuid_copy(rm, rm_uuid)) {
+            char uuid[UUID_STR_LEN];
+            uuid_unparse(rm_uuid, uuid);
+            buffer_json_member_add_string(wb, "uuid", uuid);
+        }
     }
 
     buffer_json_member_add_string(wb, "name", string2str(name));

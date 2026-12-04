@@ -188,7 +188,8 @@ bool rrdmetric_update_retention(RRDMETRIC *rm) {
     }
     else {
         bool tier0_retention;
-        get_metric_retention_by_id(rm->ri->rc->rrdhost, rm->uuid, &min_first_time_t, &max_last_time_t, &tier0_retention);
+        get_metric_retention_by_id(rm->ri->rc->rrdhost, rrdmetric_uuid_id(rm),
+                                   &min_first_time_t, &max_last_time_t, &tier0_retention);
 
         if(tier0_retention)
             rrd_flag_clear(rm, RRD_FLAG_NO_TIER0_RETENTION);
@@ -557,9 +558,10 @@ static bool rrdinstance_forcefully_clear_retention(RRDCONTEXT *rc, size_t count,
             if(rm->last_time_s > to_s)
                 to_s = rm->last_time_s;
 
+            UUIDMAP_ID uuid_id = rrdmetric_uuid_id(rm);
             for (size_t tier = 0; tier < nd_profile.storage_tiers; tier++) {
                 STORAGE_ENGINE *eng = host->db[tier].eng;
-                eng->api.metric_retention_delete_by_id(host->db[tier].si, rm->uuid);
+                eng->api.metric_retention_delete_by_id(host->db[tier].si, uuid_id);
             }
 
             metrics_cleared++;

@@ -117,7 +117,12 @@ static void rrdcontext_delete_callback(const DICTIONARY_ITEM *item __maybe_unuse
 
     // update the count of contexts
     __atomic_sub_fetch(&rc->rrdhost->rrdctx.contexts_count, 1, __ATOMIC_RELAXED);
-    
+
+    // a context deleted while still flagged collected (pruned after loading) stops counting as collected;
+    // everywhere else the flag is cleared by rrdcontext_set_archived()/rrdcontext_set_deleted(), which decrement
+    if(rrd_flag_is_collected(rc))
+        __atomic_sub_fetch(&rc->rrdhost->collected.contexts_count, 1, __ATOMIC_RELAXED);
+
     // Remove the context from the registry
     rrdcontext_context_registry_remove(rc->id);
 

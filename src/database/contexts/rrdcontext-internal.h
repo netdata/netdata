@@ -228,6 +228,25 @@ typedef struct rrdmetric {
     struct rrdinstance *ri;
 } RRDMETRIC;
 
+// the uuid of a metric changes when rrdmetric_conflict_callback() swaps it (atomically): readers that do not hold the
+// dictionary lock read it once, through this
+static inline UUIDMAP_ID rrdmetric_uuid_id(RRDMETRIC *rm) {
+    return __atomic_load_n(&rm->uuid, __ATOMIC_RELAXED);
+}
+
+// copy the uuid of a metric; the swap may free the old entry between the read and the copy: on a miss, retry with
+// the id the metric holds now, until it no longer changes
+static inline bool rrdmetric_uuid_copy(RRDMETRIC *rm, nd_uuid_t out) {
+    UUIDMAP_ID uuid_id = rrdmetric_uuid_id(rm), tried;
+    bool found;
+    do {
+        tried = uuid_id;
+        found = uuidmap_uuid(tried, out);
+        uuid_id = rrdmetric_uuid_id(rm);
+    } while(!found && uuid_id != tried);
+    return found;
+}
+
 static ALWAYS_INLINE RRDDIM *rrdmetric_rrddim_atomic_load(RRDMETRIC *rm) {
     return __atomic_load_n(&rm->rrddim, __ATOMIC_ACQUIRE);
 }
