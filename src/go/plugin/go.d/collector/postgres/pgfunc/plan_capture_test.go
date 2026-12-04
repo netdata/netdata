@@ -7,6 +7,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -256,6 +257,16 @@ func TestPlanCapture_GenericEvents(t *testing.T) {
 			want: []PlanEvent{genericEvent(changedAt, PlanEventChanged, mergePlan, mergeFP, joinFP)},
 		},
 		{
+			name: "back to a plan with an event less than a day old",
+			at:   changedAt.Add(captureRound),
+			plan: join,
+		},
+		{
+			name: "again a plan with an event less than a day old",
+			at:   changedAt.Add(2 * captureRound),
+			plan: merge,
+		},
+		{
 			name: "a round less than a day after its event",
 			at:   confirmedAt.Add(-captureRound),
 			plan: merge,
@@ -267,9 +278,10 @@ func TestPlanCapture_GenericEvents(t *testing.T) {
 			want: []PlanEvent{genericEvent(confirmedAt, PlanEventObserved, mergePlan, mergeFP, "")},
 		},
 		{
-			name: "after the confirmation",
+			name: "back to a plan whose event is more than a day old",
 			at:   confirmedAt.Add(captureRound),
-			plan: merge,
+			plan: join,
+			want: []PlanEvent{genericEvent(confirmedAt.Add(captureRound), PlanEventChanged, joinPlan, joinFP, mergeFP)},
 		},
 	}
 	for _, s := range steps {
@@ -279,7 +291,7 @@ func TestPlanCapture_GenericEvents(t *testing.T) {
 		assert.Equal(t, CaptureRound{}, round, s.name)
 		assert.Equal(t, s.want, events, s.name)
 	}
-	assert.Equal(t, []string{"shop", "shop", "shop", "shop", "shop", "shop"}, pt.databases)
+	assert.Equal(t, slices.Repeat([]string{"shop"}, len(steps)), pt.databases)
 }
 
 func TestPlanCapture_GenericWriteFailure(t *testing.T) {

@@ -34,8 +34,9 @@ const (
 	maxEventStatementBytes = 16 << 10
 )
 
-// planConfirmInterval is how often a plan still in use gets an observed event again, so that every plan in use within
-// the history's retention has an event.
+// planConfirmInterval bounds the events of a statement's plan: at most one per interval, so events stay bounded by the
+// distinct plans a statement uses in a day even when plans alternate. A plan still in use gets an event again after
+// it, so that every plan in use within the history's retention has an event.
 const planConfirmInterval = 24 * time.Hour
 
 // Capture rounds follow the collector's statement ranking, every 5 minutes. A statement that fails waits a doubling
@@ -111,15 +112,36 @@ type captureState struct {
 	failures int // consecutive failed rounds
 	skip     int // rounds to skip before the next attempt
 
-	// Generic plans: the fingerprint of the last successful round, and when an event for it was last written.
-	previous    string
-	confirmedAt time.Time
+	written map[string]time.Time // by fingerprint, when its last event was written
+	usedAt  map[string]time.Time // by fingerprint, the last round it was in use
 
 	// Recorded plans.
-	plans   map[string]capturedPlanState // by engine plan ID, as the last read returned them; nil before the first
-	written map[string]time.Time         // by fingerprint, when its last event was written
-	usedAt  map[string]time.Time         // by fingerprint, the last round it was in use
-	texts   map[string]capturedPlanText  // by fingerprint of the plans last read, the text of a plan with it
+	plans map[string]capturedPlanState // by engine plan ID, as the last read returned them; nil before the first
+	texts map[string]capturedPlanText  // by fingerprint of the plans last read, the text of a plan with it
+}
+
+// eventFor decides the event of fingerprint f, a plan in use now, and records that it is in use. There is none while
+// the plan's last event is younger than planConfirmInterval. Otherwise the event is "changed" when another plan was in
+// use after f last was, naming the latest such plan, else "observed".
+func (st *captureState) eventFor(now time.Time, f string) (event, previous string, due bool) {
+	if t, ok := st.written[f]; ok && now.Sub(t) < planConfirmInterval {
+		st.usedAt[f] = now
+		return "", "", false
+	}
+	var latest time.Time
+	for _, other := range slices.Sorted(maps.Keys(st.usedAt)) {
+		if t := st.usedAt[other]; other != f && t.Before(now) && t.After(latest) {
+			previous, latest = other, t
+		}
+	}
+	event = PlanEventObserved
+	if previous != "" && st.usedAt[f].Before(latest) {
+		event = PlanEventChanged
+	} else {
+		previous = ""
+	}
+	st.usedAt[f] = now
+	return event, previous, true
 }
 
 type capturedPlanState struct {
@@ -273,7 +295,9 @@ func (p *PlanCapture) capture(
 	st := p.states[item.id]
 	if st == nil || st.source != source {
 		st = &captureState{
-			source: source,
+			source:  source,
+			written: make(map[string]time.Time),
+			usedAt:  make(map[string]time.Time),
 		}
 		p.states[item.id] = st
 	}
@@ -304,8 +328,7 @@ func (p *PlanCapture) capture(
 	return status
 }
 
-// genericEvent plans the statement and writes an event when its plan differs from the previous round's, or when the
-// plan's last event is older than planConfirmInterval.
+// genericEvent plans the statement and writes the event eventFor decides for its plan.
 func (p *PlanCapture) genericEvent(
 	ctx context.Context,
 	now time.Time,
@@ -322,38 +345,28 @@ func (p *PlanCapture) genericEvent(
 	if resp != nil {
 		return resp.Status
 	}
-	rows := planRows(generic.plan.root)
-	fingerprint := planFingerprint(rows)
-
-	ev := PlanEvent{
-		Event:       PlanEventObserved,
-		Source:      PlanSourceGeneric,
-		Fingerprint: fingerprint,
-	}
-	switch {
-	case st.previous != "" && st.previous != fingerprint:
-		ev.Event, ev.PreviousFingerprint = PlanEventChanged, st.previous
-	case st.previous == fingerprint && now.Sub(st.confirmedAt) < planConfirmInterval:
+	fingerprint := planFingerprint(planRows(generic.plan.root))
+	event, previous, due := st.eventFor(now, fingerprint)
+	if !due {
 		return 0
 	}
-	st.previous, st.confirmedAt = fingerprint, time.Time{}
-
-	plan, cut := capText(renderPlanText(generic.plan.root), maxEventPlanBytes)
-	ev.Plan, ev.PlanTruncated = plan, cut
+	ev := PlanEvent{
+		Event:               event,
+		Source:              PlanSourceGeneric,
+		Fingerprint:         fingerprint,
+		PreviousFingerprint: previous,
+	}
+	ev.Plan, ev.PlanTruncated = capText(renderPlanText(generic.plan.root), maxEventPlanBytes)
 	if write(newPlanEvent(now, &stmt, item.id, ev, nodeLabel(generic.plan.root))) == nil {
-		st.confirmedAt = now
+		st.written[fingerprint] = now
 	}
 	return 0
 }
 
-// recordedEvents finds the recorded plans in use since the previous round and writes an event for each fingerprint
-// in use that has no event within planConfirmInterval.
+// recordedEvents finds the recorded plans in use since the previous round and writes the event eventFor decides for
+// each fingerprint in use.
 func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captureWork, write func(PlanEvent) error) {
 	first := st.plans == nil
-	if first {
-		st.written = make(map[string]time.Time)
-		st.usedAt = make(map[string]time.Time)
-	}
 	// The texts of the fingerprints of the plans read now: a plan ID read again later brings its text again.
 	texts := make(map[string]capturedPlanText)
 	type inUse struct {
@@ -424,31 +437,20 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 
 	for _, u := range order {
 		f := u.fingerprint
-		if t, ok := st.written[f]; ok && now.Sub(t) < planConfirmInterval {
-			st.usedAt[f] = now
+		event, previous, due := st.eventFor(now, f)
+		if !due {
 			continue
 		}
 		ev := PlanEvent{
-			Event:        PlanEventObserved,
-			Source:       st.source,
-			Fingerprint:  f,
-			EnginePlanID: u.planID,
-			HasStats:     true,
-			Calls:        stats[f].calls,
-			TotalTime:    stats[f].totalTime,
+			Event:               event,
+			Source:              st.source,
+			Fingerprint:         f,
+			PreviousFingerprint: previous,
+			EnginePlanID:        u.planID,
+			HasStats:            true,
+			Calls:               stats[f].calls,
+			TotalTime:           stats[f].totalTime,
 		}
-		// A change when another plan was in use after this one last was: it replaced the latest such plan.
-		var latest time.Time
-		var previous string
-		for _, other := range slices.Sorted(maps.Keys(st.usedAt)) {
-			if t := st.usedAt[other]; other != f && t.Before(now) && t.After(latest) {
-				previous, latest = other, t
-			}
-		}
-		if previous != "" && st.usedAt[f].Before(latest) {
-			ev.Event, ev.PreviousFingerprint = PlanEventChanged, previous
-		}
-		st.usedAt[f] = now
 		text := st.texts[f]
 		plan, cut := capText(text.text, maxEventPlanBytes)
 		ev.Plan, ev.PlanTruncated = plan, cut || text.truncated
