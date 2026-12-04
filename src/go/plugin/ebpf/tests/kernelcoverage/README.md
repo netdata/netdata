@@ -53,6 +53,13 @@ host snapshots at each boundary before subtracting the errors from the totals.
 Ring tests stop reading once they have observed enough events. Use the separate
 [ring loss check](../../dcstat-ring-loss.md) to measure delivery loss.
 
+## Check DNS capture
+
+On amd64 or arm64, boot a guest with only the loopback interface
+and UDP port 53 free. Run `sudo env NETDATA_EBPF_TEST_DNS=1 ./coverage.test -test.v -test.run '^TestDNSLoopback$'`.
+The workload sends an IPv4 and an IPv6 query to a local responder and checks
+the addresses and NXDOMAIN results in the native capture.
+
 ## Check the missing-BTF diagnostic
 
 On a disposable Linux amd64 or arm64 guest without exported kernel BTF, run

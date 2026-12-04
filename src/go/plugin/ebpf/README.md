@@ -1,8 +1,8 @@
 # eBPF development plugin
 
 `ebpf-dev.plugin` collects Linux page-cache activity (`cachestat`), directory-cache
-activity (`dcstat`), file opens and closes (`fd`), and TCP and UDP activity
-(`socket`) through the shared Go Agent.
+activity (`dcstat`), file opens and closes (`fd`), TCP and UDP activity
+(`socket`), and DNS queries (`dns`) through the shared Go Agent.
 Each collector runs as a singleton job with its own update interval. All jobs
 require the running kernel to expose readable BTF at `/sys/kernel/btf/vmlinux`.
 An enabled job reports a startup error if it cannot use kernel BTF. The shipped
@@ -98,6 +98,43 @@ process passes the socket to another process. The development plugin reports zer
 events in the cgroup retransmit chart and the per-PID eBPF retransmit column. The separate
 per-connection kernel TCP statistics have their own source.
 
+## DNS queries
+
+On Linux amd64 and arm64, the `dns` job supplies the installed network viewer’s
+`dns-queries` table. It observes plain DNS on TCP and UDP port 53 in the plugin’s
+network namespace. The table shows the domain, query type, transport, IP family,
+server address, latency and result. An idle job publishes an empty table.
+
+The job reads packets continuously. Its only setting, `update_every`, controls how
+often it publishes the most recent 20 seconds of completed queries. The default is
+10 seconds and the supported range is 1–20 seconds. If more than 20 seconds
+pass between publications, a query can expire before it appears. At the maximum
+interval, an ordinary scheduling delay can open such a gap. Rows disappear when
+a new snapshot replaces them. Disabling the job closes capture and withdraws its feed.
+
+Up to 512 queries can await replies. Additional queries are skipped while all
+slots are occupied. An unanswered tracked query times out after five seconds.
+Each snapshot holds up to 1,000 completed queries. Latency uses the time the job
+reads each packet, so receive queue delays can affect it.
+
+The job tracks standard, single-question Internet-class DNS queries. It handles
+complete length-prefixed TCP messages beginning at a packet boundary, including
+multiple messages in one packet. Messages split across
+packets and messages following a split frame can be missed. IP fragments and
+IPv6 extension header chains are outside the current capture scope.
+
+Run one DNS producer per shared `/dev/shm` mount. On a clean development VM,
+leave `dns = no` under `[ebpf programs]` in the shipped `ebpf.d.conf`. If stock
+DNS has already run, disable it and use a clean VM or fresh private `/dev/shm`
+mount for the native job. Stock shutdown can leave a named semaphore that the
+native writer cannot safely claim. A stock producer started later can overwrite
+the active snapshot. For a side-by-side comparison, give each Agent its own VM
+or private `/dev/shm` mount.
+
+If the Agent kills the plugin, Linux closes its packet socket and releases its
+filter. The last shared snapshot can remain visible for twice the job interval
+plus five seconds. A new native writer can reclaim a verified dead generation.
+
 ## Arena drop charts
 
 The shipped `ebpf-go.plugin` defaults to `buffer` for cachestat, dcstat, fd and socket.
@@ -132,14 +169,15 @@ sudo ./netdata-installer.sh --enable-plugin-ebpf-dev
 ```
 
 The root installer sets `ebpf-dev.plugin` to mode `0750`, owned by root and the
-Netdata service group, with the file capability `cap_sys_admin=ep`. The plugin
-runs as the service user. The whole eBPF Go process, including its configuration
-handlers, holds this broad capability. Stock Debian 13 requires it to attach
-these kprobes at its default `kernel.perf_event_paranoid=3`.
+Netdata service group, with file capabilities `cap_net_raw,cap_sys_admin=ep`.
+The plugin runs as the service user. The whole development executable holds both
+capabilities, including when DNS is disabled. DNS uses `CAP_NET_RAW` to open a
+packet socket. Stock Debian 13 requires `CAP_SYS_ADMIN` to attach these kprobes
+at its default `kernel.perf_event_paranoid=3`.
 [Debian kernel patch](https://sources.debian.org/patches/linux/6.12.111-1/features/all/security-perf-allow-further-restriction-of-perf_event_open.patch/)
 
-The stock Netdata systemd unit already permits `CAP_SYS_ADMIN` in its capability
-bounding set. A custom unit or container must also permit it. With a custom
+The stock Netdata systemd unit permits both capabilities in its bounding set.
+A custom unit or container must also permit both. With a custom
 installation prefix, prepend that prefix to the paths below.
 
 The stock `/usr/lib/netdata/conf.d/ebpf-dev.conf` keeps probes disabled. On the test Agent,
@@ -150,11 +188,12 @@ default_run: no
 modules:
   cachestat: yes
   dcstat: yes
+  dns: yes
   fd: yes
   socket: yes
 ```
 
-All four jobs default to 10 seconds. Use Dynamic Configuration to change a job's
+All five jobs default to 10 seconds. Use Dynamic Configuration to change a job's
 `update_every`, disable it to detach its probes, or enable it to attach a fresh set.
 The configuration test checks job settings. Kernel attachment is checked when the job starts.
 For comparisons with the shipped eBPF plugin, use separate test Agents or select one

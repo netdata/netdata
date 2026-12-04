@@ -24,6 +24,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/policy"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/cachestat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/dcstat"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/dns"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/fd"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/socket"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
@@ -44,7 +45,7 @@ func main() {
 		return
 	}
 
-	// The installer grants kernel tracing capabilities while preserving the caller's
+	// The installer grants tracing and packet socket capabilities while preserving the caller's
 	// filesystem identity for the framework's config, vnode and state paths.
 	if os.Geteuid() != os.Getuid() || os.Getegid() != os.Getgid() {
 		fmt.Fprintln(os.Stderr, "ebpf-dev.plugin requires matching real and effective IDs")
@@ -66,6 +67,7 @@ func main() {
 	publisher := pidpublish.New()
 	cachestat.Register(registry, publisher)
 	dcstat.Register(registry, publisher)
+	dns.Register(registry)
 	fd.Register(registry, publisher)
 	socket.Register(registry, publisher)
 

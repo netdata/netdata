@@ -205,7 +205,7 @@ USAGE: ${PROGRAM} [options]
                              This results in more frequent updates.
   --disable-ebpf             Disable eBPF Kernel plugin. Default: enabled.
   --enable-plugin-ebpf-dev   Install the experimental eBPF plugin (64-bit Linux). Default: disabled.
-                             Root installs grant the plugin CAP_SYS_ADMIN.
+                             Root installs grant the plugin CAP_SYS_ADMIN and CAP_NET_RAW.
   --force-legacy-cxx         Force usage of an older C++ standard to allow building on older systems. This will usually be autodetected.
   --enable-plugin-freeipmi   Enable the FreeIPMI plugin. Default: enable it when libipmimonitoring is available.
   --disable-plugin-freeipmi  Explicitly disable the FreeIPMI plugin.
@@ -1128,12 +1128,12 @@ if [ "$(id -u)" -eq 0 ]; then
   fi
 
   if [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
-    # Debian's default perf policy requires CAP_SYS_ADMIN to attach kprobes.
+    # Debian's default perf policy requires CAP_SYS_ADMIN for kprobes. DNS opens a packet socket.
     ebpf_dev_plugin="${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/ebpf-dev.plugin"
     if ! run chown "root:${NETDATA_GROUP}" "${ebpf_dev_plugin}" ||
        ! run chmod 0750 "${ebpf_dev_plugin}" ||
-       ! run setcap cap_sys_admin=ep "${ebpf_dev_plugin}"; then
-      fatal "Cannot install ebpf-dev.plugin as root:${NETDATA_GROUP} mode 0750 with the CAP_SYS_ADMIN file capability." I0018
+       ! run setcap cap_net_raw,cap_sys_admin=ep "${ebpf_dev_plugin}"; then
+      fatal "Cannot install ebpf-dev.plugin as root:${NETDATA_GROUP} mode 0750 with CAP_NET_RAW and CAP_SYS_ADMIN." I0018
     fi
   fi
 
@@ -1216,7 +1216,7 @@ if [ "$(id -u)" -eq 0 ]; then
 else
   # non-privileged user installation
   if [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
-    warning "A non-root install cannot grant CAP_SYS_ADMIN to ebpf-dev.plugin. Run the developer installer as root to collect page cache metrics."
+    warning "A non-root install cannot grant CAP_NET_RAW and CAP_SYS_ADMIN to ebpf-dev.plugin. Run the developer installer as root to use the eBPF jobs."
   fi
   run chown "${NETDATA_USER}:${NETDATA_GROUP}" "${NETDATA_LOG_DIR}"
   run chown -R "${NETDATA_USER}:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata"

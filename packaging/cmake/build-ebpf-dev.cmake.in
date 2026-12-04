@@ -55,6 +55,7 @@ foreach(input IN ITEMS
         "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/pidmap/layout.h"
         "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/pidmap/maps.h"
         "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/pidring/maps.h"
+        "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/posixshm/snapshot_header.h"
         "@EBPF_DEV_LIBBPF@")
     file(SHA256 "${input}" digest)
     string(APPEND native_digests "${digest}")

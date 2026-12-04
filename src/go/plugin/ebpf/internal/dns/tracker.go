@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dns
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+)
+
+const (
+	pendingLimit     = 512
+	flowLimit        = 1000
+	queryTimeoutUsec = 5_000_000
+	flowTTLUsec      = 20_000_000
+)
+
+type questionKey struct {
+	server     [16]byte
+	client     [16]byte
+	domain     string
+	clientPort uint16
+	id         uint16
+	queryType  uint16
+	protocol   uint8
+	ipVersion  uint8
+}
+
+type tracker struct {
+	pending    map[questionKey]uint64
+	nextExpiry uint64
+	records    [flowLimit]Flow
+	next       int
+	count      int
+}
+
+func (t *tracker) query(key questionKey, now uint64) {
+	if _, exists := t.pending[key]; exists || len(t.pending) == pendingLimit {
+		return
+	}
+	if t.pending == nil {
+		t.pending = make(map[questionKey]uint64, pendingLimit)
+	}
+	t.pending[key] = now
+	if t.nextExpiry == 0 {
+		t.nextExpiry = now + queryTimeoutUsec
+	}
+}
+
+func (t *tracker) respond(key questionKey, now uint64, rcode uint16) {
+	start, exists := t.pending[key]
+	if !exists {
+		return
+	}
+	delete(t.pending, key)
+	t.record(key, now, now-start, rcode, false)
+}
+
+func (t *tracker) expire(now uint64) {
+	if t.nextExpiry == 0 || now < t.nextExpiry {
+		return
+	}
+	type expiration struct {
+		key      questionKey
+		deadline uint64
+	}
+	var batch [pendingLimit]expiration
+	expired := batch[:0]
+	t.nextExpiry = 0
+	for key, timestamp := range t.pending {
+		deadline := timestamp + queryTimeoutUsec
+		if now >= deadline {
+			delete(t.pending, key)
+			if now-deadline <= flowTTLUsec {
+				expired = append(expired, expiration{key: key, deadline: deadline})
+			}
+		} else if t.nextExpiry == 0 || deadline < t.nextExpiry {
+			t.nextExpiry = deadline
+		}
+	}
+	// The ring evicts in insertion order. A delayed scan can discover
+	// several deadlines at once, in arbitrary map iteration order.
+	slices.SortFunc(expired, func(a, b expiration) int {
+		return cmp.Compare(a.deadline, b.deadline)
+	})
+	for _, query := range expired {
+		t.record(query.key, query.deadline, 0, 0, true)
+	}
+}
+
+func (t *tracker) record(key questionKey, completion, latency uint64, rcode uint16, timedOut bool) {
+	t.records[t.next] = Flow{
+		TimestampUsec: completion,
+		LatencyUsec:   latency,
+		ServerIP:      key.server,
+		ClientIP:      key.client,
+		Domain:        displayDomain(key.domain),
+		ClientPort:    key.clientPort,
+		QueryType:     key.queryType,
+		RCode:         rcode,
+		Protocol:      key.protocol,
+		IPVersion:     key.ipVersion,
+		TimedOut:      timedOut,
+	}
+	t.next = (t.next + 1) % flowLimit
+	if t.count < flowLimit {
+		t.count++
+	}
+}
+
+func (t *tracker) snapshot(now uint64) []Flow {
+	t.expire(now)
+	start := (t.next - t.count + flowLimit) % flowLimit
+	for t.count > 0 && now-t.records[start].TimestampUsec > flowTTLUsec {
+		t.records[start] = Flow{}
+		t.count--
+		start = (start + 1) % flowLimit
+	}
+	if t.count == 0 {
+		return nil
+	}
+	flows := make([]Flow, t.count)
+	n := copy(flows, t.records[start:])
+	copy(flows[n:], t.records[:])
+	return flows
+}
+
+func displayDomain(name string) string {
+	if name != "." {
+		name = strings.TrimSuffix(name, ".")
+	}
+	i := 0
+	for i < len(name) && displayDomainByte(name[i]) {
+		i++
+	}
+	if i == len(name) {
+		return name
+	}
+
+	var safe strings.Builder
+	safe.Grow(len(name))
+	safe.WriteString(name[:i])
+	for ; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c == '\\':
+			// The decoder writes an escaped byte as either a quoted
+			// character or a backslash followed by three decimal digits.
+			safe.WriteByte('_')
+			i++
+			if i+2 < len(name) && '0' <= name[i] && name[i] <= '9' {
+				i += 2
+			}
+		case displayDomainByte(c):
+			safe.WriteByte(c)
+		default:
+			safe.WriteByte('_')
+		}
+	}
+	return safe.String()
+}
+
+func displayDomainByte(c byte) bool {
+	return 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '.' || c == '-' || c == '_'
+}
