@@ -6,8 +6,8 @@
 #
 # Usage: ensure-container-platform.sh <platform>    (for example linux/arm/v7)
 #
-# The engine's own architecture always runs, so it needs no check. For any other platform the script runs a tiny
-# container for it. When that fails:
+# The engine's own architecture always runs, so it needs no check (except 32-bit ARM, see below). For any other
+# platform the script runs a tiny container for it. When that fails:
 #   - With SKIP_EMULATION set, the script fails at once. CI sets it for lanes meant to run natively: some GitHub-hosted
 #     arm64 runners cannot run 32-bit ARM code, and re-running the job on another runner is much faster than emulating
 #     the build (32-bit builds under qemu-user can also fail outright). Under GitHub Actions the failure is an error
@@ -42,7 +42,9 @@ fi
 
 target_arch="$(echo "${PLATFORM}" | cut -d / -f 2)"
 
-if [ -n "${engine_arch}" ] && [ "${target_arch}" = "${engine_arch}" ]; then
+# Engines report a 32-bit ARM host as "arm" without its variant, and an ARMv6 host cannot run ARMv7 code, so 32-bit
+# ARM targets always get the probe.
+if [ -n "${engine_arch}" ] && [ "${target_arch}" = "${engine_arch}" ] && [ "${target_arch}" != "arm" ]; then
     echo "${PLATFORM} is the native platform of this ${engine} engine, no emulation needed."
     exit 0
 fi

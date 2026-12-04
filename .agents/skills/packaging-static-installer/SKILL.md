@@ -75,7 +75,8 @@ The orchestrator is `packaging/makeself/build-static.sh`, which:
    - `aarch64` → `-march=armv8-a`, Cortex-A53, `GOARM64=v8.0`.
    - `armv7l` → `-march=armv7-a`, Cortex-A7, `GOARM=7`.
    - `armv6l` → `-march=armv6zk -mtune=arm1176jzf-s`, ARM1176, `GOARM=6`.
-3. Runs `packaging/ensure-container-platform.sh <platform>`. The engine's own architecture passes without a check.
+3. Runs `packaging/ensure-container-platform.sh <platform>`. The engine's own architecture passes without a check, except
+   32-bit ARM: engines report it as `arm` without the variant, and ARMv6 cannot run ARMv7 code.
    For other targets it runs Docker Hub's `hello-world` for the platform (natively or through a registered emulator).
    If that fails it registers QEMU through a privileged `tonistiigi/binfmt` container, or, with `SKIP_EMULATION` set,
    fails at once. CI sets `SKIP_EMULATION` for lanes whose matrix entry has `qemu: false`.
