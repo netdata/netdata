@@ -180,7 +180,7 @@ func TestFuncQueryPlan_RefreshDisplayedStatement(t *testing.T) {
 	pt.mock.ExpectRollback()
 	resp := selectID(rawID)
 	require.Equal(t, 200, resp.Status, resp.Message)
-	displayed := funcapi.ParamOption{ID: statementOptionID(rawID), Name: "shop · app · " + subject}
+	displayed := funcapi.ParamOption{ID: statementOptionID(rawID), Name: "shop · app · " + subject, Default: true}
 	customers := funcapi.ParamOption{ID: statementOptionID("[2]"), Name: "shop · app · SELECT * FROM customers"}
 	options := selectorOptions(t, resp)
 	require.Equal(t, []funcapi.ParamOption{displayed, customers}, options)
@@ -301,7 +301,7 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 			case tc.info:
 				opt := selectorOptions(t, resp)[0]
 				assert.False(t, opt.Disabled)
-				assert.Contains(t, opt.Name, "full text checked on selection")
+				assert.Contains(t, opt.Name, "full text checked before explaining")
 				assert.Contains(t, opt.Name, id)
 				assert.Empty(t, pt.databases)
 			case tc.wantStatus != 200:
@@ -326,7 +326,7 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 					assert.Equal(t, true, options[1]["defaultSelected"])
 				} else {
 					assert.Equal(t, funcapi.ParamOption{
-						ID: statementOptionID(id), Name: "shop · app · SELECT ...",
+						ID: statementOptionID(id), Name: "shop · app · SELECT ...", Default: true,
 					}, selectorOptions(t, resp)[0])
 				}
 				assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " + expectedText})
@@ -441,13 +441,13 @@ func TestFuncQueryPlan_AutomaticSelectionRankOrder(t *testing.T) {
 			require.Len(t, options, len(ranked))
 			if firstWins {
 				assert.Equal(t, true, options[0]["defaultSelected"])
-				assert.Contains(t, options[1]["name"], "full text checked on selection")
+				assert.Contains(t, options[1]["name"], "full text checked before explaining")
 			} else {
 				assert.Contains(t, options[1]["name"], "no longer in the statistics view")
 				assert.Equal(t, true, options[3]["defaultSelected"])
-				assert.NotContains(t, options[4]["name"], "full text checked on selection")
+				assert.NotContains(t, options[4]["name"], "full text checked before explaining")
 				assert.Contains(t, options[5]["name"], reasonLocksRows)
-				assert.Contains(t, options[7]["name"], "full text checked on selection")
+				assert.Contains(t, options[7]["name"], "full text checked before explaining")
 			}
 		})
 	}

@@ -26,6 +26,7 @@ const (
 	aggErrorLevel                  // most recent error level, 0 when no row recorded an error
 	aggLatestError                 // value from the most recent row that recorded an error
 	aggOldestBucket                // start of the oldest retained bucket
+	aggDistinctCount               // number of distinct non-NULL values
 )
 
 // statementKeys are the view columns that identify a statement within its database, in rowId order.
@@ -112,16 +113,15 @@ func statementsSQL(src queryStatsSource, view map[string]bool, cols []pgColumn, 
 		dbCatalogColumn = "datname"
 	}
 
-	var inner, outer, rowID, groupBy []string
+	var inner, outer, groupBy []string
 	for _, key := range keys {
 		inner = append(inner, fmt.Sprintf("s.%s AS k_%s", key, key))
 		groupBy = append(groupBy, "s."+key)
-		rowID = append(rowID, "q.k_"+key)
 	}
 	for _, col := range cols {
 		switch col.agg {
 		case aggRowID:
-			outer = append(outer, fmt.Sprintf(`pg_catalog.json_build_array(%s)::pg_catalog.text AS "%s"`, strings.Join(rowID, ", "), col.Name))
+			outer = append(outer, fmt.Sprintf(`%s AS "%s"`, rowIDSQL(keys, "q.k_"), col.Name))
 		case aggKey:
 			outer = append(outer, fmt.Sprintf(`%s AS "%s"`, col.wrap("q.k_"+col.src), col.Name))
 		case aggCatalog:
@@ -150,6 +150,15 @@ LEFT JOIN pg_catalog.pg_roles r ON r.oid OPERATOR(pg_catalog.=) q.k_userid
 		strings.Join(groupBy, ", "),
 		dbCatalogColumn, dbKey,
 	)
+}
+
+// rowIDSQL builds the Row ID of a statement from its identity keys, each read as prefix+key.
+func rowIDSQL(keys []string, prefix string) string {
+	values := make([]string, len(keys))
+	for i, key := range keys {
+		values[i] = prefix + key
+	}
+	return fmt.Sprintf("pg_catalog.json_build_array(%s)::pg_catalog.text", strings.Join(values, ", "))
 }
 
 // aggregateExpr returns the aggregate of a column over the view rows (alias s) of one statement identity.
@@ -194,6 +203,8 @@ func aggregateExpr(col pgColumn, view map[string]bool) string {
 		return latestExpr(value, errored, view)
 	case aggOldestBucket:
 		return fmt.Sprintf("pg_catalog.min(%s)::pg_catalog.text", value)
+	case aggDistinctCount:
+		return fmt.Sprintf("pg_catalog.count(DISTINCT %s)", value)
 	default:
 		panic(fmt.Sprintf("column %s: aggregate %d has no view expression", col.Name, col.agg))
 	}

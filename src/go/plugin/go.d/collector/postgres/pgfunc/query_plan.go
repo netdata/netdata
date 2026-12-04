@@ -14,7 +14,11 @@ const (
 	paramStatement    = "statement"
 )
 
-const queryPlanHelp = "Estimated generic plan of a statement from the query statistics view: the plan PostgreSQL " +
+const queryPlanHelp = "Plans of a statement from the query statistics view. A recorded plan is one that executions " +
+	"used, as pg_stat_monitor or Aurora PostgreSQL recorded it. The estimated generic plan is the plan PostgreSQL would " +
+	"choose now for unknown parameter values, without running the statement."
+
+const genericPlanHelp = "Estimated generic plan of a statement from the query statistics view: the plan PostgreSQL " +
 	"would choose now for unknown parameter values, without running the statement. Executions can use other plans."
 
 func queryPlanFunctionConfig() funcapi.FunctionConfig {
@@ -26,13 +30,13 @@ func queryPlanFunctionConfig() funcapi.FunctionConfig {
 		RequireCloud:   true,
 		RawRequest:     true,
 		ManagedInfo:    true,
-		RequiredParams: []funcapi.ParamConfig{statementParam(nil)},
+		RequiredParams: []funcapi.ParamConfig{statementParam(nil), planParam(nil)},
 	}
 }
 
 var _ funcapi.RawMethodHandler = (*funcQueryPlan)(nil)
 
-// funcQueryPlan handles the "query-plan" function: the estimated generic plan of one statement.
+// funcQueryPlan handles the "query-plan" function: a recorded or the estimated generic plan of one statement.
 type funcQueryPlan struct {
 	router *router
 }
@@ -53,8 +57,8 @@ func (f *funcQueryPlan) Handle(context.Context, string, funcapi.ResolvedParams) 
 
 func (f *funcQueryPlan) Cleanup(context.Context) {}
 
-// HandleRaw answers an info request with the statement selector, and a data request with the plan of the selected
-// statement, or of the first explainable one when the request omits the statement.
+// HandleRaw answers an info request with the selectors, and a data request with the chosen plan of the selected
+// statement, or of the first statement with a plan to show when the request omits the statement.
 func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
 	if f.router.cfg.Functions.QueryPlan.Disabled {
 		return funcapi.UnavailableResponse("query-plan function is disabled (functions.query_plan.disabled)")
@@ -68,11 +72,16 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 		return funcapi.ErrorResponse(400, "invalid %s: %v", paramStatement, err)
 	}
 
-	var rowID string
-	if !req.Info && params.Has(paramStatement) {
-		var ok bool
-		if rowID, ok = requestedRowID(requested); !ok {
-			return funcapi.ErrorResponse(400, "invalid %s: not a statement ID", paramStatement)
+	var rowID, choice string
+	if !req.Info {
+		if params.Has(paramStatement) {
+			var ok bool
+			if rowID, ok = requestedRowID(requested); !ok {
+				return funcapi.ErrorResponse(400, "invalid %s: not a statement ID", paramStatement)
+			}
+		}
+		if choice, err = parsePlanChoice(params); err != nil {
+			return funcapi.ErrorResponse(400, "invalid %s: %v", paramPlan, err)
 		}
 	}
 
@@ -80,29 +89,35 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 	ctx, cancel := context.WithTimeout(ctx, timeout.value)
 	defer cancel()
 
-	selection, resp := f.readPlanSelection(ctx, timeout, req.Info, rowID)
+	selection, resp := f.readPlanSelection(ctx, timeout, req.Info, rowID, choice)
 	if resp != nil {
 		return resp
 	}
-	if req.Info {
+	switch {
+	case req.Info:
 		resp = &funcapi.FunctionResponse{Status: 200, Help: queryPlanHelp}
-	} else {
+	case selection.recorded != nil:
+		resp = recordedPlanResponse(selection)
+	default:
 		resp = f.explain(ctx, timeout, selection)
 		if resp.Status != 200 {
 			return resp
 		}
+		resp.Help += selection.noRecordedPlanNote()
 	}
 	resp.RequiredParams = selection.selector()
 	return resp
 }
 
-// readPlanSelection reads the server version, the statement selector and, for a data request, the requested statement. It
-// releases its connection before returning, so a plan request holds one connection at a time.
+// readPlanSelection reads the server version, the statement selector and, for a data request, the requested
+// statement and its recorded plans. It releases its connection before returning, so a plan request holds one
+// connection at a time.
 func (f *funcQueryPlan) readPlanSelection(
 	ctx context.Context,
 	timeout functionTimeout,
 	info bool,
 	rowID string,
+	choice string,
 ) (*planSelection, *funcapi.FunctionResponse) {
 	read, resp := f.router.beginStatsRead(ctx, timeout)
 	if resp != nil {
@@ -134,6 +149,7 @@ func (f *funcQueryPlan) readPlanSelection(
 	selection := &planSelection{
 		options:               make([]funcapi.ParamOption, len(listed)),
 		usedMetricsConnection: read.usingMetrics,
+		recordedSource:        source.recorded,
 	}
 	for i, stmt := range listed {
 		selection.options[i] = stmt.option(stmt.listingReason())
@@ -141,12 +157,16 @@ func (f *funcQueryPlan) readPlanSelection(
 	if info {
 		return selection, nil
 	}
+	filter := statementFilter{acceptRecorded: choice != planChoiceGeneric}
 	if rowID != "" {
 		selection.statement, resp = source.requestedStatement(ctx, timeout, listed, rowID)
 	} else {
-		selection.statement, resp = source.firstEligibleStatement(ctx, timeout, listed, selection.options)
+		selection.statement, resp = source.firstEligibleStatement(ctx, timeout, listed, selection.options, filter)
 	}
 	if resp != nil {
+		return nil, resp
+	}
+	if resp := source.choosePlan(ctx, timeout, selection, choice, f.router.cfg.topQueriesLimit()); resp != nil {
 		return nil, resp
 	}
 	return selection, nil

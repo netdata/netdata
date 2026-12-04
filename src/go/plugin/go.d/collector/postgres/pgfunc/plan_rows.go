@@ -132,6 +132,7 @@ type planRow struct {
 	totalCost    float64
 	rows         json.Number // EXPLAIN estimates can exceed int64
 	width        int64
+	estimated    bool // the node has cost, row and width estimates
 	conditions   string
 	details      string
 	output       string
@@ -160,6 +161,7 @@ func planRows(root *planNode) []planRow {
 			totalCost:    n.number("Total Cost"),
 			rows:         estimate,
 			width:        int64(math.Round(n.number("Plan Width"))),
+			estimated:    true,
 			conditions:   conditions,
 			details:      details,
 			output:       formatValue(n.fields["Output"]),
@@ -324,8 +326,12 @@ var displayedPlanKeys = func() map[string]bool {
 }()
 
 // isConditionKey matches the expressions that decide which rows a node returns: "Index Cond", "Hash Cond",
-// "Filter", "Join Filter", "One-Time Filter", "Run Condition" and similar.
+// "Filter", "Join Filter", "One-Time Filter", "Run Condition" and similar. EXPLAIN ANALYZE counts such as
+// "Rows Removed by Filter" are details.
 func isConditionKey(key string) bool {
+	if strings.HasPrefix(key, "Rows Removed by ") {
+		return false
+	}
 	return key == "Filter" || key == "Run Condition" || strings.HasSuffix(key, " Cond") ||
 		strings.HasSuffix(key, " Filter")
 }

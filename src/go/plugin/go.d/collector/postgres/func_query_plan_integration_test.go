@@ -95,7 +95,7 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 		option := findOption(t, prefix)
 		rowID, err := base64.RawURLEncoding.DecodeString(option.ID)
 		require.NoError(t, err)
-		assert.Equal(t, prefix+string(rowID)+" (full text checked on selection)", option.Name)
+		assert.Equal(t, prefix+string(rowID)+" (full text checked before explaining)", option.Name)
 		resp := explain(option.ID)
 		rows := functionRows(t, resp)
 		require.Len(t, rows, 2)
