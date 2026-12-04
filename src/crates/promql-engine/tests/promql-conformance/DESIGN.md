@@ -3208,6 +3208,54 @@ from 0.892 to 2.361, and 1.260× frozen, with ratios from 0.796 to
 1.942. Keep this singleton comparison in the stage 3 setup profile.
 [Mapped fixed prediction semantics and costs](streaming-mapped-fixed-prediction-qualification.json)
 
+#### Sparse rolling-window openings
+
+At signed source `db3d80425c`, `WindowSchedule::open_for_sample` aligns
+its next grid coordinate across an empty gap in one step. It polls at the
+jump and at each occupied opening, without changing membership width,
+exhaustion or clipped-grid behavior. The focused predecessor regression
+performed 1,432 polls at one sample; the qualified schedule performs only
+the gap and occupied-window polls.
+
+A direct pinned-Go execution of bare `last_over_time(ll[1ms])` covered
+1,000,000,001 request ticks and returned three exact points in 50.04
+seconds of user CPU. Both optimized streaming fixtures returned the same
+three points with three fetched positions and reported 0.00 seconds of
+user CPU at centisecond resolution. The public C ABI repeated eighteen
+sparse cases. In release-min, the giant bare and trimmed requests fell
+from 6.73 and 6.67 seconds to 0.00 at the same resolution. Their fourteen
+logical and read units, three delivered positions, annotations and work
+were unchanged. Bare and trimmed workspace peaks stayed at 3,856 and
+4,904 B; owned peaks stayed at 8,852 and 10,689 B. All resources were
+released.
+
+Twenty-five directed wire cases ran in both profiles at pages 1, 17 and
+1,024, for 150 exact candidate executions. They include a three-millisecond
+window, narrow and wide `absent_over_time`, a clipped end and dense 65- and
+1,025-tick negative controls. The dense controls returned 4,360 reference
+points across the two profiles. The complete chain also passed 576 query
+executions and 5,586 points. Its fixture now preserves the observed
+page-size distinction in two grouped subqueries: 14/8 fetched positions at
+page 1 and 16/10 on wider pages. Both the engine source and its predecessor
+had those counts; only the fixture's single expectation was stale.
+
+Both optimized unit ledgers passed 1,260 tests with two ignored. All six
+streaming cells completed 13,688 of 21,442 cases with no semantic or bit
+differences. All 210,780 previously completed records were identical and
+frozen retained all 21,442 cases. Native C/C++ embedding passed both
+profiles, caller ASan/UBSan and the abort-build rejection.
+
+The identical C caller's fixed code/data/BSS costs are below. The immediate
+baseline is `6014076f83`; cumulative attribution starts at `af02e9dd07`.
+These linked bytes are separate from unchanged per-query memory.
+
+| Profile | Immediate code / data / BSS | Cumulative code / data / BSS |
+|---|---:|---:|
+| release | +20,494 / -64 / 0 B | -17,372 / -328 / 0 B |
+| release-min | +2,632 / +24 / 0 B | +5,072 / +64 / 0 B |
+
+[Sparse grid correctness, ABI and cost qualification](streaming-sparse-grid-qualification.json)
+
 
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending

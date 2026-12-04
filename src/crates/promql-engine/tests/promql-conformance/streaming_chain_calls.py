@@ -314,7 +314,9 @@ def qualify(oracle, binaries, output):
             actual = checked_candidate_packets(responses, [group])
             fetched = [response["observations"]["samples_fetched"] for response in responses[1:]]
             # Two dense series each cover 900 seconds. The sparse interval excludes its point at zero.
-            chain_reads = [1800, 1800, 1800, 1800, 6, 0, 1, 1800, 1800, 11, 3, 6, 14, 8, 2, 0]
+            # Wider pages include one more fetched position per source in the grouped clock subqueries.
+            clock_subquery_reads = (14, 8) if page_size == 1 else (16, 10)
+            chain_reads = [1800, 1800, 1800, 1800, 6, 0, 1, 1800, 1800, 11, 3, 6, *clock_subquery_reads, 2, 0]
             function_reads = [11] * len(NUMERIC_FOLDS) + [9] * len(FLOAT_MAPS) + [11]
             if fetched[:-len(MEDIAN_CASES)] != chain_reads + function_reads + [case[-1] for case in window_cases()]:
                 raise ValueError(f"source positions per query changed: {fetched}; evidence in {task}")
