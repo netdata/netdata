@@ -58,7 +58,7 @@ modules:
 
           Statements that run inside functions or procedures count as part of the statement that called them and get no charts of their own, except with `pg_stat_statements.track = all` on PostgreSQL 13 and earlier. Per-statement charts are labeled by database, user and `queryid`, never by query text: the text can hold literal values, including passwords in statements such as `ALTER ROLE`, and every distinct text would create new charts. To see the text of a `queryid`, use the [Top Queries](#top-queries) Function.
 
-          Servers that have only `pg_stat_monitor` get no query statistics charts; the Top Queries and Query Plan Functions still work there.
+          Servers that have only `pg_stat_monitor` get no query statistics charts; the Top Queries Function, and with `pg_stat_monitor` 2.4 or later the Query Plan Function, still work there.
       default_behavior:
         auto_detection:
           description: |
@@ -142,11 +142,8 @@ modules:
             description: |
               Query statistics charts need the `pg_stat_statements` extension in the DSN database.
 
-              1. Add it to `shared_preload_libraries` in `postgresql.conf` and restart PostgreSQL:
-
-                 ```ini
-                 shared_preload_libraries = 'pg_stat_statements'
-                 ```
+              1. Check `SHOW shared_preload_libraries`. If `pg_stat_statements` is missing, append it to the existing
+                 list in `postgresql.conf` and restart PostgreSQL.
 
               2. In the DSN database, create the extension:
 
