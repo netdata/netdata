@@ -250,7 +250,10 @@ DB collectors often pair metrics (uptime, connections, query rates, replication 
   `collect_process_list.go`.
 - **PostgreSQL** (`src/go/plugin/go.d/collector/postgres/`) — metrics + `pgfunc/top_queries.go` +
   `pgfunc/running_queries.go` behind `pgfunc.Deps`, on their own connection pool (the metrics connection when the
-  server refuses a second one).
+  server refuses a second one). `pgfunc/query_plan_session.go` is the reference for EXPLAIN of statement text from a
+  statistics view. It runs on a connection of its own per request, in a read-only transaction with statement and
+  lock timeouts. A lexical gate admits read statements only. The server also enforces a single statement through
+  the extended protocol, because the simple protocol runs every statement in the text.
 - MongoDB / Redis are metrics-only today, but the same Function pattern fits if the use case demands it.
 
 Before adding a query Function, decide whether it is in scope for the current

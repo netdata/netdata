@@ -15,12 +15,30 @@ type Queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// Deps provides connections to the DSN database. The collector owns the pools; a Function closes only the
-// connections it receives.
+// Deps provides connections to the DSN database and plan connections. The collector owns the pools; a Function
+// closes only the connections it receives.
 type Deps interface {
-	// Conn returns a connection for one request, waiting for it under ctx. It returns ErrNotReady while the
-	// collector has no pool to offer.
-	Conn(ctx context.Context) (*sql.Conn, error)
+	// Conn returns a request connection and reports whether it came from the metrics pool.
+	// It waits under ctx and returns ErrNotReady while the collector has no pool to offer.
+	Conn(ctx context.Context) (conn *sql.Conn, usingMetrics bool, err error)
+	// PlanConnAllowed reports whether the collector can currently spare a private plan connection.
+	PlanConnAllowed() bool
+	// ConnectDatabase opens a connection of its own to the named database with the job's DSN and authentication,
+	// outside the pools. The caller closes it.
+	ConnectDatabase(ctx context.Context, database string) (PlanConn, error)
+}
+
+// PlanConn is a connection opened for one query-plan request. Query and SimpleQuery return the text of the first column of each row.
+type PlanConn interface {
+	// SimpleQuery runs sql over the simple query protocol, which runs every statement the text holds.
+	SimpleQuery(ctx context.Context, sql string) ([]string, error)
+	// Query runs one statement over the extended query protocol, where the server rejects a text holding several.
+	Query(ctx context.Context, sql string, args ...string) ([]string, error)
+	// QueryRow returns all text fields of exactly one row. It returns sql.ErrNoRows for zero rows. A SQL NULL is an error.
+	QueryRow(ctx context.Context, sql string, args ...string) ([]string, error)
+	// Parse makes the server parse sql over the extended query protocol without running it.
+	Parse(ctx context.Context, sql string) error
+	Close(ctx context.Context) error
 }
 
 // ErrNotReady reports that the collector has not created its connection pools yet.

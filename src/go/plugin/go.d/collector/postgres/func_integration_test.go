@@ -24,6 +24,7 @@ import (
 // These tests run against isolated clusters: they create roles, databases and schemas, and reset statistics.
 // NETDATA_POSTGRES_TEST_DSN names a superuser on a cluster with pg_stat_statements loaded and created in the DSN
 // database; NETDATA_POSTGRES_PGSM_TEST_DSN names a superuser on a cluster with pg_stat_monitor loaded and created.
+// The co-installation case also needs pg_stat_statements preloaded on the pg_stat_monitor cluster.
 
 func TestTopQueriesRowIdentityPostgreSQL(t *testing.T) {
 	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")

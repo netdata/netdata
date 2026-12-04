@@ -7,10 +7,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strconv"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
@@ -42,11 +42,13 @@ func newRouter(deps Deps, cfg Config) *router {
 	}
 	r.handlers[topQueriesMethodID] = newFuncTopQueries(r)
 	r.handlers[runningQueriesMethodID] = newFuncRunningQueries(r)
+	r.handlers[queryPlanMethodID] = newFuncQueryPlan(r)
 	return r
 }
 
 // Compile-time interface check.
 var _ funcapi.MethodTimeoutHandler = (*router)(nil)
+var _ funcapi.RawMethodHandler = (*router)(nil)
 
 // MethodTimeout gives each request one budget: the Functions controller runs MethodParams and Handle under one
 // deadline, so the detection in Top Queries MethodParams and the query in Handle share the configured timeout.
@@ -56,6 +58,8 @@ func (r *router) MethodTimeout(method string) time.Duration {
 		return r.cfg.topQueriesTimeout().value
 	case runningQueriesMethodID:
 		return r.cfg.runningQueriesTimeout().value
+	case queryPlanMethodID:
+		return r.cfg.queryPlanTimeout().value
 	}
 	return 0
 }
@@ -74,6 +78,14 @@ func (r *router) Handle(ctx context.Context, method string, params funcapi.Resol
 	return funcapi.NotFoundResponse(method)
 }
 
+// HandleRaw routes a raw request to a handler that takes raw requests.
+func (r *router) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+	if h, ok := r.handlers[req.Method].(funcapi.RawMethodHandler); ok {
+		return h.HandleRaw(ctx, req)
+	}
+	return funcapi.NotFoundResponse(req.Method)
+}
+
 func (r *router) Cleanup(ctx context.Context) {
 	for _, h := range r.handlers {
 		h.Cleanup(ctx)
@@ -85,19 +97,20 @@ func Methods() []funcapi.FunctionConfig {
 	return []funcapi.FunctionConfig{
 		topQueriesFunctionConfig(),
 		runningQueriesFunctionConfig(),
+		queryPlanFunctionConfig(),
 	}
 }
 
 // conn returns a connection for one request, or the response that reports why there is none.
-func (r *router) conn(ctx context.Context, timeout functionTimeout) (*sql.Conn, *funcapi.FunctionResponse) {
-	conn, err := r.deps.Conn(ctx)
+func (r *router) conn(ctx context.Context, timeout functionTimeout) (*sql.Conn, bool, *funcapi.FunctionResponse) {
+	conn, usingMetrics, err := r.deps.Conn(ctx)
 	switch {
 	case err == nil:
-		return conn, nil
+		return conn, usingMetrics, nil
 	case errors.Is(err, ErrNotReady):
-		return nil, funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
+		return nil, false, funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
 	default:
-		return nil, timeout.queryError(ctx, err, "connecting to PostgreSQL")
+		return nil, false, timeout.queryError(ctx, err, "connecting to PostgreSQL")
 	}
 }
 
@@ -119,13 +132,9 @@ func (r *router) version(ctx context.Context, db Queryer) (int, error) {
 		return v, nil
 	}
 
-	var s string
-	if err := db.QueryRowContext(ctx, "SHOW server_version_num").Scan(&s); err != nil {
-		return 0, fmt.Errorf("querying server version: %w", err)
-	}
-	v, err := strconv.Atoi(s)
+	v, err := readServerVersion(ctx, db)
 	if err != nil {
-		return 0, fmt.Errorf("parsing server version %q: %v", s, err)
+		return 0, err
 	}
 
 	r.mu.Lock()
@@ -134,21 +143,52 @@ func (r *router) version(ctx context.Context, db Queryer) (int, error) {
 	return v, nil
 }
 
-// queryError maps a failed query to 504 when the Function timeout passed, to 499 when the request was canceled, and
-// to 500 otherwise. Drivers report an interrupted query in their own words, so the request context decides. The
-// request reaches a handler only as a cancellation, so a deadline comes from the Function timeout.
+const serverVersionSQL = "SHOW server_version_num"
+
+func readServerVersion(ctx context.Context, db Queryer) (int, error) {
+	var version int
+	err := db.QueryRowContext(ctx, serverVersionSQL).Scan(&version)
+	return version, err
+}
+
+const sqlStateQueryCanceled = "57014"
+
 func (t functionTimeout) queryError(ctx context.Context, err error, format string, args ...any) *funcapi.FunctionResponse {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return funcapi.ErrorResponse(504, "query timed out: %s", t)
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-		return funcapi.ErrorResponse(499, "query canceled")
+	if resp := t.interruption(ctx, err); resp != nil {
+		return resp
 	}
 	return funcapi.InternalErrorResponse("%s: %v", fmt.Sprintf(format, args...), err)
 }
 
+// The request context takes precedence over the driver's account of an interrupted query.
+func (t functionTimeout) interruption(ctx context.Context, err error) *funcapi.FunctionResponse {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		err = ctxErr
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return t.timedOut()
+	}
+	if errors.Is(err, context.Canceled) {
+		return funcapi.ErrorResponse(499, "query canceled")
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == sqlStateQueryCanceled {
+		return funcapi.ErrorResponse(504, "PostgreSQL canceled the query. %s", pgErr.Message)
+	}
+	return nil
+}
+
+// timedOut is the response to a query stopped by the Function timeout or the request deadline.
+func (t functionTimeout) timedOut() *funcapi.FunctionResponse {
+	return funcapi.ErrorResponse(504,
+		"query timed out: the Function timeout is %s (%s), but the request deadline may be shorter", t.value, t.option)
+}
+
 const (
 	pgVersion10 = 10_00_00
+	pgVersion12 = 12_00_00
 	pgVersion13 = 13_00_00
 	pgVersion14 = 14_00_00
+	pgVersion16 = 16_00_00
+	pgVersion17 = 17_00_00
 )

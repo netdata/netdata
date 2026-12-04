@@ -140,7 +140,7 @@ See [Accepted option forms](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#accept
 
 **Cloud-frontend UI notes (verified):**
 - `type: "select"` renders as a **single-select**.
-- If no `defaultSelected`, UI selects the **first** option by default.
+- Only enabled options can be defaults. If none of them has `defaultSelected`, the UI selects the first enabled option. When every option is disabled, show their reasons and wait for an enabled choice before requesting data.
 
 ### Backend Implementation
 

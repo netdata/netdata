@@ -157,7 +157,7 @@ func TestPostgresFunctions_ConcurrentRequestsShareAfterOneRefusal(t *testing.T) 
 	var wg sync.WaitGroup
 	for range requests {
 		wg.Go(func() {
-			conn, err := functionDeps{collector: c}.Conn(ctx)
+			conn, _, err := functionDeps{collector: c}.Conn(ctx)
 			if err == nil {
 				err = conn.Close()
 			}
@@ -188,8 +188,9 @@ func TestPostgresFunctions_UseMetricsPoolWhileItHasNoSession(t *testing.T) {
 	c.db = metrics
 	c.metricsDB.Store(metrics)
 
-	conn, err := functionDeps{collector: c}.Conn(ctx)
+	conn, usingMetrics, err := functionDeps{collector: c}.Conn(ctx)
 	require.NoError(t, err)
+	assert.True(t, usingMetrics)
 	require.NoError(t, conn.Close())
 	assert.Zero(t, attempts.Load(), "a Function does not open a session of its own before the metrics one")
 	assert.EqualValues(t, 1, metricsSessions.Load(), "the Function opens the metrics session, which metrics reuse")
@@ -220,8 +221,9 @@ func TestPostgresFunctions_ShareAfterMetricsRefused(t *testing.T) {
 	c.metricsDB.Store(metrics)
 	require.NoError(t, metrics.PingContext(ctx))
 
-	conn, err := functionDeps{collector: c}.Conn(ctx)
+	conn, usingMetrics, err := functionDeps{collector: c}.Conn(ctx)
 	require.NoError(t, err)
+	assert.True(t, usingMetrics)
 	require.NoError(t, conn.Close())
 	assert.Zero(t, functionAttempts.Load(), "Functions do not open their own session while sharing")
 	assert.EqualValues(t, 1, metricsSessions.Load(), "the Function uses the metrics session")
@@ -244,12 +246,14 @@ func TestPostgresFunctions_QueuedRequestSharesAfterRefusal(t *testing.T) {
 	require.NoError(t, metrics.PingContext(ctx)) // metrics hold their session
 
 	// One request holds the Function session; the next one waits for it.
-	held, err := functionDeps{collector: c}.Conn(ctx)
+	held, usingMetrics, err := functionDeps{collector: c}.Conn(ctx)
 	require.NoError(t, err)
+	assert.False(t, usingMetrics)
 	queued := make(chan *sql.Conn, 1)
 	go func() {
-		conn, err := functionDeps{collector: c}.Conn(ctx)
+		conn, usingMetrics, err := functionDeps{collector: c}.Conn(ctx)
 		assert.NoError(t, err)
+		assert.True(t, usingMetrics)
 		queued <- conn
 	}()
 	require.Eventually(t, func() bool { return c.functionDB.Stats().WaitCount > 0 },

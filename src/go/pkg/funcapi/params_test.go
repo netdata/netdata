@@ -162,6 +162,44 @@ func TestResolveParam_MultiSelect(t *testing.T) {
 	assert.Equal(t, []string{"a"}, resolved.IDs)
 }
 
+func TestEnabledParameterDefaults(t *testing.T) {
+	blocked := ParamOption{ID: "blocked", Name: "Unavailable", Disabled: true, Default: true}
+	a, b := ParamOption{ID: "a"}, ParamOption{ID: "b"}
+	da, db := a, b
+	da.Default, db.Default = true, true
+
+	for _, tc := range []struct {
+		name      string
+		selection ParamSelection
+		options   []ParamOption
+		want      []string
+	}{
+		{"disabled declared default", ParamSelect, []ParamOption{blocked, a, b}, []string{"a"}},
+		{"all disabled", ParamSelect, []ParamOption{blocked}, nil},
+		{"select has one default", ParamSelect, []ParamOption{blocked, da, db}, []string{"a"}},
+		{"multiple enabled defaults", ParamMultiSelect, []ParamOption{da, blocked, db}, []string{"a", "b"}},
+		{"multiselect fallback", ParamMultiSelect, []ParamOption{blocked, a, b}, []string{"a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := ParamConfig{Selection: tc.selection, Options: tc.options}
+			wire := cfg.RequiredParam()["options"].([]map[string]any)
+			require.Len(t, wire, len(tc.options))
+			var advertised []string
+			for i, opt := range wire {
+				if tc.options[i].Disabled {
+					assert.Equal(t, true, opt["disabled"])
+					assert.Equal(t, tc.options[i].Name, opt["name"])
+				}
+				if opt["defaultSelected"] == true {
+					advertised = append(advertised, opt["id"].(string))
+				}
+			}
+			assert.Equal(t, tc.want, advertised)
+			assert.Equal(t, tc.want, ResolveParam(cfg, nil).IDs)
+		})
+	}
+}
+
 func TestResolvedParamsHelpers(t *testing.T) {
 	params := ResolvedParams{
 		"__sort": {

@@ -5,10 +5,12 @@ package pgfunc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/stretchr/testify/assert"
@@ -45,6 +47,11 @@ func TestFunctions_QueryErrors(t *testing.T) {
 			cfg: Config{Timeout: time.Second}, ctx: background, queryErr: errors.New("permission denied"),
 			wantStatus: 500, wantInMsg: "permission denied",
 		},
+		"PostgreSQL canceled the operation": {
+			cfg: Config{Timeout: time.Second}, ctx: background,
+			queryErr:   fmt.Errorf("executing query: %w", &pgconn.PgError{Code: "57014", Message: "canceling statement due to user request"}),
+			wantStatus: 504, wantInMsg: "canceling statement due to user request",
+		},
 	}
 
 	for _, method := range []string{topQueriesMethodID, runningQueriesMethodID} {
@@ -55,9 +62,12 @@ func TestFunctions_QueryErrors(t *testing.T) {
 				defer func() { _ = db.Close() }()
 				db.SetMaxOpenConns(1)
 				if tc.queryErr != nil {
-					mock.ExpectQuery(".").WillReturnError(tc.queryErr)
 					if method == topQueriesMethodID {
 						// MethodParams fails to detect the view, then Handle detects again and reports why.
+						for range 2 {
+							mock.ExpectQuery(".").WillReturnError(tc.queryErr)
+						}
+					} else {
 						mock.ExpectQuery(".").WillReturnError(tc.queryErr)
 					}
 				}
@@ -79,6 +89,35 @@ func TestFunctions_QueryErrors(t *testing.T) {
 				require.NoError(t, mock.ExpectationsWereMet())
 			})
 		}
+	}
+}
+
+func TestFunctionTimeout_ContextErrors(t *testing.T) {
+	live := context.Background()
+	canceled, cancel := context.WithCancel(live)
+	cancel()
+	expired, stop := context.WithDeadline(live, time.Now().Add(-time.Second))
+	defer stop()
+	serverErr := &pgconn.PgError{Code: "57014", Message: "canceling statement due to user request"}
+
+	for _, tc := range []struct {
+		name    string
+		ctx     context.Context
+		err     error
+		status  int
+		message string
+	}{
+		{"caller canceled, server canceled", canceled, serverErr, 499, "query canceled"},
+		{"deadline expired, server canceled", expired, serverErr, 504, "the Function timeout"},
+		{"caller canceled, driver timed out", canceled, context.DeadlineExceeded, 499, "query canceled"},
+		{"driver canceled", live, context.Canceled, 499, "query canceled"},
+		{"driver timed out", live, context.DeadlineExceeded, 504, "the Function timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := (Config{}).runningQueriesTimeout().queryError(tc.ctx, fmt.Errorf("driver: %w", tc.err), "reading rows")
+			require.Equal(t, tc.status, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, tc.message)
+		})
 	}
 }
 
@@ -105,8 +144,10 @@ func TestFunctions_TopQueriesTimeoutOption(t *testing.T) {
 
 func TestFunctions_TopQueriesNoExtension(t *testing.T) {
 	r, mock := newMockRouter(t)
-	expectStatsSource(mock) // MethodParams finds no view; declared options apply
-	expectStatsSource(mock) // Handle looks again and says what to install
+	// MethodParams falls back to the declared options. Handle checks again and reports what to install.
+	for range 2 {
+		expectStatsSource(mock, queryStatsSource{})
+	}
 
 	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
 

@@ -42,12 +42,8 @@ type RawParams struct {
 func ParseRawParams(req RawMethodRequest) (RawParams, error) {
 	values := make(map[string]json.RawMessage)
 	for _, arg := range req.Args {
-		key, value, ok := strings.Cut(arg, ":")
-		if !ok {
-			key, value, ok = strings.Cut(arg, "=")
-		}
-		if ok {
-			values[key], _ = json.Marshal(value)
+		if sep := strings.IndexAny(arg, ":="); sep >= 0 {
+			values[arg[:sep]], _ = json.Marshal(arg[sep+1:])
 		}
 	}
 	if len(req.Payload) != 0 {
@@ -77,6 +73,12 @@ func ParseRawParams(req RawMethodRequest) (RawParams, error) {
 	}, nil
 }
 
+// Has reports whether the request supplied key, including an explicit empty or null value.
+func (p RawParams) Has(key string) bool {
+	_, ok := p.values[key]
+	return ok
+}
+
 // String returns the string value of key, or "" when key is absent.
 // A one-element string array, the form of a single selection, is accepted.
 func (p RawParams) String(key string) (string, error) {
@@ -84,13 +86,13 @@ func (p RawParams) String(key string) (string, error) {
 	if !ok {
 		return "", nil
 	}
-	var text string
-	if json.Unmarshal(raw, &text) == nil && string(raw) != "null" {
-		return text, nil
+	var text *string
+	if json.Unmarshal(raw, &text) == nil && text != nil {
+		return *text, nil
 	}
-	var selected []string
-	if json.Unmarshal(raw, &selected) == nil && len(selected) == 1 {
-		return selected[0], nil
+	var selected []*string
+	if json.Unmarshal(raw, &selected) == nil && len(selected) == 1 && selected[0] != nil {
+		return *selected[0], nil
 	}
 	return "", fmt.Errorf("%s requires one string value", key)
 }

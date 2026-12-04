@@ -168,44 +168,30 @@ func (c *Collector) newDSNPool(connector driver.Connector) *sql.DB {
 	return newPool(refusalObserver{Connector: connector, refused: c.shareMetricsConnAfterRefusal})
 }
 
-func (c *Collector) openSecondaryConnection(dbname string) (*sql.DB, string, error) {
+func (c *Collector) openSecondaryConnection(dbname string) (*sql.DB, error) {
+	// Secondary metrics reuse the job's credentials. Let pgx match the job database in the passfile first.
 	cfg, err := pgx.ParseConfig(c.DSN)
 	if err != nil {
-		return nil, "", fmt.Errorf("error on parsing DSN: %v", err)
+		return nil, errTargetConfig
 	}
-
 	cfg.Database = dbname
 
+	target := fmt.Sprintf("secondary Postgres database [%s]", dbname)
+	var connector driver.Connector
 	if c.CloudAuth.IsEnabled() {
-		target := fmt.Sprintf("secondary Postgres database [%s]", dbname)
-		connector, err := c.azureADConnector(cfg, target)
+		connector, err = c.azureADConnector(cfg, target)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
-		db := newPool(connector)
-		if err := c.ping(db); err != nil {
-			_ = db.Close()
-			return nil, "", fmt.Errorf("error on pinging the %s: %w", target, err)
-		}
-		return db, "", nil
-	}
-
-	connStr := stdlib.RegisterConnConfig(cfg)
-
-	connector, err := dsnConnector(connStr)
-	if err != nil {
-		stdlib.UnregisterConnConfig(connStr)
-		return nil, "", fmt.Errorf("error on opening a secondary connection with the Postgres database [%s]: %v", dbname, err)
+	} else {
+		connector = stdlib.GetConnector(*cfg)
 	}
 	db := newPool(connector)
-
 	if err := c.ping(db); err != nil {
-		stdlib.UnregisterConnConfig(connStr)
 		_ = db.Close()
-		return nil, "", fmt.Errorf("error on pinging the secondary Postgres database [%s]: %w", dbname, err)
+		return nil, fmt.Errorf("error on pinging the %s: %w", target, err)
 	}
-
-	return db, connStr, nil
+	return db, nil
 }
 
 // dsnConnector returns a connector for a DSN or a registered connection config, without dialing.

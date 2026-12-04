@@ -117,8 +117,10 @@ storage, parsing or validation of extra inputs; the handler owns those semantics
 
 `ParseRawParams` reads the named inputs of a `RawMethodRequest`. A name takes its value from the first source that
 has it: `key:value` or `key=value` arguments, then the payload `selections` object, then top-level payload fields.
-A non-empty payload must be a JSON object. The returned `RawParams` provides:
+In an argument, the first `:` or `=` separates the key from the value. A non-empty payload must be a JSON object.
+The returned `RawParams` provides:
 
+- `Has(name)` reports whether the request supplied the name, including an explicit empty or null value.
 - `String(name)`: one string, or a one-element string array (a single selection); `""` when absent.
 - `TimeRange(now)`: `after` and `before` as Unix seconds, nil when absent. Values are integer seconds in years 1-9999.
   As in the [query API](../../../web/api/queries/README.md), `before <= 0` is relative to now and a negative `after`

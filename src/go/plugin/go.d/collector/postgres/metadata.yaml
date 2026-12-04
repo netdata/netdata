@@ -39,6 +39,8 @@ modules:
           To collect metrics for database tables and indexes, it establishes an additional connection for each discovered database; when the server refuses one because of a connection limit, it tries that database again every 10 minutes.
           The Top Queries and Running Queries Functions open one more connection to the DSN database for each request and close it when the request ends, so they do not wait for metric collection and metric collection does not wait for them. They use the metrics connection instead, and the two wait for each other, in two cases: for 10 minutes after the server refuses a metrics or Function connection because of a connection limit (for example, a monitoring role created with `CONNECTION LIMIT 1`), and for a request that arrives while the metrics connection is closed between its 10-minute reconnects. On a server or role that allows one connection, a collection can still fail at most once in 10 minutes, when metrics reconnect during a Function request.
 
+          Query Plan lists statements using the same connection policy as Top Queries. It releases that connection before opening a private connection to the statement's database. If listing used the metrics connection, you can still see the choices, but requesting a plan returns HTTP 503. Query Plan also checks that the collector can spare a connection before connecting and after starting the planning transaction.
+
           Database load (PostgreSQL 10 and later) is one `pg_stat_activity` sample per update interval: the client sessions, and the parallel workers of their queries, that are running a statement at that moment, by `wait_event_type`:
 
           - `cpu` counts active sessions with no reported wait event. Use it as an estimate of sessions running or ready to run on CPU.
@@ -207,6 +209,21 @@ modules:
               default_value: 500
               required: false
               group: Functions
+            - name: functions.query_plan.disabled
+              description: Disable the query-plan function.
+              default_value: false
+              required: false
+              group: Functions
+            - name: functions.query_plan.plan_all_statements
+              description: Allow plans for other recorded roles when the monitoring login, session role and effective role all pass the widening check. Planning can evaluate database functions with the monitoring role's read privileges. Use a dedicated monitoring login.
+              default_value: false
+              required: false
+              group: Functions
+            - name: functions.query_plan.timeout
+              description: Time limit for one plan request in seconds, including the connection to the statement's database. Set to 0 to use the collector's timeout.
+              default_value: ""
+              required: false
+              group: Functions
 
             - name: vnode
               description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
@@ -275,8 +292,114 @@ modules:
                   - name: remote
                     dsn: 'postgresql://netdata@203.0.113.0:5432/postgres'
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "PostgreSQL cannot plan the statement from its text: permission denied for table `table`"
+            when: Query Plan explains a statement.
+            cause: The monitoring user has no `SELECT` privilege on a table the statement reads. PostgreSQL checks table privileges when it plans a statement.
+            fix: |
+              Grant `SELECT` on the statement's schema in its database, as described in the Query Plan prerequisites:
+
+              ```sql
+              GRANT USAGE ON SCHEMA app TO netdata;
+              GRANT SELECT ON ALL TABLES IN SCHEMA app TO netdata;
+              ```
+          - error: "PostgreSQL cannot plan the statement from its text: relation `name` does not exist"
+            when: Query Plan explains a statement that reads a table by its name alone.
+            cause: The monitoring user has no `USAGE` privilege on the table's schema, the statement reads a temporary table, or its application sets `search_path` in its session. The statistics view omits session settings, and each plan uses a fresh connection.
+            fix: |
+              Grant `USAGE` on the schema as described in the Query Plan prerequisites. For a path set in the session, set it for the application's role so Netdata uses it too, or qualify the table with its schema in the application:
+
+              ```sql
+              ALTER ROLE app_user SET search_path = app, public;
+              ```
+          - error: "cannot determine the search_path for role `role` in database `database` from shared defaults"
+            when: Query Plan opens a connection to plan the selected statement.
+            cause: The target has no applicable role or database default, and the monitoring connection supplies its own search path.
+            fix: |
+              Set the intended path for the application role in the target database. For example, for a role named `app_user` in database `shop`, use:
+
+              ```sql
+              ALTER ROLE app_user IN DATABASE shop SET search_path = app, public;
+              ```
+          - error: "PostgreSQL cannot plan the statement from its text: could not determine data type of parameter `$1`"
+            when: Query Plan explains a statement such as `SELECT $1 IS NULL`.
+            cause: The statistics view keeps statements with their constants replaced by parameters, and PostgreSQL cannot infer the parameter type from the text. On PostgreSQL 12–15 this also happens when PL/pgSQL leaves a gap in the recorded parameter numbers, such as `$2` without `$1`. Every slot needs a type for `PREPARE`.
+            fix: |
+              Run `EXPLAIN` on the original statement with its parameter types or values.
+          - error: "Netdata does not explain this statement: PostgreSQL omitted partition scans during initialization, so the complete generic plan is unavailable"
+            when: Query Plan explains a statement that reads a partitioned table on PostgreSQL 12 to 15.
+            cause: PostgreSQL removed one or more scans when it initialized the prepared plan. Those scans are missing from the result.
+            fix: Run `EXPLAIN` with a representative partition key to inspect the plan for that value. PostgreSQL 16 and later can show a generic plan directly.
+          - error: "a table the statement reads is locked, for example by a schema change; try again later"
+            when: Query Plan explains a statement while a table it reads is being altered, vacuumed with `VACUUM FULL`, or locked explicitly.
+            cause: Planning waits for a share lock on each table the statement reads, and the wait exceeded half of the plan timeout.
+            fix: |
+              Try again when the operation holding the lock finishes. To wait longer, raise `functions.query_plan.timeout`.
+          - error: "failed to connect to database `database`"
+            when: Query Plan connects to the statement's database.
+            cause: PostgreSQL may deny the connection through `pg_hba.conf` or because the monitoring user lacks `CONNECT`. Password authentication can also fail even when secondary metrics work. Secondary metrics use the password selected for the database in `dsn`. Query Plan looks up the statement's database.
+            fix: |
+              Check which `.pgpass` entry matches the first configured host and port, the target database, and the monitoring login. An earlier entry with `*` in the database field takes precedence if it matches. If authentication fails on a fallback, verify that it accepts the password from the matching entry.
+
+              For an access refusal, allow the monitoring user in `pg_hba.conf` and reload PostgreSQL, or grant the missing privilege:
+
+              ```sql
+              GRANT CONNECT ON DATABASE shop TO netdata;
+              ```
+          - error: "expected database `database` (OID `oid`) but the planning connection reached `target` (OID `target_oid`)"
+            when: Query Plan opens a connection for the selected statement.
+            cause: A pooler alias routed the connection to a different database, or the database was dropped and recreated under the same name.
+            fix: Check the target database in the pooler configuration. If the database was recreated, select a statement recorded in the new database.
+          - error: "Query Plan is reserving the connection for metrics collection"
+            when: Query Plan has selected a statement and needs a private connection to plan it.
+            cause: The listing used the metrics connection, or the collector needs to keep a connection available for metrics. A limit on the listing database can also prevent planning a statement from another database.
+            fix: Retry after metrics connect or the sharing interval ends. If this keeps happening, check the connection limits on the monitoring role, the listing database and the server.
+          - error: "the server refused a connection to database `database` because of a connection limit; a query plan needs one connection besides the metrics connection"
+            when: Query Plan explains a statement.
+            cause: PostgreSQL refused the private planning connection because the monitoring role, the target database or the server reached its connection limit.
+            fix: |
+              Raise the monitoring role's connection limit by one. For a role limited to one connection:
+
+              ```sql
+              ALTER ROLE netdata CONNECTION LIMIT 2;
+              ```
+
+              When the server is at `max_connections`, plans work again once other sessions end.
+          - error: "PostgreSQL could not return data from `schema.view` because of a character encoding error"
+            when: Query Plan returns HTTP 503 while listing statements or looking up a selected statement. The message names the view and includes PostgreSQL's encoding diagnostic.
+            cause: PostgreSQL encountered invalid bytes (SQLSTATE 22021) or a character it could not convert (SQLSTATE 22P05) while reading the view. A different visible statement can prevent even a previously working plan from loading.
+            fix: Check `SHOW server_encoding` in the listing and source databases. For invalid bytes, check that the application sends text in its declared `client_encoding`. For a conversion failure, check that the listing database encoding can represent the recorded character. After correcting the cause, retry when the offending entry is gone or readable.
+          - error: "not explained: the monitoring user cannot see its text (grant it pg_read_all_stats)"
+            when: The Query Plan statement selector lists statements of other users as unavailable.
+            cause: Without `pg_read_all_stats`, the statistics view hides the text of other users' statements.
+            fix: |
+              ```sql
+              GRANT pg_read_all_stats TO netdata;
+              ```
+          - error: "not explained: pg_stat_monitor shortened its text (pg_stat_monitor.pgsm_query_max_len)"
+            when: Query Plan lists a long statement from `pg_stat_monitor` as unavailable.
+            cause: pg_stat_monitor keeps statement texts up to `pg_stat_monitor.pgsm_query_max_len` bytes (2048 by default), and a shortened text cannot be planned. Netdata also refuses texts within a few bytes of the limit, because they may have been shortened.
+            fix: |
+              Raise the limit in `postgresql.conf` and restart PostgreSQL:
+
+              ```ini
+              pg_stat_monitor.pgsm_query_max_len = 8192
+              ```
+          - error: "not explained: its role cannot assume the monitoring role, so planning it could run its code with more privileges"
+            when: A selected statement returns HTTP 400 because its recorded role cannot assume the monitoring role on the target connection.
+            cause: The selector previews eligibility in the configured database. The planning transaction checks the recorded role OID and the current grants again in the statement's database.
+            fix: |
+              Check whether the recorded role can assume the monitoring login. PostgreSQL 12–15 use role membership. PostgreSQL 16 and later require a grant path that allows SET ROLE. Refresh the selector after changing grants.
+          - error: "default planning requires the monitoring login, session role and effective role to match"
+            when: The target connection starts under a different session or effective role and a default plan request returns HTTP 400.
+            cause: Default planning requires all three identities to match when the target checks the recorded role.
+            fix: Connect as the intended monitoring login and check the role settings applied to its connections in the target database.
+          - error: "not explained: plan_all_statements needs a non-superuser monitoring role without server-file access"
+            when: "`functions.query_plan.plan_all_statements` is on, but statements of other roles are still listed as unavailable, or a widened plan request returns `refusing to plan` (HTTP 503)."
+            cause: "Widening is unavailable if the monitoring login, session role or effective role is a superuser or belongs directly or indirectly to a superuser role, pg_execute_server_program, pg_write_server_files or pg_read_server_files. Statements that pass the default role check remain eligible even when widening is unavailable."
+            fix: |
+              Use a dedicated, non-superuser monitoring role for query plans, and grant it only the read privileges you would trust the authors of the monitored databases with. Do not run the collector as a superuser or grant it the server-program or server-file roles.
     functions:
       description: |
         This collector exposes real-time functions for interactive troubleshooting in the Live tab.
@@ -584,13 +707,9 @@ modules:
 
                   **Option 1: pg_stat_statements (standard PostgreSQL)**
 
-                  1. Add to `postgresql.conf`:
+                  1. Check `SHOW shared_preload_libraries`. If `pg_stat_statements` is missing, append it to the existing list in the server configuration and restart PostgreSQL.
 
-                     ```ini
-                     shared_preload_libraries = 'pg_stat_statements'
-                     ```
-
-                  2. Restart PostgreSQL, then create the extension:
+                  2. Connect to the database configured in the collector's DSN and run:
 
                      ```sql
                      CREATE EXTENSION pg_stat_statements;
@@ -602,13 +721,9 @@ modules:
 
                   1. Install pg_stat_monitor (available in Percona distribution or as separate package)
 
-                  2. Add to `postgresql.conf`:
+                  2. Check `SHOW shared_preload_libraries`. If `pg_stat_monitor` is missing, append it to the existing list in the server configuration and restart PostgreSQL.
 
-                     ```ini
-                     shared_preload_libraries = 'pg_stat_monitor'
-                     ```
-
-                  3. Restart PostgreSQL, then create the extension:
+                  3. Connect to the database configured in the collector's DSN and run:
 
                      ```sql
                      CREATE EXTENSION pg_stat_monitor;
@@ -616,13 +731,12 @@ modules:
 
                   :::info
 
-                  - Both extensions require a server restart to load the shared library
                   - Statistics can be reset with `SELECT pg_stat_statements_reset()` or `SELECT pg_stat_monitor_reset()`
                   - Enable `track_io_timing` for block read/write timing metrics
 
                   :::
           availability: |
-            Available when:<br/>• Either `pg_stat_statements` or `pg_stat_monitor` extension is installed in the DSN database (in any schema)<br/>• The collector has successfully connected to PostgreSQL<br/>• Returns HTTP 503 if no query statistics extension is installed<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out<br/>• Returns HTTP 499 if the request is canceled
+            Available when:<br/>• Either `pg_stat_statements` or `pg_stat_monitor` extension is installed in the DSN database (in any schema)<br/>• The collector has successfully connected to PostgreSQL<br/>• Returns HTTP 503 if no query statistics extension is installed<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the request times out or PostgreSQL cancels the query<br/>• Returns HTTP 499 if the request is canceled
           require_cloud: true
         - id: running-queries
           name: Running Queries
@@ -774,7 +888,164 @@ modules:
 
                   Without this role, the user can only see their own sessions.
           availability: |
-            Available when:<br/>• The collector has successfully connected to PostgreSQL<br/>• Returns HTTP 503 if collector is still initializing<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out<br/>• Returns HTTP 499 if the request is canceled
+            Available when:<br/>• The collector has successfully connected to PostgreSQL<br/>• Returns HTTP 503 if collector is still initializing<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the request times out or PostgreSQL cancels the query<br/>• Returns HTTP 499 if the request is canceled
+          require_cloud: true
+        - id: query-plan
+          name: Query Plan
+          description: |
+            Shows how PostgreSQL would run a statement from [Top Queries](#top-queries) now: its estimated plan, one row per plan node, with the planner's costs and row counts, without running the statement. Use it to see which scans, joins, and sorts make a slow statement expensive, or whether it uses the index you expect.
+
+            For placeholders such as `$1`, PostgreSQL infers the type from the recorded SQL. A different type in the original statement can change the comparison operator and whether PostgreSQL uses an index. A placeholder can represent an application parameter or a literal replaced by the statistics provider. If the application uses a different scan, compare this estimate with a generic plan prepared using the original SQL and the application's parameter types.
+
+            The plan is the generic plan, made for unknown parameter values (`EXPLAIN (GENERIC_PLAN)` on PostgreSQL 16 and later, a prepared statement planned with `plan_cache_mode = force_generic_plan` on 12 to 15), so an execution with particular values can use another plan. On PostgreSQL 12 to 15, Query Plan supplies `NULL` for the prepared parameters. It returns HTTP 400 if a domain parameter rejects `NULL` or if PostgreSQL omits partition scans when initializing the plan.
+
+            For the actual plans of slow executions, with measured times and rows, enable [auto_explain](https://www.postgresql.org/docs/current/auto-explain.html) on the server, which writes them to the PostgreSQL log.
+          parameters:
+            - id: statement
+              name: Statement
+              description: "The statement to explain. Lists the statements of `pg_stat_statements` or `pg_stat_monitor` by total execution time, up to `functions.top_queries.limit`. If the displayed statement falls outside that ranking, the selector adds it as one extra choice so the dashboard can refresh its plan. Netdata lists write statements, explicit row-locking queries such as `SELECT ... FOR UPDATE` or `SELECT ... FOR SHARE`, `SELECT INTO` queries, and multi-statement entries as unavailable. Each unavailable entry shows its command keyword and the reason. Long statements whose preview cannot establish eligibility show their Top Queries row ID and “full text checked on selection”. Selecting one checks the entire statement. Omit the statement field to check candidates in ranked order, up to the configured limit. If none is eligible, the request returns HTTP 404. You can still request a statement outside the ranked list by its exact ID. When supplying the field, use one nonempty statement ID. An empty or malformed selection returns HTTP 400."
+              type: select
+              required: true
+              default: ""
+              options: []
+          returns:
+            description: The estimated plan of the selected statement. Each row is one plan node, in the order `EXPLAIN` prints them. The help text identifies the statement, its database, the recorded role, the role used for planning, the PostgreSQL version, and any non-default planner settings. It shows where the search path came from and lists the schemas PostgreSQL searched in order. Netdata reconstructs the search path from current role, database or shared server defaults. The monitoring role’s row-level security policies and planner settings can produce a different plan from the application’s. The statistics view omits application-session overrides. The monitoring role’s schema privileges determine which schemas the plan can use.
+            columns:
+              - name: Row ID
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Position of the node in the plan, in `EXPLAIN` order."
+              - name: Node
+                type: string
+                unit: ""
+                description: "The operation, index and scan target in a psql-style label, indented under the parent node."
+              - name: Node Type
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Node type as `EXPLAIN (FORMAT JSON)` names it, such as `Seq Scan`, `Hash Join`, or `Aggregate`."
+              - name: Relation
+                type: string
+                unit: ""
+                description: "Table, view, or other relation the node reads, with its schema."
+              - name: Index
+                type: string
+                unit: ""
+                description: "Index the node scans."
+              - name: Startup Cost
+                type: float
+                unit: ""
+                visibility: hidden
+                description: "Estimated cost before the node returns its first row, in planner cost units."
+              - name: Total Cost
+                type: float
+                unit: ""
+                description: "Estimated cost of the node including its children, in planner cost units. Compare costs within one plan, not across servers."
+              - name: Rows
+                type: integer
+                unit: ""
+                description: "Estimated number of rows the node returns."
+              - name: Width
+                type: integer
+                unit: "bytes"
+                visibility: hidden
+                description: "Estimated average width of the node's rows."
+              - name: Conditions
+                type: string
+                unit: ""
+                description: "Index conditions, filters, and join conditions of the node."
+              - name: Details
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Other node properties, such as sort and group keys, parallel workers, and the number of subplans PostgreSQL removed during initialization."
+              - name: Output
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Columns and expressions the node returns."
+              - name: Depth
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Depth of the node in the plan; the top node is 0."
+              - name: Parent
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Row ID of the node's parent. Empty for the top node."
+              - name: Relationship
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "How the node feeds its parent (`Outer`, `Inner`, `Member`, `InitPlan`, `SubPlan`), or the name of the subplan it computes."
+          performance: |
+            Plans the statement without running it, on a connection of its own to the statement's database, opened for the request:<br/>• Planning reads table statistics and takes the same share locks on the tables a query takes, so it waits behind a schema change on them<br/>• The wait for a lock is limited to half of `functions.query_plan.timeout` (the collector `timeout` when not set), and planning to all of it<br/>• Listing the statements queries `pg_stat_statements` or `pg_stat_monitor` like Top Queries
+          security: |
+            Query Plan verifies the database OID and the recorded effective role on the planning connection before sending statement text. By default, that role must be able to assume the monitoring login, and the login, session role and effective role of the monitoring connection must match. This check uses the grants in effect at authorization time. The statistics entry identifies the effective role and does not identify the original application login.<br/>• With `functions.query_plan.plan_all_statements` enabled, a statement outside the default rule can be planned only if the monitoring login, session role and effective role all pass the widening check. Widening is refused for a superuser or a direct or indirect member of a superuser role, `pg_execute_server_program`, `pg_write_server_files` or `pg_read_server_files`.<br/>• PostgreSQL can evaluate database functions with the monitoring role's privileges while planning. Views can contain these expressions too. Grant the dedicated monitoring login only the read access you trust view and function authors to use.<br/>• Netdata plans in a read-only transaction. It rejects explicit row-locking clauses before planning and withholds plans that contain a row-locking node after PostgreSQL rewrites the statement, for example when it expands a view<br/>• The response shows the statement text and the plan's conditions, which hold literal values where the statement text does (pg_stat_monitor keeps them unless `pg_stat_monitor.pgsm_normalized_query` is on)<br/>• Turn the function off with `functions.query_plan.disabled`; restrict access to authorized personnel only
+          prerequisites:
+            list:
+              - title: Use a non-superuser monitoring role
+                description: |
+                  Query Plan is on by default. Configure a dedicated monitoring login and keep its session and effective roles equal to that login for default planning. PostgreSQL 12–15 check role membership. PostgreSQL 16 and later check the right to `SET ROLE`, so a grant that provides inheritance alone is insufficient.
+
+                  All DSN endpoints for one job must belong to the same PostgreSQL cluster. Query Plan uses database and role OIDs from that cluster. A pooler must route each statement's database name to the database with the recorded OID. With PgBouncer transaction pooling, a successful plan releases the backend for reuse. Functions and extensions evaluated during planning must be suitable for transaction pooling. Use a direct PostgreSQL connection if each request needs an isolated backend.
+
+                  Enable `functions.query_plan.plan_all_statements` only if you trust the authors of views and functions in the monitored database with the monitoring role's read privileges. Set `functions.query_plan.disabled` to turn Query Plan off.
+              - title: Match the first endpoint when using a password file
+                description: |
+                  For a multi-host job, Query Plan matches the first host and port in `dsn`, the statement's database, and the monitoring login. The password from the first matching `.pgpass` entry must work on every fallback that uses password authentication.
+
+                  For example, with `host=pg1.example,pg2.example port=5432,5433 dbname=metrics user=netdata`, a plan for `shop` uses this password-file entry even when only `pg2.example` is reachable. Replace `YOUR_PASSWORD` with the monitoring login's password.
+
+                  ```text
+                  pg1.example:5432:shop:netdata:YOUR_PASSWORD
+                  ```
+              - title: Enable pg_stat_statements or pg_stat_monitor
+                description: |
+                  Set up the statistics extension as described in [Top Queries](#top-queries). Use a DBA-managed schema and keep its name stable during each request. Query Plan discovers the extension again on every request, including after a move to a new schema.
+
+                  The monitoring role needs `USAGE` on the extension schema and view-level `SELECT` on the extension's statistics view. Top Queries can also use column-level grants. For example, for `pg_stat_statements` in the `extensions` schema, grant:
+
+                  ```sql
+                  GRANT USAGE ON SCHEMA extensions TO netdata;
+                  GRANT SELECT ON extensions.pg_stat_statements TO netdata;
+                  ```
+
+                  Substitute the installed schema and view name. If both extensions are installed, Query Plan uses `pg_stat_monitor`. It requires version 2.4 or later of the extension in the listing database to associate statement text with the recorded role. Older versions still serve Top Queries. After installing a newer library, update the extension in that database with `ALTER EXTENSION pg_stat_monitor UPDATE`.
+
+                  Query Plan reads and sends statement text using UTF8. The listing database must have a declared encoding. With `pg_stat_statements`, PostgreSQL can convert between different database encodings when the text is representable. With `pg_stat_monitor`, the statement's database must use the same encoding as the listing database. When the view is readable, Query Plan shows statements from incompatible databases, including `SQL_ASCII`, as disabled choices. If PostgreSQL cannot return the view because of an encoding error, Query Plan returns HTTP 503.
+
+                  A database name created under another encoding can display differently in the selector. Query Plan uses the original catalog name bytes to connect and verifies the database OID.
+
+                  Query Plan omits `pg_stat_monitor` diagnostic entries with an unknown command type. These entries can contain the surrounding statement's text.
+              - title: Grant the monitoring user read access to the planned tables
+                description: |
+                  PostgreSQL checks table privileges when it plans a statement, so the monitoring user needs `SELECT` on the tables the statements read, and must be able to connect to their databases (`pg_hba.conf` and the `CONNECT` privilege).
+
+                  In each database, grant schema access and `SELECT` on existing tables you want to explain.
+
+                  ```sql
+                  GRANT USAGE ON SCHEMA app TO netdata;
+                  GRANT SELECT ON ALL TABLES IN SCHEMA app TO netdata;
+                  ```
+
+                  For future tables, set default privileges for every role that creates tables in the schema. This example covers tables created by `app_owner`.
+
+                  ```sql
+                  ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA app GRANT SELECT ON TABLES TO netdata;
+                  ```
+
+                  To see the text of other users' statements, the user also needs `pg_read_all_stats`, which `pg_monitor` includes.
+
+                  :::caution
+
+                  On PostgreSQL 14 and later, `GRANT pg_read_all_data TO netdata;` covers every table in every database at once, and also lets the monitoring user read all their data. Prefer the per-schema grants when that is too broad.
+
+                  :::
+          availability: |
+            Available when:<br/>• The function is not turned off with `functions.query_plan.disabled` (HTTP 503 otherwise; it is on by default)<br/>• The server runs PostgreSQL 12 or later (HTTP 503 otherwise)<br/>• The preferred statistics extension is installed in the DSN database and the monitoring role has view-level `SELECT` on its statistics view (HTTP 503 otherwise)<br/>• Returns HTTP 400 if the selected statement fails the default role check, its recorded role is missing, its search path cannot be reconstructed, or PostgreSQL cannot plan it from its text<br/>• On PostgreSQL 12 to 15, returns HTTP 400 if the prepared plan omits partition scans during initialization<br/>• Returns HTTP 503 if the connected database OID differs from the selected database OID, database or monitoring identities cannot be verified, or a widened request fails the privilege check<br/>• Returns HTTP 404 if the statement is no longer in the statistics view. To reload the statement selector, request `info` with `__job` set to the same collector instance<br/>• Returns HTTP 503 if the statistics view is unavailable during listing or selection, a table the statement reads is locked, or the server refuses the plan connection because of a connection limit<br/>• Returns HTTP 504 if the request times out or PostgreSQL cancels a query during listing or planning<br/>• Returns HTTP 500 if a query fails, including the connection to the statement's database<br/>• Returns HTTP 499 if the request is canceled
           require_cloud: true
     metrics:
       folding:

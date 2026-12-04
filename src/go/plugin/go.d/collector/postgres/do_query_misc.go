@@ -3,11 +3,8 @@
 package postgres
 
 import (
-	"database/sql"
 	"strconv"
 	"time"
-
-	"github.com/jackc/pgx/v5/stdlib"
 )
 
 func (c *Collector) doQueryServerVersion() (int, error) {
@@ -78,17 +75,6 @@ func (c *Collector) doQuerySettingsMaxLocksHeld() (int64, error) {
 
 const connErrMax = 3
 
-var unregisterConnConfig = stdlib.UnregisterConnConfig
-
-func closeDBAndUnregisterConnConfig(db *sql.DB, connStr string) {
-	if db != nil {
-		_ = db.Close()
-	}
-	if connStr != "" {
-		unregisterConnConfig(connStr)
-	}
-}
-
 func (c *Collector) doQueryQueryableDatabases() error {
 	q := queryQueryableDatabaseList()
 
@@ -117,7 +103,7 @@ func (c *Collector) doQueryQueryableDatabases() error {
 			continue
 		}
 
-		db, connStr, err := c.openSecondaryConnection(dbname)
+		db, err := c.openSecondaryConnection(dbname)
 		if err != nil {
 			if connectionLimitReached(err) {
 				// A limit of the role, the database or the server, which can lift: try again later, never give up.
@@ -130,17 +116,23 @@ func (c *Collector) doQueryQueryableDatabases() error {
 			continue
 		}
 
-		conn.db, conn.connStr = db, connStr
+		conn.db = db
 	}
 
 	for dbname, conn := range c.dbConns {
 		if seen[dbname] {
 			continue
 		}
-		c.retireDatabaseRelations(conn.db)
-		delete(c.dbConns, dbname)
-		closeDBAndUnregisterConnConfig(conn.db, conn.connStr)
+		c.removeSecondaryDatabase(dbname, conn)
 	}
 
 	return nil
+}
+
+func (c *Collector) removeSecondaryDatabase(dbname string, conn *dbConn) {
+	c.retireDatabaseRelations(conn.db)
+	delete(c.dbConns, dbname)
+	if conn.db != nil {
+		_ = conn.db.Close()
+	}
 }

@@ -17,3 +17,7 @@ functions:
     disabled: yes
     timeout: 123.123
     limit: 123
+  query_plan:
+    disabled: yes
+    plan_all_statements: yes
+    timeout: 123.123

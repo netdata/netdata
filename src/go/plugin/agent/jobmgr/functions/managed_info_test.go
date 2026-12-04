@@ -166,6 +166,33 @@ func TestManagedInfoRoutingAndErrors(t *testing.T) {
 	}
 }
 
+func TestManagedInfoRefreshAfterStaleSelection(t *testing.T) {
+	h := newManagedInfoHarness(t, managedInfoTestMethod(), "shared",
+		func(_ context.Context, job string, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+			require.Equal(t, "alpha", job)
+			params := []funcapi.ParamConfig{{ID: "format", Name: "Format", Options: []funcapi.ParamOption{{ID: "current", Name: "Current"}}}}
+			if req.Info {
+				return &funcapi.FunctionResponse{RequiredParams: params}
+			}
+			return &funcapi.FunctionResponse{Status: 404, Message: "selection expired", RequiredParams: params}
+		})
+	got := h.call(t, []string{"__job:alpha", "format:stale"}, nil, 404)
+	assert.JSONEq(t, `{"status":404,"errorMessage":"selection expired"}`, string(got))
+	refreshed := h.call(t, []string{"info", "__job:alpha"}, nil, 200)
+	var response struct {
+		Params []funcapi.ParamConfig `json:"required_params"`
+	}
+	require.NoError(t, json.Unmarshal(refreshed, &response))
+	for _, param := range response.Params {
+		if param.ID == "format" {
+			require.Len(t, param.Options, 1)
+			assert.Equal(t, "current", param.Options[0].ID)
+			return
+		}
+	}
+	t.Fatal("scoped info response lacks refreshed format options")
+}
+
 func TestManagedInfoBoundMethods(t *testing.T) {
 	for _, mode := range []string{"agent", "instance", "single"} {
 		t.Run(mode, func(t *testing.T) {

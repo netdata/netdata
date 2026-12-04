@@ -4,11 +4,10 @@ package pgfunc
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlquery"
@@ -21,22 +20,6 @@ const (
 	paramSort          = "__sort"
 )
 
-// queryStatsSourceName names a supported query statistics view; each extension names its view after itself.
-type queryStatsSourceName string
-
-const (
-	queryStatsSourcePgStatMonitor    queryStatsSourceName = "pg_stat_monitor"
-	queryStatsSourcePgStatStatements queryStatsSourceName = "pg_stat_statements"
-)
-
-// queryStatsSource is an installed query statistics extension and the schema holding its view.
-type queryStatsSource struct {
-	name   queryStatsSourceName
-	schema string
-}
-
-func (s queryStatsSource) found() bool { return s.name != "" }
-
 // queryStatsSource detects the best installed query statistics extension in the DSN database, preferring
 // pg_stat_monitor. A detected source is cached; a missing one is checked again on the next call.
 func (r *router) queryStatsSource(ctx context.Context, db Queryer) (queryStatsSource, error) {
@@ -47,36 +30,19 @@ func (r *router) queryStatsSource(ctx context.Context, db Queryer) (queryStatsSo
 		return cached, nil
 	}
 
-	const query = `
-SELECT e.extname, n.nspname
-FROM pg_catalog.pg_extension e
-JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
-WHERE e.extname IN ('pg_stat_monitor', 'pg_stat_statements')`
-	rows, err := db.QueryContext(ctx, query)
+	var found queryStatsSource
+	err := db.QueryRowContext(ctx, `SELECT extname, nspname FROM (`+preferredStatsProviderSQL+`) provider`).
+		Scan(&found.name, &found.schema)
+	if errors.Is(err, sql.ErrNoRows) {
+		return queryStatsSource{}, nil
+	}
 	if err != nil {
 		return queryStatsSource{}, fmt.Errorf("querying installed extensions: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
 
-	var found queryStatsSource
-	for rows.Next() {
-		var src queryStatsSource
-		if err := rows.Scan(&src.name, &src.schema); err != nil {
-			return queryStatsSource{}, fmt.Errorf("querying installed extensions: %w", err)
-		}
-		if !found.found() || src.name == queryStatsSourcePgStatMonitor {
-			found = src
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return queryStatsSource{}, fmt.Errorf("querying installed extensions: %w", err)
-	}
-
-	if found.found() {
-		r.mu.Lock()
-		r.statsSource = found
-		r.mu.Unlock()
-	}
+	r.mu.Lock()
+	r.statsSource = found
+	r.mu.Unlock()
 	return found, nil
 }
 
@@ -109,7 +75,9 @@ func (r *router) queryStatsColumns(ctx context.Context, db Queryer, src querySta
 		return cols, nil
 	}
 
-	cols, err := sqlquery.FetchTableColumns(ctx, db, src.schema, string(src.name), sqlquery.PlaceholderDollar, nil)
+	const visibleColumns = `SELECT column_name FROM information_schema.columns
+WHERE table_schema OPERATOR(pg_catalog.=) $1::pg_catalog.name AND table_name OPERATOR(pg_catalog.=) $2::pg_catalog.name`
+	cols, err := readColumnNames(ctx, db, visibleColumns, src.schema, string(src.name))
 	if err != nil {
 		return nil, fmt.Errorf("querying %s columns: %w", src.name, err)
 	}
@@ -118,93 +86,6 @@ func (r *router) queryStatsColumns(ctx context.Context, db Queryer, src querySta
 	r.statsColumns[src.name] = cols
 	r.mu.Unlock()
 	return cols, nil
-}
-
-// pgAgg says how a column's value is derived from the rows of one statement identity.
-type pgAgg int
-
-const (
-	aggRowID          pgAgg = iota // the identity values as a JSON array
-	aggKey                         // an identity value
-	aggCatalog                     // a name resolved from the system catalogs
-	aggSum                         // sum over the rows
-	aggMin                         // minimum over the rows with executions
-	aggMax                         // maximum over the rows with executions
-	aggMean                        // total over executions
-	aggStddev                      // pooled population standard deviation
-	aggLatest                      // value from the most recent bucket
-	aggLatestNonEmpty              // most recent non-empty value
-	aggErrorLevel                  // most recent error level, 0 when no row recorded an error
-	aggLatestError                 // value from the most recent row that recorded an error
-	aggOldestBucket                // start of the oldest retained bucket
-)
-
-// statementKeys are the view columns that identify a statement within its database, in rowId order.
-// pg_stat_statements keys its rows by (userid, dbid, queryid, toplevel); pg_stat_monitor also keys them by bucket,
-// plan, parent statement, application and client, of which application and client stay in the identity and the
-// rest are aggregated away.
-var statementKeys = []string{"userid", "queryid", "toplevel", "application_name", "client_ip"}
-
-// identityKeys returns the view columns that identify a statement, in rowId order: the database key, then the
-// statementKeys the view has.
-func identityKeys(view map[string]bool) []string {
-	keys := []string{databaseKey(view)}
-	for _, key := range statementKeys {
-		if view[key] {
-			keys = append(keys, key)
-		}
-	}
-	return keys
-}
-
-// databaseKey returns the view column that identifies the database: dbid, or datname in pg_stat_monitor 1.x, whose
-// view has no dbid (and whose userid is a regrole, which compares with an oid as is).
-func databaseKey(view map[string]bool) string {
-	switch {
-	case view["dbid"]:
-		return "dbid"
-	case view["datname"]:
-		return "datname"
-	default:
-		return ""
-	}
-}
-
-// bucketColumn orders pg_stat_monitor rows by time; pg_stat_statements has no buckets.
-const bucketColumn = "bucket_start_time"
-
-// pgColumn defines a top-queries column and how the query derives it from the source view.
-type pgColumn struct {
-	funcapi.ColumnMeta
-
-	// sources are the view columns that provide the value, in preference order: PostgreSQL renamed several.
-	sources []string
-	agg     pgAgg
-	// count is the Name of the execution counter column (calls or plans) that weights means and stddevs and gates
-	// min/max.
-	count string
-	// total is the Name of the column whose sum divides by count for a mean or a stddev.
-	total string
-	// format wraps the source value, for example to cast it to text.
-	format string
-	// expr is the catalog expression of an aggCatalog column.
-	expr string
-
-	// src, countSrc and totalSrc are the view columns resolved for this source.
-	src      string
-	countSrc string
-	totalSrc string
-
-	IsSortOption  bool
-	SortLabel     string
-	IsDefaultSort bool
-}
-
-func (c pgColumn) wrap(value string) string {
-	if c.format == "" {
-		return value
-	}
-	return fmt.Sprintf(c.format, value)
 }
 
 // pgColumnSet creates a ColumnSet from a slice of pgColumn.
@@ -216,7 +97,7 @@ func pgColumnSet(cols []pgColumn) funcapi.ColumnSet[pgColumn] {
 var pgAllColumns = []pgColumn{
 	// Identity and names
 	{ColumnMeta: funcapi.ColumnMeta{Name: "rowId", Tooltip: "Row ID", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, UniqueKey: true}, agg: aggRowID},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "queryid", Tooltip: "Query ID", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"queryid"}, agg: aggKey, format: "%s::text"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "queryid", Tooltip: "Query ID", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"queryid"}, agg: aggKey, format: "%s::pg_catalog.text"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "query", Tooltip: "Query", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: true, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Sticky: true, FullWidth: true}, sources: []string{"query"}, agg: aggLatest},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "database", Tooltip: "Database", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: true, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, agg: aggCatalog, expr: "d.datname"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "user", Tooltip: "User", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: true, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, agg: aggCatalog, expr: "r.rolname"},
@@ -279,16 +160,16 @@ var pgAllColumns = []pgColumn{
 
 	// pg_stat_monitor
 	{ColumnMeta: funcapi.ColumnMeta{Name: "applicationName", Tooltip: "Application Name", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: true, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"application_name"}, agg: aggKey},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "clientIp", Tooltip: "Client IP Address", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"client_ip"}, agg: aggKey, format: "%s::text"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "clientIp", Tooltip: "Client IP Address", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"client_ip"}, agg: aggKey, format: "%s::pg_catalog.text"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "cmdType", Tooltip: "Query Type", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: true, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Visualization: funcapi.FieldVisualPill}, sources: []string{"cmd_type_text"}, agg: aggLatest},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "comments", Tooltip: "Query Comments", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false}, sources: []string{"comments"}, agg: aggLatestNonEmpty},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "relations", Tooltip: "Involved Tables", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false}, sources: []string{"relations"}, agg: aggLatest, format: "array_to_string(%s, ', ')"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "relations", Tooltip: "Involved Tables", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false}, sources: []string{"relations"}, agg: aggLatest, format: "pg_catalog.array_to_string(%s, ', ')"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "cpuUserTime", Tooltip: "User CPU Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"cpu_user_time"}, agg: aggSum, IsSortOption: true, SortLabel: "User CPU Time"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "cpuSysTime", Tooltip: "System CPU Time", Type: funcapi.FieldTypeDuration, Units: "milliseconds", Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummarySum}, sources: []string{"cpu_sys_time"}, agg: aggSum, IsSortOption: true, SortLabel: "System CPU Time"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "elevel", Tooltip: "Error Level", Type: funcapi.FieldTypeInteger, Transform: funcapi.FieldTransformNumber, Sort: funcapi.FieldSortDescending, Filter: funcapi.FieldFilterRange, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryMax}, sources: []string{"elevel"}, agg: aggErrorLevel},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "sqlcode", Tooltip: "SQL Error Code", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"sqlcode"}, agg: aggLatestError},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "message", Tooltip: "Error Message", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, FullWidth: true}, sources: []string{"message"}, agg: aggLatestError},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "toplevel", Tooltip: "Top-level Statement", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"toplevel"}, agg: aggKey, format: "%s::text"},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "toplevel", Tooltip: "Top-level Statement", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"toplevel"}, agg: aggKey, format: "%s::pg_catalog.text"},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "bucketStartTime", Tooltip: "Oldest Bucket Start Time", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortDescending, Sortable: true, Visible: false}, sources: []string{"bucket_start_time"}, agg: aggOldestBucket},
 }
 
@@ -384,7 +265,7 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.
 
 // detectColumns detects the statistics view and returns its Top Queries columns, caching what it detects.
 func (f *funcTopQueries) detectColumns(ctx context.Context) ([]pgColumn, error) {
-	conn, resp := f.router.conn(ctx, f.router.cfg.topQueriesTimeout())
+	conn, _, resp := f.router.conn(ctx, f.router.cfg.topQueriesTimeout())
 	if resp != nil {
 		return nil, errors.New(resp.Message)
 	}
@@ -414,7 +295,7 @@ func (f *funcTopQueries) Handle(ctx context.Context, method string, params funca
 		return funcapi.UnavailableResponse("top-queries function has been disabled in configuration")
 	}
 	timeout := f.router.cfg.topQueriesTimeout()
-	conn, resp := f.router.conn(ctx, timeout)
+	conn, _, resp := f.router.conn(ctx, timeout)
 	if resp != nil {
 		return resp
 	}
@@ -447,16 +328,7 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, time
 		return timeout.queryError(ctx, err, "failed to detect query stats source")
 	}
 	if !src.found() {
-		return funcapi.UnavailableResponse("No query statistics extension is installed in this database. " +
-			"Install pg_stat_monitor (recommended) or pg_stat_statements:\n\n" +
-			"For pg_stat_monitor:\n" +
-			"  ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_monitor';\n" +
-			"  -- restart PostgreSQL\n" +
-			"  CREATE EXTENSION pg_stat_monitor;\n\n" +
-			"For pg_stat_statements:\n" +
-			"  ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements';\n" +
-			"  -- restart PostgreSQL\n" +
-			"  CREATE EXTENSION pg_stat_statements;")
+		return noQueryStatsResponse()
 	}
 
 	view, err := f.router.queryStatsColumns(ctx, db, src)
@@ -476,7 +348,7 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, time
 		// The request was validated against the declared options because MethodParams could not detect the view.
 		return funcapi.ErrorResponse(400, "parameter %q option %q is not supported by %s", paramSort, sortColumn, src.name)
 	}
-	query := buildTopQueriesSQL(src, view, cols, sortCol, f.router.cfg.topQueriesLimit())
+	query := rankStatementsSQL(statementsSQL(src, view, cols, ""), sortCol, f.router.cfg.topQueriesLimit())
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		if detectionOutdated(err) {
@@ -511,6 +383,14 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, time
 		RequiredParams:    []funcapi.ParamConfig{sortParam},
 		ChartingConfig:    cs.BuildCharting(),
 	}
+}
+
+// noQueryStatsResponse says how to install a query statistics extension.
+func noQueryStatsResponse() *funcapi.FunctionResponse {
+	return funcapi.UnavailableResponse("No query statistics extension is installed in this database. " +
+		"Choose pg_stat_monitor (recommended) or pg_stat_statements. Check SHOW shared_preload_libraries. " +
+		"If the chosen library is missing, append it to the existing list in the server configuration and restart PostgreSQL. " +
+		"Then connect to this database and run CREATE EXTENSION pg_stat_monitor or CREATE EXTENSION pg_stat_statements for the chosen library.")
 }
 
 // decoratePgColumns adds label and chart metadata to columns for ColumnSet builders.
@@ -555,7 +435,7 @@ func availableTopQueriesColumns(src queryStatsSource, view map[string]bool) ([]p
 	// without any statistics column is one the user cannot read.
 	unreadable := func() error {
 		return fmt.Errorf("the monitoring user cannot read %s: grant it SELECT on that view",
-			pgx.Identifier{src.schema, string(src.name)}.Sanitize())
+			src.qualifiedView())
 	}
 	if len(view) == 0 {
 		return nil, unreadable()
@@ -581,7 +461,7 @@ func availableTopQueriesColumns(src queryStatsSource, view map[string]bool) ([]p
 	var cols []pgColumn
 	for _, col := range pgAllColumns {
 		if len(col.sources) > 0 {
-			if col.src = firstAvailable(col.sources); col.src == "" {
+			if col.src = resolved[col.Name]; col.src == "" {
 				continue
 			}
 		}
@@ -621,112 +501,6 @@ func resolveSortColumn(requested string, cols []pgColumn) string {
 		}
 	}
 	return fallback
-}
-
-// buildTopQueriesSQL aggregates the view rows per statement identity, then resolves database and user names.
-// The catalogs are LEFT JOINed: statements of NOLOGIN roles (reached through SET ROLE) and of dropped objects
-// keep their rows. Every column name comes from pgAllColumns and the view's own column list, never from a request.
-func buildTopQueriesSQL(src queryStatsSource, view map[string]bool, cols []pgColumn, sortCol string, limit int) string {
-	keys := identityKeys(view)
-	dbKey, dbCatalogColumn := keys[0], "oid"
-	if dbKey == "datname" {
-		dbCatalogColumn = "datname"
-	}
-
-	var inner, outer, rowID, groupBy []string
-	for _, key := range keys {
-		inner = append(inner, fmt.Sprintf("s.%s AS k_%s", key, key))
-		groupBy = append(groupBy, "s."+key)
-		rowID = append(rowID, "q.k_"+key)
-	}
-	for _, col := range cols {
-		switch col.agg {
-		case aggRowID:
-			outer = append(outer, fmt.Sprintf(`json_build_array(%s)::text AS "%s"`, strings.Join(rowID, ", "), col.Name))
-		case aggKey:
-			outer = append(outer, fmt.Sprintf(`%s AS "%s"`, col.wrap("q.k_"+col.src), col.Name))
-		case aggCatalog:
-			outer = append(outer, fmt.Sprintf(`%s AS "%s"`, col.expr, col.Name))
-		default:
-			inner = append(inner, fmt.Sprintf(`%s AS "%s"`, aggregateExpr(col, view), col.Name))
-			outer = append(outer, fmt.Sprintf(`q."%s"`, col.Name))
-		}
-	}
-
-	return fmt.Sprintf(`
-SELECT %s
-FROM (
-  SELECT %s
-  FROM %s s
-  GROUP BY %s
-) q
-LEFT JOIN pg_catalog.pg_database d ON d.%s = q.k_%s
-LEFT JOIN pg_catalog.pg_roles r ON r.oid = q.k_userid
-ORDER BY q."%s" DESC NULLS LAST
-LIMIT %d
-`,
-		strings.Join(outer, ", "),
-		strings.Join(inner, ", "),
-		pgx.Identifier{src.schema, string(src.name)}.Sanitize(),
-		strings.Join(groupBy, ", "),
-		dbCatalogColumn, dbKey,
-		sortCol,
-		limit,
-	)
-}
-
-// aggregateExpr returns the aggregate of a column over the view rows (alias s) of one statement identity.
-func aggregateExpr(col pgColumn, view map[string]bool) string {
-	value := col.wrap("s." + col.src)
-	executed := fmt.Sprintf("s.%s > 0", col.countSrc)
-	const errored = "s.elevel > 0"
-
-	switch col.agg {
-	case aggSum:
-		sqlType := "float8"
-		if col.Type == funcapi.FieldTypeInteger {
-			sqlType = "bigint"
-		}
-		return fmt.Sprintf("sum(%s)::%s", value, sqlType)
-	case aggMin:
-		return fmt.Sprintf("min(%s) FILTER (WHERE %s)", value, executed)
-	case aggMax:
-		return fmt.Sprintf("max(%s) FILTER (WHERE %s)", value, executed)
-	case aggMean:
-		return fmt.Sprintf("sum(s.%s) / NULLIF(sum(s.%s), 0)::float8", col.totalSrc, col.countSrc)
-	case aggStddev:
-		// Pooled population variance: sum(n*stddev^2 + total^2/n)/N - (sum(total)/N)^2, over rows with
-		// executions. A single row keeps its own value, avoiding floating-point cancellation.
-		return fmt.Sprintf("CASE WHEN count(*) FILTER (WHERE %[1]s) <= 1 THEN max(%[2]s) FILTER (WHERE %[1]s) "+
-			"ELSE sqrt(GREATEST(sum(s.%[3]s * %[2]s ^ 2 + s.%[4]s ^ 2 / s.%[3]s) FILTER (WHERE %[1]s) / sum(s.%[3]s)::float8 "+
-			"- (sum(s.%[4]s) / sum(s.%[3]s)::float8) ^ 2, 0)) END",
-			executed, value, col.countSrc, col.totalSrc)
-	case aggLatest:
-		return latestExpr(value, "", view)
-	case aggLatestNonEmpty:
-		return latestExpr(value, value+" <> ''", view)
-	case aggErrorLevel:
-		return fmt.Sprintf("COALESCE(%s, 0)", latestExpr(value, errored, view))
-	case aggLatestError:
-		return latestExpr(value, errored, view)
-	case aggOldestBucket:
-		return fmt.Sprintf("min(%s)::text", value)
-	default:
-		panic(fmt.Sprintf("column %s: aggregate %d has no view expression", col.Name, col.agg))
-	}
-}
-
-// latestExpr picks the value of the most recent bucket among the rows matching filter. Without buckets
-// (pg_stat_statements) the rows of one identity carry one statement, so any value will do.
-func latestExpr(value, filter string, view map[string]bool) string {
-	var where string
-	if filter != "" {
-		where = " FILTER (WHERE " + filter + ")"
-	}
-	if !view[bucketColumn] {
-		return fmt.Sprintf("max(%s)%s", value, where)
-	}
-	return fmt.Sprintf("(array_agg(%s ORDER BY s.%s DESC)%s)[1]", value, bucketColumn, where)
 }
 
 // scanDynamicRows scans rows into the data array based on column types.

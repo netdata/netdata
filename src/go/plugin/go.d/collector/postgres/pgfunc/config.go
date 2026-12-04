@@ -12,12 +12,22 @@ import (
 // FunctionsConfig is the `functions` section of a postgres job.
 type FunctionsConfig struct {
 	TopQueries TopQueriesConfig `yaml:"top_queries,omitempty" json:"top_queries"`
+	QueryPlan  QueryPlanConfig  `yaml:"query_plan,omitempty" json:"query_plan"`
 }
 
 type TopQueriesConfig struct {
 	Disabled bool             `yaml:"disabled" json:"disabled"`
 	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
 	Limit    int              `yaml:"limit,omitempty" json:"limit"`
+}
+
+type QueryPlanConfig struct {
+	// Disabled turns off Query Plan. By default, the recorded role must be able to assume the monitoring role.
+	Disabled bool `yaml:"disabled" json:"disabled"`
+	// PlanAllStatements also permits other recorded roles when the monitoring identities pass the privilege
+	// checks in planRoleDecisionSQL. PostgreSQL may call database functions while planning.
+	PlanAllStatements bool             `yaml:"plan_all_statements" json:"plan_all_statements"`
+	Timeout           confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
 }
 
 // Config is the job configuration the Functions use.
@@ -45,6 +55,16 @@ func (c Config) topQueriesTimeout() functionTimeout {
 		return c.runningQueriesTimeout()
 	}
 	return functionTimeout{option: "functions.top_queries.timeout", value: c.Functions.TopQueries.Timeout.Duration()}
+}
+
+func (c Config) queryPlanTimeout() functionTimeout {
+	if c.Functions.QueryPlan.Timeout == 0 {
+		return c.runningQueriesTimeout()
+	}
+	return functionTimeout{
+		option: "functions.query_plan.timeout",
+		value:  c.Functions.QueryPlan.Timeout.Duration(),
+	}
 }
 
 func (c Config) runningQueriesTimeout() functionTimeout {
