@@ -24,6 +24,8 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WindowOperator {
     Rolling(RollingOperator),
+    #[cfg(any(test, feature = "qualification"))]
+    SmoothedSelector,
     Count,
     Present,
     Last,
@@ -210,6 +212,11 @@ impl WeightedWindows {
 
 pub(crate) enum FloatWindows {
     Rolling(Windows, RollingOperator),
+    #[cfg(any(test, feature = "qualification"))]
+    SmoothedSelector {
+        windows: OccupiedWindows<Option<f64>>,
+        previous: Option<(i64, f64)>,
+    },
     Counts {
         windows: WeightedWindows,
         present: bool,
@@ -254,6 +261,11 @@ impl WindowOperator {
     pub(crate) fn open(self, first: i64, account: &QueryAccounting) -> FloatWindows {
         match self {
             Self::Rolling(kind) => FloatWindows::Rolling(Windows::new(account), kind),
+            #[cfg(any(test, feature = "qualification"))]
+            Self::SmoothedSelector => FloatWindows::SmoothedSelector {
+                windows: OccupiedWindows::new(first, account),
+                previous: None,
+            },
             Self::Count | Self::Present => FloatWindows::Counts {
                 windows: WeightedWindows::new(first, account),
                 present: self == Self::Present,
@@ -325,6 +337,38 @@ impl FloatWindows {
         let time = sample.time_ms;
         let last = ticks.end_ms;
         match (self, sample.value) {
+            #[cfg(any(test, feature = "qualification"))]
+            (Self::SmoothedSelector { windows, previous }, SampleValueRef::Float(value)) => {
+                windows.open_for_sample(time, last, schedule, None, control, work)?;
+                if windows.active.is_empty() {
+                    return Ok(());
+                }
+                let lookback = schedule.width / 2;
+                let first = previous.map_or(0, |(t, _)| {
+                    windows
+                        .active
+                        .partition_point(|(end, _, _)| end - lookback <= t)
+                });
+                let mut stride = ControlStride::new(control);
+                // This float is the first right neighbor for every center crossed since the last float.
+                for (end, _, result) in &mut windows.active[first..] {
+                    let center = *end - lookback;
+                    if center > time {
+                        break;
+                    }
+                    stride.tick()?;
+                    let left = previous.filter(|(t, _)| *t > *end - schedule.width);
+                    *result = crate::range_extended::smooth_float(center, left, time, value);
+                    if result.is_some() {
+                        captures.add(1);
+                    }
+                    work.folds = work.folds.saturating_add(1);
+                }
+                if previous.is_none() {
+                    captures.add(1);
+                }
+                *previous = Some((time, value));
+            }
             (Self::Rolling(w, kind), SampleValueRef::Float(value)) => {
                 let enabled = matches!(
                     kind,
@@ -567,6 +611,29 @@ impl FloatWindows {
                 captures.resize(windows.tail_len(2));
                 Ok(())
             }
+            #[cfg(any(test, feature = "qualification"))]
+            Self::SmoothedSelector { windows, previous } => {
+                windows.finish_before(time, control, |end, result, count| {
+                    let center = end - schedule.width / 2;
+                    let carried =
+                        previous.filter(|(t, _)| *t <= center && *t > end - schedule.width);
+                    emit(
+                        end,
+                        result.or_else(|| carried.map(|(_, v)| v)),
+                        count,
+                        false,
+                    )?;
+                    if result.is_some() {
+                        captures.resize(captures.units() - 1);
+                    }
+                    Ok(())
+                })?;
+                if windows.active.is_empty() {
+                    *previous = None;
+                    captures.resize(0);
+                }
+                Ok(())
+            }
             Self::FirstTimestamp(windows) => {
                 for (end, _, units, first) in windows.drain_states_before(time) {
                     control.check()?;
@@ -649,6 +716,8 @@ impl FloatWindows {
     pub(crate) fn read_units(&self, account: &QueryAccounting) -> u64 {
         match self {
             Self::Rolling(w, _) => w.seen,
+            #[cfg(any(test, feature = "qualification"))]
+            Self::SmoothedSelector { windows, .. } => windows.position,
             Self::Counts { windows, .. } | Self::LastTimestamp { windows, .. } => {
                 report_units(windows.units, account)
             }
@@ -708,7 +777,7 @@ impl HistogramWindow {
         count: u64,
         latest: (i64, i64),
         first_hint: Option<u8>,
-        operator: Option<RollingOperator>,
+        operator: Option<WindowOperator>,
         schedule: WindowSchedule,
     ) -> Self {
         Self {
@@ -716,8 +785,13 @@ impl HistogramWindow {
             count,
             last_member: latest.0,
             first_hint,
-            needs_replay: operator
-                .is_some_and(|op| op.needs_histogram_pass(count, tick, schedule, latest)),
+            needs_replay: match operator {
+                Some(WindowOperator::SmoothedSelector) => true,
+                Some(WindowOperator::Rolling(op)) => {
+                    op.needs_histogram_pass(count, tick, schedule, latest)
+                }
+                _ => false,
+            },
         }
     }
 }
@@ -943,15 +1017,29 @@ impl MovingWindows {
         }
     }
 
-    pub(crate) fn histogram_operator(&self) -> Option<RollingOperator> {
-        match self {
-            Self::Fold {
-                values: FloatWindows::Rolling(_, kind),
-                replay_histograms: true,
-                ..
-            } => Some(*kind),
-            _ => None,
-        }
+    fn histogram_fold(&self) -> Option<(WindowOperator, Option<i64>)> {
+        let Self::Fold {
+            values,
+            replay_histograms: true,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        Some(match values {
+            FloatWindows::Rolling(floats, kind) => {
+                (WindowOperator::Rolling(*kind), floats.last_open_tick())
+            }
+            FloatWindows::SmoothedSelector { windows, .. } => (
+                WindowOperator::SmoothedSelector,
+                windows.active.last().map(|w| w.0),
+            ),
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn histogram_operator(&self) -> Option<WindowOperator> {
+        self.histogram_fold().map(|(operator, _)| operator)
     }
 
     pub(crate) fn first_histogram_window(
@@ -959,16 +1047,16 @@ impl MovingWindows {
         schedule: WindowSchedule,
     ) -> Option<HistogramWindow> {
         let Self::Fold {
-            values: FloatWindows::Rolling(floats, kind),
             histograms: Some(histograms),
-            replay_histograms: true,
+            ..
         } = self
         else {
             return None;
         };
         // The newest live float belongs to every occupied histogram tick through its last window.
         let active = &histograms.memberships.windows.active;
-        let first = floats.last_open_tick().map_or(0, |last| {
+        let (kind, last_float_end) = self.histogram_fold()?;
+        let first = last_float_end.map_or(0, |last| {
             active.partition_point(|(tick, _, _)| *tick <= last)
         });
         active.get(first).map(|&(tick, before, _)| {
@@ -977,7 +1065,7 @@ impl MovingWindows {
                 histograms.memberships.windows.position - before,
                 histograms.latest,
                 histograms.first_hints.as_ref().map(|h| h[first]),
-                Some(*kind),
+                Some(kind),
                 schedule,
             )
         })

@@ -830,8 +830,8 @@ impl Plan {
                         let mut work = WindowWork::default();
                         let result = catalog
                             .with_series(self.selector, ordinal, |series| {
-                                self.scan_series(
-                                    WindowOperator::Present,
+                                self.series_scan().run(
+                                    || self.open_windows(WindowOperator::Present, account),
                                     series,
                                     bounds,
                                     initial_matrix,
@@ -966,8 +966,8 @@ impl Plan {
                                 Operator::Single(_) => {
                                     unreachable!("single window already evaluated")
                                 }
-                                Operator::Window(window) => self.scan_series(
-                                    window,
+                                Operator::Window(window) => self.series_scan().run(
+                                    || self.open_windows(window, account),
                                     series,
                                     bounds,
                                     initial_matrix,
@@ -1056,10 +1056,56 @@ impl Plan {
         Ok(keys.input || keys.intermediate || keys.output)
     }
 
+    fn tick_bounds(&self) -> TimeBounds {
+        TimeBounds {
+            start_ms: self.first,
+            end_ms: self.last,
+        }
+    }
+
+    fn series_scan(&self) -> MovingScan {
+        MovingScan {
+            ticks: self.tick_bounds(),
+            schedule: self.schedule,
+            statistics_only: self.statistics_only,
+        }
+    }
+
+    fn open_windows(&self, operator: WindowOperator, account: &QueryAccounting) -> MovingWindows {
+        // A grouped consumer can queue floats. A float map removes every histogram before that queue.
+        let accepts_histograms = match operator {
+            WindowOperator::Rolling(
+                RollingOperator::Numeric(FoldKind::Sum | FoldKind::Avg)
+                | RollingOperator::Extrapolated { .. }
+                | RollingOperator::Extended { .. },
+            ) => self.aggregate.is_none(),
+            WindowOperator::Instant { .. } => self.aggregate.is_none(),
+            WindowOperator::Last | WindowOperator::Select(FoldKind::First) => {
+                self.aggregate.is_none()
+                    || self.maps.iter().any(|map| {
+                        matches!(
+                            map,
+                            Map::Function(PointwiseFunction::Float(..)) | Map::Histogram { .. }
+                        )
+                    })
+            }
+            _ => false,
+        } && !self.maps.iter().copied().any(Map::needs_tick_diagnostics);
+        MovingWindows::new(operator, self.first, account, accepts_histograms)
+    }
+}
+
+struct MovingScan {
+    ticks: TimeBounds,
+    schedule: WindowSchedule,
+    statistics_only: bool,
+}
+
+impl MovingScan {
     #[allow(clippy::too_many_arguments)]
-    fn scan_series(
+    fn run(
         &self,
-        operator: WindowOperator,
+        open_windows: impl FnOnce() -> MovingWindows,
         series: &impl Series,
         bounds: TimeBounds,
         initial_matrix: Option<crate::streaming::MatrixInterval>,
@@ -1078,18 +1124,27 @@ impl Plan {
         else {
             return Ok(());
         };
-        let mut windows = self.open_windows(operator, account);
+        if let Some(first) = input.keep_from().filter(|first| *first > self.ticks.end_ms) {
+            // Complete the priming read even when the first position is past the last lookup.
+            input.advance_window(self.ticks.end_ms, control, |_, _| Ok(()))?;
+            input.release_through(first, control)?;
+            return Ok(());
+        }
+        let mut windows = open_windows();
         let mut captures = OwnedSamples::new(account, 0);
         let mut decoder = self
             .statistics_only
             .then(crate::histogram_stats::StatisticsDecoder::default);
         let kind = windows.histogram_operator();
-        let mut next_tick = self.first;
-        let end = self.last.min(bounds.end_ms);
+        let mut next_tick = self.ticks.start_ms;
+        let end = self.ticks.end_ms.min(bounds.end_ms);
         let scanned = (|| {
             loop {
-                let through =
-                    input.advance_window_until(self.last, kind.is_some(), control, |s, _| {
+                let through = input.advance_window_until(
+                    self.ticks.end_ms,
+                    kind.is_some(),
+                    control,
+                    |s, _| {
                         // Between evaluation ticks an input can only add to open windows.
                         if next_tick < s.time_ms {
                             if windows
@@ -1110,8 +1165,8 @@ impl Plan {
                             )?;
                             next_tick = first_window_tick(
                                 s.time_ms,
-                                self.first,
-                                self.last,
+                                self.ticks.start_ms,
+                                self.ticks.end_ms,
                                 self.schedule.step_ms,
                             );
                         }
@@ -1126,7 +1181,7 @@ impl Plan {
                             });
                             windows.receive(
                                 projected_sample.as_ref().unwrap_or(s),
-                                self.tick_bounds(),
+                                self.ticks,
                                 self.schedule,
                                 control,
                                 &mut captures,
@@ -1140,7 +1195,7 @@ impl Plan {
                                 windows.remember_header_hint(hint, account);
                             }
                         }
-                        if s.time_ms == next_tick && next_tick < self.last {
+                        if s.time_ms == next_tick && next_tick < self.ticks.end_ms {
                             if windows
                                 .first_histogram_window(self.schedule)
                                 .filter(|w| w.needs_replay)
@@ -1159,7 +1214,8 @@ impl Plan {
                             next_tick += self.schedule.step_ms;
                         }
                         Ok(ControlFlow::Continue(()))
-                    })?;
+                    },
+                )?;
                 let pending = windows.first_histogram_window(self.schedule);
                 if through == end && pending.filter(|w| w.needs_replay).is_none() {
                     // Finish the remaining ordinary outputs after dropping this member's cursor.
@@ -1175,7 +1231,7 @@ impl Plan {
                         work,
                     )
                 };
-                let settle_before = through.saturating_add(1).min(self.last);
+                let settle_before = through.saturating_add(1).min(self.ticks.end_ms);
                 if next_tick < settle_before {
                     windows.finish_with_replay(
                         settle_before,
@@ -1188,15 +1244,15 @@ impl Plan {
                     )?;
                     next_tick = first_window_tick(
                         settle_before,
-                        self.first,
-                        self.last,
+                        self.ticks.start_ms,
+                        self.ticks.end_ms,
                         self.schedule.step_ms,
                     );
                 }
                 let pending = windows.first_histogram_window(self.schedule);
                 if through == end {
                     return if let Some(w) = pending.filter(|w| w.needs_replay)
-                        && w.tick == self.last
+                        && w.tick == self.ticks.end_ms
                     {
                         replay(w).map(Some)
                     } else {
@@ -1217,7 +1273,7 @@ impl Plan {
         input.release_through(end, control)?;
         drop(input);
         windows.finish_with_replay(
-            self.last + 1,
+            self.ticks.end_ms + 1,
             self.schedule,
             control,
             &mut captures,
@@ -1234,7 +1290,7 @@ impl Plan {
     #[allow(clippy::too_many_arguments)]
     fn replay_histogram_window(
         &self,
-        kind: RollingOperator,
+        kind: WindowOperator,
         window: HistogramWindow,
         reader: &mut crate::streaming::SeriesReader<'_, impl crate::streaming::SeriesSource>,
         control: &Control,
@@ -1252,13 +1308,13 @@ impl Plan {
         let start = (tick - self.schedule.width + 1)
             .max(reader.keep_from().expect("retained histogram window"));
         let grid = Grid {
-            start_ms: self.first,
+            start_ms: self.ticks.start_ms,
             end_ms: tick,
             interval_ms: self.schedule.step_ms,
         };
         // An exact stale endpoint is part of the forward cursor position. Revisit it
         // before continuing so a seek cannot skip the next sample or a required EOF.
-        let replay_end = if tick < self.last && reader.scanned_to() == Some(tick) {
+        let replay_end = if tick < self.ticks.end_ms && reader.scanned_to() == Some(tick) {
             tick
         } else {
             last_member
@@ -1307,20 +1363,20 @@ impl Plan {
             Ok(())
         };
         let mut kernel = match kind {
-            RollingOperator::Numeric(kind) => {
+            WindowOperator::Rolling(RollingOperator::Numeric(kind)) => {
                 Kernel::Fold(crate::range_reduce::FoldStep::for_histogram_window(kind))
             }
-            RollingOperator::Extrapolated {
+            WindowOperator::Rolling(RollingOperator::Extrapolated {
                 kind,
                 start_timestamps,
-            } => {
+            }) => {
                 let window = self.schedule.rate_window(tick, start_timestamps);
                 Kernel::Rate(crate::range_rates::Step::for_histograms(
                     window.into(),
                     kind,
                 ))
             }
-            RollingOperator::Extended { kind, smoothed } => {
+            WindowOperator::Rolling(RollingOperator::Extended { kind, smoothed }) => {
                 let input = self.schedule.extended_window(tick, smoothed).into();
                 let mut rate =
                     crate::range_extended::ForwardRange::new(input, kind, smoothed, account);
@@ -1333,6 +1389,21 @@ impl Plan {
                 })?;
                 return Ok(output.into());
             }
+            WindowOperator::SmoothedSelector => {
+                let center = tick - self.schedule.width / 2;
+                let input =
+                    crate::range_extended::smooth_input(center, self.schedule.range_ns, None);
+                let mut smooth = crate::range_extended::ForwardSmooth::new(input, account);
+                visit(&mut |_, sample| {
+                    smooth.receive(sample);
+                    Ok(())
+                })?;
+                let output = smooth.finish(control, account, |consume| {
+                    visit(&mut |i, sample| Ok(consume(i, sample)?))
+                })?;
+                return Ok(output.into());
+            }
+            _ => unreachable!("only histogram arithmetic requests a replay"),
         };
         loop {
             visit(&mut |_, sample| Ok(kernel.receive(sample, control, account)?))?;
@@ -1342,36 +1413,6 @@ impl Plan {
                 Pass::Backing(_) => unreachable!("histogram folds and rates need no backing store"),
             }
         }
-    }
-
-    fn tick_bounds(&self) -> TimeBounds {
-        TimeBounds {
-            start_ms: self.first,
-            end_ms: self.last,
-        }
-    }
-
-    fn open_windows(&self, operator: WindowOperator, account: &QueryAccounting) -> MovingWindows {
-        // A grouped consumer can queue floats. A float map removes every histogram before that queue.
-        let accepts_histograms = match operator {
-            WindowOperator::Rolling(
-                RollingOperator::Numeric(FoldKind::Sum | FoldKind::Avg)
-                | RollingOperator::Extrapolated { .. }
-                | RollingOperator::Extended { .. },
-            ) => self.aggregate.is_none(),
-            WindowOperator::Instant { .. } => self.aggregate.is_none(),
-            WindowOperator::Last | WindowOperator::Select(FoldKind::First) => {
-                self.aggregate.is_none()
-                    || self.maps.iter().any(|map| {
-                        matches!(
-                            map,
-                            Map::Function(PointwiseFunction::Float(..)) | Map::Histogram { .. }
-                        )
-                    })
-            }
-            _ => false,
-        } && !self.maps.iter().copied().any(Map::needs_tick_diagnostics);
-        MovingWindows::new(operator, self.first, account, accepts_histograms)
     }
 }
 

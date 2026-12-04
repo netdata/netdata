@@ -2156,6 +2156,70 @@ fn extended_selectors_preserve_the_value_and_source_clocks() {
 }
 
 #[test]
+fn moving_smoothed_selectors_share_float_brackets_and_publish_on_the_request_clock() {
+    fn sample(index: usize) -> Sample {
+        let (time_ms, value) = [
+            (4000, -99.),
+            (4500, 4.),
+            (5500, 8.),
+            (6000, f64::from_bits(STALE_NAN_BITS)),
+            (6500, 16.),
+            (7500, 32.),
+            (8000, f64::from_bits(STALE_NAN_BITS)),
+        ][index];
+        Sample {
+            time_ms,
+            value: SampleValue::Float(value),
+            ..crate::test_storage::counter(index)
+        }
+    }
+
+    let mut options = EngineOptions {
+        lookback_ms: 1000,
+        ..EngineOptions::default()
+    };
+    options.parser.extended_range_selectors = true;
+    let query = Engine::default()
+        .compile(
+            b"counter_total smoothed offset -1s",
+            options,
+            &Control::default(),
+        )
+        .unwrap();
+    for private in [false, true] {
+        let mut provider = FixtureProvider::new(7, 1, 1);
+        provider.series[0].source.sample = sample;
+        let (result, observed) = collect(&query, &provider, range(4000, 6000, 500), private);
+        assert_eq!(
+            floats(&result.series[0]),
+            [
+                (4000, 6.0_f64),
+                (4500, 8.),
+                (5000, 12.),
+                (5500, 16.),
+                (6000, 24.)
+            ]
+            .map(|(time, value)| (time, value.to_bits()))
+        );
+        assert!(result.annotations.is_empty());
+        if private {
+            assert_eq!(observed.statistics.samples.total_queryable_samples, 0);
+            assert_eq!(observed.statistics.samples.samples_read, 4);
+            assert_eq!(
+                provider.series[0]
+                    .source
+                    .counters
+                    .opened
+                    .load(Ordering::Relaxed),
+                1
+            );
+        }
+        drop(result);
+        observed.assert_memory_released();
+    }
+}
+
+#[test]
 fn smoothed_selector_interpolates_once_on_its_source_clock() {
     fn sample(index: usize) -> Sample {
         let (time_ms, value) = [(4000, 100.), (4500, 4.), (5500, 8.), (6000, 100.)][index];

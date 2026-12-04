@@ -900,7 +900,7 @@ pub(crate) fn matrix<'a, S: Series>(
 pub(crate) fn smooth_input(
     time: i64,
     lookback_ns: i64,
-    data_bounds: crate::storage::TimeBounds,
+    data_bounds: Option<crate::storage::TimeBounds>,
 ) -> RateInput {
     let lookback_ms = lookback_ns / 1_000_000;
     RateInput {
@@ -912,8 +912,29 @@ pub(crate) fn smooth_input(
         },
         range_start_ms: time,
         range_end_ms: time,
-        data_bounds: Some(data_bounds),
+        data_bounds,
     }
+}
+
+#[cfg(any(test, feature = "qualification"))]
+pub(crate) fn smooth_float(
+    lookup: i64,
+    previous: Option<(i64, f64)>,
+    time: i64,
+    value: f64,
+) -> Option<f64> {
+    if time <= lookup {
+        return Some(value);
+    }
+    previous.map(|(left_time, left)| {
+        interpolate_float(
+            left,
+            value,
+            lookup.wrapping_sub(left_time) as f64,
+            time.wrapping_sub(left_time) as f64,
+            false,
+        )
+    })
 }
 
 /// One float slot holds the left neighbor until the first point at or past the lookup.
@@ -953,20 +974,11 @@ impl ForwardSmooth {
             return;
         }
         let lookup = self.input.range_end_ms;
-        if sample.time_ms <= lookup {
+        if let Some(value) = smooth_float(lookup, self.float, sample.time_ms, value) {
             if self.float.is_none() {
                 self.capture.resize(1);
             }
-            self.float = Some((sample.time_ms, value));
-        } else if let Some((previous, left)) = self.float {
-            let value = interpolate_float(
-                left,
-                value,
-                lookup.wrapping_sub(previous) as f64,
-                sample.time_ms.wrapping_sub(previous) as f64,
-                false,
-            );
-            self.float = Some((lookup, value));
+            self.float = Some((sample.time_ms.min(lookup), value));
         }
     }
 

@@ -167,6 +167,41 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
 }
 
 impl SelectionPlan {
+    fn moving_smooth(
+        schedule: SelectorSchedule,
+        span: i64,
+        lookback_ns: i64,
+        statistics_only: bool,
+    ) -> Option<(MovingScan, crate::streaming::MatrixInterval)> {
+        let lookback = schedule.lookback_ms;
+        let width = lookback.checked_mul(2)?;
+        let lower_ms = schedule.start_ms.checked_sub(lookback)?;
+        let first = schedule.start_ms.checked_add(lookback)?;
+        let last = schedule.end_ms.checked_add(lookback)?;
+        last.checked_add(schedule.step_ms)?;
+        // smoothSeries uses one span-wide buffer, including the gaps between disjoint windows.
+        span.checked_add(width)?;
+        let interval = crate::streaming::MatrixInterval {
+            lower_ms,
+            end_ms: first,
+            seek_ms: lower_ms.checked_sub(span)?,
+        };
+        let scan = MovingScan {
+            ticks: TimeBounds {
+                start_ms: first,
+                end_ms: last,
+            },
+            schedule: WindowSchedule {
+                step_ms: schedule.step_ms,
+                width,
+                range_ns: lookback_ns,
+                max_windows: usize::try_from((width.max(1) - 1) / schedule.step_ms + 1).ok()?,
+            },
+            statistics_only,
+        };
+        Some((scan, interval))
+    }
+
     pub(super) fn prepare(
         query: &CompiledQuery,
         prepared: &Prepared<'_>,
@@ -213,9 +248,7 @@ impl SelectionPlan {
                     let clock_values = query.timestamp_selectors[node.0];
                     let smoothed = selector.smooths_values(clock_values);
                     if clock_values && root.absence().is_some()
-                        || smoothed
-                            && ((!fixed && prepared.header.step_ms != 0)
-                                || !matches!(root, SeriesRoot::Values))
+                        || smoothed && !matches!(root, SeriesRoot::Values)
                         || (!fixed
                             && prepared.header.step_ms != 0
                             && maps.iter().copied().any(Map::needs_tick_diagnostics))
@@ -308,15 +341,29 @@ impl SelectionPlan {
                         LabelProjection::All,
                         query.options.delayed_name_removal,
                     );
+                    let schedule = SelectorSchedule {
+                        start_ms,
+                        end_ms,
+                        step_ms: lookup.interval_ms,
+                        lookback_ms,
+                    };
+                    if smoothed
+                        && !fixed
+                        && prepared.header.step_ms != 0
+                        && Self::moving_smooth(
+                            schedule,
+                            grid.end_ms - grid.start_ms,
+                            prepared.lookback_ns(query.options.lookback_ms),
+                            selector.skip_histogram_buckets,
+                        )
+                        .is_none()
+                    {
+                        return Ok(None);
+                    }
                     return Ok(Some(Self {
                         selector: node,
                         root,
-                        schedule: SelectorSchedule {
-                            start_ms,
-                            end_ms,
-                            step_ms: lookup.interval_ms,
-                            lookback_ms,
-                        },
+                        schedule,
                         invariant_output: fixed.then_some(grid),
                         request_maps,
                         offset_ms,
@@ -444,9 +491,21 @@ impl SelectionPlan {
             crate::range_extended::smooth_input(
                 schedule.start_ms,
                 scope.prepared.lookback_ns(query.options.lookback_ms),
-                scope.data_bounds,
+                Some(scope.data_bounds),
             )
         });
+        let moving_smooth = smoothed_input
+            .filter(|_| self.invariant_output.is_none() && scope.prepared.header.step_ms != 0)
+            .map(|_| {
+                let header = scope.prepared.evaluator_header();
+                Self::moving_smooth(
+                    schedule,
+                    header.end_ms - header.start_ms,
+                    scope.prepared.lookback_ns(query.options.lookback_ms),
+                    self.statistics_only,
+                )
+                .expect("validated smoothed selector clock")
+            });
         if self.clock_values {
             self.run_clocks(catalog, scope.data_bounds, &mut output)?;
             return output.finish(query, catalog, labels, notes);
@@ -457,6 +516,80 @@ impl SelectionPlan {
             catalog
                 .with_series(self.selector, ordinal, |series| {
                     if let Some(input) = smoothed_input {
+                        let rewritten = std::cell::OnceCell::new();
+                        let views = if matches!(output.target, SelectionTarget::Direct) {
+                            labels.views(series, &rewritten, control, account)?
+                        } else {
+                            AccountedVec::new(account, MemoryKind::Workspace)
+                        };
+                        let mut emit = |lookup,
+                                        value: Option<SelectorValue<'_>>,
+                                        kinds: &[Option<AnnotationKind>]|
+                         -> Result<(), ExecutionError> {
+                            if kinds.iter().any(Option::is_some) {
+                                let name =
+                                    maps::series_label(series, b"__name__", control, account)?
+                                        .unwrap_or_default();
+                                for kind in kinds.iter().copied().flatten() {
+                                    notes.add(
+                                        kind,
+                                        name,
+                                        query.expression.arena[self.selector].span,
+                                        &query.expression.source,
+                                        control,
+                                        account,
+                                    )?;
+                                }
+                            }
+                            if let Some(value) = value {
+                                // smoothSeries adds no logical memberships in the pinned evaluator.
+                                output.emit(
+                                    ordinal,
+                                    series,
+                                    &views,
+                                    lookup,
+                                    SelectorPoint {
+                                        time_ms: lookup,
+                                        start_time_ms: 0,
+                                        value,
+                                    },
+                                    0,
+                                )?;
+                            }
+                            Ok(())
+                        };
+                        if let Some((scan, interval)) = &moving_smooth {
+                            let mut work = WindowWork::default();
+                            let result = scan.run(
+                                || {
+                                    MovingWindows::new(
+                                        WindowOperator::SmoothedSelector,
+                                        scan.ticks.start_ms,
+                                        account,
+                                        true,
+                                    )
+                                },
+                                series,
+                                scope.data_bounds,
+                                Some(*interval),
+                                control,
+                                account,
+                                &mut work,
+                                &mut |end, value, _, notes| {
+                                    emit(
+                                        end - schedule.lookback_ms,
+                                        value.map(SelectorValue::Borrowed),
+                                        notes,
+                                    )
+                                },
+                            );
+                            catalog.query().forward_range_work(
+                                work.folds,
+                                work.max_windows,
+                                work.max_resets,
+                            );
+                            return result;
+                        }
                         let result = crate::streaming::selector::smooth_once(
                             series,
                             input,
@@ -464,40 +597,12 @@ impl SelectionPlan {
                             control,
                             account,
                         )?;
-                        if result.annotations.iter().any(Option::is_some) {
-                            let name = maps::series_label(series, b"__name__", control, account)?
-                                .unwrap_or_default();
-                            for kind in result.annotations.iter().copied().flatten() {
-                                notes.add(
-                                    kind,
-                                    name,
-                                    query.expression.arena[self.selector].span,
-                                    &query.expression.source,
-                                    control,
-                                    account,
-                                )?;
-                            }
-                        }
-                        if let Some(value) = result.into_parts() {
-                            // smoothSeries adds no logical memberships in the pinned evaluator.
-                            debug_assert!(
-                                matches!(output.target, SelectionTarget::Staged(_)),
-                                "one physical smoothed clock stages its result"
-                            );
-                            output.emit(
-                                ordinal,
-                                series,
-                                &[],
-                                schedule.start_ms,
-                                SelectorPoint {
-                                    time_ms: schedule.start_ms,
-                                    start_time_ms: 0,
-                                    value: SelectorValue::Owned(value),
-                                },
-                                0,
-                            )?;
-                        }
-                        return Ok(());
+                        let kinds = result.annotations;
+                        return emit(
+                            schedule.start_ms,
+                            result.into_parts().map(SelectorValue::Owned),
+                            &kinds,
+                        );
                     }
                     let span = series.native_selector_span();
                     let bounds = span.read_bounds(scope.data_bounds, schedule.lookback_ms);
@@ -719,8 +824,9 @@ impl SelectionPlan {
             .into());
         }
         let stage_scalar = has_scalar && prepared.header.step_ms == 0;
+        let stage_smooth = self.smoothed && prepared.header.step_ms == 0;
         if absent.is_some()
-            || (!keys.output && !keys.input && !fixed && !stage_scalar && !self.smoothed)
+            || (!keys.output && !keys.input && !fixed && !stage_scalar && !stage_smooth)
         {
             return Ok(unstaged());
         }
