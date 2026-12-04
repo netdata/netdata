@@ -373,9 +373,9 @@ struct sample_times_gap_case {
 };
 
 // Reads the points stored for the dimension after the gap: none may be stored at or before baseline_s (the slot of
-// the dimension's first value after the gap), and the rates stored after it must sum to the increase measured from
-// that baseline (or, for percentages, each be that value).
-static int sample_times_gap_check(const char *id, RRDSET *st, const char *dimension, time_t baseline_s,
+// the dimension's first value after the gap), every slot after it up to last_s must hold a rate, and those rates must
+// sum to the increase measured from that baseline (or, for percentages, each be that value).
+static int sample_times_gap_check(const char *id, RRDSET *st, const char *dimension, time_t baseline_s, time_t last_s,
                                   NETDATA_DOUBLE want, bool percentages) {
     RRDDIM *rd = rrddim_find(st, dimension, false);
     if(!rd) {
@@ -386,8 +386,7 @@ static int sample_times_gap_check(const char *id, RRDSET *st, const char *dimens
     int errors = 0;
     struct storage_engine_query_handle seqh;
     unittest_storage_engine_query_init(rd->tiers[0].seb, rd->tiers[0].smh, &seqh,
-                                       baseline_s - 2 * st->update_every, st->last_updated.tv_sec,
-                                       STORAGE_PRIORITY_SYNCHRONOUS);
+                                       baseline_s - 2 * st->update_every, last_s, STORAGE_PRIORITY_SYNCHRONOUS);
 
     size_t rates = 0;
     NETDATA_DOUBLE sum = 0;
@@ -396,10 +395,17 @@ static int sample_times_gap_check(const char *id, RRDSET *st, const char *dimens
         if(isnan(sp.sum))
             continue;
 
-        if(sp.end_time_s <= baseline_s || (percentages && fabsndd(sp.sum - want) >= 0.0005)) {
+        const char *wrong = NULL;
+        if(sp.end_time_s <= baseline_s)
+            wrong = "at or before its baseline";
+        else if(sp.end_time_s > last_s || (sp.end_time_s - baseline_s) % st->update_every)
+            wrong = "not at a slot of the samples after the gap";
+        else if(percentages && fabsndd(sp.sum - want) >= 0.0005)
+            wrong = "expected the same as the others";
+
+        if(wrong) {
             fprintf(stderr, "SAMPLE TIMES unittest '%s': '%s' stored " NETDATA_DOUBLE_FORMAT " at %+lld s, %s\n",
-                    id, dimension, sp.sum, (long long)(sp.end_time_s - sample_times_base_s),
-                    sp.end_time_s <= baseline_s ? "at or before its baseline" : "expected the same as the others");
+                    id, dimension, sp.sum, (long long)(sp.end_time_s - sample_times_base_s), wrong);
             errors++;
         }
 
@@ -408,9 +414,11 @@ static int sample_times_gap_check(const char *id, RRDSET *st, const char *dimens
     }
     unittest_storage_engine_query_finalize(&seqh);
 
-    if(!rates || (!percentages && fabsndd(sum - want) >= 0.0005)) {
+    // the points are distinct slots, so with none misplaced this count means none is missing
+    size_t slots = (size_t)((last_s - baseline_s) / st->update_every);
+    if(rates != slots || (!percentages && fabsndd(sum - want) >= 0.0005)) {
         fprintf(stderr, "SAMPLE TIMES unittest '%s': '%s' stored " NETDATA_DOUBLE_FORMAT " events in %zu points after "
-                "its baseline, expected " NETDATA_DOUBLE_FORMAT "\n", id, dimension, sum, rates, want);
+                "its baseline, expected " NETDATA_DOUBLE_FORMAT " in %zu\n", id, dimension, sum, rates, want, slots);
         errors++;
     }
 
@@ -491,10 +499,20 @@ static int sample_times_gap_run(const struct sample_times_gap_case *gc) {
     if(!sent)
         errors++;
     else {
-        errors += sample_times_gap_check(gc->name, st, "events", returned_abs_s, gc->events, gc->percentages);
+        // one slot per sample after the returning one, the chart's last point at the last of them
+        time_t last_s = returned_abs_s + (time_t)((SAMPLE_TIMES_GAP_POST - 1) * ue);
+        if(st->last_updated.tv_sec != last_s) {
+            fprintf(stderr, "SAMPLE TIMES unittest '%s': last point at %+lld s, expected %+lld s\n", gc->name,
+                    (long long)(st->last_updated.tv_sec - sample_times_base_s),
+                    (long long)(last_s - sample_times_base_s));
+            errors++;
+        }
+
+        errors += sample_times_gap_check(gc->name, st, "events", returned_abs_s, last_s, gc->events,
+                                         gc->percentages);
         if(gc->late)
-            errors += sample_times_gap_check(gc->name, st, "late", returned_abs_s + (time_t)ue, gc->late_events,
-                                             gc->percentages);
+            errors += sample_times_gap_check(gc->name, st, "late", returned_abs_s + (time_t)ue, last_s,
+                                             gc->late_events, gc->percentages);
     }
 
     sample_times_plugin_stop(&p, NULL);
