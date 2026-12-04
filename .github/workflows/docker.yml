@@ -117,6 +117,7 @@ jobs:
             packaging/cmake/
             packaging/docker/
             packaging/installer/
+            packaging/ensure-container-platform.sh
             packaging/runtime-check.sh
             packaging/*.version
             packaging/*.checksums

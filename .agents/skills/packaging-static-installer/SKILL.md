@@ -75,9 +75,9 @@ The orchestrator is `packaging/makeself/build-static.sh`, which:
    - `aarch64` → `-march=armv8-a`, Cortex-A53, `GOARM64=v8.0`.
    - `armv7l` → `-march=armv7-a`, Cortex-A7, `GOARM=7`.
    - `armv6l` → `-march=armv6zk -mtune=arm1176jzf-s`, ARM1176, `GOARM=6`.
-3. Runs `packaging/ensure-container-platform.sh <platform>`: it checks whether the container engine can already run
-   the target platform (natively or through a registered emulator) and registers QEMU through a privileged
-   `tonistiigi/binfmt` container only when it cannot.
+3. Runs `packaging/ensure-container-platform.sh <platform>`. The engine's own architecture passes without a check.
+   For other targets it runs Docker Hub's `hello-world` for the platform (natively or through a registered emulator)
+   and registers QEMU through a privileged `tonistiigi/binfmt` container only when that fails.
 4. Pulls `netdata/static-builder:v1` if missing locally; removes a mismatched-platform image first.
 5. Bind-mounts `$(pwd)` into the container at `/netdata` and runs `/netdata/packaging/makeself/build.sh` inside it.
 
@@ -272,7 +272,7 @@ slower runtime useful for valgrind/gdb. The `README.md` in `packaging/makeself/`
 | `sha256sum: unrecognized option: c` then `expected: X, got X` | 11 / 20 / 30 / 40 / 50 | Image checksum utility lacks the required option; stale image is one observed cause | For a normal build, refresh the intended platform image under Gotcha #2; retain pinned reproduction inputs |
 | `No cached copy of build directory for X found, fetching sources instead.` (every run) | any third-party | `artifacts/cache/` removed or arch dir missing | Normal on first build; persists for the next run |
 | `Could not find a usable OCI runtime` | n/a | Neither docker nor podman in `$PATH` | Install one |
-| `Still cannot run linux/arm/vN containers after registering QEMU emulation` | n/a | Host cannot run the target and binfmt registration failed (rootless Podman, no `binfmt_misc`) | Use a rootful engine, or register QEMU on the host first |
+| `Still cannot run linux/arm/vN containers after registering QEMU emulation` | n/a | Host cannot run the target and registration failed or was refused: rootless Podman, no `binfmt_misc`, or an existing handler without the `F` flag (binfmt reports "already registered") | Use a rootful engine, or fix the host's binfmt handler |
 | Runtime check times out waiting for localhost:19999 | 81 | Agent did not become reachable within the bounded wait; cause is not yet established | Inspect the job log and `netdata.log`, then diagnose startup |
 | `Ooops. <path> is not a statically linked binary!` | 80 (static check) | An installed executable ELF has a `PT_INTERP` header (dynamically linked) | See "Dynamic binary in job 80" below |
 | OOM kill mid-Rust compile under QEMU | 70 | QEMU + Rust LTO is memory-hungry | Use a suitably provisioned native builder or investigate actual job parallelism; the launcher exposes no `PROCESSORS` knob |
@@ -383,4 +383,6 @@ Keep `SKILL.md` focused on the workflow and route detailed recipes through the c
 - `packaging/makeself/jobs/*.sh` — the ordered build steps.
 - `packaging/makeself/bundled-packages.version` — pinned versions of openssl, curl, bash, libunwind, libnetfilter_acct, ioping.
 - `packaging/makeself/uname2platform.sh` — arch → docker `--platform` translation.
+- `packaging/ensure-container-platform.sh` — probe-then-QEMU emulation decision, shared with the Docker and native
+  package workflows.
 - `packaging/makeself/makeself.sh`, `makeself-header.sh` — vendored makeself archive builder.
