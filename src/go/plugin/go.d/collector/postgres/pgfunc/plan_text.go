@@ -40,27 +40,78 @@ type textPlanFrame struct {
 	headerCol int
 }
 
-// textPlanLines splits EXPLAIN output at line boundaries outside deparsed SQL values and identifiers.
+// textPlanLines keeps newlines within quoted node identifiers and deparsed SQL expressions.
 func textPlanLines(text string) []string {
 	var lines []string
 	haveRoot := false
-	start := 0
-	for i := 0; i < len(text); i++ {
-		switch text[i] {
-		case '\n':
-			line := text[start:i]
-			lines = append(lines, line)
-			haveRoot = haveRoot || strings.TrimSpace(line) != ""
-			start = i + 1
-		case '\'', '"':
-			// PostgreSQL prints CTE section headers with the raw name.
-			if haveRoot && strings.HasPrefix(strings.TrimLeft(text[start:i], " "), "CTE ") {
-				continue
+	for {
+		end := strings.IndexByte(text, '\n')
+		if end < 0 {
+			return append(lines, text)
+		}
+		content := strings.TrimLeft(text[:end], " ")
+		switch {
+		case strings.TrimRight(content, " \t\r") == "":
+		case !haveRoot || strings.HasPrefix(content, "->  "):
+			haveRoot = true
+			// Node types are fixed except for the raw Custom Scan provider name.
+			nodeType := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(content, "->  "), "Parallel "), "Async ")
+			if strings.HasPrefix(nodeType, "Custom Scan (") {
+				_, content, _ = strings.Cut(nodeType, ") on ")
 			}
-			i = planQuoteEnd(text, i) - 1
+			end = textPlanLineEnd(text, end-len(content), end, `"`)
+		case strings.HasPrefix(content, "CTE "):
+			// CTE section headers print the name raw.
+		default:
+			expr := textPlanExpression(content)
+			end = textPlanLineEnd(text, end-len(expr), end, `'"`)
+		}
+		if end == len(text) {
+			return append(lines, text)
+		}
+		lines = append(lines, text[:end])
+		text = text[end+1:]
+	}
+}
+
+// textPlanLineEnd extends the physical line ending at end through quoted spans.
+func textPlanLineEnd(text string, start, end int, quotes string) int {
+	for {
+		offset := strings.IndexAny(text[start:end], quotes)
+		if offset < 0 {
+			return end
+		}
+		start = planQuoteEnd(text, start+offset)
+		if start > end {
+			next := strings.IndexByte(text[start:], '\n')
+			if next < 0 {
+				return len(text)
+			}
+			end = start + next
 		}
 	}
-	return append(lines, text[start:])
+}
+
+// textPlanExpression finds SQL that PostgreSQL deparses for a plan property. Other lines can print raw names,
+// including the CTE section header and the list of conflict arbiter indexes.
+func textPlanExpression(content string) string {
+	key, value, ok := strings.Cut(content, ": ")
+	if !ok {
+		return ""
+	}
+	switch key {
+	case "Output", "Order By", "Group Key", "Sort Key", "Presorted Key", "Hash Key", "Cache Key",
+		"Window", "Function Call", "Table Function Call", "Remote SQL", "Relations":
+		return value
+	case "Sampling":
+		// The method name before the arguments is printed raw.
+		_, args, _ := strings.Cut(value, " (")
+		return args
+	}
+	if isConditionKey(key) {
+		return value
+	}
+	return ""
 }
 
 // planQuoteEnd finds the end of a PostgreSQL EXPLAIN literal or identifier, or the end of cut text.

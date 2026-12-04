@@ -161,6 +161,8 @@ func TestPlanFingerprint_SelfJoinBindings(t *testing.T) {
 	want := fp(plan("a", "b", "a.customer = b.seller"))
 	assert.Equal(t, want, fp(plan(`"buyer orders"`, "s", `"buyer orders".customer = s.seller`)))
 	assert.NotEqual(t, want, fp(plan("a", "b", "b.customer = a.seller")))
+	assert.Equal(t, fp(plan("a", "b", "to_jsonb(a.*) <> to_jsonb(b.*)")),
+		fp(plan("buyer", "seller", "to_jsonb(buyer.*) <> to_jsonb(seller.*)")))
 
 	const raw = `[{"Plan":{"Node Type":"Hash Join","Hash Cond":"(a.customer = b.seller)","Plans":[
 		{"Node Type":"Seq Scan","Schema":"app","Relation Name":"orders","Alias":"a"},

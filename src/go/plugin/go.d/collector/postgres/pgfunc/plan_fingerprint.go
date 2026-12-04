@@ -166,7 +166,7 @@ func replaceConstants(s string, resolve qualifierResolver) string {
 			b.WriteByte('?')
 		case c == '"' || isIdentStart(c):
 			end := skipPlanIdent(s, i)
-			if qualifierAt(s, end) {
+			if qualifierAt(s, end) || strings.HasPrefix(s[end:], ".*") {
 				value, after := qualifiedPlanExpr(s, i, end, strings.HasSuffix(b.String(), "COLLATE "), resolve)
 				b.WriteString(value)
 				i = after
@@ -193,6 +193,9 @@ func qualifiedPlanExpr(s string, start, firstEnd int, collation bool, resolve qu
 	for qualifierAt(s, end) {
 		last = end + 1
 		end = skipPlanIdent(s, last)
+	}
+	if strings.HasPrefix(s[end:], ".*") {
+		last, end = end+1, end+2
 	}
 	if resolve == nil || collation || strings.HasPrefix(s[end:], "(") {
 		return s[start:end], end

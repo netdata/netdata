@@ -245,11 +245,45 @@ func TestParseTextPlan_CutQuotedValue(t *testing.T) {
 	assert.Equal(t, `"first """`, rows[0].label.object)
 }
 
-func TestParseTextPlan_CTERawName(t *testing.T) {
-	text := "Result\n  CTE Scan on sales' forecast\n    ->  Seq Scan on t"
+func TestParseTextPlan_QuotedProperties(t *testing.T) {
+	column := "\"it\"\"s quoted\n  ->  Seq Scan on false_node\n  still quoted\""
+	text := "HashAggregate\n  Output: " + column + "\n  Group Key: " + column + "\n  ->  Seq Scan on real_node\n"
 	rows := parseTextPlan(text)
 	require.Len(t, rows, 2)
-	assert.Equal(t, "CTE Scan on sales' forecast", rows[1].relationship)
+	assert.Equal(t, column, rows[0].output)
+	assert.Equal(t, "Group Key: "+column, rows[0].details)
+	assert.Equal(t, "real_node", rows[1].relation)
+
+	sampling := "Sampling: supplier's_sample ('before\n  ->  Seq Scan on false_node\n  after')"
+	text = "Sample Scan on t\n  " + sampling + "\n  ->  Result\n"
+	rows = parseTextPlan(text)
+	require.Len(t, rows, 2)
+	assert.Equal(t, sampling, rows[0].details)
+	assert.Equal(t, "Result", rows[1].nodeType)
+}
+
+func TestParseTextPlan_RawDetails(t *testing.T) {
+	text := "Insert on supplier\n  Conflict Resolution: NOTHING\n" +
+		"  Conflict Arbiter Indexes: supplier's_pkey\n  ->  Result\n"
+
+	rows := parseTextPlan(text)
+	require.Len(t, rows, 2)
+	assert.Equal(t, "Conflict Resolution: NOTHING; Conflict Arbiter Indexes: supplier's_pkey", rows[0].details)
+	assert.Equal(t, "Result", rows[1].nodeType)
+	assert.Equal(t, rows[0].id, rows[1].parent)
+
+	text = "Custom Scan (provider\")\n  ->  Seq Scan on t\n"
+	rows = parseTextPlan(text)
+	require.Len(t, rows, 2)
+	assert.Equal(t, `Custom Scan (provider")`, rows[0].node)
+	assert.Equal(t, "t", rows[1].relation)
+}
+
+func TestParseTextPlan_CTERawName(t *testing.T) {
+	text := "Result\n  CTE Sales Filter: sales' forecast\n    ->  Seq Scan on t"
+	rows := parseTextPlan(text)
+	require.Len(t, rows, 2)
+	assert.Equal(t, "CTE Sales Filter: sales' forecast", rows[1].relationship)
 
 	name := "sales\n  ->  Seq Scan on false_node"
 	text = "\n  \nCTE Scan on \"" + name + "\"\n"
