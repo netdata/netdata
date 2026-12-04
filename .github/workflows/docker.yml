@@ -509,11 +509,13 @@ jobs:
             echo "BUILD_DATE=$BUILD_DATE"
             echo EOF
           } >> "$GITHUB_OUTPUT"
-      - name: Setup QEMU if needed
-        id: qemu
+      # Native lanes fail fast on runners that cannot run their platform; rerun-unsupported-runners.yml re-runs them.
+      - name: Check the runner can run the target platform
+        id: platform
         if: needs.file-check.outputs.run == 'true'
         env:
           PLATFORM: ${{ matrix.platform }}
+          SKIP_EMULATION: ${{ !matrix.qemu && '1' || '' }}
         run: packaging/ensure-container-platform.sh "${PLATFORM}"
       - name: Setup Buildx
         id: prepare
@@ -624,7 +626,7 @@ jobs:
               ${{ github.repository }}: Building or testing a Docker image for ${{ matrix.platform }} failed.
               Checkout: ${{ steps.checkout.outcome }}
               Setup environment: ${{ steps.env.outcome }}
-              Setup QEMU: ${{ steps.qemu.outcome }}
+              Platform check: ${{ steps.platform.outcome }}
               Setup buildx: ${{ steps.prepare.outcome }}
               Build regular image: ${{ steps.build.outcome }}
               Build DEM image: ${{ steps.build-dem.outcome }}
@@ -713,10 +715,12 @@ jobs:
         id: env
         if: github.repository == 'netdata/netdata'
         run: echo "OFFICIAL_IMAGE=true" >> "${GITHUB_ENV}"
-      - name: Setup QEMU if needed
-        id: qemu
+      # Native lanes fail fast on runners that cannot run their platform; rerun-unsupported-runners.yml re-runs them.
+      - name: Check the runner can run the target platform
+        id: platform
         env:
           PLATFORM: ${{ matrix.platform }}
+          SKIP_EMULATION: ${{ !matrix.qemu && '1' || '' }}
         run: packaging/ensure-container-platform.sh "${PLATFORM}"
       - name: Setup Buildx
         id: prepare
@@ -788,7 +792,7 @@ jobs:
               Checkout: ${{ steps.checkout.outcome }}
               Fetch build cache: ${{ steps.fetch-cache.outcome }}
               Setup environment: ${{ steps.env.outcome }}
-              Setup QEMU: ${{ steps.qemu.outcome }}
+              Platform check: ${{ steps.platform.outcome }}
               Setup buildx: ${{ steps.prepare.outcome }}
               Login to registry: ${{ steps.login.outcome }}
               Build image: ${{ steps.build.outcome }}
@@ -926,10 +930,12 @@ jobs:
         id: env
         if: github.repository == 'netdata/netdata'
         run: echo "OFFICIAL_IMAGE=true" >> "${GITHUB_ENV}"
-      - name: Setup QEMU if needed
-        id: qemu
+      # Native lanes fail fast on runners that cannot run their platform; rerun-unsupported-runners.yml re-runs them.
+      - name: Check the runner can run the target platform
+        id: platform
         env:
           PLATFORM: ${{ matrix.platform }}
+          SKIP_EMULATION: ${{ !matrix.qemu && '1' || '' }}
         run: packaging/ensure-container-platform.sh "${PLATFORM}"
       - name: Setup Buildx
         id: prepare
@@ -1002,7 +1008,7 @@ jobs:
               Checkout: ${{ steps.checkout.outcome }}
               Fetch build cache: ${{ steps.fetch-cache.outcome }}
               Setup environment: ${{ steps.env.outcome }}
-              Setup QEMU: ${{ steps.qemu.outcome }}
+              Platform check: ${{ steps.platform.outcome }}
               Setup buildx: ${{ steps.prepare.outcome }}
               Login to registry: ${{ steps.login.outcome }}
               Build image: ${{ steps.build.outcome }}
@@ -1141,10 +1147,12 @@ jobs:
         id: env
         if: github.repository == 'netdata/netdata'
         run: echo "OFFICIAL_IMAGE=true" >> "${GITHUB_ENV}"
-      - name: Setup QEMU if needed
-        id: qemu
+      # Native lanes fail fast on runners that cannot run their platform; rerun-unsupported-runners.yml re-runs them.
+      - name: Check the runner can run the target platform
+        id: platform
         env:
           PLATFORM: ${{ matrix.platform }}
+          SKIP_EMULATION: ${{ !matrix.qemu && '1' || '' }}
         run: packaging/ensure-container-platform.sh "${PLATFORM}"
       - name: Setup Buildx
         id: prepare
@@ -1217,7 +1225,7 @@ jobs:
               Checkout: ${{ steps.checkout.outcome }}
               Fetch build cache: ${{ steps.fetch-cache.outcome }}
               Setup environment: ${{ steps.env.outcome }}
-              Setup QEMU: ${{ steps.qemu.outcome }}
+              Platform check: ${{ steps.platform.outcome }}
               Setup buildx: ${{ steps.prepare.outcome }}
               Login to registry: ${{ steps.login.outcome }}
               Build image: ${{ steps.build.outcome }}

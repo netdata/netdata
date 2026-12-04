@@ -7,16 +7,22 @@
 # Usage: ensure-container-platform.sh <platform>    (for example linux/arm/v7)
 #
 # The engine's own architecture always runs, so it needs no check. For any other platform the script runs a tiny
-# container for it. Only when that fails does the script register a QEMU user-mode emulator through binfmt_misc, and
-# then it checks again. The decision is based on what the host can execute, not on the architecture name: some arm64
-# hosts run 32-bit ARM code natively and some cannot (GitHub-hosted arm64 runners include both), and a registered
-# emulator is used even where native execution would work, which slows the build down.
+# container for it. When that fails:
+#   - With SKIP_EMULATION set, the script fails at once. CI sets it for lanes meant to run natively: some GitHub-hosted
+#     arm64 runners cannot run 32-bit ARM code, and re-running the job on another runner is much faster than emulating
+#     the build (32-bit builds under qemu-user can also fail outright). Under GitHub Actions the failure is an error
+#     annotation titled "Runner cannot run the target platform"; .github/scripts/rerun-unsupported-runners.py looks
+#     for that title to re-run the job.
+#   - Otherwise the script registers a QEMU user-mode emulator through binfmt_misc and checks again.
+# The decision is based on what the host can execute, not on the architecture name. A registered emulator is used even
+# where native execution would work, so the script never registers one on a host that does not need it.
 
 set -e
 
 PLATFORM="${1}"
 PROBE_IMAGE="docker.io/library/hello-world:latest"
 BINFMT_IMAGE="docker.io/tonistiigi/binfmt:latest"
+UNSUPPORTED_RUNNER_TITLE="Runner cannot run the target platform"
 
 if [ -z "${PLATFORM}" ]; then
     echo "Usage: ${0} <platform>" >&2
@@ -61,12 +67,25 @@ can_run_platform() {
 # Pull explicitly so the probe never runs a cached image of another platform under the same tag.
 pull_image "${PROBE_IMAGE}" "${PLATFORM}"
 
+host_arch="${engine_arch:-$(uname -m)}"
+
 if can_run_platform; then
-    echo "This ${engine_arch:-$(uname -m)} host can already run ${PLATFORM} containers, leaving emulation unchanged."
+    echo "This ${host_arch} host can already run ${PLATFORM} containers, leaving emulation unchanged."
     exit 0
 fi
 
-echo "This ${engine_arch:-$(uname -m)} host cannot run ${PLATFORM} containers, registering QEMU emulation."
+if [ -n "${SKIP_EMULATION}" ]; then
+    message="This ${host_arch} host cannot run ${PLATFORM} containers, and SKIP_EMULATION is set."
+    if [ "${GITHUB_ACTIONS}" = "true" ]; then
+        echo "::error title=${UNSUPPORTED_RUNNER_TITLE}::${message} Re-run the job to get another runner."
+    else
+        echo "${message} Unset it to register QEMU emulation." >&2
+    fi
+    "${engine}" run --rm --platform "${PLATFORM}" "${PROBE_IMAGE}" > /dev/null || true
+    exit 1
+fi
+
+echo "This ${host_arch} host cannot run ${PLATFORM} containers, registering QEMU emulation."
 pull_image "${BINFMT_IMAGE}"
 "${engine}" run --rm --privileged "${BINFMT_IMAGE}" --install "${PLATFORM}"
 

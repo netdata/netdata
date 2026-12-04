@@ -469,6 +469,8 @@ jobs:
         id: build
         if: needs.file-check.outputs.run == 'true'
         run: |
+          # Native lanes fail fast on runners that cannot run their platform; rerun-unsupported-runners.yml re-runs them.
+          [ "${{ matrix.qemu }}" == "true" ] || export SKIP_EMULATION=1
           export NETDATA_TOPOLOGY_IP_INTEL_STOCK_DIR="${GITHUB_WORKSPACE}/.topology-ip-intel-stock"
           .github/scripts/build-static.sh ${{ matrix.arch }}
       - name: Verify topology-ip-intel stock payload
