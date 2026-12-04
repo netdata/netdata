@@ -66,16 +66,26 @@ provider on the test Agent.
 ### Per-process socket activity
 
 Set `collect_pids: true` in the socket job to publish process activity for cgroup and systemd service
-charts and the `network-connections` Function. The default is false. Activity is grouped by the
-process doing the I/O, including loopback and unconnected UDP. Asynchronous work executed by
-kernel workers is excluded from process counts. TCP byte counters use the byte count each
-successful send, receive or splice returns. For `TCP_ZEROCOPY_RECEIVE`, the job counts bytes
-TCP actually mapped or copied when the socket option succeeds. Peeking at the same bytes twice
-counts both reads. Errors and reads
-from the socket error queue add no bytes. The TCP receive call chart counts attributable
-`tcp_cleanup_rbuf` calls and can differ from the number of reads. In `network-connections`, the eBPF
-columns show rates for the process associated with a connection. Multiple connections of the same
-process can display the same rates.
+charts and the `network-connections` Function. The default is false. PID collection requires
+the `sock_recv_length` and `sock_send_length` tracepoints and attachable BTF functions for
+splice and zero-copy receive (`sock_splice_read`, `tcp_getsockopt` and `__sys_getsockopt`).
+Kernels that still provide `kernel_sendpage` can bypass TCP completion events for a
+multiplexed connection, so PID collection requires the newer socket send path.
+If a required hook is unavailable, the job reports the missing capability at startup.
+Set `collect_pids: false` to collect host protocol rates on that kernel.
+
+Activity is grouped by the process doing the I/O, including loopback and unconnected UDP.
+Asynchronous work executed by kernel workers is excluded from process counts. TCP byte counters
+use the positive transfer length reported by the socket layer for sends, receives and splice.
+For example, if TCP delivers bytes and `recvmsg` subsequently fails to copy the message header
+to the caller, those bytes still count. Peeking at the same bytes twice counts both reads.
+Socket-layer errors and reads from the socket error queue add no bytes.
+For `TCP_ZEROCOPY_RECEIVE`, the job counts bytes TCP mapped or copied only when the socket
+option syscall succeeds. If the kernel cannot allocate the per-task state for a zero-copy
+receive, that call contributes no bytes. The TCP receive
+call chart counts attributable `tcp_cleanup_rbuf` calls and can differ from the number of reads.
+In `network-connections`, the eBPF columns show rates for the process associated with a connection.
+Multiple connections of the same process can display the same rates.
 
 Each socket row uses the elapsed time between successful PID samples, rounded to the nearest
 whole second (at least one). After a failed scan or publication, the next successful sample
@@ -178,10 +188,8 @@ the other jobs continue publishing.
 - **socket** uses a hash map for up to 32,768 processes. The first observation of each process
   establishes a baseline. A thread contributes to its process even if the thread exits before
   the next sample. When the map fills, new processes can start contributing once a slot opens
-  and a baseline is established. The probe pairs TCP entry and return events for up to 32,768
-  in-flight transfers. Linux also limits the number of simultaneous calls each return probe can track.
-  Long-running reads can exhaust that limit even when the map has space. A missed return or
-  an evicted entry can undercount bytes.
+  and a baseline is established. Ordinary TCP sends and receives report their byte counts
+  when the kernel completes each transfer, including when many threads block at once.
 
 For fd, set `report_errors: true` to show separate error charts for apps, cgroups
 and systemd services. Switching it off retires those charts when the readers see

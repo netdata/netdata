@@ -30,7 +30,6 @@ struct pt_regs {
     unsigned long di;
     unsigned long si;
     unsigned long dx;
-    unsigned long cx;
 } __attribute__((preserve_access_index));
 
 static __always_inline __u64 probe_return_value(const struct pt_regs *ctx)
@@ -51,11 +50,6 @@ static __always_inline __u64 probe_second_argument(const struct pt_regs *ctx)
 static __always_inline __u64 probe_third_argument(const struct pt_regs *ctx)
 {
     return ctx->dx;
-}
-
-static __always_inline __u64 probe_fourth_argument(const struct pt_regs *ctx)
-{
-    return ctx->cx;
 }
 #else
 struct pt_regs;
@@ -85,18 +79,12 @@ static __always_inline __u64 probe_third_argument(const struct pt_regs *ctx)
 {
     return ((const struct user_pt_regs *)ctx)->regs[2];
 }
-
-static __always_inline __u64 probe_fourth_argument(const struct pt_regs *ctx)
-{
-    return ((const struct user_pt_regs *)ctx)->regs[3];
-}
 #endif
 
 // Map types from the Linux BPF UAPI.
 enum {
     BPF_MAP_TYPE_HASH = 1,
     BPF_MAP_TYPE_PERCPU_ARRAY = 6,
-    BPF_MAP_TYPE_LRU_HASH = 9,
     BPF_MAP_TYPE_RINGBUF = 27,
 };
 
