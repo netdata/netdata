@@ -206,7 +206,6 @@ set(API_PLUGIN_FILES
         src/web/api/v2/api_v2_alert_config.c
         src/web/api/v2/api_v2_contexts.c
         src/web/api/v2/api_v2_claim.c
-        src/web/api/v2/api_v2_webrtc.c
         src/web/api/v3/api_v3_calls.h
         src/web/api/v3/api_v3_settings.c
         src/web/api/functions/functions.c
@@ -295,8 +294,6 @@ set(API_PLUGIN_FILES
         src/web/api/formatters/charts2json.h
         src/web/api/formatters/rrdset2json.c
         src/web/api/formatters/rrdset2json.h
-        src/web/rtc/webrtc.c
-        src/web/rtc/webrtc.h
         src/web/api/functions/function-bearer_get_token.c
         src/web/api/functions/function-bearer_get_token.h
         src/web/api/v3/api_v3_me.c
