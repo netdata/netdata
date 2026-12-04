@@ -2492,6 +2492,51 @@ read and removes the fixed clock's duplicate label projection.
 
 [Fixed source clock qualification and restored storage results](streaming-fixed-source-clocks-qualification.json)
 
+#### Memory held by fixed direct clocks
+
+The private DBengine provider opens the roster's cursors before visiting a
+fixed source timestamp. At first read, each extra compact cursor attaches
+its 64 decoded sample slots to its existing allocation lease. A peer can
+continue to use its own current page. Fixed output also obtains each
+productive member's projected labels once, at publication.
+
+Twenty series produced the same 80 values at both tested offsets. All
+three PromQL arms released their owned bytes and pins. The negative-offset
+case on the same restored tier-zero store gave these byte peaks.
+
+| Peak in bytes | Frozen | Eager streaming | Streaming with allocation at first read |
+|---|---:|---:|---:|
+| Provider held | 89,831 | 132,695 | 93,783 |
+| Owned on first request | 762,862 | 828,403 | 779,251 |
+| Owned on repeat | 205,957 | 233,376 | 190,136 |
+| Request pins on first request | 299,406 | 299,406 | 299,406 |
+| Request pins on repeat | 3,272 | 3,272 | 3,272 |
+
+The 38,912 B saving in the provider peak is exactly 19 arrays of 2,048 B.
+The remaining 3,952 B above frozen pays for 19 open handles and their
+allocation headers. The fixed query delivered 80 positions through 20
+cursors. Dense and sparse moving clocks actually used their 20 private
+buffers, and both streaming sources peaked at 132,695 B of provider-held
+memory with identical physical reads. Third-party providers continue to
+choose their own allocation policy.
+
+On the negative offset, repeat CPU initially measured 1.252× the eager
+source at 20 members. Eight additional crossed blocks gave 0.956×, or
+0.951× after normalizing to an adjacent same-binary pair. At one member
+the normalized ratio was 1.065× with a 92.97% interval of 1.012–1.183.
+The singleton uses zero compact peers. Its CPU cost remains in the stage
+3 investigation. This comparison also spans the intervening fixed-child map
+change, which limits attribution to a single edit.
+
+Both optimized builds passed 1,244 units with two ignored. All six
+streaming cells retained 13,532 of 21,442 cases, all six frozen cells
+passed the full panel, and 209,844 prior wire responses remained identical.
+The 7,536 fixed-clock wire checks and 3,780 C executions retained their
+results and failure ordering. The native peer-view assertion failed on
+both predecessor codecs and passed on both after the change. Stage 7 owns
+production promotion of compact sizing and allocation at first read.
+[Fixed-clock memory and matched CPU measurements](streaming-fixed-clock-memory-qualification.json)
+
 #### Request-clock maps over fixed selector values
 
 A selector fixed by `@` can feed a function that still runs at each
