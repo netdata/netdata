@@ -453,24 +453,26 @@ static int sample_times_gap_run(const struct sample_times_gap_case *gc) {
         const struct sample_times_sample s = {
             .at_us = (returned_s + (int64_t)i * ue) * (int64_t)USEC_PER_SEC + S(0.2), .value = gc->post[i],
             .set_late = gc->late && i > 0, .late_value = gc->late_post[i] };
+        usec_t set_after_ut = now_realtime_usec();  // SET stamps a dimension with the Agent's own clock
         if(!(sent = sample_times_send(&p, gc->name, &s)))
             break;
 
         if(i == 0) {
             // the chart was reset by this sample, which stays its first: the value /api/v1/allmetrics serves is not
-            // one from before the gap, and exporters still see when the sample was set
+            // one from before the gap, and exporters see when this sample was set
             if(st->counter_done != 1) {
                 fprintf(stderr, "SAMPLE TIMES unittest '%s': the returning sample did not reset the chart "
                         "(%u collections)\n", gc->name, st->counter_done);
                 errors++;
             }
             if(events->collector.counter != 1 || !isnan(events->collector.last_stored_value) ||
-               !events->collector.last_collected_time.tv_sec) {
+               timeval_usec(&events->collector.last_collected_time) < set_after_ut) {
                 fprintf(stderr, "SAMPLE TIMES unittest '%s': after the returning sample 'events' has %u "
-                        "collections, last stored value " NETDATA_DOUBLE_FORMAT " and set time %lld, "
-                        "expected 1, nan and a set time\n",
+                        "collections, last stored value " NETDATA_DOUBLE_FORMAT " and set time %llu us, "
+                        "expected 1, nan and at least %llu us\n",
                         gc->name, (unsigned)events->collector.counter, events->collector.last_stored_value,
-                        (long long)events->collector.last_collected_time.tv_sec);
+                        (unsigned long long)timeval_usec(&events->collector.last_collected_time),
+                        (unsigned long long)set_after_ut);
                 errors++;
             }
             if(late && late->collector.counter != 0) {

@@ -1401,7 +1401,7 @@ static ALWAYS_INLINE PARSER_RC pluginsd_end_v2(char **words __maybe_unused, size
     // propagate the whole chart update in v1
 
     if(unlikely(!parser->user.v2.stream_buffer.v2 && !parser->user.v2.stream_buffer.begin_v2_added && parser->user.v2.stream_buffer.wb))
-        stream_send_rrdset_metrics_v1(&parser->user.v2.stream_buffer, st);
+        stream_send_rrdset_metrics_v1(&parser->user.v2.stream_buffer, st, false);
 
     timing_step(TIMING_STEP_END2_PUSH_V1);
 

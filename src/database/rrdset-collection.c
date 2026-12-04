@@ -98,10 +98,6 @@ void rrdset_finalize_collection(RRDSET *st, bool dimensions_too) {
 // from before the gap is dropped. A dimension the sample did not set starts with its next value.
 static void rrdset_collection_reset(RRDSET *st, struct timeval now) {
 
-    // a v1 parent gets no duration with this sample (BEGIN ... 0), so it measures the gap itself
-    if(st->stream.snd.resync_time_s < now.tv_sec)
-        st->stream.snd.resync_time_s = now.tv_sec;
-
     st->last_collected_time.tv_sec = 0;
     st->last_collected_time.tv_usec = 0;
     st->last_updated.tv_sec = 0;
@@ -109,6 +105,9 @@ static void rrdset_collection_reset(RRDSET *st, struct timeval now) {
     st->db.current_entry = 0;
     st->counter = 0;
     st->counter_done = 0;
+
+    // the ML notices below are one update of the chart's ML statistics, as each stored slot is
+    ml_chart_update_begin(st);
 
     RRDDIM *rd;
     rrddim_foreach_read(rd, st) {
@@ -131,6 +130,8 @@ static void rrdset_collection_reset(RRDSET *st, struct timeval now) {
             storage_engine_store_flush(rd->tiers[tier].sch);
     }
     rrddim_foreach_done(rd);
+
+    ml_chart_update_end(st);
 }
 
 // ----------------------------------------------------------------------------
@@ -617,6 +618,7 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
     char
         store_this_entry = 1,   // boolean: 1 = store this entry, 0 = don't store this entry
         first_entry = 0;        // boolean: 1 = this is the first entry seen for this chart, 0 = all other entries
+    bool reset = false;         // the chart was reset by this sample
 
     usec_t
         last_collect_ut = 0,    // the timestamp in microseconds, of the last collected value
@@ -650,6 +652,7 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
                                   " secs). Resetting it.", rrdhost_hostname(st->rrdhost), rrdset_id(st), st->counter, st->counter_done,
                       (NETDATA_DOUBLE)st->usec_since_last_update / USEC_PER_SEC);
         rrdset_collection_reset(st, now);
+        reset = true;
         st->usec_since_last_update = update_every_ut;
         store_this_entry = 0;
         first_entry = 1;
@@ -698,6 +701,7 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
                       (int64_t)st->last_collected_time.tv_sec,
                       (int64_t)st->last_collected_time.tv_usec);
         rrdset_collection_reset(st, now);
+        reset = true;
 
         // the reset cleared the clock this sample had already set: start it again at this sample, as for a first one
         last_collect_ut = rrdset_init_last_collected_time(st, now) - update_every_ut;
@@ -738,8 +742,9 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
 
     st->counter_done++;
 
+    // after a reset, a v1 parent gets no duration with this sample (BEGIN ... 0), so it measures the gap itself
     if(stream_buffer.wb && !stream_buffer.v2)
-        stream_send_rrdset_metrics_v1(&stream_buffer, st);
+        stream_send_rrdset_metrics_v1(&stream_buffer, st, reset);
 
     size_t rda_slots = dictionary_entries(st->rrddim_root_index);
     struct rda_item *rda_base = rrdset_thread_rda_get(&rda_slots);
@@ -748,7 +753,9 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
     size_t dimensions = 0;
     struct rda_item *rda = rda_base;
     NETDATA_DOUBLE collected_total = 0.0;
-    NETDATA_DOUBLE increment_total = 0.0;
+    // the dimensions past their first value: one at its first value (new, or the first after a gap) has no increment
+    NETDATA_DOUBLE incremental_collected_total = 0.0;
+    NETDATA_DOUBLE incremental_last_collected_total = 0.0;
     rrddim_foreach_read(rd, st) {
         if(rd_dfe.counter >= rda_slots)
             break;
@@ -776,10 +783,10 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
             }
 
             collected_total += rrddim_collected_as_double(rd);
-
-            // a dimension at its first value (new, or the first after a gap) has no increment yet
-            if(rd->collector.counter > 1)
-                increment_total += rrddim_collected_as_double(rd) - rrddim_last_collected_as_double(rd);
+            if(rd->collector.counter > 1) {
+                incremental_collected_total += rrddim_collected_as_double(rd);
+                incremental_last_collected_total += rrddim_last_collected_as_double(rd);
+            }
 
             if(unlikely(rrddim_flag_check(rd, RRDDIM_FLAG_OBSOLETE))) {
                 netdata_log_error("Dimension %s in chart '%s' has the OBSOLETE flag set, but it is collected.", rrddim_name(rd), rrdset_id(st));
@@ -890,13 +897,13 @@ void rrdset_timed_done(RRDSET *st, struct timeval now, bool pending_rrdset_next)
 
                 // the percentage of the current increment
                 // over the increment of all dimensions together
-                if(unlikely(increment_total == 0))
+                if(unlikely(incremental_collected_total == incremental_last_collected_total))
                     rd->collector.calculated_value = 0;
                 else
                     rd->collector.calculated_value =
                         (NETDATA_DOUBLE)100
                         * (NETDATA_DOUBLE)(rrddim_collected_as_double(rd) - rrddim_last_collected_as_double(rd))
-                        / increment_total;
+                        / (NETDATA_DOUBLE)(incremental_collected_total - incremental_last_collected_total);
 
                 break;
 
