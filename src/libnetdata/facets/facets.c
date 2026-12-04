@@ -330,8 +330,6 @@ struct facets {
             size_t transformed;
             size_t dynamic;
             size_t empty;
-            size_t unsampled;
-            size_t estimated;
             size_t indexed;
             size_t inserts;
             size_t conflicts;
@@ -3043,8 +3041,6 @@ void facets_report(FACETS *facets, BUFFER *wb, DICTIONARY *used_hashes_registry)
             buffer_json_member_add_uint64(wb, "transformed", facets->operations.values.transformed);
             buffer_json_member_add_uint64(wb, "dynamic", facets->operations.values.dynamic);
             buffer_json_member_add_uint64(wb, "empty", facets->operations.values.empty);
-            buffer_json_member_add_uint64(wb, "unsampled", facets->operations.values.unsampled);
-            buffer_json_member_add_uint64(wb, "estimated", facets->operations.values.estimated);
             buffer_json_member_add_uint64(wb, "indexed", facets->operations.values.indexed);
             buffer_json_member_add_uint64(wb, "inserts", facets->operations.values.inserts);
             buffer_json_member_add_uint64(wb, "conflicts", facets->operations.values.conflicts);
