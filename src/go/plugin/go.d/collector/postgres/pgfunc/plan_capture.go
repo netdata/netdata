@@ -109,7 +109,7 @@ func NewPlanCapture(deps Deps, cfg Config) *PlanCapture {
 }
 
 // captureState is what capture remembers about one statement between rounds. A statement out of the charts keeps
-// only its event and use times, while an event younger than planConfirmInterval still holds back another, so that a
+// its last comparison and recent event times while an event younger than planConfirmInterval holds back another. A
 // statement back in the charts gets no event its plans already had.
 type captureState struct {
 	source string // the plan source this state belongs to
@@ -117,51 +117,30 @@ type captureState struct {
 	failures int // consecutive failed rounds
 	skip     int // rounds to skip before the next attempt
 
-	written map[string]time.Time // by fingerprint, when its last event was written
-	usedAt  map[string]time.Time // by fingerprint, the last round it was in use
+	written    map[planEventKey]time.Time // journal events within the confirmation interval
+	lastSingle string                     // sole fingerprint in the previous nonempty interval, empty if there were several
 
 	// Recorded plans.
 	plans map[string]capturedPlanState // by engine plan ID, as the last read returned them; nil before the first
 	texts map[string]capturedPlanText  // by fingerprint of the plans last read, the text of a plan with it
 }
 
-// eventFor decides the event of fingerprint f, a plan in use now, and records that it is in use. There is none while
-// the plan's last event is younger than planConfirmInterval. Otherwise the event is "changed" when another plan was in
-// use after f last was, naming the latest such plan, else "observed".
-func (st *captureState) eventFor(now time.Time, f string) (event, previous string, due bool) {
-	if t, ok := st.written[f]; ok && now.Sub(t) < planConfirmInterval {
-		st.usedAt[f] = now
-		return "", "", false
-	}
-	var latest time.Time
-	for _, other := range slices.Sorted(maps.Keys(st.usedAt)) {
-		if t := st.usedAt[other]; other != f && t.Before(now) && t.After(latest) {
-			previous, latest = other, t
-		}
-	}
-	event = PlanEventObserved
-	if previous != "" && st.usedAt[f].Before(latest) {
-		event = PlanEventChanged
-	} else {
-		previous = ""
-	}
-	st.usedAt[f] = now
-	return event, previous, true
+type planEventKey struct {
+	source, fingerprint string
 }
 
-// holdsEvents reports whether an event of the statement is younger than planConfirmInterval at now.
-func (st *captureState) holdsEvents(now time.Time) bool {
-	for _, t := range st.written {
-		if now.Sub(t) < planConfirmInterval {
-			return true
-		}
+// observe advances the comparison once for the whole nonempty interval. A mixed interval has no sole plan.
+func (st *captureState) observe(single string) (event, previous string) {
+	previous = st.lastSingle
+	st.lastSingle = single
+	if previous != "" && single != "" && previous != single {
+		return PlanEventChanged, previous
 	}
-	return false
+	return PlanEventObserved, ""
 }
 
-// leaveCharts drops what capture keeps only for a charted statement: its retry state and its recorded plans, which
-// are read again, with their text, when it is back.
-func (st *captureState) leaveCharts() {
+// resetReads discards retry and provider state when the source changes or a statement leaves the charts.
+func (st *captureState) resetReads() {
 	st.failures, st.skip = 0, 0
 	st.plans, st.texts = nil, nil
 }
@@ -194,12 +173,15 @@ func (p *PlanCapture) Round(
 		charted[stmt.identity()] = true
 	}
 	for id, st := range p.states {
-		switch {
-		case charted[id]:
-		case st.holdsEvents(now):
-			st.leaveCharts()
-		default:
-			delete(p.states, id)
+		maps.DeleteFunc(st.written, func(_ planEventKey, written time.Time) bool {
+			return now.Sub(written) >= planConfirmInterval
+		})
+		if !charted[id] {
+			if len(st.written) == 0 {
+				delete(p.states, id)
+			} else {
+				st.resetReads()
+			}
 		}
 	}
 	var round CaptureRound
@@ -332,13 +314,13 @@ func (p *PlanCapture) capture(
 		source = item.source.planSource()
 	}
 	st := p.states[item.id]
-	if st == nil || st.source != source {
-		st = &captureState{
-			source:  source,
-			written: make(map[string]time.Time),
-			usedAt:  make(map[string]time.Time),
-		}
+	if st == nil {
+		st = &captureState{written: make(map[planEventKey]time.Time)}
 		p.states[item.id] = st
+	}
+	if st.source != source {
+		st.resetReads()
+		st.source, st.lastSingle = source, ""
 	}
 
 	switch {
@@ -369,7 +351,7 @@ func (p *PlanCapture) capture(
 	return status, false
 }
 
-// genericEvent plans the statement and writes the event eventFor decides for its plan.
+// genericEvent plans the statement and records its sole fingerprint for this interval.
 func (p *PlanCapture) genericEvent(
 	ctx context.Context,
 	now time.Time,
@@ -387,8 +369,9 @@ func (p *PlanCapture) genericEvent(
 		return resp.Status
 	}
 	fingerprint := planFingerprint(planRows(generic.plan.root))
-	event, previous, due := st.eventFor(now, fingerprint)
-	if !due {
+	event, previous := st.observe(fingerprint)
+	key := planEventKey{st.source, fingerprint}
+	if _, written := st.written[key]; written {
 		return 0
 	}
 	ev := PlanEvent{
@@ -399,13 +382,12 @@ func (p *PlanCapture) genericEvent(
 	}
 	ev.Plan, ev.PlanTruncated = capText(renderPlanText(generic.plan.root), maxEventPlanBytes)
 	if write(newPlanEvent(now, &stmt, item.id, ev, nodeLabel(generic.plan.root))) == nil {
-		st.written[fingerprint] = now
+		st.written[key] = now
 	}
 	return 0
 }
 
-// recordedEvents finds the recorded plans in use since the previous round and writes the event eventFor decides for
-// each fingerprint in use.
+// recordedEvents groups the plans used since the previous round before classifying their events.
 func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captureWork, write func(PlanEvent) error) {
 	first := st.plans == nil
 	// The texts of the fingerprints of the plans read now: a plan ID read again later brings its text again.
@@ -480,10 +462,18 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 	}
 	st.plans, st.texts = plans, texts
 
+	if len(order) == 0 {
+		return
+	}
+	var single string
+	if len(order) == 1 {
+		single = order[0].fingerprint
+	}
+	event, previous := st.observe(single)
 	for _, u := range order {
 		f := u.fingerprint
-		event, previous, due := st.eventFor(now, f)
-		if !due {
+		key := planEventKey{st.source, f}
+		if _, written := st.written[key]; written {
 			continue
 		}
 		// The event shows the text of the plan in use when this read returned it, else the text kept for f, and the
@@ -506,7 +496,7 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 		ev.Plan, ev.PlanTruncated = plan, cut || text.truncated
 		root := textPlanRootLabel(strings.SplitN(text.text, "\n", 2)[0])
 		if write(newPlanEvent(now, &item.stmt, item.id, ev, root)) == nil {
-			st.written[f] = now
+			st.written[key] = now
 		}
 	}
 }

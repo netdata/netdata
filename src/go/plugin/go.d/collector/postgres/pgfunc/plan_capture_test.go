@@ -880,3 +880,74 @@ func TestPlanCapture_RecordedEventPlanText(t *testing.T) {
 		recordedEvent(later, PlanSourcePgStatMonitor, PlanEventObserved, captureIndexOnlyOther, "", "9", 11, 51),
 	}, events)
 }
+
+func TestPlanCapture_DailyEventsAcrossSources(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	pt.conn.params = "1"
+	capture := newTestCapture(pt)
+	var log eventLog
+	stmt := pgsmCaptureStatement()
+	plan := capturePlan{id: "7", calls: 10, totalTime: 50, seen: seenAt, text: captureIndexOnly, withText: true}
+
+	pt.expectPgsmCapture(stmt, []string{}, plan)
+	_, events := log.run(t, capture, captureAt, captureJoinID)
+	require.Len(t, events, 1)
+	require.Equal(t, PlanSourcePgStatMonitor, events[0].Source)
+
+	fallback := stmt
+	fallback.recordedPlans = 0
+	pt.expectVersion("170002")
+	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
+	pt.mock.ExpectQuery("pg_stat_monitor.pgsm_query_max_len").
+		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+	pt.expectCaptureStatements([]CaptureStatement{captureJoinID}, fallback)
+	pt.mock.ExpectRollback()
+	_, events = log.run(t, capture, captureAt.Add(captureRound), captureJoinID)
+	require.Len(t, events, 1)
+	require.Equal(t, PlanSourceGeneric, events[0].Source)
+
+	plan.seen = plan.seen.Add(2 * captureRound)
+	pt.expectPgsmCapture(stmt, []string{}, plan)
+	_, events = log.run(t, capture, captureAt.Add(2*captureRound), captureJoinID)
+	assert.Empty(t, events, "the recorded fingerprint already had its daily event")
+}
+
+func TestPlanCapture_MultiplePlansInUse(t *testing.T) {
+	for _, first := range []string{"existing plan ranks first", "new plan ranks first"} {
+		t.Run(first, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			capture := newTestCapture(pt)
+			var log eventLog
+			stmt := pgsmCaptureStatement()
+			a := capturePlan{id: "7", calls: 10, totalTime: 50, seen: seenAt, text: captureIndexOnly, withText: true}
+			pt.expectPgsmCapture(stmt, []string{}, a)
+			_, events := log.run(t, capture, captureAt, captureJoinID)
+			require.Len(t, events, 1)
+			require.Equal(t, PlanEventObserved, events[0].Event)
+
+			a.calls++
+			a.seen = seenAt.Add(captureRound)
+			a.withText = false
+			b := capturePlan{id: "8", calls: 1, totalTime: 10, seen: a.seen, text: captureSeqScan, withText: true}
+			ordered := []capturePlan{a, b}
+			if first == "new plan ranks first" {
+				b.totalTime = 100
+				ordered = []capturePlan{b, a}
+			}
+			pt.expectPgsmCapture(stmt, []string{"7"}, ordered...)
+			_, events = log.run(t, capture, captureAt.Add(captureRound), captureJoinID)
+			require.Len(t, events, 1)
+			require.Equal(t, "8", events[0].EnginePlanID)
+			assert.Equal(t, PlanEventObserved, events[0].Event)
+			assert.Empty(t, events[0].PreviousFingerprint)
+
+			// After a mixed interval, a new single plan still has no unambiguous predecessor.
+			third := capturePlan{id: "9", calls: 1, totalTime: 6, seen: a.seen.Add(captureRound), text: captureBitmap, withText: true}
+			pt.expectPgsmCapture(stmt, []string{"7", "8"}, third)
+			_, events = log.run(t, capture, captureAt.Add(2*captureRound), captureJoinID)
+			require.Len(t, events, 1)
+			assert.Equal(t, PlanEventObserved, events[0].Event)
+			assert.Empty(t, events[0].PreviousFingerprint)
+		})
+	}
+}
