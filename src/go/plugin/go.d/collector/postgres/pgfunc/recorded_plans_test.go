@@ -21,17 +21,16 @@ type providerPlan struct {
 	totalTime float64
 	rows      int64
 	seen      time.Time
-	planType  any
 	text      string
 	withText  bool // the read returns the full text: the top plan or the requested one
 	allTime   float64
 }
 
 func recordedPlanRows(plans ...providerPlan) *sqlmock.Rows {
-	rows := sqlmock.NewRows([]string{"planid", "calls", "total_time", "rows", "seen", "plan_type", "first_line",
+	rows := sqlmock.NewRows([]string{"planid", "calls", "total_time", "rows", "seen", "first_line",
 		"plan_text", "text_bytes", "all_time", "verified"})
 	if len(plans) == 0 {
-		return rows.AddRow(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, true)
+		return rows.AddRow(nil, nil, nil, nil, nil, nil, nil, nil, nil, true)
 	}
 	for _, p := range plans {
 		var text driver.Value
@@ -45,7 +44,6 @@ func recordedPlanRows(plans ...providerPlan) *sqlmock.Rows {
 			p.totalTime,
 			p.rows,
 			p.seen,
-			p.planType,
 			firstLine,
 			text,
 			len(p.text),
@@ -117,7 +115,8 @@ func TestFuncQueryPlan_RecordedPlansInfo(t *testing.T) {
 	options := selectorOptions(t, resp)
 	require.Len(t, options, 3)
 	assert.Equal(t, []bool{false, false, true}, []bool{options[0].Disabled, options[1].Disabled, options[2].Disabled})
-	assert.Contains(t, options[1].Name, "UPDATE orders SET status = $1 WHERE id = $2 (recorded plans only)")
+	assert.Contains(t, options[1].Name,
+		"UPDATE orders SET status = $1 WHERE id = $2 (recorded plans only; not explained: "+reasonModifiesData+")")
 	assert.Contains(t, options[2].Name, reasonHiddenText)
 	assert.Empty(t, pt.databases)
 }
@@ -127,6 +126,9 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 	subplan := readRecordedPlan(t, "recorded_pgsm24_subplan.txt")
 	stmt := pgsmStatement("SELECT count(*) FROM orders WHERE customer = 700", 2)
 	update := pgsmStatement("UPDATE orders SET status = $1 WHERE id = $2", 1)
+	roleDenied := pgsmStatement("SELECT count(*) FROM orders WHERE customer = 700", 1)
+	roleDenied.roleDecision = "denied"
+	onePlan := []providerPlan{{id: "7", calls: 1, totalTime: 1, text: indexOnly, withText: true, allTime: 1}}
 
 	tests := map[string]struct {
 		stmt      providerStatement
@@ -140,8 +142,8 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 		wantPlans []string // plan selector IDs
 		default_  string
 		explained bool
-		// the statement option's label ends with "(recorded plans only)"
-		recordedOnly bool
+		// the reason the statement option's label gives for offering only recorded plans; it also disables generic
+		recordedOnly string
 	}{
 		"auto shows the recorded plan with the most time": {
 			stmt: stmt,
@@ -192,7 +194,7 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 				{id: "111", calls: 35, totalTime: 70, text: indexOnly, withText: true, allTime: 70},
 			},
 			status:  404,
-			message: "recorded plan 333 of this statement is no longer in pg_stat_monitor",
+			message: "plan 333 is not among the recorded plans of this statement in pg_stat_monitor",
 		},
 		"generic still lists the recorded plans": {
 			stmt: stmt,
@@ -208,8 +210,18 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 		},
 		"auto shows the recorded plan of a statement Netdata does not explain": {
 			stmt:         update,
-			recordedOnly: true,
-			plans:        []providerPlan{{id: "7", calls: 1, totalTime: 1, text: indexOnly, withText: true, allTime: 1}},
+			recordedOnly: reasonModifiesData,
+			plans:        onePlan,
+			status:       200,
+			wantRows:     parseTextPlan(indexOnly),
+			wantHelp:     []string{"Recorded plan 7"},
+			wantPlans:    []string{planChoiceAuto, planChoiceGeneric, "7"},
+			default_:     planChoiceAuto,
+		},
+		"auto shows the recorded plan of a statement whose role Netdata cannot assume": {
+			stmt:         roleDenied,
+			recordedOnly: reasonRolePrivilege,
+			plans:        onePlan,
 			status:       200,
 			wantRows:     parseTextPlan(indexOnly),
 			wantHelp:     []string{"Recorded plan 7"},
@@ -219,7 +231,7 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 		"generic for a statement Netdata does not explain": {
 			stmt:    update,
 			args:    []string{"statement:" + update.rowID, "plan:generic"},
-			plans:   []providerPlan{{id: "7", calls: 1, totalTime: 1, text: indexOnly, withText: true, allTime: 1}},
+			plans:   onePlan,
 			status:  400,
 			message: "Choose a recorded plan instead",
 		},
@@ -261,7 +273,20 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 			statements := selectorOptions(t, resp)
 			require.Len(t, statements, 1)
 			assert.False(t, statements[0].Disabled)
-			assert.Equal(t, tc.recordedOnly, strings.HasSuffix(statements[0].Name, "(recorded plans only)"), statements[0].Name)
+			assert.True(t, statements[0].Default)
+			generic := resp.RequiredParams[1].Options[1]
+			if tc.recordedOnly != "" {
+				suffix := "(recorded plans only; not explained: " + tc.recordedOnly + ")"
+				assert.True(t, strings.HasSuffix(statements[0].Name, suffix), statements[0].Name)
+				assert.Equal(t, funcapi.ParamOption{
+					ID:       planChoiceGeneric,
+					Name:     "Estimated generic plan (not explained: " + tc.recordedOnly + ")",
+					Disabled: true,
+				}, generic)
+			} else {
+				assert.NotContains(t, statements[0].Name, "recorded plans only")
+				assert.False(t, generic.Disabled)
+			}
 			if tc.explained {
 				assert.Equal(t, []string{"shop"}, pt.databases)
 				return
@@ -270,6 +295,35 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 			assert.Equal(t, planData(tc.wantRows), resp.Data)
 		})
 	}
+}
+
+// An automatically selected statement is the selector default, even when a higher-ranked statement stays
+// selectable for its recorded plans.
+func TestFuncQueryPlan_AutoSelectedStatementIsDefault(t *testing.T) {
+	update := pgsmStatement("UPDATE orders SET status = $1 WHERE id = $2", 1)
+	update.rowID = `[16384, 10, -43, true, "app", "10.0.0.1"]`
+	read := pgsmStatement("SELECT count(*) FROM orders WHERE customer = 700", 0)
+
+	pt := newPlanTest(t, Config{})
+	pt.expectPgsmListing(update, read)
+	pt.mock.ExpectRollback()
+
+	resp := pt.handle(funcapi.RawMethodRequest{
+		Args: []string{"plan:generic"},
+	})
+	require.Equal(t, 200, resp.Status, resp.Message)
+	assert.Equal(t, []string{"shop"}, pt.databases)
+
+	options := selectorOptions(t, resp)
+	require.Len(t, options, 2)
+	var defaults []string
+	for _, opt := range options {
+		if opt.Default {
+			defaults = append(defaults, opt.ID)
+		}
+	}
+	assert.Equal(t, []string{statementOptionID(read.rowID)}, defaults)
+	assert.False(t, options[0].Disabled, "the higher-ranked statement stays selectable for its recorded plans")
 }
 
 func TestFuncQueryPlan_RecordedPlanCut(t *testing.T) {
@@ -328,7 +382,6 @@ func TestFuncQueryPlan_AuroraRecordedPlans(t *testing.T) {
 			calls:     1532632,
 			totalTime: 3209846,
 			seen:      seenAt,
-			planType:  "estimate",
 			text:      costs,
 			withText:  true,
 			allTime:   3333924,
@@ -338,7 +391,6 @@ func TestFuncQueryPlan_AuroraRecordedPlans(t *testing.T) {
 			calls:     61365,
 			totalTime: 124078,
 			seen:      seenAt,
-			planType:  "estimate",
 			text:      costs,
 			allTime:   3333924,
 		},
@@ -362,6 +414,37 @@ func TestFuncQueryPlan_AuroraRecordedPlans(t *testing.T) {
 		resp.RequiredParams[1].Options[3].Name,
 	)
 	assert.Empty(t, pt.databases)
+}
+
+// aurora_stat_plans.with_costs and with_analyze decide what Aurora captures.
+func TestAuroraCaptureContent(t *testing.T) {
+	const noCostColumns = ", so the cost, row and width columns are empty"
+	tests := map[string]struct {
+		text string
+		want string
+	}{
+		"costs": {
+			text: readRecordedPlan(t, "recorded_costs.txt"),
+			want: "with estimated costs",
+		},
+		"costs and measurements": {
+			text: readRecordedPlan(t, "recorded_analyze.txt"),
+			want: "with estimated costs and the EXPLAIN ANALYZE measurements of one execution",
+		},
+		"measurements without costs": {
+			text: "Seq Scan on t (actual rows=5 loops=1)\n",
+			want: "with the EXPLAIN ANALYZE measurements of one execution and without costs" + noCostColumns,
+		},
+		"neither": {
+			text: "Seq Scan on t\n",
+			want: "without costs" + noCostColumns,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, auroraCaptureContent(parseTextPlan(tc.text)))
+		})
+	}
 }
 
 func TestFuncQueryPlan_AuroraPlansUnavailable(t *testing.T) {

@@ -560,7 +560,9 @@ func TestFuncQueryPlan_RolePrivilege(t *testing.T) {
 							planCall{kind: parseKind, sql: "PREPARE netdata_query_plan AS " + subject})
 						assert.Contains(t, resp.Help, `search_path: "`+tc.targetRow[1]+`", public.`)
 						assert.Equal(t, []funcapi.ParamOption{{
-							ID: statementOptionID(rowID), Name: "shop · " + tc.targetRow[1] + " · " + subject,
+							ID:      statementOptionID(rowID),
+							Name:    "shop · " + tc.targetRow[1] + " · " + subject,
+							Default: true,
 						}}, selectorOptions(t, resp))
 					} else {
 						assert.Len(t, pt.conn.calls, len(wantSetup), "no operations follow a target role refusal")

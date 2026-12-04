@@ -186,6 +186,19 @@ func TestParseTextPlan_Robustness(t *testing.T) {
 				nodeType: "Seq Scan", relation: "public.t", startupCost: 0, totalCost: 1, rows: json.Number("10"), width: 4,
 				estimated: true, details: "Actual: never executed", output: "id"}},
 		},
+		"measurements without costs": {
+			text: "Hash Join (actual time=0.020..0.031 rows=2 loops=1)\n" +
+				"  ->  Seq Scan on t (actual rows=5 loops=1)\n" +
+				"  ->  Hash (never executed)\n",
+			want: []planRow{
+				{id: 1, node: "Hash Join (actual time=0.020..0.031 rows=2 loops=1)", nodeType: "Hash Join",
+					details: "Actual: time=0.020..0.031 rows=2 loops=1"},
+				{id: 2, parent: 1, depth: 1, node: "  ->  Seq Scan on t (actual rows=5 loops=1)", nodeType: "Seq Scan",
+					relation: "t", details: "Actual: rows=5 loops=1"},
+				{id: 3, parent: 1, depth: 1, node: "  ->  Hash (never executed)", nodeType: "Hash",
+					details: "Actual: never executed"},
+			},
+		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {

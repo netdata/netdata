@@ -49,12 +49,10 @@ type planSelection struct {
 func (s planSelection) selector() []funcapi.ParamConfig {
 	options := s.options
 	if s.statement != nil {
-		// An explained statement passed the target's checks; a recorded plan shows without them.
-		reason := ""
-		if s.recorded != nil {
-			reason = s.statement.listingReason()
-		}
-		displayed := s.statement.option(reason)
+		// The displayed statement is the default: the first enabled option can be another statement that has
+		// recorded plans.
+		displayed := s.statement.option(s.notExplained())
+		displayed.Default = true
 		i := slices.IndexFunc(options, func(opt funcapi.ParamOption) bool { return opt.ID == displayed.ID })
 		if i >= 0 {
 			options[i] = displayed
@@ -65,12 +63,21 @@ func (s planSelection) selector() []funcapi.ParamConfig {
 	return []funcapi.ParamConfig{statementParam(options), planParam(s.planOptions())}
 }
 
+// notExplained is the reason the displayed statement has no estimated generic plan: none for an explained
+// statement, which passed the target's checks, else the listing's reason. A recorded plan shows without them.
+func (s planSelection) notExplained() string {
+	if s.statement == nil || s.recorded == nil {
+		return ""
+	}
+	return s.statement.listingReason()
+}
+
 // option is the statement's selector choice. A statement Netdata does not explain stays selectable when it has
 // recorded plans.
 func (s planStatement) option(reason string) funcapi.ParamOption {
 	name := s.label(reason)
 	if reason != "" && s.recordedPlans > 0 {
-		name, reason = s.label("")+" (recorded plans only)", ""
+		name, reason = s.label("")+" (recorded plans only; not explained: "+reason+")", ""
 	}
 	return funcapi.ParamOption{
 		ID:       statementOptionID(s.rowID),

@@ -180,7 +180,7 @@ func TestFuncQueryPlan_RefreshDisplayedStatement(t *testing.T) {
 	pt.mock.ExpectRollback()
 	resp := selectID(rawID)
 	require.Equal(t, 200, resp.Status, resp.Message)
-	displayed := funcapi.ParamOption{ID: statementOptionID(rawID), Name: "shop · app · " + subject}
+	displayed := funcapi.ParamOption{ID: statementOptionID(rawID), Name: "shop · app · " + subject, Default: true}
 	customers := funcapi.ParamOption{ID: statementOptionID("[2]"), Name: "shop · app · SELECT * FROM customers"}
 	options := selectorOptions(t, resp)
 	require.Equal(t, []funcapi.ParamOption{displayed, customers}, options)
@@ -326,7 +326,7 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 					assert.Equal(t, true, options[1]["defaultSelected"])
 				} else {
 					assert.Equal(t, funcapi.ParamOption{
-						ID: statementOptionID(id), Name: "shop · app · SELECT ...",
+						ID: statementOptionID(id), Name: "shop · app · SELECT ...", Default: true,
 					}, selectorOptions(t, resp)[0])
 				}
 				assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " + expectedText})

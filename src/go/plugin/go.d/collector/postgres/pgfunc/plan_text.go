@@ -98,9 +98,8 @@ func textPlanNode(line, label string, id, parent, depth int) planRow {
 		depth:  depth,
 		node:   line,
 	}
-	if i := strings.Index(label, "  ("); i >= 0 {
-		suffix := label[i:]
-		label = label[:i]
+	label, suffix := cutTextPlanSuffix(label)
+	if suffix != "" {
 		if m := textPlanCosts.FindStringSubmatch(suffix); m != nil {
 			row.startupCost, _ = strconv.ParseFloat(m[1], 64)
 			row.totalCost, _ = strconv.ParseFloat(m[2], 64)
@@ -215,9 +214,21 @@ func joinPlanText(have, add string) string {
 
 // textPlanRootLabel returns the label of a plan's first line, without its estimates, for selector labels.
 func textPlanRootLabel(line string) string {
-	label := strings.TrimSpace(line)
-	if i := strings.Index(label, "  ("); i >= 0 {
-		label = label[:i]
-	}
+	label, _ := cutTextPlanSuffix(strings.TrimSpace(line))
 	return label
+}
+
+// textPlanSuffixes start the estimates and measurements of a node line. PostgreSQL separates the costs with two
+// spaces and the measurements with one; with costs off, a line can carry measurements alone.
+var textPlanSuffixes = []string{"  (cost=", " (actual ", " (never executed)"}
+
+// cutTextPlanSuffix splits a node label from its estimates and measurements.
+func cutTextPlanSuffix(label string) (name, suffix string) {
+	end := len(label)
+	for _, marker := range textPlanSuffixes {
+		if i := strings.Index(label, marker); i >= 0 && i < end {
+			end = i
+		}
+	}
+	return label[:end], label[end:]
 }

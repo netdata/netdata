@@ -200,21 +200,20 @@ func (r recordedPlanSource) plansSQL(limit int) string {
 	case recordedPlansPgStatMonitor:
 		group = `SELECT s.planid::pg_catalog.text AS planid, pg_catalog.sum(s.calls)::pg_catalog.int8 AS calls,
     pg_catalog.sum(s.total_exec_time)::pg_catalog.float8 AS total_time, pg_catalog.sum(s.rows)::pg_catalog.int8 AS rows,
-    pg_catalog.max(s.bucket_start_time) AS seen, NULL::pg_catalog.text AS plan_type, pg_catalog.max(s.query_plan) AS plan_text
+    pg_catalog.max(s.bucket_start_time) AS seen, pg_catalog.max(s.query_plan) AS plan_text
   FROM ` + r.view + ` s
   WHERE s.cmd_type <> 0 AND s.planid IS NOT NULL AND ` + rowIDSQL(r.keys, "s.") + ` = $3
   GROUP BY s.planid`
 	case recordedPlansAurora:
 		group = `SELECT a.planid::pg_catalog.text AS planid, pg_catalog.sum(a.calls)::pg_catalog.int8 AS calls,
     pg_catalog.sum(a.total_exec_time)::pg_catalog.float8 AS total_time, pg_catalog.sum(a.rows)::pg_catalog.int8 AS rows,
-    pg_catalog.max(a.plan_captured_time) AS seen, pg_catalog.max(a.plan_type::pg_catalog.text) AS plan_type,
-    pg_catalog.max(a.explain_plan) AS plan_text
+    pg_catalog.max(a.plan_captured_time) AS seen, pg_catalog.max(a.explain_plan) AS plan_text
   FROM pg_catalog.aurora_stat_plans(true) a
   WHERE a.plan_type::pg_catalog.text = ANY (ARRAY['estimate', 'actual']) AND ` + rowIDSQL(r.keys, "a.") + ` = $3
   GROUP BY a.planid`
 	}
 	// Only the top plan and the requested one need their text.
-	return verifiedStatsReadSQL + `SELECT p.planid, p.calls, p.total_time, p.rows, p.seen, p.plan_type,
+	return verifiedStatsReadSQL + `SELECT p.planid, p.calls, p.total_time, p.rows, p.seen,
   pg_catalog.split_part(p.plan_text, E'\n', 1), CASE WHEN p.rank = 1 OR p.planid = $4 THEN p.plan_text END,
   pg_catalog.octet_length(p.plan_text), p.all_time, verified.ok
 FROM verified LEFT JOIN (
@@ -233,7 +232,6 @@ type recordedPlan struct {
 	totalTime float64 // milliseconds
 	rows      int64
 	seen      time.Time // pg_stat_monitor: start of the latest bucket; Aurora: capture time
-	planType  string    // Aurora: estimate or actual
 	firstLine string
 	text      string // read for the top plan and the requested one
 	textBytes int64
@@ -262,12 +260,13 @@ func (s *statementSource) readRecordedPlans(
 
 	var plans []recordedPlan
 	for rows.Next() {
-		var id, planType, firstLine, text sql.NullString
+		var id, firstLine, text sql.NullString
 		var calls, planRows, textBytes sql.NullInt64
 		var totalTime, allTime sql.NullFloat64
 		var seen sql.NullTime
 		var verified bool
-		if err := rows.Scan(&id, &calls, &totalTime, &planRows, &seen, &planType, &firstLine, &text, &textBytes, &allTime, &verified); err != nil {
+		err := rows.Scan(&id, &calls, &totalTime, &planRows, &seen, &firstLine, &text, &textBytes, &allTime, &verified)
+		if err != nil {
 			return nil, err
 		}
 		if !verified {
@@ -282,7 +281,6 @@ func (s *statementSource) readRecordedPlans(
 			totalTime: totalTime.Float64,
 			rows:      planRows.Int64,
 			seen:      seen.Time,
-			planType:  planType.String,
 			firstLine: strings.ToValidUTF8(firstLine.String, "�"),
 			text:      strings.ToValidUTF8(text.String, "�"),
 			textBytes: textBytes.Int64,
@@ -371,8 +369,9 @@ func (s *statementSource) choosePlan(
 	default:
 		i := slices.IndexFunc(sel.plans, func(p recordedPlan) bool { return p.id == choice })
 		if i < 0 {
-			return funcapi.ErrorResponse(404, "recorded plan %s of this statement is no longer in %s. "+
-				"Request info again to refresh the plan choices.", choice, s.recorded.name())
+			return funcapi.ErrorResponse(404, "plan %s is not among the recorded plans of this statement in %s: "+
+				"it may belong to another statement or have left the view. Choose auto, or request info again to "+
+				"refresh the plan choices.", choice, s.recorded.name())
 		}
 		sel.recorded = &sel.plans[i]
 	}
@@ -416,8 +415,8 @@ func (s planSelection) planOptions() []funcapi.ParamOption {
 		ID:   planChoiceGeneric,
 		Name: "Estimated generic plan",
 	}
-	if s.statement.refusal != "" {
-		generic.Name += " (not explained: " + s.statement.refusal + ")"
+	if reason := s.notExplained(); reason != "" {
+		generic.Name += " (not explained: " + reason + ")"
 		generic.Disabled = true
 	}
 	options := []funcapi.ParamOption{auto, generic}
@@ -500,7 +499,7 @@ func recordedPlanResponse(sel *planSelection) *funcapi.FunctionResponse {
 	cs := planColumnSet()
 	return &funcapi.FunctionResponse{
 		Status:            200,
-		Help:              recordedPlanHelp(sel, truncated),
+		Help:              recordedPlanHelp(sel, rows, truncated),
 		Columns:           cs.BuildColumns(),
 		Data:              planData(rows),
 		DefaultSortColumn: "rowId",
@@ -508,7 +507,7 @@ func recordedPlanResponse(sel *planSelection) *funcapi.FunctionResponse {
 }
 
 // recordedPlanHelp describes the recorded plan: where it comes from, its statistics, its limits and the statement.
-func recordedPlanHelp(sel *planSelection, truncated bool) string {
+func recordedPlanHelp(sel *planSelection, rows []planRow, truncated bool) string {
 	plan, stmt, src := sel.recorded, sel.statement, sel.recordedSource
 	var b strings.Builder
 	fmt.Fprintf(
@@ -525,15 +524,11 @@ func recordedPlanHelp(sel *planSelection, truncated bool) string {
 				"Its plan ID changes with the literal values in the plan, so one statement can have many similar plans.\n",
 		)
 	case recordedPlansAurora:
-		how := "with estimated costs"
-		if plan.planType == "actual" {
-			how = "with EXPLAIN ANALYZE measurements of one execution"
-		}
 		fmt.Fprintf(
 			&b,
 			"Aurora captured this plan %s. Aurora normalizes the statement text, but the plan text keeps the "+
 				"literal values of the execution it captured.\n",
-			how,
+			auroraCaptureContent(rows),
 		)
 	}
 	fmt.Fprintf(&b, "Plan statistics: %s, %s total, %d rows", countCalls(plan.calls), formatMillis(plan.totalTime), plan.rows)
@@ -556,6 +551,24 @@ func recordedPlanHelp(sel *planSelection, truncated bool) string {
 	fmt.Fprintf(&b, "Database: %s. Recorded role: %s.\n", orUnknown(stmt.database), orUnknown(stmt.roleName))
 	fmt.Fprintf(&b, "\nStatement: %s", strmutil.TruncateText(stmt.text, maxQueryTextLength))
 	return b.String()
+}
+
+// auroraCaptureContent says what the captured plan text holds: aurora_stat_plans.with_costs and with_analyze
+// decide whether it has estimated costs, measurements of one execution, both or neither.
+func auroraCaptureContent(rows []planRow) string {
+	estimated := slices.ContainsFunc(rows, func(r planRow) bool { return r.estimated })
+	measured := slices.ContainsFunc(rows, func(r planRow) bool { return strings.HasPrefix(r.details, "Actual: ") })
+	switch {
+	case estimated && measured:
+		return "with estimated costs and the EXPLAIN ANALYZE measurements of one execution"
+	case measured:
+		return "with the EXPLAIN ANALYZE measurements of one execution and without costs, so the cost, row and " +
+			"width columns are empty"
+	case estimated:
+		return "with estimated costs"
+	default:
+		return "without costs, so the cost, row and width columns are empty"
+	}
 }
 
 // noRecordedPlanNote explains, after an automatic choice fell back to the estimated plan, why no recorded plan showed.
