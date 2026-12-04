@@ -3,6 +3,8 @@
 package file
 
 import (
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -90,6 +92,27 @@ jobs:
 				assert.Equal(t, map[any]any{"enabled": true}, group.Configs[0].HA())
 				assert.Equal(t, map[any]any{"name": "own-unit"}, group.Configs[1].HA())
 				assert.Nil(t, group.Configs[2].HA())
+			},
+		},
+		"static, CRLF and LF give equal jobs": {
+			test: func(t *testing.T, tmp *tmpDir) {
+				reg := confgroup.Registry{"module": {}}
+				const content = "ha:\n  enabled: yes\n  group: dc1\njobs:\n  - name: core\n    address: 192.0.2.10:161\n"
+				require.NoError(t, os.MkdirAll(tmp.join("lf"), 0o755))
+				require.NoError(t, os.MkdirAll(tmp.join("crlf"), 0o755))
+				lf := tmp.join("lf/module.conf")
+				crlf := tmp.join("crlf/module.conf")
+				tmp.writeString(lf, content)
+				tmp.writeString(crlf, strings.ReplaceAll(content, "\n", "\r\n"))
+
+				lfGroup, err := parse(reg, lf)
+				require.NoError(t, err)
+				crlfGroup, err := parse(reg, crlf)
+				require.NoError(t, err)
+
+				require.Len(t, lfGroup.Configs, 1)
+				assert.Equal(t, map[any]any{"enabled": true, "group": "dc1"}, lfGroup.Configs[0].HA())
+				assert.Equal(t, lfGroup.Configs, crlfGroup.Configs)
 			},
 		},
 		"static, default: +job +conf +module (merge all)": {
