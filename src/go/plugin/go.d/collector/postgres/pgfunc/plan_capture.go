@@ -34,6 +34,9 @@ const (
 	maxEventStatementBytes = 16 << 10
 )
 
+// skippedReserved says why a round stops: the collector cannot spare a connection besides the metrics one.
+const skippedReserved = "the metrics connection is reserved"
+
 // planConfirmInterval bounds the events of a statement's plan: at most one per interval, so events stay bounded by the
 // distinct plans a statement uses in a day even when plans alternate. A plan still in use gets an event again after
 // it, so that every plan in use within the history's retention has an event.
@@ -176,7 +179,7 @@ func (p *PlanCapture) Round(
 	}
 	var round CaptureRound
 	if !p.router.deps.PlanConnAllowed() {
-		round.Skipped = "the metrics connection is reserved"
+		round.Skipped = skippedReserved
 		return round, nil
 	}
 
@@ -203,10 +206,14 @@ func (p *PlanCapture) Round(
 			break
 		}
 		if !p.router.deps.PlanConnAllowed() {
-			round.Skipped = "the metrics connection is reserved"
+			round.Skipped = skippedReserved
 			break
 		}
-		status := p.capture(ctx, now, item, write)
+		status, reserved := p.capture(ctx, now, item, write)
+		if reserved {
+			round.Skipped = skippedReserved
+			break
+		}
 		if status != 0 {
 			if round.Failed == nil {
 				round.Failed = make(map[int]int)
@@ -247,7 +254,7 @@ func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([
 	}
 	defer read.close()
 	if read.usingMetrics {
-		return nil, "the metrics connection is reserved", nil
+		return nil, skippedReserved, nil
 	}
 	source, resp := p.router.openListingSource(ctx, read.tx, timeout)
 	if resp != nil {
@@ -281,13 +288,15 @@ func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([
 	return work, "", nil
 }
 
-// capture records the plan a statement uses now and returns the status of a failure, 0 on success.
+// capture records the plan a statement uses now and returns the status of a failure, 0 on success. It reports
+// reserved when planning stopped because the metrics connection became reserved: the round ends there, and the
+// statement does not wait.
 func (p *PlanCapture) capture(
 	ctx context.Context,
 	now time.Time,
 	item captureWork,
 	write func(PlanEvent) error,
-) int {
+) (status int, reserved bool) {
 	source := PlanSourceGeneric
 	if item.stmt.recordedPlans > 0 {
 		source = item.source.planSource()
@@ -302,7 +311,6 @@ func (p *PlanCapture) capture(
 		p.states[item.id] = st
 	}
 
-	var status int
 	switch {
 	case source != PlanSourceGeneric && item.readErr != nil:
 		status = 503
@@ -312,9 +320,12 @@ func (p *PlanCapture) capture(
 		status = 400 // Netdata does not explain it: the same refusal as Query Plan, before any connection
 	default:
 		status = p.genericEvent(ctx, now, st, item, write)
+		if status != 0 && !p.router.deps.PlanConnAllowed() {
+			return 0, true // planning met the reservation: not the statement's failure
+		}
 	}
 	if ctx.Err() != nil {
-		return 0 // stopping: not the statement's failure
+		return 0, false // stopping: not the statement's failure
 	}
 	switch status {
 	case 0:
@@ -325,7 +336,7 @@ func (p *PlanCapture) capture(
 		st.failures++
 		st.skip = min(1<<min(st.failures-1, 16), captureRoundsPerDay)
 	}
-	return status
+	return status, false
 }
 
 // genericEvent plans the statement and writes the event eventFor decides for its plan.

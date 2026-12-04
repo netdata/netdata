@@ -461,6 +461,35 @@ func TestPlanCapture_Skipped(t *testing.T) {
 		}, round)
 		assert.Empty(t, events)
 	})
+	t.Run("the metrics connection becomes reserved while planning", func(t *testing.T) {
+		pt := newPlanTest(t, Config{})
+		pt.conn.params = "2"
+		plan, fingerprint := genericJoinPlan(t, pt.conn.plan)
+		allowed := true
+		deps := pt.router.deps.(testDeps)
+		deps.planAllowed = func() bool { return allowed }
+		pt.router.deps = deps
+		pt.conn.afterBegin = func(context.Context) { allowed = false }
+		capture := newTestCapture(pt)
+		var log eventLog
+		stmt := charted(stmtJoin, captureJoinID)
+		due := []CaptureStatement{captureJoinID}
+
+		pt.expectGenericCapture(due, stmt)
+		round, events := log.run(t, capture, captureAt, captureJoinID)
+		assert.Equal(t, CaptureRound{
+			Skipped: "the metrics connection is reserved",
+		}, round, "the round stops, and the statement has no failure")
+		assert.Empty(t, events)
+
+		// The statement does not wait: the next round plans it.
+		allowed, pt.conn.afterBegin = true, nil
+		next := captureAt.Add(captureRound)
+		pt.expectGenericCapture(due, stmt)
+		round, events = log.run(t, capture, next, captureJoinID)
+		assert.Equal(t, CaptureRound{}, round)
+		assert.Equal(t, []PlanEvent{genericEvent(next, PlanEventObserved, plan, fingerprint, "")}, events)
+	})
 	t.Run("the statistics view fails", func(t *testing.T) {
 		pt := newPlanTest(t, Config{})
 		expectSafeReadTransaction(pt.mock)
