@@ -2038,6 +2038,57 @@ The source of the remaining CPU cost is open for the stage 3 checkpoint.
 
 [Signed smoothed-selector source, profiles and restore measurements](streaming-smoothed-selector-qualification.json)
 
+**Raw extended matrices.** For `m[w] anchored` and `m[w] smoothed`,
+the raw matrix reader scans one series through its widened interval.
+It keeps two boundary values for the reference extension arithmetic.
+After that scan succeeds, it emits the opening boundary, revisits any
+strictly interior samples on the same handle, and emits the closing
+boundary. Empty interiors require no second pass. A sample exactly
+on either edge appears once. A submillisecond width can round to
+zero and produce two endpoints with the same timestamp, as in the
+reference. An admitted stale histogram creates a histogram lane and
+raises the modifier error. A stale histogram exactly at the open
+lower edge is excluded. Source errors during the initial scan precede
+the modifier error. A provider failure during interior replay aborts
+the provisional response.
+[Pinned matrix acquisition](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L2891) · [Endpoint calculation](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L4946)
+
+The logical sample count includes the synthetic endpoints and the
+original interior. On a dense in-memory fixture, both extended matrices
+had ten output points. The pinned engine and streaming reported ten.
+Frozen reported the widened population of 21 for anchored and 34 for
+smoothed. This is a second pre-existing difference in the public
+`totalQueryableSamples` statistic. The corresponding streaming
+physical-read counters were 21 and 34.
+
+The six streaming panels reached 13,310 of 21,442 cases, adding 24.
+All 208,368 previously completed response records were identical.
+Each optimized build passed 1,234 unit tests with two ignored. All
+198 focused Go cases matched in both evaluators across both builds and
+three page sizes. The public provider passed 1,464 comparisons and 240
+supplemental checks for replay and empty intervals. Injected replay
+failures preserved the provider error and released the handle and
+provisional opening point.
+
+| Tier-0 gauge, first / repeat HTTP ms | Native latest | Frozen | Streaming | Paired streaming / native |
+|---|---:|---:|---:|---:|
+| Anchored | 3.615 / 1.361 | 3.842 / 1.665 | 3.436 / 1.590 | 0.97× / 1.20× |
+| Smoothed | 3.193 / 1.322 | 3.486 / 1.623 | 3.470 / 1.396 | 1.15× / 1.06× |
+
+Four crossed restore sets per modifier returned exactly the same 33
+tier-0 timestamps and values as native latest on the integer grid.
+This covered 114 timed and observed responses and 3,762 values.
+Nineteen separate control responses covered fixed clocks and fractional
+interpolation. Paired streaming/frozen repeat wall times were 0.970×
+and 0.907× for anchored and smoothed. Repeat CPU ratios were 0.973×
+and 0.895×. Delivered positions fell from 528 to 98 for anchored and from
+544 to 101 for smoothed. Both went from eight cursors to one and from
+3,152 to 592 codec-prefix positions. First-use and warm owned peaks
+were 671,838 and 79,227 B for both PromQL arms. Both pinned 299,187
+and 3,272 B, respectively, and released all final ownership and pins.
+
+[Signed raw-matrix source, boundary cases and native costs](streaming-raw-extended-matrix-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
