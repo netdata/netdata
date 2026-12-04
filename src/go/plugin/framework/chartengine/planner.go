@@ -196,6 +196,7 @@ type chartState struct {
 
 type planBuildContext struct {
 	out               *Plan
+	updateBuffer      *updateBuffer
 	reader            metrix.Reader
 	collectMeta       metrix.CollectMeta
 	buildCycle        uint64
@@ -270,6 +271,7 @@ func (e *Engine) buildPlan(
 	reader metrix.Reader,
 	retired map[string]*materializedChartState,
 	journal *planJournal,
+	buffer *updateBuffer,
 ) (Plan, materializedState, bool, error) {
 	out := Plan{
 		Actions:            make([]EngineAction, 0, e.state.hints.actions),
@@ -320,6 +322,7 @@ func (e *Engine) buildPlan(
 	}
 	ctx.retired = retired
 	ctx.journal = journal
+	ctx.updateBuffer = buffer
 	var candidateChartCount int
 	// Chart scratch is not reachable from the plan or the staged state, so it goes back
 	// on every exit, a panic included.
@@ -1029,6 +1032,10 @@ func (e *Engine) materializePlanCharts(ctx *planBuildContext) error {
 	}
 	sort.Strings(chartIDs)
 	ctx.chartIDs = chartIDs
+	if b := ctx.updateBuffer; b != nil {
+		// Exactly one update per observed chart. Allocate before taking slot addresses.
+		*b = slices.Grow((*b)[:0], len(chartIDs))
+	}
 
 	for _, chartID := range chartIDs {
 		cs := ctx.chartsByID[chartID]
@@ -1163,7 +1170,12 @@ func (e *Engine) materializePlanCharts(ctx *planBuildContext) error {
 		if ctx.index.hasVariables() {
 			update.Variables = ctx.chartVariableValues(cs)
 		}
-		ctx.out.Actions = append(ctx.out.Actions, update)
+		if b := ctx.updateBuffer; b != nil {
+			*b = append(*b, bufferedUpdate{Action: update})
+			ctx.out.Actions = append(ctx.out.Actions, &(*b)[len(*b)-1])
+		} else {
+			ctx.out.Actions = append(ctx.out.Actions, update)
+		}
 		matChart.storeScratchEntries(ctx.journal, cs.adoptedScratchEntries(), cs.entriesOwner)
 		matChart.pruneScratchEntries(ctx.journal, cs.currentBuildSeq)
 	}

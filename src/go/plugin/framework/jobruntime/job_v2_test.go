@@ -2894,8 +2894,9 @@ func TestJobV2CleanupTrackerRecordsCommittedPlansPerOwner(t *testing.T) {
 	}
 	state := requireDefaultScopeState(t, job)
 
-	state.host.commitSuccessfulEmission(chartengine.Plan{
-		Actions: []chartengine.EngineAction{
+	state.host.commitSuccessfulEmission(chartengine.EmissionAttempt{
+		HasActions: true,
+		LifecycleActions: []chartengine.EngineAction{
 			chartengine.CreateDimensionAction{
 				ChartID:   "workers_busy",
 				ChartMeta: globalMeta,
@@ -2912,8 +2913,9 @@ func TestJobV2CleanupTrackerRecordsCommittedPlansPerOwner(t *testing.T) {
 	assert.Equal(t, globalHost, state.host.cleanupOwner)
 
 	// A nonempty emission on another host replaces the old host's inventory.
-	state.host.commitSuccessfulEmission(chartengine.Plan{
-		Actions: []chartengine.EngineAction{
+	state.host.commitSuccessfulEmission(chartengine.EmissionAttempt{
+		HasActions: true,
+		LifecycleActions: []chartengine.EngineAction{
 			chartengine.CreateChartAction{
 				ChartID: "queue_depth",
 				Meta:    vnodeMeta,
@@ -2928,8 +2930,9 @@ func TestJobV2CleanupTrackerRecordsCommittedPlansPerOwner(t *testing.T) {
 	}, state.host.cleanupCharts)
 	assert.Equal(t, vnodeHost, state.host.cleanupOwner)
 
-	state.host.commitSuccessfulEmission(chartengine.Plan{
-		Actions: []chartengine.EngineAction{
+	state.host.commitSuccessfulEmission(chartengine.EmissionAttempt{
+		HasActions: true,
+		LifecycleActions: []chartengine.EngineAction{
 			chartengine.RemoveChartAction{
 				ChartID: "queue_depth",
 				Meta:    vnodeMeta,

@@ -747,3 +747,33 @@ func TestApplyPlanCollectionTimeRule(t *testing.T) {
 		})
 	}
 }
+
+func TestBufferedUpdateWireAndPreflight(t *testing.T) {
+	update := UpdateChartAction{
+		ChartID:   "sample",
+		Values:    []UpdateDimensionValue{{Name: "busy", Int64: 7}, {Name: "idle", IsEmpty: true}},
+		Variables: []UpdateVariableValue{{Name: "limit", Value: 12.5}},
+	}
+	emit := func(action EngineAction, env EmitEnv) (string, error) {
+		var wire bytes.Buffer
+		plan := Plan{Actions: []EngineAction{action, CreateChartAction{ChartID: "definition"}}}
+		err := ApplyPlan(netdataapi.New(&wire), plan, env)
+		return wire.String(), err
+	}
+	env := EmitEnv{TypeID: "job", CollectedAt: testSample}
+	want, err := emit(update, env)
+	require.NoError(t, err)
+	got, err := emit(&bufferedUpdate{Action: update}, env)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+
+	got, err = emit(&bufferedUpdate{Action: update}, EmitEnv{TypeID: "job"})
+	require.ErrorContains(t, err, "collection time")
+	require.Empty(t, got)
+
+	env.TypeID = strings.Repeat("x", maxTypeIDLen-2)
+	got, err = emit(&bufferedUpdate{Action: update}, env)
+	require.ErrorIs(t, err, ErrTypeIDBudgetExceeded)
+	require.ErrorContains(t, err, ".sample")
+	require.Empty(t, got)
+}

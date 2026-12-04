@@ -22,6 +22,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/hostoutput"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/internal/chartbatch"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/runtimecomp"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/tickstate"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
@@ -185,8 +186,7 @@ type jobV2PreparedEmission struct {
 
 type jobV2PreparedScopeEmission struct {
 	scope    *jobV2ScopeState
-	attempt  chartengine.PlanAttempt
-	plan     chartengine.Plan
+	attempt  chartengine.EmissionAttempt
 	decision jobV2EmissionDecision
 	output   []byte
 	live     bool
@@ -208,6 +208,7 @@ type jobV2ScopeState struct {
 	scopeKey string
 	scope    metrix.HostScope
 	engine   *chartengine.Engine
+	updates  chartbatch.Buffer[chartengine.UpdateChartAction, chartengine.ActionKind]
 	host     jobV2HostState
 }
 
@@ -724,16 +725,11 @@ func (j *JobV2) prepareScopeEmission(
 	candidate *chartengine.TemplateSet,
 	outputs *[]byte,
 ) (prepared jobV2PreparedScopeEmission, ok bool) {
-	var attempt chartengine.PlanAttempt
+	var attempt chartengine.EmissionAttempt
 	var decision jobV2EmissionDecision
 	var state *jobV2ScopeState
 	var err error
 	defer func() {
-		if r := recover(); r != nil {
-			attempt.Abort()
-			j.buf.Reset()
-			panic(r)
-		}
 		if !ok {
 			if decision.owner != nil && (state == nil || decision.owner != state.host.owner) {
 				decision.owner.Release()
@@ -764,25 +760,25 @@ func (j *JobV2) prepareScopeEmission(
 		}
 	}
 
-	attempt, err = state.engine.PreparePlanWithOptions(
+	stage := "build plan"
+	attempt, err = state.engine.PrepareEmission(
 		j.store.Read(metrix.ReadRaw(), metrix.ReadFlatten(), metrix.ReadHostScope(state.scopeKey)),
 		chartengine.PlanOptions{TemplateSet: candidate, ResetMaterialized: decision.needEngineReload},
+		&state.updates,
+		func(actions []chartengine.EngineAction) error {
+			stage = "prepare vnode emission"
+			if err := j.prepareScopeVnodeEmission(state, &decision, len(actions) > 0); err != nil {
+				return err
+			}
+			j.buf.Reset()
+			env := j.emitEnv(decision)
+			env.CollectedAt = sample
+			stage = "apply plan"
+			return chartemit.ApplyPlan(j.api, chartengine.Plan{Actions: actions}, env)
+		},
 	)
 	if err != nil {
-		j.Warningf("build plan for host scope %q failed: %v", state.scopeKey, err)
-		return jobV2PreparedScopeEmission{}, false
-	}
-	plan := attempt.Plan()
-	if err := j.prepareScopeVnodeEmission(state, &decision, plan); err != nil {
-		j.Warningf("prepare vnode emission for host scope %q failed: %v", state.scopeKey, err)
-		return jobV2PreparedScopeEmission{}, false
-	}
-
-	j.buf.Reset()
-	env := j.emitEnv(decision)
-	env.CollectedAt = sample
-	if err := chartemit.ApplyPlan(j.api, plan, env); err != nil {
-		j.Warningf("apply plan for host scope %q failed: %v", state.scopeKey, err)
+		j.Warningf("%s for host scope %q failed: %v", stage, state.scopeKey, err)
 		return jobV2PreparedScopeEmission{}, false
 	}
 	start := len(*outputs)
@@ -793,7 +789,6 @@ func (j *JobV2) prepareScopeEmission(
 	prepared = jobV2PreparedScopeEmission{
 		scope:    state,
 		attempt:  attempt,
-		plan:     plan,
 		decision: decision,
 		output:   output,
 		live:     live,
@@ -808,7 +803,7 @@ func (j *JobV2) commitScopeEmission(prepared *jobV2PreparedScopeEmission) {
 	state := prepared.scope
 	decision := prepared.decision
 
-	state.host.commitSuccessfulEmission(prepared.plan, decision)
+	state.host.commitSuccessfulEmission(prepared.attempt, decision)
 	if !prepared.live && len(state.host.cleanupCharts) == 0 {
 		state.host.owner.Release()
 		delete(j.scopeStates, state.scopeKey)
@@ -849,9 +844,9 @@ func (j *JobV2) currentVnode() vnodes.VirtualNode {
 func (j *JobV2) prepareScopeVnodeEmission(
 	state *jobV2ScopeState,
 	decision *jobV2EmissionDecision,
-	plan chartengine.Plan,
+	hasActions bool,
 ) error {
-	if decision == nil || !decision.targetHost.isVnode() || len(plan.Actions) == 0 {
+	if decision == nil || !decision.targetHost.isVnode() || !hasActions {
 		return nil
 	}
 	if state == nil {

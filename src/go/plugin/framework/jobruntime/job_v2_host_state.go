@@ -90,11 +90,11 @@ func (s *jobV2HostState) prepareScopedEmission(scope metrix.HostScope) (jobV2Emi
 	return decision, nil
 }
 
-func (s *jobV2HostState) commitSuccessfulEmission(plan chartengine.Plan, decision jobV2EmissionDecision) {
+func (s *jobV2HostState) commitSuccessfulEmission(emission chartengine.EmissionAttempt, decision jobV2EmissionDecision) {
 	if s == nil {
 		return
 	}
-	if len(plan.Actions) == 0 {
+	if !emission.HasActions {
 		if decision.needEngineReload {
 			// Quiet host switches still need to finish after the scope attempt commits.
 			s.engineHost = decision.targetHost
@@ -112,7 +112,7 @@ func (s *jobV2HostState) commitSuccessfulEmission(plan chartengine.Plan, decisio
 	if s.cleanupOwner != decision.targetHost {
 		clear(s.cleanupCharts)
 	}
-	s.cleanupCharts.Record(plan)
+	s.cleanupCharts.Record(chartengine.Plan{Actions: emission.LifecycleActions})
 	s.cleanupOwner = decision.targetHost
 }
 
