@@ -2265,6 +2265,59 @@ wide runs ranged from 1.45% to 15.89%.
 
 [Signed matcher, identity and DBengine measurements](streaming-moving-selector-rosters-qualification.json)
 
+#### Label rewrites over stored window results
+
+An ungrouped window can feed a chain of `label_join` and `label_replace`
+calls on an instant, fixed or moving clock. Selectors and windows share
+literal validation, label rewriting and hash checks. Preflight holds
+one hash per series and call depth. It releases those hashes before
+opening any sample cursor. Publication rewrites a productive series
+once, even when it emits many ticks.
+
+With immediate name removal, a label call over `rate` reads an empty
+`__name__`. With delayed removal, each call sees the labels its child
+currently holds. Writing `__name__` clears the pending removal for that
+member. A missed regular expression preserves it. Pinned Prometheus
+hashes the full current labels after each label call, then removes marked
+labels at root cleanup. Across three clocks an outer rewrite copied the
+original metric names into `m=a` and `m=b`, preserving two output rows.
+The same input raised a duplicate-label error in immediate mode.
+Streaming deferred the potential collision before reading samples.
+A later provider failure discarded earlier rows and annotations.
+
+Source `5567740de5` completed 13,419 of 21,442 cases in each private
+cell, up by 48. All 208,878 previously completed responses were
+byte-identical across the twelve cells. Both builds passed 1,238 units
+with two ignored. The 248-expression focused suite had 1,368 exact
+streaming results and 120 pre-read declines. The additional 36-case
+nested-name suite and the public provider's 1,044 controls exercised
+intermediate label identity, failed rewrites and aborts.
+
+Four balanced DBengine restores timed an ordered join and replace over
+four one-second `last_over_time` outputs per member. The native latest
+query verified the input values and timestamps. The two PromQL arms
+also compared the resulting labels. All 6,048 scored values matched.
+
+| Members | Frozen first / repeat, ms | Streaming first / repeat, ms | Fetched positions, frozen / streaming | Peak owned bytes, frozen / streaming |
+|---:|---:|---:|---:|---:|
+| 1 | 5.69 / 3.29 | 5.12 / 2.25 | 68 / 4 | 689,093 / 678,917 |
+| 20 | 35.45 / 23.64 | 19.49 / 5.70 | 1,360 / 80 | 810,715 / 767,972 |
+
+The 20-member observer used 20 cursors against 320 in frozen. Both
+pinned 299,406 B on first use and released all owned and pinned memory.
+The singleton bare query initially measured 1.42× the predecessor's
+repeat wall time and 1.29× its CPU. A follow-up used eight balanced
+blocks, 32 fresh restores and 896 verified responses. Under 42.62–51.45%
+host CPU pressure, the A/A-normalized warm CPU ratio was 0.978
+(interval 0.892–1.035). The warm wall ratio was 1.139 (0.801–1.439).
+The direct A/B wall ratio was 1.268. Cold normalized CPU was 1.142
+(1.042–1.347), with a same-binary orientation effect. An independent
+generic C provider measured 77 additional instructions per complete
+bare request, or 0.095%, with identical reads and outputs. The HTTP wall
+cost remains unresolved.
+
+[Signed label semantics, provider checks and storage measurements](streaming-stored-window-labels-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
