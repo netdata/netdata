@@ -156,7 +156,6 @@ func testFDWriterRetry(t *testing.T) {
 	}
 	winner, loser := contenders[0], contenders[1]
 	require.NoError(t, winner.collect(t), "first collection after lock release")
-	require.ErrorIs(t, loser.collect(t), unix.EBUSY, "the second job must not replace the live publisher")
 
 	active, activeSHM := openRetryObject(t, retrySHMPath)
 	_, activeSem := openRetryObject(t, retrySemPath)
@@ -183,13 +182,16 @@ func testFDWriterRetry(t *testing.T) {
 	require.EqualValues(t, 1, read32(fd[20:]), "close errors")
 	require.EqualValues(t, retryInterval, read32(fd[24:]), "FD row interval")
 
-	stamp.Store(103)
-	loser.reader.counts.Open += 10
-	require.ErrorIs(t, loser.collect(t), unix.EBUSY)
-	reopened, reopenedSHM := openRetryObject(t, retrySHMPath)
-	require.True(t, os.SameFile(activeSHM, reopenedSHM))
-	require.True(t, os.SameFile(activeSem, retryFileInfo(t, retrySemPath)))
-	require.Equal(t, current, readRetrySnapshot(t, reopened), "loser changed the committed snapshot")
+	// Compare against the winner's own commit after each losing collection.
+	for _, sampleStamp := range []uint64{102, 103} {
+		stamp.Store(sampleStamp)
+		loser.reader.counts.Open++
+		require.ErrorIs(t, loser.collect(t), unix.EBUSY)
+		reopened, reopenedSHM := openRetryObject(t, retrySHMPath)
+		require.True(t, os.SameFile(activeSHM, reopenedSHM))
+		require.True(t, os.SameFile(activeSem, retryFileInfo(t, retrySemPath)))
+		require.Equal(t, current, readRetrySnapshot(t, reopened), "loser changed the committed snapshot")
+	}
 
 	for _, contender := range contenders {
 		require.Nil(t, contender.job.Run.Failure())
