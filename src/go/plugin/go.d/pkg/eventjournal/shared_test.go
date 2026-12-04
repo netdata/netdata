@@ -137,29 +137,44 @@ func TestSharedWriterConcurrentProducers(t *testing.T) {
 	assert.EqualValues(t, 1, opens.Load(), "producer starts and stops never reopen the stream")
 }
 
-// The first worker failure stops the stream; the next Write replaces it and history continues.
+// The first worker failure stops the stream; the next Write replaces it and history continues. A failure whose error
+// wraps ErrQueueFull is still a failure, not a full queue.
 func TestSharedWriterReopensAfterFailure(t *testing.T) {
-	dir := t.TempDir()
-	failures := make(chan error, 4)
-	var opens atomic.Int64
-	sw := newTestSharedWriter(dir, testPolicy, func(err error) { failures <- err }, &opens)
-
-	require.NoError(t, sw.Write(t.Context(), newTestEvent("before")))
-	bad := newTestEvent("bad")
-	bad.err = errors.New("bad entry")
-	require.NoError(t, sw.Write(t.Context(), bad))
-	select {
-	case err := <-failures:
-		assert.EqualError(t, err, "bad entry")
-	case <-time.After(5 * time.Second):
-		t.Fatal("the worker failure was not reported")
+	tests := map[string]struct {
+		encodeErr error
+	}{
+		"encoder error": {
+			encodeErr: errors.New("bad entry"),
+		},
+		"encoder error wrapping ErrQueueFull": {
+			encodeErr: fmt.Errorf("bad entry: %w", ErrQueueFull),
+		},
 	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			failures := make(chan error, 4)
+			var opens atomic.Int64
+			sw := newTestSharedWriter(dir, testPolicy, func(err error) { failures <- err }, &opens)
 
-	require.NoError(t, sw.Write(t.Context(), newTestEvent("after")))
-	require.NoError(t, sw.Close())
-	assert.EqualValues(t, 2, streamEntries(t, dir))
-	assert.Empty(t, failures, "each failure is reported once")
-	assert.EqualValues(t, 2, opens.Load(), "the failed stream was replaced once")
+			require.NoError(t, sw.Write(t.Context(), newTestEvent("before")))
+			bad := newTestEvent("bad")
+			bad.err = test.encodeErr
+			require.NoError(t, sw.Write(t.Context(), bad))
+			select {
+			case err := <-failures:
+				assert.Equal(t, test.encodeErr, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("the worker failure was not reported")
+			}
+
+			require.NoError(t, sw.Write(t.Context(), newTestEvent("after")))
+			require.NoError(t, sw.Close())
+			assert.EqualValues(t, 2, streamEntries(t, dir))
+			assert.Empty(t, failures, "each failure is reported once")
+			assert.EqualValues(t, 2, opens.Load(), "the failed stream was replaced once")
+		})
+	}
 }
 
 // A failed open is returned to the producer; a later Write opens the stream once the cause is gone.

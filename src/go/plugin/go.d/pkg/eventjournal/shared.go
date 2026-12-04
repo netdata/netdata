@@ -64,7 +64,8 @@ func (s *SharedWriter[T]) Write(ctx context.Context, entry T) error {
 	}
 	if s.writer != nil {
 		err := s.writer.Write(entry)
-		if err == nil || errors.Is(err, ErrQueueFull) {
+		// Decide by the worker state, not the error: a failure error may itself wrap ErrQueueFull.
+		if err == nil || s.writer.failure() == nil {
 			return err
 		}
 		// Only a worker failure gets here. Close returns that failure again, joined with any close error, and always
