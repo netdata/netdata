@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"cmp"
+	"errors"
 	"math"
 	"slices"
 	"strconv"
@@ -153,58 +154,100 @@ func (c *Collector) forgetStatements(now time.Time) {
 	c.stmts.detectAt = now.Add(statementDetectEvery)
 }
 
+var errStatementSnapshotChanged = errors.New("pg_stat_statements source, settings or visibility changed during the snapshot")
+
+// statementReadFacts pairs the installed column set with facts read using that set.
+func (c *Collector) statementReadFacts() (*statementSource, statementFacts, error) {
+	s := &c.stmts
+	src := s.source
+	facts, err := c.doQueryStatementFacts(src)
+	if err != nil {
+		return nil, facts, err
+	}
+	if facts.version == src.version && (s.facts.version == "" || facts.started == s.facts.started) {
+		return src, facts, nil
+	}
+	started := facts.started
+	src, err = c.detectStatementSource()
+	if err != nil || src == nil {
+		return nil, facts, err
+	}
+	facts, err = c.doQueryStatementFacts(src)
+	if err == nil && (facts.version != src.version || facts.started != started) {
+		err = errStatementSnapshotChanged
+	}
+	return src, facts, err
+}
+
+func (f statementFacts) sameVisibility(other statementFacts) bool {
+	return f.readAllStats == other.readAllStats && f.roleOID == other.roleOID
+}
+
+// Counters and reset metadata live in PostgreSQL shared memory. A SQL transaction alone cannot freeze both.
+func (f statementFacts) sameScan(other statementFacts) bool {
+	return f.started == other.started && f.version == other.version && f.deallocReset == other.deallocReset &&
+		f.sameVisibility(other) && f.track == other.track && f.trackPlanning == other.trackPlanning
+}
+
+// readStatementSnapshot fills scratch storage. Only a complete, comparable scan may advance the baseline or scores.
+func (c *Collector) readStatementSnapshot(src *statementSource, facts statementFacts) (int64, error) {
+	entries, err := c.doQueryStatements(src, facts, c.stmts.cur)
+	if err != nil {
+		return 0, err
+	}
+	after, err := c.doQueryStatementFacts(src)
+	if err != nil {
+		return 0, err
+	}
+	if !facts.sameScan(after) {
+		return 0, errStatementSnapshotChanged
+	}
+	return entries, nil
+}
+
 func (c *Collector) readStatements(now time.Time, interval time.Duration) error {
 	s := &c.stmts
-	facts, err := c.doQueryStatementFacts(s.source)
+	src, facts, err := c.statementReadFacts()
 	if err != nil {
 		return err
 	}
-	if s.baseline && facts.started != s.facts.started {
-		// A restart, or a reconnect to another server: settings and the extension version can differ.
-		src, err := c.detectStatementSource()
-		if err != nil {
-			return err
-		}
-		if src == nil {
-			c.forgetStatements(now)
-			return nil
-		}
-		s.source = src
+	if src == nil {
+		c.forgetStatements(now)
+		return nil
 	}
 
 	// track = none: entries stop counting, and zeros would look like an idle server.
 	if facts.track == "none" {
-		src := s.source
 		*s = newStatementStats()
-		s.source = src
+		s.source, s.facts = src, facts
 		return nil
 	}
 
-	src := s.source
-	window := facts.now - s.facts.now
-	// Without toplevel (before 1.9), track = all also stores nested statements, whose time their callers include:
-	// there are no server totals then, and a window that started with the other setting is not comparable.
-	serverTotals := src.toplevel || facts.track != "all"
-	rebase := !s.baseline || facts.started != s.facts.started || facts.readAllStats != s.facts.readAllStats ||
-		(!src.toplevel && facts.track != s.facts.track) ||
-		window <= 0 || window > statementMaxWindows*interval.Seconds()
-	planning := src.planning && facts.trackPlanning
-	ranking := c.MaxStatements > 0
-
 	clear(s.cur)
-	entries, err := c.doQueryStatements(src, func(key statementKey, v statementCounters) { s.cur[key] = v })
+	entries, err := c.readStatementSnapshot(src, facts)
 	if err != nil {
-		// A read that fails mid-rows is discarded whole: the retry compares with the last complete snapshot.
 		clear(s.cur)
 		return err
 	}
 
+	if src.entriesOnly() && !s.source.entriesOnly() {
+		*s = newStatementStats()
+	}
+	s.source = src
+	window := facts.now - s.facts.now
+	rebase := !s.baseline || facts.started != s.facts.started || facts.version != s.facts.version ||
+		!facts.sameVisibility(s.facts) || (!src.toplevel && facts.track != s.facts.track) ||
+		window <= 0 || window > statementMaxWindows*interval.Seconds()
 	if rebase && s.baseline {
 		// Charts keep their place with a gap for the window that cannot be measured.
 		s.emptyValues()
 	}
 	s.entriesOn = true
 	s.entries = [2]float64{float64(entries), float64(max(src.max-entries, 0))}
+	if src.entriesOnly() {
+		s.finishSnapshot(facts)
+		return nil
+	}
 
 	if rebase {
 		clear(s.scores)
@@ -215,11 +258,13 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 
 	// pg_stat_statements sets stats_reset only when pg_stat_statements_reset() removed every entry: all entries are
 	// new then, and the evictions count restarted.
-	fullReset := facts.deallocReset != s.facts.deallocReset
+	fullReset := facts.deallocReset.Valid && s.facts.deallocReset.Valid && facts.deallocReset != s.facts.deallocReset
 	prev := s.prev
 	if fullReset {
 		prev = nil
 	}
+	planning := src.planning && facts.trackPlanning
+	ranking := c.MaxStatements > 0
 	var total statementCounters
 	for key, v := range s.cur {
 		d := statementDelta(src, prev, key, v)
@@ -233,8 +278,9 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 		}
 	}
 
-	s.serverOn = serverTotals
-	if serverTotals {
+	// On PostgreSQL 10–13, track=all includes nested work in both the inner query and its caller.
+	s.serverOn = src.toplevel || facts.track != "all"
+	if s.serverOn {
 		v := statementValues(total, window, planning, 0)
 		copy(s.server[:], v[:serverStatementFieldCount])
 	}
@@ -413,7 +459,7 @@ func (c *Collector) rankStatements(now time.Time) {
 			selected[key] = old
 			continue
 		}
-		// New labels are a new chart identity, so the instruments are new too.
+		// The instrument binds the display names as well as the stable OID labels.
 		selected[key] = &selectedStatement{database: database, user: user, values: emptyStatementValues()}
 	}
 	s.selected = selected

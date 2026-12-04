@@ -1,7 +1,7 @@
 ## extension
- nspname | max  | block_size 
----------+------+------------
- public  | 5000 | 8192
+ nspname | max  | block_size | extversion | server_version
+---------+------+------------+------------+---------------
+ public  | 5000 | 8192 | 1.7 | 120022
 
 ## columns
      column_name     
@@ -35,9 +35,9 @@
 -------------
 
 ## facts
- track | track_planning |      started      |        now        | read_all_stats | dealloc | dealloc_reset 
--------+----------------+-------------------+-------------------+----------------+---------+---------------
- top   | off            | 1796295384.972872 | 1796298740.114665 | t              |        |               
+ track | track_planning |      started      |        now        | read_all_stats | dealloc | dealloc_reset | extversion | role_oid
+-------+----------------+-------------------+-------------------+----------------+---------+---------------+------------+---------
+ top   | off            | 1796295384.972872 | 1796298740.114665 | t              |        | | 1.7 | 10
 
 ## statements
  userid | dbid  |       queryid        | toplevel | calls |      exec_time      | plans | plan_time | rows | shared_blks_hit | shared_blks_read | temp_blks_read | temp_blks_written | since 

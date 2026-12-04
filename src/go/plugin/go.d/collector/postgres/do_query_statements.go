@@ -19,21 +19,28 @@ import (
 
 // statementSource is the installed pg_stat_statements: where it lives and which columns its version has.
 type statementSource struct {
-	function   string // schema-qualified pg_stat_statements function, quoted
-	info       string // schema-qualified pg_stat_statements_info view (1.9+), quoted; empty before
-	execTime   string // total_exec_time (1.8+) or total_time
-	planning   bool   // plans and total_plan_time (1.8+)
-	toplevel   bool   // 1.9+
-	statsSince bool   // 1.11+
-	max        int64  // pg_stat_statements.max
-	blockSize  int64
-	// PostgreSQL 15+ shows other roles' statements to roles with the privileges of pg_read_all_stats, earlier
-	// versions to its members, inheriting or not.
-	privsOfRole bool
+	version       string // installed SQL extension version (can change without a restart)
+	serverVersion int    // the backend whose columns were detected
+	function      string // schema-qualified pg_stat_statements function, quoted
+	info          string // schema-qualified pg_stat_statements_info view (1.9+), quoted; empty before
+	execTime      string // total_exec_time (1.8+) or total_time
+	planning      bool   // plans and total_plan_time (1.8+)
+	toplevel      bool   // 1.9+
+	statsSince    bool   // 1.11+
+	max           int64  // pg_stat_statements.max
+	blockSize     int64
+}
+
+// From PostgreSQL 14 the backend keeps separate top-level and nested entries even when the
+// installed SQL definition predates the toplevel column and hides part of their identity.
+func (s *statementSource) entriesOnly() bool {
+	return s.serverVersion >= pgVersion14 && !s.toplevel
 }
 
 // statementFacts are read with every snapshot, so reloads, restarts and grants are seen at the next read.
 type statementFacts struct {
+	version       string
+	roleOID       int64
 	track         string
 	trackPlanning bool
 	started       float64 // pg_postmaster_start_time(), Unix seconds
@@ -64,18 +71,22 @@ const (
 	sqlStateUndefinedColumn        = "42703"
 	sqlStateUndefinedFunction      = "42883"
 	sqlStateUndefinedObject        = "42704" // its settings, when the library is not preloaded
+	sqlStateInvalidSchemaName      = "3F000"
 	sqlStateInsufficientPrivilege  = "42501"
 	sqlStateObjectNotInPrereqState = "55000"
 )
 
 func statementSourceGone(err error) bool {
+	if errors.Is(err, sql.ErrNoRows) {
+		return true // extension was dropped
+	}
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) {
 		return false
 	}
 	switch pgErr.Code {
 	case sqlStateUndefinedTable, sqlStateUndefinedColumn, sqlStateUndefinedFunction, sqlStateUndefinedObject,
-		sqlStateInsufficientPrivilege, sqlStateObjectNotInPrereqState:
+		sqlStateInvalidSchemaName, sqlStateInsufficientPrivilege, sqlStateObjectNotInPrereqState:
 		return true
 	}
 	return false
@@ -87,7 +98,8 @@ func queryStatementExtension() string {
 	return `
 SELECT n.nspname,
        coalesce(current_setting('pg_stat_statements.max', true), '') AS max,
-       current_setting('block_size') AS block_size
+       current_setting('block_size') AS block_size,
+       e.extversion, current_setting('server_version_num')::integer AS server_version
 FROM pg_extension e
          JOIN pg_namespace n ON n.oid = e.extnamespace
          JOIN pg_proc p ON p.pronamespace = n.oid AND p.proname = 'pg_stat_statements' AND p.pronargs = 1
@@ -99,8 +111,9 @@ WHERE e.extname = 'pg_stat_statements'
 // detectStatementSource returns nil when pg_stat_statements is not installed in the DSN database, its library is
 // not preloaded (the setting exists only then) or the monitoring role may not execute it.
 func (c *Collector) detectStatementSource() (*statementSource, error) {
-	var schema, maxEntries, blockSize string
-	err := c.doQueryRow(queryStatementExtension(), &schema, &maxEntries, &blockSize)
+	var schema, maxEntries, blockSize, version string
+	var serverVersion int
+	err := c.doQueryRow(queryStatementExtension(), &schema, &maxEntries, &blockSize, &version, &serverVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -127,14 +140,15 @@ func (c *Collector) detectStatementSource() (*statementSource, error) {
 	}
 
 	src := &statementSource{
-		function:    pgx.Identifier{schema, "pg_stat_statements"}.Sanitize(),
-		execTime:    "total_time",
-		planning:    cols["plans"] && cols["total_plan_time"],
-		toplevel:    cols["toplevel"],
-		statsSince:  cols["stats_since"],
-		max:         parseInt(maxEntries),
-		blockSize:   parseInt(blockSize),
-		privsOfRole: c.pgVersion >= pgVersion15,
+		version:       version,
+		serverVersion: serverVersion,
+		function:      pgx.Identifier{schema, "pg_stat_statements"}.Sanitize(),
+		execTime:      "total_time",
+		planning:      cols["plans"] && cols["total_plan_time"],
+		toplevel:      cols["toplevel"],
+		statsSince:    cols["stats_since"],
+		max:           parseInt(maxEntries),
+		blockSize:     parseInt(blockSize),
 	}
 	if cols["total_exec_time"] {
 		src.execTime = "total_exec_time"
@@ -153,12 +167,13 @@ func (c *Collector) detectStatementSource() (*statementSource, error) {
 
 // queryStatementFacts reads what decides how the next snapshot is interpreted. pg_has_role covers superusers.
 func queryStatementFacts(src *statementSource) string {
-	dealloc, deallocReset, from := "NULL::bigint", "NULL::float8", ""
+	dealloc, deallocReset, join := "NULL::bigint", "NULL::float8", ""
 	if src.info != "" {
-		dealloc, deallocReset, from = "i.dealloc", "extract(epoch from i.stats_reset)::float8", "\nFROM "+src.info+" i"
+		dealloc, deallocReset, join = "i.dealloc", "extract(epoch from i.stats_reset)::float8", "\nCROSS JOIN "+src.info+" i"
 	}
+	// Older backends check membership, including NOINHERIT memberships. PostgreSQL 15+ checks inherited privileges.
 	readAllStats := "MEMBER"
-	if src.privsOfRole {
+	if src.serverVersion >= pgVersion15 {
 		readAllStats = "USAGE"
 	}
 	return `
@@ -168,7 +183,11 @@ SELECT current_setting('pg_stat_statements.track') AS track,
        extract(epoch from now())::float8 AS now,
        pg_has_role('pg_read_all_stats', '` + readAllStats + `') AS read_all_stats,
        ` + dealloc + ` AS dealloc,
-       ` + deallocReset + ` AS dealloc_reset` + from + `;
+       ` + deallocReset + ` AS dealloc_reset,
+       e.extversion, r.oid::int8 AS role_oid
+FROM pg_catalog.pg_extension e
+JOIN pg_catalog.pg_roles r ON r.rolname = current_user` + join + `
+WHERE e.extname = 'pg_stat_statements';
 `
 }
 
@@ -176,7 +195,7 @@ func (c *Collector) doQueryStatementFacts(src *statementSource) (statementFacts,
 	var f statementFacts
 	var trackPlanning string
 	err := c.doQueryRow(queryStatementFacts(src),
-		&f.track, &trackPlanning, &f.started, &f.now, &f.readAllStats, &f.dealloc, &f.deallocReset)
+		&f.track, &trackPlanning, &f.started, &f.now, &f.readAllStats, &f.dealloc, &f.deallocReset, &f.version, &f.roleOID)
 	f.trackPlanning = trackPlanning == "on"
 	return f, err
 }
@@ -213,9 +232,13 @@ FROM ` + src.function + `(false);
 `
 }
 
-// doQueryStatements scans every entry, passing top-level entries with a queryid to fn, and returns the number of
-// entries read. The caller discards the snapshot on error.
-func (c *Collector) doQueryStatements(src *statementSource, fn func(statementKey, statementCounters)) (int64, error) {
+// doQueryStatements counts all visible entries and records identifiable top-level counters when supported.
+func (c *Collector) doQueryStatements(src *statementSource, facts statementFacts, dst map[statementKey]statementCounters) (int64, error) {
+	if src.entriesOnly() {
+		var count int64
+		err := c.doQueryRow("SELECT count(*) FROM "+src.function+"(false);", &count)
+		return count, err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout.Duration())
 	defer cancel()
 
@@ -239,11 +262,16 @@ func (c *Collector) doQueryStatements(src *statementSource, fn func(statementKey
 			return 0, err
 		}
 		entries++
+		// The function masks only other roles' query IDs. Check the visibility of the rows themselves in
+		// case a grant and a revoke both fall between the surrounding facts queries.
+		if userid != facts.roleOID && queryid.Valid != facts.readAllStats {
+			return 0, errStatementSnapshotChanged
+		}
 		// Without pg_read_all_stats, other roles' entries have no queryid and cannot be told apart.
 		if !queryid.Valid || !toplevel {
 			continue
 		}
-		fn(statementKey{userid: uint32(userid), dbid: uint32(dbid), queryid: queryid.Int64}, v)
+		dst[statementKey{userid: uint32(userid), dbid: uint32(dbid), queryid: queryid.Int64}] = v
 	}
 	if err := rows.Err(); err != nil {
 		return 0, err

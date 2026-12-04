@@ -390,9 +390,11 @@ func newSelectedStatementInstrument(
 	st *selectedStatement,
 ) metrix.SnapshotMeasureSetGauge {
 	meter = meter.WithLabels(
+		metrix.Label{Key: "database_oid", Value: strconv.FormatUint(uint64(key.dbid), 10)},
+		metrix.Label{Key: "user_oid", Value: strconv.FormatUint(uint64(key.userid), 10)},
+		metrix.Label{Key: "queryid", Value: strconv.FormatInt(key.queryid, 10)},
 		metrix.Label{Key: "database", Value: st.database},
 		metrix.Label{Key: "user", Value: st.user},
-		metrix.Label{Key: "queryid", Value: strconv.FormatInt(key.queryid, 10)},
 	)
 	return meter.MeasureSetGauge("statement", statementFields(statementFieldCount))
 }

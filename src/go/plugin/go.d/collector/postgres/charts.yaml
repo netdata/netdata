@@ -1064,9 +1064,9 @@ groups:
       - statement_temp_read
       - statement_temp_written
     chart_defaults:
-      label_promotion: []
+      label_promotion: [database, user]
       instances:
-        by_labels: [database, user, queryid]
+        by_labels: [database_oid, user_oid, queryid]
     charts:
       - title: Statement calls
         family: queries

@@ -48,8 +48,8 @@ func expectStatementsNotInstalled(t *testing.T, m sqlmock.Sqlmock) {
 }
 
 // statementFixture holds the psql tables recorded from one PostgreSQL version (testdata/statements/pgNN.txt): a
-// small mixed workload after pg_stat_statements_reset(), track_planning on from 13. The dealloc_reset column of the
-// facts tables was added after recording; its value, a minute before the snapshot, is a placeholder.
+// small mixed workload after pg_stat_statements_reset(), track_planning on from 13. The source version and monitoring role columns were added
+// to the original recordings. The synthetic reset timestamp is a minute before the snapshot.
 type statementFixture map[string][]byte
 
 func readStatementFixture(t *testing.T, version string) statementFixture {
@@ -127,10 +127,12 @@ func expectStatementFixtureRead(
 		m.ExpectQuery(informationSchemaColumns).WithArgs("public", "pg_stat_statements_info").
 			WillReturnRows(fx.rows(t, "info_columns", nil))
 	}
-	facts := fx.rows(t, "facts", func(col string, v float64) (float64, bool) {
-		return v + float64(10*step), col == "now"
-	})
-	m.ExpectQuery(queryStatementFacts(src)).WillReturnRows(facts)
+	facts := func() *sqlmock.Rows {
+		return fx.rows(t, "facts", func(col string, v float64) (float64, bool) {
+			return v + float64(10*step), col == "now"
+		})
+	}
+	m.ExpectQuery(queryStatementFacts(src)).WillReturnRows(facts())
 	entries := fx.rows(t, "statements", func(col string, v float64) (float64, bool) {
 		bump, ok := statementBump[col]
 		// Planning columns of PostgreSQL 12 are constants of the query, not counters.
@@ -140,6 +142,7 @@ func expectStatementFixtureRead(
 		return v + float64(step)*bump, ok
 	})
 	m.ExpectQuery(queryStatements(src)).WillReturnRows(entries)
+	m.ExpectQuery(queryStatementFacts(src)).WillReturnRows(facts())
 }
 
 func serverStatementSeries(field string) string {
@@ -152,8 +155,8 @@ func entriesSeries(field string) string {
 
 var evictionsSeries = seriesKey("statements_dealloc_evictions", "measure_field", "evictions")
 
-func statementSeries(field, database, user string, queryid int64) string {
-	return seriesKey("statement_"+field, "database", database, "user", user, "queryid", strconv.FormatInt(queryid, 10),
+func statementSeries(field, database, dbid, user, userid string, queryid int64) string {
+	return seriesKey("statement_"+field, "database", database, "database_oid", dbid, "user", user, "user_oid", userid, "queryid", strconv.FormatInt(queryid, 10),
 		"measure_field", field)
 }
 
@@ -197,25 +200,26 @@ func TestCollector_StatementColumnSets(t *testing.T) {
 	v14 := v13
 	v14.info, v14.toplevel = info, true
 	v15 := v14
-	v15.privsOfRole = true
 	v17 := v15
 	v17.statsSince = true
 	tests := map[string]struct {
-		pgVersion int
-		source    statementSource
+		pgVersion  int
+		extVersion string
+		source     statementSource
 	}{
-		"12": {pgVersion: 120022, source: statementSource{function: fn, execTime: "total_time", max: 5000, blockSize: 8192}},
-		"13": {pgVersion: 130022, source: v13},
-		"14": {pgVersion: 140019, source: v14},
-		"15": {pgVersion: 150014, source: v15},
-		"16": {pgVersion: 160010, source: v15},
-		"17": {pgVersion: 170006, source: v17},
-		"18": {pgVersion: 180001, source: v17},
-		"19": {pgVersion: 190000, source: v17},
+		"12": {pgVersion: 120022, extVersion: "1.7", source: statementSource{function: fn, execTime: "total_time", max: 5000, blockSize: 8192}},
+		"13": {pgVersion: 130022, extVersion: "1.8", source: v13},
+		"14": {pgVersion: 140019, extVersion: "1.9", source: v14},
+		"15": {pgVersion: 150014, extVersion: "1.10", source: v15},
+		"16": {pgVersion: 160010, extVersion: "1.10", source: v15},
+		"17": {pgVersion: 170006, extVersion: "1.11", source: v17},
+		"18": {pgVersion: 180001, extVersion: "1.12", source: v17},
+		"19": {pgVersion: 190000, extVersion: "1.13", source: v17},
 	}
 
 	for version, test := range tests {
 		t.Run(version, func(t *testing.T) {
+			test.source.serverVersion, test.source.version = test.pgVersion, test.extVersion
 			fx := readStatementFixture(t, version)
 			c := New()
 			require.NoError(t, c.Init(context.Background()))
@@ -252,24 +256,24 @@ func TestCollector_StatementColumnSets(t *testing.T) {
 				planTime, planLatency = nan, nan
 			}
 			want := map[string]float64{
-				entriesSeries("used"):                                           n,
-				entriesSeries("available"):                                      5000 - n,
-				serverStatementSeries("calls"):                                  2 * n / 10,
-				serverStatementSeries("exec_time"):                              5 * n / 10,
-				serverStatementSeries("plan_time"):                              planTime * n,
-				serverStatementSeries("exec_latency"):                           2.5,
-				serverStatementSeries("plan_latency"):                           planLatency,
-				serverStatementSeries("rows"):                                   4 * n / 10,
-				statementSeries("calls", "postgres", "postgres", lowest):        0.2,
-				statementSeries("exec_time", "postgres", "postgres", lowest):    0.5,
-				statementSeries("plan_time", "postgres", "postgres", lowest):    planTime,
-				statementSeries("exec_latency", "postgres", "postgres", lowest): 2.5,
-				statementSeries("plan_latency", "postgres", "postgres", lowest): planLatency,
-				statementSeries("rows", "postgres", "postgres", lowest):         0.4,
-				statementSeries("shared_hit", "postgres", "postgres", lowest):   10 * 8192 / 10.0,
-				statementSeries("shared_read", "postgres", "postgres", lowest):  8192 / 10.0,
-				statementSeries("temp_read", "postgres", "postgres", lowest):    3 * 8192 / 10.0,
-				statementSeries("temp_written", "postgres", "postgres", lowest): 2 * 8192 / 10.0,
+				entriesSeries("used"):                                                       n,
+				entriesSeries("available"):                                                  5000 - n,
+				serverStatementSeries("calls"):                                              2 * n / 10,
+				serverStatementSeries("exec_time"):                                          5 * n / 10,
+				serverStatementSeries("plan_time"):                                          planTime * n,
+				serverStatementSeries("exec_latency"):                                       2.5,
+				serverStatementSeries("plan_latency"):                                       planLatency,
+				serverStatementSeries("rows"):                                               4 * n / 10,
+				statementSeries("calls", "postgres", dbid, "postgres", "10", lowest):        0.2,
+				statementSeries("exec_time", "postgres", dbid, "postgres", "10", lowest):    0.5,
+				statementSeries("plan_time", "postgres", dbid, "postgres", "10", lowest):    planTime,
+				statementSeries("exec_latency", "postgres", dbid, "postgres", "10", lowest): 2.5,
+				statementSeries("plan_latency", "postgres", dbid, "postgres", "10", lowest): planLatency,
+				statementSeries("rows", "postgres", dbid, "postgres", "10", lowest):         0.4,
+				statementSeries("shared_hit", "postgres", dbid, "postgres", "10", lowest):   10 * 8192 / 10.0,
+				statementSeries("shared_read", "postgres", dbid, "postgres", "10", lowest):  8192 / 10.0,
+				statementSeries("temp_read", "postgres", dbid, "postgres", "10", lowest):    3 * 8192 / 10.0,
+				statementSeries("temp_written", "postgres", dbid, "postgres", "10", lowest): 2 * 8192 / 10.0,
 			}
 			if test.source.info != "" {
 				want[evictionsSeries] = 0
@@ -310,7 +314,7 @@ type statementHarness struct {
 
 var statementSourceV17 = statementSource{
 	function: `"public"."pg_stat_statements"`, info: `"public"."pg_stat_statements_info"`, execTime: "total_exec_time",
-	planning: true, toplevel: true, statsSince: true, max: 5000, blockSize: 8192, privsOfRole: true,
+	planning: true, toplevel: true, statsSince: true, max: 5000, blockSize: 8192, serverVersion: 170006, version: "1.11",
 }
 
 func newStatementHarness(t *testing.T, src statementSource) *statementHarness {
@@ -320,7 +324,7 @@ func newStatementHarness(t *testing.T, src statementSource) *statementHarness {
 	c.db, c.pgVersion, c.UpdateEvery, c.MaxStatements = db, 170006, 1, 0
 	c.stmts.source = &src
 	h := &statementHarness{t: t, c: c, mock: mock, now: time.Unix(1_800_000_000, 0),
-		facts: statementFacts{track: "top", trackPlanning: true, started: 1_700_000_000, readAllStats: true,
+		facts: statementFacts{roleOID: 10, version: src.version, track: "top", trackPlanning: true, started: 1_700_000_000, readAllStats: true,
 			dealloc:      sql.NullInt64{Int64: 7, Valid: src.info != ""},
 			deallocReset: sql.NullFloat64{Float64: 1_799_000_000, Valid: src.info != ""}}}
 	c.now = func() time.Time { return h.now }
@@ -339,7 +343,13 @@ func (h *statementHarness) expectRead(rows ...stmtRow) {
 		h.afterFacts = nil
 	}
 	if h.facts.track != "none" {
-		h.mock.ExpectQuery(queryStatements(src)).WillReturnRows(statementMockRows(rows))
+		if src.entriesOnly() {
+			h.mock.ExpectQuery("SELECT count(*) FROM " + src.function + "(false);").
+				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(len(rows)))
+		} else {
+			h.mock.ExpectQuery(queryStatements(src)).WillReturnRows(statementMockRows(rows))
+		}
+		h.mock.ExpectQuery(queryStatementFacts(src)).WillReturnRows(h.factsRow())
 	}
 }
 
@@ -358,8 +368,8 @@ func (h *statementHarness) factsRow() *sqlmock.Rows {
 		planning = "on"
 	}
 	return sqlmock.NewRows([]string{"track", "track_planning", "started", "now", "read_all_stats", "dealloc",
-		"dealloc_reset"}).
-		AddRow(f.track, planning, f.started, h.serverNow(), f.readAllStats, dealloc, deallocReset)
+		"dealloc_reset", "extversion", "role_oid"}).
+		AddRow(f.track, planning, f.started, h.serverNow(), f.readAllStats, dealloc, deallocReset, f.version, f.roleOID)
 }
 
 func statementMockRows(rows []stmtRow) *sqlmock.Rows {
@@ -467,6 +477,7 @@ func TestStatementDeltas(t *testing.T) {
 			src.statsSince = test.statsSince
 			h := newStatementHarness(t, src)
 
+			h.facts.readAllStats = false // other roles have a masked queryid
 			h.expectRead(test.first...)
 			h.cycle(window)
 			h.expectRead(test.second...)
@@ -486,13 +497,14 @@ func TestStatementRebaseline(t *testing.T) {
 				// Settings and the extension version can differ: the source is detected again.
 				h.afterFacts = func() {
 					mockExpect(t, h.mock, queryStatementExtension(),
-						[]byte(" nspname | max | block_size\n---\n public | 5000 | 8192\n"))
+						[]byte(" nspname | max | block_size | extversion | server_version\n---\n public | 5000 | 8192 | 1.11 | 170006\n"))
 					h.mock.ExpectQuery(informationSchemaColumns).WithArgs("public", "pg_stat_statements").
 						WillReturnRows(columnRows("userid", "dbid", "toplevel", "queryid", "plans", "total_plan_time",
 							"calls", "total_exec_time", "rows", "shared_blks_hit", "shared_blks_read", "temp_blks_read",
 							"temp_blks_written", "stats_since"))
 					h.mock.ExpectQuery(informationSchemaColumns).WithArgs("public", "pg_stat_statements_info").
 						WillReturnRows(columnRows("dealloc", "stats_reset"))
+					h.mock.ExpectQuery(queryStatementFacts(h.c.stmts.source)).WillReturnRows(h.factsRow())
 				}
 			},
 			advance: 10 * time.Second,
@@ -632,6 +644,7 @@ func TestStatementReadFailures(t *testing.T) {
 
 	goneErrors := map[string]*pgconn.PgError{
 		"the function is gone": {Code: sqlStateUndefinedFunction, Message: "function does not exist"},
+		"the schema is gone":   {Code: sqlStateInvalidSchemaName, Message: "schema does not exist"},
 		// PostgreSQL 13 and earlier, restarted without the library in shared_preload_libraries.
 		"the settings are gone": {Code: sqlStateUndefinedObject, Message: "unrecognized configuration parameter"},
 	}
@@ -652,6 +665,92 @@ func TestStatementReadFailures(t *testing.T) {
 			assert.Empty(t, h.cycle(time.Second))
 		})
 	}
+}
+
+func TestStatementSnapshotBoundaries(t *testing.T) {
+	const window = 10 * time.Second
+	t.Run("reset between facts and entries counts post-reset work once", func(t *testing.T) {
+		h := newStatementHarness(t, statementSourceV17)
+		h.expectRead(entry(1, 100))
+		h.cycle(window)
+		h.expectRead(entry(1, 110))
+		assertStatementSeries(t, serverValues(1, 1), h.cycle(window))
+
+		h.expectReadRows(statementMockRows([]stmtRow{entry(1, 20)}))
+		h.facts.deallocReset.Float64 = h.serverNow()
+		h.facts.dealloc.Int64 = 0
+		h.mock.ExpectQuery(queryStatementFacts(h.c.stmts.source)).WillReturnRows(h.factsRow())
+		assertStatementSeries(t, emptyServerValues(math.NaN()), h.cycle(time.Second))
+
+		h.expectRead(entry(1, 25))
+		assertStatementSeries(t, serverValues(25.0/11, 1), h.cycle(window))
+		h.expectRead(entry(1, 30))
+		assertStatementSeries(t, serverValues(0.5, 1), h.cycle(window))
+	})
+
+	t.Run("newly visible rows never publish other roles' lifetime counters", func(t *testing.T) {
+		h := newStatementHarness(t, statementSourceV17)
+		h.facts.readAllStats = false
+		foreign := entry(2, 1000)
+		foreign.userid = 11
+		hidden := foreign
+		hidden.queryid = nil
+		h.expectRead(entry(1, 100), hidden)
+		h.cycle(window)
+		h.expectRead(entry(1, 110), hidden)
+		assertStatementSeries(t, serverValues(1, 2), h.cycle(window))
+
+		// The statement function saw a grant after the first facts query. Its own rows expose the mismatch
+		// even if the grant is revoked again before a closing facts query could see it.
+		h.expectReadRows(statementMockRows([]stmtRow{entry(1, 111), foreign}))
+		assertStatementSeries(t, emptyServerValues(math.NaN()), h.cycle(time.Second))
+		h.facts.readAllStats = true
+		h.expectRead(entry(1, 112), foreign)
+		assertStatementSeries(t, emptyServerValues(2), h.cycle(window))
+		h.expectRead(entry(1, 122), foreign)
+		assertStatementSeries(t, serverValues(1, 2), h.cycle(window))
+	})
+
+	t.Run("failed closing facts discard a complete row scan", func(t *testing.T) {
+		h := newStatementHarness(t, statementSourceV17)
+		h.expectRead(entry(1, 100))
+		h.cycle(window)
+		h.expectReadRows(statementMockRows([]stmtRow{entry(1, 110)}))
+		h.mock.ExpectQuery(queryStatementFacts(h.c.stmts.source)).WillReturnError(errors.New("timeout"))
+		assertStatementSeries(t, map[string]float64{entriesSeries("used"): math.NaN(),
+			entriesSeries("available"): math.NaN()}, h.cycle(time.Second))
+		h.expectRead(entry(1, 111))
+		assertStatementSeries(t, serverValues(1, 1), h.cycle(window))
+	})
+}
+
+func TestStatementUpgradeBaseline(t *testing.T) {
+	const window = 10 * time.Second
+	old := statementSourceV17
+	old.version, old.info, old.statsSince, old.toplevel = "1.8", "", false, false
+	h := newStatementHarness(t, old)
+	for range 2 {
+		h.expectRead(entry(1, 1000), entry(1, 5))
+		assertStatementSeries(t, map[string]float64{entriesSeries("used"): 2, entriesSeries("available"): 4998},
+			h.cycle(window), "old SQL hides part of each entry's key on a modern backend")
+	}
+
+	// A restart preserves counters. The first query uses the cached 1.8 projection, which cannot report a reset time.
+	h.facts.started++
+	h.facts.version = "1.11"
+	h.mock.ExpectQuery(queryStatementFacts(&old)).WillReturnRows(h.factsRow())
+	fx := readStatementFixture(t, "17")
+	h.mock.ExpectQuery(queryStatementExtension()).WillReturnRows(fx.rows(t, "extension", nil))
+	h.mock.ExpectQuery(informationSchemaColumns).WithArgs("public", "pg_stat_statements").WillReturnRows(fx.rows(t, "columns", nil))
+	h.mock.ExpectQuery(informationSchemaColumns).WithArgs("public", "pg_stat_statements_info").WillReturnRows(fx.rows(t, "info_columns", nil))
+	h.facts.dealloc = sql.NullInt64{Int64: 7, Valid: true}
+	h.facts.deallocReset = sql.NullFloat64{Float64: h.serverNow() - 500, Valid: true}
+	h.mock.ExpectQuery(queryStatementFacts(&statementSourceV17)).WillReturnRows(h.factsRow())
+	h.mock.ExpectQuery(queryStatements(&statementSourceV17)).WillReturnRows(statementMockRows([]stmtRow{entry(1, 1000)}))
+	h.mock.ExpectQuery(queryStatementFacts(&statementSourceV17)).WillReturnRows(h.factsRow())
+	assertStatementSeries(t, map[string]float64{entriesSeries("used"): 1, entriesSeries("available"): 4999}, h.cycle(window))
+	h.expectRead(entry(1, 1010))
+	assertStatementSeries(t, serverValues(1, 1), h.cycle(window), "only the ten calls since the new baseline")
 }
 
 // expectReadRows expects one snapshot at the harness clock that returns rows.
@@ -681,7 +780,7 @@ func TestStatementTrackSettings(t *testing.T) {
 
 	t.Run("track = all without toplevel writes no server totals", func(t *testing.T) {
 		src := statementSourceV17
-		src.toplevel, src.statsSince, src.info = false, false, ""
+		src.toplevel, src.statsSince, src.info, src.serverVersion = false, false, "", 130022
 		h := newStatementHarness(t, src)
 		h.facts.track = "all"
 		h.c.MaxStatements = 1
@@ -693,12 +792,12 @@ func TestStatementTrackSettings(t *testing.T) {
 		got := h.cycle(10 * time.Second)
 		assert.Equal(t, 1.0, got[entriesSeries("used")])
 		assert.NotContains(t, got, serverStatementSeries("calls"))
-		assert.Equal(t, 1.0, got[statementSeries("calls", "app", "alice", 1)])
+		assert.Equal(t, 1.0, got[statementSeries("calls", "app", "5", "alice", "10", 1)])
 	})
 
 	t.Run("a switch from track = all to top without toplevel starts a new baseline", func(t *testing.T) {
 		src := statementSourceV17
-		src.toplevel, src.statsSince, src.info = false, false, ""
+		src.toplevel, src.statsSince, src.info, src.serverVersion = false, false, "", 130022
 		h := newStatementHarness(t, src)
 		h.facts.track = "all"
 		h.expectRead(entry(1, 10), entry(2, 10))
@@ -855,7 +954,7 @@ func TestStatementNames(t *testing.T) {
 		"a dropped database: its OID stands in")
 	assert.Same(t, first, rank(nil, errors.New("timeout")), "a failed lookup keeps the names")
 	renamed := rank([]byte(" kind | oid | name\n---\n database | 5 | app\n user | 10 | alice\n"), nil)
-	assert.NotSame(t, first, renamed, "new names are a new chart identity")
+	assert.NotSame(t, first, renamed, "new display names need an instrument with updated labels")
 	assert.Equal(t, [2]string{"app", "alice"}, [2]string{renamed.database, renamed.user})
 }
 
@@ -903,7 +1002,7 @@ func TestStatementCharts(t *testing.T) {
 		{"postgres.statement_temp_io_rate", "read", false},
 		{"postgres.statement_temp_io_rate", "written", false},
 	}, got)
-	assert.Equal(t, map[string]string{"database": "app", "user": "alice", "queryid": "2"},
+	assert.Equal(t, map[string]string{"database": "app", "database_oid": "5", "user": "alice", "user_oid": "10", "queryid": "2"},
 		labels["postgres.statement_calls_rate"], "entry 2 spent the most time; no measure_field label")
 	assert.Empty(t, labels["postgres.queries_rate"])
 }
