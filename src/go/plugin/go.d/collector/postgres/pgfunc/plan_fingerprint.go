@@ -19,8 +19,10 @@ import (
 // fingerprint: custom plans, which hold the values as constants, and the generic plan, which holds parameters.
 //
 // Values still change the fingerprint when the planner uses them to change the plan: a partitioned table pruned to the
-// partitions the values select reads other partitions for other values, and a condition the values simplify (a boolean
-// column compared with true is the column alone) reads otherwise.
+// one partition the values select (or to none) has no Append, and a condition the values simplify (a boolean column
+// compared with true is the column alone) reads otherwise. Pruned to several partitions, the plan reads them as a
+// set, and its fingerprint stays while they are scanned alike. A text plan (parseTextPlan) breaks its lines inside a
+// value that holds a newline, so such a value changes the fingerprint too.
 //
 // The children of an Append or Merge Append are partitions or union members. They count without their relation and
 // index names and their column qualifiers, as a set, so a new partition scanned like the others leaves the
@@ -62,12 +64,11 @@ func planFingerprint(rows []planRow) string {
 		if !member {
 			node.Object, node.Index = object, index
 		}
-		base := strings.TrimPrefix(strings.TrimPrefix(name, "Parallel "), "Async ")
-		members := member || base == "Append" || base == "Merge Append"
+		isAppend := isAppendNode(name)
 		for _, c := range children[row.id] {
-			node.Children = append(node.Children, encode(c, members))
+			node.Children = append(node.Children, encode(c, member || isAppend))
 		}
-		if base == "Append" || base == "Merge Append" {
+		if isAppend {
 			slices.SortFunc(node.Children, func(a, b json.RawMessage) int { return bytes.Compare(a, b) })
 			node.Children = slices.CompactFunc(
 				node.Children,
@@ -105,10 +106,13 @@ func fingerprintLabel(line string) (name, object, index string) {
 //   - each constant or parameter, with what PostgreSQL prints around it, becomes one "?": a quoted literal with its
 //     cast ('-5'::integer, '2026-01-02 00:00:00'::timestamp without time zone, '{1,2}'::integer[]), a number, a
 //     boolean, $n, a parameter in parentheses with a cast (($1)::text), an ARRAY[...] of them, and an arithmetic
-//     expression of them (($1 - $2)) or a function called with them (lower($1)), which a custom plan folds into one
-//     constant;
+//     expression of them (($1 - $2)), an operator of them ('{"a": 1}'::jsonb ->> 'a'::text) or a function called
+//     with them (lower($1), "App"."Norm"($1)), which a custom plan folds into one constant;
 //   - casts of columns and other expressions stay;
 //   - the conjuncts of a condition "(a AND b)" are sorted, because the planner orders them by their estimated cost.
+//
+// A function called with named arguments (f(x => $1)) and a CASE over parameters stay, with each parameter a "?":
+// their custom plans, which fold them, differ.
 //
 // The expression may hold several "Key: expression" conditions joined by "; ". With unqualified, it also drops the
 // qualifiers of column references, which name each partition differently.
@@ -184,6 +188,7 @@ func collapseConstants(s string) string {
 // rewritten text, the index after it and whether end closed it.
 func collapseGroup(s string, i int, end byte) (out string, next int, closed bool) {
 	var b strings.Builder
+	nameStart := 0 // where the possibly qualified or quoted name written last starts in b
 	for i < len(s) {
 		c := s[i]
 		switch {
@@ -192,21 +197,28 @@ func collapseGroup(s string, i int, end byte) (out string, next int, closed bool
 		case c == '?':
 			b.WriteByte('?')
 			i = skipCasts(s, i+1)
+			nameStart = b.Len()
+		case c == ':' && strings.HasPrefix(s[i:], "::"):
+			// A cast of a column or an expression stays, type modifiers included.
+			after := skipCasts(s, i)
+			b.WriteString(s[i:after])
+			i = after
+			nameStart = b.Len()
 		case c == '(' || c == '[':
 			closing := byte(')')
 			if c == '[' {
 				closing = ']'
 			}
 			inner, after, innerClosed := collapseGroup(s, i+1, closing)
-			prefix := b.String()
 			if innerClosed && isConstantText(inner) {
 				// A function called with constants counts as one: a custom plan folds an immutable one.
-				head := strings.TrimRightFunc(prefix, isNameRune)
-				if c == '(' || head != prefix && prefix[len(head):] == "ARRAY" {
+				prefix := b.String()
+				if c == '(' || prefix[nameStart:] == "ARRAY" {
 					b.Reset()
-					b.WriteString(head)
+					b.WriteString(prefix[:nameStart])
 					b.WriteByte('?')
 					i = skipCasts(s, after)
+					nameStart = b.Len()
 					continue
 				}
 			}
@@ -216,6 +228,7 @@ func collapseGroup(s string, i int, end byte) (out string, next int, closed bool
 				b.WriteByte(closing)
 			}
 			i = after
+			nameStart = b.Len()
 		case c == '"':
 			after := skipQuoted(s, i, '"')
 			b.WriteString(s[i:after])
@@ -223,20 +236,17 @@ func collapseGroup(s string, i int, end byte) (out string, next int, closed bool
 		default:
 			b.WriteByte(c)
 			i++
+			if c < 0x80 && !isIdentCont(c) && c != '.' {
+				nameStart = b.Len()
+			}
 		}
 	}
 	return b.String(), i, false
 }
 
-// isConstantText reports whether text holds a "?" and nothing else but more of them, arithmetic operators, commas and
-// spaces.
+// isConstantText reports whether text holds a "?" and nothing else but more of them, operators, commas and spaces.
 func isConstantText(text string) bool {
-	return strings.Contains(text, "?") && strings.Trim(text, "? ,+-*/%|^") == ""
-}
-
-// isNameRune reports whether r can be a part of a function name, possibly qualified.
-func isNameRune(r rune) bool {
-	return r >= 0x80 || isIdentCont(byte(r)) || r == '.'
+	return strings.Contains(text, "?") && strings.Trim(text, "? ,+-*/<>=~!@#%^&|`") == ""
 }
 
 // castTypeWords continue a type name PostgreSQL prints in several words, such as "timestamp without time zone",
@@ -376,11 +386,15 @@ func qualifierAt(s string, i int) bool {
 // pgsmFingerprintBudget is how much of a pg_stat_monitor plan its fingerprint covers, in bytes of plan text with its
 // constants replaced (normalizePlanExpr): its first nodes, while they fit. pg_stat_monitor cuts plan text at
 // pgsmPlanTextLimit bytes, so the plans of one statement for longer or shorter constants are cut after other nodes.
-// They share the nodes within the budget as long as their constants take less than the rest of the limit.
+// They share the covered nodes while each text holds them and the line of the node after them whole: what the
+// constants take beyond the one byte the budget counts for each, and the members of an Append alike an earlier one,
+// which the budget does not count, have the rest of the limit less that line.
 const pgsmFingerprintBudget = 512
 
 // pgsmFingerprintText returns the part of a pg_stat_monitor plan text its fingerprint covers: whole nodes, the first
-// one always, while the text with its constants replaced stays within pgsmFingerprintBudget bytes.
+// one always, while the text with its constants replaced stays within pgsmFingerprintBudget bytes. A member of an
+// Append or Merge Append alike an earlier one (pgsmMemberShape), with its children, counts nothing, as the fingerprint
+// counts it once: a new partition scanned like the others leaves the covered nodes alike.
 //
 // A cut text first loses its last line, which may hold a part of a node or a property, and its last node, which may
 // have lost properties or children: whether all of it fits the budget is unknown. Only the top node, when it is the
@@ -397,27 +411,85 @@ func pgsmFingerprintText(text string, truncated bool) string {
 		}
 		lines = lines[:min(max(last, 1), len(lines))]
 	}
-	end := len(lines)
-	size, start := 0, 0 // start is the first line of the node being measured
-	for i, line := range lines {
-		if i > 0 && isTextPlanNodeLine(line) {
-			if size > pgsmFingerprintBudget {
-				end = i
-				break
-			}
-			start = i
-		}
-		size += len(normalizePlanExpr(line, false)) + 1
+
+	type openNode struct {
+		col     int             // of the node line's arrow
+		members map[string]bool // of an Append or Merge Append: the shapes of its members so far
+		counted bool            // its lines count toward the budget
 	}
-	if size > pgsmFingerprintBudget && start > 0 {
-		end = start // the node being measured does not fit
+	var open []openNode
+	size, end := 0, 0 // end is the line after the last node that fits
+	for start := 0; start < len(lines); {
+		next := start + 1
+		for next < len(lines) && !isTextPlanNodeLine(lines[next]) {
+			next++
+		}
+		node := openNode{
+			col:     len(lines[start]) - len(strings.TrimLeft(lines[start], " ")),
+			counted: true,
+		}
+		if start > 0 {
+			for len(open) > 1 && open[len(open)-1].col >= node.col {
+				open = open[:len(open)-1]
+			}
+			parent := open[len(open)-1]
+			node.counted = parent.counted
+			if parent.members != nil {
+				shape := pgsmMemberShape(lines[start:], node.col)
+				node.counted = node.counted && !parent.members[shape]
+				parent.members[shape] = true
+			}
+		}
+		if name, _, _ := fingerprintLabel(lines[start]); isAppendNode(name) {
+			node.members = make(map[string]bool)
+		}
+		open = append(open, node)
+
+		if node.counted {
+			for _, line := range lines[start:next] {
+				size += len(normalizePlanExpr(line, false)) + 1
+			}
+		}
+		if size > pgsmFingerprintBudget && start > 0 {
+			break // this node does not fit
+		}
+		end, start = next, next
 	}
 	return strings.Join(lines[:end], "\n")
+}
+
+// pgsmMemberShape returns what the fingerprint covers of the Append member whose node line, with its arrow at col,
+// starts lines: the lines of the member and its children, without the names of relations and indexes and the
+// qualifiers of columns, with constants replaced. Partitions scanned alike have one shape.
+func pgsmMemberShape(lines []string, col int) string {
+	var b strings.Builder
+	for i, line := range lines {
+		content := strings.TrimLeft(line, " ")
+		indent := len(line) - len(content)
+		if i > 0 && indent <= col {
+			break // a sibling, or a line of an ancestor
+		}
+		if i == 0 || isTextPlanNodeLine(line) {
+			name, _, _ := fingerprintLabel(line)
+			b.WriteString(line[:indent] + name)
+		} else {
+			b.WriteString(normalizePlanExpr(line, true))
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
 }
 
 // isTextPlanNodeLine reports whether a line of a text plan starts a node below the top one.
 func isTextPlanNodeLine(line string) bool {
 	return strings.HasPrefix(strings.TrimLeft(line, " "), "->  ")
+}
+
+// isAppendNode reports whether a node name, as fingerprintLabel reads it, is an Append or Merge Append: a node whose
+// children are partitions or union members.
+func isAppendNode(name string) bool {
+	base := strings.TrimPrefix(strings.TrimPrefix(name, "Parallel "), "Async ")
+	return base == "Append" || base == "Merge Append"
 }
 
 // renderPlanText writes a JSON plan the way psql prints a text plan with costs: each node with its estimates, then

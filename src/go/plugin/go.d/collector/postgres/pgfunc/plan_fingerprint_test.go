@@ -3,6 +3,7 @@
 package pgfunc
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -412,6 +413,10 @@ func TestPgsmFingerprintText(t *testing.T) {
 			text: readRecordedPlan(t, "recorded_pgsm24_cut_short_literal.txt"),
 			want: covered,
 		},
+		"union members count each": {
+			text: "Append\n  ->  Seq Scan on t\n        Filter: (x = 1)\n  ->  Seq Scan on u\n        " + overBudget,
+			want: "Append\n  ->  Seq Scan on t\n        Filter: (x = 1)",
+		},
 		"a top node over the budget": {
 			text: "Seq Scan on t\n  " + overBudget + "\n  ->  Seq Scan on u",
 			want: "Seq Scan on t\n  " + overBudget,
@@ -454,6 +459,37 @@ func TestPgsmFingerprintText(t *testing.T) {
 	}
 }
 
+func TestPgsmFingerprintText_Partitions(t *testing.T) {
+	// A join of a partitioned table, as pg_stat_monitor records it, with k partitions scanned alike.
+	plan := func(k int, dims string) string {
+		var b strings.Builder
+		b.WriteString("Hash Join\n  Hash Cond: (e.dim_id = d.id)\n  ->  Append\n")
+		for i := 1; i <= k; i++ {
+			fmt.Fprintf(&b, "        ->  Seq Scan on events_2026_%02d e_%d\n", i, i)
+			b.WriteString("              Filter: (ts > '2026-01-01 00:00:00'::timestamp without time zone)\n")
+		}
+		b.WriteString("  ->  Hash\n        ->  " + dims)
+		return b.String()
+	}
+	const seqDims = "Seq Scan on dims d\n              Filter: (name = 'x'::text)"
+	const indexDims = "Index Scan using dims_name on dims d\n              Index Cond: (name = 'x'::text)"
+	fingerprint := func(text string) string {
+		require.Less(t, len(text), pgsmPlanTextLimit, "pg_stat_monitor keeps the whole plan")
+		return planFingerprint(parseTextPlan(pgsmFingerprintText(text, false)))
+	}
+
+	want := fingerprint(plan(1, seqDims))
+	for k := 2; k <= 6; k++ {
+		assert.Equal(t, want, fingerprint(plan(k, seqDims)), "%d partitions", k)
+	}
+	assert.NotEqual(t, fingerprint(plan(6, seqDims)), fingerprint(plan(6, indexDims)), "the nodes after the partitions count")
+
+	other := strings.Replace(plan(6, seqDims), "Seq Scan on events_2026_03 e_3\n              Filter",
+		"Index Scan using events_2026_03_ts on events_2026_03 e_3\n              Index Cond", 1)
+	require.NotEqual(t, plan(6, seqDims), other)
+	assert.NotEqual(t, fingerprint(plan(6, seqDims)), fingerprint(other), "a partition scanned another way counts")
+}
+
 func TestNormalizePlanExpr(t *testing.T) {
 	tests := map[string]struct {
 		expr        string
@@ -479,6 +515,13 @@ func TestNormalizePlanExpr(t *testing.T) {
 		"function of a parameter":   {expr: "(lower(s) = lower($1))", want: "(lower(s) = ?)"},
 		"function of constants":     {expr: "(ts > pg_catalog.make_date(2026, 1, 2))", want: "(ts > ?)"},
 		"column cast kept":          {expr: "((v)::text = $1)", want: "((v)::text = ?)"},
+		"column cast with a modifier kept": {
+			expr: "((n)::numeric(10,2) = (v)::character varying(10))",
+			want: "((n)::numeric(?,?) = (v)::character varying(?))",
+		},
+		"operator of constants": {expr: "(doc = ('{\"a\": 1}'::jsonb ->> 'a'::text))", want: "(doc = ?)"},
+		"quoted function name":  {expr: `(v = "Norm"($1))`, want: "(v = ?)"},
+		"quoted schema":         {expr: `(v = "App".norm($1))`, want: "(v = ?)"},
 		"column cast in words kept": {
 			expr: "((ts)::timestamp with time zone > '2026-01-30 00:00:00+00'::timestamp with time zone)",
 			want: "((ts)::timestamp with time zone > ?)",
