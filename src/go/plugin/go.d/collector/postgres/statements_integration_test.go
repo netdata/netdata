@@ -70,13 +70,15 @@ $$`)
 		exec(`CREATE EXTENSION pg_stat_statements WITH SCHEMA public`)
 	}
 
-	t.Run("source identity preserves the native timestamp over the text protocol", func(t *testing.T) {
+	t.Run("source identity preserves microseconds over the text protocol", func(t *testing.T) {
 		var started time.Time
 		require.NoError(t, db.QueryRowContext(ctx, `SELECT pg_postmaster_start_time()`).Scan(&started))
 
 		textConfig := cfg.Copy()
 		textConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
 		textConfig.RuntimeParams["extra_float_digits"] = "-6"
+		textConfig.RuntimeParams["DateStyle"] = "German, DMY"
+		textConfig.RuntimeParams["TimeZone"] = "Europe/Athens"
 		c := New()
 		c.db = stdlib.OpenDB(*textConfig)
 		t.Cleanup(func() { _ = c.db.Close() })
@@ -88,7 +90,7 @@ $$`)
 		require.NoError(t, err)
 		for _, id := range []statementSourceID{src.statementSourceID, facts.statementSourceID} {
 			assert.Equal(t, version, id.serverVersion)
-			assert.WithinDuration(t, started, id.started, 0)
+			assert.Equal(t, started.UTC().Format("2006-01-02T15:04:05.000000Z"), id.started)
 		}
 	})
 

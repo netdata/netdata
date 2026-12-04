@@ -85,12 +85,6 @@ func (fx statementFixture) rows(
 				values[i] = nil
 				continue
 			}
-			if cols[i] == "started" {
-				started, err := time.Parse(time.RFC3339Nano, v)
-				require.NoError(t, err)
-				values[i] = started
-				continue
-			}
 			f, err := strconv.ParseFloat(v, 64)
 			if err != nil || edit == nil {
 				continue
@@ -335,7 +329,7 @@ func newStatementHarness(t *testing.T, src statementSource) *statementHarness {
 	require.NoError(t, c.Init(context.Background()))
 	db, mock := newStatementsMock(t)
 	c.db, c.pgVersion, c.UpdateEvery, c.MaxStatements = db, 170006, 1, 0
-	src.started = time.Unix(1_700_000_000, 0).UTC()
+	src.started = "2023-11-14T22:13:20.000000Z"
 	c.stmts.source = &src
 	h := &statementHarness{t: t, c: c, mock: mock, now: time.Unix(1_800_000_000, 0),
 		facts: statementFacts{statementSourceID: src.statementSourceID, roleOID: 10, track: "top", trackPlanning: true, readAllStats: true,
@@ -520,7 +514,7 @@ func TestStatementRebaseline(t *testing.T) {
 	}{
 		"a postmaster restart or a reconnect to another server": {
 			change: func(h *statementHarness) {
-				h.facts.started = h.facts.started.Add(time.Microsecond)
+				h.facts.started = "2023-11-14T22:13:20.000001Z"
 				// Settings and the extension version can differ: the source is detected again.
 				h.expectRedetection()
 			},
@@ -791,7 +785,7 @@ func TestStatementUpgradeBaseline(t *testing.T) {
 	}
 
 	// A restart preserves counters. The first query uses the cached 1.8 projection, which cannot report a reset time.
-	h.facts.started = h.facts.started.Add(time.Microsecond)
+	h.facts.started = "2023-11-14T22:13:20.000001Z"
 	h.facts.version = "1.11"
 	h.mock.ExpectQuery(queryStatementFacts(&old)).WillReturnRows(h.factsRow())
 	fx := readStatementFixture(t, "17")

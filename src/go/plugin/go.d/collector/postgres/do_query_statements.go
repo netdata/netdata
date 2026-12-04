@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -20,13 +19,9 @@ import (
 
 // statementSourceID identifies the capabilities used to interpret a snapshot.
 type statementSourceID struct {
-	version       string    // installed SQL extension version
-	serverVersion int       // PostgreSQL server_version_num
-	started       time.Time // native postmaster timestamp preserves precision over the text protocol
-}
-
-func (id statementSourceID) sameSource(other statementSourceID) bool {
-	return id.serverVersion == other.serverVersion && id.version == other.version && id.started.Equal(other.started)
+	version       string // installed SQL extension version
+	serverVersion int    // PostgreSQL server_version_num
+	started       string // UTC postmaster start with microsecond precision, independent of session formatting
 }
 
 // statementSource is the installed pg_stat_statements: where it lives and which columns its version has.
@@ -103,7 +98,7 @@ func statementSourceGone(err error) bool {
 }
 
 const statementSourceColumns = `e.extversion, current_setting('server_version_num')::integer AS server_version,
-       pg_postmaster_start_time() AS started`
+       to_char(pg_postmaster_start_time() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS started`
 
 // queryStatementExtension finds the extension when the monitoring role may execute its function: revoking EXECUTE
 // turns query statistics off.
