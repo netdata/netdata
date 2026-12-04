@@ -178,6 +178,11 @@ service attribution uses the task's unified v2 cgroup at entry. Host totals
 include unclassified calls. Scoped rates can undercount when the ring fills
 or classification is unavailable.
 
+Scoped collection needs BPF ring buffers and the kernel helper
+`bpf_get_current_task_btf`. If either is unavailable, use host-only collection.
+If only the `proc_tgid_stat` witness is unavailable, the scoped job still
+collects host, cgroup and service activity.
+
 ## Swap requests
 
 The `swap` job counts calls to the kernel's outer swap read and write handlers.
