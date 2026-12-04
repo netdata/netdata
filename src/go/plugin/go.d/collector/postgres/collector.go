@@ -133,7 +133,6 @@ type (
 	}
 	dbConn struct {
 		db         *sql.DB
-		connStr    string
 		connErrors int
 		// retryAt delays the next connection attempt after the server refused one because of a connection limit.
 		retryAt time.Time
@@ -234,8 +233,6 @@ func (c *Collector) Cleanup(ctx context.Context) {
 
 	c.relations = nil
 	for dbname, conn := range c.dbConns {
-		c.retireDatabaseRelations(conn.db)
-		delete(c.dbConns, dbname)
-		closeDBAndUnregisterConnConfig(conn.db, conn.connStr)
+		c.removeSecondaryDatabase(dbname, conn)
 	}
 }

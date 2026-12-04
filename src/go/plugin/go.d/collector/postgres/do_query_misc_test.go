@@ -3,6 +3,7 @@
 package postgres
 
 import (
+	"regexp"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -10,40 +11,39 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCloseDBAndUnregisterConnConfig_EmptyConnStr(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
-	mock.ExpectClose()
-
-	called := false
-	original := unregisterConnConfig
-	unregisterConnConfig = func(string) {
-		called = true
+func TestSecondaryDatabaseRemoval(t *testing.T) {
+	tests := map[string]func(*testing.T, *Collector, sqlmock.Sqlmock){
+		"database is no longer visible": func(t *testing.T, c *Collector, primaryMock sqlmock.Sqlmock) {
+			primaryMock.ExpectQuery(regexp.QuoteMeta(queryQueryableDatabaseList())).
+				WillReturnRows(sqlmock.NewRows([]string{"datname"}))
+			require.NoError(t, c.doQueryQueryableDatabases())
+		},
+		"collector is cleaned up": func(t *testing.T, c *Collector, primaryMock sqlmock.Sqlmock) {
+			primaryMock.ExpectClose()
+			c.Cleanup(t.Context())
+		},
 	}
-	defer func() { unregisterConnConfig = original }()
+	for name, remove := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			primary, primaryMock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = primary.Close() })
+			c.db = primary
+			secondary, secondaryMock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = secondary.Close() })
+			c.dbConns["shop"] = &dbConn{db: secondary}
+			c.dbConns["waiting"] = &dbConn{}
+			c.relationsFor(secondary)
+			secondaryMock.ExpectClose()
 
-	closeDBAndUnregisterConnConfig(db, "")
-
-	assert.False(t, called)
-	assert.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestCloseDBAndUnregisterConnConfig_NonEmptyConnStr(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
-	mock.ExpectClose()
-
-	calledWith := ""
-	original := unregisterConnConfig
-	unregisterConnConfig = func(connStr string) {
-		calledWith = connStr
+			remove(t, c, primaryMock)
+			assert.Empty(t, c.dbConns)
+			assert.NotContains(t, c.relations, secondary)
+			assert.ErrorContains(t, secondary.PingContext(t.Context()), "database is closed")
+			assert.NoError(t, primaryMock.ExpectationsWereMet())
+			assert.NoError(t, secondaryMock.ExpectationsWereMet())
+		})
 	}
-	defer func() { unregisterConnConfig = original }()
-
-	closeDBAndUnregisterConnConfig(db, "registered-conn")
-
-	assert.Equal(t, "registered-conn", calledWith)
-	assert.NoError(t, mock.ExpectationsWereMet())
 }

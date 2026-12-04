@@ -63,7 +63,7 @@ func TestPlanConnConfig(t *testing.T) {
 
 func TestDatabaseConnConfigError(t *testing.T) {
 	collector := &Collector{Config: Config{DSN: "password = 'example' port=bad"}}
-	_, _, err := collector.openSecondaryConnection("shop")
+	_, err := collector.openSecondaryConnection("shop")
 	require.EqualError(t, err, errTargetConfig.Error())
 	_, err = (functionDeps{collector: collector}).ConnectDatabase(t.Context(), "shop")
 	require.EqualError(t, err, errTargetConfig.Error())
@@ -94,9 +94,9 @@ func TestSecondaryDatabasePassfilePostgreSQL(t *testing.T) {
 	c.DSN = "dbname=metrics"
 	ctx := t.Context()
 	t.Run("secondary metrics with only the job entry", func(t *testing.T) {
-		db, registration, err := c.openSecondaryConnection("shop")
+		db, err := c.openSecondaryConnection("shop")
 		require.NoError(t, err)
-		defer closeDBAndUnregisterConnConfig(db, registration)
+		t.Cleanup(func() { _ = db.Close() })
 		var database string
 		require.NoError(t, db.QueryRowContext(ctx, "SELECT current_database()").Scan(&database))
 		require.Equal(t, "shop", database)
