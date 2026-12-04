@@ -558,7 +558,7 @@ func TestRecordedPlanLabel(t *testing.T) {
 			},
 			kind: recordedPlansPgStatMonitor,
 			want: "Plan -42: Index Only Scan using p3_orders_customer on p3_orders · 35 calls · 0.200 ms mean · " +
-				"70% of recorded time · last seen 2026-12-04 10:20 UTC",
+				"70% of recorded time · latest bucket started 2026-12-04 10:20 UTC",
 		},
 		"Aurora plan with one call and a small share": {
 			plan: recordedPlan{

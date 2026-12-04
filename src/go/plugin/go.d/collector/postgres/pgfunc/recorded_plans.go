@@ -435,7 +435,7 @@ func (s planSelection) planOptions() []funcapi.ParamOption {
 
 const maxPlanRootLabelLength = 64
 
-// label reads "Plan <id>: <first node> · <calls> calls · <mean> mean · <share> of recorded time · last seen <time>".
+// label includes the latest bucket start for pg_stat_monitor or the capture time for Aurora.
 // pg_stat_monitor can list one plan per literal value; the first node and the time share tell them apart.
 func (p recordedPlan) label(kind recordedPlanKind) string {
 	var b strings.Builder
@@ -448,7 +448,7 @@ func (p recordedPlan) label(kind recordedPlanKind) string {
 		fmt.Fprintf(&b, " · %s of recorded time", formatShare(p.totalTime/p.allTime))
 	}
 	if !p.seen.IsZero() {
-		seen := "last seen"
+		seen := "latest bucket started"
 		if kind == recordedPlansAurora {
 			seen = "captured"
 		}
