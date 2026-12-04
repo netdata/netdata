@@ -240,4 +240,6 @@ if(ENABLE_PLUGIN_EBPF_DEV)
             COMPONENT plugin-ebpf-dev DESTINATION ${PLUGINS_DEST})
     install(FILES src/go/plugin/ebpf/config/ebpf-dev.conf
             COMPONENT plugin-ebpf-dev DESTINATION ${LIBCONFIG_DEST})
+    install(FILES src/go/plugin/ebpf/config/health.d/ebpf-dev-sync.conf
+            COMPONENT plugin-ebpf-dev DESTINATION ${LIBCONFIG_DEST}/health.d)
 endif()

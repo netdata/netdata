@@ -1,44 +1,15 @@
 version: v1
-context_namespace: mem
+context_namespace: system
 groups:
   - family: synchronization (eBPF)
-    metrics:
-      - fsync_calls
-      - fdatasync_calls
-      - msync_calls
-      - sync_calls
-      - syncfs_calls
-      - sync_file_range_calls
+    metrics: [sync_calls]
     charts:
-      - title: File synchronization calls
-        context: file_sync
+      - title: Synchronization syscall rate
+        context: sync_calls
         units: calls/s
         priority: 21300
-        dimensions:
-          - selector: fsync_calls
-            name: fsync
-          - selector: fdatasync_calls
-            name: fdatasync
-      - title: Memory map synchronization calls
-        context: memory_map
-        units: calls/s
-        priority: 21301
-        dimensions:
-          - selector: msync_calls
-            name: msync
-      - title: Filesystem synchronization calls
-        context: sync
-        units: calls/s
-        priority: 21302
+        instances:
+          by_labels: [syscall]
         dimensions:
           - selector: sync_calls
-            name: sync
-          - selector: syncfs_calls
-            name: syncfs
-      - title: File segment synchronization calls
-        context: file_segment
-        units: calls/s
-        priority: 21303
-        dimensions:
-          - selector: sync_file_range_calls
-            name: sync_file_range
+            name: calls

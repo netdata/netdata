@@ -46,33 +46,15 @@ func TestMountSync(t *testing.T) {
 			},
 		})
 	})
-	for name, test := range map[string]struct {
-		selected []string
-		want     syscalls.Snapshot
-	}{
-		"all-sync": {
-			selected: syscalls.SyncNames(),
-			want: syscalls.Snapshot{
-				"sync":            {Calls: 1},
-				"syncfs":          {Calls: 1},
-				"msync":           {Calls: 1},
-				"fsync":           {Calls: 1},
-				"fdatasync":       {Calls: 1},
-				"sync_file_range": {Calls: 1},
-			},
-		},
-		"sync-only": {
-			selected: []string{"sync"},
-			want:     syscalls.Snapshot{"sync": {Calls: 1}},
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			reader, err := syscalls.OpenSync(test.selected)
-			require.NoError(t, err)
-			defer reader.Close()
-			checkSyscallWorkload(t, reader, "sync", test.want)
+	t.Run("sync", func(t *testing.T) {
+		reader, err := syscalls.OpenSync()
+		require.NoError(t, err)
+		defer reader.Close()
+		checkSyscallWorkload(t, reader, "sync", syscalls.Snapshot{
+			"sync": {Calls: 1}, "syncfs": {Calls: 1}, "msync": {Calls: 1},
+			"fsync": {Calls: 1}, "fdatasync": {Calls: 1}, "sync_file_range": {Calls: 1},
 		})
-	}
+	})
 }
 
 func checkSyscallWorkload(t *testing.T, reader syscalls.Reader, workload string, want syscalls.Snapshot) {

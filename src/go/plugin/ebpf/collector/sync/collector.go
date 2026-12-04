@@ -6,7 +6,6 @@ package sync
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -25,8 +24,7 @@ var configSchema string
 const defaultUpdateEvery = 10
 
 type Config struct {
-	UpdateEvery int      `yaml:"update_every,omitempty" json:"update_every"`
-	Syscalls    []string `yaml:"syscalls" json:"syscalls"`
+	UpdateEvery int `yaml:"update_every,omitempty" json:"update_every"`
 }
 
 func Register(reg collectorapi.Registry) {
@@ -43,17 +41,13 @@ func Register(reg collectorapi.Registry) {
 }
 
 func New() *Collector {
-	names := syscalls.SyncNames()
 	store := metrix.NewCollectorStore()
 	meter := store.Write().SnapshotMeter("")
-	calls := make(map[string]metrix.SnapshotCounter, len(names))
-	for _, name := range names {
-		calls[name] = meter.Counter(name + "_calls")
-	}
 	return &Collector{
-		Config: Config{UpdateEvery: defaultUpdateEvery, Syscalls: names},
+		Config: Config{UpdateEvery: defaultUpdateEvery},
 		store:  store,
-		calls:  calls,
+		meter:  meter,
+		calls:  meter.Counter("sync_calls"),
 		open:   syscalls.OpenSync,
 	}
 }
@@ -63,8 +57,9 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	store metrix.CollectorStore
-	calls map[string]metrix.SnapshotCounter
-	open  func([]string) (syscalls.Reader, error)
+	meter metrix.SnapshotMeter
+	calls metrix.SnapshotCounter
+	open  func() (syscalls.Reader, error)
 
 	reader              syscalls.Reader
 	checkedAvailability bool
@@ -78,32 +73,16 @@ func (c *Collector) UnmarshalYAML(decode func(any) error) error {
 	return jobconfig.DecodeLocal(decode, "sync", &c.Config)
 }
 
-func (c *Collector) Init(ctx context.Context) error {
-	if len(c.Syscalls) == 0 {
-		return errors.New("syscalls must contain at least one syscall")
-	}
-	seen := make(map[string]bool, len(c.calls))
-	for i, name := range c.Syscalls {
-		if _, ok := c.calls[name]; !ok {
-			return fmt.Errorf("unsupported syscall at syscalls[%d]. Choose from %s", i, strings.Join(syscalls.SyncNames(), ", "))
-		}
-		if seen[name] {
-			return fmt.Errorf("duplicate syscall %q", name)
-		}
-		seen[name] = true
-	}
-	return ctx.Err()
-}
-
+func (c *Collector) Init(ctx context.Context) error  { return ctx.Err() }
 func (c *Collector) Check(ctx context.Context) error { return ctx.Err() }
 
 func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	reader, err := c.open(c.Syscalls)
+	reader, err := c.open()
 	if err != nil {
-		return fmt.Errorf("attach synchronization probes for %s: %w", strings.Join(c.Syscalls, ", "), err)
+		return fmt.Errorf("attach synchronization probes: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		reader.Close()
@@ -125,7 +104,7 @@ func (c *Collector) Collect(ctx context.Context) error {
 	}
 
 	var unavailable []string
-	for _, name := range c.Syscalls {
+	for _, name := range syscalls.SyncNames() {
 		counts, ok := snapshot[name]
 		if !ok {
 			if !c.checkedAvailability {
@@ -133,11 +112,12 @@ func (c *Collector) Collect(ctx context.Context) error {
 			}
 			continue
 		}
-		c.calls[name].ObserveTotal(metrix.SampleValue(counts.Calls))
+		labels := c.meter.LabelSet(metrix.Label{Key: "syscall", Value: name})
+		c.calls.ObserveTotal(metrix.SampleValue(counts.Calls), labels)
 	}
 	// The set of attached hooks is fixed for the lifetime of the reader.
 	if len(unavailable) > 0 {
-		c.Warningf("requested synchronization probes unavailable on this kernel: %s", strings.Join(unavailable, ", "))
+		c.Warningf("synchronization probes unavailable on this kernel: %s", strings.Join(unavailable, ", "))
 	}
 	c.checkedAvailability = true
 	return nil

@@ -15,7 +15,7 @@ reader must also attribute it to the worker.
 | Debian 6.12.117+deb13-cloud | arm64 | Disk request latency passed on two virtio disks. MD flush counts for separate arrays and a partition passed. Hardware and software IRQ timing passed. Mount and sync syscall accounting, the six file workloads, host UDP, per-process socket activity, concurrent reads and splice, receive result handling and TCP zero-copy receive passed. |
 | Fedora 6.3.12-200.fc38 | amd64 | Disk startup identified the missing flush-sequence flag in BTF. Socket PID startup identified the legacy `kernel_sendpage` path. Host socket collection passed. |
 | Fedora 5.6.6-300.fc32 | amd64 | Mount and sync syscall accounting passed. The six file workloads passed using process maps on this ringless kernel. Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
-| Ubuntu 5.4.0-216 | arm64 | Disk startup identified the missing kernel disk sequence number. MD flush counts passed using the built-in MD driver. Mount reported the fexit requirement. All six sync calls and the sync-only selection passed. Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
+| Ubuntu 5.4.0-216 | arm64 | Disk startup identified the missing kernel disk sequence number. MD flush counts passed using the built-in MD driver. Mount reported the fexit requirement. All six synchronization syscalls were counted. Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
 | Ubuntu 4.15.0-20 | amd64 | All three readers reported the missing kernel BTF. |
 | Ubuntu 4.15.0-213 | arm64 | All three readers reported the missing kernel BTF. |
 
@@ -323,9 +323,8 @@ The mount worker creates a private mount namespace, then mounts and unmounts
 tmpfs and checks one rejected call of each kind. The expected mount count also
 includes the successful call that makes propagation private. The sync worker
 issues all six syscalls on a temporary file or its filesystem, including the
-guest-wide `sync()` call. Run this only in a disposable guest. The full selection
-must record one call per syscall. Selecting only `sync` must produce only that
-key even when the worker still issues all six calls.
+guest-wide `sync()` call. Run this only in a disposable guest that supports all
+six syscalls. The reader must record one call per syscall.
 
 ```sh
 sudo env NETDATA_EBPF_TEST_MOUNT_SYNC=1 \
