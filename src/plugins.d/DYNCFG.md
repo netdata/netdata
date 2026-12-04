@@ -41,7 +41,9 @@ Where:
     - `standby`: Configuration is enabled but deliberately not running, because another Agent runs it (high
       availability collection). It is not a failure and not a user decision: Netdata does not count it in the
       tree's `attention` summary, keeps the configuration enabled, and does not save the status, so after a restart
-      the plugin reports it again
+      the plugin reports it again. A reply to `enable`, including the one Netdata sends at registration, sets the
+      status from its code (`200` running, `202` accepted), so a plugin that keeps the configuration on standby
+      sends `CONFIG <id> status standby` after that reply
 - `type` can be:
     - `single`: A single configuration object (not addable or removable by users)
     - `template`: A template for creating multiple job configurations
