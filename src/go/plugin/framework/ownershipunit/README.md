@@ -38,9 +38,10 @@ vnode definition, with one grammar everywhere (`Option`, `ParseOption`).
 - The plugin name comes from the executable name with `.exe` and `.plugin` trimmed (`pkg/executable`), so Linux and
   Windows Agents produce the same identifier.
 - Every identifier MUST pass `ownership.ValidUnitID`. The unit also carries a label (plugin, module, job) for
-  operators. Resolution copies no address, endpoint, credential or secret reference into either in clear: they hold
-  names as written (plugin, module, job, a manual unit name) and a node GUID (a configured vnode's, or the one a
-  collector declares). A name is the operator's choice, so a job or unit named after a host shows that host.
+  operators. Neither is confidential ([`pkg/ownership`](../../../pkg/ownership/ARCHITECTURE.md)). Resolution copies no address, endpoint,
+  credential or secret reference into either in clear: they hold names as written (plugin, module, job, a manual unit
+  name), a node GUID (a configured vnode's, or the one a collector declares) or a target hash. A name is the operator's
+  choice, so a job or unit named after a host shows that host.
 - The unit is fixed when the job is constructed (`joboutput.ConstructedJob.OwnershipUnit`). Resolution errors fail
   construction as invalid configuration with a public message.
 
@@ -69,7 +70,8 @@ creator, which holds only the collector's defaults, and passes a decoder (`Confi
 The target hash is SHA-256 over `netdata-ownership-target-v1`, a NUL byte, then each input key in byte order followed
 by its value, each preceded by its length as an unsigned varint. The first 16 bytes are kept as lowercase hex.
 The hash is unkeyed so that every Agent computes it alone. It keeps the input out of view, not secret: a guess of the
-input, such as an IPv4 address and port, can be confirmed against it.
+input, such as an IPv4 address and port, can be confirmed against it. The same holds for an SNMP node GUID derived
+from the hostname.
 
 - Tests use `ownershipunittest`: `FromYAML` and `FromJSON` run the declaration with the job manager's decoder, and
   `AssertDecodedKeys` checks that every decoded key is a key of the collector's configuration, so a renamed option
