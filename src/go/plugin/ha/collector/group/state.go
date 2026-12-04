@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 
@@ -16,9 +15,9 @@ import (
 
 // groupState is the persisted state of one group on this member.
 type groupState struct {
-	// TakeoverEpoch is the highest epoch this member has used to take the active
-	// role. A new takeover uses a higher one, so it never goes down across
-	// restarts and configuration changes. A stored state always holds one above zero.
+	// TakeoverEpoch is the epoch at which this member last took the active role.
+	// A new takeover uses a higher one, so it never goes down across restarts and
+	// configuration changes. A stored state always holds one above zero.
 	TakeoverEpoch uint64 `json:"takeover_epoch"`
 }
 
@@ -44,7 +43,7 @@ func readState(path string) (groupState, error) {
 	return st, nil
 }
 
-// parseState accepts only the exact bytes takeOver writes. Anything else, even
+// parseState accepts only the exact bytes storeEpoch writes. Anything else, even
 // valid JSON such as a duplicate or case-variant key, is refused rather than
 // read as some epoch, which could lower it.
 func parseState(data []byte) (groupState, error) {
@@ -73,34 +72,40 @@ func encodeState(st groupState) ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
-// takeOver raises the group's takeover epoch to one more than the highest one
-// persisted and makes it durable before returning it.
-func takeOver(dir, group string) (uint64, error) {
-	if err := ensureStateDir(dir); err != nil {
+// loadEpoch returns the group's persisted takeover epoch; zero when none was persisted.
+func loadEpoch(dir, group string) (uint64, error) {
+	st, err := readState(statePath(dir, group))
+	if err != nil {
 		return 0, err
 	}
+	return st.TakeoverEpoch, nil
+}
+
+// storeEpoch makes a new takeover epoch durable. The epoch MUST be above the persisted one, prev: an epoch that does
+// not grow, such as one that wrapped past the maximum, is refused rather than written.
+func storeEpoch(dir, group string, prev, epoch uint64) error {
 	path := statePath(dir, group)
-	st, err := readState(path)
-	if err != nil {
-		return 0, err
+	if epoch <= prev {
+		return fmt.Errorf("group state %s: takeover epoch is exhausted", path)
 	}
-	if st.TakeoverEpoch == math.MaxUint64 {
-		return 0, fmt.Errorf("group state %s: takeover epoch is exhausted", path)
+	if err := ensureStateDir(dir); err != nil {
+		return err
 	}
-	st.TakeoverEpoch++
-	data, err := encodeState(st)
+	data, err := encodeState(groupState{
+		TakeoverEpoch: epoch,
+	})
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if err := safefile.Replace(path, data, safefile.Mode{
 		Perm: 0640,
 	}); err != nil {
-		return 0, fmt.Errorf("write group state %s: %w", path, err)
+		return fmt.Errorf("write group state %s: %w", path, err)
 	}
 	if err := safefile.SyncDir(dir); err != nil {
-		return 0, fmt.Errorf("sync group state directory %s: %w", dir, err)
+		return fmt.Errorf("sync group state directory %s: %w", dir, err)
 	}
-	return st.TakeoverEpoch, nil
+	return nil
 }
 
 // ensureStateDir creates the state directory and syncs its parent, so that the

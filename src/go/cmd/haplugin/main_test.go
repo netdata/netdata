@@ -5,9 +5,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/cmd/internal/discoveryproviders"
+	"github.com/netdata/netdata/go/plugins/cmd/internal/secretproviders"
 	"github.com/netdata/netdata/go/plugins/plugin/agent"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery"
 	"github.com/netdata/netdata/go/plugins/plugin/ha"
@@ -57,6 +60,8 @@ type haAgent struct {
 // startAgent runs an Agent with the configuration in confDir and the state in stateDir.
 func startAgent(t *testing.T, confDir, stateDir string) *haAgent {
 	t.Helper()
+	secrets, err := secretproviders.Default()
+	require.NoError(t, err)
 	components := ha.New(ha.Dependencies{
 		StateDir:   stateDir,
 		MemberID:   testMemberID,
@@ -70,6 +75,7 @@ func startAgent(t *testing.T, confDir, stateDir string) *haAgent {
 			CollectorsConfigDir:     []string{confDir},
 			ModuleRegistry:          components.Collectors,
 			ProcessFunctions:        components.Functions,
+			Secrets:                 secrets,
 			ShutdownTimeout:         time.Second,
 			DisableServiceDiscovery: true,
 			DiscoveryProviders:      []discovery.ProviderFactory{discoveryproviders.File(), discoveryproviders.Dummy()},
@@ -127,11 +133,17 @@ func (a *haAgent) waitWire(t *testing.T, substr string) {
 // returns the response status and body.
 func (a *haAgent) request(t *testing.T, command, payload string) (int, map[string]any) {
 	t.Helper()
-	id := fmt.Sprintf("req-%d", a.ids.Add(1))
 	permissions := "0x1b"
 	if strings.HasPrefix(command, "config ") {
 		permissions = "0xFFFF"
 	}
+	return a.requestAs(t, permissions, command, payload)
+}
+
+// requestAs sends one Function request with the given access mask.
+func (a *haAgent) requestAs(t *testing.T, permissions, command, payload string) (int, map[string]any) {
+	t.Helper()
+	id := fmt.Sprintf("req-%d", a.ids.Add(1))
 	line := fmt.Sprintf("FUNCTION %s 10 %q %s \"user=fixture\"\n", id, command, permissions)
 	if payload != "" {
 		line = fmt.Sprintf(
@@ -197,7 +209,7 @@ type memberRow struct {
 	Epoch                  uint64
 }
 
-// groups returns the status Function's rows by group.
+// groups returns the status Function's local member rows by group.
 func (a *haAgent) groups(t *testing.T) map[string]memberRow {
 	t.Helper()
 	response := a.mustRequest(t, "ha-status", "")
@@ -206,6 +218,9 @@ func (a *haAgent) groups(t *testing.T) map[string]memberRow {
 	rows := map[string]memberRow{}
 	for _, raw := range response["data"].([]any) {
 		row := raw.([]any)
+		if row[index("Local")] != "yes" {
+			continue
+		}
 		rows[row[index("Group")].(string)] = memberRow{
 			Member:   row[index("Member")].(string),
 			MemberID: row[index("Member ID")].(string),
@@ -240,7 +255,7 @@ func active(member string) memberRow {
 
 // A file-configured group and two Dynamic Configuration groups run side by side,
 // and every configuration command behaves as for any per-job module. Every
-// replacement of a group's runtime raises its own epoch only.
+// replacement of a group's runtime keeps its role and epoch; a plugin restart raises it.
 func TestDynamicConfiguration(t *testing.T) {
 	stateDir := t.TempDir()
 	a := startAgent(t, configDir(t, "jobs:\n  - name: files\n"), stateDir)
@@ -268,29 +283,30 @@ func TestDynamicConfiguration(t *testing.T) {
 	got := a.mustRequest(t, "config ha:collector:group:dc1 get", "")
 	assert.Equal(t, float64(1), got["update_every"])
 
+	// A replacement within the carry-over lifetime keeps the member's role and epoch.
 	a.mustRequest(t, "config ha:collector:group:dc1 update", `{"update_every":2}`)
-	a.waitEpochs(t, map[string]uint64{"files": 1, "dc1": 2, "dc2": 1})
+	a.waitEpochs(t, map[string]uint64{"files": 1, "dc1": 1, "dc2": 1})
 	got = a.mustRequest(t, "config ha:collector:group:dc1 get", "")
 	assert.Equal(t, float64(2), got["update_every"])
 
 	a.mustRequest(t, "config ha:collector:group:dc2 restart", "")
-	a.waitEpochs(t, map[string]uint64{"files": 1, "dc1": 2, "dc2": 2})
+	a.waitEpochs(t, map[string]uint64{"files": 1, "dc1": 1, "dc2": 1})
 
 	a.mustRequest(t, "config ha:collector:group:dc1 disable", "")
-	a.waitEpochs(t, map[string]uint64{"files": 1, "dc2": 2})
+	a.waitEpochs(t, map[string]uint64{"files": 1, "dc2": 1})
 	a.mustRequest(t, "config ha:collector:group:dc1 enable", "")
-	a.waitEpochs(t, map[string]uint64{"files": 1, "dc1": 3, "dc2": 2})
+	a.waitEpochs(t, map[string]uint64{"files": 1, "dc1": 1, "dc2": 1})
 
 	a.mustRequest(t, "config ha:collector:group:dc2 remove", "")
-	a.waitEpochs(t, map[string]uint64{"files": 1, "dc1": 3})
+	a.waitEpochs(t, map[string]uint64{"files": 1, "dc1": 1})
 
 	assert.Equal(t, map[string]memberRow{
 		"files": withEpoch(active(testMemberName), 1),
-		"dc1":   withEpoch(active(testMemberName), 3),
+		"dc1":   withEpoch(active(testMemberName), 1),
 	}, a.groups(t))
 
 	// Each group's epoch is in its own file, kept after removal.
-	for group, epoch := range map[string]string{"files": "1", "dc1": "3", "dc2": "2"} {
+	for group, epoch := range map[string]string{"files": "1", "dc1": "1", "dc2": "1"} {
 		data, err := os.ReadFile(filepath.Join(stateDir, "ha", group+".json"))
 		require.NoError(t, err)
 		assert.JSONEq(t, `{"takeover_epoch":`+epoch+`}`, string(data), group)
@@ -357,4 +373,68 @@ func uiSchema(t *testing.T) *jsonschema.Schema {
 	compiled, err := compiler.Compile("schema.json")
 	require.NoError(t, err)
 	return compiled
+}
+
+// A secret reference in the key stays a reference in DynCfg output, and the key
+// never reaches the wire.
+func TestKeyStaysAReference(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x5a}, 32))
+	t.Setenv("HA_TEST_GROUP_KEY", key)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	listen := l.Addr().String()
+	require.NoError(t, l.Close())
+
+	a := startAgent(t, configDir(t, "jobs: []\n"), t.TempDir())
+	a.waitWire(t, "CONFIG ha:collector:group create")
+	cfg := fmt.Sprintf(`{"update_every":1,"hold_down":2,"listen":%q,"key":"${env:HA_TEST_GROUP_KEY}"}`, listen)
+	a.mustRequest(t, "config ha:collector:group add net", cfg)
+	a.enable(t, "ha:collector:group:net")
+	a.waitEpochs(t, map[string]uint64{"net": 1})
+
+	got := a.mustRequest(t, "config ha:collector:group:net get", "")
+	assert.Equal(t, "${env:HA_TEST_GROUP_KEY}", got["key"])
+	a.mustRequest(t, "ha-status", "")
+	a.stop(t)
+	assert.NotContains(t, a.wire.String(), key)
+}
+
+// The takeover Function changes nothing unless an admin call names a running group.
+func TestTakeoverFunction(t *testing.T) {
+	schema := uiSchema(t)
+	a := startAgent(t, configDir(t, "jobs:\n  - name: files\n"), t.TempDir())
+	a.waitWire(t, `FUNCTION GLOBAL "ha-takeover"`)
+	a.enable(t, "ha:collector:group:files")
+	a.waitEpochs(t, map[string]uint64{"files": 1})
+
+	const admin, member = "0x7b", "0x1b"
+	tests := []struct {
+		name, permissions, command string
+		wantStatus                 int
+		wantResult                 string
+	}{
+		{name: "info", permissions: member, command: "ha-takeover info", wantStatus: 200},
+		{name: "member access", permissions: member, command: "ha-takeover group:files", wantStatus: 403},
+		{name: "no group", permissions: admin, command: "ha-takeover", wantStatus: 200},
+		{name: "empty group", permissions: admin, command: "ha-takeover group:", wantStatus: 400},
+		{name: "unknown group", permissions: admin, command: "ha-takeover group:other", wantStatus: 404},
+		{name: "running group", permissions: admin, command: "ha-takeover group:files", wantStatus: 200,
+			wantResult: "takeover requested"},
+	}
+	for _, test := range tests {
+		status, response := a.requestAs(t, test.permissions, test.command, "")
+		require.Equal(t, test.wantStatus, status, test.name)
+		if status != 200 {
+			continue
+		}
+		require.NoError(t, schema.Validate(response), test.name)
+		columns := response["columns"].(map[string]any)
+		index := int(columns["Result"].(map[string]any)["index"].(float64))
+		rows := response["data"].([]any)
+		require.Len(t, rows, 1, test.name)
+		assert.Equal(t, test.wantResult, rows[0].([]any)[index], test.name)
+	}
+	// The request is only queued here; that a takeover leaves an active member's role and epoch is checked where
+	// the decision is made (TestEvaluate in internal/decision).
+	a.stop(t)
 }

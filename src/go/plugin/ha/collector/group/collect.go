@@ -11,8 +11,10 @@ import (
 )
 
 type collectorMetrics struct {
-	role  metrix.StateSetInstrument
-	epoch metrix.SnapshotGauge
+	role          metrix.StateSetInstrument
+	epoch         metrix.SnapshotGauge
+	members       map[status.Membership]metrix.SnapshotGauge
+	activeMembers metrix.SnapshotGauge
 }
 
 func newCollectorMetrics(m metrix.SnapshotMeter) collectorMetrics {
@@ -20,23 +22,34 @@ func newCollectorMetrics(m metrix.SnapshotMeter) collectorMetrics {
 	for _, role := range status.Roles {
 		states = append(states, string(role))
 	}
+	members := make(map[status.Membership]metrix.SnapshotGauge, len(status.Memberships))
+	for _, ms := range status.Memberships {
+		members[ms] = m.Gauge("members_" + string(ms))
+	}
 	return collectorMetrics{
 		role: m.StateSet(
 			"role_state",
 			metrix.WithStateSetStates(states...),
 			metrix.WithStateSetMode(metrix.ModeEnum),
 		),
-		epoch: m.Gauge("takeover_epoch"),
+		epoch:         m.Gauge("takeover_epoch"),
+		members:       members,
+		activeMembers: m.Gauge("active_members"),
 	}
 }
 
-// Collect reports the local member's role and takeover epoch as Run holds them.
+// Collect reports the local member's role and takeover epoch, and the group's members and active members as the
+// local member sees them, as the running runtime holds them.
 func (c *Collector) Collect(context.Context) error {
 	local, ok := c.localState()
 	if !ok {
 		return errors.New("group runtime is not running")
 	}
-	c.metrics.role.Enable(string(local.Role))
-	c.metrics.epoch.Observe(float64(local.Epoch))
+	c.metrics.role.Enable(string(local.role))
+	c.metrics.epoch.Observe(float64(local.epoch))
+	for ms, g := range c.metrics.members {
+		g.Observe(float64(local.members[ms]))
+	}
+	c.metrics.activeMembers.Observe(float64(local.activeMembers))
 	return nil
 }

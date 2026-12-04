@@ -44,5 +44,5 @@ func TestTimeInRoleIsNeverNegative(t *testing.T) {
 	rows, ok := resp.Data.([][]any)
 	require.True(t, ok)
 	require.Len(t, rows, 1)
-	assert.Equal(t, int64(0), rows[0][6], "Time In Role")
+	assert.Equal(t, int64(0), rows[0][9], "Time In Role")
 }

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package ha composes the high availability plugin: the per-group module and the
-// process-level status Function, over one status registry that New creates.
+// process-level status and takeover Functions, over the process registries that New
+// creates.
 package ha
 
 import (
@@ -12,6 +13,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ha/collector/group"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/statusfunc"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/takeoverfunc"
 )
 
 // Dependencies are the process inputs of the plugin.
@@ -32,7 +34,8 @@ type Components struct {
 }
 
 // New builds the plugin's components over one status registry shared by every
-// group job and the status Function.
+// group job and the Functions, and the listener and hand-off registries shared by
+// every group job.
 func New(deps Dependencies) Components {
 	registry := status.NewRegistry()
 	collectors := collectorapi.Registry{}
@@ -43,13 +46,22 @@ func New(deps Dependencies) Components {
 			ID:   deps.MemberID,
 			Name: deps.MemberName,
 		},
+		Listeners: group.NewListeners(),
+		Handoffs:  group.NewHandoffs(),
 	}))
 	return Components{
 		Collectors: collectors,
-		Functions: []funcapi.ProcessFunctionProvider{{
-			ID:         "ha",
-			Functions:  statusfunc.Declarations,
-			NewHandler: func() funcapi.MethodHandler { return statusfunc.New(registry) },
-		}},
+		Functions: []funcapi.ProcessFunctionProvider{
+			{
+				ID:         "ha",
+				Functions:  statusfunc.Declarations,
+				NewHandler: func() funcapi.MethodHandler { return statusfunc.New(registry) },
+			},
+			{
+				ID:         "ha-takeover",
+				Functions:  takeoverfunc.Declarations,
+				NewHandler: func() funcapi.MethodHandler { return takeoverfunc.New(registry) },
+			},
+		},
 	}
 }
