@@ -2318,6 +2318,47 @@ cost remains unresolved.
 
 [Signed label semantics, provider checks and storage measurements](streaming-stored-window-labels-qualification.json)
 
+#### Constant scalar parameters
+
+Pointwise functions, range functions and scalar-vector operations use the
+same prepared numeric program for a step-invariant scalar argument.
+Number and duration literals retain their direct binding. Arithmetic
+keeps the original argument span for diagnostics. A native histogram
+quantile with an invalid argument warns even on an empty vector.
+A quantile over an empty stored matrix produces an empty result without a
+warning.
+
+Source `0a8ae53bdf` added 56 cases, bringing each private cell to 13,475
+of 21,442. The gains were 48 native histogram quantiles, six predictions
+with a duration argument and two uses of the request's step or range as a
+scalar operand. All 209,166 previously completed responses were byte-identical.
+Both optimized builds passed 1,239 units with two ignored. The 458-expression
+reference suite returned 2,040 exact private results and 708 pre-read
+declines. On the public provider, 492 literal and expression pairs gave
+identical storage work and outputs. The embedded peak-sample counter
+measures actual ownership. Prometheus can allocate additional intermediate
+scalar values for the same expression.
+
+Four crossed restores compared the closed arithmetic form to a literal,
+the frozen evaluator and the corresponding native operation. The tier-zero
+median was 2,130,547.5 on 300 inputs. A 30-second sum followed by rounding
+emitted 120 values of 30. All 8,712 scored values matched.
+
+| Workload | Native first / repeat, ms | Frozen first / repeat, ms | Streaming first / repeat, ms | Fetched positions, frozen / streaming |
+|---|---:|---:|---:|---:|
+| Single median | 4.13 / 1.57 | 4.64 / 2.66 | 4.64 / 2.52 | 7,800 / 1,800 |
+| Moving rounded sum | 3.08 / 2.12 | 22.50 / 20.61 | 3.81 / 2.26 | 179,457 / 3,600 |
+
+The within-restore streaming/native first and repeat ratios were 1.18×
+and 1.64× for median, and 1.29× and 1.31× for rounded sum. Both streaming
+queries opened one cursor and released all request-owned and pinned bytes.
+On unchanged literal queries the four HTTP restores measured 13.6% and 15.1%
+more repeat CPU than the preceding streaming source. A separate generic C
+provider on the same inputs measured 58 and 97 additional instructions per
+request, respectively. The cause of the HTTP CPU difference remains open.
+
+[Scalar parameter qualification and matched costs](streaming-constant-parameters-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
