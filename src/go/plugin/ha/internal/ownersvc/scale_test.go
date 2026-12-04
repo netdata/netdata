@@ -5,6 +5,7 @@ package ownersvc
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
@@ -74,6 +75,9 @@ func BenchmarkUnitsAtTheUnitLimit(b *testing.B) {
 func BenchmarkRefusalOverTheUnitLimit(b *testing.B) {
 	s := New(Endpoint{}, logger.New())
 	s.log.Mute()
+	// The seed leases are never renewed: a fixed clock keeps them live however long the run lasts.
+	start := s.now()
+	s.now = func() time.Time { return start }
 	reg := s.Register("dc1", func() {})
 	reg.Publish(1<<62, nil)
 	for _, req := range scaleRequests() {
