@@ -4,6 +4,7 @@ package pgfunc
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -124,24 +125,11 @@ func (f *funcQueryPlan) readPlanSelection(
 		return nil, resp
 	}
 	defer read.close()
-
-	var version int
-	var encoding string
-	err := read.tx.QueryRowContext(ctx, `SELECT current_setting('server_version_num'), current_setting('server_encoding')`).Scan(&version, &encoding)
-	if err != nil {
-		return nil, timeout.queryError(ctx, err, "failed to read the listing server version and encoding")
-	}
-	if resp := unsupportedPlanVersion(version); resp != nil {
-		return nil, resp
-	}
-
-	if encoding == "SQL_ASCII" {
-		return nil, funcapi.UnavailableResponse("Query Plan requires a listing database with a declared character encoding. The listing database uses SQL_ASCII.")
-	}
-	source, resp := f.openStatementSource(ctx, read.tx, timeout, version)
+	source, resp := f.router.openListingSource(ctx, read.tx, timeout)
 	if resp != nil {
 		return nil, resp
 	}
+
 	listed, err := source.rankedStatements(ctx, f.router.cfg.topQueriesLimit())
 	if err != nil {
 		return nil, source.readError(ctx, timeout, err, "failed to list statements")
@@ -170,6 +158,23 @@ func (f *funcQueryPlan) readPlanSelection(
 		return nil, resp
 	}
 	return selection, nil
+}
+
+// openListingSource checks the listing server of a statistics read and opens its statement source.
+func (r *router) openListingSource(ctx context.Context, tx *sql.Tx, timeout functionTimeout) (*statementSource, *funcapi.FunctionResponse) {
+	var version int
+	var encoding string
+	err := tx.QueryRowContext(ctx, `SELECT current_setting('server_version_num'), current_setting('server_encoding')`).Scan(&version, &encoding)
+	if err != nil {
+		return nil, timeout.queryError(ctx, err, "failed to read the listing server version and encoding")
+	}
+	if resp := unsupportedPlanVersion(version); resp != nil {
+		return nil, resp
+	}
+	if encoding == "SQL_ASCII" {
+		return nil, funcapi.UnavailableResponse("Query Plan requires a listing database with a declared character encoding. The listing database uses SQL_ASCII.")
+	}
+	return r.openStatementSource(ctx, tx, timeout, version)
 }
 
 func unsupportedPlanVersion(version int) *funcapi.FunctionResponse {

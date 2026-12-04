@@ -61,11 +61,12 @@ func main() {
 	}
 	isTerminal := terminal.IsTerminal()
 	isInsideK8s := hostinfo.IsInsideK8sCluster()
-	baseRegistry, publisher := collector.NewRegistry(pluginconfig.StateDir())
+	baseRegistry, shared := collector.NewRegistry(pluginconfig.StateDir())
 	moduleRegistry := moduleRegistryWithSystemdPolicy(baseRegistry, hostinfo.SystemdVersion)
-	var services []composition.ProcessService
+	// Plan history runs in every mode, so the journal it may have opened closes at shutdown.
+	services := []composition.ProcessService{shared.PlanHistory}
 	if !isTerminal {
-		services = append(services, publisher)
+		services = append(services, shared.SNMPPublisher)
 	}
 
 	runModePolicy := policy.Agent(isTerminal)

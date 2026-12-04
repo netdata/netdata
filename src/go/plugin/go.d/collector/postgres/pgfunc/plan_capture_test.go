@@ -1,0 +1,704 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package pgfunc
+
+import (
+	"context"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var captureAt = time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+
+const captureRound = 5 * time.Minute
+
+// captureJoinID is the charted identity of stmtJoin and pgsmCaptureStatement.
+var captureJoinID = CaptureStatement{
+	DatabaseOID: 16384,
+	RoleOID:     10,
+	QueryID:     -42,
+}
+
+// charted gives a provider row the pg_stat_statements identity of a charted statement.
+func charted(stmt providerStatement, id CaptureStatement) providerStatement {
+	stmt.statementDBID = new(int(id.DatabaseOID))
+	stmt.queryID = new(id.QueryID)
+	return stmt
+}
+
+// The arrays are unnested one by one: PostgreSQL accepts the multi-array unnest only unqualified.
+const captureByIdentityPattern = `JOIN ROWS FROM \(pg_catalog\.unnest\(\$3::pg_catalog\.text\[\]\), ` +
+	`pg_catalog\.unnest\(\$4::pg_catalog\.text\[\]\), pg_catalog\.unnest\(\$5::pg_catalog\.text\[\]\)\) ` +
+	`AS k\(dbid, userid, queryid\)`
+
+// expectCaptureStatements scripts the read of the due statements by identity.
+func (pt *planTest) expectCaptureStatements(due []CaptureStatement, found ...providerStatement) {
+	var dbids, roles, queryIDs []string
+	for _, id := range due {
+		dbids = append(dbids, strconv.FormatUint(uint64(id.DatabaseOID), 10))
+		roles = append(roles, strconv.FormatUint(uint64(id.RoleOID), 10))
+		queryIDs = append(queryIDs, strconv.FormatInt(id.QueryID, 10))
+	}
+	pt.expectStatementRead(captureByIdentityPattern, dbids, roles, queryIDs).
+		WillReturnRows(statementRows(found...)).RowsWillBeClosed()
+}
+
+// expectGenericCapture scripts a capture read from pg_stat_statements.
+func (pt *planTest) expectGenericCapture(due []CaptureStatement, found ...providerStatement) {
+	pt.expectVersion("170002")
+	pt.expectVerifiedProvider(pgssSource, pgssColumns111)
+	pt.expectCaptureStatements(due, found...)
+	pt.mock.ExpectRollback()
+}
+
+// capturePlan is one plan ID of a capture plans read.
+type capturePlan struct {
+	id        string
+	calls     int64
+	totalTime float64
+	seen      time.Time
+	text      string
+	withText  bool // the read returns the text: the plan ID is not known yet
+	textBytes int  // the recorded text size, len(text) when 0
+}
+
+func capturePlanRows(plans ...capturePlan) *sqlmock.Rows {
+	rows := sqlmock.NewRows([]string{"planid", "calls", "total_time", "seen", "plan_text", "text_bytes", "verified"})
+	if len(plans) == 0 {
+		return rows.AddRow(nil, nil, nil, nil, nil, nil, true)
+	}
+	for _, p := range plans {
+		var text driver.Value
+		if p.withText {
+			text = p.text
+		}
+		size := p.textBytes
+		if size == 0 {
+			size = len(p.text)
+		}
+		rows.AddRow(p.id, p.calls, p.totalTime, p.seen, text, size, true)
+	}
+	return rows
+}
+
+const (
+	pgsmCapturePlansPattern = `FROM "public"\."pg_stat_monitor" s\s+WHERE s\.cmd_type <> 0 AND s\.planid IS NOT NULL ` +
+		`AND s\.dbid = \$3 AND s\.userid = \$4 AND s\.queryid = \$5\s+GROUP BY s\.planid`
+	auroraCapturePlansPattern = `FROM pg_catalog\.aurora_stat_plans\(true\) a\s+WHERE a\.plan_type::pg_catalog\.text = ` +
+		`ANY \(ARRAY\['estimate', 'actual'\]\) AND a\.dbid = \$3 AND a\.userid = \$4\s+AND a\.queryid = \$5\s+GROUP BY a\.planid`
+)
+
+func (pt *planTest) expectCapturePlans(
+	sourcePattern string,
+	id CaptureStatement,
+	known []string,
+	plans ...capturePlan,
+) {
+	pt.mock.ExpectQuery(planStatementReadVerificationPattern+
+		`.*CASE WHEN p\.planid <> ALL \(\$6::pg_catalog\.text\[\]\) THEN p\.plan_text END.*`+sourcePattern+
+		`.*\) p ON verified\.ok\s+ORDER BY p\.total_time DESC NULLS LAST, p\.planid`).
+		WithArgs(planProviderExtensionOID, planProviderViewOID, id.DatabaseOID, id.RoleOID, id.QueryID, known).
+		WillReturnRows(capturePlanRows(plans...)).RowsWillBeClosed()
+}
+
+// expectPgsmCapture scripts a capture read of one statement with recorded plans from pg_stat_monitor.
+func (pt *planTest) expectPgsmCapture(stmt providerStatement, known []string, plans ...capturePlan) {
+	pt.expectVersion("170002")
+	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
+	pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).
+		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+	pt.expectCaptureStatements([]CaptureStatement{captureJoinID}, stmt)
+	pt.expectCapturePlans(pgsmCapturePlansPattern, captureJoinID, known, plans...)
+	pt.mock.ExpectRollback()
+}
+
+// newTestCapture returns a plan capture over the scripted router of pt.
+func newTestCapture(pt *planTest) *PlanCapture {
+	return &PlanCapture{
+		router: pt.router,
+		states: make(map[statementIdentity]*captureState),
+	}
+}
+
+// eventLog collects the events of capture rounds.
+type eventLog struct {
+	events  []PlanEvent
+	failing bool
+}
+
+var errJournalDown = errors.New("journal down")
+
+func (l *eventLog) write(ev PlanEvent) error {
+	if l.failing {
+		return errJournalDown
+	}
+	l.events = append(l.events, ev)
+	return nil
+}
+
+// run runs one round and returns its outcome and the events it wrote.
+func (l *eventLog) run(
+	t *testing.T,
+	capture *PlanCapture,
+	now time.Time,
+	stmts ...CaptureStatement,
+) (CaptureRound, []PlanEvent) {
+	t.Helper()
+	l.events = nil
+	round, err := capture.Round(context.Background(), now, stmts, l.write)
+	require.NoError(t, err)
+	return round, l.events
+}
+
+func TestNewPlanCapture(t *testing.T) {
+	tests := map[string]struct {
+		history  bool
+		disabled bool
+		planAll  bool
+		want     bool
+	}{
+		"history off":                 {},
+		"history on":                  {history: true, want: true},
+		"query plan disabled":         {history: true, disabled: true},
+		"history on, all statements":  {history: true, planAll: true, want: true},
+		"history off, all statements": {planAll: true},
+		"history off, disabled":       {disabled: true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			var cfg Config
+			cfg.Functions.QueryPlan.History = tc.history
+			cfg.Functions.QueryPlan.Disabled = tc.disabled
+			cfg.Functions.QueryPlan.PlanAllStatements = tc.planAll
+			capture := NewPlanCapture(testDeps{}, cfg)
+			assert.Equal(t, tc.want, capture != nil)
+		})
+	}
+}
+
+func genericJoinPlan(t *testing.T, fixture string) (plan, fingerprint string) {
+	t.Helper()
+	parsed, err := parseExplainJSON([]byte(fixture))
+	require.NoError(t, err)
+	return renderPlanText(parsed.root), planFingerprint(planRows(parsed.root))
+}
+
+func genericEvent(now time.Time, event, plan, fingerprint, previous string) PlanEvent {
+	verb := "in use"
+	was := ""
+	if event == PlanEventChanged {
+		verb = "changed to"
+		was = ", was " + previous
+	}
+	return PlanEvent{
+		Time:                now,
+		Database:            "shop",
+		User:                "app",
+		QueryID:             -42,
+		Event:               event,
+		Source:              PlanSourceGeneric,
+		Fingerprint:         fingerprint,
+		PreviousFingerprint: previous,
+		Plan:                plan,
+		Statement:           *stmtJoin.text,
+		Message: fmt.Sprintf("Generic plan %s Limit (fingerprint %s%s) for query ID -42 in database shop as app",
+			verb, fingerprint, was),
+	}
+}
+
+func TestPlanCapture_GenericEvents(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	pt.conn.params = "2"
+	join := pt.conn.plan
+	merge := strings.Replace(join, `"Node Type": "Hash Join"`, `"Node Type": "Merge Join"`, 1)
+	joinPlan, joinFP := genericJoinPlan(t, join)
+	mergePlan, mergeFP := genericJoinPlan(t, merge)
+	require.NotEqual(t, joinFP, mergeFP)
+
+	capture := newTestCapture(pt)
+	var log eventLog
+	stmt := charted(stmtJoin, captureJoinID)
+	due := []CaptureStatement{captureJoinID}
+
+	changedAt := captureAt.Add(2 * captureRound)
+	confirmedAt := changedAt.Add(planConfirmInterval)
+	// Rounds depend on the previous ones: they run in order.
+	steps := []struct {
+		name string
+		at   time.Time
+		plan string
+		want []PlanEvent
+	}{
+		{
+			name: "the first plan",
+			at:   captureAt,
+			plan: join,
+			want: []PlanEvent{genericEvent(captureAt, PlanEventObserved, joinPlan, joinFP, "")},
+		},
+		{
+			name: "the same plan",
+			at:   captureAt.Add(captureRound),
+			plan: join,
+		},
+		{
+			name: "another plan",
+			at:   changedAt,
+			plan: merge,
+			want: []PlanEvent{genericEvent(changedAt, PlanEventChanged, mergePlan, mergeFP, joinFP)},
+		},
+		{
+			name: "a round less than a day after its event",
+			at:   confirmedAt.Add(-captureRound),
+			plan: merge,
+		},
+		{
+			name: "a day after its event",
+			at:   confirmedAt,
+			plan: merge,
+			want: []PlanEvent{genericEvent(confirmedAt, PlanEventObserved, mergePlan, mergeFP, "")},
+		},
+		{
+			name: "after the confirmation",
+			at:   confirmedAt.Add(captureRound),
+			plan: merge,
+		},
+	}
+	for _, s := range steps {
+		pt.conn.plan = s.plan
+		pt.expectGenericCapture(due, stmt)
+		round, events := log.run(t, capture, s.at, captureJoinID)
+		assert.Equal(t, CaptureRound{}, round, s.name)
+		assert.Equal(t, s.want, events, s.name)
+	}
+	assert.Equal(t, []string{"shop", "shop", "shop", "shop", "shop", "shop"}, pt.databases)
+}
+
+func TestPlanCapture_GenericWriteFailure(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	pt.conn.params = "2"
+	plan, fingerprint := genericJoinPlan(t, pt.conn.plan)
+	capture := newTestCapture(pt)
+	stmt := charted(stmtJoin, captureJoinID)
+	due := []CaptureStatement{captureJoinID}
+
+	log := eventLog{
+		failing: true,
+	}
+	pt.expectGenericCapture(due, stmt)
+	round, events := log.run(t, capture, captureAt, captureJoinID)
+	assert.Equal(t, CaptureRound{}, round, "a lost event is not a statement failure")
+	assert.Empty(t, events)
+
+	// The next round writes the event again.
+	log.failing = false
+	next := captureAt.Add(captureRound)
+	pt.expectGenericCapture(due, stmt)
+	round, events = log.run(t, capture, next, captureJoinID)
+	assert.Equal(t, CaptureRound{}, round)
+	assert.Equal(t, []PlanEvent{genericEvent(next, PlanEventObserved, plan, fingerprint, "")}, events)
+}
+
+func TestPlanCapture_RefusedStatementWaitsADay(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	updateID := CaptureStatement{
+		DatabaseOID: 16384,
+		RoleOID:     10,
+		QueryID:     7,
+	}
+	capture := newTestCapture(pt)
+	var log eventLog
+
+	pt.expectGenericCapture([]CaptureStatement{updateID}, charted(stmtUpdate, updateID))
+	round, events := log.run(t, capture, captureAt, updateID)
+	assert.Equal(t, CaptureRound{
+		Failed: map[int]int{400: 1},
+	}, round)
+	assert.Empty(t, events)
+	assert.Empty(t, pt.databases, "a statement Netdata does not explain gets no plan connection")
+
+	// No statistics read for a day: the mock fails on any query.
+	at := captureAt
+	for range captureRoundsPerDay {
+		at = at.Add(captureRound)
+		round, events = log.run(t, capture, at, updateID)
+		assert.Equal(t, CaptureRound{}, round)
+		assert.Empty(t, events)
+	}
+	pt.expectGenericCapture([]CaptureStatement{updateID}, charted(stmtUpdate, updateID))
+	round, _ = log.run(t, capture, at.Add(captureRound), updateID)
+	assert.Equal(t, CaptureRound{
+		Failed: map[int]int{400: 1},
+	}, round)
+}
+
+func TestPlanCapture_FailureBackoff(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	pt.conn.params = "2"
+	plan, fingerprint := genericJoinPlan(t, pt.conn.plan)
+	pt.connectErr = errors.New("connection refused")
+	capture := newTestCapture(pt)
+	var log eventLog
+	stmt := charted(stmtJoin, captureJoinID)
+	due := []CaptureStatement{captureJoinID}
+
+	// A failed statement waits 1, then 2 rounds; a success resets the wait.
+	attempts := map[int]bool{0: true, 2: true, 5: true, 6: true}
+	for i := range 7 {
+		at := captureAt.Add(time.Duration(i) * captureRound)
+		if i == 5 {
+			pt.connectErr = nil
+		}
+		if attempts[i] {
+			pt.expectGenericCapture(due, stmt)
+		}
+		round, events := log.run(t, capture, at, captureJoinID)
+		switch {
+		case i == 0 || i == 2:
+			assert.Equal(t, CaptureRound{
+				Failed: map[int]int{500: 1},
+			}, round, "round %d", i)
+			assert.Empty(t, events, "round %d", i)
+		case i == 5:
+			assert.Equal(t, CaptureRound{}, round, "round %d", i)
+			assert.Equal(t, []PlanEvent{genericEvent(at, PlanEventObserved, plan, fingerprint, "")}, events)
+		default:
+			assert.Equal(t, CaptureRound{}, round, "round %d", i)
+			assert.Empty(t, events, "round %d", i)
+		}
+	}
+}
+
+func TestPlanCapture_StatementLeavesTheCharts(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	pt.conn.params = "2"
+	plan, fingerprint := genericJoinPlan(t, pt.conn.plan)
+	capture := newTestCapture(pt)
+	var log eventLog
+	stmt := charted(stmtJoin, captureJoinID)
+	due := []CaptureStatement{captureJoinID}
+
+	pt.expectGenericCapture(due, stmt)
+	_, events := log.run(t, capture, captureAt, captureJoinID)
+	assert.Len(t, events, 1)
+
+	_, events = log.run(t, capture, captureAt.Add(captureRound))
+	assert.Empty(t, events)
+	assert.Empty(t, capture.states)
+
+	// Back in the charts, the statement starts over.
+	back := captureAt.Add(2 * captureRound)
+	pt.expectGenericCapture(due, stmt)
+	_, events = log.run(t, capture, back, captureJoinID)
+	assert.Equal(t, []PlanEvent{genericEvent(back, PlanEventObserved, plan, fingerprint, "")}, events)
+}
+
+func TestPlanCapture_StatementNotInTheView(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	capture := newTestCapture(pt)
+	var log eventLog
+
+	pt.expectGenericCapture([]CaptureStatement{captureJoinID})
+	round, events := log.run(t, capture, captureAt, captureJoinID)
+	assert.Equal(t, CaptureRound{}, round)
+	assert.Empty(t, events)
+	assert.Empty(t, pt.databases)
+}
+
+func TestPlanCapture_Skipped(t *testing.T) {
+	t.Run("no spare plan connection", func(t *testing.T) {
+		pt := newPlanTest(t, Config{})
+		pt.router = newRouter(
+			testDeps{
+				db:          pt.db,
+				planAllowed: func() bool { return false },
+			},
+			Config{
+				Timeout: time.Second,
+			},
+		)
+		var log eventLog
+		round, events := log.run(t, newTestCapture(pt), captureAt, captureJoinID)
+		assert.Equal(t, CaptureRound{
+			Skipped: "the metrics connection is reserved",
+		}, round)
+		assert.Empty(t, events)
+	})
+	t.Run("the read would use the metrics connection", func(t *testing.T) {
+		pt := newPlanTest(t, Config{})
+		pt.router = newRouter(testDeps{
+			db:           pt.db,
+			usingMetrics: true,
+		}, Config{
+			Timeout: time.Second,
+		})
+		expectSafeReadTransaction(pt.mock)
+		pt.mock.ExpectRollback()
+		var log eventLog
+		round, events := log.run(t, newTestCapture(pt), captureAt, captureJoinID)
+		assert.Equal(t, CaptureRound{
+			Skipped: "the metrics connection is reserved",
+		}, round)
+		assert.Empty(t, events)
+	})
+	t.Run("the statistics view fails", func(t *testing.T) {
+		pt := newPlanTest(t, Config{})
+		expectSafeReadTransaction(pt.mock)
+		pt.mock.ExpectQuery(`server_version_num`).WillReturnError(errors.New("boom"))
+		pt.mock.ExpectRollback()
+		capture := newTestCapture(pt)
+		round, err := capture.Round(
+			context.Background(),
+			captureAt,
+			[]CaptureStatement{captureJoinID},
+			(&eventLog{}).write,
+		)
+		assert.Equal(t, CaptureRound{}, round)
+		assert.ErrorContains(t, err, "opening the statistics view")
+	})
+}
+
+const (
+	captureIndexOnly = `Aggregate
+  ->  Index Only Scan using p3_orders_customer on p3_orders
+        Index Cond: (customer = 700)`
+	captureIndexOnlyOther = `Aggregate
+  ->  Index Only Scan using p3_orders_customer on p3_orders
+        Index Cond: (customer = 12)`
+	captureSeqScan = `Aggregate
+  ->  Seq Scan on p3_orders
+        Filter: (customer = 700)`
+	captureBitmap = `Aggregate
+  ->  Bitmap Heap Scan on p3_orders
+        Recheck Cond: (customer = 700)
+        ->  Bitmap Index Scan on p3_orders_customer
+              Index Cond: (customer = 700)`
+)
+
+func pgsmCaptureStatement() providerStatement {
+	return charted(pgsmStatement("SELECT count(*) FROM p3_orders WHERE customer = $1", 2), captureJoinID)
+}
+
+func recordedEvent(now time.Time, source, event, text, previous, planID string, calls int64, total float64) PlanEvent {
+	fingerprint := planFingerprint(parseTextPlan(text))
+	verb, was := "in use", ""
+	if event == PlanEventChanged {
+		verb, was = "changed to", ", was "+previous
+	}
+	return PlanEvent{
+		Time:                now,
+		Database:            "shop",
+		User:                "app",
+		QueryID:             -42,
+		Event:               event,
+		Source:              source,
+		Fingerprint:         fingerprint,
+		PreviousFingerprint: previous,
+		EnginePlanID:        planID,
+		Plan:                text,
+		Statement:           "SELECT count(*) FROM p3_orders WHERE customer = $1",
+		HasStats:            true,
+		Calls:               calls,
+		TotalTime:           total,
+		Message: fmt.Sprintf("Recorded plan %s Aggregate (fingerprint %s%s) for query ID -42 in database shop as app",
+			verb, fingerprint, was),
+	}
+}
+
+func TestPlanCapture_PgStatMonitorEvents(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	capture := newTestCapture(pt)
+	var log eventLog
+	stmt := pgsmCaptureStatement()
+	indexOnlyFP := planFingerprint(parseTextPlan(captureIndexOnly))
+	require.Equal(t, indexOnlyFP, planFingerprint(parseTextPlan(captureIndexOnlyOther)))
+
+	seen := func(n int) time.Time { return seenAt.Add(time.Duration(n) * time.Minute) }
+	at := func(n int) time.Time { return captureAt.Add(time.Duration(n) * captureRound) }
+	confirm := at(3).Add(planConfirmInterval)
+
+	steps := []struct {
+		name  string
+		at    time.Time
+		known []string
+		plans []capturePlan
+		want  []PlanEvent
+	}{
+		{
+			name:  "the first read: every recorded plan is recent",
+			at:    at(0),
+			known: []string{},
+			plans: []capturePlan{
+				{id: "7", calls: 10, totalTime: 50, seen: seen(0), text: captureIndexOnly, withText: true},
+				{id: "8", calls: 2, totalTime: 5, seen: seen(0), text: captureSeqScan, withText: true},
+			},
+			want: []PlanEvent{
+				recordedEvent(at(0), PlanSourcePgStatMonitor, PlanEventObserved, captureIndexOnly, "", "7", 10, 50),
+				recordedEvent(at(0), PlanSourcePgStatMonitor, PlanEventObserved, captureSeqScan, "", "8", 2, 5),
+			},
+		},
+		{
+			name:  "a plan executed again within a day of its event",
+			at:    at(1),
+			known: []string{"7", "8"},
+			plans: []capturePlan{
+				{id: "7", calls: 15, totalTime: 60, seen: seen(5)},
+				{id: "8", calls: 2, totalTime: 5, seen: seen(0)},
+			},
+		},
+		{
+			name:  "a new plan ID with a known fingerprint",
+			at:    at(2),
+			known: []string{"7", "8"},
+			plans: []capturePlan{
+				{id: "7", calls: 15, totalTime: 60, seen: seen(5)},
+				{id: "8", calls: 2, totalTime: 5, seen: seen(0)},
+				{id: "9", calls: 1, totalTime: 1, seen: seen(10), text: captureIndexOnlyOther, withText: true},
+			},
+		},
+		{
+			name:  "a new plan replaces the one in use",
+			at:    at(3),
+			known: []string{"7", "8", "9"},
+			plans: []capturePlan{
+				{id: "10", calls: 3, totalTime: 100, seen: seen(15), text: captureBitmap, withText: true},
+				{id: "7", calls: 15, totalTime: 60, seen: seen(5)},
+				{id: "8", calls: 2, totalTime: 5, seen: seen(0)},
+				{id: "9", calls: 1, totalTime: 1, seen: seen(10)},
+			},
+			want: []PlanEvent{
+				recordedEvent(
+					at(3),
+					PlanSourcePgStatMonitor,
+					PlanEventChanged,
+					captureBitmap,
+					indexOnlyFP,
+					"10",
+					3,
+					100,
+				),
+			},
+		},
+		{
+			name:  "plans not executed",
+			at:    at(4),
+			known: []string{"10", "7", "8", "9"},
+			plans: []capturePlan{
+				{id: "10", calls: 3, totalTime: 100, seen: seen(15)},
+				{id: "7", calls: 15, totalTime: 60, seen: seen(5)},
+			},
+		},
+		{
+			// Plan 7 has no event for over a day, but it was not executed: no confirmation.
+			name:  "the plan in use a day after its event",
+			at:    confirm,
+			known: []string{"10", "7"},
+			plans: []capturePlan{
+				{id: "10", calls: 4, totalTime: 110, seen: seen(20)},
+				{id: "7", calls: 15, totalTime: 60, seen: seen(5)},
+			},
+			want: []PlanEvent{
+				recordedEvent(confirm, PlanSourcePgStatMonitor, PlanEventObserved, captureBitmap, "", "10", 4, 110),
+			},
+		},
+		{
+			name:  "an earlier plan back after its plan IDs left the view",
+			at:    confirm.Add(captureRound),
+			known: []string{"10", "7"},
+			plans: []capturePlan{
+				{id: "11", calls: 1, totalTime: 1, seen: seen(25), text: captureSeqScan, withText: true},
+				{id: "10", calls: 4, totalTime: 110, seen: seen(20)},
+			},
+			want: []PlanEvent{
+				recordedEvent(confirm.Add(captureRound), PlanSourcePgStatMonitor, PlanEventChanged, captureSeqScan,
+					planFingerprint(parseTextPlan(captureBitmap)), "11", 1, 1),
+			},
+		},
+	}
+	for _, s := range steps {
+		pt.expectPgsmCapture(stmt, s.known, s.plans...)
+		round, events := log.run(t, capture, s.at, captureJoinID)
+		assert.Equal(t, CaptureRound{}, round, s.name)
+		assert.Equal(t, s.want, events, s.name)
+	}
+	assert.Empty(t, pt.databases, "recorded plans need no plan connection")
+}
+
+func TestPlanCapture_PgStatMonitorCutText(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	capture := newTestCapture(pt)
+	var log eventLog
+	cut := captureBitmap[:len(captureBitmap)-4]
+
+	pt.expectPgsmCapture(
+		pgsmCaptureStatement(),
+		[]string{},
+		capturePlan{
+			id:        "7",
+			calls:     1,
+			totalTime: 2,
+			seen:      seenAt,
+			text:      cut,
+			withText:  true,
+			textBytes: pgsmPlanTextLimit,
+		},
+	)
+	_, events := log.run(t, capture, captureAt, captureJoinID)
+	require.Len(t, events, 1)
+	assert.True(t, events[0].PlanTruncated)
+	assert.Equal(t, cut, events[0].Plan)
+	assert.Equal(t, planFingerprint(parseTextPlan(completePlanLines(cut))), events[0].Fingerprint)
+}
+
+func TestPlanCapture_AuroraFirstRead(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	capture := newTestCapture(pt)
+	var log eventLog
+	stmt := charted(
+		shopStatement(`[16384, 10, -42, true]`, "SELECT count(*) FROM p3_orders WHERE customer = $1"),
+		captureJoinID,
+	)
+	stmt.recordedPlans = 2
+
+	pt.expectVersion("170002")
+	pt.expectVerifiedView(pgssSource, pgssColumns111)
+	pt.expectAuroraPlans(&auroraPlans{
+		canExecute: true,
+		setting:    "on",
+		columns:    auroraPlanFunctionColumns,
+	})
+	pt.expectCaptureStatements([]CaptureStatement{captureJoinID}, stmt)
+	pt.expectCapturePlans(auroraCapturePlansPattern, captureJoinID, []string{},
+		capturePlan{
+			id:        "1602979607",
+			calls:     100,
+			totalTime: 900,
+			seen:      seenAt,
+			text:      captureIndexOnly,
+			withText:  true,
+		},
+		capturePlan{
+			id:        "-2054628807",
+			calls:     50,
+			totalTime: 300,
+			seen:      seenAt,
+			text:      captureSeqScan,
+			withText:  true,
+		},
+	)
+	pt.mock.ExpectRollback()
+
+	// Aurora keeps plans until a reset: only the plan with the most time is surely in use.
+	_, events := log.run(t, capture, captureAt, captureJoinID)
+	assert.Equal(t, []PlanEvent{
+		recordedEvent(captureAt, PlanSourceAurora, PlanEventObserved, captureIndexOnly, "", "1602979607", 100, 900),
+	}, events)
+}

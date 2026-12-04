@@ -44,6 +44,15 @@ type planStatement struct {
 	refusal      string // text, database or provenance refusal, independent of the role preview
 	// recordedPlans counts the plan IDs the provider recorded for the statement, 0 when its text is unavailable.
 	recordedPlans int64
+	identity      statementIdentity
+}
+
+// statementIdentity is the pg_stat_statements identity of a statement: the database and role OIDs the provider
+// recorded, and the query ID. pg_stat_monitor computes the same query ID. Several Row IDs can share one identity.
+type statementIdentity struct {
+	databaseOID uint32
+	roleOID     uint32
+	queryID     int64
 }
 
 // statementSource reads the verified view using the transaction that holds its lock.
@@ -62,7 +71,7 @@ type statementSource struct {
 var planSourceColumns = []string{"rowId", "query", "database", "user", "totalTime"}
 
 // openStatementSource detects the statistics view, its columns and, for pg_stat_monitor, its text limit.
-func (f *funcQueryPlan) openStatementSource(
+func (r *router) openStatementSource(
 	ctx context.Context,
 	tx *sql.Tx,
 	timeout functionTimeout,
@@ -93,12 +102,15 @@ func (f *funcQueryPlan) openStatementSource(
 		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "roleOID"}, agg: aggKey, src: "userid"},
 		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "databaseOID"}, agg: aggCatalog, expr: "d.oid"},
 		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "startupName"}, agg: aggCatalog, expr: databaseStartupBytesSQL},
+		// Plan capture looks statements up by the pg_stat_statements identity its charts use.
+		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "statementDBID"}, agg: aggKey, src: "dbid"},
+		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "queryID"}, agg: aggKey, src: "queryid"},
 	)
 	source := &statementSource{
 		tx:      tx,
 		view:    locked,
 		version: version,
-		planAll: f.router.cfg.Functions.QueryPlan.PlanAllStatements,
+		planAll: r.cfg.Functions.QueryPlan.PlanAllStatements,
 	}
 	// pg_stat_monitor returns the recorded bytes in the listing database without transcoding them.
 	unsupportedEncoding := "d.encoding = pg_catalog.pg_char_to_encoding('SQL_ASCII')"
@@ -202,7 +214,8 @@ func (s *statementSource) verifiedRowsSQL(inner, textExpr, previewOnly string) s
 	plansCTE, plansJoin, plansCount := s.recorded.listingCount()
 	return verifiedStatsReadSQL + ", " + monitorRolesCTE + plansCTE + ` SELECT s."rowId", p.text, s."database", s."user", pg_catalog.octet_length(s."query"),
 		` + planRoleDecisionSQL(s.version, s.planAll) + `,
-		s."roleOID", s."databaseOID", s."startupName", verified.ok, s."unsupportedEncoding", ` + previewOnly + `, ` + plansCount + `
+		s."roleOID", s."databaseOID", s."startupName", verified.ok, s."unsupportedEncoding", ` + previewOnly + `, ` + plansCount + `,
+		s."statementDBID", s."queryID"
 		FROM verified LEFT JOIN (` + inner + `) s ON verified.ok LEFT JOIN monitor m ON true` + plansJoin + `
 		CROSS JOIN LATERAL (SELECT CASE WHEN s."databaseOID" IS NOT NULL AND s."unsupportedEncoding" IS NULL THEN ` + textExpr + ` END AS text) p`
 }
@@ -222,9 +235,10 @@ func (s *statementSource) readStatements(ctx context.Context, query string, look
 		var verified bool
 		var sourceBytes, recordedPlans sql.NullInt64
 		var decision planRoleDecision
-		var roleOID, databaseOID sql.Null[uint32]
+		var roleOID, databaseOID, statementDBID sql.Null[uint32]
+		var queryID sql.NullInt64
 		err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &decision, &roleOID, &databaseOID, &startupName,
-			&verified, &unsupportedEncoding, &partial, &recordedPlans)
+			&verified, &unsupportedEncoding, &partial, &recordedPlans, &statementDBID, &queryID)
 		if err != nil {
 			return nil, err
 		}
@@ -242,6 +256,11 @@ func (s *statementSource) readStatements(ctx context.Context, query string, look
 			startupName: startupName.String,
 			roleName:    user.String,
 			roleOID:     roleOID.V,
+			identity: statementIdentity{
+				databaseOID: statementDBID.V,
+				roleOID:     roleOID.V,
+				queryID:     queryID.Int64,
+			},
 			rolePreview: decision,
 			previewOnly: partial.Bool,
 			sourceBytes: sourceBytes.Int64,

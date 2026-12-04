@@ -17,89 +17,120 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
-// explain plans the statement on a private connection to its database, inside a read-only transaction.
+// explain shows the statement's estimated generic plan.
 func (f *funcQueryPlan) explain(
 	ctx context.Context,
 	timeout functionTimeout,
 	selection *planSelection,
 ) *funcapi.FunctionResponse {
+	stmt := selection.statement
+	generic, resp := f.router.planGeneric(ctx, timeout, stmt, selection.usedMetricsConnection)
+	if resp != nil {
+		return resp
+	}
+	cs := planColumnSet()
+	return &funcapi.FunctionResponse{
+		Status:            200,
+		Help:              planHelp(generic.version, stmt, generic.planningRole, generic.path, generic.schemas, generic.plan),
+		Columns:           cs.BuildColumns(),
+		Data:              planData(planRows(generic.plan.root)),
+		DefaultSortColumn: "rowId",
+	}
+}
+
+// genericPlan is a statement's estimated generic plan and the session PostgreSQL planned it in.
+type genericPlan struct {
+	plan         *explainPlan
+	version      int
+	planningRole string
+	path         planSearchPath
+	schemas      string
+}
+
+// planGeneric plans the statement on a private connection to its database, inside a read-only transaction. It
+// returns the plan, or the response that reports why there is none. The statement's database label and role name
+// follow the planning connection.
+func (r *router) planGeneric(
+	ctx context.Context,
+	timeout functionTimeout,
+	stmt *planStatement,
+	usedMetricsConnection bool,
+) (*genericPlan, *funcapi.FunctionResponse) {
 	checkAdmission := func() *funcapi.FunctionResponse {
 		if resp := timeout.interruption(ctx, nil); resp != nil {
 			return resp
 		}
-		if selection.usedMetricsConnection || !f.router.deps.PlanConnAllowed() {
+		if usedMetricsConnection || !r.deps.PlanConnAllowed() {
 			return funcapi.ErrorResponse(503, "Query Plan is reserving the connection for metrics collection. Retry when a separate connection is available.")
 		}
 		return nil
 	}
 	if resp := checkAdmission(); resp != nil {
-		return resp
+		return nil, resp
 	}
-	stmt := selection.statement
-	conn, err := f.router.deps.ConnectDatabase(ctx, stmt.startupName)
+	conn, err := r.deps.ConnectDatabase(ctx, stmt.startupName)
 	if err != nil {
-		return timeout.targetAcquisitionError(ctx, err, stmt.database, "failed to connect to database")
+		return nil, timeout.targetAcquisitionError(ctx, err, stmt.database, "failed to connect to database")
 	}
 	defer func() { _ = conn.Close(ctx) }()
 
 	// Authorization needs a fresh role-catalog snapshot after reading the connection settings.
 	if _, err := conn.SimpleQuery(ctx, "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"); err != nil {
-		return timeout.targetAcquisitionError(ctx, err, stmt.database, "failed to start a read-only transaction on database")
+		return nil, timeout.targetAcquisitionError(ctx, err, stmt.database, "failed to start a read-only transaction on database")
 	}
 	// A transaction pooler may have waited for a backend while metrics started sharing.
 	if resp := checkAdmission(); resp != nil {
-		return resp
+		return nil, resp
 	}
 	startup, resp := readPlanStartup(ctx, conn, timeout, stmt)
 	if resp != nil {
-		return resp
+		return nil, resp
 	}
 	stmt.database = startup.databaseLabel
 	if _, err := conn.SimpleQuery(ctx, catalogSearchPathSQL); err != nil {
-		return timeout.queryError(ctx, err, "failed to set the plan connection's catalog search path")
+		return nil, timeout.queryError(ctx, err, "failed to set the plan connection's catalog search path")
 	}
 	roleName, resp := authorizePlanRole(
-		ctx, conn, timeout, startup.version, f.router.cfg.Functions.QueryPlan.PlanAllStatements, stmt.roleOID)
+		ctx, conn, timeout, startup.version, r.cfg.Functions.QueryPlan.PlanAllStatements, stmt.roleOID)
 	if resp != nil {
-		return resp
+		return nil, resp
 	}
 	// The recorded role may have been renamed since listing. Use the name resolved from its OID.
 	stmt.roleName = roleName
 	path, resp := statementSearchPath(ctx, conn, timeout, stmt, startup.version, startup.searchPath, startup.planningRole)
 	if resp != nil {
-		return resp
+		return nil, resp
 	}
 	budget := timeout.value.Milliseconds()
 	_, err = conn.Query(ctx, planSessionSQL,
 		strconv.FormatInt(max(budget, 1), 10), strconv.FormatInt(max(budget/2, 1), 10), path.value)
 	if err != nil {
-		return timeout.queryError(ctx, err, "failed to configure the plan session")
+		return nil, timeout.queryError(ctx, err, "failed to configure the plan session")
 	}
 
 	schemas, err := conn.QueryRow(ctx, effectiveSchemasSQL)
 	if err != nil {
-		return timeout.queryError(ctx, err, "failed to read the plan session's effective schemas")
+		return nil, timeout.queryError(ctx, err, "failed to read the plan session's effective schemas")
 	}
 	if len(schemas) != 1 || schemas[0] == "" {
-		return funcapi.InternalErrorResponse("could not determine the plan session's effective schemas")
+		return nil, funcapi.InternalErrorResponse("could not determine the plan session's effective schemas")
 	}
 
 	plan, resp := readExplainPlan(ctx, conn, timeout, startup.version, stmt.planSQL)
 	if resp != nil {
-		return resp
+		return nil, resp
 	}
 	if resp := releasePlanTransaction(ctx, conn, timeout, startup.version); resp != nil {
-		return resp
+		return nil, resp
 	}
-
-	cs := planColumnSet()
-	return &funcapi.FunctionResponse{
-		Status:            200,
-		Help:              planHelp(startup.version, stmt, startup.planningRole, path, schemas[0], plan),
-		Columns:           cs.BuildColumns(),
-		Data:              planData(planRows(plan.root)),
-		DefaultSortColumn: "rowId",
+	generic := &genericPlan{
+		plan:         plan,
+		version:      startup.version,
+		planningRole: startup.planningRole,
+		path:         path,
+		schemas:      schemas[0],
 	}
+	return generic, nil
 }
 
 type planSessionStartup struct {

@@ -61,7 +61,8 @@ func TestNormalSNMPFailedReadinessPublishesWithoutTopology(t *testing.T) {
 func runNormalSNMPFailurePublication(t *testing.T, config confgroup.Config) snmpdiag.Document {
 	t.Helper()
 	dir := t.TempDir()
-	registry, publisher := NewRegistry(dir)
+	registry, services := NewRegistry(dir)
+	publisher := services.SNMPPublisher
 	// Exercise the real normal-SNMP Creator and failed Init commit with the
 	// topology module entirely absent from enabled modules.
 	modules := collectorapi.Registry{
@@ -153,9 +154,9 @@ func (d diagnosticTestDiscovery) Run(ctx context.Context, out chan<- []*confgrou
 }
 
 func TestSNMPRegistryInstancesHaveIndependentState(t *testing.T) {
-	first, firstPublisher := NewRegistry(t.TempDir())
-	second, secondPublisher := NewRegistry(t.TempDir())
-	require.NotSame(t, firstPublisher, secondPublisher)
+	first, firstServices := NewRegistry(t.TempDir())
+	second, secondServices := NewRegistry(t.TempDir())
+	require.NotSame(t, firstServices.SNMPPublisher, secondServices.SNMPPublisher)
 	require.NotEqual(
 		t,
 		pointerField(t, first["snmp"].Create(), "deviceStore"),

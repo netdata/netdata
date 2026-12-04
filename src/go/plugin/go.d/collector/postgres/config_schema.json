@@ -290,6 +290,12 @@
                 "description": "Time limit for one plan request in seconds, including the connection to the statement's database. Set to 0 to use the collector's timeout.",
                 "type": "number",
                 "minimum": 0
+              },
+              "history": {
+                "title": "Plan history",
+                "description": "Record the plans of the statements with their own charts (max_statements) every five minutes, as events of the Plan History function: when a plan is first seen, when another replaces it, and once a day while it stays in use.",
+                "type": "boolean",
+                "default": false
               }
             }
           }
@@ -400,6 +406,9 @@
         },
         "timeout": {
           "ui:help": "PostgreSQL stops planning at this limit, and waits for a table lock for at most half of it, so a request fails instead of queuing behind a schema change."
+        },
+        "history": {
+          "ui:help": "Capture follows the disabled and plan_all_statements settings and uses one connection to plan each statement without recorded plans. Plan and statement text can contain literal values (PII); the Agent keeps events for up to 90 days and 1 GiB."
         }
       }
     }

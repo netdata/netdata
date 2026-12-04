@@ -338,7 +338,12 @@ func isConditionKey(key string) bool {
 
 // planProperties formats conditions and details as sorted "Key: value" pairs.
 func planProperties(n *planNode) (string, string) {
-	var conditions, details []string
+	conditions, details := nodeProperties(n)
+	return strings.Join(conditions, "; "), strings.Join(details, "; ")
+}
+
+// nodeProperties returns the conditions and details of a node as sorted "Key: value" pairs.
+func nodeProperties(n *planNode) (conditions, details []string) {
 	for key, value := range n.fields {
 		condition := isConditionKey(key)
 		if !condition && displayedPlanKeys[key] {
@@ -357,7 +362,7 @@ func planProperties(n *planNode) (string, string) {
 	}
 	slices.Sort(conditions)
 	slices.Sort(details)
-	return strings.Join(conditions, "; "), strings.Join(details, "; ")
+	return conditions, details
 }
 
 func formatValue(v any) string {
