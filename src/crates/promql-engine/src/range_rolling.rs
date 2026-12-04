@@ -20,6 +20,11 @@ pub(crate) enum RollingOperator {
         start_timestamps: bool,
     },
     Numeric(FoldKind),
+    #[cfg(any(test, feature = "qualification"))]
+    Extended {
+        kind: RateKind,
+        smoothed: bool,
+    },
 }
 
 #[cfg(any(test, feature = "qualification"))]
@@ -32,7 +37,7 @@ impl RollingOperator {
         (last_time, last_start): (i64, i64),
     ) -> bool {
         match self {
-            Self::Numeric(_) => true,
+            Self::Numeric(_) | Self::Extended { .. } => true,
             Self::Extrapolated {
                 kind,
                 start_timestamps,
@@ -69,6 +74,24 @@ pub(crate) fn first_window_tick(time: i64, first: i64, last: i64, step: i64) -> 
 }
 
 impl WindowSchedule {
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn extended_window(self, physical_end: i64, smoothed: bool) -> RateWindow {
+        let interior = self.range_ns / 1_000_000;
+        // A whole-ms range has one equally wide lookback on each side under smoothing.
+        let right = if smoothed {
+            (self.width - interior) / 2
+        } else {
+            0
+        };
+        let end_ms = physical_end - right;
+        RateWindow {
+            start_ms: end_ms - interior,
+            end_ms,
+            range_ns: self.range_ns,
+            start_timestamps: false,
+        }
+    }
+
     pub(crate) fn rate_window(self, end_ms: i64, start_timestamps: bool) -> RateWindow {
         RateWindow {
             start_ms: end_ms - self.width,
@@ -108,6 +131,8 @@ pub(crate) struct WindowWork {
 enum Accumulator {
     First(Point),
     Numeric(NumericalFold),
+    #[cfg(any(test, feature = "qualification"))]
+    Extended(crate::range_extended::ExtendedFloats),
 }
 
 struct Window {
@@ -172,6 +197,10 @@ impl Windows {
                             Accumulator::Numeric(NumericalFold::new(kind).expect("numeric fold"))
                         }
                         RollingOperator::Extrapolated { .. } => Accumulator::First(point),
+                        #[cfg(any(test, feature = "qualification"))]
+                        RollingOperator::Extended { .. } => {
+                            Accumulator::Extended(Default::default())
+                        }
                     },
                 },
                 schedule.max_windows,
@@ -211,10 +240,31 @@ impl Windows {
                 let mut stride = ControlStride::new(control);
                 for window in self.active.iter_mut() {
                     stride.tick()?;
-                    let Accumulator::Numeric(fold) = &mut window.accumulator else {
-                        unreachable!("numeric window")
-                    };
-                    fold.add(point.value);
+                    match &mut window.accumulator {
+                        Accumulator::Numeric(fold) => fold.add(point.value),
+                        #[cfg(any(test, feature = "qualification"))]
+                        Accumulator::Extended(floats) => {
+                            let RollingOperator::Extended { kind, smoothed } = operator else {
+                                unreachable!("extended window")
+                            };
+                            let interval = schedule.extended_window(window.end, smoothed);
+                            let before = floats.captures();
+                            floats.receive(
+                                time,
+                                point.value,
+                                interval.start_ms,
+                                interval.end_ms,
+                                kind,
+                                smoothed,
+                            );
+                            if floats.captures() != before {
+                                captures.resize(captures.units() + floats.captures() - before);
+                            }
+                        }
+                        Accumulator::First(_) => {
+                            unreachable!("ordinary rates update the shared reset list")
+                        }
+                    }
                 }
             }
             self.seen += 1;
@@ -239,6 +289,12 @@ impl Windows {
             control.check()?;
             let count = self.seen - w.before;
             let (value, overlap) = match (operator, w.accumulator) {
+                #[cfg(any(test, feature = "qualification"))]
+                (RollingOperator::Extended { kind, .. }, Accumulator::Extended(floats)) => {
+                    let value = floats.rate(kind, schedule.range_ns);
+                    captures.resize(captures.units() - floats.captures());
+                    (value, false)
+                }
                 (RollingOperator::Numeric(kind), Accumulator::Numeric(fold)) => {
                     (Some(fold.finish(kind)), false)
                 }
@@ -301,6 +357,12 @@ impl Windows {
 mod tests {
     use super::*;
     use crate::accounting::EngineAccounting;
+
+    #[test]
+    fn extended_boundaries_fit_in_the_ordinary_rolling_window() {
+        assert!(size_of::<crate::range_extended::ExtendedFloats>() <= size_of::<NumericalFold>());
+        assert_eq!(size_of::<Window>(), size_of::<(i64, u64, NumericalFold)>());
+    }
 
     #[test]
     fn a_gap_releases_all_rate_sample_credits_before_the_next_window() {

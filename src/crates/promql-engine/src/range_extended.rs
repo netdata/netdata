@@ -383,6 +383,113 @@ fn extended_float_value(
     difference
 }
 
+/// A float after both smoothed boundaries can supply raw matrix endpoints, but cannot yield a rate.
+#[cfg(any(test, feature = "qualification"))]
+#[derive(Clone, Copy, Default, PartialEq)]
+enum FloatBracket {
+    #[default]
+    Empty,
+    BeforeStart,
+    Productive,
+    AfterEnd,
+}
+
+#[cfg(any(test, feature = "qualification"))]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ExtendedFloats {
+    bracket: FloatBracket,
+    previous_time: i64,
+    previous: f64,
+    left: f64,
+    correction: f64,
+}
+
+#[cfg(any(test, feature = "qualification"))]
+impl ExtendedFloats {
+    pub(crate) fn captures(&self) -> u64 {
+        match self.bracket {
+            FloatBracket::Empty => 0,
+            FloatBracket::BeforeStart => 1,
+            FloatBracket::Productive | FloatBracket::AfterEnd => 2,
+        }
+    }
+
+    pub(crate) fn receive(
+        &mut self,
+        time: i64,
+        value: f64,
+        start: i64,
+        end: i64,
+        kind: RateKind,
+        smoothed: bool,
+    ) {
+        let has_previous = self.bracket != FloatBracket::Empty;
+        if has_previous && self.previous_time >= end {
+            return;
+        }
+        if time <= start {
+            self.bracket = FloatBracket::BeforeStart;
+            self.previous_time = time;
+            self.previous = value;
+            return;
+        }
+        let counter = kind != RateKind::Delta;
+        let boundary = |at: i64| {
+            interpolate_float(
+                self.previous,
+                value,
+                at.wrapping_sub(self.previous_time) as f64,
+                time.wrapping_sub(self.previous_time) as f64,
+                counter,
+            )
+        };
+        let right = if smoothed && has_previous && time > end {
+            boundary(end)
+        } else {
+            value
+        };
+        let prior = if matches!(
+            self.bracket,
+            FloatBracket::Empty | FloatBracket::BeforeStart
+        ) {
+            self.left = if !has_previous {
+                value
+            } else if smoothed && self.previous_time < start {
+                boundary(start)
+            } else {
+                self.previous
+            };
+            self.bracket = if smoothed && !has_previous && time > end {
+                FloatBracket::AfterEnd
+            } else {
+                FloatBracket::Productive
+            };
+            self.left
+        } else {
+            self.previous
+        };
+        if counter {
+            add_float_reset(&mut self.correction, prior, right);
+        }
+        self.previous_time = time;
+        self.previous = right;
+    }
+
+    fn boundaries(&self) -> Option<(f64, f64, f64)> {
+        matches!(
+            self.bracket,
+            FloatBracket::Productive | FloatBracket::AfterEnd
+        )
+        .then_some((self.left, self.previous, self.correction))
+    }
+
+    pub(crate) fn rate(&self, kind: RateKind, range_ns: i64) -> Option<f64> {
+        (self.bracket == FloatBracket::Productive).then(|| {
+            extended_float_value(kind, range_ns, self.left, self.previous, self.correction)
+        })
+    }
+}
+
 /// Keep the two extended-range boundaries and chronological counter resets during one scan.
 #[cfg(any(test, feature = "qualification"))]
 pub(crate) struct ForwardRange {
@@ -390,9 +497,7 @@ pub(crate) struct ForwardRange {
     kind: RateKind,
     smoothed: bool,
     description: Description,
-    previous: Option<(i64, f64)>,
-    left: Option<f64>,
-    correction: f64,
+    floats: ExtendedFloats,
     captures: crate::statistics::OwnedSamples,
 }
 
@@ -409,9 +514,7 @@ impl ForwardRange {
             kind,
             smoothed,
             description: Description::default(),
-            previous: None,
-            left: None,
-            correction: 0.,
+            floats: ExtendedFloats::default(),
             captures: crate::statistics::OwnedSamples::new(account, 0),
         }
     }
@@ -420,8 +523,8 @@ impl ForwardRange {
         self.description
             .observe(self.description.count, sample, self.input);
         if self.description.histograms {
-            if self.previous.take().is_some() {
-                self.left = None;
+            if self.floats.captures() != 0 {
+                self.floats = ExtendedFloats::default();
                 self.captures.resize(0);
             }
             return;
@@ -429,51 +532,15 @@ impl ForwardRange {
         let SampleValueRef::Float(value) = sample.value else {
             unreachable!()
         };
-        let time = sample.time_ms;
-        let start = self.input.range_start_ms;
-        let end = self.input.range_end_ms;
-        if self.previous.is_some_and(|(t, _)| t >= end) {
-            return;
-        }
-        if self.previous.is_none() {
-            self.captures.resize(1);
-        }
-        if time <= start {
-            self.previous = Some((time, value));
-            return;
-        }
-        let counter = self.kind != RateKind::Delta;
-        let boundary = |at: i64, previous: (i64, f64)| {
-            interpolate_float(
-                previous.1,
-                value,
-                at.wrapping_sub(previous.0) as f64,
-                time.wrapping_sub(previous.0) as f64,
-                counter,
-            )
-        };
-        // Between the two synthetic boundaries only the original strictly interior points
-        // enter the reference reset loop. A single segment can cross both boundaries.
-        let prior = if self.left.is_none() {
-            let left = match self.previous {
-                Some(p) if self.smoothed && p.0 < start => boundary(start, p),
-                Some((_, v)) => v,
-                None => value,
-            };
-            self.left = Some(left);
-            self.captures.resize(2);
-            left
-        } else {
-            self.previous.expect("previous float after left boundary").1
-        };
-        let right = match self.previous {
-            Some(p) if self.smoothed && time > end => boundary(end, p),
-            _ => value,
-        };
-        if counter {
-            add_float_reset(&mut self.correction, prior, right);
-        }
-        self.previous = Some((time, right));
+        self.floats.receive(
+            sample.time_ms,
+            value,
+            self.input.range_start_ms,
+            self.input.range_end_ms,
+            self.kind,
+            self.smoothed,
+        );
+        self.captures.resize(self.floats.captures());
     }
 
     pub(crate) fn finish<E>(
@@ -485,10 +552,7 @@ impl ForwardRange {
     where
         E: From<StorageError> + From<Interrupted>,
     {
-        let float = self
-            .left
-            .zip(self.previous)
-            .map(|(left, (_, right))| (left, right, self.correction));
+        let float = self.floats.boundaries();
         Operands {
             input: self.input,
             control,
@@ -513,12 +577,10 @@ impl ForwardRange {
         let Some(selected) = self.description.matrix_ends(self.input, self.smoothed) else {
             return MatrixOutput::Empty;
         };
-        let left = self
-            .left
-            .expect("productive float matrix has an opening value");
-        let (_, right) = self
-            .previous
-            .expect("productive float matrix has a closing value");
+        let (left, right, _) = self
+            .floats
+            .boundaries()
+            .expect("productive float matrix has both boundaries");
         MatrixOutput::floats(self.input, selected, left, right)
     }
 }

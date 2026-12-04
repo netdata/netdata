@@ -2247,6 +2247,66 @@ fn stored_extended_rates_keep_boundary_resets_in_reference_order() {
 }
 
 #[test]
+fn moving_smoothed_rates_complete_on_the_widened_clock_and_share_a_bracket() {
+    fn sample(index: usize) -> Sample {
+        let (time_ms, value) = [
+            (5700, 9.0),
+            (6500, 3.0),
+            (7100, 5.0),
+            (7900, 4.0),
+            (8200, 2.0),
+            (9250, 8.0),
+            (10000, 11.0),
+            (10750, 3.0),
+            (11300, 7.0),
+            (11500, 2.0),
+        ][index];
+        Sample {
+            time_ms,
+            value: SampleValue::Float(value),
+            ..crate::test_storage::counter(index)
+        }
+    }
+
+    let control = Control::default();
+    let mut options = EngineOptions {
+        lookback_ms: 1000,
+        ..EngineOptions::default()
+    };
+    options.parser.extended_range_selectors = true;
+    let compiled = Engine::default()
+        .compile(b"increase(counter_total[2s] smoothed)", options, &control)
+        .unwrap();
+    for private in [false, true] {
+        let mut provider = FixtureProvider::new(10, 1, 1);
+        provider.series[0].source.sample = sample;
+        let (answer, work) = collect(&compiled, &provider, range(8000, 10500, 2500), private);
+        // The sample at 8200 is the first tick's right bracket and the second tick's left bracket.
+        assert_eq!(
+            floats(&answer.series[0]),
+            [
+                (8000, 0x4021_1555_5555_5555),
+                (10500, 0x4022_9249_2492_4924)
+            ]
+        );
+        assert_eq!(work.statistics.samples.total_queryable_samples, 12);
+        if private {
+            assert_eq!(work.statistics.samples.samples_read, 10);
+            assert_eq!(
+                provider.series[0]
+                    .source
+                    .counters
+                    .opened
+                    .load(Ordering::Relaxed),
+                1
+            );
+        }
+        drop(answer);
+        work.assert_memory_released();
+    }
+}
+
+#[test]
 fn moving_anchored_transitions_expire_a_shared_predecessor_at_each_ticks_left_edge() {
     fn sample(index: usize) -> Sample {
         let (time_ms, value) = [

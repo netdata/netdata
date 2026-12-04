@@ -307,9 +307,9 @@ impl FoldRun<'_> {
         if self.plan.projection != LabelProjection::All {
             crate::evaluator::check_reserved_name(first_label, self.account, self.control)?;
         }
-        if let Operator::Window(WindowOperator::Rolling(RollingOperator::Extrapolated {
-            kind, ..
-        })) = self.plan.operator
+        if let Operator::Window(WindowOperator::Rolling(
+            RollingOperator::Extrapolated { kind, .. } | RollingOperator::Extended { kind, .. },
+        )) = self.plan.operator
             && RateFunction::Extrapolated(kind).checks_counter_name()
             && matches!(value, SampleValueRef::Float(_))
             && crate::range_rates::possible_non_counter_name(name)
@@ -520,17 +520,19 @@ impl Plan {
                 function,
                 RangeFunction::Fold(FoldKind::Changes | FoldKind::Resets)
             );
-        let moving_anchor = anchored_transition
-            && !s.smoothed
+        let moving_extension = extended
             && !instant
             && !fixed
             && aggregate.is_none()
             && outer.is_none()
-            && !s.skip_histogram_buckets
             && range_ns > 0
             && range_ns % 1_000_000 == 0;
+        let moving_anchor =
+            moving_extension && anchored_transition && !s.smoothed && !s.skip_histogram_buckets;
+        let moving_rate = extended_rate.filter(|_| moving_extension);
         if extended
             && !moving_anchor
+            && moving_rate.is_none()
             && (!(instant || fixed) || (extended_rate.is_none() && !anchored_transition))
         {
             // Literal arguments have no source effects. A reached root rejects before expansion.
@@ -664,16 +666,38 @@ impl Plan {
                 return Err(unsupported().into());
             }
             // Checked reset comparisons need the order of the single-series walk.
-            Operator::moving(
-                function,
-                parameters,
-                query.options.start_timestamps,
-                aggregate.is_none(),
-                moving_anchor,
-            )
+            if let Some((kind, smoothed)) = moving_rate {
+                Operator::Window(WindowOperator::Rolling(RollingOperator::Extended {
+                    kind,
+                    smoothed,
+                }))
+            } else {
+                Operator::moving(
+                    function,
+                    parameters,
+                    query.options.start_timestamps,
+                    aggregate.is_none(),
+                    moving_anchor,
+                )
+            }
         };
-        // Anchored transitions count the widened matrix but need an interior member to emit.
-        let extra_lookback_ms = if moving_anchor {
+        let extra_lookback_ms = if let Some((_, smoothed)) = moving_rate {
+            let interval = |end| {
+                stored_window::matrix_interval(end, range_ns, lookback_ns, smoothed)
+                    .ok_or_else(unsupported)
+            };
+            let first = interval(inner_grid.start_ms)?;
+            let last = interval(inner_grid.end_ms)?;
+            inner_grid.start_ms = first.end_ms;
+            inner_grid.end_ms = last.end_ms;
+            first
+                .end_ms
+                .checked_sub(first.lower_ms)
+                .ok_or_else(unsupported)?
+                - range_ns / 1_000_000
+        } else if moving_anchor {
+            // These transition clocks also require overlapping nominal windows.
+            window_schedule(inner_grid, range_ns, 0).ok_or_else(unsupported)?;
             lookback_ns / 1_000_000
         } else {
             0
@@ -764,6 +788,35 @@ impl Plan {
             }
             // A subquery's caller publishes computed memberships on its own clock.
             let progress = PrimaryProgress::new(account, 0, self.outer.is_none());
+            let (initial_matrix, future_ms) = match self.operator {
+                Operator::Window(WindowOperator::Rolling(RollingOperator::Extended {
+                    smoothed,
+                    ..
+                })) => {
+                    let tick = self.schedule.extended_window(self.first, smoothed).end_ms;
+                    let matrix = stored_window::matrix_interval(
+                        tick,
+                        self.schedule.range_ns,
+                        scope.prepared.lookback_ns(compiled.options.lookback_ms),
+                        smoothed,
+                    )
+                    .expect("prepared extended matrix");
+                    (Some(matrix), self.first - tick)
+                }
+                Operator::Window(window)
+                    if self.statistics_only
+                        || matches!(window, WindowOperator::Transitions { anchored: true, .. }) =>
+                {
+                    (
+                        Some(crate::streaming::MatrixInterval::new(
+                            self.first - self.schedule.width,
+                            self.first,
+                        )),
+                        0,
+                    )
+                }
+                _ => (None, 0),
+            };
             let bounds = TimeBounds {
                 start_ms: (self.first - self.schedule.width + 1).max(scope.data_bounds.start_ms),
                 end_ms: scope.data_bounds.end_ms,
@@ -781,6 +834,7 @@ impl Plan {
                                     WindowOperator::Present,
                                     series,
                                     bounds,
+                                    initial_matrix,
                                     control,
                                     account,
                                     &mut work,
@@ -916,12 +970,13 @@ impl Plan {
                                     window,
                                     series,
                                     bounds,
+                                    initial_matrix,
                                     control,
                                     account,
                                     &mut work,
                                     &mut |t, v, units, notes| {
                                         run.window_notes(notes, name)?;
-                                        output(&mut run, t, v, units, None)
+                                        output(&mut run, t - future_ms, v, units, None)
                                     },
                                 ),
                                 Operator::Numeric(window) => self.scan_numeric(
@@ -1007,6 +1062,7 @@ impl Plan {
         operator: WindowOperator,
         series: &impl Series,
         bounds: TimeBounds,
+        initial_matrix: Option<crate::streaming::MatrixInterval>,
         control: &Control,
         account: &QueryAccounting,
         work: &mut WindowWork,
@@ -1017,12 +1073,6 @@ impl Plan {
             &[Option<AnnotationKind>],
         ) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        let prime_matrix = self.statistics_only
-            || matches!(operator, WindowOperator::Transitions { anchored: true, .. });
-        let initial_matrix = prime_matrix.then_some(TimeBounds {
-            start_ms: self.first - self.schedule.width,
-            end_ms: self.first,
-        });
         let Some(mut input) =
             crate::streaming::open_window_cursor(series, bounds, initial_matrix, control, account)?
         else {
@@ -1206,22 +1256,11 @@ impl Plan {
             end_ms: tick,
             interval_ms: self.schedule.step_ms,
         };
-        let mut kernel = match kind {
-            RollingOperator::Numeric(kind) => {
-                Kernel::Fold(crate::range_reduce::FoldStep::for_histogram_window(kind))
-            }
-            RollingOperator::Extrapolated {
-                kind,
-                start_timestamps,
-            } => {
-                let window = self.schedule.rate_window(tick, start_timestamps);
-                Kernel::Rate(crate::range_rates::Step::for_histograms(
-                    window.into(),
-                    kind,
-                ))
-            }
-        };
-        loop {
+        let mut visit = |consume: &mut dyn FnMut(
+            u64,
+            SampleRef<'_>,
+        ) -> Result<(), ExecutionError>|
+         -> Result<(), ExecutionError> {
             let mut last_seen = None;
             let mut count = 0;
             let mut decoder = window
@@ -1250,15 +1289,47 @@ impl Plan {
                         );
                     }
                     last_seen = Some(sample.time_ms);
-                    count += 1;
                     work.folds = work.folds.saturating_add(1);
-                    kernel.receive(sample, control, account)?;
+                    consume(count, sample)?;
+                    count += 1;
                 }
                 Ok(())
             })?;
             if count != members || last_seen != Some(last_member) {
                 return Err(StorageError::Invalid("histogram window changed on replay").into());
             }
+            Ok(())
+        };
+        let mut kernel = match kind {
+            RollingOperator::Numeric(kind) => {
+                Kernel::Fold(crate::range_reduce::FoldStep::for_histogram_window(kind))
+            }
+            RollingOperator::Extrapolated {
+                kind,
+                start_timestamps,
+            } => {
+                let window = self.schedule.rate_window(tick, start_timestamps);
+                Kernel::Rate(crate::range_rates::Step::for_histograms(
+                    window.into(),
+                    kind,
+                ))
+            }
+            RollingOperator::Extended { kind, smoothed } => {
+                let input = self.schedule.extended_window(tick, smoothed).into();
+                let mut rate =
+                    crate::range_extended::ForwardRange::new(input, kind, smoothed, account);
+                visit(&mut |_, sample| {
+                    rate.receive(sample);
+                    Ok(())
+                })?;
+                let output = rate.finish(control, account, |consume| {
+                    visit(&mut |i, sample| Ok(consume(i, sample)?))
+                })?;
+                return Ok(output.into());
+            }
+        };
+        loop {
+            visit(&mut |_, sample| Ok(kernel.receive(sample, control, account)?))?;
             match kernel.finish_pass(control, account)? {
                 Pass::Complete(result) => return Ok(result),
                 Pass::Replay => {}
@@ -1279,7 +1350,8 @@ impl Plan {
         let accepts_histograms = match operator {
             WindowOperator::Rolling(
                 RollingOperator::Numeric(FoldKind::Sum | FoldKind::Avg)
-                | RollingOperator::Extrapolated { .. },
+                | RollingOperator::Extrapolated { .. }
+                | RollingOperator::Extended { .. },
             ) => self.aggregate.is_none(),
             WindowOperator::Instant { .. } => self.aggregate.is_none(),
             WindowOperator::Last | WindowOperator::Select(FoldKind::First) => {
@@ -1308,7 +1380,7 @@ fn window_schedule(grid: Grid, range_ns: i64, lookback_ms: i64) -> Option<(Windo
     if !grid.forward_without_wrap()
         || interior_width <= 0
         || grid.start_ms.checked_sub(width).is_none()
-        || (span >= grid.interval_ms && grid.interval_ms > interior_width)
+        || (span >= grid.interval_ms && grid.interval_ms > width)
     {
         return None;
     }
