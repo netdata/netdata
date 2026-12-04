@@ -61,7 +61,7 @@ func TestSocketCollectPIDs(t *testing.T) {
 		reader.samples <- sample
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		_, window, _ := c.LatestSample()
+		_, window := c.LatestSample()
 		assert.Zero(t, window)
 		want := pidshm.SocketRow{
 			PID: 23, Start: 10, Comm: "worker", CT: 100, WindowSeconds: 2,
@@ -75,7 +75,7 @@ func TestSocketCollectPIDs(t *testing.T) {
 		reader.samples <- sample
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		host, window, _ := c.LatestSample()
+		host, window := c.LatestSample()
 		assert.Equal(t, 4*time.Second, window)
 		assert.EqualValues(t, 12, host.TCPSent)
 		assert.Equal(t, 1, output.invalidations)
