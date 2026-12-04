@@ -133,8 +133,10 @@ type capturedPlanText struct {
 	truncated bool
 }
 
-// Round captures the plans of stmts, in their order, and passes each event to write. An event write that fails is
-// retried as an observed event later. Round returns an error when the statistics view cannot be read.
+// Round captures the plans of stmts, in their order, and passes each event to write. An event that write refuses is
+// retried as an observed event in a later round. An event that write accepted but the journal then failed to store is
+// lost: the plan gets its next event at the daily confirmation. Round returns an error when the statistics view
+// cannot be read.
 func (p *PlanCapture) Round(
 	ctx context.Context,
 	now time.Time,
