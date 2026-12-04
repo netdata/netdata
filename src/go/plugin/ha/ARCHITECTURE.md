@@ -176,8 +176,9 @@ member declares a silent member failed within it, for every group size.
 - Failover bound: a failed active member is replaced within `failure_timeout + hold_down` plus one exchange of
   advertisements (15 s and a little with the defaults); a graceful stop within `hold_down`.
 - Both bounds include the durable write of the new takeover epoch: a member that takes over reports itself active only
-  after the state file is written and synced. On Windows Server with real-time antivirus scanning, 300 such writes took
-  4 to 172 ms, a median of 11 to 15 ms.
+  after the state file is written and synced. On Windows Server with real-time antivirus scanning, a program repeating
+  the plugin's state-file write measured 380 writes at 4 to 551 ms, with medians of 11 to 19 ms per host and run; in 14
+  timed takeovers the write and the decision step added 12 to 191 ms.
 
 ## Operator surface
 
