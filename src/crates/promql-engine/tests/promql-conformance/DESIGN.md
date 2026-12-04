@@ -2802,8 +2802,31 @@ physical endpoint is an exact stale marker, replay to the last live
 histogram can make the next forward operation seek past a required
 provider Next or EOF error. On the signed sum and average reproductions,
 Go and frozen aborted and private streaming could return values. Healthy
-queries agreed. The shared moving replay correction owns this case.
+queries agreed. The shared moving replay correction at `d84ee3da6d`
+restores the required provider operation.
 [Moving extended rates, Go and ABI comparisons, and stock costs](streaming-moving-extended-rates-qualification.json)
+
+At an exact interior physical endpoint, the moving histogram replay returns
+the cursor to the point already examined by the forward scan. A following
+forward read can borrow the unread suffix of that page at its next position.
+It checks cancellation first. If the page ended at the boundary, the next
+provider call advances normally. On a smoothed clock the endpoint includes
+the future lookback. The last live member still ends the replay for final
+ticks and for windows whose completion required a later sample.
+
+Both regression units failed on `9979687fcc` and passed on the correction.
+The 12 corpus cells preserved 210,696 earlier responses. Each streaming cell
+completed 13,674 cases, and each optimized build passed 1,252 units with
+two ignored. The 930 pinned Go requests supplied 10,332 comparisons,
+including 84 corrected streaming fault outcomes. In the 11,592 public ABI
+executions, 64 formerly misplaced seek errors now report the required Next
+or EOF error, and 48 controls armed only on an unnecessary seek now succeed.
+Subset counts belong to their respective harnesses. The shared cursor also
+removes excess forward seeks in moving median and median absolute deviation.
+A seek required by a later arithmetic pass can still fail through the
+provider. The first candidate test accidentally rejected that seek. The
+receipt preserves both geometries and the original failed expectation.
+[Replay regressions, pinned results and public cursor observations](streaming-moving-histogram-replay-continuity-qualification.json)
 
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
