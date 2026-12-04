@@ -119,13 +119,13 @@ inline int nd_thread_has_tag(void) {
 }
 
 // For threads created by netdata, return the tag of the thread.
-// For threads created by others (libuv, webrtc, etc), return the tag of the operating system.
+// For threads created by others (libuv, etc), return the tag of the operating system.
 // This caches the response, so that it won't query the operating system multiple times.
-static inline const char *nd_thread_get_name(bool recheck) {
+static inline const char *nd_thread_get_name(void) {
     if(nd_thread_has_tag())
         return _nd_thread_info->tag;
 
-    if(!recheck && _nd_thread_os_name[0])
+    if(_nd_thread_os_name[0])
         return _nd_thread_os_name;
 
     os_get_thread_name(_nd_thread_os_name, sizeof(_nd_thread_os_name));
@@ -134,7 +134,7 @@ static inline const char *nd_thread_get_name(bool recheck) {
 }
 
 const char *nd_thread_tag(void) {
-    return nd_thread_get_name(false);
+    return nd_thread_get_name();
 }
 
 const char *nd_thread_tag_async_safe(void) {
@@ -166,27 +166,6 @@ void uv_thread_set_name_np(const char *name) {
     strncpyz(_nd_thread_os_name, name, sizeof(_nd_thread_os_name) - 1);
     os_set_thread_name(_nd_thread_os_name);
     libuv_name_set = true;
-}
-
-// --------------------------------------------------------------------------------------------------------------------
-
-static size_t webrtc_id = 0;
-static __thread bool webrtc_name_set = false;
-void webrtc_set_thread_name(void) {
-    if(_nd_thread_info || webrtc_name_set) return;
-
-    webrtc_name_set = true;
-
-    char tmp[ND_THREAD_TAG_MAX + 1] = "";
-    os_get_thread_name(tmp, sizeof(tmp));
-
-    if(!tmp[0] || strcmp(tmp, "netdata") == 0) {
-        char name[ND_THREAD_TAG_MAX + 1];
-        snprintfz(name, ND_THREAD_TAG_MAX, "WEBRTC[%zu]", __atomic_fetch_add(&webrtc_id, 1, __ATOMIC_RELAXED));
-        os_set_thread_name(name);
-    }
-
-    nd_thread_get_name(true);
 }
 
 // --------------------------------------------------------------------------------------------------------------------

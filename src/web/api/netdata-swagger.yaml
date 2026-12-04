@@ -6212,153 +6212,6 @@ paths:
           description: Node with specified machine_guid not found.
         "500":
           description: Internal server error during streaming info retrieval.
-  /api/v3/rtc_offer:
-    post:
-      operationId: rtcOffer3
-      tags:
-        - webrtc
-      summary: Establish WebRTC peer connection by exchanging SDP offer/answer
-      description: |
-        **WebRTC Connection Establishment**
-
-        This endpoint implements the WebRTC signaling process for establishing peer-to-peer data connections with the Netdata agent. It follows the standard WebRTC negotiation flow using SDP (Session Description Protocol) offer/answer exchange.
-
-        **How It Works:**
-        1. Client creates a WebRTC peer connection and generates an SDP offer
-        2. Client sends the SDP offer to this endpoint via POST request body
-        3. Server processes the offer, configures ICE servers and connection parameters
-        4. Server generates and returns an SDP answer with ICE candidates
-        5. Client sets the answer to complete the WebRTC connection handshake
-        6. Data channels can then be established for real-time communication
-
-        **Use Cases:**
-        - **Real-time dashboards:** Stream live metrics with minimal latency using WebRTC data channels
-        - **Browser-based monitoring:** Enable direct peer-to-peer connections from web browsers to agents
-        - **NAT traversal:** Establish connections through firewalls and NATs using ICE/STUN/TURN
-        - **Low-latency updates:** Bypass HTTP polling for instant metric updates via WebRTC
-        - **Bi-directional communication:** Enable interactive control and monitoring in real-time
-
-        **Connection Configuration:**
-        - Maximum message size: 5 MiB (local), negotiated with remote peer
-        - ICE transport policy: All (both UDP and TCP)
-        - Automatic ICE candidate gathering
-        - Support for STUN/TURN servers
-        - Automatic port range selection
-        - MTU auto-detection
-
-        **Important Notes:**
-        - WebRTC must be enabled in agent configuration (enabled by default in debug builds)
-        - The endpoint waits for ICE gathering to complete before returning the answer
-        - The SDP offer must be valid and include media descriptions
-        - Response includes both SDP answer and gathered ICE candidates
-        - Connections are automatically cleaned up on timeout or disconnection
-
-        **Example SDP Offer Structure:**
-        ```
-        v=0
-        o=- 123456789 2 IN IP4 127.0.0.1
-        s=-
-        t=0 0
-        a=group:BUNDLE 0
-        a=msid-semantic: WMS
-        m=application 9 UDP/DTLS/SCTP webrtc-datachannel
-        c=IN IP4 0.0.0.0
-        a=ice-ufrag:XXXX
-        a=ice-pwd:YYYY
-        a=fingerprint:sha-256 ZZ:ZZ:...
-        a=setup:actpass
-        a=mid:0
-        a=sctp-port:5000
-        a=max-message-size:65536
-        ```
-
-        **Performance Characteristics:**
-        - Synchronous operation (blocks until ICE gathering completes)
-        - Typical response time: 100-500ms (depending on ICE gathering)
-        - Supports multiple concurrent connections
-        - Automatic connection cleanup on idle timeout
-
-        **Security & Access Control:**
-        - ⚠️ **ACLK-Only API** - This endpoint is ONLY accessible via Netdata Cloud (ACLK connection)
-        - **NOT accessible via:** Direct HTTP/HTTPS to agent, local dashboard, or external tools
-        - **Authentication:** Requires Netdata Cloud authentication (`SIGNED_ID` + `SAME_SPACE`)
-        - **User Requirements:** User must be authenticated and in the same cloud space as the agent
-        - **Development Mode:** Can be enabled for testing with `ACL_DEV_OPEN_ACCESS` flag
-      security:
-        - aclkAuth: []
-      requestBody:
-        required: true
-        content:
-          text/plain:
-            schema:
-              type: string
-              description: |
-                SDP (Session Description Protocol) offer from the client's WebRTC peer connection.
-                Must be a valid SDP offer string containing session information, media descriptions,
-                ICE credentials, and DTLS fingerprint.
-              example: |
-                v=0
-                o=- 123456789 2 IN IP4 127.0.0.1
-                s=-
-                t=0 0
-                a=group:BUNDLE 0
-                m=application 9 UDP/DTLS/SCTP webrtc-datachannel
-                c=IN IP4 0.0.0.0
-                a=ice-ufrag:abcd1234
-                a=ice-pwd:efgh5678ijkl9012mnop3456
-                a=fingerprint:sha-256 AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB
-                a=setup:actpass
-                a=mid:0
-                a=sctp-port:5000
-                a=max-message-size:65536
-      responses:
-        "200":
-          description: |
-            SDP answer successfully generated. The response contains the server's SDP answer
-            including all gathered ICE candidates. The client should set this as the remote
-            description to complete the WebRTC handshake.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  sdp:
-                    type: string
-                    description: |
-                      SDP answer from the server containing session information, media descriptions,
-                      ICE credentials, DTLS fingerprint, and all gathered ICE candidates.
-                  type:
-                    type: string
-                    enum: [answer]
-                    description: SDP message type (always "answer" for responses)
-                example:
-                  sdp: |
-                    v=0
-                    o=- 987654321 2 IN IP4 192.168.1.100
-                    s=-
-                    t=0 0
-                    a=group:BUNDLE 0
-                    m=application 9 UDP/DTLS/SCTP webrtc-datachannel
-                    c=IN IP4 192.168.1.100
-                    a=candidate:1 1 udp 2130706431 192.168.1.100 54321 typ host
-                    a=candidate:2 1 udp 1694498815 203.0.113.1 54321 typ srflx raddr 192.168.1.100 rport 54321
-                    a=ice-ufrag:wxyz9876
-                    a=ice-pwd:stuv5432wxyz1098abcd7654
-                    a=fingerprint:sha-256 12:34:56:78:9A:BC:DE:F0:12:34:56:78:9A:BC:DE:F0:12:34:56:78:9A:BC:DE:F0:12:34:56:78:9A:BC:DE:F0:12
-                    a=setup:active
-                    a=mid:0
-                    a=sctp-port:5000
-                    a=max-message-size:5242880
-                  type: answer
-        "400":
-          description: |
-            Bad request due to one of the following reasons:
-            - WebRTC is not enabled on this agent (check configuration)
-            - No SDP offer provided in request body
-            - Invalid SDP format or content
-            - Missing required SDP fields (ice-ufrag, ice-pwd, fingerprint)
-        "500":
-          description: Internal server error during WebRTC connection establishment or ICE gathering.
   /api/v3/claim:
     get:
       operationId: claim3
@@ -6657,7 +6510,7 @@ paths:
       description: |
         **Bearer Token Authentication Control**
 
-        This endpoint controls whether the Netdata Agent requires bearer token authentication for API access. Bearer protection adds an additional security layer by downgrading unauthenticated requests to `HTTP_ACCESS_NONE` when enabled. To reach routes whose required access includes `HTTP_ACCESS_ANONYMOUS_DATA`, an unauthenticated direct HTTP request must present a valid bearer token in the `Authorization` header. API messages sent over an established WebRTC data channel are not parsed for an `Authorization` header (unlike the initial HTTP `rtc_offer` signaling request, which is), so an unauthenticated call made over the data channel cannot supply a bearer token and is rejected for such routes. Already-authenticated sessions (for example Netdata Cloud/ACLK) keep their permissions and are unaffected. Routes declared with `HTTP_ACCESS_NONE` do not acquire a generic bearer-token requirement; their own ACL, transport, and callback authorization still apply.
+        This endpoint controls whether the Netdata Agent requires bearer token authentication for API access. Bearer protection adds an additional security layer by downgrading unauthenticated requests to `HTTP_ACCESS_NONE` when enabled. To reach routes whose required access includes `HTTP_ACCESS_ANONYMOUS_DATA`, an unauthenticated direct HTTP request must present a valid bearer token in the `Authorization` header. Already-authenticated sessions (for example Netdata Cloud/ACLK) keep their permissions and are unaffected. Routes declared with `HTTP_ACCESS_NONE` do not acquire a generic bearer-token requirement; their own ACL, transport, and callback authorization still apply.
 
         **Use Cases:**
         - **Cloud Integration:** Enable bearer protection when agent is claimed to Netdata Cloud
@@ -6680,7 +6533,7 @@ paths:
         - All three identifiers must be present and match for the operation to succeed
 
         **Protection States:**
-        - **Enabled (true):** An unauthenticated direct HTTP request needs a valid bearer token (in the `Authorization` header) to reach routes whose required access includes `HTTP_ACCESS_ANONYMOUS_DATA`; unauthenticated API messages sent over an established WebRTC data channel carry no `Authorization` header and so are rejected for such routes; already-authenticated sessions keep their permissions, and `HTTP_ACCESS_NONE` routes (such as claim) do not acquire a generic bearer-token requirement, though their own ACL, transport, and callback authorization still apply
+        - **Enabled (true):** An unauthenticated direct HTTP request needs a valid bearer token (in the `Authorization` header) to reach routes whose required access includes `HTTP_ACCESS_ANONYMOUS_DATA`; already-authenticated sessions keep their permissions, and `HTTP_ACCESS_NONE` routes (such as claim) do not acquire a generic bearer-token requirement, though their own ACL, transport, and callback authorization still apply
         - **Disabled (false):** API requests do not require bearer tokens (default for unclaimed agents)
 
         **Important Notes:**
@@ -6694,7 +6547,7 @@ paths:
         **Typical Workflow:**
         1. Agent is claimed to Netdata Cloud
         2. Cloud calls this endpoint to enable bearer protection
-        3. Unauthenticated direct HTTP calls to routes whose required access includes `HTTP_ACCESS_ANONYMOUS_DATA` then require a bearer token, while unauthenticated API messages sent over an established WebRTC data channel (which carry no `Authorization` header) are rejected for such routes (already-authenticated sessions keep their permissions)
+        3. Unauthenticated direct HTTP calls to routes whose required access includes `HTTP_ACCESS_ANONYMOUS_DATA` then require a bearer token (already-authenticated sessions keep their permissions)
         4. Cloud obtains tokens via `/api/v3/bearer_get_token` as needed
         5. Tokens are included in Authorization headers for authenticated requests
 
@@ -6728,7 +6581,7 @@ paths:
             - When agent is claimed, typically enabled by Netdata Cloud
 
             **Effect:**
-            - When enabled: an unauthenticated direct HTTP request must include a valid bearer token in the `Authorization` header to reach routes whose required access includes `HTTP_ACCESS_ANONYMOUS_DATA`; unauthenticated API messages sent over an established WebRTC data channel carry no `Authorization` header and are rejected for such routes; already-authenticated sessions keep their permissions, and `HTTP_ACCESS_NONE` routes do not acquire a generic bearer-token requirement, though their own ACL, transport, and callback authorization still apply
+            - When enabled: an unauthenticated direct HTTP request must include a valid bearer token in the `Authorization` header to reach routes whose required access includes `HTTP_ACCESS_ANONYMOUS_DATA`; already-authenticated sessions keep their permissions, and `HTTP_ACCESS_NONE` routes do not acquire a generic bearer-token requirement, though their own ACL, transport, and callback authorization still apply
             - When disabled: API requests work without bearer tokens (less secure)
 
             Example: `bearer_protection=on`
@@ -7651,41 +7504,6 @@ paths:
           description: Functions list successfully retrieved
         "400":
           description: Invalid parameters
-  /api/v2/rtc_offer:
-    post:
-      deprecated: true
-      operationId: rtcOffer2
-      tags:
-        - webrtc
-      summary: "OBSOLETE: Establish WebRTC connection (use /api/v3/rtc_offer instead)"
-      description: |
-        **⚠️ OBSOLETE API - Will be removed in future versions**
-
-        This endpoint is deprecated. Use `/api/v3/rtc_offer` instead, which provides the same functionality.
-
-        **Migration:** Replace `/api/v2/rtc_offer` with `/api/v3/rtc_offer` in all API calls.
-
-        Establishes WebRTC peer-to-peer connection by exchanging SDP offer/answer for real-time data channels.
-
-        **Security & Access Control:**
-        - ⚠️ **ACLK-Only API** - Accessible only via Netdata Cloud (ACLK connection)
-        - Same access requirements as v3 version
-      security:
-        - aclkAuth: []
-      requestBody:
-        required: true
-        content:
-          text/plain:
-            schema:
-              type: string
-              description: SDP offer from client's WebRTC peer connection
-      responses:
-        "200":
-          description: SDP answer successfully generated
-        "400":
-          description: Invalid or missing SDP offer
-        "500":
-          description: Internal error during WebRTC connection establishment
   /api/v2/claim:
     get:
       deprecated: true

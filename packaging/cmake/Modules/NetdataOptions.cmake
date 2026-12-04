@@ -153,10 +153,6 @@ option(USE_LIBMNL "Use libmnl if it is found" True)
 option(USE_LIBCAP "Use libcap for capabilities if it is found" True)
 option(ENABLE_LOG2JOURNAL "Build log2journal if PCRE2 is found" True)
 
-# Experimental features
-option(ENABLE_WEBRTC "Enable WebRTC dashboard communications (experimental)" False)
-mark_as_advanced(ENABLE_WEBRTC)
-
 # buildinfo shows the compiler and linker flags of the build, and the CMake
 # cache is installed next to the agent for the same purpose. Both name the
 # build tree and the sysroot (-I, -L, -ffile-prefix-map), so the installed
