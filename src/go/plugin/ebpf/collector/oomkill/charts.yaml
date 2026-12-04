@@ -1,0 +1,55 @@
+version: v1
+groups:
+  - family: memory
+    context_namespace: mem
+    metrics:
+      - oom_victims
+    charts:
+      - title: OOM victims
+        context: oom_victims
+        units: victims/s
+        dimensions:
+          - selector: oom_victims
+            name: victims
+  - family: memory
+    context_namespace: app
+    chart_defaults:
+      instances:
+        by_labels: [app_id, app_group]
+    metrics:
+      - app_oom_victims
+    charts:
+      - title: OOM victims by application
+        context: ebpf_oom_victims
+        units: victims/s
+        dimensions:
+          - selector: app_oom_victims
+            name: victims
+  - family: memory
+    context_namespace: cgroup
+    chart_defaults:
+      instances:
+        by_labels: [scope_target, cgroup_id]
+    metrics:
+      - cgroup_oom_victims
+    charts:
+      - title: OOM victims by cgroup
+        context: oom_victims
+        units: victims/s
+        dimensions:
+          - selector: cgroup_oom_victims
+            name: victims
+  - family: memory
+    context_namespace: systemd.service
+    chart_defaults:
+      instances:
+        by_labels: [scope_target, cgroup_id]
+    metrics:
+      - service_oom_victims
+    charts:
+      - title: OOM victims by service
+        context: oom_victims
+        units: victims/s
+        dimensions:
+          - selector: service_oom_victims
+            name: victims

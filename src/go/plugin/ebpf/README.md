@@ -4,7 +4,7 @@
 activity (`dcstat`), file opens and closes (`fd`), mount operations (`mount`),
 filesystem synchronization calls (`sync`), MD array flush requests (`mdflush`),
 block request latency (`disk`), filesystem method latency (`filesystem`),
-VFS operations (`vfs`), System V shared-memory calls (`shm`), task lifecycle events (`process`), logical swap requests (`swap`), interrupt handler time (`softirq`, `hardirq`),
+OOM victim marks (`oomkill`), VFS operations (`vfs`), System V shared-memory calls (`shm`), task lifecycle events (`process`), logical swap requests (`swap`), interrupt handler time (`softirq`, `hardirq`),
 TCP and UDP activity (`socket`), and DNS queries (`dns`) through the shared Go Agent.
 Each collector runs as a singleton job with its own update interval. All jobs
 require the running kernel to expose readable BTF at `/sys/kernel/btf/vmlinux`.
@@ -13,6 +13,7 @@ An enabled job reports a startup error if it cannot use kernel BTF. The shipped
 
 | Context | Dimensions | Unit |
 | --- | --- | --- |
+| `mem.oom_victims`, `app.ebpf_oom_victims`, `cgroup.oom_victims`, `systemd.service.oom_victims` | `victims` | `victims/s` |
 | `mem.cachestat_ratio` | `ratio` | `%` |
 | `mem.cachestat_dirties` | `dirty` | `page/s` |
 | `mem.cachestat_hits` | `hit` | `hits/s` |
@@ -163,6 +164,39 @@ and holds no MD probe. With arrays present, the probe checks the flags on I/O
 delivered to the MD driver on amd64 and arm64. Its counter map supports up to
 4,096 arrays. Exceeding that limit makes collection fail for the job.
 
+## OOM victims
+
+The `oomkill` job counts each time Linux marks a task as an OOM victim.
+`mem.oom_victims` includes every mark, including a task that was already
+exiting when the kernel chose it to free memory. The existing proc chart
+`mem.oom_kill` and its stock alert count kernel OOM kills.
+
+Enable `collect_pids` to see which workloads contained the victims. This mode
+requires BPF ring buffers. App charts also need assignments from `apps.plugin`
+and a traceable `proc_tgid_stat` to verify them. The job captures the victim's
+process identity and unified cgroup at the mark. The allocator that triggered
+the OOM and the cgroup enforcing the memory limit can both differ from the
+victim. A victim reaped before the next scan can
+still contribute to a previously verified app. A victim that apps.plugin
+never classified contributes to the host and any identified cgroup or service.
+Several marks in one workload all count. Scoped rates can undercount if events
+are lost.
+
+Each workload keeps its chart identity if it disappears and returns. On each
+activation the job publishes zero for two successful samples. A retained chart
+can lose the first baseline after a long gap. The third successful sample
+includes all marks observed since activation, even if every member has exited.
+At the default interval this is 20 seconds after the first sample. The host
+chart uses the same timing when the job attaches. After the last member exits,
+the job repeats its last changed total once so the Agent can store the full
+interval. When a workload returns, the Agent can fill the last empty slot with
+zero.
+
+Host collection requires the `oom:mark_victim` tracepoint. Workload collection
+also requires its victim task argument, which upstream Linux added in 6.9.
+The job checks the running kernel's BTF. On kernels with a PID-only tracepoint,
+use the default host-only job.
+
 ## VFS operations
 
 The `vfs` job measures Linux VFS methods at completion. Reads include
@@ -246,7 +280,7 @@ the missing capability and continues collecting host and application activity.
 
 Host totals include requests with no verified workload. Scoped rates can
 undercount if the event buffer fills or a task exits before apps.plugin can
-identify it. The job reports capture losses. The process, shm, swap and vfs jobs share
+identify it. The job reports capture losses. The oomkill, process, shm, swap and vfs jobs share
 the classifier sockets and can run independently with different sampling intervals.
 
 ## Process lifecycle

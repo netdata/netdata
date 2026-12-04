@@ -242,6 +242,21 @@ func (s Series) Total(kind native.EventKind) uint64 {
 // Collect serializes native host reads with scoped drains and observes the
 // scoped totals only after a successful host read.
 func (sub *Subscription) Collect(read func() error, observe func(Series)) error {
+	return sub.collect(read, observe, false)
+}
+
+// CounterBaselineSamples is the number of zero samples to send on activation.
+// After a long gap the Agent can reset a retained chart during the first
+// sample. The second zero establishes the baseline for the next increase.
+const CounterBaselineSamples = 2
+
+// CollectWithBaselines publishes two zeros before each new scope's counts and
+// repeats its last change once so the Agent can finish storing the interval.
+func (sub *Subscription) CollectWithBaselines(read func() error, observe func(Series)) error {
+	return sub.collect(read, observe, true)
+}
+
+func (sub *Subscription) collect(read func() error, observe func(Series), withBaselines bool) error {
 	s := &sub.runtime
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -268,7 +283,7 @@ func (sub *Subscription) Collect(read func() error, observe func(Series)) error 
 	}
 
 	for key, t := range s.counts.series {
-		if !t.active && t.outstanding == 0 && !t.dirty {
+		if !t.active && t.outstanding == 0 && !t.dirty && !t.repeatTotal {
 			delete(s.counts.series, key)
 			continue
 		}
@@ -283,8 +298,15 @@ func (sub *Subscription) Collect(read func() error, observe func(Series)) error 
 			}
 			labels = append(labels, metrix.Label{Key: "scope_target", Value: key.id}, metrix.Label{Key: "cgroup_id", Value: strconv.FormatUint(key.cgroupID, 10)})
 		}
-		observe(Series{Class: key.class, Labels: labels, totals: t.counts})
-		t.dirty = false
+		sample := Series{Class: key.class, Labels: labels}
+		if withBaselines && t.baselineSamples < CounterBaselineSamples {
+			t.baselineSamples++
+		} else {
+			sample.totals = t.counts
+			t.repeatTotal = withBaselines && t.dirty
+			t.dirty = false
+		}
+		observe(sample)
 	}
 	return nil
 }
