@@ -951,3 +951,44 @@ func TestPlanCapture_MultiplePlansInUse(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanCapture_SharedReadTimeout(t *testing.T) {
+	pt := newPlanTest(t, Config{Timeout: 250 * time.Millisecond})
+	// database/sql discards the canceled connection. Keep the mock driver available for the next round.
+	spare, err := pt.db.Conn(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = spare.Close() })
+	capture := newTestCapture(pt)
+	var log eventLog
+	stmt := pgsmCaptureStatement()
+	nextID := CaptureStatement{DatabaseOID: captureJoinID.DatabaseOID, RoleOID: captureJoinID.RoleOID, QueryID: -43}
+	next := charted(stmt, nextID)
+
+	pt.expectVersion("170002")
+	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
+	pt.mock.ExpectQuery("pg_stat_monitor.pgsm_query_max_len").
+		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+	pt.expectCaptureStatements([]CaptureStatement{captureJoinID, nextID}, stmt, next)
+	pt.mock.ExpectQuery(planStatementReadVerificationPattern+".*"+pgsmCapturePlansPattern).
+		WithArgs(planProviderExtensionOID, planProviderViewOID, captureJoinID.DatabaseOID, captureJoinID.RoleOID, captureJoinID.QueryID, []string{}).
+		WillDelayFor(time.Second).
+		WillReturnRows(capturePlanRows())
+	pt.mock.ExpectRollback()
+	// There is no second query expectation: the transaction returns before talking to the driver.
+	round, _ := log.run(t, capture, captureAt, captureJoinID, nextID)
+	assert.Equal(t, 1, round.Failed[503], "only the first recorded read was attempted")
+	// The failed statement waits a round. The unread statement is eligible immediately.
+	pt.expectVersion("170002")
+	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
+	pt.mock.ExpectQuery("pg_stat_monitor.pgsm_query_max_len").
+		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+	pt.expectCaptureStatements([]CaptureStatement{nextID}, next)
+	pt.expectCapturePlans(pgsmCapturePlansPattern, nextID, []string{}, capturePlan{
+		id: "8", calls: 1, totalTime: 5, seen: seenAt, text: captureSeqScan, withText: true,
+	})
+	pt.mock.ExpectRollback()
+	round, events := log.run(t, capture, captureAt.Add(captureRound), captureJoinID, nextID)
+	require.Empty(t, round.Failed)
+	require.Len(t, events, 1)
+	assert.Equal(t, nextID.QueryID, events[0].QueryID)
+}

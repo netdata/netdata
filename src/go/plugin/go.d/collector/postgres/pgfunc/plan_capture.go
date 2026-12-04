@@ -277,6 +277,7 @@ func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([
 		return nil, "", fmt.Errorf("reading the charted statements: %w", err)
 	}
 	var work []captureWork
+	var readFailed bool
 	for _, id := range due {
 		stmt, ok := found[id]
 		if !ok {
@@ -288,12 +289,18 @@ func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([
 			source: source.recorded,
 		}
 		if stmt.recordedPlans > 0 {
+			// A canceled query or server error can end this transaction. Unread statements are due
+			// again at the next ranking. Generic plans use their own connections and deadlines.
+			if readFailed || ctx.Err() != nil {
+				continue
+			}
 			st := p.states[id]
 			var known []string
 			if st != nil && st.source == source.recorded.planSource() {
 				known = slices.Sorted(maps.Keys(st.plans))
 			}
 			item.recorded, item.readErr = source.readCapturePlans(ctx, id, known)
+			readFailed = item.readErr != nil
 		}
 		work = append(work, item)
 	}
