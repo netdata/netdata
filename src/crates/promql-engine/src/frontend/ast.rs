@@ -188,6 +188,13 @@ pub struct VectorSelector {
     pub smoothed: bool,
 }
 
+impl VectorSelector {
+    pub(crate) fn smooths_values(&self, source_clock: bool) -> bool {
+        // Direct timestamp functions look up the original sample on its storage clock.
+        self.smoothed && !source_clock
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Expr {
     Number {

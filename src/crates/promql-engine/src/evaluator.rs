@@ -1627,7 +1627,8 @@ impl<'a, 'q, Q: QueryProvider + 'q> Machine<'a, 'q, Q> {
     }
 
     fn smooths(&self, node: NodeId) -> bool {
-        self.selector(node).smoothed && !self.timestamp_selectors[node.0]
+        self.selector(node)
+            .smooths_values(self.timestamp_selectors[node.0])
     }
 
     fn smoothed_value<S: Series>(

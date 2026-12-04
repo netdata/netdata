@@ -1582,6 +1582,61 @@ fn literal_map_parameters_apply_after_the_window_is_evaluated() {
 }
 
 #[test]
+fn extended_selectors_preserve_the_value_and_source_clocks() {
+    fn sample(index: usize) -> Sample {
+        let (time_ms, start_time_ms, value) = [
+            (3500, 1000, 1.0),
+            (4500, 2000, 4.0),
+            (5500, 3000, 8.0),
+            (7000, 4000, 16.0),
+        ][index];
+        Sample {
+            time_ms,
+            start_time_ms,
+            value: SampleValue::Float(value),
+        }
+    }
+    let engine = Engine::default();
+    let mut options = EngineOptions {
+        lookback_ms: 1000,
+        start_timestamps: true,
+        ..EngineOptions::default()
+    };
+    options.parser.extended_range_selectors = true;
+    options.parser.experimental_functions = true;
+    for (expression, first, second) in [
+        ("counter_total anchored", 4.0_f64, 8.0_f64),
+        ("timestamp(counter_total smoothed)", 4.5, 5.5),
+        ("start_timestamp(counter_total smoothed)", 2.0, 3.0),
+        ("timestamp(abs(counter_total anchored))", 5.0, 6.0),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), options, &Control::default())
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 1);
+        provider.series[0].source.sample = sample;
+        let (result, observed) = collect(&query, &provider, range(5000, 6000, 1000), true);
+        assert_eq!(
+            floats(&result.series[0]),
+            [(5000, first.to_bits()), (6000, second.to_bits())],
+            "{expression}"
+        );
+        assert!(result.annotations.is_empty());
+        assert_eq!(observed.statistics.samples.total_queryable_samples, 2);
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            1
+        );
+        drop(result);
+        observed.assert_memory_released();
+    }
+}
+
+#[test]
 fn smoothed_selector_interpolates_once_on_its_source_clock() {
     fn sample(index: usize) -> Sample {
         let (time_ms, value) = [(4000, 100.), (4500, 4.), (5500, 8.), (6000, 100.)][index];

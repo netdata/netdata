@@ -218,11 +218,11 @@ impl SelectionPlan {
             match &arena[node].expression {
                 Expr::Selector(selector) => {
                     let fixed = prepared.timestamp(node, &selector.modifiers).is_some();
-                    if selector.anchored
-                        || selector.smoothed
-                            && ((!fixed && prepared.header.step_ms != 0)
-                                || query.timestamp_selectors[node.0]
-                                || !matches!(root, SelectorRoot::Values))
+                    let clock_values = query.timestamp_selectors[node.0];
+                    let smoothed = selector.smooths_values(clock_values);
+                    if smoothed
+                        && ((!fixed && prepared.header.step_ms != 0)
+                            || !matches!(root, SelectorRoot::Values))
                         || (!fixed
                             && prepared.header.step_ms != 0
                             && maps.iter().copied().any(Map::needs_tick_diagnostics))
@@ -273,12 +273,12 @@ impl SelectionPlan {
                         return Ok(None);
                     };
                     if start_ms.checked_sub(lookback_ms).is_none()
-                        || selector.smoothed
-                            && (end_ms.checked_add(lookback_ms).is_none()
-                                || prepared
-                                    .lookback_ns(query.options.lookback_ms)
-                                    .checked_mul(2)
-                                    .is_none())
+                        || selector.smoothed && end_ms.checked_add(lookback_ms).is_none()
+                        || smoothed
+                            && prepared
+                                .lookback_ns(query.options.lookback_ms)
+                                .checked_mul(2)
+                                .is_none()
                     {
                         return Ok(None);
                     }
@@ -298,8 +298,8 @@ impl SelectionPlan {
                         },
                         invariant_output: fixed.then_some(grid),
                         offset_ms,
-                        clock_values: query.timestamp_selectors[node.0],
-                        smoothed: selector.smoothed,
+                        clock_values,
+                        smoothed,
                         labels,
                         statistics_only: selector.skip_histogram_buckets,
                         maps,
@@ -378,7 +378,7 @@ impl SelectionPlan {
         } else {
             None
         };
-        if !self.smoothed {
+        if !self.smoothed && !self.clock_values {
             catalog
                 .query()
                 .set_forward_range(schedule.start_ms, schedule.step_ms, width);
@@ -663,11 +663,17 @@ impl SelectionPlan {
                     continue;
                 }
                 if roster.len() == 1 {
-                    catalog.query().set_forward_range(
-                        schedule.start_ms,
-                        schedule.step_ms,
-                        span.scan_width(schedule.lookback_ms).max(1),
-                    );
+                    let width = span.scan_width(schedule.lookback_ms).max(1);
+                    // A gapped lookup may need the first successor in the extended storage span.
+                    if bounds.end_ms > schedule.end_ms && schedule.step_ms > width {
+                        catalog.query().set_forward_range(0, 0, 0);
+                    } else {
+                        catalog.query().set_forward_range(
+                            schedule.start_ms,
+                            schedule.step_ms,
+                            width,
+                        );
+                    }
                 }
                 let (_, labels) = projected_labels(series, self.labels, control, account)?;
                 let member = open_clock_member(series, bounds, schedule, control, account)?;
