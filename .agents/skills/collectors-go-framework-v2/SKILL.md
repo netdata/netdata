@@ -66,6 +66,9 @@ shape. Older V2 collectors can supply local patterns, but check for stale style 
   Keep exclusive acquisition and operational polling out of `Init`/`Check`, which may run while an incumbent is active.
   Readiness, retry, cancellation, panic, cleanup and output fencing MUST follow
   `src/go/plugin/framework/jobruntime/README.md#runtime-readiness-and-termination`.
+- A collector whose jobs MAY be shared for high availability declares its target through optional
+  `collectorapi.TargetIdentifier`: configuration only, no I/O or credentials, golden-tested input. The contract is
+  `src/go/plugin/framework/ownershipunit/README.md#target-identity`.
 - Collector `Cleanup(ctx)` MUST be idempotent. The framework may call it more
   than once, including after partial `Init` / `Check` setup.
 - `Check()` MUST stay a cheap detection path: no reservation, no remote side

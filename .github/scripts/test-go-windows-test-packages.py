@@ -73,6 +73,8 @@ PATH_MODULE_IMPORTERS = {
 # Same files on Linux and Windows, but the directory is listed in WINDOWS_REQUIRED (the entry and a package below it).
 REQUIRED = {
     'cmd/haplugin': {'main.go': ('', 'main', [])},
+    'pkg/executable': {'executable.go': ('', 'executable', [])},
+    'plugin/framework/ownershipunit': {'resolve.go': ('', 'ownershipunit', [])},
     'plugin/ha/collector/group': {'group.go': ('', 'group', [])},
 }
 
