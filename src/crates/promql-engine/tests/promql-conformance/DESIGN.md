@@ -2675,6 +2675,36 @@ and preserved the pinned counter-name info. These storage checks were
 untimed.
 [Moving histogram header replay, costs and float-only storage controls](streaming-moving-histogram-header-replay-qualification.json)
 
+At `4a5b6e9f96`, moving anchored `changes` and `resets` share the
+ordinary transition counter and a single previous live sample. For a
+pair of consecutive live samples at p and s, a tick T includes the pair
+when s is in (T − width, T] and p is above T − width − lookback.
+Each opening records its counter baseline when its first interior member
+arrives. A stale marker between p and s preserves the pair. A window
+with only an anchor contributes its full logical weight and emits no row.
+The trial covers ungrouped, zero-offset, full-bucket inputs with a step at
+most the window width.
+
+Streaming completed 13,591 of 21,442 cases in each panel, adding all 27
+captured queries with 210,036 prior responses identical. Both optimized
+suites passed 1,248 tests with two ignored. The focused set contains
+798 exact frozen responses, 774 exact streaming responses and 24 positive
+offset cases declined before I/O. The 1,884 public ABI checks include
+48 gapped EOF failures. Both engines reported 87 logical units and the
+same terminal error. ABI4 counted 63 physical read units and Go counted
+62. All failed transactions discarded every row and annotation.
+
+On the aligned 30-second grid, native SUM and both PromQL evaluators
+matched the independent pulse generator. Shifting that grid by two
+seconds broke the equivalence. The paired campaign checked 302,400
+values. On 20 series, frozen opened 19,200 cursors per query and streaming
+opened 20. Warm pins were 2,760 B on both. Median repeat HTTP times in ms
+were 4.87 native, 675.02 frozen and 27.62 streaming for changes, and
+5.85, 703.49 and 20.08 for resets. CPU pressure ranged from 26.9% to
+54.8%. Keep the paired streaming/native repeat ratios of 4.73× and
+3.97× with the stage 3 wide-roster measurements.
+[Anchored transition queries, provider faults and matched native costs](streaming-moving-anchored-transition-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
