@@ -3140,6 +3140,75 @@ during the 20-member run ranged from 1.33% to 39.01%. Carry that
 unattributed spread into the stage 3 quiet-host rerun.
 [Computed vector clock semantics and costs](streaming-computed-vector-clocks-qualification.json)
 
+A fixed `predict_linear` query refits its stored matrix at each
+request tick. At signed source `af02e9dd07`, each fit reaches the
+same map evaluator as other window values. An output series keeps
+one ID from its first surviving point. Absence records only ticks
+that survive the filter. With two forecasts crossing in opposite
+directions, a threshold kept the first member at 8 s and the second
+at 10 s. Absence returned one point at 9 s. A third member's ignored
+histogram info survived even though its forecast never passed the
+filter. A later source failure discarded the earlier member's one
+provisional point and committed no rows or notes. Its nine logical
+and three actual units matched Go.
+
+The predecessor declined the regression. Both release builds passed
+1,258 unit tests with two ignored. All 210,780 previously completed
+records were identical, with 13,688 of 21,442 answered per streaming
+cell and 124 identity cases checked in each of twelve cells.
+The directed comparison used 230 Go requests and exercised 227 of
+them on each optimized configuration. Streaming matched 181 per
+cell, up from 22, and frozen matched all 227. The seven original
+clock wrappers now pass all 42 streaming configurations. The generic
+fixture used a flag adapter for delayed removal without source
+timestamps. The public C controls exercised those options directly.
+The 46 pre-read guards per streaming cell include four dynamic
+horizons, four classic-bucket cases and 38 potentially equal label
+sets. Of the 38, Go reported 22 errors and completed 16. Go can
+merge equal output labels with disjoint times under delayed cleanup.
+An immediate identity check inside the predictor can fail before an
+outer filter has the opportunity to separate the series.
+
+The public C qualification ran 3,648 executions per source. It
+matched 1,146 annotation byte ranges across 1,284 healthy streaming
+responses. All 120 modeled series failures agreed with Go on their
+error and both counters. On the 120-tick label control, the three
+productive members produced 235 points and three output rewrites.
+The all-filtered control performed zero output rewrites. A first
+observer expectation attributed one-tick publication to the most
+recently opened reader. All readers have already closed when staged
+one-tick output publishes. The corrected observation counts its
+rewrites at publication. With twenty 512-byte source labels copied
+by the rewrite, streaming used 19,460 B of workspace against
+78,527 B frozen. Raising all twenty labels from 2 B to 512 B added
+1,020 B of peak streaming workspace.
+
+On stock DBengine, 224,675 forecast values matched the reference
+in 380 timed and observed bodies across 100 fresh restores. Native
+latest checked the stored inputs. The following measurements apply
+the same threshold to each evaluator. Times are medians in ms.
+
+| Members | Request ticks | Passing points | Streaming first / warm wall | Frozen first / warm wall | Streaming first / warm CPU | Frozen first / warm CPU |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 1 | 6.14 / 2.89 | 5.36 / 2.07 | 7.32 / 4.82 | 5.82 / 3.01 |
+| 1 | 120 | 60 | 12.22 / 8.34 | 68.26 / 51.03 | 13.72 / 9.32 | 69.40 / 52.77 |
+| 20 | 1 | 17 | 20.92 / 6.93 | 22.71 / 11.25 | 21.93 / 8.31 | 23.01 / 12.10 |
+| 20 | 120 | 2,023 | 153.18 / 101.66 | 1,048.26 / 1,019.57 | 157.85 / 104.55 | 1,074.03 / 1,041.83 |
+
+At twenty members and 120 ticks the filtered and bare streaming
+forecasts delivered 720,000 positions, read 6,000 source samples
+and acquired 25 pages, all on the initial visits. Replay made zero
+page acquisitions or lookups. The filter returned 2,023 of the 2,400
+bare points, used 0.988× bare warm CPU in paired runs and added
+3,870 B of peak warm ownership. Both pinned 6,544 B warm and
+released all query-owned bytes and pins. The singleton instant filter
+had the same 368 delivered positions, 300 reads and 49 callbacks as
+bare. Across four restores its warm CPU was 2.063× bare, with ratios
+from 0.892 to 2.361, and 1.260× frozen, with ratios from 0.796 to
+1.942. Keep this singleton comparison in the stage 3 setup profile.
+[Mapped fixed prediction semantics and costs](streaming-mapped-fixed-prediction-qualification.json)
+
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
