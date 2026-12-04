@@ -17,6 +17,9 @@ const (
 	StatusFailed     Status = "failed"
 	StatusIncomplete Status = "incomplete"
 	StatusDisabled   Status = "disabled"
+	// StatusStandby is an enabled configuration that is deliberately not running
+	// because another Agent runs it. It is neither a failure nor user-disabled.
+	StatusStandby Status = "standby"
 )
 
 func (s Status) String() string {

@@ -37,6 +37,7 @@ typedef enum __attribute__((packed)) {
     DYNCFG_STATUS_DISABLED,     // the configuration is disabled by a user
     DYNCFG_STATUS_ORPHAN,       // no plugin has claimed this configurations
     DYNCFG_STATUS_INCOMPLETE,   // a special kind of failed configuration
+    DYNCFG_STATUS_STANDBY,      // enabled, but not running by design (another agent runs it)
 } DYNCFG_STATUS;
 DYNCFG_STATUS dyncfg_status2id(const char *status);
 const char *dyncfg_id2status(DYNCFG_STATUS status);

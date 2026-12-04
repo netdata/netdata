@@ -26,7 +26,7 @@ DynCfg for external plugins uses the following plugins.d protocol commands:
 To register a configuration, the plugin sends the CONFIG command:
 
 ```
-CONFIG <id> CREATE <status> <type> <path> <source_type> <source> <cmds> <view_access> <edit_access>
+CONFIG <id> create <status> <type> <path> <source_type> <source> <cmds> <view_access> <edit_access>
 ```
 
 Where:
@@ -38,6 +38,10 @@ Where:
     - `failed`: Plugin fails to run the configuration
     - `incomplete`: Plugin needs additional settings
     - `disabled`: Configuration is disabled by a user
+    - `standby`: Configuration is enabled but deliberately not running, because another Agent runs it (high
+      availability collection). It is not a failure and not a user decision: Netdata does not count it in the
+      tree's `attention` summary, keeps the configuration enabled, and does not save the status, so after a restart
+      the plugin reports it again
 - `type` can be:
     - `single`: A single configuration object (not addable or removable by users)
     - `template`: A template for creating multiple job configurations
@@ -65,8 +69,8 @@ Where:
 Example:
 
 ```
-CONFIG go.d:nginx CREATE accepted template /collectors internal internal schema|add|enable|disable 0 0
-CONFIG go.d:nginx:local_server CREATE running job /collectors dyncfg user schema|get|update|remove|enable|disable|restart 0 0
+CONFIG go.d:nginx create accepted template /collectors internal internal schema|add|enable|disable 0 0
+CONFIG go.d:nginx:local_server create running job /collectors dyncfg user schema|get|update|remove|enable|disable|restart 0 0
 ```
 
 ### 2. Respond to Configuration Commands
@@ -143,7 +147,7 @@ update status or record plugin rejection; they do not replace the already saved 
 - A plugin MUST answer 2xx only when it now holds the requested configuration and state.
 - A completed plugin rejection MUST preserve the previous configuration and enabled intent. Validate before
   adoption; after adoption, runtime failure is a status outcome rather than a rejection.
-- Report the health of an adopted configuration, such as a job that failed to start, with `CONFIG <id> STATUS`, not
+- Report the health of an adopted configuration, such as a job that failed to start, with `CONFIG <id> status`, not
   with the response code.
 - `test` and `restart` are not saved; their codes only report the outcome.
 
@@ -154,14 +158,14 @@ Clients MUST NOT turn an uncertain update result into an `add` attempt.
 
 For Go collector and service-discovery jobs, `update` that accepts a replacement for activation returns `202`,
 without waiting for runtime readiness or physical cleanup. Disabled `update` and an identical running DynCfg-source
-`update` return `200`. `CONFIG <id> STATUS` reports later health. `add` is passive until Netdata echoes enabledness;
+`update` return `200`. `CONFIG <id> status` reports later health. `add` is passive until Netdata echoes enabledness;
 `add` and disabled `update` validate structure without acquiring external dependencies. Interactive `update` still
 rejects any failed preflight, irrespective of retry policy.
 
 For Go collector jobs, `enable` that transitions a passive or disabled job to enabled returns `202`. Repeated
 `enable` on an already-enabled job preserves ongoing work and retry deadlines regardless of health. It returns `202`
 while health is Accepted and `200` otherwise, including Failed. After a `200` reply with non-Running health, the plugin
-follows with `CONFIG <id> STATUS <health>` to correct the daemon's Running status implied by `200`. Use `restart` for
+follows with `CONFIG <id> status <health>` to correct the daemon's Running status implied by `200`. Use `restart` for
 an immediate attempt on the stored configuration.
 
 For service-discovery jobs, `enable` returns `200` when already running and `202` otherwise. An already-enabled
@@ -201,29 +205,30 @@ FUNCTION_RESULT_END
 To update the status of a configuration after it's been created:
 
 ```
-CONFIG <id> STATUS <new_status>
+CONFIG <id> status <new_status>
 ```
 
 Example:
 
 ```
-CONFIG go.d:nginx:local_server STATUS running
+CONFIG go.d:nginx:local_server status running
 ```
 
-This is useful when a configuration transitions from "accepted" to "running" or "failed" after being tested.
+This is useful when a configuration transitions from "accepted" to "running" or "failed" after being tested, or
+between "running" and "standby" when another Agent takes over or hands back its collection.
 
 ### 5. Delete a Configuration
 
 When a configuration is no longer available (e.g., the monitored service is removed):
 
 ```
-CONFIG <id> DELETE
+CONFIG <id> delete
 ```
 
 Example:
 
 ```
-CONFIG go.d:nginx:local_server DELETE
+CONFIG go.d:nginx:local_server delete
 ```
 
 ## JSON Schema for Configuration UI
@@ -462,11 +467,11 @@ Here's a complete example showing how a Go-based external plugin might implement
 
 ```
 # Register the template for Nginx configurations
-CONFIG go.d:nginx CREATE accepted template /collectors internal internal schema|add|enable|disable 0 0
+CONFIG go.d:nginx create accepted template /collectors internal internal schema|add|enable|disable 0 0
 
 # Register existing jobs
-CONFIG go.d:nginx:local_server CREATE running job /collectors user /etc/netdata/go.d/nginx.conf schema|get|update|remove|enable|disable|restart 0 0
-CONFIG go.d:nginx:production CREATE running job /collectors user /etc/netdata/go.d/nginx.conf schema|get|update|remove|enable|disable|restart 0 0
+CONFIG go.d:nginx:local_server create running job /collectors user /etc/netdata/go.d/nginx.conf schema|get|update|remove|enable|disable|restart 0 0
+CONFIG go.d:nginx:production create running job /collectors user /etc/netdata/go.d/nginx.conf schema|get|update|remove|enable|disable|restart 0 0
 ```
 
 ### 2. Handle Schema Command
@@ -588,7 +593,7 @@ FUNCTION_RESULT_END
 Then register the new job:
 
 ```
-CONFIG go.d:nginx:staging CREATE running job /collectors dyncfg netdata-cli schema|get|update|remove|enable|disable|restart 0 0
+CONFIG go.d:nginx:staging create running job /collectors dyncfg netdata-cli schema|get|update|remove|enable|disable|restart 0 0
 ```
 
 ## Best Practices
@@ -600,7 +605,7 @@ CONFIG go.d:nginx:staging CREATE running job /collectors dyncfg netdata-cli sche
    longer explanations in `ui:help` (see "What The UI Renders")
 5. **Handle Errors Gracefully**: Return appropriate HTTP status codes and error messages
 6. **Update Status Promptly**: When a configuration changes state (e.g., from "accepted" to "running"), update its status
-7. **Clean Up Configurations**: When a monitored resource is gone, delete its configuration with `CONFIG id DELETE`
+7. **Clean Up Configurations**: When a monitored resource is gone, delete its configuration with `CONFIG id delete`
 
 ## Debugging Tips
 

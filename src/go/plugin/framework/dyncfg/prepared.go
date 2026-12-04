@@ -64,7 +64,7 @@ func (n Notification) Validate() error {
 		}
 		if n.Kind == NotificationStatus {
 			switch n.Status {
-			case StatusAccepted, StatusRunning, StatusFailed, StatusIncomplete, StatusDisabled:
+			case StatusAccepted, StatusRunning, StatusFailed, StatusIncomplete, StatusDisabled, StatusStandby:
 			default:
 				return errors.New("invalid configuration notification status")
 			}
