@@ -2828,6 +2828,52 @@ provider. The first candidate test accidentally rejected that seek. The
 receipt preserves both geometries and the original failed expectation.
 [Replay regressions, pinned results and public cursor observations](streaming-moving-histogram-replay-continuity-qualification.json)
 
+At `b4bb0b6fc6`, a moving smoothed vector selector scans each series once
+in roster order. For lookup time C and millisecond lookback L it examines
+(C − L, C + L] and publishes at the request tick. The forward cursor visits
+the gap even when adjacent lookbacks are disjoint. A series keeps one prior
+float. Its first float after a center determines the interpolated result.
+A histogram-only population uses the same-handle replay and interpolation
+as a fixed selector. A mixed population emits the selector warning.
+Direct source timestamps continue to use their raw lookup clock.
+
+The six streaming corpus cells completed 13,688 of 21,442 requests, up
+14, with 210,696 earlier responses identical. Both optimized suites passed
+1,253 units with two ignored. The 621 pinned Go requests produced 6,204
+wire comparisons including 12 planned scope guards and 228 physical seek
+controls. The public ABI exercised 13,560 cases. With 160 histogram buckets
+and 17-sample pages, one member produced nine values, read 440 weighted
+units and reported zero logical units. Go reports zero logical
+`totalQueryableSamples` for true selector smoothing.
+
+The stock DBengine comparison used one-second stored gauges, a 15-second
+request step, and four crossed restores for each of the one- and twenty-metric
+fixtures. All 335,160 values in 266 measured or instrumented bodies matched
+their references. These times are warm HTTP medians in milliseconds.
+
+| Members and clock | Native latest | Frozen smoothed | Streaming smoothed |
+|---|---:|---:|---:|
+| 1, aligned | 1.22 | 130.02 | 2.44 |
+| 20, aligned | 4.13 | 2,753.58 | 12.90 |
+| 1, half-second phase and −100 s offset | — | 193.28 | 1.82 |
+| 20, half-second phase and −100 s offset | — | 4,192.29 | 21.87 |
+
+Native latest supplies the aligned comparator. The offset clock uses pinned
+Go and independently generated values. At 20 metrics on the aligned clock,
+streaming opened 20 readers, visited 44,795 positions and peaked at 167,581
+owned bytes warm. Frozen opened 19,200 readers, visited 33,814,920 positions
+and peaked at 200,454 owned bytes. The paired warm CPU ratio to native was
+2.66×. Include this request in the stage 3 cost record. Both PromQL arms
+released every pin.
+
+The remaining 7,754 captured cases have higher-stage owners. A separate
+995-request catalog and composition check found 148 stage 2 declines across
+43 expressions, 129 of which returned values in Go. A further 208-request
+typed check found 18 stage 2 scalar-left trims that declined after reading a
+histogram. All completed responses matched. These controls keep same-clock
+composition and typed diagnostics in the stage 2 inventory.
+[Smoothed selector results, storage measurements and composition audit](streaming-moving-smoothed-selectors-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
