@@ -348,7 +348,7 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, time
 		// The request was validated against the declared options because MethodParams could not detect the view.
 		return funcapi.ErrorResponse(400, "parameter %q option %q is not supported by %s", paramSort, sortColumn, src.name)
 	}
-	query := rankStatementsSQL(statementsSQL(src, view, cols, ""), sortCol, f.router.cfg.topQueriesLimit())
+	query := rankStatementsSQL(statementsSQL(src, view, cols, identityKeys(view), ""), sortCol, f.router.cfg.topQueriesLimit())
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		if detectionOutdated(err) {

@@ -125,7 +125,7 @@ func (f *funcQueryPlan) readPlanSelection(
 		return nil, resp
 	}
 	defer read.close()
-	source, resp := f.router.openListingSource(ctx, read.tx, timeout)
+	source, resp := f.router.openListingSource(ctx, read.tx, timeout, providerRows)
 	if resp != nil {
 		return nil, resp
 	}
@@ -161,7 +161,7 @@ func (f *funcQueryPlan) readPlanSelection(
 }
 
 // openListingSource checks the listing server of a statistics read and opens its statement source.
-func (r *router) openListingSource(ctx context.Context, tx *sql.Tx, timeout functionTimeout) (*statementSource, *funcapi.FunctionResponse) {
+func (r *router) openListingSource(ctx context.Context, tx *sql.Tx, timeout functionTimeout, scope statementScope) (*statementSource, *funcapi.FunctionResponse) {
 	var version int
 	var encoding string
 	err := tx.QueryRowContext(ctx, `SELECT current_setting('server_version_num'), current_setting('server_encoding')`).Scan(&version, &encoding)
@@ -174,7 +174,7 @@ func (r *router) openListingSource(ctx context.Context, tx *sql.Tx, timeout func
 	if encoding == "SQL_ASCII" {
 		return nil, funcapi.UnavailableResponse("Query Plan requires a listing database with a declared character encoding. The listing database uses SQL_ASCII.")
 	}
-	return r.openStatementSource(ctx, tx, timeout, version)
+	return r.openStatementSource(ctx, tx, timeout, version, scope)
 }
 
 func unsupportedPlanVersion(version int) *funcapi.FunctionResponse {

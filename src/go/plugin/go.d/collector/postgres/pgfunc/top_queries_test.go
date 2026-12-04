@@ -408,7 +408,7 @@ func TestBuildTopQueriesSQL(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cols, err := availableTopQueriesColumns(tc.src, tc.view)
 			require.NoError(t, err)
-			query := rankStatementsSQL(statementsSQL(tc.src, tc.view, cols, ""), tc.sort, 7)
+			query := rankStatementsSQL(statementsSQL(tc.src, tc.view, cols, identityKeys(tc.view), ""), tc.sort, 7)
 			for _, want := range tc.contains {
 				assert.Contains(t, query, want)
 			}

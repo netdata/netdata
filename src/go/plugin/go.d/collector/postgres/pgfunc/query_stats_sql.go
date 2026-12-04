@@ -106,8 +106,7 @@ func rankStatementsSQL(statements, sortCol string, limit int) string {
 // names. LEFT JOIN preserves rows for missing catalog objects. Top Queries runs in autocommit, including
 // through statement poolers, so built-in functions, types and operators must be independent of search_path.
 // Both callers supply their own column definitions; no request value becomes a SQL identifier.
-func statementsSQL(src queryStatsSource, view map[string]bool, cols []pgColumn, where string) string {
-	keys := identityKeys(view)
+func statementsSQL(src queryStatsSource, view map[string]bool, cols []pgColumn, keys []string, fromSuffix string) string {
 	dbKey, dbCatalogColumn := keys[0], "oid"
 	if dbKey == "datname" {
 		dbCatalogColumn = "datname"
@@ -146,7 +145,7 @@ LEFT JOIN pg_catalog.pg_roles r ON r.oid OPERATOR(pg_catalog.=) q.k_userid
 		strings.Join(outer, ", "),
 		strings.Join(inner, ", "),
 		src.qualifiedView(),
-		where,
+		fromSuffix,
 		strings.Join(groupBy, ", "),
 		dbCatalogColumn, dbKey,
 	)

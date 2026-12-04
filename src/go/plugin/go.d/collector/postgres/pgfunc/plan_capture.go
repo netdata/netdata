@@ -286,7 +286,7 @@ func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([
 		return nil, "", fmt.Errorf("opening the statistics view: %s", resp.Message)
 	}
 	defer read.close()
-	source, resp := p.router.openListingSource(ctx, read.tx, timeout)
+	source, resp := p.router.openListingSource(ctx, read.tx, timeout, chartedStatements)
 	if resp != nil {
 		return nil, "", fmt.Errorf("opening the statistics view: %s", resp.Message)
 	}
@@ -561,8 +561,14 @@ func (r recordedPlanSource) planSource() string {
 	return PlanSourcePgStatMonitor
 }
 
-// statementsByIdentity returns, for each identity, the provider row with the most total time: pg_stat_monitor splits
-// one identity by application, client and top level, and pg_stat_statements by top level.
+// ROWS FROM zips the chart identity arrays before aggregation. PostgreSQL's multi-array unnest is unqualified only.
+const captureIdentityJoin = `JOIN ROWS FROM (pg_catalog.unnest($3::pg_catalog.text[]), pg_catalog.unnest($4::pg_catalog.text[]),
+    pg_catalog.unnest($5::pg_catalog.text[])) AS k(dbid, userid, queryid)
+    ON s.dbid OPERATOR(pg_catalog.=) k.dbid::pg_catalog.oid
+    AND s.userid OPERATOR(pg_catalog.=) k.userid::pg_catalog.oid
+    AND s.queryid OPERATOR(pg_catalog.=) k.queryid::pg_catalog.int8`
+
+// statementsByIdentity reads one statement per chart across its eligible provider rows.
 func (s *statementSource) statementsByIdentity(
 	ctx context.Context,
 	ids []statementIdentity,
@@ -573,19 +579,7 @@ func (s *statementSource) statementsByIdentity(
 		roles[i] = strconv.FormatUint(uint64(id.roleOID), 10)
 		queryIDs[i] = strconv.FormatInt(id.queryID, 10)
 	}
-	// ROWS FROM zips the arrays: PostgreSQL resolves the multi-array unnest(a, b, c) only unqualified, and every
-	// function here is schema-qualified.
-	inner := `SELECT * FROM (
-  SELECT s.*, pg_catalog.row_number() OVER (PARTITION BY s."statementDBID", s."roleOID", s."queryID"
-    ORDER BY s."totalTime" DESC NULLS LAST, s."rowId") AS rank
-  FROM (` + s.statements + `) s
-  JOIN ROWS FROM (pg_catalog.unnest($3::pg_catalog.text[]), pg_catalog.unnest($4::pg_catalog.text[]),
-    pg_catalog.unnest($5::pg_catalog.text[])) AS k(dbid, userid, queryid)
-    ON s."statementDBID" OPERATOR(pg_catalog.=) k.dbid::pg_catalog.oid
-    AND s."roleOID" OPERATOR(pg_catalog.=) k.userid::pg_catalog.oid
-    AND s."queryID" OPERATOR(pg_catalog.=) k.queryid::pg_catalog.int8
-) s WHERE s.rank OPERATOR(pg_catalog.=) 1`
-	rows, err := s.readStatements(ctx, s.verifiedRowsSQL(inner, `s."query"`, "false"), dbids, roles, queryIDs)
+	rows, err := s.readStatements(ctx, s.verifiedRowsSQL(s.statements, `s."query"`, "false"), dbids, roles, queryIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -617,7 +611,7 @@ func (r recordedPlanSource) capturePlansSQL() string {
     pg_catalog.sum(s.total_exec_time)::pg_catalog.float8 AS total_time, pg_catalog.max(s.bucket_start_time) AS seen,
     pg_catalog.max(s.query_plan) AS plan_text
   FROM ` + r.view + ` s
-  WHERE s.cmd_type <> 0 AND s.planid IS NOT NULL AND s.dbid = $3 AND s.userid = $4 AND s.queryid = $5
+  WHERE s.cmd_type <> 0 AND s.planid IS NOT NULL AND s.dbid = $3 AND s.userid = $4 AND s.queryid = $5` + r.nestingFilter("s") + `
   GROUP BY s.planid`
 	case recordedPlansAurora:
 		group = `SELECT a.planid::pg_catalog.text AS planid, pg_catalog.sum(a.calls)::pg_catalog.int8 AS calls,
@@ -625,7 +619,7 @@ func (r recordedPlanSource) capturePlansSQL() string {
     pg_catalog.max(a.explain_plan) AS plan_text
   FROM pg_catalog.aurora_stat_plans(true) a
   WHERE a.plan_type::pg_catalog.text = ANY (ARRAY['estimate', 'actual']) AND a.dbid = $3 AND a.userid = $4
-    AND a.queryid = $5
+    AND a.queryid = $5` + r.nestingFilter("a") + `
   GROUP BY a.planid`
 	}
 	return verifiedStatsReadSQL + `SELECT p.planid, p.calls, p.total_time, p.seen,

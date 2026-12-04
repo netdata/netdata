@@ -255,3 +255,105 @@ WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 	assert.Contains(t, changed["PGPLAN_PLAN"], "Seq Scan")
 	assert.NotContains(t, changed["PGPLAN_PLAN"], "readings_value")
 }
+
+// A chart combines applications sharing a statement and counts only top-level executions on PostgreSQL 14+.
+func TestPlanCaptureChartScope(t *testing.T) {
+	cluster := openQueryPlanTestCluster(t, "NETDATA_POSTGRES_PGSM_TEST_DSN")
+	if cluster.version < 140000 {
+		t.Skip("pg_stat_statements does not distinguish nesting before PostgreSQL 14")
+	}
+	ctx := t.Context()
+	name, password := "qp_scope_"+strings.ToLower(rand.Text()), rand.Text()
+	role := cluster.createLogin(t, name, password)
+	database := cluster.createDatabase(t, name)
+	db := openTestDB(t, cluster.dsn, name)
+	conn, err := db.Conn(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	exec := func(stmt string) {
+		t.Helper()
+		_, err := conn.ExecContext(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+	exec("CREATE EXTENSION pg_stat_statements")
+	exec("CREATE EXTENSION pg_stat_monitor")
+	// With recording on in the reader, pg_stat_monitor hides SELECT rows with no plan ID.
+	exec("ALTER DATABASE " + database + " SET pg_stat_monitor.pgsm_enable_query_plan = off")
+	exec("GRANT pg_monitor TO " + role)
+	exec("CREATE TABLE readings (id integer PRIMARY KEY, value integer)")
+	exec("INSERT INTO readings SELECT g, g FROM generate_series(1, 20000) g")
+	exec("ANALYZE readings")
+	exec("GRANT SELECT ON readings TO " + role)
+
+	c := New()
+	c.DSN = queryPlanTestRoleDSN(t, cluster.dsn, name, name, password)
+	c.Functions.QueryPlan.History = true
+	c.planHistory = newTestPlanHistory(t)
+	require.NoError(t, c.Init(ctx))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	require.NoError(t, c.Check(ctx))
+
+	const mixed = "SELECT id FROM readings WHERE id = 42"
+	const nested = "SELECT value FROM readings WHERE id = 42"
+	exec("SET pg_stat_monitor.pgsm_track = 'all'")
+	exec("SET pg_stat_monitor.pgsm_enable_query_plan = on")
+	exec("SET application_name = 'scope_recorded'")
+	exec("SET ROLE " + role)
+	exec(mixed)
+	exec(nested)
+	exec("SET enable_indexscan = off")
+	exec("SET enable_bitmapscan = off")
+	exec("DO $$ BEGIN EXECUTE '" + nested + "'; END $$")
+	exec("RESET ROLE")
+	exec("SET pg_stat_monitor.pgsm_enable_query_plan = off")
+	exec("SET application_name = 'scope_unrecorded'")
+	exec("SET ROLE " + role)
+	for range 10 {
+		exec(mixed)
+	}
+	exec("RESET ROLE")
+
+	for _, tc := range []struct {
+		name, column string
+		mixedApps    bool
+	}{
+		{"lower-time application has the recorded plan", "id", true},
+		{"nested execution has a different plan", "value", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var id pgfunc.CaptureStatement
+			err := conn.QueryRowContext(ctx, `SELECT dbid, userid, queryid FROM pg_stat_statements
+WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND userid = (SELECT oid FROM pg_roles WHERE rolname = $1) AND toplevel
+  AND query LIKE 'SELECT ' || $2 || ' FROM readings WHERE id = %'`, name, tc.column).
+				Scan(&id.DatabaseOID, &id.RoleOID, &id.QueryID)
+			require.NoError(t, err)
+			var recordedTop, recordedNested int
+			var unrecordedTime, recordedTime float64
+			err = conn.QueryRowContext(ctx, `SELECT count(DISTINCT planid) FILTER (WHERE toplevel),
+  count(DISTINCT planid) FILTER (WHERE NOT toplevel),
+  coalesce(sum(total_exec_time) FILTER (WHERE planid IS NULL), 0),
+  coalesce(sum(total_exec_time) FILTER (WHERE planid IS NOT NULL), 0)
+FROM pg_stat_monitor WHERE dbid = $1 AND userid = $2 AND queryid = $3`, id.DatabaseOID, id.RoleOID, id.QueryID).
+				Scan(&recordedTop, &recordedNested, &unrecordedTime, &recordedTime)
+			require.NoError(t, err)
+			require.Equal(t, 1, recordedTop)
+			if tc.mixedApps {
+				require.Greater(t, unrecordedTime, recordedTime)
+			} else {
+				require.Equal(t, 1, recordedNested)
+			}
+			var events []pgfunc.PlanEvent
+			round, err := c.planCapture.Round(ctx, time.Now(), []pgfunc.CaptureStatement{id}, func(ev pgfunc.PlanEvent) error {
+				events = append(events, ev)
+				return nil
+			})
+			require.NoError(t, err)
+			require.Empty(t, round.Failed)
+			require.Len(t, events, 1)
+			assert.Equal(t, pgfunc.PlanSourcePgStatMonitor, events[0].Source)
+			assert.Contains(t, events[0].Plan, "readings_pkey")
+			assert.EqualValues(t, 1, events[0].Calls)
+		})
+	}
+}

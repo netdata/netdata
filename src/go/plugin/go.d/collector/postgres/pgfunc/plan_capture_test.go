@@ -93,9 +93,9 @@ func capturePlanRows(plans ...capturePlan) *sqlmock.Rows {
 
 const (
 	pgsmCapturePlansPattern = `FROM "public"\."pg_stat_monitor" s\s+WHERE s\.cmd_type <> 0 AND s\.planid IS NOT NULL ` +
-		`AND s\.dbid = \$3 AND s\.userid = \$4 AND s\.queryid = \$5\s+GROUP BY s\.planid`
+		`AND s\.dbid = \$3 AND s\.userid = \$4 AND s\.queryid = \$5 AND s\.toplevel\s+GROUP BY s\.planid`
 	auroraCapturePlansPattern = `FROM pg_catalog\.aurora_stat_plans\(true\) a\s+WHERE a\.plan_type::pg_catalog\.text = ` +
-		`ANY \(ARRAY\['estimate', 'actual'\]\) AND a\.dbid = \$3 AND a\.userid = \$4\s+AND a\.queryid = \$5\s+GROUP BY a\.planid`
+		`ANY \(ARRAY\['estimate', 'actual'\]\) AND a\.dbid = \$3 AND a\.userid = \$4\s+AND a\.queryid = \$5 AND a\.toplevel\s+GROUP BY a\.planid`
 )
 
 func (pt *planTest) expectCapturePlans(
@@ -799,7 +799,10 @@ func TestPlanCapture_AuroraFirstRead(t *testing.T) {
 		setting:    "on",
 		columns:    auroraPlanFunctionColumns,
 	})
-	pt.expectCaptureStatements([]CaptureStatement{captureJoinID}, stmt)
+	// The count that selects the source and the subsequent detail lookup cover the same executions.
+	pt.expectStatementRead(`aurora_plans AS MATERIALIZED \( SELECT pg_catalog\.json_build_array\(a\.dbid, a\.userid, a\.queryid\).*FROM pg_catalog\.aurora_stat_plans\(false\) a .* AND a\.toplevel GROUP BY 1 \).* `+captureByIdentityPattern+
+		`.* WHERE s\.toplevel GROUP BY s\.dbid, s\.userid, s\.queryid`, []string{"16384"}, []string{"10"}, []string{"-42"}).
+		WillReturnRows(statementRows(stmt)).RowsWillBeClosed()
 	pt.expectCapturePlans(auroraCapturePlansPattern, captureJoinID, []string{},
 		capturePlan{
 			id:        "1602979607",
