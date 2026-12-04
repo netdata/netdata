@@ -502,3 +502,32 @@ func TestTakeoverFunction(t *testing.T) {
 	// the decision is made (TestEvaluate in internal/decision).
 	a.stop(t)
 }
+
+// The Agent replays every saved Dynamic Configuration group as soon as the plugin registers the group template. This
+// measures how long the plugin takes from its start to that moment, and from then until every replayed group runs,
+// which is what the ownership service's start window must cover. The requests are sent one after another, as a slower stand-in for the Agent's
+// replay; the groups have no listener.
+func TestReplayedGroupsStartWithinTheStartWindow(t *testing.T) {
+	for _, groups := range []int{5, 50} {
+		t.Run(fmt.Sprintf("%d groups", groups), func(t *testing.T) {
+			started := time.Now()
+			a := startAgent(t, configDir(t, ""), t.TempDir())
+			a.waitWire(t, "CONFIG ha:collector:group create")
+			start := time.Now()
+			t.Logf("group template registered %v after the plugin started", start.Sub(started))
+			want := make(map[string]uint64, groups)
+			for i := range groups {
+				name := fmt.Sprintf("dc%02d", i)
+				a.mustRequest(t, "config ha:collector:group add "+name, `{"update_every":1}`)
+				a.enable(t, "ha:collector:group:"+name)
+				want[name] = 1
+			}
+			a.waitEpochs(t, want)
+			took := time.Since(start)
+			t.Logf("%d replayed groups running after %v", groups, took)
+			// The service answers PENDING to an unknown group for 30 s after the process starts.
+			assert.Less(t, took, 10*time.Second)
+			a.stop(t)
+		})
+	}
+}

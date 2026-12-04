@@ -4,6 +4,8 @@ package statusfunc
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -77,4 +79,39 @@ func TestUnitsView(t *testing.T) {
 	resp = h.Handle(context.Background(), methodStatus, nil)
 	require.Equal(t, 200, resp.Status)
 	assert.Equal(t, [][]any{}, resp.Data)
+}
+
+// limitDeps is one group at the unit limit, 10,000 units, each with three candidates.
+type limitDeps struct{ groups []status.Group }
+
+func newLimitDeps() limitDeps {
+	members := []status.Member{
+		{ID: "8f6c1d2e-0a4b-4c3d-9e8f-7a6b5c4d3e2f", Name: "poller-a.example.internal"},
+		{ID: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", Name: "poller-b.example.internal"},
+		{ID: "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a", Name: "poller-c.example.internal"},
+	}
+	units := make([]status.UnitState, 10000)
+	for i := range units {
+		units[i] = status.UnitState{ID: fmt.Sprintf("target:%032x", i), Owner: members[i%3], Candidates: members}
+	}
+	return limitDeps{groups: []status.Group{{Name: "pollers", Units: units}}}
+}
+
+func (d limitDeps) Groups() []status.Group { return d.groups }
+
+// BenchmarkUnitsViewAtTheUnitLimit builds and encodes the units view of a group at the unit limit; it reports the
+// size of the encoded response.
+func BenchmarkUnitsViewAtTheUnitLimit(b *testing.B) {
+	h := New(newLimitDeps())
+	params := funcapi.ResolvedParams{paramView: {IDs: []string{viewUnits}}}
+	var size int
+	for b.Loop() {
+		resp := h.Handle(context.Background(), methodStatus, params)
+		data, err := json.Marshal(resp)
+		if err != nil {
+			b.Fatal(err)
+		}
+		size = len(data)
+	}
+	b.ReportMetric(float64(size), "response-bytes")
 }
