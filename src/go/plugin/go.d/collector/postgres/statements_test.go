@@ -48,7 +48,8 @@ func expectStatementsNotInstalled(t *testing.T, m sqlmock.Sqlmock) {
 }
 
 // statementFixture holds the psql tables recorded from one PostgreSQL version (testdata/statements/pgNN.txt): a
-// small mixed workload after pg_stat_statements_reset(), track_planning on from 13.
+// small mixed workload after pg_stat_statements_reset(), track_planning on from 13. The dealloc_reset column of the
+// facts tables was added after recording; its value, a minute before the snapshot, is a placeholder.
 type statementFixture map[string][]byte
 
 func readStatementFixture(t *testing.T, version string) statementFixture {
@@ -320,7 +321,8 @@ func newStatementHarness(t *testing.T, src statementSource) *statementHarness {
 	c.stmts.source = &src
 	h := &statementHarness{t: t, c: c, mock: mock, now: time.Unix(1_800_000_000, 0),
 		facts: statementFacts{track: "top", trackPlanning: true, started: 1_700_000_000, readAllStats: true,
-			dealloc: sql.NullInt64{Int64: 7, Valid: src.info != ""}}}
+			dealloc:      sql.NullInt64{Int64: 7, Valid: src.info != ""},
+			deallocReset: sql.NullFloat64{Float64: 1_799_000_000, Valid: src.info != ""}}}
 	c.now = func() time.Time { return h.now }
 	t.Cleanup(func() { assert.NoError(t, mock.ExpectationsWereMet()) })
 	return h
@@ -331,25 +333,33 @@ func (h *statementHarness) serverNow() float64 { return float64(h.now.UnixNano()
 // expectRead expects one snapshot at the harness clock.
 func (h *statementHarness) expectRead(rows ...stmtRow) {
 	src := h.c.stmts.source
+	h.mock.ExpectQuery(queryStatementFacts(src)).WillReturnRows(h.factsRow())
+	if h.afterFacts != nil {
+		h.afterFacts()
+		h.afterFacts = nil
+	}
+	if h.facts.track != "none" {
+		h.mock.ExpectQuery(queryStatements(src)).WillReturnRows(statementMockRows(rows))
+	}
+}
+
+// factsRow returns the harness facts as the facts query's row at the harness clock.
+func (h *statementHarness) factsRow() *sqlmock.Rows {
 	f := h.facts
-	var dealloc any
+	var dealloc, deallocReset any
 	if f.dealloc.Valid {
 		dealloc = f.dealloc.Int64
+	}
+	if f.deallocReset.Valid {
+		deallocReset = f.deallocReset.Float64
 	}
 	planning := "off"
 	if f.trackPlanning {
 		planning = "on"
 	}
-	h.mock.ExpectQuery(queryStatementFacts(src)).WillReturnRows(
-		sqlmock.NewRows([]string{"track", "track_planning", "started", "now", "read_all_stats", "dealloc"}).
-			AddRow(f.track, planning, f.started, h.serverNow(), f.readAllStats, dealloc))
-	if h.afterFacts != nil {
-		h.afterFacts()
-		h.afterFacts = nil
-	}
-	if f.track != "none" {
-		h.mock.ExpectQuery(queryStatements(src)).WillReturnRows(statementMockRows(rows))
-	}
+	return sqlmock.NewRows([]string{"track", "track_planning", "started", "now", "read_all_stats", "dealloc",
+		"dealloc_reset"}).
+		AddRow(f.track, planning, f.started, h.serverNow(), f.readAllStats, dealloc, deallocReset)
 }
 
 func statementMockRows(rows []stmtRow) *sqlmock.Rows {
@@ -595,6 +605,31 @@ func TestStatementReadFailures(t *testing.T) {
 		assert.Equal(t, []statementKey{{userid: 10, dbid: 5, queryid: 1}}, slices.Collect(maps.Keys(h.c.stmts.selected)))
 	})
 
+	t.Run("a read that fails mid-rows keeps the scoring period", func(t *testing.T) {
+		h := newStatementHarness(t, statementSourceV17)
+		h.c.MaxStatements = 1
+		names := []byte(" kind | oid | name\n---\n database | 5 | app\n user | 10 | alice\n")
+		h.expectRead(entry(1, 10), entry(2, 10))
+		h.cycle(10 * time.Second)
+		h.expectRead(entry(1, 20), entry(2, 10))
+		mockExpect(t, h.mock, queryStatementNames([]uint32{5}, []uint32{10}), names)
+		h.cycle(10 * time.Second) // the first ranking selects entry 1, which then goes idle
+		for range 29 {
+			h.expectRead(entry(1, 20), entry(2, 10))
+			h.cycle(10 * time.Second)
+		}
+
+		h.expectReadRows(statementMockRows([]stmtRow{entry(1, 20), entry(2, 11)}).
+			RowError(1, errors.New("connection reset")))
+		h.cycle(time.Second)
+		// The retry ranks: entry 2's 1 ms over the 301 s since the last ranking stays below the floor that keeps
+		// idle entry 1; over the 1 s since the failure it would replace it.
+		h.expectRead(entry(1, 20), entry(2, 11))
+		mockExpect(t, h.mock, queryStatementNames([]uint32{5}, []uint32{10}), names)
+		h.cycle(10 * time.Second)
+		assert.Equal(t, []statementKey{{userid: 10, dbid: 5, queryid: 1}}, slices.Collect(maps.Keys(h.c.stmts.selected)))
+	})
+
 	goneErrors := map[string]*pgconn.PgError{
 		"the function is gone": {Code: sqlStateUndefinedFunction, Message: "function does not exist"},
 		// PostgreSQL 13 and earlier, restarted without the library in shared_preload_libraries.
@@ -622,10 +657,7 @@ func TestStatementReadFailures(t *testing.T) {
 // expectReadRows expects one snapshot at the harness clock that returns rows.
 func (h *statementHarness) expectReadRows(rows *sqlmock.Rows) {
 	src := h.c.stmts.source
-	f := h.facts
-	h.mock.ExpectQuery(queryStatementFacts(src)).WillReturnRows(
-		sqlmock.NewRows([]string{"track", "track_planning", "started", "now", "read_all_stats", "dealloc"}).
-			AddRow(f.track, "on", f.started, h.serverNow(), f.readAllStats, f.dealloc.Int64))
+	h.mock.ExpectQuery(queryStatementFacts(src)).WillReturnRows(h.factsRow())
 	h.mock.ExpectQuery(queryStatements(src)).WillReturnRows(rows)
 }
 
@@ -663,6 +695,46 @@ func TestStatementTrackSettings(t *testing.T) {
 		assert.NotContains(t, got, serverStatementSeries("calls"))
 		assert.Equal(t, 1.0, got[statementSeries("calls", "app", "alice", 1)])
 	})
+
+	t.Run("a switch from track = all to top without toplevel starts a new baseline", func(t *testing.T) {
+		src := statementSourceV17
+		src.toplevel, src.statsSince, src.info = false, false, ""
+		h := newStatementHarness(t, src)
+		h.facts.track = "all"
+		h.expectRead(entry(1, 10), entry(2, 10))
+		h.cycle(10 * time.Second)
+		h.expectRead(entry(1, 20), entry(2, 20))
+		h.cycle(10 * time.Second)
+
+		// Entry 2 is nested: top stops counting it, but the window still holds its calls from before the switch.
+		h.facts.track = "top"
+		h.expectRead(entry(1, 30), entry(2, 25))
+		assertStatementSeries(t, map[string]float64{entriesSeries("used"): 2, entriesSeries("available"): 4998},
+			h.cycle(10*time.Second), "a new baseline: no server totals for the mixed window")
+
+		want := serverValues(1, 2)
+		delete(want, evictionsSeries)
+		h.expectRead(entry(1, 40), entry(2, 25))
+		assertStatementSeries(t, want, h.cycle(10*time.Second), "the next window")
+	})
+}
+
+func TestStatementEvictions(t *testing.T) {
+	h := newStatementHarness(t, statementSourceV17)
+	h.expectRead(entry(1, 10))
+	h.cycle(10 * time.Second)
+	h.facts.dealloc.Int64 = 9
+	h.expectRead(entry(1, 20))
+	assert.InDelta(t, 0.2, h.cycle(10 * time.Second)[evictionsSeries], 1e-9, "two evictions in 10 s")
+
+	// pg_stat_statements_reset() without arguments removes every entry and restarts the count.
+	h.facts.dealloc.Int64, h.facts.deallocReset.Float64 = 3, h.serverNow()-5
+	h.expectRead(entry(1, 4))
+	assert.InDelta(t, 0.3, h.cycle(10 * time.Second)[evictionsSeries], 1e-9, "the evictions since the reset")
+
+	h.facts.dealloc.Int64 = 4
+	h.expectRead(entry(1, 14))
+	assert.InDelta(t, 0.1, h.cycle(10 * time.Second)[evictionsSeries], 1e-9, "the next window")
 }
 
 func TestStatementValuesHeldBetweenReads(t *testing.T) {

@@ -39,7 +39,8 @@ type statementFacts struct {
 	started       float64 // pg_postmaster_start_time(), Unix seconds
 	now           float64 // the snapshot's server time, Unix seconds
 	readAllStats  bool
-	dealloc       sql.NullInt64 // pg_stat_statements_info.dealloc (1.9+)
+	dealloc       sql.NullInt64   // pg_stat_statements_info.dealloc (1.9+)
+	deallocReset  sql.NullFloat64 // pg_stat_statements_info.stats_reset, Unix seconds
 }
 
 // statementKey identifies a top-level pg_stat_statements entry.
@@ -138,7 +139,7 @@ func (c *Collector) detectStatementSource() (*statementSource, error) {
 	if cols["total_exec_time"] {
 		src.execTime = "total_exec_time"
 	}
-	if infoCols["dealloc"] {
+	if infoCols["dealloc"] && infoCols["stats_reset"] {
 		src.info = pgx.Identifier{schema, "pg_stat_statements_info"}.Sanitize()
 	}
 	for _, col := range []string{"userid", "dbid", "queryid", "calls", "rows", src.execTime,
@@ -152,9 +153,9 @@ func (c *Collector) detectStatementSource() (*statementSource, error) {
 
 // queryStatementFacts reads what decides how the next snapshot is interpreted. pg_has_role covers superusers.
 func queryStatementFacts(src *statementSource) string {
-	dealloc, from := "NULL::bigint", ""
+	dealloc, deallocReset, from := "NULL::bigint", "NULL::float8", ""
 	if src.info != "" {
-		dealloc, from = "i.dealloc", "\nFROM "+src.info+" i"
+		dealloc, deallocReset, from = "i.dealloc", "extract(epoch from i.stats_reset)::float8", "\nFROM "+src.info+" i"
 	}
 	readAllStats := "MEMBER"
 	if src.privsOfRole {
@@ -166,7 +167,8 @@ SELECT current_setting('pg_stat_statements.track') AS track,
        extract(epoch from pg_postmaster_start_time())::float8 AS started,
        extract(epoch from now())::float8 AS now,
        pg_has_role('pg_read_all_stats', '` + readAllStats + `') AS read_all_stats,
-       ` + dealloc + ` AS dealloc` + from + `;
+       ` + dealloc + ` AS dealloc,
+       ` + deallocReset + ` AS dealloc_reset` + from + `;
 `
 }
 
@@ -174,7 +176,7 @@ func (c *Collector) doQueryStatementFacts(src *statementSource) (statementFacts,
 	var f statementFacts
 	var trackPlanning string
 	err := c.doQueryRow(queryStatementFacts(src),
-		&f.track, &trackPlanning, &f.started, &f.now, &f.readAllStats, &f.dealloc)
+		&f.track, &trackPlanning, &f.started, &f.now, &f.readAllStats, &f.dealloc, &f.deallocReset)
 	f.trackPlanning = trackPlanning == "on"
 	return f, err
 }

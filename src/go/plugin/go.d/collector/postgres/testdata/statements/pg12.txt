@@ -35,9 +35,9 @@
 -------------
 
 ## facts
- track | track_planning |      started      |        now        | read_all_stats | dealloc 
--------+----------------+-------------------+-------------------+----------------+---------
- top   | off            | 1796295384.972872 | 1796298740.114665 | t              |        
+ track | track_planning |      started      |        now        | read_all_stats | dealloc | dealloc_reset 
+-------+----------------+-------------------+-------------------+----------------+---------+---------------
+ top   | off            | 1796295384.972872 | 1796298740.114665 | t              |        |               
 
 ## statements
  userid | dbid  |       queryid        | toplevel | calls |      exec_time      | plans | plan_time | rows | shared_blks_hit | shared_blks_read | temp_blks_read | temp_blks_written | since 

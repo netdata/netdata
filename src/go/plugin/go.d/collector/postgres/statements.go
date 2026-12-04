@@ -182,36 +182,20 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 
 	src := s.source
 	window := facts.now - s.facts.now
-	rebase := !s.baseline || facts.started != s.facts.started || facts.readAllStats != s.facts.readAllStats ||
-		window <= 0 || window > statementMaxWindows*interval.Seconds()
-	// Without toplevel (before 1.9), track = all also stores nested statements, whose time their callers include.
+	// Without toplevel (before 1.9), track = all also stores nested statements, whose time their callers include:
+	// there are no server totals then, and a window that started with the other setting is not comparable.
 	serverTotals := src.toplevel || facts.track != "all"
+	rebase := !s.baseline || facts.started != s.facts.started || facts.readAllStats != s.facts.readAllStats ||
+		(!src.toplevel && facts.track != s.facts.track) ||
+		window <= 0 || window > statementMaxWindows*interval.Seconds()
 	planning := src.planning && facts.trackPlanning
 	ranking := c.MaxStatements > 0
 
 	clear(s.cur)
-	var total statementCounters
-	entries, err := c.doQueryStatements(src, func(key statementKey, v statementCounters) {
-		s.cur[key] = v
-		if rebase {
-			return
-		}
-		d := statementDelta(src, s.prev, key, v)
-		total.calls += d.calls
-		total.plans += d.plans
-		total.rows += d.rows
-		total.execTime += d.execTime
-		total.planTime += d.planTime
-		if ranking {
-			s.scores[key] += d.execTime + d.planTime
-		}
-	})
+	entries, err := c.doQueryStatements(src, func(key statementKey, v statementCounters) { s.cur[key] = v })
 	if err != nil {
-		// The scores took the deltas of the rows read; the scoring period restarts so the retry does not count them
-		// again.
+		// A read that fails mid-rows is discarded whole: the retry compares with the last complete snapshot.
 		clear(s.cur)
-		clear(s.scores)
-		s.scoredAt = now
 		return err
 	}
 
@@ -229,6 +213,19 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 		return nil
 	}
 
+	var total statementCounters
+	for key, v := range s.cur {
+		d := statementDelta(src, s.prev, key, v)
+		total.calls += d.calls
+		total.plans += d.plans
+		total.rows += d.rows
+		total.execTime += d.execTime
+		total.planTime += d.planTime
+		if ranking {
+			s.scores[key] += d.execTime + d.planTime
+		}
+	}
+
 	s.serverOn = serverTotals
 	if serverTotals {
 		v := statementValues(total, window, planning, 0)
@@ -236,7 +233,12 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 	}
 	s.deallocOn = facts.dealloc.Valid && s.facts.dealloc.Valid
 	if s.deallocOn {
-		s.dealloc[0] = float64(max(facts.dealloc.Int64-s.facts.dealloc.Int64, 0)) / window
+		evictions := facts.dealloc.Int64 - s.facts.dealloc.Int64
+		if facts.deallocReset != s.facts.deallocReset {
+			// pg_stat_statements_reset() without arguments restarted the count: every eviction counted is new.
+			evictions = facts.dealloc.Int64
+		}
+		s.dealloc[0] = float64(max(evictions, 0)) / window
 	}
 
 	if ranking && (s.rankedAt.IsZero() || now.Sub(s.rankedAt) >= statementRankEvery) {

@@ -57,9 +57,9 @@
  stats_reset
 
 ## facts
- track | track_planning |      started      |        now        | read_all_stats | dealloc 
--------+----------------+-------------------+-------------------+----------------+---------
- top   | on             | 1796295386.459814 | 1796298746.061048 | t              |       0
+ track | track_planning |      started      |        now        | read_all_stats | dealloc | dealloc_reset     
+-------+----------------+-------------------+-------------------+----------------+---------+-------------------
+ top   | on             | 1796295386.459814 | 1796298746.061048 | t              |       0 | 1796298686.061048
 
 ## statements
  userid | dbid |       queryid        | toplevel | calls |      exec_time       | plans |      plan_time      | rows | shared_blks_hit | shared_blks_read | temp_blks_read | temp_blks_written | since 
