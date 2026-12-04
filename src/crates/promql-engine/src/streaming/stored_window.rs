@@ -153,13 +153,12 @@ impl Plan {
                             start_time_ms: 0,
                             value: SelectorValue::Owned(value),
                         };
-                        if let Some(value) =
-                            run.map_effects
-                                .apply(sample, window.value_time_ms, ordinal, || {
-                                    Ok(maps::series_label(series, b"__name__", control, account)?
-                                        .unwrap_or_default())
-                                })?
-                        {
+                        if let Some(value) = run.map_effects.apply(
+                            sample,
+                            window.value_time_ms,
+                            ordinal,
+                            |vector| labels.metric_at(series, vector, control, account),
+                        )? {
                             if let Some(missing) = &mut missing {
                                 missing.present(window.value_time_ms, control, account)?;
                                 missing.finish_member(control, account)?;

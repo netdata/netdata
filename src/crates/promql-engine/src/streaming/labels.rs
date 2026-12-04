@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Label operations on a series before its productive values are published.
+//! Per-series identities through pointwise maps and label operations.
 use super::*;
-use crate::{result::OwnedLabels, storage::LabelRef};
+use crate::{frontend::bytes::Bytes, result::OwnedLabels, storage::LabelRef};
+use std::cell::OnceCell;
 
 #[derive(Clone, Copy)]
 pub(super) enum SeriesRoot {
     Values,
     Absent(NodeId),
     AbsentOverTime(NodeId),
-    LabelCalls(NodeId),
 }
 
 impl SeriesRoot {
@@ -37,122 +37,128 @@ impl SeriesRoot {
                     .unparenthesized(argument, control, account)?,
             ));
         }
-        let input = walk_label_calls(query, prepared, node, control, account, |_| Ok(()))?;
-        let root = if input == node {
-            Self::Values
-        } else {
-            Self::LabelCalls(node)
-        };
-        Ok((root, input))
+        Ok((Self::Values, node))
     }
 
     pub(super) fn absence(self) -> Option<NodeId> {
         match self {
             Self::Absent(argument) | Self::AbsentOverTime(argument) => Some(argument),
-            _ => None,
+            Self::Values => None,
         }
     }
+}
 
-    pub(super) fn prepare_labels<'q>(
-        self,
-        query: &'q CompiledQuery,
+pub(super) struct OrderedLabels<'a> {
+    maps: &'a [Map],
+    calls: AccountedVec<AccountedBox<LabelOperation<'a>>>,
+    child: LabelProjection,
+    delayed: bool,
+    root_cleanup: bool,
+}
+
+impl<'a> OrderedLabels<'a> {
+    pub(super) fn prepare(
+        maps: &'a [Map],
+        query: &'a CompiledQuery,
         prepared: &Prepared<'_>,
-        child_labels: LabelProjection,
+        child: LabelProjection,
+        root: SeriesRoot,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Option<LabelRewrites<'q>>, EvaluationError> {
-        let Self::LabelCalls(node) = self else {
+    ) -> Result<Option<Self>, EvaluationError> {
+        if !maps.iter().any(|map| matches!(map, Map::Labels(_))) {
             return Ok(None);
-        };
-        let mut operations = AccountedVec::new(account, MemoryKind::Workspace);
-        // Go validates outer literals before it evaluates their child or expands its series.
-        walk_label_calls(query, prepared, node, control, account, |call| {
-            operations.push(LabelOperation::prepare(
-                &query.expression,
-                call,
-                prepared,
-                account,
-                control,
-            )?);
-            Ok(())
-        })?;
-        let drop_at_root =
-            query.options.delayed_name_removal && child_labels != LabelProjection::All;
-        Ok(Some(LabelRewrites {
-            operations,
-            input: if drop_at_root {
-                LabelProjection::All
-            } else {
-                child_labels
-            },
-            drop_at_root,
+        }
+        let mut calls = AccountedVec::new(account, MemoryKind::Workspace);
+        // Go validates outer literals before evaluating their input or expanding its series.
+        for map in maps {
+            if let Map::Labels(node) = map {
+                calls.push(LabelOperation::prepare(
+                    &query.expression,
+                    *node,
+                    prepared,
+                    account,
+                    control,
+                )?);
+            }
+        }
+        let delayed = query.options.delayed_name_removal;
+        let root_cleanup = delayed
+            && root.absence().is_none()
+            && (child != LabelProjection::All
+                || maps
+                    .iter()
+                    .any(|map| map.projects(LabelProjection::All) != LabelProjection::All));
+        Ok(Some(Self {
+            maps,
+            calls,
+            child,
+            delayed,
+            root_cleanup,
         }))
     }
-}
 
-fn walk_label_calls(
-    query: &CompiledQuery,
-    prepared: &Prepared<'_>,
-    mut node: NodeId,
-    control: &Control,
-    account: &QueryAccounting,
-    mut visit: impl FnMut(NodeId) -> Result<(), EvaluationError>,
-) -> Result<NodeId, EvaluationError> {
-    let expression = &query.expression;
-    while label_functions::is_label_call(&expression.arena[node].expression) {
-        visit(node)?;
-        let Expr::Call { arguments, .. } = &expression.arena[node].expression else {
-            unreachable!("label call");
-        };
-        let input =
-            prepared
-                .preprocessing
-                .child(expression, node, arguments[0], control, account)?;
-        node = expression.arena.unparenthesized(input, control, account)?;
-    }
-    Ok(node)
-}
-
-pub(super) struct LabelRewrites<'q> {
-    operations: AccountedVec<AccountedBox<LabelOperation<'q>>>,
-    input: LabelProjection,
-    drop_at_root: bool,
-}
-
-impl LabelRewrites<'_> {
     fn rewrite(
         &self,
         series: &impl Series,
+        before_distribution: Option<NodeId>,
         control: &Control,
         account: &QueryAccounting,
-        mut check: impl FnMut(usize, &OwnedLabels) -> Result<(), EvaluationError>,
+        mut identity: impl FnMut(&OwnedLabels) -> Result<(), EvaluationError>,
     ) -> Result<OwnedLabels, EvaluationError> {
-        control.check()?;
         let labels = series.label_views_checked(account, control)?;
         let mut row =
             OwnedLabels::copy_from_checked(&labels, account, MemoryKind::Workspace, control)?;
         drop(labels);
-        if self.input != LabelProjection::All {
+        let mut drop_name = self.child != LabelProjection::All;
+        if drop_name && !self.delayed {
             crate::evaluator::drop_reserved(
                 &mut row,
-                self.input == LabelProjection::DropName,
+                self.child == LabelProjection::DropName,
                 account,
                 control,
             )?;
         }
-        let mut drop_name = self.drop_at_root;
-        for (depth, operation) in self.operations.iter().rev().enumerate() {
-            if operation.apply(&mut row, account, control)? {
-                drop_name = false;
+        let mut calls = self.calls.iter().rev();
+        for map in self.maps.iter().rev() {
+            control.check()?;
+            if let Map::Labels(_) = map {
+                let call = calls.next().expect("prepared label call");
+                if call.apply(&mut row, account, control)? {
+                    drop_name = false;
+                }
+                identity(&row)?;
+                continue;
             }
-            check(depth, &row)?;
+            if let Map::Histogram { vector, .. } = map {
+                if Some(*vector) == before_distribution {
+                    return Ok(row);
+                }
+                if row.position(b"le", account, control)?.is_ok() {
+                    return Err(maps::classic_buckets());
+                }
+            }
+            let projection = map.projects(LabelProjection::All);
+            if projection != LabelProjection::All {
+                drop_name = true;
+                if !self.delayed {
+                    crate::evaluator::drop_reserved(
+                        &mut row,
+                        projection == LabelProjection::DropName,
+                        account,
+                        control,
+                    )?;
+                    identity(&row)?;
+                }
+            }
         }
-        if self.drop_at_root {
+        debug_assert!(before_distribution.is_none());
+        if self.root_cleanup {
             if drop_name {
                 crate::evaluator::drop_reserved(&mut row, false, account, control)?;
             }
-            // Members that wrote a name still participate in the final identity check.
-            check(self.operations.len(), &row)?;
+            // Members whose last name write cleared DropName still share this output roster.
+            identity(&row)?;
         }
         Ok(row)
     }
@@ -167,23 +173,27 @@ impl LabelRewrites<'_> {
         let merger = EvaluationError::Unsupported(
             "streaming selector output keys require a productive merger",
         );
-        if projected_keys_collide(catalog, selector, self.input, control, account)? {
+        let input = if self.delayed {
+            LabelProjection::All
+        } else {
+            self.child
+        };
+        if projected_keys_collide(catalog, selector, input, control, account)? {
             return Err(merger.into());
         }
         catalog.with_roster(selector, |roster| {
             let context = AllocationContext::new(account, MemoryKind::Workspace);
             let mut hashes = AccountedVec::new(account, MemoryKind::Workspace);
-            if roster.len() > 1 {
-                for _ in 0..self.operations.len() + usize::from(self.drop_at_root) {
-                    control.check()?;
-                    hashes.push(AccountedVec::with_capacity_in(roster.len(), Some(&context)));
-                }
-            }
-            // Discard the temporary row after recording its identities at each call and at cleanup.
             for member in roster {
-                match self.rewrite(&member.value, control, account, |depth, row| {
-                    if let Some(keys) = hashes.get_mut(depth) {
-                        keys.push(crate::label_hash::full(row, control, account)?);
+                let mut depth = 0;
+                match self.rewrite(&member.value, None, control, account, |row| {
+                    if roster.len() > 1 {
+                        if depth == hashes.len() {
+                            hashes
+                                .push(AccountedVec::with_capacity_in(roster.len(), Some(&context)));
+                        }
+                        hashes[depth].push(crate::label_hash::full(row, control, account)?);
+                        depth += 1;
                     }
                     Ok(())
                 }) {
@@ -211,26 +221,66 @@ impl LabelRewrites<'_> {
 #[derive(Clone, Copy)]
 pub(super) enum SeriesLabels<'a> {
     Projected(LabelProjection),
-    Rewritten(&'a LabelRewrites<'a>),
+    Rewritten(&'a OrderedLabels<'a>),
 }
 
 impl SeriesLabels<'_> {
-    pub(super) fn views<'s>(
-        &'s self,
+    pub(super) fn cached_views<'v, 's: 'v>(
+        self,
         series: &'s impl Series,
-        rewritten: &'s std::cell::OnceCell<OwnedLabels>,
+        rewritten: &'s OnceCell<OwnedLabels>,
+        views: &'v OnceCell<AccountedVec<LabelRef<'s>>>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<&'v [LabelRef<'s>], ExecutionError> {
+        if views.get().is_none() {
+            views
+                .set(self.views(series, rewritten, control, account)?)
+                .expect("first label view");
+        }
+        Ok(views.get().unwrap())
+    }
+
+    pub(super) fn views<'s>(
+        self,
+        series: &'s impl Series,
+        rewritten: &'s OnceCell<OwnedLabels>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<AccountedVec<LabelRef<'s>>, ExecutionError> {
         match self {
             Self::Projected(projection) => {
-                Ok(projected_labels(series, *projection, control, account)?.1)
+                Ok(projected_labels(series, projection, control, account)?.1)
             }
-            Self::Rewritten(calls) => {
-                let labels = calls.rewrite(series, control, account, |_, _| Ok(()))?;
-                Ok(rewritten
-                    .get_or_init(|| labels)
-                    .views_checked(account, control)?)
+            Self::Rewritten(chain) => {
+                if rewritten.get().is_none() {
+                    let row = chain.rewrite(series, None, control, account, |_| Ok(()))?;
+                    rewritten.set(row).expect("first productive label rewrite");
+                }
+                Ok(rewritten.get().unwrap().views_checked(account, control)?)
+            }
+        }
+    }
+
+    pub(super) fn metric_at<'s>(
+        self,
+        series: &'s impl Series,
+        vector: NodeId,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Bytes<'s>, ExecutionError> {
+        match self {
+            Self::Projected(_) => Ok(Bytes::Borrowed(
+                maps::series_label(series, b"__name__", control, account)?.unwrap_or_default(),
+            )),
+            Self::Rewritten(chain) => {
+                let mut row = chain.rewrite(series, Some(vector), control, account, |_| Ok(()))?;
+                // Cache a missing rewritten name as well as a nonempty one for subsequent ticks.
+                let name = match row.position(b"__name__", account, control)? {
+                    Ok(index) => row.0.remove(index).value,
+                    Err(_) => AccountedVec::new_in(None),
+                };
+                Ok(Bytes::Owned(name))
             }
         }
     }

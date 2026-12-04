@@ -21,7 +21,8 @@ use std::ops::ControlFlow;
 mod group;
 #[path = "labels.rs"]
 mod labels;
-use labels::{LabelRewrites, SeriesLabels, SeriesRoot};
+use crate::frontend::bytes::Bytes;
+use labels::{OrderedLabels, SeriesLabels, SeriesRoot};
 #[path = "maps.rs"]
 mod maps;
 #[path = "matrix.rs"]
@@ -285,7 +286,7 @@ impl FoldRun<'_> {
         Ok(())
     }
 
-    fn value<'v>(
+    fn value<'v, 'n>(
         &mut self,
         ordinal: usize,
         time: i64,
@@ -293,6 +294,7 @@ impl FoldRun<'_> {
         units: u64,
         name: &[u8],
         first_label: Option<&[u8]>,
+        metric_at: impl Fn(NodeId) -> Result<Bytes<'n>, ExecutionError>,
     ) -> Result<Option<SelectorValue<'v>>, ExecutionError> {
         self.progress.add(units);
         self.scope.prepared.sample_statistics_time(
@@ -316,7 +318,7 @@ impl FoldRun<'_> {
         {
             self.window_notes(&[Some(AnnotationKind::PossibleNonCounter)], name)?;
         }
-        if self.plan.maps.is_empty() {
+        if self.map_effects.is_empty() {
             return Ok(Some(SelectorValue::Borrowed(value)));
         }
         let point = SampleRef {
@@ -326,7 +328,7 @@ impl FoldRun<'_> {
         };
         Ok(self
             .map_effects
-            .apply(point.into(), time, ordinal, || Ok(name))?
+            .apply(point.into(), time, ordinal, metric_at)?
             .map(|result| match result.as_ref() {
                 SampleValueRef::Float(value) => {
                     SelectorValue::Borrowed(SampleValueRef::Float(value))
@@ -357,10 +359,7 @@ impl Plan {
             return Err(unsupported().into());
         }
         let arena = &query.expression.arena;
-        let root = match series_root {
-            SeriesRoot::LabelCalls(outer) => outer,
-            _ => input,
-        };
+        let root = input;
         let mut node = input;
         let mut inner_grid = grid;
         let mut outer = None;
@@ -485,7 +484,7 @@ impl Plan {
                 arena.unparenthesized(*matrix, control, account)?,
             );
         };
-        if matches!(series_root, SeriesRoot::LabelCalls(_)) && node != input {
+        if aggregate.is_some() && maps.iter().any(|map| matches!(map, Map::Labels(_))) {
             return Err(unsupported().into());
         }
         let Expr::Matrix {
@@ -607,27 +606,24 @@ impl Plan {
                 extended_rate,
             })
         } else {
+            let mut value_maps = maps.iter().filter(|map| !matches!(map, Map::Labels(_)));
+            let single_map = value_maps.next().filter(|_| value_maps.next().is_none());
             let histogram_map = aggregate.is_none()
-                && match (s.skip_histogram_buckets, &maps[..]) {
-                    (false, [Map::Histogram { .. }]) => true,
+                && match (s.skip_histogram_buckets, single_map) {
+                    (false, Some(Map::Histogram { .. })) => true,
                     (
                         false,
-                        [
-                            Map::Function(
-                                PointwiseFunction::HistogramStdVar
-                                | PointwiseFunction::HistogramStdDev,
-                            ),
-                        ],
+                        Some(Map::Function(
+                            PointwiseFunction::HistogramStdVar | PointwiseFunction::HistogramStdDev,
+                        )),
                     ) => matches!(function, RangeFunction::Rate(RateFunction::Extrapolated(_))),
                     (
                         true,
-                        [
-                            Map::Function(
-                                PointwiseFunction::HistogramCount
-                                | PointwiseFunction::HistogramSum
-                                | PointwiseFunction::HistogramAvg,
-                            ),
-                        ],
+                        Some(Map::Function(
+                            PointwiseFunction::HistogramCount
+                            | PointwiseFunction::HistogramSum
+                            | PointwiseFunction::HistogramAvg,
+                        )),
                     ) => matches!(
                         function,
                         RangeFunction::Rate(_)
@@ -642,7 +638,7 @@ impl Plan {
             let ordinary_maps = (!mapped_profile
                 || (aggregate.is_none() && !s.skip_histogram_buckets))
                 && maps.iter().copied().all(|map| match map {
-                    Map::Negate => aggregate.is_none(),
+                    Map::Labels(_) | Map::Negate => aggregate.is_none(),
                     Map::Function(PointwiseFunction::Float(..)) | Map::Scalar { .. } => {
                         !mapped_profile || !map.needs_tick_diagnostics()
                     }
@@ -729,10 +725,12 @@ impl Plan {
         scope
             .prepared
             .activate(scope.prepared.evaluator_header(), control, account)?;
-        let operations = self.root.prepare_labels(
+        let operations = OrderedLabels::prepare(
+            &self.maps,
             compiled,
             scope.prepared,
-            self.projection,
+            self.operator.labels(),
+            self.root,
             control,
             account,
         )?;
@@ -744,11 +742,11 @@ impl Plan {
             })?;
         let result = (|| {
             let rows = catalog.len(self.selector);
-            maps::check_histogram_roster(&self.maps, catalog, self.selector, control, account)?;
             let series_labels = if let Some(calls) = &operations {
                 calls.check(catalog, self.selector, control, account)?;
                 SeriesLabels::Rewritten(calls)
             } else {
+                maps::check_histogram_roster(&self.maps, catalog, self.selector, control, account)?;
                 if self.keys_collide(
                     compiled.options.delayed_name_removal,
                     catalog,
@@ -921,8 +919,18 @@ impl Plan {
                                  units,
                                  samples: Option<OwnedSamples>|
                                  -> Result<(), ExecutionError> {
-                                    let Some(value) =
-                                        run.value(ordinal, time, value, units, name, first_label)?
+                                    let Some(value) = run.value(
+                                        ordinal,
+                                        time,
+                                        value,
+                                        units,
+                                        name,
+                                        first_label,
+                                        |vector| {
+                                            series_labels
+                                                .metric_at(series, vector, control, account)
+                                        },
+                                    )?
                                     else {
                                         return Ok(());
                                     };
@@ -1016,8 +1024,7 @@ impl Plan {
         })();
         if result.is_ok()
             || matches!(&result, Err(ExecutionError::Sink(_)))
-            || (!matches!(self.operator, Operator::Single(_))
-                && !matches!(self.root, SeriesRoot::LabelCalls(_)))
+            || (!matches!(self.operator, Operator::Single(_)) && operations.is_none())
         {
             *annotations = notes.finish();
         }

@@ -32,6 +32,7 @@ enum SelectionTarget {
 
 struct SelectionOutput<'a, S> {
     plan: &'a SelectionPlan,
+    labels: SeriesLabels<'a>,
     progress: PrimaryProgress<'a>,
     control: &'a Control,
     account: &'a QueryAccounting,
@@ -41,11 +42,11 @@ struct SelectionOutput<'a, S> {
 }
 
 impl<S: OutputSink> SelectionOutput<'_, S> {
-    fn emit(
+    fn emit<'l>(
         &mut self,
         ordinal: usize,
         series: &impl Series,
-        labels: LabelsRef<'_>,
+        labels: impl FnOnce() -> Result<LabelsRef<'l>, ExecutionError>,
         lookup_ms: i64,
         mut sample: SelectorPoint<'_>,
         units: u64,
@@ -55,11 +56,9 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
         if !self.plan.clock_values {
             sample.time_ms = time_ms;
         }
-        let Some(value) = self.effects.apply(sample, time_ms, ordinal, || {
-            Ok(
-                maps::series_label(series, b"__name__", self.control, self.account)?
-                    .unwrap_or_default(),
-            )
+        let Some(value) = self.effects.apply(sample, time_ms, ordinal, |vector| {
+            self.labels
+                .metric_at(series, vector, self.control, self.account)
         })?
         else {
             return Ok(());
@@ -86,7 +85,7 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
         scheduled_output::emit_point(
             self.sink,
             ordinal,
-            labels,
+            labels()?,
             SampleRef {
                 time_ms,
                 start_time_ms: 0,
@@ -152,9 +151,8 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
                     control,
                     account,
                     |ordinal, series, point| {
-                        effects.apply(point.into(), point.time_ms, ordinal, || {
-                            Ok(maps::series_label(series, b"__name__", control, account)?
-                                .unwrap_or_default())
+                        effects.apply(point.into(), point.time_ms, ordinal, |vector| {
+                            labels.metric_at(series, vector, control, account)
                         })
                     },
                 )?;
@@ -229,11 +227,6 @@ impl SelectionPlan {
         }
         let expression = &query.expression;
         let arena = &expression.arena;
-        if matches!(root, SeriesRoot::LabelCalls(_))
-            && !matches!(arena[node].expression, Expr::Selector(_))
-        {
-            return Ok(None);
-        }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
         let mut invariant_depth = None;
         loop {
@@ -248,6 +241,10 @@ impl SelectionPlan {
                     let clock_values = query.timestamp_selectors[node.0];
                     let smoothed = selector.smooths_values(clock_values);
                     if clock_values && root.absence().is_some()
+                        || clock_values
+                            && !fixed
+                            && prepared.header.step_ms != 0
+                            && maps.iter().any(|map| matches!(map, Map::Labels(_)))
                         || smoothed && !matches!(root, SeriesRoot::Values)
                         || (!fixed
                             && prepared.header.step_ms != 0
@@ -406,9 +403,16 @@ impl SelectionPlan {
         }
         let schedule = self.schedule;
         let width = schedule.lookback_ms.max(1);
-        let operations =
-            self.root
-                .prepare_labels(query, prepared, self.labels, control, account)?;
+        let operations = OrderedLabels::prepare(
+            &self.maps,
+            query,
+            prepared,
+            LabelProjection::All,
+            self.root,
+            control,
+            account,
+        )?;
+        let has_rewrites = operations.is_some();
         if !self.smoothed && !self.clock_values {
             catalog
                 .query()
@@ -424,7 +428,10 @@ impl SelectionPlan {
         let result = self.run_selected(
             query, catalog, scope, control, account, sink, width, operations, &mut notes,
         );
-        if !self.smoothed || result.is_ok() || matches!(&result, Err(ExecutionError::Sink(_))) {
+        if (!self.smoothed && !has_rewrites)
+            || result.is_ok()
+            || matches!(&result, Err(ExecutionError::Sink(_)))
+        {
             *annotations = notes.finish();
         }
         result
@@ -440,21 +447,29 @@ impl SelectionPlan {
         account: &QueryAccounting,
         sink: &mut S,
         mut width: i64,
-        operations: Option<LabelRewrites<'_>>,
+        operations: Option<OrderedLabels<'_>>,
         notes: &mut AnnotationBuilder,
     ) -> Result<(), ExecutionError> {
         let schedule = self.schedule;
-        maps::check_histogram_roster(&self.maps, catalog, self.selector, control, account)?;
         let labels = if let Some(calls) = &operations {
             calls.check(catalog, self.selector, control, account)?;
             SeriesLabels::Rewritten(calls)
         } else {
+            maps::check_histogram_roster(&self.maps, catalog, self.selector, control, account)?;
             SeriesLabels::Projected(self.labels)
         };
-        let target = self.output_target(query, scope.prepared, catalog, control, account)?;
+        let target = self.output_target(
+            query,
+            scope.prepared,
+            catalog,
+            operations.is_some(),
+            control,
+            account,
+        )?;
         let _inner = account.phase(crate::statistics::Phase::Inner);
         let mut output = SelectionOutput {
             plan: self,
+            labels,
             progress: PrimaryProgress::new(account, 0, self.invariant_output.is_none()),
             control,
             account,
@@ -492,11 +507,12 @@ impl SelectionPlan {
                 .with_series(self.selector, ordinal, |series| {
                     if let Some(input) = smoothed_input {
                         let rewritten = std::cell::OnceCell::new();
-                        let views = if matches!(output.target, SelectionTarget::Direct) {
-                            labels.views(series, &rewritten, control, account)?
-                        } else {
-                            AccountedVec::new(account, MemoryKind::Workspace)
-                        };
+                        let views = std::cell::OnceCell::new();
+                        if matches!(output.target, SelectionTarget::Direct)
+                            && matches!(labels, SeriesLabels::Projected(_))
+                        {
+                            labels.cached_views(series, &rewritten, &views, control, account)?;
+                        }
                         let mut emit = |lookup,
                                         value: Option<SelectorValue<'_>>,
                                         kinds: &[Option<AnnotationKind>]|
@@ -521,7 +537,11 @@ impl SelectionPlan {
                                 output.emit(
                                     ordinal,
                                     series,
-                                    &views,
+                                    || {
+                                        labels.cached_views(
+                                            series, &rewritten, &views, control, account,
+                                        )
+                                    },
                                     lookup,
                                     SelectorPoint {
                                         time_ms: lookup,
@@ -604,16 +624,14 @@ impl SelectionPlan {
                         })?;
                         return Ok(());
                     }
-                    // Staged values project at publication. Moving rewrites start at the first value.
+                    // A filter can drop every value. Rewrite only when the member publishes.
                     let rewritten = std::cell::OnceCell::new();
-                    let mut views =
-                        match (!matches!(output.target, SelectionTarget::Direct), labels) {
-                            (true, _) => Some(AccountedVec::new(account, MemoryKind::Workspace)),
-                            (false, SeriesLabels::Projected(_)) => {
-                                Some(labels.views(series, &rewritten, control, account)?)
-                            }
-                            (false, SeriesLabels::Rewritten(_)) => None,
-                        };
+                    let views = std::cell::OnceCell::new();
+                    if matches!(output.target, SelectionTarget::Direct)
+                        && matches!(labels, SeriesLabels::Projected(_))
+                    {
+                        labels.cached_views(series, &rewritten, &views, control, account)?;
+                    }
                     let input = crate::streaming::open_cursor(series, bounds, control, account)?;
                     scan_projected(
                         input,
@@ -623,12 +641,17 @@ impl SelectionPlan {
                         control,
                         account,
                         |time, sample, units| {
-                            let views = match &views {
-                                Some(existing) => existing,
-                                None => views
-                                    .insert(labels.views(series, &rewritten, control, account)?),
-                            };
-                            output.emit(ordinal, series, views, time, sample, units)
+                            output.emit(
+                                ordinal,
+                                series,
+                                || {
+                                    labels
+                                        .cached_views(series, &rewritten, &views, control, account)
+                                },
+                                time,
+                                sample,
+                                units,
+                            )
                         },
                     )
                 })
@@ -698,7 +721,7 @@ impl SelectionPlan {
                         output.emit(
                             ordinal,
                             series,
-                            &labels,
+                            || Ok(&labels),
                             schedule.start_ms,
                             point.into(),
                             1,
@@ -724,7 +747,7 @@ impl SelectionPlan {
                         output.emit(
                             *ordinal,
                             &roster[*ordinal].value,
-                            labels,
+                            || Ok(labels),
                             time_ms,
                             point.into(),
                             units,
@@ -742,18 +765,12 @@ impl SelectionPlan {
         query: &CompiledQuery,
         prepared: &Prepared<'_>,
         catalog: &Catalog<'_, Q>,
+        has_rewrites: bool,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<SelectionTarget, ExecutionError> {
         let delayed = query.options.delayed_name_removal;
         let fixed = self.invariant_output.is_some();
-        if matches!(self.root, SeriesRoot::LabelCalls(_)) {
-            return Ok(if fixed || prepared.header.step_ms == 0 {
-                SelectionTarget::Staged(ProductiveTick::new(None, false, delayed, account))
-            } else {
-                SelectionTarget::Direct
-            });
-        }
         let absent = self.root.absence();
         let unstaged = || match absent {
             Some(argument) => SelectionTarget::Missing(MissingTicks::new(
@@ -764,6 +781,15 @@ impl SelectionPlan {
             )),
             None => SelectionTarget::Direct,
         };
+        if has_rewrites {
+            return Ok(
+                if absent.is_none() && (fixed || prepared.header.step_ms == 0) {
+                    SelectionTarget::Staged(ProductiveTick::new(None, false, delayed, account))
+                } else {
+                    unstaged()
+                },
+            );
+        }
         let has_scalar = self
             .maps
             .iter()

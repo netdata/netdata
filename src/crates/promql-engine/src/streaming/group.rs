@@ -36,7 +36,10 @@ impl Member<'_> {
             run.account,
             &mut |t, v, units, notes| {
                 run.window_notes(notes, self.name)?;
-                let Some(value) = run.value(ordinal, t, v, units, self.name, self.first_label)?
+                let Some(value) =
+                    run.value(ordinal, t, v, units, self.name, self.first_label, |_| {
+                        Ok(Bytes::Borrowed(self.name))
+                    })?
                 else {
                     return Ok(());
                 };

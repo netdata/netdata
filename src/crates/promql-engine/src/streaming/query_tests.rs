@@ -48,6 +48,120 @@ fn floats(series: &crate::result::ResultSeries) -> Vec<(i64, u64)> {
 }
 
 #[test]
+fn interleaved_label_calls_observe_each_window_and_selector_map_projection() {
+    let control = Control::default();
+    for delayed in [false, true] {
+        let options = EngineOptions {
+            delayed_name_removal: delayed,
+            ..Default::default()
+        };
+        for value in ["counter_total", "last_over_time(counter_total[1s])"] {
+            let capture =
+                format!("label_replace({value}, \"source\", \"$1\", \"__name__\", \"(.+)\")");
+            let around =
+                format!("label_replace(abs({value}), \"source\", \"$1\", \"__name__\", \"(.+)\")");
+            for (expression, has_source) in [(format!("abs({capture})"), true), (around, delayed)] {
+                let query = Engine::default()
+                    .compile(expression.as_bytes(), options, &control)
+                    .unwrap();
+                let provider = FixtureProvider::new(3, 1, 1);
+                let (answer, _) = collect(&query, &provider, range(1000, 3000, 1000), true);
+                let [row] = &answer.series[..] else {
+                    panic!("expected one series")
+                };
+                assert_eq!(
+                    floats(row),
+                    [
+                        (1000, 1f64.to_bits()),
+                        (2000, 2f64.to_bits()),
+                        (3000, 3f64.to_bits())
+                    ]
+                );
+                let label = row.labels.0.iter().find(|l| &l.name[..] == b"source");
+                assert_eq!(
+                    label.map(|l| &l.value[..]),
+                    has_source.then_some(&b"counter_total"[..]),
+                    "{expression}"
+                );
+                assert!(row.labels.0.iter().all(|l| &l.name[..] != b"__name__"));
+                assert_eq!(
+                    provider.series[0]
+                        .source
+                        .counters
+                        .opened
+                        .load(Ordering::Relaxed),
+                    1
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn nested_histogram_notes_use_the_metric_name_at_each_label_call() {
+    use crate::histogram::{FloatHistogram, Span};
+
+    fn nan_histogram(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::FloatHistogram(FloatHistogram {
+                count: 5.0,
+                zero_count: 1.0,
+                sum: f64::NAN,
+                positive_spans: Some(
+                    vec![Span {
+                        offset: 1,
+                        length: 1,
+                    }]
+                    .into(),
+                ),
+                positive_buckets: Some(vec![2.0].into()),
+                ..Default::default()
+            }),
+            ..crate::test_storage::counter(index)
+        }
+    }
+
+    let expression = br#"histogram_quantile(.5,label_replace(histogram_quantile(.5,label_replace(counter_total,"__name__","inside","job","worker")),"__name__","outside","job","worker"))"#;
+    let engine = Engine::default();
+    let control = Control::default();
+    for delayed in [false, true] {
+        let query = engine
+            .compile(
+                expression,
+                EngineOptions {
+                    delayed_name_removal: delayed,
+                    ..Default::default()
+                },
+                &control,
+            )
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 1);
+        provider.series[0].source.sample = nan_histogram;
+        let (answer, _) = collect(&query, &provider, range(2000, 4000, 1000), true);
+        assert!(answer.series.is_empty());
+        assert_eq!(answer.annotations.len(), 2);
+        for (kind, metric, position) in [
+            (
+                AnnotationKind::NativeHistogramQuantileNaNSkew,
+                "\"inside\"",
+                "(1:59)",
+            ),
+            (AnnotationKind::BadBucketLabel, "\"outside\"", "(1:23)"),
+        ] {
+            let note = answer
+                .annotations
+                .iter()
+                .find(|note| note.kind == kind)
+                .unwrap();
+            let message = std::str::from_utf8(note.message).unwrap();
+            assert_eq!(message.contains(metric), delayed, "{message}");
+            assert!(message.ends_with(position), "{message}");
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn unary_window_maps_preserve_zero_bits_and_negate_native_histograms() {
     fn sample(index: usize) -> Sample {
         let value = if index == 0 {
