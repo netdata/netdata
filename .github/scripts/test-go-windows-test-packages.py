@@ -11,6 +11,9 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / 'go-windows-test-packages.py'
 MODULE = 'example.invalid/winsel'
+# A stand-in for a module of WINDOWS_PATH_MODULES, replaced by a local directory so the test stays offline.
+PATH_MODULE = 'github.com/netdata/plugin-ipc/src/go'
+PATH_MODULE_PACKAGE = f'{PATH_MODULE}/pkg/netipc/service/transport'
 
 GOOS_IMPORT = 'import "runtime"\n\n'
 WINDOWS_EQUAL = f'{GOOS_IMPORT}var _ = runtime.GOOS == "windows"'
@@ -35,6 +38,9 @@ SHARED = {
     'windowsname': {'common.go': ('', 'windowsname', [], 'var _ = "windows"')},
     'gooslinux': {'common.go': ('', 'gooslinux', []), 'common_linux.go': ('', 'gooslinux', [], WINDOWS_EQUAL)},
     'plugin/dem/check': {'check.go': ('', 'check', [], WINDOWS_EQUAL)},
+    # Not imports of a WINDOWS_PATH_MODULES package by a non-test file: a test-only import and a Linux-only directory.
+    'ipctest': {'common.go': ('', 'ipctest', []), 'common_test.go': ('', 'ipctest', [PATH_MODULE_PACKAGE])},
+    'plugin/dem/ipc': {'ipc.go': ('', 'ipc', [PATH_MODULE_PACKAGE])},
 }
 WINDOWS_SPECIFIC = {
     'suffix': {'common.go': ('', 'suffix', []), 'common_windows.go': ('', 'suffix', [])},
@@ -58,10 +64,21 @@ RUNTIME_WINDOWS = {
     'goosvariable': {'common.go': ('', 'goosvariable', [],
                                    f'{GOOS_IMPORT}var goos = runtime.GOOS\n\nvar _ = goos == "windows"')},
 }
+# Same files on Linux and Windows, but an imported module picks the Windows code path (WINDOWS_PATH_MODULES).
+PATH_MODULE_IMPORTERS = {
+    'ipcuser': {'common.go': ('', 'ipcuser', [PATH_MODULE_PACKAGE])},
+}
 
 
 def write_module(root, packages):
-    (root / 'go.mod').write_text(f'module {MODULE}\n\ngo 1.22\n', encoding='utf-8')
+    (root / 'go.mod').write_text(
+        f'module {MODULE}\n\ngo 1.22\n\nrequire {PATH_MODULE} v0.0.0\n\nreplace {PATH_MODULE} => ./pathmodule\n',
+        encoding='utf-8')
+    # A nested module: ./... of the test module does not list its packages.
+    transport = root / 'pathmodule' / 'pkg' / 'netipc' / 'service' / 'transport'
+    transport.mkdir(parents=True)
+    (root / 'pathmodule' / 'go.mod').write_text(f'module {PATH_MODULE}\n\ngo 1.22\n', encoding='utf-8')
+    (transport / 'transport.go').write_text('package transport\n', encoding='utf-8')
     for directory, files in packages.items():
         (root / directory).mkdir(parents=True)
         for name, (constraint, package, imports, *source) in files.items():
@@ -95,6 +112,12 @@ class GoWindowsTestPackagesTest(unittest.TestCase):
         result = self.select(SHARED | RUNTIME_WINDOWS)
         self.assertEqual(result.returncode, 0, result.stderr)
         expected = sorted(f'{MODULE}/{name}' for name in RUNTIME_WINDOWS)
+        self.assertEqual(result.stdout, ''.join(f'{path}\n' for path in expected).encode())
+
+    def test_selects_importers_of_windows_path_modules(self):
+        result = self.select(SHARED | PATH_MODULE_IMPORTERS)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected = sorted(f'{MODULE}/{name}' for name in PATH_MODULE_IMPORTERS)
         self.assertEqual(result.stdout, ''.join(f'{path}\n' for path in expected).encode())
 
     def test_empty_selection_fails(self):
