@@ -156,9 +156,8 @@ SELECT EXISTS (SELECT 1 FROM pg_available_extension_versions WHERE name = $1 AND
 		t.Helper()
 		resp := info()
 		require.Equal(t, 200, resp.Status, resp.Message)
-		require.Len(t, resp.RequiredParams, 1)
 		var selected string
-		for _, option := range resp.RequiredParams[0].Options {
+		for _, option := range queryPlanStatementOptions(t, resp) {
 			if option.Name == name+" · "+role+" · "+text {
 				assert.False(t, option.Disabled, option.Name)
 				selected = option.ID
@@ -167,7 +166,10 @@ SELECT EXISTS (SELECT 1 FROM pg_available_extension_versions WHERE name = $1 AND
 		}
 		require.Equal(t, base64.RawURLEncoding.EncodeToString([]byte(id)), selected,
 			"Query Plan and Top Queries name the same statement")
-		resp = raw.HandleRaw(ctx, funcapi.RawMethodRequest{Method: "query-plan", Args: []string{"statement:" + selected}})
+		resp = raw.HandleRaw(ctx, funcapi.RawMethodRequest{
+			Method: "query-plan",
+			Args:   []string{"statement:" + selected, "plan:generic"},
+		})
 		rows := functionRows(t, resp)
 		require.NotEmpty(t, rows)
 		assert.Equal(t, relation, rows[0]["relation"])

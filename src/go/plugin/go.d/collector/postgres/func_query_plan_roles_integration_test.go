@@ -201,10 +201,10 @@ func TestQueryPlanTargetRolesPostgreSQL(t *testing.T) {
 			require.True(t, ok)
 			info := raw.HandleRaw(ctx, funcapi.RawMethodRequest{Method: "query-plan", Info: true})
 			require.Equal(t, 200, info.Status, info.Message)
-			require.Len(t, info.RequiredParams, 1)
 			var selected *funcapi.ParamOption
-			for i := range info.RequiredParams[0].Options {
-				option := &info.RequiredParams[0].Options[i]
+			options := queryPlanStatementOptions(t, info)
+			for i := range options {
+				option := &options[i]
 				if option.ID == id {
 					selected = option
 					break
@@ -215,7 +215,7 @@ func TestQueryPlanTargetRolesPostgreSQL(t *testing.T) {
 			require.Zero(t, dials, "preview never connects to the target")
 			resp := raw.HandleRaw(
 				ctx,
-				funcapi.RawMethodRequest{Method: "query-plan", Args: []string{"statement:" + id}},
+				funcapi.RawMethodRequest{Method: "query-plan", Args: []string{"statement:" + id, "plan:generic"}},
 			)
 			assert.Equal(t, 1, dials, "the explicit selection is checked on the target")
 			assert.Zero(t, statementCalls, "the target refusal precedes all statement-derived protocol calls")
