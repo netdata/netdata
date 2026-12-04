@@ -84,6 +84,41 @@ sudo env NETDATA_EBPF_TEST_SCOPED_PROCESS_WORKER="$PWD/scoped-process-workload" 
 The tests cover direct creation in a cgroup, migration, delayed release after
 cgroup removal, app identity in a nested proc mount, PID reuse and ring overflow.
 
+## System V shared-memory calls
+
+Use a quiet, privileged disposable amd64 or arm64 guest with kernel BTF,
+IPC namespaces and a writable unified cgroup hierarchy. Compile the native
+workload for the guest architecture from `src/go`.
+
+```sh
+cc -O2 -Wall -Wextra -Werror plugin/ebpf/tests/kernelcoverage/testdata/shm/workload.c -o shm-workload
+sudo env NETDATA_EBPF_TEST_SHM=1 NETDATA_EBPF_TEST_SHM_WORKER="$PWD/shm-workload" \
+    ./coverage.test -test.v -test.run '^TestSHM$'
+```
+
+Two workers issue `shmget`, `shmat`, `shmdt` and `shmctl` on the same segment in
+a private IPC namespace. The second worker verifies the shared contents and
+issues calls after moving to another cgroup. The test also issues rejected
+calls with distinct counts per operation. It checks exact host deltas in
+both modes and checks each scoped event against the issuer's proc witness
+and its cgroup at entry.
+
+To check compatibility ABIs, build the additional worker from `src/go` using
+either the x32 toolchain or an ARM EABI cross toolchain.
+
+```sh
+fixture=plugin/ebpf/tests/kernelcoverage/testdata/shm/compat.S
+# x32, on an amd64 kernel with x32 enabled
+cc -mx32 -nostdlib -static "$fixture" -o shm-compat
+# AArch32, on an arm64 kernel and CPU with 32-bit EL0 support
+arm-linux-gnueabi-gcc -nostdlib -static "$fixture" -o shm-compat
+```
+
+Add `NETDATA_EBPF_TEST_SHM_COMPAT_WORKER="$PWD/shm-compat"` to the guest
+environment. Both compatibility calls must return `EINVAL` while leaving
+the SHM counters and event stream idle. On a Debian amd64 guest with x32
+compiled in and disabled by default, boot with `syscall.x32=y`.
+
 ## Swap requests and workload ownership
 
 Use a quiet disposable guest with one idle swap device, a writable unified

@@ -1,0 +1,95 @@
+version: v1
+groups:
+  - family: ipc shared memory
+    context_namespace: system
+    metrics:
+      - shmget_calls
+      - shmat_calls
+      - shmdt_calls
+      - shmctl_calls
+    charts:
+      - title: System V shared-memory calls
+        context: shared_memory_calls
+        units: calls/s
+        priority: 1207
+        dimensions:
+          - selector: shmget_calls
+            name: get
+          - selector: shmat_calls
+            name: at
+          - selector: shmdt_calls
+            name: dt
+          - selector: shmctl_calls
+            name: ctl
+  - family: ipc shm
+    context_namespace: app
+    chart_defaults:
+      instances:
+        by_labels: [app_id, app_group]
+    metrics:
+      - app_shmget_calls
+      - app_shmat_calls
+      - app_shmdt_calls
+      - app_shmctl_calls
+    charts:
+      - title: System V shared-memory calls by application
+        context: ebpf_shared_memory_calls
+        units: calls/s
+        priority: 20191
+        dimensions:
+          - selector: app_shmget_calls
+            name: get
+          - selector: app_shmat_calls
+            name: at
+          - selector: app_shmdt_calls
+            name: dt
+          - selector: app_shmctl_calls
+            name: ctl
+  - family: ipc shm
+    context_namespace: cgroup
+    chart_defaults:
+      instances:
+        by_labels: [scope_target, cgroup_id]
+    metrics:
+      - cgroup_shmget_calls
+      - cgroup_shmat_calls
+      - cgroup_shmdt_calls
+      - cgroup_shmctl_calls
+    charts:
+      - title: System V shared-memory calls by cgroup
+        context: shared_memory_calls
+        units: calls/s
+        priority: 45800
+        dimensions:
+          - selector: cgroup_shmget_calls
+            name: get
+          - selector: cgroup_shmat_calls
+            name: at
+          - selector: cgroup_shmdt_calls
+            name: dt
+          - selector: cgroup_shmctl_calls
+            name: ctl
+  - family: ipc shm
+    context_namespace: systemd.service
+    chart_defaults:
+      instances:
+        by_labels: [scope_target, cgroup_id]
+    metrics:
+      - service_shmget_calls
+      - service_shmat_calls
+      - service_shmdt_calls
+      - service_shmctl_calls
+    charts:
+      - title: System V shared-memory calls by service
+        context: shared_memory_calls
+        units: calls/s
+        priority: 20191
+        dimensions:
+          - selector: service_shmget_calls
+            name: get
+          - selector: service_shmat_calls
+            name: at
+          - selector: service_shmdt_calls
+            name: dt
+          - selector: service_shmctl_calls
+            name: ctl

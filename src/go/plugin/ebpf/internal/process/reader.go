@@ -29,6 +29,11 @@ const (
 	ProcWitness
 	SwapRead
 	SwapWrite
+	ShmGet
+	ShmAt
+	ShmDt
+	ShmCtl
+	EventKindCount
 )
 
 // ProcessIdentity identifies a thread group across exec and PID reuse.

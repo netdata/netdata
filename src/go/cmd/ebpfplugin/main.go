@@ -32,6 +32,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/mdflush"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/mount"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/process"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/shm"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/socket"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/swap"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/sync"
@@ -85,6 +86,7 @@ func main() {
 	mdflush.Register(registry)
 	mount.Register(registry)
 	process.Register(registry, classifiers)
+	shm.Register(registry, classifiers)
 	socket.Register(registry, publisher)
 	swap.Register(registry, classifiers)
 	sync.Register(registry)
