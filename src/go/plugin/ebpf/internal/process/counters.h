@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#ifndef NETDATA_GO_EBPF_PROCESS_COUNTERS_H
+#define NETDATA_GO_EBPF_PROCESS_COUNTERS_H
+
+enum nd_process_counter {
+    ND_PROCESS_START,
+    ND_PROCESS_THREAD_START,
+    ND_PROCESS_EXIT,
+    ND_PROCESS_RELEASE,
+    ND_PROCESS_FAILED_CREATE,
+    ND_PROCESS_COUNTERS,
+};
+
+#endif

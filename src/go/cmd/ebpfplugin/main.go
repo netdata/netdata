@@ -31,6 +31,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/irq"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/mdflush"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/mount"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/process"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/socket"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/sync"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
@@ -80,6 +81,7 @@ func main() {
 	irq.Register(registry)
 	mdflush.Register(registry)
 	mount.Register(registry)
+	process.Register(registry)
 	socket.Register(registry, publisher)
 	sync.Register(registry)
 

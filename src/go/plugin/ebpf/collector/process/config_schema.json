@@ -1,0 +1,23 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Process collector configuration.",
+    "type": "object",
+    "properties": {
+      "update_every": {
+        "title": "Update every",
+        "description": "Time in seconds between samples of host task activity.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 10
+      },
+      "report_errors": {
+        "title": "Collect task creation failures",
+        "description": "Attach additional probes to count failed native fork-family calls.",
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "uiSchema": {}
+}
