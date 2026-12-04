@@ -171,14 +171,23 @@ The `oomkill` job counts each time Linux marks a task as an OOM victim.
 exiting when the kernel chose it to free memory. The existing proc chart
 `mem.oom_kill` and its stock alert count kernel OOM kills.
 
-Enable `collect_pids` to see which workloads contained the victims. The job
-captures the victim's process identity and unified cgroup at the mark. The
-allocator that triggered the OOM and the cgroup enforcing the memory limit
-can both differ from the victim. A victim reaped before the next scan can
+Enable `collect_pids` to see which workloads contained the victims. This mode
+requires BPF ring buffers. App charts also need assignments from `apps.plugin`
+and a traceable `proc_tgid_stat` to verify them. The job captures the victim's
+process identity and unified cgroup at the mark. The allocator that triggered
+the OOM and the cgroup enforcing the memory limit can both differ from the
+victim. A victim reaped before the next scan can
 still contribute to a previously verified app. A victim that apps.plugin
 never classified contributes to the host and any identified cgroup or service.
 Several marks in one workload all count. Scoped rates can undercount if events
 are lost.
+
+Each workload keeps its chart identity if it disappears and returns. Its first
+sample establishes a zero baseline. Marks already observed appear in the next
+successful sample, normally 10 seconds later. The host chart also starts from
+zero when the job attaches. After the last member exits, the job repeats its
+last changed total once so the Agent can store the full interval. When a
+workload returns, the Agent can fill the last empty slot with zero.
 
 Host collection requires the `oom:mark_victim` tracepoint. Workload collection
 also requires its victim task argument, which upstream Linux added in 6.9.
