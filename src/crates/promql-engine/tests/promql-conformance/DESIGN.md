@@ -3256,6 +3256,74 @@ These linked bytes are separate from unchanged per-query memory.
 
 [Sparse grid correctness, ABI and cost qualification](streaming-sparse-grid-qualification.json)
 
+#### Source-free scalar operands
+
+At signed source `d4b8fa1d1d`, scalar operands reuse the existing prepared
+scalar program at their owning request tick. The admitted subtree contains
+literals, `time()`, unary negation and total arithmetic or comparison.
+`MapEffects` owns AST-sized operand programs and clears each evaluation
+stack. Moving numeric kernels refresh prediction and quantile parameters at
+each opening; fixed windows refresh them before replay. No grid-sized scalar
+table or cross-member scalar-value cache is retained. A mapped subquery keeps
+its prepared inner grid rather than substituting the outer request grid.
+
+Invariant modulo, power and `atan2` deliberately use the existing one-time,
+error-free parameter path. Twelve pinned requests cover signed zero, NaN and
+large-magnitude results; all 72 optimized/page executions are bit-identical
+to Go. Conversion, calendar/`FloatFunction` scalar subtrees, `min_of`,
+`max_of`, trim, source-reading expressions and runtime-failing smoothing stay
+unsupported. Moving offset and the three directed `sum_over_time`
+modifier/subquery forms also decline before source reads. Moving prediction,
+fixed `@ 100`, `@ start()` and `@ end()` match Go.
+
+Four focused regressions cover the request tick, distinct empty-roster
+warnings, the inner subquery clock and pre-I/O rejection of effectful scalar
+subtrees. The last is a negative control, not a fail-before defect. The inner
+clock witness originally returned three outer-clock warnings instead of
+eight; independent review reproduced it and the focused re-review found no
+remaining correctness or ownership blocker. Both optimized unit ledgers
+passed 1,264 tests with two ignored.
+
+The final 146-request differential completed 135 cases and intentionally
+declined eleven in each optimized/page arm: 810 exact completed comparisons
+and 66 expected open outcomes. Fourteen extra rank/modifier requests produced
+ten exact completions and four intentional opens. The 167-case public C ABI
+campaign made 1,998 executions with zero issues. Each streaming arm completed
+152 cases and declined fifteen controls. Moving dynamic quantile/fraction
+keep 36 logical units but read their two native histograms once: 24 weighted
+read units instead of Go's 36. This physical saving is recorded separately
+from logical statistics.
+
+Full ABI4 annotations retain 1, 3, 11 or 24 distinct native and ranked
+warnings. Their result memory grows with distinct annotations; repeated
+alternating values deduplicate. Valid empty grids at one and 100,000 ticks
+both peak at 8,583 B owned and 3,360 B workspace in every streaming arm.
+Work still scales with evaluated ticks. An isolated DBengine Agent matched
+the first ten HTTP warnings to full ABI4 output on both native and ranked
+paths and appended `1 more warning annotations omitted`. Native warning-only
+requests made the same four query/selection lifecycle calls as frozen, with
+zero cursors, readers, fetched samples or read samples. Every HTTP query
+released its owned bytes and pins.
+
+All twelve whole-panel cells retained every previous result. Streaming stayed
+at 13,688 of 21,442 and frozen at full coverage; all 210,780 previous records
+were identical. The new directed forms are outside that pinned corpus, so
+this is zero loss rather than a claimed whole-panel coverage gain. The chain
+passed 576 executions and 5,586 points. Native C/C++ embedding, caller
+ASan/UBSan and abort-build rejection passed both profiles.
+
+The identical C caller's fixed code/data/BSS costs follow. The immediate
+baseline is signed engine `db3d80425c`; cumulative attribution starts at
+`af02e9dd07`. These linked bytes are separate from query workspace and
+annotation-owned result memory.
+
+| Profile | Immediate code / data / BSS | Cumulative code / data / BSS |
+|---|---:|---:|
+| release | +31,796 / +200 / 0 B | +14,232 / -128 / 0 B |
+| release-min | +19,324 / +440 / 0 B | +24,204 / +504 / 0 B |
+
+[Scalar operand correctness, ABI, HTTP and cost qualification](streaming-scalar-operands-qualification.json)
+
 
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending

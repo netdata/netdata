@@ -1,0 +1,1155 @@
+{
+  "admission": {
+    "dynamicParameters": "Maps refresh per owning tick; moving numeric kernels refresh at each opening and fixed windows refresh before replay.",
+    "invariantBitIdenticalExecutions": 72,
+    "invariantOneTimeParameters": [
+      "modulo",
+      "power",
+      "atan2"
+    ],
+    "invariantRationale": "These total operations use the existing error-free one-time parameter path; twelve pinned requests cover signed zero, NaN and large magnitudes without runtime errors.",
+    "invariantRequests": 12,
+    "ownership": "AST-sized scalar programs and evaluation stacks only; no grid-sized scalar tables or cross-member scalar-value caches.",
+    "subqueryClock": "map_grid retains the prepared inner subquery clock; the corrected witness changed three outer-clock warnings to the required eight inner-clock warnings.",
+    "supportedScalarSubtrees": [
+      "literals",
+      "time()",
+      "unary negation",
+      "total arithmetic and comparison"
+    ],
+    "unsupportedBeforeSampleReads": [
+      "conversion and source-reading scalar expressions",
+      "calendar and FloatFunction scalar subtrees",
+      "min_of and max_of",
+      "trim",
+      "runtime-failing smoothing",
+      "moving offset and the three directed sum_over_time modifier/subquery forms"
+    ]
+  },
+  "artifacts": {
+    "abiArchives": {
+      "release": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/final/abi-release/release/libnetdata_promql_engine.a",
+        "sha256": "ddb2293ee41b2343fcd973fe6739446ced3ecf7c4fbf6deeb7e5602f29b54969"
+      },
+      "release-min": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/final/abi-release-min/release-min/libnetdata_promql_engine.a",
+        "sha256": "f89d04d86b9851e0ff4f74977d5763ca78d3ca14892976d7e64d82c2cbd22271"
+      }
+    },
+    "abiPrepareProgram": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/abi_prepare.py",
+      "sha256": "8b28546849cb922f5ed5061c3898495da626c2cb403427a63a83bbb30f49a60c"
+    },
+    "abiReceipt": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/abi-run/receipt.json",
+      "sha256": "3c3a3304e700855f9fa7f105767ac575ccb50bbdcbebeef490d3bf9d4afc91a2"
+    },
+    "abiRunProgram": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/abi_run.py",
+      "sha256": "046d64b91e4b82bda42b26197749cd1cb40361c8eaa1515be6f596d35ff1cb9e"
+    },
+    "build": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/final/build.json",
+      "sha256": "eeebcb7fdc1485169e092293486602e3da87d5b0d5b4424c597cfce0caa0d945"
+    },
+    "buildLog": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/build-final.log",
+      "sha256": "a4efdc2a8f20520ef557917260782fbc9da50bba728d443b4c185f02bcdc7703"
+    },
+    "cEmbeddingLog": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/c-embedding.log",
+      "sha256": "0b7132e1e02d93f6def85bb3e16b566c69cc28573cd43f39562c747d58a394ac"
+    },
+    "cEmbeddingManifest": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/final/source/src/crates/promql-engine/tests/promql-conformance/.tmp/c-embedding-jdyjmcsj/manifest.json",
+      "sha256": "b789a9255102548391c86ffd4a20507d1593ba58a19c2ded0da0b79fa9488184"
+    },
+    "chainLog": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/chains.log",
+      "sha256": "618f80d405b7fd2b0d1a6d42cda71bba0c86711b1d333a3e95a84888aa8ec8f1"
+    },
+    "chainSummary": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/chains/streaming-chain-gukbgjq5/summary.json",
+      "sha256": "6642d928193df3128b57ffbe4b37aab0be0a22caf8d2167b93f2bd6790b1e497"
+    },
+    "coverage": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/panels/coverage.json",
+      "sha256": "e05bb6f69ab2562a22e6f7f553aaa402aa58e22e507254e5324505aa1b181a79"
+    },
+    "differentialLog": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/differential-final.log",
+      "sha256": "050606b9d02a9c46a2a72c78b3b36613288836c11f83900c0a5068bd383e602e"
+    },
+    "differentialProgram": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/qualify.py",
+      "sha256": "81214aa79e4cd40a73041c6e1675af2dc502fe1942408a407f57d3b2aaa53597"
+    },
+    "differentialReceipt": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/differential-final/receipt.json",
+      "sha256": "40c4f7ceb72a792ab75afe6e56ca24ff0fb8f7a65e81af119af8b2352e677f20"
+    },
+    "failBeforeLogs": {
+      "dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/before-fixed-dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings.log",
+        "sha256": "b6184820dec60d1c30b31306e40dbea5e3ad559c8e26c128394ca5ba9fc9c6f3"
+      },
+      "source_free_scalar_operands_use_the_owning_request_tick": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/before-fixed-source_free_scalar_operands_use_the_owning_request_tick.log",
+        "sha256": "7ba15dbe28a42ddd260469855ca15cfa170fd4b76efb1831861acfc2f40c6aef"
+      },
+      "subquery_quantile_warnings_use_the_inner_request_clock": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/before-subquery-clock.log",
+        "sha256": "f841d990ff9df19e9653add567dccdeaf165a23e58b172fff01b4a313f3a35d9"
+      }
+    },
+    "focusedLogs": {
+      "dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/final-focused-dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings.log",
+        "sha256": "80380d54fc6f0f6ed7886b596515619d1ac3037c2058182832219023d72265e7"
+      },
+      "effectful_scalar_operands_stay_unsupported_before_source_reads": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/final-focused-effectful_scalar_operands_stay_unsupported_before_source_reads.log",
+        "sha256": "db6a12fd992c7681b27ebed74d8fd2c14db0fdea7c56562eebffe65533936d33"
+      },
+      "source_free_scalar_operands_use_the_owning_request_tick": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/final-focused-source_free_scalar_operands_use_the_owning_request_tick.log",
+        "sha256": "57907e1aa4b6eb09aacdad9a28481b4dda36bd4a9928ace2711c4758d25dbaf3"
+      },
+      "subquery_quantile_warnings_use_the_inner_request_clock": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/final-focused-subquery_quantile_warnings_use_the_inner_request_clock.log",
+        "sha256": "bf4dea0fd7ce372370105f0310b9bfa3d693ad7badca72323e3f1c157f3312e4"
+      }
+    },
+    "httpLog": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/http.log",
+      "sha256": "65947251371851ddbf6527824f9996805eef94c53438da53c80d8401b02e76b4"
+    },
+    "httpProgram": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/http_qualify.py",
+      "sha256": "0ded40a40a3a447519f42cc16d529f5387db26482f1bbdd4e0667238caa68d8a"
+    },
+    "httpReceipt": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/http/receipt.json",
+      "sha256": "4af66583b8dfcb79145384ff52dd454465ed50f12c4570aeffd79d2c1206b588"
+    },
+    "modifierPreflight": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/extras-preflight.json",
+      "sha256": "85ce361072f52d7b0123cb86ece1ac55e45fec241a255b5ae835beaf34271023"
+    },
+    "nativeArchive": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/final/native-release/x86_64-unknown-linux-gnu/release/libnetdata_promql_engine.a",
+      "sha256": "6fed6a4932571967a136d705b98a7b67d51a697ee25cf3cae2ed2babcdb2e36b"
+    },
+    "panelLog": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/panel-run.log",
+      "sha256": "4ffb913fb11619edd18c57def4584d495ac4259c79a768e2253600a910feff5f"
+    },
+    "queryBinaries": {
+      "release": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/final/panel-release/release/promql-query-fixture",
+        "sha256": "c7c66dfda810e58b7550906945f4a5d2981dd1a3f935fddbaf4fb2c3583d1b0e"
+      },
+      "release-min": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/final/panel-release-min/release-min/promql-query-fixture",
+        "sha256": "94a29aa9c414e5d6f7961fa261abf2706d106470b324d0704ebd3cac3066701d"
+      }
+    },
+    "sealProgram": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/seal.py",
+      "sha256": "e70a0eb63ed7616d49616cbac54c19c19bfb4a101e504977f620a4eaa5de7d3d"
+    },
+    "sizeComparison": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/size-comparison.json",
+      "sha256": "38da73ef85e7b6fe4b8d5c4aeeb2eecd91ec4a941068a4da07d821cfb8711099"
+    },
+    "sourceArchive": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/source.tar",
+      "sha256": "611872a4a6542e07f1ed4fccaa4b46621da389295a0ffcf37b6f32db4e04f788"
+    },
+    "sourceManifest": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/final/source-manifest.json",
+      "sha256": "4c1e2c4b3678ebf278feac34b4ed19cf72efb6eb8181b1c7e83f7022bbb1403d"
+    },
+    "unitLogs": {
+      "release": {
+        "failed": 0,
+        "ignored": 2,
+        "passed": 1264,
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/units-complete-release.log",
+        "sha256": "54897bed17a432a9d1ace748596431a0b3fb222b636e8338d4fb2619e9edec4f"
+      },
+      "release-min": {
+        "failed": 0,
+        "ignored": 2,
+        "passed": 1264,
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/units-complete-release-min.log",
+        "sha256": "e09e759d6b723ec75cc7f6c9670cbd81fcdcf912984871b3d1c87a46ece14b67"
+      }
+    },
+    "wholePanel": {
+      "path": ".tmp/stream-scalar-operands-PakBAPLM/panels/raw-panel.json",
+      "sha256": "407e09a55ac9ad4d75803b7461f77739ad1e683b86040ff493c0b2e50441f5e3"
+    }
+  },
+  "cEmbedding": {
+    "abortNegative": true,
+    "callbacks": 17,
+    "native": "pass",
+    "profiles": [
+      "release",
+      "release-min"
+    ],
+    "sanitizerScope": "foreign caller; Rust core is not instrumented",
+    "sanitizers": true,
+    "sharedConstants": 33,
+    "structures": 58
+  },
+  "compiledFootprint": {
+    "cumulativeBaseline": "af02e9dd07a4dc6454334660d06926022f085b3a",
+    "immediateEvidence": "617b828db0",
+    "immediateSource": "db3d80425cf4f133d838eedd2ad568d5db52ab8b",
+    "method": "GNU size on the identical C11 caller; code, data and BSS bytes, not query RAM or RSS.",
+    "profiles": {
+      "release": {
+        "binarySha256": {
+          "cumulativeBaseline": "40840524f4bcd9d17b3fe030b2705420cffbcca644ba7655df6685316a936c28",
+          "current": "7f901c5d59456c07f61d5b6dec591c0d5144357c28a821ad3cf3b70398822939",
+          "immediateBaseline": "8fba08a6e6175e632b8629ee4d5ba91e4ac439dfc413e0c2b91a57cd033182bd"
+        },
+        "cumulative": {
+          "after": {
+            "bss": 3191328,
+            "data": 543904,
+            "text": 9995948,
+            "total": 13731180
+          },
+          "before": {
+            "bss": 3191328,
+            "data": 544032,
+            "text": 9981716,
+            "total": 13717076
+          },
+          "delta": {
+            "bss": 0,
+            "data": -128,
+            "text": 14232,
+            "total": 14104
+          },
+          "percent": {
+            "bss": 0.0,
+            "data": -0.023528,
+            "text": 0.142581,
+            "total": 0.102821
+          }
+        },
+        "immediate": {
+          "after": {
+            "bss": 3191328,
+            "data": 543904,
+            "text": 9995948,
+            "total": 13731180
+          },
+          "before": {
+            "bss": 3191328,
+            "data": 543704,
+            "text": 9964152,
+            "total": 13699184
+          },
+          "delta": {
+            "bss": 0,
+            "data": 200,
+            "text": 31796,
+            "total": 31996
+          },
+          "percent": {
+            "bss": 0.0,
+            "data": 0.036785,
+            "text": 0.319104,
+            "total": 0.233561
+          }
+        }
+      },
+      "release-min": {
+        "binarySha256": {
+          "cumulativeBaseline": "af41d4f258fcbebd0f3df923e429dfdacabda6870f282b4a1d82bab5a42c0129",
+          "current": "6d53f3485d053b5f63b62be56c80b069e35ba899b69bd3556be8003bd899e7ad",
+          "immediateBaseline": "0746c0d9f573a2071d3606c9c564a4ca04beec83a8e339af0af3ae4f67066e0c"
+        },
+        "cumulative": {
+          "after": {
+            "bss": 3191328,
+            "data": 511880,
+            "text": 6472921,
+            "total": 10176129
+          },
+          "before": {
+            "bss": 3191328,
+            "data": 511376,
+            "text": 6448717,
+            "total": 10151421
+          },
+          "delta": {
+            "bss": 0,
+            "data": 504,
+            "text": 24204,
+            "total": 24708
+          },
+          "percent": {
+            "bss": 0.0,
+            "data": 0.098558,
+            "text": 0.37533,
+            "total": 0.243394
+          }
+        },
+        "immediate": {
+          "after": {
+            "bss": 3191328,
+            "data": 511880,
+            "text": 6472921,
+            "total": 10176129
+          },
+          "before": {
+            "bss": 3191328,
+            "data": 511440,
+            "text": 6453597,
+            "total": 10156365
+          },
+          "delta": {
+            "bss": 0,
+            "data": 440,
+            "text": 19324,
+            "total": 19764
+          },
+          "percent": {
+            "bss": 0.0,
+            "data": 0.086032,
+            "text": 0.29943,
+            "total": 0.194597
+          }
+        }
+      }
+    }
+  },
+  "directedChain": {
+    "bitDifferences": 0,
+    "candidateExecutions": 576,
+    "checkedPoints": 5586,
+    "pointsPerRun": 931,
+    "queriesPerRun": 96,
+    "runs": 6,
+    "semanticDifferences": 0
+  },
+  "directedWire": {
+    "bitDifferences": 0,
+    "candidateExecutions": 876,
+    "cases": 146,
+    "completedComparisons": 810,
+    "completedPerArm": 135,
+    "expectedOpen": [
+      "server-default/source-free-conversion",
+      "server-default/source-free-empty-scalar",
+      "upstream-tests/optional-maxof",
+      "upstream-tests/optional-minof",
+      "upstream-tests/optional-trim",
+      "upstream-tests/smooth-changing",
+      "upstream-tests/smooth-empty",
+      "upstream-tests/smooth-hist",
+      "upstream-tests/smooth-single",
+      "upstream-tests/source-free-conversion",
+      "upstream-tests/source-free-empty-scalar"
+    ],
+    "intentionalOpenOutcomes": 66,
+    "intentionalUnsupportedPerArm": 11,
+    "limits": {
+      "GOMAXPROCS": 1,
+      "addressSpaceBytes": 1073741824,
+      "cpuSeconds": 120
+    },
+    "modifierPreflight": {
+      "cases": 14,
+      "completed": 10,
+      "intentionalOpen": 4
+    },
+    "pageSizes": [
+      1,
+      17,
+      1024
+    ],
+    "profiles": [
+      "release",
+      "release-min"
+    ],
+    "referenceRuns": 3,
+    "semanticDifferences": 0
+  },
+  "focusedRegressions": {
+    "effectfulControl": "The unsupported-effect control passes by declining before source reads; it is not counted as a fail-before defect witness.",
+    "failBefore": {
+      "dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/before-fixed-dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings.log",
+        "sha256": "b6184820dec60d1c30b31306e40dbea5e3ad559c8e26c128394ca5ba9fc9c6f3"
+      },
+      "source_free_scalar_operands_use_the_owning_request_tick": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/before-fixed-source_free_scalar_operands_use_the_owning_request_tick.log",
+        "sha256": "7ba15dbe28a42ddd260469855ca15cfa170fd4b76efb1831861acfc2f40c6aef"
+      },
+      "subquery_quantile_warnings_use_the_inner_request_clock": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/before-subquery-clock.log",
+        "sha256": "f841d990ff9df19e9653add567dccdeaf165a23e58b172fff01b4a313f3a35d9"
+      }
+    },
+    "passing": {
+      "dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/final-focused-dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings.log",
+        "sha256": "80380d54fc6f0f6ed7886b596515619d1ac3037c2058182832219023d72265e7"
+      },
+      "effectful_scalar_operands_stay_unsupported_before_source_reads": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/final-focused-effectful_scalar_operands_stay_unsupported_before_source_reads.log",
+        "sha256": "db6a12fd992c7681b27ebed74d8fd2c14db0fdea7c56562eebffe65533936d33"
+      },
+      "source_free_scalar_operands_use_the_owning_request_tick": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/final-focused-source_free_scalar_operands_use_the_owning_request_tick.log",
+        "sha256": "57907e1aa4b6eb09aacdad9a28481b4dda36bd4a9928ace2711c4758d25dbaf3"
+      },
+      "subquery_quantile_warnings_use_the_inner_request_clock": {
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/final-focused-subquery_quantile_warnings_use_the_inner_request_clock.log",
+        "sha256": "bf4dea0fd7ce372370105f0310b9bfa3d693ad7badca72323e3f1c157f3312e4"
+      }
+    }
+  },
+  "http": {
+    "exactAbiPrefixMatch": true,
+    "fullAbiWarnings": 11,
+    "isolatedAgent": true,
+    "nativeAndRankedPaths": true,
+    "omittedMessage": "1 more warning annotations omitted",
+    "omittedWarnings": 1,
+    "providerCallInterpretation": "Four calls on the empty native requests are query/selection lifecycle operations shared with frozen; zero cursors, readers, fetched samples and read samples establish the no-source-I/O boundary. Ranked DBengine calls are not compared with the differently clocked generic ABI fixture.",
+    "responses": {
+      "11": {
+        "cursorsOpened": 0,
+        "ownedFinal": 0,
+        "pinnedFinal": 0,
+        "providerCalls": 4,
+        "readersOpened": 0,
+        "samplesFetched": 0,
+        "samplesRead": 0,
+        "warningMessages": [
+          "PromQL warning: quantile value should be between 0 and 1, got 2 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 3 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 4 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 5 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 6 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 7 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 8 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 9 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 10 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 11 (1:20)",
+          "1 more warning annotations omitted"
+        ],
+        "warnings": 11
+      },
+      "3": {
+        "cursorsOpened": 0,
+        "ownedFinal": 0,
+        "pinnedFinal": 0,
+        "providerCalls": 4,
+        "readersOpened": 0,
+        "samplesFetched": 0,
+        "samplesRead": 0,
+        "warningMessages": [
+          "PromQL warning: quantile value should be between 0 and 1, got 2 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 3 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 4 (1:20)"
+        ],
+        "warnings": 3
+      },
+      "rank-11": {
+        "cursorsOpened": 1,
+        "ownedFinal": 0,
+        "pinnedFinal": 0,
+        "providerCalls": 57,
+        "readersOpened": 1,
+        "samplesFetched": 33,
+        "samplesRead": 3,
+        "warningMessages": [
+          "PromQL warning: quantile value should be between 0 and 1, got 2 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 3 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 4 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 5 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 6 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 7 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 8 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 9 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 10 (1:20)",
+          "PromQL warning: quantile value should be between 0 and 1, got 11 (1:20)",
+          "1 more warning annotations omitted"
+        ],
+        "warnings": 11
+      }
+    },
+    "retainedWarningsPerSeverity": 10
+  },
+  "limitations": [
+    "This qualifies the private streaming evaluator and does not change execution defaults, production admission or the frozen-driver handoff.",
+    "The public ABI and resource campaign uses bounded synthetic providers; the HTTP campaign uses an isolated synthetic DBengine Agent, not a production service.",
+    "Timing strings are resource observations, not latency or throughput acceptance claims.",
+    "Full ABI annotation retention and ten-per-severity HTTP truncation are verified for the directed warning cases only.",
+    "Finite fixtures do not establish equivalence for arbitrary inputs."
+  ],
+  "publicAbi": {
+    "allResourcesReleased": true,
+    "cases": 167,
+    "executions": 1998,
+    "issues": 0,
+    "nativeWarningCosts": {
+      "release-min.1.streaming": {
+        "1": {
+          "notes": 1,
+          "ownedPeak": 7348,
+          "timing": "0.00 0.00 0.00 8148 0",
+          "work": 200,
+          "workspacePeak": 2104
+        },
+        "11": {
+          "notes": 11,
+          "ownedPeak": 12134,
+          "timing": "0.00 0.01 0.01 9124 0",
+          "work": 3781,
+          "workspacePeak": 2104
+        },
+        "24": {
+          "notes": 24,
+          "ownedPeak": 18357,
+          "timing": "0.00 0.01 0.01 9068 0",
+          "work": 13622,
+          "workspacePeak": 3488
+        },
+        "3": {
+          "notes": 3,
+          "ownedPeak": 7887,
+          "timing": "0.00 0.00 0.00 9120 0",
+          "work": 700,
+          "workspacePeak": 2104
+        }
+      },
+      "release-min.1024.streaming": {
+        "1": {
+          "notes": 1,
+          "ownedPeak": 7348,
+          "timing": "0.00 0.00 0.00 9076 0",
+          "work": 200,
+          "workspacePeak": 2104
+        },
+        "11": {
+          "notes": 11,
+          "ownedPeak": 12134,
+          "timing": "0.00 0.00 0.01 9120 0",
+          "work": 3781,
+          "workspacePeak": 2104
+        },
+        "24": {
+          "notes": 24,
+          "ownedPeak": 18357,
+          "timing": "0.00 0.01 0.01 9120 0",
+          "work": 13622,
+          "workspacePeak": 3488
+        },
+        "3": {
+          "notes": 3,
+          "ownedPeak": 7887,
+          "timing": "0.00 0.00 0.00 9072 0",
+          "work": 700,
+          "workspacePeak": 2104
+        }
+      },
+      "release-min.17.streaming": {
+        "1": {
+          "notes": 1,
+          "ownedPeak": 7348,
+          "timing": "0.00 0.00 0.00 9120 0",
+          "work": 200,
+          "workspacePeak": 2104
+        },
+        "11": {
+          "notes": 11,
+          "ownedPeak": 12134,
+          "timing": "0.00 0.01 0.01 9124 0",
+          "work": 3781,
+          "workspacePeak": 2104
+        },
+        "24": {
+          "notes": 24,
+          "ownedPeak": 18357,
+          "timing": "0.00 0.01 0.02 9152 0",
+          "work": 13622,
+          "workspacePeak": 3488
+        },
+        "3": {
+          "notes": 3,
+          "ownedPeak": 7887,
+          "timing": "0.00 0.00 0.00 7304 0",
+          "work": 700,
+          "workspacePeak": 2104
+        }
+      },
+      "release.1.streaming": {
+        "1": {
+          "notes": 1,
+          "ownedPeak": 7348,
+          "timing": "0.00 0.00 0.00 10024 0",
+          "work": 200,
+          "workspacePeak": 2104
+        },
+        "11": {
+          "notes": 11,
+          "ownedPeak": 12134,
+          "timing": "0.00 0.00 0.01 10116 0",
+          "work": 3781,
+          "workspacePeak": 2104
+        },
+        "24": {
+          "notes": 24,
+          "ownedPeak": 18357,
+          "timing": "0.00 0.01 0.01 10104 0",
+          "work": 13622,
+          "workspacePeak": 3488
+        },
+        "3": {
+          "notes": 3,
+          "ownedPeak": 7887,
+          "timing": "0.00 0.00 0.00 9200 0",
+          "work": 700,
+          "workspacePeak": 2104
+        }
+      },
+      "release.1024.streaming": {
+        "1": {
+          "notes": 1,
+          "ownedPeak": 7348,
+          "timing": "0.00 0.00 0.00 9104 0",
+          "work": 200,
+          "workspacePeak": 2104
+        },
+        "11": {
+          "notes": 11,
+          "ownedPeak": 12134,
+          "timing": "0.00 0.01 0.01 10056 0",
+          "work": 3781,
+          "workspacePeak": 2104
+        },
+        "24": {
+          "notes": 24,
+          "ownedPeak": 18357,
+          "timing": "0.00 0.01 0.01 9104 0",
+          "work": 13622,
+          "workspacePeak": 3488
+        },
+        "3": {
+          "notes": 3,
+          "ownedPeak": 7887,
+          "timing": "0.00 0.00 0.00 9104 0",
+          "work": 700,
+          "workspacePeak": 2104
+        }
+      },
+      "release.17.streaming": {
+        "1": {
+          "notes": 1,
+          "ownedPeak": 7348,
+          "timing": "0.00 0.00 0.00 9148 0",
+          "work": 200,
+          "workspacePeak": 2104
+        },
+        "11": {
+          "notes": 11,
+          "ownedPeak": 12134,
+          "timing": "0.00 0.01 0.01 10028 0",
+          "work": 3781,
+          "workspacePeak": 2104
+        },
+        "24": {
+          "notes": 24,
+          "ownedPeak": 18357,
+          "timing": "0.00 0.01 0.01 10116 0",
+          "work": 13622,
+          "workspacePeak": 3488
+        },
+        "3": {
+          "notes": 3,
+          "ownedPeak": 7887,
+          "timing": "0.00 0.00 0.00 9188 0",
+          "work": 700,
+          "workspacePeak": 2104
+        }
+      }
+    },
+    "rankWarningCosts": {
+      "release-min.1.streaming": {
+        "1": {
+          "notes": 1,
+          "ownedPeak": 10134,
+          "points": 1,
+          "timing": "0.00 0.00 0.00 9124 0",
+          "work": 395,
+          "workspacePeak": 4216
+        },
+        "11": {
+          "notes": 11,
+          "ownedPeak": 14840,
+          "points": 11,
+          "timing": "0.00 0.01 0.01 9076 0",
+          "work": 4516,
+          "workspacePeak": 4344
+        },
+        "24": {
+          "notes": 24,
+          "ownedPeak": 20216,
+          "points": 24,
+          "timing": "0.00 0.01 0.02 9148 0",
+          "work": 15059,
+          "workspacePeak": 4344
+        },
+        "3": {
+          "notes": 3,
+          "ownedPeak": 10596,
+          "points": 3,
+          "timing": "0.00 0.00 0.01 9072 0",
+          "work": 1003,
+          "workspacePeak": 4344
+        }
+      },
+      "release-min.1024.streaming": {
+        "1": {
+          "notes": 1,
+          "ownedPeak": 41912,
+          "points": 1,
+          "timing": "0.00 0.00 0.00 9120 0",
+          "work": 391,
+          "workspacePeak": 4216
+        },
+        "11": {
+          "notes": 11,
+          "ownedPeak": 47576,
+          "points": 11,
+          "timing": "0.00 0.01 0.01 9080 0",
+          "work": 4432,
+          "workspacePeak": 4344
+        },
+        "24": {
+          "notes": 24,
+          "ownedPeak": 52952,
+          "points": 24,
+          "timing": "0.00 0.01 0.02 9060 0",
+          "work": 14871,
+          "workspacePeak": 4344
+        },
+        "3": {
+          "notes": 3,
+          "ownedPeak": 43174,
+          "points": 3,
+          "timing": "0.00 0.00 0.01 9156 0",
+          "work": 983,
+          "workspacePeak": 4344
+        }
+      },
+      "release-min.17.streaming": {
+        "1": {
+          "notes": 1,
+          "ownedPeak": 10134,
+          "points": 1,
+          "timing": "0.00 0.00 0.00 9124 0",
+          "work": 391,
+          "workspacePeak": 4216
+        },
+        "11": {
+          "notes": 11,
+          "ownedPeak": 15352,
+          "points": 11,
+          "timing": "0.00 0.01 0.01 7272 0",
+          "work": 4432,
+          "workspacePeak": 4344
+        },
+        "24": {
+          "notes": 24,
+          "ownedPeak": 20728,
+          "points": 24,
+          "timing": "0.00 0.01 0.01 9152 0",
+          "work": 14871,
+          "workspacePeak": 4344
+        },
+        "3": {
+          "notes": 3,
+          "ownedPeak": 10950,
+          "points": 3,
+          "timing": "0.00 0.01 0.01 9124 0",
+          "work": 983,
+          "workspacePeak": 4344
+        }
+      },
+      "release.1.streaming": {
+        "1": {
+          "notes": 1,
+          "ownedPeak": 10134,
+          "points": 1,
+          "timing": "0.00 0.00 0.01 10088 0",
+          "work": 395,
+          "workspacePeak": 4216
+        },
+        "11": {
+          "notes": 11,
+          "ownedPeak": 14840,
+          "points": 11,
+          "timing": "0.00 0.01 0.01 9108 0",
+          "work": 4516,
+          "workspacePeak": 4344
+        },
+        "24": {
+          "notes": 24,
+          "ownedPeak": 20216,
+          "points": 24,
+          "timing": "0.00 0.01 0.02 10056 0",
+          "work": 15059,
+          "workspacePeak": 4344
+        },
+        "3": {
+          "notes": 3,
+          "ownedPeak": 10596,
+          "points": 3,
+          "timing": "0.00 0.00 0.00 10072 0",
+          "work": 1003,
+          "workspacePeak": 4344
+        }
+      },
+      "release.1024.streaming": {
+        "1": {
+          "notes": 1,
+          "ownedPeak": 41912,
+          "points": 1,
+          "timing": "0.00 0.00 0.00 10064 0",
+          "work": 391,
+          "workspacePeak": 4216
+        },
+        "11": {
+          "notes": 11,
+          "ownedPeak": 47576,
+          "points": 11,
+          "timing": "0.00 0.01 0.01 10088 0",
+          "work": 4432,
+          "workspacePeak": 4344
+        },
+        "24": {
+          "notes": 24,
+          "ownedPeak": 52952,
+          "points": 24,
+          "timing": "0.00 0.01 0.01 10068 0",
+          "work": 14871,
+          "workspacePeak": 4344
+        },
+        "3": {
+          "notes": 3,
+          "ownedPeak": 43174,
+          "points": 3,
+          "timing": "0.00 0.00 0.00 10056 0",
+          "work": 983,
+          "workspacePeak": 4344
+        }
+      },
+      "release.17.streaming": {
+        "1": {
+          "notes": 1,
+          "ownedPeak": 10134,
+          "points": 1,
+          "timing": "0.00 0.00 0.00 10032 0",
+          "work": 391,
+          "workspacePeak": 4216
+        },
+        "11": {
+          "notes": 11,
+          "ownedPeak": 15352,
+          "points": 11,
+          "timing": "0.00 0.01 0.01 10088 0",
+          "work": 4432,
+          "workspacePeak": 4344
+        },
+        "24": {
+          "notes": 24,
+          "ownedPeak": 20728,
+          "points": 24,
+          "timing": "0.00 0.01 0.01 10072 0",
+          "work": 14871,
+          "workspacePeak": 4344
+        },
+        "3": {
+          "notes": 3,
+          "ownedPeak": 10950,
+          "points": 3,
+          "timing": "0.00 0.00 0.00 10028 0",
+          "work": 983,
+          "workspacePeak": 4344
+        }
+      }
+    },
+    "readDifferencePolicy": "The receipt records physical-read differences separately from correctness issues; frozen attribution differences are not converted into streaming failures.",
+    "recordedPhysicalReadDifferences": 828,
+    "singlePassReadSavings": {
+      "casesPerStreamingArm": 4,
+      "fetchedHistogramsPerCase": 2,
+      "goReadPerCase": 36,
+      "logicalPerCase": 36,
+      "meaning": "Moving dynamic quantile/fraction retain 36 logical units while reading two native histograms once; logical accounting is unchanged.",
+      "records": 24,
+      "streamingReadPerCase": 24
+    },
+    "summary": {
+      "release-min.1.frozen": {
+        "completed": 162,
+        "errors": 4,
+        "notes": 120,
+        "open": 0,
+        "points": 363
+      },
+      "release-min.1.streaming": {
+        "completed": 152,
+        "errors": 0,
+        "notes": 111,
+        "open": 15,
+        "points": 342
+      },
+      "release-min.1024.frozen": {
+        "completed": 162,
+        "errors": 4,
+        "notes": 120,
+        "open": 0,
+        "points": 363
+      },
+      "release-min.1024.streaming": {
+        "completed": 152,
+        "errors": 0,
+        "notes": 111,
+        "open": 15,
+        "points": 342
+      },
+      "release-min.17.frozen": {
+        "completed": 162,
+        "errors": 4,
+        "notes": 120,
+        "open": 0,
+        "points": 363
+      },
+      "release-min.17.streaming": {
+        "completed": 152,
+        "errors": 0,
+        "notes": 111,
+        "open": 15,
+        "points": 342
+      },
+      "release.1.frozen": {
+        "completed": 162,
+        "errors": 4,
+        "notes": 120,
+        "open": 0,
+        "points": 363
+      },
+      "release.1.streaming": {
+        "completed": 152,
+        "errors": 0,
+        "notes": 111,
+        "open": 15,
+        "points": 342
+      },
+      "release.1024.frozen": {
+        "completed": 162,
+        "errors": 4,
+        "notes": 120,
+        "open": 0,
+        "points": 363
+      },
+      "release.1024.streaming": {
+        "completed": 152,
+        "errors": 0,
+        "notes": 111,
+        "open": 15,
+        "points": 342
+      },
+      "release.17.frozen": {
+        "completed": 162,
+        "errors": 4,
+        "notes": 120,
+        "open": 0,
+        "points": 363
+      },
+      "release.17.streaming": {
+        "completed": 152,
+        "errors": 0,
+        "notes": 111,
+        "open": 15,
+        "points": 342
+      }
+    },
+    "validGridCosts": {
+      "release-min.1.streaming": {
+        "1": {
+          "ownedPeak": 8583,
+          "timing": "0.00 0.00 0.00 8152 0",
+          "work": 111,
+          "workspacePeak": 3360
+        },
+        "100000": {
+          "ownedPeak": 8583,
+          "timing": "0.02 0.00 0.03 8160 0",
+          "work": 500106,
+          "workspacePeak": 3360
+        }
+      },
+      "release-min.1024.streaming": {
+        "1": {
+          "ownedPeak": 8583,
+          "timing": "0.00 0.00 0.00 8152 0",
+          "work": 111,
+          "workspacePeak": 3360
+        },
+        "100000": {
+          "ownedPeak": 8583,
+          "timing": "0.02 0.00 0.03 8204 0",
+          "work": 500106,
+          "workspacePeak": 3360
+        }
+      },
+      "release-min.17.streaming": {
+        "1": {
+          "ownedPeak": 8583,
+          "timing": "0.00 0.00 0.00 7276 0",
+          "work": 111,
+          "workspacePeak": 3360
+        },
+        "100000": {
+          "ownedPeak": 8583,
+          "timing": "0.02 0.00 0.03 9120 0",
+          "work": 500106,
+          "workspacePeak": 3360
+        }
+      },
+      "release.1.streaming": {
+        "1": {
+          "ownedPeak": 8583,
+          "timing": "0.00 0.00 0.00 9144 0",
+          "work": 111,
+          "workspacePeak": 3360
+        },
+        "100000": {
+          "ownedPeak": 8583,
+          "timing": "0.01 0.00 0.02 9192 0",
+          "work": 500106,
+          "workspacePeak": 3360
+        }
+      },
+      "release.1024.streaming": {
+        "1": {
+          "ownedPeak": 8583,
+          "timing": "0.00 0.00 0.00 10072 0",
+          "work": 111,
+          "workspacePeak": 3360
+        },
+        "100000": {
+          "ownedPeak": 8583,
+          "timing": "0.00 0.00 0.01 10048 0",
+          "work": 500106,
+          "workspacePeak": 3360
+        }
+      },
+      "release.17.streaming": {
+        "1": {
+          "ownedPeak": 8583,
+          "timing": "0.00 0.00 0.00 10040 0",
+          "work": 111,
+          "workspacePeak": 3360
+        },
+        "100000": {
+          "ownedPeak": 8583,
+          "timing": "0.00 0.00 0.01 10052 0",
+          "work": 500106,
+          "workspacePeak": 3360
+        }
+      }
+    },
+    "validGridOwnedPeakBytes": 8583,
+    "validGridTicks": [
+      1,
+      100000
+    ],
+    "validGridWorkspacePeakBytes": 3360
+  },
+  "qualificationHarnessCorrections": [
+    "The first ABI renderer let range start_ms/end_ms override instant time_ms and produced 288 row issues in both evaluators; the final renderer selects instant time_ms and has zero issues.",
+    "The ABI checker records physical-read differences separately and pins the four moving dynamic-distribution single-pass shapes per streaming arm instead of requiring Go's repeated physical reads.",
+    "The private HTTP helper was renamed so it does not shadow Python's standard http package; the failed import run launched no Agent comparison.",
+    "HTTP native providerCalls now match the identical ABI lifecycle count of four and explicitly require zero cursors/readers; ranked DBengine physical calls are not equated with the different generic fixed-clock ABI case.",
+    "HTTP response keys are strings so the final sorted JSON receipt is deterministic; all behavioral and ownership checks had passed before the interrupted serialization run."
+  ],
+  "review": {
+    "approach": "Independent read-only design/source review followed by a focused re-review after the reproduced inner-clock correction; executable fail-before and after witnesses cover the findings.",
+    "assessedSource": "d4b8fa1d1d48907945f8dc7e5552a3f7e0e8bb97",
+    "coveredInteractions": [
+      "scalar preparation and safe-subset admission",
+      "map and numeric operand clocks",
+      "fixed replay and moving-window parameter refresh",
+      "annotation ownership, deduplication and subquery clocks",
+      "unsupported forms and source-I/O boundaries"
+    ],
+    "disposition": "Reproduced as a failing regression, corrected by retaining the prepared inner grid, and re-reviewed with no remaining correctness or ownership blocker.",
+    "finding": "An inner subquery quantile used the outer request clock and produced three warnings instead of eight.",
+    "remainingLimitations": "Finite synthetic fixtures do not establish arbitrary-input equivalence; the frozen evaluator remains the production attribution control.",
+    "reviewer": "promql-claude"
+  },
+  "scope": "Source-free scalar operands on their owning request clocks in the private streaming evaluator, with safe-subset admission, exact diagnostics, bounded ownership and HTTP warning truncation.",
+  "source": {
+    "archiveSha256": "611872a4a6542e07f1ed4fccaa4b46621da389295a0ffcf37b6f32db4e04f788",
+    "engineCommit": "d4b8fa1d1d48907945f8dc7e5552a3f7e0e8bb97",
+    "inputFiles": 884,
+    "manifestSha256": "4c1e2c4b3678ebf278feac34b4ed19cf72efb6eb8181b1c7e83f7022bbb1403d",
+    "reference": "prometheus/prometheus@5241a27fe3c6983549fccc32f6e65917408c63cd; Go 1.27.1 AMD64 FMA-on",
+    "rust": "1.97.1",
+    "rustUnits": {
+      "release": {
+        "failed": 0,
+        "ignored": 2,
+        "passed": 1264,
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/units-complete-release.log",
+        "sha256": "54897bed17a432a9d1ace748596431a0b3fb222b636e8338d4fb2619e9edec4f"
+      },
+      "release-min": {
+        "failed": 0,
+        "ignored": 2,
+        "passed": 1264,
+        "path": ".tmp/stream-scalar-operands-PakBAPLM/units-complete-release-min.log",
+        "sha256": "e09e759d6b723ec75cc7f6c9670cbd81fcdcf912984871b3d1c87a46ece14b67"
+      }
+    },
+    "signature": "G"
+  },
+  "wholePanels": {
+    "addedPerStreamingCell": 0,
+    "bitDifferences": 0,
+    "cells": 12,
+    "coverageInterpretation": "The newly admitted directed forms are outside the pinned whole-panel corpus; zero added cases is not presented as a whole-panel coverage gain.",
+    "dispositionsCompared": 257304,
+    "frozenCompleted": 21442,
+    "lost": 0,
+    "pageSizes": [
+      1,
+      17,
+      1024
+    ],
+    "previouslyCompletedRecordsIdentical": 210780,
+    "profiles": [
+      "release",
+      "release-min"
+    ],
+    "semanticFailures": 0,
+    "streamingCompleted": 13688,
+    "streamingOpen": 7754,
+    "totalCases": 21442
+  }
+}
