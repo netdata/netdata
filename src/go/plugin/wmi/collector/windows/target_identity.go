@@ -10,8 +10,9 @@ import (
 )
 
 // TargetIdentity names the monitored host for high availability by its
-// endpoint as configured, normalized like the generated node's fallback
-// identity. The SMBIOS UUID that names the node is known only after the first
+// endpoint as configured. An IP address or host name is normalized like the
+// generated node's fallback identity; anything else, such as a secret
+// reference, is kept as written (targetEndpoint). The SMBIOS UUID that names the node is known only after the first
 // fetch, so it cannot identify the job before it starts. Credentials,
 // transport and authentication settings are not part of the identity.
 func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.TargetIdentity, error) {
