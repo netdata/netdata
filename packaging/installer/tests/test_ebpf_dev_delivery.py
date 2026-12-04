@@ -94,13 +94,14 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
             src = Path(temp)
             ebpf_dir = Path('src/go/plugin/ebpf')
             probe_names = ('cachestat', 'dcstat', 'disk', 'dns', 'fd', 'filesystem', 'irq', 'mdflush',
-                           'process', 'socket', 'swap', 'syscalls')
+                           'process', 'shm', 'socket', 'swap', 'syscalls')
             probes = [ebpf_dir / 'bpf' / f'{name}.bpf.c' for name in probe_names]
             probe_inputs = [*probes, ebpf_dir / 'bpf/probe.h', ebpf_dir / 'internal/socket/counters.h',
                             ebpf_dir / 'internal/syscalls/counters.h', ebpf_dir / 'internal/irq/layout.h',
                             ebpf_dir / 'internal/mdflush/layout.h', ebpf_dir / 'internal/disk/layout.h',
                             ebpf_dir / 'internal/filesystem/layout.h', ebpf_dir / 'internal/process/counters.h',
-                            ebpf_dir / 'bpf/process_identity.h', ebpf_dir / 'internal/swap/counters.h']
+                            ebpf_dir / 'bpf/process_identity.h', ebpf_dir / 'internal/shm/counters.h',
+                            ebpf_dir / 'internal/swap/counters.h']
             for probe_input in probe_inputs:
                 (src / probe_input).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / probe_input, src / probe_input)

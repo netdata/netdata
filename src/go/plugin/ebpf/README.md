@@ -4,7 +4,7 @@
 activity (`dcstat`), file opens and closes (`fd`), mount operations (`mount`),
 filesystem synchronization calls (`sync`), MD array flush requests (`mdflush`),
 block request latency (`disk`), filesystem method latency (`filesystem`),
-task lifecycle events (`process`), logical swap requests (`swap`), interrupt handler time (`softirq`, `hardirq`),
+System V shared-memory calls (`shm`), task lifecycle events (`process`), logical swap requests (`swap`), interrupt handler time (`softirq`, `hardirq`),
 TCP and UDP activity (`socket`), and DNS queries (`dns`) through the shared Go Agent.
 Each collector runs as a singleton job with its own update interval. All jobs
 require the running kernel to expose readable BTF at `/sys/kernel/btf/vmlinux`.
@@ -33,6 +33,7 @@ An enabled job reports a startup error if it cannot use kernel BTF. The shipped
 | `app.ebpf_process_start`, `app.ebpf_thread_start`, `app.ebpf_task_exit`, `app.ebpf_task_released` | `calls`, per app group | `calls/s` |
 | `cgroup.process_create`, `cgroup.thread_create`, `cgroup.task_exit`, `cgroup.task_close` | `calls`, per cgroup | `calls/s` |
 | `systemd.service.process_create`, `systemd.service.thread_create`, `systemd.service.task_exit`, `systemd.service.task_close` | `calls`, per service | `calls/s` |
+| `system.shared_memory_calls`, `app.ebpf_shared_memory_calls`, `cgroup.shared_memory_calls`, `systemd.service.shared_memory_calls` | `get`, `at`, `dt`, `ctl` | `calls/s` |
 | `mem.swapcalls` | `read`, `write` | `calls/s` |
 | `app.ebpf_call_swap_readpage`, `app.ebpf_call_swap_writepage` | `calls`, per app group | `calls/s` |
 | `cgroup.swap_read`, `cgroup.swap_write` | `read` and `write` respectively, per cgroup | `calls/s` |
@@ -159,6 +160,29 @@ and holds no MD probe. With arrays present, the probe checks the flags on I/O
 delivered to the MD driver on amd64 and arm64. Its counter map supports up to
 4,096 arrays. Exceeding that limit makes collection fail for the job.
 
+## System V shared-memory calls
+
+The `shm` job counts entries to the native `shmget`, `shmat`, `shmdt` and
+`shmctl` handlers on Linux amd64 and arm64. Each call contributes once,
+including calls that reach a handler and return an error. For example, an
+attempt to attach an invalid segment ID contributes one `at` call. Calls
+rejected before handler entry and calls through compatibility ABIs are outside
+this measurement.
+
+The host chart has four dimensions in `calls/s`. Set `collect_pids: true` to
+publish the same four dimensions per application, cgroup and service. Each call
+belongs to the issuing task. If one service creates a segment and another
+service attaches it, their `get` and `at` counts go to their respective charts.
+Application attribution requires a verified apps.plugin assignment. Cgroup and
+service attribution uses the task's unified v2 cgroup at entry. Host totals
+include unclassified calls. Scoped rates can undercount when the ring fills
+or classification is unavailable.
+
+Scoped collection needs BPF ring buffers and the kernel helper
+`bpf_get_current_task_btf`. If either is unavailable, use host-only collection.
+If only the `proc_tgid_stat` witness is unavailable, the scoped job still
+collects host, cgroup and service activity.
+
 ## Swap requests
 
 The `swap` job counts calls to the kernel's outer swap read and write handlers.
@@ -183,7 +207,7 @@ the missing capability and continues collecting host and application activity.
 
 Host totals include requests with no verified workload. Scoped rates can
 undercount if the event buffer fills or a task exits before apps.plugin can
-identify it. The job reports capture losses. The process and swap jobs share
+identify it. The job reports capture losses. The process, shm and swap jobs share
 the classifier sockets and can run independently with different sampling intervals.
 
 ## Process lifecycle
@@ -473,6 +497,7 @@ modules:
   mdflush: yes
   mount: yes
   process: yes
+  shm: yes
   softirq: yes
   socket: yes
   swap: yes

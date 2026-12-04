@@ -21,6 +21,10 @@ enum nd_process_event_kind {
     ND_PROCESS_EVENT_PROC_WITNESS,
     ND_PROCESS_EVENT_SWAP_READ,
     ND_PROCESS_EVENT_SWAP_WRITE,
+    ND_PROCESS_EVENT_SHM_GET,
+    ND_PROCESS_EVENT_SHM_AT,
+    ND_PROCESS_EVENT_SHM_DT,
+    ND_PROCESS_EVENT_SHM_CTL,
 };
 
 enum nd_process_scoped_counter {

@@ -198,7 +198,7 @@ func (s *scopedCounts) chargeCgroup(e native.Event, pin bool) {
 	s.charge(e, g, false)
 }
 
-type eventTotals [native.SwapWrite + 1]uint64
+type eventTotals [native.EventKindCount]uint64
 
 func (s *scopedCounts) charge(e native.Event, g *scopeTotals, app bool) {
 	if e.ExitID != (native.ExitIdentity{}) && (e.Kind == native.TaskExit || e.Kind == native.TaskRelease) {
