@@ -1256,6 +1256,13 @@ impl Plan {
             end_ms: tick,
             interval_ms: self.schedule.step_ms,
         };
+        // An exact stale endpoint is part of the forward cursor position. Revisit it
+        // before continuing so a seek cannot skip the next sample or a required EOF.
+        let replay_end = if tick < self.last && reader.scanned_to() == Some(tick) {
+            tick
+        } else {
+            last_member
+        };
         let mut visit = |consume: &mut dyn FnMut(
             u64,
             SampleRef<'_>,
@@ -1266,8 +1273,7 @@ impl Plan {
             let mut decoder = window
                 .first_hint
                 .map(|_| crate::histogram_stats::StatisticsDecoder::default());
-            // The forward scan already proved the right edge. Each pass ends at the last live member.
-            reader.replay_window(start, last_member, control, |mut sample, _| {
+            reader.replay_window(start, replay_end, control, |mut sample, _| {
                 let mut projected = decoder
                     .as_mut()
                     .map(|d| d.next_accounted(sample.value, control, account))

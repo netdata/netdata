@@ -575,6 +575,60 @@ mod tests {
     }
 
     #[test]
+    fn forward_after_replay_reborrows_the_remaining_page_after_polling() {
+        for (page_size, cancel, extra_calls) in [(3, false, 0), (2, false, 1), (3, true, 0)] {
+            let account = EngineAccounting::default().query();
+            let control = Control::default();
+            let mut cursor = StrictCursor::new(&[1, 3, 7, 9]);
+            cursor.page_size = page_size;
+            let mut reader = from_owner(
+                ResourceOwner::new(cursor, ProviderResources::default(), &account),
+                TimeBounds {
+                    start_ms: 0,
+                    end_ms: 11,
+                },
+                &account,
+            )
+            .unwrap();
+            reader.advance_window(3, &control, |_, _| Ok(())).unwrap();
+            reader.replay_window(1, 3, &control, |_, _| Ok(())).unwrap();
+            let before = account.snapshot();
+            if cancel {
+                control.cancellation.cancel();
+            }
+            let mut received = Vec::new();
+            let next = reader.advance_window(7, &control, |s, _| {
+                received.push(s.time_ms);
+                Ok(())
+            });
+            let after = account.snapshot();
+            assert_eq!(after.provider_calls, before.provider_calls + extra_calls);
+            assert_eq!(
+                after.memory[MemoryKind::BorrowedView as usize].peak,
+                before.memory[MemoryKind::BorrowedView as usize].peak
+            );
+            if cancel {
+                assert!(matches!(
+                    next,
+                    Err(ExecutionError::Evaluation(EvaluationError::Interrupted(_)))
+                ));
+                assert!(received.is_empty());
+            } else {
+                next.unwrap();
+                reader
+                    .advance_window(9, &control, |s, _| {
+                        received.push(s.time_ms);
+                        Ok(())
+                    })
+                    .unwrap();
+                assert_eq!(received, [7, 9]);
+            }
+            drop(reader);
+            account.snapshot().assert_memory_released();
+        }
+    }
+
+    #[test]
     fn entire_clipped_page_is_observed_even_when_its_publication_cancels() {
         let account = EngineAccounting::default().query();
         let control = Control::default();
@@ -832,7 +886,8 @@ impl<C: SampleCursor> SeriesSource for CursorSource<'_, C> {
             let last = samples.sample(samples.len() - 1).time_ms;
             let stopped = visit(Batch::Page(page)).is_break();
             self.next_at = last.checked_add(1);
-            if read == Read::Forward && last > bounds.end_ms {
+            // A forward continuation can reborrow the unread suffix of a replay page too.
+            if last > bounds.end_ms {
                 self.remainder = bounds.end_ms.checked_add(1).map(|t| (t, 0));
             }
             // At the end of the opening bounds, observe terminal provider errors as well as EOF.

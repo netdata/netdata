@@ -163,6 +163,54 @@ fn moving_histogram_headers_use_the_original_buckets_for_reset_detection() {
 }
 
 #[test]
+fn histogram_replay_keeps_the_forward_cursor_after_an_exact_stale_endpoint() {
+    const TIMES: [i64; 6] = [7500, 8500, 8750, 9000, 9750, 10000];
+
+    fn sample(index: usize) -> Sample {
+        let sum = if matches!(index, 2 | 3) {
+            f64::from_bits(STALE_NAN_BITS)
+        } else {
+            7.
+        };
+        Sample {
+            time_ms: TIMES[index],
+            start_time_ms: 0,
+            value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                count: 7.,
+                zero_count: 7.,
+                sum,
+                ..Default::default()
+            }),
+        }
+    }
+
+    let control = Control::default();
+    let query = Engine::default()
+        .compile(
+            b"histogram_count(sum_over_time(counter_total[2s]))",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(TIMES.len(), 1, 1);
+    provider.series[0].source.sample = sample;
+    provider.series[0].source.seek_index = Some(|time| {
+        assert_ne!(
+            time, 9001,
+            "the next sample must come from the forward Next"
+        );
+        TIMES.partition_point(|&t| t < time)
+    });
+    let (answer, work) = collect(&query, &provider, range(9000, 10000, 1000), true);
+    assert_eq!(
+        floats(&answer.series[0]),
+        [(9000, 14_f64.to_bits()), (10000, 21_f64.to_bits())]
+    );
+    drop(answer);
+    work.assert_memory_released();
+}
+
+#[test]
 fn moving_header_replay_keeps_the_first_members_inferred_reset() {
     use crate::histogram::{FloatHistogram, NOT_RESET, Span, UNKNOWN_RESET};
 
