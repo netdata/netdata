@@ -3,7 +3,8 @@
 // Package eventjournal stores collector events in systemd-compatible journal files under the Netdata log directory
 // and serves them through a Netdata logs Function.
 //
-// Layout: every consumer owns a namespace directory, and every owner inside it (normally a job) owns one stream:
+// Layout: every consumer owns a namespace directory, and every owner inside it (normally a job, or a whole collector
+// whose jobs share one stream) owns one stream:
 //
 //	<log dir>/<namespace>/<owner>/<machine-id>/<source>.journal
 //
@@ -19,6 +20,12 @@
 // Write enqueues and a single worker encodes and appends entries. The worker periodically syncs pending entries
 // and enforces retention. Flush and Close explicitly sync pending entries. The first worker failure stops the
 // stream and is reported once through WriterConfig.OnFailure. Every Close caller receives the same shutdown result.
+//
+// Sharing: the lease admits one writer per stream directory, also within one process. When several producers, such
+// as every job of one collector, write one stream, a SharedWriter owned outside the jobs holds the Writer. It opens
+// the stream on the first Write, or at process start through OpenExisting when the stream already exists so its
+// retention keeps running, replaces the stream on the next Write after a failure, and closes it only on Close,
+// normally from a plugin-shutdown hook. Producer starts and stops never open or close it.
 //
 // Reading: a LogsHandler answers the logs Function of one namespace. Each owner directory is a log source, so a
 // stream stays browsable after its job stops. The journal SDK provides facets, histograms, filters and paging.
