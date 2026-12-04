@@ -1553,24 +1553,19 @@ impl<'a, 'q, Q: QueryProvider + 'q> Machine<'a, 'q, Q> {
     }
     fn lookup_at(&self, node: NodeId, time_ms: i64) -> i64 {
         let selector = self.selector(node);
-        let fixed = self.prepared.timestamp(node, &selector.modifiers);
         let time = if self.invariants[node.0] {
             self.options.start_ms
         } else {
             time_ms
         };
-        // Direct timestamp selectors replace the lookup offset; storage retains the original.
-        if self.timestamp_selectors[node.0]
-            && let Some(reference) = fixed
-        {
-            let offset = time.wrapping_sub(reference).wrapping_mul(1_000_000);
-            return time.wrapping_sub(offset / 1_000_000);
-        }
-        time.wrapping_sub(
-            self.prepared
-                .adjusted_offset(node, &selector.modifiers, self.options.start_ms)
-                / 1_000_000,
-        )
+        let offset = self.prepared.selector_lookup_offset(
+            node,
+            &selector.modifiers,
+            self.options.start_ms,
+            time,
+            self.timestamp_selectors[node.0],
+        );
+        time.wrapping_sub(offset / 1_000_000)
     }
     fn matrix_bounds(&self, end_ms: i64, range_ns: i64) -> Option<TimeBounds> {
         self.matrix_bounds_ms(end_ms, range_ns / 1_000_000)
@@ -1856,22 +1851,20 @@ impl<'a, 'q, Q: QueryProvider + 'q> Machine<'a, 'q, Q> {
     ) -> crate::instant_select::InstantWindow {
         let end_ms = self.lookup(node);
         let span = series.native_selector_span();
-        crate::instant_select::InstantWindow {
-            first_lookup_ms: if self.invariants[node.0] {
-                end_ms
-            } else {
-                self.lookup_at(node, self.options.start_ms)
-            },
-            lookup_ms: end_ms,
-            step_ms: self.options.step_ms,
-            lookback_ms: self.options.lookback_ms,
+        let first = if self.invariants[node.0] {
+            end_ms
+        } else {
+            self.lookup_at(node, self.options.start_ms)
+        };
+        crate::instant_select::InstantWindow::for_selector(
+            first,
+            end_ms,
+            self.options.step_ms,
+            self.options.lookback_ms,
             span,
-            delta_ms: span
-                .scan_width(self.options.lookback_ms)
-                .wrapping_sub(i64::from(self.timestamp_selectors[node.0])),
-            data_bounds: span.read_bounds(self.data_bounds, self.options.lookback_ms),
-            unit_weight: self.timestamp_selectors[node.0],
-        }
+            span.read_bounds(self.data_bounds, self.options.lookback_ms),
+            self.timestamp_selectors[node.0],
+        )
     }
     pub(crate) fn visit_raw_series<
         S: Series,

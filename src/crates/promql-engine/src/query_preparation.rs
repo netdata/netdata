@@ -376,6 +376,22 @@ impl<'p> Prepared<'p> {
         }
     }
 
+    /// A fixed direct clock overrides the evaluation offset. Storage still uses the original offset.
+    pub(crate) fn selector_lookup_offset(
+        &self,
+        node: NodeId,
+        modifiers: &SelectorModifiers,
+        scope_start_ms: i64,
+        time_ms: i64,
+        source_clock: bool,
+    ) -> i64 {
+        if source_clock && let Some(reference) = self.timestamp(node, modifiers) {
+            time_ms.wrapping_sub(reference).wrapping_mul(1_000_000)
+        } else {
+            self.adjusted_offset(node, modifiers, scope_start_ms)
+        }
+    }
+
     pub(crate) fn scope_header(&self, node: NodeId, fallback: OutputHeader) -> OutputHeader {
         self.scopes
             .as_ref()

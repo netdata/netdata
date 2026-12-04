@@ -21,6 +21,29 @@ pub(crate) struct InstantWindow {
     pub(crate) unit_weight: bool,
 }
 impl InstantWindow {
+    pub(crate) fn for_selector(
+        first_lookup_ms: i64,
+        lookup_ms: i64,
+        step_ms: i64,
+        lookback_ms: i64,
+        span: SelectorSpan,
+        data_bounds: TimeBounds,
+        source_clock: bool,
+    ) -> Self {
+        Self {
+            first_lookup_ms,
+            lookup_ms,
+            step_ms,
+            lookback_ms,
+            span,
+            delta_ms: span
+                .scan_width(lookback_ms)
+                .wrapping_sub(i64::from(source_clock)),
+            data_bounds,
+            unit_weight: source_clock,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn single(lookup_ms: i64, lookback_ms: i64, data_bounds: TimeBounds) -> Self {
         Self {

@@ -189,16 +189,15 @@ impl SelectorSchedule {
         span: SelectorSpan,
         data_bounds: TimeBounds,
     ) -> crate::instant_select::InstantWindow {
-        crate::instant_select::InstantWindow {
-            first_lookup_ms: self.start_ms,
-            lookup_ms: self.end_ms,
-            step_ms: self.step_ms,
-            lookback_ms: self.lookback_ms,
+        crate::instant_select::InstantWindow::for_selector(
+            self.start_ms,
+            self.end_ms,
+            self.step_ms,
+            self.lookback_ms,
             span,
-            delta_ms: span.scan_width(self.lookback_ms),
             data_bounds,
-            unit_weight: false,
-        }
+            false,
+        )
     }
 
     fn next_ticks(self) -> impl FnMut() -> Result<Option<i64>, StorageError> {
@@ -296,7 +295,46 @@ fn within_lookback(time_ms: i64, tick: i64, lookback_ms: i64) -> bool {
             .is_some_and(|age| age > 0 && age < lookback_ms)
 }
 
+fn clock_sample(time_ms: i64, start_time_ms: i64) -> SampleRef<'static> {
+    SampleRef {
+        time_ms,
+        start_time_ms,
+        value: crate::value::SampleValueRef::Float(0.0),
+    }
+}
+
 impl<S: SeriesSource> ClockMember<'_, S> {
+    /// A fixed lookup can fall outside its offset storage span. Its scheduled seek still observes
+    /// the initial page and needs EOF when the lookup lies past the stored endpoint.
+    pub(crate) fn fixed_point(
+        self,
+        tick: i64,
+        span: SelectorSpan,
+        control: &Control,
+    ) -> Result<Option<SampleRef<'static>>, ExecutionError> {
+        let account = self.reader.account;
+        let _observation = control.observe(account);
+        let window = crate::instant_select::InstantWindow::for_selector(
+            tick,
+            tick,
+            0,
+            self.lookback_ms,
+            span,
+            self.reader.bounds,
+            true,
+        );
+        let point = crate::instant_select::visit_mapped(
+            self.reader,
+            window,
+            control,
+            account,
+            |_| Ok(()),
+            || Ok(None),
+            |_, _| Ok::<_, ExecutionError>(false),
+        )?;
+        Ok(point.map(|(time, start, ())| clock_sample(time, start)))
+    }
+
     pub(crate) fn visit(
         &mut self,
         tick: i64,
@@ -343,15 +381,7 @@ impl<S: SeriesSource> ClockMember<'_, S> {
                     account.samples_read(1);
                     point.used = true;
                 }
-                emit(
-                    tick,
-                    SampleRef {
-                        time_ms: point.time_ms,
-                        start_time_ms: point.start_time_ms,
-                        value: crate::value::SampleValueRef::Float(0.0),
-                    },
-                    1,
-                )?;
+                emit(tick, clock_sample(point.time_ms, point.start_time_ms), 1)?;
             } else {
                 self.latest = None;
             }

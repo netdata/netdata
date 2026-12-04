@@ -194,20 +194,21 @@ impl SelectionPlan {
                             || !grid.steps().is_ok_and(|steps| steps > 0)
                             || prepared.offset(node, selector.modifiers.original_offset) % 1_000_000
                                 != 0
-                            || maps.iter().any(|map| {
-                                matches!(
-                                    map,
-                                    Map::Function(
-                                        PointwiseFunction::Timestamp
-                                            | PointwiseFunction::StartTimestamp { .. }
+                            || !clock_values
+                                && maps.iter().any(|map| {
+                                    matches!(
+                                        map,
+                                        Map::Function(
+                                            PointwiseFunction::Timestamp
+                                                | PointwiseFunction::StartTimestamp { .. }
+                                        )
                                     )
-                                )
-                            })
+                                })
                             || !crate::evaluator::supports_selector_clock(
                                 node,
                                 &selector.modifiers,
                                 prepared,
-                                false,
+                                clock_values,
                                 lookback_ms,
                                 source,
                             )
@@ -218,9 +219,13 @@ impl SelectionPlan {
                     } else {
                         grid
                     };
-                    let offset_ms =
-                        prepared.adjusted_offset(node, &selector.modifiers, lookup.start_ms)
-                            / 1_000_000;
+                    let offset_ms = prepared.selector_lookup_offset(
+                        node,
+                        &selector.modifiers,
+                        lookup.start_ms,
+                        lookup.start_ms,
+                        clock_values,
+                    ) / 1_000_000;
                     let Some(start_ms) = lookup.start_ms.checked_sub(offset_ms) else {
                         return Ok(None);
                     };
@@ -504,8 +509,10 @@ impl SelectionPlan {
         let schedule = self.schedule;
         let (control, account) = (output.control, output.account);
         catalog.with_roster(self.selector, |roster| {
-            if roster.len() > 1 {
-                // Native forward cursors share a delivery batch. Clock members need independent cursors.
+            let fixed = self.invariant_output.is_some();
+            if fixed || roster.len() > 1 {
+                // Raw fixed lookups must observe the initial physical sample even outside the lookup window.
+                // Multiple live clock members need independent native cursors.
                 catalog.query().set_forward_range(0, 0, 0);
             }
             let mut members = AccountedVec::new(account, MemoryKind::Workspace);
@@ -518,7 +525,7 @@ impl SelectionPlan {
                 if bounds.start_ms > bounds.end_ms {
                     continue;
                 }
-                if roster.len() == 1 {
+                if !fixed && roster.len() == 1 {
                     let width = span.scan_width(schedule.lookback_ms).max(1);
                     // A gapped lookup may need the first successor in the extended storage span.
                     if bounds.end_ms > schedule.end_ms && schedule.step_ms > width {
@@ -534,6 +541,26 @@ impl SelectionPlan {
                 let (_, labels) = projected_labels(series, self.labels, control, account)?;
                 let member = open_clock_member(series, bounds, schedule, control, account)?;
                 members.push((ordinal, labels, member));
+            }
+            if fixed {
+                for (ordinal, labels, member) in members {
+                    let series = &roster[ordinal].value;
+                    if let Some(point) = member.fixed_point(
+                        schedule.start_ms,
+                        series.native_selector_span(),
+                        control,
+                    )? {
+                        output.emit(
+                            ordinal,
+                            series,
+                            &labels,
+                            schedule.start_ms,
+                            point.into(),
+                            1,
+                        )?;
+                    }
+                }
+                return Ok(());
             }
             if members.is_empty() {
                 return Ok(());
@@ -870,6 +897,113 @@ mod tests {
         );
         provider.assert_closed();
         report.observations.assert_memory_released();
+    }
+
+    #[test]
+    fn a_fixed_direct_clock_uses_the_raw_lookup_and_counts_one_read() {
+        let control = Control::default();
+        for (expression, expected) in [
+            ("timestamp(counter_total @ 4 offset -1s)", 4.0_f64),
+            ("abs(start_timestamp(counter_total @ 4 offset -1s))", 1.5),
+        ] {
+            let query = Engine::default()
+                .compile(
+                    expression.as_bytes(),
+                    EngineOptions {
+                        parser: ParserOptions {
+                            experimental_functions: true,
+                            ..ParserOptions::default()
+                        },
+                        lookback_ms: 2000,
+                        start_timestamps: true,
+                        ..EngineOptions::default()
+                    },
+                    &control,
+                )
+                .unwrap();
+            let mut provider = FixtureProvider::new(8, 2, 1);
+            provider.series[0].source.sample = |index| Sample {
+                start_time_ms: 1500,
+                ..counter(index)
+            };
+            let mut sink = Sink::default();
+            let report = query.execute_streaming_reported(
+                &provider,
+                QueryRequest::Range {
+                    start_ms: 8200,
+                    end_ms: 11350,
+                    step_ms: 1000,
+                },
+                &control,
+                &mut sink,
+            );
+            report.result.unwrap();
+            assert!(sink.committed);
+            assert_eq!(
+                sink.points,
+                [8200, 9200, 10200, 11200].map(|t| (t, expected.to_bits()))
+            );
+            let samples = report.observations.statistics.samples;
+            assert_eq!(
+                (samples.samples_read, samples.total_queryable_samples),
+                (1, 4)
+            );
+            assert_eq!(
+                provider.series[0]
+                    .source
+                    .counters
+                    .opened
+                    .load(Ordering::Relaxed),
+                1
+            );
+            provider.assert_closed();
+            report.observations.assert_memory_released();
+        }
+    }
+
+    #[test]
+    fn fixed_clock_faults_follow_the_lookup_and_the_original_storage_bounds() {
+        let control = Control::default();
+        for (reference, fail_page, succeeds) in [
+            ("3", 1, true),
+            ("4 offset 1s", 1, false),
+            ("4 offset -8s", 0, false),
+        ] {
+            let query = Engine::default()
+                .compile(
+                    format!("timestamp(counter_total @ {reference})").as_bytes(),
+                    EngineOptions {
+                        lookback_ms: 3000,
+                        ..EngineOptions::default()
+                    },
+                    &control,
+                )
+                .unwrap();
+            let mut provider = FixtureProvider::new(16, 16, 1);
+            provider.series[0].source.fail_page = Some(fail_page);
+            let mut sink = Sink::default();
+            let report = query.execute_streaming_reported(
+                &provider,
+                QueryRequest::Instant { time_ms: 15_000 },
+                &control,
+                &mut sink,
+            );
+            if succeeds {
+                report.result.unwrap();
+                assert_eq!(sink.points, [(15_000, 3.0_f64.to_bits())]);
+                report.observations.assert_memory_released();
+            } else {
+                assert!(matches!(
+                    report.result,
+                    Err(ExecutionError::Evaluation(EvaluationError::Storage(
+                        StorageError::Provider(_)
+                    )))
+                ));
+                assert!(sink.aborted && sink.points.is_empty());
+                report.assert_retained_callback_error_memory();
+            }
+            provider.assert_closed();
+        }
     }
 
     #[test]
