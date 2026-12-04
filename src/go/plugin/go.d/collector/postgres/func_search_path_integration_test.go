@@ -7,11 +7,9 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"os"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 	"github.com/stretchr/testify/assert"
@@ -19,39 +17,17 @@ import (
 )
 
 func TestQueryPlanSearchPathPostgreSQL(t *testing.T) {
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated pg_stat_statements test cluster")
-	}
+	cluster := openQueryPlanTestCluster(t, queryPlanTestDSNEnv)
 	ctx := context.Background()
-	admin := openTestDB(t, dsn, "")
-	var version int
-	require.NoError(t, admin.QueryRowContext(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&version))
-	if version < 120000 {
-		t.Skip("Query Plan requires PostgreSQL 12 or later")
-	}
+	dsn := cluster.dsn
 
 	suffix, password := strings.ToLower(rand.Text()), rand.Text()
 	app := "qp_path_app_" + suffix
 	monitor := "qp_path_monitor_" + suffix
 	database := "qp_path_" + suffix
-	appIdent := pgx.Identifier{app}.Sanitize()
-	monitorIdent := pgx.Identifier{monitor}.Sanitize()
-	dbIdent := pgx.Identifier{database}.Sanitize()
-	for _, role := range []string{appIdent, monitorIdent} {
-		_, err := admin.ExecContext(ctx, "CREATE ROLE "+role+" LOGIN PASSWORD '"+password+"'")
-		require.NoError(t, err, "create a test role")
-		t.Cleanup(func() {
-			_, err := admin.ExecContext(ctx, "DROP ROLE "+role)
-			assert.NoError(t, err)
-		})
-	}
-	_, err := admin.ExecContext(ctx, "CREATE DATABASE "+dbIdent)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, err := admin.ExecContext(ctx, "DROP DATABASE "+dbIdent)
-		assert.NoError(t, err)
-	})
+	appIdent := cluster.createLogin(t, app, password)
+	monitorIdent := cluster.createLogin(t, monitor, password)
+	dbIdent := cluster.createDatabase(t, database)
 	db := openTestDB(t, dsn, database)
 	exec := func(t *testing.T, sql string) {
 		t.Helper()

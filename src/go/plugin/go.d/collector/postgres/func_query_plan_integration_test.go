@@ -6,50 +6,31 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"fmt"
-	"net/url"
-	"os"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated pg_stat_statements test cluster")
-	}
+	cluster := openQueryPlanTestCluster(t, queryPlanTestDSNEnv)
 	ctx := context.Background()
-	admin := openTestDB(t, dsn, "")
-	var database string
-	var version int
-	require.NoError(t, admin.QueryRowContext(ctx,
-		`SELECT current_database(), current_setting('server_version_num')::int`).Scan(&database, &version))
-	if version < 120000 {
-		t.Skip("Query Plan requires PostgreSQL 12 or later")
-	}
+	admin := cluster.admin
+	database, version := cluster.database, cluster.version
 
 	role := "qp_review_" + strings.ToLower(rand.Text())
-	schema := pgx.Identifier{role}.Sanitize()
 	password := rand.Text()
-	_, err := admin.ExecContext(ctx, fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD '%s'", schema, password))
-	require.NoError(t, err, "create the test role")
-	t.Cleanup(func() {
-		_, err := admin.ExecContext(ctx, "DROP ROLE "+schema)
-		assert.NoError(t, err)
-	})
-	_, err = admin.ExecContext(ctx, "CREATE SCHEMA "+schema+" AUTHORIZATION "+schema)
+	schema := cluster.createLogin(t, role, password)
+	_, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema+" AUTHORIZATION "+schema)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_, err := admin.ExecContext(ctx, "DROP SCHEMA "+schema+" CASCADE")
 		assert.NoError(t, err)
 	})
 
-	dsn = queryPlanTestRoleDSN(t, dsn, "", role, password)
+	dsn := queryPlanTestRoleDSN(t, cluster.dsn, "", role, password)
 	db := openTestDB(t, dsn, "")
 	table := schema + ".readings"
 	view := schema + ".locked_readings"
@@ -154,28 +135,4 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 		}
 		assert.ElementsMatch(t, []string{role + ".lower_readings", role + ".upper_readings"}, scanned)
 	})
-}
-
-func queryPlanTestRoleDSN(t *testing.T, dsn, database, role, password string) string {
-	t.Helper()
-	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
-		u, err := url.Parse(dsn)
-		require.NoError(t, err)
-		u.User = url.UserPassword(role, password)
-		query := u.Query()
-		query.Del("user")
-		query.Del("password")
-		if database != "" {
-			u.Path = "/" + database
-			query.Del("dbname")
-			query.Del("database")
-		}
-		u.RawQuery = query.Encode()
-		return u.String()
-	}
-	// The generated identifiers and password consist solely of identifier-safe characters.
-	if database != "" {
-		dsn += " dbname=" + database
-	}
-	return dsn + " user=" + role + " password=" + password
 }

@@ -6,8 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"fmt"
-	"os"
 	"strings"
 	"testing"
 
@@ -25,7 +23,7 @@ func TestQueryPlanStatisticsViewPostgreSQL(t *testing.T) {
 	}{
 		"pg_stat_statements": {
 			provider: "pg_stat_statements",
-			env:      "NETDATA_POSTGRES_TEST_DSN",
+			env:      queryPlanTestDSNEnv,
 		},
 		"pg_stat_monitor": {
 			provider: "pg_stat_monitor",
@@ -39,24 +37,16 @@ func TestQueryPlanStatisticsViewPostgreSQL(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dsn := os.Getenv(tc.env)
-			if dsn == "" {
-				t.Skip(tc.env + " must name an isolated test cluster")
-			}
-			testQueryPlanStatisticsView(t, dsn, tc.provider, tc.version)
+			cluster := openQueryPlanTestCluster(t, tc.env)
+			testQueryPlanStatisticsView(t, cluster, tc.provider, tc.version)
 		})
 	}
 }
 
-func testQueryPlanStatisticsView(t *testing.T, dsn, provider, apiVersion string) {
+func testQueryPlanStatisticsView(t *testing.T, cluster queryPlanTestCluster, provider, apiVersion string) {
 	t.Helper()
 	ctx := context.Background()
-	admin := openTestDB(t, dsn, "")
-	var version int
-	require.NoError(t, admin.QueryRowContext(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&version))
-	if version < 120000 {
-		t.Skip("Query Plan requires PostgreSQL 12 or later")
-	}
+	dsn, admin := cluster.dsn, cluster.admin
 
 	olderAPI := apiVersion == "2.3"
 	createProvider := "CREATE EXTENSION " + provider + " SCHEMA stats"
@@ -80,20 +70,9 @@ SELECT EXISTS (SELECT 1 FROM pg_available_extension_versions WHERE name = $1 AND
 	}
 
 	name := "qp_listing_" + strings.ToLower(rand.Text())
-	ident := pgx.Identifier{name}.Sanitize()
 	password := rand.Text()
-	_, err := admin.ExecContext(ctx, fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD '%s'", ident, password))
-	require.NoError(t, err, "create the test role")
-	t.Cleanup(func() {
-		_, err := admin.ExecContext(ctx, "DROP ROLE "+ident)
-		assert.NoError(t, err)
-	})
-	_, err = admin.ExecContext(ctx, "CREATE DATABASE "+ident)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, err := admin.ExecContext(ctx, "DROP DATABASE "+ident)
-		assert.NoError(t, err)
-	})
+	ident := cluster.createLogin(t, name, password)
+	cluster.createDatabase(t, name)
 
 	db := openTestDB(t, dsn, name)
 	exec := func(t *testing.T, stmt string) {
