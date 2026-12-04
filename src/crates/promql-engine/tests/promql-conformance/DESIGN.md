@@ -2142,6 +2142,38 @@ counters and the output matched. Pricing used stock binaries.
 
 [Signed selector-clock source, fault controls and native costs](streaming-direct-extension-clock-qualification.json)
 
+### Errors from unsupported matrix modifiers
+
+Both evaluators use the same list of range functions allowed with
+`anchored` or `smoothed`. A directly reached range call with literal scalar
+arguments reports an invalid modifier after the query provider opens and the
+evaluation grid is activated. Selection has been registered at that point.
+The engine can return the error without expanding the selector or opening
+a series cursor. Cancellation, a rejected sink begin or a provider-open
+failure can still win. A scalar child with work of its own can also affect
+error order and is outside this admission.
+
+At signed source `4b41966649`, the streaming evaluator passed 13,348 of
+21,442 cases in each build and page-size configuration. All 38 additions
+are error results. The 208,512 previously completed records matched byte
+for byte. Each optimized build passed 1,236 unit tests with two ignored.
+The focused reference tests covered 200 expressions in all twelve cells.
+There were also 708 public provider comparisons. A separate pinned
+Prometheus control showed that evaluating a step-wise literal can exhaust
+an explicit sample limit first. ABI4 exposes cancellation and deadlines.
+Its options have no sample-limit field.
+
+On real DBengine, both evaluators returned the same HTTP 422 status, error
+type and message for `max_over_time` with `anchored` and `predict_linear`
+with `smoothed`. Each ran on grids of one, five and 1,201 ticks. All twelve
+responses used two provider calls and zero metric cursors, page reads
+or pins. For the two expressions, respectively, streaming peak ownership
+was 37,031 and 38,879 B, against 39,069 and 45,151 B for frozen. Each peak
+was constant across the three grids. Failed responses contained no data
+or Prometheus sample statistics.
+
+[Signed modifier source, error-order checks and DBengine results](streaming-matrix-modifier-errors-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
