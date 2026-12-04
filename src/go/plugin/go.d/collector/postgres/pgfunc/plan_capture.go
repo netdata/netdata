@@ -521,6 +521,8 @@ func (s *statementSource) statementsByIdentity(
 		roles[i] = strconv.FormatUint(uint64(id.roleOID), 10)
 		queryIDs[i] = strconv.FormatInt(id.queryID, 10)
 	}
+	// ROWS FROM zips the arrays: PostgreSQL resolves the multi-array unnest(a, b, c) only unqualified, and every
+	// function here is schema-qualified.
 	inner := `SELECT * FROM (
   SELECT s.*, pg_catalog.row_number() OVER (PARTITION BY s."statementDBID", s."roleOID", s."queryID"
     ORDER BY s."totalTime" DESC NULLS LAST, s."rowId") AS rank
