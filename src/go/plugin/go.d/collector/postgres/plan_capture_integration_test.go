@@ -53,8 +53,11 @@ func testPlanCapture(t *testing.T, cluster queryPlanTestCluster, provider string
 	}
 
 	name := "qp_capture_" + strings.ToLower(rand.Text())
+	other := name + "_other"
 	password := rand.Text()
 	ident := cluster.createLogin(t, name, password)
+	// Created before the database, so its cleanup runs after the database and its grants are gone.
+	otherIdent := cluster.createLogin(t, other, password)
 	cluster.createDatabase(t, name)
 	db := openTestDB(t, cluster.dsn, name)
 	exec := func(t *testing.T, db *sql.DB, stmt string) {
@@ -66,12 +69,14 @@ func testPlanCapture(t *testing.T, cluster queryPlanTestCluster, provider string
 		"CREATE EXTENSION pg_stat_statements",
 		"GRANT pg_monitor TO " + ident,
 		"CREATE SCHEMA sample",
-		"CREATE TABLE sample.readings (id integer, value integer)",
+		// Autovacuum would set the visibility map mid-test and turn the plan into an index-only scan: a real plan
+		// change, but not the one the test makes.
+		"CREATE TABLE sample.readings (id integer, value integer) WITH (autovacuum_enabled = false)",
 		"INSERT INTO sample.readings SELECT g, g % 1000 FROM pg_catalog.generate_series(1, 20000) g",
 		"CREATE INDEX readings_value ON sample.readings (value)",
-		"ANALYZE sample.readings",
-		"GRANT USAGE ON SCHEMA sample TO " + ident,
-		"GRANT SELECT ON sample.readings TO " + ident,
+		"VACUUM ANALYZE sample.readings",
+		"GRANT USAGE ON SCHEMA sample TO " + ident + ", " + otherIdent,
+		"GRANT SELECT ON sample.readings TO " + ident + ", " + otherIdent,
 	}
 	if provider == "pg_stat_monitor" {
 		setup = append(setup, "CREATE EXTENSION pg_stat_monitor")
@@ -80,32 +85,53 @@ func testPlanCapture(t *testing.T, cluster queryPlanTestCluster, provider string
 		exec(t, db, stmt)
 	}
 
-	// The workload runs as the job's role: default mode plans the statements of its own role.
+	// The job's role runs the test statement, which default mode plans. Another role, which cannot assume the job's
+	// role, runs a second statement: only plan_all_statements plans it.
 	const statement = "SELECT count(*) FROM sample.readings WHERE value = 7"
+	const otherStatement = "SELECT count(*) FROM sample.readings WHERE id = 5"
 	roleDSN := queryPlanTestRoleDSN(t, cluster.dsn, name, name, password)
 	workload := openTestDB(t, roleDSN, "")
+	otherWorkload := openTestDB(t, queryPlanTestRoleDSN(t, cluster.dsn, name, other, password), "")
 	run := func(t *testing.T) {
 		t.Helper()
 		for range 20 {
 			exec(t, workload, statement)
+			exec(t, otherWorkload, otherStatement)
 		}
 	}
+	identity := func(t *testing.T, role, condition string) pgfunc.CaptureStatement {
+		t.Helper()
+		var id pgfunc.CaptureStatement
+		require.NoError(t, db.QueryRowContext(ctx, `
+SELECT DISTINCT dbid, userid, queryid FROM pg_stat_statements
+WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND userid = (SELECT oid FROM pg_roles WHERE rolname = $1)
+  AND query LIKE 'SELECT count(*) FROM sample.readings WHERE ' || $2 || ' = %'`, role, condition,
+		).Scan(&id.DatabaseOID, &id.RoleOID, &id.QueryID))
+		return id
+	}
 
-	c := New()
-	c.DSN, c.UpdateEvery, c.MaxStatements = roleDSN, 1, 100
-	c.Functions.QueryPlan.History = true
-	c.planHistory = newTestPlanHistory(t)
+	history := newTestPlanHistory(t)
+	newCollector := func(t *testing.T, job string, planAll bool) *Collector {
+		t.Helper()
+		c := New()
+		c.Name, c.DSN, c.UpdateEvery, c.MaxStatements = job, roleDSN, 1, 100
+		c.Functions.QueryPlan.History = true
+		c.Functions.QueryPlan.PlanAllStatements = planAll
+		c.planHistory = history
+		require.NoError(t, c.Init(ctx))
+		t.Cleanup(func() { c.Cleanup(context.Background()) })
+		require.NoError(t, c.Check(ctx))
+		require.NotNil(t, c.planCapture)
+		return c
+	}
+	c := newCollector(t, "default", false)
 	now := time.Now()
 	c.now = func() time.Time { return now }
-	require.NoError(t, c.Init(ctx))
-	t.Cleanup(func() { c.Cleanup(context.Background()) })
-	require.NoError(t, c.Check(ctx))
-	require.NotNil(t, c.planCapture)
 
-	var want pgfunc.CaptureStatement
-	var queryID string
+	var want, otherWant pgfunc.CaptureStatement
 	// rank collects, then takes the ranking the collection queued for capture and runs its round.
-	rank := func(t *testing.T, advance time.Duration) {
+	rank := func(t *testing.T, advance time.Duration) []pgfunc.CaptureStatement {
 		t.Helper()
 		now = now.Add(advance)
 		require.NoError(t, collectCycle(t, c))
@@ -116,27 +142,35 @@ func testPlanCapture(t *testing.T, cluster queryPlanTestCluster, provider string
 			t.Fatal("the ranking queued no capture round")
 		}
 		require.Contains(t, stmts, want, "the test statement is charted")
+		require.Contains(t, stmts, otherWant, "the other role's statement is charted")
 		c.captureRound(ctx, stmts)
+		return stmts
 	}
-	events := func(t *testing.T) []map[string]any {
+	events := func(t *testing.T, job string, id pgfunc.CaptureStatement) []map[string]any {
 		t.Helper()
-		return queryPlanHistory(t, c.planHistory.root,
-			`{"last": 10, "direction": "backward", "selections": {"PGPLAN_QUERYID": ["`+queryID+`"]}}`)
+		return queryPlanHistory(t, history.root, fmt.Sprintf(
+			`{"last": 10, "direction": "backward", "selections": {"PGPLAN_JOB": [%q], "PGPLAN_QUERYID": ["%d"]}}`,
+			job, id.QueryID))
+	}
+	// waitEvents returns the events once n are in the journal: the writer appends them in the background, in order.
+	waitEvents := func(t *testing.T, job string, id pgfunc.CaptureStatement, n int) []map[string]any {
+		t.Helper()
+		var got []map[string]any
+		require.Eventually(t, func() bool {
+			got = events(t, job, id)
+			return len(got) >= n
+		}, 10*time.Second, 50*time.Millisecond)
+		require.Len(t, got, n)
+		return got
 	}
 
 	run(t)
-	require.NoError(t, db.QueryRowContext(ctx, `
-SELECT DISTINCT dbid, userid, queryid FROM pg_stat_statements
-WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) AND query LIKE 'SELECT count(*) FROM sample.readings%'`,
-	).Scan(&want.DatabaseOID, &want.RoleOID, &want.QueryID))
-	queryID = fmt.Sprint(want.QueryID)
+	want, otherWant = identity(t, name, "value"), identity(t, other, "id")
 	require.NoError(t, collectCycle(t, c))
 	run(t)
-	rank(t, statementReadEvery) // the first ranking is at the second statement read
+	stmts := rank(t, statementReadEvery) // the first ranking is at the second statement read
 
-	got := events(t)
-	require.Len(t, got, 1)
-	first := got[0]
+	first := waitEvents(t, "default", want, 1)[0]
 	assert.Equal(t, pgfunc.PlanEventObserved, first["PGPLAN_EVENT"])
 	assert.Equal(t, source, first["PGPLAN_SOURCE"])
 	assert.Equal(t, name, first["PGPLAN_DATABASE"])
@@ -144,13 +178,46 @@ WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) AN
 	assert.Contains(t, first["PGPLAN_PLAN"], "readings_value")
 	require.NotEmpty(t, first["PGPLAN_FINGERPRINT"])
 
+	t.Run("history off", func(t *testing.T) {
+		off := New()
+		off.Name, off.DSN, off.UpdateEvery, off.MaxStatements = "off", roleDSN, 1, 100
+		off.planHistory = history
+		offNow := time.Now()
+		off.now = func() time.Time { return offNow }
+		require.NoError(t, off.Init(ctx))
+		t.Cleanup(func() { off.Cleanup(context.Background()) })
+		require.NoError(t, off.Check(ctx))
+		require.Nil(t, off.planCapture)
+
+		require.NoError(t, collectCycle(t, off))
+		run(t)
+		offNow = offNow.Add(statementReadEvery)
+		require.NoError(t, collectCycle(t, off))
+		assert.NotEmpty(t, off.stmts.selected, "the job charts statements")
+		assert.Nil(t, off.captureQueue, "rankings are not queued for capture")
+		assert.Empty(t, events(t, "off", want))
+	})
+
+	t.Run("plan_all_statements", func(t *testing.T) {
+		if source != pgfunc.PlanSourceGeneric {
+			// Recorded plans are read from the view, not planned: the role decision does not apply.
+			waitEvents(t, "default", otherWant, 1)
+			return
+		}
+		wide := newCollector(t, "wide", true)
+		wide.captureRound(ctx, stmts)
+		got := waitEvents(t, "wide", otherWant, 1)
+		assert.Equal(t, pgfunc.PlanEventObserved, got[0]["PGPLAN_EVENT"])
+		assert.Equal(t, other, got[0]["PGPLAN_USER"])
+		// The default round's events were written before the wide round's.
+		assert.Empty(t, events(t, "default", otherWant), "default mode does not plan another role's statement")
+	})
+
 	exec(t, db, "DROP INDEX sample.readings_value")
 	run(t) // a recorded plan is in use only once executions use it
 	rank(t, statementRankEvery)
 
-	got = events(t)
-	require.Len(t, got, 2)
-	changed := got[0]
+	changed := waitEvents(t, "default", want, 2)[0]
 	assert.Equal(t, pgfunc.PlanEventChanged, changed["PGPLAN_EVENT"])
 	assert.Equal(t, source, changed["PGPLAN_SOURCE"])
 	assert.Equal(t, first["PGPLAN_FINGERPRINT"], changed["PGPLAN_PREVIOUS_FINGERPRINT"])
