@@ -2643,6 +2643,38 @@ qualified separately. The stage 3 replay cost register retains the
 decoder-prefix measurement.
 [Storage traces, matched timings and instruction attribution](streaming-retained-fixed-prediction-qualification.json)
 
+At `600f5274f0`, moving sum, average and extrapolated rate windows can
+feed the histogram count, sum and average functions through the existing
+statistics decoder. Histogram standard deviation and variance over an
+extrapolated rate use full buckets. A histogram-only opening that needs
+statistics replay records its first member's forward reset hint in one
+byte. A later overlapping window may inherit that hint from a predecessor
+outside the window. In the pinned sum and average controls, starting
+fresh at the same tick preserved the value and removed a reset-collision
+info. A replay decoder restores the opening hint before inferring the
+remaining headers in order.
+
+Streaming completed 13,564 of 21,442 cases in all six cells. All 24 gains
+came from optional-profile expressions. All 209,892 previously completed
+responses were identical. Both optimized suites passed 1,246 tests with
+two ignored. The focused set included 1,608 exact frozen answers, 1,488
+exact streaming answers and 120 expected declines before sampling.
+The first resource comparison found 16 extra bytes per active series on
+the ordinary mixed and native-histogram path. The charge is fixed across
+window counts. Float series showed no increase.
+
+The public C provider supplied histograms for 2,760 ABI checks. At 20
+series with 160 buckets, header count over a moving sum fetched 1,980
+positions with one live cursor and 22,907 B peak owned. Full variance
+over rate fetched 4,000 with one live cursor and 25,443 B peak owned.
+DBengine stores floats. Its separate 20-gauge checks returned no rows
+and 4,800 logical units on both evaluators. Header count fetched 9,003
+positions through 20 readers, against frozen's 283,724 through 640.
+Full variance fetched 4,800 through 20, against 149,100 through 960,
+and preserved the pinned counter-name info. These storage checks were
+untimed.
+[Moving histogram header replay, costs and float-only storage controls](streaming-moving-histogram-header-replay-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
