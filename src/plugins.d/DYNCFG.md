@@ -44,6 +44,9 @@ Where:
       the plugin reports it again. A reply to `enable`, including the one Netdata sends at registration, sets the
       status from its code (`200` running, `202` accepted), so a plugin that keeps the configuration on standby
       sends `CONFIG <id> status standby` after that reply
+    - `orphan`: Set by Netdata, not sent by plugins: no running plugin serves the configuration, because its plugin
+      has not registered it yet (for example after a restart) or has stopped. Users can only remove it
+    - `none`: No known status. Netdata reads an unknown word as `none` and ignores it in `CONFIG <id> status`
 - `type` can be:
     - `single`: A single configuration object (not addable or removable by users)
     - `template`: A template for creating multiple job configurations
