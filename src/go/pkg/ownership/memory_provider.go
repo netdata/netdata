@@ -17,7 +17,9 @@ import (
 //
 // Without SetGroups every group is accepted and an empty group is its own
 // group. With SetGroups, an unknown group answers StatusNoGroup and an empty
-// group means the only configured group.
+// group means the only configured group. A lease is held per consumer, group
+// as the consumer spells it, and unit, so a release through the empty group
+// leaves the lease the same consumer holds through the explicit name.
 type MemoryProvider struct {
 	mu       sync.Mutex
 	instance uint64
@@ -32,6 +34,8 @@ type MemoryProvider struct {
 	calls    int
 }
 
+// leaseKey names one lease holder: the unit carries the group as the
+// consumer spells it.
 type leaseKey struct {
 	consumer uint64
 	unit     unitKey
@@ -41,8 +45,10 @@ type leaseKey struct {
 type Lease struct {
 	ConsumerID   uint64
 	ConsumerName string
-	// Unit carries the resolved group.
-	Unit       Unit
+	// Unit is the unit as the consumer sent it, its group as spelled.
+	Unit Unit
+	// Group is the group the provider resolved the spelling to.
+	Group      string
 	Collecting bool
 	Expires    time.Time
 }
@@ -115,7 +121,8 @@ func (p *MemoryProvider) Calls() int {
 	return p.calls
 }
 
-// Leases returns the live leases, ordered by consumer, group and unit.
+// Leases returns the live leases, ordered by consumer, spelled group and
+// unit.
 func (p *MemoryProvider) Leases() []Lease {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -149,17 +156,16 @@ func (p *MemoryProvider) HandleOwnership(req *Request) (Reply, bool) {
 
 func (p *MemoryProvider) applyLocked(req *Request, item Item) Status {
 	group, ok := p.resolveGroupLocked(item.Unit.Group)
-	key := leaseKey{consumer: req.ConsumerID, unit: unitKey{group: group, id: item.Unit.ID}}
+	key := leaseKey{consumer: req.ConsumerID, unit: item.Unit.key()}
 	if item.Release {
 		delete(p.leases, key)
 		return StatusReleased
 	}
-	unit := item.Unit
-	unit.Group = group
 	lease := &Lease{
 		ConsumerID:   req.ConsumerID,
 		ConsumerName: req.ConsumerName,
-		Unit:         unit,
+		Unit:         item.Unit,
+		Group:        group,
 		Collecting:   item.Collecting,
 		Expires:      p.now().Add(p.lease),
 	}
@@ -177,7 +183,7 @@ func (p *MemoryProvider) applyLocked(req *Request, item Item) Status {
 		return StatusNoGroup
 	}
 	p.leases[key] = lease
-	if status, ok := p.verdicts[key.unit]; ok {
+	if status, ok := p.verdicts[unitKey{group: group, id: item.Unit.ID}]; ok {
 		return status
 	}
 	return StatusOwned

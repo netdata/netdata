@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"net"
 	"net/netip"
@@ -197,6 +198,9 @@ type Peer struct {
 	// Advertised is what the member advertises: its decision.Member with the latest unit list this member holds
 	// for it. Meaningful while the member is alive.
 	Advertised decision.Member
+	// Nodes maps a unit of Advertised.Units to the node its jobs report into, for the units whose node the member
+	// knows; nil when it knows none.
+	Nodes map[string]NodeID
 	// UnitsCurrent reports whether the unit list held is the one its metadata announces.
 	UnitsCurrent bool
 	// Since is when the member entered its membership state or, while alive, its advertised state.
@@ -247,6 +251,7 @@ type record struct {
 
 type heldList struct {
 	units  []decision.HeldUnit
+	nodes  map[string]NodeID
 	digest uint64
 }
 
@@ -287,7 +292,7 @@ func New(cfg Config) (*Membership, error) {
 	if err := m.setLocal(decision.Member{
 		ID:    cfg.ID,
 		State: decision.StatePending,
-	}); err != nil {
+	}, nil); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -362,11 +367,12 @@ func (m *Membership) Stop(graceful bool) {
 	}
 }
 
-// Advertise sets what this member advertises: its state, epoch and units. Peers receive it in the background.
-func (m *Membership) Advertise(self decision.Member) error {
+// Advertise sets what this member advertises: its state, epoch and units, with the node of each unit whose node is
+// known. Peers receive it in the background.
+func (m *Membership) Advertise(self decision.Member, nodes map[string]NodeID) error {
 	m.mu.Lock()
 	prevMeta, prevUnits := m.meta, m.units
-	err := m.setLocal(self)
+	err := m.setLocal(self, nodes)
 	metaChanged := string(prevMeta) != string(m.meta)
 	unitsChanged := string(prevUnits) != string(m.units)
 	m.mu.Unlock()
@@ -383,10 +389,11 @@ func (m *Membership) Advertise(self decision.Member) error {
 }
 
 // setLocal encodes this member's advertisement. The caller holds mu, or is New.
-func (m *Membership) setLocal(self decision.Member) error {
+func (m *Membership) setLocal(self decision.Member, nodes map[string]NodeID) error {
 	units, count, digest, err := EncodeUnitList(UnitList{
 		Member: m.cfg.ID,
 		Units:  self.Units,
+		Nodes:  nodes,
 	})
 	if err != nil {
 		return err
@@ -427,6 +434,7 @@ func (m *Membership) View() View {
 		}
 		if l, ok := m.lists[r.id]; ok {
 			p.Advertised.Units = slices.Clone(l.units)
+			p.Nodes = maps.Clone(l.nodes)
 			p.UnitsCurrent = l.digest == r.meta.UnitDigest
 		} else {
 			p.UnitsCurrent = r.meta.UnitCount == 0
@@ -837,6 +845,7 @@ func (m *Membership) receiveUnits(b []byte) {
 	if known {
 		m.lists[l.Member] = heldList{
 			units:  l.Units,
+			nodes:  l.Nodes,
 			digest: digest,
 		}
 	}

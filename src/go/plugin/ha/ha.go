@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package ha composes the high availability plugin: the per-group module and the
-// process-level status and takeover Functions, over the process registries that New
-// creates.
+// Package ha composes the high availability plugin: the per-group module, the
+// process-level status and takeover Functions, and the collection ownership service,
+// over the process registries that New creates.
 package ha
 
 import (
+	"log/slog"
 	"path/filepath"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/composition"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/collector/group"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/ownersvc"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/statusfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/takeoverfunc"
@@ -25,19 +29,32 @@ type Dependencies struct {
 	MemberID string
 	// MemberName is this Agent's host name.
 	MemberName string
+	// RunDir is the Agent's run directory, as the Agent exports it (netipcenv.RunDir); the collection ownership
+	// endpoint lives there.
+	RunDir string
+	// AuthToken authenticates local plugins on the endpoint (netipcenv.AuthToken). AuthTokenErr, when set, means
+	// the token is not available, and the endpoint is not served.
+	AuthToken    uint64
+	AuthTokenErr error
 }
 
-// Components separates the module registry from the process Functions.
+// Components separates the module registry from the process Functions and services.
 type Components struct {
 	Collectors collectorapi.Registry
 	Functions  []funcapi.ProcessFunctionProvider
+	Services   []composition.ProcessService
 }
 
 // New builds the plugin's components over one status registry shared by every
-// group job and the Functions, and the listener and hand-off registries shared by
-// every group job.
+// group job and the Functions, the listener and hand-off registries shared by
+// every group job, and one ownership service that every group job registers with.
 func New(deps Dependencies) Components {
 	registry := status.NewRegistry()
+	ownership := ownersvc.New(ownersvc.Endpoint{
+		RunDir:    deps.RunDir,
+		AuthToken: deps.AuthToken,
+		Err:       deps.AuthTokenErr,
+	}, logger.New().With(slog.String("component", "collection ownership")))
 	collectors := collectorapi.Registry{}
 	collectors.Register("group", group.Creator(group.Dependencies{
 		Registry: registry,
@@ -48,6 +65,7 @@ func New(deps Dependencies) Components {
 		},
 		Listeners: group.NewListeners(),
 		Handoffs:  group.NewHandoffs(),
+		Ownership: ownership,
 	}))
 	return Components{
 		Collectors: collectors,
@@ -63,5 +81,6 @@ func New(deps Dependencies) Components {
 				NewHandler: func() funcapi.MethodHandler { return takeoverfunc.New(registry) },
 			},
 		},
+		Services: []composition.ProcessService{ownership},
 	}
 }

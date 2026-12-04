@@ -225,7 +225,7 @@ func TestGroupMembership(t *testing.T) {
 		State: decision.StateActive,
 		Epoch: 3,
 		Units: units,
-	}))
+	}, map[string]NodeID{"u2": {7}}))
 	g.waitView(t, "the advertisement reaches the others", func(id string, v View) bool {
 		if id == "b" {
 			return true
@@ -240,6 +240,7 @@ func TestGroupMembership(t *testing.T) {
 		Epoch: 3,
 		Units: units,
 	}, p.Advertised)
+	assert.Equal(t, map[string]NodeID{"u2": {7}}, p.Nodes)
 	assert.Equal(t, "host-b", p.Name)
 }
 

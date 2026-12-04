@@ -26,6 +26,10 @@ const ServiceName = "collection-ownership"
 const (
 	// DefaultLease is the lease a provider applies unless configured otherwise.
 	DefaultLease = 30 * time.Second
+	// MinLease is the shortest lease a provider may apply. With the renewal
+	// clamped to at least MinRenew, a shorter lease leaves a consumer less
+	// than one renewal of margin; the server adapter rejects it.
+	MinLease = 2 * time.Second
 	// DefaultRenew is the renewal interval a provider asks for unless configured
 	// otherwise.
 	DefaultRenew = 5 * time.Second

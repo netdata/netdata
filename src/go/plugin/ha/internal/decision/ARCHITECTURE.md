@@ -30,7 +30,7 @@ flowchart LR
     end
     core[decision.Core]
     transport -- "peers: ID, state, epoch, units and claims" --> core
-    server -- "Lease(unit, now)" --> core
+    server -- "SetUnits(units)" --> core
     timer -- "Evaluate(now, peers)" --> core
     core -- "Decision.Self" --> transport
     core -- "PersistEpoch, Self.Epoch" --> store
@@ -42,9 +42,8 @@ flowchart LR
 |---|---|
 | `Config.Self` | This member's identity, unique in the group. |
 | `Config.HoldDown` | How long a member waits without seeing an active member before it takes over. The caller's configuration owns the value and its bounds. |
-| `Config.LeaseTTL` | How long a local consumer lease on a unit lasts without renewal. |
 | `New(cfg, epoch, now)` | This member's persisted takeover epoch, and the start time. |
-| `Lease(unit, now)` | A local consumer asked about `unit`. The unit is in this member's list while the lease is unexpired. |
+| `SetUnits(units)` | The units this member has: those its local consumers hold a live lease on. The caller keeps the leases (per consumer, group spelling and unit) and sets the whole list whenever it changes. |
 | `Promote()` | An operator asked this member to take the active role. |
 | `Snapshot(now)`, `Resume(cfg, snapshot, now)` | A runtime of this member stops and another runtime of the same member in the same process replaces it (role rule 7). |
 | `Evaluate(now, peers)` | The peers this member sees now, each with what it last advertised: ID, state, takeover epoch, and its units, each with whether it collects it. |
@@ -57,7 +56,7 @@ flowchart LR
 | `ActiveMembers`, `Split()` | Every visible active member, first-ranked first. More than one is a split. |
 | `Units` | Every unit this member or a visible peer has: owner (or empty) and candidates. |
 | `Unit(id)`, `Owns(id)`, `Unit.SingleCandidate()` | Lookups for the ownership server and the status view. |
-| `NextEvaluation` | When the decision can change with no new view or lease: a hold-down end or a lease expiry. |
+| `NextEvaluation` | When the decision can change with no new view or unit list: a hold-down end. |
 
 ## States
 
@@ -101,9 +100,9 @@ runtime's state instead of `pending`.
 5. An `active` member stays active until it sees an active member that ranks above it; then it is `standby`.
 6. A promoted member takes over at its next evaluation, unless it is already active.
 7. A runtime that replaces a stopped runtime of the same member in the same process (a configuration change)
-   resumes its state, epochs, claims and leases when it starts within the carry-over lifetime: half the shorter of
+   resumes its state, epochs and claims when it starts within the carry-over lifetime: half the shorter of
    the two runtimes' hold-downs after the snapshot. A resumed `pending` member waits a full hold-down from its
-   resume, as it has not seen any peer yet. Later, it starts `pending` with the snapshot's epochs and leases and no
+   resume, as it has not seen any peer yet. Later, it starts `pending` with the snapshot's epochs and no
    claims. Peers start their hold-down no earlier than they see the stopped runtime leave, so with equal
    hold-downs a resumed member has at least half a hold-down to rejoin and advertise its state before any peer can
    take over; members of a group SHOULD share one hold-down.
@@ -117,7 +116,8 @@ runtime's state instead of `pending`.
 
 ### Units
 
-1. A member has a unit while a local lease on it is unexpired. A lease expires `LeaseTTL` after its latest renewal.
+1. A member has a unit while one of its local consumers holds a live lease on it, as the caller sets them. The leases
+   are the caller's, so they outlive a runtime replacement.
 2. The candidates of a unit are the visible members that have it, this member included.
 3. A member claims a unit when it advertises it as collected. Its advertisement follows its own latest decision, so a
    member claims exactly the units it owns. A member that starts claims nothing.
@@ -137,7 +137,7 @@ runtime's state instead of `pending`.
 - Peer entries with an empty ID or this member's ID are ignored. Of two entries with one ID, the first-ranked is used,
   and of two that rank equal, the more advanced state (`active`, then `standby`, then `pending`).
 - Empty unit strings are ignored. A unit repeated in one list counts once, as claimed if any entry claims it.
-- The caller passes a non-decreasing time. A lease renewal older than the current one does not shorten the lease.
+- The caller passes a non-decreasing time.
 
 ## Invariants
 
@@ -147,7 +147,7 @@ runtime's state instead of `pending`.
 | Once every member runs and sees every other member, exactly one member is active within twice the hold-down plus one exchange of advertisements. | Two active members that see each other leave only the first-ranked one active (rule 5); with none, the first-ranked pending member takes over (rules 2 and 3) and the others turn `standby` (rule 4). | `TestModel`; the bound by the per-round pending check |
 | No evaluating member stays `pending` for twice the hold-down. | Rule 3. | Every round of `TestScenarios` and `TestModel` |
 | Once views converge, every unit has exactly one owner, and only that member claims it. | With an active member visible every unit has an owner; all members pick the same one, and each advertises its own decision. | `TestModel` |
-| With no failure, membership change or unit list change, nothing moves, units the active member lacks included. | No rule depends on time except the hold-down and leases, which only act when no active member is visible or a lease stops being renewed; an owner keeps claiming its units, and a claim outranks a higher-ranked holder. | `TestModel` (one quiet minute after convergence), quiet steps in `TestScenarios` |
+| With no failure, membership change or unit list change, nothing moves, units the active member lacks included. | No rule depends on time except the hold-down, which only acts when no active member is visible; an owner keeps claiming its units, and a claim outranks a higher-ranked holder. | `TestModel` (one quiet minute after convergence), quiet steps in `TestScenarios` |
 | No automatic failback, of the active role or of a unit. | A returning member starts `pending`, sees the active member and turns `standby`; role rule 5 only compares active members. A resumed runtime keeps its role only within the carry-over lifetime, before any peer can take over (rule 7). A returning member that starts `pending` claims nothing, so the units it collected stay with the members that took them. | `TestScenarios` (the old owner restarts; a higher-ranked holder returns), `TestModel` (the first-ranked member that is not active crashes and returns) |
 | The epoch is persisted before it is advertised. | `PersistEpoch` is set exactly once per epoch change; the caller contract orders the write. | `TestEvaluate`; every round of the simulated group checks that the persisted epoch equals the advertised one |
 
@@ -160,9 +160,9 @@ runtime's state instead of `pending`.
 | The active member fails | Others turn `pending`, keep the units they collect, and the first-ranked takes over after the hold-down. The units only the failed member collected have no owner until then. |
 | Partition | Each side without an active member elects its own after the hold-down; both sides collect units both have. |
 | Heal | The first-ranked active member (higher epoch, then lower ID) stays active and the other turns `standby` at once. That is normally the member that took over last; a member that restarted during the partition may have forgotten higher epochs and lose. A unit collected on both sides stays with the active member if it has it, and otherwise with the first-ranked collector. |
-| A member starts | It claims nothing and owns nothing until it sees an active member or takes over. A member that starts alone leaves its units uncollected for one hold-down. |
+| A member starts | It claims nothing and owns nothing until it sees an active member or takes over. Units nobody owns meanwhile are answered `PENDING` by the plugin, so its consumers keep their state: units they still collect, after a restart of the coordinator alone, stay collected, and nothing new starts. A member that starts alone with plugins that start too leaves their units uncollected for one hold-down; a group without a listener promotes itself at once (plugin `ARCHITECTURE.md`), so it has no such gap. |
 | The active member's configuration changes | Its new runtime resumes active with the same epoch and claims when it starts within the carry-over lifetime. Peers go `pending` when they see it leave and return to `standby` when it rejoins and advertises; the lifetime leaves it at least half a hold-down for that, and a rejoin slower than the rest of the peers' hold-down lets a peer take over, after which it turns `standby`. A replacement longer than the lifetime starts `pending` and turns `standby` if a peer took over. |
-| The active member restarts | It returns `pending` and ranks first by its epoch, so it takes the role back after the hold-down if no other member took over meanwhile; the gap equals the hold-down. A restart longer than the time others need to take over leaves the role with them. |
+| The active member restarts | It returns `pending` and ranks first by its epoch, so it takes the role back after the hold-down if no other member took over meanwhile. When only its coordinator restarted, its plugins keep collecting through the hold-down (their units have no owner, so they keep their state); when the whole Agent restarted, its plugins start over and the gap equals the hold-down. A restart longer than the time others need to take over leaves the role with them, and its plugins stand by once it sees the active member. |
 | A paused active member resumes | It trusts its view: it stays active until the view shows the member that took over, then steps down. |
 | Link flaps shorter than the hold-down | Nothing moves: the hold-down restarts each time the active member is seen again. |
 | Link flaps longer than the hold-down | Each flap is a partition and moves the active role; after the last heal one member stays active. |
@@ -182,7 +182,7 @@ the questions below open. Each is settled as follows; the alternatives were cons
 | Whom a pending member defers to | Only higher-ranked `pending` peers, which is why members advertise `pending` apart from `standby`. | Defer to any higher-ranked peer, which makes a member that sees only a standby peer wait twice the hold-down. |
 | The hold-down value | Configuration of the caller; the core requires a positive duration. | A fixed constant. |
 | Owner of a unit the active member lacks | Sticky: its collector keeps it, as advertised in each member's claims. | The first-ranked candidate recomputed from the view, which moves a unit back when a higher-ranked holder returns: a per-unit failback. |
-| Units while no active member is visible | Keep collecting what a member collects; claim nothing new, so a member that starts alone waits one hold-down. | Own every unit at once, which collects twice at every start. |
+| Units while no active member is visible | Keep collecting what a member collects; claim nothing new, so a member that starts alone waits one hold-down. A unit without an owner tells the member's consumers to keep their state, so a coordinator restart stops nothing. | Own every unit at once, which collects twice at every start. |
 | Handover | The target takes over with a higher epoch; the heal rule moves the old active member to `standby`. Both collect until it sees the target. | A two-phase handover where the old member steps down first, which needs a confirmation message. |
 | Role across a runtime replacement in one process | Resume within half the hold-down (rule 7), so a configuration change does not stop collection. | Start `pending`, which stops the units of the active member for one hold-down on every configuration change. |
 | Role after a process restart | Always start `pending`; the persisted epoch makes the old active member first-ranked, so it regains the role after one hold-down if nobody took over. | Persist the role and resume active at once, which collects on both members if another took over meanwhile. |
@@ -201,11 +201,11 @@ the questions below open. Each is settled as follows; the alternatives were cons
 
 ## Caller contract
 
-- Call `Evaluate` when the view changes, after `Lease` or `Promote`, and at `NextEvaluation`.
+- Call `Evaluate` when the view changes, after `SetUnits` or `Promote`, and at `NextEvaluation`.
 - Persist `Self.Epoch` when `PersistEpoch` is set, before publishing `Self` to peers; pass the persisted epoch to `New`
   on restart.
 - Pass a monotonic time. Serialize calls: a `Core` is not safe for concurrent use.
-- Answer a consumer with `Owns(unit)` from the decision that followed its `Lease`.
+- Answer a consumer from the decision that followed the `SetUnits` that included its unit.
 - When a runtime stops, take `Snapshot` after its last evaluation and before it tells its peers that it stops; hand
   it only to a runtime of the same member in the same process, which calls `Resume` instead of `New`.
 

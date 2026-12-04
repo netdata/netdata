@@ -349,14 +349,25 @@ func TestStatusFunctionSatisfiesUISchema(t *testing.T) {
 	a := startAgent(t, configDir(t, "jobs:\n  - name: files\n"), t.TempDir())
 	a.enable(t, "ha:collector:group:files")
 	a.waitEpochs(t, map[string]uint64{"files": 1})
-	for name, test := range map[string]struct{ command, payload string }{
-		"info": {command: "ha-status info"},
-		"data": {command: "ha-status"},
-		"body": {command: "ha-status", payload: `{"timeout":120000,"last":200}`},
+	for name, test := range map[string]struct {
+		command, payload string
+		// column is one the requested view has and the other view lacks.
+		column string
+	}{
+		"info":       {command: "ha-status info"},
+		"data":       {command: "ha-status", column: "Member"},
+		"body":       {command: "ha-status", payload: `{"timeout":120000,"last":200}`, column: "Member"},
+		"units":      {command: "ha-status view:units", column: "Candidate Count"},
+		"units body": {command: "ha-status", payload: `{"timeout":120000,"selections":{"view":["units"]}}`, column: "Candidate Count"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			response := a.mustRequest(t, test.command, test.payload)
 			require.NoError(t, schema.Validate(response))
+			if test.column != "" {
+				columns, ok := response["columns"].(map[string]any)
+				require.True(t, ok, "no columns")
+				assert.Contains(t, columns, test.column)
+			}
 		})
 	}
 	a.stop(t)
@@ -490,4 +501,35 @@ func TestTakeoverFunction(t *testing.T) {
 	// The request is only queued here; that a takeover leaves an active member's role and epoch is checked where
 	// the decision is made (TestEvaluate in internal/decision).
 	a.stop(t)
+}
+
+// The Agent replays every saved Dynamic Configuration group as soon as the plugin registers the group template. This
+// measures how long the plugin takes from its start to that moment, and from then until every replayed group runs:
+// the whole path the ownership service's start window, counted from the process start, must cover. The requests are
+// sent one after another, as a slower stand-in for the Agent's replay; the groups have no listener.
+func TestReplayedGroupsStartWithinTheStartWindow(t *testing.T) {
+	for _, groups := range []int{5, 50} {
+		t.Run(fmt.Sprintf("%d groups", groups), func(t *testing.T) {
+			started := time.Now()
+			a := startAgent(t, configDir(t, ""), t.TempDir())
+			a.waitWire(t, "CONFIG ha:collector:group create")
+			start := time.Now()
+			t.Logf("group template registered %v after the plugin started", start.Sub(started))
+			want := make(map[string]uint64, groups)
+			for i := range groups {
+				name := fmt.Sprintf("dc%02d", i)
+				a.mustRequest(t, "config ha:collector:group add "+name, `{"update_every":1}`)
+				a.enable(t, "ha:collector:group:"+name)
+				want[name] = 1
+			}
+			a.waitEpochs(t, want)
+			t.Logf("%d replayed groups running %v after the template, %v after the plugin started",
+				groups, time.Since(start), time.Since(started))
+			// The service answers PENDING to a group it cannot route for 30 s after the process starts; the replay
+			// must take a small part of that, so a loaded host stays inside it.
+			const startWindow = 30 * time.Second
+			assert.Less(t, time.Since(started), startWindow/3)
+			a.stop(t)
+		})
+	}
 }

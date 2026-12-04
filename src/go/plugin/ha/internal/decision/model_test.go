@@ -20,8 +20,8 @@ const (
 	modelSeedBase  = 20261203
 	modelSchedules = 200
 	// modelSettle exceeds the longest path to one active member after everything heals (twice the hold-down plus a
-	// round to step down) and the lease duration.
-	modelSettle = 3*testHoldDown + testLeaseTTL + 5*testTick
+	// round to step down).
+	modelSettle = 3*testHoldDown + 5*testTick
 	modelQuiet  = time.Minute
 )
 

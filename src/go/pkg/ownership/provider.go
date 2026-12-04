@@ -35,7 +35,8 @@ type Reply struct {
 	// ProviderInstance is random per provider start and never zero.
 	ProviderInstance uint64
 	// Lease is the lease the provider applies; Renew is when the consumer
-	// should renew. Both are positive whole milliseconds and Renew <= Lease.
+	// should renew. Both are whole milliseconds, Lease is at least MinLease
+	// and Renew is positive and at most Lease.
 	Lease time.Duration
 	Renew time.Duration
 	// Statuses answers Items in order: StatusReleased for every release,
@@ -135,8 +136,8 @@ func replyContractViolation(req *Request, reply *Reply) string {
 	switch {
 	case reply.ProviderInstance == 0:
 		return "zero provider instance"
-	case reply.Lease <= 0 || reply.Lease > maxMs || reply.Lease%time.Millisecond != 0:
-		return "lease is not a positive whole number of milliseconds"
+	case reply.Lease < MinLease || reply.Lease > maxMs || reply.Lease%time.Millisecond != 0:
+		return "lease is not a whole number of milliseconds of at least " + MinLease.String()
 	case reply.Renew <= 0 || reply.Renew > reply.Lease || reply.Renew%time.Millisecond != 0:
 		return "renewal is not a positive whole number of milliseconds within the lease"
 	case len(reply.Statuses) != len(req.Items):

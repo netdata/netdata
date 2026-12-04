@@ -36,3 +36,25 @@ groups:
         dimensions:
           - selector: active_members
             name: active
+  - family: Units
+    metrics: [units_owned_here, units_owned_elsewhere, units_no_owner, units_single_candidate, units_shared_node]
+    charts:
+      - context: units
+        title: High availability group units by owner
+        units: units
+        type: stacked
+        dimensions:
+          - selector: units_owned_here
+            name: owned_here
+          - selector: units_owned_elsewhere
+            name: owned_elsewhere
+          - selector: units_no_owner
+            name: no_owner
+      - context: unit_issues
+        title: High availability group units at risk
+        units: units
+        dimensions:
+          - selector: units_single_candidate
+            name: single_candidate
+          - selector: units_shared_node
+            name: shared_node

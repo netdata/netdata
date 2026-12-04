@@ -62,8 +62,6 @@ type Config struct {
 	Self string
 	// HoldDown is how long a member waits without seeing an active member before it takes over.
 	HoldDown time.Duration
-	// LeaseTTL is how long a local consumer lease on a unit lasts without renewal.
-	LeaseTTL time.Duration
 }
 
 // Unit is the decision about one ownership unit.
@@ -96,8 +94,8 @@ type Decision struct {
 	ActiveMembers []string
 	// Units lists every unit this member or a visible peer has, sorted by ID.
 	Units []Unit
-	// NextEvaluation is when the decision can change without a new view or lease: the end of a hold-down or the
-	// expiry of a lease. It is zero when nothing is scheduled.
+	// NextEvaluation is when the decision can change without a new view or unit set: the end of a hold-down. It is
+	// zero when nothing is scheduled.
 	NextEvaluation time.Time
 }
 

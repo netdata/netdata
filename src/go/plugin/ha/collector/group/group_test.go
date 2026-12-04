@@ -20,6 +20,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/decision"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/ownersvc"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer/peertest"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
 )
@@ -43,6 +44,8 @@ type testCluster struct {
 	addrs    map[string]string
 	deps     map[string]Dependencies
 	running  map[string]*runningGroup
+	// services stops each member's ownership service; set by withOwnership.
+	services map[string]func()
 }
 
 func newTestCluster(t *testing.T, ids ...string) *testCluster {
@@ -66,6 +69,7 @@ func newTestCluster(t *testing.T, ids ...string) *testCluster {
 			},
 			Listeners: NewListeners(),
 			Handoffs:  NewHandoffs(),
+			Ownership: ownersvc.New(ownersvc.Endpoint{}, nil),
 		}
 	}
 	return tc
@@ -337,7 +341,6 @@ func TestGroupPendingTimeIsCarriedOnlyWithinTheLifetime(t *testing.T) {
 			core, err := decision.New(decision.Config{
 				Self:     "a",
 				HoldDown: testHoldDown,
-				LeaseTTL: testHoldDown,
 			}, 0, pendingSince)
 			require.NoError(t, err)
 			deps.Handoffs.Put(testGroup, "a", handoff{

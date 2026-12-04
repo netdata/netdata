@@ -63,10 +63,11 @@ func TestRegistryUpdateAndPromote(t *testing.T) {
 	current := r.Publish("a", []MemberState{member("1", 2)}, func() { promoted = append(promoted, "current") })
 	r.Publish("b", nil, nil)
 
-	old.Update([]MemberState{member("1", 7)})
-	current.Update([]MemberState{member("1", 3)})
+	units := []UnitState{{ID: "manual:x", Owner: Member{ID: "1"}, Candidates: []Member{{ID: "1"}}}}
+	old.Update([]MemberState{member("1", 7)}, nil)
+	current.Update([]MemberState{member("1", 3)}, units)
 	assert.Equal(t, []Group{
-		{Name: "a", Members: []MemberState{member("1", 3)}},
+		{Name: "a", Members: []MemberState{member("1", 3)}, Units: units},
 		{Name: "b", Members: nil},
 	}, r.Groups())
 
