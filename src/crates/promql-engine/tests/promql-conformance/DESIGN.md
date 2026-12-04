@@ -2492,6 +2492,47 @@ read and removes the fixed clock's duplicate label projection.
 
 [Fixed source clock qualification and restored storage results](streaming-fixed-source-clocks-qualification.json)
 
+#### Request-clock maps over fixed selector values
+
+A selector fixed by `@` can feed a function that still runs at each
+request tick. The evaluator finds the invariant child in the prepared
+expression and evaluates that child and its inner maps once. After a
+child succeeds, an outer `timestamp` needs only its presence. A calendar
+function with an explicit argument needs the child's float value and
+silently skips a native histogram. The existing staged publisher runs any
+remaining maps on the request clock.
+
+At a source reference of 8 seconds, `timestamp(h @ 8)` repeated 8 on
+all four output ticks. `timestamp(timestamp(h @ 8))` returned 12.2,
+13.2, 14.2 and 15.2. Both used one source selection and counted four
+logical samples. In the histogram fixture `timestamp(abs(h @ 8))` and
+`minute(h @ 8)` returned empty results and no annotation. The smoothed
+child reported zero logical samples as in pinned Prometheus. The public
+provider separately observed 4 weighted units and 8 delivered positions
+on a float bracket, and 15 units and 8 positions on a mixed bracket.
+A later member's failure discarded all earlier notes and rows.
+
+Each streaming panel completed 13,532 of 21,442 cases, an increase of
+eight. All 209,796 previous responses stayed byte-identical across the
+twelve cells. Both optimized builds passed 1,244 units with two ignored.
+The focused fixture compared 3,360 outcomes, including 204 expected
+pre-read declines, and preserved the non-timing public observations of
+all 1,896 previously completed cases. The public ABI ran 1,416 checks.
+With 20 productive native-histogram inputs, increasing the bucket count
+from two to 160 raised peak streaming workspace from 14,776 to 14,832 B.
+This bucket-width check uses the in-memory provider.
+
+The matched DBengine range contained four ticks crossing a UTC minute.
+With 20 metrics, `timestamp(abs(...))` took 14.18 ms first and 2.75 ms
+on repeat, against 18.89 and 9.20 ms for frozen. The corresponding
+calendar took 13.86 and 4.14 ms, against 20.48 and 9.48 ms. Fetched
+positions fell from 320 to 80 for the timestamp and from 400 to 80 for
+the calendar. The streaming evaluator selected each source once. Both
+drivers released all owned and pinned memory. Native latest independently
+checked the stored input at 69 and 1,380 positions for one and 20 members.
+
+[Invariant-child output maps and restored storage costs](streaming-invariant-output-maps-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
