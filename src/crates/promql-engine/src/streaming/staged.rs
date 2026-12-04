@@ -228,7 +228,7 @@ impl ProductiveTick {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn publish<Q: QueryProvider, S: OutputSink>(
-        mut self,
+        self,
         catalog: &Catalog<'_, Q>,
         selector: NodeId,
         series_labels: SeriesLabels<'_>,
@@ -236,6 +236,34 @@ impl ProductiveTick {
         sink: &mut S,
         control: &Control,
         account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        self.publish_with(
+            catalog,
+            selector,
+            series_labels,
+            grid,
+            sink,
+            control,
+            account,
+            |_, _, point| Ok(Some(SelectorValue::Borrowed(point.value))),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn publish_with<'q, Q: QueryProvider, S: OutputSink>(
+        mut self,
+        catalog: &Catalog<'q, Q>,
+        selector: NodeId,
+        series_labels: SeriesLabels<'_>,
+        grid: Grid,
+        sink: &mut S,
+        control: &Control,
+        account: &QueryAccounting,
+        mut project: impl for<'a> FnMut(
+            usize,
+            &crate::query_catalog::SelectedSeries<'q, Q>,
+            SampleRef<'a>,
+        ) -> Result<Option<SelectorValue<'a>>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let mut cleaned = self
             .during_output
@@ -258,19 +286,25 @@ impl ProductiveTick {
                     let mut clock = Traversal::new(grid, true);
                     while let Some((time_ms, _)) = clock.current() {
                         control.check()?;
-                        scheduled_output::emit_point(
-                            sink,
-                            id,
-                            &labels,
-                            SampleRef {
-                                time_ms,
-                                start_time_ms: 0,
-                                value: value.as_ref(),
-                            },
-                            control,
-                            account,
-                        )?;
-                        account.output(1);
+                        let point = SampleRef {
+                            time_ms,
+                            start_time_ms: 0,
+                            value: value.as_ref(),
+                        };
+                        if let Some(value) = project(ordinal, series, point)? {
+                            scheduled_output::emit_point(
+                                sink,
+                                id,
+                                &labels,
+                                SampleRef {
+                                    value: value.as_ref(),
+                                    ..point
+                                },
+                                control,
+                                account,
+                            )?;
+                            account.output(1);
+                        }
                         clock.advance();
                     }
                     Ok::<(), ExecutionError>(())

@@ -5,6 +5,7 @@ use super::*;
 use crate::{
     pointwise::PointwiseFunction,
     query_scopes::Traversal,
+    result::OwnedValue,
     storage::LabelsRef,
     streaming::selector::{SelectorPoint, SelectorSchedule, open_clock_member, scan_projected},
 };
@@ -14,6 +15,7 @@ pub(in crate::execution) struct SelectionPlan {
     root: SeriesRoot,
     schedule: SelectorSchedule,
     invariant_output: Option<Grid>,
+    request_maps: usize,
     offset_ms: i64,
     clock_values: bool,
     smoothed: bool,
@@ -67,7 +69,16 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
                 return Ok(missing.present(time_ms, self.control, self.account)?);
             }
             SelectionTarget::Staged(tick) => {
-                tick.push(ordinal, value.into_owned(self.control, self.account)?);
+                let value = match self.plan.maps[..self.plan.request_maps].last() {
+                    // A request timestamp needs only the presence of the completed child.
+                    Some(Map::Function(PointwiseFunction::Timestamp)) => OwnedValue::Float(0.0),
+                    Some(_) => match value.as_ref() {
+                        SampleValueRef::Float(number) => OwnedValue::Float(number),
+                        _ => return Ok(()), // Calendar functions ignore histograms.
+                    },
+                    None => value.into_owned(self.control, self.account)?,
+                };
+                tick.push(ordinal, value);
                 return Ok(());
             }
             SelectionTarget::Direct => {}
@@ -119,7 +130,20 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
                     end_ms: first,
                     interval_ms: self.plan.schedule.step_ms,
                 });
-                tick.publish(
+                let maps = &self.plan.maps[..self.plan.request_maps];
+                if maps.is_empty() {
+                    return tick.publish(
+                        catalog,
+                        self.plan.selector,
+                        labels,
+                        grid,
+                        self.sink,
+                        control,
+                        account,
+                    );
+                }
+                let mut effects = MapEffects::new(maps, query, control, account);
+                tick.publish_with(
                     catalog,
                     self.plan.selector,
                     labels,
@@ -127,7 +151,15 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
                     self.sink,
                     control,
                     account,
-                )
+                    |ordinal, series, point| {
+                        effects.apply(point.into(), point.time_ms, ordinal, || {
+                            Ok(maps::series_label(series, b"__name__", control, account)?
+                                .unwrap_or_default())
+                        })
+                    },
+                )?;
+                effects.finish(notes)?;
+                Ok(())
             }
             SelectionTarget::Direct => Ok(()),
         }
@@ -168,9 +200,13 @@ impl SelectionPlan {
             return Ok(None);
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut invariant_depth = None;
         loop {
             control.check()?;
             account.work(1);
+            if invariant_depth.is_none() && prepared.flags().invariants[node.0] {
+                invariant_depth = Some(maps.len());
+            }
             match &arena[node].expression {
                 Expr::Selector(selector) => {
                     let fixed = prepared.timestamp(node, &selector.modifiers).is_some();
@@ -187,15 +223,38 @@ impl SelectionPlan {
                     {
                         return Ok(None);
                     }
+                    let request_maps = if fixed && !prepared.flags().invariants[expression.root.0] {
+                        let Some(depth) = invariant_depth else {
+                            return Ok(None);
+                        };
+                        let outer = &maps[..depth];
+                        if !matches!(root, SeriesRoot::Values)
+                            || outer.iter().copied().any(Map::needs_tick_diagnostics)
+                            || !matches!(
+                                outer.last(),
+                                Some(Map::Function(
+                                    PointwiseFunction::Timestamp
+                                        | PointwiseFunction::Float(
+                                            crate::float_functions::FloatFunction::Calendar(_),
+                                            _
+                                        )
+                                ))
+                            )
+                        {
+                            return Ok(None);
+                        }
+                        depth
+                    } else {
+                        0
+                    };
                     let lookup = if fixed {
                         let source = Grid::from(prepared.scope_header(node, header));
-                        if !prepared.flags().invariants[expression.root.0]
-                            || source.start_ms != source.end_ms
+                        if source.start_ms != source.end_ms
                             || !grid.steps().is_ok_and(|steps| steps > 0)
                             || prepared.offset(node, selector.modifiers.original_offset) % 1_000_000
                                 != 0
                             || !clock_values
-                                && maps.iter().any(|map| {
+                                && maps[request_maps..].iter().any(|map| {
                                     matches!(
                                         map,
                                         Map::Function(
@@ -259,6 +318,7 @@ impl SelectionPlan {
                             lookback_ms,
                         },
                         invariant_output: fixed.then_some(grid),
+                        request_maps,
                         offset_ms,
                         clock_values,
                         smoothed,
@@ -377,7 +437,7 @@ impl SelectionPlan {
             control,
             account,
             sink,
-            effects: MapEffects::new(&self.maps, query, control, account),
+            effects: MapEffects::new(&self.maps[self.request_maps..], query, control, account),
             target,
         };
         let smoothed_input = self.smoothed.then(|| {
@@ -628,8 +688,10 @@ impl SelectionPlan {
         }
         let header = prepared.evaluator_header();
         // rangeEval checks the original hash before delayed cleanup on an uncollapsed clock.
-        let check_raw =
-            !fixed && delayed && !self.maps.is_empty() && header.start_ms != header.end_ms;
+        let check_raw = (!fixed || self.request_maps != 0)
+            && delayed
+            && !self.maps.is_empty()
+            && header.start_ms != header.end_ms;
         let keys = projection_collisions(
             &self.maps,
             LabelProjection::All,
@@ -948,6 +1010,68 @@ mod tests {
                 (samples.samples_read, samples.total_queryable_samples),
                 (1, 4)
             );
+            assert_eq!(
+                provider.series[0]
+                    .source
+                    .counters
+                    .opened
+                    .load(Ordering::Relaxed),
+                1
+            );
+            provider.assert_closed();
+            report.observations.assert_memory_released();
+        }
+    }
+
+    #[test]
+    fn request_clock_maps_evaluate_after_the_fixed_child() {
+        let control = Control::default();
+        let ticks = [59_000, 90_000, 121_000];
+        for (expression, histogram, expected) in [
+            (
+                "minute(timestamp(abs(counter_total @ 8)))",
+                false,
+                Some([0.0, 1.0, 2.0]),
+            ),
+            ("timestamp(abs(counter_total @ 8))", true, None),
+            ("minute(counter_total @ 8)", true, None),
+            (
+                "timestamp(timestamp(counter_total @ 8))",
+                true,
+                Some([59.0, 90.0, 121.0]),
+            ),
+        ] {
+            let query = Engine::default()
+                .compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            let mut provider = FixtureProvider::new(10, 4, 1);
+            if histogram {
+                provider.series[0].source.sample = |i| Sample {
+                    value: crate::value::SampleValue::FloatHistogram(Default::default()),
+                    ..counter(i)
+                };
+            }
+            let mut sink = Sink::default();
+            let report = query.execute_streaming_reported(
+                &provider,
+                QueryRequest::Range {
+                    start_ms: ticks[0],
+                    end_ms: ticks[2],
+                    step_ms: 31_000,
+                },
+                &control,
+                &mut sink,
+            );
+            report.result.unwrap();
+            assert!(sink.committed);
+            let want: Vec<_> = expected
+                .into_iter()
+                .flat_map(|row: [f64; 3]| ticks.into_iter().zip(row.map(f64::to_bits)))
+                .collect();
+            assert_eq!(sink.points, want, "{expression}");
+            let samples = report.observations.statistics.samples;
+            assert!(samples.samples_read > 0);
+            assert_eq!(samples.total_queryable_samples, samples.samples_read * 3);
             assert_eq!(
                 provider.series[0]
                     .source

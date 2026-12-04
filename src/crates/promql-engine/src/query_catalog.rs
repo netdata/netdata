@@ -14,7 +14,8 @@ use crate::{
 };
 use std::cell::RefCell;
 
-type SelectedSeries<'q, Q> = <<Q as QueryProvider>::Selection<'q> as SeriesSelection>::Series;
+pub(crate) type SelectedSeries<'q, Q> =
+    <<Q as QueryProvider>::Selection<'q> as SeriesSelection>::Series;
 struct Site<'q, Q: QueryProvider + 'q> {
     // Retained descendants release before the provider selection and query.
     series: Option<AccountedVec<ResourceOwner<SelectedSeries<'q, Q>>>>,
