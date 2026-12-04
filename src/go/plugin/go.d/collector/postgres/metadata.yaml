@@ -58,7 +58,7 @@ modules:
 
           Statements that run inside functions or procedures count as part of the statement that called them and get no charts of their own, except with `pg_stat_statements.track = all` on PostgreSQL 13 and earlier. Per-statement charts are labeled by database, user and `queryid`, never by query text: the text can hold literal values, including passwords in statements such as `ALTER ROLE`, and every distinct text would create new charts. To see the text of a `queryid`, use the [Top Queries](#top-queries) Function.
 
-          Servers that have only `pg_stat_monitor` get no query statistics charts; the Top Queries Function still works there.
+          Servers that have only `pg_stat_monitor` get no query statistics charts; the Top Queries and Query Plan Functions still work there.
       default_behavior:
         auto_detection:
           description: |
@@ -160,7 +160,8 @@ modules:
 
               To turn query statistics off and keep the extension, take `EXECUTE` on the `pg_stat_statements(boolean)`
               function away from the Netdata role. PostgreSQL grants it to `PUBLIC`, so revoke it from `PUBLIC` and
-              grant it to the roles that still need it. This also turns off the Top Queries Function.
+              grant it to the roles that still need it. The Top Queries and Query Plan Functions read the same view
+              unless `pg_stat_monitor` is installed, so this turns them off too.
       configuration:
         file:
           name: go.d/postgres.conf
