@@ -40,6 +40,20 @@ type appClassification struct {
 	message     classification
 	enrollment  *readerEnrollment
 	previousEnd uint64
+	number      uint64
+}
+
+// Keep the final complete frame of the retired connection available alongside
+// the current frame. The publisher can reconnect before a subscriber wakes.
+type publisherFrames[T any] struct {
+	current *T
+	retired *T
+}
+
+func (f *publisherFrames[T]) retire() {
+	if f.current != nil {
+		f.retired, f.current = f.current, nil
+	}
 }
 
 type sharedFeed struct {
@@ -48,8 +62,8 @@ type sharedFeed struct {
 	close       func()
 
 	enrollment  *readerEnrollment
-	apps        *appClassification
-	cgroups     *classification
+	apps        publisherFrames[appClassification]
+	cgroups     publisherFrames[classification]
 	appScan     uint64
 	appBoundary uint64
 }
@@ -63,6 +77,7 @@ type Subscription struct {
 
 	enrollment      *readerEnrollment
 	cgroups         *classification
+	cgroupsRetired  *classification
 	appScan         uint64
 	skipUntil       uint64
 	retryEnrollment bool
@@ -102,6 +117,7 @@ func (s *Service) Subscribe(ctx context.Context, reader Reader, warn func(string
 	defer f.mu.Unlock()
 	f.subscribers[sub] = struct{}{}
 	sub.appScan = f.appScan
+	sub.cgroupsRetired = f.cgroups.retired
 	if e := f.enrollment; e != nil && !e.ready {
 		e.waiting[sub] = struct{}{}
 	}
@@ -130,9 +146,12 @@ func (f *sharedFeed) publish(m classification) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
+	case m.role == "cgroups" && m.closed:
+		f.cgroups.retire()
 	case m.role == "cgroups":
-		f.cgroups = &m
+		f.cgroups.current = &m
 	case m.closed:
+		f.apps.retire()
 		f.enrollment = nil
 		f.appBoundary = f.appScan
 	case m.readerTID != 0:
@@ -146,12 +165,16 @@ func (f *sharedFeed) publish(m classification) {
 		f.enrollment = e
 		f.appBoundary = f.appScan
 	default:
-		scan := &appClassification{message: m, enrollment: f.enrollment}
-		if f.apps != nil && f.apps.enrollment == scan.enrollment {
-			scan.previousEnd = f.apps.message.end
-		}
-		f.apps = scan
 		f.appScan++
+		scan := &appClassification{
+			message:    m,
+			enrollment: f.enrollment,
+			number:     f.appScan,
+		}
+		if previous := f.apps.current; previous != nil {
+			scan.previousEnd = previous.message.end
+		}
+		f.apps.current = scan
 	}
 	for s := range f.subscribers {
 		// Each publisher sends complete snapshots. A slow reader can miss a
@@ -209,10 +232,10 @@ func (s *Subscription) update() {
 	f.mu.Unlock()
 
 	changed := e != s.enrollment
-	if changed && s.enrollment != nil && apps != nil && apps.enrollment == s.enrollment && appScan > s.appScan {
+	if final := apps.retired; changed && final != nil && final.enrollment == s.enrollment && final.number > s.appScan {
 		// The last complete frame remains valid even when its publisher
 		// disconnects before the consumer starts processing it.
-		s.applyScan(apps, appScan)
+		s.applyScan(final)
 	}
 	if appBoundary > s.appScan {
 		// A newer connection replaced scans from the old one before this
@@ -239,18 +262,25 @@ func (s *Subscription) update() {
 			s.skipUntil = max(appScan, f.armed(s, e, err))
 		}
 	}
-	if e != nil && apps != nil && apps.enrollment == e && appScan > s.appScan {
-		s.applyScan(apps, appScan)
+	if current := apps.current; current != nil && current.enrollment == e && current.number > s.appScan {
+		s.applyScan(current)
 	}
-	if cgroups != nil && cgroups != s.cgroups {
-		s.runtime.setCgroups(s.ctx, cgroups.cgroups)
-		s.cgroups = cgroups
+	if final := cgroups.retired; final != nil && final != s.cgroupsRetired {
+		if final != s.cgroups {
+			s.runtime.setCgroups(s.ctx, final.cgroups)
+		}
+		s.runtime.setCgroups(s.ctx, nil)
+		s.cgroups, s.cgroupsRetired = nil, final
+	}
+	if current := cgroups.current; current != nil && current != s.cgroups {
+		s.runtime.setCgroups(s.ctx, current.cgroups)
+		s.cgroups = current
 	}
 }
 
-func (s *Subscription) applyScan(scan *appClassification, appScan uint64) {
-	s.runtime.applyApps(s.ctx, scan, appScan-s.appScan-1, appScan <= s.skipUntil)
-	s.appScan = appScan
+func (s *Subscription) applyScan(scan *appClassification) {
+	s.runtime.applyApps(s.ctx, scan, scan.number-s.appScan-1, scan.number <= s.skipUntil)
+	s.appScan = scan.number
 }
 
 func (s *Subscription) Run() error {

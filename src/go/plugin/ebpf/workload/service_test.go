@@ -320,21 +320,45 @@ func TestTemporaryWitnessErrorRetriesWithoutDisconnectingPeer(t *testing.T) {
 }
 
 func TestCompletedAppsScanSurvivesDisconnectBeforeDelivery(t *testing.T) {
-	s, opened, _ := testFeed()
-	reader := newServiceReader()
-	sub, err := s.Subscribe(t.Context(), reader, t.Logf, "process")
-	require.NoError(t, err)
-	t.Cleanup(sub.remove)
-	publish := ebpftest.Receive(t, opened)
-	ack := make(chan struct{})
-	publish(appEnrollment(ack))
-	sub.update()
-	ebpftest.Receive(t, ack)
-	reader.put(native.ProcessStart, 10, 0)
-	publish(appSnapshot(10))
-	publish(classification{role: "apps", closed: true})
-	sub.update()
-	require.EqualValues(t, 1, totalFor(sub, Application, native.ProcessStart))
+	for _, tt := range []struct {
+		name      string
+		reconnect bool
+	}{
+		{name: "disconnect"},
+		{name: "reconnect", reconnect: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, opened, _ := testFeed()
+			reader := newServiceReader()
+			sub, err := s.Subscribe(t.Context(), reader, t.Logf, "process")
+			require.NoError(t, err)
+			t.Cleanup(sub.remove)
+			publish := ebpftest.Receive(t, opened)
+			ack := make(chan struct{})
+			publish(appEnrollment(ack))
+			sub.update()
+			ebpftest.Receive(t, ack)
+			reader.put(native.ProcessStart, 10, 0)
+			publish(appSnapshot(10))
+			publish(classification{role: "apps", closed: true})
+			if tt.reconnect {
+				otherReader := newServiceReader()
+				other, err := s.Subscribe(t.Context(), otherReader, t.Logf, "swap")
+				require.NoError(t, err)
+				t.Cleanup(other.remove)
+				ack := make(chan struct{})
+				publish(appEnrollment(ack))
+				other.update()
+				ebpftest.Receive(t, ack)
+				otherReader.put(native.SwapRead, 20, 0)
+				publish(appSnapshot(20))
+				other.update()
+				require.EqualValues(t, 1, totalFor(other, Application, native.SwapRead))
+			}
+			sub.update()
+			require.EqualValues(t, 1, totalFor(sub, Application, native.ProcessStart))
+		})
+	}
 }
 
 func TestMissedAppsScanDoesNotChargeItsEventsToALaterAssignment(t *testing.T) {
@@ -359,4 +383,115 @@ func TestMissedAppsScanDoesNotChargeItsEventsToALaterAssignment(t *testing.T) {
 	sub.update()
 	require.EqualValues(t, 1, totalFor(sub, Application, native.SwapRead))
 	require.EqualValues(t, 2, totalFor(sub, Cgroup, native.SwapRead))
+}
+
+func TestAppRetirementDoesNotChargeUnverifiedEvents(t *testing.T) {
+	for _, reconnect := range []bool{false, true} {
+		name := "disconnect"
+		if reconnect {
+			name = "reconnect"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, opened, _ := testFeed()
+			reader := newServiceReader()
+			slow, err := s.Subscribe(t.Context(), reader, t.Logf, "process")
+			require.NoError(t, err)
+			t.Cleanup(slow.remove)
+			publish := ebpftest.Receive(t, opened)
+			ack := make(chan struct{})
+			publish(appEnrollment(ack))
+			slow.update()
+			ebpftest.Receive(t, ack)
+
+			worker := native.ProcessIdentity{TGID: 7, StartBootNS: 100}
+			exitID := native.ExitIdentity{Sequence: 1}
+			reader.put(native.ProcessStart, 10, 0)
+			reader.batch.Events = append(reader.batch.Events,
+				native.Event{Kind: native.TaskExit, Process: worker, ExitID: exitID, TimeNS: 14})
+			publish(appSnapshot(10))
+			slow.update()
+			require.EqualValues(t, 1, totalFor(slow, Application, native.ProcessStart))
+			require.EqualValues(t, 1, totalFor(slow, Application, native.TaskExit))
+
+			publish(classification{role: "apps", closed: true})
+			if reconnect {
+				otherReader := newServiceReader()
+				other, err := s.Subscribe(t.Context(), otherReader, t.Logf, "swap")
+				require.NoError(t, err)
+				t.Cleanup(other.remove)
+				ack := make(chan struct{})
+				publish(appEnrollment(ack))
+				other.update()
+				ebpftest.Receive(t, ack)
+				otherReader.put(native.SwapRead, 20, 0)
+				m := appSnapshot(20)
+				m.apps[0].ID, m.apps[0].Name = "changed", "Changed"
+				publish(m)
+				other.update()
+				require.EqualValues(t, 1, totalFor(other, Application, native.SwapRead))
+			}
+
+			reader.put(native.ProcessStart, 30, 0)
+			reader.batch.Events = append(reader.batch.Events,
+				native.Event{Kind: native.TaskRelease, Process: worker, ExitID: exitID, TimeNS: 34})
+			slow.update()
+			var starts, releases uint64
+			require.NoError(t, slow.Collect(func() error { return nil }, func(series Series) {
+				if series.Class == Application {
+					starts += series.Total(native.ProcessStart)
+					releases += series.Total(native.TaskRelease)
+				}
+			}))
+			require.EqualValues(t, 1, releases, "the release belongs to the previously verified exit")
+			require.EqualValues(t, 1, starts, "the event after the retired scan has no verified classification")
+		})
+	}
+}
+
+func TestCompletedCgroupScanSurvivesDisconnectBeforeDelivery(t *testing.T) {
+	for _, reconnect := range []bool{false, true} {
+		name := "disconnect"
+		if reconnect {
+			name = "reconnect"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, opened, _ := testFeed()
+			reader := newServiceReader()
+			sub, err := s.Subscribe(t.Context(), reader, t.Logf, "process")
+			require.NoError(t, err)
+			t.Cleanup(sub.remove)
+			publish := ebpftest.Receive(t, opened)
+
+			exitID := native.ExitIdentity{Sequence: 1}
+			reader.batch.Events = []native.Event{{Kind: native.TaskExit, CgroupID: 9, ExitID: exitID}}
+			sub.runtime.drainAvailable()
+			publish(classification{role: "cgroups", cgroups: []cgroupRow{{Cgroup: 9, ID: "first"}}})
+			publish(classification{role: "cgroups", closed: true})
+			if reconnect {
+				publish(classification{role: "cgroups", cgroups: []cgroupRow{{Cgroup: 10, ID: "next"}}})
+			}
+			sub.update()
+
+			// A release after withdrawal still belongs to the scope in which
+			// its exit was observed, even when the kernel only reports root.
+			reader.batch.Events = []native.Event{{Kind: native.TaskRelease, CgroupID: 1, ExitID: exitID}}
+			sub.runtime.drainAvailable()
+			var exits, releases uint64
+			require.NoError(t, sub.Collect(func() error { return nil }, func(series Series) {
+				if series.Class != Cgroup {
+					return
+				}
+				for _, label := range series.Labels {
+					if label.Key == "scope_target" && label.Value == "first" {
+						exits = series.Total(native.TaskExit)
+						releases = series.Total(native.TaskRelease)
+					}
+				}
+			}))
+			require.EqualValues(t, 1, exits)
+			require.EqualValues(t, 1, releases)
+			require.False(t, hasCgroup(sub, "first"))
+			require.Equal(t, reconnect, hasCgroup(sub, "next"))
+		})
+	}
 }

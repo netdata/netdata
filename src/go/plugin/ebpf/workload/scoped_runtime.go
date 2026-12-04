@@ -137,15 +137,16 @@ func (s *scopedRuntime) setCgroups(ctx context.Context, rows []cgroupRow) {
 }
 
 func (s *scopedRuntime) setWitnessReader(ctx context.Context, r native.ProcReader) error {
-	complete := s.syncEvents(ctx)
+	s.syncEvents(ctx)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if complete && !s.appGap {
-		s.counts.finishReader()
-	}
+	// A coalesced disconnect gives no timestamp for the unverified tail
+	// beyond the last applied scan. A release paired with a verified exit
+	// still belongs to that exit's original scope.
+	s.counts.finishVerifiedReleases()
 	err := s.reader.SetWitnessReader(r)
 	if err != nil {
 		s.warn("cannot verify apps.plugin process classifications for %s: %v", s.job, err)

@@ -246,7 +246,9 @@ share the sockets. Command lines stay in apps.plugin.
 
 If a burst fills the event ring, the kernel counts lost records. The job logs
 losses and keeps the events it can verify. It discards incomplete app assignments
-before accepting another scan. Scoped rates can therefore undercount during
+before accepting another scan. When apps.plugin disconnects, a job can finish its
+last complete scan. Later events wait for a verified assignment on the new
+connection or are omitted from app totals. Scoped rates can therefore undercount during
 overload. Host counters advance in the kernel independently of that ring.
 The job keeps a verified exit assignment across the loss of other event types.
 If a release itself was lost, outstanding exit assignments can become uncertain.

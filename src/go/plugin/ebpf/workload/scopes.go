@@ -237,14 +237,6 @@ func (s *scopedCounts) receive(e native.Event) {
 	}
 }
 
-// Account for final events from known workers before withdrawing a publisher.
-func (s *scopedCounts) finishReader() {
-	sort.SliceStable(s.pending, func(i, j int) bool { return s.pending[i].TimeNS < s.pending[j].TimeNS })
-	for _, e := range s.pending {
-		s.charge(e, s.apps[imageOf(e)], true)
-	}
-}
-
 // A release paired with a previously verified exit is independent of every
 // in-flight app scan. Consume it before throwing away uncertain assignments.
 func (s *scopedCounts) finishVerifiedReleases() {
