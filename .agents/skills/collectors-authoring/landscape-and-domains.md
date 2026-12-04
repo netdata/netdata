@@ -231,7 +231,7 @@ don't open private sockets, don't poll log files.
 Both client and server roles exist in C, Go, and Rust:
 
 - C: `src/libnetdata/netipc/`
-- Go: `src/go/pkg/netipc/`
+- Go: module `github.com/netdata/plugin-ipc/src/go`, packages under `pkg/netipc/` (a module dependency, not vendored)
 - Rust: `src/crates/netipc/`
 
 `cgroups.plugin` (`src/collectors/cgroups.plugin/cgroup-netipc.c`) is a real example of a netipc server offering cgroup

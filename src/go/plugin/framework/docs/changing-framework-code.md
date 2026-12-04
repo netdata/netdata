@@ -30,7 +30,7 @@ This guide applies when changing or extending any of these areas:
 - `src/go/pkg/stm`
 - shared collector/runtime helpers under `src/go/pkg/` when their semantics are
   used by go.d collectors or framework runtime code, such as `web`,
-  `prometheus`, `tlscfg`, `netdataapi`, and `netipc`
+  `prometheus`, `tlscfg`, and `netdataapi`
 - shared go.d helper packages under `src/go/plugin/go.d/pkg/`, such as
   `collecttest`, `ndexec`, `logs`, `sqlquery`, `cloudauth`, `pinger`,
   `snmputils`, `k8sclient`, and `dockerhost`

@@ -74,15 +74,12 @@ if(ENABLE_PLUGIN_EBPF)
             COMPONENT plugin-ebpf
             DESTINATION ${PLUGINS_DEST})
 
-    # GLOB_RECURSE descends into subdirectories, so netipc/*.go covers
-    # protocol/, service/, and transport/ even though no .go files exist at
-    # netipc/'s root level. Keep fixed workspace and module files out of the
-    # recursive glob so CMake does not scan their parent trees on every build.
+    # Keep fixed workspace and module files out of the recursive glob so CMake
+    # does not scan their parent trees on every build.
     file(GLOB_RECURSE EBPF_GO_PLUGIN_FILES CONFIGURE_DEPENDS
             "${CMAKE_SOURCE_DIR}/src/collectors/ebpf.plugin/ebpfgo.plugin/*.go"
             "${CMAKE_SOURCE_DIR}/src/collectors/ebpf.plugin/ebpfgo.plugin/*.c"
             "${CMAKE_SOURCE_DIR}/src/collectors/ebpf.plugin/ebpfgo.plugin/*.h"
-            "${CMAKE_SOURCE_DIR}/src/go/pkg/netipc/*.go"
             "${CMAKE_SOURCE_DIR}/src/go/pkg/netdataapi/*.go")
     # go.work is optional; watch its exact path so appearance or removal regenerates the graph.
     file(GLOB EBPF_GO_WORKSPACE_FILE CONFIGURE_DEPENDS LIST_DIRECTORIES false

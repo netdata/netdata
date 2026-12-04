@@ -327,10 +327,10 @@ relevant Function schema, such as `src/plugins.d/FUNCTION_UI_SCHEMA.json` or
 ### 2.9 Cross-plugin enrichment via netipc
 
 When one collector needs data from another, use **netipc** — never shell out, open private sockets, poll log files, or
-reinvent IPC. In-tree libraries:
+reinvent IPC. Libraries:
 
 - C: `src/libnetdata/netipc/`
-- Go: `src/go/pkg/netipc/`
+- Go: module `github.com/netdata/plugin-ipc/src/go`, packages under `pkg/netipc/` (a module dependency, not vendored)
 - Rust: `src/crates/netipc/`
 
 Both clients (consume) and servers (offer) exist in all three languages. Real example:
@@ -504,7 +504,7 @@ than copying go.d wiring or applying the new-go.d V2 mandate to it.
 | log2journal | parsing application logs into the journal | `src/collectors/log2journal/log2journal.d/` |
 | Auto-discovery rules | adding service-detection rules | `src/go/plugin/go.d/config/go.d/sd/{net_listeners,docker,snmp,http}.conf` |
 | Topology library | topology producers in Go | `src/go/pkg/topology/v1` |
-| netipc cross-plugin enrichment | C / Go / Rust | `src/libnetdata/netipc/`, `src/go/pkg/netipc/`, `src/crates/netipc/` |
+| netipc cross-plugin enrichment | C / Go / Rust | `src/libnetdata/netipc/`, Go module `github.com/netdata/plugin-ipc/src/go`, `src/crates/netipc/` |
 | DYNCFG protocol | dynamic configuration | `src/plugins.d/DYNCFG.md`, `docs/developer-and-contributor-corner/dyncfg.md` |
 | Health alerts | adding, changing, or reviewing an alert/template | `.agents/skills/health-alert-authoring/SKILL.md` |
 | Integration page content | what each `metadata.yaml` field says and how it reads | `.agents/skills/collectors-metadata-yaml/SKILL.md` |
