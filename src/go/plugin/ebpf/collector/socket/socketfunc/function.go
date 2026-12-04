@@ -94,8 +94,8 @@ func protocolRows(delta native.Snapshot, window time.Duration) [][]any {
 }
 
 var protocolColumns = map[string]any{
-	"Transport":         stringColumn(0, "Transport Protocol"),
-	"Family":            stringColumn(1, "IP Protocol Family"),
+	"Transport":         stringColumn(0, "Transport Protocol", true),
+	"Family":            stringColumn(1, "IP Protocol Family", false),
 	"Received":          intColumn(2, "Received (Segments/Datagrams)", "segments/datagrams/s"),
 	"Sent":              intColumn(3, "Sent (Segments/Datagrams)", "segments/datagrams/s"),
 	"Errors":            intColumn(4, "Errors (Failures/Rx Errors)", "errors/s"),
@@ -108,7 +108,7 @@ var protocolColumns = map[string]any{
 	"DatagramsNoPort":   intColumn(11, "Datagrams with No Port", "datagrams/s"),
 }
 
-func stringColumn(index int, name string) map[string]any {
+func stringColumn(index int, name string, uniqueKey bool) map[string]any {
 	return funcapi.Column{
 		Index:     index,
 		Name:      name,
@@ -117,7 +117,7 @@ func stringColumn(index int, name string) map[string]any {
 		Sticky:    true,
 		Summary:   funcapi.FieldSummaryCount,
 		Filter:    funcapi.FieldFilterMultiselect,
-		UniqueKey: true,
+		UniqueKey: uniqueKey,
 		Visible:   true,
 	}.BuildColumn()
 }

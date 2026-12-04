@@ -63,9 +63,9 @@ func TestConfiguration(t *testing.T) {
 }
 
 func TestManagedNetworkProtocols(t *testing.T) {
-	// Captured from the shipped buildNetworkProtocolsJSON with the per-counter
-	// deltas exercised below and the configured three-second sampling interval.
-	shipped, err := os.ReadFile("testdata/network-protocols.json")
+	// Based on the shipped table for this three-second workload, with Transport
+	// as the sole row key. Both protocol rows have the same Family.
+	tableFixture, err := os.ReadFile("testdata/network-protocols.json")
 	require.NoError(t, err)
 
 	synctest.Test(t, func(t *testing.T) {
@@ -189,7 +189,7 @@ func TestManagedNetworkProtocols(t *testing.T) {
 			Snapshot: second,
 		})
 		assert.Equal(t, previousRefreshes+1, reader.refreshes.Load())
-		assertShippedTable(t, call(), shipped)
+		assertProtocolTable(t, call(), tableFixture)
 
 		advance(
 			interval,
@@ -353,12 +353,10 @@ func assertFunctionRows(t *testing.T, response *funcapi.FunctionResponse, rows s
 	assert.JSONEq(t, rows, string(data))
 }
 
-func assertShippedTable(t *testing.T, response *funcapi.FunctionResponse, shipped []byte) {
+func assertProtocolTable(t *testing.T, response *funcapi.FunctionResponse, fixture []byte) {
 	t.Helper()
-	require.Equal(t, 200, response.Status)
-	var want map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(shipped, &want))
-	for key, got := range map[string]any{
+	got, err := json.Marshal(map[string]any{
+		"status":              response.Status,
 		"help":                response.Help,
 		"data":                response.Data,
 		"columns":             response.Columns,
@@ -366,9 +364,7 @@ func assertShippedTable(t *testing.T, response *funcapi.FunctionResponse, shippe
 		"charts":              response.Charts,
 		"default_charts":      response.DefaultCharts.Build(),
 		"group_by":            response.GroupBy,
-	} {
-		gotJSON, err := json.Marshal(got)
-		require.NoError(t, err)
-		assert.JSONEq(t, string(want[key]), string(gotJSON), key)
-	}
+	})
+	require.NoError(t, err)
+	assert.JSONEq(t, string(fixture), string(got))
 }

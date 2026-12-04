@@ -1,13 +1,10 @@
 {
   "status": 200,
-  "type": "table",
-  "update_every": 3,
-  "has_history": false,
   "help": "Linux eBPF TCP and UDP statistics (IPv4 and IPv6 combined)",
   "data": [["TCP", "IPv4+IPv6", 1, 4, 2, 3, 0, 6, 0, 8, 4, 0], ["UDP", "IPv4+IPv6", 0, 7, 1, 0, 0, 3, 0, 0, 0, 0]],
   "columns": {
     "Transport": {"index": 0, "unique_key": true, "name": "Transport Protocol", "visible": true, "type": "string", "visualization": "value", "value_options": {"transform": "none", "decimal_points": 0, "default_value": null}, "sort": "ascending", "sortable": true, "sticky": true, "summary": "count", "filter": "multiselect", "full_width": false, "wrap": false, "default_expanded_filter": false},
-    "Family": {"index": 1, "unique_key": true, "name": "IP Protocol Family", "visible": true, "type": "string", "visualization": "value", "value_options": {"transform": "none", "decimal_points": 0, "default_value": null}, "sort": "ascending", "sortable": true, "sticky": true, "summary": "count", "filter": "multiselect", "full_width": false, "wrap": false, "default_expanded_filter": false},
+    "Family": {"index": 1, "unique_key": false, "name": "IP Protocol Family", "visible": true, "type": "string", "visualization": "value", "value_options": {"transform": "none", "decimal_points": 0, "default_value": null}, "sort": "ascending", "sortable": true, "sticky": true, "summary": "count", "filter": "multiselect", "full_width": false, "wrap": false, "default_expanded_filter": false},
     "Received": {"index": 2, "unique_key": false, "name": "Received (Segments/Datagrams)", "visible": true, "type": "integer", "units": "segments/datagrams/s", "visualization": "value", "value_options": {"units": "segments/datagrams/s", "transform": "number", "decimal_points": 0, "default_value": null}, "sort": "descending", "sortable": true, "sticky": false, "summary": "sum", "filter": "range", "full_width": false, "wrap": false, "default_expanded_filter": false},
     "Sent": {"index": 3, "unique_key": false, "name": "Sent (Segments/Datagrams)", "visible": true, "type": "integer", "units": "segments/datagrams/s", "visualization": "value", "value_options": {"units": "segments/datagrams/s", "transform": "number", "decimal_points": 0, "default_value": null}, "sort": "descending", "sortable": true, "sticky": false, "summary": "sum", "filter": "range", "full_width": false, "wrap": false, "default_expanded_filter": false},
     "Errors": {"index": 4, "unique_key": false, "name": "Errors (Failures/Rx Errors)", "visible": true, "type": "integer", "units": "errors/s", "visualization": "value", "value_options": {"units": "errors/s", "transform": "number", "decimal_points": 0, "default_value": null}, "sort": "descending", "sortable": true, "sticky": false, "summary": "sum", "filter": "range", "full_width": false, "wrap": false, "default_expanded_filter": false},
