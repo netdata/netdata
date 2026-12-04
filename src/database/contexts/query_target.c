@@ -311,6 +311,7 @@ static bool query_metric_add(QUERY_TARGET_LOCALS *qtl, QUERY_NODE *qn, QUERY_CON
     bool values_stored_as_rates = rrdmetric_algorithm_atomic_load(rm) == RRD_ALGORITHM_INCREMENTAL;
     UUIDMAP_ID uuid_id = rrdmetric_uuid_id(rm); // one uuid for all tiers
 
+retry_with_current_uuid:
     for (size_t tier = 0; tier < nd_profile.storage_tiers; tier++) {
         STORAGE_ENGINE *eng = qn->rrdhost->db[tier].eng;
         tier_retention[tier].eng = eng;
@@ -346,6 +347,16 @@ static bool query_metric_add(QUERY_TARGET_LOCALS *qtl, QUERY_NODE *qn, QUERY_CON
             tier_retention[tier].db_first_time_s = 0;
             tier_retention[tier].db_last_time_s = 0;
             tier_retention[tier].db_update_every_s = 0;
+        }
+    }
+
+    // a uuid swap can make the snapshot stale before any tier is found: retry with the current uuid
+    // (a pass that found no tier holds no handle, so there is nothing to release)
+    if(!tiers_added) {
+        UUIDMAP_ID current_uuid_id = rrdmetric_uuid_id(rm);
+        if(current_uuid_id != uuid_id) {
+            uuid_id = current_uuid_id;
+            goto retry_with_current_uuid;
         }
     }
 

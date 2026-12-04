@@ -92,7 +92,7 @@ static inline int rrdmetric_to_json_callback(const DICTIONARY_ITEM *item, void *
 
     if(options & RRDCONTEXT_OPTION_SHOW_UUIDS) {
         nd_uuid_t rm_uuid;
-        if(uuidmap_uuid(rrdmetric_uuid_id(rm), rm_uuid)) {
+        if(rrdmetric_uuid_copy(rm, rm_uuid)) {
             char uuid[UUID_STR_LEN];
             uuid_unparse(rm_uuid, uuid);
             buffer_json_member_add_string(wb, "uuid", uuid);
