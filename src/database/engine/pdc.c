@@ -10,7 +10,6 @@ struct extent_page_details_list {
     struct page_details_control *pdc;
     struct rrdengine_datafile *datafile;
 
-    struct rrdeng_cmd *cmd;
     EPDL_EXTENT *extent_base; // the extent this epdl is merged onto - resolved once by epdl_pending_add()
     bool head_to_datafile_extent_queries_pending_for_extent;
 
@@ -480,21 +479,6 @@ ALWAYS_INLINE bool pdc_release_and_destroy_if_unreferenced(PDC *pdc, bool worker
     return false;
 }
 
-ALWAYS_INLINE void epdl_cmd_queued(void *epdl_ptr, struct rrdeng_cmd *cmd) {
-    EPDL *epdl = epdl_ptr;
-    epdl->cmd = cmd;
-}
-
-ALWAYS_INLINE void epdl_cmd_dequeued(void *epdl_ptr) {
-    EPDL *epdl = epdl_ptr;
-    epdl->cmd = NULL;
-}
-
-static ALWAYS_INLINE struct rrdeng_cmd *epdl_get_cmd(void *epdl_ptr) {
-    EPDL *epdl = epdl_ptr;
-    return epdl->cmd;
-}
-
 static ALWAYS_INLINE EPDL_EXTENT *epdl_find_extent_base(EPDL *epdl) {
     EPDL_EXTENT *e = NULL;
     rw_spinlock_read_lock(&epdl->datafile->extent_epdl.spinlock);
@@ -542,11 +526,6 @@ static ALWAYS_INLINE bool epdl_pending_add(EPDL *epdl) {
         epdl->head_to_datafile_extent_queries_pending_for_extent = false;
 
         __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_load_extent_merged, 1, __ATOMIC_RELAXED);
-
-//        if(e->base->pdc->priority > epdl->pdc->priority) {
-//            e->base->pdc->priority = epdl->pdc->priority;
-//            rrdeng_req_cmd(epdl_get_cmd, e->base, epdl->pdc->priority);
-//        }
     }
     else {
         added_new = true;
