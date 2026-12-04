@@ -33,8 +33,10 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/mount"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/process"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/socket"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/swap"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/sync"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/workload"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -72,6 +74,7 @@ func main() {
 
 	registry := collectorapi.Registry{}
 	publisher := pidpublish.New()
+	classifiers := workload.New()
 	cachestat.Register(registry, publisher)
 	dcstat.Register(registry, publisher)
 	disk.Register(registry)
@@ -81,8 +84,9 @@ func main() {
 	irq.Register(registry)
 	mdflush.Register(registry)
 	mount.Register(registry)
-	process.Register(registry)
+	process.Register(registry, classifiers)
 	socket.Register(registry, publisher)
+	swap.Register(registry, classifiers)
 	sync.Register(registry)
 
 	a := agent.New(agent.Config{

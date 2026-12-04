@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package process
+package workload
 
 import (
 	"context"
-	"errors"
 	"strconv"
 	"sync"
 	"time"
@@ -17,17 +16,15 @@ import (
 // its first packet and the end of its scan. Host counters remain independent.
 const maxScopeEntries = 131072
 
-var scopeNames = [...]string{"app", "cgroup", "service"}
-var eventNames = [...]string{"process_starts", "thread_starts", "task_exits", "task_releases", "failed_task_creations"}
-
 type scopedRuntime struct {
 	mu                                sync.Mutex
-	reader                            native.ScopedReader
-	feed                              *scopeFeed
+	reader                            Reader
 	counts                            *scopedCounts
 	warn                              func(string, ...any)
+	job                               string
 	lost, lostWitness, lostReleases   uint64
 	reportedLoss, reportedWitnessLoss uint64
+	missedAppScans                    uint64
 	appGap                            bool
 	unreadable                        bool
 	recovering                        bool
@@ -62,7 +59,7 @@ func (s *scopedRuntime) drain() (native.Batch, error) {
 	b, err := s.reader.Drain()
 	if err != nil {
 		if !s.unreadable {
-			s.warn("reading scoped process events: %v", err)
+			s.warn("reading scoped %s events: %v", s.job, err)
 			s.clearApps()
 			s.appGap = true
 		}
@@ -96,7 +93,7 @@ func (s *scopedRuntime) drain() (native.Batch, error) {
 			continue
 		}
 		s.counts.receive(e)
-		if e.Kind == native.ProcWitness {
+		if e.Kind == native.ProcWitness && e.Reader == s.counts.reader {
 			s.witnessCount++
 		}
 	}
@@ -104,7 +101,7 @@ func (s *scopedRuntime) drain() (native.Batch, error) {
 		s.endRecovery()
 	}
 	if len(s.counts.pending)+s.witnessCount > maxScopeEntries {
-		s.warn("apps process classification scan exceeded %d pending observations; restarting app attribution", maxScopeEntries)
+		s.warn("apps classification scan for %s exceeded %d pending observations; restarting app attribution", s.job, maxScopeEntries)
 		s.clearApps()
 		s.appGap = true
 	}
@@ -129,40 +126,67 @@ func (s *scopedRuntime) syncEvents(ctx context.Context) bool {
 	return err == nil && ctx.Err() == nil
 }
 
-func (s *scopedRuntime) classify(ctx context.Context, m classification) {
+func (s *scopedRuntime) setCgroups(ctx context.Context, rows []cgroupRow) {
+	s.syncEvents(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.counts.setCgroups(rows)
+}
+
+func (s *scopedRuntime) setWitnessReader(ctx context.Context, r native.ProcReader) error {
+	complete := s.syncEvents(ctx)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if complete && !s.appGap {
+		s.counts.finishReader()
+	}
+	err := s.reader.SetWitnessReader(r)
+	if err != nil {
+		s.warn("cannot verify apps.plugin process classifications for %s: %v", s.job, err)
+		r = native.ProcReader{}
+	}
+	s.counts.setReader(r)
+	s.witnessCount = 0
+	s.appGap = false
+	return err
+}
+
+func (s *scopedRuntime) invalidateApps(missed uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.missedAppScans += missed
+	s.clearApps()
+}
+
+func (s *scopedRuntime) applyApps(ctx context.Context, scan *appClassification, missed uint64, partial bool) {
 	complete := s.syncEvents(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if m.role == "cgroups" {
-		s.counts.setCgroups(m.cgroups)
-		return
-	}
-	if m.closed || m.readerTID != 0 {
-		if complete && !s.appGap {
-			s.counts.finishReader()
-		}
-		r := native.ProcReader{PIDNamespace: m.readerPIDNS, TID: m.readerTID}
-		err := s.reader.SetWitnessReader(r)
-		if err != nil {
-			// A temporary setup error goes back to the feed, which logs it and
-			// lets the publisher reconnect on its next collection.
-			if m.armed == nil || errors.Is(err, errors.ErrUnsupported) {
-				s.warn("cannot verify apps.plugin process classifications: %v", err)
-			}
-			r = native.ProcReader{}
-		}
-		s.counts.setReader(r)
-		if m.armed != nil {
-			m.armed <- err
-		}
-		s.witnessCount = 0
-		s.appGap = false
-		return
-	}
+	s.missedAppScans += missed
 	if !complete || s.appGap || s.recovering {
 		s.clearApps()
 		s.appGap = s.recovering
 		return
+	}
+	if missed != 0 {
+		// A missed scan may have changed a known assignment. Keep the
+		// verified release pairs and the observations after that scan.
+		s.counts.clearAppAssignments()
+		s.counts.previousEnd = scan.previousEnd
+		s.counts.setApps(nil, scan.previousEnd)
+	}
+	m := scan.message
+	if partial {
+		// Still retire observations through this fence. Neither the rows nor
+		// the events preceding it can be verified by a reader armed mid-scan.
+		s.counts.previousEnd = m.end
+		m.apps = nil
 	}
 	s.counts.setApps(m.apps, m.end)
 	s.witnessCount = 0
@@ -171,50 +195,59 @@ func (s *scopedRuntime) classify(ctx context.Context, m classification) {
 	}
 }
 
-func (s *scopedRuntime) run(ctx context.Context) error {
-	defer s.feed.close()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case m := <-s.feed.messages:
-			s.classify(ctx, m)
-		case <-ticker.C:
-			// Yield to metadata and host sampling even during continuous forks.
-			until := time.Now().Add(5 * time.Millisecond)
-			for {
-				b, err := s.drain()
-				if err != nil || !b.More || len(b.Events) == 0 || time.Now().After(until) {
-					break
-				}
-			}
+func (s *scopedRuntime) drainAvailable() {
+	// Yield to metadata and host sampling even during continuous forks.
+	until := time.Now().Add(5 * time.Millisecond)
+	for {
+		b, err := s.drain()
+		if err != nil || !b.More || len(b.Events) == 0 || time.Now().After(until) {
+			return
 		}
 	}
-	return ctx.Err()
 }
 
-func (c *Collector) observeScopes() {
-	s := c.scoped
+// Series is the cumulative activity associated with one published scope.
+type Series struct {
+	Class  ScopeClass
+	Labels []metrix.Label
+	totals eventTotals
+}
+
+func (s Series) Total(kind native.EventKind) uint64 {
+	return s.totals[kind]
+}
+
+// Collect serializes native host reads with scoped drains and observes the
+// scoped totals only after a successful host read.
+func (sub *Subscription) Collect(read func() error, observe func(Series)) error {
+	s := &sub.runtime
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := read(); err != nil {
+		return err
+	}
 	if s.counts.cgroupOverflow {
-		s.warn("process scope discovery exceeded %d directory IDs; unclassified cgroup rates may undercount", maxScopeEntries)
+		s.warn("%s scope discovery exceeded %d directory IDs; unclassified cgroup rates may undercount", s.job, maxScopeEntries)
 		s.counts.cgroupOverflow = false
 	}
 	// Report once per sampling interval, even if a sustained burst fills the
 	// ring on every drain.
 	if s.lost != s.reportedLoss || s.lostWitness != s.reportedWitnessLoss {
-		s.warn("process scope capture failures: %d lifecycle, %d app identity; scoped rates may undercount", s.lost-s.reportedLoss, s.lostWitness-s.reportedWitnessLoss)
+		s.warn("%s scope capture failures: %d activity, %d app identity; scoped rates may undercount", s.job, s.lost-s.reportedLoss, s.lostWitness-s.reportedWitnessLoss)
 		s.reportedLoss, s.reportedWitnessLoss = s.lost, s.lostWitness
 	}
+	if s.missedAppScans != 0 {
+		s.warn("%s missed %d apps classification scans; app rates may undercount", s.job, s.missedAppScans)
+		s.missedAppScans = 0
+	}
 
-	for key, t := range c.scoped.counts.series {
+	for key, t := range s.counts.series {
 		if !t.active && t.outstanding == 0 && !t.dirty {
-			delete(c.scoped.counts.series, key)
+			delete(s.counts.series, key)
 			continue
 		}
 		labels := make([]metrix.Label, 0, len(t.labels)+2)
-		if key.class == application {
+		if key.class == Application {
 			labels = append(labels, metrix.Label{Key: "app_group", Value: key.name}, metrix.Label{Key: "app_id", Value: key.id})
 		} else {
 			for k, v := range t.labels {
@@ -224,13 +257,8 @@ func (c *Collector) observeScopes() {
 			}
 			labels = append(labels, metrix.Label{Key: "scope_target", Value: key.id}, metrix.Label{Key: "cgroup_id", Value: strconv.FormatUint(key.cgroupID, 10)})
 		}
-		set := c.meter.LabelSet(labels...)
-		for i, n := range t.counts {
-			if i == 4 && !c.ReportErrors {
-				continue
-			}
-			c.scopedMetrics[key.class][i].ObserveTotal(metrix.SampleValue(n), set)
-		}
+		observe(Series{Class: key.class, Labels: labels, totals: t.counts})
 		t.dirty = false
 	}
+	return nil
 }

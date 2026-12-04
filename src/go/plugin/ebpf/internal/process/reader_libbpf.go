@@ -87,25 +87,29 @@ func (r *reader) Drain() (Batch, error) {
 	if r.handle == nil {
 		return Batch{}, errors.New("process reader is closed")
 	}
-	var records *C.struct_nd_process_event
-	var loss, releaseLoss, witnessLoss, produced, consumed C.uint64_t
-	var more C.bool
-	count := C.nd_process_drain(r.handle, &records, &loss, &releaseLoss, &witnessLoss, &produced, &consumed, &more)
+	var raw C.struct_nd_scope_batch
+	count := C.nd_process_drain(r.handle, &raw)
 	if count < 0 {
 		return Batch{}, fmt.Errorf("drain scoped process events: %w", syscall.Errno(-count))
 	}
+	return DecodeScopeBatch(unsafe.Pointer(&raw), int(count)), nil
+}
+
+// DecodeScopeBatch copies a native nd_scope_batch while its reader owns the records.
+func DecodeScopeBatch(native unsafe.Pointer, count int) Batch {
+	raw := (*C.struct_nd_scope_batch)(native)
 	batch := Batch{
-		Loss:        uint64(loss),
-		ReleaseLoss: uint64(releaseLoss),
-		WitnessLoss: uint64(witnessLoss),
-		Produced:    uint64(produced),
-		Consumed:    uint64(consumed),
-		More:        bool(more),
+		Loss:        uint64(raw.loss),
+		ReleaseLoss: uint64(raw.release_loss),
+		WitnessLoss: uint64(raw.witness_loss),
+		Produced:    uint64(raw.produced),
+		Consumed:    uint64(raw.consumed),
+		More:        bool(raw.more),
 	}
 	if count != 0 {
 		batch.Events = make([]Event, count)
 	}
-	for i, record := range unsafe.Slice(records, int(count)) {
+	for i, record := range unsafe.Slice(raw.events, count) {
 		batch.Events[i] = Event{
 			Kind:   EventKind(record.kind),
 			TimeNS: uint64(record.time_ns),
@@ -126,7 +130,7 @@ func (r *reader) Drain() (Batch, error) {
 			SubjectPID: uint32(record.subject_pid),
 		}
 	}
-	return batch, nil
+	return batch
 }
 
 func (r *reader) SetWitnessReader(reader ProcReader) error {

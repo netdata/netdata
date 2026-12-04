@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package process
+package workload
 
 import (
 	"context"
@@ -14,18 +14,14 @@ const scopePacketMax = 65536
 // A complete scan is the smallest unit a publisher can commit. A disconnect
 // discards its unfinished packets. Both sockets carry metadata in one direction.
 type classification struct {
-	armed                  chan error
 	role                   string
 	readerPIDNS, readerTID uint32
 	apps                   []appRow
 	cgroups                []cgroupRow
 	end                    uint64
 	closed                 bool
-}
-
-type scopeFeed struct {
-	messages <-chan classification
-	close    func()
+	ready                  func() error
+	retry                  func()
 }
 
 type scopePacket struct {

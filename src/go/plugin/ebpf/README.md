@@ -4,7 +4,7 @@
 activity (`dcstat`), file opens and closes (`fd`), mount operations (`mount`),
 filesystem synchronization calls (`sync`), MD array flush requests (`mdflush`),
 block request latency (`disk`), filesystem method latency (`filesystem`),
-task lifecycle events (`process`), interrupt handler time (`softirq`, `hardirq`),
+task lifecycle events (`process`), logical swap requests (`swap`), interrupt handler time (`softirq`, `hardirq`),
 TCP and UDP activity (`socket`), and DNS queries (`dns`) through the shared Go Agent.
 Each collector runs as a singleton job with its own update interval. All jobs
 require the running kernel to expose readable BTF at `/sys/kernel/btf/vmlinux`.
@@ -33,6 +33,10 @@ An enabled job reports a startup error if it cannot use kernel BTF. The shipped
 | `app.ebpf_process_start`, `app.ebpf_thread_start`, `app.ebpf_task_exit`, `app.ebpf_task_released` | `calls`, per app group | `calls/s` |
 | `cgroup.process_create`, `cgroup.thread_create`, `cgroup.task_exit`, `cgroup.task_close` | `calls`, per cgroup | `calls/s` |
 | `systemd.service.process_create`, `systemd.service.thread_create`, `systemd.service.task_exit`, `systemd.service.task_close` | `calls`, per service | `calls/s` |
+| `mem.swapcalls` | `read`, `write` | `calls/s` |
+| `app.ebpf_call_swap_readpage`, `app.ebpf_call_swap_writepage` | `calls`, per app group | `calls/s` |
+| `cgroup.swap_read`, `cgroup.swap_write` | `read` and `write` respectively, per cgroup | `calls/s` |
+| `systemd.service.swap_read`, `systemd.service.swap_write` | `calls`, per service | `calls/s` |
 | `app.ebpf_task_error`, `cgroup.task_error`, `systemd.service.task_error` (when `report_errors: true`) | `calls`, per workload | `calls/s` |
 | `mem.file_sync` | `fsync`, `fdatasync` | `calls/s` |
 | `mem.memory_map` | `msync` | `calls/s` |
@@ -155,6 +159,33 @@ and holds no MD probe. With arrays present, the probe checks the flags on I/O
 delivered to the MD driver on amd64 and arm64. Its counter map supports up to
 4,096 arrays. Exceeding that limit makes collection fail for the job.
 
+## Swap requests
+
+The `swap` job counts calls to the kernel's outer swap read and write handlers.
+Each request contributes once, including requests Linux serves from zero pages or
+compressed memory. A single call can cover multiple pages. For swap traffic in
+KiB/s, use the separate `mem.swapio` chart from the proc collector.
+
+The job requires a traceable outer handler in each direction. It uses kernel BTF
+to select the read and write functions and locate their page or folio arguments.
+The host-only job attaches two entry probes. Workload collection adds a ring
+buffer and uses the same app identity checks as the process collector.
+
+The default job collects host totals. Enable `collect_pids` for workload charts
+and run the Agent and apps.plugin from the same development build. Application
+charts show swap calls executed by processes with a verified app assignment.
+Cgroup and service charts identify the unified v2 memory cgroup charged for the
+page at the time of the request. For example, reclaim triggered by another
+cgroup counts toward the group whose memory Linux reclaims. A worker that moves
+and then faults those pages back in can still read memory charged to its old group.
+When the running kernel's BTF cannot identify the memory charge, the job reports
+the missing capability and continues collecting host and application activity.
+
+Host totals include requests with no verified workload. Scoped rates can
+undercount if the event buffer fills or a task exits before apps.plugin can
+identify it. The job reports capture losses. The process and swap jobs share
+the classifier sockets and can run independently with different sampling intervals.
+
 ## Process lifecycle
 
 The `process` job counts a new task the first time the scheduler wakes it. A
@@ -209,8 +240,9 @@ apps.plugin and ebpf-dev.plugin share the service account and its run directory
 (`NETDATA_RUN_DIR`, normally `/run/netdata`). The directory must belong to root
 or the service account. Only the owner and, optionally, the service's primary
 group may have write permission. The collector keeps both sockets in its own
-mode-0700 `ebpf-process` subdirectory. One job owns that directory at a time
-and recovers its sockets after an unclean stop. Command lines stay in apps.plugin.
+mode-0700 `ebpf-process` subdirectory. One development plugin instance owns
+that directory and recovers its sockets after an unclean stop. Its scoped jobs
+share the sockets. Command lines stay in apps.plugin.
 
 If a burst fills the event ring, the kernel counts lost records. The job logs
 losses and keeps the events it can verify. It discards incomplete app assignments
@@ -440,6 +472,7 @@ modules:
   process: yes
   softirq: yes
   socket: yes
+  swap: yes
   sync: yes
 ```
 

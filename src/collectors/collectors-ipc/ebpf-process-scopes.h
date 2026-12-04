@@ -3,8 +3,8 @@
 #ifndef NETDATA_EBPF_PROCESS_SCOPES_H
 #define NETDATA_EBPF_PROCESS_SCOPES_H
 
-// Opt-in classification feed for the native Linux process job. The job owns
-// the protected directory and listeners; publishers only connect to them.
+// The development eBPF plugin shares these classifiers across scoped jobs.
+// It owns the protected directory and listeners. Publishers connect to them.
 #include "libnetdata/os/run_dir.h"
 
 #include <errno.h>

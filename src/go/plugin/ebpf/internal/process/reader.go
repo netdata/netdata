@@ -27,6 +27,8 @@ const (
 	TaskRelease
 	FailedCreate
 	ProcWitness
+	SwapRead
+	SwapWrite
 )
 
 // ProcessIdentity identifies a thread group across exec and PID reuse.
@@ -61,7 +63,7 @@ type Event struct {
 
 type Batch struct {
 	Events      []Event
-	Loss        uint64 // cumulative lifecycle capture failures, including ReleaseLoss
+	Loss        uint64 // cumulative scope capture failures, including ReleaseLoss
 	ReleaseLoss uint64 // cumulative failed release ring publications
 	WitnessLoss uint64 // cumulative proc witness capture failures
 

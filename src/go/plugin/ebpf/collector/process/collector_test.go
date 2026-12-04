@@ -11,6 +11,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/ebpftest"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/process"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/workload"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
@@ -20,7 +21,7 @@ import (
 
 func TestConfiguration(t *testing.T) {
 	reg := collectorapi.Registry{}
-	Register(reg)
+	Register(reg, workload.New())
 	creator, ok := reg.Lookup("process")
 	require.True(t, ok)
 	assert.True(t, creator.Disabled)
@@ -40,7 +41,7 @@ func TestConfiguration(t *testing.T) {
 func TestManagedProcess(t *testing.T) {
 	for name, report := range map[string]bool{"default": false, "with failures": true} {
 		t.Run(name, func(t *testing.T) {
-			c := New()
+			c := New(workload.New())
 			c.ReportErrors = report
 			reader := ebpftest.NewReader[native.Snapshot](t.Context())
 			c.open = func(bool) (native.Reader, error) {

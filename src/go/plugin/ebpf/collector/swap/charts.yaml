@@ -1,0 +1,86 @@
+version: v1
+groups:
+  - family: swap
+    context_namespace: mem
+    metrics:
+      - swap_reads
+      - swap_writes
+    charts:
+      - title: Logical swap requests
+        context: swapcalls
+        units: calls/s
+        priority: 1037
+        dimensions:
+          - selector: swap_reads
+            name: read
+          - selector: swap_writes
+            name: write
+  - family: swap
+    context_namespace: app
+    chart_defaults:
+      instances:
+        by_labels: [app_id, app_group]
+    metrics:
+      - app_swap_reads
+      - app_swap_writes
+    charts:
+      - title: Swap reads executed by the application
+        context: ebpf_call_swap_readpage
+        units: calls/s
+        priority: 20070
+        dimensions:
+          - selector: app_swap_reads
+            name: calls
+      - title: Swap writes executed by the application
+        context: ebpf_call_swap_writepage
+        units: calls/s
+        priority: 20071
+        dimensions:
+          - selector: app_swap_writes
+            name: calls
+  - family: swap
+    context_namespace: cgroup
+    chart_defaults:
+      instances:
+        by_labels: [scope_target, cgroup_id]
+    metrics:
+      - cgroup_swap_reads
+      - cgroup_swap_writes
+    charts:
+      - title: Swap reads for memory charged to the cgroup
+        context: swap_read
+        units: calls/s
+        priority: 45100
+        dimensions:
+          - selector: cgroup_swap_reads
+            name: read
+      - title: Swap writes for memory charged to the cgroup
+        context: swap_write
+        units: calls/s
+        priority: 45101
+        dimensions:
+          - selector: cgroup_swap_writes
+            name: write
+  - family: swap
+    context_namespace: systemd.service
+    chart_defaults:
+      instances:
+        by_labels: [scope_target, cgroup_id]
+    metrics:
+      - service_swap_reads
+      - service_swap_writes
+    charts:
+      - title: Swap reads for memory charged to the service
+        context: swap_read
+        units: calls/s
+        priority: 20191
+        dimensions:
+          - selector: service_swap_reads
+            name: calls
+      - title: Swap writes for memory charged to the service
+        context: swap_write
+        units: calls/s
+        priority: 20192
+        dimensions:
+          - selector: service_swap_writes
+            name: calls

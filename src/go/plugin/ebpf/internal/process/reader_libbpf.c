@@ -40,22 +40,8 @@ struct nd_process_reader {
     struct nd_percpu_u64_array scratch;
     struct bpf_link *links[PROCESS_PROGRAMS];
     struct bpf_link *witness_link;
-    struct ring_buffer *events;
-    size_t event_count;
-    struct nd_process_event *batch;
+    struct nd_scope_reader scope;
 };
-
-static int process_event(void *context, void *data, size_t size)
-{
-    struct nd_process_reader *reader = context;
-    const struct nd_process_event *event = data;
-    if (size != sizeof(*event) || event->kind > ND_PROCESS_EVENT_PROC_WITNESS ||
-        reader->event_count == ND_PROCESS_BATCH_SIZE)
-        return -EPROTO;
-
-    reader->batch[reader->event_count++] = *event;
-    return 0;
-}
 
 void nd_process_close(struct nd_process_reader *reader)
 {
@@ -65,10 +51,9 @@ void nd_process_close(struct nd_process_reader *reader)
     bpf_link__destroy(reader->witness_link);
     for (size_t i = PROCESS_PROGRAMS; i > 0; i--)
         bpf_link__destroy(reader->links[i - 1]);
-    ring_buffer__free(reader->events);
+    nd_scope_reader_close(&reader->scope);
     bpf_object__close(reader->object);
     free(reader->scratch.cpu_values);
-    free(reader->batch);
     free(reader);
 }
 
@@ -156,18 +141,9 @@ int nd_process_open(struct nd_process_reader **out, bool report_errors, bool sco
         goto fail;
 
     if (scoped) {
-        *operation = "allocate process event batch";
-        reader->batch = calloc(ND_PROCESS_BATCH_SIZE, sizeof(*reader->batch));
-        if (!reader->batch) {
-            status = -ENOMEM;
+        status = nd_scope_reader_open(&reader->scope, events, ND_PROCESS_EVENT_PROC_WITNESS, operation);
+        if (status)
             goto fail;
-        }
-        *operation = "open process_events ring buffer";
-        reader->events = ring_buffer__new(bpf_map__fd(events), process_event, reader, NULL);
-        if (!reader->events) {
-            status = -errno;
-            goto fail;
-        }
     }
 
     for (size_t i = 0; i < PROCESS_PROGRAMS; i++) {
@@ -204,42 +180,12 @@ int nd_process_read(struct nd_process_reader *reader, uint64_t counts[ND_PROCESS
     return nd_percpu_u64_array_read(&reader->scratch, reader->counts, counts, ND_PROCESS_COUNTERS, failed_key);
 }
 
-int nd_process_drain(struct nd_process_reader *reader, const struct nd_process_event **events,
-                     uint64_t *loss, uint64_t *release_loss, uint64_t *witness_loss,
-                     uint64_t *produced, uint64_t *consumed, bool *more)
+int nd_process_drain(struct nd_process_reader *reader, struct nd_scope_batch *batch)
 {
-    if (!reader->events)
-        return -ENOTSUP;
-
-    const struct ring *ring = ring_buffer__ring(reader->events, 0);
-    reader->event_count = 0;
-    int status = ring_buffer__consume_n(reader->events, ND_PROCESS_BATCH_SIZE);
-    if (status < 0)
-        return status;
-
-    uint64_t totals[ND_PROCESS_EXIT_SEQUENCE];
-    uint32_t failed_key;
-    status = nd_percpu_u64_array_read(&reader->scratch, reader->scoped_counts, totals,
-                                     ND_PROCESS_EXIT_SEQUENCE, &failed_key);
-    if (status)
-        return status;
-    *release_loss = totals[ND_PROCESS_RELEASE_LOSS];
-    *loss = totals[ND_PROCESS_SCOPE_LOSS] + *release_loss;
-    *witness_loss = totals[ND_PROCESS_WITNESS_LOSS];
-    *consumed = ring__consumer_pos(ring);
-    // A seen loss can follow an exit record whose release was dropped.
-    // Include all such earlier reservations in this drain's fence.
-    *produced = ring__producer_pos(ring);
-    *more = *consumed != *produced;
-    *events = reader->batch;
-    return (int)reader->event_count;
+    return nd_scope_reader_drain(&reader->scope, &reader->scratch, reader->scoped_counts, batch);
 }
 
 int nd_process_set_witness_reader(struct nd_process_reader *reader, uint32_t pidns, uint32_t tid)
 {
-    if (!reader->witness_link)
-        return tid ? -ENOTSUP : 0;
-    uint32_t key = 0;
-    uint64_t value = ((uint64_t)pidns << 32) | tid;
-    return bpf_map__update_elem(reader->filter, &key, sizeof(key), &value, sizeof(value), 0);
+    return nd_scope_set_witness_reader(reader->witness_link, reader->filter, pidns, tid);
 }

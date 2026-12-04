@@ -94,12 +94,13 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
             src = Path(temp)
             ebpf_dir = Path('src/go/plugin/ebpf')
             probe_names = ('cachestat', 'dcstat', 'disk', 'dns', 'fd', 'filesystem', 'irq', 'mdflush',
-                           'process', 'socket', 'syscalls')
+                           'process', 'socket', 'swap', 'syscalls')
             probes = [ebpf_dir / 'bpf' / f'{name}.bpf.c' for name in probe_names]
             probe_inputs = [*probes, ebpf_dir / 'bpf/probe.h', ebpf_dir / 'internal/socket/counters.h',
                             ebpf_dir / 'internal/syscalls/counters.h', ebpf_dir / 'internal/irq/layout.h',
                             ebpf_dir / 'internal/mdflush/layout.h', ebpf_dir / 'internal/disk/layout.h',
-                            ebpf_dir / 'internal/filesystem/layout.h', ebpf_dir / 'internal/process/counters.h']
+                            ebpf_dir / 'internal/filesystem/layout.h', ebpf_dir / 'internal/process/counters.h',
+                            ebpf_dir / 'bpf/process_identity.h', ebpf_dir / 'internal/swap/counters.h']
             for probe_input in probe_inputs:
                 (src / probe_input).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / probe_input, src / probe_input)
@@ -110,6 +111,7 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
                 ebpf_dir / 'internal/pidmap/layout.h',
                 ebpf_dir / 'internal/pidmap/maps.h',
                 ebpf_dir / 'internal/pidring/maps.h',
+                ebpf_dir / 'internal/process/scope_reader.h',
                 ebpf_dir / 'internal/posixshm/snapshot_header.h',
             ]
             for header in shared_headers:
@@ -129,11 +131,15 @@ assert '-g' in sys.argv
 assert '-I' not in sys.argv
 arch = next(arg for arg in sys.argv if arg.startswith('-D__TARGET_ARCH_'))
 source_path = Path(sys.argv[sys.argv.index('-c') + 1])
-source = source_path.read_text()
-for header in re.findall(r'^#include "([^"]+)"', source, re.MULTILINE):
-    include = source_path.parent / header
-    if include.is_file():
-        source += include.read_text()
+def expand(path, seen):
+    seen.add(path.resolve())
+    source = path.read_text()
+    for header in re.findall(r'^#include "([^"]+)"', source, re.MULTILINE):
+        include = path.parent / header
+        if include.is_file() and include.resolve() not in seen:
+            source += expand(include, seen)
+    return source
+source = expand(source_path, set())
 output = Path(sys.argv[sys.argv.index('-o') + 1])
 if '/* fail this compile */' in source:
     output.write_bytes(b'partial output')
