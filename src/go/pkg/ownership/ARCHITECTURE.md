@@ -162,8 +162,8 @@ pause until the first answer), and a standby consumer learns of a takeover withi
   last renewal or at once on its release. The empty group and the explicit name of the only group are one unit: it
   counts as present on this host while any holder of it is alive, through either spelling, and its lease ends only
   when the last holder is gone.
-- Apply a lease of at least `MinLease` (2 s). The consumer renews at least every second and at most every half
-  lease, so a shorter lease would leave less than one renewal of margin.
+- Apply a lease of at least `MinLease` (2 s). The consumer keeps its renew interval between 1 s and half the lease,
+  so a shorter lease would leave less than one renewal of margin.
 - Treat labels and `node_id` as last-writer-wins. `lease_ms` and `renew_ms` MAY change between answers.
 - Keep a start window after the provider starts, long enough for its saved configuration to be applied. Within it,
   answer `PENDING`, never `NO_GROUP`, to a group that cannot be routed yet. Route an empty group as soon as exactly one

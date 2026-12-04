@@ -142,10 +142,12 @@ and the node its jobs report into. This member's answer for a unit decides wheth
     new unit stays uncollected that long (`PENDING` turns off the consumer's 60 s rule); then `NO_GROUP` collects it.
 - The units of a group on this member are the units with at least one live lease routed to it. A unit's node is the
   latest one a renewal reported.
-- A unit the member's peer unit list cannot carry is answered `INVALID_UNIT` and not held, so the member's
-  advertisement always encodes: an identifier that is not valid UTF-8, and a new unit of a group that already holds
-  10,000. Its consumer collects it and logs an error, as for any unit coordination does not cover; the service logs a
-  warning naming the group at most once a minute.
+- A unit is answered `INVALID_UNIT` and not held when its identifier breaks the contract's grammar or length
+  (`ownership.ValidUnitID`; a conforming consumer never sends one) or is not valid UTF-8, and when it is a new unit of
+  a group that already holds 10,000 units with live leases. The last two are what the member's peer unit list cannot
+  carry, so the member's advertisement always encodes. Its consumer collects the unit and logs an error, as for any
+  unit coordination does not cover; for the limit the service also logs a warning naming the group, at most once a
+  minute.
 
 ### Decision and answers
 
@@ -154,9 +156,10 @@ and the node its jobs report into. This member's answer for a unit decides wheth
 - Answers per unit, the same for every local consumer: `OWNED` when this member owns the unit, `STANDBY` when
   another member does, `PENDING` when no owner is decided. No owner happens only while no active member is visible.
 - Start-up rule: a member that starts tells its consumers to keep their state for units nobody owns yet, instead of
-  telling them to stop, and still starts nothing new. A quick restart of the active member's coordinator therefore
-  stops nothing: it takes the role back after the hold-down and answers `OWNED` again. After a restart long enough
-  for a peer to take over, its consumers stand by as soon as it sees the active peer.
+  telling them to stop, and starts nothing new until it sees an active member or takes over. From then its units are
+  decided as on any member: a unit only it has, which the active member lacks, is its own. A quick restart of the active
+  member's coordinator therefore stops nothing: it takes the role back after the hold-down and answers `OWNED` again.
+  After a restart long enough for a peer to take over, its consumers stand by as soon as it sees the active peer.
 - The collecting flag a consumer reports is not used: a member claims only units its own decisions gave it, so a
   restarted coordinator claims nothing its consumers collect.
 - A renewal that adds or removes a unit, or changes its node, wakes the runtime and waits up to 1 s for its
@@ -176,9 +179,9 @@ and the node its jobs report into. This member's answer for a unit decides wheth
 A group holds at most 10,000 units (the peer unit list's limit; the service refuses more). Measured on a development
 machine (dev-machine trend figures, not CI gates):
 
-- The largest list, 10,000 units of 255-byte identifiers with nodes, is 2.73 MB; it reached a peer and was decoded
-  in about 0.3 s over the encrypted loopback transport (`TestLargestUnitListExchange`). Encoding and decoding take
-  about 3.5 ms each (`BenchmarkLargestUnitListCodec`).
+- The largest list, 10,000 units of 255-byte identifiers with nodes, is 2.73 MB; it reached a peer and was decoded in
+  about 0.3 s over the encrypted loopback transport (`TestLargestUnitListExchange`), well within the default failure
+  timeout of 5 s. Encoding and decoding take about 3.5 ms each (`BenchmarkLargestUnitListCodec`).
 - Evaluating a member of three whose members each have the same 10,000 units takes about 5 ms
   (`BenchmarkEvaluateAtTheUnitLimit`); reading 10,000 units from the service about 2.4 ms and renewing them about
   0.6 ms per renewal interval (`internal/ownersvc` benchmarks).
