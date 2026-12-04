@@ -143,6 +143,12 @@ process. Without carry-over the active member would start `pending` and stop its
   the key. A key typed literally is stored and returned as typed, so the docs recommend a reference.
 - memberlist's own log lines go through the plugin logger: warnings and errors rate limited to one per message kind
   per minute, everything else at debug.
+- With a secret reference anywhere in a group's configuration, the framework replaces every line the group logs with
+  "collector lifecycle failed; resolved configuration details redacted". Only the role-change line ("group <name>:
+  member <member> is <role> with takeover epoch <n>") carries a public message and stays as written: the group name is
+  the job name, which cannot hold a reference (`:` is rejected), the member name is the Agent's host name, and the role
+  and epoch are code values. Lines with addresses or raw errors, such as "listening on", stay redacted; the listener
+  status and every member's state are in `ha-status`.
 - No listener without `listen`, and no default port.
 
 ### Timing
@@ -236,5 +242,6 @@ one member each, in a group of five with the default timings (probe interval abo
 - `cmd/haplugin`: the whole plugin over the plugins.d wire, as the Agent drives it: DynCfg add, enable, update,
   restart, disable, remove and test with groups from files and DynCfg side by side; epochs across a plugin restart;
   the plugin staying up with no group; a key given as a secret reference staying a reference in DynCfg `get` and
-  never reaching the wire; every `ha-takeover` refusal; both Functions checked against
+  never reaching the wire; role changes logged as written with the key as a reference or literal, and the key in
+  neither the log nor the wire; every `ha-takeover` refusal; both Functions checked against
   `src/plugins.d/FUNCTION_UI_SCHEMA.json`.

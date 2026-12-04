@@ -399,6 +399,59 @@ func TestKeyStaysAReference(t *testing.T) {
 	assert.NotContains(t, a.wire.String(), key)
 }
 
+// The Agent log shows a group's role changes as written, also when the key is a secret reference, for which the
+// framework redacts every other line of the job; the key appears nowhere.
+func TestRoleChangesAreLogged(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x5a}, 32))
+	t.Setenv("HA_TEST_GROUP_KEY", key)
+	tests := map[string]struct {
+		key string
+	}{
+		"key as a secret reference": {key: "${env:HA_TEST_GROUP_KEY}"},
+		"literal key":               {key: key},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			listen := l.Addr().String()
+			require.NoError(t, l.Close())
+			conf := fmt.Sprintf("jobs:\n  - name: roles\n    hold_down: 2\n    listen: %q\n    key: %q\n", listen, test.key)
+
+			logged := captureStderr(t)
+			a := startAgent(t, configDir(t, conf), t.TempDir())
+			a.enable(t, "ha:collector:group:roles")
+			a.waitEpochs(t, map[string]uint64{"roles": 1})
+			a.stop(t)
+
+			log := logged()
+			assert.Contains(t, log, `msg="group roles: member poller-a is pending with takeover epoch 0"`)
+			assert.Contains(t, log, `msg="group roles: member poller-a is active with takeover epoch 1"`)
+			assert.NotContains(t, log, key)
+			assert.NotContains(t, a.wire.String(), key)
+		})
+	}
+}
+
+// captureStderr sends what the plugin logs from now on to a file, and returns a function that reads it. The logger
+// writes to the os.Stderr of the time it is created, so the Agent must start after this call.
+func captureStderr(t *testing.T) func() string {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	require.NoError(t, err)
+	stderr := os.Stderr
+	os.Stderr = f
+	t.Cleanup(func() {
+		os.Stderr = stderr
+		_ = f.Close()
+	})
+	return func() string {
+		data, err := os.ReadFile(f.Name())
+		require.NoError(t, err)
+		return string(data)
+	}
+}
+
 // The takeover Function changes nothing unless an admin call names a running group.
 func TestTakeoverFunction(t *testing.T) {
 	schema := uiSchema(t)
