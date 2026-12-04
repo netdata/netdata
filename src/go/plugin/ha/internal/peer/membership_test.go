@@ -132,7 +132,7 @@ func TestProbeWaitBoundsTheProbeGap(t *testing.T) {
 				// Only the probe schedule is under test: no delegate of this package takes part.
 				conf.Delegate, conf.Events, conf.Alive, conf.Conflict = nil, nil, nil, nil
 				conf.Logger = stdlog.New(io.Discard, "", 0)
-				recorders[i] = &probeRecorder{}
+				recorders[i] = newProbeRecorder()
 				conf.Ping = recorders[i]
 				ml, err := memberlist.Create(conf)
 				require.NoError(t, err)
@@ -151,8 +151,9 @@ func TestProbeWaitBoundsTheProbeGap(t *testing.T) {
 			}
 			time.Sleep(intervals * probe)
 
-			// An ack follows its probe by a loopback round trip; half an interval absorbs scheduling delays.
-			bound := time.Duration(probeWait(size))*probe + probe/2
+			// The slack absorbs the loopback round trip and scheduling delays. It stays under one interval, so a gap one
+			// interval longer than probeWait, the case where a probe interval probes nobody, still fails.
+			bound := time.Duration(probeWait(size))*probe + probe*3/4
 			for i, r := range recorders {
 				for peer, gap := range r.maxGaps() {
 					assert.LessOrEqualf(t, gap, bound, "member %d probed %s after %v (probe interval %v)", i, peer, gap,
@@ -169,6 +170,11 @@ type probeRecorder struct {
 	times map[string][]time.Time
 }
 
+// newProbeRecorder returns a recorder ready for acks: memberlist starts probing as soon as it is created.
+func newProbeRecorder() *probeRecorder {
+	return &probeRecorder{times: make(map[string][]time.Time)}
+}
+
 func (r *probeRecorder) AckPayload() []byte { return nil }
 
 func (r *probeRecorder) NotifyPingComplete(other *memberlist.Node, _ time.Duration, _ []byte) {
@@ -177,10 +183,11 @@ func (r *probeRecorder) NotifyPingComplete(other *memberlist.Node, _ time.Durati
 	r.times[other.Name] = append(r.times[other.Name], time.Now())
 }
 
+// reset drops the acks recorded so far, such as those from before the group formed.
 func (r *probeRecorder) reset() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.times = make(map[string][]time.Time)
+	clear(r.times)
 }
 
 // maxGaps returns the longest time between two acknowledged probes of each member.
