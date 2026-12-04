@@ -2969,6 +2969,59 @@ the stage 3 profile. Moving direct source-clock rewrites have a separate
 qualification because the sink receives the full labels on every callback.
 [Ordered rewrite conformance, ownership and timing](streaming-ordered-label-map-chains-qualification.json)
 
+At `c63ddc7b58`, moving direct `timestamp` and `start_timestamp`
+queries can rewrite labels. Each public series callback carries a stable
+member ID and the complete rewritten labels. After value filters keep
+a point, the evaluator creates one accounted label row and releases it
+before visiting the next member. Fixed clocks still stage productive
+members for publication.
+
+Both optimized builds passed 1,257 units with two ignored. The whole
+panel retained 13,688 streaming and 21,442 frozen completions per cell,
+with all 210,780 earlier responses unchanged. Across 21,900 focused
+comparisons the clock cohort advanced from 291 to 330 of 346 per
+streaming cell. The 39 additions were productive. The 16 outstanding
+fixed computed-start cases need the computed child's clock. All 522 bare
+or numeric-only clock comparisons retained the same results, charged
+work, physical reads and memory.
+
+The public provider supplied 3,756 executions. All 7,656 successful
+callbacks per evaluator carried the expected label bytes and ID. Streaming
+also supplied 120 checked provisional callbacks on failed requests. No
+failed transaction committed rows or notes. All 690 bare/rewrite pairs
+kept their physical callback trace. At a cancellation on the second
+tick, Go reported four logical and four actual units. The public ABI
+reported two and two on streaming, and two and three on frozen. Each
+arm's signed bare twin already reported those same counts. With 2,048
+members, nine productive ticks and 4,400 input label bytes per member,
+peak workspace was 2,755,304 B for streaming and 41,834,648 B for frozen.
+Eight additional fully filtered ticks added zero label work or cumulative
+workspace on all three roster sizes.
+
+The stock DBengine campaign verified 1,088,472 values across 110 fresh
+restores. Native latest independently checked 10,712 source values at
+integer seconds. Go verified the raw and computed timestamps, labels
+and filters on the half-second request grid. Warm HTTP medians for the
+short join were as follows.
+
+| Members × ticks | Streaming ms | Frozen ms | Paired streaming/frozen wall |
+|---|---:|---:|---:|
+| 1 × 120 | 3.04 | 5.14 | 0.597× |
+| 20 × 120 | 32.66 | 65.54 | 0.492× |
+| 2,048 × 4 | 279.29 | 399.02 | 0.689× |
+
+At 20 members, the 2,163-byte join cost 1.575× the short join's warm CPU.
+The short join itself used twice the paired warm CPU of bare. At 2,048
+members, extending the labels raised peak workspace by 13,594 B and
+cumulative workspace allocation from 60,853,016 to 155,985,184 B.
+The short join fetched 8,192 positions with 2,048 readers, against
+24,576 and 6,144 on frozen. Streaming held 4,603,904 B of warm pins
+on the tick-major clock, the same as the prior bare request. Frozen
+held 2,248 B. Warm owned peaks were 14,034,884 B on streaming and
+12,219,818 B on frozen. All readers and pins were released. Carry both
+the large-roster pin cost and the measured rewrite CPU into stage 3.
+[Moving source-clock callback, storage and cost evidence](streaming-moving-source-clock-labels-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
