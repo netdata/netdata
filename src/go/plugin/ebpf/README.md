@@ -2,7 +2,10 @@
 
 `ebpf-dev.plugin` collects Linux page-cache activity (`cachestat`), directory-cache
 activity (`dcstat`) and file opens and closes (`fd`) through the shared Go Agent.
-Each collector runs as a singleton job with its own update interval.
+Each collector runs as a singleton job with its own update interval. All jobs
+require the running kernel to expose readable BTF at `/sys/kernel/btf/vmlinux`.
+An enabled job reports a startup error if it cannot use kernel BTF. The shipped
+`ebpf-go.plugin` and `ebpf.plugin` have their own kernel requirements.
 
 | Context | Dimensions | Unit |
 | --- | --- | --- |
@@ -21,16 +24,12 @@ The development build compiles native probes for Linux amd64 and arm64.
 Host-only dcstat and fd jobs each use a per-CPU array of counters. With
 `collect_pids` enabled, each job uses a kernel ring buffer where supported
 or a hash map of process counters otherwise.
-The dcstat and fd probes read the return register for their target architecture
-and can run without kernel BTF.
 
 On amd64 and arm64, host-only cachestat jobs use one per-CPU array. Enabling
-`collect_pids` adds a hash map keyed by process ID. The `account_page_dirtied`
-and `__folio_mark_dirty` hooks can run without kernel BTF. The
-`__set_page_dirty` hook requires BTF at `/sys/kernel/btf/vmlinux` to locate
-`page->mapping`. It counts a dirty page only when the page has a mapping at
-function entry. On other architectures, cachestat uses the released probe
-and requires kernel BTF for every dirty-page hook. On RISC-V, some kernels
+`collect_pids` adds a hash map keyed by process ID. The direct dirty-page hooks
+count every entry. The `__set_page_dirty` hook checks `page->mapping` at entry
+using the running kernel's field layout. On other architectures, cachestat uses
+the released CO-RE probe. On RISC-V, some kernels
 reject kprobes at function entries used by ftrace. If a kprobe attachment
 returns `EINVAL`, cachestat releases the first set of probes and tries the
 released object's `fentry` programs on the same four functions. Both attachment methods
@@ -200,6 +199,12 @@ sudo -u netdata /usr/libexec/netdata/plugins.d/ebpf-dev.plugin --version
 Use the development option again when reinstalling. The source installer resets plugin
 permissions during updates. If the binary remains in a reused prefix, set `ebpf-dev = no`
 under `[plugins]` in `netdata.conf` to prevent the Agent from starting it.
+
+### Test host and per-process collection
+
+The [kernel workload checks](tests/kernelcoverage/README.md) exercise cachestat,
+dcstat and fd on a BTF-enabled host. A separate check verifies the startup
+diagnostic on hosts without kernel BTF.
 
 ### Test host counters with an offline CPU
 

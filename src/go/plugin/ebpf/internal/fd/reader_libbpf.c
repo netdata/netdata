@@ -47,7 +47,7 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, const char *c
         return -ENOMEM;
 
     *operation = "open embedded fd object";
-    struct bpf_object *object = nd_bpf_object_open(netdata_fd_elf, sizeof(netdata_fd_elf), "netdata_fd", NULL);
+    struct bpf_object *object = nd_bpf_object_open(netdata_fd_elf, sizeof(netdata_fd_elf), "netdata_fd");
     reader->object = object;
     int status;
     if (!object) {

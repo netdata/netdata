@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/kernelbtf"
 )
 
 type reader struct {
@@ -25,6 +27,10 @@ type reader struct {
 
 // Open attaches the page-cache probes with optional PID attribution.
 func Open(collectPIDs bool) (Reader, error) {
+	if err := kernelbtf.Require(); err != nil {
+		return nil, fmt.Errorf("cachestat: %w", err)
+	}
+
 	symbols, err := os.Open("/proc/kallsyms")
 	if err != nil {
 		return nil, fmt.Errorf("open kernel symbols: %w", err)
