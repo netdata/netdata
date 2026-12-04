@@ -31,6 +31,7 @@ enum nd_process_event_kind {
     ND_PROCESS_EVENT_VFS_CREATE,
     ND_PROCESS_EVENT_VFS_UNLINK,
     ND_PROCESS_EVENT_VFS_FSYNC,
+    ND_PROCESS_EVENT_OOM_VICTIM,
 };
 
 enum nd_process_scoped_counter {

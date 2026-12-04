@@ -39,6 +39,7 @@ const (
 	VFSCreate
 	VFSUnlink
 	VFSFsync
+	OOMVictim
 	EventKindCount
 )
 

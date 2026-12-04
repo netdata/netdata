@@ -123,6 +123,28 @@ sudo env NETDATA_EBPF_TEST_SHM=1 NETDATA_EBPF_TEST_SHM_WORKER="$PWD/shm-workload
     NETDATA_EBPF_TEST_SHM_COMPAT_WORKER="$PWD/shm-compat" ./coverage.test -test.v -test.run '^TestSHM$'
 ```
 
+## OOM victims
+
+Boot a disposable VM with `netdata_oom_fixture=1` on its kernel command line
+and a writable unified cgroup v2 memory controller. The workload triggers OOM
+inside a dedicated, swap-disabled 32 MiB cgroup. Run as root inside the guest.
+
+```sh
+cc -O2 -Wall -Wextra -Werror plugin/ebpf/tests/kernelcoverage/testdata/oomkill/workload.c -o oom-workload
+sudo env NETDATA_EBPF_TEST_OOMKILL=1 NETDATA_EBPF_TEST_OOMKILL_WORKER="$PWD/oom-workload" \
+    ./coverage.test -test.v -test.run '^TestOOMKill$'
+```
+
+The test puts victims and allocators in separate cgroups. It reaps two
+victims before reading the scoped events, then checks the victim identities,
+their event-time cgroups and the host count. On a kernel with the PID-only
+tracepoint, use `NETDATA_EBPF_TEST_OOMKILL=pid-only` to check the host counts
+and the scoped startup diagnostic.
+
+Debian 6.12 amd64 and arm64 each reported both marks and retained each victim's
+identity and cgroup after reaping. Fedora 6.3 amd64 reported both host marks
+and returned the PID-only diagnostic when workload collection was requested.
+
 ## Completed VFS operations
 
 Use a quiet, privileged disposable amd64 or arm64 guest with kernel BTF,
