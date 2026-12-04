@@ -408,7 +408,7 @@
           "ui:help": "PostgreSQL stops planning at this limit, and waits for a table lock for at most half of it, so a request fails instead of queuing behind a schema change."
         },
         "history": {
-          "ui:help": "Capture follows the disabled and plan_all_statements settings and uses one connection to plan each statement without recorded plans. Plan and statement text can contain literal values (PII); the Agent keeps events for up to 90 days and 1 GiB."
+          "ui:help": "Capture needs max_statements above 0, follows the disabled, plan_all_statements and timeout settings, and uses one connection to plan each statement without recorded plans. Each plan gets at most one event a day. Plan and statement text can contain literal values (PII); the Agent keeps events for up to 90 days and 1 GiB."
         }
       }
     }
