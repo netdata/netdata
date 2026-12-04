@@ -9,3 +9,6 @@ var errUnsupported = errors.New("process probes require Linux amd64 or arm64, cg
 
 // Open reports that the native process reader was excluded from this build.
 func Open(bool) (Reader, error) { return nil, errUnsupported }
+
+// OpenScoped reports that the native process reader was excluded from this build.
+func OpenScoped(bool) (ScopedReader, error) { return nil, errUnsupported }

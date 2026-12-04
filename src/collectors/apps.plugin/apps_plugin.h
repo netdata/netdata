@@ -616,6 +616,12 @@ struct pid_stat {
     STRING *cgroup_path;            // /proc/PID/cgroup selected lookup key
     struct cgroup_lookup_entry *cgroup_cache; // borrowed pointer, protected by apps_pids_mutex
     uint64_t starttime;             // raw /proc/PID/stat field 21, in clock ticks
+#if defined(ENABLE_PLUGIN_EBPF_DEV)
+    uint64_t scope_generation, scope_from, scope_to;
+    dev_t scope_proc_device;
+    ino_t scope_proc_inode;
+    bool scope_birth_tick_elapsed;
+#endif
 #endif
 
 #if defined(OS_WINDOWS)
@@ -817,6 +823,14 @@ struct pid_stat *find_pid_entry(pid_t pid);
 void del_pid_entry(pid_t pid);
 void update_pid_comm(struct pid_stat *p, const char *comm);
 void update_pid_cmdline(struct pid_stat *p, const char *cmdline);
+#if defined(ENABLE_PLUGIN_EBPF_DEV) && defined(OS_LINUX)
+extern uint64_t apps_process_scope_generation;
+void apps_reset_pid_identity(struct pid_stat *p);
+bool apps_update_scoped_pid_comm(struct pid_stat *p, const char *comm);
+uint64_t apps_process_scope_begin(void);
+uint64_t apps_process_scope_monotonic_ns(void);
+void apps_process_scope_publish(uint64_t generation, uint64_t completed);
+#endif
 
 bool is_process_a_manager(struct pid_stat *p);
 bool is_process_an_aggregator(struct pid_stat *p);

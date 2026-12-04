@@ -2,6 +2,7 @@
 
 #include "../apps_os_linux.c"
 #include <sys/prctl.h>
+#include <sys/wait.h>
 
 bool debug_enabled = false;
 bool enable_guest_charts = false;
@@ -12,6 +13,38 @@ void update_pid_comm(struct pid_stat *p, const char *comm) {
     string_freez(p->comm_orig);
     p->comm_orig = string_strdupz(comm);
 }
+
+#if defined(ENABLE_PLUGIN_EBPF_DEV)
+uint64_t apps_process_scope_generation;
+static unsigned scope_identity_resets;
+static bool scope_cmdline_ok = true;
+static pid_t scope_exit_after_comm;
+
+uint64_t apps_process_scope_monotonic_ns(void) {
+    struct timespec ts;
+    if(clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
+    return (uint64_t)ts.tv_sec * NSEC_PER_SEC + (uint64_t)ts.tv_nsec;
+}
+
+void apps_reset_pid_identity(struct pid_stat *p __maybe_unused) {
+    scope_identity_resets++;
+}
+
+static void exit_scope_child(void) {
+    pid_t pid = scope_exit_after_comm;
+    scope_exit_after_comm = 0;
+    fatal_assert(kill(pid, SIGKILL) == 0);
+    fatal_assert(waitpid(pid, NULL, 0) == pid);
+}
+
+bool apps_update_scoped_pid_comm(struct pid_stat *p, const char *comm) {
+    update_pid_comm(p, comm);
+    if(scope_exit_after_comm == p->pid)
+        exit_scope_child();
+    return scope_cmdline_ok;
+}
+#endif
 
 #define CHECK(condition) do { if(!(condition)) { \
     fprintf(stderr, "%s:%d: %s\n", __func__, __LINE__, #condition); return false; \
@@ -116,9 +149,83 @@ static bool test_live_kernel_names(void) {
     return true;
 }
 
+#if defined(ENABLE_PLUGIN_EBPF_DEV)
+static bool test_live_scope_identity(void) {
+    netdata_configured_host_prefix = "";
+    apps_process_scope_generation = 1;
+    struct pid_stat p = {.pid = getpid(), .stat_filename = "/proc/self/stat",
+                         .stat_collected_usec = 2 * USEC_PER_SEC, .last_stat_collected_usec = USEC_PER_SEC};
+    CHECK(apps_os_read_pid_stat_linux(&p, NULL));
+    CHECK(p.scope_generation == 1 && p.scope_from && p.scope_to >= p.scope_from);
+    CHECK(p.scope_proc_inode && scope_identity_resets == 1);
+
+    p.scope_birth_tick_elapsed = true;
+    CHECK(apps_os_read_pid_stat_linux(&p, NULL));
+    CHECK(scope_identity_resets == 1);
+
+    p.scope_birth_tick_elapsed = false;
+    CHECK(apps_os_read_pid_stat_linux(&p, NULL));
+    CHECK(scope_identity_resets == 2);
+
+    p.scope_birth_tick_elapsed = true;
+    p.scope_proc_inode++;
+    CHECK(apps_os_read_pid_stat_linux(&p, NULL));
+    CHECK(scope_identity_resets == 3);
+
+    apps_process_scope_generation = 2;
+    CHECK(apps_os_read_pid_stat_linux(&p, NULL));
+    CHECK(p.scope_generation == 2 && scope_identity_resets == 4);
+
+    p.scope_birth_tick_elapsed = true;
+    scope_cmdline_ok = false;
+    CHECK(apps_os_read_pid_stat_linux(&p, NULL));
+    CHECK(p.scope_from && !p.scope_to);
+    scope_cmdline_ok = true;
+
+    pid_t child = fork();
+    CHECK(child != -1);
+    if(!child) {
+        for(;;)
+            pause();
+    }
+    scope_exit_after_comm = child;
+    struct pid_stat exiting = {.pid = child, .stat_collected_usec = 2 * USEC_PER_SEC,
+                               .last_stat_collected_usec = USEC_PER_SEC};
+    bool collected = apps_os_read_pid_stat_linux(&exiting, NULL);
+    bool interrupted = scope_exit_after_comm == 0;
+    if(!interrupted)
+        exit_scope_child();
+    bool omitted = exiting.scope_from && !exiting.scope_to;
+    freez(exiting.stat_filename);
+    string_freez(exiting.comm_orig);
+    CHECK(collected && interrupted && omitted);
+
+    apps_process_scope_generation = 0;
+    CHECK(apps_os_read_pid_stat_linux(&p, NULL));
+    CHECK(p.scope_generation == 0 && scope_identity_resets == 5);
+
+    p.cmdline_filename = "/proc/self/this-is-not-cmdline";
+    char cmdline[128];
+    CHECK(!apps_os_get_pid_cmdline_linux(&p, cmdline, sizeof(cmdline)));
+    scoped_cmdline_dir = open("/proc/self", O_PATH | O_DIRECTORY | O_CLOEXEC);
+    CHECK(scoped_cmdline_dir != -1);
+    bool read = apps_os_get_pid_cmdline_linux(&p, cmdline, sizeof(cmdline));
+    close(scoped_cmdline_dir);
+    scoped_cmdline_dir = -1;
+    CHECK(read);
+
+    string_freez(p.comm_orig);
+    return true;
+}
+#endif
+
 int main(void) {
     if(!test_names() || !test_invalid_records() || !test_reader() || !test_live_kernel_names())
         return 1;
+#if defined(ENABLE_PLUGIN_EBPF_DEV)
+    if(!test_live_scope_identity())
+        return 1;
+#endif
     puts("apps stat tests passed");
     return 0;
 }

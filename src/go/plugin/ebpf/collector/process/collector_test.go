@@ -30,7 +30,7 @@ func TestConfiguration(t *testing.T) {
 	c := creator.CreateV2().(*Collector)
 	assert.Equal(t, Config{UpdateEvery: 10}, c.Configuration())
 	collecttest.TestConfigurationSerialize(t, c,
-		[]byte(`{"update_every":3,"report_errors":true}`), []byte("update_every: 3\nreport_errors: true\n"))
+		[]byte(`{"update_every":3,"collect_pids":true,"report_errors":true}`), []byte("update_every: 3\ncollect_pids: true\nreport_errors: true\n"))
 	collecttest.AssertChartTemplateSchema(t, c.ChartTemplateYAML())
 	assert.ErrorContains(t, yaml.Unmarshal([]byte("vnode: other\n"), c), "collects only from the local host")
 	c.UpdateEvery = 0

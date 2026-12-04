@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package process reads host-wide Linux task lifecycle counters.
+// Package process reads Linux task lifecycle counters and optional scope events.
 package process
 
 // Snapshot contains cumulative events since the probes attached.
@@ -16,4 +16,72 @@ type Snapshot struct {
 type Reader interface {
 	Read() (Snapshot, error)
 	Close()
+}
+
+type EventKind uint32
+
+const (
+	ProcessStart EventKind = iota
+	ThreadStart
+	TaskExit
+	TaskRelease
+	FailedCreate
+	ProcWitness
+)
+
+// ProcessIdentity identifies a thread group across exec and PID reuse.
+type ProcessIdentity struct {
+	TGID        uint32 // initial PID namespace
+	StartBootNS uint64 // original leader's birth time on CLOCK_BOOTTIME
+}
+
+// ExitIdentity pairs a task exit and its release within one scoped reader.
+// A release may have no pair when the task was already exiting at attachment.
+type ExitIdentity struct {
+	CPU      uint32
+	Sequence uint64
+}
+
+// ProcReader identifies one userspace thread making proc stat observations.
+type ProcReader struct {
+	PIDNamespace uint32 // active PID namespace inode
+	TID          uint32 // thread ID in that namespace
+}
+
+type Event struct {
+	Kind       EventKind
+	TimeNS     uint64          // initial time namespace CLOCK_MONOTONIC
+	Process    ProcessIdentity // a witness with a zero TGID is invalid
+	ImageID    uint64          // process exec generation, frozen at exit for a paired release
+	CgroupID   uint64
+	ExitID     ExitIdentity
+	Reader     ProcReader // ProcWitness only
+	SubjectPID uint32     // ProcWitness only, in the proc mount's PID namespace
+}
+
+type Batch struct {
+	Events      []Event
+	Loss        uint64 // cumulative lifecycle capture failures, including ReleaseLoss
+	ReleaseLoss uint64 // cumulative failed release ring publications
+	WitnessLoss uint64 // cumulative proc witness capture failures
+
+	Produced uint64 // ring producer position sampled after the loss counters
+	Consumed uint64 // ring consumer position after this drain
+	More     bool   // unconsumed reservations remained after this drain
+}
+
+type ScopedReader interface {
+	Reader
+
+	// Drain copies one bounded chunk without waiting. An empty chunk may
+	// still be blocked by an uncommitted reservation. After receiving an
+	// apps scan, drain through the first batch's Produced position to see
+	// every witness committed before that scan completed. This fence also
+	// covers records reserved before losses already reported by the batch.
+	Drain() (Batch, error)
+
+	// SetWitnessReader selects the apps collection thread. Pass a zero
+	// identity to turn off proc observations. An unsupported proc hook
+	// returns an error when enabling without interrupting lifecycle events.
+	SetWitnessReader(ProcReader) error
 }

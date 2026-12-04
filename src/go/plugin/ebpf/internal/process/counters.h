@@ -12,4 +12,36 @@ enum nd_process_counter {
     ND_PROCESS_COUNTERS,
 };
 
+enum nd_process_event_kind {
+    ND_PROCESS_EVENT_START,
+    ND_PROCESS_EVENT_THREAD_START,
+    ND_PROCESS_EVENT_EXIT,
+    ND_PROCESS_EVENT_RELEASE,
+    ND_PROCESS_EVENT_FAILED_CREATE,
+    ND_PROCESS_EVENT_PROC_WITNESS,
+};
+
+enum nd_process_scoped_counter {
+    ND_PROCESS_SCOPE_LOSS,
+    ND_PROCESS_WITNESS_LOSS,
+    ND_PROCESS_RELEASE_LOSS,
+    ND_PROCESS_EXIT_SEQUENCE,
+    ND_PROCESS_SCOPED_COUNTERS,
+};
+
+// The C reader and BPF object exchange these fixed-width records.
+struct nd_process_event {
+    unsigned long long time_ns;
+    unsigned long long group_birth_ns;
+    unsigned long long image_id;
+    unsigned long long cgroup_id;
+    unsigned long long exit_sequence;
+    unsigned int kind;
+    unsigned int tgid;
+    unsigned int exit_cpu;
+    unsigned int reader_pidns;
+    unsigned int reader_tid;
+    unsigned int subject_pid;
+};
+
 #endif

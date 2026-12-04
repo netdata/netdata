@@ -34,6 +34,9 @@ static void cgroup_snapshot_entry_free(CGROUP_SNAPSHOT_ENTRY *e) {
     string_freez(e->name);
     string_freez(e->chart_name);
     string_freez(e->procs_path);
+#if defined(ENABLE_PLUGIN_EBPF_DEV) && defined(OS_LINUX)
+    string_freez(e->scope_chart_name);
+#endif
     for (uint16_t i = 0; i < e->label_count; i++) {
         string_freez(e->labels[i].key);
         string_freez(e->labels[i].value);
