@@ -1020,12 +1020,53 @@ fn prepared_range_supplies_the_provider_bounds_and_the_moving_window() {
 }
 
 #[test]
-fn direct_absence_finishes_every_series_before_publishing_a_gap() {
+fn computed_absence_uses_productive_values_and_keeps_child_memberships() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for (expression, missing, memberships) in [
+        (
+            "absent(counter_total{job=\"worker\"} > 2)",
+            &[1000, 2000][..],
+            4,
+        ),
+        ("absent(rate(counter_total[2s]))", &[1000][..], 7),
+        (
+            "absent(last_over_time(counter_total[1s]) > 2)",
+            &[1000, 2000][..],
+            4,
+        ),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(4, 1, 1);
+        let (answer, cost) = collect(&query, &provider, range(1000, 4000, 1000), true);
+        assert_eq!(answer.series.len(), 1, "{expression}");
+        let row = &answer.series[0];
+        assert!(row.labels.0.is_empty(), "{expression}");
+        let expected: Vec<_> = missing
+            .iter()
+            .map(|&time| (time, 1.0_f64.to_bits()))
+            .collect();
+        assert_eq!(floats(row), expected, "{expression}");
+        assert_eq!(
+            cost.statistics.samples.total_queryable_samples, memberships,
+            "{expression}"
+        );
+        provider.assert_closed();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn absence_finishes_every_series_before_publishing_a_gap() {
     let control = Control::default();
     let engine = Engine::default();
     for expression in [
         b"absent(counter_total)".as_slice(),
         b"absent_over_time(counter_total[1s])",
+        b"absent(counter_total > 0)",
+        b"absent(last_over_time(counter_total[1s]) > 0)",
     ] {
         let query = engine
             .compile(expression, EngineOptions::default(), &control)

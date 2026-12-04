@@ -71,7 +71,7 @@ impl<'q> PreparedQuery<'q> {
                 .arena
                 .unparenthesized(query.expression.root, control, account)?;
         let (series_root, input) =
-            SeriesRoot::from_labels(query, prepared, root, control, account)?;
+            SeriesRoot::from_expression(query, prepared, root, control, account)?;
         if let Some(plan) = selection::SelectionPlan::prepare(
             query,
             prepared,
@@ -411,7 +411,9 @@ impl Plan {
             }
             _ => None,
         };
-        if outer.is_some() && aggregate.is_none() {
+        if (outer.is_some() && aggregate.is_none())
+            || (series_root.absence().is_some() && aggregate.is_some())
+        {
             return Err(unsupported().into());
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
@@ -446,10 +448,10 @@ impl Plan {
                 return Err(unsupported().into());
             };
             if function.name == "absent_over_time" {
-                if node != root {
+                if node != root || !matches!(series_root, SeriesRoot::Values) {
                     return Err(unsupported().into());
                 }
-                series_root = SeriesRoot::Absent(prepared.preprocessing.child(
+                series_root = SeriesRoot::AbsentOverTime(prepared.preprocessing.child(
                     &query.expression,
                     node,
                     arguments[0],
@@ -519,6 +521,7 @@ impl Plan {
         if extended && (!(instant || fixed) || (extended_rate.is_none() && !anchored_transition)) {
             // Literal arguments have no source effects. A reached root rejects before expansion.
             if node == root
+                && matches!(series_root, SeriesRoot::Values)
                 && let Some(error) = crate::evaluator::matrix_modifier_error(
                     &query.expression,
                     prepared,
@@ -723,7 +726,7 @@ impl Plan {
                 start_ms: (self.first - self.schedule.width + 1).max(scope.data_bounds.start_ms),
                 end_ms: scope.data_bounds.end_ms,
             };
-            if let Some(argument) = self.root.absence() {
+            if let SeriesRoot::AbsentOverTime(argument) = self.root {
                 let grid = Grid::from(scope.prepared.evaluator_header());
                 let mut missing = MissingTicks::new(argument, grid, false, account);
                 if bounds.start_ms <= bounds.end_ms.min(self.last) {
@@ -769,9 +772,22 @@ impl Plan {
                     account,
                 );
             }
-            if bounds.start_ms > bounds.end_ms.min(self.last) {
-                return map_effects.finish(&mut notes);
-            }
+            let mut missing = self.root.absence().map(|arg| {
+                MissingTicks::new(
+                    arg,
+                    Grid::from(scope.prepared.evaluator_header()),
+                    false,
+                    account,
+                )
+            });
+            let rows = if bounds.start_ms > bounds.end_ms.min(self.last) {
+                if missing.is_none() {
+                    return map_effects.finish(&mut notes);
+                }
+                0
+            } else {
+                rows
+            };
             let mut run = FoldRun {
                 plan: self,
                 compiled,
@@ -796,12 +812,12 @@ impl Plan {
                         |series| -> Result<(), ExecutionError> {
                             let rewritten = std::cell::OnceCell::new();
                             let (name, mut views) = match series_labels {
-                                SeriesLabels::Projected(projection) => {
+                                SeriesLabels::Projected(projection) if missing.is_none() => {
                                     let (name, labels) =
                                         projected_labels(series, projection, control, account)?;
                                     (name, Some(labels))
                                 }
-                                SeriesLabels::Rewritten(_) => (
+                                _ => (
                                     maps::series_label(series, b"__name__", control, account)?
                                         .unwrap_or_default(),
                                     None,
@@ -821,6 +837,9 @@ impl Plan {
                                     else {
                                         return Ok(());
                                     };
+                                    if let Some(missing) = &mut missing {
+                                        return Ok(missing.present(time, control, account)?);
+                                    }
                                     let _sample = samples.or_else(|| {
                                         crate::statistics::hold_float(account, value.as_ref())
                                     });
@@ -895,8 +914,15 @@ impl Plan {
                         },
                     )
                     .expect("expanded roster")?;
+                if let Some(missing) = &mut missing {
+                    missing.finish_member(control, account)?;
+                }
             }
-            run.map_effects.finish(run.notes)
+            run.map_effects.finish(run.notes)?;
+            if let Some(missing) = missing {
+                missing.publish(compiled, false, sink, control, account)?;
+            }
+            Ok(())
         })();
         if result.is_ok()
             || matches!(&result, Err(ExecutionError::Sink(_)))
@@ -915,8 +941,8 @@ impl Plan {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<bool, ExecutionError> {
-        // Absence synthesizes a single label set after taking the union of productive ticks.
-        if self.root.absence().is_some() {
+        // A direct matrix presence scan has no intermediate vector identities.
+        if matches!(self.root, SeriesRoot::AbsentOverTime(_)) {
             return Ok(false);
         }
         let input = self.operator.labels();

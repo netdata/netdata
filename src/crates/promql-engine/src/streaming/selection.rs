@@ -22,6 +22,12 @@ pub(in crate::execution) struct SelectionPlan {
     maps: AccountedVec<Map>,
 }
 
+enum SelectionTarget {
+    Direct,
+    Staged(ProductiveTick),
+    Missing(MissingTicks),
+}
+
 struct SelectionOutput<'a, S> {
     plan: &'a SelectionPlan,
     progress: PrimaryProgress<'a>,
@@ -29,7 +35,7 @@ struct SelectionOutput<'a, S> {
     account: &'a QueryAccounting,
     sink: &'a mut S,
     effects: MapEffects<'a>,
-    tick: Option<ProductiveTick>,
+    target: SelectionTarget,
 }
 
 impl<S: OutputSink> SelectionOutput<'_, S> {
@@ -56,9 +62,15 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
         else {
             return Ok(());
         };
-        if let Some(tick) = &mut self.tick {
-            tick.push(ordinal, value.into_owned(self.control, self.account)?);
-            return Ok(());
+        match &mut self.target {
+            SelectionTarget::Missing(missing) => {
+                return Ok(missing.present(time_ms, self.control, self.account)?);
+            }
+            SelectionTarget::Staged(tick) => {
+                tick.push(ordinal, value.into_owned(self.control, self.account)?);
+                return Ok(());
+            }
+            SelectionTarget::Direct => {}
         }
         scheduled_output::emit_point(
             self.sink,
@@ -78,23 +90,17 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
 
     fn finish<Q: QueryProvider>(
         self,
+        query: &CompiledQuery,
         catalog: &Catalog<'_, Q>,
         labels: SeriesLabels<'_>,
         notes: &mut AnnotationBuilder,
     ) -> Result<(), ExecutionError> {
         self.effects.finish(notes)?;
-        let Some(tick) = self.tick else {
-            return Ok(());
-        };
         let (control, account) = (self.control, self.account);
-        tick.check_before(catalog, self.plan.selector, control, account)?;
-        let first = self.plan.schedule.start_ms + self.plan.offset_ms;
-        let grid = self.plan.invariant_output.unwrap_or(Grid {
-            start_ms: first,
-            end_ms: first,
-            interval_ms: self.plan.schedule.step_ms,
-        });
-        if self.plan.invariant_output.is_some() {
+        if let SelectionTarget::Staged(tick) = &self.target {
+            tick.check_before(catalog, self.plan.selector, control, account)?;
+        }
+        if let Some(grid) = self.plan.invariant_output {
             let copies = grid.steps().expect("activated output grid");
             account.queryable_samples(crate::statistics::repeated_units(
                 self.progress.units(),
@@ -102,15 +108,29 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
                 account,
             ));
         }
-        tick.publish(
-            catalog,
-            self.plan.selector,
-            labels,
-            grid,
-            self.sink,
-            control,
-            account,
-        )
+        match self.target {
+            SelectionTarget::Missing(missing) => {
+                missing.publish(query, false, self.sink, control, account)
+            }
+            SelectionTarget::Staged(tick) => {
+                let first = self.plan.schedule.start_ms + self.plan.offset_ms;
+                let grid = self.plan.invariant_output.unwrap_or(Grid {
+                    start_ms: first,
+                    end_ms: first,
+                    interval_ms: self.plan.schedule.step_ms,
+                });
+                tick.publish(
+                    catalog,
+                    self.plan.selector,
+                    labels,
+                    grid,
+                    self.sink,
+                    control,
+                    account,
+                )
+            }
+            SelectionTarget::Direct => Ok(()),
+        }
     }
 }
 
@@ -118,7 +138,7 @@ impl SelectionPlan {
     pub(super) fn prepare(
         query: &CompiledQuery,
         prepared: &Prepared<'_>,
-        mut root: SeriesRoot,
+        root: SeriesRoot,
         mut node: NodeId,
         control: &Control,
         account: &QueryAccounting,
@@ -142,25 +162,10 @@ impl SelectionPlan {
         }
         let expression = &query.expression;
         let arena = &expression.arena;
-        if matches!(root, SeriesRoot::LabelCalls(_)) {
-            if !matches!(arena[node].expression, Expr::Selector(_)) {
-                return Ok(None);
-            }
-        } else if let Expr::Call {
-            function: Some(f),
-            arguments,
-        } = &arena[node].expression
-            && f.name == "absent"
-            && let [arg] = &arguments[..]
+        if matches!(root, SeriesRoot::LabelCalls(_))
+            && !matches!(arena[node].expression, Expr::Selector(_))
         {
-            let child = prepared
-                .preprocessing
-                .child(expression, node, *arg, control, account)?;
-            node = arena.unparenthesized(child, control, account)?;
-            if !matches!(arena[node].expression, Expr::Selector(_)) {
-                return Ok(None);
-            }
-            root = SeriesRoot::Absent(child);
+            return Ok(None);
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
         loop {
@@ -171,9 +176,10 @@ impl SelectionPlan {
                     let fixed = prepared.timestamp(node, &selector.modifiers).is_some();
                     let clock_values = query.timestamp_selectors[node.0];
                     let smoothed = selector.smooths_values(clock_values);
-                    if smoothed
-                        && ((!fixed && prepared.header.step_ms != 0)
-                            || !matches!(root, SeriesRoot::Values))
+                    if clock_values && root.absence().is_some()
+                        || smoothed
+                            && ((!fixed && prepared.header.step_ms != 0)
+                                || !matches!(root, SeriesRoot::Values))
                         || (!fixed
                             && prepared.header.step_ms != 0
                             && maps.iter().copied().any(Map::needs_tick_diagnostics))
@@ -352,38 +358,13 @@ impl SelectionPlan {
     ) -> Result<(), ExecutionError> {
         let schedule = self.schedule;
         maps::check_histogram_roster(&self.maps, catalog, self.selector, control, account)?;
-        let grid = Grid::from(scope.prepared.evaluator_header());
-        let mut missing = match self.root {
-            SeriesRoot::Absent(arg) => Some(MissingTicks::new(
-                arg,
-                grid,
-                self.invariant_output.is_some(),
-                account,
-            )),
-            _ => None,
-        };
         let labels = if let Some(calls) = &operations {
             calls.check(catalog, self.selector, control, account)?;
             SeriesLabels::Rewritten(calls)
         } else {
             SeriesLabels::Projected(self.labels)
         };
-        let tick = match self.root {
-            SeriesRoot::Values => {
-                self.productive_tick(query, scope.prepared, catalog, control, account)?
-            }
-            SeriesRoot::LabelCalls(_)
-                if self.invariant_output.is_some() || scope.prepared.header.step_ms == 0 =>
-            {
-                Some(ProductiveTick::new(
-                    None,
-                    false,
-                    query.options.delayed_name_removal,
-                    account,
-                ))
-            }
-            _ => None,
-        };
+        let target = self.output_target(query, scope.prepared, catalog, control, account)?;
         let _inner = account.phase(crate::statistics::Phase::Inner);
         let mut output = SelectionOutput {
             plan: self,
@@ -392,7 +373,7 @@ impl SelectionPlan {
             account,
             sink,
             effects: MapEffects::new(&self.maps, query, control, account),
-            tick,
+            target,
         };
         let smoothed_input = self.smoothed.then(|| {
             crate::range_extended::smooth_input(
@@ -403,7 +384,7 @@ impl SelectionPlan {
         });
         if self.clock_values {
             self.run_clocks(catalog, scope.data_bounds, &mut output)?;
-            return output.finish(catalog, labels, notes);
+            return output.finish(query, catalog, labels, notes);
         }
         for ordinal in 0..catalog.len(self.selector) {
             control.check()?;
@@ -435,7 +416,7 @@ impl SelectionPlan {
                         if let Some(value) = result.into_parts() {
                             // smoothSeries adds no logical memberships in the pinned evaluator.
                             debug_assert!(
-                                output.tick.is_some(),
+                                matches!(output.target, SelectionTarget::Staged(_)),
                                 "one physical smoothed clock stages its result"
                             );
                             output.emit(
@@ -467,25 +448,27 @@ impl SelectionPlan {
                         );
                         width = scan_width;
                     }
-                    if let Some(missing) = &mut missing {
+                    if self.maps.is_empty()
+                        && let SelectionTarget::Missing(missing) = &mut output.target
+                    {
                         let input =
                             crate::streaming::open_cursor(series, bounds, control, account)?;
                         schedule.scan_presence(input, span, control, account, |time, units| {
                             output.progress.add(units);
                             Ok(missing.present(time + self.offset_ms, control, account)?)
                         })?;
-                        missing.finish_member(control, account)?;
                         return Ok(());
                     }
                     // Staged values project at publication. Moving rewrites start at the first value.
                     let rewritten = std::cell::OnceCell::new();
-                    let mut views = match (output.tick.is_some(), labels) {
-                        (true, _) => Some(AccountedVec::new(account, MemoryKind::Workspace)),
-                        (false, SeriesLabels::Projected(_)) => {
-                            Some(labels.views(series, &rewritten, control, account)?)
-                        }
-                        (false, SeriesLabels::Rewritten(_)) => None,
-                    };
+                    let mut views =
+                        match (!matches!(output.target, SelectionTarget::Direct), labels) {
+                            (true, _) => Some(AccountedVec::new(account, MemoryKind::Workspace)),
+                            (false, SeriesLabels::Projected(_)) => {
+                                Some(labels.views(series, &rewritten, control, account)?)
+                            }
+                            (false, SeriesLabels::Rewritten(_)) => None,
+                        };
                     let input = crate::streaming::open_cursor(series, bounds, control, account)?;
                     scan_projected(
                         input,
@@ -505,18 +488,11 @@ impl SelectionPlan {
                     )
                 })
                 .expect("expanded selector series")?;
-        }
-        if let Some(missing) = missing {
-            if self.invariant_output.is_some() {
-                account.queryable_samples(crate::statistics::repeated_units(
-                    output.progress.units(),
-                    grid.steps().expect("prepared output grid"),
-                    account,
-                ));
+            if let SelectionTarget::Missing(missing) = &mut output.target {
+                missing.finish_member(control, account)?;
             }
-            return missing.publish(query, false, output.sink, control, account);
         }
-        output.finish(catalog, labels, notes)
+        output.finish(query, catalog, labels, notes)
     }
 
     fn run_clocks<Q: QueryProvider, S: OutputSink>(
@@ -589,22 +565,39 @@ impl SelectionPlan {
         })
     }
 
-    fn productive_tick<Q: QueryProvider>(
+    fn output_target<Q: QueryProvider>(
         &self,
         query: &CompiledQuery,
         prepared: &Prepared<'_>,
         catalog: &Catalog<'_, Q>,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Option<ProductiveTick>, ExecutionError> {
+    ) -> Result<SelectionTarget, ExecutionError> {
         let delayed = query.options.delayed_name_removal;
         let fixed = self.invariant_output.is_some();
+        if matches!(self.root, SeriesRoot::LabelCalls(_)) {
+            return Ok(if fixed || prepared.header.step_ms == 0 {
+                SelectionTarget::Staged(ProductiveTick::new(None, false, delayed, account))
+            } else {
+                SelectionTarget::Direct
+            });
+        }
+        let absent = self.root.absence();
+        let unstaged = || match absent {
+            Some(argument) => SelectionTarget::Missing(MissingTicks::new(
+                argument,
+                Grid::from(prepared.evaluator_header()),
+                fixed,
+                account,
+            )),
+            None => SelectionTarget::Direct,
+        };
         let has_scalar = self
             .maps
             .iter()
             .any(|map| matches!(map, Map::Scalar { .. }));
-        if self.maps.is_empty() && !fixed && !delayed && !self.smoothed {
-            return Ok(None);
+        if self.maps.is_empty() && (absent.is_some() || (!fixed && !delayed && !self.smoothed)) {
+            return Ok(unstaged());
         }
         let header = prepared.evaluator_header();
         // rangeEval checks the original hash before delayed cleanup on an uncollapsed clock.
@@ -620,7 +613,8 @@ impl SelectionPlan {
         )?;
         if keys.intermediate
             || (keys.output || keys.input)
-                && (fixed
+                && (absent.is_some()
+                    || fixed
                     || has_scalar
                     || self.schedule.start_ms != self.schedule.end_ms
                     || !matches!(&*self.maps, [Map::Function(_)]))
@@ -631,15 +625,17 @@ impl SelectionPlan {
             .into());
         }
         let stage_scalar = has_scalar && prepared.header.step_ms == 0;
-        if !keys.output && !keys.input && !fixed && !stage_scalar && !self.smoothed {
-            return Ok(None);
+        if absent.is_some()
+            || (!keys.output && !keys.input && !fixed && !stage_scalar && !self.smoothed)
+        {
+            return Ok(unstaged());
         }
         let before_output = if delayed {
             keys.input.then_some(LabelProjection::All)
         } else {
             keys.output.then_some(self.labels)
         };
-        Ok(Some(ProductiveTick::new(
+        Ok(SelectionTarget::Staged(ProductiveTick::new(
             before_output,
             delayed && keys.output,
             delayed,

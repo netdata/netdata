@@ -7,17 +7,36 @@ use crate::{result::OwnedLabels, storage::LabelRef};
 pub(super) enum SeriesRoot {
     Values,
     Absent(NodeId),
+    AbsentOverTime(NodeId),
     LabelCalls(NodeId),
 }
 
 impl SeriesRoot {
-    pub(super) fn from_labels(
+    pub(super) fn from_expression(
         query: &CompiledQuery,
         prepared: &Prepared<'_>,
         node: NodeId,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(Self, NodeId), EvaluationError> {
+        let expression = &query.expression;
+        if let Expr::Call {
+            function: Some(function),
+            arguments,
+        } = &expression.arena[node].expression
+            && function.name == "absent"
+            && let [argument] = &arguments[..]
+        {
+            let argument = prepared
+                .preprocessing
+                .child(expression, node, *argument, control, account)?;
+            return Ok((
+                Self::Absent(argument),
+                expression
+                    .arena
+                    .unparenthesized(argument, control, account)?,
+            ));
+        }
         let input = walk_label_calls(query, prepared, node, control, account, |_| Ok(()))?;
         let root = if input == node {
             Self::Values
@@ -29,7 +48,7 @@ impl SeriesRoot {
 
     pub(super) fn absence(self) -> Option<NodeId> {
         match self {
-            Self::Absent(argument) => Some(argument),
+            Self::Absent(argument) | Self::AbsentOverTime(argument) => Some(argument),
             _ => None,
         }
     }

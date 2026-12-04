@@ -100,11 +100,6 @@ impl Plan {
                         else {
                             return Ok(());
                         };
-                        if let Some(missing) = &mut missing {
-                            missing.present(window.value_time_ms, control, account)?;
-                            missing.finish_member(control, account)?;
-                            return Ok(());
-                        }
                         let sample = SelectorPoint {
                             time_ms: window.value_time_ms,
                             start_time_ms: 0,
@@ -117,7 +112,12 @@ impl Plan {
                                         .unwrap_or_default())
                                 })?
                         {
-                            tick.push(ordinal, value.into_owned(control, account)?);
+                            if let Some(missing) = &mut missing {
+                                missing.present(window.value_time_ms, control, account)?;
+                                missing.finish_member(control, account)?;
+                            } else {
+                                tick.push(ordinal, value.into_owned(control, account)?);
+                            }
                         }
                         Ok(())
                     },
@@ -136,7 +136,8 @@ impl Plan {
         if let Some(missing) = missing {
             return missing.publish(
                 compiled,
-                compiled.options.delayed_name_removal,
+                matches!(self.root, SeriesRoot::AbsentOverTime(_))
+                    && compiled.options.delayed_name_removal,
                 sink,
                 control,
                 account,
