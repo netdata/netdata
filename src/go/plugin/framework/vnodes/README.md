@@ -74,6 +74,16 @@ both local object spellings is rejected as ambiguous. A string suppresses collec
 when `create_vnode` is true. The collector publishes canonical identity into its job-owned DeviceStore registration;
 the provider's credentials are never substituted. The configured vnode owns host labels; job labels remain chart labels.
 
+## High availability
+
+- A vnode definition MAY carry the `ha` option (grammar and resolution:
+  [ownership units](../ownershipunit/README.md#the-ha-option)). It is authored configuration, not host metadata: it
+  reaches `jobruntime.VnodeSnapshot.HA`, advances the record revision and leaves `MetadataRevision` unchanged.
+- Every job that reports into a shared vnode is one unit, `node:<vnode GUID>` unless the option names it. A job that
+  references a vnode MUST NOT set `ha` itself; the job is rejected as invalid configuration.
+- A job's unit is fixed when the job is constructed. An `ha` edit on a vnode, like other vnode edits, does not rebuild
+  the jobs that use it.
+
 ## Validation
 
 - `config_test.go`, discovery vnode tests and composition acquisition tests cover authored/resolved separation,

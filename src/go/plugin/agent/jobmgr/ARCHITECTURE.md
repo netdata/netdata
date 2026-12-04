@@ -910,6 +910,22 @@ and run epoch. Three fences enforce that:
   rotation. Process termination fences it terminally before finalizing the output service, suppressing cleanup that
   arrives after the bounded shutdown budget.
 
+### Ownership units
+
+A job marked for high availability (the `ha` option on the job, its file's module default, or its configured vnode)
+gets an ownership unit when the factory constructs it, from configuration alone:
+
+- `Factory.ValidateConfig` checks the option grammar and rejects a job-level option on a job that references a vnode.
+- `Factory.build` resolves the unit right after the vnode lookup. A collector that implements
+  `collectorapi.TargetIdentifier` is asked on a short-lived instance with the configuration applied as written; secret
+  references are not resolved on this path.
+- The unit is fixed per constructed job (`ConstructedJob.OwnershipUnit`) and carried through candidate attachment.
+  Resolution errors fail construction as public invalid-configuration errors.
+- A job without the option, reporting into no shared vnode, takes no new allocation or collector call.
+
+Grammar, resolution order and the target hash are owned by
+[ownership units](../../framework/ownershipunit/README.md).
+
 ### V1 vs V2
 
 Job Manager orchestrates both collector contracts identically; only the runtime adapter differs
@@ -1652,6 +1668,7 @@ black-box tests rather than an exact private-type or source-file manifest.
 | Change collector execution, lifecycle or deadline transport | `joboutput/` (factory, generation, transaction, accepted_activation, candidate_resume, autodetection_retry) |
 | Change secret reference syntax or resolution | `plugin/agent/secrets/resolver` |
 | Change how a secret store commits or restarts dependents | `plugin/agent/secrets/secretstore`, `secrets/` (store_stage, restart, transaction, dependency, pending) |
+| Change how a shared job's ownership unit is resolved | `plugin/framework/ownershipunit`, `joboutput/ownership_unit.go` |
 | Change source observations or configured vnodes | `discovery/` (inventory, vnode), `composition/{discovery,vnodes}.go`; collector selection belongs to the job controller |
 | Change the ordering model (lanes, claims, staging, acceptance, deadlines) | `kernel*.go`, `claim_authority.go`, `lifecycle/` |
 | Change process-lifetime containment, same-identity exclusion, or retained-work accounting | `containment/authority.go`, `process_attempt.go` |

@@ -9,6 +9,10 @@ type Default struct {
 	UpdateEvery        int `yaml:"update_every"`
 	AutoDetectionRetry int `yaml:"autodetection_retry"`
 	Priority           int `yaml:"priority"`
+	// HA is the module-level high availability option of a configuration
+	// file, as decoded. It reaches the file's jobs that set no option and
+	// reference no vnode; jobs created through DynCfg do not inherit it.
+	HA any `yaml:"ha,omitempty"`
 }
 
 func (r Registry) Register(name string, def Default) {

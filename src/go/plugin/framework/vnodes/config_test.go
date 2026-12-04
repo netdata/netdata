@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/netdata/netdata/go/plugins/pkg/snmpauth"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v2"
 )
@@ -138,4 +139,64 @@ func TestResolveUsesEffectiveHostnameForFallbackAndLabel(t *testing.T) {
 		require.Equal(t, "override", effective.Hostname)
 		require.Equal(t, "override", effective.Labels["_hostname"])
 	})
+}
+
+func TestConfigHA(t *testing.T) {
+	tests := map[string]struct {
+		yaml    string
+		want    *ownershipunit.Option
+		wantErr string
+	}{
+		"not set": {
+			yaml: "name: router\nhostname: router\nguid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\n",
+		},
+		"shared": {
+			yaml: "name: router\nhostname: router\nguid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\nha:\n  enabled: yes\n  group: dc1\n",
+			want: &ownershipunit.Option{Enabled: new(true), Group: "dc1"},
+		},
+		"manual name": {
+			yaml: "name: router\nhostname: router\nguid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\nha:\n  name: core-router\n",
+			want: &ownershipunit.Option{Name: "core-router"},
+		},
+		"invalid group": {
+			yaml:    "name: router\nhostname: router\nguid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\nha:\n  enabled: yes\n  group: DC1\n",
+			wantErr: "ha.group",
+		},
+		"group only": {
+			yaml:    "name: router\nhostname: router\nguid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\nha:\n  group: dc1\n",
+			wantErr: "ha must set enabled or name",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var c Config
+			err := yaml.Unmarshal([]byte(test.yaml), &c)
+			if err == nil {
+				c.SourceType = "user"
+				err = c.Validate()
+			}
+
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, test.want, c.HA)
+		})
+	}
+}
+
+func TestConfigHARejectsScalar(t *testing.T) {
+	var c Config
+	require.ErrorContains(t, yaml.Unmarshal([]byte("name: router\nha: yes\n"), &c), "ha must be a mapping")
+	require.ErrorContains(t, json.Unmarshal([]byte(`{"name":"router","ha":true}`), &c), "ha must be a mapping")
+}
+
+func TestConfigCopyHAIsIndependent(t *testing.T) {
+	c := &Config{VirtualNode: VirtualNode{Name: "router"}, HA: &ownershipunit.Option{Enabled: new(true)}}
+	copied := c.Copy()
+	*copied.HA.Enabled = false
+	copied.HA.Group = "dc2"
+
+	require.Equal(t, &ownershipunit.Option{Enabled: new(true)}, c.HA)
 }

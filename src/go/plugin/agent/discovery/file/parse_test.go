@@ -67,6 +67,31 @@ func TestParse(t *testing.T) {
 				assert.Equal(t, expected, group)
 			},
 		},
+		"static, module ha default": {
+			test: func(t *testing.T, tmp *tmpDir) {
+				reg := confgroup.Registry{"module": {}}
+				filename := tmp.join("module.conf")
+				tmp.writeString(filename, `
+ha:
+  enabled: yes
+jobs:
+  - name: inherits
+  - name: own
+    ha:
+      name: own-unit
+  - name: vnode
+    vnode: router
+`)
+
+				group, err := parse(reg, filename)
+
+				require.NoError(t, err)
+				require.Len(t, group.Configs, 3)
+				assert.Equal(t, map[any]any{"enabled": true}, group.Configs[0].HA())
+				assert.Equal(t, map[any]any{"name": "own-unit"}, group.Configs[1].HA())
+				assert.Nil(t, group.Configs[2].HA())
+			},
+		},
 		"static, default: +job +conf +module (merge all)": {
 			test: func(t *testing.T, tmp *tmpDir) {
 				reg := confgroup.Registry{

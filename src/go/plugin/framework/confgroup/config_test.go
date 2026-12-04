@@ -394,3 +394,50 @@ func TestConfigTrustIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestConfig_ApplyDefaultsHA(t *testing.T) {
+	moduleDefault := map[any]any{"enabled": true, "group": "dc1"}
+	tests := map[string]struct {
+		def    any
+		job    Config
+		wantHA any
+	}{
+		"no default": {
+			job: Config{"name": "job", "module": "module"},
+		},
+		"default reaches a job without an option": {
+			def:    moduleDefault,
+			job:    Config{"name": "job", "module": "module"},
+			wantHA: moduleDefault,
+		},
+		"job option wins": {
+			def:    moduleDefault,
+			job:    Config{"name": "job", "module": "module", "ha": map[any]any{"enabled": false}},
+			wantHA: map[any]any{"enabled": false},
+		},
+		"default does not reach a vnode job": {
+			def: moduleDefault,
+			job: Config{"name": "job", "module": "module", "vnode": "router"},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			test.job.ApplyDefaults(Default{HA: test.def})
+
+			assert.Equal(t, test.wantHA, test.job.HA())
+		})
+	}
+}
+
+func TestConfig_ApplyDefaultsHACopiesDefault(t *testing.T) {
+	def := Default{HA: map[any]any{"enabled": true, "nested": []any{map[string]any{"k": "v"}}}}
+	first, second := Config{"module": "module"}, Config{"module": "module"}
+	first.ApplyDefaults(def)
+	second.ApplyDefaults(def)
+
+	first.HA().(map[any]any)["enabled"] = false
+	first.HA().(map[any]any)["nested"].([]any)[0].(map[string]any)["k"] = "changed"
+
+	assert.Equal(t, def.HA, second.HA())
+	assert.Equal(t, map[any]any{"enabled": true, "nested": []any{map[string]any{"k": "v"}}}, def.HA)
+}
