@@ -441,6 +441,51 @@ fn moving_instant_rates_require_two_members_in_each_window_and_use_the_last_pair
 }
 
 #[test]
+fn moving_float_and_scalar_maps_preserve_the_source_start_rate() {
+    fn singleton(_: usize) -> Sample {
+        Sample {
+            time_ms: 1800,
+            start_time_ms: 1000,
+            value: SampleValue::Float(6.0),
+        }
+    }
+
+    let engine = Engine::default();
+    let control = Control::default();
+    for start_timestamps in [false, true] {
+        for delayed_name_removal in [false, true] {
+            let query = engine
+                .compile(
+                    b"round(rate(counter_total[3s]) * 25 * 60) == 3000",
+                    EngineOptions {
+                        start_timestamps,
+                        delayed_name_removal,
+                        ..EngineOptions::default()
+                    },
+                    &control,
+                )
+                .unwrap();
+            let mut provider = FixtureProvider::new(1, 1, 1);
+            provider.series[0].source.sample = singleton;
+            let (answer, cost) = collect(&query, &provider, range(2000, 5000, 1000), true);
+            let actual: Vec<_> = answer.series.iter().flat_map(floats).collect();
+            let expected: Vec<_> = if start_timestamps {
+                [2000, 3000]
+                    .map(|time| (time, 3000.0_f64.to_bits()))
+                    .to_vec()
+            } else {
+                Vec::new()
+            };
+            assert_eq!(actual, expected);
+            assert!(answer.annotations.is_empty());
+            assert_eq!(cost.statistics.samples.total_queryable_samples, 3);
+            drop((answer, query));
+            engine.accounting.snapshot().assert_memory_released();
+        }
+    }
+}
+
+#[test]
 fn moving_rate_uses_a_single_source_start_only_inside_the_window() {
     fn singleton(_: usize) -> Sample {
         Sample {

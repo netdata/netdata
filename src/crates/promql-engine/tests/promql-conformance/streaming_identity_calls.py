@@ -58,7 +58,7 @@ def fixtures():
             ("stored-window", "avg_over_time(m_total[2s])", "instant", window, False),
             ("fixed-window-map", "abs(sum_over_time(m_total[2s] @ 4))", "fixed", window, False),
             ("moving-window", "avg_over_time(m_total[2s])", "moving", window, False),
-            ("moving-map", "abs(last_over_time(m_total[2s]))", "moving", window, True),
+            ("moving-map", "abs(last_over_time(m_total[2s]))", "moving", window, False),
             ("group", grouped, "moving", window, True),
             ("subquery", f"avg_over_time(({grouped})[2s:1s])", "moving", window, True),
             ("selector-subquery", "avg_over_time(m_total[2s:1s])", "moving", SCOPE, True),

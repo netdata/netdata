@@ -609,18 +609,18 @@ impl Plan {
                     ),
                     _ => false,
                 };
-            let terminal_window = node == input;
-            let ordinary_maps = maps.iter().all(|map| {
-                matches!(
-                    map,
-                    Map::Function(PointwiseFunction::Float(..))
-                        | Map::Scalar { .. }
-                        | Map::Histogram { .. }
-                )
-            });
-            let profile_needs_terminal =
-                query.options.start_timestamps || query.options.delayed_name_removal;
-            if (!histogram_map && (!ordinary_maps || (profile_needs_terminal && !terminal_window)))
+            let mapped_profile = node != input
+                && (query.options.start_timestamps || query.options.delayed_name_removal);
+            let ordinary_maps = (!mapped_profile
+                || (aggregate.is_none() && !s.skip_histogram_buckets))
+                && maps.iter().copied().all(|map| match map {
+                    Map::Function(PointwiseFunction::Float(..)) | Map::Scalar { .. } => {
+                        !mapped_profile || !map.needs_tick_diagnostics()
+                    }
+                    Map::Histogram { .. } => !mapped_profile,
+                    _ => false,
+                });
+            if (!histogram_map && !ordinary_maps)
                 || !plain_time(&s.modifiers, offset_ns)
                 || (aggregate.is_some()
                     && !s.matchers.iter().flatten().any(|m| {
