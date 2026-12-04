@@ -153,9 +153,9 @@ collectors/ioping:
   - any:
       - changed-files:
           - any-glob-to-any-file:
-              - src/collectors/ioping.plugin/**
               - src/go/plugin/go.d/collector/ioping/**
               - src/go/plugin/go.d/config/go.d/ioping.conf
+              - src/health/health.d/ioping.conf
 
 collectors/macos:
   - any:

@@ -35,7 +35,6 @@ This section outlines the required privileges and how they are configured in dif
 | freeipmi.plugin        | setuid root                                     | setuid root                                         |
 | nfacct.plugin          | setuid root                                     | setuid root                                         |
 | xenstat.plugin         | setuid root                                     | setuid root                                         |
-| ioping                 | setuid root                                     | setuid root                                         |
 | ebpf.plugin            | setuid root                                     | setuid root                                         |
 | cgroup-network         | setuid root                                     | setuid root                                         |
 | local-listeners        | setuid root                                     | setuid root                                         |

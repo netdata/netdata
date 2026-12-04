@@ -104,7 +104,6 @@ src/collectors/cgroups.plugin/cgroup-name/cgroup-name
 src/collectors/tc.plugin/tc-qos-helper.sh
 src/collectors/charts.d.plugin/charts.d.plugin
 src/collectors/python.d.plugin/python.d.plugin
-src/collectors/ioping.plugin/ioping.plugin
 src/collectors/go.d.plugin
 src/web/netdata-switch-dashboard.sh
 

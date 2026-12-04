@@ -136,8 +136,6 @@ Configuration for this specific integration is located in the `[[ entry.setup.co
 [% include 'setup/sample-python-config.md' %]
 [% elif entry.meta.plugin_name == 'charts.d.plugin' %]
 [% include 'setup/sample-charts-config.md' %]
-[% elif entry.meta.plugin_name == 'ioping.plugin' %]
-[% include 'setup/sample-charts-config.md' %]
 [% elif entry.meta.plugin_name == 'apps.plugin' %]
 [% include 'setup/sample-apps-config.md' %]
 [% elif entry.meta.plugin_name == 'ebpf.plugin' %]

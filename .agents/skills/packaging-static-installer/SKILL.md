@@ -91,7 +91,6 @@ The container then runs `packaging/makeself/run-all-jobs.sh`, which executes `pa
 | 20 | `libunwind.install` | Builds libunwind statically |
 | 30 | `curl.install` | Builds curl + libcurl statically |
 | 40 | `bash.install` | Builds bash statically |
-| 50 | `ioping.install` | Builds ioping statically |
 | 70 | `netdata-git.install` | Builds Netdata itself (Rust crates + C/CMake + Go plugins) and installs into `/opt/netdata` |
 | 71 | `install-type` | Stamps `.install-type` so the post-installer knows it's a static install |
 | 72 | `conf-fixup` | Strips machine-specific configuration and sample files |
@@ -267,7 +266,7 @@ slower runtime useful for valgrind/gdb. The `README.md` in `packaging/makeself/`
 | Symptom | Job | Cause | Fix |
 |---------|-----|-------|-----|
 | `Cannot find source file: vendored/lib/access.c` | 70 (CMake configure) | Submodules not initialized | Initialize only the missing required path under Gotcha #1 |
-| `sha256sum: unrecognized option: c` then `expected: X, got X` | 11 / 20 / 30 / 40 / 50 | Image checksum utility lacks the required option; stale image is one observed cause | For a normal build, refresh the intended platform image under Gotcha #2; retain pinned reproduction inputs |
+| `sha256sum: unrecognized option: c` then `expected: X, got X` | 11 / 20 / 30 / 40 | Image checksum utility lacks the required option; stale image is one observed cause | For a normal build, refresh the intended platform image under Gotcha #2; retain pinned reproduction inputs |
 | `No cached copy of build directory for X found, fetching sources instead.` (every run) | any third-party | `artifacts/cache/` removed or arch dir missing | Normal on first build; persists for the next run |
 | `Could not find a usable OCI runtime` | n/a | Neither docker nor podman in `$PATH` | Install one |
 | Runtime check times out waiting for localhost:19999 | 81 | Agent did not become reachable within the bounded wait; cause is not yet established | Inspect the job log and `netdata.log`, then diagnose startup |
@@ -378,6 +377,6 @@ Keep `SKILL.md` focused on the workflow and route detailed recipes through the c
 - `packaging/makeself/run-all-jobs.sh` — job runner.
 - `packaging/makeself/functions.sh` — `cache_path()`, `fetch()`, `fetch_git()`, `store_cache()`, `progress()`, `run()` helpers.
 - `packaging/makeself/jobs/*.sh` — the ordered build steps.
-- `packaging/makeself/bundled-packages.version` — pinned versions of openssl, curl, bash, libunwind, libnetfilter_acct, ioping.
+- `packaging/makeself/bundled-packages.version` — pinned versions of openssl, curl, bash, libunwind, libnetfilter_acct.
 - `packaging/makeself/uname2platform.sh` — arch → docker `--platform` translation.
 - `packaging/makeself/makeself.sh`, `makeself-header.sh` — vendored makeself archive builder.

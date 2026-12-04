@@ -134,7 +134,6 @@ const netdataConfTemplate = `[global]
     debugfs = no
     perf = no
     slabinfo = no
-    ioping = no
     ebpf = no
     systemd-journal = no
     network-viewer = no

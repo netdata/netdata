@@ -58,6 +58,7 @@ CAPS = {
     'ebpf': ([PLUGIN + 'ebpf.plugin', PLUGIN + 'ebpf-go.plugin', PLUGIN + 'ebpf.d',
               CONF + 'ebpf.d.conf', CONF + 'ebpf.d'], []),
     'systemd-units': ([PLUGIN + 'systemd-units.plugin'], []),
+    # Retain this capability for static packages that still ship the standalone collector.
     'ioping': ([PLUGIN + 'ioping', PLUGIN + 'ioping.plugin', CONF + 'ioping.conf'], []),
     'log2journal': (['bin/log2journal', CONF + 'log2journal.d'], []),
 }

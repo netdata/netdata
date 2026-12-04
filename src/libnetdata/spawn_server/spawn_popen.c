@@ -128,8 +128,7 @@ POPEN_INSTANCE *spawn_popen_run(const char *cmd) {
 //        if (strcmp(exec, "exec") == 0 &&
 //            prog &&
 //            strendswith(prog, ".plugin") &&
-//            !strendswith(prog, "charts.d.plugin") &&
-//            !strendswith(prog, "ioping.plugin")) {
+//            !strendswith(prog, "charts.d.plugin")) {
 //            const char *argv[num_words - 1 + 1]; // remove exec, add terminator
 //
 //            size_t dst = 0;

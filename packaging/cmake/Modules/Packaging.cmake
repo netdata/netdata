@@ -419,7 +419,6 @@ set(CPACK_RPM_NETDATA_USER_FILELIST
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/cgroup-name"
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/cgroup-network-helper.sh"
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/get-kubernetes-labels.sh"
-    "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/ioping.plugin"
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/loopsleepms.sh.inc"
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/system-info.sh"
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/tc-qos-helper.sh"

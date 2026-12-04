@@ -224,40 +224,6 @@ def static_build_curl(client: dagger.Client, ctr: dagger.Container) -> dagger.Co
     return ctr
 
 
-def static_build_ioping(
-    client: dagger.Client, ctr: dagger.Container
-) -> dagger.Container:
-    tree = (
-        client.git(url="https://github.com/koct9i/ioping", keep_git_dir=True)
-        .tag("v1.3")
-        .tree()
-    )
-
-    ctr = (
-        ctr.with_directory("/ioping", tree)
-        .with_workdir("/ioping")
-        .with_env_variable("CFLAGS", "-static -pipe")
-        .with_exec(["mkdir", "-p", "/opt/netdata/usr/libexec/netdata/plugins.d"])
-        .with_exec(["make", "V=1"])
-        .with_exec(
-            [
-                "install",
-                "-o",
-                "root",
-                "-g",
-                "root",
-                "-m",
-                "4750",
-                "ioping",
-                "/opt/netdata/usr/libexec/netdata/plugins.d",
-            ]
-        )
-        .with_exec(["strip", "/opt/netdata/usr/libexec/netdata/plugins.d/ioping"])
-    )
-
-    return ctr
-
-
 def static_build_libnetfilter_acct(
     client: dagger.Client, ctr: dagger.Container
 ) -> dagger.Container:
@@ -374,7 +340,6 @@ def static_build(client, repo_path):
     ctr = static_build_openssl(client, ctr)
     ctr = static_build_bash(client, ctr)
     ctr = static_build_curl(client, ctr)
-    ctr = static_build_ioping(client, ctr)
     ctr = static_build_libnetfilter_acct(client, ctr)
 
     ctr = ctr.with_directory(

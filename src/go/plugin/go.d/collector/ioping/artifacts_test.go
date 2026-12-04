@@ -28,17 +28,8 @@ func TestArtifacts(t *testing.T) {
 	metadata := read("metadata.yaml")
 	health := read("../../../../../health/health.d/ioping.conf")
 	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, nil)
-
-	// The health file also holds the standalone ioping.plugin alert, so check the alerts of each documented context.
-	module, err := collecttest.DecodeMetadataModule(metadata, "")
-	require.NoError(t, err)
-	for _, metric := range module.Metrics {
-		opts := collecttest.HealthAlertsCheck{
-			ContextPrefix: metric.Name,
-		}
-		collecttest.AssertHealthAlertsTargetChartTemplateWith(t, health, chartTemplateYAML, opts)
-		collecttest.AssertHealthAlertsMatchMetadataWith(t, health, metadata, opts)
-	}
+	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, chartTemplateYAML)
+	collecttest.AssertHealthAlertsMatchMetadata(t, health, metadata)
 
 	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
 		collecttest.ConfigSchemaCheck{

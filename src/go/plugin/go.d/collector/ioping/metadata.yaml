@@ -4,7 +4,7 @@ modules:
       plugin_name: go.d.plugin
       module_name: ioping
       monitored_instance:
-        name: IOPing (Go)
+        name: IOPing
         link: ""
         categories:
           - data-collection.synthetic-testing
@@ -82,20 +82,30 @@ modules:
     setup:
       prerequisites:
         list:
-          - title: Disable the standalone IOPing plugin for a migrated destination
+          - title: Migrate jobs from the standalone IOPing plugin
             description: |
-              Only when the standalone IOPing plugin (`ioping.plugin`, configured in `ioping.conf`) already probes
-              the destination:
+              Only when you upgrade an Agent that ran the standalone IOPing plugin (`ioping.plugin`). The upgrade does
+              not migrate its jobs. Native packages remove the plugin, so its destinations are not probed until you
+              add jobs here. Static and source installs keep the old plugin, and it keeps running until you delete it.
 
-              1. Create a job for the destination in `go.d/ioping.conf`. For a directory job that uses `-W`, set
-                 `mode: write`.
-              2. Disable the standalone launcher under `[plugins]` in `netdata.conf`: `ioping = no` for
-                 `ioping.plugin`, or `<name> = no` for a launcher installed as `<name>.plugin`.
-              3. Restart the Agent.
+              1. Create a job with a unique name in `go.d/ioping.conf` and copy the `destination` from your
+                 `ioping.conf` in the Netdata config directory.
+              2. Convert `request_size` to a byte count or a size with a unit, such as `4 KiB` for `4k`, and the
+                 interval to whole seconds, such as `update_every: 1` for `1s`.
+              3. For a directory probed with `-W` in `ioping_opts`, set `mode: write`. Convert `-s` and `-i` there as
+                 in step 2. Other flags, including the default `-T 1000000`, have no equivalent: leave them out.
+              4. Repeat for each copy of the launcher you installed as `<name>.plugin`, using its `<name>.conf`.
+              5. Restart the Agent and check that the new jobs report latency.
+              6. Delete whatever remains of `ioping.plugin`, its `<name>.plugin` copies and the `ioping` executable
+                 from the plugins directories, which `plugins` under `[directories]` in `netdata.conf` lists, such as
+                 `/usr/libexec/netdata/plugins.d` or, on static installs, `/opt/netdata/usr/libexec/netdata/plugins.d`.
+                 Then restart the Agent again to stop the old plugin.
 
-              The Go job starts its own chart history under the `ioping.read_latency` and `ioping.write_latency`
-              contexts, in seconds, with their own stock alerts. Update dashboards and custom alerts that use
-              `ioping.latency`.
+              The jobs chart under the `ioping.read_latency` and `ioping.write_latency` contexts, in seconds, with the
+              `ioping_read_latency` and `ioping_write_latency` alerts. They do not produce the old `ioping.latency`
+              context, and its `ioping_disk_latency` alert is removed: update dashboards and custom alerts that use
+              them. If you edited `health.d/ioping.conf`, your copy replaces the stock file and the new alerts do not
+              load: delete it, or copy the new alerts into it.
       configuration:
         file:
           name: go.d/ioping.conf
