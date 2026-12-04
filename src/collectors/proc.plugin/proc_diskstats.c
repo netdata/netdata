@@ -1351,6 +1351,26 @@ static void diskstats_cleanup_disks() {
     }
 }
 
+// The kernel prints the per-operation time fields of /proc/diskstats (read, write,
+// discard and flush ticks, and io_ticks) as 32-bit unsigned milliseconds (see
+// diskstats_show() in block/genhd.c), so they wrap every 2^32 ms. On a disk with a deep
+// queue the write-ticks field can grow by >150 s per second and wraps within hours.
+// A plain subtraction across the wrap goes negative by ~2^32 and, divided by the few
+// hundred ops of that interval, records a single await of tens of millions of ms.
+// The incremental charts already survive this via the generic reset/overflow handling;
+// these differences are computed here, so they need their own.
+static inline collected_number diskstats_ms_delta(collected_number now, collected_number last) {
+    if (likely(now >= last))
+        return now - last;
+
+    // a 32-bit wrap: the previous value fits in 32 bits
+    if (last <= (collected_number)UINT32_MAX)
+        return now + ((collected_number)UINT32_MAX + 1) - last;
+
+    // anything else is a counter reset; there is no meaningful delta
+    return 0;
+}
+
 int do_proc_diskstats(int update_every, usec_t dt) {
     static procfile *ff = NULL;
 
@@ -1721,7 +1741,7 @@ int do_proc_diskstats(int update_every, usec_t dt) {
                              disk_labels_cb,
                              d);
 
-            collected_number disk_utilization = (busy_ms - last_busy_ms) / (10 * update_every);
+            collected_number disk_utilization = diskstats_ms_delta(busy_ms, last_busy_ms) / (10 * update_every);
             if (disk_utilization > 100)
                 disk_utilization = 100;
 
@@ -1850,8 +1870,8 @@ int do_proc_diskstats(int update_every, usec_t dt) {
             if ((d->do_iotime == CONFIG_BOOLEAN_YES || d->do_iotime == CONFIG_BOOLEAN_AUTO) &&
                 (d->do_ops == CONFIG_BOOLEAN_YES || d->do_ops == CONFIG_BOOLEAN_AUTO)) {
 
-                double read_ms_avg = (rd_ios - last_rd_ios) ? (double)(readms - last_readms) / (rd_ios - last_rd_ios) : 0;
-                double write_ms_avg = (wr_ios - last_wr_ios) ? (double)(writems - last_writems) / (wr_ios - last_wr_ios) : 0;
+                double read_ms_avg = (rd_ios - last_rd_ios) ? (double)diskstats_ms_delta(readms, last_readms) / (rd_ios - last_rd_ios) : 0;
+                double write_ms_avg = (wr_ios - last_wr_ios) ? (double)diskstats_ms_delta(writems, last_writems) / (wr_ios - last_wr_ios) : 0;
 
                 common_disk_await(
                         &d->disk_await,
@@ -1887,9 +1907,9 @@ int do_proc_diskstats(int update_every, usec_t dt) {
                 }
 
                 double discard_avg =
-                    (discards - last_discards) ? (double)(discardms - last_discardms) / (discards - last_discards) : 0;
+                    (discards - last_discards) ? (double)diskstats_ms_delta(discardms, last_discardms) / (discards - last_discards) : 0;
                 double flushe_avg =
-                    (flushes - last_flushes) ? (double)(flushms - last_flushms) / (flushes - last_flushes) : 0;
+                    (flushes - last_flushes) ? (double)diskstats_ms_delta(flushms, last_flushms) / (flushes - last_flushes) : 0;
 
                 rrddim_set_by_pointer(d->st_ext_await, d->rd_await_discards, (collected_number)(discard_avg * 1000));
 
@@ -1953,7 +1973,7 @@ int do_proc_diskstats(int update_every, usec_t dt) {
 
                 double svctm_avg =
                         ((rd_ios - last_rd_ios) + (wr_ios - last_wr_ios)) ?
-                        (double) (busy_ms - last_busy_ms) / ((rd_ios - last_rd_ios) + (wr_ios - last_wr_ios)) :
+                        (double) diskstats_ms_delta(busy_ms, last_busy_ms) / ((rd_ios - last_rd_ios) + (wr_ios - last_wr_ios)) :
                         0;
 
                 common_disk_svctm(
