@@ -195,10 +195,11 @@ The Linux tests never compile Windows-only files or run Windows branches. The `G
 Windows build has files the Linux build lacks (`_windows.go` files, `//go:build windows` or `!unix` files, and their
 tests), whose non-test Windows files read `runtime.GOOS` and name `"windows"` (a text match, not a Go parse), or
 whose non-test files import a package of a module that picks its Windows code path inside itself (the script's
-`WINDOWS_PATH_MODULES` list, for example the netipc module). Code that CMake builds only on Linux is excluded (the
-script's `LINUX_ONLY` list). A Windows behavior difference in a package with none of these is not covered; tests of
-selected packages MUST pass on Windows. To list the selection, run from the repository root
-`python3 .github/scripts/go-windows-test-packages.py src/go`.
+`WINDOWS_PATH_MODULES` list, for example the netipc module), or that lie under a directory whose behavior is required
+on Windows (the script's `WINDOWS_REQUIRED` list, for example the high availability plugin). Code that CMake builds
+only on Linux is excluded (the script's `LINUX_ONLY` list). A Windows behavior difference in a package with none of
+these is not covered; tests of selected packages MUST pass on Windows. To list the selection, run from the repository
+root `python3 .github/scripts/go-windows-test-packages.py src/go`.
 
 Apart from that job, the tests run on Linux only. For each cross-build target whose OS is not Linux, the
 `Go build tests` job also compiles all of the module's test packages (`go list -export -test ./...`: type-check and
