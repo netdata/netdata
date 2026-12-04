@@ -112,9 +112,9 @@ process. Without carry-over the active member would start `pending` and stop its
 - One memberlist instance per group, bound to `listen` (UDP for probes and gossip, TCP for state exchange and joins).
   memberlist is `hashicorp/memberlist` v0.7.0 (MPL-2.0).
 - Host firewall: every member needs its `listen` port open inbound, UDP and TCP, to the other members. A member
-  whose port is closed may not be reached; with the port closed on every member, no member joins another, each sees
-  the others failed, and each takes the active role. The Windows installer adds no firewall rule, so on Windows the
-  port has to be opened by hand.
+  whose port is closed may not be reached; with the port closed on every member, no member joins another, each shows
+  its configured peers as failed, and each takes the active role. The Windows installer adds no firewall rule, so on
+  Windows the port has to be opened by hand.
 - Metadata, gossiped with every alive message (at most 278 bytes, under memberlist's 512): format version, state,
   takeover epoch, size and digest of the unit list, and the host name.
 - Unit list, sent by state exchange (on join and push/pull every 30 s) and by a reliable message when it changes or a
