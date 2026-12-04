@@ -146,9 +146,21 @@ func (st *captureState) resetReads() {
 }
 
 type capturedPlanState struct {
-	fingerprint   string
-	activityCalls int64
-	seen          time.Time
+	fingerprint string
+	activity    planActivity
+}
+
+// planActivity holds one provider snapshot for an engine plan ID.
+type planActivity struct {
+	calls       int64
+	latestCalls int64 // calls in pg_stat_monitor's newest bucket
+	seen        time.Time
+}
+
+func (a planActivity) advancedSince(previous planActivity) bool {
+	// The retained total includes late writes to an older bucket. It can also fall
+	// when a bucket expires even as calls in the newest bucket continue to rise.
+	return a.calls > previous.calls || a.latestCalls > previous.latestCalls || a.seen.After(previous.seen)
 }
 
 type capturedPlanText struct {
@@ -445,9 +457,9 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 		case !known:
 			used = true
 		default:
-			used = plan.activityCalls > state.activityCalls || plan.seen.After(state.seen)
+			used = plan.activity.advancedSince(state.activity)
 		}
-		state.activityCalls, state.seen = plan.activityCalls, plan.seen
+		state.activity = plan.activity
 		plans[plan.id] = state
 
 		if _, ok := texts[state.fingerprint]; !ok {
@@ -455,7 +467,7 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 		}
 		s := stats[state.fingerprint]
 		stats[state.fingerprint] = planStats{
-			calls:     s.calls + plan.calls,
+			calls:     s.calls + plan.activity.calls,
 			totalTime: s.totalTime + plan.totalTime,
 		}
 		if used && byFingerprint[state.fingerprint] == nil {
@@ -589,26 +601,21 @@ func (s *statementSource) statementsByIdentity(
 
 // capturedPlan is a recorded plan of a statement identity with the statistics of its executions.
 type capturedPlan struct {
-	id            string
-	calls         int64
-	activityCalls int64 // newest bucket for pg_stat_monitor, cumulative calls for Aurora
-	totalTime     float64
-	seen          time.Time
-	text          string
-	hasText       bool
-	textBytes     int64
+	id        string
+	activity  planActivity
+	totalTime float64
+	text      string
+	hasText   bool
+	textBytes int64
 }
 
 // capturePlansSQL groups the recorded plans of one statement identity ($3 database OID, $4 role OID, $5 query ID) by
 // plan ID, over every view row of the identity. It reads the text of the plan IDs that are not in $6.
 func (r recordedPlanSource) capturePlansSQL() string {
 	var group string
-	activityCalls := "p.calls"
 	switch r.kind {
 	case recordedPlansPgStatMonitor:
-		// Expiring buckets can lower the total while the newest bucket gains executions. Sum every
-		// application and client in that bucket to decide activity; report totals over all retained rows.
-		activityCalls = "p.latest_calls"
+		// Sum the newest bucket across all applications and clients of this statement.
 		group = `SELECT b.planid::pg_catalog.text AS planid, pg_catalog.sum(b.calls)::pg_catalog.int8 AS calls,
     pg_catalog.sum(b.total_exec_time)::pg_catalog.float8 AS total_time, b.seen,
     (pg_catalog.sum(b.calls) FILTER (WHERE b.bucket_start_time = b.seen))::pg_catalog.int8 AS latest_calls,
@@ -622,13 +629,14 @@ func (r recordedPlanSource) capturePlansSQL() string {
 	case recordedPlansAurora:
 		group = `SELECT a.planid::pg_catalog.text AS planid, pg_catalog.sum(a.calls)::pg_catalog.int8 AS calls,
     pg_catalog.sum(a.total_exec_time)::pg_catalog.float8 AS total_time, pg_catalog.max(a.plan_captured_time) AS seen,
+    NULL::pg_catalog.int8 AS latest_calls,
     pg_catalog.max(a.explain_plan) AS plan_text
   FROM pg_catalog.aurora_stat_plans(true) a
   WHERE a.plan_type::pg_catalog.text = ANY (ARRAY['estimate', 'actual']) AND a.dbid = $3 AND a.userid = $4
     AND a.queryid = $5` + r.nestingFilter("a") + `
   GROUP BY a.planid`
 	}
-	return verifiedStatsReadSQL + `SELECT p.planid, p.calls, p.total_time, p.seen, ` + activityCalls + `,
+	return verifiedStatsReadSQL + `SELECT p.planid, p.calls, p.total_time, p.seen, p.latest_calls,
   CASE WHEN p.planid <> ALL ($6::pg_catalog.text[]) THEN p.plan_text END, pg_catalog.octet_length(p.plan_text), verified.ok
 FROM verified LEFT JOIN (
   SELECT g.* FROM (` + group + `) g
@@ -657,11 +665,11 @@ func (s *statementSource) readCapturePlans(
 	var plans []capturedPlan
 	for rows.Next() {
 		var planID, text sql.NullString
-		var calls, activityCalls, textBytes sql.NullInt64
+		var calls, latestCalls, textBytes sql.NullInt64
 		var totalTime sql.NullFloat64
 		var seen sql.NullTime
 		var verified bool
-		if err := rows.Scan(&planID, &calls, &totalTime, &seen, &activityCalls, &text, &textBytes, &verified); err != nil {
+		if err := rows.Scan(&planID, &calls, &totalTime, &seen, &latestCalls, &text, &textBytes, &verified); err != nil {
 			return nil, err
 		}
 		if !verified {
@@ -671,14 +679,12 @@ func (s *statementSource) readCapturePlans(
 			continue
 		}
 		plans = append(plans, capturedPlan{
-			id:            planID.String,
-			calls:         calls.Int64,
-			activityCalls: activityCalls.Int64,
-			totalTime:     totalTime.Float64,
-			seen:          seen.Time,
-			text:          strings.ToValidUTF8(text.String, "�"),
-			hasText:       text.Valid,
-			textBytes:     textBytes.Int64,
+			id:        planID.String,
+			activity:  planActivity{calls: calls.Int64, latestCalls: latestCalls.Int64, seen: seen.Time},
+			totalTime: totalTime.Float64,
+			text:      strings.ToValidUTF8(text.String, "�"),
+			hasText:   text.Valid,
+			textBytes: textBytes.Int64,
 		})
 	}
 	return plans, rows.Err()

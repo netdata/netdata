@@ -73,8 +73,8 @@ type capturePlan struct {
 	textBytes  int  // the recorded text size, len(text) when 0
 }
 
-func capturePlanRows(plans ...capturePlan) *sqlmock.Rows {
-	rows := sqlmock.NewRows([]string{"planid", "calls", "total_time", "seen", "activity_calls", "plan_text", "text_bytes", "verified"})
+func capturePlanRows(kind recordedPlanKind, plans ...capturePlan) *sqlmock.Rows {
+	rows := sqlmock.NewRows([]string{"planid", "calls", "total_time", "seen", "latest_calls", "plan_text", "text_bytes", "verified"})
 	if len(plans) == 0 {
 		return rows.AddRow(nil, nil, nil, nil, nil, nil, nil, true)
 	}
@@ -87,7 +87,11 @@ func capturePlanRows(plans ...capturePlan) *sqlmock.Rows {
 		if size == 0 {
 			size = len(p.text)
 		}
-		rows.AddRow(p.id, p.calls, p.totalTime, p.seen, p.calls-p.olderCalls, text, size, true)
+		var latestCalls driver.Value
+		if kind == recordedPlansPgStatMonitor {
+			latestCalls = p.calls - p.olderCalls
+		}
+		rows.AddRow(p.id, p.calls, p.totalTime, p.seen, latestCalls, text, size, true)
 	}
 	return rows
 }
@@ -100,16 +104,20 @@ const (
 )
 
 func (pt *planTest) expectCapturePlans(
-	sourcePattern string,
+	kind recordedPlanKind,
 	id CaptureStatement,
 	known []string,
 	plans ...capturePlan,
 ) {
+	sourcePattern := pgsmCapturePlansPattern
+	if kind == recordedPlansAurora {
+		sourcePattern = auroraCapturePlansPattern
+	}
 	pt.mock.ExpectQuery(planStatementReadVerificationPattern+
 		`.*CASE WHEN p\.planid <> ALL \(\$6::pg_catalog\.text\[\]\) THEN p\.plan_text END.*`+sourcePattern+
 		`.*\) p ON verified\.ok\s+ORDER BY p\.total_time DESC NULLS LAST, p\.planid`).
 		WithArgs(planProviderExtensionOID, planProviderViewOID, id.DatabaseOID, id.RoleOID, id.QueryID, known).
-		WillReturnRows(capturePlanRows(plans...)).RowsWillBeClosed()
+		WillReturnRows(capturePlanRows(kind, plans...)).RowsWillBeClosed()
 }
 
 // expectPgsmCapture scripts a capture read of one statement with recorded plans from pg_stat_monitor.
@@ -119,7 +127,7 @@ func (pt *planTest) expectPgsmCapture(stmt providerStatement, known []string, pl
 	pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).
 		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
 	pt.expectCaptureStatements([]CaptureStatement{captureJoinID}, stmt)
-	pt.expectCapturePlans(pgsmCapturePlansPattern, captureJoinID, known, plans...)
+	pt.expectCapturePlans(recordedPlansPgStatMonitor, captureJoinID, known, plans...)
 	pt.mock.ExpectRollback()
 }
 
@@ -804,7 +812,7 @@ func TestPlanCapture_AuroraFirstRead(t *testing.T) {
 	pt.expectStatementRead(`aurora_plans AS MATERIALIZED \( SELECT pg_catalog\.json_build_array\(a\.dbid, a\.userid, a\.queryid\).*FROM pg_catalog\.aurora_stat_plans\(false\) a .* AND a\.toplevel GROUP BY 1 \).* `+captureByIdentityPattern+
 		`.* WHERE s\.toplevel GROUP BY s\.dbid, s\.userid, s\.queryid`, []string{"16384"}, []string{"10"}, []string{"-42"}).
 		WillReturnRows(statementRows(stmt)).RowsWillBeClosed()
-	pt.expectCapturePlans(auroraCapturePlansPattern, captureJoinID, []string{},
+	pt.expectCapturePlans(recordedPlansAurora, captureJoinID, []string{},
 		capturePlan{
 			id:        "1602979607",
 			calls:     100,
@@ -838,7 +846,7 @@ func TestPlanCapture_AuroraFirstRead(t *testing.T) {
 		columns:    auroraPlanFunctionColumns,
 	})
 	pt.expectCaptureStatements([]CaptureStatement{captureJoinID}, stmt)
-	pt.expectCapturePlans(auroraCapturePlansPattern, captureJoinID, []string{"-2054628807", "1602979607"},
+	pt.expectCapturePlans(recordedPlansAurora, captureJoinID, []string{"-2054628807", "1602979607"},
 		capturePlan{
 			id:        "1602979607",
 			calls:     100,
@@ -973,7 +981,7 @@ func TestPlanCapture_SharedReadTimeout(t *testing.T) {
 	pt.mock.ExpectQuery(planStatementReadVerificationPattern+".*"+pgsmCapturePlansPattern).
 		WithArgs(planProviderExtensionOID, planProviderViewOID, captureJoinID.DatabaseOID, captureJoinID.RoleOID, captureJoinID.QueryID, []string{}).
 		WillDelayFor(time.Second).
-		WillReturnRows(capturePlanRows())
+		WillReturnRows(capturePlanRows(recordedPlansPgStatMonitor))
 	pt.mock.ExpectRollback()
 	// There is no second query expectation: the transaction returns before talking to the driver.
 	round, _ := log.run(t, capture, captureAt, captureJoinID, nextID)
@@ -984,7 +992,7 @@ func TestPlanCapture_SharedReadTimeout(t *testing.T) {
 	pt.mock.ExpectQuery("pg_stat_monitor.pgsm_query_max_len").
 		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
 	pt.expectCaptureStatements([]CaptureStatement{nextID}, next)
-	pt.expectCapturePlans(pgsmCapturePlansPattern, nextID, []string{}, capturePlan{
+	pt.expectCapturePlans(recordedPlansPgStatMonitor, nextID, []string{}, capturePlan{
 		id: "8", calls: 1, totalTime: 5, seen: seenAt, text: captureSeqScan, withText: true,
 	})
 	pt.mock.ExpectRollback()
@@ -994,29 +1002,44 @@ func TestPlanCapture_SharedReadTimeout(t *testing.T) {
 	assert.Equal(t, nextID.QueryID, events[0].QueryID)
 }
 
-func TestPlanCapture_ActivityWhenBucketsExpire(t *testing.T) {
-	pt := newPlanTest(t, Config{})
-	capture := newTestCapture(pt)
-	var log eventLog
-	stmt := pgsmCaptureStatement()
-	plan := capturePlan{id: "7", calls: 1, totalTime: 5, seen: seenAt, text: captureIndexOnly, withText: true}
+func TestPlanCapture_BucketActivity(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		calls      int64
+		olderCalls int64
+		wantEvent  bool
+	}{
+		{name: "latest bucket gains a call as older calls expire", calls: 2, wantEvent: true},
+		{name: "late writer adds a call to an older bucket", calls: 52, olderCalls: 51, wantEvent: true},
+		{name: "older calls expire without activity", calls: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			capture := newTestCapture(pt)
+			var log eventLog
+			stmt := pgsmCaptureStatement()
+			plan := capturePlan{id: "7", calls: 1, totalTime: 5, seen: seenAt, text: captureIndexOnly, withText: true}
+			pt.expectPgsmCapture(stmt, []string{}, plan)
+			_, events := log.run(t, capture, captureAt, captureJoinID)
+			require.Len(t, events, 1)
 
-	pt.expectPgsmCapture(stmt, []string{}, plan)
-	_, events := log.run(t, capture, captureAt, captureJoinID)
-	require.Len(t, events, 1)
+			// Just before daily confirmation, the latest bucket has one call and an older one has 50.
+			latest := captureAt.Add(planConfirmInterval - captureRound - 10*time.Second)
+			plan = capturePlan{id: "7", calls: 51, olderCalls: 50, totalTime: 500, seen: latest}
+			pt.expectPgsmCapture(stmt, []string{"7"}, plan)
+			_, events = log.run(t, capture, captureAt.Add(planConfirmInterval-captureRound), captureJoinID)
+			require.Empty(t, events)
 
-	// On the next day the open bucket has 1 call. An older bucket contributes 50.
-	latest := captureAt.Add(planConfirmInterval - captureRound - 10*time.Second)
-	pt.expectPgsmCapture(stmt, []string{"7"}, capturePlan{id: "7", calls: 51, olderCalls: 50, totalTime: 500, seen: latest})
-	_, events = log.run(t, capture, captureAt.Add(planConfirmInterval-captureRound), captureJoinID)
-	require.Empty(t, events, "still within the confirmation interval")
-
-	// The open bucket receives another call after the read. The older bucket
-	// expires before the next read, so the latest timestamp is unchanged and
-	// the total goes down even though there was a new call.
-	pt.expectPgsmCapture(stmt, []string{"7"}, capturePlan{id: "7", calls: 2, totalTime: 10, seen: latest})
-	_, events = log.run(t, capture, captureAt.Add(planConfirmInterval), captureJoinID)
-	require.Len(t, events, 1, "the latest bucket had a new call and confirmation is due")
-	assert.Equal(t, PlanEventObserved, events[0].Event)
-	assert.EqualValues(t, 2, events[0].Calls)
+			plan.calls, plan.olderCalls = tt.calls, tt.olderCalls
+			pt.expectPgsmCapture(stmt, []string{"7"}, plan)
+			_, events = log.run(t, capture, captureAt.Add(planConfirmInterval), captureJoinID)
+			if !tt.wantEvent {
+				require.Empty(t, events)
+				return
+			}
+			require.Len(t, events, 1)
+			assert.Equal(t, PlanEventObserved, events[0].Event)
+			assert.Equal(t, tt.calls, events[0].Calls)
+		})
+	}
 }
