@@ -1211,6 +1211,43 @@ fn a_fixed_prediction_fits_at_each_request_tick_on_one_reader() {
     provider.assert_closed();
     drop(report);
     account.snapshot().assert_memory_released();
+
+    let prediction = "predict_linear(counter_total[2s] @ 8, 300.5)";
+    for (expression, expected) in [
+        (
+            format!("timestamp({prediction} < 47)"),
+            vec![(8192, 8.192_f64.to_bits())],
+        ),
+        (
+            format!("absent({prediction} < 47)"),
+            vec![(9429, 1.0_f64.to_bits()), (10666, 1.0_f64.to_bits())],
+        ),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(3, 1, 1);
+        provider.series[0].source.sample = sample;
+        let (answer, cost) = collect(&query, &provider, range(8192, 11000, 1237), true);
+        assert!(answer.annotations.is_empty(), "{expression}");
+        assert_eq!(answer.series.len(), 1, "{expression}");
+        assert_eq!(floats(&answer.series[0]), expected, "{expression}");
+        let samples = cost.statistics.samples;
+        assert_eq!(
+            (samples.total_queryable_samples, samples.samples_read),
+            (9, 3)
+        );
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            1
+        );
+        drop(answer);
+        cost.assert_memory_released();
+    }
 }
 
 #[test]

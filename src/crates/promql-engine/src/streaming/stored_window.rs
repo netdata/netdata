@@ -10,6 +10,7 @@ use crate::{
     streaming::selector::{SelectorPoint, SelectorValue},
     streaming::{MatrixInterval, MatrixStream, Read, SeriesSource, open_matrix},
 };
+use std::cell::OnceCell;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct StoredWindow {
@@ -101,73 +102,61 @@ impl Plan {
                     self.selector,
                     ordinal,
                     |series| -> Result<(), ExecutionError> {
-                        if changing {
-                            let mut views = None;
-                            let id = if compiled.options.delayed_name_removal {
-                                productive
-                            } else {
-                                ordinal
+                        let rewritten = OnceCell::new();
+                        let views = OnceCell::new();
+                        let id = if compiled.options.delayed_name_removal {
+                            productive
+                        } else {
+                            ordinal
+                        };
+                        let mut consume = |effects: &mut MapEffects<'_>, time_ms, value| {
+                            let point = SelectorPoint {
+                                time_ms,
+                                start_time_ms: 0,
+                                value: SelectorValue::Owned(value),
                             };
-                            run.stored_value(
-                                window,
-                                physical,
-                                series,
-                                catalog.query(),
-                                Some(&mut |time_ms, value| {
-                                    let labels = match &views {
-                                        Some(labels) => labels,
-                                        None => views.insert(
-                                            projected_labels(
-                                                series,
-                                                self.projection,
-                                                control,
-                                                account,
-                                            )?
-                                            .1,
-                                        ),
-                                    };
-                                    scheduled_output::emit_point(
-                                        sink,
-                                        id,
-                                        labels,
-                                        SampleRef {
-                                            time_ms,
-                                            start_time_ms: 0,
-                                            value: value.value.as_ref(),
-                                        },
-                                        control,
-                                        account,
-                                    )?;
-                                    account.output(1);
-                                    Ok(())
-                                }),
-                            )?;
-                            productive += usize::from(views.is_some());
-                            return Ok(());
-                        }
-                        let Some(value) =
-                            run.stored_value(window, physical, series, catalog.query(), None)?
-                        else {
-                            return Ok(());
-                        };
-                        let sample = SelectorPoint {
-                            time_ms: window.value_time_ms,
-                            start_time_ms: 0,
-                            value: SelectorValue::Owned(value),
-                        };
-                        if let Some(value) = run.map_effects.apply(
-                            sample,
-                            window.value_time_ms,
-                            ordinal,
-                            |vector| labels.metric_at(series, vector, control, account),
-                        )? {
+                            let Some(value) = effects.apply(point, time_ms, ordinal, |vector| {
+                                labels.metric_at(series, vector, control, account)
+                            })?
+                            else {
+                                return Ok(());
+                            };
                             if let Some(missing) = &mut missing {
-                                missing.present(window.value_time_ms, control, account)?;
-                                missing.finish_member(control, account)?;
+                                missing.present(time_ms, control, account)?;
+                            } else if changing {
+                                scheduled_output::emit_point(
+                                    sink,
+                                    id,
+                                    labels.cached_views(
+                                        series, &rewritten, &views, control, account,
+                                    )?,
+                                    SampleRef {
+                                        time_ms,
+                                        start_time_ms: 0,
+                                        value: value.as_ref(),
+                                    },
+                                    control,
+                                    account,
+                                )?;
+                                account.output(1);
                             } else {
                                 tick.stage(ordinal, value, request_maps, control, account)?;
                             }
+                            Ok(())
+                        };
+                        if let Some(value) = run.stored_value(
+                            window,
+                            physical,
+                            series,
+                            catalog.query(),
+                            changing.then_some(&mut consume),
+                        )? {
+                            consume(&mut run.map_effects, window.value_time_ms, value)?;
                         }
+                        if let Some(missing) = &mut missing {
+                            missing.finish_member(control, account)?;
+                        }
+                        productive += usize::from(views.get().is_some());
                         Ok(())
                     },
                 )
@@ -207,7 +196,8 @@ impl Plan {
     }
 }
 
-type PredictionSink<'a> = &'a mut dyn FnMut(i64, ValueParts) -> Result<(), ExecutionError>;
+type PredictionSink<'a> =
+    &'a mut dyn FnMut(&mut MapEffects<'_>, i64, ValueParts) -> Result<(), ExecutionError>;
 
 impl FoldRun<'_> {
     fn stored_value(
@@ -301,13 +291,13 @@ impl FoldRun<'_> {
                 let value = self
                     .stored_output(window, series, result, units)?
                     .expect("productive fit");
-                emit(time, value)?;
+                emit(&mut self.map_effects, time, value)?;
                 return Ok(None);
             };
             let value = self
                 .stored_output(window, series, result, units)?
                 .expect("productive fit");
-            emit(time, value)?;
+            emit(&mut self.map_effects, time, value)?;
             // The request time changes the rounded terms of the regression, even for a fixed matrix.
             window.value_time_ms = next;
             let (replayed, observed) =

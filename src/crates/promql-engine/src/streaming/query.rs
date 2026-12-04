@@ -559,10 +559,8 @@ impl Plan {
             0
         };
         let operator = if instant || fixed {
-            let fixed_prediction = fixed
-                && function == RangeFunction::Numeric(NumericRangeFunction::PredictLinear)
-                && node == root
-                && matches!(series_root, SeriesRoot::Values);
+            let fixed_prediction =
+                fixed && function == RangeFunction::Numeric(NumericRangeFunction::PredictLinear);
             let root_invariant = prepared.flags().invariants[query.expression.root.0];
             let request_maps = if fixed && !root_invariant && !fixed_prediction {
                 maps::request_map_depth(&maps, invariant_depth, series_root)
