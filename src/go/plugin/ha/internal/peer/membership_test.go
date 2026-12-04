@@ -10,6 +10,7 @@ import (
 	"io"
 	stdlog "log"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"slices"
@@ -155,7 +156,17 @@ func TestProbeWaitBoundsTheProbeGap(t *testing.T) {
 			// interval longer than probeWait, the case where a probe interval probes nobody, still fails.
 			bound := time.Duration(probeWait(size))*probe + probe*3/4
 			for i, r := range recorders {
-				for peer, gap := range r.maxGaps() {
+				gaps := r.maxGaps()
+				// memberlist names a node by its member ID.
+				var others []string
+				for j := range size {
+					if j != i {
+						others = append(others, strconv.Itoa(j))
+					}
+				}
+				assert.ElementsMatchf(t, others, slices.Collect(maps.Keys(gaps)),
+					"member %d: every other member acknowledged at least twice", i)
+				for peer, gap := range gaps {
 					assert.LessOrEqualf(t, gap, bound, "member %d probed %s after %v (probe interval %v)", i, peer, gap,
 						probe)
 				}
@@ -190,7 +201,7 @@ func (r *probeRecorder) reset() {
 	clear(r.times)
 }
 
-// maxGaps returns the longest time between two acknowledged probes of each member.
+// maxGaps returns the longest time between two acknowledged probes of each member acknowledged at least twice.
 func (r *probeRecorder) maxGaps() map[string]time.Duration {
 	r.mu.Lock()
 	defer r.mu.Unlock()
