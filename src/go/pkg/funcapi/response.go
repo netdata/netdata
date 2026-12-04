@@ -19,7 +19,7 @@ type FunctionConfig struct {
 
 	RequireSameSpace  bool // Requires a signed-in member of the Agent's Space.
 	RequireCloud      bool // Requires same-Space membership and sensitive-data access.
-	RequireCommercial bool // Adds commercial Space membership to the RequireCloud requirements.
+	RequireCommercial bool // Implies RequireCloud and also requires a commercial Space.
 
 	// Available gates publication of agent/process-backed Functions. Nil means available.
 	// Process providers are rechecked on the process tick even without jobs;
