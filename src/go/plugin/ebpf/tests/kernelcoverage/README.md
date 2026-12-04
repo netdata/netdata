@@ -111,7 +111,7 @@ fixture=plugin/ebpf/tests/kernelcoverage/testdata/shm/compat.S
 # x32, on an amd64 kernel with x32 enabled
 cc -mx32 -nostdlib -static "$fixture" -o shm-compat
 # AArch32, on an arm64 kernel and CPU with 32-bit EL0 support
-arm-linux-gnueabi-gcc -nostdlib -static "$fixture" -o shm-compat
+arm-linux-gnueabi-gcc -march=armv7-a -nostdlib -static "$fixture" -o shm-compat
 ```
 
 Add `NETDATA_EBPF_TEST_SHM_COMPAT_WORKER="$PWD/shm-compat"` to the guest
