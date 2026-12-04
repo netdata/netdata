@@ -90,7 +90,7 @@ func ParseOption(raw any) (*Option, error) {
 			}
 			opt.Group = v
 		default:
-			return fmt.Errorf("%s: unknown key %q (accepted: enabled, name, group)", OptionKey, key)
+			return errors.New(OptionKey + ": unknown key (accepted: enabled, name, group)")
 		}
 		return nil
 	}

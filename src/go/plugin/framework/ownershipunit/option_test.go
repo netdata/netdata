@@ -43,7 +43,7 @@ func TestParseOption_YAML(t *testing.T) {
 		"list":                  {yaml: "ha: [yes]", wantErr: "must be a mapping"},
 		"empty mapping":         {yaml: "ha: {}", wantErr: "must set enabled or name"},
 		"group alone":           {yaml: "ha: {group: dc1}", wantErr: "must set enabled or name"},
-		"unknown key":           {yaml: "ha: {enabled: yes, unit: x}", wantErr: `unknown key "unit"`},
+		"unknown key":           {yaml: "ha: {enabled: yes, unit: x}", wantErr: `ha: unknown key (accepted: enabled, name, group)`},
 		"enabled as string":     {yaml: `ha: {enabled: "yes"}`, wantErr: "ha.enabled must be yes or no"},
 		"name as number":        {yaml: "ha: {name: 1}", wantErr: "ha.name must be a string"},
 		"name uppercase":        {yaml: "ha: {name: Router1}", wantErr: "ha.name must be 1 to 128"},

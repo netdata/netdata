@@ -142,7 +142,7 @@ func TestFactoryResolveOwnershipUnit(t *testing.T) {
 			declares: true,
 			config:   map[string]any{"vnode": "router", "ha": map[any]any{"enabled": true}},
 			vnode:    sharedVnode(nil),
-			wantErr:  `the job reports into vnode "router"; set ha on the vnode definition instead`,
+			wantErr:  `the job reports into a vnode; set ha on the vnode definition instead`,
 		},
 		"scalar option": {
 			config:  map[string]any{"ha": true},
@@ -231,7 +231,7 @@ func TestFactoryValidateConfigChecksOwnershipOption(t *testing.T) {
 		"not set":         {},
 		"valid":           {config: map[string]any{"ha": map[any]any{"enabled": true, "group": "dc1"}}},
 		"vnode job":       {config: map[string]any{"vnode": "router"}},
-		"unknown key":     {config: map[string]any{"ha": map[any]any{"unit": "x"}}, wantErr: `unknown key "unit"`},
+		"unknown key":     {config: map[string]any{"ha": map[any]any{"unit": "x"}}, wantErr: `ha: unknown key (accepted: enabled, name, group)`},
 		"invalid name":    {config: map[string]any{"ha": map[any]any{"name": "Router"}}, wantErr: "ha.name must be"},
 		"job on a vnode":  {config: map[string]any{"vnode": "router", "ha": map[any]any{"enabled": false}}, wantErr: "set ha on the vnode definition"},
 		"empty mapping":   {config: map[string]any{"ha": map[any]any{}}, wantErr: "ha must set enabled or name"},

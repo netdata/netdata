@@ -141,12 +141,12 @@ func TestResolve(t *testing.T) {
 		"job option on a vnode job is rejected": {
 			job: Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: enabled,
 				Vnode: &Vnode{Name: "router", GUID: guid}},
-			wantErr: `the job reports into vnode "router"; set ha on the vnode definition instead`,
+			wantErr: `the job reports into a vnode; set ha on the vnode definition instead`,
 		},
 		"job opt-out on a vnode job is rejected": {
 			job: Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: &Option{Enabled: new(false)},
 				Vnode: &Vnode{Name: "router", GUID: guid, Option: enabled}},
-			wantErr: `reports into vnode "router"`,
+			wantErr: `reports into a vnode`,
 		},
 		"invalid declared node": {
 			job:     Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: enabled},

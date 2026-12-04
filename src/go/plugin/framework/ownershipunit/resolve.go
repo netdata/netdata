@@ -65,8 +65,7 @@ func (j Job) Shared() bool {
 // options are valid.
 func (j Job) Check() error {
 	if j.Vnode != nil && j.Option != nil {
-		return fmt.Errorf("the job reports into vnode %q; set %s on the vnode definition instead", j.Vnode.Name,
-			OptionKey)
+		return errors.New("the job reports into a vnode; set " + OptionKey + " on the vnode definition instead")
 	}
 	if err := j.Option.Validate(); err != nil {
 		return err
@@ -106,7 +105,7 @@ func Resolve(j Job, declare Declare) (unit Unit, ok bool, err error) {
 		unit.ID = manualID(opt.Name)
 	case j.Vnode != nil:
 		if unit.ID, err = nodeID(j.Vnode.GUID); err != nil {
-			return Unit{}, false, fmt.Errorf("vnode %q: %w", j.Vnode.Name, err)
+			return Unit{}, false, fmt.Errorf("vnode: %w", err)
 		}
 	default:
 		var ti TargetIdentity
