@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
 )
 
@@ -63,6 +64,34 @@ func BenchmarkUnitsAtTheUnitLimit(b *testing.B) {
 	for b.Loop() {
 		if u := reg.Units(now); len(u.Units) != scaleUnits {
 			b.Fatalf("%d units", len(u.Units))
+		}
+	}
+}
+
+// BenchmarkRefusalOverTheUnitLimit answers one request of new units to a group that holds scaleUnits units with live
+// leases: a consumer that keeps sending units over the limit at every renewal. Every item is refused, and the group's
+// ended leases are looked for once per request, not once per item.
+func BenchmarkRefusalOverTheUnitLimit(b *testing.B) {
+	s := New(Endpoint{}, logger.New())
+	s.log.Mute()
+	reg := s.Register("dc1", func() {})
+	reg.Publish(1<<62, nil)
+	for _, req := range scaleRequests() {
+		s.HandleOwnership(req)
+	}
+	over := &ownership.Request{ConsumerID: 2, ConsumerName: "go.d"}
+	for i := range ownership.MaxRequestBytes / 128 {
+		over.Items = append(over.Items, ownership.Item{Unit: ownership.Unit{
+			ID:     fmt.Sprintf("over:%032x", i),
+			Group:  "dc1",
+			Module: "snmp",
+			Job:    fmt.Sprintf("switch-over-%05d", i),
+		}})
+	}
+	for b.Loop() {
+		reply, _ := s.HandleOwnership(over)
+		if reply.Statuses[0] != ownership.StatusInvalidUnit {
+			b.Fatalf("answered %v", reply.Statuses[0])
 		}
 	}
 }

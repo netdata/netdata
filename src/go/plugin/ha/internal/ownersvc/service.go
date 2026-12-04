@@ -389,6 +389,9 @@ func (s *Service) HandleOwnership(req *ownership.Request) (ownership.Reply, bool
 	routed := make([]string, len(req.Items))
 	// changed holds the version each changed group must decide with before this request is answered.
 	changed := make(map[string]uint64)
+	// expired holds the groups whose ended leases this request already dropped: a full group is scanned once per
+	// request, however many of its items are over the limit.
+	var expired map[string]bool
 
 	s.mu.Lock()
 	now := s.now()
@@ -418,12 +421,20 @@ func (s *Service) HandleOwnership(req *ownership.Request) (ownership.Reply, bool
 			statuses[i] = status
 			continue
 		}
-		if g := s.groups[group]; h == nil && g.count[key.unit] == 0 && len(g.count) >= peer.MaxUnits &&
-			s.expireLocked(group, now, changed) >= peer.MaxUnits {
-			s.log.Limit("ha-ownership-limit:"+group, 1, time.Minute).Warningf(
-				"group %s holds %d units, the most a group can: unit %s is refused", group, peer.MaxUnits, item.Unit.ID)
-			statuses[i] = ownership.StatusInvalidUnit
-			continue
+		if g := s.groups[group]; h == nil && g.count[key.unit] == 0 && len(g.count) >= peer.MaxUnits {
+			if !expired[group] {
+				if expired == nil {
+					expired = make(map[string]bool)
+				}
+				expired[group] = true
+				s.expireLocked(group, now, changed)
+			}
+			if len(g.count) >= peer.MaxUnits {
+				s.log.Limit("ha-ownership-limit:"+group, 1, time.Minute).Warningf(
+					"group %s holds %d units, the most a group can: unit %s is refused", group, peer.MaxUnits, item.Unit.ID)
+				statuses[i] = ownership.StatusInvalidUnit
+				continue
+			}
 		}
 		if s.renewLocked(key, h, group, item, now) {
 			changed[group] = s.groups[group].version
@@ -497,15 +508,14 @@ func (s *Service) resolveLocked(spelling string, now time.Time) (string, ownersh
 	return "", ownership.StatusNoGroup
 }
 
-// expireLocked drops the group's holders whose lease ended, which otherwise stay until its runtime reads its units,
-// and returns the group's unit count.
-func (s *Service) expireLocked(group string, now time.Time, changed map[string]uint64) int {
+// expireLocked drops the group's holders whose lease ended, which otherwise stay until its runtime reads its units.
+// It scans every holder of the service.
+func (s *Service) expireLocked(group string, now time.Time, changed map[string]uint64) {
 	for key, h := range s.holders {
 		if h.group == group && !now.Before(h.expires) {
 			s.dropAndMark(key, h, changed)
 		}
 	}
-	return len(s.groups[group].count)
 }
 
 // renewLocked starts or renews a holder of group and reports whether the group's unit list or nodes changed.
