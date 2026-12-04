@@ -406,9 +406,12 @@ func TestOwnershipAcrossProcesses(t *testing.T) {
 		t.Fatal("the endpoint did not open")
 	}
 
+	// The test binary by its path, however it was started: exec refuses a bare name found in the working directory.
+	self, err := os.Executable()
+	require.NoError(t, err)
 	child, cancelChild := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelChild()
-	cmd := exec.CommandContext(child, os.Args[0], "-test.run=^TestOwnershipAcrossProcesses$", "-test.count=1", "-test.v")
+	cmd := exec.CommandContext(child, self, "-test.run=^TestOwnershipAcrossProcesses$", "-test.count=1", "-test.v")
 	cmd.Env = append(os.Environ(), consumerChildEnv+"=1")
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "the consumer process failed:\n%s", out)
