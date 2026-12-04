@@ -1642,7 +1642,7 @@ void daemon_status_file_check_crash(void) {
         ) {
         daemon_status_file_startup_step("startup(crash reports prep)");
 
-        netdata_conf_ssl();
+        netdata_ssl_initialize_openssl();
 
         if(no_previous_status) {
             last_session_status = session_status;

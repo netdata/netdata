@@ -540,6 +540,7 @@ NETDATA_SSL_HANDSHAKE_RESULT netdata_ssl_accept_nonblocking(NETDATA_SSL *ssl) {
  * Starts the openssl library for the Netdata.
  */
 void netdata_ssl_initialize_openssl() {
+    FUNCTION_RUN_ONCE();
 
 #if OPENSSL_VERSION_NUMBER < OPENSSL_VERSION_110
 # if (SSLEAY_VERSION_NUMBER >= OPENSSL_VERSION_097)
