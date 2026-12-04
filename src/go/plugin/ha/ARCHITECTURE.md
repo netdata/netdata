@@ -157,11 +157,13 @@ For a group of n configured members (`peers` plus this member, at least 2), `fai
 member declares a silent member failed within it, for every group size.
 
 - memberlist probes one other member per probe interval, in rounds over a shuffled list, so it starts probing a
-  member that fell silent within 2n-3 probe intervals; the probe fails within one more.
+  member that fell silent within w probe intervals: w = 2n-3, and 2n-2 in groups of two and three, where a probe
+  attempt that skips this member's own entry on both sides of a reshuffle probes nobody in that interval. The probe
+  fails within one more.
 - The suspicion lasts 4 x max(1, log10 n) probe intervals, with no extension (maximum suspicion multiplier 1) and no
   slowdown of a degraded member (maximum awareness multiplier 1).
-- Probe interval = `failure_timeout` / (2n - 2 + 4 x max(1, log10 n)); probe timeout = half of it; gossip interval =
-  a quarter of it, at most 200 ms. With the defaults: 833 ms for two members, 500 ms for four.
+- Probe interval = `failure_timeout` / (w + 1 + 4 x max(1, log10 n)); probe timeout = half of it; gossip interval =
+  a quarter of it, at most 200 ms. With the defaults: 714 ms for two members, 556 ms for three, 500 ms for four.
 - Members that join without being listed in `peers` make the group larger than configured, and the bound longer.
 - A member shows `alive` until it is declared failed: memberlist has no suspect event, and reading its internal node
   state is a data race, so there is no intermediate state.
