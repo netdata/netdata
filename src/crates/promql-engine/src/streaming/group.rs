@@ -6,6 +6,7 @@ use crate::{
     evaluator_roster::{GroupDescriptor, group_hash_refs},
     result::{OwnedLabels, OwnedValue},
     storage::{LabelRef, ResourceOwner},
+    streaming::{SeriesReader, SeriesSource},
 };
 
 struct Member<'a> {
@@ -18,6 +19,7 @@ struct Member<'a> {
     pending: AccountedVec<(i64, f64)>,
     head: usize,
     pending_samples: OwnedSamples,
+    logical: u64,
 }
 
 impl Member<'_> {
@@ -25,6 +27,7 @@ impl Member<'_> {
         &mut self,
         ordinal: usize,
         time: i64,
+        discard_pending: bool,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         let plan = run.plan;
@@ -36,16 +39,24 @@ impl Member<'_> {
             run.account,
             &mut |t, v, units, notes| {
                 run.window_notes(notes, self.name)?;
-                let Some(value) =
-                    run.value(ordinal, t, v, units, self.name, self.first_label, |_| {
-                        Ok(Bytes::Borrowed(self.name))
-                    })?
-                else {
+                let before = run.progress.units();
+                let produced = run.value(ordinal, t, v, units, self.name, self.first_label, |_| {
+                    Ok(Bytes::Borrowed(self.name))
+                });
+                crate::statistics::add_units(
+                    &mut self.logical,
+                    run.progress.units().saturating_sub(before),
+                    run.account,
+                );
+                let Some(value) = produced? else {
                     return Ok(());
                 };
                 let SampleValueRef::Float(value) = value.as_ref() else {
                     unreachable!("prepared group requires float results")
                 };
+                if discard_pending {
+                    return Ok(());
+                }
                 self.pending.push((t, value));
                 self.pending_samples
                     .resize((self.pending.len() - self.head) as u64);
@@ -58,9 +69,10 @@ impl Member<'_> {
         &mut self,
         ordinal: usize,
         sample: SampleRef<'_>,
+        discard_pending: bool,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
-        self.finish_before(ordinal, sample.time_ms, run)?;
+        self.finish_before(ordinal, sample.time_ms, discard_pending, run)?;
         self.windows.receive(
             &sample,
             run.plan.tick_bounds(),
@@ -75,12 +87,13 @@ impl Member<'_> {
         &mut self,
         ordinal: usize,
         through: i64,
+        discard_pending: bool,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         if self.through.is_some_and(|old| through < old) {
             return Err(StorageError::Invalid("group member moved backwards").into());
         }
-        self.finish_before(ordinal, through + 1, run)?;
+        self.finish_before(ordinal, through + 1, discard_pending, run)?;
         self.through = Some(through);
         Ok(())
     }
@@ -189,7 +202,85 @@ impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
     }
 }
 
+fn group_error_bypasses_arbiter(error: &ExecutionError) -> bool {
+    matches!(
+        error,
+        ExecutionError::Evaluation(EvaluationError::Interrupted(_))
+            | ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Interrupted(_)))
+            | ExecutionError::Sink(_)
+            | ExecutionError::Internal
+    )
+}
+
 impl Plan {
+    fn advance_group_member<S: SeriesSource>(
+        &self,
+        ordinal: usize,
+        member: &mut Member<'_>,
+        reader: &mut SeriesReader<'_, S>,
+        time: i64,
+        bounds: TimeBounds,
+        discard_pending: bool,
+        run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError> {
+        while member.through.is_none_or(|t| t < time) {
+            let through = reader.advance_window_page(self.last, run.control, |s, _| {
+                member.receive(ordinal, s, discard_pending, run)
+            })?;
+            reader.release_through(through, run.control)?;
+            member.examined(
+                ordinal,
+                if through == bounds.end_ms {
+                    self.last
+                } else {
+                    through
+                },
+                discard_pending,
+                run,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn arbitrate_group_failure<S: SeriesSource>(
+        &self,
+        mut error: ExecutionError,
+        ordinal: usize,
+        members: &mut [Member<'_>],
+        readers: &mut [SeriesReader<'_, S>],
+        bounds: TimeBounds,
+        run: &mut FoldRun<'_>,
+    ) -> ExecutionError {
+        if group_error_bypasses_arbiter(&error) {
+            return error;
+        }
+        let mut winner = ordinal;
+        for earlier in 0..ordinal {
+            // Only an existing failure permits this work; never publish or retain its new rows.
+            if let Err(earlier_error) = self.advance_group_member(
+                earlier,
+                &mut members[earlier],
+                &mut readers[earlier],
+                self.last,
+                bounds,
+                true,
+                run,
+            ) {
+                winner = earlier;
+                error = earlier_error;
+                break;
+            }
+        }
+        if self.outer.is_none() && !group_error_bypasses_arbiter(&error) {
+            let mut logical = 0;
+            for member in &members[..=winner] {
+                crate::statistics::add_units(&mut logical, member.logical, run.account);
+            }
+            run.account.queryable_samples(logical);
+        }
+        error
+    }
+
     pub(super) fn run_group<Q: QueryProvider, S: OutputSink>(
         &self,
         root: NodeId,
@@ -299,6 +390,7 @@ impl Plan {
                     pending: AccountedVec::new(account, MemoryKind::Workspace),
                     head: 0,
                     pending_samples: OwnedSamples::new(account, 0),
+                    logical: 0,
                 });
             }
             let mut groups = AccountedVec::with_capacity_in(descriptors.len(), Some(&workspace));
@@ -344,31 +436,41 @@ impl Plan {
                     return Ok(());
                 }
                 let mut readers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
-                for row in roster {
+                for (ordinal, row) in roster.iter().enumerate() {
                     control.check()?;
-                    readers.push(crate::streaming::open_cursor(
-                        &row.value, bounds, control, account,
-                    )?);
+                    match crate::streaming::open_cursor(&row.value, bounds, control, account) {
+                        Ok(reader) => readers.push(reader),
+                        Err(error) => {
+                            return Err(self.arbitrate_group_failure(
+                                error.into(),
+                                ordinal,
+                                &mut members,
+                                &mut readers,
+                                bounds,
+                                run,
+                            ));
+                        }
+                    }
                 }
                 while let Some(time) = reduction.next_tick {
-                    for (ordinal, (member, reader)) in
-                        members.iter_mut().zip(readers.iter_mut()).enumerate()
-                    {
-                        while member.through.is_none_or(|t| t < time) {
-                            let through =
-                                reader.advance_window_page(self.last, control, |s, _| {
-                                    member.receive(ordinal, s, run)
-                                })?;
-                            reader.release_through(through, control)?;
-                            member.examined(
+                    for ordinal in 0..members.len() {
+                        if let Err(error) = self.advance_group_member(
+                            ordinal,
+                            &mut members[ordinal],
+                            &mut readers[ordinal],
+                            time,
+                            bounds,
+                            false,
+                            run,
+                        ) {
+                            return Err(self.arbitrate_group_failure(
+                                error,
                                 ordinal,
-                                if through == bounds.end_ms {
-                                    self.last
-                                } else {
-                                    through
-                                },
+                                &mut members,
+                                &mut readers,
+                                bounds,
                                 run,
-                            )?;
+                            ));
                         }
                     }
                     reduction.ready(&mut members, run, sink)?;
@@ -461,7 +563,7 @@ impl Plan {
                             )
                             .into());
                         }
-                        member.receive(index, sample, run)?;
+                        member.receive(index, sample, false, run)?;
                     }
                 }
                 member.examined(
@@ -471,6 +573,7 @@ impl Plan {
                     } else {
                         through
                     },
+                    false,
                     run,
                 )?;
                 if index == reduction.waiting {

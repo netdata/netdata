@@ -3563,6 +3563,168 @@ impl OutputSink for Transaction {
 }
 
 #[test]
+fn grouped_member_failures_keep_roster_order_and_success_has_no_extra_reads() {
+    fn member_a(index: usize) -> Sample {
+        let time_ms = (index as i64 + 1) * 1000;
+        Sample {
+            time_ms,
+            start_time_ms: time_ms - 100,
+            value: SampleValue::Float(index as f64 + 1.0),
+        }
+    }
+    fn member_b(index: usize) -> Sample {
+        let time_ms = (index as i64 + 1) * 1000;
+        Sample {
+            time_ms,
+            start_time_ms: time_ms - 100,
+            value: SampleValue::Float(6.0 - index as f64),
+        }
+    }
+
+    let engine = Engine::default();
+    for expression in [
+        "sum by (job)(changes(counter_total[3s]))",
+        "sum by (job)(changes(counter_total[3s]) + 0)",
+    ] {
+        let query = engine
+            .compile(
+                expression.as_bytes(),
+                EngineOptions {
+                    lookback_ms: 750,
+                    ..Default::default()
+                },
+                &Control::default(),
+            )
+            .unwrap();
+        for page in [1, 17, 1024] {
+            for (mode, mask) in [("healthy", 0), ("a-only", 1), ("b-only", 2), ("both", 3)] {
+                let mut provider = FixtureProvider::new(5, page, 2);
+                provider.series[0].source.sample = member_a;
+                provider.series[1].source.sample = member_b;
+                provider.series[1].source.count = 3;
+                for (ordinal, row) in provider.series.iter_mut().enumerate() {
+                    let count = row.source.count;
+                    row.source.failure_message = Some(if ordinal == 0 {
+                        b"member a: data ends at 5000"
+                    } else {
+                        b"member b: data ends at 3000"
+                    });
+                    if mask & (1 << ordinal) != 0 {
+                        row.source.fail_page = Some(count.div_ceil(page));
+                    }
+                }
+                let mut sink = Transaction::default();
+                let report = query.execute_streaming_reported(
+                    &provider,
+                    range(2000, 6250, 1000),
+                    &Control::default(),
+                    &mut sink,
+                );
+                let counts = &provider.series[0].source.counters;
+                if mask == 0 {
+                    report.result.as_ref().unwrap();
+                    assert_eq!((sink.commits, sink.aborts), (1, 0));
+                    assert_eq!(
+                        report
+                            .observations
+                            .statistics
+                            .samples
+                            .total_queryable_samples,
+                        21
+                    );
+                    assert_eq!(counts.opened.load(Ordering::Relaxed), 2);
+                    assert_eq!(counts.samples_returned.load(Ordering::Relaxed), 8);
+                    assert_eq!(
+                        counts.next_calls.load(Ordering::Relaxed),
+                        if page == 1 { 10 } else { 4 }
+                    );
+                } else {
+                    let (message, logical) = match mode {
+                        "a-only" | "both" => (&b"member a: data ends at 5000"[..], 11),
+                        "b-only" => (&b"member b: data ends at 3000"[..], 18),
+                        _ => unreachable!(),
+                    };
+                    assert!(
+                        matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(actual)))) if &actual[..] == message),
+                        "{expression} page={page} mode={mode}"
+                    );
+                    assert_eq!(
+                        report
+                            .observations
+                            .statistics
+                            .samples
+                            .total_queryable_samples,
+                        logical,
+                        "{expression} page={page} mode={mode}"
+                    );
+                    assert_eq!(
+                        report.observations.statistics.samples.samples_read, 8,
+                        "{expression} page={page} mode={mode}"
+                    );
+                    assert_eq!((sink.commits, sink.aborts), (0, 1));
+                    report.assert_retained_callback_error_memory();
+                }
+                provider.assert_closed();
+                if mask == 0 {
+                    report.observations.assert_memory_released();
+                } else {
+                    drop(report);
+                }
+            }
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn grouped_open_failure_arbitrates_an_earlier_required_read() {
+    let provider_count = 5;
+    let mut provider = FixtureProvider::new(provider_count, 1, 2);
+    provider.series[0].source.fail_page = Some(provider_count);
+    provider.series[0].source.failure_message = Some(b"member a: data ends at 5000");
+    provider.series[1].source.fail_open = true;
+    provider.series[1].source.failure_message =
+        Some(b"member b: cursor_open failed before its first sample");
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"sum by (job)(changes(counter_total[3s]))",
+            EngineOptions {
+                lookback_ms: 750,
+                ..Default::default()
+            },
+            &Control::default(),
+        )
+        .unwrap();
+    let mut sink = Transaction::default();
+    let report = query.execute_streaming_reported(
+        &provider,
+        range(2000, 6250, 1000),
+        &Control::default(),
+        &mut sink,
+    );
+    assert!(matches!(
+        &report.result,
+        Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(message))))
+            if &message[..] == b"member a: data ends at 5000"
+    ));
+    assert_eq!(
+        report
+            .observations
+            .statistics
+            .samples
+            .total_queryable_samples,
+        11
+    );
+    assert_eq!(report.observations.statistics.samples.samples_read, 5);
+    assert_eq!((sink.commits, sink.aborts), (0, 1));
+    provider.assert_closed();
+    report.assert_retained_callback_error_memory();
+    drop((report, query));
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn grouped_rate_uses_one_cursor_per_member_and_releases_a_short_member() {
     let q = Engine::default()
         .compile(

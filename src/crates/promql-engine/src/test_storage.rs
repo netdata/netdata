@@ -493,6 +493,8 @@ pub(crate) struct GeneratedSeries {
     pub fail_page: Option<usize>,
     #[cfg(test)]
     pub fail_acquisition: Option<usize>,
+    pub failure_message: Option<&'static [u8]>,
+    pub fail_open: bool,
 }
 
 impl GeneratedSeries {
@@ -506,7 +508,13 @@ impl GeneratedSeries {
             fail_page: None,
             #[cfg(test)]
             fail_acquisition: None,
+            failure_message: None,
+            fail_open: false,
         }
+    }
+
+    fn failure_message(&self) -> &'static [u8] {
+        self.failure_message.unwrap_or(b"injected page failure")
     }
 }
 
@@ -537,6 +545,11 @@ impl Series for GeneratedSeries {
         control: &Control,
     ) -> Result<Self::Cursor<'_>, StorageError> {
         control.check()?;
+        if self.fail_open {
+            return Err(StorageError::Provider(
+                self.failure_message().to_vec().into(),
+            ));
+        }
         let _acquisition = self.counters.opened.fetch_add(1, Ordering::Relaxed);
         let active = self.counters.active.fetch_add(1, Ordering::Relaxed) + 1;
         self.counters.peak.fetch_max(active, Ordering::Relaxed);
@@ -608,7 +621,7 @@ impl SampleCursor for GeneratedCursor<'_> {
             || (self.pages == 0 && self.source.fail_acquisition == Some(self.acquisition));
         if fail_page {
             return Err(StorageError::Provider(
-                b"injected page failure".to_vec().into(),
+                self.source.failure_message().to_vec().into(),
             ));
         }
         while self.index < self.source.count && self.values.len() < self.source.page_size {
