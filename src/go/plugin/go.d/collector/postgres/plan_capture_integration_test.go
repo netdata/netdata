@@ -146,6 +146,14 @@ WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 		c.captureRound(ctx, stmts)
 		return stmts
 	}
+	// settle reads the statements once before a workload, so the next ranking measures just that workload: a read more
+	// than statementMaxWindows read intervals of real time after the previous one starts a new window without ranking,
+	// and capture rounds and subtests take real time.
+	settle := func(t *testing.T) {
+		t.Helper()
+		now = now.Add(statementReadEvery)
+		require.NoError(t, collectCycle(t, c))
+	}
 	events := func(t *testing.T, job string, id pgfunc.CaptureStatement) []map[string]any {
 		t.Helper()
 		return queryPlanHistory(t, history.root, fmt.Sprintf(
@@ -215,6 +223,7 @@ WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 
 	// Other values of the statement: pg_stat_monitor keeps its latest text and its plans with the literals in them,
 	// '-7'::integer among them. The plan keeps its fingerprint, so the round writes no event.
+	settle(t)
 	run(t)
 	for _, value := range []string{"700", "-7"} {
 		for range 20 {
@@ -223,6 +232,7 @@ WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 	}
 	rank(t, statementRankEvery)
 
+	settle(t)
 	exec(t, db, "DROP INDEX sample.readings_value")
 	run(t) // a recorded plan is in use only once executions use it
 	rank(t, statementRankEvery)
