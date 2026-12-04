@@ -1177,7 +1177,7 @@ if (Test-Path $CacheDir) {
 # done first it would spend the deadline the smaller runtime captures need.
 # With -dropOverCap Save-CmdRaw leaves no file on any failure, so the API
 # fallback can use the same path.
-$DyncfgTreeTitle = 'Dynamic configuration tree: go.d/scripts.d job states (accepted/running/failed/disabled/orphan/incomplete/none), service discovery, vnodes, secret stores, alert prototypes - THE source of collector job state'
+$DyncfgTreeTitle = 'Dynamic configuration tree: go.d/scripts.d job states (accepted/running/failed/disabled/orphan/incomplete/standby/none), service discovery, vnodes, secret stores, alert prototypes - THE source of collector job state'
 function Save-DyncfgTreeCli {
     if ((Test-Path $NetdataCli) -and $NetdataProc) {
         # netdatacli.exe is MSYS2: native direct-launch, not Start-Job
