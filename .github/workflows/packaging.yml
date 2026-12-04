@@ -439,13 +439,11 @@ jobs:
               echo "RELEASE_PIPELINE=Unknown" >> "${GITHUB_ENV}"
               echo "UPLOAD_SENTRY=false" >> "${GITHUB_ENV}"
           fi
-      - name: Setup QEMU
+      - name: Setup QEMU if needed
         id: qemu
-        if: matrix.qemu
-        run: |
-          sudo apt-get update
-          sudo apt-get upgrade -y
-          sudo apt-get install -y qemu-user-static
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: packaging/ensure-container-platform.sh "${PLATFORM}"
       - name: Fetch images
         id: fetch-images
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0

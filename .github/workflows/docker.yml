@@ -508,13 +508,12 @@ jobs:
             echo "BUILD_DATE=$BUILD_DATE"
             echo EOF
           } >> "$GITHUB_OUTPUT"
-      - name: Setup QEMU
+      - name: Setup QEMU if needed
         id: qemu
-        if: matrix.qemu && needs.file-check.outputs.run == 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get upgrade -y
-          sudo apt-get install -y qemu-user-static
+        if: needs.file-check.outputs.run == 'true'
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: packaging/ensure-container-platform.sh "${PLATFORM}"
       - name: Setup Buildx
         id: prepare
         if: needs.file-check.outputs.run == 'true'
@@ -713,10 +712,11 @@ jobs:
         id: env
         if: github.repository == 'netdata/netdata'
         run: echo "OFFICIAL_IMAGE=true" >> "${GITHUB_ENV}"
-      - name: Setup QEMU
+      - name: Setup QEMU if needed
         id: qemu
-        if: matrix.qemu
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: packaging/ensure-container-platform.sh "${PLATFORM}"
       - name: Setup Buildx
         id: prepare
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -925,10 +925,11 @@ jobs:
         id: env
         if: github.repository == 'netdata/netdata'
         run: echo "OFFICIAL_IMAGE=true" >> "${GITHUB_ENV}"
-      - name: Setup QEMU
+      - name: Setup QEMU if needed
         id: qemu
-        if: matrix.qemu
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: packaging/ensure-container-platform.sh "${PLATFORM}"
       - name: Setup Buildx
         id: prepare
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -1139,10 +1140,11 @@ jobs:
         id: env
         if: github.repository == 'netdata/netdata'
         run: echo "OFFICIAL_IMAGE=true" >> "${GITHUB_ENV}"
-      - name: Setup QEMU
+      - name: Setup QEMU if needed
         id: qemu
-        if: matrix.qemu
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: packaging/ensure-container-platform.sh "${PLATFORM}"
       - name: Setup Buildx
         id: prepare
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1

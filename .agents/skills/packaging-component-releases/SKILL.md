@@ -31,6 +31,10 @@ using signing credentials, publishing and contacting SRE each require scope for 
 - Use the architecture runner from `.github/data/distros.yml` for native build jobs. Architecture-independent
   orchestration can use `ubuntu-latest` when it has no host-version requirement. Pin the payload's toolchain and
   donor inputs separately. Changing a CI runner should not silently select a different browser or library.
+- 32-bit ARM lanes run on arm64 runners, and not every hosted arm64 host executes 32-bit ARM code. A job that runs
+  target-platform containers MUST first call `packaging/ensure-container-platform.sh <platform>`, which adds QEMU only
+  where the host needs it. The `distros.yml` `qemu` field only drops always-emulated architectures from native-only
+  matrices; it does not decide emulation.
 - Derive repository targets from the active `include` entries with package metadata. Intersect each entry's
   `packages.arches` with the architectures the artifact supports, map DEB/RPM architecture names, and deduplicate
   actual destinations. Use the normal Agent native workflow for paired components; it owns distro/channel routing.
