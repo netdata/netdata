@@ -65,6 +65,7 @@ static void run_operations(void)
         { .iov_base = buffer + 11, .iov_len = 29 },
     };
 
+    expect(close(open_file("transfer", O_PATH)), 0, "close path-only descriptor");
     int writer = open_file("transfer", O_WRONLY | O_TRUNC);
     expect(write(writer, buffer, 13), 13, "scalar write");
     expect(writev(writer, vectors, 2), 18, "short vector write at file size limit");

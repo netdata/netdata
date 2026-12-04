@@ -86,7 +86,7 @@ static __always_inline void vfs_complete(__u32 operation, __s64 result)
     VFS_PROBES(name, operation, kind, bits, first)                    \
     VFS_PROBES(name, operation, kind, bits, second)
 
-ND_VFS_TARGETS(VFS_PROBES, VFS_VARIABLE_PROBES)
+ND_VFS_TARGETS(VFS_PROBES, VFS_VARIABLE_PROBES, VFS_PROBES)
 
 SEC("fentry/proc_tgid_stat")
 int BPF_PROG(vfs_proc_witness, void *seq, const struct pid_namespace *proc_ns,

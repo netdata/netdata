@@ -170,8 +170,9 @@ The `vfs` job measures Linux VFS methods at completion. Reads include
 The other four dimensions measure `vfs_open`, `vfs_create`, `vfs_unlink`
 and `vfs_fsync_range`. The `fsync` dimension includes both whole-file requests
 from `fsync` and `fdatasync` and partial file syncs such as `msync(MS_SYNC)`.
-The job requires traceable returns for all eight methods
-on Linux amd64 or arm64. Only operations that reach these methods contribute.
+On kernels that split pathname opens between `vfs_open` and `vfs_open_consume`,
+the `open` dimension counts both. The job requires traceable returns for the
+listed methods on Linux amd64 or arm64. Only calls that reach them contribute.
 For example, a failed pathname lookup can return before `vfs_open` runs.
 
 Each completion adds one call. A negative return also adds one error.
@@ -187,7 +188,10 @@ Set `collect_pids: true` to publish the same measurements for verified apps,
 unified v2 cgroups and services. A blocked read appears when it returns. If the
 worker moved to another cgroup while waiting, that cgroup receives the call
 and its bytes. Host counters include every observed completion. Scoped counts
-can fall short if the event ring fills or classification is unavailable.
+can fall short if the event ring fills or classification is unavailable. A VFS
+completion also uses one of the 131,072 pending observations available for app
+classification. Exceeding that limit discards the incomplete app scan. The
+host and cgroup counters continue collecting.
 
 ## System V shared-memory calls
 

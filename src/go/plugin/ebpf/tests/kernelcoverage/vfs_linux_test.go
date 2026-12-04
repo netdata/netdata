@@ -66,7 +66,7 @@ func TestVFS(t *testing.T) {
 	worker.expect(t, 'd')
 	after := readVFSHostSnapshots(t, host, scoped)
 	want := vfs.Snapshot{
-		Calls:      [vfs.OperationCount]uint64{vfs.Read: 6, vfs.Write: 5, vfs.OpenFile: 5, vfs.Create: 2, vfs.Unlink: 2, vfs.Fsync: 5},
+		Calls:      [vfs.OperationCount]uint64{vfs.Read: 6, vfs.Write: 5, vfs.OpenFile: 6, vfs.Create: 2, vfs.Unlink: 2, vfs.Fsync: 5},
 		Errors:     [vfs.OperationCount]uint64{vfs.Read: 2, vfs.Write: 3, vfs.OpenFile: 1, vfs.Create: 1, vfs.Unlink: 1, vfs.Fsync: 2},
 		ReadBytes:  35,
 		WriteBytes: 31,
@@ -75,6 +75,7 @@ func TestVFS(t *testing.T) {
 
 	group := beforeGroup.id
 	wantEvents := []vfsCompletion{
+		{process.VFSOpen, 0, group}, // path-only open
 		{process.VFSOpen, 0, group},
 		{process.VFSWrite, 13, group},
 		{process.VFSWrite, 18, group},

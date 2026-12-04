@@ -18,16 +18,20 @@ struct nd_vfs_target {
     const char *name;
     unsigned int return_bits;
     struct nd_vfs_programs programs[2];
+    bool optional;
 };
 
 #define VFS_PROGRAMS(name, slot) {slot, #name "_" #slot, #name "_" #slot "_scoped"}
 #define VFS_FIXED_TARGET(name, operation, kind, bits, slot) \
-    {#name, bits, {VFS_PROGRAMS(name, slot)}},
+    {#name, bits, {VFS_PROGRAMS(name, slot)}, false},
 #define VFS_VARIABLE_TARGET(name, operation, kind, bits, first, second) \
-    {#name, bits, {VFS_PROGRAMS(name, first), VFS_PROGRAMS(name, second)}},
+    {#name, bits, {VFS_PROGRAMS(name, first), VFS_PROGRAMS(name, second)}, false},
+
+#define VFS_OPTIONAL_TARGET(name, operation, kind, bits, slot) \
+    {#name, bits, {VFS_PROGRAMS(name, slot)}, true},
 
 static const struct nd_vfs_target targets[] = {
-    ND_VFS_TARGETS(VFS_FIXED_TARGET, VFS_VARIABLE_TARGET)
+    ND_VFS_TARGETS(VFS_FIXED_TARGET, VFS_VARIABLE_TARGET, VFS_OPTIONAL_TARGET)
 };
 
 enum { ND_VFS_TARGET_COUNT = sizeof(targets) / sizeof(targets[0]) };
@@ -98,6 +102,8 @@ static int resolve_targets(const char *names[ND_VFS_TARGET_COUNT], bool scoped, 
         const struct nd_vfs_target *target = &targets[i];
         *target_name = target->name;
         int slot = target_return_slot(btf, target);
+        if (slot == -ENOENT && target->optional)
+            continue;
         if (slot < 0) {
             status = slot;
             break;
@@ -136,7 +142,7 @@ void nd_vfs_close(struct nd_vfs_reader *reader)
 int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, const char **operation,
                 const char **target_name)
 {
-    const char *program_names[ND_VFS_TARGET_COUNT];
+    const char *program_names[ND_VFS_TARGET_COUNT] = {0};
     int status = resolve_targets(program_names, scoped, operation, target_name);
     if (status)
         return status;
@@ -160,8 +166,10 @@ int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, const cha
             goto fail;
     }
 
-    struct bpf_program *selected[ND_VFS_TARGET_COUNT];
+    struct bpf_program *selected[ND_VFS_TARGET_COUNT] = {0};
     for (size_t i = 0; i < ND_VFS_TARGET_COUNT; i++) {
+        if (!program_names[i])
+            continue;
         *target_name = targets[i].name;
         *operation = "select VFS fexit program";
         selected[i] = bpf_object__find_program_by_name(reader->object, program_names[i]);
@@ -255,6 +263,8 @@ int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, const cha
 
     *operation = "attach VFS fexit program";
     for (size_t i = 0; i < ND_VFS_TARGET_COUNT; i++) {
+        if (!selected[i])
+            continue;
         *target_name = targets[i].name;
         struct bpf_link *link = bpf_program__attach_trace(selected[i]);
         status = (int)libbpf_get_error(link);

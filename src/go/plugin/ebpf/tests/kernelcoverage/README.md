@@ -138,7 +138,8 @@ sudo env NETDATA_EBPF_TEST_VFS=1 NETDATA_EBPF_TEST_VFS_WORKER="$PWD/vfs-workload
 ```
 
 The worker checks results from scalar and vectored reads and writes, including
-short transfers, EOF and errors. It opens both regular files and FIFOs, uses
+short transfers, EOF and errors. It opens regular files and FIFOs, covers
+both ordinary and path-only opens, uses
 `mknod` with `S_IFREG` to exercise `vfs_create`, and issues successful and failed
 calls for each measured operation. It syncs a whole file with `fsync` and
 `fdatasync`, syncs part of a mapped file with `msync(MS_SYNC)`, and tries to
