@@ -824,6 +824,84 @@ fn histogram_count_over_rate_preserves_bucket_resets_before_projection() {
 }
 
 #[test]
+fn moving_windows_check_output_labels_across_metric_names_before_reading() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for delayed in [false, true] {
+        let query = engine
+            .compile(
+                br#"sum_over_time({job="worker"}[2s])"#,
+                EngineOptions {
+                    delayed_name_removal: delayed,
+                    ..EngineOptions::default()
+                },
+                &control,
+            )
+            .unwrap();
+        for colliding in [false, true] {
+            let mut provider = FixtureProvider::new(4, 1, 2);
+            provider.filter_selectors = true;
+            provider.series[0].labels[0].1 = b"a".to_vec();
+            provider.series[1].labels[0].1 = b"b".to_vec();
+            if colliding {
+                provider.series[1].labels[1].1 = b"0".to_vec();
+            }
+            let report =
+                query.collect_streaming_reported(&provider, range(2000, 4000, 1000), &control);
+            let opened = provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed);
+            if colliding {
+                assert!(matches!(
+                    report.result,
+                    Err(ExecutionError::Evaluation(EvaluationError::Unsupported(
+                        "streaming output has overlapping label keys"
+                    )))
+                ));
+                assert_eq!(opened, 0);
+            } else {
+                let answer = report.result.unwrap();
+                assert_eq!(answer.series.len(), 2);
+                for (ordinal, row) in answer.series.iter().enumerate() {
+                    let instance = ordinal.to_string();
+                    let labels: Vec<_> = row
+                        .labels
+                        .0
+                        .iter()
+                        .map(|label| (&label.name[..], &label.value[..]))
+                        .collect();
+                    assert_eq!(
+                        labels,
+                        [
+                            (b"instance".as_slice(), instance.as_bytes()),
+                            (b"job", b"worker")
+                        ]
+                    );
+                    assert_eq!(
+                        floats(row),
+                        [(2000, 3.0_f64), (3000, 5.), (4000, 7.)]
+                            .map(|(time, value)| (time, value.to_bits()))
+                    );
+                }
+                assert_eq!(
+                    report
+                        .observations
+                        .statistics
+                        .samples
+                        .total_queryable_samples,
+                    12
+                );
+                assert_eq!(opened, 2);
+            }
+            provider.assert_closed();
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn prepared_range_supplies_the_provider_bounds_and_the_moving_window() {
     struct ObservedBounds {
         data: FixtureProvider,

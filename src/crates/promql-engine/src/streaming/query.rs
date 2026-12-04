@@ -589,9 +589,10 @@ impl Plan {
                 query.options.start_timestamps || query.options.delayed_name_removal;
             if (!histogram_map && (!ordinary_maps || (profile_needs_terminal && !terminal_window)))
                 || !plain_time(&s.modifiers, offset_ns)
-                || !s.matchers.iter().flatten().any(|m| {
-                    m.kind == MatchType::Equal && &*m.name == b"__name__" && !m.value.is_empty()
-                })
+                || (aggregate.is_some()
+                    && !s.matchers.iter().flatten().any(|m| {
+                        m.kind == MatchType::Equal && &*m.name == b"__name__" && !m.value.is_empty()
+                    }))
             {
                 return Err(unsupported().into());
             }
