@@ -63,19 +63,20 @@ func (pt *planTest) expectGenericCapture(due []CaptureStatement, found ...provid
 
 // capturePlan is one plan ID of a capture plans read.
 type capturePlan struct {
-	id        string
-	calls     int64
-	totalTime float64
-	seen      time.Time
-	text      string
-	withText  bool // the read returns the text: the plan ID is not known yet
-	textBytes int  // the recorded text size, len(text) when 0
+	olderCalls int64 // pg_stat_monitor calls in earlier retained buckets
+	id         string
+	calls      int64
+	totalTime  float64
+	seen       time.Time
+	text       string
+	withText   bool // the read returns the text: the plan ID is not known yet
+	textBytes  int  // the recorded text size, len(text) when 0
 }
 
 func capturePlanRows(plans ...capturePlan) *sqlmock.Rows {
-	rows := sqlmock.NewRows([]string{"planid", "calls", "total_time", "seen", "plan_text", "text_bytes", "verified"})
+	rows := sqlmock.NewRows([]string{"planid", "calls", "total_time", "seen", "activity_calls", "plan_text", "text_bytes", "verified"})
 	if len(plans) == 0 {
-		return rows.AddRow(nil, nil, nil, nil, nil, nil, true)
+		return rows.AddRow(nil, nil, nil, nil, nil, nil, nil, true)
 	}
 	for _, p := range plans {
 		var text driver.Value
@@ -86,14 +87,14 @@ func capturePlanRows(plans ...capturePlan) *sqlmock.Rows {
 		if size == 0 {
 			size = len(p.text)
 		}
-		rows.AddRow(p.id, p.calls, p.totalTime, p.seen, text, size, true)
+		rows.AddRow(p.id, p.calls, p.totalTime, p.seen, p.calls-p.olderCalls, text, size, true)
 	}
 	return rows
 }
 
 const (
 	pgsmCapturePlansPattern = `FROM "public"\."pg_stat_monitor" s\s+WHERE s\.cmd_type <> 0 AND s\.planid IS NOT NULL ` +
-		`AND s\.dbid = \$3 AND s\.userid = \$4 AND s\.queryid = \$5 AND s\.toplevel\s+GROUP BY s\.planid`
+		`AND s\.dbid = \$3 AND s\.userid = \$4 AND s\.queryid = \$5 AND s\.toplevel\s+\) b GROUP BY b\.planid, b\.seen`
 	auroraCapturePlansPattern = `FROM pg_catalog\.aurora_stat_plans\(true\) a\s+WHERE a\.plan_type::pg_catalog\.text = ` +
 		`ANY \(ARRAY\['estimate', 'actual'\]\) AND a\.dbid = \$3 AND a\.userid = \$4\s+AND a\.queryid = \$5 AND a\.toplevel\s+GROUP BY a\.planid`
 )
@@ -991,4 +992,31 @@ func TestPlanCapture_SharedReadTimeout(t *testing.T) {
 	require.Empty(t, round.Failed)
 	require.Len(t, events, 1)
 	assert.Equal(t, nextID.QueryID, events[0].QueryID)
+}
+
+func TestPlanCapture_ActivityWhenBucketsExpire(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	capture := newTestCapture(pt)
+	var log eventLog
+	stmt := pgsmCaptureStatement()
+	plan := capturePlan{id: "7", calls: 1, totalTime: 5, seen: seenAt, text: captureIndexOnly, withText: true}
+
+	pt.expectPgsmCapture(stmt, []string{}, plan)
+	_, events := log.run(t, capture, captureAt, captureJoinID)
+	require.Len(t, events, 1)
+
+	// On the next day the open bucket has 1 call. An older bucket contributes 50.
+	latest := captureAt.Add(planConfirmInterval - captureRound - 10*time.Second)
+	pt.expectPgsmCapture(stmt, []string{"7"}, capturePlan{id: "7", calls: 51, olderCalls: 50, totalTime: 500, seen: latest})
+	_, events = log.run(t, capture, captureAt.Add(planConfirmInterval-captureRound), captureJoinID)
+	require.Empty(t, events, "still within the confirmation interval")
+
+	// The open bucket receives another call after the read. The older bucket
+	// expires before the next read, so the latest timestamp is unchanged and
+	// the total goes down even though there was a new call.
+	pt.expectPgsmCapture(stmt, []string{"7"}, capturePlan{id: "7", calls: 2, totalTime: 10, seen: latest})
+	_, events = log.run(t, capture, captureAt.Add(planConfirmInterval), captureJoinID)
+	require.Len(t, events, 1, "the latest bucket had a new call and confirmation is due")
+	assert.Equal(t, PlanEventObserved, events[0].Event)
+	assert.EqualValues(t, 2, events[0].Calls)
 }
