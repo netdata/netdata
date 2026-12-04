@@ -27,6 +27,7 @@ type questionKey struct {
 }
 
 type tracker struct {
+	tcp        tcpStreams
 	pending    map[questionKey]uint64
 	nextExpiry uint64
 	records    [flowLimit]Flow
@@ -57,6 +58,7 @@ func (t *tracker) respond(key questionKey, now uint64, rcode uint16) {
 }
 
 func (t *tracker) expire(now uint64) {
+	t.tcp.expire(now)
 	if t.nextExpiry == 0 || now < t.nextExpiry {
 		return
 	}

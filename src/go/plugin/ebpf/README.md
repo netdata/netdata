@@ -483,11 +483,19 @@ slots are occupied. An unanswered tracked query times out after five seconds.
 Each snapshot holds up to 1,000 completed queries. Latency uses the time the job
 reads each packet, so receive queue delays can affect it.
 
-The job tracks standard, single-question Internet-class DNS queries. It handles
-complete length-prefixed TCP messages beginning at a packet boundary, including
-multiple messages in one packet. Messages split across
-packets and messages following a split frame can be missed. IP fragments and
-IPv6 extension header chains are outside the current capture scope.
+The job tracks standard, single-question Internet-class DNS queries. On TCP it
+reassembles length-prefixed messages in each direction, including multiple messages
+in one segment and messages split across segments. It records a query or reply
+when the complete message is available. If capture starts midstream, decoding
+assumes the first observed payload begins at a DNS message boundary.
+
+The collector tracks up to 1,024 TCP directions and shares 2 MiB of payload
+storage across partial messages and out-of-order segments. It can hold up to
+64 out-of-order segments per direction within one maximum-sized DNS frame.
+Reassembly state expires after five seconds without forward progress. A capture
+gap or exhausted buffer can cause a query to be missed or a reply to appear
+as a timeout. IP fragments and IPv6 extension header chains remain outside the
+capture scope.
 
 Run one DNS producer per shared `/dev/shm` mount. On a clean development VM,
 leave `dns = no` under `[ebpf programs]` in the shipped `ebpf.d.conf`. If stock

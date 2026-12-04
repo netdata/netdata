@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dns
+
+import (
+	"container/list"
+	"encoding/binary"
+	"slices"
+)
+
+const (
+	tcpFIN = 0x01
+	tcpSYN = 0x02
+	tcpRST = 0x04
+	tcpACK = 0x10
+
+	// Two directions per pending question. The shared payload budget allows
+	// a 4 KiB fragmented message per pending slot, or fewer larger messages.
+	tcpDirectionLimit = 2 * pendingLimit
+	tcpBufferBudget   = 4096 * pendingLimit
+	// Look ahead one maximum length-prefixed message. Bound bookkeeping even
+	// when reordered segments carry only one byte each.
+	tcpWindowBytes  = (1 << 16) - 1 + 2
+	tcpSegmentLimit = 64
+)
+
+type tcpStreams struct {
+	byDirection map[endpoints]*tcpStream
+	byProgress  list.List // Oldest forward progress first.
+	buffered    int       // Owned payload capacity, including queued segments.
+}
+
+type tcpStream struct {
+	key      endpoints
+	position *list.Element
+	progress uint64
+	next     uint32
+
+	sawSYN, sawFIN, closed bool
+	synSeq, finSeq         uint32
+
+	prefixByte byte
+	halfPrefix bool
+	message    []byte // A partial message; capacity equals its declared length.
+	skip       int    // Remaining bytes of a message refused by the buffer budget.
+	queued     []tcpSegment
+}
+
+type tcpSegment struct {
+	seq  uint32
+	data []byte
+}
+
+func (streams *tcpStreams) expire(now uint64) {
+	for front := streams.byProgress.Front(); front != nil; front = streams.byProgress.Front() {
+		s := front.Value.(*tcpStream)
+		if now-s.progress < queryTimeoutUsec {
+			return
+		}
+		streams.remove(s)
+	}
+}
+
+func (streams *tcpStreams) remove(s *tcpStream) {
+	if s == nil {
+		return
+	}
+	streams.clearBuffers(s)
+	delete(streams.byDirection, s.key)
+	streams.byProgress.Remove(s.position)
+}
+
+func (streams *tcpStreams) clearBuffers(s *tcpStream) {
+	streams.buffered -= cap(s.message)
+	s.message = nil
+	for _, seg := range s.queued {
+		streams.buffered -= len(seg.data)
+	}
+	s.queued = nil
+	s.skip = 0
+	s.halfPrefix = false
+}
+
+func (key endpoints) reverse() endpoints {
+	key.source, key.destination = key.destination, key.source
+	key.sourcePort, key.destPort = key.destPort, key.sourcePort
+	return key
+}
+
+func (t *tracker) observeTCP(packet transport, payload []byte, now uint64) {
+	if len(payload) == 0 && packet.flags&(tcpSYN|tcpRST|tcpFIN) == 0 {
+		return
+	}
+	streams := &t.tcp
+	key := packet.endpoints
+	s := streams.byDirection[key]
+	if packet.flags&tcpRST != 0 {
+		streams.remove(s)
+		streams.remove(streams.byDirection[key.reverse()])
+		return
+	}
+
+	seq := packet.sequence
+	syn := packet.flags&tcpSYN != 0
+	if syn {
+		if s == nil || !s.sawSYN || s.synSeq != seq {
+			streams.remove(s)
+			s = nil
+			if packet.flags&tcpACK == 0 {
+				// A new opening SYN also retires the previous reverse direction.
+				streams.remove(streams.byDirection[key.reverse()])
+			}
+		}
+		seq++ // SYN precedes any payload in sequence space.
+	}
+	if s == nil {
+		if !syn && len(payload) == 0 {
+			return
+		}
+		if len(streams.byDirection) >= tcpDirectionLimit {
+			// Keep packet-aligned DNS observable when every stream slot is occupied.
+			t.completeTCPMessages(packet, payload, now)
+			return
+		}
+		if streams.byDirection == nil {
+			streams.byDirection = make(map[endpoints]*tcpStream)
+		}
+		s = &tcpStream{key: key, next: seq, sawSYN: syn, synSeq: packet.sequence, progress: now}
+		s.position = streams.byProgress.PushBack(s)
+		streams.byDirection[key] = s
+	}
+	if s.closed {
+		return
+	}
+	if packet.flags&tcpFIN != 0 {
+		s.sawFIN = true
+		s.finSeq = seq + uint32(len(payload))
+	}
+
+	before := s.next
+	if len(payload) > 0 {
+		if int32(seq-s.next) > 0 {
+			streams.queue(s, seq, payload)
+		} else {
+			t.consumeSegment(s, packet, seq, payload, now)
+			for len(s.queued) > 0 && int32(s.queued[0].seq-s.next) <= 0 {
+				seg := s.queued[0]
+				s.queued[0] = tcpSegment{}
+				s.queued = s.queued[1:]
+				streams.buffered -= len(seg.data)
+				t.consumeSegment(s, packet, seg.seq, seg.data, now)
+			}
+		}
+	}
+	if s.sawFIN && s.next == s.finSeq {
+		streams.clearBuffers(s)
+		s.closed = true // Ignore late retransmits until idle expiry or a new SYN.
+	}
+	if s.next != before {
+		s.progress = now
+		streams.byProgress.MoveToBack(s.position)
+	}
+}
+
+func (streams *tcpStreams) queue(s *tcpStream, seq uint32, data []byte) {
+	if uint64(seq-s.next)+uint64(len(data)) > tcpWindowBytes {
+		return
+	}
+	i, same := slices.BinarySearchFunc(s.queued, seq, func(seg tcpSegment, pos uint32) int {
+		return int(int32(seg.seq - pos))
+	})
+	if same {
+		old := s.queued[i].data
+		if len(old) >= len(data) || streams.buffered+len(data)-len(old) > tcpBufferBudget {
+			return
+		}
+		streams.buffered -= len(old)
+	} else {
+		if len(s.queued) >= tcpSegmentLimit || streams.buffered+len(data) > tcpBufferBudget {
+			return
+		}
+		s.queued = slices.Insert(s.queued, i, tcpSegment{})
+	}
+	// The capture socket reuses its frame on the next read.
+	copyData := make([]byte, len(data))
+	copy(copyData, data)
+	s.queued[i] = tcpSegment{seq: seq, data: copyData}
+	streams.buffered += len(data)
+}
+
+func (t *tracker) consumeSegment(s *tcpStream, packet transport, seq uint32, data []byte, now uint64) {
+	overlap := s.next - seq
+	if overlap >= uint32(len(data)) {
+		return
+	}
+	data = data[overlap:]
+	s.next += uint32(len(data))
+
+	for len(data) > 0 {
+		if s.skip > 0 {
+			n := min(s.skip, len(data))
+			s.skip -= n
+			data = data[n:]
+			continue
+		}
+		if s.message != nil {
+			n := min(cap(s.message)-len(s.message), len(data))
+			s.message = append(s.message, data[:n]...)
+			data = data[n:]
+			if len(s.message) == cap(s.message) {
+				t.observeMessage(packet, s.message, now)
+				t.tcp.buffered -= cap(s.message)
+				s.message = nil
+			}
+			continue
+		}
+
+		var length int
+		if s.halfPrefix {
+			length = int(s.prefixByte)<<8 | int(data[0])
+			s.halfPrefix = false
+			data = data[1:]
+		} else {
+			data = t.completeTCPMessages(packet, data, now)
+			switch len(data) {
+			case 0:
+				return
+			case 1:
+				s.prefixByte, s.halfPrefix = data[0], true
+				return
+			}
+			length = int(binary.BigEndian.Uint16(data))
+			data = data[2:]
+		}
+		switch {
+		case length <= len(data):
+			t.observeMessage(packet, data[:length], now)
+			data = data[length:]
+		case length > tcpBufferBudget-t.tcp.buffered:
+			// Its length still gives us the boundary of the next message.
+			s.skip = length - len(data)
+			return
+		default:
+			s.message = make([]byte, len(data), length)
+			copy(s.message, data)
+			t.tcp.buffered += length
+			return
+		}
+	}
+}
+
+// Complete messages already in the capture buffer need no reassembly allocation.
+func (t *tracker) completeTCPMessages(packet transport, data []byte, now uint64) []byte {
+	for len(data) >= 2 {
+		length := int(binary.BigEndian.Uint16(data))
+		if length > len(data)-2 {
+			break
+		}
+		t.observeMessage(packet, data[2:2+length], now)
+		data = data[2+length:]
+	}
+	return data
+}

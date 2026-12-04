@@ -31,13 +31,19 @@ const (
 	dnsPort     = 53
 )
 
-type transport struct {
+type endpoints struct {
 	source      [16]byte
 	destination [16]byte
 	sourcePort  uint16
 	destPort    uint16
 	ipVersion   uint8
 	protocol    uint8
+}
+
+type transport struct {
+	endpoints
+	sequence uint32
+	flags    byte
 }
 
 func parseTransport(frame []byte) (transport, []byte, bool) {
@@ -112,6 +118,8 @@ func parseTransport(frame []byte) (transport, []byte, bool) {
 		if dataOffset < tcpHeaderSize || dataOffset > len(payload) {
 			return packet, nil, false
 		}
+		packet.sequence = binary.BigEndian.Uint32(payload[4:8])
+		packet.flags = payload[13]
 		dnsPayload = payload[dataOffset:]
 	default:
 		return packet, nil, false
@@ -133,18 +141,7 @@ func (t *tracker) observeFrame(frame []byte, now uint64) {
 		return
 	}
 
-	// Start at the packet's candidate framing boundary. An incomplete frame
-	// ends parsing here. Looking for a new length prefix inside its payload
-	// would treat arbitrary stream bytes as messages.
-	for len(payload) >= 2 {
-		length := int(binary.BigEndian.Uint16(payload))
-		payload = payload[2:]
-		if length < dnsHeaderSize || length > len(payload) {
-			return
-		}
-		t.observeMessage(packet, payload[:length], now)
-		payload = payload[length:]
-	}
+	t.observeTCP(packet, payload, now)
 }
 
 func (t *tracker) observeMessage(packet transport, message []byte, now uint64) {
