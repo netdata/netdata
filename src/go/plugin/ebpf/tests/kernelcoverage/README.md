@@ -11,11 +11,11 @@ reader must also attribute it to the worker.
 | Kernel | Architecture | Result |
 | --- | --- | --- |
 | Debian 6.1.0-57 | amd64 | All six file workloads passed. |
-| Debian 6.12.111 | amd64 | MD flush counts passed on concurrent RAID1 arrays, a partition, plain RAID5 and journaled RAID5. Hardware and software IRQ timing, including a shared device IRQ and the local timer, passed. Mount and sync syscall accounting, host UDP, per-process socket activity, concurrent reads and splice, receive result handling, kernel TLS, retransmission and TCP zero-copy receive passed. |
-| Debian 6.12.117+deb13-cloud | arm64 | MD flush counts for separate arrays and a partition passed. Hardware and software IRQ timing passed. Mount and sync syscall accounting, the six file workloads, host UDP, per-process socket activity, concurrent reads and splice, receive result handling and TCP zero-copy receive passed. |
-| Fedora 6.3.12-200.fc38 | amd64 | Socket PID startup identified the legacy `kernel_sendpage` path. Host socket collection passed. |
+| Debian 6.12.111 | amd64 | Disk request latency passed on SCSI retries, NVMe batches and writes followed by cache flushes. MD flush counts passed on concurrent RAID1 arrays, a partition, plain RAID5 and journaled RAID5. Hardware and software IRQ timing, including a shared device IRQ and the local timer, passed. Mount and sync syscall accounting, host UDP, per-process socket activity, concurrent reads and splice, receive result handling, kernel TLS, retransmission and TCP zero-copy receive passed. |
+| Debian 6.12.117+deb13-cloud | arm64 | Disk request latency passed on two virtio disks. MD flush counts for separate arrays and a partition passed. Hardware and software IRQ timing passed. Mount and sync syscall accounting, the six file workloads, host UDP, per-process socket activity, concurrent reads and splice, receive result handling and TCP zero-copy receive passed. |
+| Fedora 6.3.12-200.fc38 | amd64 | Disk startup identified the missing flush-sequence flag in BTF. Socket PID startup identified the legacy `kernel_sendpage` path. Host socket collection passed. |
 | Fedora 5.6.6-300.fc32 | amd64 | Mount and sync syscall accounting passed. The six file workloads passed using process maps on this ringless kernel. Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
-| Ubuntu 5.4.0-216 | arm64 | MD flush counts passed using the built-in MD driver. Mount reported the fexit requirement. All six sync calls and the sync-only selection passed. Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
+| Ubuntu 5.4.0-216 | arm64 | Disk startup identified the missing kernel disk sequence number. MD flush counts passed using the built-in MD driver. Mount reported the fexit requirement. All six sync calls and the sync-only selection passed. Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
 | Ubuntu 4.15.0-20 | amd64 | All three readers reported the missing kernel BTF. |
 | Ubuntu 4.15.0-213 | arm64 | All three readers reported the missing kernel BTF. |
 
@@ -52,6 +52,75 @@ The reader samples call and error totals separately. The test takes two matching
 host snapshots at each boundary before subtracting the errors from the totals.
 Ring tests stop reading once they have observed enough events. Use the separate
 [ring loss check](../../dcstat-ring-loss.md) to measure delivery loss.
+
+## Disk request latency
+
+On a quiet disposable BTF-enabled amd64 or arm64 guest with disk sequence
+numbers, set `NETDATA_EBPF_TEST_DISK=1` and pass two idle whole scratch disks in
+`NETDATA_EBPF_TEST_DISK_DEVICES` (colon-separated paths). The test runs direct
+64 KiB reads. Each disk, including the optional NVMe disk, must accept an aligned
+64 KiB read as one request before any injected short transfer. The test
+compares the histogram to block tracepoints and checks idle devices and
+re-enrollment. Mount tracefs at `/sys/kernel/tracing`.
+
+To exercise a partial completion and retry, create two scratch SCSI disks with
+`scsi_debug add_host=2 dev_size_mb=16 ndelay=75000000 statistics=1`. An
+additional QEMU NVMe scratch disk exercises batched completion.
+
+```sh
+sudo env NETDATA_EBPF_TEST_DISK=1 \
+    NETDATA_EBPF_TEST_DISK_DEVICES=/dev/sda:/dev/sdb \
+    NETDATA_EBPF_TEST_DISK_SHORT_TRANSFER=1 \
+    NETDATA_EBPF_TEST_DISK_BATCH=/dev/nvme0n1 \
+    ./coverage.test -test.v -test.run '^TestDiskLatency$'
+```
+
+On an older BTF-enabled guest without disk sequence numbers, run the same test
+with `NETDATA_EBPF_TEST_DISK=no-diskseq` to check the startup diagnostic.
+Use `NETDATA_EBPF_TEST_DISK=no-flush-flag` when disk sequence numbers are
+present and BTF lacks `__RQF_FLUSH_SEQ`.
+
+For the flush-sequence test, configure a memory-backed configfs `null_blk`
+device named `null-validation` with a write-back cache (`cache_size=1`),
+`fua=0`, timer completions and a 50 ms completion delay. The test writes one
+page to that scratch device and compares the histogram with independent traces
+of the write and each zero-length flush.
+
+```sh
+sudo env NETDATA_EBPF_TEST_DISK_FLUSH=1 ./coverage.test -test.v -test.run '^TestDiskFlushSequence$'
+```
+
+To check a request-based device-mapper multipath target, supply its whole
+device and sole backing disk in that order. Both queues must accept a single
+64 KiB request. The fixture must separate the all-bytes and final completions
+by more than 200 µs so their 100 µs timing windows are disjoint. The test checks
+both disks' counts, drops and latency against tracefs on each run. It reports
+a skip if the two timing windows overlap.
+
+The test-only return probe delays completion of cloned bios in the disposable
+guest by up to 1 ms. Build it on the Linux builder from `src/go` and copy the
+object alongside `coverage.test`.
+
+```sh
+clang -target bpfel -O2 -g -I"$build/libbpf/usr/include" \
+    -I"/usr/include/$(gcc -print-multiarch)" \
+    -c plugin/ebpf/tests/kernelcoverage/testdata/multipath_delay.bpf.c \
+    -o "$build/multipath_delay.bpf.o"
+```
+
+With bpffs mounted in the guest, attach the fixture for the duration of the
+test. It requires the kernel `bpf_loop` helper and the `end_clone_bio` symbol.
+
+```sh
+(
+    set -e
+    pin=/sys/fs/bpf/netdata-disk-multipath-test
+    sudo bpftool prog load ./multipath_delay.bpf.o "$pin" autoattach
+    trap 'sudo unlink "$pin"' EXIT
+    sudo env NETDATA_EBPF_TEST_DISK_MULTIPATH=/dev/dm-0:/dev/sda \
+        ./coverage.test -test.v -test.run '^TestDiskMultipath$'
+)
+```
 
 ## Check DNS capture
 
