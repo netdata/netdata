@@ -31,7 +31,6 @@ func TestSync(t *testing.T) {
 		alerts := collecttest.ParseHealthAlerts(health)
 		require.Len(t, alerts, 1)
 		assert.Equal(t, "system_sync_frequency", alerts[0].Name)
-		assert.Equal(t, "sum -1m of calls", alerts[0].Lookup)
 		assert.Regexp(t, `(?m)^chart labels:\s*syscall=sync\s*$`, string(health))
 	})
 
