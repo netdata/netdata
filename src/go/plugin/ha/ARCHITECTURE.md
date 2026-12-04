@@ -157,9 +157,9 @@ For a group of n configured members (`peers` plus this member, at least 2), `fai
 member declares a silent member failed within it, for every group size.
 
 - memberlist probes one other member per probe interval, in rounds over a shuffled list, so it starts probing a
-  member that fell silent within w probe intervals: w = 2n-3, and 2n-2 in groups of two and three, where a probe
-  attempt that skips this member's own entry on both sides of a reshuffle probes nobody in that interval. The probe
-  fails within one more.
+  member that fell silent within w probe intervals: w = 2n-3, and 2n-2 in groups of two and three. A probe attempt
+  gives up after n checks, counting the reshuffle and each skip of this member's own entry; in groups that small
+  they can all fall in one interval, which then probes nobody. The probe fails within one more.
 - The suspicion lasts 4 x max(1, log10 n) probe intervals, with no extension (maximum suspicion multiplier 1) and no
   slowdown of a degraded member (maximum awareness multiplier 1).
 - Probe interval = `failure_timeout` / (w + 1 + 4 x max(1, log10 n)); probe timeout = half of it; gossip interval =

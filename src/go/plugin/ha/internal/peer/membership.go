@@ -118,9 +118,10 @@ func (c Config) ProbeInterval() time.Duration {
 
 // probeWait is the longest time, in probe intervals, between two probes of one member in a group of n members.
 // memberlist probes one other member per interval in rounds over a shuffled list, so a member probed first in one
-// round and last in the next waits 2n-3 intervals. A probe attempt also gives up after n list positions; in groups
-// of two and three, this member's own entry at the end of one round and the start of the next, with the reshuffle
-// between them, use them all, and that interval probes nobody.
+// round and last in the next waits 2n-3 intervals. A probe attempt also gives up after n checks, counting the
+// reshuffle at the end of a round and every skip of this member's own entry. In a group of two, the reshuffle and one
+// skip use them all, and in a group of three the reshuffle and a skip on each side of it, so that interval probes
+// nobody.
 func probeWait(n int) int {
 	if n <= 3 {
 		return 2*n - 2
