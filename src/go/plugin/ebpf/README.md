@@ -1,8 +1,9 @@
 # eBPF development plugin
 
 `ebpf-dev.plugin` collects Linux page-cache activity (`cachestat`), directory-cache
-activity (`dcstat`), file opens and closes (`fd`), TCP and UDP activity
-(`socket`), and DNS queries (`dns`) through the shared Go Agent.
+activity (`dcstat`), file opens and closes (`fd`), mount operations (`mount`),
+filesystem synchronization calls (`sync`), TCP and UDP activity (`socket`), and DNS
+queries (`dns`) through the shared Go Agent.
 Each collector runs as a singleton job with its own update interval. All jobs
 require the running kernel to expose readable BTF at `/sys/kernel/btf/vmlinux`.
 An enabled job reports a startup error if it cannot use kernel BTF. The shipped
@@ -18,6 +19,12 @@ An enabled job reports a startup error if it cannot use kernel BTF. The shipped
 | `filesystem.dc_reference` | `reference`, `slow`, `miss` | `files` |
 | `filesystem.file_descriptor` | `open`, `close` | `calls/s` |
 | `filesystem.file_error` (when `report_errors: true`) | `open`, `close` | `calls/s` |
+| `mount_points.call` | `mount`, `umount` | `calls/s` |
+| `mount_points.error` | `mount`, `umount` | `calls/s` |
+| `mem.file_sync` | `fsync`, `fdatasync` | `calls/s` |
+| `mem.memory_map` | `msync` | `calls/s` |
+| `mem.sync` | `sync`, `syncfs` | `calls/s` |
+| `mem.file_segment` | `sync_file_range` | `calls/s` |
 
 The directory-cache hit ratio covers all lookups since the job attached its probes.
 The three lookup counts cover activity since the previous successful sample.
@@ -44,6 +51,30 @@ The kernel can miss returns when many calls are in flight at once, for example
 when many opens block on FIFOs. Both call and error rates can then be too low.
 Set `report_errors: true` in the fd job to chart failed opens and closes
 separately. The option defaults to false. Both settings use the same probes.
+
+## Mount and synchronization calls
+
+The `mount` job counts calls to the native `mount` and `umount2` syscalls and
+their negative returns. Call counts advance at entry, even while a mount is blocked.
+Error counts require kernel support for BPF fexit on both native syscall wrappers.
+If either hook is unavailable, the mount job reports a startup error. The charts
+use the dimension names `mount` and `umount`.
+The newer mount API, including `fsopen` and `move_mount`, uses different syscalls.
+
+The `sync` job counts entries to `sync`, `syncfs`, `msync`, `fsync`, `fdatasync`
+and `sync_file_range`. To collect a subset, set the job's `syscalls` list, for example
+`syscalls: [sync, fsync]`. Each available selection has its own dimension, so the
+stock `sync_freq` alarm can use `mem.sync` even with `syncfs` disabled. An absent
+selected kernel target is omitted and logged. Startup requires at least one selected
+sync target. Both jobs attach to the native syscall wrappers on Linux amd64 and arm64.
+
+The sync job uses entry hooks and runs independently of mount fexit support. When
+a live configuration update removes a syscall, its samples stop immediately. If
+another selection keeps the same chart active, the Agent can still list the removed
+dimension with empty values. Enabling the syscall again resumes sampling on that chart.
+
+`sync_freq` evaluates each chart with the `mem.sync` context. For a comparison run
+with both producers enabled, the Agent creates an alert for each producer's chart.
 
 ## Host network protocols
 
@@ -190,10 +221,12 @@ modules:
   dcstat: yes
   dns: yes
   fd: yes
+  mount: yes
   socket: yes
+  sync: yes
 ```
 
-All five jobs default to 10 seconds. Use Dynamic Configuration to change a job's
+All jobs default to 10 seconds. Use Dynamic Configuration to change a job's
 `update_every`, disable it to detach its probes, or enable it to attach a fresh set.
 The configuration test checks job settings. Kernel attachment is checked when the job starts.
 For comparisons with the shipped eBPF plugin, use separate test Agents or select one
