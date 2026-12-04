@@ -61,7 +61,7 @@ Where:
     - `dyncfg`: Configuration received via this mechanism
     - `discovered`: Dynamically discovered by the plugin
 - `source` provides more details about the exact source
-- `cmds` is a space or pipe (|) separated list of supported commands:
+- `cmds` is a space-separated list of supported commands, quoted when it has more than one:
     - `schema`: Get JSON schema for the configuration
     - `get`: Get current configuration values
     - `update`: Receive configuration updates
@@ -76,8 +76,8 @@ Where:
 Example:
 
 ```
-CONFIG go.d:nginx create accepted template /collectors internal internal schema|add|enable|disable 0 0
-CONFIG go.d:nginx:local_server create running job /collectors dyncfg user schema|get|update|remove|enable|disable|restart 0 0
+CONFIG go.d:nginx create accepted template /collectors internal internal 'schema add enable disable' 0 0
+CONFIG go.d:nginx:local_server create running job /collectors dyncfg user 'schema get update remove enable disable restart' 0 0
 ```
 
 ### 2. Respond to Configuration Commands
@@ -474,11 +474,11 @@ Here's a complete example showing how a Go-based external plugin might implement
 
 ```
 # Register the template for Nginx configurations
-CONFIG go.d:nginx create accepted template /collectors internal internal schema|add|enable|disable 0 0
+CONFIG go.d:nginx create accepted template /collectors internal internal 'schema add enable disable' 0 0
 
 # Register existing jobs
-CONFIG go.d:nginx:local_server create running job /collectors user /etc/netdata/go.d/nginx.conf schema|get|update|remove|enable|disable|restart 0 0
-CONFIG go.d:nginx:production create running job /collectors user /etc/netdata/go.d/nginx.conf schema|get|update|remove|enable|disable|restart 0 0
+CONFIG go.d:nginx:local_server create running job /collectors user /etc/netdata/go.d/nginx.conf 'schema get update remove enable disable restart' 0 0
+CONFIG go.d:nginx:production create running job /collectors user /etc/netdata/go.d/nginx.conf 'schema get update remove enable disable restart' 0 0
 ```
 
 ### 2. Handle Schema Command
@@ -600,7 +600,7 @@ FUNCTION_RESULT_END
 Then register the new job:
 
 ```
-CONFIG go.d:nginx:staging create running job /collectors dyncfg netdata-cli schema|get|update|remove|enable|disable|restart 0 0
+CONFIG go.d:nginx:staging create running job /collectors dyncfg netdata-cli 'schema get update remove enable disable restart' 0 0
 ```
 
 ## Best Practices
