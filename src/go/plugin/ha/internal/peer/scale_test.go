@@ -13,11 +13,11 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/decision"
 )
 
-// largestUnits returns maxUnits units of the longest IDs, each with a node: the largest list a member advertises.
+// largestUnits returns MaxUnits units of the longest IDs, each with a node: the largest list a member advertises.
 func largestUnits() ([]decision.HeldUnit, map[string]NodeID) {
-	units := make([]decision.HeldUnit, 0, maxUnits)
-	nodes := make(map[string]NodeID, maxUnits)
-	for i := range maxUnits {
+	units := make([]decision.HeldUnit, 0, MaxUnits)
+	nodes := make(map[string]NodeID, MaxUnits)
+	for i := range MaxUnits {
 		id := fmt.Sprintf("%05d", i)
 		id += strings.Repeat("u", maxString-len(id))
 		units = append(units, decision.HeldUnit{ID: id, Collecting: i%2 == 0})
@@ -41,9 +41,9 @@ func TestLargestUnitListExchange(t *testing.T) {
 	require.NoError(t, g.members["a"].Advertise(decision.Member{ID: "a", State: decision.StateActive, Epoch: 1, Units: units}, nodes))
 	g.waitViewOf(t, []string{"b"}, "the largest unit list reaches the peer", testWait, func(_ string, v View) bool {
 		p, ok := peerByID(v, "a")
-		return ok && p.UnitsCurrent && len(p.Advertised.Units) == maxUnits
+		return ok && p.UnitsCurrent && len(p.Advertised.Units) == MaxUnits
 	})
-	t.Logf("%d units, %d bytes, delivered and decoded in %v", maxUnits, len(b), time.Since(start))
+	t.Logf("%d units, %d bytes, delivered and decoded in %v", MaxUnits, len(b), time.Since(start))
 	p, _ := peerByID(g.members["b"].View(), "a")
 	require.Equal(t, units, p.Advertised.Units)
 	require.Equal(t, nodes, p.Nodes)

@@ -17,6 +17,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer"
 )
 
 // Timing of the service.
@@ -401,7 +402,8 @@ func (s *Service) HandleOwnership(req *ownership.Request) (ownership.Reply, bool
 			statuses[i] = ownership.StatusReleased
 			continue
 		}
-		if !ownership.ValidUnitID(item.Unit.ID) {
+		// The member's unit list goes to its peers, so a unit the list cannot carry is refused rather than held.
+		if !ownership.ValidUnitID(item.Unit.ID) || peer.CheckUnitID(item.Unit.ID) != nil {
 			statuses[i] = ownership.StatusInvalidUnit
 			continue
 		}
@@ -414,6 +416,12 @@ func (s *Service) HandleOwnership(req *ownership.Request) (ownership.Reply, bool
 		}
 		if group == "" {
 			statuses[i] = status
+			continue
+		}
+		if g := s.groups[group]; h == nil && g.count[key.unit] == 0 && len(g.count) >= peer.MaxUnits {
+			s.log.Limit("ha-ownership-limit:"+group, 1, time.Minute).Warningf(
+				"group %s holds %d units, the most a group can: unit %s is refused", group, peer.MaxUnits, item.Unit.ID)
+			statuses[i] = ownership.StatusInvalidUnit
 			continue
 		}
 		if s.renewLocked(key, h, group, item, now) {

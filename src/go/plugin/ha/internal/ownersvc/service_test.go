@@ -5,12 +5,14 @@ package ownersvc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -246,6 +248,31 @@ func TestServiceUnits(t *testing.T) {
 	// An unrenewed lease ends.
 	clock.Add(ownership.DefaultLease)
 	assert.Equal(t, Units{Version: rt.reg.Units(clock.Now()).Version, Units: []Unit{}}, rt.reg.Units(clock.Now()))
+}
+
+// A unit the group's peer unit list cannot carry is refused, so a member never holds a unit list it cannot advertise.
+func TestServiceRefusesUnitsPeersCannotCarry(t *testing.T) {
+	s, clock := testService(t)
+	rt := startRuntime(t, s, clock, "dc1", owned)
+
+	full := make([]ownership.Item, peer.MaxUnits)
+	for i := range full {
+		full[i] = renewal("dc1", fmt.Sprintf("manual:%05d", i))
+	}
+	for i, st := range ask(t, s, 1, full...) {
+		require.Equal(t, ownership.StatusOwned, st, "unit %d", i)
+	}
+
+	invalid := ownership.StatusInvalidUnit
+	assert.Equal(t, []ownership.Status{invalid}, ask(t, s, 2, renewal("dc1", "manual:\xff")), "not UTF-8")
+	assert.Equal(t, []ownership.Status{invalid}, ask(t, s, 2, renewal("dc1", "manual:extra")), "over the limit")
+	assert.Equal(t, []ownership.Status{ownership.StatusOwned}, ask(t, s, 2, full[0]), "a unit the group holds")
+	assert.Len(t, rt.reg.Units(clock.Now()).Units, peer.MaxUnits)
+
+	// Room made by a release takes a new unit.
+	ask(t, s, 1, release("dc1", "manual:00001"))
+	assert.Equal(t, []ownership.Status{ownership.StatusOwned}, ask(t, s, 2, renewal("dc1", "manual:extra")))
+	assert.Len(t, rt.reg.Units(clock.Now()).Units, peer.MaxUnits)
 }
 
 func TestServiceVersionFollowsUnitsAndNodes(t *testing.T) {

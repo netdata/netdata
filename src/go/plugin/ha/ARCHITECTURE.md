@@ -135,6 +135,10 @@ and the node its jobs report into. This member's answer for a unit decides wheth
     new unit stays uncollected that long (`PENDING` turns off the consumer's 60 s rule); then `NO_GROUP` collects it.
 - The units of a group on this member are the units with at least one live lease routed to it. A unit's node is the
   latest one a renewal reported.
+- A unit the member's peer unit list cannot carry is answered `INVALID_UNIT` and not held, so the member's
+  advertisement always encodes: an identifier that is not valid UTF-8, and a new unit of a group that already holds
+  10,000. Its consumer collects it and logs an error, as for any unit coordination does not cover; the service logs a
+  warning naming the group at most once a minute.
 
 ### Decision and answers
 
@@ -155,7 +159,7 @@ and the node its jobs report into. This member's answer for a unit decides wheth
 
 ### Size limit
 
-A group holds at most 10,000 units (the peer unit list's limit). Measured on a development machine (dev-machine
+A group holds at most 10,000 units (the peer unit list's limit; the service refuses more). Measured on a development machine (dev-machine
 trend figures, not CI gates):
 
 - The largest list, 10,000 units of 255-byte identifiers with nodes, is 2.73 MB; it reached a peer and was decoded
@@ -333,8 +337,8 @@ one member each, in a group of five with the default timings (probe interval abo
   stops nothing, a restart after a peer took over ending in standby, and a consumer in another process.
 - `internal/ownersvc`: routing (unknown, empty and known groups, the start window), answers from the published
   decision and the bounded wait, the unit list with shared leases, labels, nodes and expiry, version changes, runtime
-  replacement and a removed group, the empty group following a renamed group, sweeping, the endpoint's lifecycle;
-  benchmarks at the unit limit.
+  replacement and a removed group, the empty group following a renamed group, units the peer list cannot carry refused,
+  sweeping, the endpoint's lifecycle; benchmarks at the unit limit.
 - `internal/status`: registry ordering, replacement tokens, row copies, updates and promotions.
 - `cmd/haplugin`: the whole plugin over the plugins.d wire, as the Agent drives it: DynCfg add, enable, update,
   restart, disable, remove and test with groups from files and DynCfg side by side; epochs across a plugin restart;

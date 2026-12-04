@@ -162,10 +162,10 @@ func TestUnitListOmitsUnknownNodes(t *testing.T) {
 	assert.Equal(t, plain, b)
 }
 
-// The largest unit list the wire allows, maxUnits units of the longest IDs, each with a node, stays far below
+// The largest unit list the wire allows, MaxUnits units of the longest IDs, each with a node, stays far below
 // memberlist's 20 MB limit for push/pull state and user messages.
 func TestLargestUnitList(t *testing.T) {
-	const units = maxUnits
+	const units = MaxUnits
 	l := UnitList{Member: strings.Repeat("m", maxString), Nodes: make(map[string]NodeID)}
 	for i := range units {
 		id := fmt.Sprintf("%05d", i)
@@ -198,7 +198,7 @@ func TestEncodeUnitListRejects(t *testing.T) {
 		"member over 255 B":  {Member: strings.Repeat("m", maxString+1)},
 		"over the unit limit": func() UnitList {
 			l := UnitList{Member: "a"}
-			for i := range maxUnits + 1 {
+			for i := range MaxUnits + 1 {
 				l.Units = append(l.Units, decision.HeldUnit{ID: fmt.Sprintf("%05d", i)})
 			}
 			return l
@@ -264,7 +264,7 @@ func TestDecodeUnitListRejects(t *testing.T) {
 		},
 		// Within the unit limit, so only the message-size guard refuses it before allocating.
 		"count over the message": {
-			msg:     binary.BigEndian.AppendUint32(clone(valid[:4]), maxUnits),
+			msg:     binary.BigEndian.AppendUint32(clone(valid[:4]), MaxUnits),
 			wantErr: "unit list: count exceeds the message",
 		},
 		"count under the units": {
@@ -274,14 +274,14 @@ func TestDecodeUnitListRejects(t *testing.T) {
 		// Valid units, sorted and unique: only the unit limit refuses them.
 		"count over the unit limit": {
 			msg: func() []byte {
-				b := binary.BigEndian.AppendUint32(clone(valid[:4]), maxUnits+1)
-				for i := range maxUnits + 1 {
+				b := binary.BigEndian.AppendUint32(clone(valid[:4]), MaxUnits+1)
+				for i := range MaxUnits + 1 {
 					b = append(append(b, 5), fmt.Sprintf("%05d", i)...)
 					b = append(b, 0)
 				}
 				return b
 			}(),
-			wantErr: fmt.Sprintf("unit list: %d units, more than %d", maxUnits+1, maxUnits),
+			wantErr: fmt.Sprintf("unit list: %d units, more than %d", MaxUnits+1, MaxUnits),
 		},
 		"unsorted units": {
 			msg: func() []byte {

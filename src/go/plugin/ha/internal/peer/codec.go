@@ -42,15 +42,16 @@ const (
 	nodeIDSize = 16
 
 	maxString = 255
-	// maxUnits bounds a unit list at the design target of units per group. A member never holds more units than its
-	// group, and the bound keeps the cost of decoding and evaluating a peer's list proportional to that target
-	// rather than to memberlist's 20 MB message limit.
-	maxUnits = 10000
 	// metaFixedSize is the metadata before the name.
 	metaFixedSize = 1 + 1 + 8 + 4 + 8
 	// MaxMetaSize is the largest metadata this codec produces: the fixed part and the longest name.
 	MaxMetaSize = metaFixedSize + 1 + maxString
 )
+
+// MaxUnits bounds a unit list at the design target of units per group. A member never holds more units than its
+// group, and the bound keeps the cost of decoding and evaluating a peer's list proportional to that target rather than
+// to memberlist's 20 MB message limit. The units' source refuses a unit beyond it, so a member's list always encodes.
+const MaxUnits = 10000
 
 // Meta is what a member gossips about itself.
 type Meta struct {
@@ -123,15 +124,15 @@ func EncodeUnitList(l UnitList) (data []byte, count uint32, digest uint64, err e
 	if err := checkID(l.Member); err != nil {
 		return nil, 0, 0, fmt.Errorf("member ID: %w", err)
 	}
-	if len(l.Units) > maxUnits {
-		return nil, 0, 0, fmt.Errorf("%d units, more than %d", len(l.Units), maxUnits)
+	if len(l.Units) > MaxUnits {
+		return nil, 0, 0, fmt.Errorf("%d units, more than %d", len(l.Units), MaxUnits)
 	}
 	b := []byte{formatVersion, kindUnitList}
 	b = appendString(b, l.Member)
 	start := len(b)
 	b = binary.BigEndian.AppendUint32(b, uint32(len(l.Units)))
 	for i, u := range l.Units {
-		if err := checkUnit(u.ID); err != nil {
+		if err := CheckUnitID(u.ID); err != nil {
 			return nil, 0, 0, fmt.Errorf("unit %d: %w", i, err)
 		}
 		if i > 0 && strings.Compare(l.Units[i-1].ID, u.ID) >= 0 {
@@ -172,8 +173,8 @@ func DecodeUnitList(b []byte) (UnitList, uint64, error) {
 	if err := checkID(member); err != nil {
 		return UnitList{}, 0, fmt.Errorf("unit list: member ID: %w", err)
 	}
-	if count > maxUnits {
-		return UnitList{}, 0, fmt.Errorf("unit list: %d units, more than %d", count, maxUnits)
+	if count > MaxUnits {
+		return UnitList{}, 0, fmt.Errorf("unit list: %d units, more than %d", count, MaxUnits)
 	}
 	// Every unit takes at least three bytes, so a count the message cannot hold is refused before allocating.
 	if uint64(count)*3 > uint64(len(b)-r.off) {
@@ -191,7 +192,7 @@ func DecodeUnitList(b []byte) (UnitList, uint64, error) {
 		if r.err != nil {
 			return UnitList{}, 0, fmt.Errorf("unit list: unit %d: %w", i, r.err)
 		}
-		if err := checkUnit(id); err != nil {
+		if err := CheckUnitID(id); err != nil {
 			return UnitList{}, 0, fmt.Errorf("unit list: unit %d: %w", i, err)
 		}
 		if flags&^(flagCollecting|flagNode) != 0 {
@@ -283,7 +284,8 @@ func checkID(s string) error {
 	return checkText(s, false)
 }
 
-func checkUnit(s string) error {
+// CheckUnitID reports why a unit list cannot carry the unit ID s: empty, longer than 255 bytes or not valid UTF-8.
+func CheckUnitID(s string) error {
 	if s == "" {
 		return errors.New("empty unit ID")
 	}
