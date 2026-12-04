@@ -27,6 +27,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/dns"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/fd"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/irq"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/mdflush"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/mount"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/socket"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/sync"
@@ -73,6 +74,7 @@ func main() {
 	dns.Register(registry)
 	fd.Register(registry, publisher)
 	irq.Register(registry)
+	mdflush.Register(registry)
 	mount.Register(registry)
 	socket.Register(registry, publisher)
 	sync.Register(registry)

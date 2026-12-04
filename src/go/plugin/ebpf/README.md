@@ -2,7 +2,8 @@
 
 `ebpf-dev.plugin` collects Linux page-cache activity (`cachestat`), directory-cache
 activity (`dcstat`), file opens and closes (`fd`), mount operations (`mount`),
-filesystem synchronization calls (`sync`), interrupt handler time (`softirq`, `hardirq`),
+filesystem synchronization calls (`sync`), MD array flush requests (`mdflush`),
+interrupt handler time (`softirq`, `hardirq`),
 TCP and UDP activity (`socket`), and DNS queries (`dns`) through the shared Go Agent.
 Each collector runs as a singleton job with its own update interval. All jobs
 require the running kernel to expose readable BTF at `/sys/kernel/btf/vmlinux`.
@@ -19,6 +20,7 @@ An enabled job reports a startup error if it cannot use kernel BTF. The shipped
 | `filesystem.dc_reference` | `reference`, `slow`, `miss` | `files` |
 | `filesystem.file_descriptor` | `open`, `close` | `calls/s` |
 | `filesystem.file_error` (when `report_errors: true`) | `open`, `close` | `calls/s` |
+| `md.flush_requests` | `flushes`, one chart per MD array | `flushes/s` |
 | `mount_points.call` | `mount`, `umount` | `calls/s` |
 | `mount_points.error` | `mount`, `umount` | `calls/s` |
 | `mem.file_sync` | `fsync`, `fdatasync` | `calls/s` |
@@ -53,6 +55,27 @@ The kernel can miss returns when many calls are in flight at once, for example
 when many opens block on FIFOs. Both call and error rates can then be too low.
 Set `report_errors: true` in the fd job to chart failed opens and closes
 separately. The option defaults to false. Both settings use the same probes.
+
+## MD array flush requests
+
+The `mdflush` job counts preflush requests delivered to each Linux software RAID
+array. The `device` label is the kernel array name, such as `md27`, `md_d27`, or
+`md_work`. The `device_number` label records the kernel major and minor, so named
+arrays such as `md_work.data` and `md_work_data` have distinct chart instances.
+Requests to a partition count toward its parent array. A journaled
+RAID5 array reports its requests even when the journal handles the flush itself.
+
+A preflush asks the array to persist earlier writes. An ordinary write or a write
+using only force unit access (FUA) does not request a preflush. The rate measures
+arrivals, including requests Linux later rejects. If Linux splits a write and
+delivers multiple pieces with the preflush flag set, each delivery counts.
+Component-disk flushes and disk completion rates are separate measurements.
+
+The job discovers arrays at each sample. A newly discovered or recreated array
+starts with a fresh baseline. When no arrays exist the job waits for discovery
+and holds no MD probe. With arrays present, the probe checks the flags on I/O
+delivered to the MD driver on amd64 and arm64. Its counter map supports up to
+4,096 arrays. Exceeding that limit makes collection fail for the job.
 
 ## Mount and synchronization calls
 
@@ -259,6 +282,7 @@ modules:
   dns: yes
   fd: yes
   hardirq: yes
+  mdflush: yes
   mount: yes
   softirq: yes
   socket: yes
@@ -376,7 +400,7 @@ under `[plugins]` in `netdata.conf` to prevent the Agent from starting it.
 ### Test host and per-process collection
 
 The [kernel workload checks](tests/kernelcoverage/README.md) exercise cachestat,
-dcstat, fd, interrupt handler time and socket on a BTF-enabled host. Socket workloads cover host and per-process counts,
+dcstat, fd, MD array flush requests, interrupt handler time and socket on a BTF-enabled host. Socket workloads cover host and per-process counts,
 IPv4 and IPv6, sendfile and splice. The guide also includes kernel TLS and controlled TCP
 retransmission checks. A separate check verifies the startup diagnostic on hosts without kernel BTF.
 

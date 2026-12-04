@@ -11,11 +11,11 @@ reader must also attribute it to the worker.
 | Kernel | Architecture | Result |
 | --- | --- | --- |
 | Debian 6.1.0-57 | amd64 | All six file workloads passed. |
-| Debian 6.12.111 | amd64 | Hardware and software IRQ timing, including a shared device IRQ and the local timer, passed. Mount and sync syscall accounting, host UDP, per-process socket activity, concurrent reads and splice, receive result handling, kernel TLS, retransmission and TCP zero-copy receive passed. |
-| Debian 6.12.117+deb13-cloud | arm64 | Hardware and software IRQ timing passed. Mount and sync syscall accounting, the six file workloads, host UDP, per-process socket activity, concurrent reads and splice, receive result handling and TCP zero-copy receive passed. |
+| Debian 6.12.111 | amd64 | MD flush counts passed on concurrent RAID1 arrays, a partition, plain RAID5 and journaled RAID5. Hardware and software IRQ timing, including a shared device IRQ and the local timer, passed. Mount and sync syscall accounting, host UDP, per-process socket activity, concurrent reads and splice, receive result handling, kernel TLS, retransmission and TCP zero-copy receive passed. |
+| Debian 6.12.117+deb13-cloud | arm64 | MD flush counts for separate arrays and a partition passed. Hardware and software IRQ timing passed. Mount and sync syscall accounting, the six file workloads, host UDP, per-process socket activity, concurrent reads and splice, receive result handling and TCP zero-copy receive passed. |
 | Fedora 6.3.12-200.fc38 | amd64 | Socket PID startup identified the legacy `kernel_sendpage` path. Host socket collection passed. |
 | Fedora 5.6.6-300.fc32 | amd64 | Mount and sync syscall accounting passed. The six file workloads passed using process maps on this ringless kernel. Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
-| Ubuntu 5.4.0-216 | arm64 | Mount reported the fexit requirement. All six sync calls and the sync-only selection passed. Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
+| Ubuntu 5.4.0-216 | arm64 | MD flush counts passed using the built-in MD driver. Mount reported the fexit requirement. All six sync calls and the sync-only selection passed. Host socket collection passed. Socket PID startup identified the missing completion tracepoints. |
 | Ubuntu 4.15.0-20 | amd64 | All three readers reported the missing kernel BTF. |
 | Ubuntu 4.15.0-213 | arm64 | All three readers reported the missing kernel BTF. |
 
@@ -59,6 +59,25 @@ On amd64 or arm64, boot a guest with only the loopback interface
 and UDP port 53 free. Run `sudo env NETDATA_EBPF_TEST_DNS=1 ./coverage.test -test.v -test.run '^TestDNSLoopback$'`.
 The workload sends an IPv4 and an IPv6 query to a local responder and checks
 the addresses and NXDOMAIN results in the native capture.
+
+## Check MD array flush requests
+
+Use a quiet disposable guest with kernel BTF and tracefs, and two initialized,
+write-back MD arrays. Pass their whole-device paths. Optionally add a partition
+of one array to check parent attribution. The test opens the devices read-only,
+issues a known number of `fsync()` calls, and compares each array’s counter with
+preflush events captured in a private ftrace instance.
+
+```sh
+sudo env NETDATA_EBPF_TEST_MDFLUSH=1 \
+    NETDATA_EBPF_TEST_MDFLUSH_ARRAYS=/dev/md27:/dev/md_d27 \
+    NETDATA_EBPF_TEST_MDFLUSH_PARTITION=/dev/md_d27p1 \
+    ./coverage.test -test.v -test.run '^TestMDFlush$'
+```
+
+Repeat with a plain and a journaled RAID5 array in the device list. On a
+BTF-enabled guest with the MD module unloaded, set
+`NETDATA_EBPF_TEST_MDFLUSH=absent-target` to check the driver diagnostic.
 
 ## Check mount and sync syscall accounting
 
