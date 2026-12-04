@@ -37,6 +37,14 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 }
 
 func (c *Config) UnmarshalYAML(unmarshal func(any) error) error {
+	return unmarshalLegacyVnode(unmarshal, (*plainConfig)(c))
+}
+
+// unmarshalLegacyVnode decodes a configuration into a type without its own
+// YAML decoder, moving a legacy inline vnode object into local_vnode first.
+// The job configuration and its target identity share it, so both read the
+// same vnode.
+func unmarshalLegacyVnode(unmarshal func(any) error, into any) error {
 	var fields map[string]any
 	if err := unmarshal(&fields); err != nil {
 		return err
@@ -52,9 +60,9 @@ func (c *Config) UnmarshalYAML(unmarshal func(any) error) error {
 		if err != nil {
 			return err
 		}
-		return yaml.Unmarshal(normalized, (*plainConfig)(c))
+		return yaml.Unmarshal(normalized, into)
 	case nil, string:
-		return unmarshal((*plainConfig)(c))
+		return unmarshal(into)
 	default:
 		return errors.New("vnode must be a name or a legacy inline object")
 	}

@@ -54,8 +54,8 @@ creator, which holds only the collector's defaults, and passes a decoder (`Confi
   configuration text, not only what it resolves to. A typed identifying value, such as a port, SHOULD decode into a
   string so that a reference decodes too.
 - The configuration goes through YAML text once. A job file and the same job submitted as JSON through DynCfg decode
-  alike: a port written `161`, `'161'` or JSON `161` is `161`; spellings YAML keeps apart, such as `161.0` or `0xA1`,
-  are different identities.
+  alike, and a number is compared by value: a port written `161`, `0xA1`, `161.0` or JSON `161` is `161`. A quoted
+  `'161'` is `161` too, although the collector itself rejects a quoted port.
 - A decoder error, or a collector error without a public message, fails construction with a value-free message.
 - The method MUST NOT do I/O, read files or use credentials. Its result MUST depend only on configuration.
 - The input identifies the monitored target only: an address, a port, an endpoint. Credentials, protocol options,

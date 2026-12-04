@@ -4,7 +4,6 @@ package snmp
 
 import (
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -17,17 +16,24 @@ import (
 // targetIdentityConfig holds the configuration fields that identify the
 // device, decoded as written. The port is a string so that a reference
 // decodes too; create_vnode is kept as decoded so that a reference does not
-// fail the job; vnode is a name or a legacy inline object, as Config accepts.
+// fail the job. A legacy inline vnode object is read as local_vnode, as
+// Config reads it.
 type targetIdentityConfig struct {
 	Hostname    string `yaml:"hostname"`
 	CreateVnode any    `yaml:"create_vnode"`
-	Vnode       any    `yaml:"vnode"`
+	Vnode       string `yaml:"vnode"`
 	LocalVnode  struct {
 		GUID string `yaml:"guid"`
 	} `yaml:"local_vnode"`
 	Options struct {
 		Port string `yaml:"port"`
 	} `yaml:"options"`
+}
+
+type plainTargetIdentityConfig targetIdentityConfig
+
+func (c *targetIdentityConfig) UnmarshalYAML(unmarshal func(any) error) error {
+	return unmarshalLegacyVnode(unmarshal, (*plainTargetIdentityConfig)(c))
 }
 
 // TargetIdentity names the device for high availability. A job that creates
@@ -49,15 +55,7 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 		err := errors.New("SNMP hostname is required")
 		return ownershipunit.TargetIdentity{}, dyncfg.NewPublicError(err.Error(), err)
 	}
-	vnode, _ := cfg.Vnode.(string)
-	if legacy, ok := inlineVnode(cfg.Vnode); ok {
-		// A legacy inline vnode object is the node the job creates.
-		vnode, cfg.LocalVnode.GUID = "", ""
-		if guid, ok := legacy["guid"]; ok {
-			cfg.LocalVnode.GUID = fmt.Sprint(guid)
-		}
-	}
-	if createsVnode, _ := cfg.CreateVnode.(bool); createsVnode && vnode == "" {
+	if createsVnode, _ := cfg.CreateVnode.(bool); createsVnode && cfg.Vnode == "" {
 		guid := cfg.LocalVnode.GUID
 		if guid == "" {
 			guid = uuid.NewSHA1(uuid.NameSpaceDNS, []byte(cfg.Hostname)).String()
@@ -72,18 +70,4 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 		"address": address,
 		"port":    strings.TrimSpace(cfg.Options.Port),
 	}}, nil
-}
-
-func inlineVnode(v any) (map[string]any, bool) {
-	switch m := v.(type) {
-	case map[any]any:
-		object := make(map[string]any, len(m))
-		for key, value := range m {
-			object[fmt.Sprint(key)] = value
-		}
-		return object, true
-	case map[string]any:
-		return m, true
-	}
-	return nil, false
 }

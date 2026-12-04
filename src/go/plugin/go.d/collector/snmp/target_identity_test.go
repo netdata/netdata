@@ -45,6 +45,10 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			config: "hostname: 192.0.2.10\nvnode:\n  guid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\n  hostname: router\n",
 			want:   ownershipunit.TargetIdentity{NodeGUID: "3f2504e0-4f89-11d3-9a0c-0305e82c3301"},
 		},
+		"legacy inline vnode object with an empty GUID: GUID from the hostname": {
+			config: "hostname: 192.0.2.10\nvnode:\n  hostname: router\n  guid:\n",
+			want:   ownershipunit.TargetIdentity{NodeGUID: "a17ae22f-d7f5-50b2-bdb1-ecfd0d321ed6"},
+		},
 		"legacy inline vnode object without a GUID: GUID from the hostname": {
 			config: "hostname: 192.0.2.10\nvnode:\n  hostname: router\n",
 			want:   ownershipunit.TargetIdentity{NodeGUID: "a17ae22f-d7f5-50b2-bdb1-ecfd0d321ed6"},
@@ -165,9 +169,10 @@ func TestCollector_TargetIdentityUnit(t *testing.T) {
 // The declared node is the node the device refresh creates.
 func TestCollector_TargetIdentityMatchesCreatedNode(t *testing.T) {
 	for name, config := range map[string]string{
-		"hostname":   "hostname: 192.0.2.10\n",
-		"configured": "hostname: 192.0.2.10\nlocal_vnode:\n  guid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\n",
-		"legacy":     "hostname: 192.0.2.10\nvnode:\n  guid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\n",
+		"hostname":          "hostname: 192.0.2.10\n",
+		"configured":        "hostname: 192.0.2.10\nlocal_vnode:\n  guid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\n",
+		"legacy":            "hostname: 192.0.2.10\nvnode:\n  guid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\n",
+		"legacy empty GUID": "hostname: 192.0.2.10\nvnode:\n  hostname: router\n  guid:\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := New(ddsnmp.NewDeviceStore())
@@ -217,6 +222,15 @@ func TestCollector_TargetIdentitySources(t *testing.T) {
 			assert.Equal(t, baseline, got)
 		})
 	}
+
+	t.Run("JSON legacy vnode with a null GUID", func(t *testing.T) {
+		fromYAML, err := snmpTargetIdentity(t, "hostname: 192.0.2.10\n")
+		require.NoError(t, err)
+		fromJSON, err := ownershipunittest.FromJSON(t, declare,
+			`{"hostname": "192.0.2.10", "vnode": {"hostname": "router", "guid": null}}`)
+		require.NoError(t, err)
+		assert.Equal(t, fromYAML, fromJSON)
+	})
 
 	t.Run("JSON created vnode", func(t *testing.T) {
 		fromYAML, err := snmpTargetIdentity(t, "hostname: 192.0.2.10\n")

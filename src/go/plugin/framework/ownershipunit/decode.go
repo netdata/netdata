@@ -20,8 +20,8 @@ var ErrConfigDecode = errors.New("the configuration does not decode into the col
 // field can make it fail, and omitted keys keep their pre-filled values.
 //
 // The configuration goes through YAML text once, as a job file does, so a
-// job read from a file and the same job submitted as JSON (numbers as float64)
-// decode alike.
+// job read from a file and the same job submitted through DynCfg as JSON
+// decode alike, whatever map and number types their parsing produced.
 func ConfigDecoder(config map[string]any) func(into any) error {
 	var (
 		payload []byte

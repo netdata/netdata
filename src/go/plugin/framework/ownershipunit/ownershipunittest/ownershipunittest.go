@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v2"
 
+	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 )
 
@@ -32,12 +33,14 @@ func FromYAML(t *testing.T, declare Declare, config string) (ownershipunit.Targe
 }
 
 // FromJSON declares a target from a job configuration submitted as JSON
-// through DynCfg, where numbers decode as float64.
+// through DynCfg, decoded and cloned as DynCfg does.
 func FromJSON(t *testing.T, declare Declare, config string) (ownershipunit.TargetIdentity, error) {
 	t.Helper()
-	var m map[string]any
-	require.NoError(t, json.Unmarshal([]byte(config), &m))
-	return declare(ownershipunit.ConfigDecoder(m))
+	var cfg confgroup.Config
+	require.NoError(t, json.Unmarshal([]byte(config), &cfg))
+	cfg, err := cfg.Clone()
+	require.NoError(t, err)
+	return declare(ownershipunit.ConfigDecoder(cfg))
 }
 
 // AssertDecodedKeys asserts that every key the declaration decodes is a key

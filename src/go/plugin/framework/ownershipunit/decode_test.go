@@ -60,6 +60,16 @@ func TestConfigDecoder(t *testing.T) {
 			json: `{"address": "192.0.2.10", "options": {"port": 1161}}`,
 			want: want("192.0.2.10", "1161"),
 		},
+		"other YAML spellings of the number": {
+			yaml: "address: 192.0.2.10\noptions: {port: 0x489}\n",
+			json: `{"address": "192.0.2.10", "options": {"port": 1161.0}}`,
+			want: want("192.0.2.10", "1161"),
+		},
+		"YAML float spelling": {
+			yaml: "address: 192.0.2.10\noptions: {port: 1161.0}\n",
+			json: `{"address": "192.0.2.10", "options": {"port": 1161}}`,
+			want: want("192.0.2.10", "1161"),
+		},
 		"quoted number": {
 			yaml: "address: 192.0.2.10\noptions: {port: '1161'}\n",
 			json: `{"address": "192.0.2.10", "options": {"port": "1161"}}`,
