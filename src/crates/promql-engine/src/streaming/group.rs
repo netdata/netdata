@@ -200,6 +200,7 @@ impl Plan {
         sink: &mut S,
     ) -> Result<(), ExecutionError> {
         let (control, account) = (run.control, run.account);
+        let typed_trim = !self.maps.iter().copied().any(Map::needs_tick_diagnostics);
         let Expr::Aggregate {
             operator, grouping, ..
         } = &run.compiled.expression.arena[root].expression
@@ -293,7 +294,7 @@ impl Plan {
                     name,
                     first_label: (series.label_count() > 0).then(|| series.label(0).name),
                     through: None,
-                    windows: self.open_windows(window, account),
+                    windows: self.open_windows(window, typed_trim, account),
                     captures: OwnedSamples::new(account, 0),
                     pending: AccountedVec::new(account, MemoryKind::Workspace),
                     head: 0,

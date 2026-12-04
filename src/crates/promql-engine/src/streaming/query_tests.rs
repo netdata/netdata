@@ -2300,6 +2300,78 @@ fn parsed_rate_preserves_reset_order_gaps_and_non_counter_info() {
 }
 
 #[test]
+fn moving_scalar_left_trim_keeps_the_winning_input_kind_at_each_tick() {
+    fn alternating(index: usize) -> Sample {
+        let mut sample = crate::test_storage::counter(index);
+        if index % 2 == 1 {
+            sample.value = SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                count: 4.,
+                sum: 4.,
+                zero_count: 4.,
+                ..Default::default()
+            });
+        }
+        sample
+    }
+
+    let engine = Engine::default();
+    let options = EngineOptions {
+        parser: ParserOptions {
+            experimental_functions: true,
+            ..ParserOptions::default()
+        },
+        ..EngineOptions::default()
+    };
+    for (expression, members, expected) in [
+        (
+            "2 >/ last_over_time(counter_total[1s])",
+            1,
+            &[false, true][..],
+        ),
+        ("2 >/ counter_total", 1, &[false, true][..]),
+        ("2 >/ max_over_time(counter_total[1s])", 2, &[false][..]),
+        (
+            "2 >/ (last_over_time(counter_total[1s]) >/ 2)",
+            2,
+            &[true][..],
+        ),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), options, &Control::default())
+            .unwrap();
+        for private in [false, true] {
+            let mut provider = FixtureProvider::new(4, 1, members);
+            for series in &mut provider.series {
+                series.source.sample = alternating;
+            }
+            let (answer, _) = collect(&query, &provider, range(1000, 4000, 1000), private);
+            assert!(answer.series.is_empty(), "{expression}");
+            let mut kinds: Vec<_> = answer
+                .annotations
+                .iter()
+                .filter_map(|note| {
+                    let span = note.span?;
+                    match note.kind {
+                        AnnotationKind::IncompatibleBinaryTypes {
+                            left_histogram: false,
+                            operator: TokenKind::TRIM_LOWER,
+                            right_histogram,
+                        } if span.start == 0 && span.end == expression.len() => {
+                            Some(right_histogram)
+                        }
+                        _ => None,
+                    }
+                })
+                .collect();
+            kinds.sort_unstable();
+            assert_eq!(kinds, expected, "{expression}");
+        }
+        drop(query);
+        engine.accounting.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
 fn nested_scalar_maps_keep_the_diagnostic_from_each_productive_input_type() {
     fn histogram(index: usize) -> Sample {
         Sample {

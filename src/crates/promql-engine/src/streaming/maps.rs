@@ -18,6 +18,7 @@ struct MapFailure {
 
 enum MapNotes {
     Scalar(NodeId, Diagnostic),
+    SingletonTrim(NodeId, [Option<AnnotationKind>; 2]),
     Histogram {
         notes: AnnotationBuilder,
         metric: Option<(usize, AccountedVec<u8>)>,
@@ -62,6 +63,39 @@ impl<'a> MapEffects<'a> {
         self.maps.is_empty()
     }
 
+    /// Go keeps the last incompatible operand per tick, then merges the distinct messages.
+    pub(super) fn prepare_moving_trim(
+        &mut self,
+        members: usize,
+        mut single_kind: bool,
+    ) -> Result<bool, Interrupted> {
+        for (depth, map) in self.maps.iter().rev().copied().enumerate() {
+            if map.needs_tick_diagnostics() {
+                if members == 1 && !single_kind {
+                    let Map::Scalar { node, .. } = map else {
+                        unreachable!()
+                    };
+                    *self.notes_at(depth)? = Some(MapNotes::SingletonTrim(node, [None; 2]));
+                }
+                // A left scalar trim drops all points. Outer trims have no operands.
+                return Ok(members <= 1 || single_kind);
+            }
+            single_kind |= match map {
+                Map::Function(_) | Map::Histogram { .. } => true,
+                Map::Scalar {
+                    operator,
+                    scalar_left,
+                    ..
+                } => !matches!(
+                    (operator, scalar_left),
+                    (TokenKind::MUL, _) | (TokenKind::DIV, false)
+                ),
+                Map::Labels(_) | Map::Negate => false,
+            };
+        }
+        Ok(true)
+    }
+
     pub(super) fn finish(self, notes: &mut AnnotationBuilder) -> Result<(), ExecutionError> {
         if let Some(failure) = self.failure {
             return Err(failure.error);
@@ -85,8 +119,19 @@ impl<'a> MapEffects<'a> {
                     account,
                 )?;
             }
-            match children.next().flatten() {
+            let scalar = match children.next().flatten() {
                 Some(MapNotes::Scalar(node, Diagnostic::Annotation(kind))) => {
+                    Some((node, [Some(kind), None]))
+                }
+                Some(MapNotes::SingletonTrim(node, kinds)) => Some((node, kinds)),
+                Some(MapNotes::Histogram { notes: child, .. }) => {
+                    notes.merge(child, &query.expression.source, Some(control), account)?;
+                    None
+                }
+                Some(MapNotes::Scalar(_, Diagnostic::Silent)) | None => None,
+            };
+            if let Some((node, kinds)) = scalar {
+                for kind in kinds.into_iter().flatten() {
                     notes.add(
                         kind,
                         b"",
@@ -96,10 +141,6 @@ impl<'a> MapEffects<'a> {
                         account,
                     )?;
                 }
-                Some(MapNotes::Histogram { notes: child, .. }) => {
-                    notes.merge(child, &query.expression.source, Some(control), account)?;
-                }
-                Some(MapNotes::Scalar(_, Diagnostic::Silent)) | None => {}
             }
         }
         Ok(())
@@ -436,6 +477,10 @@ pub(super) fn check_histogram_roster<Q: QueryProvider>(
     }
 }
 
+pub(super) fn tick_wide_trim() -> EvaluationError {
+    EvaluationError::Unsupported("streaming scalar trim requires a tick-wide diagnostic")
+}
+
 pub(super) fn classic_buckets() -> EvaluationError {
     EvaluationError::Unsupported("streaming histogram functions need classic bucket grouping")
 }
@@ -579,7 +624,20 @@ impl Map {
                 )?;
                 if let Some(diagnostic) = pair.diagnostic {
                     // The last incompatible vector element wins at this binary node.
-                    *effects.notes_at(depth)? = Some(MapNotes::Scalar(node, diagnostic));
+                    let slot = effects.notes_at(depth)?;
+                    if let Some(MapNotes::SingletonTrim(_, kinds)) = slot {
+                        let Diagnostic::Annotation(
+                            kind @ AnnotationKind::IncompatibleBinaryTypes {
+                                right_histogram, ..
+                            },
+                        ) = diagnostic
+                        else {
+                            unreachable!("scalar-left trim rejects both operand kinds")
+                        };
+                        kinds[usize::from(right_histogram)] = Some(kind);
+                    } else {
+                        *slot = Some(MapNotes::Scalar(node, diagnostic));
+                    }
                 }
                 Ok(pair
                     .value

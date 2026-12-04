@@ -196,6 +196,23 @@ impl Operator {
     }
 }
 
+impl WindowOperator {
+    fn can_return_histograms(self) -> bool {
+        matches!(
+            self,
+            Self::Instant { .. }
+                | Self::Last
+                | Self::Select(FoldKind::First)
+                | Self::SmoothedSelector
+                | Self::Rolling(
+                    RollingOperator::Numeric(FoldKind::Sum | FoldKind::Avg)
+                        | RollingOperator::Extrapolated { .. }
+                        | RollingOperator::Extended { .. }
+                )
+        )
+    }
+}
+
 pub(super) struct Plan {
     selector: NodeId,
     argument: NodeId,
@@ -619,7 +636,6 @@ impl Plan {
         } else {
             // The selector's prepared decode mode applies to the whole map stack.
             let typed_maps = aggregate.is_none()
-                && !maps.iter().copied().any(Map::needs_tick_diagnostics)
                 && (!s.skip_histogram_buckets
                     || matches!(
                         function,
@@ -630,16 +646,12 @@ impl Plan {
                     ));
             let mapped_profile = node != input
                 && (query.options.start_timestamps || query.options.delayed_name_removal);
-            let ordinary_maps = (!mapped_profile
-                || (aggregate.is_none() && !s.skip_histogram_buckets))
-                && maps.iter().copied().all(|map| match map {
-                    Map::Labels(_) | Map::Negate => aggregate.is_none(),
-                    Map::Function(PointwiseFunction::Float(..)) | Map::Scalar { .. } => {
-                        !mapped_profile || !map.needs_tick_diagnostics()
-                    }
-                    Map::Histogram { .. } => !mapped_profile,
-                    _ => false,
-                });
+            let ordinary_maps = Self::supports_float_window_maps(
+                &maps,
+                aggregate.is_some(),
+                s.skip_histogram_buckets,
+                mapped_profile,
+            );
             if (!typed_maps && !ordinary_maps)
                 || !plain_time(&s.modifiers, offset_ns)
                 || (aggregate.is_some()
@@ -768,7 +780,26 @@ impl Plan {
                     &mut notes,
                 );
             }
-            let map_effects = MapEffects::new(&self.maps, compiled, control, account);
+            let mut map_effects = MapEffects::new(&self.maps, compiled, control, account);
+            let typed_trim = if self.aggregate.is_none() {
+                let single_kind =
+                    !matches!(self.operator, Operator::Window(op) if op.can_return_histograms());
+                let proven = map_effects.prepare_moving_trim(rows, single_kind)?;
+                // Preserve previously admitted float-only windows on multi-member rosters.
+                if !proven
+                    && !Self::supports_float_window_maps(
+                        &self.maps,
+                        false,
+                        self.statistics_only,
+                        compiled.options.start_timestamps || compiled.options.delayed_name_removal,
+                    )
+                {
+                    return Err(maps::tick_wide_trim().into());
+                }
+                proven
+            } else {
+                false // The grouped reader owns its existing typed admission.
+            };
             if self.first > self.last {
                 return map_effects.finish(&mut notes);
             }
@@ -817,7 +848,7 @@ impl Plan {
                         let result = catalog
                             .with_series(self.selector, ordinal, |series| {
                                 self.series_scan().run(
-                                    || self.open_windows(WindowOperator::Present, account),
+                                    || self.open_windows(WindowOperator::Present, true, account),
                                     series,
                                     bounds,
                                     initial_matrix,
@@ -963,7 +994,7 @@ impl Plan {
                                     unreachable!("single window already evaluated")
                                 }
                                 Operator::Window(window) => self.series_scan().run(
-                                    || self.open_windows(window, account),
+                                    || self.open_windows(window, typed_trim, account),
                                     series,
                                     bounds,
                                     initial_matrix,
@@ -1066,26 +1097,42 @@ impl Plan {
         }
     }
 
-    fn open_windows(&self, operator: WindowOperator, account: &QueryAccounting) -> MovingWindows {
+    fn supports_float_window_maps(
+        maps: &[Map],
+        grouped: bool,
+        headers: bool,
+        mapped_profile: bool,
+    ) -> bool {
+        (!mapped_profile || (!grouped && !headers))
+            && maps.iter().copied().all(|map| match map {
+                Map::Labels(_) | Map::Negate => !grouped,
+                Map::Function(PointwiseFunction::Float(..)) | Map::Scalar { .. } => {
+                    !mapped_profile || !map.needs_tick_diagnostics()
+                }
+                Map::Histogram { .. } => !mapped_profile,
+                _ => false,
+            })
+    }
+
+    fn open_windows(
+        &self,
+        operator: WindowOperator,
+        typed_trim: bool,
+        account: &QueryAccounting,
+    ) -> MovingWindows {
         // A grouped consumer can queue floats. A float map removes every histogram before that queue.
-        let accepts_histograms = match operator {
-            WindowOperator::Rolling(
-                RollingOperator::Numeric(FoldKind::Sum | FoldKind::Avg)
-                | RollingOperator::Extrapolated { .. }
-                | RollingOperator::Extended { .. },
-            ) => self.aggregate.is_none(),
-            WindowOperator::Instant { .. } => self.aggregate.is_none(),
-            WindowOperator::Last | WindowOperator::Select(FoldKind::First) => {
-                self.aggregate.is_none()
-                    || self.maps.iter().any(|map| {
-                        matches!(
-                            map,
-                            Map::Function(PointwiseFunction::Float(..)) | Map::Histogram { .. }
-                        )
-                    })
-            }
-            _ => false,
-        } && !self.maps.iter().copied().any(Map::needs_tick_diagnostics);
+        let accepts_histograms = typed_trim
+            && operator.can_return_histograms()
+            && (self.aggregate.is_none()
+                || matches!(
+                    operator,
+                    WindowOperator::Last | WindowOperator::Select(FoldKind::First)
+                ) && self.maps.iter().any(|map| {
+                    matches!(
+                        map,
+                        Map::Function(PointwiseFunction::Float(..)) | Map::Histogram { .. }
+                    )
+                }));
         MovingWindows::new(operator, self.first, account, accepts_histograms)
     }
 }

@@ -219,9 +219,6 @@ impl SelectionPlan {
                     let smoothed = selector.smooths_values(clock_values);
                     if clock_values && root.absence().is_some()
                         || smoothed && !matches!(root, SeriesRoot::Values)
-                        || (!fixed
-                            && prepared.header.step_ms != 0
-                            && maps.iter().copied().any(Map::needs_tick_diagnostics))
                         || (!fixed && selector.modifiers.start_or_end.is_some())
                     {
                         return Ok(None);
@@ -415,6 +412,13 @@ impl SelectionPlan {
             account,
         )?;
         let _inner = account.phase(crate::statistics::Phase::Inner);
+        let mut effects = MapEffects::new(&self.maps[self.request_maps..], query, control, account);
+        if self.invariant_output.is_none()
+            && scope.prepared.header.step_ms != 0
+            && !effects.prepare_moving_trim(catalog.len(self.selector), self.clock_values)?
+        {
+            return Err(maps::tick_wide_trim().into());
+        }
         let mut output = SelectionOutput {
             plan: self,
             labels,
@@ -422,7 +426,7 @@ impl SelectionPlan {
             control,
             account,
             sink,
-            effects: MapEffects::new(&self.maps[self.request_maps..], query, control, account),
+            effects,
             target,
         };
         let smoothed_input = self.smoothed.then(|| {
