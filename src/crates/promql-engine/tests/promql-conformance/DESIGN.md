@@ -3022,6 +3022,59 @@ held 2,248 B. Warm owned peaks were 14,034,884 B on streaming and
 the large-roster pin cost and the measured rewrite CPU into stage 3.
 [Moving source-clock callback, storage and cost evidence](streaming-moving-source-clock-labels-qualification.json)
 
+At signed source `16a458f2b6`, ungrouped moving windows accept
+compositions of histogram conversions, distributions, arithmetic and
+pointwise maps. The selector’s prepared decode mode applies to the whole
+expression. In the native histogram control,
+`histogram_count(-last_over_time(h[4s]))` gave −20, −23, −27 and −30.
+Scaling the histogram by two before `histogram_sum` gave 40, 46, 54
+and 60. Both used headers and counted 209 logical units and 77 read
+units. The corresponding full-bucket variance used 228 and 84. On
+anchored and smoothed header-rate controls, wrapping the converter in
+unary plus or absolute value preserved the source trace and the
+per-tick weights.
+
+Both optimized profiles passed 1,257 unit tests, with two ignored.
+Streaming completed 13,688 of 21,442 in each whole-suite cell, and all
+210,780 previously completed records matched. The standing identity
+cohort passed in all 12 cells. Of 2,712 focused wire observations,
+2,592 matched pinned Go, 96 declined before sample reads and 24
+reproduced frozen’s existing error-order difference when malformed
+histogram variance first coincides with duplicate output labels. On
+that tick Go reports the malformed histogram, frozen reports the
+duplicate, and streaming detects potential duplicate keys before
+reading. Each streaming cell newly answered 119 cases, including 11
+execution errors. The 1,902 retained outcomes preserved their
+non-timing fields.
+
+The public C qualification covered 4,208 executions, including 732
+paired expressions with identical physical input. Among 996 newly
+handled executions, 828 succeeded, 108 reached provider errors, 48
+reached cancellation and 12 reported malformed input. On a required
+EOF, 54 anchored and 54 smoothed cases retain 22 and 11 additional
+ABI read units respectively. Another 60 late-member cases retain
+12 additional read units. The corresponding bare controls have the
+same counts, logical units match Go and the failed output is discarded.
+
+| 20 series, 160 buckets | Positions | Read units | Seek / Next | Peak owned, streaming / frozen |
+|---|---:|---:|---:|---:|
+| Header conversion stack | 520 | 2,860 | 20 / 40 | 20,049 / 73,425 B |
+| Full-bucket stack | 6,320 | 23,660 | 720 / 740 | 24,216 / 99,608 B |
+
+Each stack used one live cursor, fetched the same inputs as its
+single-map control and added 37 B of peak ownership at both roster
+sizes. On real DBengine storage the 32 untimed HTTP comparisons
+checked output, annotations and releases over one and 20 float series.
+Native latest verified all 294 underlying gauge values. At 20 series
+and 12 ticks, three float-producing controls returned 240 exact values
+each. Count and variance over floats returned no rows. The distribution
+controls emitted the missing-`le` warning at column 24. Streaming
+count and variance both charged 720 logical and 280 read samples.
+Count delivered 560 positions and decoded 20,298 codec-prefix positions
+through the existing Reset/Seek priming path. Variance delivered 280
+and decoded 10,149. Both opened 20 readers, acquired 20 pages and
+released all pins. [Typed moving map stack qualification](streaming-moving-window-map-stacks-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
