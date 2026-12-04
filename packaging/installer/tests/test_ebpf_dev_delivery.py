@@ -94,10 +94,10 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
             src = Path(temp)
             ebpf_dir = Path('src/go/plugin/ebpf')
             probes = [ebpf_dir / 'bpf' / f'{name}.bpf.c'
-                      for name in ('cachestat', 'dcstat', 'fd')]
-            probe_inputs = [*probes, ebpf_dir / 'bpf/probe.h']
-            (src / ebpf_dir / 'bpf').mkdir(parents=True)
+                      for name in ('cachestat', 'dcstat', 'fd', 'socket')]
+            probe_inputs = [*probes, ebpf_dir / 'bpf/probe.h', ebpf_dir / 'internal/socket/counters.h']
             for probe_input in probe_inputs:
+                (src / probe_input).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / probe_input, src / probe_input)
             shared_headers = [
                 ebpf_dir / 'internal/bpf_object.h',

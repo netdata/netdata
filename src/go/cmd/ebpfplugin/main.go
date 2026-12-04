@@ -25,6 +25,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/cachestat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/dcstat"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/fd"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/socket"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
@@ -66,6 +67,7 @@ func main() {
 	cachestat.Register(registry, publisher)
 	dcstat.Register(registry, publisher)
 	fd.Register(registry, publisher)
+	socket.Register(registry)
 
 	a := agent.New(agent.Config{
 		Name:                      executable.Name,

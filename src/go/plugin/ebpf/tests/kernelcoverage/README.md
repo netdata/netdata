@@ -1,7 +1,7 @@
-# Test cachestat, dcstat and fd on Linux
+# Test development eBPF readers on Linux
 
 The development plugin requires kernel BTF at `/sys/kernel/btf/vmlinux`.
-This test exercises each reader with PID collection off and on. A worker
+The file workload exercises cachestat, dcstat and fd with PID collection off and on. A worker
 writes and reads 128 files on ext4, looks up missing names, and issues invalid
 closes. Each reader must observe the expected activity on the host. A PID-enabled
 reader must also attribute it to the worker.
@@ -11,7 +11,9 @@ reader must also attribute it to the worker.
 | Kernel | Architecture | Result |
 | --- | --- | --- |
 | Debian 6.1.0-57 | amd64 | All six host and PID cases passed. |
-| Debian 6.12.117+deb13-cloud | arm64 | All six host and PID cases passed. |
+| Debian 6.12.111 | amd64 | All three UDP address cases passed. |
+| Debian 6.12.117+deb13-cloud | arm64 | All six file workloads and three UDP address cases passed. |
+| Fedora 5.6.6-300.fc32 | amd64 | All six file workloads and three UDP address cases passed. The file readers used process maps on this ringless kernel. |
 | Ubuntu 4.15.0-20 | amd64 | All three readers reported the missing kernel BTF. |
 | Ubuntu 4.15.0-213 | arm64 | All three readers reported the missing kernel BTF. |
 
@@ -57,4 +59,17 @@ attempting to attach probes.
 
 ```sh
 sudo env NETDATA_EBPF_TEST_NO_BTF=1 ./coverage.test -test.v -test.run '^TestNoKernelBTF$'
+```
+
+## Check UDP socket accounting
+
+Use a disposable amd64 or arm64 guest with kernel BTF and both loopback families
+enabled. The test compares exact host counts, so the guest must be free of other
+UDP traffic. A single datagram sent over IPv4, native IPv6 or an IPv4-mapped
+IPv6 destination must increment both the sent and received counters once.
+The IPv4 sendfile case checks the kernel’s direct UDP sendpage path on Fedora
+5.6 and its splice-to-socket path on Debian 6.12.
+
+```sh
+sudo env NETDATA_EBPF_TEST_SOCKET_UDP=1 ./coverage.test -test.v -test.run '^TestSocketUDP$'
 ```

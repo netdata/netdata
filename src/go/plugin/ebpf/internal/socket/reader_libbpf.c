@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//go:build linux && (amd64 || arm64) && cgo && netdata_ebpf_libbpf
+
+#include <unistd.h>
+
+#include "netdata_socket.elf.h"
+
+#include "../bpf_object.h"
+#include "../percpu_array.h"
+#include "reader_libbpf.h"
+
+enum socket_target {
+    REQUIRED_TARGET,
+    IPV6_TARGET,
+    OPTIONAL_TARGET,
+};
+
+// Probe programs in the embedded object use the kernel symbol as their name.
+static const struct {
+    const char *name;
+    bool retprobe;
+    enum socket_target target;
+} socket_probes[] = {
+    {"inet_csk_accept", true, REQUIRED_TARGET},
+    {"tcp_cleanup_rbuf", false, REQUIRED_TARGET},
+    {"tcp_sendmsg", false, REQUIRED_TARGET},
+    {"tcp_close", false, REQUIRED_TARGET},
+    {"tcp_retransmit_skb", false, REQUIRED_TARGET},
+    {"tcp_v4_connect", false, REQUIRED_TARGET},
+    {"tcp_v6_connect", false, IPV6_TARGET},
+    {"udp_recvmsg", false, REQUIRED_TARGET},
+    {"udp_sendpage", false, OPTIONAL_TARGET},
+    {"udpv6_recvmsg", false, IPV6_TARGET},
+    {"inet_sendmsg", false, REQUIRED_TARGET},
+    {"inet6_sendmsg", false, IPV6_TARGET},
+};
+
+#define SOCKET_PROBE_COUNT (sizeof(socket_probes) / sizeof(*socket_probes))
+
+struct nd_socket_reader {
+    struct bpf_object *object;
+    struct bpf_map *global;
+    struct nd_percpu_u64_array scratch;
+    struct bpf_link *links[SOCKET_PROBE_COUNT];
+    bool missing_ipv6;
+};
+
+void nd_socket_close(struct nd_socket_reader *reader)
+{
+    if (!reader)
+        return;
+
+    for (size_t i = 0; i < SOCKET_PROBE_COUNT; i++)
+        bpf_link__destroy(reader->links[i]);
+    bpf_object__close(reader->object);
+    free(reader->scratch.cpu_values);
+    free(reader);
+}
+
+static int socket_attach(struct nd_socket_reader *reader, bool ipv6_only, const char **operation, const char **target)
+{
+    bool missing_ipv6 = false;
+    int first_error = 0;
+    for (size_t i = 0; i < SOCKET_PROBE_COUNT; i++) {
+        if (reader->links[i] || (ipv6_only && socket_probes[i].target != IPV6_TARGET))
+            continue;
+
+        const char *name = socket_probes[i].name;
+        struct bpf_program *program = bpf_object__find_program_by_name(reader->object, name);
+        if (!program) {
+            *operation = "find embedded probe";
+            *target = name;
+            return -ENOENT;
+        }
+
+        const bool retprobe = socket_probes[i].retprobe;
+        struct bpf_link *link = bpf_program__attach_kprobe(program, retprobe, name);
+        int status = libbpf_get_error(link);
+        if (!status) {
+            reader->links[i] = link;
+            continue;
+        }
+
+        if (socket_probes[i].target == IPV6_TARGET)
+            missing_ipv6 = true;
+        if (status == -ENOENT && socket_probes[i].target != REQUIRED_TARGET)
+            continue;
+        if (!first_error) {
+            first_error = status;
+            *operation = retprobe ? "attach kretprobe" : "attach kprobe";
+            *target = name;
+        }
+        if (!ipv6_only)
+            return first_error;
+    }
+
+    reader->missing_ipv6 = missing_ipv6;
+    return first_error;
+}
+
+int nd_socket_open(struct nd_socket_reader **out, const char **operation, const char **target)
+{
+    *out = NULL;
+    *target = NULL;
+    *operation = "allocate reader";
+    struct nd_socket_reader *reader = calloc(1, sizeof(*reader));
+    if (!reader)
+        return -ENOMEM;
+
+    *operation = "open embedded socket object";
+    struct bpf_object *object = nd_bpf_object_open(netdata_socket_elf, sizeof(netdata_socket_elf), "netdata_socket");
+    reader->object = object;
+    int status;
+    if (!object) {
+        status = -errno;
+        goto fail;
+    }
+
+    *operation = "validate tbl_socket_host map";
+    reader->global = bpf_object__find_map_by_name(object, "tbl_socket_host");
+    if (!nd_percpu_u64_array_matches(reader->global, ND_SOCKET_COUNTERS)) {
+        status = -EINVAL;
+        goto fail;
+    }
+
+    status = nd_percpu_u64_array_init(&reader->scratch, operation);
+    if (status)
+        goto fail;
+
+    *operation = "load socket host probes (requires kernel BTF for struct sock.sk_protocol)";
+    status = bpf_object__load(object);
+    if (status)
+        goto fail;
+
+    status = socket_attach(reader, false, operation, target);
+    if (status)
+        goto fail;
+
+    *out = reader;
+    return 0;
+
+fail:
+    nd_socket_close(reader);
+    return status;
+}
+
+// A module appearing after startup supplies new targets. Check passively so
+// enabling the job never requests IPv6 module loading. When module sysfs is
+// unavailable, let libbpf check the targets directly.
+static bool ipv6_may_be_loaded(void)
+{
+    if (access("/sys/module/ipv6", F_OK) == 0 || errno != ENOENT)
+        return true;
+    return access("/sys/module", F_OK) != 0;
+}
+
+int nd_socket_refresh_targets(struct nd_socket_reader *reader, const char **target)
+{
+    if (!reader->missing_ipv6 || !ipv6_may_be_loaded())
+        return 0;
+
+    const char *operation;
+    return socket_attach(reader, true, &operation, target);
+}
+
+int nd_socket_read(struct nd_socket_reader *reader, struct nd_socket_snapshot *out, uint32_t *failed_key)
+{
+    struct nd_socket_snapshot snapshot;
+    int status = nd_percpu_u64_array_read(&reader->scratch, reader->global,
+                                         snapshot.counters, ND_SOCKET_COUNTERS, failed_key);
+    if (status)
+        return status;
+
+    *out = snapshot;
+    return 0;
+}

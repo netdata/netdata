@@ -28,6 +28,7 @@ typedef __u32 __wsum;
 struct pt_regs {
     unsigned long ax;
     unsigned long di;
+    unsigned long si;
 } __attribute__((preserve_access_index));
 
 static __always_inline __u64 probe_return_value(const struct pt_regs *ctx)

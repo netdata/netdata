@@ -1,0 +1,18 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Socket collector configuration.",
+    "type": "object",
+    "properties": {
+      "update_every": {
+        "title": "Update every",
+        "description": "Time in seconds between samples of host TCP and UDP activity. The default is 10 seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 9223372036,
+        "default": 10
+      }
+    }
+  },
+  "uiSchema": {}
+}
