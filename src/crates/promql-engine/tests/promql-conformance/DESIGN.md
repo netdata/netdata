@@ -2874,6 +2874,51 @@ histogram. All completed responses matched. These controls keep same-clock
 composition and typed diagnostics in the stage 2 inventory.
 [Smoothed selector results, storage measurements and composition audit](streaming-moving-smoothed-selectors-qualification.json)
 
+At `f228356a66`, selectors and ungrouped stored and moving windows share
+the binder for parentheses, unary signs and pointwise calls. Unary plus
+passes the input through. Unary minus reuses the established float and
+native histogram negation and label projection. The regression for
+`-(+last_over_time(counter_total[1s]))` declined on the predecessor.
+It now preserves the negative zero bit and negates the histogram. Grouped
+evaluation of a negated window, such as `sum(-rate(x[5m]))`, remains on
+the stage 3 aggregation inventory.
+
+The whole panel retained 13,688 completions per streaming cell and 21,442
+per frozen cell. All 210,780 previously completed responses were identical.
+Each optimized build passed 1,254 units with two ignored. The 290 focused
+Go requests produced 2,976 exact responses and 504 expected declines
+across two builds, three page sizes and both evaluators. Streaming newly
+answered 1,158 of these comparisons. The public provider supplied another
+2,640 observations, including 792 newly answered streaming requests and
+480 matched unary and bare storage traces. With nine ticks and a 160-bucket
+histogram, negation increased peak owned memory from 11,115 to 13,852 B.
+The reader and its buffers were released on success, cancellation and
+late failure.
+
+The stock DBengine trial verified 430,920 values in 342 bodies and checked
+16 additional one- and two-second window controls. Four crossed restores
+used one and twenty one-second gauges with 120 output ticks. On aligned
+samples, native latest returns the same members, times and values as bare,
+unary plus and double minus. Single minus uses the independently negated
+source values. Warm HTTP medians in milliseconds were as follows.
+
+| Members | Native latest | Frozen + | Streaming + | Frozen − | Streaming − | Frozen −(−x) | Streaming −(−x) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 3.96 | 21.88 | 4.72 | 22.54 | 4.64 | 32.69 | 4.59 |
+| 20 | 2.23 | 262.98 | 10.06 | 276.23 | 10.96 | 430.71 | 11.77 |
+
+At 20 members, the two-second streaming arms opened 20 readers, fetched
+2,420 positions, acquired 22 pages and peaked at 3,272 B of warm pins.
+Warm owned peaks were 167,645 B bare, 169,491 B for plus, 169,622 B
+for minus and 169,649 B for double minus. All final ownership was zero.
+Include the 3.41× and 4.09× paired warm CPU ratios to native for plus and
+double minus in the stage 3 profile. The candidate bare workload measured
+1.03× its predecessor's warm CPU at both roster sizes. At 20 members,
+first-use CPU ratios ranged from 0.97× to 1.54× across four restores.
+The storage traces were identical. The origin of the first-use spread
+remains open.
+[Unary window regressions, provider traces and timing](streaming-unary-window-maps-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
