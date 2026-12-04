@@ -19,6 +19,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/ownersvc"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
 )
@@ -80,6 +81,8 @@ type Dependencies struct {
 	Listeners *Listeners
 	// Handoffs carries a member's decision state from a stopped runtime of a group to the next one.
 	Handoffs *Handoffs
+	// Ownership serves the local consumers' leases and the group's answers to them.
+	Ownership *ownersvc.Service
 }
 
 func Creator(deps Dependencies) collectorapi.Creator {
@@ -146,7 +149,7 @@ func (c *Collector) Init(context.Context) error {
 		return collectorapi.PermanentError(errors.New("group state directory is not configured"))
 	case c.deps.Member.ID == "":
 		return collectorapi.PermanentError(errors.New("the Agent's unique ID is not available"))
-	case c.deps.Listeners == nil || c.deps.Handoffs == nil:
+	case c.deps.Listeners == nil || c.deps.Handoffs == nil || c.deps.Ownership == nil:
 		return collectorapi.PermanentError(errors.New("group process registries are not configured"))
 	}
 	if err := c.validateTiming(); err != nil {

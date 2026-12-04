@@ -15,6 +15,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/ownersvc"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,6 +34,7 @@ func testDeps(t *testing.T) Dependencies {
 		},
 		Listeners: NewListeners(),
 		Handoffs:  NewHandoffs(),
+		Ownership: ownersvc.New(ownersvc.Endpoint{}, nil),
 	}
 }
 
@@ -332,6 +334,11 @@ func TestCollect(t *testing.T) {
 		"members_failed":                   0,
 		"members_left":                     0,
 		"active_members":                   1,
+		"units_owned_here":                 0,
+		"units_owned_elsewhere":            0,
+		"units_no_owner":                   0,
+		"units_single_candidate":           0,
+		"units_shared_node":                0,
 	}, got)
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 

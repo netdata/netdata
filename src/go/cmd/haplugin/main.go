@@ -18,6 +18,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/cli"
 	"github.com/netdata/netdata/go/plugins/pkg/executable"
 	"github.com/netdata/netdata/go/plugins/pkg/hostinfo"
+	"github.com/netdata/netdata/go/plugins/pkg/netipcenv"
 	"github.com/netdata/netdata/go/plugins/pkg/pluginconfig"
 	"github.com/netdata/netdata/go/plugins/pkg/terminal"
 	"github.com/netdata/netdata/go/plugins/plugin/agent"
@@ -67,10 +68,14 @@ func main() {
 		os.Exit(1)
 	}
 
+	authToken, authTokenErr := netipcenv.AuthToken()
 	components := ha.New(ha.Dependencies{
-		StateDir:   pluginconfig.StateDir(),
-		MemberID:   pluginconfig.RegistryUniqueID(),
-		MemberName: agentHostname(),
+		StateDir:     pluginconfig.StateDir(),
+		MemberID:     pluginconfig.RegistryUniqueID(),
+		MemberName:   agentHostname(),
+		RunDir:       netipcenv.RunDir(),
+		AuthToken:    authToken,
+		AuthTokenErr: authTokenErr,
 	})
 
 	a := agent.New(agent.Config{
@@ -81,6 +86,7 @@ func main() {
 		VarLibDir:                 pluginconfig.VarLibDir(),
 		ModuleRegistry:            components.Collectors,
 		ProcessFunctions:          components.Functions,
+		Services:                  components.Services,
 		Secrets:                   secrets,
 		IsInsideK8s:               hostinfo.IsInsideK8sCluster(),
 		RunModePolicy:             policy.Agent(isTerminal),

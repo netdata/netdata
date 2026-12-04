@@ -20,6 +20,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/decision"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/ownersvc"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer/peertest"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
 )
@@ -66,6 +67,7 @@ func newTestCluster(t *testing.T, ids ...string) *testCluster {
 			},
 			Listeners: NewListeners(),
 			Handoffs:  NewHandoffs(),
+			Ownership: ownersvc.New(ownersvc.Endpoint{}, nil),
 		}
 	}
 	return tc

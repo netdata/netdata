@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package statusfunc serves the high availability status Function: one row per
-// member of every running group on this Agent, as the local member sees it.
+// member, or per unit, of every running group on this Agent, as the local member
+// sees it.
 package statusfunc
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -14,6 +16,9 @@ import (
 
 const (
 	methodStatus = "status"
+	paramView    = "view"
+	viewMembers  = "members"
+	viewUnits    = "units"
 	// FunctionName is the public name. It is flat, so the UI lists it with the
 	// host's other system Functions.
 	FunctionName = "ha-status"
@@ -26,12 +31,26 @@ type Deps interface {
 
 func Declarations() []funcapi.FunctionConfig {
 	return []funcapi.FunctionConfig{{
-		ID:           methodStatus,
-		FunctionName: FunctionName,
-		Name:         "High Availability",
-		UpdateEvery:  1,
-		Help:         "Members of the high availability groups configured on this Agent, with their membership, role and takeover epoch",
-		ResponseType: "table",
+		ID:             methodStatus,
+		FunctionName:   FunctionName,
+		Name:           "High Availability",
+		UpdateEvery:    1,
+		Help:           "Members of the high availability groups configured on this Agent, with their membership, role and takeover epoch, or the groups' units with their owner and candidates",
+		ResponseType:   "table",
+		RequiredParams: params(),
+	}}
+}
+
+func params() []funcapi.ParamConfig {
+	return []funcapi.ParamConfig{{
+		ID:        paramView,
+		Name:      "View",
+		Help:      "Members of each group, or the units any member of a group collects with its owner and candidates",
+		Selection: funcapi.ParamSelect,
+		Options: []funcapi.ParamOption{
+			{ID: viewMembers, Name: "Members", Default: true},
+			{ID: viewUnits, Name: "Units"},
+		},
 	}}
 }
 
@@ -47,16 +66,29 @@ type handler struct {
 	now  func() time.Time
 }
 
-func (*handler) MethodParams(context.Context, string) ([]funcapi.ParamConfig, error) { return nil, nil }
-func (*handler) Cleanup(context.Context)                                             {}
+func (*handler) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
+	if method != methodStatus {
+		return nil, nil
+	}
+	return params(), nil
+}
 
-func (h *handler) Handle(ctx context.Context, method string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
+func (*handler) Cleanup(context.Context) {}
+
+func (h *handler) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
 	if method != methodStatus {
 		return funcapi.NotFoundResponse(method)
 	}
 	if ctx.Err() != nil {
 		return funcapi.ErrorResponse(499, "High availability status request canceled")
 	}
+	if params.GetOne(paramView) == viewUnits {
+		return h.units()
+	}
+	return h.members()
+}
+
+func (h *handler) members() *funcapi.FunctionResponse {
 	groups := h.deps.Groups()
 	// Read the clock after the snapshot, so no member's time in role is negative.
 	now := h.now()
@@ -110,6 +142,79 @@ func row(group string, m status.MemberState, now time.Time) []any {
 		timeInRole,
 		since,
 		m.Status,
+	}
+}
+
+func (h *handler) units() *funcapi.FunctionResponse {
+	rows := [][]any{}
+	for _, group := range h.deps.Groups() {
+		for _, u := range group.Units {
+			rows = append(rows, unitRow(group.Name, u))
+		}
+	}
+	cols := funcapi.Columns(unitColumns(), func(c funcapi.ColumnMeta) funcapi.ColumnMeta { return c })
+	return &funcapi.FunctionResponse{
+		Status: 200,
+		Help: "One row per unit that this Agent's member or a peer it sees has in every running group: a target " +
+			"that collection plugins coordinate through the group. The owner collects the unit; the candidates are " +
+			"the members whose plugins have it, so with one candidate no other member can take it over. A unit has " +
+			"no owner only while no active member is visible.",
+		Columns:           cols.BuildColumns(),
+		Data:              rows,
+		DefaultSortColumn: "Group",
+	}
+}
+
+func unitRow(group string, u status.UnitState) []any {
+	names := make([]string, 0, len(u.Candidates))
+	ids := make([]string, 0, len(u.Candidates))
+	for _, m := range u.Candidates {
+		names = append(names, memberName(m))
+		ids = append(ids, m.ID)
+	}
+	return []any{
+		group + "/" + u.ID,
+		group,
+		u.ID,
+		memberName(u.Owner),
+		u.Owner.ID,
+		strings.Join(names, ", "),
+		strings.Join(ids, ", "),
+		len(u.Candidates),
+	}
+}
+
+// memberName is a member's host name, or its ID while the name is not known.
+func memberName(m status.Member) string {
+	if m.Name != "" {
+		return m.Name
+	}
+	return m.ID
+}
+
+func unitColumns() []funcapi.ColumnMeta {
+	return []funcapi.ColumnMeta{
+		{
+			Name:      "Key",
+			Tooltip:   "Group and unit",
+			Type:      funcapi.FieldTypeString,
+			UniqueKey: true,
+		},
+		textColumn("Group", "High availability group, named after its job", true),
+		textColumn("Unit", "Unit identifier the collection plugins report: one coordinated target", true),
+		textColumn("Owner", "Host name of the member that collects the unit; empty while no owner is decided", true),
+		textColumn("Owner ID", "Unique ID of the owner's Agent (its machine GUID)", false),
+		textColumn("Candidates", "Host names of the members whose plugins have the unit", true),
+		textColumn("Candidate IDs", "Unique IDs of the candidates' Agents", false),
+		{
+			Name:      "Candidate Count",
+			Tooltip:   "Number of members whose plugins have the unit; 1 means no other member can take it over",
+			Type:      funcapi.FieldTypeInteger,
+			Visible:   true,
+			Sortable:  true,
+			Transform: funcapi.FieldTransformNumber,
+			Filter:    funcapi.FieldFilterRange,
+		},
 	}
 }
 

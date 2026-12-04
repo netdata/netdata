@@ -349,14 +349,25 @@ func TestStatusFunctionSatisfiesUISchema(t *testing.T) {
 	a := startAgent(t, configDir(t, "jobs:\n  - name: files\n"), t.TempDir())
 	a.enable(t, "ha:collector:group:files")
 	a.waitEpochs(t, map[string]uint64{"files": 1})
-	for name, test := range map[string]struct{ command, payload string }{
-		"info": {command: "ha-status info"},
-		"data": {command: "ha-status"},
-		"body": {command: "ha-status", payload: `{"timeout":120000,"last":200}`},
+	for name, test := range map[string]struct {
+		command, payload string
+		// column is one the requested view has and the other view lacks.
+		column string
+	}{
+		"info":       {command: "ha-status info"},
+		"data":       {command: "ha-status", column: "Member"},
+		"body":       {command: "ha-status", payload: `{"timeout":120000,"last":200}`, column: "Member"},
+		"units":      {command: "ha-status view:units", column: "Candidate Count"},
+		"units body": {command: "ha-status", payload: `{"timeout":120000,"selections":{"view":["units"]}}`, column: "Candidate Count"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			response := a.mustRequest(t, test.command, test.payload)
 			require.NoError(t, schema.Validate(response))
+			if test.column != "" {
+				columns, ok := response["columns"].(map[string]any)
+				require.True(t, ok, "no columns")
+				assert.Contains(t, columns, test.column)
+			}
 		})
 	}
 	a.stop(t)

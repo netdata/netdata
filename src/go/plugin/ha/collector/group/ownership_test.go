@@ -1,0 +1,346 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package group
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/pkg/netipcenv"
+	"github.com/netdata/netdata/go/plugins/pkg/ownership"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/ownersvc"
+	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
+)
+
+const testAuthToken = 0x5eed
+
+// ownershipWait bounds a consumer's reaction to a decision: one renewal, the provider's reply and slack.
+const ownershipWait = ownership.DefaultRenew + 2*testSlack
+
+// withOwnership gives every member of the cluster its own ownership service on its own endpoint, as each member is a
+// separate Agent, and serves it for the test's lifetime.
+func withOwnership(t *testing.T, tc *testCluster) map[string]string {
+	t.Helper()
+	runDirs := make(map[string]string)
+	for _, id := range tc.ids {
+		runDir := shortRunDir(t)
+		svc := ownersvc.New(ownersvc.Endpoint{RunDir: runDir, AuthToken: testAuthToken}, mutedLogger())
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { svc.Run(ctx); close(done) }()
+		t.Cleanup(func() { cancel(); <-done })
+		deps := tc.deps[id]
+		deps.Ownership = svc
+		tc.deps[id] = deps
+		runDirs[id] = runDir
+	}
+	return runDirs
+}
+
+// shortRunDir returns a run directory short enough for a Unix socket path.
+func shortRunDir(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return t.TempDir()
+	}
+	dir, err := os.MkdirTemp("/tmp", "nd_ha_")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func mutedLogger() *logger.Logger {
+	l := logger.New()
+	l.Mute()
+	return l
+}
+
+// testConsumer is one collection plugin of a member, holding units through its member's endpoint.
+type testConsumer struct {
+	*ownership.Consumer
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func startConsumer(t *testing.T, runDir string, units map[string]ownership.Unit) *testConsumer {
+	t.Helper()
+	c, err := ownership.NewConsumer(ownership.ConsumerConfig{
+		RunDir:    runDir,
+		AuthToken: testAuthToken,
+		Name:      "test.plugin",
+		Log:       mutedLogger(),
+	})
+	require.NoError(t, err)
+	for key, u := range units {
+		c.Set(key, u)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	tcons := &testConsumer{Consumer: c, cancel: cancel, done: make(chan struct{})}
+	go func() { c.Run(ctx); close(tcons.done) }()
+	t.Cleanup(tcons.stop)
+	return tcons
+}
+
+func (c *testConsumer) stop() {
+	c.cancel()
+	<-c.done
+}
+
+func (c *testConsumer) decision(key string) ownership.Decision {
+	d, _ := c.Decision(key)
+	return d
+}
+
+func unit(id string, node byte) ownership.Unit {
+	u := ownership.Unit{ID: id, Group: testGroup, Module: "snmp", Job: id}
+	if node != 0 {
+		u.NodeID = [16]byte{node}
+	}
+	return u
+}
+
+var (
+	ownedAnswer   = ownership.Decision{Collect: true, Answer: ownership.StatusOwned}
+	standbyAnswer = ownership.Decision{Collect: false, Answer: ownership.StatusStandby}
+)
+
+// unitRows returns the member's view of the group's units.
+func (tc *testCluster) unitRows(id string) []status.UnitState {
+	for _, g := range tc.deps[id].Registry.Groups() {
+		return g.Units
+	}
+	return nil
+}
+
+func (tc *testCluster) member(id string) status.Member {
+	return tc.deps[id].Member
+}
+
+// A unit two members have is collected by exactly one of them. When that member fails, the other takes the unit
+// over; when the failed member returns, the unit stays where it is.
+func TestOwnershipOneOwnerFailoverNoFailback(t *testing.T) {
+	ids := []string{"a", "b"}
+	tc := newTestCluster(t, ids...)
+	runDirs := withOwnership(t, tc)
+	tc.startAll()
+	consumers := map[string]*testConsumer{}
+	for _, id := range ids {
+		consumers[id] = startConsumer(t, runDirs[id], map[string]ownership.Unit{"job": unit("manual:x", 0)})
+	}
+	active := tc.waitOneActive(2*testHoldDown+testSlack, ids...)
+	other := tc.others(active)[0]
+
+	tc.wait(ownershipWait, "one owner of the unit", func() bool {
+		return consumers[active].decision("job") == ownedAnswer && consumers[other].decision("job") == standbyAnswer
+	})
+	want := []status.UnitState{{
+		ID:         "manual:x",
+		Owner:      tc.member(active),
+		Candidates: []status.Member{tc.member("a"), tc.member("b")},
+	}}
+	tc.wait(testSlack, "both members show the owner", func() bool {
+		return assert.ObjectsAreEqual(want, tc.unitRows("a")) && assert.ObjectsAreEqual(want, tc.unitRows("b"))
+	})
+
+	// The owner's host fails: its plugin goes with it, and its peers stop hearing from it.
+	consumers[active].stop()
+	var addrs []string
+	for _, id := range ids {
+		addrs = append(addrs, tc.addrs[id])
+	}
+	tc.net.Isolate(tc.addrs[active], addrs)
+	tc.wait(testFailureTimeout+testHoldDown+ownershipWait, "the other member takes the unit over", func() bool {
+		return consumers[other].decision("job") == ownedAnswer
+	})
+
+	// The failed host returns with its plugin: the unit does not move back. A restarted process carries nothing over.
+	tc.net.Heal()
+	tc.stop(active)
+	deps := tc.deps[active]
+	deps.Handoffs = NewHandoffs()
+	tc.deps[active] = deps
+	tc.start(active)
+	consumers[active] = startConsumer(t, runDirs[active], map[string]ownership.Unit{"job": unit("manual:x", 0)})
+	tc.wait(testFailureTimeout+testHoldDown+ownershipWait, "the returning member stands by", func() bool {
+		return consumers[active].decision("job") == standbyAnswer
+	})
+	for deadline := time.Now().Add(ownershipWait); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		require.Equal(t, ownedAnswer, consumers[other].decision("job"), "the unit stays with the member that took it")
+		require.Equal(t, standbyAnswer, consumers[active].decision("job"))
+	}
+}
+
+// A unit only one member has is collected there, whichever member is active, and every member shows it with a
+// single candidate.
+func TestOwnershipSingleCandidate(t *testing.T) {
+	ids := []string{"a", "b"}
+	tc := newTestCluster(t, ids...)
+	runDirs := withOwnership(t, tc)
+	tc.startAll()
+	tc.waitOneActive(2*testHoldDown+testSlack, ids...)
+	only := startConsumer(t, runDirs["b"], map[string]ownership.Unit{"job": unit("manual:y", 0)})
+
+	tc.wait(ownershipWait, "the only candidate owns the unit", func() bool {
+		return only.decision("job") == ownedAnswer
+	})
+	want := []status.UnitState{{
+		ID:         "manual:y",
+		Owner:      tc.member("b"),
+		Candidates: []status.Member{tc.member("b")},
+	}}
+	tc.wait(testSlack, "both members show one candidate", func() bool {
+		return assert.ObjectsAreEqual(want, tc.unitRows("a")) && assert.ObjectsAreEqual(want, tc.unitRows("b"))
+	})
+	for _, id := range ids {
+		got, err := collectSeries(tc, id)
+		require.NoError(t, err)
+		assert.Equal(t, 1.0, float64(got["units_single_candidate"]), id)
+		assert.Equal(t, 1.0, float64(got["units_owned_here"]+got["units_owned_elsewhere"]), id)
+	}
+}
+
+// Two units that report into one node, on different members, are flagged on every member.
+func TestOwnershipSharedNode(t *testing.T) {
+	ids := []string{"a", "b"}
+	tc := newTestCluster(t, ids...)
+	runDirs := withOwnership(t, tc)
+	tc.startAll()
+	tc.waitOneActive(2*testHoldDown+testSlack, ids...)
+	startConsumer(t, runDirs["a"], map[string]ownership.Unit{"job": unit("manual:core-a", 9)})
+	startConsumer(t, runDirs["b"], map[string]ownership.Unit{
+		"job":   unit("manual:core-b", 9),
+		"other": unit("manual:edge", 8),
+	})
+
+	for _, id := range ids {
+		tc.wait(ownershipWait, fmt.Sprintf("member %s flags the shared node", id), func() bool {
+			got, err := collectSeries(tc, id)
+			return err == nil && got["units_shared_node"] == 2
+		})
+	}
+}
+
+// When the coordinator stops, its plugins keep collecting what they collected and keep standing by where they stood
+// by.
+func TestOwnershipCoordinatorStopKeepsConsumers(t *testing.T) {
+	ids := []string{"a", "b"}
+	tc := newTestCluster(t, ids...)
+	svcRunDirs := make(map[string]string)
+	stops := make(map[string]func())
+	for _, id := range ids {
+		runDir := shortRunDir(t)
+		svc := ownersvc.New(ownersvc.Endpoint{RunDir: runDir, AuthToken: testAuthToken}, mutedLogger())
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { svc.Run(ctx); close(done) }()
+		stops[id] = func() { cancel(); <-done }
+		t.Cleanup(stops[id])
+		deps := tc.deps[id]
+		deps.Ownership = svc
+		tc.deps[id] = deps
+		svcRunDirs[id] = runDir
+	}
+	tc.startAll()
+	consumers := map[string]*testConsumer{}
+	for _, id := range ids {
+		consumers[id] = startConsumer(t, svcRunDirs[id], map[string]ownership.Unit{"job": unit("manual:x", 0)})
+	}
+	active := tc.waitOneActive(2*testHoldDown+testSlack, ids...)
+	other := tc.others(active)[0]
+	tc.wait(ownershipWait, "one owner of the unit", func() bool {
+		return consumers[active].decision("job") == ownedAnswer && consumers[other].decision("job") == standbyAnswer
+	})
+
+	// The coordinators stop: the groups first, then the endpoints, as the process does.
+	for _, id := range ids {
+		tc.stop(id)
+	}
+	for _, id := range ids {
+		stops[id]()
+	}
+	for deadline := time.Now().Add(2 * ownershipWait); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		require.True(t, consumers[active].decision("job").Collect, "the owner's plugin keeps collecting")
+		require.False(t, consumers[other].decision("job").Collect, "the other plugin keeps standing by")
+	}
+}
+
+// consumerChildEnv makes the test binary act as the collection plugin of TestOwnershipAcrossProcesses.
+const consumerChildEnv = "HA_TEST_OWNERSHIP_CONSUMER"
+
+// A collection plugin in another process reaches the coordinator through the endpoint that both derive from the
+// Agent's environment (NETDATA_RUN_DIR verbatim and NETDATA_INVOCATION_ID), and collects the unit its member owns.
+// A NETDATA_RUN_DIR set for the test is used as given, so a run can check a particular directory string, such as
+// the Windows Agent's.
+func TestOwnershipAcrossProcesses(t *testing.T) {
+	if os.Getenv(consumerChildEnv) == "1" {
+		runConsumerChild(t)
+		return
+	}
+	if os.Getenv("NETDATA_RUN_DIR") == "" {
+		t.Setenv("NETDATA_RUN_DIR", shortRunDir(t))
+	}
+	t.Setenv("NETDATA_INVOCATION_ID", "6f1c2a4e-9b3d-4c5e-8f70-a1b2c3d4e5f6")
+	token, err := netipcenv.AuthToken()
+	require.NoError(t, err)
+
+	deps := testDeps(t)
+	deps.Ownership = ownersvc.New(ownersvc.Endpoint{RunDir: netipcenv.RunDir(), AuthToken: token}, mutedLogger())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { deps.Ownership.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	_, err = startGroup(t, newGroup(deps, testGroup))
+	require.NoError(t, err)
+	select {
+	case <-deps.Ownership.Listening():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the endpoint did not open")
+	}
+
+	child, cancelChild := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelChild()
+	cmd := exec.CommandContext(child, os.Args[0], "-test.run=^TestOwnershipAcrossProcesses$", "-test.count=1", "-test.v")
+	cmd.Env = append(os.Environ(), consumerChildEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "the consumer process failed:\n%s", out)
+	t.Logf("consumer process:\n%s", out)
+}
+
+func runConsumerChild(t *testing.T) {
+	token, err := netipcenv.AuthToken()
+	require.NoError(t, err)
+	c, err := ownership.NewConsumer(ownership.ConsumerConfig{
+		RunDir:    netipcenv.RunDir(),
+		AuthToken: token,
+		Name:      "test.plugin",
+		Log:       mutedLogger(),
+	})
+	require.NoError(t, err)
+	c.Set("job", unit("manual:x", 0))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { c.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	deadline := time.Now().Add(ownershipWait)
+	for {
+		d, _ := c.Decision("job")
+		if d == ownedAnswer {
+			t.Logf("run directory %q: the unit is owned", netipcenv.RunDir())
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run directory %q: decision %+v, want %+v", netipcenv.RunDir(), d, ownedAnswer)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}

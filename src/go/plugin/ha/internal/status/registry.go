@@ -64,10 +64,22 @@ type MemberState struct {
 	Status string
 }
 
-// Group is a snapshot of one running group and its members.
+// UnitState is what a group knows about one ownership unit: the member that collects it and the members that have
+// it.
+type UnitState struct {
+	ID string
+	// Owner is the member that collects the unit; empty when no owner is decided.
+	Owner Member
+	// Candidates are the visible members whose consumers hold the unit, sorted by ID. One candidate means no other
+	// member can take the unit over.
+	Candidates []Member
+}
+
+// Group is a snapshot of one running group: its members and the units any of them has.
 type Group struct {
 	Name    string
 	Members []MemberState
+	Units   []UnitState
 }
 
 // Registry is the set of running groups. It is safe for concurrent use.
@@ -80,6 +92,7 @@ type Registry struct {
 type published struct {
 	token   uint64
 	members []MemberState
+	units   []UnitState
 	promote func()
 }
 
@@ -116,13 +129,14 @@ func (r *Registry) Publish(group string, members []MemberState, promote func()) 
 	}
 }
 
-// Update replaces the group's rows, unless a successor replaced the publication.
-func (p *Publication) Update(members []MemberState) {
+// Update replaces the group's member and unit rows, unless a successor replaced the publication.
+func (p *Publication) Update(members []MemberState, units []UnitState) {
 	r := p.registry
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if entry, ok := r.groups[p.group]; ok && entry.token == p.token {
 		entry.members = slices.Clone(members)
+		entry.units = slices.Clone(units)
 		r.groups[p.group] = entry
 	}
 }
@@ -138,7 +152,8 @@ func (p *Publication) Close() {
 	})
 }
 
-// Groups returns every published group, sorted by name.
+// Groups returns every published group, sorted by name. A unit's candidate list is shared with the registry and
+// MUST NOT be modified.
 func (r *Registry) Groups() []Group {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -147,6 +162,7 @@ func (r *Registry) Groups() []Group {
 		groups = append(groups, Group{
 			Name:    name,
 			Members: slices.Clone(entry.members),
+			Units:   slices.Clone(entry.units),
 		})
 	}
 	slices.SortFunc(groups, func(a, b Group) int { return strings.Compare(a.Name, b.Name) })

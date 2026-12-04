@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -45,4 +46,35 @@ func TestTimeInRoleIsNeverNegative(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, rows, 1)
 	assert.Equal(t, int64(0), rows[0][9], "Time In Role")
+}
+
+type unitDeps struct{}
+
+func (unitDeps) Groups() []status.Group {
+	a := status.Member{ID: "id-a", Name: "poller-a"}
+	b := status.Member{ID: "id-b"}
+	return []status.Group{{
+		Name: "pollers",
+		Units: []status.UnitState{
+			{ID: "manual:core", Owner: a, Candidates: []status.Member{a, b}},
+			{ID: "target:3f2a", Candidates: []status.Member{b}},
+		},
+	}}
+}
+
+func TestUnitsView(t *testing.T) {
+	h := New(unitDeps{})
+	params := funcapi.ResolvedParams{paramView: {IDs: []string{viewUnits}}}
+
+	resp := h.Handle(context.Background(), methodStatus, params)
+	require.Equal(t, 200, resp.Status)
+	assert.Equal(t, [][]any{
+		{"pollers/manual:core", "pollers", "manual:core", "poller-a", "id-a", "poller-a, id-b", "id-a, id-b", 2},
+		{"pollers/target:3f2a", "pollers", "target:3f2a", "", "", "id-b", "id-b", 1},
+	}, resp.Data)
+
+	// Without the parameter, the Function lists members.
+	resp = h.Handle(context.Background(), methodStatus, nil)
+	require.Equal(t, 200, resp.Status)
+	assert.Equal(t, [][]any{}, resp.Data)
 }
