@@ -4,15 +4,17 @@
 #include <errno.h>
 #include <stdlib.h>
 
-#include "netdata_fd.skel.h"
+#include "netdata_fd.elf.h"
 
+#include "../bpf_object.h"
 #include "../percpu_array.h"
 #include "../pidmap/maps.h"
 #include "../pidring/maps.h"
 #include "reader_libbpf.h"
 
 struct nd_fd_reader {
-    struct netdata_fd *object;
+    struct bpf_object *object;
+    struct bpf_map *global;
     struct nd_percpu_u64_array global_scratch;
     struct bpf_link *open_link;
     struct bpf_link *close_link;
@@ -27,7 +29,7 @@ void nd_fd_close(struct nd_fd_reader *reader)
     bpf_link__destroy(reader->compat_close);
     bpf_link__destroy(reader->close_link);
     bpf_link__destroy(reader->open_link);
-    netdata_fd__destroy(reader->object);
+    bpf_object__close(reader->object);
     free(reader->global_scratch.cpu_values);
     free(reader);
 }
@@ -44,52 +46,49 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, const char *c
     if (!reader)
         return -ENOMEM;
 
-    const struct bpf_object_open_opts options = {
-        .sz = sizeof(options),
-        .bpf_token_path = "",
-    };
     *operation = "open embedded fd object";
-    reader->object = netdata_fd__open_opts(&options);
+    struct bpf_object *object = nd_bpf_object_open(netdata_fd_elf, sizeof(netdata_fd_elf), "netdata_fd", NULL);
+    reader->object = object;
     int status;
-    if (!reader->object) {
+    if (!object) {
         status = -errno;
         goto fail;
     }
 
-    struct netdata_fd *object = reader->object;
+    reader->global = bpf_object__find_map_by_name(object, "tbl_fd_global");
     *operation = "validate tbl_fd_global map";
-    if (!nd_percpu_u64_array_matches(object->maps.tbl_fd_global, ND_FD_COUNTERS)) {
+    if (!nd_percpu_u64_array_matches(reader->global, ND_FD_COUNTERS)) {
         status = -EINVAL;
         goto fail;
     }
 
-    struct bpf_program *open_program = object->progs.fd_host_open;
-    struct bpf_program *close_program = object->progs.fd_host_close;
     *operation = "probe support for fd PID ring buffers";
     int mode = nd_pid_select_mode(collect_pids);
     if (mode < 0) {
         status = mode;
         goto fail;
     }
-    if (mode == ND_PID_RING) {
-        open_program = object->progs.netdata_sys_open_buffer;
-        close_program = object->progs.netdata_close_buffer;
-    } else if (mode == ND_PID_MAP) {
-        open_program = object->progs.fd_map_open;
-        close_program = object->progs.fd_map_close;
-    }
-
+    static const struct {
+        const char *open;
+        const char *close;
+    } programs[] = {
+        [ND_PID_HOST] = {"fd_host_open", "fd_host_close"},
+        [ND_PID_RING] = {"netdata_sys_open_buffer", "netdata_close_buffer"},
+        [ND_PID_MAP] = {"fd_map_open", "fd_map_close"},
+    };
     *operation = "select fd programs";
-    status = nd_pid_ring_select_programs(object->obj, open_program, close_program);
+    struct bpf_program *open_program = bpf_object__find_program_by_name(object, programs[mode].open);
+    struct bpf_program *close_program = bpf_object__find_program_by_name(object, programs[mode].close);
+    status = nd_pid_ring_select_programs(object, open_program, close_program);
     if (status)
         goto fail;
 
-    struct bpf_map *events = object->maps.fd_events;
+    struct bpf_map *events = bpf_object__find_map_by_name(object, "fd_events");
     status = nd_pid_ring_prepare_map(events, mode == ND_PID_RING, operation);
     if (status)
         goto fail;
 
-    struct bpf_map *pid = object->maps.fd_pid_counts;
+    struct bpf_map *pid = bpf_object__find_map_by_name(object, "fd_pid_counts");
     *operation = mode == ND_PID_MAP ? "validate fd_pid_counts map" : "exclude unused fd_pid_counts map";
     status = nd_pid_map_prepare(pid, mode == ND_PID_MAP, ND_FD_PID_COUNTERS);
     if (status)
@@ -105,7 +104,7 @@ int nd_fd_open(struct nd_fd_reader **out, const char *open_target, const char *c
         *operation = "load fd PID map probes";
     else
         *operation = "load fd host counters";
-    status = netdata_fd__load(object);
+    status = bpf_object__load(object);
     if (status)
         goto fail;
 
@@ -157,7 +156,7 @@ fail:
 int nd_fd_read(struct nd_fd_reader *reader, struct nd_fd_snapshot *out, uint32_t *failed_key)
 {
     struct nd_fd_snapshot snapshot;
-    int status = nd_percpu_u64_array_read(&reader->global_scratch, reader->object->maps.tbl_fd_global,
+    int status = nd_percpu_u64_array_read(&reader->global_scratch, reader->global,
                                         snapshot.counters, ND_FD_COUNTERS, failed_key);
     if (status)
         return status;

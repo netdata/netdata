@@ -40,6 +40,9 @@ static inline int nd_pid_select_mode(bool collect_pids)
 static inline int nd_pid_ring_select_programs(struct bpf_object *obj,
                                              struct bpf_program *first, struct bpf_program *second)
 {
+    if (!first || !second)
+        return -ENOENT;
+
     struct bpf_program *prog;
     bpf_object__for_each_program(prog, obj) {
         int status = bpf_program__set_autoload(prog, prog == first || prog == second);
@@ -51,13 +54,13 @@ static inline int nd_pid_ring_select_programs(struct bpf_object *obj,
 
 static inline int nd_pid_ring_prepare_map(struct bpf_map *events, bool use_ring, const char **operation)
 {
-    if (!use_ring) {
-        *operation = "exclude unused PID ring map";
+    *operation = use_ring ? "validate PID ring map" : "exclude unused PID ring map";
+    if (!events)
+        return -ENOENT;
+    if (!use_ring)
         return bpf_map__set_autocreate(events, false);
-    }
 
-    *operation = "validate PID ring map";
-    return events && bpf_map__type(events) == BPF_MAP_TYPE_RINGBUF ? 0 : -EINVAL;
+    return bpf_map__type(events) == BPF_MAP_TYPE_RINGBUF ? 0 : -EINVAL;
 }
 
 #endif
