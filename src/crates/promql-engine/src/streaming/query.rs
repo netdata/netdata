@@ -603,6 +603,15 @@ impl Plan {
                 && match (s.skip_histogram_buckets, &maps[..]) {
                     (false, [Map::Histogram { .. }]) => true,
                     (
+                        false,
+                        [
+                            Map::Function(
+                                PointwiseFunction::HistogramStdVar
+                                | PointwiseFunction::HistogramStdDev,
+                            ),
+                        ],
+                    ) => matches!(function, RangeFunction::Rate(RateFunction::Extrapolated(_))),
+                    (
                         true,
                         [
                             Map::Function(
@@ -613,8 +622,10 @@ impl Plan {
                         ],
                     ) => matches!(
                         function,
-                        RangeFunction::Rate(RateFunction::Instant { .. })
-                            | RangeFunction::Fold(FoldKind::First | FoldKind::Last)
+                        RangeFunction::Rate(_)
+                            | RangeFunction::Fold(
+                                FoldKind::First | FoldKind::Last | FoldKind::Sum | FoldKind::Avg
+                            )
                     ),
                     _ => false,
                 };
@@ -1047,6 +1058,13 @@ impl Plan {
                                 &mut captures,
                                 work,
                             )?;
+                            if let Some((
+                                crate::histogram_stats::Projection::Histogram { hint, .. },
+                                _,
+                            )) = projected
+                            {
+                                windows.remember_header_hint(hint, account);
+                            }
                         }
                         if s.time_ms == next_tick && next_tick < self.last {
                             if windows
@@ -1182,8 +1200,24 @@ impl Plan {
         loop {
             let mut last_seen = None;
             let mut count = 0;
+            let mut decoder = window
+                .first_hint
+                .map(|_| crate::histogram_stats::StatisticsDecoder::default());
             // The forward scan already proved the right edge. Each pass ends at the last live member.
-            reader.replay_window(start, last_member, control, |sample, _| {
+            reader.replay_window(start, last_member, control, |mut sample, _| {
+                let mut projected = decoder
+                    .as_mut()
+                    .map(|d| d.next_accounted(sample.value, control, account))
+                    .transpose()?;
+                if let Some((projection, _)) = &mut projected {
+                    if count == 0
+                        && let crate::histogram_stats::Projection::Histogram { hint, .. } =
+                            projection
+                    {
+                        *hint = window.first_hint.expect("forward header hint");
+                    }
+                    sample.value = projection.as_ref();
+                }
                 let sample = numeric::first_window_view(sample, grid);
                 if !sample.value.is_stale() {
                     if matches!(sample.value, SampleValueRef::Float(_)) {

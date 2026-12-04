@@ -172,7 +172,10 @@ impl<T: Copy> WeightedWindows<T> {
         Ok(())
     }
 
-    fn drain_states_before(&mut self, time: i64) -> impl Iterator<Item = (i64, u64, u128, T)> + '_ {
+    fn drain_states_before(
+        &mut self,
+        time: i64,
+    ) -> impl ExactSizeIterator<Item = (i64, u64, u128, T)> + '_ {
         let expired = self
             .windows
             .active
@@ -198,7 +201,7 @@ impl WeightedWindows {
         self.receive_with(sample, last, schedule, (), control, work)
     }
 
-    fn drain_before(&mut self, time: i64) -> impl Iterator<Item = (i64, u64, u128)> + '_ {
+    fn drain_before(&mut self, time: i64) -> impl ExactSizeIterator<Item = (i64, u64, u128)> + '_ {
         self.drain_states_before(time)
             .map(|(end, count, units, ())| (end, count, units))
     }
@@ -622,6 +625,29 @@ pub(crate) struct HistogramMemberships {
     memberships: WeightedWindows,
     // The newest histogram supplies the time and source start of every active singleton.
     latest: (i64, i64),
+    // The statistics iterator may infer the opening sample's hint from outside this window.
+    first_hints: Option<AccountedBox<AccountedVec<u8>>>,
+}
+
+#[cfg(any(test, feature = "qualification"))]
+impl HistogramMemberships {
+    fn drain_before(
+        &mut self,
+        time: i64,
+    ) -> impl Iterator<Item = (i64, u64, u128, Option<u8>)> + '_ {
+        let windows = self.memberships.drain_before(time);
+        let mut hints = self.first_hints.as_mut().map(|h| h.drain(..windows.len()));
+        windows.map(move |(tick, count, units)| {
+            (
+                tick,
+                count,
+                units,
+                hints
+                    .as_mut()
+                    .map(|h| h.next().expect("one hint per opening")),
+            )
+        })
+    }
 }
 
 #[cfg(any(test, feature = "qualification"))]
@@ -631,6 +657,7 @@ pub(crate) struct HistogramWindow {
     pub(crate) count: u64,
     pub(crate) last_member: i64,
     pub(crate) needs_replay: bool,
+    pub(crate) first_hint: Option<u8>,
 }
 
 #[cfg(any(test, feature = "qualification"))]
@@ -639,6 +666,7 @@ impl HistogramWindow {
         tick: i64,
         count: u64,
         latest: (i64, i64),
+        first_hint: Option<u8>,
         operator: Option<RollingOperator>,
         schedule: WindowSchedule,
     ) -> Self {
@@ -646,6 +674,7 @@ impl HistogramWindow {
             tick,
             count,
             last_member: latest.0,
+            first_hint,
             needs_replay: operator
                 .is_some_and(|op| op.needs_histogram_pass(count, tick, schedule, latest)),
         }
@@ -842,6 +871,7 @@ impl MovingWindows {
                         HistogramMemberships {
                             memberships: WeightedWindows::new(first, account),
                             latest: (sample.time_ms, sample.start_time_ms),
+                            first_hints: None,
                         },
                         &AllocationContext::new(account, MemoryKind::Workspace),
                     )
@@ -854,6 +884,22 @@ impl MovingWindows {
             return Ok(());
         }
         values.receive(sample, ticks, schedule, control, captures, work)
+    }
+
+    pub(crate) fn remember_header_hint(&mut self, hint: u8, account: &QueryAccounting) {
+        if let Self::Fold {
+            histograms: Some(histograms),
+            replay_histograms: true,
+            ..
+        } = self
+        {
+            let len = histograms.memberships.windows.active.len();
+            let hints = histograms.first_hints.get_or_insert_with(|| {
+                let context = AllocationContext::new(account, MemoryKind::Workspace);
+                AccountedBox::new(AccountedVec::new_in(Some(&context)), &context)
+            });
+            hints.resize(len, hint);
+        }
     }
 
     pub(crate) fn histogram_operator(&self) -> Option<RollingOperator> {
@@ -889,6 +935,7 @@ impl MovingWindows {
                 tick,
                 histograms.memberships.windows.position - before,
                 histograms.latest,
+                histograms.first_hints.as_ref().map(|h| h[first]),
                 Some(*kind),
                 schedule,
             )
@@ -1032,16 +1079,16 @@ impl MovingWindows {
             );
         };
         let latest = histograms.latest;
-        let mut histograms = histograms.memberships.drain_before(time).peekable();
+        let mut histograms = histograms.drain_before(time).peekable();
         // Drain in tick order; the final call emits histogram-only windows after the last float.
         let mut complete = |float: Option<(i64, Option<f64>, u64, bool)>| {
-            while let Some((tick, count, weight)) =
-                histograms.next_if(|(tick, _, _)| float.is_none_or(|(end, _, _, _)| *tick < end))
+            while let Some((tick, count, weight, hint)) =
+                histograms.next_if(|(tick, _, _, _)| float.is_none_or(|(end, _, _, _)| *tick < end))
             {
                 control.check()?;
                 let units = report_units(weight, account);
                 let window =
-                    HistogramWindow::new(tick, count, latest, histogram_operator, schedule);
+                    HistogramWindow::new(tick, count, latest, hint, histogram_operator, schedule);
                 if window.needs_replay {
                     let result = replay(window)?;
                     emit(
@@ -1055,7 +1102,8 @@ impl MovingWindows {
                 }
             }
             if let Some((end, value, units, overlap)) = float {
-                if let Some((_, _, weight)) = histograms.next_if(|(tick, _, _)| *tick == end) {
+                if let Some((_, _, weight, _)) = histograms.next_if(|(tick, _, _, _)| *tick == end)
+                {
                     let (value, note) = if histogram_operator.is_some() {
                         (None, AnnotationKind::MixedFloatsHistograms)
                     } else {

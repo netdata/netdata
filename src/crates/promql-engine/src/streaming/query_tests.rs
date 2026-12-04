@@ -163,6 +163,74 @@ fn moving_histogram_headers_use_the_original_buckets_for_reset_detection() {
 }
 
 #[test]
+fn moving_header_replay_keeps_the_first_members_inferred_reset() {
+    use crate::histogram::{FloatHistogram, NOT_RESET, Span, UNKNOWN_RESET};
+
+    fn sample(index: usize) -> Sample {
+        let buckets = if index == 0 { [8.0, 2.0] } else { [2.0, 8.0] };
+        Sample {
+            time_ms: [6000, 7000, 8000][index],
+            start_time_ms: 0,
+            value: SampleValue::FloatHistogram(FloatHistogram {
+                reset_hint: if index == 2 { NOT_RESET } else { UNKNOWN_RESET },
+                count: 10.0,
+                sum: 20.0,
+                positive_spans: Some(
+                    vec![Span {
+                        offset: 0,
+                        length: 2,
+                    }]
+                    .into(),
+                ),
+                positive_buckets: Some(buckets.to_vec().into()),
+                ..Default::default()
+            }),
+        }
+    }
+
+    let engine = Engine::default();
+    let control = Control::default();
+    for (function, count) in [("sum", 20.0_f64), ("avg", 10.0)] {
+        let expression = format!("histogram_count({function}_over_time(counter_total[2s]))");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        for first in [7000, 8000] {
+            let mut provider = FixtureProvider::new(3, 1, 1);
+            provider.series[0].source.sample = sample;
+            let (answer, work) = collect(&query, &provider, range(first, 8000, 1000), true);
+            let steps = if first == 7000 { 2 } else { 1 };
+            assert_eq!(answer.series.len(), 1);
+            let expected: Vec<_> = (0..steps)
+                .map(|i| (first + i * 1000, count.to_bits()))
+                .collect();
+            assert_eq!(floats(&answer.series[0]), expected);
+            let notes: Vec<_> = answer.annotations.iter().map(|note| note.kind).collect();
+            if first == 7000 {
+                assert!(matches!(
+                    &notes[..],
+                    [AnnotationKind::HistogramCounterResetCollision(_)]
+                ));
+            } else {
+                assert!(notes.is_empty());
+            }
+            let stats = work.statistics.samples;
+            assert_eq!(stats.total_queryable_samples, 22 * steps as u64);
+            assert_eq!(stats.samples_read, 11 * (steps as u64 + 1));
+            assert_eq!(
+                provider.series[0]
+                    .source
+                    .counters
+                    .opened
+                    .load(Ordering::Relaxed),
+                1
+            );
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn moving_sum_and_average_replay_only_the_histogram_suffix_after_a_float() {
     use crate::histogram::FloatHistogram;
 
