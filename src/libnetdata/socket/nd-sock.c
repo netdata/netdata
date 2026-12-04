@@ -48,9 +48,20 @@ static bool nd_sock_open_ssl(ND_SOCK *s) {
             // would be accepted. An IP literal must match an iPAddress SAN, anything else a
             // dNSName, the same way the ACLK clients verify the cloud.
             if(s->verify_certificate) {
+                // an IPv6 scope id (%iface) selects a local interface, it is not part of the
+                // certificate name
+                CLEAN_CHAR_P *expected = strdupz(s->sni_hostname);
+                char *scope = strchr(expected, '%');
+                if(scope)
+                    *scope = '\0';
+
                 X509_VERIFY_PARAM *param = SSL_get0_param(s->ssl.conn);
-                if(!X509_VERIFY_PARAM_set1_ip_asc(param, s->sni_hostname) &&
-                   !X509_VERIFY_PARAM_set1_host(param, s->sni_hostname, 0)) {
+
+                // an empty name clears the expected hosts (disabling the check) and a name
+                // starting with a dot matches every sub-domain of it
+                if(!*expected || *expected == '.' ||
+                   (!X509_VERIFY_PARAM_set1_ip_asc(param, expected) &&
+                    !X509_VERIFY_PARAM_set1_host(param, expected, 0))) {
                     nd_log(NDLS_DAEMON, NDLP_ERR,
                            "Failed to set '%s' as the expected host of the SSL certificate",
                            s->sni_hostname);
@@ -120,6 +131,12 @@ bool nd_sock_connect_to_this(ND_SOCK *s, const char *definition, int default_por
         
         // Store the hostname for SNI if it's not empty
         if(host && *host) {
+            // RFC 6066 wants the SNI HostName without the DNS root dot, and OpenSSL compares
+            // the expected certificate name literally
+            size_t len = strlen(host);
+            if(len > 1 && host[len - 1] == '.')
+                host[len - 1] = '\0';
+
             s->sni_hostname = strdupz(host);
         }
     }
