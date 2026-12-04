@@ -3075,6 +3075,71 @@ through the existing Reset/Seek priming path. Variance delivered 280
 and decoded 10,149. Both opened 20 readers, acquired 20 pages and
 released all pins. [Typed moving map stack qualification](streaming-moving-window-map-stacks-qualification.json)
 
+At signed source `8509aa230d`, `timestamp` of a completed vector
+returns the evaluation time at each productive tick. A direct selector
+keeps its original source timestamp. A computed `start_timestamp`
+evaluates its child, preserves its diagnostics and storage failures,
+and drops the point. For a fixed child the selectors and stored windows
+share the same staged publisher. It applies the invariant maps and
+filters once, then stores a presence token when the next map needs only
+the evaluation time. For a fixed two-sample window, one, three and 120
+request ticks charged 2, 6 and 240 logical memberships and read two
+source samples in every case.
+
+The regression declined on the signed predecessor. Both optimized
+builds passed 1,258 unit tests with two ignored. All 210,780 previously
+completed records were identical, each streaming cell answered
+13,688 of 21,442 and the 124-request identity cohort passed in all
+12 cells. The directed set compared 20,280 executions. Streaming
+matched Go on 1,537 of 1,690 per cell, gaining 153 productive results,
+252 empty results and 72 exact errors. Frozen matched all 1,690.
+The remaining 69 planner and 84 metadata guards fetched no samples.
+The 34 queries newly reaching a metadata guard all had potentially
+overlapping outputs.
+
+Across 6,096 public C executions, the 1,182 newly handled observations
+comprised 990 successes, 96 kernel errors, 72 provider errors and
+24 cancellations. A separate 828-report counter comparison matched
+Go’s logical and actual counts on all completed streaming controls.
+On the 20-member fixed histogram fixture, staging a timestamp used
+13,688 B of workspace at first output with either two or 160 buckets.
+Staging the full child used 22,040 and 47,000 B respectively. Computed
+start emitted no chunks. On moving smoothed inputs and the half-second
+grid, complementary filters published just the middle tick or the two
+edge ticks. Both took one reader, 20 logical units and eight read units.
+
+The existing callback-granularity differences on injected failures can
+also be observed through the new wrappers. With cancellation at the
+first member’s Next, Go credited 21 logical and nine read units, frozen
+credited 0/0 and streaming 0/3. At the second member’s required EOF
+the respective counts were 37/17, 37/74 and 37/18. The failed bare
+child and both wrappers followed the same source trace on each
+evaluator and committed no rows or notes. The separate public counter
+panel also reproduced frozen’s higher physical reads on 64 of its
+69 healthy or error controls in every configuration.
+
+The stock campaign checked 430,920 values in 342 timed and observed
+HTTP bodies from 90 fresh restores. Native latest independently
+checked 2,541 stored values. Go supplied the timestamp oracle at
+half-second offsets. The table gives 20 members at 120 request ticks.
+
+| Query | Streaming first / warm ms | Frozen first / warm ms | Positions, streaming / frozen | Peak warm ownership, streaming / frozen |
+|---|---:|---:|---:|---:|
+| Timestamp of fixed last | 22.38 / 11.02 | 89.70 / 75.60 | 80 / 240 | 164,723 / 242,708 B |
+| Timestamp of fixed absolute value | 25.02 / 10.46 | 84.52 / 68.44 | 20 / 80 | 166,716 / 229,141 B |
+| Timestamp of moving last | 21.92 / 12.28 | 253.74 / 218.90 | 2,420 / 430,290 | 169,683 / 244,045 B |
+
+All six arms released their 3,272 B of warm pins. A separate 24-restore
+control held the physical lookup fixed while changing the grid from
+one to 120 ticks. Warm streaming workspace held at 26,264 B for
+fixed last and 25,208 B for fixed absolute value. Actual reads held at
+40 and 20. The moving window read 40 and 2,420 respectively. The
+unchanged bare fixed-last control used 1.087× the predecessor’s warm
+CPU at 20 members, with four ratios from 0.984 to 1.596. CPU pressure
+during the 20-member run ranged from 1.33% to 39.01%. Carry that
+unattributed spread into the stage 3 quiet-host rerun.
+[Computed vector clock semantics and costs](streaming-computed-vector-clocks-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
