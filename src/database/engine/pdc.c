@@ -346,43 +346,6 @@ static ALWAYS_INLINE void epdl_mark_all_not_loaded_pages_as_failed(EPDL *epdl, P
     if(pages_matched && statistics_counter)
         __atomic_add_fetch(statistics_counter, pages_matched, __ATOMIC_RELAXED);
 }
-/*
-static bool epdl_check_if_pages_are_already_in_cache(struct rrdengine_instance *ctx, EPDL *epdl, PDC_PAGE_STATUS tags)
-{
-    size_t count_remaining = 0;
-    size_t found = 0;
-
-    Word_t metric_id_index = 0;
-    bool metric_id_first = true;
-    Pvoid_t *pd_by_start_time_s_JudyL;
-    while((pd_by_start_time_s_JudyL = PDCJudyLFirstThenNext(epdl->page_details_by_metric_id_JudyL, &metric_id_index, &metric_id_first))) {
-
-        Word_t start_time_index = 0;
-        bool start_time_first = true;
-        Pvoid_t *PValue;
-        while ((PValue = PDCJudyLFirstThenNext(*pd_by_start_time_s_JudyL, &start_time_index, &start_time_first))) {
-            struct page_details *pd = *PValue;
-            if (pd->page)
-                continue;
-
-            pd->page = pgc_page_get_and_acquire(main_cache, (Word_t) ctx, pd->metric_id, pd->first_time_s, PGC_SEARCH_EXACT);
-            if (pd->page) {
-                found++;
-                pdc_page_status_set(pd, PDC_PAGE_READY | tags);
-            }
-            else
-                count_remaining++;
-        }
-    }
-
-    if(found) {
-        __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_load_ok_preloaded, found, __ATOMIC_RELAXED);
-        __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_data_source_main_cache, found, __ATOMIC_RELAXED);
-    }
-
-    return count_remaining == 0;
-}
-*/
 
 // ----------------------------------------------------------------------------
 // PDC logic
