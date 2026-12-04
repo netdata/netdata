@@ -70,6 +70,28 @@ $$`)
 		exec(`CREATE EXTENSION pg_stat_statements WITH SCHEMA public`)
 	}
 
+	t.Run("source identity preserves the native timestamp over the text protocol", func(t *testing.T) {
+		var started time.Time
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT pg_postmaster_start_time()`).Scan(&started))
+
+		textConfig := cfg.Copy()
+		textConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+		textConfig.RuntimeParams["extra_float_digits"] = "-6"
+		c := New()
+		c.db = stdlib.OpenDB(*textConfig)
+		t.Cleanup(func() { _ = c.db.Close() })
+
+		src, err := c.detectStatementSource()
+		require.NoError(t, err)
+		require.NotNil(t, src)
+		facts, err := c.doQueryStatementFacts(src)
+		require.NoError(t, err)
+		for _, id := range []statementSourceID{src.statementSourceID, facts.statementSourceID} {
+			assert.Equal(t, version, id.serverVersion)
+			assert.WithinDuration(t, started, id.started, 0)
+		}
+	})
+
 	registered := stdlib.RegisterConnConfig(cfg)
 	t.Cleanup(func() { stdlib.UnregisterConnConfig(registered) })
 	c := New()

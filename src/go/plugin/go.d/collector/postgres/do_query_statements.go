@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -17,19 +18,28 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlquery"
 )
 
+// statementSourceID identifies the capabilities used to interpret a snapshot.
+type statementSourceID struct {
+	version       string    // installed SQL extension version
+	serverVersion int       // PostgreSQL server_version_num
+	started       time.Time // native postmaster timestamp preserves precision over the text protocol
+}
+
+func (id statementSourceID) sameSource(other statementSourceID) bool {
+	return id.serverVersion == other.serverVersion && id.version == other.version && id.started.Equal(other.started)
+}
+
 // statementSource is the installed pg_stat_statements: where it lives and which columns its version has.
 type statementSource struct {
-	version       string  // installed SQL extension version (can change without a restart)
-	serverVersion int     // the backend whose columns were detected
-	started       float64 // pg_postmaster_start_time() when the source was detected
-	function      string  // schema-qualified pg_stat_statements function, quoted
-	info          string  // schema-qualified pg_stat_statements_info view (1.9+), quoted; empty before
-	execTime      string  // total_exec_time (1.8+) or total_time
-	planning      bool    // plans and total_plan_time (1.8+)
-	toplevel      bool    // 1.9+
-	statsSince    bool    // 1.11+
-	max           int64   // pg_stat_statements.max
-	blockSize     int64
+	statementSourceID
+	function   string // schema-qualified pg_stat_statements function, quoted
+	info       string // schema-qualified pg_stat_statements_info view (1.9+), quoted; empty before
+	execTime   string // total_exec_time (1.8+) or total_time
+	planning   bool   // plans and total_plan_time (1.8+)
+	toplevel   bool   // 1.9+
+	statsSince bool   // 1.11+
+	max        int64  // pg_stat_statements.max
+	blockSize  int64
 }
 
 // From PostgreSQL 14 the backend keeps separate top-level and nested entries even when the
@@ -38,17 +48,12 @@ func (s *statementSource) entriesOnly() bool {
 	return s.serverVersion >= pgVersion14 && !s.toplevel
 }
 
-func (s *statementSource) matches(f statementFacts) bool {
-	return s.version == f.version && s.started == f.started
-}
-
 // statementFacts are read with every snapshot, so reloads, restarts and grants are seen at the next read.
 type statementFacts struct {
-	version       string
+	statementSourceID
 	roleOID       int64
 	track         string
 	trackPlanning bool
-	started       float64 // pg_postmaster_start_time(), Unix seconds
 	now           float64 // the snapshot's server time, Unix seconds
 	readAllStats  bool
 	dealloc       sql.NullInt64   // pg_stat_statements_info.dealloc (1.9+)
@@ -97,6 +102,9 @@ func statementSourceGone(err error) bool {
 	return false
 }
 
+const statementSourceColumns = `e.extversion, current_setting('server_version_num')::integer AS server_version,
+       pg_postmaster_start_time() AS started`
+
 // queryStatementExtension finds the extension when the monitoring role may execute its function: revoking EXECUTE
 // turns query statistics off.
 func queryStatementExtension() string {
@@ -104,8 +112,7 @@ func queryStatementExtension() string {
 SELECT n.nspname,
        coalesce(current_setting('pg_stat_statements.max', true), '') AS max,
        current_setting('block_size') AS block_size,
-       e.extversion, current_setting('server_version_num')::integer AS server_version,
-       extract(epoch from pg_postmaster_start_time())::float8 AS started
+       ` + statementSourceColumns + `
 FROM pg_extension e
          JOIN pg_namespace n ON n.oid = e.extnamespace
          JOIN pg_proc p ON p.pronamespace = n.oid AND p.proname = 'pg_stat_statements' AND p.pronargs = 1
@@ -117,10 +124,9 @@ WHERE e.extname = 'pg_stat_statements'
 // detectStatementSource returns nil when pg_stat_statements is not installed in the DSN database, its library is
 // not preloaded (the setting exists only then) or the monitoring role may not execute it.
 func (c *Collector) detectStatementSource() (*statementSource, error) {
-	var schema, maxEntries, blockSize, version string
-	var serverVersion int
-	var started float64
-	err := c.doQueryRow(queryStatementExtension(), &schema, &maxEntries, &blockSize, &version, &serverVersion, &started)
+	var schema, maxEntries, blockSize string
+	var id statementSourceID
+	err := c.doQueryRow(queryStatementExtension(), &schema, &maxEntries, &blockSize, &id.version, &id.serverVersion, &id.started)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -147,16 +153,14 @@ func (c *Collector) detectStatementSource() (*statementSource, error) {
 	}
 
 	src := &statementSource{
-		version:       version,
-		serverVersion: serverVersion,
-		started:       started,
-		function:      pgx.Identifier{schema, "pg_stat_statements"}.Sanitize(),
-		execTime:      "total_time",
-		planning:      cols["plans"] && cols["total_plan_time"],
-		toplevel:      cols["toplevel"],
-		statsSince:    cols["stats_since"],
-		max:           parseInt(maxEntries),
-		blockSize:     parseInt(blockSize),
+		statementSourceID: id,
+		function:          pgx.Identifier{schema, "pg_stat_statements"}.Sanitize(),
+		execTime:          "total_time",
+		planning:          cols["plans"] && cols["total_plan_time"],
+		toplevel:          cols["toplevel"],
+		statsSince:        cols["stats_since"],
+		max:               parseInt(maxEntries),
+		blockSize:         parseInt(blockSize),
 	}
 	if cols["total_exec_time"] {
 		src.execTime = "total_exec_time"
@@ -187,12 +191,12 @@ func queryStatementFacts(src *statementSource) string {
 	return `
 SELECT current_setting('pg_stat_statements.track') AS track,
        coalesce(current_setting('pg_stat_statements.track_planning', true), 'off') AS track_planning,
-       extract(epoch from pg_postmaster_start_time())::float8 AS started,
        extract(epoch from now())::float8 AS now,
        pg_has_role('pg_read_all_stats', '` + readAllStats + `') AS read_all_stats,
        ` + dealloc + ` AS dealloc,
        ` + deallocReset + ` AS dealloc_reset,
-       e.extversion, r.oid::int8 AS role_oid
+       r.oid::int8 AS role_oid,
+       ` + statementSourceColumns + `
 FROM pg_catalog.pg_extension e
 JOIN pg_catalog.pg_roles r ON r.rolname = current_user` + join + `
 WHERE e.extname = 'pg_stat_statements';
@@ -203,7 +207,8 @@ func (c *Collector) doQueryStatementFacts(src *statementSource) (statementFacts,
 	var f statementFacts
 	var trackPlanning string
 	err := c.doQueryRow(queryStatementFacts(src),
-		&f.track, &trackPlanning, &f.started, &f.now, &f.readAllStats, &f.dealloc, &f.deallocReset, &f.version, &f.roleOID)
+		&f.track, &trackPlanning, &f.now, &f.readAllStats, &f.dealloc, &f.deallocReset, &f.roleOID,
+		&f.version, &f.serverVersion, &f.started)
 	f.trackPlanning = trackPlanning == "on"
 	return f, err
 }

@@ -163,7 +163,7 @@ func (c *Collector) statementReadFacts() (*statementSource, statementFacts, erro
 	if err != nil {
 		return nil, facts, err
 	}
-	if src.matches(facts) {
+	if src.sameSource(facts.statementSourceID) {
 		return src, facts, nil
 	}
 	src, err = c.detectStatementSource()
@@ -171,7 +171,7 @@ func (c *Collector) statementReadFacts() (*statementSource, statementFacts, erro
 		return nil, facts, err
 	}
 	facts, err = c.doQueryStatementFacts(src)
-	if err == nil && !src.matches(facts) {
+	if err == nil && !src.sameSource(facts.statementSourceID) {
 		err = errStatementSnapshotChanged
 	}
 	return src, facts, err
@@ -183,7 +183,7 @@ func (f statementFacts) sameVisibility(other statementFacts) bool {
 
 // Counters and reset metadata live in PostgreSQL shared memory. A SQL transaction alone cannot freeze both.
 func (f statementFacts) sameScan(other statementFacts) bool {
-	return f.started == other.started && f.version == other.version && f.deallocReset == other.deallocReset &&
+	return f.sameSource(other.statementSourceID) && f.deallocReset == other.deallocReset &&
 		f.sameVisibility(other) && f.track == other.track && f.trackPlanning == other.trackPlanning
 }
 
@@ -233,7 +233,7 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 	}
 	s.source = src
 	window := facts.now - s.facts.now
-	rebase := !s.baseline || facts.started != s.facts.started || facts.version != s.facts.version ||
+	rebase := !s.baseline || !facts.sameSource(s.facts.statementSourceID) ||
 		!facts.sameVisibility(s.facts) || (!src.toplevel && facts.track != s.facts.track) ||
 		window <= 0 || window > statementMaxWindows*interval.Seconds()
 	if rebase && s.baseline {

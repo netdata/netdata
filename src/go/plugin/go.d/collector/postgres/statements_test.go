@@ -85,6 +85,12 @@ func (fx statementFixture) rows(
 				values[i] = nil
 				continue
 			}
+			if cols[i] == "started" {
+				started, err := time.Parse(time.RFC3339Nano, v)
+				require.NoError(t, err)
+				values[i] = started
+				continue
+			}
 			f, err := strconv.ParseFloat(v, 64)
 			if err != nil || edit == nil {
 				continue
@@ -110,9 +116,9 @@ var statementBump = map[string]float64{
 	"shared_blks_hit": 10, "shared_blks_read": 1, "temp_blks_read": 3, "temp_blks_written": 2,
 }
 
-func expectStatementDetection(t *testing.T, m sqlmock.Sqlmock, fx statementFixture, edit func(string, float64) (float64, bool)) {
+func expectStatementDetection(t *testing.T, m sqlmock.Sqlmock, fx statementFixture, extension *sqlmock.Rows) {
 	t.Helper()
-	m.ExpectQuery(queryStatementExtension()).WillReturnRows(fx.rows(t, "extension", edit))
+	m.ExpectQuery(queryStatementExtension()).WillReturnRows(extension)
 	m.ExpectQuery(informationSchemaColumns).WithArgs("public", "pg_stat_statements").
 		WillReturnRows(fx.rows(t, "columns", nil))
 	m.ExpectQuery(informationSchemaColumns).WithArgs("public", "pg_stat_statements_info").
@@ -130,7 +136,7 @@ func expectStatementFixtureRead(
 	detect bool,
 ) {
 	if detect {
-		expectStatementDetection(t, m, fx, nil)
+		expectStatementDetection(t, m, fx, fx.rows(t, "extension", nil))
 	}
 	facts := func() *sqlmock.Rows {
 		return fx.rows(t, "facts", func(col string, v float64) (float64, bool) {
@@ -320,7 +326,8 @@ type statementHarness struct {
 
 var statementSourceV17 = statementSource{
 	function: `"public"."pg_stat_statements"`, info: `"public"."pg_stat_statements_info"`, execTime: "total_exec_time",
-	planning: true, toplevel: true, statsSince: true, max: 5000, blockSize: 8192, serverVersion: 170006, version: "1.11",
+	planning: true, toplevel: true, statsSince: true, max: 5000, blockSize: 8192,
+	statementSourceID: statementSourceID{serverVersion: 170006, version: "1.11"},
 }
 
 func newStatementHarness(t *testing.T, src statementSource) *statementHarness {
@@ -328,10 +335,10 @@ func newStatementHarness(t *testing.T, src statementSource) *statementHarness {
 	require.NoError(t, c.Init(context.Background()))
 	db, mock := newStatementsMock(t)
 	c.db, c.pgVersion, c.UpdateEvery, c.MaxStatements = db, 170006, 1, 0
-	src.started = 1_700_000_000
+	src.started = time.Unix(1_700_000_000, 0).UTC()
 	c.stmts.source = &src
 	h := &statementHarness{t: t, c: c, mock: mock, now: time.Unix(1_800_000_000, 0),
-		facts: statementFacts{roleOID: 10, version: src.version, track: "top", trackPlanning: true, started: src.started, readAllStats: true,
+		facts: statementFacts{statementSourceID: src.statementSourceID, roleOID: 10, track: "top", trackPlanning: true, readAllStats: true,
 			dealloc:      sql.NullInt64{Int64: 7, Valid: src.info != ""},
 			deallocReset: sql.NullFloat64{Float64: 1_799_000_000, Valid: src.info != ""}}}
 	c.now = func() time.Time { return h.now }
@@ -374,9 +381,9 @@ func (h *statementHarness) factsRow() *sqlmock.Rows {
 	if f.trackPlanning {
 		planning = "on"
 	}
-	return sqlmock.NewRows([]string{"track", "track_planning", "started", "now", "read_all_stats", "dealloc",
-		"dealloc_reset", "extversion", "role_oid"}).
-		AddRow(f.track, planning, f.started, h.serverNow(), f.readAllStats, dealloc, deallocReset, f.version, f.roleOID)
+	return sqlmock.NewRows([]string{"track", "track_planning", "now", "read_all_stats", "dealloc",
+		"dealloc_reset", "role_oid", "extversion", "server_version", "started"}).
+		AddRow(f.track, planning, h.serverNow(), f.readAllStats, dealloc, deallocReset, f.roleOID, f.version, f.serverVersion, f.started)
 }
 
 func statementMockRows(rows []stmtRow) *sqlmock.Rows {
@@ -493,6 +500,19 @@ func TestStatementDeltas(t *testing.T) {
 	}
 }
 
+func statementExtensionRow(id statementSourceID, maxEntries int) *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"nspname", "max", "block_size", "extversion", "server_version", "started"}).
+		AddRow("public", maxEntries, 8192, id.version, id.serverVersion, id.started)
+}
+
+func (h *statementHarness) expectRedetection() {
+	h.afterFacts = func() {
+		fx := readStatementFixture(h.t, "17")
+		expectStatementDetection(h.t, h.mock, fx, statementExtensionRow(h.facts.statementSourceID, 5000))
+		h.mock.ExpectQuery(queryStatementFacts(h.c.stmts.source)).WillReturnRows(h.factsRow())
+	}
+}
+
 func TestStatementRebaseline(t *testing.T) {
 	tests := map[string]struct {
 		change  func(h *statementHarness)
@@ -500,19 +520,16 @@ func TestStatementRebaseline(t *testing.T) {
 	}{
 		"a postmaster restart or a reconnect to another server": {
 			change: func(h *statementHarness) {
-				h.facts.started++
+				h.facts.started = h.facts.started.Add(time.Microsecond)
 				// Settings and the extension version can differ: the source is detected again.
-				h.afterFacts = func() {
-					mockExpect(t, h.mock, queryStatementExtension(),
-						[]byte(" nspname | max | block_size | extversion | server_version | started\n---\n public | 5000 | 8192 | 1.11 | 170006 | 1700000001\n"))
-					h.mock.ExpectQuery(informationSchemaColumns).WithArgs("public", "pg_stat_statements").
-						WillReturnRows(columnRows("userid", "dbid", "toplevel", "queryid", "plans", "total_plan_time",
-							"calls", "total_exec_time", "rows", "shared_blks_hit", "shared_blks_read", "temp_blks_read",
-							"temp_blks_written", "stats_since"))
-					h.mock.ExpectQuery(informationSchemaColumns).WithArgs("public", "pg_stat_statements_info").
-						WillReturnRows(columnRows("dealloc", "stats_reset"))
-					h.mock.ExpectQuery(queryStatementFacts(h.c.stmts.source)).WillReturnRows(h.factsRow())
-				}
+				h.expectRedetection()
+			},
+			advance: 10 * time.Second,
+		},
+		"a reconnect changes only the backend version": {
+			change: func(h *statementHarness) {
+				h.facts.serverVersion = 180001
+				h.expectRedetection()
 			},
 			advance: 10 * time.Second,
 		},
@@ -539,21 +556,13 @@ func TestStatementRebaseline(t *testing.T) {
 			h.expectRead(entry(1, 1000))
 			assertStatementSeries(t, emptyServerValues(1), h.cycle(10*time.Second), "the window is a new baseline")
 			wantSource := statementSourceV17
-			wantSource.started = h.facts.started
+			wantSource.statementSourceID = h.facts.statementSourceID
 			assert.Equal(t, wantSource, *h.c.stmts.source)
 
 			h.expectRead(entry(1, 1010))
 			assertStatementSeries(t, serverValues(1, 1), h.cycle(10*time.Second), "the next window")
 		})
 	}
-}
-
-func columnRows(names ...string) *sqlmock.Rows {
-	rows := sqlmock.NewRows([]string{"column_name"})
-	for _, name := range names {
-		rows.AddRow(name)
-	}
-	return rows
 }
 
 func TestStatementReadFailures(t *testing.T) {
@@ -720,6 +729,22 @@ func TestStatementSnapshotBoundaries(t *testing.T) {
 		assertStatementSeries(t, serverValues(1, 2), h.cycle(window))
 	})
 
+	t.Run("a change of backend version during the scan discards the rows", func(t *testing.T) {
+		h := newStatementHarness(t, statementSourceV17)
+		h.expectRead(entry(1, 100))
+		h.cycle(window)
+		h.expectReadRows(statementMockRows([]stmtRow{entry(1, 1000)}))
+		h.facts.serverVersion = 180001
+		h.mock.ExpectQuery(queryStatementFacts(h.c.stmts.source)).WillReturnRows(h.factsRow())
+		assertStatementSeries(t, map[string]float64{entriesSeries("used"): math.NaN(),
+			entriesSeries("available"): math.NaN()}, h.cycle(time.Second))
+		h.expectRedetection()
+		h.expectRead(entry(1, 1000))
+		h.cycle(window)
+		h.expectRead(entry(1, 1010))
+		assertStatementSeries(t, serverValues(1, 1), h.cycle(window))
+	})
+
 	t.Run("failed closing facts discard a complete row scan", func(t *testing.T) {
 		h := newStatementHarness(t, statementSourceV17)
 		h.expectRead(entry(1, 100))
@@ -736,24 +761,15 @@ func TestStatementSnapshotBoundaries(t *testing.T) {
 func TestStatementReconnectDuringFirstDetection(t *testing.T) {
 	// Both servers have SQL extension 1.8. Only the PostgreSQL 14 server can have indistinguishable nested entries.
 	fx := readStatementFixture(t, "13")
-	src := statementSource{version: "1.8", serverVersion: 130022, function: `"public"."pg_stat_statements"`,
-		execTime: "total_exec_time", planning: true}
+	src := statementSource{statementSourceID: statementSourceID{version: "1.8", serverVersion: 130022},
+		function: `"public"."pg_stat_statements"`, execTime: "total_exec_time", planning: true}
 	h := newStatementHarness(t, src)
+	oldID := h.facts.statementSourceID
 	h.c.stmts.source = nil
-	expectStatementDetection(t, h.mock, fx, nil)
+	h.facts.serverVersion = 140019 // same startup timestamp and installed extension version
+	expectStatementDetection(t, h.mock, fx, statementExtensionRow(oldID, 5000))
 	h.mock.ExpectQuery(queryStatementFacts(&src)).WillReturnRows(h.factsRow())
-	expectStatementDetection(t, h.mock, fx, func(col string, _ float64) (float64, bool) {
-		switch col {
-		case "server_version":
-			return 140019, true
-		case "started":
-			return h.facts.started, true
-		case "max":
-			return 1000, true
-		default:
-			return 0, false
-		}
-	})
+	expectStatementDetection(t, h.mock, fx, statementExtensionRow(h.facts.statementSourceID, 1000))
 	h.mock.ExpectQuery(queryStatementFacts(&src)).WillReturnRows(h.factsRow())
 	h.mock.ExpectQuery("SELECT count(*) FROM " + src.function + "(false);").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
 	h.mock.ExpectQuery(queryStatementFacts(&src)).WillReturnRows(h.factsRow())
@@ -775,13 +791,11 @@ func TestStatementUpgradeBaseline(t *testing.T) {
 	}
 
 	// A restart preserves counters. The first query uses the cached 1.8 projection, which cannot report a reset time.
-	h.facts.started++
+	h.facts.started = h.facts.started.Add(time.Microsecond)
 	h.facts.version = "1.11"
 	h.mock.ExpectQuery(queryStatementFacts(&old)).WillReturnRows(h.factsRow())
 	fx := readStatementFixture(t, "17")
-	expectStatementDetection(t, h.mock, fx, func(col string, _ float64) (float64, bool) {
-		return h.facts.started, col == "started"
-	})
+	expectStatementDetection(t, h.mock, fx, statementExtensionRow(h.facts.statementSourceID, 5000))
 	h.facts.dealloc = sql.NullInt64{Int64: 7, Valid: true}
 	h.facts.deallocReset = sql.NullFloat64{Float64: h.serverNow() - 500, Valid: true}
 	h.mock.ExpectQuery(queryStatementFacts(&statementSourceV17)).WillReturnRows(h.factsRow())
