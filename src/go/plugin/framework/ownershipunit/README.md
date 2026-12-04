@@ -1,0 +1,66 @@
+# Ownership units
+
+This document is the maintainer contract for the ownership unit of a job that several Agents share for high
+availability. The collection ownership protocol and the provider that grants ownership are described in
+[`pkg/ownership/ARCHITECTURE.md`](../../../pkg/ownership/ARCHITECTURE.md).
+
+An ownership unit is the thing one Agent of a group collects at a time. Its identifier MUST be equal on every Agent
+that has the same configuration, and MUST be known from configuration alone, before the job starts.
+
+## The `ha` option
+
+The option is a mapping. It is accepted on a job, as a module default in a job configuration file, and on a configured
+vnode definition, with one grammar everywhere (`Option`, `ParseOption`).
+
+| Key | Value | Meaning |
+|---|---|---|
+| `enabled` | `yes` or `no` | Share the job. An explicit `no` wins over `name`. |
+| `name` | 1 to 128 bytes of `a-z`, `0-9`, `.`, `_`, `-` | Name the unit manually. Implies `enabled: yes`. |
+| `group` | a group name (`ownership.ValidateGroupName`) | The group the unit belongs to; empty means the provider's only group. |
+
+- A mapping MUST set `enabled` or `name`. An empty mapping, `group` alone, unknown keys and a scalar such as `ha: yes`
+  are errors; the scalar error shows the mapping form.
+- A job that reports into a configured vnode (`vnode: <name>`) MUST NOT set `ha`: the vnode definition decides for all
+  of its jobs, so jobs that write one node are one unit however they are marked.
+- A module default reaches the jobs of its own file that set no `ha` and reference no vnode. Jobs created through
+  DynCfg and jobs from service discovery do not inherit it (`confgroup.Default.HA`).
+
+## Resolution
+
+`Resolve` returns the unit of a shared job; the first rule that applies wins:
+
+1. `manual:<name>`: the option sets `name`.
+2. `node:<guid>`: the job reports into a configured vnode (its GUID), or the collector declares the node it creates.
+3. `target:<plugin>:<module>:<hash>`: the collector declares a target input.
+4. `job:<plugin>:<module>:<job>`: otherwise. A job name too long for the identifier limit is an error asking for
+   `ha.name`.
+
+- The plugin name comes from the executable name with `.exe` and `.plugin` trimmed (`pkg/executable`), so Linux and
+  Windows Agents produce the same identifier.
+- Every identifier MUST pass `ownership.ValidUnitID`. The unit also carries a label (plugin, module, job) for
+  operators; neither the identifier nor the label holds a configured value in clear.
+- The unit is fixed when the job is constructed (`joboutput.ConstructedJob.OwnershipUnit`). Resolution errors fail
+  construction as invalid configuration with a public message.
+
+## Target identity
+
+Collectors opt in with `collectorapi.TargetIdentifier`. The job manager calls it on a separate collector instance that
+has the job's configuration applied as written:
+
+- Secret references are not resolved: a reference is hashed as written. Agents that share a job MUST share its
+  configuration text, not only what it resolves to.
+- The method MUST NOT do I/O, read files or use credentials. Its result MUST depend only on configuration.
+- The input identifies the monitored target only: an address, a port, an endpoint. Credentials, protocol options,
+  timing and display settings MUST NOT be part of it, so changing them keeps the unit.
+- The zero value declares nothing and the job falls back to its name.
+- The input is a compatibility contract between Agent versions. Changing a collector's keys or canonical spelling
+  moves its units; golden tests pin each implementer.
+
+The target hash is SHA-256 over `netdata-ownership-target-v1`, a NUL byte, then each input key in byte order followed
+by its value, each preceded by its length as an unsigned varint. The first 16 bytes are kept as lowercase hex.
+
+| Collector | Declares |
+|---|---|
+| go.d `snmp` | the node it creates (`create_vnode` without `vnode`): `local_vnode.guid`, else the hostname-derived GUID; otherwise `address` (hostname, trimmed) and `port` |
+| wmi `windows` | `endpoint`: the host, normalized like the generated node's fallback identity |
+| go.d `mysql` | `network` and `address` of the DSN; nothing for `my.cnf`, an empty DSN or a DSN that does not parse |

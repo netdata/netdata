@@ -11,13 +11,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/pkg/ownership"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/ownersvc"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer"
@@ -30,8 +30,6 @@ var charts string
 //go:embed config_schema.json
 var configSchema string
 
-const maxGroupNameLen = 64
-
 // Bounds and defaults of the timing options.
 const (
 	defaultHoldDown       = 10 * time.Second
@@ -40,15 +38,6 @@ const (
 	defaultFailureTimeout = 5 * time.Second
 	minFailureTimeout     = 2 * time.Second
 	maxFailureTimeout     = time.Minute
-)
-
-// The group name is a state file name and part of the peer handshake, so it is
-// limited to characters that are safe in both. It is
-// lowercase so that distinct groups keep distinct files on case-insensitive file
-// systems, and it is not a Windows device name, which no file can have.
-var (
-	groupNameRE         = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
-	windowsDeviceNameRE = regexp.MustCompile(`^(con|prn|aux|nul|com[0-9]|lpt[0-9])$`)
 )
 
 type Config struct {
@@ -139,7 +128,7 @@ func (c *Collector) ChartTemplateYAML() string          { return charts }
 // opens nothing: configuration tests and replacement candidates run it while the
 // group's current runtime is live.
 func (c *Collector) Init(context.Context) error {
-	if err := validateGroupName(c.Name); err != nil {
+	if err := ownership.ValidateGroupName(c.Name); err != nil {
 		return collectorapi.PermanentError(err)
 	}
 	switch {
@@ -219,18 +208,3 @@ func (c *Collector) Check(context.Context) error { return nil }
 
 // Cleanup has nothing to release: Run closes the listener and withdraws the group's status before it returns.
 func (c *Collector) Cleanup(context.Context) {}
-
-func validateGroupName(name string) error {
-	switch {
-	case name == "":
-		return errors.New("group name is empty")
-	case len(name) > maxGroupNameLen:
-		return fmt.Errorf("group name exceeds %d characters", maxGroupNameLen)
-	case !groupNameRE.MatchString(name):
-		return errors.New("group name must contain only lowercase letters, digits, '_' and '-', " +
-			"and start with a letter or digit")
-	case windowsDeviceNameRE.MatchString(name):
-		return fmt.Errorf("group name %q is reserved", name)
-	}
-	return nil
-}

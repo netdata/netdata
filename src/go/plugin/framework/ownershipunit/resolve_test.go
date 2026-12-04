@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package ownershipunit
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/netdata/netdata/go/plugins/pkg/ownership"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// The hash encoding is a compatibility contract between Agent versions: these
+// identifiers MUST NOT change unless the domain string changes deliberately.
+func TestTargetHash_Golden(t *testing.T) {
+	tests := map[string]struct {
+		input map[string]string
+		want  string
+	}{
+		"one key": {
+			input: map[string]string{"endpoint": "192.0.2.10"},
+			want:  "13b53a0a955156fbb4be3ef2d80e1950",
+		},
+		"two keys": {
+			input: map[string]string{"address": "db.example.com:3306", "network": "tcp"},
+			want:  "e51012be59cce66ce7ee43f649e91393",
+		},
+		"empty value": {
+			input: map[string]string{"address": ""},
+			want:  "7b4f826a7123b29c8e57a3373834ed84",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := TargetHash(test.input)
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
+// Length prefixes keep key and value boundaries apart: moving bytes between
+// a key and its value, or between two values, changes the hash.
+func TestTargetHash_Boundaries(t *testing.T) {
+	hash := func(in map[string]string) string {
+		h, err := TargetHash(in)
+		require.NoError(t, err)
+		return h
+	}
+	assert.NotEqual(t, hash(map[string]string{"a": "bc"}), hash(map[string]string{"ab": "c"}))
+	assert.NotEqual(t,
+		hash(map[string]string{"a": "x", "b": "yz"}),
+		hash(map[string]string{"a": "xy", "b": "z"}))
+	assert.Len(t, hash(map[string]string{"a": "x"}), 2*targetHashBytes)
+}
+
+func TestTargetHash_Errors(t *testing.T) {
+	tests := map[string]map[string]string{
+		"empty":           {},
+		"uppercase key":   {"Address": "x"},
+		"key with dash":   {"server-address": "x"},
+		"key with digits": {"1address": "x"},
+	}
+	for name, input := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := TargetHash(input)
+			assert.Error(t, err)
+		})
+	}
+}
+
+func TestResolve(t *testing.T) {
+	const guid = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+	enabled := &Option{Enabled: new(true)}
+	declaring := func(ti TargetIdentity) Declare { return func() (TargetIdentity, error) { return ti, nil } }
+	target := TargetIdentity{Input: map[string]string{"endpoint": "192.0.2.10"}}
+	targetHash, err := TargetHash(target.Input)
+	require.NoError(t, err)
+	label := Label{Plugin: "go.d", Module: "snmp", Job: "core"}
+
+	tests := map[string]struct {
+		job        Job
+		declare    Declare
+		want       Unit
+		wantShared bool
+		wantErr    string
+	}{
+		"not shared": {
+			job: Job{Plugin: "go.d", Module: "snmp", Name: "core"},
+		},
+		"disabled option": {
+			job: Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: &Option{Enabled: new(false), Name: "r1"}},
+		},
+		"manual name wins over everything": {
+			job:        Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: &Option{Name: "r1", Group: "dc1"}},
+			declare:    declaring(TargetIdentity{NodeGUID: guid, Input: target.Input}),
+			want:       Unit{ID: "manual:r1", Group: "dc1", Label: label},
+			wantShared: true,
+		},
+		"declared node": {
+			job:        Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: enabled},
+			declare:    declaring(TargetIdentity{NodeGUID: strings.ToUpper(guid), Input: target.Input}),
+			want:       Unit{ID: "node:" + guid, Label: label},
+			wantShared: true,
+		},
+		"declared target": {
+			job:        Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: enabled},
+			declare:    declaring(target),
+			want:       Unit{ID: "target:go.d:snmp:" + targetHash, Label: label},
+			wantShared: true,
+		},
+		"job name when nothing is declared": {
+			job:        Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: enabled},
+			declare:    declaring(TargetIdentity{}),
+			want:       Unit{ID: "job:go.d:snmp:core", Label: label},
+			wantShared: true,
+		},
+		"job name for a collector without the capability": {
+			job:        Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: enabled},
+			want:       Unit{ID: "job:go.d:snmp:core", Label: label},
+			wantShared: true,
+		},
+		"shared vnode, job unmarked": {
+			job: Job{Plugin: "go.d", Module: "snmp", Name: "core",
+				Vnode: &Vnode{Name: "router", GUID: guid, Option: &Option{Enabled: new(true), Group: "dc1"}}},
+			declare:    declaring(target),
+			want:       Unit{ID: "node:" + guid, Group: "dc1", Label: label},
+			wantShared: true,
+		},
+		"shared vnode with manual name": {
+			job: Job{Plugin: "go.d", Module: "snmp", Name: "core",
+				Vnode: &Vnode{Name: "router", GUID: guid, Option: &Option{Name: "r1"}}},
+			want:       Unit{ID: "manual:r1", Label: label},
+			wantShared: true,
+		},
+		"unshared vnode": {
+			job: Job{Plugin: "go.d", Module: "snmp", Name: "core", Vnode: &Vnode{Name: "router", GUID: guid}},
+		},
+		"job option on a vnode job is rejected": {
+			job: Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: enabled,
+				Vnode: &Vnode{Name: "router", GUID: guid}},
+			wantErr: `the job reports into vnode "router"; set ha on the vnode definition instead`,
+		},
+		"job opt-out on a vnode job is rejected": {
+			job: Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: &Option{Enabled: new(false)},
+				Vnode: &Vnode{Name: "router", GUID: guid, Option: enabled}},
+			wantErr: `reports into vnode "router"`,
+		},
+		"invalid declared node": {
+			job:     Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: enabled},
+			declare: declaring(TargetIdentity{NodeGUID: "not-a-guid"}),
+			wantErr: "node GUID is not a valid UUID",
+		},
+		"declaration error": {
+			job:     Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: enabled},
+			declare: func() (TargetIdentity, error) { return TargetIdentity{}, errors.New("bad address") },
+			wantErr: "bad address",
+		},
+		"job name too long": {
+			job:     Job{Plugin: "go.d", Module: "snmp", Name: strings.Repeat("j", 250), Option: enabled},
+			wantErr: "set ha.name",
+		},
+		"invalid option": {
+			job:     Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: &Option{Group: "dc1"}},
+			wantErr: "must set enabled or name",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, shared, err := Resolve(test.job, test.declare)
+
+			if test.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, test.wantShared, shared)
+			assert.Equal(t, test.want, got)
+			if shared {
+				assert.True(t, ownership.ValidUnitID(got.ID))
+			}
+		})
+	}
+}
+
+// A collector is asked only when its declaration decides the unit.
+func TestResolve_DeclaresOnlyWhenNeeded(t *testing.T) {
+	calls := 0
+	declare := func() (TargetIdentity, error) { calls++; return TargetIdentity{}, nil }
+	jobs := map[string]Job{
+		"not shared":  {Plugin: "go.d", Module: "m", Name: "j"},
+		"manual name": {Plugin: "go.d", Module: "m", Name: "j", Option: &Option{Name: "x"}},
+		"vnode": {Plugin: "go.d", Module: "m", Name: "j",
+			Vnode: &Vnode{Name: "v", GUID: "3f2504e0-4f89-11d3-9a0c-0305e82c3301", Option: &Option{Enabled: new(true)}}},
+	}
+	for name, job := range jobs {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := Resolve(job, declare)
+			require.NoError(t, err)
+		})
+	}
+	assert.Zero(t, calls)
+}
