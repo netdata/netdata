@@ -2089,6 +2089,59 @@ and 3,272 B, respectively, and released all final ownership and pins.
 
 [Signed raw-matrix source, boundary cases and native costs](streaming-raw-extended-matrix-qualification.json)
 
+### Original sample clocks on extended selectors
+
+`anchored` vector selectors use the ordinary lookback. A direct
+`timestamp` or `start_timestamp` reads the stored sample clock even on a
+`smoothed` selector. The prepared storage selection still extends into
+the future. When a single series has a gap between step intervals and
+storage reaches beyond the last lookup, the reader delivers the interval
+continuously. An exact endpoint can satisfy the clock without requesting a
+successor. A lookup between samples can encounter a provider error at that
+successor. True value interpolation uses the existing smoothed selector.
+
+On signed `4b0c213d61`, six streaming panels kept 13,310 of 21,442 cases,
+with 208,512 prior result records identical across the twelve cells.
+This corpus had no new direct extended-clock cases. In a separate set of
+322 cases per cell, streaming gained 168, matched all 296 admitted cases
+and declined 26 before sample I/O. Both optimized builds passed 1,235 unit
+tests with two ignored. The public provider passed 1,380 primary and 216
+supplemental checks. Eight two-member fault cases across the name-removal
+and clock options reproduce the existing frozen error-order discrepancy.
+Both evaluators abort these queries. Streaming reports the first affected
+tick across the roster, as does the pinned reference.
+
+| DBengine workload, first / repeat HTTP ms | Native latest | Frozen | Streaming | Paired streaming / frozen |
+|---|---:|---:|---:|---:|
+| Anchored gauge, 120 ticks | 4.831 / 1.900 | 4.891 / 2.380 | 4.576 / 2.534 | 0.900× / 0.984× |
+| Smoothed source timestamp, 24 sparse ticks | — | 4.215 / 3.135 | 2.417 / 1.532 | 0.517× / 0.457× |
+
+The dense gauge matched native latest on every tick. Its paired
+streaming/native first and repeat ratios were 0.912× and 1.290× for wall
+time and 1.027× and 1.165× for CPU. It opened one cursor and delivered
+120 positions, down from two and 240 in frozen. The sparse workload
+returned the same 24 source timestamps on both engines. Streaming opened
+one cursor and delivered 186 positions, after 49 cursors and 9,114
+positions in frozen. First and repeat owned peaks fell from 177,210 and
+84,298 B to 175,971 and 82,131 B. Pins matched at 3,598 and 1,224 B,
+and all final ownership and pins were zero. Across four crossed restores
+per workload, 95 responses supplied 7,752 values. The shared host's CPU
+pressure was 26.5–28.9%. Sparse cold requests of 141.967 ms in frozen
+and 94.028 ms in streaming occurred in different restores and are included.
+
+A separate delivery observer recorded the real sample at 1700610251 s
+in the widened interval. The predecessor's discontinuous reader stopped at
+1700610250 s on the same bounds. The continuous scan delivered 94 real
+positions and 92 stale positions, while the narrow ordinary control
+retained its 24-position forward scan. Both healthy modes returned the
+same visible predecessor. The observer visited 19 catalog contexts and
+the stock control visited one. A warmed stock daemon reproduced this
+difference when fleet-wide discovery included 18 local monitoring contexts.
+Scoping the request to the fixture host gave one visit. All other selection
+counters and the output matched. Pricing used stock binaries.
+
+[Signed selector-clock source, fault controls and native costs](streaming-direct-extension-clock-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
