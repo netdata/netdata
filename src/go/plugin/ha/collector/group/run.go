@@ -4,11 +4,13 @@ package group
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/hashicorp/memberlist"
 
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/decision"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/status"
@@ -206,8 +208,12 @@ func (r *groupRuntime) evaluate() error {
 	if r.roleSince.IsZero() || d.Self.State != r.role || d.PersistEpoch {
 		r.role = d.Self.State
 		r.roleSince = now
-		c.Infof("group %s: member %s is %s with takeover epoch %d", c.Name, c.deps.Member.Name, d.Self.State,
-			d.Self.Epoch)
+		// A public message keeps the line as written when the job's configuration holds a secret reference, which
+		// replaces every other line the group logs. No value in it can be a configured secret: a reference needs ':',
+		// which job names reject; the member name is the Agent's host name; the role and the epoch are code values.
+		line := fmt.Sprintf("group %s: member %s is %s with takeover epoch %d", c.Name, c.deps.Member.Name,
+			d.Self.State, d.Self.Epoch)
+		c.Info(dyncfg.NewPublicError(line, errors.New(line)))
 	}
 	r.decision = d
 	r.publication.Update(r.rows(view))
