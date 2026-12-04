@@ -3,6 +3,7 @@
 import importlib.util
 from pathlib import Path
 import re
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -69,13 +70,17 @@ class DecideTest(unittest.TestCase):
 
 
 class FakeGitHub:
-    """Serves runs, jobs and annotations; each `gh run rerun` advances to the next scripted attempt."""
+    """Serves runs, jobs and annotations. Each `gh run rerun` advances to the next scripted attempt, which the run
+    endpoint first shows as the previous attempt and then as in progress before its final state."""
 
-    def __init__(self, attempts, other_runs=()):
+    def __init__(self, attempts, other_runs=(), newer_run_after_rerun=False, api_errors=0, rerun_error=None):
         self.attempts = attempts  # one (run changes, jobs, annotations by job id) per attempt
         self.current = 0
-        self.polls_before_done = 1
+        self.pending = []
         self.other_runs = list(other_runs)
+        self.newer_run_after_rerun = newer_run_after_rerun
+        self.api_errors = api_errors  # failures of the next run polls, as during an API outage
+        self.rerun_error = rerun_error  # "rejected" or "accepted": the POST fails, and GitHub did not or did act
         self.calls = []
         self.reruns = []
 
@@ -83,10 +88,8 @@ class FakeGitHub:
         self.calls.append(path)
         run_changes, jobs, annotations = self.attempts[self.current]
         if path == f"repos/{REPO}/actions/runs/7":
-            if self.polls_before_done:
-                # The first poll after a re-run still sees the attempt that was re-run.
-                self.polls_before_done -= 1
-                return run_record(**self.attempts[self.current - 1][0]) if self.current else run_record(**run_changes)
+            if self.pending:
+                return self.pending.pop(0)
             return run_record(**run_changes)
         if path.startswith(f"repos/{REPO}/actions/runs/7/jobs?"):
             return {"total_count": len(jobs), "jobs": jobs}
@@ -99,8 +102,25 @@ class FakeGitHub:
 
     def run(self, command, **kwargs):
         self.reruns.append(command)
+        if self.rerun_error == "rejected":
+            raise subprocess.CalledProcessError(1, command)
+        previous = self.attempts[self.current][0]
         self.current += 1
-        self.polls_before_done = 1
+        following = self.attempts[self.current][0]
+        outage = [subprocess.CalledProcessError(1, "gh")] * self.api_errors
+        self.pending = [run_record(**previous), *outage,
+                        run_record(**{**following, "status": "in_progress", "conclusion": None})]
+        if self.newer_run_after_rerun:
+            self.other_runs.append({"id": 9, "head_repository": {"full_name": "a/b"}})
+        if self.rerun_error == "accepted":
+            self.pending = [run_record(**following)]
+            raise subprocess.CalledProcessError(1, command)
+
+    def polled_api(self, path):
+        response = self.api(path)
+        if isinstance(response, Exception):
+            raise response
+        return response
 
 
 def flagged_attempt(attempt, title=rerun.UNSUPPORTED_RUNNER_TITLE, extra_jobs=()):
@@ -118,14 +138,14 @@ def passing_attempt(attempt):
 
 
 class MainTest(unittest.TestCase):
-    def run_main(self, github, *flags):
-        with patch.object(rerun, "gh_api", github.api), patch.object(rerun.subprocess, "run", github.run), \
+    def run_main(self, github, *flags, attempt=None):
+        with patch.object(rerun, "gh_api", github.polled_api), patch.object(rerun.subprocess, "run", github.run), \
                 patch.object(rerun.time, "sleep"), patch("builtins.print"):
-            self.assertEqual(rerun.main([*flags, REPO, "7"]), 0)
+            return rerun.main([*flags, REPO, "7", *([attempt] if attempt else [])])
 
     def test_reruns_until_an_attempt_passes(self):
         github = FakeGitHub([flagged_attempt(1), flagged_attempt(2), passing_attempt(3)])
-        self.run_main(github)
+        self.assertEqual(self.run_main(github), 0)
         self.assertEqual(github.reruns, [RERUN_COMMAND, RERUN_COMMAND])
         self.assertIn("filter=latest", next(c for c in github.calls if "/jobs?" in c))
         listing = next(c for c in github.calls if "/workflows/3/runs?" in c)
@@ -138,6 +158,49 @@ class MainTest(unittest.TestCase):
         github = FakeGitHub([flagged_attempt(n) for n in range(1, rerun.MAX_ATTEMPTS + 1)])
         self.run_main(github)
         self.assertEqual(len(github.reruns), rerun.MAX_ATTEMPTS - 1)
+
+    def test_attempts_started_by_a_person_count_toward_the_limit(self):
+        github = FakeGitHub([flagged_attempt(1), flagged_attempt(rerun.MAX_ATTEMPTS - 1),
+                             flagged_attempt(rerun.MAX_ATTEMPTS)])
+        self.run_main(github)
+        self.assertEqual(len(github.reruns), 2)
+
+    def test_attempt_cancelled_during_the_wait_stops(self):
+        cancelled = ({"run_attempt": 2, "conclusion": "cancelled"}, [], {})
+        github = FakeGitHub([flagged_attempt(1), cancelled])
+        self.run_main(github)
+        self.assertEqual(github.reruns, [RERUN_COMMAND])
+
+    def test_newer_run_between_attempts_stops(self):
+        github = FakeGitHub([flagged_attempt(1), flagged_attempt(2)], newer_run_after_rerun=True)
+        self.run_main(github)
+        self.assertEqual(github.reruns, [RERUN_COMMAND])
+
+    def test_polling_survives_an_api_outage(self):
+        github = FakeGitHub([flagged_attempt(1), passing_attempt(2)], api_errors=5)
+        self.assertEqual(self.run_main(github), 0)
+        self.assertEqual(github.reruns, [RERUN_COMMAND])
+        self.assertEqual(github.pending, [])
+
+    def test_failed_rerun_request_that_github_accepted_keeps_waiting(self):
+        github = FakeGitHub([flagged_attempt(1), passing_attempt(2)], rerun_error="accepted")
+        self.assertEqual(self.run_main(github), 0)
+
+    def test_failed_rerun_request_is_reported(self):
+        github = FakeGitHub([flagged_attempt(1)], rerun_error="rejected")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_main(github)
+
+    def test_stale_attempt_does_nothing(self):
+        github = FakeGitHub([flagged_attempt(2)])
+        self.assertEqual(self.run_main(github, attempt="1"), 0)
+        self.assertEqual(github.reruns, [])
+        self.assertEqual(github.calls, [f"repos/{REPO}/actions/runs/7"])
+
+    def test_current_attempt_is_handled(self):
+        github = FakeGitHub([flagged_attempt(2), passing_attempt(3)])
+        self.run_main(github, attempt="2")
+        self.assertEqual(github.reruns, [RERUN_COMMAND])
 
     def test_dry_run_does_not_rerun(self):
         github = FakeGitHub([flagged_attempt(1)])
@@ -175,6 +238,16 @@ class MainTest(unittest.TestCase):
             return {"total_count": 101, "jobs": pages[page]}
         with patch.object(rerun, "gh_api", api):
             self.assertEqual(rerun.unsettled_jobs(REPO, 7), [{"id": 100, "conclusion": "failure"}])
+
+    def test_reads_retry_transient_errors(self):
+        error = subprocess.CalledProcessError(1, "gh")
+        with patch.object(rerun.subprocess, "check_output", side_effect=[error, error, "{}"]) as call, \
+                patch.object(rerun.time, "sleep"):
+            self.assertEqual(rerun.gh_api("repos/x"), {})
+        self.assertEqual(call.call_count, 3)
+        with patch.object(rerun.subprocess, "check_output", side_effect=[error] * 3), patch.object(rerun.time, "sleep"):
+            with self.assertRaises(subprocess.CalledProcessError):
+                rerun.gh_api("repos/x")
 
 
 class ContractTest(unittest.TestCase):

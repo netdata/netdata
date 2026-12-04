@@ -5,8 +5,9 @@ Some GitHub-hosted arm64 runners cannot run 32-bit ARM code. Lanes meant to run 
 packaging/ensure-container-platform.sh, which leaves an error annotation titled UNSUPPORTED_RUNNER_TITLE. Another
 attempt usually gets a runner that can run the lane, and is much faster than emulating it. After each re-run the
 script waits for the new attempt and decides again, so retries do not depend on a re-run triggering this script anew.
+The optional attempt is the one that triggered this invocation; an older attempt is stale and is left alone.
 
-Usage: rerun-unsupported-runners.py [--dry-run] <owner/repo> <run id>
+Usage: rerun-unsupported-runners.py [--dry-run] <owner/repo> <run id> [<attempt>]
 """
 
 import json
@@ -24,7 +25,8 @@ CONSEQUENCE_JOBS = {
 }
 # Job conclusions that leave nothing to re-run.
 SETTLED = {"success", "skipped", "neutral"}
-POLL_SECONDS = 60
+# Attempts take at least 20 minutes, so polling slowly costs little and spares the API rate limit.
+POLL_SECONDS = 180
 
 
 def gh(*args):
@@ -92,19 +94,36 @@ def decide(run, newest_id, failures):
 def completed_attempt_after(repo, run_id, attempt):
     while True:
         time.sleep(POLL_SECONDS)
-        run = gh_api(f"repos/{repo}/actions/runs/{run_id}")
+        try:
+            run = gh_api(f"repos/{repo}/actions/runs/{run_id}")
+        except (subprocess.SubprocessError, ValueError):
+            # An API outage must not end hours of waiting; the job timeout bounds the loop.
+            continue
         if run["run_attempt"] > attempt and run["status"] == "completed":
             return run
+
+
+def request_rerun(repo, run):
+    try:
+        subprocess.run(["gh", "run", "rerun", str(run["id"]), "--repo", repo, "--failed"], check=True, timeout=60)
+    except subprocess.SubprocessError:
+        # GitHub may have accepted the request despite the error.
+        time.sleep(15)
+        if gh_api(f"repos/{repo}/actions/runs/{run['id']}")["run_attempt"] <= run["run_attempt"]:
+            raise
 
 
 def main(argv):
     dry_run = "--dry-run" in argv
     args = [arg for arg in argv if arg != "--dry-run"]
-    if len(args) != 2:
+    if len(args) not in (2, 3):
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 2
-    repo, run_id = args
+    repo, run_id = args[:2]
     run = gh_api(f"repos/{repo}/actions/runs/{run_id}")
+    if len(args) == 3 and int(args[2]) < run["run_attempt"]:
+        print(f"{run['name']} run {run_id}: attempt {args[2]} is stale, the run is at attempt {run['run_attempt']}.")
+        return 0
     while True:
         failures = [(job["name"], ran_on_unsupported_runner(repo, job)) for job in unsettled_jobs(repo, run_id)]
         rerun, reason = decide(run, newest_run_id(repo, run), failures)
@@ -112,7 +131,7 @@ def main(argv):
               f"{'re-running' if rerun else 'not re-running'}, {reason}.", flush=True)
         if not rerun or dry_run:
             return 0
-        subprocess.run(["gh", "run", "rerun", str(run_id), "--repo", repo, "--failed"], check=True, timeout=60)
+        request_rerun(repo, run)
         run = completed_attempt_after(repo, run_id, run["run_attempt"])
 
 
