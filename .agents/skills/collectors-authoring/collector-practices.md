@@ -338,8 +338,8 @@ Both clients (consume) and servers (offer) exist in all three languages. Real ex
 spec, tests, fuzz suite: <https://github.com/netdata/plugin-ipc>.
 
 - Go endpoints MUST take the run directory and auth token from `src/go/pkg/netipcenv`, which matches the C helpers.
-- A job whose unit several hosts can collect asks the ownership provider through `src/go/pkg/ownership`; the rules are
-  in its `ARCHITECTURE.md`.
+- A job whose unit several hosts can collect registers the unit with its plugin's `Consumer` from
+  `src/go/pkg/ownership`, which asks the ownership provider; the rules are in the package's `ARCHITECTURE.md`.
 
 ## 3. Structuring dashboards
 

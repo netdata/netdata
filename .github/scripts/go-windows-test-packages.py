@@ -26,7 +26,8 @@ LINUX_ONLY = [
 
 # Modules that pick their Windows code path inside themselves: a package importing one of their packages runs on
 # Windows through that path (for netipc, named pipes instead of UNIX sockets) without Windows-specific code of its own.
-# Only direct non-test imports count; a rule over every dependency would select most of the module.
+# Only direct non-test imports count: the importing package's own tests exercise the module's Windows path, and
+# packages built on top of it are covered by those tests.
 WINDOWS_PATH_MODULES = [
     'github.com/netdata/plugin-ipc/src/go',  # netipc transport.
 ]

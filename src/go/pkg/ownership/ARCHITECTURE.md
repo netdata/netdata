@@ -91,8 +91,9 @@ acts on a group that is not configured yet.
   at once, and the provider ends that consumer's lease. This is for a job that is removed or disabled, so another
   host can take over without waiting for the lease to run out.
 - A release that cannot be sent is retried until the lease it would end has run out anyway, then dropped.
-- `Consumer.Run` returns when its context ends **without releasing anything**: a plugin that restarts within one lease
-  keeps its units.
+- `Consumer.Run` returns when its context ends **without releasing anything**: when a plugin restarts within one lease,
+  its old leases keep its units on this host. The restarted plugin is a new consumer, so its jobs start in standby until
+  its first renewal is answered, normally at once.
 - A consumer opens its session only while it has a unit or a pending release, so a host without coordinated units
   opens no session.
 
@@ -102,8 +103,9 @@ acts on a group that is not configured yet.
   consumer logs it and carries on.
 - A restarted provider gets every consumer's full state at their next renewal, including the `collecting` bits.
 - Under at-least-once calls a request may be handled twice. Every item states the consumer's full current state for
-  the unit, so a duplicate handled before the consumer's next request has no further effect. A stale duplicate
-  renewal handled after a release starts a lease again, which ends after one lease.
+  the unit, so a duplicate handled before the consumer's next request leaves the same state, apart from measuring a
+  renewed lease from the later handling. A stale duplicate renewal handled after a release starts a lease again, which
+  ends after one lease.
 
 ## Units
 
@@ -135,8 +137,8 @@ acts on a group that is not configured yet.
 | No-answer grace | 60 s | consumer | standby time for a unit that never had an answer |
 | Call timeout | 5 s | consumer | bounds one call |
 
-With the defaults a consumer crash moves its units after about 30 s, a plugin restart keeps them, and a standby
-consumer learns of a takeover within 5 s.
+With the defaults a consumer crash moves its units after about 30 s, a plugin restart keeps them on this host (its jobs
+pause until the first answer), and a standby consumer learns of a takeover within 5 s.
 
 ## Consumer Rules
 
@@ -154,7 +156,11 @@ consumer learns of a takeover within 5 s.
 - Treat labels and `node_id` as last-writer-wins. `lease_ms` and `renew_ms` MAY change between answers.
 - Answer `PENDING` during start-up; answer only after the configuration that decides `NO_GROUP` is loaded.
 - The server calls `Provider.HandleOwnership` from one goroutine per session: implementations are safe for
-  concurrent use. A reply that breaks these rules fails the consumer's call.
+  concurrent use.
+- The server adapter checks each reply against its request and fails the consumer's call when the provider instance
+  is zero, the lease or renewal is not a positive whole number of milliseconds with renewal within the lease, the
+  status count differs from the item count, a status is unknown, or a release is not answered `RELEASED` (or a renewal
+  is). The other rules, such as the same answer to every consumer of a host, are the provider's to keep.
 
 ## Transport
 
@@ -180,10 +186,12 @@ consumer learns of a takeover within 5 s.
 
 ## Validation
 
+Run the commands from `src/go`.
+
 - `go test -race -count=1 ./pkg/ownership/ ./pkg/netipcenv/`: contract types, provider, and consumer behaviour over
   the real transport (UDS, named pipes on Windows), including a session for one more consumer than a host's consumer
   plugins.
 - `go test -tags soak -run Soak ./pkg/ownership/`: about a minute of provider restarts under renewing consumers;
   consumers reconnect, keep their decisions while the provider is down, and leave no goroutine behind.
-- Windows: CI runs the tests of both packages on Windows too (`.github/scripts/go-windows-test-packages.py` selects
-  them). The pipe name hashes the run directory string, so both sides use `NETDATA_RUN_DIR` verbatim.
+- Windows: CI runs the tests of both packages on Windows too (the repository's
+  `.github/scripts/go-windows-test-packages.py` selects them). The pipe name hashes the run directory string, so both sides use `NETDATA_RUN_DIR` verbatim.
