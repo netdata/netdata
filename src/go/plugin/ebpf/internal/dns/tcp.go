@@ -26,7 +26,8 @@ const (
 
 type tcpStreams struct {
 	byDirection map[endpoints]*tcpStream
-	byProgress  list.List // Oldest forward progress first.
+	byProgress  list.List // Active directions, oldest forward progress first.
+	closed      list.List // FIN-closed directions, oldest close first.
 	buffered    int       // Owned payload capacity, including queued segments.
 }
 
@@ -52,12 +53,17 @@ type tcpSegment struct {
 }
 
 func (streams *tcpStreams) expire(now uint64) {
-	for front := streams.byProgress.Front(); front != nil; front = streams.byProgress.Front() {
-		s := front.Value.(*tcpStream)
-		if now-s.progress < queryTimeoutUsec {
-			return
+	if len(streams.byDirection) == 0 {
+		return
+	}
+	for _, queue := range [...]*list.List{&streams.byProgress, &streams.closed} {
+		for front := queue.Front(); front != nil; front = queue.Front() {
+			s := front.Value.(*tcpStream)
+			if now-s.progress < queryTimeoutUsec {
+				break
+			}
+			streams.remove(s)
 		}
-		streams.remove(s)
 	}
 }
 
@@ -67,7 +73,11 @@ func (streams *tcpStreams) remove(s *tcpStream) {
 	}
 	streams.clearBuffers(s)
 	delete(streams.byDirection, s.key)
-	streams.byProgress.Remove(s.position)
+	if s.closed {
+		streams.closed.Remove(s.position)
+	} else {
+		streams.byProgress.Remove(s.position)
+	}
 }
 
 func (streams *tcpStreams) clearBuffers(s *tcpStream) {
@@ -87,7 +97,7 @@ func (key endpoints) reverse() endpoints {
 	return key
 }
 
-func (t *tracker) observeTCP(packet transport, payload []byte, now uint64) {
+func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 	if len(payload) == 0 && packet.flags&(tcpSYN|tcpRST|tcpFIN) == 0 {
 		return
 	}
@@ -118,9 +128,13 @@ func (t *tracker) observeTCP(packet transport, payload []byte, now uint64) {
 			return
 		}
 		if len(streams.byDirection) >= tcpDirectionLimit {
-			// Keep packet-aligned DNS observable when every stream slot is occupied.
-			t.completeTCPMessages(packet, payload, now)
-			return
+			oldest := streams.closed.Front()
+			if oldest == nil {
+				// Packet-aligned DNS remains observable even when all slots are active.
+				t.completeTCPMessages(packet, payload, now)
+				return
+			}
+			streams.remove(oldest.Value.(*tcpStream))
 		}
 		if streams.byDirection == nil {
 			streams.byDirection = make(map[endpoints]*tcpStream)
@@ -154,9 +168,13 @@ func (t *tracker) observeTCP(packet transport, payload []byte, now uint64) {
 	}
 	if s.sawFIN && s.next == s.finSeq {
 		streams.clearBuffers(s)
-		s.closed = true // Ignore late retransmits until idle expiry or a new SYN.
-	}
-	if s.next != before {
+		// Reject late retransmits while capacity permits. A half-close leaves
+		// the peer direction active so its response can still finish.
+		s.closed = true
+		s.progress = now
+		streams.byProgress.Remove(s.position)
+		s.position = streams.closed.PushBack(s)
+	} else if s.next != before {
 		s.progress = now
 		streams.byProgress.MoveToBack(s.position)
 	}
@@ -188,7 +206,7 @@ func (streams *tcpStreams) queue(s *tcpStream, seq uint32, data []byte) {
 	streams.buffered += len(data)
 }
 
-func (t *tracker) consumeSegment(s *tcpStream, packet transport, seq uint32, data []byte, now uint64) {
+func (t *tracker) consumeSegment(s *tcpStream, packet *transport, seq uint32, data []byte, now uint64) {
 	overlap := s.next - seq
 	if overlap >= uint32(len(data)) {
 		return
@@ -250,7 +268,7 @@ func (t *tracker) consumeSegment(s *tcpStream, packet transport, seq uint32, dat
 }
 
 // Complete messages already in the capture buffer need no reassembly allocation.
-func (t *tracker) completeTCPMessages(packet transport, data []byte, now uint64) []byte {
+func (t *tracker) completeTCPMessages(packet *transport, data []byte, now uint64) []byte {
 	for len(data) >= 2 {
 		length := int(binary.BigEndian.Uint16(data))
 		if length > len(data)-2 {

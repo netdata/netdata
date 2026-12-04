@@ -137,14 +137,14 @@ func (t *tracker) observeFrame(frame []byte, now uint64) {
 		return
 	}
 	if packet.protocol == protocolUDP {
-		t.observeMessage(packet, payload, now)
+		t.observeMessage(&packet, payload, now)
 		return
 	}
 
-	t.observeTCP(packet, payload, now)
+	t.observeTCP(&packet, payload, now)
 }
 
-func (t *tracker) observeMessage(packet transport, message []byte, now uint64) {
+func (t *tracker) observeMessage(packet *transport, message []byte, now uint64) {
 	if len(message) < dnsHeaderSize || binary.BigEndian.Uint16(message[4:6]) != 1 {
 		return
 	}

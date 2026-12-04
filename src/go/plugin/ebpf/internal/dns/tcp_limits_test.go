@@ -73,3 +73,37 @@ func TestTCPDirectionLimitPreservesCompleteMessages(t *testing.T) {
 	require.Len(t, flows.tcp.byDirection, tcpDirectionLimit)
 	require.Equal(t, []Flow{link.tcpFlow("aligned.test", dnsmessage.TypeA, 3, 1)}, flows.snapshot(3))
 }
+
+// Closed connections still reject retransmits, but must not exclude new
+// segmented replies during a burst of short-lived TCP connections.
+func TestTCPAdmissionAfterGracefulCloses(t *testing.T) {
+	var flows tracker
+	for i := range tcpDirectionLimit / 2 {
+		link := tcpTestPeer(i)
+		flows.observeFrame(link.frameWithTCPHeader(nil, false, 99, testTCPSYN), 1)
+		flows.observeFrame(link.frameWithTCPHeader(nil, true, 199, testTCPSYN|testTCPACK), 1)
+		flows.observeFrame(link.frameWithTCPHeader(nil, false, 100, testTCPFIN|testTCPACK), 1)
+		flows.observeFrame(link.frameWithTCPHeader(nil, true, 200, testTCPFIN|testTCPACK), 1)
+	}
+	link := tcpTestPeer(tcpDirectionLimit)
+	q := tcpPayload(dnsMessage(t, 3, "new.test.", dnsmessage.TypeTXT, false, 0))
+	r := tcpPayload(dnsMessage(t, 3, "new.test.", dnsmessage.TypeTXT, true, 0))
+	flows.observeFrame(link.frameWithTCPHeader(q, false, 400, testTCPACK), 2)
+	flows.observeFrame(link.frameWithTCPHeader(r[:1], true, 800, testTCPACK), 3)
+	flows.observeFrame(link.frameWithTCPHeader(r[1:], true, 801, testTCPACK), 4)
+	require.Equal(t, []Flow{link.tcpFlow("new.test", dnsmessage.TypeTXT, 4, 2)}, flows.snapshot(4))
+}
+
+func TestTCPClosedDirectionsIgnoreRetransmissions(t *testing.T) {
+	link := tcpTestPeer(1)
+	q := tcpPayload(dnsMessage(t, 3, "done.test.", dnsmessage.TypeTXT, false, 0))
+	r := tcpPayload(dnsMessage(t, 3, "done.test.", dnsmessage.TypeTXT, true, 0))
+	query := link.frameWithTCPHeader(q, false, 400, testTCPACK|testTCPFIN)
+	var flows tracker
+	flows.observeFrame(query, 1)
+	flows.observeFrame(link.frameWithTCPHeader(r, true, 800, testTCPACK|testTCPFIN), 2)
+	flows.observeFrame(query, 3)
+	require.Equal(t, []Flow{link.tcpFlow("done.test", dnsmessage.TypeTXT, 2, 1)}, flows.snapshot(3+queryTimeoutUsec))
+	require.Empty(t, flows.tcp.byDirection)
+	require.Empty(t, flows.pending)
+}

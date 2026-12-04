@@ -492,10 +492,11 @@ assumes the first observed payload begins at a DNS message boundary.
 The collector tracks up to 1,024 TCP directions and shares 2 MiB of payload
 storage across partial messages and out-of-order segments. It can hold up to
 64 out-of-order segments per direction within one maximum-sized DNS frame.
-Reassembly state expires after five seconds without forward progress. A capture
-gap or exhausted buffer can cause a query to be missed or a reply to appear
-as a timeout. IP fragments and IPv6 extension header chains remain outside the
-capture scope.
+After five seconds without forward progress, the collector drops the state and
+treats the next payload as a new framing boundary. Closed directions give up their
+slots first. A capture gap or exhausted buffer can cause a query to be missed or
+a reply to appear as a timeout. IP fragments and IPv6 extension header chains
+remain outside the capture scope.
 
 Run one DNS producer per shared `/dev/shm` mount. On a clean development VM,
 leave `dns = no` under `[ebpf programs]` in the shipped `ebpf.d.conf`. If stock
