@@ -38,8 +38,9 @@ vnode definition, with one grammar everywhere (`Option`, `ParseOption`).
 - The plugin name comes from the executable name with `.exe` and `.plugin` trimmed (`pkg/executable`), so Linux and
   Windows Agents produce the same identifier.
 - Every identifier MUST pass `ownership.ValidUnitID`. The unit also carries a label (plugin, module, job) for
-  operators. Besides those names and a manual unit name, neither the identifier nor the label holds a configured value
-  in clear: no address, endpoint, credential or secret reference.
+  operators. Besides those names, a manual unit name and a node GUID (a configured vnode's, or the one a collector
+  declares), neither the identifier nor the label holds a configured value in clear: no address, endpoint, credential
+  or secret reference.
 - The unit is fixed when the job is constructed (`joboutput.ConstructedJob.OwnershipUnit`). Resolution errors fail
   construction as invalid configuration with a public message.
 
