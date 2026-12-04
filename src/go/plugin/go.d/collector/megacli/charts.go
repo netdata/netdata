@@ -57,7 +57,7 @@ var (
 		Type:     collectorapi.Line,
 		Priority: prioPhysDriveMediaErrorsRate,
 		Dims: collectorapi.Dims{
-			{ID: "phys_drive_%s_media_error_count", Name: "media_errors"},
+			{ID: "phys_drive_%s_media_error_count", Name: "media_errors", Algo: collectorapi.Incremental},
 		},
 	}
 	physDrivePredictiveFailuresRateChartTmpl = collectorapi.Chart{
@@ -69,7 +69,7 @@ var (
 		Type:     collectorapi.Line,
 		Priority: prioPhysDrivePredictiveFailuresRate,
 		Dims: collectorapi.Dims{
-			{ID: "phys_drive_%s_predictive_failure_count", Name: "predictive_failures"},
+			{ID: "phys_drive_%s_predictive_failure_count", Name: "predictive_failures", Algo: collectorapi.Incremental},
 		},
 	}
 )

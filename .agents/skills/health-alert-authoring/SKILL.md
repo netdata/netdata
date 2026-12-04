@@ -242,12 +242,12 @@ for a Prometheus `for:` duration.
 
 ### Event Counts
 
-A `sum` lookup adds the stored points of its window. Incremental dimensions are stored as per-second rates
-(`new_value /= st->update_every` in `src/database/rrdset-collection.c`), so a `sum` over a counter is the event count
-divided by the chart's update interval. When the alert value or its notification must be a count, read a gauge of the
-events since the previous sample, or multiply by `$update_every`. Either sum stays approximate: a missed update
-interpolates the stored points (`rrdset_done_interpolate`), which can add a fraction, so compare it with zero rather
-than with an exact count.
+Use `sum` for the event count over the lookup window and `average` for the per-second rate when the dimension
+uses the incremental algorithm. The sum lookup accounts for each stored rate's duration
+(`TIER_QUERY_FETCH_SUM` in `src/web/api/queries/query-execute.c`). A complete ten-second interval at 0.1 errors/s
+contributes one error. Multiplying that result by `$update_every` would report ten errors. A gauge reporting events
+since the previous sample can also be summed directly. Collection interpolation or a window covering only part of
+a sample interval can produce fractional counts, so use `$this > 0` to detect any new event.
 
 ## Control Flapping With Three Combinable Layers
 

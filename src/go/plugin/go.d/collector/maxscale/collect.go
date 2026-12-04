@@ -8,7 +8,6 @@ import (
 	"net"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 )
@@ -126,8 +125,11 @@ func (c *Collector) collectServers(ctx context.Context, mx map[string]int64) err
 		for _, v := range serverStates {
 			mx[px+"state_"+v] = 0
 		}
-		for _, v := range strings.FieldsFunc(r.Attrs.State, unicode.IsSpace) {
-			mx[px+"state_"+v] = 1
+		// MaxScale joins states with ", " and some states have spaces (e.g. "Relay Master").
+		for v := range strings.SplitSeq(r.Attrs.State, ",") {
+			if v = strings.TrimSpace(v); v != "" {
+				mx[px+"state_"+v] = 1
+			}
 		}
 	}
 
