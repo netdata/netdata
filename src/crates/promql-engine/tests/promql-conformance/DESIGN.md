@@ -2638,8 +2638,7 @@ the retained visitor polled per decoded point. The regression arithmetic
 took 596 million instructions in both arms. Positioning the compressed
 decoder took 504 million instructions, 18.4% of the retained total.
 Those are instruction shares. The elapsed and CPU times above came from
-uninstrumented requests. The page and batch polling change is being
-qualified separately. The stage 3 replay cost register retains the
+uninstrumented requests. The signed page-boundary measurements follow below. The stage 3 replay cost register retains the
 decoder-prefix measurement.
 [Storage traces, matched timings and instruction attribution](streaming-retained-fixed-prediction-qualification.json)
 
@@ -2704,6 +2703,42 @@ were 4.87 native, 675.02 frozen and 27.62 streaming for changes, and
 54.8%. Keep the paired streaming/native repeat ratios of 4.73× and
 3.97× with the stage 3 wide-roster measurements.
 [Anchored transition queries, provider faults and matched native costs](streaming-moving-anchored-transition-qualification.json)
+
+At `14f2ad150d` the private DBengine retained reader checks cancellation
+before visiting and after each page or visitor-limited batch. It still
+validates every decoded point. The regression test failed on the preceding
+source on both real codecs. Mid-page cancellation discarded the current
+batch on each codec, including when the visitor stopped at capacity. The
+504 generic-provider reruns matched the earlier two-driver results and
+callback sequences. In the late cancellation control, streaming aborted
+32 provisional points and frozen aborted before emitting a point. Both
+committed zero rows and notes and released their query memory.
+
+On 20 metrics and 241 forecast ticks, all 366,320 scored values matched.
+The warm CPU comparison below uses four paired restores. Cold requests
+decompressed 25 extents and warm requests decompressed zero in every arm.
+
+| Reader | First / repeat HTTP, ms | First / repeat CPU, ms |
+|---|---:|---:|
+| Streaming, generic cursor | 239.06 / 221.54 | 243.64 / 225.99 |
+| Streaming, prior retained reader | 284.91 / 269.06 | 289.07 / 275.40 |
+| Streaming, page-boundary polls | 235.36 / 210.52 | 239.77 / 217.14 |
+| Frozen | 986.96 / 946.87 | 1,008.79 / 971.41 |
+
+The new reader acquired 25 pages and performed 4,800 replays without a
+replay acquisition or lookup. One member held at most two pages, with
+6,544 B pinned on repeat. Every request released its pins and owned bytes.
+Visits to the deadline callback fell from 1,507,589 to 67,614. Decoder
+prefix positioning still cost 504 million instructions over 2,267,569
+positions. The stage 3 replay cost register retains that measurement.
+
+The optional retained hook on the frozen moving median also uses this C
+visitor. On 120 overlapping five-minute windows, all 9,120 scored values
+matched. Paired warm CPU fell 24.2% and wall time fell 22.5% with the hook
+enabled. The hook-disabled warm CPU ratio was 1.001. The 613 repeat rank
+passes needed zero extra page acquisitions or lookups. Each request closed
+its reader and released its pins.
+[Codec faults, public ABI controls, stock timings and instruction counts](streaming-retained-window-poll-qualification.json)
 
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
