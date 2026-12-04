@@ -119,10 +119,13 @@ and the node its jobs report into. This member's answer for a unit decides wheth
 - Routing: an explicit group goes to that group; the empty group to the only running group, or, while none runs, to
   the only one that stopped in the last 30 s. The empty group and the explicit name of the only group are therefore
   one unit, with one holder per spelling.
-- The empty group is routed as soon as one group runs, also within the start window, so the usual host with one group
-  answers its units at once. While further groups are still being replayed it routes to the first one; once a second
-  group runs, the empty group is answered `NO_GROUP`. Answering `PENDING` for the empty group for the whole window
-  instead would leave every empty-group unit uncollected for 30 s at each start.
+- The empty group is routed as soon as exactly one group runs, also within the start window, so the usual host with
+  one group answers its units at once; answering `PENDING` for the whole window instead would leave every empty-group
+  unit uncollected for 30 s at each start. The consequence with several groups configured: until a second group runs,
+  a unit sent with an empty group is routed to the first group that started and gets that group's answer; once a
+  second group runs it gets `NO_GROUP`, and its consumer collects it and logs an error. The measured replay (below)
+  runs 50 groups within about 0.4 s, so this lasts well under one renewal, and the consumer's next renewal gets the
+  corrected answer. More than one running group answers `NO_GROUP` at once, also within the window.
 - A group that cannot be routed is answered `PENDING` within the start window, 30 s from the process start, and
   `NO_GROUP` after (the consumer then collects and logs an error). A group whose runtime stopped is answered `PENDING`
   for 30 s and keeps its leases, so a configuration change does not turn its consumers to collect; then it is
@@ -216,6 +219,8 @@ machine (dev-machine trend figures, not CI gates):
   takes about 2.7 MB, under memberlist's 20 MB limit.
 - Leaving notice, sent best effort right before a graceful leave. memberlist reports a leave and a failure alike, so
   this notice is what shows the member as `left`; if it is lost, peers show it `failed`.
+- The node flag was added without a new format version, so a peer built before it refuses a list that carries
+  nodes; accepted because the plugin has never shipped.
 - Decoding is strict: another version or kind, an unknown state or flag, a malformed or oversized string, units out
   of order or repeated, a count the message cannot hold (checked before allocating) and trailing bytes are refused.
   A member whose ID or metadata does not decode is not admitted. The decoders are fuzzed (`FuzzDecodeMeta`,

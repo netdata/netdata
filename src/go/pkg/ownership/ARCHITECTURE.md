@@ -82,8 +82,11 @@ flowchart LR
 | Provider answers `NO_GROUP` or `INVALID_UNIT` | Collects and logs an error: coordination is not in force for the unit |
 | Unit breaks the grammar or a length limit locally | Not sent; collects and logs an error |
 
-A provider answers `PENDING`, never `NO_GROUP`, while its own configuration may still be loading, so a consumer never
-acts on a group that is not configured yet.
+A provider cannot know when its configuration is complete: it may arrive with no end marker. A provider therefore
+keeps a start window: within it, a group it cannot route yet is answered `PENDING`, never `NO_GROUP`, so a consumer
+does not collect a unit of a group that is still loading. An empty group is routed as soon as exactly one group runs,
+and answered `NO_GROUP` as soon as more than one does, since further groups cannot make it unambiguous again. A unit
+with an empty group can therefore be answered for the first group that runs and get `NO_GROUP` once a second one runs.
 
 ## Release And Shutdown
 
@@ -112,7 +115,8 @@ acts on a group that is not configured yet.
 - Identifier: `<type>:<value>`, type 1 to 16 lowercase ASCII letters, value not empty, at most 255 bytes, no NUL
   (`ValidUnitID`). The provider treats it as an opaque key and MAY reject types it does not accept.
 - Group: 0 to 64 bytes. Empty means the provider's only group, so the empty group and the group's explicit name are
-  one unit on the host; a provider without exactly one group answers `NO_GROUP` to an empty group. The consumer does
+  one unit on the host; a provider with more than one group, or with none once its start window is over, answers
+  `NO_GROUP` to an empty group. The consumer does
   not know the two spellings are one group: it sends them as two units, and the provider keeps a lease holder per
   spelling (see [Provider Rules](#provider-rules)), so a release through one spelling never ends what a job renews
   through the other.
@@ -161,7 +165,9 @@ pause until the first answer), and a standby consumer learns of a takeover withi
 - Apply a lease of at least `MinLease` (2 s). The consumer renews at least every second and at most every half
   lease, so a shorter lease would leave less than one renewal of margin.
 - Treat labels and `node_id` as last-writer-wins. `lease_ms` and `renew_ms` MAY change between answers.
-- Answer `PENDING` during start-up; answer only after the configuration that decides `NO_GROUP` is loaded.
+- Keep a start window after the provider starts, long enough for its saved configuration to be applied. Within it,
+  answer `PENDING`, never `NO_GROUP`, to a group that cannot be routed yet. Route an empty group as soon as exactly one
+  group runs; answer `NO_GROUP` to it once more than one does.
 - The server calls `Provider.HandleOwnership` from one goroutine per session: implementations are safe for
   concurrent use.
 - The server adapter checks each reply against its request and fails the consumer's call when the provider instance
