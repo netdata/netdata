@@ -2740,6 +2740,71 @@ passes needed zero extra page acquisitions or lookups. Each request closed
 its reader and released its pins.
 [Codec faults, public ABI controls, stock timings and instruction counts](streaming-retained-window-poll-qualification.json)
 
+At `251d0335f2`, moving anchored and smoothed `rate`, `increase` and
+`delta` use the same boundary interpolation and ordered reset correction
+as a fixed window. Each occupied opening accumulates its own float
+correction from zero. Subtracting two cumulative floating-point sums
+would lose the rounding order required by Go. The maximum simultaneous
+openings is the physical width divided by the step, rounded up and capped
+at the request tick count. With a whole-millisecond width W and lookback
+L, anchored reads (T − W − L, T] and smoothed reads (T − W − L, T + L].
+Smoothed results retain the request timestamp T. Mixed windows produce
+their warning without a replay. Histogram-only windows reuse the
+same-handle chronological visitor. Histograms have C reference coverage only.
+
+The six streaming panels each completed 13,674 of 21,442 cases, adding
+38 anchored and 45 smoothed queries. All 210,198 earlier wire records
+were identical. Both optimized suites passed 1,250 tests with two
+ignored. The standing identity cohort passed in all twelve cells.
+Among 7,116 focused executions, streaming matched Go on 3,414 and
+declined 144 offset or disjoint-clock requests before I/O. Frozen matched
+on 3,534 with 24 previously recorded callback-only differences. The
+6,588 public ABI checks included 2,826 successful streaming comparisons
+with exact values, annotations and weighted counts. In 180 required EOF
+failures, ABI4 counted one or two physically visited units beyond Go's
+unfinished accounting. Failed responses committed zero points and notes.
+
+The DBengine campaign checked 351,120 values at one and twenty metrics over
+four paired restores. At a 32-second step the 32 covered counter increments
+gave the same 56 rates per metric as native AVG. At a 15-second step the
+ordinary 33-second rate and the fixture generator supplied the comparison.
+These are median warm HTTP times for twenty metrics, in milliseconds.
+
+| Step | Native AVG | Ordinary streaming rate | Anchored streaming / frozen | Smoothed streaming / frozen |
+|---|---:|---:|---:|---:|
+| 32 s | 5.25 | — | 16.98 / 4,206.71 | 15.78 / 4,183.10 |
+| 15 s | — | 19.68 | 16.87 / 9,182.23 | 20.53 / 9,242.93 |
+
+On the 32-second grid the paired warm wall ratios to native were 2.91×
+and 3.00× for anchored and smoothed. Carry both into the stage 3 profile.
+On the 15-second grid all three streaming queries opened 20 readers
+and acquired 56 pages. The ordinary, anchored and smoothed scans visited
+36,380, 45,562 and 45,582 tier-zero positions. The extended forms used
+175,487 B peak owned on repeat, 18 B above ordinary. Pinned memory was
+equal and each request released its memory. Paired warm CPU relative to
+ordinary varied from 0.56× to 1.45× for anchored and 0.70× to 1.38×
+for smoothed.
+
+A separate one-metric run checked 456,057 values on the smallest
+supported positive step, 1 ms. The gauge cadence was one second. On
+8,001 output ticks a 5-second ordinary rate, a 4-second anchored rate
+and a 4-second smoothed rate with 1-second lookback reached 5,000, 5,000
+and 6,000 open windows. Repeat CPU was 33.92, 36.29 and 35.27 ms. Peak
+owned memory was 659,591, 659,609 and 723,609 B, with one acquired page
+and 712 B pinned for each. At 999 µs the private streaming HTTP endpoint
+declined before storage. Frozen returned HTTP 422 with an integer
+divide-by-zero error. Keep that frozen sub-millisecond error in the
+pre-existing defect inventory.
+
+Subsequent single-sample-page controls found a fault in moving
+histogram replay on this source and earlier sources. If an interior
+physical endpoint is an exact stale marker, replay to the last live
+histogram can make the next forward operation seek past a required
+provider Next or EOF error. On the signed sum and average reproductions,
+Go and frozen aborted and private streaming could return values. Healthy
+queries agreed. The shared moving replay correction owns this case.
+[Moving extended rates, Go and ABI comparisons, and stock costs](streaming-moving-extended-rates-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
