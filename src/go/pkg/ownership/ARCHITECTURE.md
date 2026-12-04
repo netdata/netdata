@@ -194,4 +194,5 @@ Run the commands from `src/go`.
 - `go test -tags soak -run Soak ./pkg/ownership/`: about a minute of provider restarts under renewing consumers;
   consumers reconnect, keep their decisions while the provider is down, and leave no goroutine behind.
 - Windows: CI runs the tests of both packages on Windows too (the repository's
-  `.github/scripts/go-windows-test-packages.py` selects them). The pipe name hashes the run directory string, so both sides use `NETDATA_RUN_DIR` verbatim.
+  `.github/scripts/go-windows-test-packages.py` selects them). The pipe name hashes the run directory string, so both
+  sides use `NETDATA_RUN_DIR` verbatim.

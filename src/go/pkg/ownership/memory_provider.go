@@ -85,7 +85,8 @@ func (p *MemoryProvider) SetGroups(groups ...string) {
 }
 
 // SetPending makes every renewal answer StatusPending, as during a
-// provider's start-up window.
+// provider's start-up window. A pending renewal still renews a lease the
+// consumer holds, and starts none for a unit without one.
 func (p *MemoryProvider) SetPending(pending bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -166,7 +167,7 @@ func (p *MemoryProvider) applyLocked(req *Request, item Item) Status {
 	case p.pending:
 		// Still a heartbeat for a lease the consumer holds; no new lease is
 		// started while undecided.
-		if _, held := p.leases[key]; held {
+		if _, held := p.leases[key]; held && ok {
 			p.leases[key] = lease
 		}
 		return StatusPending

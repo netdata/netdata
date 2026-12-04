@@ -272,6 +272,11 @@ func (c *Consumer) Run(ctx context.Context) {
 		}
 		started := c.now()
 		c.cycle(ctx)
+		if c.outage {
+			// Renewals are not landing: keep a full interval between attempts
+			// instead of retrying a provider that times out back to back.
+			started = c.now()
+		}
 		timer.Reset(c.nextWait(started))
 	}
 }
