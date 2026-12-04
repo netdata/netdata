@@ -24,15 +24,12 @@ func Methods() []funcapi.FunctionConfig {
 		Tags:             "top",
 		ResponseType:     "table",
 		RequireSameSpace: true,
-		TimeoutSeconds:   10,
-		Version:          1,
-		// The shipped Function treats info and other arguments as ordinary data calls.
-		RawRequest: true,
+		UpdateEvery:      10,
 	}}
 }
 
 type Deps interface {
-	LatestSample() (delta native.Snapshot, window time.Duration, updateEvery int)
+	LatestSample() (delta native.Snapshot, window time.Duration)
 }
 
 type Handler struct {
@@ -49,53 +46,34 @@ func (*Handler) MethodParams(context.Context, string) ([]funcapi.ParamConfig, er
 	return nil, nil
 }
 
-func (*Handler) Handle(context.Context, string, funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	return funcapi.InternalErrorResponse("network-protocols requires raw request handling")
+func (h *Handler) Handle(_ context.Context, method string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
+	if method != methodID {
+		return funcapi.NotFoundResponse(method)
+	}
+	delta, window := h.deps.LatestSample()
+	if window <= 0 {
+		return funcapi.UnavailableResponse("network-protocols: data not yet available")
+	}
+
+	return &funcapi.FunctionResponse{
+		Status:            200,
+		Help:              help,
+		Data:              protocolRows(delta, window),
+		Columns:           protocolColumns,
+		DefaultSortColumn: "Received",
+		ChartingConfig: funcapi.ChartingConfig{
+			Charts: map[string]funcapi.ChartConfig{
+				"Traffic": {Name: "Traffic", Type: "stacked-bar", Columns: []string{"Received", "Sent"}},
+			},
+			DefaultCharts: funcapi.DefaultCharts{{Chart: "Traffic", GroupBy: "Transport"}},
+			GroupBy: map[string]funcapi.GroupByConfig{
+				"Transport": {Name: "Transport", Columns: []string{"Transport"}},
+			},
+		},
+	}
 }
 
 func (*Handler) Cleanup(context.Context) {}
-
-func (h *Handler) HandleRaw(_ context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
-	if req.Method != methodID {
-		return funcapi.NotFoundResponse(req.Method)
-	}
-	delta, window, updateEvery := h.deps.LatestSample()
-	if window <= 0 {
-		return funcapi.RawResponse(map[string]any{
-			"status":  503,
-			"message": "network-protocols: data not yet available",
-		})
-	}
-
-	expires := time.Now().Unix() + int64(updateEvery)
-	result := funcapi.RawResponse(map[string]any{
-		"status":              200,
-		"type":                "table",
-		"update_every":        updateEvery,
-		"has_history":         false,
-		"help":                help,
-		"data":                protocolRows(delta, window),
-		"columns":             protocolColumns,
-		"default_sort_column": "Received",
-		"charts": map[string]funcapi.ChartConfig{
-			"Traffic": {
-				Name:    "Traffic",
-				Type:    "stacked-bar",
-				Columns: []string{"Received", "Sent"},
-			},
-		},
-		"default_charts": funcapi.DefaultCharts{{Chart: "Traffic", GroupBy: "Transport"}}.Build(),
-		"group_by": map[string]funcapi.GroupByConfig{
-			"Transport": {
-				Name:    "Transport",
-				Columns: []string{"Transport"},
-			},
-		},
-		"expires": expires,
-	})
-	result.Expiry = expires
-	return result
-}
 
 func protocolRows(delta native.Snapshot, window time.Duration) [][]any {
 	seconds := window.Seconds()

@@ -51,12 +51,17 @@ On Linux amd64 and arm64, enable the `socket` job to publish the `network-protoc
 Function. Signed-in members of the Agent’s Space can read two rows with host TCP
 and UDP rates. The UDP row includes native IPv6 traffic. Sending to an
 IPv4-mapped destination counts once. If Linux loads its IPv6 module after
-job startup, collection for those targets begins when the next sample attaches
-their probes. The plugin does not request module loading. The job samples one per-CPU array and
-the Function serves the latest sample. It returns HTTP 503 until the first successful read. That read
-establishes a zero baseline. After a read fails, fresh requests return HTTP 503 until the next
-successful read. Recovery rates use the time since the previous successful read. Each successful
-response is cacheable for one job interval. Run a single Linux `network-protocols` provider on the test Agent.
+job startup, the job attaches the new probes on its next sample. Linux controls
+module loading. The job samples one per-CPU array on its configured interval.
+The table suggests a 10-second UI refresh regardless of that interval.
+
+A data request returns HTTP 503 until the first successful read establishes a
+zero baseline. A failed read causes subsequent data requests to return 503 until
+the next successful sample. Recovery rates use the time between successful reads.
+The `info` request returns table metadata even while samples are unavailable.
+The Function uses the standard go.d registration (version 3, 60-second timeout)
+and its results expire immediately. Run a single Linux `network-protocols`
+provider on the test Agent.
 
 ## Arena drop charts
 

@@ -42,10 +42,8 @@ func TestConfiguration(t *testing.T) {
 	assert.True(t, method.RequireSameSpace)
 	assert.False(t, method.RequireCloud || method.RequireCommercial)
 	assert.Equal(t, "top", method.Tags)
-	assert.Equal(t, 10, method.TimeoutSeconds)
-	assert.EqualValues(t, 1, method.Version)
-	assert.True(t, method.RawRequest)
-	assert.False(t, method.ManagedInfo)
+	assert.Equal(t, 10, method.UpdateEvery)
+	assert.False(t, method.RawRequest)
 
 	c := creator.CreateV2().(*Collector)
 	assert.Equal(t, Config{
@@ -85,8 +83,7 @@ func TestManagedNetworkProtocols(t *testing.T) {
 		var output bytes.Buffer
 		job := newTestJob(c, creator, &output)
 		require.NoError(t, job.AutoDetectionManaged(t.Context()))
-		handler, ok := creator.MethodHandler(job).(funcapi.RawMethodHandler)
-		require.True(t, ok)
+		handler := creator.MethodHandler(job)
 		reader := &socketReader{
 			results:    make(chan socketRead),
 			refreshErr: errors.New("late IPv6 attach failed"),
@@ -122,29 +119,17 @@ func TestManagedNetworkProtocols(t *testing.T) {
 		synctest.Wait()
 		require.EqualValues(t, 1, reader.reads.Load())
 
-		call := func(info bool) *funcapi.FunctionResponse {
-			t.Helper()
-			req := funcapi.RawMethodRequest{
-				Method: "network-protocols",
-				Info:   info,
-			}
-			if info {
-				req.Args = []string{"info"}
-			}
-			return handler.HandleRaw(t.Context(), req)
+		call := func() *funcapi.FunctionResponse {
+			return handler.Handle(t.Context(), "network-protocols", nil)
 		}
-		unavailable := map[string]any{"status": 503, "message": "network-protocols: data not yet available"}
-		for _, info := range []bool{false, true} {
-			response := call(info)
-			assert.Equal(t, unavailable, response.RawResponse)
-			assert.Zero(t, response.Expiry)
-		}
+		unavailable := &funcapi.FunctionResponse{Status: 503, Message: "network-protocols: data not yet available"}
+		assert.Equal(t, unavailable, call())
 
 		reader.results <- socketRead{
 			Err: errors.New("initial socket map read failed"),
 		}
 		synctest.Wait()
-		assert.Equal(t, unavailable, call(false).RawResponse)
+		assert.Equal(t, unavailable, call())
 
 		const interval = 3 * time.Second
 		first := native.Snapshot{
@@ -177,13 +162,12 @@ func TestManagedNetworkProtocols(t *testing.T) {
 		advance(time.Second, socketRead{
 			Snapshot: first,
 		})
-		baseline := call(false)
+		baseline := call()
 		assertFunctionRows(
 			t,
 			baseline,
 			`[["TCP","IPv4+IPv6",0,0,0,0,0,0,0,0,0,0],["UDP","IPv4+IPv6",0,0,0,0,0,0,0,0,0,0]]`,
 		)
-		assert.Equal(t, baseline, call(true))
 
 		second := native.Snapshot{
 			TCPReceived:    102,
@@ -205,8 +189,7 @@ func TestManagedNetworkProtocols(t *testing.T) {
 			Snapshot: second,
 		})
 		assert.Equal(t, previousRefreshes+1, reader.refreshes.Load())
-		assertShippedTable(t, call(false), shipped)
-		assertShippedTable(t, call(true), shipped)
+		assertShippedTable(t, call(), shipped)
 
 		advance(
 			interval,
@@ -217,11 +200,7 @@ func TestManagedNetworkProtocols(t *testing.T) {
 				Err: errors.New("socket map read failed"),
 			},
 		)
-		for _, info := range []bool{false, true} {
-			response := call(info)
-			assert.Equal(t, unavailable, response.RawResponse)
-			assert.Zero(t, response.Expiry)
-		}
+		assert.Equal(t, unavailable, call())
 
 		third := native.Snapshot{
 			TCPReceived:    4,
@@ -242,7 +221,7 @@ func TestManagedNetworkProtocols(t *testing.T) {
 		})
 		assertFunctionRows(
 			t,
-			call(false),
+			call(),
 			`[["TCP","IPv4+IPv6",0,1,0,1,0,1,0,2,0,0],["UDP","IPv4+IPv6",1,0,0,0,0,0,0,0,0,0]]`,
 		)
 
@@ -252,7 +231,7 @@ func TestManagedNetworkProtocols(t *testing.T) {
 		})
 		assertFunctionRows(
 			t,
-			call(false),
+			call(),
 			`[["TCP","IPv4+IPv6",1,0,0,0,0,0,0,1,0,0],["UDP","IPv4+IPv6",0,0,0,0,0,0,0,0,0,0]]`,
 		)
 
@@ -278,7 +257,7 @@ func TestManagedNetworkProtocols(t *testing.T) {
 		assert.Nil(t, c.MetricStore())
 		c.Cleanup(t.Context())
 		assert.Empty(t, output.String(), "a Function-only job must emit no chart or metric frames")
-		assert.Equal(t, unavailable, call(false).RawResponse)
+		assert.Equal(t, unavailable, call())
 		assert.EqualValues(t, 1, reader.closes.Load())
 	})
 }
@@ -368,23 +347,28 @@ func startTestJob(job *jobruntime.JobV2, run *jobruntime.ManagedRun) <-chan stru
 
 func assertFunctionRows(t *testing.T, response *funcapi.FunctionResponse, rows string) {
 	t.Helper()
-	assert.Equal(t, 200, response.RawResponse["status"])
-	data, err := json.Marshal(response.RawResponse["data"])
+	assert.Equal(t, 200, response.Status)
+	data, err := json.Marshal(response.Data)
 	require.NoError(t, err)
 	assert.JSONEq(t, rows, string(data))
 }
 
 func assertShippedTable(t *testing.T, response *funcapi.FunctionResponse, shipped []byte) {
 	t.Helper()
-	assert.Equal(t, time.Now().Unix()+3, response.Expiry)
-	assert.Equal(t, response.Expiry, response.RawResponse["expires"])
-
-	var want map[string]any
+	require.Equal(t, 200, response.Status)
+	var want map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(shipped, &want))
-	want["expires"] = response.Expiry
-	wantJSON, err := json.Marshal(want)
-	require.NoError(t, err)
-	gotJSON, err := json.Marshal(response.RawResponse)
-	require.NoError(t, err)
-	assert.JSONEq(t, string(wantJSON), string(gotJSON))
+	for key, got := range map[string]any{
+		"help":                response.Help,
+		"data":                response.Data,
+		"columns":             response.Columns,
+		"default_sort_column": response.DefaultSortColumn,
+		"charts":              response.Charts,
+		"default_charts":      response.DefaultCharts.Build(),
+		"group_by":            response.GroupBy,
+	} {
+		gotJSON, err := json.Marshal(got)
+		require.NoError(t, err)
+		assert.JSONEq(t, string(want[key]), string(gotJSON), key)
+	}
 }

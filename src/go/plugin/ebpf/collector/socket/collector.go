@@ -146,10 +146,10 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	}
 }
 
-func (c *Collector) LatestSample() (native.Snapshot, time.Duration, int) {
+func (c *Collector) LatestSample() (native.Snapshot, time.Duration) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.sample, c.sampleWindow, c.UpdateEvery
+	return c.sample, c.sampleWindow
 }
 
 func (c *Collector) Cleanup(context.Context) {
