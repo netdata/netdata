@@ -778,6 +778,21 @@ static bool fixture_window_point(void *data, const STORAGE_POINT *point) {
     return true;
 }
 
+typedef struct {
+    size_t points, polls, cancel_at, stop_at;
+} WINDOW_POLL_TEST;
+
+static bool fixture_window_poll(void *data) {
+    WINDOW_POLL_TEST *test = data;
+    test->polls++;
+    return !test->cancel_at || test->points < test->cancel_at;
+}
+
+static bool fixture_window_count(void *data, const STORAGE_POINT *point __maybe_unused) {
+    WINDOW_POLL_TEST *test = data;
+    return ++test->points != test->stop_at;
+}
+
 static bool fixture_pin_state(Word_t section, Word_t metric, time_t first, bool pinned) {
     PGC_PAGE *page = pgc_page_get_and_acquire(main_cache, section, metric, first, PGC_SEARCH_EXACT);
     if(!page) return !pinned;
@@ -855,12 +870,21 @@ static int fixture_reader_window(struct rrdengine_instance *ctx, READ_TEST_ACCOU
             STORAGE_POINT point = STORAGE_POINT_UNSET;
             errors += !rrdeng_reader_point(reader, 0, &point, &operation, &error) || point.end_time_s != pages[2].first;
             if(exits[n] == RRDENG_READ_OK) {
+                WINDOW_POLL_TEST probe = {0};
+                RRDENG_READ_OPERATION counting = {.context = &probe, .poll = fixture_window_poll};
+                errors += !rrdeng_reader_window_visit(reader, from, until, fixture_window_count, &probe, &counting, &error);
+                errors += probe.points != (size_t)(until - from + 1) || probe.polls > acquired + 1;
                 rrdeng_reader_window_trim(reader, pages[1].first);
                 errors += !fixture_pin_state(section, id, pages[0].first, false);
                 errors += !fixture_pin_state(section, id, pages[1].first, !collision_case);
                 expected = pages[1].first;
                 errors += !rrdeng_reader_window_visit(reader, expected, until, fixture_window_point, &expected, &operation, &error);
                 errors += expected != until + 1;
+                // Cancellation during the final page must discard even a visitor-limited batch.
+                probe = (WINDOW_POLL_TEST){.cancel_at = 3, .stop_at = collision_case ? 0 : 5};
+                time_t end = pages[1].first + 7;
+                errors += rrdeng_reader_window_visit(reader, pages[1].first, end, fixture_window_count, &probe, &counting, &error);
+                errors += error.code != RRDENG_READ_CANCELLED || probe.points != (probe.stop_at ? probe.stop_at : 8);
                 rrdeng_reader_window_trim(reader, pages[2].last + 1);
                 errors += !fixture_pin_state(section, id, pages[2].first, false);
             }

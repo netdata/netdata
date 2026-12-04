@@ -1191,6 +1191,7 @@ bool rrdeng_reader_window_visit(RRDENG_READER *reader, time_t first, time_t last
 
     struct page_details *front = reader->page.data ? reader->pdc->demand_page : NULL;
     struct page_details *pd = reader->oldest ? reader->oldest : front;
+    bool keep_visiting = true;
     while(pd && pd->first_time_s <= last) {
         if(first <= pd->last_time_s) {
             RRDENG_DEMAND_PAGE page = {
@@ -1207,12 +1208,21 @@ bool rrdeng_reader_window_visit(RRDENG_READER *reader, time_t first, time_t last
             PGDC cursor = {0};
             for(uint64_t i = start; i <= end; i++) {
                 STORAGE_POINT point = STORAGE_POINT_UNSET;
-                if(!read_point(reader, &page, &cursor, pd, file, (uint32_t)i, &point, operation, error)) return false;
+                if(!read_point(reader, &page, &cursor, pd, file, (uint32_t)i, &point, NULL, error)) return false;
                 reader->work.replay_points++;
-                if(!visit(context, &point)) return true;
+                if(!visit(context, &point)) {
+                    keep_visiting = false;
+                    break;
+                }
             }
         }
-        if(pd == front) break;
+        // A physical page or the visitor's batch limit bounds the work between polls.
+        if(!rrdeng_read_operation_poll(operation)) {
+            error->code = RRDENG_READ_CANCELLED;
+            reader->error = *error;
+            return false;
+        }
+        if(!keep_visiting || pd == front) break;
         pd = pd->retained.next ? pd->retained.next : front;
     }
     return true;
