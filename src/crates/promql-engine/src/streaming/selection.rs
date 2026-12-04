@@ -5,21 +5,13 @@ use super::*;
 use crate::{
     pointwise::PointwiseFunction,
     query_scopes::Traversal,
-    result::OwnedLabels,
     storage::LabelsRef,
     streaming::selector::{SelectorPoint, SelectorSchedule, open_clock_member, scan_projected},
 };
 
-#[derive(Clone, Copy)]
-enum SelectorRoot {
-    Values,
-    Absent(NodeId),
-    LabelCalls(NodeId),
-}
-
 pub(in crate::execution) struct SelectionPlan {
     selector: NodeId,
-    root: SelectorRoot,
+    root: SeriesRoot,
     schedule: SelectorSchedule,
     invariant_output: Option<Grid>,
     offset_ms: i64,
@@ -122,45 +114,12 @@ impl<S: OutputSink> SelectionOutput<'_, S> {
     }
 }
 
-pub(super) fn rewrite_member(
-    series: &impl Series,
-    operations: &[AccountedBox<LabelOperation<'_>>],
-    control: &Control,
-    account: &QueryAccounting,
-    mut after_call: impl FnMut(usize, &OwnedLabels) -> Result<(), EvaluationError>,
-) -> Result<OwnedLabels, EvaluationError> {
-    control.check()?;
-    let labels = series.label_views_checked(account, control)?;
-    let mut row = OwnedLabels::copy_from_checked(&labels, account, MemoryKind::Workspace, control)?;
-    drop(labels);
-    for (depth, operation) in operations.iter().rev().enumerate() {
-        operation.apply(&mut row, account, control)?;
-        after_call(depth, &row)?;
-    }
-    Ok(row)
-}
-
-fn label_input(
-    query: &CompiledQuery,
-    prepared: &Prepared<'_>,
-    node: NodeId,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<NodeId, Interrupted> {
-    let expression = &query.expression;
-    let Expr::Call { arguments, .. } = &expression.arena[node].expression else {
-        unreachable!("label call")
-    };
-    let input = prepared
-        .preprocessing
-        .child(expression, node, arguments[0], control, account)?;
-    expression.arena.unparenthesized(input, control, account)
-}
-
 impl SelectionPlan {
     pub(super) fn prepare(
         query: &CompiledQuery,
         prepared: &Prepared<'_>,
+        mut root: SeriesRoot,
+        mut node: NodeId,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<Self>, ExecutionError> {
@@ -183,8 +142,11 @@ impl SelectionPlan {
         }
         let expression = &query.expression;
         let arena = &expression.arena;
-        let mut node = arena.unparenthesized(expression.root, control, account)?;
-        let root = if let Expr::Call {
+        if matches!(root, SeriesRoot::LabelCalls(_)) {
+            if !matches!(arena[node].expression, Expr::Selector(_)) {
+                return Ok(None);
+            }
+        } else if let Expr::Call {
             function: Some(f),
             arguments,
         } = &arena[node].expression
@@ -198,19 +160,8 @@ impl SelectionPlan {
             if !matches!(arena[node].expression, Expr::Selector(_)) {
                 return Ok(None);
             }
-            SelectorRoot::Absent(child)
-        } else if label_functions::is_label_call(&arena[node].expression) {
-            let outer = node;
-            while label_functions::is_label_call(&arena[node].expression) {
-                node = label_input(query, prepared, node, control, account)?;
-            }
-            if !matches!(arena[node].expression, Expr::Selector(_)) {
-                return Ok(None);
-            }
-            SelectorRoot::LabelCalls(outer)
-        } else {
-            SelectorRoot::Values
-        };
+            root = SeriesRoot::Absent(child);
+        }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
         loop {
             control.check()?;
@@ -222,7 +173,7 @@ impl SelectionPlan {
                     let smoothed = selector.smooths_values(clock_values);
                     if smoothed
                         && ((!fixed && prepared.header.step_ms != 0)
-                            || !matches!(root, SelectorRoot::Values))
+                            || !matches!(root, SeriesRoot::Values))
                         || (!fixed
                             && prepared.header.step_ms != 0
                             && maps.iter().copied().any(Map::needs_tick_diagnostics))
@@ -361,23 +312,9 @@ impl SelectionPlan {
         }
         let schedule = self.schedule;
         let width = schedule.lookback_ms.max(1);
-        // Literal validation precedes expansion of the lazily selected series.
-        let operations = if let SelectorRoot::LabelCalls(mut node) = self.root {
-            let mut operations = AccountedVec::new(account, MemoryKind::Workspace);
-            while node != self.selector {
-                operations.push(LabelOperation::prepare(
-                    &query.expression,
-                    node,
-                    prepared,
-                    account,
-                    control,
-                )?);
-                node = label_input(query, prepared, node, control, account)?;
-            }
-            Some(operations)
-        } else {
-            None
-        };
+        let operations =
+            self.root
+                .prepare_labels(query, prepared, self.labels, control, account)?;
         if !self.smoothed && !self.clock_values {
             catalog
                 .query()
@@ -409,14 +346,14 @@ impl SelectionPlan {
         account: &QueryAccounting,
         sink: &mut S,
         mut width: i64,
-        operations: Option<AccountedVec<AccountedBox<LabelOperation<'_>>>>,
+        operations: Option<LabelRewrites<'_>>,
         notes: &mut AnnotationBuilder,
     ) -> Result<(), ExecutionError> {
         let schedule = self.schedule;
         maps::check_histogram_roster(&self.maps, catalog, self.selector, control, account)?;
         let grid = Grid::from(scope.prepared.evaluator_header());
         let mut missing = match self.root {
-            SelectorRoot::Absent(arg) => Some(MissingTicks::new(
+            SeriesRoot::Absent(arg) => Some(MissingTicks::new(
                 arg,
                 grid,
                 self.invariant_output.is_some(),
@@ -424,17 +361,17 @@ impl SelectionPlan {
             )),
             _ => None,
         };
-        let labels = if let Some(calls) = operations.as_deref() {
-            self.check_label_rewrites(calls, catalog, control, account)?;
+        let labels = if let Some(calls) = &operations {
+            calls.check(catalog, self.selector, control, account)?;
             SeriesLabels::Rewritten(calls)
         } else {
             SeriesLabels::Projected(self.labels)
         };
         let tick = match self.root {
-            SelectorRoot::Values => {
+            SeriesRoot::Values => {
                 self.productive_tick(query, scope.prepared, catalog, control, account)?
             }
-            SelectorRoot::LabelCalls(_)
+            SeriesRoot::LabelCalls(_)
                 if self.invariant_output.is_some() || scope.prepared.header.step_ms == 0 =>
             {
                 Some(ProductiveTick::new(
@@ -579,64 +516,6 @@ impl SelectionPlan {
             return missing.publish(query, false, output.sink, control, account);
         }
         output.finish(catalog, labels, notes)
-    }
-
-    fn check_label_rewrites<Q: QueryProvider>(
-        &self,
-        operations: &[AccountedBox<LabelOperation<'_>>],
-        catalog: &Catalog<'_, Q>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), ExecutionError> {
-        let merger = EvaluationError::Unsupported(
-            "streaming selector output keys require a productive merger",
-        );
-        if projected_keys_collide(
-            catalog,
-            self.selector,
-            LabelProjection::All,
-            control,
-            account,
-        )? {
-            return Err(merger.into());
-        }
-        catalog.with_roster(self.selector, |roster| {
-            let context = AllocationContext::new(account, MemoryKind::Workspace);
-            let mut hashes = AccountedVec::new(account, MemoryKind::Workspace);
-            if roster.len() > 1 {
-                for _ in operations {
-                    control.check()?;
-                    hashes.push(AccountedVec::with_capacity_in(roster.len(), Some(&context)));
-                }
-            }
-            // Only a productive merger can resolve a full-key collision at any call depth.
-            for member in roster {
-                let rewrite =
-                    rewrite_member(&member.value, operations, control, account, |depth, row| {
-                        if let Some(keys) = hashes.get_mut(depth) {
-                            keys.push(crate::label_hash::full(row, control, account)?);
-                        }
-                        Ok(())
-                    });
-                match rewrite {
-                    Err(EvaluationError::Runtime(_)) => {
-                        return Err(EvaluationError::Unsupported(
-                            "streaming label encoding requires a productive member",
-                        )
-                        .into());
-                    }
-                    result => {
-                        result?;
-                    }
-                }
-            }
-            for keys in hashes {
-                if !MergeGuard::new(keys, control, account)?.is_empty() {
-                    return Err(merger.into());
-                }
-            }
-            Ok(())
-        })
     }
 
     fn run_clocks<Q: QueryProvider, S: OutputSink>(

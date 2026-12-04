@@ -902,6 +902,72 @@ fn moving_windows_check_output_labels_across_metric_names_before_reading() {
 }
 
 #[test]
+fn label_calls_see_the_range_result_before_delayed_name_removal() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for delayed in [false, true] {
+        let options = EngineOptions {
+            delayed_name_removal: delayed,
+            ..EngineOptions::default()
+        };
+        for selector in [r#"{job="worker"}[2s]"#, r#"{job="worker"}[2s] @ 3"#] {
+            let expression =
+                format!(r#"label_replace(rate({selector}), "source", "$1", "__name__", "(.+)")"#);
+            let query = engine
+                .compile(expression.as_bytes(), options, &control)
+                .unwrap();
+            let mut provider = FixtureProvider::new(4, 1, 2);
+            for (member, name) in provider.series.iter_mut().zip([b"a_total", b"b_total"]) {
+                member.labels[0].1 = name.to_vec();
+                member.labels[1].1 = b"same".to_vec();
+            }
+            let report =
+                query.collect_streaming_reported(&provider, range(2000, 4000, 1000), &control);
+            if delayed {
+                let answer = report.result.unwrap();
+                assert_eq!(answer.series.len(), 2);
+                for (series, name) in answer.series.iter().zip([b"a_total", b"b_total"]) {
+                    let labels = &series.labels.0;
+                    assert!(labels.iter().all(|l| &l.name[..] != b"__name__"));
+                    assert!(
+                        labels
+                            .iter()
+                            .any(|l| &l.name[..] == b"source" && &l.value[..] == name)
+                    );
+                    assert_eq!(
+                        floats(series),
+                        [2000, 3000, 4000].map(|t| (t, 1.0_f64.to_bits()))
+                    );
+                }
+                assert_eq!(
+                    report
+                        .observations
+                        .statistics
+                        .samples
+                        .total_queryable_samples,
+                    12
+                );
+            } else {
+                assert!(matches!(
+                    report.result,
+                    Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
+                ));
+                assert_eq!(
+                    provider.series[0]
+                        .source
+                        .counters
+                        .opened
+                        .load(Ordering::Relaxed),
+                    0
+                );
+            }
+            provider.assert_closed();
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn prepared_range_supplies_the_provider_bounds_and_the_moving_window() {
     struct ObservedBounds {
         data: FixtureProvider,

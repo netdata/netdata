@@ -19,6 +19,9 @@ use std::ops::ControlFlow;
 
 #[path = "group.rs"]
 mod group;
+#[path = "labels.rs"]
+mod labels;
+use labels::{LabelRewrites, SeriesLabels, SeriesRoot};
 #[path = "maps.rs"]
 mod maps;
 #[path = "matrix.rs"]
@@ -62,13 +65,27 @@ impl<'q> PreparedQuery<'q> {
         {
             return Ok(Self::Scalar(plan));
         }
-        if let Some(plan) = selection::SelectionPlan::prepare(query, prepared, control, account)? {
+        let root =
+            query
+                .expression
+                .arena
+                .unparenthesized(query.expression.root, control, account)?;
+        let (series_root, input) =
+            SeriesRoot::from_labels(query, prepared, root, control, account)?;
+        if let Some(plan) = selection::SelectionPlan::prepare(
+            query,
+            prepared,
+            series_root,
+            input,
+            control,
+            account,
+        )? {
             return Ok(Self::Selector(plan));
         }
         if let Some(plan) = matrix::MatrixPlan::prepare(query, prepared, control, account)? {
             return Ok(Self::Matrix(plan));
         }
-        Plan::prepare(query, prepared, control, account)
+        Plan::prepare(query, prepared, series_root, input, control, account)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -179,7 +196,7 @@ impl Operator {
 pub(super) struct Plan {
     selector: NodeId,
     argument: NodeId,
-    absence: Option<NodeId>,
+    root: SeriesRoot,
     fold: NodeId,
     operator: Operator,
     statistics_only: bool,
@@ -321,6 +338,8 @@ impl Plan {
     fn prepare<'q>(
         query: &'q CompiledQuery,
         prepared: &Prepared,
+        mut series_root: SeriesRoot,
+        input: NodeId,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<PreparedQuery<'q>, ExecutionError> {
@@ -336,8 +355,11 @@ impl Plan {
             return Err(unsupported().into());
         }
         let arena = &query.expression.arena;
-        let root = arena.unparenthesized(query.expression.root, control, account)?;
-        let mut node = root;
+        let root = match series_root {
+            SeriesRoot::LabelCalls(outer) => outer,
+            _ => input,
+        };
+        let mut node = input;
         let mut inner_grid = grid;
         let mut outer = None;
         if let Expr::Call {
@@ -393,7 +415,6 @@ impl Plan {
             return Err(unsupported().into());
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
-        let mut absence = None;
         let (function, parameters, argument) = loop {
             if let Some((map, vector)) = Map::scalar_argument(query, node, control, account)? {
                 maps.push(map);
@@ -426,7 +447,7 @@ impl Plan {
                 if node != root {
                     return Err(unsupported().into());
                 }
-                absence = Some(prepared.preprocessing.child(
+                series_root = SeriesRoot::Absent(prepared.preprocessing.child(
                     &query.expression,
                     node,
                     arguments[0],
@@ -468,6 +489,9 @@ impl Plan {
                 arena.unparenthesized(*matrix, control, account)?,
             );
         };
+        if matches!(series_root, SeriesRoot::LabelCalls(_)) && node != input {
+            return Err(unsupported().into());
+        }
         let Expr::Matrix {
             selector, range, ..
         } = arena[argument].expression
@@ -576,7 +600,7 @@ impl Plan {
                     ),
                     _ => false,
                 };
-            let terminal_window = node == root;
+            let terminal_window = node == input;
             let ordinary_maps = maps.iter().all(|map| {
                 matches!(
                     map,
@@ -609,7 +633,7 @@ impl Plan {
         Ok(PreparedQuery::Windows(Self {
             selector,
             argument,
-            absence,
+            root: series_root,
             fold: node,
             operator,
             statistics_only: s.skip_histogram_buckets,
@@ -637,6 +661,13 @@ impl Plan {
         scope
             .prepared
             .activate(scope.prepared.evaluator_header(), control, account)?;
+        let operations = self.root.prepare_labels(
+            compiled,
+            scope.prepared,
+            self.projection,
+            control,
+            account,
+        )?;
         let mut notes = catalog
             .expand(self.selector, control, account)
             .map_err(|failure| {
@@ -646,20 +677,34 @@ impl Plan {
         let result = (|| {
             let rows = catalog.len(self.selector);
             maps::check_histogram_roster(&self.maps, catalog, self.selector, control, account)?;
-            if self.keys_collide(
-                compiled.options.delayed_name_removal,
-                catalog,
-                control,
-                account,
-            )? {
-                return Err(EvaluationError::Unsupported(
-                    "streaming output has overlapping label keys",
-                )
-                .into());
-            }
+            let series_labels = if let Some(calls) = &operations {
+                calls.check(catalog, self.selector, control, account)?;
+                SeriesLabels::Rewritten(calls)
+            } else {
+                if self.keys_collide(
+                    compiled.options.delayed_name_removal,
+                    catalog,
+                    control,
+                    account,
+                )? {
+                    return Err(EvaluationError::Unsupported(
+                        "streaming output has overlapping label keys",
+                    )
+                    .into());
+                }
+                SeriesLabels::Projected(self.projection)
+            };
             if let Operator::Single(window) = self.operator {
                 return self.run_stored_window(
-                    window, compiled, catalog, scope, control, account, sink, &mut notes,
+                    window,
+                    compiled,
+                    catalog,
+                    scope,
+                    series_labels,
+                    control,
+                    account,
+                    sink,
+                    &mut notes,
                 );
             }
             let map_effects = MapEffects::new(&self.maps, compiled, control, account);
@@ -672,7 +717,7 @@ impl Plan {
                 start_ms: (self.first - self.schedule.width + 1).max(scope.data_bounds.start_ms),
                 end_ms: scope.data_bounds.end_ms,
             };
-            if let Some(argument) = self.absence {
+            if let Some(argument) = self.root.absence() {
                 let grid = Grid::from(scope.prepared.evaluator_header());
                 let mut missing = MissingTicks::new(argument, grid, false, account);
                 if bounds.start_ms <= bounds.end_ms.min(self.last) {
@@ -743,8 +788,19 @@ impl Plan {
                         self.selector,
                         ordinal,
                         |series| -> Result<(), ExecutionError> {
-                            let (name, labels) =
-                                projected_labels(series, self.projection, control, account)?;
+                            let rewritten = std::cell::OnceCell::new();
+                            let (name, mut views) = match series_labels {
+                                SeriesLabels::Projected(projection) => {
+                                    let (name, labels) =
+                                        projected_labels(series, projection, control, account)?;
+                                    (name, Some(labels))
+                                }
+                                SeriesLabels::Rewritten(_) => (
+                                    maps::series_label(series, b"__name__", control, account)?
+                                        .unwrap_or_default(),
+                                    None,
+                                ),
+                            };
                             let first_label =
                                 (series.label_count() != 0).then(|| series.label(0).name);
                             let mut output =
@@ -762,10 +818,17 @@ impl Plan {
                                     let _sample = samples.or_else(|| {
                                         crate::statistics::hold_float(account, value.as_ref())
                                     });
+                                    let labels = match &views {
+                                        Some(labels) => labels,
+                                        None => views.insert(
+                                            series_labels
+                                                .views(series, &rewritten, control, account)?,
+                                        ),
+                                    };
                                     scheduled_output::emit_point(
                                         sink,
                                         ordinal,
-                                        &labels,
+                                        labels,
                                         SampleRef {
                                             time_ms: time,
                                             start_time_ms: 0,
@@ -831,7 +894,8 @@ impl Plan {
         })();
         if result.is_ok()
             || matches!(&result, Err(ExecutionError::Sink(_)))
-            || !matches!(self.operator, Operator::Single(_))
+            || (!matches!(self.operator, Operator::Single(_))
+                && !matches!(self.root, SeriesRoot::LabelCalls(_)))
         {
             *annotations = notes.finish();
         }
@@ -846,7 +910,7 @@ impl Plan {
         account: &QueryAccounting,
     ) -> Result<bool, ExecutionError> {
         // Absence synthesizes a single label set after taking the union of productive ticks.
-        if self.absence.is_some() {
+        if self.root.absence().is_some() {
             return Ok(false);
         }
         let input = self.operator.labels();
@@ -1225,35 +1289,6 @@ fn label_keys_collide<T>(
         keys.push(hash(member)?);
     }
     Ok(!MergeGuard::new(keys, control, account)?.is_empty())
-}
-
-#[derive(Clone, Copy)]
-enum SeriesLabels<'a> {
-    Projected(LabelProjection),
-    Rewritten(&'a [AccountedBox<LabelOperation<'a>>]),
-}
-
-impl SeriesLabels<'_> {
-    fn views<'s>(
-        &'s self,
-        series: &'s impl Series,
-        rewritten: &'s std::cell::OnceCell<crate::result::OwnedLabels>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<AccountedVec<crate::storage::LabelRef<'s>>, ExecutionError> {
-        match self {
-            Self::Projected(projection) => {
-                Ok(projected_labels(series, *projection, control, account)?.1)
-            }
-            Self::Rewritten(operations) => {
-                let labels =
-                    selection::rewrite_member(series, operations, control, account, |_, _| Ok(()))?;
-                Ok(rewritten
-                    .get_or_init(|| labels)
-                    .views_checked(account, control)?)
-            }
-        }
-    }
 }
 
 fn projected_labels<'a>(

@@ -343,7 +343,7 @@ mod tests {
         Plan {
             selector: NodeId(0),
             argument: NodeId(0),
-            absence: None,
+            root: SeriesRoot::Values,
             fold: NodeId(0),
             operator: Operator::Numeric(window),
             statistics_only: false,

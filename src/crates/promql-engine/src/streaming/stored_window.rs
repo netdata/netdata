@@ -60,6 +60,7 @@ impl Plan {
         compiled: &CompiledQuery,
         catalog: &Catalog<'_, Q>,
         scope: EvaluationScope<'_>,
+        labels: SeriesLabels<'_>,
         control: &Control,
         account: &QueryAccounting,
         sink: &mut S,
@@ -69,11 +70,11 @@ impl Plan {
         let physical = self
             .schedule
             .rate_window(window.source_end_ms, compiled.options.start_timestamps);
-        let projection = self.projection;
         let mut tick =
             ProductiveTick::new(None, false, compiled.options.delayed_name_removal, account);
         let mut missing = self
-            .absence
+            .root
+            .absence()
             .map(|arg| MissingTicks::new(arg, window.output, window.invariant, account));
         let progress = PrimaryProgress::new(account, 0, !window.invariant);
         let mut run = FoldRun {
@@ -144,7 +145,7 @@ impl Plan {
         tick.publish(
             catalog,
             self.selector,
-            SeriesLabels::Projected(projection),
+            labels,
             window.output,
             sink,
             control,
