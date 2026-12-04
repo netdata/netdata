@@ -114,10 +114,10 @@ process. Without carry-over the active member would start `pending` and stop its
 - Metadata, gossiped with every alive message (at most 278 bytes, under memberlist's 512): format version, state,
   takeover epoch, size and digest of the unit list, and the host name.
 - Unit list, sent by state exchange (on join and push/pull every 30 s) and by a reliable message when it changes or a
-  member becomes alive: member ID and, per unit, its ID (1 to 255 bytes) and a collecting bit. A list holds at most
-  10,000 units, the design target of units per group, so decoding and evaluating a peer's list stays proportional to
-  it; the longest such list takes about 2.6 MB, under memberlist's 20 MB limit. Units stay empty until the ownership
-  service exists.
+  member becomes alive: member ID and, per unit, its ID (1 to 255 bytes), a collecting bit and, when the local
+  consumers reported it, the 16-byte node the unit's jobs report into. A list holds at most 10,000 units, the design
+  target of units per group, so decoding and evaluating a peer's list stays proportional to it; the longest such list
+  takes about 2.7 MB, under memberlist's 20 MB limit.
 - Leaving notice, sent best effort right before a graceful leave. memberlist reports a leave and a failure alike, so
   this notice is what shows the member as `left`; if it is lost, peers show it `failed`.
 - Decoding is strict: another version or kind, an unknown state or flag, a malformed or oversized string, units out

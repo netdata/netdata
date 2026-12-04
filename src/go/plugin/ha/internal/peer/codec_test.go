@@ -113,6 +113,11 @@ func TestUnitListRoundTrip(t *testing.T) {
 			{ID: "job:redis"},
 			{ID: "unit with spaces and é", Collecting: true},
 		}},
+		"units with nodes": {
+			Member: "a",
+			Units:  []decision.HeldUnit{{ID: "node:x", Collecting: true}, {ID: "target:y"}, {ID: "z"}},
+			Nodes:  map[string]NodeID{"node:x": {1}, "target:y": {15: 0xff}},
+		},
 	}
 	for name, l := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -138,24 +143,43 @@ func TestUnitListDigestFollowsUnits(t *testing.T) {
 	assert.NotEqual(t, base, encode("a", decision.HeldUnit{ID: "u", Collecting: true}))
 	assert.NotEqual(t, base, encode("a", decision.HeldUnit{ID: "v"}))
 	assert.NotEqual(t, base, encode("a"))
+
+	_, _, withNode, err := EncodeUnitList(UnitList{Member: "a", Units: []decision.HeldUnit{{ID: "u"}}, Nodes: map[string]NodeID{"u": {1}}})
+	require.NoError(t, err)
+	assert.NotEqual(t, base, withNode, "the digest follows the node")
 }
 
-// The largest unit list the wire allows, maxUnits units of the longest IDs, stays far below memberlist's 20 MB limit
-// for push/pull state and user messages.
+// A zero node is an unknown node: it is not sent, and nodes of units outside the list are ignored.
+func TestUnitListOmitsUnknownNodes(t *testing.T) {
+	b, _, _, err := EncodeUnitList(UnitList{
+		Member: "a",
+		Units:  []decision.HeldUnit{{ID: "u"}},
+		Nodes:  map[string]NodeID{"u": {}, "v": {1}},
+	})
+	require.NoError(t, err)
+	plain, _, _, err := EncodeUnitList(UnitList{Member: "a", Units: []decision.HeldUnit{{ID: "u"}}})
+	require.NoError(t, err)
+	assert.Equal(t, plain, b)
+}
+
+// The largest unit list the wire allows, maxUnits units of the longest IDs, each with a node, stays far below
+// memberlist's 20 MB limit for push/pull state and user messages.
 func TestLargestUnitList(t *testing.T) {
 	const units = maxUnits
-	l := UnitList{Member: strings.Repeat("m", maxString)}
+	l := UnitList{Member: strings.Repeat("m", maxString), Nodes: make(map[string]NodeID)}
 	for i := range units {
 		id := fmt.Sprintf("%05d", i)
+		id += strings.Repeat("u", maxString-len(id))
 		l.Units = append(l.Units, decision.HeldUnit{
-			ID:         id + strings.Repeat("u", maxString-len(id)),
+			ID:         id,
 			Collecting: i%2 == 0,
 		})
+		l.Nodes[id] = NodeID{0: 1, 15: byte(i)}
 	}
 	b, count, _, err := EncodeUnitList(l)
 	require.NoError(t, err)
 	assert.Equal(t, uint32(units), count)
-	assert.Equal(t, 2+1+maxString+4+units*(1+maxString+1), len(b))
+	assert.Equal(t, 2+1+maxString+4+units*(1+maxString+1+nodeIDSize), len(b))
 	assert.Less(t, len(b), 3<<20)
 	got, _, err := DecodeUnitList(b)
 	require.NoError(t, err)
@@ -214,8 +238,16 @@ func TestDecodeUnitListRejects(t *testing.T) {
 			wantErr: "unit list: member ID: empty",
 		},
 		"unknown flags": {
-			msg:     replaceByte(valid, 10, 2),
-			wantErr: "unit list: unit 0: unknown flags 0x2",
+			msg:     replaceByte(valid, 10, 4),
+			wantErr: "unit list: unit 0: unknown flags 0x4",
+		},
+		"zero node": {
+			msg:     append(replaceByte(valid, 10, flagNode), make([]byte, nodeIDSize)...),
+			wantErr: "unit list: unit 0: zero node",
+		},
+		"truncated node": {
+			msg:     append(replaceByte(valid, 10, flagNode), 1, 2, 3),
+			wantErr: "unit list: unit 0: truncated",
 		},
 		// A byte past the unit keeps the message large enough for the size guard.
 		"empty unit": {
@@ -301,6 +333,12 @@ func FuzzDecodeMeta(f *testing.F) {
 func FuzzDecodeUnitList(f *testing.F) {
 	valid, _, _, _ := EncodeUnitList(UnitList{Member: "a", Units: []decision.HeldUnit{{ID: "u", Collecting: true}}})
 	f.Add(valid)
+	withNode, _, _, _ := EncodeUnitList(UnitList{
+		Member: "a",
+		Units:  []decision.HeldUnit{{ID: "u"}, {ID: "v", Collecting: true}},
+		Nodes:  map[string]NodeID{"v": {1}},
+	})
+	f.Add(withNode)
 	f.Fuzz(func(t *testing.T, b []byte) {
 		l, digest, err := DecodeUnitList(b)
 		if err != nil {

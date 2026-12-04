@@ -198,7 +198,7 @@ func (r *groupRuntime) evaluate() error {
 		r.persisted = d.Self.Epoch
 	}
 	if r.membership != nil {
-		if err := r.membership.Advertise(d.Self); err != nil {
+		if err := r.membership.Advertise(d.Self, nil); err != nil {
 			c.Limit("ha-group-advertise:"+c.Name, 1, time.Minute).Warningf("group %s: advertise: %v", c.Name, err)
 		}
 	}
