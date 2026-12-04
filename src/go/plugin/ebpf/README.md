@@ -244,9 +244,9 @@ mode-0700 `ebpf-process` subdirectory. One development plugin instance owns
 that directory and recovers its sockets after an unclean stop. Its scoped jobs
 share the sockets. Command lines stay in apps.plugin.
 
-If a burst fills the event ring, the kernel counts lost records. The job logs
-losses and keeps the events it can verify. It discards incomplete app assignments
-before accepting another scan. When apps.plugin disconnects, the job can finish
+If a burst fills the event ring, scoped rates can undercount. The kernel counts
+lost records. The job logs the loss, keeps verified events and discards incomplete
+app assignments before accepting another scan. When apps.plugin disconnects, the job can finish
 the last scan it witnessed. Events after that scan need a new verified assignment
 to contribute to app totals. The job also logs skipped classifier updates. If a
 cgroup appears and disappears entirely within skipped updates, its events can be

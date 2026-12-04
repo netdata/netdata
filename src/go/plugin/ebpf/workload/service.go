@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/process"
 )
 
@@ -79,7 +80,7 @@ func (s *Service) Subscribe(ctx context.Context, reader Reader, warn func(string
 	}
 	if s.feed == nil {
 		f := &sharedFeed{subscribers: make(map[*Subscription]uint64)}
-		closeFeed, err := s.open(context.Background(), f.publish, warn)
+		closeFeed, err := s.open(context.Background(), f.publish, logger.New().With("component", "ebpf/workload").Warningf)
 		if err != nil {
 			return nil, err
 		}

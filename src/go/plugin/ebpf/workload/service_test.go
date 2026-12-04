@@ -281,6 +281,24 @@ func TestSupportedReaderCanAcknowledgeAnExistingPublisher(t *testing.T) {
 	}, 5*time.Second, time.Millisecond)
 }
 
+func TestWitnessSetupReportsEachFailureOnce(t *testing.T) {
+	reader := newServiceReader()
+	var warnings int
+	state := scopedRuntime{reader: reader, counts: newScopedCounts(), warn: func(string, ...any) { warnings++ }}
+	witness := native.ProcReader{PIDNamespace: 1, TID: 2}
+
+	reader.armErr = errors.New("witness filter unavailable")
+	require.Error(t, state.setWitnessReader(t.Context(), witness))
+	require.Error(t, state.setWitnessReader(t.Context(), witness))
+	require.Equal(t, 1, warnings)
+
+	reader.armErr = nil
+	require.NoError(t, state.setWitnessReader(t.Context(), witness))
+	reader.armErr = errors.New("witness filter unavailable again")
+	require.Error(t, state.setWitnessReader(t.Context(), witness))
+	require.Equal(t, 2, warnings)
+}
+
 func TestTemporaryWitnessErrorRetriesWithoutDisconnectingPeer(t *testing.T) {
 	s, opened, _ := testFeed()
 	processReader := newServiceReader()

@@ -31,6 +31,7 @@ type scopedRuntime struct {
 	recovering                        bool
 	recoveryEnd                       uint64
 	witnessCount                      int
+	witnessFailed                     bool
 }
 
 func (s *scopedRuntime) clearApps() {
@@ -164,8 +165,13 @@ func (s *scopedRuntime) setWitnessReader(ctx context.Context, r native.ProcReade
 	s.counts.finishVerifiedReleases()
 	err := s.reader.SetWitnessReader(r)
 	if err != nil {
-		s.warn("cannot verify apps.plugin process classifications for %s: %v", s.job, err)
+		if !s.witnessFailed {
+			s.warn("cannot verify apps.plugin process classifications for %s: %v", s.job, err)
+		}
+		s.witnessFailed = true
 		r = native.ProcReader{}
+	} else if r.TID != 0 {
+		s.witnessFailed = false
 	}
 	s.counts.setReader(r)
 	s.witnessCount = 0

@@ -85,6 +85,7 @@ func checkNativeSwap(t *testing.T, worker, mode, readKey, writeKey string) {
 	scoped, err := swap.OpenScoped()
 	require.NoError(t, err)
 	defer scoped.Close()
+	require.NoError(t, scoped.CgroupAttribution(), "the workload ownership test requires a supported folio charge layout")
 
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -261,6 +262,9 @@ func startSwapWorker(t *testing.T, path string, args ...string) swapWorker {
 	t.Cleanup(func() {
 		defer cancel()
 		_ = input.Close()
+		if t.Failed() {
+			cancel()
+		}
 		if cmd.Process != nil {
 			err := cmd.Wait()
 			if !t.Failed() {

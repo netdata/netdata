@@ -87,7 +87,8 @@ cgroup removal, app identity in a nested proc mount, PID reuse and ring overflow
 ## Swap requests and workload ownership
 
 Use a quiet disposable guest with one idle swap device, a writable unified
-cgroup hierarchy and the memory controller enabled for its children. The
+cgroup hierarchy, a kernel BTF layout supported for folio ownership, and the
+memory controller enabled for its children. The
 default workload exercises backing-store I/O and zero pages with zswap disabled.
 Compile the helper for the guest architecture from `src/go`.
 

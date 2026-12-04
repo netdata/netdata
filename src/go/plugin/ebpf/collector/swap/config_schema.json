@@ -13,7 +13,7 @@
       },
       "collect_pids": {
         "title": "Collect activity by workload",
-        "description": "Show swap calls executed by each verified application and requests for memory charged to each cgroup or service. Cgroup and service charts require unified cgroup v2.",
+        "description": "Show swap calls executed by each verified application and requests for memory charged to each cgroup or service. Cgroup and service charts require unified cgroup v2. Scoped rates can undercount when the event buffer fills.",
         "type": "boolean",
         "default": false
       }
