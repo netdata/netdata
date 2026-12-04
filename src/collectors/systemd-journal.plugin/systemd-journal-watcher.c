@@ -312,16 +312,6 @@ void process_event(Watcher *watcher, int inotifyFd, struct inotify_event *event)
         return;
     }
 
-#if 0
-    {
-        CLEAN_BUFFER *wb = buffer_create(0, NULL);
-        INOTIFY_MASK_2buffer(wb, event->mask, ", ");
-        nd_log(NDLS_COLLECTORS, NDLP_DEBUG,
-               "JOURNAL WATCHER: received event with mask %u (%s) for path: '%s' inside '%s'",
-               event->mask, buffer_tostring(wb), event->name, dirPath);
-    }
-#endif
-
     if (event->mask & IN_DELETE_SELF) {
         remove_watch(watcher, inotifyFd, event->wd);
         return;
