@@ -309,6 +309,7 @@ static bool query_metric_add(QUERY_TARGET_LOCALS *qtl, QUERY_NODE *qn, QUERY_CON
 
     RRDDIM *rd = rrdmetric_rrddim_get_and_lock(rm);
     bool values_stored_as_rates = rrdmetric_algorithm_atomic_load(rm) == RRD_ALGORITHM_INCREMENTAL;
+    UUIDMAP_ID uuid_id = rrdmetric_uuid_id(rm); // one uuid for all tiers
 
     for (size_t tier = 0; tier < nd_profile.storage_tiers; tier++) {
         STORAGE_ENGINE *eng = qn->rrdhost->db[tier].eng;
@@ -318,7 +319,7 @@ static bool query_metric_add(QUERY_TARGET_LOCALS *qtl, QUERY_NODE *qn, QUERY_CON
         if(rd && rd->tiers[tier].smh)
             tier_retention[tier].smh = eng->api.metric_dup(rd->tiers[tier].smh);
         else
-            tier_retention[tier].smh = eng->api.metric_get_by_id(qn->rrdhost->db[tier].si, rm->uuid);
+            tier_retention[tier].smh = eng->api.metric_get_by_id(qn->rrdhost->db[tier].si, uuid_id);
 
         if(tier_retention[tier].smh) {
             tier_retention[tier].db_first_time_s = storage_engine_oldest_time_s(tier_retention[tier].eng->seb, tier_retention[tier].smh);

@@ -62,8 +62,7 @@ static void rrdinstance_load_dimension_callback(SQL_DIMENSION_DATA *sd, void *da
     RRDMETRIC_ACQUIRED *rma = (RRDMETRIC_ACQUIRED *)dictionary_get_and_acquire_item(ri->rrdmetrics, sd->id);
     if(unlikely(rma)) {
         RRDMETRIC *rm = rrdmetric_acquired_value(rma);
-        // a collector may swap the uuid of this metric meanwhile (rrdmetric_conflict_callback()): read it once
-        UUIDMAP_ID loaded_id = __atomic_load_n(&rm->uuid, __ATOMIC_RELAXED);
+        UUIDMAP_ID loaded_id = rrdmetric_uuid_id(rm);
         nd_uuid_t loaded_uuid;
         int64_t loaded_rowid = 0;
         bool keep_loaded = false;

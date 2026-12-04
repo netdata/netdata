@@ -188,12 +188,13 @@ int rrdcontext_find_dimension_uuid(RRDSET *st, const char *id, nd_uuid_t *store_
 
     RRDMETRIC *rm = rrdmetric_acquired_value(rma);
 
-    uuidmap_uuid(rm->uuid, *store_uuid);
+    // the uuid can be swapped and its old entry freed meanwhile: a miss means not found, not a zero uuid
+    int ret = uuidmap_uuid(rrdmetric_uuid_id(rm), *store_uuid) ? 0 : 6;
 
     rrdmetric_release(rma);
     rrdinstance_release(ria);
     rrdcontext_release(rca);
-    return 0;
+    return ret;
 }
 
 int rrdcontext_find_chart_uuid(RRDSET *st, nd_uuid_t *store_uuid) {
