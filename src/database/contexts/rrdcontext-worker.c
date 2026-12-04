@@ -146,6 +146,10 @@ static void rrdcontext_recalculate_retention_all_hosts(void) {
     // dropping the request.
     RRDHOST *host;
     dfe_start_reentrant(rrdhost_root_index, host) {
+        // a host still loading its contexts has a partial graph: processing it would delete what is not loaded yet
+        if(rrdhost_flag_check(host, RRDHOST_FLAG_PENDING_CONTEXT_LOAD))
+            continue;
+
         worker_is_busy(WORKER_JOB_RETENTION);
         rrdcontext_recalculate_host_retention(host, RRD_FLAG_UPDATE_REASON_DB_ROTATION, true);
     }
@@ -383,6 +387,9 @@ void rrdcontext_garbage_collect_single_host(RRDHOST *host, bool worker_jobs) {
 static void rrdcontext_garbage_collect_for_all_hosts(void) {
     RRDHOST *host;
     dfe_start_reentrant(rrdhost_root_index, host) {
+        if(rrdhost_flag_check(host, RRDHOST_FLAG_PENDING_CONTEXT_LOAD))
+            continue;
+
         rrdcontext_garbage_collect_single_host(host, true);
     }
     dfe_done(host);
