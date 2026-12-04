@@ -202,7 +202,35 @@ pub(super) enum Map {
     },
 }
 
-pub(super) fn pointwise_call(
+pub(super) fn map_child(
+    query: &CompiledQuery,
+    prepared: &Prepared<'_>,
+    node: NodeId,
+    maps: &mut AccountedVec<Map>,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<Option<NodeId>, ExecutionError> {
+    let binding = match query.expression.arena[node].expression {
+        Expr::Paren(inner)
+        | Expr::Unary {
+            operator: TokenKind::ADD,
+            expression: inner,
+        } => return Ok(Some(inner)),
+        Expr::Unary {
+            operator: TokenKind::SUB,
+            expression: inner,
+        } => Some((Map::Negate, inner)),
+        Expr::Binary { .. } => Map::scalar_argument(query, prepared, node, control, account)?,
+        Expr::Call { .. } => pointwise_call(query, prepared, node, control, account)?,
+        _ => None,
+    };
+    Ok(binding.map(|(map, child)| {
+        maps.push(map);
+        child
+    }))
+}
+
+fn pointwise_call(
     query: &CompiledQuery,
     prepared: &Prepared<'_>,
     node: NodeId,
@@ -351,7 +379,7 @@ impl Map {
         )
     }
 
-    pub(super) fn scalar_argument(
+    fn scalar_argument(
         query: &CompiledQuery,
         prepared: &Prepared<'_>,
         node: NodeId,

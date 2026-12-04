@@ -420,26 +420,18 @@ impl Plan {
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
         let (function, parameters, argument) = loop {
-            if let Some((map, vector)) =
-                Map::scalar_argument(query, prepared, node, control, account)?
-            {
-                maps.push(map);
-                node = vector;
-                continue;
-            }
-            if let Some((map, argument)) =
-                maps::pointwise_call(query, prepared, node, control, account)?
+            if let Some(child) =
+                maps::map_child(query, prepared, node, &mut maps, control, account)?
             {
                 if matches!(
-                    map,
-                    Map::Function(
+                    maps.last(),
+                    Some(Map::Function(
                         PointwiseFunction::Timestamp | PointwiseFunction::StartTimestamp { .. }
-                    )
+                    ))
                 ) {
                     return Err(unsupported().into());
                 }
-                maps.push(map);
-                node = arena.unparenthesized(argument, control, account)?;
+                node = arena.unparenthesized(child, control, account)?;
                 continue;
             }
             let Expr::Call {
@@ -650,6 +642,7 @@ impl Plan {
             let ordinary_maps = (!mapped_profile
                 || (aggregate.is_none() && !s.skip_histogram_buckets))
                 && maps.iter().copied().all(|map| match map {
+                    Map::Negate => aggregate.is_none(),
                     Map::Function(PointwiseFunction::Float(..)) | Map::Scalar { .. } => {
                         !mapped_profile || !map.needs_tick_diagnostics()
                     }

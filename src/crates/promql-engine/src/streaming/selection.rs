@@ -374,39 +374,14 @@ impl SelectionPlan {
                         maps,
                     }));
                 }
-                Expr::Paren(inner)
-                | Expr::Unary {
-                    operator: TokenKind::ADD,
-                    expression: inner,
-                } => {
-                    node = *inner;
-                }
-                Expr::Unary {
-                    operator: TokenKind::SUB,
-                    expression: inner,
-                } => {
-                    maps.push(Map::Negate);
-                    node = *inner;
-                }
-                Expr::Binary { .. } => {
-                    let Some((map, vector)) =
-                        Map::scalar_argument(query, prepared, node, control, account)?
+                _ => {
+                    let Some(child) =
+                        maps::map_child(query, prepared, node, &mut maps, control, account)?
                     else {
                         return Ok(None);
                     };
-                    maps.push(map);
-                    node = vector;
+                    node = child;
                 }
-                Expr::Call { .. } => {
-                    let Some((map, argument)) =
-                        maps::pointwise_call(query, prepared, node, control, account)?
-                    else {
-                        return Ok(None);
-                    };
-                    maps.push(map);
-                    node = argument;
-                }
-                _ => return Ok(None),
             }
         }
     }

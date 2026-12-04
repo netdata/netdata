@@ -48,6 +48,64 @@ fn floats(series: &crate::result::ResultSeries) -> Vec<(i64, u64)> {
 }
 
 #[test]
+fn unary_window_maps_preserve_zero_bits_and_negate_native_histograms() {
+    fn sample(index: usize) -> Sample {
+        let value = if index == 0 {
+            SampleValue::Float(0.0)
+        } else {
+            SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                count: 2.,
+                zero_count: 2.,
+                sum: 9.,
+                ..Default::default()
+            })
+        };
+        Sample {
+            value,
+            ..crate::test_storage::counter(index)
+        }
+    }
+
+    let control = Control::default();
+    for delayed in [false, true] {
+        let query = Engine::default()
+            .compile(
+                b"-(+last_over_time(counter_total[1s]))",
+                EngineOptions {
+                    delayed_name_removal: delayed,
+                    ..Default::default()
+                },
+                &control,
+            )
+            .unwrap();
+        let mut provider = FixtureProvider::new(2, 1, 1);
+        provider.series[0].source.sample = sample;
+        let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000), true);
+        let [row] = &answer.series[..] else {
+            panic!("expected one series")
+        };
+        assert!(row.labels.0.iter().all(|l| &l.name[..] != b"__name__"));
+        let [float, histogram] = &row.points[..] else {
+            panic!("expected both window results")
+        };
+        assert!(matches!(float.value, OwnedValue::Float(v) if v.to_bits() == (-0.0_f64).to_bits()));
+        let OwnedValue::Histogram(value) = &histogram.value else {
+            panic!("expected histogram")
+        };
+        assert_eq!((value.as_ref().count, value.as_ref().sum), (-2., -9.));
+        assert!(answer.annotations.is_empty());
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            1
+        );
+    }
+}
+
+#[test]
 fn moving_windows_read_only_as_far_as_the_final_tick_requires() {
     fn exact(i: usize) -> Sample {
         Sample {
