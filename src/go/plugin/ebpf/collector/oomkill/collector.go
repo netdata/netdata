@@ -45,16 +45,16 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	store            metrix.CollectorStore
-	meter            metrix.SnapshotMeter
-	host             metrix.SnapshotCounter
-	scopes           [3]metrix.SnapshotCounter
-	classifiers      *workload.Service
-	scoped           *workload.Subscription
-	open             func() (native.Reader, error)
-	openScoped       func() (native.ScopedReader, error)
-	reader           native.Reader
-	hostBaselineSent bool
+	store               metrix.CollectorStore
+	meter               metrix.SnapshotMeter
+	host                metrix.SnapshotCounter
+	scopes              [3]metrix.SnapshotCounter
+	classifiers         *workload.Service
+	scoped              *workload.Subscription
+	open                func() (native.Reader, error)
+	openScoped          func() (native.ScopedReader, error)
+	reader              native.Reader
+	hostBaselineSamples uint8
 }
 
 func New(classifiers *workload.Service) *Collector {
@@ -146,11 +146,11 @@ func (c *Collector) collectHost(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// The Agent may retain the host chart across job restarts. The kernel
-	// total includes marks before this sample on the next read as well.
-	if !c.hostBaselineSent {
+	// A new attachment can reuse the host chart after a long gap. The
+	// cumulative kernel counter retains marks during the baseline samples.
+	if c.hostBaselineSamples < workload.CounterBaselineSamples {
 		total = 0
-		c.hostBaselineSent = true
+		c.hostBaselineSamples++
 	}
 	c.host.ObserveTotal(metrix.SampleValue(total))
 	return nil
@@ -166,6 +166,6 @@ func (c *Collector) Cleanup(context.Context) {
 		c.reader.Close()
 		c.reader = nil
 		c.scoped = nil
-		c.hostBaselineSent = false
+		c.hostBaselineSamples = 0
 	}
 }

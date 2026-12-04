@@ -64,6 +64,10 @@ func TestManagedVictimCounts(t *testing.T) {
 	assert.NotContains(t, wire, "'cgroup.oom_victims'")
 	assert.NotContains(t, wire, "'systemd.service.oom_victims'")
 
+	wire = job.Collect(r, ebpftest.ReadResult[uint64]{Err: errors.New("map read failed")})
+	assert.NotContains(t, wire, "BEGIN '"+chart+"'")
+	wire = job.Collect(r, ebpftest.ReadResult[uint64]{Snapshot: 2})
+	assert.Contains(t, wire, "BEGIN '"+chart+"'\nSET 'victims' = 0\n")
 	wire = job.Collect(r, ebpftest.ReadResult[uint64]{Snapshot: 2})
 	assert.Contains(t, wire, "BEGIN '"+chart+"'\nSET 'victims' = 2\n")
 	wire = job.Collect(r, ebpftest.ReadResult[uint64]{Err: errors.New("map read failed")})

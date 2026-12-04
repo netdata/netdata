@@ -182,12 +182,15 @@ never classified contributes to the host and any identified cgroup or service.
 Several marks in one workload all count. Scoped rates can undercount if events
 are lost.
 
-Each workload keeps its chart identity if it disappears and returns. Its first
-sample establishes a zero baseline. Marks already observed appear in the next
-successful sample, normally 10 seconds later. The host chart also starts from
-zero when the job attaches. After the last member exits, the job repeats its
-last changed total once so the Agent can store the full interval. When a
-workload returns, the Agent can fill the last empty slot with zero.
+Each workload keeps its chart identity if it disappears and returns. On each
+activation the job publishes zero for two successful samples. A retained chart
+can lose the first baseline after a long gap. The third successful sample
+includes all marks observed since activation, even if every member has exited.
+At the default interval this is 20 seconds after the first sample. The host
+chart uses the same timing when the job attaches. After the last member exits,
+the job repeats its last changed total once so the Agent can store the full
+interval. When a workload returns, the Agent can fill the last empty slot with
+zero.
 
 Host collection requires the `oom:mark_victim` tracepoint. Workload collection
 also requires its victim task argument, which upstream Linux added in 6.9.

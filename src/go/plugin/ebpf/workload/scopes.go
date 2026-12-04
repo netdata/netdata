@@ -42,15 +42,15 @@ type scopeKey struct {
 }
 
 type scopeTotals struct {
-	key          scopeKey
-	labels       map[string]string
-	counts       eventTotals
-	active       bool
-	outstanding  int
-	dirty        bool
-	baselineSent bool
-	repeatTotal  bool
-	unseenScans  int
+	key             scopeKey
+	labels          map[string]string
+	counts          eventTotals
+	active          bool
+	outstanding     int
+	dirty           bool
+	baselineSamples uint8
+	repeatTotal     bool
+	unseenScans     int
 }
 
 // Release can run after removal or reclassification of the original scope.

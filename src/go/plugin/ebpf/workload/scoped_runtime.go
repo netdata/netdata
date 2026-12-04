@@ -245,7 +245,12 @@ func (sub *Subscription) Collect(read func() error, observe func(Series)) error 
 	return sub.collect(read, observe, false)
 }
 
-// CollectWithBaselines establishes zero before each new scope's counts and
+// CounterBaselineSamples is the number of zero samples to send on activation.
+// After a long gap the Agent can reset a retained chart during the first
+// sample. The second zero establishes the baseline for the next increase.
+const CounterBaselineSamples = 2
+
+// CollectWithBaselines publishes two zeros before each new scope's counts and
 // repeats its last change once so the Agent can finish storing the interval.
 func (sub *Subscription) CollectWithBaselines(read func() error, observe func(Series)) error {
 	return sub.collect(read, observe, true)
@@ -294,10 +299,8 @@ func (sub *Subscription) collect(read func() error, observe func(Series), withBa
 			labels = append(labels, metrix.Label{Key: "scope_target", Value: key.id}, metrix.Label{Key: "cgroup_id", Value: strconv.FormatUint(key.cgroupID, 10)})
 		}
 		sample := Series{Class: key.class, Labels: labels}
-		if withBaselines && !t.baselineSent {
-			// A returning chart can still have the previous activation's
-			// baseline. Keep the pending marks for the next successful read.
-			t.baselineSent = true
+		if withBaselines && t.baselineSamples < CounterBaselineSamples {
+			t.baselineSamples++
 		} else {
 			sample.totals = t.counts
 			t.repeatTotal = withBaselines && t.dirty
