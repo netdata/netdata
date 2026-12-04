@@ -186,12 +186,6 @@ static bool full_text_search_id_and_name(FTS_INDEX *fts, SIMPLE_PATTERN *q, SPIN
     return hit;
 }
 
-static inline bool full_text_search_char(FTS_INDEX *fts, SIMPLE_PATTERN *q, char *ptr) {
-    fts->searches++;
-    fts->char_searches++;
-    return simple_pattern_matches(q, ptr);
-}
-
 // Structure to hold search results
 struct fts_search_results {
     SEARCH_MATCH_TYPE matched_types;  // Bitmask of all match types
