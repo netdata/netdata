@@ -4,8 +4,9 @@
 
 A package is selected when its Windows build has files the Linux build lacks (`_windows.go`, `//go:build windows`,
 `!unix` fallbacks and their tests), when a non-test file of its Windows build reads `runtime.GOOS` and names
-"windows", which marks a Windows code path picked at run time, or when a non-test file imports a package of a module
-listed in WINDOWS_PATH_MODULES. CI runs these packages' tests on Windows.
+"windows", which marks a Windows code path picked at run time, when a non-test file imports a package of a module
+listed in WINDOWS_PATH_MODULES, or when it lies under a directory listed in WINDOWS_REQUIRED. CI runs these packages'
+tests on Windows.
 
 Usage: go-windows-test-packages.py [module-dir]
 """
@@ -30,6 +31,14 @@ LINUX_ONLY = [
 # packages built on top of it are covered by those tests.
 WINDOWS_PATH_MODULES = [
     'github.com/netdata/plugin-ipc/src/go',  # netipc transport.
+]
+
+# Module-relative directories whose behavior is required on Windows although their code has no Windows path of its
+# own: their tests exercise sockets, files and process lifecycle that differ there. Every package under them is
+# selected. Each entry MUST be code that CMake can build for Windows.
+WINDOWS_REQUIRED = [
+    'cmd/haplugin',  # High availability data collection MUST work on Windows pollers.
+    'plugin/ha',
 ]
 
 # A run-time Windows branch is recognized by text, not by parsing Go: the file reads `runtime.GOOS` and names
@@ -65,8 +74,8 @@ def go_files(package):
     return {name for key in ('GoFiles', 'TestGoFiles', 'XTestGoFiles') for name in package.get(key) or []}
 
 
-def linux_only(directory):
-    return any(directory == entry or directory.startswith(f'{entry}/') for entry in LINUX_ONLY)
+def under(directory, entries):
+    return any(directory == entry or directory.startswith(f'{entry}/') for entry in entries)
 
 
 def checks_goos_windows(package):
@@ -97,10 +106,10 @@ def windows_packages(module_dir):
     selected = []
     for package in windows:
         directory = Path(package['Dir']).resolve().relative_to(root).as_posix()
-        if linux_only(directory):
+        if under(directory, LINUX_ONLY):
             continue
         if (go_files(package) - linux.get(package['ImportPath'], set()) or checks_goos_windows(package)
-                or imports_windows_path_module(package)):
+                or imports_windows_path_module(package) or under(directory, WINDOWS_REQUIRED)):
             selected.append(package['ImportPath'])
     return sorted(selected)
 

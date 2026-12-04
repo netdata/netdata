@@ -41,6 +41,8 @@ SHARED = {
     # Not imports of a WINDOWS_PATH_MODULES package by a non-test file: a test-only import and a Linux-only directory.
     'ipctest': {'common.go': ('', 'ipctest', []), 'common_test.go': ('', 'ipctest', [PATH_MODULE_PACKAGE])},
     'plugin/dem/ipc': {'ipc.go': ('', 'ipc', [PATH_MODULE_PACKAGE])},
+    # Shares a name prefix with a WINDOWS_REQUIRED directory but is not inside it.
+    'plugin/hax': {'common.go': ('', 'hax', [])},
 }
 WINDOWS_SPECIFIC = {
     'suffix': {'common.go': ('', 'suffix', []), 'common_windows.go': ('', 'suffix', [])},
@@ -67,6 +69,11 @@ RUNTIME_WINDOWS = {
 # Same files on Linux and Windows, but an imported module picks the Windows code path (WINDOWS_PATH_MODULES).
 PATH_MODULE_IMPORTERS = {
     'ipcuser': {'common.go': ('', 'ipcuser', [PATH_MODULE_PACKAGE])},
+}
+# Same files on Linux and Windows, but the directory is listed in WINDOWS_REQUIRED (the entry and a package below it).
+REQUIRED = {
+    'cmd/haplugin': {'main.go': ('', 'main', [])},
+    'plugin/ha/collector/group': {'group.go': ('', 'group', [])},
 }
 
 
@@ -118,6 +125,12 @@ class GoWindowsTestPackagesTest(unittest.TestCase):
         result = self.select(SHARED | PATH_MODULE_IMPORTERS)
         self.assertEqual(result.returncode, 0, result.stderr)
         expected = sorted(f'{MODULE}/{name}' for name in PATH_MODULE_IMPORTERS)
+        self.assertEqual(result.stdout, ''.join(f'{path}\n' for path in expected).encode())
+
+    def test_selects_windows_required_directories(self):
+        result = self.select(SHARED | REQUIRED)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected = sorted(f'{MODULE}/{name}' for name in REQUIRED)
         self.assertEqual(result.stdout, ''.join(f'{path}\n' for path in expected).encode())
 
     def test_empty_selection_fails(self):
