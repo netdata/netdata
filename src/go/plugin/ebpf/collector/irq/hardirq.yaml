@@ -1,0 +1,18 @@
+version: v1
+context_namespace: system
+groups:
+  - family: interrupts
+    metrics: [handler_time_nanoseconds]
+    charts:
+      - title: Time spent handling hardware interrupts
+        context: hardirq_time
+        units: milliseconds/s
+        type: line
+        priority: 2900
+        instances:
+          by_labels: [irq]
+        dimensions:
+          - selector: handler_time_nanoseconds
+            name: time
+            options:
+              divisor: 1000000
