@@ -270,18 +270,30 @@ func (c *Consumer) Run(ctx context.Context) {
 				}
 			}
 		}
+		started := c.now()
 		c.cycle(ctx)
-		timer.Reset(c.nextWait())
+		timer.Reset(c.nextWait(started))
 	}
 }
 
-func (c *Consumer) nextWait() time.Duration {
+// nextWait returns the time until the next cycle: one renew interval after
+// the start of the cycle that began at started, or earlier when a unit's
+// no-answer grace runs out first.
+func (c *Consumer) nextWait(started time.Time) time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(c.units) == 0 && len(c.releases) == 0 {
 		return idleWait
 	}
-	return c.renew
+	next := started.Add(c.renew)
+	for _, st := range c.units {
+		if st.answer == StatusNone && !st.collect {
+			if grace := st.added.Add(NoAnswerGrace); grace.Before(next) {
+				next = grace
+			}
+		}
+	}
+	return max(next.Sub(c.now()), 0)
 }
 
 func (c *Consumer) closeClient() {

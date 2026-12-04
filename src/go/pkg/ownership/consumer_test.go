@@ -368,12 +368,48 @@ func TestConsumerRenewInterval(t *testing.T) {
 			p.SetTiming(tc.lease, tc.renew)
 			e := newTestEndpoint(t, p)
 			e.start()
-			c, _ := newTestConsumer(t, e, newFakeClock())
+			clock := newFakeClock()
+			c, _ := newTestConsumer(t, e, clock)
 			c.Set("j1", testUnit("manual:a"))
 			c.cycle(context.Background())
-			assert.Equal(t, tc.want, c.nextWait())
+			assert.Equal(t, tc.want, c.nextWait(clock.Now()))
 		})
 	}
+}
+
+func TestConsumerNextWait(t *testing.T) {
+	p := NewMemoryProvider()
+	p.SetTiming(4*time.Minute, 2*time.Minute)
+	e := newTestEndpoint(t, p)
+	e.start()
+	clock := newFakeClock()
+	c, _ := newTestConsumer(t, e, clock)
+	c.Set("j1", testUnit("manual:a"))
+	c.cycle(context.Background())
+	require.Equal(t, 2*time.Minute, c.nextWait(clock.Now()))
+
+	// The renew interval counts from the start of a cycle, so a long cycle
+	// does not stretch the time between two renewals of a unit.
+	started := clock.Now()
+	clock.Advance(30 * time.Second)
+	assert.Equal(t, 90*time.Second, c.nextWait(started))
+	clock.Advance(3 * time.Minute)
+	assert.Equal(t, time.Duration(0), c.nextWait(started))
+
+	// A unit added while the provider is down collects when its grace runs
+	// out, not at the next renewal two minutes later.
+	e.stop()
+	c.Set("j2", testUnit("manual:b"))
+	c.cycle(context.Background())
+	started = clock.Now()
+	clock.Advance(NoAnswerGrace - 10*time.Second)
+	assert.Equal(t, 10*time.Second, c.nextWait(started))
+
+	clock.Advance(10 * time.Second)
+	started = clock.Now()
+	c.cycle(context.Background())
+	assert.Equal(t, Decision{Collect: true, Answer: StatusNone}, decision(t, c, "j2"))
+	assert.Equal(t, 2*time.Minute, c.nextWait(started))
 }
 
 func TestConsumerRunDoesNotReleaseOnShutdown(t *testing.T) {
