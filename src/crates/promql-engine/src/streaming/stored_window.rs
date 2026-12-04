@@ -106,12 +106,12 @@ impl Plan {
                             } else {
                                 ordinal
                             };
-                            run.stored_predictions(
+                            run.stored_value(
                                 window,
                                 physical,
                                 series,
                                 catalog.query(),
-                                |time_ms, value| {
+                                Some(&mut |time_ms, value| {
                                     let labels = match &views {
                                         Some(labels) => labels,
                                         None => views.insert(
@@ -138,13 +138,13 @@ impl Plan {
                                     )?;
                                     account.output(1);
                                     Ok(())
-                                },
+                                }),
                             )?;
                             productive += usize::from(views.is_some());
                             return Ok(());
                         }
                         let Some(value) =
-                            run.stored_value(window, physical, series, catalog.query())?
+                            run.stored_value(window, physical, series, catalog.query(), None)?
                         else {
                             return Ok(());
                         };
@@ -203,6 +203,8 @@ impl Plan {
     }
 }
 
+type PredictionSink<'a> = &'a mut dyn FnMut(i64, ValueParts) -> Result<(), ExecutionError>;
+
 impl FoldRun<'_> {
     fn stored_value(
         &mut self,
@@ -210,15 +212,20 @@ impl FoldRun<'_> {
         physical: RateWindow,
         series: &impl Series,
         query: &impl QueryProvider,
+        mut predictions: Option<PredictionSink<'_>>,
     ) -> Result<Option<ValueParts>, ExecutionError> {
         let bounds = self.scope.data_bounds;
         #[cfg(feature = "qualification")]
         if window.extended_rate.is_none()
             && query.has_retained_gauge()
-            && (matches!(
-                window.function,
-                RangeFunction::Numeric(NumericRangeFunction::Mad | NumericRangeFunction::Quantile)
-            ) || matches!(window.function, RangeFunction::Rate(kind) if kind.checks_counter_name()))
+            && (predictions.is_some()
+                || matches!(
+                    window.function,
+                    RangeFunction::Numeric(
+                        NumericRangeFunction::Mad | NumericRangeFunction::Quantile
+                    )
+                )
+                || matches!(window.function, RangeFunction::Rate(kind) if kind.checks_counter_name()))
             && window.matrix.lower_ms.checked_add(1) == Some(bounds.start_ms)
             && window.matrix.end_ms == bounds.end_ms
         {
@@ -238,6 +245,7 @@ impl FoldRun<'_> {
                     series,
                     query,
                     MatrixStream::new(reader, window.matrix.lower_ms, window.matrix.end_ms),
+                    predictions.take(),
                 )?;
                 Ok::<(), ExecutionError>(())
             })? {
@@ -248,46 +256,26 @@ impl FoldRun<'_> {
         else {
             return Ok(None);
         };
-        self.evaluate_stored(window, physical, series, query, reader)
+        self.evaluate_stored(window, physical, series, query, reader, predictions.take())
     }
 
     fn evaluate_stored(
-        &mut self,
-        window: StoredWindow,
-        physical: RateWindow,
-        series: &impl Series,
-        query: &impl QueryProvider,
-        reader: MatrixStream<'_, impl SeriesSource>,
-    ) -> Result<Option<ValueParts>, ExecutionError> {
-        let mut reader = reader.with_statistics(self.plan.statistics_only);
-        let (result, units) =
-            self.reduce_stored(window, physical, query, &mut reader, Read::Forward)?;
-        reader.release(self.control)?;
-        self.stored_output(window, series, result, units)
-    }
-
-    fn stored_predictions(
         &mut self,
         mut window: StoredWindow,
         physical: RateWindow,
         series: &impl Series,
         query: &impl QueryProvider,
-        mut emit: impl FnMut(i64, ValueParts) -> Result<(), ExecutionError>,
-    ) -> Result<(), ExecutionError> {
+        reader: MatrixStream<'_, impl SeriesSource>,
+        predictions: Option<PredictionSink<'_>>,
+    ) -> Result<Option<ValueParts>, ExecutionError> {
         let (control, account) = (self.control, self.account);
-        let Some(reader) = open_matrix(
-            series,
-            self.scope.data_bounds,
-            window.matrix,
-            control,
-            account,
-        )?
-        else {
-            return Ok(());
-        };
         let mut reader = reader.with_statistics(self.plan.statistics_only);
         let (mut result, units) =
             self.reduce_stored(window, physical, query, &mut reader, Read::Forward)?;
+        let Some(emit) = predictions else {
+            reader.release(control)?;
+            return self.stored_output(window, series, result, units);
+        };
         if result.value.is_none() {
             reader.release(control)?;
             // Fewer than two floats cannot produce a fit on any request tick.
@@ -298,7 +286,7 @@ impl FoldRun<'_> {
                 result,
                 repeated_units(units, steps, account),
             )?;
-            return Ok(());
+            return Ok(None);
         }
         let mut clock = Traversal::new(window.output, true);
         loop {
@@ -309,7 +297,8 @@ impl FoldRun<'_> {
                 let value = self
                     .stored_output(window, series, result, units)?
                     .expect("productive fit");
-                return emit(time, value);
+                emit(time, value)?;
+                return Ok(None);
             };
             let value = self
                 .stored_output(window, series, result, units)?
