@@ -167,11 +167,11 @@ delivered to the MD driver on amd64 and arm64. Its counter map supports up to
 
 The `vfs` job measures Linux VFS methods at completion. Reads include
 `vfs_read` and `vfs_readv`. Writes include `vfs_write` and `vfs_writev`.
-Opens, creates and unlinks count calls that reach `vfs_open`, `vfs_create`
-and `vfs_unlink`. Kernels that split pathname opens between `vfs_open` and
-`vfs_open_consume` contribute both to `open`. A failed pathname lookup can
-return before either open method runs. These operations require traceable
-method returns on Linux amd64 or arm64.
+Opens, creates and unlinks count traceable returns from `vfs_open`,
+`vfs_create` and `vfs_unlink` on Linux amd64 or arm64. On kernels that
+also expose `vfs_open_consume`, both open methods contribute to `open`.
+Calls rejected during pathname lookup and calls compiled into their
+caller can bypass these probes.
 
 The `fsync` dimension counts completed whole-file and partial-range sync
 requests. At startup the job issues `fsync`, `fdatasync` and a partial

@@ -63,50 +63,51 @@ func open(scoped bool) (*reader, error) {
 		fsyncErr = fmt.Errorf("%s: %w", C.GoString(operation), syscall.Errno(-status))
 	}
 
-	r, err := openWithWitness(scoped, fsyncErr)
-	if err == nil || fsyncErr != nil {
+	r, failure, err := openWithWitness(scoped, fsyncErr)
+	if err == nil || fsyncErr != nil || failure != C.ND_VFS_OPEN_PROGRAM_LOAD {
 		return r, err
 	}
 
 	// libbpf loads the selected programs together. If opening works only
 	// with the sync program disabled, keep the other operations available.
-	r, fallbackErr := openWithWitness(scoped, err)
+	r, _, fallbackErr := openWithWitness(scoped, err)
 	if fallbackErr == nil {
 		return r, nil
 	}
 	return nil, err
 }
 
-func openWithWitness(scoped bool, fsyncErr error) (*reader, error) {
-	r, witnessErr := attach(scoped, scoped, fsyncErr)
-	if !scoped || witnessErr == nil {
-		return r, witnessErr
+func openWithWitness(scoped bool, fsyncErr error) (*reader, C.enum_nd_vfs_open_failure, error) {
+	r, failure, witnessErr := attach(scoped, scoped, fsyncErr)
+	if !scoped || witnessErr == nil || failure == C.ND_VFS_OPEN_SHARED {
+		return r, failure, witnessErr
 	}
-	r, err := attach(scoped, false, fsyncErr)
+	r, failure, err := attach(scoped, false, fsyncErr)
 	if err != nil {
-		return nil, err
+		return nil, failure, err
 	}
 	r.witnessErr = witnessErr
-	return r, nil
+	return r, failure, nil
 }
 
-func attach(scoped, witness bool, fsyncErr error) (*reader, error) {
+func attach(scoped, witness bool, fsyncErr error) (*reader, C.enum_nd_vfs_open_failure, error) {
 	r := reader{fsyncErr: fsyncErr}
 	var operation, target *C.char
 	var fsyncAttachError C.int
+	var failure C.enum_nd_vfs_open_failure
 	status := C.nd_vfs_open(&r.handle, C.bool(scoped), C.bool(witness), C.bool(fsyncErr == nil),
-		&operation, &target, &fsyncAttachError)
+		&operation, &target, &fsyncAttachError, &failure)
 	if status != 0 {
 		err := syscall.Errno(-status)
 		if target != nil {
-			return nil, fmt.Errorf("vfs: %s (%s): %w", C.GoString(operation), C.GoString(target), err)
+			return nil, failure, fmt.Errorf("vfs: %s (%s): %w", C.GoString(operation), C.GoString(target), err)
 		}
-		return nil, fmt.Errorf("vfs: %s: %w", C.GoString(operation), err)
+		return nil, failure, fmt.Errorf("vfs: %s: %w", C.GoString(operation), err)
 	}
 	if fsyncAttachError != 0 {
 		r.fsyncErr = fmt.Errorf("attach vfs_fsync_range: %w", syscall.Errno(-fsyncAttachError))
 	}
-	return &r, nil
+	return &r, failure, nil
 }
 
 func (r *reader) Read() (Snapshot, error) {

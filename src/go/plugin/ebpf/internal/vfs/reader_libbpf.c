@@ -322,8 +322,10 @@ void nd_vfs_close(struct nd_vfs_reader *reader)
 }
 
 int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, bool fsync,
-                const char **operation, const char **target_name, int *fsync_attach_error)
+                const char **operation, const char **target_name, int *fsync_attach_error,
+                enum nd_vfs_open_failure *failure)
 {
+    *failure = ND_VFS_OPEN_SHARED;
     const char *program_names[ND_VFS_TARGET_COUNT] = {0};
     int status = resolve_targets(program_names, scoped, fsync, operation, target_name);
     if (status)
@@ -373,11 +375,14 @@ int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, bool fsyn
         witness_probe = bpf_object__find_program_by_name(reader->object, "vfs_proc_witness");
         if (!witness_probe) {
             status = -ENOENT;
+            *failure = ND_VFS_OPEN_WITNESS;
             goto fail;
         }
         status = bpf_program__set_autoload(witness_probe, true);
-        if (status)
+        if (status) {
+            *failure = ND_VFS_OPEN_WITNESS;
             goto fail;
+        }
     }
 
     *operation = "validate vfs_counts map";
@@ -429,10 +434,18 @@ int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, bool fsyn
             goto fail;
     }
 
-    *operation = witness ? "load VFS fexit and proc_tgid_stat witness programs" : "load VFS fexit programs";
-    status = bpf_object__load(reader->object);
+    // Keep map creation and other object preparation outside optional program retries.
+    *operation = "prepare VFS BPF object";
+    status = bpf_object__prepare(reader->object);
     if (status)
         goto fail;
+
+    *operation = witness ? "load VFS fexit and proc_tgid_stat witness programs" : "load VFS fexit programs";
+    status = bpf_object__load(reader->object);
+    if (status) {
+        *failure = ND_VFS_OPEN_PROGRAM_LOAD;
+        goto fail;
+    }
 
     if (scoped) {
         status = nd_scope_reader_open(&reader->scope, events, ND_PROCESS_EVENT_VFS_FSYNC, operation);
@@ -461,8 +474,10 @@ int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, bool fsyn
         *operation = "attach proc_tgid_stat witness";
         struct bpf_link *link = bpf_program__attach_trace(witness_probe);
         status = (int)libbpf_get_error(link);
-        if (status)
+        if (status) {
+            *failure = ND_VFS_OPEN_WITNESS;
             goto fail;
+        }
         reader->witness_link = link;
     }
 
