@@ -47,6 +47,7 @@ pub(super) enum PreparedQuery<'q> {
     Selector(selection::SelectionPlan),
     Matrix(matrix::MatrixPlan),
     Windows(Plan),
+    InvalidModifier(crate::evaluator::MatrixModifierError),
 }
 
 impl<'q> PreparedQuery<'q> {
@@ -67,9 +68,7 @@ impl<'q> PreparedQuery<'q> {
         if let Some(plan) = matrix::MatrixPlan::prepare(query, prepared, control, account)? {
             return Ok(Self::Matrix(plan));
         }
-        Ok(Self::Windows(Plan::prepare(
-            query, prepared, control, account,
-        )?))
+        Plan::prepare(query, prepared, control, account)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -88,6 +87,11 @@ impl<'q> PreparedQuery<'q> {
             Self::Selector(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
             Self::Matrix(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
             Self::Windows(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
+            Self::InvalidModifier(error) => {
+                let prepared = scope.prepared;
+                prepared.activate(prepared.evaluator_header(), control, account)?;
+                Err(error.evaluation_error(control, account).into())
+            }
         };
         // A failed sample read discards this evaluation's notes. Expansion errors carry their own.
         if matches!(
@@ -314,12 +318,12 @@ impl FoldRun<'_> {
 }
 
 impl Plan {
-    pub(super) fn prepare(
-        query: &CompiledQuery,
+    fn prepare<'q>(
+        query: &'q CompiledQuery,
         prepared: &Prepared,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Self, ExecutionError> {
+    ) -> Result<PreparedQuery<'q>, ExecutionError> {
         let unsupported =
             || EvaluationError::Unsupported("streaming evaluator does not cover this expression");
         let grid = Grid::from(prepared.evaluator_header());
@@ -489,6 +493,14 @@ impl Plan {
                 RangeFunction::Fold(FoldKind::Changes | FoldKind::Resets)
             );
         if extended && (!(instant || fixed) || (extended_rate.is_none() && !anchored_transition)) {
+            // Literal arguments have no source effects. A reached root rejects before expansion.
+            if node == root
+                && let Some(error) = crate::evaluator::matrix_modifier_error(
+                    &query.expression, prepared, node, control, account,
+                )?
+            {
+                return Ok(PreparedQuery::InvalidModifier(error));
+            }
             return Err(unsupported().into());
         }
         let operator = if instant || fixed {
@@ -591,7 +603,7 @@ impl Plan {
         };
         let (schedule, last) = window_schedule(inner_grid, range_ns).ok_or_else(unsupported)?;
         let projection = map_labels(&maps, operator.labels(), query.options.delayed_name_removal);
-        Ok(Self {
+        Ok(PreparedQuery::Windows(Self {
             selector,
             argument,
             absence,
@@ -605,7 +617,7 @@ impl Plan {
             schedule,
             first: inner_grid.start_ms,
             last,
-        })
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -1051,6 +1051,50 @@ fn terminal_window_profiles_keep_catalog_and_sample_error_order() {
 }
 
 #[test]
+fn rejected_range_modifier_precedes_storage_expansion() {
+    let control = Control::default();
+    let mut options = EngineOptions::default();
+    options.parser.extended_range_selectors = true;
+    let query = Engine::default()
+        .compile(
+            b"predict_linear(counter_total[3s] smoothed, 4)",
+            options,
+            &control,
+        )
+        .unwrap();
+    for driver in [Driver::Current, Driver::Streaming] {
+        let mut provider = FixtureProvider::new(4, 1, 1);
+        provider.series[0].source.fail_page = Some(0);
+        let account = EngineAccounting::default().query();
+        let report = query.collect_request_reported_in(
+            &provider,
+            range(3000, 5000, 1000).into(),
+            &control,
+            &account,
+            driver,
+        );
+        assert!(
+            matches!(&report.result,
+                Err(ExecutionError::Evaluation(EvaluationError::Runtime(message)))
+                if &message[..] == b"smoothed modifier can only be used with: delta, increase, rate - not with predict_linear"),
+            "{:?}",
+            report.result.as_ref().err()
+        );
+        let samples = report.observations.statistics.samples;
+        assert_eq!(
+            (samples.samples_read, samples.total_queryable_samples),
+            (0, 0)
+        );
+        assert_eq!(report.observations.output_samples, 0);
+        assert_eq!(provider.counts.selections_opened.load(Ordering::Relaxed), 1);
+        assert_eq!(provider.counts.series_opened.load(Ordering::Relaxed), 0);
+        provider.assert_closed();
+        drop(report);
+        account.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
 fn failed_single_window_arithmetic_keeps_reads_and_stops_before_the_next_member() {
     let control = Control::default();
     let mut options = EngineOptions::default();

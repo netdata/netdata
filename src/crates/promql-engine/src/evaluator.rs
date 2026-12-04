@@ -303,18 +303,42 @@ fn raw_matrix_argument(
     };
     Ok((argument, selector))
 }
-pub(crate) fn validate_matrix_modifier(
+pub(crate) struct MatrixModifierError {
+    modifier: &'static str,
+    allowed: &'static str,
+    function: &'static str,
+}
+
+impl MatrixModifierError {
+    pub(crate) fn evaluation_error(
+        &self,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> EvaluationError {
+        crate::binary_labels::formatted(
+            format_args!(
+                "{} modifier can only be used with: {} - not with {}",
+                self.modifier, self.allowed, self.function
+            ),
+            control,
+            account,
+        )
+        .map_or_else(EvaluationError::from, EvaluationError::Runtime)
+    }
+}
+
+pub(crate) fn matrix_modifier_error(
     expression: &ParsedExpression,
     prepared: &Prepared,
     node: NodeId,
     control: &Control,
     account: &QueryAccounting,
-) -> Result<(), EvaluationError> {
+) -> Result<Option<MatrixModifierError>, Interrupted> {
     let Some((_, argument)) = matrix_argument(expression, prepared, node, control, account)? else {
-        return Ok(());
+        return Ok(None);
     };
     let Expr::Matrix { selector, .. } = expression.arena[argument].expression else {
-        return Ok(());
+        return Ok(None);
     };
     let Expr::Selector(selector) = &expression.arena[selector].expression else {
         unreachable!("typed matrix selector")
@@ -342,19 +366,13 @@ pub(crate) fn validate_matrix_modifier(
             matches!(function.name, "delta" | "increase" | "rate"),
         )
     } else {
-        return Ok(());
+        return Ok(None);
     };
-    if safe {
-        return Ok(());
-    }
-    Err(EvaluationError::Runtime(crate::binary_labels::formatted(
-        format_args!(
-            "{modifier} modifier can only be used with: {allowed} - not with {}",
-            function.name
-        ),
-        control,
-        account,
-    )?))
+    Ok((!safe).then_some(MatrixModifierError {
+        modifier,
+        allowed,
+        function: function.name,
+    }))
 }
 
 pub(crate) fn range_selector(

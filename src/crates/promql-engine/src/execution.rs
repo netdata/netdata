@@ -3525,13 +3525,15 @@ impl CompiledQuery {
                 header.end_ms = header.start_ms;
             }
             // Source plain modifier errors discard completed local child warnings.
-            crate::evaluator::validate_matrix_modifier(
+            if let Some(error) = crate::evaluator::matrix_modifier_error(
                 &self.expression,
                 prepared,
                 node,
                 control,
                 account,
-            )?;
+            )? {
+                return Err(error.evaluation_error(control, account).into());
+            }
             if self.expression.arena[node].value_type == ValueType::Matrix {
                 let child = match expression {
                     Expr::Subquery {
