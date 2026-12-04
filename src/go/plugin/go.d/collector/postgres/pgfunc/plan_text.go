@@ -25,8 +25,12 @@ var textPlanNonRelationScans = map[string]bool{
 	"Result": true,
 }
 
-// Data-modifying nodes print the target relation after "on".
-var textPlanModifyNodes = map[string]bool{"Insert": true, "Update": true, "Delete": true, "Merge": true}
+// Data-modifying nodes print the target relation after "on". The "Foreign" nodes are foreign scans that modify the
+// remote table directly.
+var textPlanModifyNodes = map[string]bool{
+	"Insert": true, "Update": true, "Delete": true, "Merge": true,
+	"Foreign Insert": true, "Foreign Update": true, "Foreign Delete": true,
+}
 
 // textPlanFrame is a node whose properties and children may follow.
 type textPlanFrame struct {
@@ -120,8 +124,8 @@ func textPlanNode(line, label string, id, parent, depth int) planRow {
 // textPlanTarget splits a node label such as "Index Scan Backward using orders_pkey on app.orders o" into the node
 // name, the index and the relation.
 func textPlanTarget(label string) (name, index, relation string) {
-	name, target, hasTarget := strings.Cut(label, " on ")
-	name, index, hasIndex := strings.Cut(name, " using ")
+	name, target, hasTarget := cutUnquoted(label, " on ")
+	name, index, hasIndex := cutUnquoted(name, " using ")
 	name = strings.TrimSuffix(name, " Backward")
 	if hasIndex {
 		index = textPlanIdentifier(index)
@@ -226,9 +230,33 @@ var textPlanSuffixes = []string{"  (cost=", " (actual ", " (never executed)"}
 func cutTextPlanSuffix(label string) (name, suffix string) {
 	end := len(label)
 	for _, marker := range textPlanSuffixes {
-		if i := strings.Index(label, marker); i >= 0 && i < end {
+		if i := indexUnquoted(label, marker); i >= 0 && i < end {
 			end = i
 		}
 	}
 	return label[:end], label[end:]
+}
+
+// indexUnquoted returns the index of the first sep in s outside double-quoted identifiers, or -1. A quoted
+// identifier can hold any text, including " on " or " (actual ". A doubled quote inside one toggles the state twice.
+func indexUnquoted(s, sep string) int {
+	quoted := false
+	for i := 0; i < len(s); i++ {
+		if s[i] == '"' {
+			quoted = !quoted
+			continue
+		}
+		if !quoted && strings.HasPrefix(s[i:], sep) {
+			return i
+		}
+	}
+	return -1
+}
+
+// cutUnquoted is strings.Cut that skips separators inside double-quoted identifiers.
+func cutUnquoted(s, sep string) (before, after string, found bool) {
+	if i := indexUnquoted(s, sep); i >= 0 {
+		return s[:i], s[i+len(sep):], true
+	}
+	return s, "", false
 }

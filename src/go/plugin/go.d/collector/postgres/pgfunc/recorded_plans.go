@@ -385,7 +385,8 @@ func planParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 		Help: "auto (the default) shows the recorded plan with the most total execution time, or the estimated generic plan " +
 			"when the statement has no recorded plan. generic asks PostgreSQL for the estimated generic plan. " +
 			"The other choices are plans pg_stat_monitor or Aurora PostgreSQL recorded for the statement's executions, " +
-			"ranked by total execution time, up to functions.top_queries.limit.",
+			"ranked by total execution time, up to functions.top_queries.limit. A requested plan that ranks lower is " +
+			"added as one extra choice.",
 		Selection:  funcapi.ParamSelect,
 		Options:    options,
 		UniqueView: true,

@@ -186,6 +186,12 @@ func TestParseTextPlan_Robustness(t *testing.T) {
 				nodeType: "Seq Scan", relation: "public.t", startupCost: 0, totalCost: 1, rows: json.Number("10"), width: 4,
 				estimated: true, details: "Actual: never executed", output: "id"}},
 		},
+		"suffix markers inside a quoted name": {
+			text: "Seq Scan on \"t (actual rows=5 loops=1)\"  (cost=0.00..1.00 rows=10 width=4)\n",
+			want: []planRow{{id: 1, node: `Seq Scan on "t (actual rows=5 loops=1)"  (cost=0.00..1.00 rows=10 width=4)`,
+				nodeType: "Seq Scan", relation: "t (actual rows=5 loops=1)", startupCost: 0, totalCost: 1,
+				rows: json.Number("10"), width: 4, estimated: true}},
+		},
 		"measurements without costs": {
 			text: "Hash Join (actual time=0.020..0.031 rows=2 loops=1)\n" +
 				"  ->  Seq Scan on t (actual rows=5 loops=1)\n" +
@@ -235,6 +241,17 @@ func TestTextPlanTarget(t *testing.T) {
 		},
 		"join":                 {label: "Nested Loop Left Join", name: "Nested Loop Left Join"},
 		"custom scan provider": {label: "Custom Scan (Citus Adaptive)", name: "Custom Scan (Citus Adaptive)"},
+		"foreign direct modify": {
+			label:        "Foreign Update on public.remote_orders",
+			name:         "Foreign Update",
+			relationName: "public.remote_orders",
+		},
+		"quoted names holding the separators": {
+			label:        `Index Scan using "idx on x" on "t using y" t`,
+			name:         "Index Scan",
+			index:        "idx on x",
+			relationName: "t using y",
+		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {

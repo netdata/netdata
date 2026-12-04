@@ -125,7 +125,7 @@ func (s planStatement) label(reason string) string {
 		return fmt.Sprintf("%s%s (not explained: %s)", prefix, command, reason)
 	}
 	if s.previewOnly {
-		return fmt.Sprintf("%s%s · %s (full text checked on selection)", prefix, command, s.rowID)
+		return fmt.Sprintf("%s%s · %s (full text checked before explaining)", prefix, command, s.rowID)
 	}
 	// A direct lookup can return the full statement. Bound the text before normalizing whitespace.
 	preview := strmutil.TruncateText(s.text, maxQueryTextLength)
