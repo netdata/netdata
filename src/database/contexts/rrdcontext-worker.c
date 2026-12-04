@@ -356,7 +356,7 @@ void rrdcontext_garbage_collect_single_host(RRDHOST *host, bool worker_jobs) {
 
                 if(unlikely(rrdcontext_should_be_deleted(rc))) {
                     if(worker_jobs) worker_is_busy(WORKER_JOB_CLEANUP_DELETE);
-                    rrdcontext_dequeue_from_post_processing(rc);
+                    rrdcontext_del_from_pp_queue(rc, false);
                     rrdcontext_delete_from_sql_unsafe(rc);
 
                     if(!dictionary_del(host->rrdctx.contexts, string2str(rc->id)))
@@ -829,13 +829,13 @@ bool rrdcontext_post_process_updates(RRDCONTEXT *rc, bool force, RRD_FLAGS reaso
 }
 
 void rrdcontext_initial_processing_after_loading(RRDCONTEXT *rc) {
-    rrdcontext_dequeue_from_post_processing(rc);
+    rrdcontext_del_from_pp_queue(rc, false);
     rrdcontext_post_process_updates(rc, false, RRD_FLAG_NONE, false);
 }
 
 void rrdcontext_delete_after_loading(RRDHOST *host, RRDCONTEXT *rc) {
     rrdcontext_del_from_hub_queue(rc, false);
-    rrdcontext_dequeue_from_post_processing(rc);
+    rrdcontext_del_from_pp_queue(rc, false);
     dictionary_del(host->rrdctx.contexts, string2str(rc->id));
 }
 

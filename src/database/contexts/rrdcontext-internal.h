@@ -627,8 +627,5 @@ usec_t rrdcontext_calculate_queued_dispatch_time_ut(RRDCONTEXT *rc, usec_t now_u
 bool check_if_cloud_version_changed_unsafe(RRDCONTEXT *rc, bool sending);
 bool rrdcontext_should_be_deleted(RRDCONTEXT *rc);
 void rrdcontext_delete_from_sql_unsafe(RRDCONTEXT *rc);
-static inline void rrdcontext_dequeue_from_post_processing(RRDCONTEXT *rc) {
-    rrdcontext_del_from_pp_queue(rc, false);
-}
 
 #endif //NETDATA_RRDCONTEXT_INTERNAL_H
