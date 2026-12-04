@@ -2404,6 +2404,46 @@ bytes at close. The timed comparison is between the two PromQL evaluators.
 
 [Computed absence qualification and restored storage results](streaming-computed-absence-qualification.json)
 
+#### Moving window maps with optional source times and delayed name removal
+
+An ungrouped moving window can now pass its result to a float function or
+scalar operand under these options. The source-start and delayed-name
+profiles use the same maps, kernels and identity checks as ordinary queries.
+On the strict panel this added 17 optional-profile cases, bringing each
+streaming cell to 13,516 of 21,442. All 209,646 previously completed
+responses remained byte-identical across the twelve cells. Both optimized
+builds passed 1,241 units with two ignored. The focused set reached 480 new
+responses, and the public provider completed 1,248 checks plus 240 matched
+read comparisons.
+
+The source-start controls show where the input start changes a value. On
+the last two relevant ticks, rounding a counter increase produced 8 and
+12 with starts enabled, against 6 and 12 with starts disabled. A histogram
+`irate * 60` changed its third count and sum from −180 to 60. A kept float
+comparison preserves its value. Applying `start_timestamp` to any of these
+computed outputs returned no rows. The raw selector did return its stored
+start. The receipt includes 29 indexed Go outcomes with per-step counts.
+
+The standing identity test now completes 67 of 124 streaming cases in all
+six cells. The newly admitted result contains two distinct jobs and matches
+the pinned Go rows at all three ticks. Its sibling with equal projected
+labels declines after six metadata calls and zero sample work. The original
+test still expected a structural decline for the distinct-jobs case. Both
+the original run and the corrected qualification are bound in the receipt.
+
+Four crossed DBengine restores produced 735 and 725 on the aligned grid.
+Streaming first use and repeat took 5.58 and 4.40 ms, against 10.27 and
+10.80 ms with the frozen evaluator. The paired repeat ratios were 0.408×
+frozen and 1.191× native. Fetched positions fell from 52,488 to 3,001 and
+reader opens from 24 to one. The cold owned peak fell from 184,745 to
+178,732 B. A one-second shift made native return 734 for the first point,
+so the ratio uses the aligned result. A default-profile control with
+identical storage work used 8.6% more warm HTTP CPU in four pairs. The
+quiet stage 3 comparison includes this control. Native histograms were
+priced on the public in-memory provider. DBengine stores floats.
+
+[Moving map profile qualification and restored storage results](streaming-moving-map-profiles-qualification.json)
+
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
 output. A trim with a scalar on the left of a typed first, last, instantaneous
