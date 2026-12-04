@@ -1,7 +1,7 @@
 ## extension
- nspname | max  | block_size | extversion | server_version
----------+------+------------+------------+---------------
- public  | 5000 | 8192 | 1.11 | 170006
+ nspname | max  | block_size | extversion | server_version | started
+---------+------+------------+------------+---------------+-------------------
+ public  | 5000 | 8192 | 1.11 | 170006 | 1796295387.11681
 
 ## columns
       column_name       

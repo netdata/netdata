@@ -19,15 +19,16 @@ import (
 
 // statementSource is the installed pg_stat_statements: where it lives and which columns its version has.
 type statementSource struct {
-	version       string // installed SQL extension version (can change without a restart)
-	serverVersion int    // the backend whose columns were detected
-	function      string // schema-qualified pg_stat_statements function, quoted
-	info          string // schema-qualified pg_stat_statements_info view (1.9+), quoted; empty before
-	execTime      string // total_exec_time (1.8+) or total_time
-	planning      bool   // plans and total_plan_time (1.8+)
-	toplevel      bool   // 1.9+
-	statsSince    bool   // 1.11+
-	max           int64  // pg_stat_statements.max
+	version       string  // installed SQL extension version (can change without a restart)
+	serverVersion int     // the backend whose columns were detected
+	started       float64 // pg_postmaster_start_time() when the source was detected
+	function      string  // schema-qualified pg_stat_statements function, quoted
+	info          string  // schema-qualified pg_stat_statements_info view (1.9+), quoted; empty before
+	execTime      string  // total_exec_time (1.8+) or total_time
+	planning      bool    // plans and total_plan_time (1.8+)
+	toplevel      bool    // 1.9+
+	statsSince    bool    // 1.11+
+	max           int64   // pg_stat_statements.max
 	blockSize     int64
 }
 
@@ -35,6 +36,10 @@ type statementSource struct {
 // installed SQL definition predates the toplevel column and hides part of their identity.
 func (s *statementSource) entriesOnly() bool {
 	return s.serverVersion >= pgVersion14 && !s.toplevel
+}
+
+func (s *statementSource) matches(f statementFacts) bool {
+	return s.version == f.version && s.started == f.started
 }
 
 // statementFacts are read with every snapshot, so reloads, restarts and grants are seen at the next read.
@@ -99,7 +104,8 @@ func queryStatementExtension() string {
 SELECT n.nspname,
        coalesce(current_setting('pg_stat_statements.max', true), '') AS max,
        current_setting('block_size') AS block_size,
-       e.extversion, current_setting('server_version_num')::integer AS server_version
+       e.extversion, current_setting('server_version_num')::integer AS server_version,
+       extract(epoch from pg_postmaster_start_time())::float8 AS started
 FROM pg_extension e
          JOIN pg_namespace n ON n.oid = e.extnamespace
          JOIN pg_proc p ON p.pronamespace = n.oid AND p.proname = 'pg_stat_statements' AND p.pronargs = 1
@@ -113,7 +119,8 @@ WHERE e.extname = 'pg_stat_statements'
 func (c *Collector) detectStatementSource() (*statementSource, error) {
 	var schema, maxEntries, blockSize, version string
 	var serverVersion int
-	err := c.doQueryRow(queryStatementExtension(), &schema, &maxEntries, &blockSize, &version, &serverVersion)
+	var started float64
+	err := c.doQueryRow(queryStatementExtension(), &schema, &maxEntries, &blockSize, &version, &serverVersion, &started)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -142,6 +149,7 @@ func (c *Collector) detectStatementSource() (*statementSource, error) {
 	src := &statementSource{
 		version:       version,
 		serverVersion: serverVersion,
+		started:       started,
 		function:      pgx.Identifier{schema, "pg_stat_statements"}.Sanitize(),
 		execTime:      "total_time",
 		planning:      cols["plans"] && cols["total_plan_time"],

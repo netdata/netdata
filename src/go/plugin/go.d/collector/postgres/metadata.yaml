@@ -56,7 +56,7 @@ modules:
 
           Query statistics (PostgreSQL 10 and later) come from `pg_stat_statements` in the DSN database. The collector reads its counters without query text about every 10 seconds, rounded to the closest multiple of the update interval. Longer update intervals use one read per interval. Until the next read, each chart shows the last window’s per-second averages, mean latencies, or entry count. Charts can lag the server by one window. A server restart, extension upgrade, change in statement visibility, or gap longer than three windows starts a new baseline. If the collector sees the global reset timestamp or statement visibility change during a scan, it leaves a gap for that read.
 
-          Statements that run inside functions or procedures count as part of their caller, except with `pg_stat_statements.track = all` on PostgreSQL 13 and earlier. Each per-statement chart follows its database OID, role OID and `queryid`. Its database and user labels show the current names, so renaming either object preserves chart history. To see query text, which can contain sensitive literals, use the [Top Queries](#top-queries) Function.
+          Statements that run inside functions or procedures count toward the calling statement. With `pg_stat_statements.track = all` on PostgreSQL 13 and earlier, nested statements can also get their own charts. Each per-statement chart follows its database OID, role OID and `queryid`. Its database and user labels show the current names, so renaming either object preserves chart history. To see query text, which can contain sensitive literals, use the [Top Queries](#top-queries) Function.
 
           Servers that have only `pg_stat_monitor` get no query statistics charts; the Top Queries Function, and with `pg_stat_monitor` 2.4 or later the Query Plan Function, still work there.
       default_behavior:
@@ -95,9 +95,10 @@ modules:
               of the entries, at least 10.
             - Activity between the last read and a `pg_stat_statements_reset()` is not counted.
             - Without `pg_read_all_stats`, other roles' statements count only as used entries.
-            - On PostgreSQL 14 and later with installed extension SQL older than 1.9, only the statement entry count
-              is available. That SQL hides the distinction between nested and top-level executions. Run
-              `ALTER EXTENSION pg_stat_statements UPDATE` in the DSN database to enable activity charts.
+            - On PostgreSQL 14 and later with installed extension SQL versions 1.2 through 1.8, only the statement
+              entry count is available. Those versions hide the distinction between nested and top-level executions.
+              Versions 1.0 and 1.1 cannot collect counters without reading query text, so the collector skips them.
+              Run `ALTER EXTENSION pg_stat_statements UPDATE` in the DSN database to enable activity charts.
             - With `pg_stat_statements.track = none` there are no query statistics charts. With `track = all` on
               PostgreSQL 13 and earlier, nested work is included in its callers. Only the entry count and per-statement
               charts are available.

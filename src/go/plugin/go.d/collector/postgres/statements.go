@@ -158,22 +158,20 @@ var errStatementSnapshotChanged = errors.New("pg_stat_statements source, setting
 
 // statementReadFacts pairs the installed column set with facts read using that set.
 func (c *Collector) statementReadFacts() (*statementSource, statementFacts, error) {
-	s := &c.stmts
-	src := s.source
+	src := c.stmts.source
 	facts, err := c.doQueryStatementFacts(src)
 	if err != nil {
 		return nil, facts, err
 	}
-	if facts.version == src.version && (s.facts.version == "" || facts.started == s.facts.started) {
+	if src.matches(facts) {
 		return src, facts, nil
 	}
-	started := facts.started
 	src, err = c.detectStatementSource()
 	if err != nil || src == nil {
 		return nil, facts, err
 	}
 	facts, err = c.doQueryStatementFacts(src)
-	if err == nil && (facts.version != src.version || facts.started != started) {
+	if err == nil && !src.matches(facts) {
 		err = errStatementSnapshotChanged
 	}
 	return src, facts, err
@@ -219,7 +217,7 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 	// track = none: entries stop counting, and zeros would look like an idle server.
 	if facts.track == "none" {
 		*s = newStatementStats()
-		s.source, s.facts = src, facts
+		s.source = src
 		return nil
 	}
 
