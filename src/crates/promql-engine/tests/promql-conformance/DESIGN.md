@@ -2427,9 +2427,10 @@ start. The receipt includes 29 indexed Go outcomes with per-step counts.
 The standing identity test now completes 67 of 124 streaming cases in all
 six cells. The newly admitted result contains two distinct jobs and matches
 the pinned Go rows at all three ticks. Its sibling with equal projected
-labels declines after six metadata calls and zero sample work. The original
-test still expected a structural decline for the distinct-jobs case. Both
-the original run and the corrected qualification are bound in the receipt.
+labels declines after six metadata calls and zero sample work. The first
+run already passed the distinct-jobs result. Its expected decline reason
+for the same-job sibling still named the earlier structural guard. Both
+runs are bound in the receipt.
 
 Four crossed DBengine restores produced 735 and 725 on the aligned grid.
 Streaming first use and repeat took 5.58 and 4.40 ms, against 10.27 and
@@ -2443,6 +2444,53 @@ quiet stage 3 comparison includes this control. Native histograms were
 priced on the public in-memory provider. DBengine stores floats.
 
 [Moving map profile qualification and restored storage results](streaming-moving-map-profiles-qualification.json)
+
+#### Fixed source timestamps and start timestamps
+
+For a direct `timestamp(m @ T)` or `start_timestamp(m @ T)`, the lookup
+uses T, the storage bounds keep the selector's original offset, and the
+result rows use the request times. The evaluator selects each productive
+source coordinate once. Four range ticks over 20 members produce 80
+logical samples from 20 physical sample selections. With start timestamps
+disabled, the start-time function still counts the lookup and omits the row.
+
+The pinned evaluator constructs the member iterators before visiting their
+lookups (engine.go:2716–2749). Construction primes each iterator by calling
+Next (storage/memoized_iterator.go:48–65), and a failed initial Next can
+surface later at lookup (engine.go:2796–2801). On ABI4, a later member's
+open failure won over the earlier member's read failure on both evaluators.
+One physical Seek control at 6501 ms illustrates the retained-page
+contract. At page size one, Go and both ABI4 evaluators issued Seek and
+returned the armed failure. At larger pages both ABI4 evaluators reached
+the target in their current page and returned the healthy reference answer.
+This accounted for 16 injected differences per evaluator.
+
+Each streaming panel completed 13,524 of 21,442 cases, adding eight, with
+209,748 previously completed responses byte-identical across the twelve
+cells. Both optimized builds passed 1,243 units with two ignored. The
+fixed-clock qualification covers 4,176 wire observations and 1,920 public
+provider checks.
+
+On real DBengine, a positive two-second offset selected 1700609401 and
+a negative two-second offset selected 1700609403 at reference time
+1700609403. Four output ticks started 17 seconds later. For twenty
+members, paired first-use and repeat HTTP times were 0.832× and 0.730×
+frozen for the positive offset, and 0.837× and 0.664× for the negative
+offset. Fetched positions fell from 240 to 80 and reader opens from 60
+to 20. Native latest independently verified the source slots. Timing
+covers the two PromQL implementations.
+
+Memory increased on the signed implementation. With 20 members and a
+negative offset, the owned peak rose from 762,862 to 828,412 B on first
+use and from 205,957 to 233,385 B on repeat. Pins matched and both
+implementations released all query ownership. At both offsets the
+provider-held peak rose by exactly 42,864 B. Each of the 19 extra handles
+had 176 B of cursor state, a 32 B allocation header and 2,048 B of
+reserved delivery space. The category peaks occur at different times.
+The memory follow-up moves the compact delivery allocation to the first
+read and removes the fixed clock's duplicate label projection.
+
+[Fixed source clock qualification and restored storage results](streaming-fixed-source-clocks-qualification.json)
 
 The private grouped evaluator can still decline after reading a histogram in
 sum, average, rate, increase, delta, resets, irate and idelta. A group can require a histogram from first or last in its pending
