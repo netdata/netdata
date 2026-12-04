@@ -105,10 +105,10 @@ func fingerprintLabel(line string) (name, object, index string) {
 // constants and parameters in it:
 //   - each constant or parameter, with what PostgreSQL prints around it, becomes one "?": a quoted literal with its
 //     cast ('-5'::integer, '2026-01-02 00:00:00'::timestamp without time zone, '{1,2}'::integer[]), a number, a
-//     boolean, $n, a parameter in parentheses with a cast (($1)::text), an ARRAY[...] of them, and an arithmetic
+//     boolean, a NULL value (NULL::integer, not the NULL of IS NULL), $n, a parameter in parentheses with a cast (($1)::text), an ARRAY[...] of them, and an arithmetic
 //     expression of them (($1 - $2)), an operator of them ('{"a": 1}'::jsonb ->> 'a'::text) or a function called
 //     with them (lower($1), "App"."Norm"($1)), which a custom plan folds into one constant;
-//   - casts of columns and other expressions stay;
+//   - casts of columns and other expressions stay, type modifiers included;
 //   - the conjuncts of a condition "(a AND b)" are sorted, because the planner orders them by their estimated cost.
 //
 // A function called with named arguments (f(x => $1)) and a CASE over parameters stay, with each parameter a "?":
@@ -128,12 +128,17 @@ func normalizePlanExpr(s string, unqualified bool) string {
 	return strings.Join(parts, "; ")
 }
 
-// replaceConstants replaces quoted strings, numbers, booleans and $n parameters with "?". A cast after one stays.
+// replaceConstants replaces quoted strings, numbers, booleans, NULL values and $n parameters with "?". Casts stay
+// whole, type modifiers included, and so does the NULL of IS NULL and IS NOT NULL, a condition rather than a value.
 func replaceConstants(s string, unqualified bool) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		c := s[i]
 		switch {
+		case c == ':' && strings.HasPrefix(s[i:], "::"):
+			end := skipCasts(s, i)
+			b.WriteString(s[i:end])
+			i = end
 		case c == '\'':
 			i = skipQuoted(s, i, '\'')
 			b.WriteByte('?')
@@ -163,7 +168,7 @@ func replaceConstants(s string, unqualified bool) string {
 				i = end + 1
 				continue
 			}
-			if word := s[i:end]; word == "true" || word == "false" {
+			if word := s[i:end]; word == "true" || word == "false" || word == "NULL" && !isNullTest(b.String()) {
 				b.WriteByte('?') // a column of that name is printed quoted
 			} else {
 				b.WriteString(word)
@@ -175,6 +180,11 @@ func replaceConstants(s string, unqualified bool) string {
 		}
 	}
 	return b.String()
+}
+
+// isNullTest reports whether a NULL after prefix is the one of IS NULL or IS NOT NULL.
+func isNullTest(prefix string) bool {
+	return strings.HasSuffix(prefix, " IS ") || strings.HasSuffix(prefix, " IS NOT ")
 }
 
 // collapseConstants turns what PostgreSQL prints around the "?" of replaceConstants into one "?": casts, parentheses,
@@ -387,14 +397,15 @@ func qualifierAt(s string, i int) bool {
 // constants replaced (normalizePlanExpr): its first nodes, while they fit. pg_stat_monitor cuts plan text at
 // pgsmPlanTextLimit bytes, so the plans of one statement for longer or shorter constants are cut after other nodes.
 // They share the covered nodes while each text holds them and the line of the node after them whole: what the
-// constants take beyond the one byte the budget counts for each, and the members of an Append alike an earlier one,
-// which the budget does not count, have the rest of the limit less that line.
+// constants take beyond the one byte the budget counts for each, the names in Append members, and the members alike
+// an earlier one, which the budget does not count, have the rest of the limit less that line.
 const pgsmFingerprintBudget = 512
 
 // pgsmFingerprintText returns the part of a pg_stat_monitor plan text its fingerprint covers: whole nodes, the first
 // one always, while the text with its constants replaced stays within pgsmFingerprintBudget bytes. A member of an
-// Append or Merge Append alike an earlier one (pgsmMemberShape), with its children, counts nothing, as the fingerprint
-// counts it once: a new partition scanned like the others leaves the covered nodes alike.
+// Append or Merge Append counts its shape (pgsmMemberShape) with its children, and a member alike an earlier one
+// counts nothing, as the fingerprint counts it once: a new partition scanned like the others, or values that select
+// other partitions scanned alike, leave the covered nodes alike.
 //
 // A cut text first loses its last line, which may hold a part of a node or a property, and its last node, which may
 // have lost properties or children: whether all of it fits the budget is unknown. Only the top node, when it is the
@@ -436,8 +447,11 @@ func pgsmFingerprintText(text string, truncated bool) string {
 			node.counted = parent.counted
 			if parent.members != nil {
 				shape := pgsmMemberShape(lines[start:], node.col)
-				node.counted = node.counted && !parent.members[shape]
+				if node.counted && !parent.members[shape] {
+					size += len(shape)
+				}
 				parent.members[shape] = true
+				node.counted = false // the shape counted the member's lines
 			}
 		}
 		if name, _, _ := fingerprintLabel(lines[start]); isAppendNode(name) {

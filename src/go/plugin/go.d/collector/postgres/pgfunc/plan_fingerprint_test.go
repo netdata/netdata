@@ -490,6 +490,25 @@ func TestPgsmFingerprintText_Partitions(t *testing.T) {
 	assert.NotEqual(t, fingerprint(plan(6, seqDims)), fingerprint(other), "a partition scanned another way counts")
 }
 
+func TestPgsmFingerprintText_PrunedPartitions(t *testing.T) {
+	// The values prune a partitioned table to different partitions scanned alike: the covered nodes do not depend on
+	// which partition comes first, whatever the size of the nodes after them.
+	plan := func(first, second string, pad int) string {
+		return "Nested Loop\n  ->  Append\n" +
+			"        ->  Seq Scan on " + first + " e_1\n" +
+			"              Filter: (ts > '2026-01-01'::date)\n" +
+			"        ->  Seq Scan on " + second + " e_2\n" +
+			"              Filter: (ts > '2026-01-01'::date)\n" +
+			"  ->  Index Scan using dims_pkey on dims" + strings.Repeat("x", pad) + " d\n" +
+			"        Index Cond: (id = e.dim_id)"
+	}
+	for pad := range pgsmFingerprintBudget {
+		short := pgsmFingerprintText(plan("events_9", "events_10", pad), false)
+		long := pgsmFingerprintText(plan("events_10", "events_11", pad), false)
+		require.Equal(t, planFingerprint(parseTextPlan(short)), planFingerprint(parseTextPlan(long)), "pad %d", pad)
+	}
+}
+
 func TestNormalizePlanExpr(t *testing.T) {
 	tests := map[string]struct {
 		expr        string
@@ -517,11 +536,16 @@ func TestNormalizePlanExpr(t *testing.T) {
 		"column cast kept":          {expr: "((v)::text = $1)", want: "((v)::text = ?)"},
 		"column cast with a modifier kept": {
 			expr: "((n)::numeric(10,2) = (v)::character varying(10))",
-			want: "((n)::numeric(?,?) = (v)::character varying(?))",
+			want: "((n)::numeric(10,2) = (v)::character varying(10))",
 		},
-		"operator of constants": {expr: "(doc = ('{\"a\": 1}'::jsonb ->> 'a'::text))", want: "(doc = ?)"},
-		"quoted function name":  {expr: `(v = "Norm"($1))`, want: "(v = ?)"},
-		"quoted schema":         {expr: `(v = "App".norm($1))`, want: "(v = ?)"},
+		"constant cast with a modifier": {expr: "(n = 7.00::numeric(10,2))", want: "(n = ?)"},
+		"null value":                    {expr: "(f(v, NULL::integer) = 7)", want: "(f(v, ?) = ?)"},
+		"null array element":            {expr: "(v = ANY (ARRAY[NULL::integer, 7]))", want: "(v = ANY ?)"},
+		"null distinct":                 {expr: "(v IS DISTINCT FROM NULL::integer)", want: "(v IS DISTINCT FROM ?)"},
+		"null test kept":                {expr: "((v IS NULL) OR (w IS NOT NULL))", want: "((v IS NULL) OR (w IS NOT NULL))"},
+		"operator of constants":         {expr: "(doc = ('{\"a\": 1}'::jsonb ->> 'a'::text))", want: "(doc = ?)"},
+		"quoted function name":          {expr: `(v = "Norm"($1))`, want: "(v = ?)"},
+		"quoted schema":                 {expr: `(v = "App".norm($1))`, want: "(v = ?)"},
 		"column cast in words kept": {
 			expr: "((ts)::timestamp with time zone > '2026-01-30 00:00:00+00'::timestamp with time zone)",
 			want: "((ts)::timestamp with time zone > ?)",
