@@ -703,6 +703,10 @@ int netdata_main(int argc, char **argv) {
                             unittest_running = true;
                             return prd_array_stress_test();
                         }
+                        else if(strcmp(optarg, "logfwtest") == 0)  {
+                            unittest_running = true;
+                            return log_forwarder_unittest();
+                        }
                         else if(strcmp(optarg, "stringtest") == 0)  {
                             unittest_running = true;
                             return string_unittest(10000);

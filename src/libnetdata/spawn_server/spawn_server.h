@@ -97,4 +97,6 @@ pid_t spawn_server_instance_pid(SPAWN_INSTANCE *si);
 void spawn_server_instance_read_fd_unset(SPAWN_INSTANCE *si);
 void spawn_server_instance_write_fd_unset(SPAWN_INSTANCE *si);
 
+int log_forwarder_unittest(void);
+
 #endif //SPAWN_SERVER_H
