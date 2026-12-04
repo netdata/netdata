@@ -174,11 +174,12 @@ member declares a silent member failed within it, for every group size.
   connection, state exchange). Entries that name one address in any spelling (any form of
   an IP literal, a host name in any letter case) are one peer.
 - Failover bound: a failed active member is replaced within `failure_timeout + hold_down` plus one exchange of
-  advertisements (15 s and a little with the defaults); a graceful stop within `hold_down`.
-- Both bounds include the durable write of the new takeover epoch: a member that takes over reports itself active only
-  after the state file is written and synced. On Windows Server with real-time antivirus scanning, a program repeating
-  the plugin's state-file write measured 380 writes at 4 to 551 ms, with medians of 11 to 19 ms per host and run; in 14
-  timed takeovers the write and the decision step added 12 to 191 ms.
+  advertisements and the write of the new takeover epoch (15 s and a little with the defaults); a graceful stop within
+  `hold_down` plus that write.
+- The epoch write is durable: a member that takes over reports itself active only after the state file is written and
+  synced. On Windows Server with real-time antivirus scanning, a program repeating the plugin's state-file write
+  measured 380 writes at 4 to 551 ms, with medians of 11 to 19 ms per host and run; in 14 timed takeovers the write and
+  the decision step added 12 to 191 ms.
 
 ## Operator surface
 
