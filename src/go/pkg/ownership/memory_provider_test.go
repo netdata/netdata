@@ -78,22 +78,39 @@ func TestMemoryProviderLeases(t *testing.T) {
 	p.SetClock(clock.Now)
 	p.SetGroups("dc1")
 
-	_, ok := p.HandleOwnership(&Request{ConsumerID: 1, ConsumerName: "go.d", Items: []Item{renewItem("", "manual:a"), renewItem("dc1", "manual:b")}})
+	_, ok := p.HandleOwnership(&Request{ConsumerID: 1, ConsumerName: "go.d", Items: []Item{renewItem("", "manual:a"), renewItem("dc1", "manual:a"), renewItem("dc1", "manual:b")}})
 	require.True(t, ok)
 	_, ok = p.HandleOwnership(&Request{ConsumerID: 2, ConsumerName: "ibm.d", Items: []Item{renewItem("dc1", "manual:a")}})
 	require.True(t, ok)
 
 	expires := clock.Now().Add(DefaultLease)
-	lease := func(consumer uint64, name, id string) Lease {
-		return Lease{ConsumerID: consumer, ConsumerName: name, Unit: Unit{ID: id, Group: "dc1", Module: "snmp", Job: "job-" + id}, Collecting: true, Expires: expires}
+	lease := func(consumer uint64, name, spelling, id string) Lease {
+		return Lease{
+			ConsumerID:   consumer,
+			ConsumerName: name,
+			Unit:         Unit{ID: id, Group: spelling, Module: "snmp", Job: "job-" + id},
+			Group:        "dc1",
+			Collecting:   true,
+			Expires:      expires,
+		}
 	}
-	assert.Equal(t, []Lease{lease(1, "go.d", "manual:a"), lease(1, "go.d", "manual:b"), lease(2, "ibm.d", "manual:a")}, p.Leases())
+	assert.Equal(t, []Lease{
+		lease(1, "go.d", "", "manual:a"),
+		lease(1, "go.d", "dc1", "manual:a"),
+		lease(1, "go.d", "dc1", "manual:b"),
+		lease(2, "ibm.d", "dc1", "manual:a"),
+	}, p.Leases())
 
-	// A release ends only the releasing consumer's lease; the empty group
-	// names the same lease as its explicit name.
-	_, ok = p.HandleOwnership(&Request{ConsumerID: 1, Items: []Item{{Release: true, Unit: Unit{ID: "manual:a", Group: "dc1"}}}})
+	// A release ends only the lease the consumer holds through that spelling:
+	// the same consumer's lease through the explicit name stays, and so does
+	// the other consumer's.
+	_, ok = p.HandleOwnership(&Request{ConsumerID: 1, Items: []Item{{Release: true, Unit: Unit{ID: "manual:a"}}}})
 	require.True(t, ok)
-	assert.Equal(t, []Lease{lease(1, "go.d", "manual:b"), lease(2, "ibm.d", "manual:a")}, p.Leases())
+	assert.Equal(t, []Lease{
+		lease(1, "go.d", "dc1", "manual:a"),
+		lease(1, "go.d", "dc1", "manual:b"),
+		lease(2, "ibm.d", "dc1", "manual:a"),
+	}, p.Leases())
 
 	clock.Advance(DefaultLease)
 	assert.Empty(t, p.Leases())
@@ -120,6 +137,7 @@ func TestMemoryProviderPendingRenewsLease(t *testing.T) {
 		ConsumerID:   1,
 		ConsumerName: "go.d",
 		Unit:         Unit{ID: "manual:a", Group: "dc1", Module: "snmp", Job: "job-manual:a"},
+		Group:        "dc1",
 		Collecting:   true,
 		Expires:      clock.Now().Add(DefaultLease / 2),
 	}

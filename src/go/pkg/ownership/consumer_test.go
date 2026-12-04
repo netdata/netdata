@@ -157,8 +157,8 @@ func TestConsumerReportsJobsAndCollecting(t *testing.T) {
 	assert.Equal(t, []string{"j1 collect=true owned", "j2 collect=true owned", "j3 collect=true owned"}, slices.Sorted(slices.Values(changes.take())))
 	expires := clock.Now().Add(DefaultLease)
 	assert.Equal(t, []Lease{
-		{ConsumerID: c.ID(), ConsumerName: "go.d", Unit: testUnit("manual:a"), Collecting: true, Expires: expires},
-		{ConsumerID: c.ID(), ConsumerName: "go.d", Unit: testUnit("manual:b"), Expires: expires},
+		{ConsumerID: c.ID(), ConsumerName: "go.d", Unit: testUnit("manual:a"), Group: "dc1", Collecting: true, Expires: expires},
+		{ConsumerID: c.ID(), ConsumerName: "go.d", Unit: testUnit("manual:b"), Group: "dc1", Expires: expires},
 	}, e.provider.Leases())
 	assert.Equal(t, 1, e.provider.Calls(), "one request for three jobs")
 
@@ -206,8 +206,9 @@ func TestConsumerRelease(t *testing.T) {
 }
 
 // TestConsumerReleaseKeepsSharedProviderLease removes a job that names the
-// provider's only group as empty while another job names it explicitly: the
-// provider keeps one lease for both, and it must survive the release.
+// provider's only group as empty while another job names it explicitly. The
+// consumer sends the two spellings as two units, and the provider keeps one
+// holder per spelling, so the release must leave the explicit one's lease.
 func TestConsumerReleaseKeepsSharedProviderLease(t *testing.T) {
 	e := newTestEndpoint(t, NewMemoryProvider())
 	e.provider.SetGroups("dc1")
@@ -219,11 +220,13 @@ func TestConsumerReleaseKeepsSharedProviderLease(t *testing.T) {
 	c.Set("implicit", implicit)
 	c.Set("explicit", testUnit("manual:a"))
 	c.cycle(context.Background())
-	require.Len(t, e.provider.Leases(), 1)
+	require.Len(t, e.provider.Leases(), 2)
 
 	c.Remove("implicit")
 	c.cycle(context.Background())
-	assert.Len(t, e.provider.Leases(), 1)
+	leases := e.provider.Leases()
+	require.Len(t, leases, 1)
+	assert.Equal(t, testUnit("manual:a"), leases[0].Unit)
 	assert.Equal(t, Decision{Collect: true, Answer: StatusOwned}, decision(t, c, "explicit"))
 }
 
@@ -357,10 +360,10 @@ func TestConsumerRenewInterval(t *testing.T) {
 		lease, renew time.Duration
 		want         time.Duration
 	}{
-		"provider default":       {lease: DefaultLease, renew: DefaultRenew, want: DefaultRenew},
-		"below the minimum":      {lease: DefaultLease, renew: 100 * time.Millisecond, want: MinRenew},
-		"above half the lease":   {lease: DefaultLease, renew: 20 * time.Second, want: 15 * time.Second},
-		"lease below two second": {lease: 1500 * time.Millisecond, renew: time.Second, want: MinRenew},
+		"provider default":     {lease: DefaultLease, renew: DefaultRenew, want: DefaultRenew},
+		"below the minimum":    {lease: DefaultLease, renew: 100 * time.Millisecond, want: MinRenew},
+		"above half the lease": {lease: DefaultLease, renew: 20 * time.Second, want: 15 * time.Second},
+		"lease at the minimum": {lease: MinLease, renew: 1500 * time.Millisecond, want: MinRenew},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
