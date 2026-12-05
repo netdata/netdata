@@ -130,7 +130,7 @@ Every replay reported each reply once with NOERROR. Each connection in the captu
 
 Two controlled offline cases covered behavior missing from that trace.
 
-- **Reordered, overlapping data.** Two queued segments with different starting offsets partially overlapped. The decoder reported one successful 3,437-byte reply. This exercise used two of the 64 queue slots. Whether overlapping segments at the limit cause a missing reply remains unmeasured.
+- **Reordered, overlapping data.** Two queued segments with different starting offsets partially overlapped. The decoder reported one successful 3,437-byte reply. This first exercise used two of the 64 queue slots. The later queue-depth comparison below repeated the check near capacity.
 - **Connection reuse.** When the decoder retained closed state for an earlier connection using the same addresses and ports, observing the new connection from its SYN-ACK yielded **no row for the new query**, even after the five-second timeout. The query and reply were both supplied to the decoder. The new row appeared with either a fully observed handshake or an empty tracker. This reproduced a reader-state error in the packet path. Its frequency in live traffic is unknown. [DNS stream reader](internal/dns/tcp.go) · [DNS packet regressions](internal/dns/tcp_packet_test.go)
 
 #### Replay after the connection reuse fix
@@ -155,6 +155,21 @@ The original, reordered/duplicated and opening-SYN-omitted variants of the saved
 At the TCP direction limit, packet-level tests also checked a query carried on the opening SYN and an ordinary query followed by a duplicate SYN-ACK. Both received the expected successful replies. When stream slots reopened, duplicate handshakes preserved pending questions and the sequence position of a partially observed connection. When capture starts later in a stream, earlier traffic can advance both sequence numbers and leave the opening handshake ambiguous. [TCP admission tests](internal/dns/tcp_limits_test.go)
 
 In five interleaved local runs per revision, the median persistent-connection benchmark took 275.6 ns per query/reply pair on the parent and 288.1 ns on the fix, a difference of 12.5 ns. Both used 48 bytes and two allocations per pair. The benchmark used in-memory packets and `GOMAXPROCS=1`. [TCP correlation benchmark](internal/dns/tcp_bench_test.go)
+
+#### Large DNS replies with a nearly full out-of-order queue
+
+On `5ab0c7a820` in #25234, the reader returned all six large replies and their six same-connection follow-ups exactly once at measured depths of 63 and 64 queued ranges. The Debian endpoint records supplied the expected outcomes. All 26 captured response payloads matched the SHA-256 digests recorded by the client.
+
+| Offline comparison | Peak queued ranges in one direction | Successful rows | Missing rows | False timeouts |
+| --- | ---: | ---: | ---: | ---: |
+| Original capture | 0 | 26/26 | 0 | 0 |
+| Disjoint ranges, full queue | 64 | 26/26 | 0 | 0 |
+| Partially overlapping ranges, one slot free | 63 | 26/26 | 0 | 0 |
+| Partially overlapping ranges, full queue | 64 | 26/26 | 0 | 0 |
+
+For each of the six 3,437-byte replies, the offline comparison placed disjoint pieces of the captured payload in the production queue, then passed the last out-of-order piece and the missing in-sequence data through the TCP reader. In the overlap cases, two adjacent pieces shared eight bytes. Every queued piece contributed new bytes. The other exchanges used their original packets. We sampled through the five-second timeout deadline and checked each row's question, client port, response code and timeout status. There were no duplicate rows or pending questions at the end of any run.
+
+A full queue drained when the next in-sequence bytes arrived. These results leave open what happens to the DNS rows when a further out-of-order range needs admission to an already full queue. [TCP reader](internal/dns/tcp.go) · [Overlap review thread](https://github.com/netdata/netdata/pull/25234#discussion_r4805234950)
 
 ## Earlier kernel checks that changed the implementation
 
