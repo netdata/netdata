@@ -66,6 +66,7 @@ impl SeriesSource for Pages<'_> {
         _: Read,
         bounds: TimeBounds,
         _: &Control,
+        _account: &QueryAccounting,
         mut visit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
     ) -> Result<(), ExecutionError> {
         if self.work.expired.get() {
@@ -113,7 +114,12 @@ impl SeriesSource for Pages<'_> {
         Ok(())
     }
 
-    fn release_through(&mut self, time_ms: i64, _: &Control) -> Result<(), ExecutionError> {
+    fn release_through(
+        &mut self,
+        time_ms: i64,
+        _: &Control,
+        _account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
         self.work.releases.set(self.work.releases.get() + 1);
         for pin in &mut self.pins {
             if pin.as_ref().is_some_and(|p| p.last().unwrap().0 <= time_ms) {

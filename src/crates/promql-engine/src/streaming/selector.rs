@@ -537,6 +537,7 @@ mod tests {
             read: Read,
             bounds: TimeBounds,
             _: &Control,
+            _account: &QueryAccounting,
             mut emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
         ) -> Result<(), ExecutionError> {
             assert_eq!(read, Read::Forward);
@@ -558,7 +559,12 @@ mod tests {
             Ok(())
         }
 
-        fn release_through(&mut self, through: i64, _: &Control) -> Result<(), ExecutionError> {
+        fn release_through(
+            &mut self,
+            through: i64,
+            _: &Control,
+            _account: &QueryAccounting,
+        ) -> Result<(), ExecutionError> {
             self.releases.borrow_mut().push(through);
             Ok(())
         }
@@ -685,6 +691,7 @@ mod tests {
             read: Read,
             bounds: TimeBounds,
             _: &Control,
+            _account: &QueryAccounting,
             mut emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
         ) -> Result<(), ExecutionError> {
             assert_eq!(read, Read::Forward);
@@ -697,7 +704,12 @@ mod tests {
             Ok(())
         }
 
-        fn release_through(&mut self, _: i64, _: &Control) -> Result<(), ExecutionError> {
+        fn release_through(
+            &mut self,
+            _: i64,
+            _: &Control,
+            _account: &QueryAccounting,
+        ) -> Result<(), ExecutionError> {
             Ok(())
         }
     }

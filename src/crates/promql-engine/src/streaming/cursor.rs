@@ -8,11 +8,10 @@ use crate::{
 
 type OwnedCursor<C> = ResourceOwner<C, <C as SampleCursor>::Owner>;
 
-struct CursorSource<'a, C: SampleCursor> {
+struct CursorSource<C: SampleCursor> {
     cursor: OwnedCursor<C>,
     maximum: usize,
     bounds: TimeBounds,
-    account: &'a QueryAccounting,
     // The physical cursor is after the whole batch even when the consumer stops inside it.
     next_at: Option<i64>,
     // Next logical start and first candidate position in the cursor's still-valid page.
@@ -57,14 +56,13 @@ fn from_owner<C: SampleCursor>(
     cursor: OwnedCursor<C>,
     bounds: TimeBounds,
     account: &QueryAccounting,
-) -> Result<SeriesReader<'_, CursorSource<'_, C>>, StorageError> {
+) -> Result<SeriesReader<'_, CursorSource<C>>, StorageError> {
     let maximum = cursor.value.max_page_samples();
     SeriesReader::new(
         CursorSource {
             cursor,
             maximum,
             bounds,
-            account,
             next_at: Some(bounds.start_ms),
             remainder: None,
             exhausted: false,
@@ -342,7 +340,7 @@ fn prime_matrix<'a, C: SampleCursor>(
     interval: MatrixInterval,
     control: &Control,
     account: &'a QueryAccounting,
-) -> Result<Option<MatrixStream<'a, CursorSource<'a, C>>>, ExecutionError> {
+) -> Result<Option<MatrixStream<'a, CursorSource<C>>>, ExecutionError> {
     let MatrixInterval {
         lower_ms,
         end_ms,
@@ -477,13 +475,13 @@ mod tests {
     #[test]
     fn cursor_owner_policy_follows_the_cursor_not_its_runtime_snapshot() {
         fn tracked<T: SeriesSource<Owner = crate::storage::TrackResources>>() {}
-        tracked::<CursorSource<'static, StrictCursor>>();
+        tracked::<CursorSource<StrictCursor>>();
         assert_eq!(std::mem::size_of::<crate::storage::SelfAccounting>(), 0);
         assert_eq!(
             std::mem::size_of::<crate::storage::TrackResources>(),
             std::mem::size_of::<crate::storage::ResourceLease>()
         );
-        type Source = CursorSource<'static, StrictCursor>;
+        type Source = CursorSource<StrictCursor>;
         assert_eq!(
             std::mem::size_of::<ResourceOwner<Source, crate::storage::TrackResources>>()
                 - std::mem::size_of::<ResourceOwner<Source, crate::storage::SelfAccounting>>(),
@@ -817,17 +815,22 @@ mod tests {
     }
 }
 
-impl<C: SampleCursor> SeriesSource for CursorSource<'_, C> {
+impl<C: SampleCursor> SeriesSource for CursorSource<C> {
     type Owner = <C as SampleCursor>::Owner;
 
-    fn seek_consuming(&mut self, time_ms: i64, control: &Control) -> Result<(), ExecutionError> {
-        seek(&mut self.cursor, time_ms, control, self.account)?;
+    fn seek_consuming(
+        &mut self,
+        time_ms: i64,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        seek(&mut self.cursor, time_ms, control, account)?;
         self.next_at = Some(time_ms);
         self.remainder = None;
         if time_ms > self.bounds.end_ms {
             // Seeking past the range still observes the provider's terminal operation.
-            if let Some(page) = next_page(&mut self.cursor, self.maximum, control, self.account)? {
-                validate_reset_page(page.samples, self.bounds, time_ms, control, self.account)?;
+            if let Some(page) = next_page(&mut self.cursor, self.maximum, control, account)? {
+                validate_reset_page(page.samples, self.bounds, time_ms, control, account)?;
             }
             self.exhausted = true;
         }
@@ -850,6 +853,7 @@ impl<C: SampleCursor> SeriesSource for CursorSource<'_, C> {
         read: Read,
         bounds: TimeBounds,
         control: &Control,
+        account: &QueryAccounting,
         mut visit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
     ) -> Result<(), ExecutionError> {
         self.exhausted = false;
@@ -870,7 +874,7 @@ impl<C: SampleCursor> SeriesSource for CursorSource<'_, C> {
             let mut stride = ControlStride::new(control);
             while after < samples.len() {
                 stride.tick()?;
-                self.account.work(1);
+                account.work(1);
                 let time = samples.sample(after).time_ms;
                 if time > bounds.end_ms {
                     break;
@@ -896,10 +900,10 @@ impl<C: SampleCursor> SeriesSource for CursorSource<'_, C> {
                 return Ok(());
             }
         } else if read == Read::Replay || self.next_at != Some(bounds.start_ms) {
-            seek(&mut self.cursor, bounds.start_ms, control, self.account)?;
+            seek(&mut self.cursor, bounds.start_ms, control, account)?;
         }
         loop {
-            let Some(page) = next_page(&mut self.cursor, maximum, control, self.account)? else {
+            let Some(page) = next_page(&mut self.cursor, maximum, control, account)? else {
                 self.exhausted = true;
                 // A later operation repositions this handle before reading after EOF.
                 self.next_at = None;
@@ -920,7 +924,12 @@ impl<C: SampleCursor> SeriesSource for CursorSource<'_, C> {
         }
     }
 
-    fn release_through(&mut self, _: i64, control: &Control) -> Result<(), ExecutionError> {
+    fn release_through(
+        &mut self,
+        _: i64,
+        control: &Control,
+        _account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
         // ABI4 owns its current page and has no separate release notification.
         control.check()?;
         Ok(())

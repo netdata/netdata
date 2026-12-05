@@ -696,6 +696,7 @@ mod tests {
                 read: Read,
                 bounds: TimeBounds,
                 control: &Control,
+                _account: &QueryAccounting,
                 mut emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
             ) -> Result<(), ExecutionError> {
                 for t in bounds.start_ms..=bounds.end_ms {
@@ -719,7 +720,12 @@ mod tests {
                 }
                 Ok(())
             }
-            fn release_through(&mut self, _: i64, _: &Control) -> Result<(), ExecutionError> {
+            fn release_through(
+                &mut self,
+                _: i64,
+                _: &Control,
+                _account: &QueryAccounting,
+            ) -> Result<(), ExecutionError> {
                 Ok(())
             }
         }

@@ -95,6 +95,7 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
         read: Read,
         bounds: TimeBounds,
         control: &Control,
+        _account: &QueryAccounting,
         mut emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
     ) -> Result<(), ExecutionError> {
         if read == Read::Forward {
@@ -119,12 +120,18 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
         &mut self,
         bounds: TimeBounds,
         control: &Control,
+        _account: &QueryAccounting,
         emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
     ) -> Result<(), ExecutionError> {
         self.forward(bounds, control, false, emit)
     }
 
-    fn release_through(&mut self, time_ms: i64, _: &Control) -> Result<(), ExecutionError> {
+    fn release_through(
+        &mut self,
+        time_ms: i64,
+        _: &Control,
+        _account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
         let expired = self.values.partition_point(|point| point.time <= time_ms);
         self.values.drain(..expired);
         self.samples.resize(self.values.len() as u64);

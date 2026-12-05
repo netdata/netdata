@@ -104,7 +104,7 @@ impl<S: SeriesSource> SeriesReader<'_, S> {
             self.scanned_to = Some(through);
             self.release_through(through, control)?;
             let source = self.source.as_mut().expect("checked stream");
-            let result = source.value.seek_consuming(target, control);
+            let result = source.value.seek_consuming(target, control, account);
             source.lease.update(source.value.resources());
             self.finish(result, control)?;
             walk.after_seek(target);
@@ -202,6 +202,7 @@ impl<S: SeriesSource> SeriesReader<'_, S> {
                     end_ms: bounds.end_ms,
                 },
                 control,
+                account,
                 |batch| {
                     if failure.is_none() && yielded.is_none() {
                         match receive(batch) {
@@ -231,7 +232,7 @@ impl<S: SeriesSource> SeriesReader<'_, S> {
                 CursorAction::Next => start = through + 1,
                 CursorAction::Seek(target) => {
                     let source = self.source.as_mut().expect("checked stream");
-                    let result = source.value.seek_consuming(target, control);
+                    let result = source.value.seek_consuming(target, control, account);
                     source.lease.update(source.value.resources());
                     self.finish(result, control)?;
                     if target > bounds.end_ms {

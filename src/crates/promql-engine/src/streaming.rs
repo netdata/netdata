@@ -60,6 +60,7 @@ impl SeriesSource for RetainedSource<'_> {
         read: Read,
         bounds: TimeBounds,
         control: &Control,
+        _account: &QueryAccounting,
         mut receive: impl FnMut(Batch<'_>) -> ControlFlow<()>,
     ) -> Result<(), ExecutionError> {
         let mut stopped = false;
@@ -92,7 +93,12 @@ impl SeriesSource for RetainedSource<'_> {
         }
         Ok(())
     }
-    fn release_through(&mut self, time_ms: i64, control: &Control) -> Result<(), ExecutionError> {
+    fn release_through(
+        &mut self,
+        time_ms: i64,
+        control: &Control,
+        _account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
         self.reader.release_through(time_ms, control)?;
         self.keep_from_ms = time_ms.saturating_add(1);
         Ok(())
@@ -150,6 +156,7 @@ pub trait SeriesSource {
         read: Read,
         bounds: TimeBounds,
         control: &Control,
+        account: &QueryAccounting,
         emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
     ) -> Result<(), ExecutionError>;
     /// The consumer advances both anchors together and will never replay this interval.
@@ -157,17 +164,28 @@ pub trait SeriesSource {
         &mut self,
         bounds: TimeBounds,
         control: &Control,
+        account: &QueryAccounting,
         emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
     ) -> Result<(), ExecutionError> {
-        self.visit(Read::Forward, bounds, control, emit)
+        self.visit(Read::Forward, bounds, control, account, emit)
     }
     /// Honor an explicit forward seek between released batches. A producer can start
     /// its next interval directly. Cursor-backed sources own any resulting seek error.
-    fn seek_consuming(&mut self, _time_ms: i64, control: &Control) -> Result<(), ExecutionError> {
+    fn seek_consuming(
+        &mut self,
+        _time_ms: i64,
+        control: &Control,
+        _account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
         control.check().map_err(Into::into)
     }
     /// The consumer permanently releases positions through this timestamp, inclusively.
-    fn release_through(&mut self, time_ms: i64, control: &Control) -> Result<(), ExecutionError>;
+    fn release_through(
+        &mut self,
+        time_ms: i64,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError>;
 }
 
 pub struct SeriesReader<'a, S: SeriesSource> {
@@ -394,7 +412,7 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         }
         if self.released_through != Some(time_ms) {
             let source = self.source.as_mut().expect("checked stream");
-            let result = source.value.release_through(time_ms, control);
+            let result = source.value.release_through(time_ms, control, self.account);
             source.lease.update(source.value.resources());
             self.finish(result, control)?;
             self.released_through = Some(time_ms);
@@ -524,7 +542,7 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
                 ControlFlow::Continue(())
             }
         };
-        let result = source.value.visit(read, bounds, control, dispatch);
+        let result = source.value.visit(read, bounds, control, account, dispatch);
         let exhausted = stop == Stop::AtEndpoint && source.value.exhausted();
         source.lease.update(source.value.resources());
         self.finish(consumer_error.map_or(result, Err), control)?;
