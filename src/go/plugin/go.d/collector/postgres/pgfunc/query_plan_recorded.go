@@ -221,14 +221,7 @@ func recordedPlanResponse(request *queryPlanRequest) *funcapi.FunctionResponse {
 			Details: "The rest of the recorded plan is missing.",
 		})
 	}
-	cs := planColumnSet()
-	return &funcapi.FunctionResponse{
-		Status:            200,
-		Help:              recordedPlanHelp(request, rows, truncated),
-		Columns:           cs.BuildColumns(),
-		Data:              planData(rows),
-		DefaultSortColumn: "rowId",
-	}
+	return planTableResponse(recordedPlanHelp(request, rows, truncated), rows)
 }
 
 // recordedPlanHelp describes the recorded plan: where it comes from, its statistics, its limits and the statement.

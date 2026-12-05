@@ -191,14 +191,7 @@ func (f *funcQueryPlan) genericPlanResponse(
 	if resp != nil {
 		return resp
 	}
-	cs := planColumnSet()
-	return &funcapi.FunctionResponse{
-		Status:            200,
-		Help:              generic.help(stmt),
-		Columns:           cs.BuildColumns(),
-		Data:              planData(generic.plan.Rows()),
-		DefaultSortColumn: "rowId",
-	}
+	return planTableResponse(generic.help(stmt), generic.plan.Rows())
 }
 
 // help describes the plan: what it is, the statement, and what it was planned with.

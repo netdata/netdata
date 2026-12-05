@@ -203,8 +203,16 @@ func estimate[T any](r *explain.Row, value T) any {
 	return value
 }
 
-func planColumnSet() funcapi.ColumnSet[planColumn] {
-	return funcapi.Columns(planColumns, func(c planColumn) funcapi.ColumnMeta { return c.ColumnMeta })
+// planTableResponse shows plan rows as a table, one row per plan node.
+func planTableResponse(help string, rows []explain.Row) *funcapi.FunctionResponse {
+	cs := funcapi.Columns(planColumns, func(c planColumn) funcapi.ColumnMeta { return c.ColumnMeta })
+	return &funcapi.FunctionResponse{
+		Status:            200,
+		Help:              help,
+		Columns:           cs.BuildColumns(),
+		Data:              planData(rows),
+		DefaultSortColumn: "rowId",
+	}
 }
 
 // planData returns the rows as the response data, one []any per row in planColumns order.
