@@ -76,7 +76,7 @@ func TestFunctions_QueryErrors(t *testing.T) {
 					require.NoError(t, err)
 					defer func() { _ = conn.Close() }()
 				}
-				r := newRouter(testDeps{db: db}, tc.cfg)
+				r := NewRouter(testDeps{db: db}, tc.cfg)
 
 				ctx, cancel := tc.ctx()
 				defer cancel()
@@ -133,7 +133,7 @@ func TestFunctions_TopQueriesTimeoutOption(t *testing.T) {
 	const timeout = 100 * time.Millisecond
 	cfg := Config{Timeout: time.Minute}
 	cfg.Functions.TopQueries.Timeout = confopt.Duration(timeout)
-	r := newRouter(testDeps{db: db}, cfg)
+	r := NewRouter(testDeps{db: db}, cfg)
 
 	start := time.Now()
 	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
@@ -235,7 +235,7 @@ func TestFunctions_TopQueriesUnsupportedSort(t *testing.T) {
 // callInFrameworkOrder calls a method the way the jobmgr Functions controller does: under one deadline from
 // MethodTimeout, a deadline that passed during MethodParams becomes a 504 and a MethodParams error a 503, the declared
 // required params are merged with the returned ones, then Handle runs.
-func callInFrameworkOrder(ctx context.Context, r *router, method string) *funcapi.FunctionResponse {
+func callInFrameworkOrder(ctx context.Context, r *Router, method string) *funcapi.FunctionResponse {
 	ctx, cancel := funcapi.WithMethodTimeout(ctx, r, method)
 	defer cancel()
 	params, err := r.MethodParams(ctx, method)
@@ -257,7 +257,7 @@ func callInFrameworkOrder(ctx context.Context, r *router, method string) *funcap
 }
 
 func TestFunctions_BeforePoolExists(t *testing.T) {
-	r := newRouter(testDeps{}, Config{Timeout: time.Second})
+	r := NewRouter(testDeps{}, Config{Timeout: time.Second})
 	for _, method := range []string{topQueriesMethodID, runningQueriesMethodID} {
 		resp := r.Handle(context.Background(), method, funcapi.ResolvedParams{})
 		assert.Equal(t, 503, resp.Status, method)

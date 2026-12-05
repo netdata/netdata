@@ -80,7 +80,7 @@ type statementSource struct {
 var planSourceColumns = []string{"rowId", "query", "database", "user", "totalTime"}
 
 // openStatementSource detects the statistics view, its columns and, for pg_stat_monitor, its text limit.
-func (r *router) openStatementSource(
+func (r *Router) openStatementSource(
 	ctx context.Context,
 	tx *sql.Tx,
 	timeout functionTimeout,

@@ -57,7 +57,7 @@ func TestQueryPlanMetricsPriorityPostgreSQL(t *testing.T) {
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
 
 	deps := &planPriorityDeps{functionDeps: functionDeps{collector: c}}
-	handler := pgfunc.NewRouter(deps, pgfunc.Config{Timeout: c.Timeout.Duration()}).(funcapi.RawMethodHandler)
+	handler := pgfunc.NewRouter(deps, pgfunc.Config{Timeout: c.Timeout.Duration()})
 	info := func(t *testing.T) string {
 		t.Helper()
 		r := handler.HandleRaw(ctx, funcapi.RawMethodRequest{Method: "query-plan", Info: true})

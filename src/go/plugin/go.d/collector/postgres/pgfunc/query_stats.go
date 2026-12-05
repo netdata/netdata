@@ -52,7 +52,7 @@ type statsRead struct {
 	usingMetrics bool
 }
 
-func (r *router) beginStatsRead(ctx context.Context, timeout functionTimeout) (*statsRead, *funcapi.FunctionResponse) {
+func (r *Router) beginStatsRead(ctx context.Context, timeout functionTimeout) (*statsRead, *funcapi.FunctionResponse) {
 	conn, usingMetrics, resp := r.conn(ctx, timeout)
 	if resp != nil {
 		return nil, resp

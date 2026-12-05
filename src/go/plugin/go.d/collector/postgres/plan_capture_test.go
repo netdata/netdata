@@ -17,15 +17,19 @@ func TestCollector_PlanCaptureGate(t *testing.T) {
 	tests := map[string]struct {
 		history       bool
 		disabled      bool
+		planAll       bool
 		maxStatements int64
 		noPlanHistory bool
 		want          bool
 	}{
-		"history on":            {history: true, maxStatements: 10, want: true},
-		"history off":           {maxStatements: 10},
-		"query plan disabled":   {history: true, disabled: true, maxStatements: 10},
-		"no charted statements": {history: true},
-		"no plan history":       {history: true, maxStatements: 10, noPlanHistory: true},
+		"history on":                          {history: true, maxStatements: 10, want: true},
+		"history off":                         {maxStatements: 10},
+		"all statements with history on":      {history: true, planAll: true, maxStatements: 10, want: true},
+		"all statements with history off":     {planAll: true, maxStatements: 10},
+		"history off and query plan disabled": {disabled: true, maxStatements: 10},
+		"query plan disabled":                 {history: true, disabled: true, maxStatements: 10},
+		"no charted statements":               {history: true},
+		"no plan history":                     {history: true, maxStatements: 10, noPlanHistory: true},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -36,6 +40,7 @@ func TestCollector_PlanCaptureGate(t *testing.T) {
 			collr.MaxStatements = tc.maxStatements
 			collr.Functions.QueryPlan.History = tc.history
 			collr.Functions.QueryPlan.Disabled = tc.disabled
+			collr.Functions.QueryPlan.PlanAllStatements = tc.planAll
 			require.NoError(t, collr.Init(context.Background()))
 			defer collr.Cleanup(context.Background())
 

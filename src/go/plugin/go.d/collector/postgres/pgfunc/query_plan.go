@@ -39,10 +39,10 @@ var _ funcapi.RawMethodHandler = (*funcQueryPlan)(nil)
 
 // funcQueryPlan handles the "query-plan" function: a recorded or the estimated generic plan of one statement.
 type funcQueryPlan struct {
-	router *router
+	router *Router
 }
 
-func newFuncQueryPlan(r *router) *funcQueryPlan {
+func newFuncQueryPlan(r *Router) *funcQueryPlan {
 	return &funcQueryPlan{
 		router: r,
 	}
@@ -161,7 +161,7 @@ func (f *funcQueryPlan) readPlanSelection(
 }
 
 // openListingSource checks the listing server of a statistics read and opens its statement source.
-func (r *router) openListingSource(ctx context.Context, tx *sql.Tx, timeout functionTimeout, scope statementScope) (*statementSource, *funcapi.FunctionResponse) {
+func (r *Router) openListingSource(ctx context.Context, tx *sql.Tx, timeout functionTimeout, scope statementScope) (*statementSource, *funcapi.FunctionResponse) {
 	var version int
 	var encoding string
 	err := tx.QueryRowContext(ctx, `SELECT current_setting('server_version_num'), current_setting('server_encoding')`).Scan(&version, &encoding)

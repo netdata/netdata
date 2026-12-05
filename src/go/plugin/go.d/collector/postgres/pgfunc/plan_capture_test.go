@@ -133,14 +133,6 @@ func (pt *planTest) expectPgsmCapture(stmt providerStatement, known []string, pl
 	pt.mock.ExpectRollback()
 }
 
-// newTestCapture returns a plan capture over the scripted router of pt.
-func newTestCapture(pt *planTest) *PlanCapture {
-	return &PlanCapture{
-		router: pt.router,
-		states: make(map[statementIdentity]*captureState),
-	}
-}
-
 // eventLog collects the events of capture rounds.
 type eventLog struct {
 	events  []PlanEvent
@@ -169,32 +161,6 @@ func (l *eventLog) run(
 	round, err := capture.Round(context.Background(), now, stmts, l.write)
 	require.NoError(t, err)
 	return round, l.events
-}
-
-func TestNewPlanCapture(t *testing.T) {
-	tests := map[string]struct {
-		history  bool
-		disabled bool
-		planAll  bool
-		want     bool
-	}{
-		"history off":                 {},
-		"history on":                  {history: true, want: true},
-		"query plan disabled":         {history: true, disabled: true},
-		"history on, all statements":  {history: true, planAll: true, want: true},
-		"history off, all statements": {planAll: true},
-		"history off, disabled":       {disabled: true},
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			var cfg Config
-			cfg.Functions.QueryPlan.History = tc.history
-			cfg.Functions.QueryPlan.Disabled = tc.disabled
-			cfg.Functions.QueryPlan.PlanAllStatements = tc.planAll
-			capture := NewPlanCapture(testDeps{}, cfg)
-			assert.Equal(t, tc.want, capture != nil)
-		})
-	}
 }
 
 func genericJoinPlan(t *testing.T, fixture string) (plan, fingerprint string) {
@@ -236,7 +202,7 @@ func TestPlanCapture_GenericEvents(t *testing.T) {
 	mergePlan, mergeFP := genericJoinPlan(t, merge)
 	require.NotEqual(t, joinFP, mergeFP)
 
-	capture := newTestCapture(pt)
+	capture := pt.router.NewPlanCapture()
 	var log eventLog
 	stmt := charted(stmtJoin, captureJoinID)
 	due := []CaptureStatement{captureJoinID}
@@ -309,7 +275,7 @@ func TestPlanCapture_GenericWriteFailure(t *testing.T) {
 	pt := newPlanTest(t, Config{})
 	pt.conn.params = "2"
 	plan, fingerprint := genericJoinPlan(t, pt.conn.plan)
-	capture := newTestCapture(pt)
+	capture := pt.router.NewPlanCapture()
 	stmt := charted(stmtJoin, captureJoinID)
 	due := []CaptureStatement{captureJoinID}
 
@@ -337,7 +303,7 @@ func TestPlanCapture_GenericWriteFailureThenAnotherPlan(t *testing.T) {
 	merge := strings.Replace(join, `"Node Type": "Hash Join"`, `"Node Type": "Merge Join"`, 1)
 	joinPlan, joinFP := genericJoinPlan(t, join)
 	mergePlan, mergeFP := genericJoinPlan(t, merge)
-	capture := newTestCapture(pt)
+	capture := pt.router.NewPlanCapture()
 	stmt := charted(stmtJoin, captureJoinID)
 	due := []CaptureStatement{captureJoinID}
 
@@ -385,7 +351,7 @@ func TestPlanCapture_PlannerRefusalWaitsADay(t *testing.T) {
 	// The text passes the local check, but the rewritten plan locks rows.
 	pt.conn.plan = `[{"Plan":{"Node Type":"LockRows"}}]`
 	stmt := charted(stmtJoin, captureJoinID)
-	capture := newTestCapture(pt)
+	capture := pt.router.NewPlanCapture()
 	var log eventLog
 
 	pt.expectGenericCapture([]CaptureStatement{captureJoinID}, stmt)
@@ -416,7 +382,7 @@ func TestPlanCapture_FailureBackoff(t *testing.T) {
 	pt.conn.params = "2"
 	plan, fingerprint := genericJoinPlan(t, pt.conn.plan)
 	pt.connectErr = errors.New("connection refused")
-	capture := newTestCapture(pt)
+	capture := pt.router.NewPlanCapture()
 	var log eventLog
 	stmt := charted(stmtJoin, captureJoinID)
 	due := []CaptureStatement{captureJoinID}
@@ -452,7 +418,7 @@ func TestPlanCapture_StatementLeavesTheCharts(t *testing.T) {
 	pt := newPlanTest(t, Config{})
 	pt.conn.params = "2"
 	plan, fingerprint := genericJoinPlan(t, pt.conn.plan)
-	capture := newTestCapture(pt)
+	capture := pt.router.NewPlanCapture()
 	var log eventLog
 	stmt := charted(stmtJoin, captureJoinID)
 	due := []CaptureStatement{captureJoinID}
@@ -482,7 +448,7 @@ func TestPlanCapture_StatementLeavesTheCharts(t *testing.T) {
 
 func TestPlanCapture_RecordedStatementLeavesTheCharts(t *testing.T) {
 	pt := newPlanTest(t, Config{})
-	capture := newTestCapture(pt)
+	capture := pt.router.NewPlanCapture()
 	var log eventLog
 	stmt := pgsmCaptureStatement()
 
@@ -505,7 +471,7 @@ func TestPlanCapture_RecordedStatementLeavesTheCharts(t *testing.T) {
 
 func TestPlanCapture_StatementNotInTheView(t *testing.T) {
 	pt := newPlanTest(t, Config{})
-	capture := newTestCapture(pt)
+	capture := pt.router.NewPlanCapture()
 	var log eventLog
 
 	pt.expectGenericCapture([]CaptureStatement{captureJoinID})
@@ -518,7 +484,7 @@ func TestPlanCapture_StatementNotInTheView(t *testing.T) {
 func TestPlanCapture_Skipped(t *testing.T) {
 	t.Run("no spare plan connection", func(t *testing.T) {
 		pt := newPlanTest(t, Config{})
-		pt.router = newRouter(
+		pt.router = NewRouter(
 			testDeps{
 				db:          pt.db,
 				planAllowed: func() bool { return false },
@@ -528,7 +494,7 @@ func TestPlanCapture_Skipped(t *testing.T) {
 			},
 		)
 		var log eventLog
-		round, events := log.run(t, newTestCapture(pt), captureAt, captureJoinID)
+		round, events := log.run(t, pt.router.NewPlanCapture(), captureAt, captureJoinID)
 		assert.Equal(t, CaptureRound{
 			Skipped: "the metrics connection is reserved",
 		}, round)
@@ -536,14 +502,14 @@ func TestPlanCapture_Skipped(t *testing.T) {
 	})
 	t.Run("only the metrics connection is available", func(t *testing.T) {
 		pt := newPlanTest(t, Config{})
-		pt.router = newRouter(testDeps{
+		pt.router = NewRouter(testDeps{
 			db:           pt.db,
 			usingMetrics: true,
 		}, Config{
 			Timeout: time.Second,
 		})
 		var log eventLog
-		round, events := log.run(t, newTestCapture(pt), captureAt, captureJoinID)
+		round, events := log.run(t, pt.router.NewPlanCapture(), captureAt, captureJoinID)
 		assert.Equal(t, CaptureRound{
 			Skipped: "the metrics connection is reserved",
 		}, round)
@@ -558,7 +524,7 @@ func TestPlanCapture_Skipped(t *testing.T) {
 		deps.planAllowed = func() bool { return allowed }
 		pt.router.deps = deps
 		pt.conn.afterBegin = func(context.Context) { allowed = false }
-		capture := newTestCapture(pt)
+		capture := pt.router.NewPlanCapture()
 		var log eventLog
 		stmt := charted(stmtJoin, captureJoinID)
 		due := []CaptureStatement{captureJoinID}
@@ -583,7 +549,7 @@ func TestPlanCapture_Skipped(t *testing.T) {
 		expectSafeReadTransaction(pt.mock)
 		pt.mock.ExpectQuery(`server_version_num`).WillReturnError(errors.New("boom"))
 		pt.mock.ExpectRollback()
-		capture := newTestCapture(pt)
+		capture := pt.router.NewPlanCapture()
 		round, err := capture.Round(
 			context.Background(),
 			captureAt,
@@ -644,7 +610,7 @@ func recordedEvent(now time.Time, source, event, text, previous, planID string, 
 
 func TestPlanCapture_PgStatMonitorEvents(t *testing.T) {
 	pt := newPlanTest(t, Config{})
-	capture := newTestCapture(pt)
+	capture := pt.router.NewPlanCapture()
 	var log eventLog
 	stmt := pgsmCaptureStatement()
 	indexOnlyFP := planFingerprint(parseTextPlan(captureIndexOnly))
@@ -763,7 +729,7 @@ func TestPlanCapture_PgStatMonitorEvents(t *testing.T) {
 
 func TestPlanCapture_RecordedRowLockAfterLocalRefusal(t *testing.T) {
 	pt := newPlanTest(t, Config{})
-	capture := newTestCapture(pt)
+	capture := pt.router.NewPlanCapture()
 	var log eventLog
 	const query = "SELECT id FROM items WHERE id = 1000 FOR UPDATE"
 	const plan = "LockRows\n  ->  Index Scan using items_pkey on items\n        Index Cond: (id = 1000)"
@@ -789,7 +755,7 @@ func TestPlanCapture_RecordedRowLockAfterLocalRefusal(t *testing.T) {
 
 func TestPlanCapture_PgStatMonitorCutText(t *testing.T) {
 	pt := newPlanTest(t, Config{})
-	capture := newTestCapture(pt)
+	capture := pt.router.NewPlanCapture()
 	var log eventLog
 	cut := captureBitmap[:len(captureBitmap)-4]
 
@@ -819,7 +785,7 @@ func TestPlanCapture_PgStatMonitorCutText(t *testing.T) {
 
 func TestPlanCapture_AuroraFirstRead(t *testing.T) {
 	pt := newPlanTest(t, Config{})
-	capture := newTestCapture(pt)
+	capture := pt.router.NewPlanCapture()
 	var log eventLog
 	stmt := charted(
 		shopStatement(`[16384, 10, -42, true]`, "SELECT count(*) FROM p3_orders WHERE customer = $1"),
@@ -895,7 +861,7 @@ func TestPlanCapture_AuroraFirstRead(t *testing.T) {
 
 func TestPlanCapture_RecordedEventPlanText(t *testing.T) {
 	pt := newPlanTest(t, Config{})
-	capture := newTestCapture(pt)
+	capture := pt.router.NewPlanCapture()
 	var log eventLog
 	stmt := pgsmCaptureStatement()
 	require.Equal(t, planFingerprint(parseTextPlan(captureIndexOnly)), planFingerprint(parseTextPlan(captureIndexOnlyOther)))
@@ -919,7 +885,7 @@ func TestPlanCapture_RecordedEventPlanText(t *testing.T) {
 func TestPlanCapture_DailyEventsAcrossSources(t *testing.T) {
 	pt := newPlanTest(t, Config{})
 	pt.conn.params = "1"
-	capture := newTestCapture(pt)
+	capture := pt.router.NewPlanCapture()
 	var log eventLog
 	stmt := pgsmCaptureStatement()
 	plan := capturePlan{id: "7", calls: 10, totalTime: 50, seen: seenAt, text: captureIndexOnly, withText: true}
@@ -951,7 +917,7 @@ func TestPlanCapture_MultiplePlansInUse(t *testing.T) {
 	for _, first := range []string{"existing plan ranks first", "new plan ranks first"} {
 		t.Run(first, func(t *testing.T) {
 			pt := newPlanTest(t, Config{})
-			capture := newTestCapture(pt)
+			capture := pt.router.NewPlanCapture()
 			var log eventLog
 			stmt := pgsmCaptureStatement()
 			a := capturePlan{id: "7", calls: 10, totalTime: 50, seen: seenAt, text: captureIndexOnly, withText: true}
@@ -993,7 +959,7 @@ func TestPlanCapture_SharedReadTimeout(t *testing.T) {
 	spare, err := pt.db.Conn(t.Context())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = spare.Close() })
-	capture := newTestCapture(pt)
+	capture := pt.router.NewPlanCapture()
 	var log eventLog
 	stmt := pgsmCaptureStatement()
 	nextID := CaptureStatement{DatabaseOID: captureJoinID.DatabaseOID, RoleOID: captureJoinID.RoleOID, QueryID: -43}
@@ -1041,7 +1007,7 @@ func TestPlanCapture_BucketActivity(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			pt := newPlanTest(t, Config{})
-			capture := newTestCapture(pt)
+			capture := pt.router.NewPlanCapture()
 			var log eventLog
 			stmt := pgsmCaptureStatement()
 			plan := capturePlan{id: "7", calls: 1, totalTime: 5, seen: seenAt, text: captureIndexOnly, withText: true}

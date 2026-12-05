@@ -478,12 +478,12 @@ func (d testDeps) ConnectDatabase(ctx context.Context, database string) (PlanCon
 	return d.connect(ctx, database)
 }
 
-func newMockRouter(t *testing.T) (*router, sqlmock.Sqlmock) {
+func newMockRouter(t *testing.T) (*Router, sqlmock.Sqlmock) {
 	t.Helper()
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	return newRouter(testDeps{db: db}, Config{Timeout: time.Second}), mock
+	return NewRouter(testDeps{db: db}, Config{Timeout: time.Second}), mock
 }
 
 const preferredStatsProviderPattern = `FROM pg_catalog\.pg_extension e .*ORDER BY \(e\.extname OPERATOR\(pg_catalog\.=\) 'pg_stat_monitor'\) DESC LIMIT 1`

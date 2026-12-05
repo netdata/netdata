@@ -113,7 +113,7 @@ func readPlanJSON(t *testing.T, name string) string {
 
 // planTest is a router whose statistics view and plan connections are scripted.
 type planTest struct {
-	router     *router
+	router     *Router
 	db         *sql.DB
 	mock       sqlmock.Sqlmock
 	conn       *fakePlanConn
@@ -168,7 +168,7 @@ func newPlanTest(t *testing.T, cfg Config) *planTest {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = time.Second
 	}
-	pt.router = newRouter(deps, cfg)
+	pt.router = NewRouter(deps, cfg)
 	return pt
 }
 

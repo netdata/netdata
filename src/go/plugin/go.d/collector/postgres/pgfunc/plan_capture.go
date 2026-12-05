@@ -88,17 +88,14 @@ type CaptureRound struct {
 // PlanCapture records the plans of the charted statements of one job, for plan history. One goroutine runs its
 // rounds.
 type PlanCapture struct {
-	router *router
+	router *Router
 	states map[statementIdentity]*captureState
 }
 
-// NewPlanCapture returns the plan capture of a job, or nil when the job's configuration leaves it off.
-func NewPlanCapture(deps Deps, cfg Config) *PlanCapture {
-	if q := cfg.Functions.QueryPlan; !q.History || q.Disabled {
-		return nil
-	}
+// NewPlanCapture creates independent capture state using this job's planning configuration and connections.
+func (r *Router) NewPlanCapture() *PlanCapture {
 	return &PlanCapture{
-		router: newRouter(deps, cfg),
+		router: r,
 		states: make(map[statementIdentity]*captureState),
 	}
 }

@@ -238,7 +238,7 @@ func TestFuncQueryPlan_InvalidSelectionBeforeListing(t *testing.T) {
 	for name, req := range tests {
 		t.Run(name, func(t *testing.T) {
 			db := &planConnectionAttempts{}
-			r := newRouter(db, Config{})
+			r := NewRouter(db, Config{})
 			req.Method = queryPlanMethodID
 			resp := r.HandleRaw(t.Context(), req)
 			assert.Equal(t, 400, resp.Status, resp.Message)

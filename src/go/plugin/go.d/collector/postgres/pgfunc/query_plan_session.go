@@ -50,7 +50,7 @@ type genericPlan struct {
 // planGeneric plans the statement on a private connection to its database, inside a read-only transaction. It
 // returns the plan, or the response that reports why there is none. The statement's database label and role name
 // follow the planning connection.
-func (r *router) planGeneric(
+func (r *Router) planGeneric(
 	ctx context.Context,
 	timeout functionTimeout,
 	stmt *planStatement,

@@ -22,7 +22,7 @@ const (
 
 // queryStatsSource detects the best installed query statistics extension in the DSN database, preferring
 // pg_stat_monitor. A detected source is cached; a missing one is checked again on the next call.
-func (r *router) queryStatsSource(ctx context.Context, db Queryer) (queryStatsSource, error) {
+func (r *Router) queryStatsSource(ctx context.Context, db Queryer) (queryStatsSource, error) {
 	r.mu.RLock()
 	cached := r.statsSource
 	r.mu.RUnlock()
@@ -60,14 +60,14 @@ func detectionOutdated(err error) bool {
 }
 
 // detectedQueryStats returns the source and the view columns that an earlier request detected, without querying.
-func (r *router) detectedQueryStats() (queryStatsSource, map[string]bool) {
+func (r *Router) detectedQueryStats() (queryStatsSource, map[string]bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.statsSource, r.statsColumns[r.statsSource.name]
 }
 
 // queryStatsColumns returns the column names of the source view, querying them on first use.
-func (r *router) queryStatsColumns(ctx context.Context, db Queryer, src queryStatsSource) (map[string]bool, error) {
+func (r *Router) queryStatsColumns(ctx context.Context, db Queryer, src queryStatsSource) (map[string]bool, error) {
 	r.mu.RLock()
 	cols := r.statsColumns[src.name]
 	r.mu.RUnlock()
@@ -234,10 +234,10 @@ var _ funcapi.MethodHandler = (*funcTopQueries)(nil)
 
 // funcTopQueries handles the "top-queries" function for PostgreSQL.
 type funcTopQueries struct {
-	router *router
+	router *Router
 }
 
-func newFuncTopQueries(r *router) *funcTopQueries {
+func newFuncTopQueries(r *Router) *funcTopQueries {
 	return &funcTopQueries{router: r}
 }
 

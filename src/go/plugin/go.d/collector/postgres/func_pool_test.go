@@ -108,11 +108,11 @@ func TestPlanCapture_PrivateConnectionRefused(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = metrics.Close() }()
 
-	capture := pgfunc.NewPlanCapture(functionDeps{collector: c}, pgfunc.Config{
+	router := pgfunc.NewRouter(functionDeps{collector: c}, pgfunc.Config{
 		Functions: c.Functions,
 		Timeout:   75 * time.Millisecond,
 	})
-	round, err := capture.Round(ctx, time.Now(), []pgfunc.CaptureStatement{
+	round, err := router.NewPlanCapture().Round(ctx, time.Now(), []pgfunc.CaptureStatement{
 		{DatabaseOID: 1, RoleOID: 2, QueryID: 3},
 	}, func(ev pgfunc.PlanEvent) error {
 		t.Errorf("reserved round wrote an event %+v", ev)
