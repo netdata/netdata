@@ -6,7 +6,6 @@ import (
 	"context"
 	"os"
 	"runtime"
-	"slices"
 	"testing"
 	"time"
 
@@ -49,8 +48,15 @@ func TestGateFollowsProvider(t *testing.T) {
 	run := gate.NewRun()
 	checker := &recordingChecker{}
 	run.Bind(checker)
-	notified := make(chan string, 16)
-	defer gate.SubscribeDependencies(func(_, name string) { notified <- name })()
+	// Each notification carries the job's decision when it was sent; the
+	// consumer notifies after it applied the change.
+	granted := make(chan bool, 16)
+	defer gate.SubscribeDependencies(func(_, name string) {
+		if name == "job" {
+			d, _ := gate.consumer.Decision(name)
+			granted <- d.Collect
+		}
+	})()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -75,8 +81,8 @@ func TestGateFollowsProvider(t *testing.T) {
 	require.Eventually(t, func() bool {
 		for {
 			select {
-			case name := <-notified:
-				if name == "job" {
+			case collect := <-granted:
+				if collect {
 					return true
 				}
 			default:
@@ -91,10 +97,11 @@ func TestGateFollowsProvider(t *testing.T) {
 		return len(leases) == 1 && leases[0].Collecting
 	}, 10*time.Second, 10*time.Millisecond, "the provider learns the job collects")
 
+	checked := checker.count("job") // checks of the first standby answer
 	provider.SetVerdict("dc1", "manual:a", ownership.StatusStandby)
 	require.Eventually(
 		t,
-		func() bool { return slices.Contains(checker.snapshot(), "job") },
+		func() bool { return checker.count("job") > checked },
 		10*time.Second,
 		10*time.Millisecond,
 		"a loss checks the job",

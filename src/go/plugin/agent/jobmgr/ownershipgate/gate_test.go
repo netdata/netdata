@@ -94,6 +94,18 @@ func (c *recordingChecker) CheckOwnership(_ context.Context, id string) error {
 	return nil
 }
 
+func (c *recordingChecker) count(id string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, check := range c.checks {
+		if check == id {
+			n++
+		}
+	}
+	return n
+}
+
 func (c *recordingChecker) snapshot() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -195,7 +207,10 @@ func TestGateRegistrationFollowsJobLifecycle(t *testing.T) {
 func TestGateUnregisteredJobChangeIsFree(t *testing.T) {
 	gate, consumer, _ := newTestGate(t)
 	run := gate.NewRun()
-	postimage := &dyncfg.GraphConfig{Status: dyncfg.StatusRunning.String(), Payload: []byte("name: job\nmodule: test\n")}
+	postimage := &dyncfg.GraphConfig{
+		Status:  dyncfg.StatusRunning.String(),
+		Payload: []byte("name: job\nmodule: test\n"),
+	}
 	allocs := testing.AllocsPerRun(100, func() {
 		commit, err := run.PrepareJobChange("job", postimage)
 		require.NoError(t, err)

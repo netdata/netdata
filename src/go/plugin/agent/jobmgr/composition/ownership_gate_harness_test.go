@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +35,7 @@ type gateFakeConsumer struct {
 	keys       map[string]ownership.Unit
 	decisions  map[string]ownership.Decision // by unit ID
 	collecting map[string]bool
+	reports    map[string][]bool // every SetCollecting of a held key, in order
 	sets       int
 	// onDecision, when set, sees every decision read, outside the lock.
 	onDecision func(key string, d ownership.Decision)
@@ -44,6 +46,7 @@ func newGateFakeConsumer() *gateFakeConsumer {
 		keys:       make(map[string]ownership.Unit),
 		decisions:  make(map[string]ownership.Decision),
 		collecting: make(map[string]bool),
+		reports:    make(map[string][]bool),
 	}
 }
 
@@ -72,6 +75,7 @@ func (f *gateFakeConsumer) SetCollecting(key string, collecting bool) {
 	defer f.mu.Unlock()
 	if _, ok := f.keys[key]; ok {
 		f.collecting[key] = collecting
+		f.reports[key] = append(f.reports[key], collecting)
 	}
 }
 
@@ -104,7 +108,10 @@ func (f *gateFakeConsumer) Run(ctx context.Context) { <-ctx.Done() }
 func (f *gateFakeConsumer) set(unitID string, collect bool, answer ownership.Status) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.decisions[unitID] = ownership.Decision{Collect: collect, Answer: answer}
+	f.decisions[unitID] = ownership.Decision{
+		Collect: collect,
+		Answer:  answer,
+	}
 }
 
 // onceReadFrom calls change once, from the first decision read that answers
@@ -172,6 +179,13 @@ func (f *gateFakeConsumer) isCollecting(key string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.collecting[key]
+}
+
+// collectingReports returns the SetCollecting values reported for key.
+func (f *gateFakeConsumer) collectingReports(key string) []bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.reports[key])
 }
 
 func (f *gateFakeConsumer) setCount() int {
@@ -459,8 +473,8 @@ func (h *gateHarness) result(uid string) (int, string) {
 	return code, body
 }
 
-// resultBefore reports whether the reply of uid precedes the first status
-// frame published after it.
+// frameAfterResult returns the status of the first status frame published
+// after the reply of uid, or "" when there is none.
 func (h *gateHarness) frameAfterResult(uid string) string {
 	output := h.output.String()
 	begin := strings.Index(output, "FUNCTION_RESULT_BEGIN "+uid+" ")

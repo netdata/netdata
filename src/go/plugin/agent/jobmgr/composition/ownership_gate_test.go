@@ -3,6 +3,7 @@
 package composition
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -80,11 +81,17 @@ func TestOwnershipGateLossAfterDecidingRead(t *testing.T) {
 		h.consumer.set(gateUnitID, false, ownership.StatusStandby)
 		go h.gate.OnChange(key)
 	})
+	before := len(h.consumer.collectingReports(gateJobID))
 	h.consumer.grant(gateUnitID)
 	require.Eventually(t, fired, 5*time.Second, time.Millisecond, "the deciding read was not reached")
+	// The job was installed and then stopped by the check, in that order.
 	require.Eventually(t, func() bool {
-		return h.lastStatus() == dyncfg.StatusStandby.String() && !h.consumer.isCollecting(gateJobID)
-	}, 5*time.Second, time.Millisecond, "published %v", h.statusFrames())
+		reports := h.consumer.collectingReports(gateJobID)[before:]
+		installed := slices.Index(reports, true)
+		return installed >= 0 && slices.Contains(reports[installed:], false) &&
+			h.lastStatus() == dyncfg.StatusStandby.String()
+	}, 5*time.Second, time.Millisecond, "reported %v, published %v",
+		h.consumer.collectingReports(gateJobID), h.statusFrames())
 	h.standby()
 	h.noMoreProbes(1, 1)
 }
@@ -220,7 +227,9 @@ func TestOwnershipGateUncoordinatedDecisionsCollect(t *testing.T) {
 
 func TestOwnershipGateMasterAloneNoProvider(t *testing.T) {
 	// With no provider the consumer collects a unit NoAnswerGrace after it
-	// was added and reports the change; until then the job is standby.
+	// was added and reports the change (pkg/ownership
+	// TestConsumerWithoutProvider). The fake consumer makes that report here:
+	// the job waits in standby until it and then runs.
 	h := newGateHarness(t)
 	h.addShared("")
 	h.standby()

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/containment"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
 	secretresolver "github.com/netdata/netdata/go/plugins/plugin/agent/secrets/resolver"
@@ -16,15 +17,17 @@ import (
 )
 
 // BenchmarkFactoryCandidateUnshared measures the staged construction of a job
-// that is not shared for high availability: build, probe and release, with a
-// high availability gate configured. The gate is never consulted. Compare
+// that is not shared for high availability: a successful build, probe and
+// release, with a high availability gate configured. The gate is never consulted. Compare
 // allocations against the base commit with benchstat; ns/op is a
 // development-machine trend only.
 func BenchmarkFactoryCandidateUnshared(b *testing.B) {
 	creator := collectorapi.Creator{
 		CreateV2: func() collectorapi.CollectorV2 {
 			return &factoryTestV2{
-				state: &factoryTestState{},
+				state:    &factoryTestState{},
+				store:    metrix.NewCollectorStore(),
+				template: factoryTestChartTemplate,
 			}
 		},
 	}
@@ -73,6 +76,10 @@ func BenchmarkFactoryCandidateUnshared(b *testing.B) {
 		}
 		stage.Start()
 		<-stage.Ready()
+		result, err := stage.inspect()
+		if err != nil || result.err != nil || result.failure != nil {
+			require.FailNow(b, "candidate build failed", "%v %v %v", err, result.err, result.failure)
+		}
 		stage.Release()
 	}
 	b.StopTimer()

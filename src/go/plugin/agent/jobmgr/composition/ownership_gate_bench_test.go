@@ -53,13 +53,13 @@ func benchmarkFollowUnit(b *testing.B, h *gateHarness, jobs int, grant, lose fun
 	var takeover, loss time.Duration
 	b.ResetTimer()
 	for b.Loop() {
-		mark := len(h.output.String())
+		mark := h.output.Len()
 		start := time.Now()
 		grant()
 		waitStatusFrames(b, h, mark, "running", jobs)
 		takeover += time.Since(start)
 
-		mark = len(h.output.String())
+		mark = h.output.Len()
 		start = time.Now()
 		lose()
 		waitStatusFrames(b, h, mark, "standby", jobs)
@@ -87,18 +87,22 @@ func sharedJobConfigs(n int) []confgroup.Config {
 }
 
 // waitStatusFrames waits until every shared job published status after the
-// output offset mark.
+// output offset mark. Each poll scans only the complete lines written since
+// the previous poll, so the wait does not grow with the output.
 func waitStatusFrames(b *testing.B, h *gateHarness, mark int, status string, jobs int) {
 	b.Helper()
 	deadline := time.Now().Add(60 * time.Second)
+	published := 0
 	for {
-		output := h.output.String()[mark:]
-		published := 0
-		for line := range strings.Lines(output) {
-			if strings.HasPrefix(line, "CONFIG go.d:collector:test:shared") &&
-				(strings.Contains(line, " status "+status) || strings.Contains(line, " create "+status+" ")) {
-				published++
+		output := h.output.From(mark)
+		if end := strings.LastIndexByte(output, '\n'); end >= 0 {
+			for line := range strings.Lines(output[:end+1]) {
+				if strings.HasPrefix(line, "CONFIG go.d:collector:test:shared") &&
+					(strings.Contains(line, " status "+status) || strings.Contains(line, " create "+status+" ")) {
+					published++
+				}
 			}
+			mark += end + 1
 		}
 		if published >= jobs {
 			return

@@ -64,7 +64,9 @@ func TestActivePackageLayering(t *testing.T) {
 }
 
 // The ownership gate is control plane only: the per-cycle job runtime does
-// not reach the consumer or the gate.
+// not import the consumer or the gate. The check covers direct imports;
+// ownershipunit, which the runtime uses for unit types, imports the
+// consumer package itself.
 func TestJobRuntimeDoesNotImportOwnership(t *testing.T) {
 	files, err := productionGoFiles(filepath.Join(jobmgrSourceRoot(t), "..", "..", "framework", "jobruntime"))
 	require.NoError(t, err)
