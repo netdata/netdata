@@ -13,6 +13,7 @@ import (
 	secretresolver "github.com/netdata/netdata/go/plugins/plugin/agent/secrets/resolver"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 )
 
 var (
@@ -130,6 +131,17 @@ type ConstructedJob struct {
 	jobConfigIdentity  collectorapi.JobConfigIdentity
 	jobConfigLifecycle collectorapi.JobConfigLifecycle
 	jobConfigSnapshot  collectorapi.JobConfigLifecycleSnapshot
+	ownershipUnit      *ownershipunit.Unit // set only for a job shared for high availability
+}
+
+// OwnershipUnit returns the ownership unit of a job shared for high
+// availability. It is fixed when the job is constructed from its
+// configuration; ok is false for a job that is not shared.
+func (c ConstructedJob) OwnershipUnit() (ownershipunit.Unit, bool) {
+	if c.ownershipUnit == nil {
+		return ownershipunit.Unit{}, false
+	}
+	return *c.ownershipUnit, true
 }
 
 // constructedJobAttachment reports whether process ownership transferred even

@@ -192,6 +192,9 @@ func (vc *VNodeConfiguration) prepareLocked(id string, current, next *vnodeRecor
 		return PreparedVNode{}, ErrVNodeRevision
 	}
 	next.snapshot = jobruntime.VnodeSnapshot{Revision: revision + 1}
+	if !remove {
+		next.snapshot.HA = next.config.HA.Copy()
+	}
 	if current != nil {
 		next.snapshot.Incarnation = current.snapshot.Incarnation
 		next.snapshot.MetadataRevision = current.snapshot.MetadataRevision

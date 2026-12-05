@@ -122,7 +122,12 @@ with an empty group can therefore be answered for the first group that runs and 
   through the other.
 - Labels: `module` (1 to 64 bytes) and `job` (1 to 255 bytes) name the job for operators; `node_id` is the node the job
   reports into, all zero until known. Labels do not identify the unit; the last writer wins.
-- No field carries secrets or configuration values in clear: identifiers and labels are shown to operators.
+- Identifiers and labels are shown to operators and are not confidential. A consumer MUST NOT put a secret or
+  credential into them and does not copy a target address into them in clear. They hold names as written (plugin,
+  module, job, a manual unit name), node GUIDs and target hashes:
+  - a name is the operator's choice, so a job or unit named after a host shows that host;
+  - a hash derived from configuration (a target hash, a node GUID derived from a hostname) is unkeyed, so it keeps an
+    address out of view but confirms a guess of it.
 
 ## Answers And Consumer Actions
 
