@@ -1133,7 +1133,7 @@ func (psb *processSynchronizedBuffer) String() string {
 	return psb.buffer.String()
 }
 
-func (psb *processSynchronizedBuffer) waitContains(t *testing.T, want string) {
+func (psb *processSynchronizedBuffer) waitContains(t testing.TB, want string) {
 	t.Helper()
 	timeout := time.NewTimer(3 * time.Second)
 	defer timeout.Stop()

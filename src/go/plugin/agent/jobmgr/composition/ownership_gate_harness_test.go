@@ -1,0 +1,521 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package composition
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/pkg/ownership"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/ownershipgate"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
+	"github.com/stretchr/testify/require"
+)
+
+// gateFakeConsumer stands in for ownership.Consumer: decisions are set per
+// unit ID by the test, and a decision change calls the gate's OnChange for
+// every job holding the unit, as the consumer's Run goroutine does.
+type gateFakeConsumer struct {
+	mu         sync.Mutex
+	gate       *ownershipgate.Gate
+	keys       map[string]ownership.Unit
+	decisions  map[string]ownership.Decision // by unit ID
+	collecting map[string]bool
+	sets       int
+}
+
+func newGateFakeConsumer() *gateFakeConsumer {
+	return &gateFakeConsumer{
+		keys:       make(map[string]ownership.Unit),
+		decisions:  make(map[string]ownership.Decision),
+		collecting: make(map[string]bool),
+	}
+}
+
+func (f *gateFakeConsumer) decisionLocked(unitID string) ownership.Decision {
+	if d, ok := f.decisions[unitID]; ok {
+		return d
+	}
+	return ownership.Decision{
+		Answer: ownership.StatusNone,
+	}
+}
+
+func (f *gateFakeConsumer) Set(key string, u ownership.Unit) ownership.Decision {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if prev, ok := f.keys[key]; !ok || prev.ID != u.ID {
+		f.collecting[key] = false
+	}
+	f.keys[key] = u
+	f.sets++
+	return f.decisionLocked(u.ID)
+}
+
+func (f *gateFakeConsumer) SetCollecting(key string, collecting bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.keys[key]; ok {
+		f.collecting[key] = collecting
+	}
+}
+
+func (f *gateFakeConsumer) Remove(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.keys, key)
+	delete(f.collecting, key)
+}
+
+func (f *gateFakeConsumer) Decision(key string) (ownership.Decision, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.keys[key]
+	if !ok {
+		return ownership.Decision{}, false
+	}
+	return f.decisionLocked(u.ID), true
+}
+
+func (f *gateFakeConsumer) Run(ctx context.Context) { <-ctx.Done() }
+
+// decide sets the decision of a unit and notifies the jobs holding it.
+func (f *gateFakeConsumer) decide(unitID string, collect bool, answer ownership.Status) {
+	f.mu.Lock()
+	f.decisions[unitID] = ownership.Decision{
+		Collect: collect,
+		Answer:  answer,
+	}
+	var keys []string
+	for key, u := range f.keys {
+		if u.ID == unitID {
+			keys = append(keys, key)
+		}
+	}
+	f.mu.Unlock()
+	for _, key := range keys {
+		f.gate.OnChange(key)
+	}
+}
+
+func (f *gateFakeConsumer) grant(unitID string) { f.decide(unitID, true, ownership.StatusOwned) }
+func (f *gateFakeConsumer) lose(unitID string)  { f.decide(unitID, false, ownership.StatusStandby) }
+
+func (f *gateFakeConsumer) registered(key string) (ownership.Unit, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.keys[key]
+	return u, ok
+}
+
+func (f *gateFakeConsumer) isCollecting(key string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.collecting[key]
+}
+
+func (f *gateFakeConsumer) setCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sets
+}
+
+// gateProbe counts collector lifecycle calls and can hold Init.
+type gateProbe struct {
+	creates atomic.Int64
+	inits   atomic.Int64
+	checks  atomic.Int64
+
+	mu      sync.Mutex
+	hold    chan struct{} // Init waits on it when set
+	entered chan struct{}
+
+	createHold    chan struct{} // Create waits on it when set
+	createEntered chan struct{}
+	failCheck     atomic.Bool
+}
+
+func (p *gateProbe) holdCreate() (entered <-chan struct{}, release func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	hold, in := make(chan struct{}), make(chan struct{}, 1)
+	p.createHold, p.createEntered = hold, in
+	var once sync.Once
+	return in, func() {
+		once.Do(func() {
+			p.mu.Lock()
+			p.createHold = nil
+			p.mu.Unlock()
+			close(hold)
+		})
+	}
+}
+
+func (p *gateProbe) holdInit() (entered <-chan struct{}, release func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	hold, in := make(chan struct{}), make(chan struct{}, 1)
+	p.hold, p.entered = hold, in
+	var once sync.Once
+	return in, func() {
+		once.Do(func() {
+			p.mu.Lock()
+			p.hold = nil
+			p.mu.Unlock()
+			close(hold)
+		})
+	}
+}
+
+func (p *gateProbe) creator() collectorapi.Creator {
+	return collectorapi.Creator{
+		Config:          func() any { return &collectorapi.MockConfiguration{} },
+		JobConfigSchema: collectorapi.MockConfigSchema,
+		Create: func() collectorapi.CollectorV1 {
+			p.creates.Add(1)
+			p.mu.Lock()
+			hold, entered := p.createHold, p.createEntered
+			p.mu.Unlock()
+			if hold != nil {
+				entered <- struct{}{}
+				<-hold
+			}
+			c := &collectorapi.MockCollectorV1{}
+			c.InitFunc = func(ctx context.Context) error {
+				p.inits.Add(1)
+				p.mu.Lock()
+				hold, entered := p.hold, p.entered
+				p.mu.Unlock()
+				if hold != nil {
+					entered <- struct{}{}
+					select {
+					case <-hold:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				return nil
+			}
+			c.CheckFunc = func(context.Context) error {
+				p.checks.Add(1)
+				if p.failCheck.Load() {
+					return errors.New("target is unreachable")
+				}
+				return nil
+			}
+			c.ChartsFunc = func() *collectorapi.Charts { return &collectorapi.Charts{} }
+			c.CollectFunc = func(context.Context) map[string]int64 { return map[string]int64{"x": 1} }
+			return c
+		},
+	}
+}
+
+type gateHarness struct {
+	t          testing.TB
+	consumer   *gateFakeConsumer
+	gate       *ownershipgate.Gate
+	probe      *gateProbe
+	output     *processSynchronizedBuffer
+	generation *runGeneration
+	uid        atomic.Int64
+	runs       uint64
+	clock      int
+
+	invariantStop chan struct{}
+	invariantDone chan struct{}
+	sawStandby    atomic.Bool
+}
+
+func newGateHarness(t testing.TB, configs ...confgroup.Config) *gateHarness {
+	t.Helper()
+	consumer := newGateFakeConsumer()
+	gate, err := ownershipgate.NewWithConsumer("go.d", consumer, nil)
+	require.NoError(t, err)
+	consumer.gate = gate
+	return startGateHarness(t, gate, consumer, configs...)
+}
+
+// startGateHarness runs gate and its first run generation. consumer is nil
+// when the gate owns a real consumer.
+func startGateHarness(
+	t testing.TB,
+	gate *ownershipgate.Gate,
+	consumer *gateFakeConsumer,
+	configs ...confgroup.Config,
+) *gateHarness {
+	t.Helper()
+	h := &gateHarness{
+		t:        t,
+		consumer: consumer,
+		gate:     gate,
+		probe:    &gateProbe{},
+		output:   newProcessSynchronizedBuffer(),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); gate.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	h.startRun(configs...)
+	return h
+}
+
+// startRun starts the next run generation over the same gate, as a plugin
+// reload does.
+func (h *gateHarness) startRun(configs ...confgroup.Config) {
+	t := h.t
+	t.Helper()
+	frames, err := lifecycle.NewFrameOwner(h.output)
+	require.NoError(t, err)
+	jobs := testRunJobServices(t)
+	jobs.Defaults = confgroup.Registry{
+		"test": {UpdateEvery: 1},
+	}
+	jobs.Ownership = h.gate
+	h.runs++
+	discovery := testRunDiscoveryServices(t, configs...)
+	discovery.BuildContext.Registry = jobs.Defaults
+	generation, err := newTestRunGeneration(t, runGenerationConfig{
+		Secrets:         testRunSecrets(t),
+		Generation:      h.runs,
+		ShutdownTimeout: 3 * time.Second,
+		UIDs:            lifecycle.NewUIDLedger(),
+		Frames:          frames,
+		Modules: collectorapi.Registry{
+			"test": h.probe.creator(),
+		},
+		Jobs:              jobs,
+		Discovery:         discovery,
+		DependencySources: []DependencySource{h.gate},
+	})
+	require.NoError(t, err)
+	require.NoError(t, generation.start(context.Background()))
+	h.generation = generation
+	t.Cleanup(func() { h.stopRunOf(generation) })
+	h.startInvariant(generation)
+}
+
+func (h *gateHarness) stopRunOf(generation *runGeneration) {
+	if h.generation == generation {
+		h.stopInvariant()
+	}
+	generation.Stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(h.t, generation.Wait(ctx))
+}
+
+func (h *gateHarness) stopRun() { h.stopRunOf(h.generation) }
+
+// startInvariant samples the job graph: standby is published, never stored.
+func (h *gateHarness) startInvariant(generation *runGeneration) {
+	h.invariantStop, h.invariantDone = make(chan struct{}), make(chan struct{})
+	stop, done := h.invariantStop, h.invariantDone
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+			}
+			if record, ok := generation.vnodes.graph.Lookup(gateJobID); ok &&
+				record.Status == dyncfg.StatusStandby.String() {
+				h.sawStandby.Store(true)
+			}
+		}
+	}()
+}
+
+func (h *gateHarness) stopInvariant() {
+	if h.invariantStop == nil {
+		return
+	}
+	close(h.invariantStop)
+	<-h.invariantDone
+	h.invariantStop = nil
+	require.False(h.t, h.sawStandby.Load(), "standby was written to the job graph")
+}
+
+const (
+	gateJobID    = "test_job"
+	gateExternal = "go.d:collector:test:job"
+	gateUnitName = "unit-a"
+)
+
+var gateUnitID = ownershipunit.TypeManual + ":" + gateUnitName
+
+var resultCodeRE = regexp.MustCompile(`FUNCTION_RESULT_BEGIN (\S+) (\d+) `)
+
+// command runs one DynCfg command and returns its reply code.
+func (h *gateHarness) command(args []string, payload string) int {
+	h.t.Helper()
+	code, _ := h.reply(args, payload)
+	return code
+}
+
+// reply runs one DynCfg command and returns its reply code and body.
+func (h *gateHarness) reply(args []string, payload string) (int, string) {
+	t := h.t
+	t.Helper()
+	uid := h.submit(args, payload)
+	h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+uid+" ")
+	return h.result(uid)
+}
+
+func (h *gateHarness) submit(args []string, payload string) string {
+	t := h.t
+	t.Helper()
+	uid := fmt.Sprintf("gate-%d", h.uid.Add(1))
+	request := jobmgr.Request{
+		UID:          uid,
+		Route:        "config",
+		Source:       lifecycle.SourceFunction,
+		Args:         args,
+		CallerSource: "user=test",
+	}
+	if payload != "" {
+		request.HasPayload, request.Payload, request.ContentType = true, []byte(payload), "application/json"
+	}
+	require.NoError(t, h.generation.kernel.Submit(t.Context(), request))
+	return uid
+}
+
+func (h *gateHarness) result(uid string) (int, string) {
+	t := h.t
+	t.Helper()
+	output := h.output.String()
+	begin := strings.Index(output, "FUNCTION_RESULT_BEGIN "+uid+" ")
+	require.GreaterOrEqual(t, begin, 0)
+	match := resultCodeRE.FindStringSubmatch(output[begin:])
+	require.NotNil(t, match)
+	var code int
+	_, err := fmt.Sscan(match[2], &code)
+	require.NoError(t, err)
+	body := output[begin:]
+	body = body[strings.Index(body, "\n")+1:]
+	body = body[:strings.Index(body, "FUNCTION_RESULT_END")]
+	return code, body
+}
+
+// resultBefore reports whether the reply of uid precedes the first status
+// frame published after it.
+func (h *gateHarness) frameAfterResult(uid string) string {
+	output := h.output.String()
+	begin := strings.Index(output, "FUNCTION_RESULT_BEGIN "+uid+" ")
+	if begin < 0 {
+		return ""
+	}
+	rest := output[begin:]
+	at := strings.Index(rest, "CONFIG "+gateExternal+" status ")
+	if at < 0 {
+		return ""
+	}
+	fields := strings.Fields(rest[at:])
+	return fields[3]
+}
+
+// addShared adds and enables the DynCfg job "job" with ha set.
+func (h *gateHarness) addShared(extra string) {
+	h.t.Helper()
+	payload := `{"update_every":1,"ha":{"name":"` + gateUnitName + `"}` + extra + `}`
+	require.Equal(h.t, 202, h.command([]string{"go.d:collector:test", "add", "job"}, payload))
+	require.Equal(h.t, 202, h.command([]string{gateExternal, "enable"}, ""))
+}
+
+func (h *gateHarness) graphStatus() string {
+	record, ok := h.generation.vnodes.graph.Lookup(gateJobID)
+	if !ok {
+		return ""
+	}
+	return record.Status
+}
+
+func (h *gateHarness) waitGraph(want dyncfg.Status) {
+	h.t.Helper()
+	require.Eventually(h.t, func() bool { return h.graphStatus() == want.String() }, 5*time.Second, time.Millisecond,
+		"graph status %q, want %q; output=%q", h.graphStatus(), want, h.output.String())
+}
+
+// statusFrames returns the published statuses of the job, in order.
+func (h *gateHarness) statusFrames() []string {
+	var statuses []string
+	for _, line := range strings.Split(h.output.String(), "\n") {
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) >= 4 && fields[0] == "CONFIG" && fields[1] == gateExternal && fields[2] == "status":
+			statuses = append(statuses, fields[3])
+		case len(fields) >= 4 && fields[0] == "CONFIG" && fields[1] == gateExternal && fields[2] == "create":
+			statuses = append(statuses, fields[3])
+		}
+	}
+	return statuses
+}
+
+func (h *gateHarness) lastStatus() string {
+	statuses := h.statusFrames()
+	if len(statuses) == 0 {
+		return ""
+	}
+	return statuses[len(statuses)-1]
+}
+
+func (h *gateHarness) waitPublished(want dyncfg.Status) {
+	h.t.Helper()
+	require.Eventually(h.t, func() bool { return h.lastStatus() == want.String() }, 5*time.Second, time.Millisecond,
+		"published %v, want %q", h.statusFrames(), want)
+}
+
+func (h *gateHarness) waitRegistered() {
+	h.t.Helper()
+	require.Eventually(
+		h.t,
+		func() bool { _, ok := h.consumer.registered(gateJobID); return ok },
+		5*time.Second,
+		time.Millisecond,
+	)
+}
+
+// standby waits until the shared job waits in standby.
+func (h *gateHarness) standby() {
+	h.t.Helper()
+	h.waitRegistered()
+	h.waitGraph(dyncfg.StatusAccepted)
+	h.waitPublished(dyncfg.StatusStandby)
+}
+
+// running waits until the shared job runs and its runtime is reported.
+func (h *gateHarness) running() {
+	h.t.Helper()
+	h.waitGraph(dyncfg.StatusRunning)
+	h.waitPublished(dyncfg.StatusRunning)
+	require.Eventually(h.t, func() bool { return h.consumer.isCollecting(gateJobID) }, 5*time.Second, time.Millisecond)
+}
+
+func (h *gateHarness) noMoreProbes(inits, checks int64) {
+	h.t.Helper()
+	require.Equal(h.t, inits, h.probe.inits.Load(), "Init calls")
+	require.Equal(h.t, checks, h.probe.checks.Load(), "Check calls")
+}
+
+// tick advances the process clock by seconds, driving automatic retries.
+func (h *gateHarness) tick(seconds int) {
+	h.t.Helper()
+	for range seconds {
+		h.clock++
+		require.NoError(h.t, h.generation.scheduler.Tick(h.t.Context(), h.clock))
+	}
+}

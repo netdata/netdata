@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package ownershipgate connects the job manager to the collection ownership
+// consumer of pkg/ownership. It owns the plugin's consumer, the registration
+// of every shared job, and one worker that turns ownership changes into job
+// checks. The job manager sees it through a per-run binding.
+package ownershipgate
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/pkg/ownership"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
+)
+
+// dependencyKind is the activation dependency kind the gate notifies; the
+// job manager reserves it for shared jobs, named by job ID.
+const dependencyKind = "ownership"
+
+// ReloadReconcileGrace is how long after a run starts the gate keeps the
+// registrations of jobs the run has not shown yet. The Agent replays saved
+// configurations with no end marker and discovery has no completion signal,
+// so a fixed bound decides: equal to ownership.DefaultLease, below
+// ownership.NoAnswerGrace.
+const ReloadReconcileGrace = 30 * time.Second
+
+// Consumer is the part of *ownership.Consumer the gate uses.
+type Consumer interface {
+	Set(key string, u ownership.Unit) ownership.Decision
+	SetCollecting(key string, collecting bool)
+	Remove(key string)
+	Decision(key string) (ownership.Decision, bool)
+	Run(ctx context.Context)
+}
+
+// Checker submits the ownership check of one job on the job's lane. The
+// check stops an installed job whose member no longer collects its unit.
+type Checker interface {
+	CheckOwnership(ctx context.Context, id string) error
+}
+
+// Config configures a Gate.
+type Config struct {
+	// PluginName labels every unit's module as "<plugin>/<module>" and names
+	// the consumer.
+	PluginName string
+	// RunDir and AuthToken locate and authenticate the provider; see
+	// package netipcenv.
+	RunDir    string
+	AuthToken uint64
+	Log       *logger.Logger
+}
+
+// Gate is the process-owned ownership gate of one plugin.
+type Gate struct {
+	plugin   string
+	consumer Consumer
+	log      *logger.Logger
+	grace    time.Duration
+	now      func() time.Time
+	wake     chan struct{}
+
+	mu     sync.Mutex
+	jobs   map[string]*registration // job ID → registration
+	run    *Run                     // current run
+	notify *subscription            // current run's dependency subscription
+	dirty  map[string]struct{}      // job IDs whose decision may have changed
+}
+
+type subscription struct {
+	notify func(kind, name string)
+}
+
+type registration struct {
+	unit      ownershipunit.Unit
+	installed bool
+	warned    ownership.Status // last uncoordinated answer reported for the job
+}
+
+// New returns a gate with its own consumer. The consumer opens no session
+// until a shared job registers a unit.
+func New(cfg Config) (*Gate, error) {
+	if cfg.PluginName == "" {
+		return nil, errors.New("ownership gate: plugin name is required")
+	}
+	g := newGate(cfg.PluginName, nil, cfg.Log)
+	consumer, err := ownership.NewConsumer(ownership.ConsumerConfig{
+		RunDir:    cfg.RunDir,
+		AuthToken: cfg.AuthToken,
+		Name:      cfg.PluginName,
+		OnChange:  g.onChange,
+		Log:       g.log,
+	})
+	if err != nil {
+		return nil, err
+	}
+	g.consumer = consumer
+	return g, nil
+}
+
+// NewWithConsumer returns a gate around consumer. The consumer's OnChange
+// MUST call the returned gate's OnChange.
+func NewWithConsumer(pluginName string, consumer Consumer, log *logger.Logger) (*Gate, error) {
+	if pluginName == "" || consumer == nil {
+		return nil, errors.New("ownership gate: plugin name and consumer are required")
+	}
+	return newGate(pluginName, consumer, log), nil
+}
+
+func newGate(pluginName string, consumer Consumer, log *logger.Logger) *Gate {
+	if log == nil {
+		log = logger.New()
+	}
+	return &Gate{
+		plugin:   pluginName,
+		consumer: consumer,
+		log:      log,
+		grace:    ReloadReconcileGrace,
+		now:      time.Now,
+		wake:     make(chan struct{}, 1),
+		jobs:     make(map[string]*registration),
+		dirty:    make(map[string]struct{}),
+	}
+}
+
+// OnChange is the consumer's change callback. It never blocks: it wakes the
+// job's activation through the current run's dependency subscription and
+// queues the job for the worker.
+func (g *Gate) OnChange(key string) { g.onChange(key) }
+
+func (g *Gate) onChange(key string) {
+	g.mu.Lock()
+	sub := g.notify
+	g.dirty[key] = struct{}{}
+	g.mu.Unlock()
+	g.signal()
+	if sub != nil {
+		sub.notify(dependencyKind, key)
+	}
+}
+
+func (g *Gate) signal() {
+	select {
+	case g.wake <- struct{}{}:
+	default:
+	}
+}
+
+// SubscribeDependencies binds the dependency notifications of one run.
+func (g *Gate) SubscribeDependencies(notify func(kind, name string)) func() {
+	sub := &subscription{
+		notify: notify,
+	}
+	g.mu.Lock()
+	g.notify = sub
+	g.mu.Unlock()
+	return func() {
+		g.mu.Lock()
+		if g.notify == sub {
+			g.notify = nil
+		}
+		g.mu.Unlock()
+	}
+}
+
+// Run runs the consumer and the gate worker until ctx ends. Nothing is
+// released on the way out: a quickly restarted plugin keeps its units.
+func (g *Gate) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	wg.Go(func() { g.consumer.Run(ctx) })
+	defer wg.Wait()
+
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	for {
+		g.armReconcile(timer)
+		select {
+		case <-ctx.Done():
+			return
+		case <-g.wake:
+			g.drain(ctx)
+		case <-timer.C:
+			g.reconcile()
+		}
+	}
+}
+
+// NewRun binds a new run generation and makes it current. Runtimes of the
+// previous run are gone, so no registration is installed any more.
+func (g *Gate) NewRun() *Run {
+	run := &Run{
+		gate: g,
+		seen: make(map[string]struct{}),
+	}
+	g.mu.Lock()
+	run.started = g.now()
+	g.run = run
+	for id, r := range g.jobs {
+		if r.installed {
+			r.installed = false
+			g.consumer.SetCollecting(id, false)
+		}
+	}
+	g.mu.Unlock()
+	g.signal()
+	return run
+}
+
+func (g *Gate) armReconcile(timer *time.Timer) {
+	g.mu.Lock()
+	run := g.run
+	g.mu.Unlock()
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	if run == nil || run.reconciled {
+		timer.Reset(time.Hour)
+		return
+	}
+	timer.Reset(max(run.started.Add(g.grace).Sub(g.now()), 0))
+}
+
+// reconcile drops, once per run, the registrations of jobs the current run
+// has not shown within the grace: jobs a reload removed or made unshared.
+func (g *Gate) reconcile() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	run := g.run
+	if run == nil || run.reconciled || g.now().Before(run.started.Add(g.grace)) {
+		return
+	}
+	run.reconciled = true
+	for id := range g.jobs {
+		if _, ok := run.seen[id]; !ok {
+			delete(g.jobs, id)
+			g.consumer.Remove(id)
+		}
+	}
+	run.seen = nil
+}
+
+// drain checks every job whose decision may have changed. A job that does
+// not collect is checked on its lane even when no runtime is installed yet:
+// an installation prepared before the change may still apply.
+func (g *Gate) drain(ctx context.Context) {
+	g.mu.Lock()
+	run := g.run
+	var checks []string
+	for id := range g.dirty {
+		delete(g.dirty, id)
+		r := g.jobs[id]
+		if r == nil {
+			continue
+		}
+		decision, ok := g.consumer.Decision(id)
+		if !ok {
+			continue
+		}
+		g.warnLocked(r, decision)
+		if !decision.Collect {
+			checks = append(checks, id)
+		}
+	}
+	var checker Checker
+	if run != nil {
+		checker = run.checker
+	}
+	g.mu.Unlock()
+	if checker == nil {
+		return
+	}
+	for _, id := range checks {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := checker.CheckOwnership(ctx, id); err != nil {
+			// A stopping run rejects work; its successor builds through the gate.
+			g.log.Debugf("ownership gate: check of job %q not submitted: %v", id, err)
+		}
+	}
+}
+
+// warnLocked reports, once per answer change, a job that collects without
+// coordination.
+func (g *Gate) warnLocked(r *registration, d ownership.Decision) {
+	switch d.Answer {
+	case ownership.StatusNoGroup, ownership.StatusInvalidUnit:
+		if r.warned != d.Answer {
+			r.warned = d.Answer
+			g.log.Warningf("collection ownership: job %q collects without coordination: the unit is %s",
+				r.unit.Label.Module+"/"+r.unit.Label.Job, d.Answer)
+		}
+	default:
+		r.warned = d.Answer
+	}
+}
+
+func (g *Gate) wire(u ownershipunit.Unit) ownership.Unit {
+	return ownership.Unit{
+		ID:     u.ID,
+		Group:  u.Group,
+		Module: g.plugin + "/" + u.Label.Module,
+		Job:    u.Label.Job,
+	}
+}
+
+func sameUnit(a, b ownershipunit.Unit) bool { return a.ID == b.ID && a.Group == b.Group }
