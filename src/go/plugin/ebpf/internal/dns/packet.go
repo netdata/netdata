@@ -43,6 +43,7 @@ type endpoints struct {
 type transport struct {
 	endpoints
 	sequence, ack uint32
+	synDataLen    uint32
 	flags         byte
 }
 
@@ -179,6 +180,12 @@ func (t *tracker) observeMessage(packet *transport, message []byte, now uint64, 
 		queryType:  binary.BigEndian.Uint16(message[offset:]),
 		protocol:   packet.protocol,
 		ipVersion:  packet.ipVersion,
+	}
+	if packet.protocol == protocolTCP && conn == nil {
+		key.connection = t.tcp.alignedConnection(packet, !isResponse && len(t.pending) < pendingLimit)
+		if key.connection == nil {
+			return
+		}
 	}
 	if isResponse {
 		t.respond(key, now, flags&dnsRCodeMask)

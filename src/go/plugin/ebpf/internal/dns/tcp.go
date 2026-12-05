@@ -147,13 +147,13 @@ func (s *tcpStream) matchesOpeningACK(ack uint32) bool {
 	return ack-(s.initialSeq+1) <= s.synDataLen
 }
 
-func (streams *tcpStreams) startsConnection(packet *transport, s, peer *tcpStream) bool {
-	if s == nil && peer == nil {
-		return !streams.matchesAlignedHandshake(packet)
+// A direction may have gained a stream slot after the opening handshake.
+// In that case the first aligned query can still identify a retransmission.
+func (streams *tcpStreams) repeatedSYN(packet *transport, s *tcpStream) bool {
+	if s != nil && s.sawSYN {
+		return s.initialSeq == packet.sequence && (packet.flags&tcpACK == 0 || s.synAck == packet.ack)
 	}
-	// A captured opening SYN already removed the previous server direction.
-	// Preserve client data only for its own handshake.
-	return packet.flags&tcpACK == 0 || (s != nil && s.sawSYN) || !peer.matchesOpeningACK(packet.ack)
+	return streams.matchesAlignedHandshake(packet)
 }
 
 func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
@@ -173,10 +173,11 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 	seq := packet.sequence
 	syn := packet.flags&tcpSYN != 0
 	if syn {
-		synACK := packet.flags&tcpACK != 0
-		if s == nil || !s.sawSYN || s.initialSeq != seq || (synACK && s.synAck != packet.ack) {
+		packet.synDataLen = uint32(len(payload))
+		if !streams.repeatedSYN(packet, s) {
 			peer := streams.byDirection[key.reverse()]
-			if streams.startsConnection(packet, s, peer) {
+			// A captured opening SYN already removed the previous server direction.
+			if packet.flags&tcpACK == 0 || (s != nil && s.sawSYN) || !peer.matchesOpeningACK(packet.ack) {
 				streams.forgetConnection(key)
 				streams.remove(peer)
 			}
@@ -193,7 +194,7 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 			oldest := streams.closed.Front()
 			if oldest == nil {
 				// Packet-aligned DNS remains observable even when all slots are active.
-				t.observeAlignedTCP(packet, payload, now)
+				t.completeTCPMessages(packet, payload, now, nil)
 				return
 			}
 			streams.remove(oldest.Value.(*tcpStream))
@@ -210,7 +211,7 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 		s = &tcpStream{connection: conn, key: key, next: seq, sawSYN: syn, initialSeq: packet.sequence, progress: now}
 		if syn {
 			s.synAck = packet.ack
-			s.synDataLen = uint32(len(payload))
+			s.synDataLen = packet.synDataLen
 		}
 		s.position = streams.byProgress.PushBack(s)
 		streams.byDirection[key] = s
@@ -371,32 +372,26 @@ func (streams *tcpStreams) matchesAlignedHandshake(packet *transport) bool {
 	return true
 }
 
-func (t *tracker) observeAlignedTCP(packet *transport, payload []byte, now uint64) {
-	if len(payload) < 2 {
-		return
+// Only a decoded question with an available pending slot can acquire a
+// connection when its packets have no reassembly slot.
+func (streams *tcpStreams) alignedConnection(packet *transport, admit bool) *tcpConnection {
+	if c := streams.lookupConnection(packet.endpoints); c != nil {
+		return c
 	}
-	if conn := t.tcp.lookupConnection(packet.endpoints); conn != nil {
-		t.completeTCPMessages(packet, payload, now, conn)
-		return
-	}
-	if packet.destPort != dnsPort || len(t.pending) == pendingLimit {
-		return
-	}
-	conn := &tcpConnection{key: packet.endpoints}
-	t.completeTCPMessages(packet, payload, now, conn)
-	if conn.refs == 0 {
-		return
+	if !admit {
+		return nil
 	}
 	h := &tcpQueryHandshake{clientSeq: packet.sequence}
 	if packet.flags&tcpSYN != 0 {
-		h.clientSYN, h.synBytes = true, uint32(len(payload))
+		h.clientSYN, h.synBytes = true, packet.synDataLen
 	} else if packet.flags&tcpACK != 0 {
 		// If this is the first ordinary query, its sequence and ACK identify
 		// both halves of a retransmitted SYN-ACK.
 		h.serverSeq, h.serverAck, h.serverKnown = packet.ack-1, packet.sequence, true
 	}
-	conn.aligned = h
-	t.tcp.indexConnection(conn)
+	c := &tcpConnection{key: packet.endpoints, aligned: h}
+	streams.indexConnection(c)
+	return c
 }
 
 // Complete messages already in the capture buffer need no reassembly allocation.
