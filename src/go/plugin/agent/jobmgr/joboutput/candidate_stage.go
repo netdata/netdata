@@ -1044,6 +1044,10 @@ func (pjc *preparedJobCandidate) inspect() (stagedJobResult, error) {
 	result := pjc.result
 	pjc.mu.Unlock()
 	if result.err != nil || result.failure != nil {
+		// A standby wait would register the unit the stale vnode resolved.
+		if _, wait := ownershipWaitUnit(result.err); wait && !pjc.vnodeIsCurrent() {
+			return stagedJobResult{}, staleVnodeError()
+		}
 		return result, result.err
 	}
 	if result.owner == nil {
@@ -1063,12 +1067,22 @@ func (pjc *preparedJobCandidate) inspect() (stagedJobResult, error) {
 	if cause != nil {
 		return stagedJobResult{}, cause
 	}
-	if pjc.vnodeCurrent != nil && !pjc.vnodeCurrent() {
-		return stagedJobResult{}, transientJobConstruction(withJobConfigFailure(
-			errors.New("job output: configured vnode removed, replaced or reshared during preparation"), "vnode", "missing_vnode",
-		))
+	if !pjc.vnodeIsCurrent() {
+		return stagedJobResult{}, staleVnodeError()
 	}
 	return result, validateStoreSnapshot(result.storeSnapshot)
+}
+
+// vnodeIsCurrent reports whether the configured vnode the candidate was built
+// with is still current: not removed, replaced or reshared since.
+func (pjc *preparedJobCandidate) vnodeIsCurrent() bool {
+	return pjc.vnodeCurrent == nil || pjc.vnodeCurrent()
+}
+
+func staleVnodeError() error {
+	return transientJobConstruction(withJobConfigFailure(
+		errors.New("job output: configured vnode removed, replaced or reshared during preparation"), "vnode", "missing_vnode",
+	))
 }
 
 func (pjc *preparedJobCandidate) take() (stagedJobResult, error) {

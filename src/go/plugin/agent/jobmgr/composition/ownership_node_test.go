@@ -131,6 +131,29 @@ func TestOwnershipNodeVnodeEditDuringBuild(t *testing.T) {
 	require.False(t, h.consumer.isCollecting(gateJobID))
 }
 
+func TestOwnershipNodeVnodeGUIDEditDuringStandbyBuild(t *testing.T) {
+	h := newGateHarness(t)
+	shared := `{"name":"` + gateUnitName + `"}`
+	code, _ := h.vnodeCommand("db", dyncfg.CommandAdd, vnodePayload(nodeGUIDA, shared))
+	require.Equal(t, 202, code)
+	require.Equal(t, 202, h.command([]string{"go.d:collector:test", "add", "job"}, `{"update_every":1,"vnode":"db"}`))
+	entered, release := h.probe.holdCreate()
+	defer release()
+	h.submit([]string{gateExternal, "enable"}, "")
+	gateReached(t, entered)
+
+	// The vnode GUID changes while the shared build constructs the job: the
+	// build's standby wait is not committed with the old node, and the job
+	// rebuilds and waits under the new one.
+	code, _ = h.vnodeCommand("db", dyncfg.CommandUpdate, vnodePayload(nodeGUIDB, shared))
+	require.Equal(t, 202, code)
+	release()
+	h.waitRegisteredNode(gateJobID, gateUnitID, nodeGUIDB)
+	h.standby()
+	require.Equal(t, 1, h.consumer.setCount(), "the old node was registered")
+	require.NotContains(t, h.statusFrames(), dyncfg.StatusFailed.String())
+}
+
 func TestOwnershipNodeUnsharedVnodeEditKeepsJob(t *testing.T) {
 	// Master alone: a vnode without ha keeps the live GUID path; its jobs
 	// are not rebuilt and make no consumer call.
