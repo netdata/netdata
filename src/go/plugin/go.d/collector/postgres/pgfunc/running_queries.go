@@ -139,7 +139,7 @@ func (f *funcRunningQueries) Handle(ctx context.Context, _ string, params funcap
 
 	cols := runningQueriesColumnsForVersion(version)
 	sortCol := resolveSortColumn(params.Column("__sort"), cols)
-	query := f.buildQuery(cols, sortCol)
+	query := runningQueriesSQL(cols, sortCol)
 
 	rows, err := conn.QueryContext(ctx, query)
 	if err != nil {
@@ -147,12 +147,12 @@ func (f *funcRunningQueries) Handle(ctx context.Context, _ string, params funcap
 	}
 	defer func() { _ = rows.Close() }()
 
-	data, err := f.scanRows(rows, cols)
+	data, err := scanRunningQueriesRows(rows, cols)
 	if err != nil {
 		return timeout.queryError(ctx, err, "running queries query failed")
 	}
 
-	cs := f.columnSet(cols)
+	cs := runningQueriesColumnSet(cols)
 	if len(data) == 0 {
 		return &funcapi.FunctionResponse{
 			Status:            200,
@@ -213,11 +213,11 @@ func runningQueriesColumnsForVersion(version int) []runningQueriesColumn {
 	return cols
 }
 
-func (f *funcRunningQueries) columnSet(cols []runningQueriesColumn) funcapi.ColumnSet[runningQueriesColumn] {
+func runningQueriesColumnSet(cols []runningQueriesColumn) funcapi.ColumnSet[runningQueriesColumn] {
 	return funcapi.Columns(cols, func(c runningQueriesColumn) funcapi.ColumnMeta { return c.ColumnMeta })
 }
 
-func (f *funcRunningQueries) buildSelectClause(cols []runningQueriesColumn) string {
+func runningQueriesSelectClause(cols []runningQueriesColumn) string {
 	var parts []string
 	for _, col := range cols {
 		parts = append(parts, col.sqlExpr)
@@ -225,7 +225,7 @@ func (f *funcRunningQueries) buildSelectClause(cols []runningQueriesColumn) stri
 	return strings.Join(parts, ", ")
 }
 
-func (f *funcRunningQueries) buildQuery(cols []runningQueriesColumn, sortCol runningQueriesColumn) string {
+func runningQueriesSQL(cols []runningQueriesColumn, sortCol runningQueriesColumn) string {
 	return fmt.Sprintf(`
 SELECT %s
 FROM pg_stat_activity
@@ -234,10 +234,10 @@ WHERE state = 'active'
   AND query NOT LIKE '%%pg_stat_activity%%'
 ORDER BY %s DESC NULLS LAST
 LIMIT 500
-`, f.buildSelectClause(cols), sortCol.sqlExpr)
+`, runningQueriesSelectClause(cols), sortCol.sqlExpr)
 }
 
-func (f *funcRunningQueries) scanRows(rows *sql.Rows, cols []runningQueriesColumn) ([][]any, error) {
+func scanRunningQueriesRows(rows *sql.Rows, cols []runningQueriesColumn) ([][]any, error) {
 	var result [][]any
 
 	for rows.Next() {
@@ -254,7 +254,7 @@ func (f *funcRunningQueries) scanRows(rows *sql.Rows, cols []runningQueriesColum
 
 		row := make([]any, len(cols))
 		for i, col := range cols {
-			row[i] = f.formatValue(values[i], col)
+			row[i] = formatRunningQueriesValue(values[i], col)
 		}
 		result = append(result, row)
 	}
@@ -266,7 +266,7 @@ func (f *funcRunningQueries) scanRows(rows *sql.Rows, cols []runningQueriesColum
 	return result, nil
 }
 
-func (f *funcRunningQueries) formatValue(v any, col runningQueriesColumn) any {
+func formatRunningQueriesValue(v any, col runningQueriesColumn) any {
 	if v == nil {
 		return nil
 	}

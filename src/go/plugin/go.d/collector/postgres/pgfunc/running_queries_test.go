@@ -147,11 +147,10 @@ func TestResolveSortColumn_RunningQueries(t *testing.T) {
 	}
 }
 
-func TestFuncRunningQueries_buildQuery(t *testing.T) {
-	f := &funcRunningQueries{}
+func TestRunningQueriesSQL(t *testing.T) {
 	cols := runningQueriesColumnsForVersion(pgVersion14)
 
-	query := f.buildQuery(cols, resolveSortColumn("durationMs", cols))
+	query := runningQueriesSQL(cols, resolveSortColumn("durationMs", cols))
 
 	assert.Contains(t, query, "pg_stat_activity")
 	assert.Contains(t, query, "WHERE state = 'active'")
@@ -163,22 +162,20 @@ func TestFuncRunningQueries_buildQuery(t *testing.T) {
 	assert.Contains(t, query, "EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - query_start)) * 1000")
 }
 
-func TestFuncRunningQueries_buildQuery_SortByQueryStart(t *testing.T) {
-	f := &funcRunningQueries{}
+func TestRunningQueriesSQL_SortByQueryStart(t *testing.T) {
 	cols := runningQueriesColumnsForVersion(pgVersion14)
 
-	query := f.buildQuery(cols, resolveSortColumn("queryStart", cols))
+	query := runningQueriesSQL(cols, resolveSortColumn("queryStart", cols))
 
 	// Should use query_start for ORDER BY
 	assert.True(t, strings.Contains(query, "ORDER BY query_start DESC"),
 		"expected ORDER BY query_start DESC in query")
 }
 
-func TestFuncRunningQueries_buildSelectClause(t *testing.T) {
-	f := &funcRunningQueries{}
+func TestRunningQueriesSelectClause(t *testing.T) {
 	cols := runningQueriesColumnsForVersion(pgVersion14)
 
-	selectClause := f.buildSelectClause(cols)
+	selectClause := runningQueriesSelectClause(cols)
 
 	// Should contain key DB columns
 	assert.Contains(t, selectClause, "EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - query_start)) * 1000")
@@ -189,8 +186,7 @@ func TestFuncRunningQueries_buildSelectClause(t *testing.T) {
 	assert.Contains(t, selectClause, "query_id::text") // PG14+
 }
 
-func TestFuncRunningQueries_formatValue(t *testing.T) {
-	f := &funcRunningQueries{}
+func TestFormatRunningQueriesValue(t *testing.T) {
 
 	tests := map[string]struct {
 		value    any
@@ -236,14 +232,13 @@ func TestFuncRunningQueries_formatValue(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			result := f.formatValue(tc.value, tc.col)
+			result := formatRunningQueriesValue(tc.value, tc.col)
 			assert.Equal(t, tc.expected, result)
 		})
 	}
 }
 
-func TestFuncRunningQueries_formatValue_QueryTruncation(t *testing.T) {
-	f := &funcRunningQueries{}
+func TestFormatRunningQueriesValue_QueryTruncation(t *testing.T) {
 
 	// Create a string longer than maxQueryTextLength (4096)
 	longQuery := strings.Repeat("SELECT * FROM very_long_table_name WHERE id = 1; ", 200)
@@ -253,15 +248,14 @@ func TestFuncRunningQueries_formatValue_QueryTruncation(t *testing.T) {
 		ColumnMeta: funcapi.ColumnMeta{Name: "query", Type: funcapi.FieldTypeString},
 	}
 
-	result := f.formatValue(longQuery, col)
+	result := formatRunningQueriesValue(longQuery, col)
 	resultStr := result.(string)
 
 	assert.LessOrEqual(t, len(resultStr), maxQueryTextLength+50, // Allow some buffer for truncation marker
 		"query text should be truncated")
 }
 
-func TestFuncRunningQueries_formatValue_NonQueryStringNotTruncated(t *testing.T) {
-	f := &funcRunningQueries{}
+func TestFormatRunningQueriesValue_NonQueryStringNotTruncated(t *testing.T) {
 
 	// Long string but NOT the query column
 	longValue := strings.Repeat("a", 5000)
@@ -270,7 +264,7 @@ func TestFuncRunningQueries_formatValue_NonQueryStringNotTruncated(t *testing.T)
 		ColumnMeta: funcapi.ColumnMeta{Name: "datname", Type: funcapi.FieldTypeString},
 	}
 
-	result := f.formatValue(longValue, col)
+	result := formatRunningQueriesValue(longValue, col)
 	resultStr := result.(string)
 
 	assert.Equal(t, len(longValue), len(resultStr), "non-query string columns should not be truncated")
