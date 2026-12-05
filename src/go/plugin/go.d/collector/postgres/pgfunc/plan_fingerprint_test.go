@@ -394,6 +394,30 @@ func TestPlanFingerprint_OtherValues(t *testing.T) {
 	}
 }
 
+// PostgreSQL folds value-only calls in custom plans and prints their SQL syntax in generic plans.
+func TestPlanFingerprint_SQLValueFunctions(t *testing.T) {
+	pairs := []struct{ custom, generic string }{
+		{"seconds > 86400.000000", "seconds > EXTRACT(epoch FROM $1)"},
+		{"label = 'xab'::text", "label = SUBSTRING($1 FROM 2 FOR 3)"},
+		{"label = 'ab'::text", "label = TRIM(BOTH 'x'::text FROM $1)"},
+		{"seconds > '1'::numeric", "seconds > (POSITION(('x'::text) IN ($1)))::numeric"},
+		{"label = 'axb'::text", "label = OVERLAY($1 PLACING 'x'::text FROM 2 FOR 0)"},
+		{"label = 'ab'::text", "label = NORMALIZE($1, NFC)"},
+		{"n = 1", "n = (XMLEXISTS(('/a'::text) PASSING ($2)))::integer"},
+	}
+	fingerprint := func(predicate string) string {
+		return planFingerprint(parseTextPlan(valuePlan("Seq Scan on t", "Filter: ("+predicate+")")))
+	}
+	for _, pair := range pairs {
+		assert.Equal(t, fingerprint(pair.custom), fingerprint(pair.generic), pair.generic)
+	}
+
+	// A field in EXTRACT is syntax, but the same word can also be the input column.
+	assert.NotEqual(t, fingerprint("v > EXTRACT(epoch FROM epoch)"), fingerprint("v > EXTRACT(year FROM epoch)"))
+	assert.NotEqual(t, fingerprint("v > EXTRACT(epoch FROM epoch)"), fingerprint("v > EXTRACT(epoch FROM $1)"))
+	assert.NotEqual(t, fingerprint("n > POSITION(($1) IN (label))"), fingerprint("n > POSITION(($1) IN ($2))"))
+}
+
 func TestPlanFingerprint_JSONPlans(t *testing.T) {
 	estimate := regexp.MustCompile(`"(Startup Cost|Total Cost|Plan Rows|Plan Width)": [0-9.]+`)
 	join := readPlanJSON(t, "pg17_generic_join.json")

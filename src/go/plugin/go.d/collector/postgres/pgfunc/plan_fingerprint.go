@@ -281,17 +281,15 @@ func collapseGroup(s string, i int, end byte) (out string, next int, closed bool
 				closing = ']'
 			}
 			inner, after, innerClosed := collapseGroup(s, i+1, closing)
-			if innerClosed && isConstantText(inner) {
-				// A function called with constants counts as one: a custom plan folds an immutable one.
-				prefix := b.String()
-				if c == '(' || prefix[nameStart:] == "ARRAY" {
-					b.Reset()
-					b.WriteString(prefix[:nameStart])
-					b.WriteByte('?')
-					i = skipCasts(s, after)
-					nameStart = b.Len()
-					continue
-				}
+			prefix := b.String()
+			name := prefix[nameStart:]
+			if innerClosed && (c == '(' || name == "ARRAY") && constantGroup(name, inner) {
+				b.Reset()
+				b.WriteString(prefix[:nameStart])
+				b.WriteByte('?')
+				i = skipCasts(s, after)
+				nameStart = b.Len()
+				continue
 			}
 			b.WriteByte(c)
 			b.WriteString(inner)
@@ -313,6 +311,36 @@ func collapseGroup(s string, i int, end byte) (out string, next int, closed bool
 		}
 	}
 	return b.String(), i, false
+}
+
+// constantGroup recognizes value-only expressions after their nested calls, casts and operands
+// have been normalized. PostgreSQL's deparser uses keywords between some built-in functions'
+// arguments. Match their printed forms so a column in any operand stays in the fingerprint.
+func constantGroup(name, args string) bool {
+	if isConstantText(args) {
+		return true
+	}
+	switch name {
+	case "EXTRACT":
+		// The field before FROM is a quoted or unquoted identifier naming a unit.
+		end := skipPlanIdent(args, 0)
+		return end > 0 && args[end:] == " FROM ?"
+	case "POSITION":
+		return args == "? IN ?"
+	case "SUBSTRING":
+		return args == "? FROM ?" || args == "? FROM ? FOR ?" || args == "? SIMILAR ? ESCAPE ?"
+	case "OVERLAY":
+		return args == "? PLACING ? FROM ?" || args == "? PLACING ? FROM ? FOR ?"
+	case "TRIM":
+		direction, operands, _ := strings.Cut(args, " ")
+		return (direction == "BOTH" || direction == "LEADING" || direction == "TRAILING") &&
+			(operands == "FROM ?" || operands == "? FROM ?")
+	case "NORMALIZE":
+		return args == "?, NFC" || args == "?, NFD" || args == "?, NFKC" || args == "?, NFKD"
+	case "XMLEXISTS":
+		return args == "? PASSING ?"
+	}
+	return false
 }
 
 // isConstantText reports whether text holds a "?" and nothing else but more of them, operators, commas and spaces.
