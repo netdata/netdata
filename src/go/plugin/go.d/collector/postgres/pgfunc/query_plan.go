@@ -89,10 +89,8 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 		}
 	}
 
+	// The Functions controller runs the request under MethodTimeout; the timeout here names it in error messages.
 	timeout := f.router.cfg.queryPlanTimeout()
-	ctx, cancel := context.WithTimeout(ctx, timeout.duration)
-	defer cancel()
-
 	request, resp := f.resolveRequest(ctx, timeout, req.Info, rowID, choice)
 	if resp != nil {
 		return resp
