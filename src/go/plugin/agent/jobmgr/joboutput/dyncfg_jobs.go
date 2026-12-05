@@ -66,6 +66,7 @@ type DynCfgJobController struct {
 	restartObservers restartObservers
 	scheduler        *Scheduler           // tick + retry scheduler
 	candidates       *candidateController // source selection and activation intent
+	nodes            *nodeIndex           // node rule holdings of shared and vnode jobs
 }
 
 func NewDynCfgJobController(config DynCfgJobControllerConfig) (*DynCfgJobController, error) {
@@ -93,6 +94,7 @@ func NewDynCfgJobController(config DynCfgJobControllerConfig) (*DynCfgJobControl
 		diagnostics:   config.Diagnostics,
 		scheduler:     config.Factory.config.Scheduler,
 		candidates:    newCandidateController(config.Generation),
+		nodes:         newNodeIndex(),
 	}, nil
 }
 
@@ -299,8 +301,11 @@ type dynCfgFailure struct {
 
 func newDynCfgFailure(class jobFailureClass, message string) dynCfgFailure {
 	return dynCfgFailure{
-		valid:   true,
-		failure: jobFailure{class: class, message: message},
+		valid: true,
+		failure: jobFailure{
+			class:   class,
+			message: message,
+		},
 	}
 }
 

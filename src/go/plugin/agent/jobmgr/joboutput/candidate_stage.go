@@ -413,7 +413,9 @@ func (sjo *stagedJobOwner) Start(ctx context.Context) error {
 	if sjo.retiring {
 		run.Stop(sjo.retirementErrorLocked("job output: retired before startup"))
 	}
-	sjo.startRequests <- stagedJobStartRequest{run: run}
+	sjo.startRequests <- stagedJobStartRequest{
+		run: run,
+	}
 	sjo.mu.Unlock()
 	return nil
 }
@@ -710,9 +712,13 @@ func (f *Factory) newCandidate(
 		name := config.Vnode()
 		lookup := f.config.Vnode
 		incarnation := vnode.Incarnation
+		ownership := vnodeOwnershipOf(vnode)
+		// A vnode edit that changes how its jobs are shared rebuilds a job
+		// built before it, as a replaced vnode does.
 		vnodeCurrent = func() bool {
 			current, ok := lookup(name)
-			return ok && current.Vnode != nil && current.Incarnation == incarnation
+			return ok && current.Vnode != nil && current.Incarnation == incarnation &&
+				!ownership.rebuilds(vnodeOwnershipOf(current))
 		}
 		detached.Vnode = func(candidate string) (jobruntime.VnodeSnapshot, bool) {
 			return vnode, candidate == name
@@ -827,17 +833,23 @@ func (pjc *preparedJobCandidate) Release() {
 		attempt.Cut(context.Canceled)
 	}
 	if !started {
-		pjc.publish(stagedJobResult{err: context.Canceled})
+		pjc.publish(stagedJobResult{
+			err: context.Canceled,
+		})
 	}
 }
 
 func (pjc *preparedJobCandidate) start() {
 	if cause := context.Cause(pjc.ctx); cause != nil {
-		pjc.publish(stagedJobResult{err: cause})
+		pjc.publish(stagedJobResult{
+			err: cause,
+		})
 		return
 	}
 	if err := pjc.attempts.SupersedeProcessAttempt(pjc.ctx, pjc.identity); err != nil {
-		pjc.publish(stagedJobResult{err: err})
+		pjc.publish(stagedJobResult{
+			err: err,
+		})
 		return
 	}
 	workerResult := make(chan stagedJobResult, 1)
@@ -852,7 +864,9 @@ func (pjc *preparedJobCandidate) start() {
 		},
 	})
 	if err != nil {
-		pjc.publish(stagedJobResult{err: err})
+		pjc.publish(stagedJobResult{
+			err: err,
+		})
 		return
 	}
 	pjc.mu.Lock()
@@ -862,7 +876,9 @@ func (pjc *preparedJobCandidate) start() {
 		attempt.Cut(cause)
 	}
 	if err := attempt.Await(context.Background()); err != nil {
-		pjc.publish(stagedJobResult{err: err})
+		pjc.publish(stagedJobResult{
+			err: err,
+		})
 		return
 	}
 	pjc.mu.Lock()
@@ -896,7 +912,9 @@ func (pjc *preparedJobCandidate) run(
 	startupTimeout := factory.startupTimeout
 	cloned, err := config.Clone()
 	if err != nil {
-		workerResult <- stagedJobResult{err: err}
+		workerResult <- stagedJobResult{
+			err: err,
+		}
 		return nil
 	}
 	candidate, err := factory.build(ctx, cloned)
@@ -908,7 +926,9 @@ func (pjc *preparedJobCandidate) run(
 		if lifecycle.OwnershipRetained(err) {
 			return err
 		}
-		workerResult <- stagedJobResult{err: err}
+		workerResult <- stagedJobResult{
+			err: err,
+		}
 		return nil
 	}
 	// An advisory ownership read keeps Init and Check off the target of a job
@@ -918,7 +938,9 @@ func (pjc *preparedJobCandidate) run(
 		if cleanupErr := cleanupConstructed(context.Background(), candidate); cleanupErr != nil {
 			return joinRetainedCleanup(newOwnershipWait(cloned.FullName(), unit), cleanupErr)
 		}
-		workerResult <- stagedJobResult{err: newOwnershipWait(cloned.FullName(), unit)}
+		workerResult <- stagedJobResult{
+			err: newOwnershipWait(cloned.FullName(), unit),
+		}
 		return nil
 	}
 	probeErr := probeConstructed(ctx, candidate, candidate.autoDetection)
@@ -937,7 +959,9 @@ func (pjc *preparedJobCandidate) run(
 			workerResult <- stagedJobResult{failure: failure}
 			return nil
 		}
-		workerResult <- stagedJobResult{err: probeErr}
+		workerResult <- stagedJobResult{
+			err: probeErr,
+		}
 		return nil
 	}
 	stageErr := factory.stageCandidateHandlers(&candidate)
@@ -951,7 +975,9 @@ func (pjc *preparedJobCandidate) run(
 		if lifecycle.OwnershipRetained(stageErr) || cleanupErr != nil {
 			return joinRetainedCleanup(stageErr, cleanupErr)
 		}
-		workerResult <- stagedJobResult{failure: failure}
+		workerResult <- stagedJobResult{
+			failure: failure,
+		}
 		return nil
 	}
 	if err := admission.Admit(); err != nil {
@@ -1039,7 +1065,7 @@ func (pjc *preparedJobCandidate) inspect() (stagedJobResult, error) {
 	}
 	if pjc.vnodeCurrent != nil && !pjc.vnodeCurrent() {
 		return stagedJobResult{}, transientJobConstruction(withJobConfigFailure(
-			errors.New("job output: configured vnode removed or replaced during preparation"), "vnode", "missing_vnode",
+			errors.New("job output: configured vnode removed, replaced or reshared during preparation"), "vnode", "missing_vnode",
 		))
 	}
 	return result, validateStoreSnapshot(result.storeSnapshot)

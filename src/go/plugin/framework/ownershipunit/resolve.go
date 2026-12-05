@@ -52,7 +52,7 @@ type Vnode struct {
 }
 
 // Declare returns the collector's target identity. The resolver calls it
-// only when the unit depends on it.
+// only for a shared job that does not report into a vnode.
 type Declare func() (TargetIdentity, error)
 
 // Shared reports whether the job is shared, without resolving its unit.
@@ -81,6 +81,12 @@ func (j Job) Check() error {
 	return nil
 }
 
+// Node returns the canonical GUID of the vnode, or "" when it is not a UUID.
+func (v Vnode) Node() string {
+	node, _ := canonicalGUID(v.GUID)
+	return node
+}
+
 // Unit returns the unit every job that reports into the vnode shares, with
 // no label. ok is false when the vnode is not shared.
 func (v Vnode) Unit() (unit Unit, ok bool, err error) {
@@ -93,7 +99,7 @@ func (v Vnode) Unit() (unit Unit, ok bool, err error) {
 	unit.Group = v.Option.Group
 	if v.Option.Name != "" {
 		unit.ID = manualID(v.Option.Name)
-		unit.Node, _ = canonicalGUID(v.GUID) // the unit does not depend on it
+		unit.Node = v.Node() // the unit does not depend on it
 	} else {
 		if unit.Node, err = canonicalGUID(v.GUID); err != nil {
 			return Unit{}, false, fmt.Errorf("vnode: %w", err)
@@ -124,7 +130,11 @@ func Resolve(j Job, declare Declare) (unit Unit, ok bool, err error) {
 		strings.Contains(j.Plugin, ":") || strings.Contains(j.Module, ":") {
 		return Unit{}, false, errors.New("ownership unit: invalid job identity")
 	}
-	label := Label{Plugin: j.Plugin, Module: j.Module, Job: j.Name}
+	label := Label{
+		Plugin: j.Plugin,
+		Module: j.Module,
+		Job:    j.Name,
+	}
 
 	if j.Vnode != nil {
 		if unit, _, err = j.Vnode.Unit(); err != nil {
@@ -135,7 +145,10 @@ func Resolve(j Job, declare Declare) (unit Unit, ok bool, err error) {
 	}
 
 	opt := j.Option
-	unit = Unit{Group: opt.Group, Label: label}
+	unit = Unit{
+		Group: opt.Group,
+		Label: label,
+	}
 	if opt.Name != "" {
 		unit.ID = manualID(opt.Name)
 		if declare != nil {

@@ -220,6 +220,20 @@ type gateProbe struct {
 	createHold    chan struct{} // Create waits on it when set
 	createEntered chan struct{}
 	failCheck     atomic.Bool
+	// nodeGUID, when set, is the node every created collector declares.
+	nodeGUID atomic.Pointer[string]
+}
+
+// gateDeclaringCollector declares a fixed node GUID as its target.
+type gateDeclaringCollector struct {
+	*collectorapi.MockCollectorV1
+	guid string
+}
+
+func (c gateDeclaringCollector) TargetIdentity(func(any) error) (ownershipunit.TargetIdentity, error) {
+	return ownershipunit.TargetIdentity{
+		NodeGUID: c.guid,
+	}, nil
 }
 
 func (p *gateProbe) holdCreate() (entered <-chan struct{}, release func()) {
@@ -292,6 +306,12 @@ func (p *gateProbe) creator() collectorapi.Creator {
 			}
 			c.ChartsFunc = func() *collectorapi.Charts { return &collectorapi.Charts{} }
 			c.CollectFunc = func(context.Context) map[string]int64 { return map[string]int64{"x": 1} }
+			if guid := p.nodeGUID.Load(); guid != nil {
+				return gateDeclaringCollector{
+					MockCollectorV1: c,
+					guid:            *guid,
+				}
+			}
 			return c
 		},
 	}
@@ -317,6 +337,13 @@ type gateHarness struct {
 
 func newGateHarness(t testing.TB, configs ...confgroup.Config) *gateHarness {
 	t.Helper()
+	return newGateHarnessWith(t, nil, configs...)
+}
+
+// newGateHarnessWith is newGateHarness with the probe set up by setup before
+// the first run starts.
+func newGateHarnessWith(t testing.TB, setup func(*gateProbe), configs ...confgroup.Config) *gateHarness {
+	t.Helper()
 	consumer := newGateFakeConsumer()
 	clock := &gateClock{
 		now: time.Unix(1000, 0),
@@ -330,19 +357,20 @@ func newGateHarness(t testing.TB, configs ...confgroup.Config) *gateHarness {
 	h := &gateHarness{
 		clockGate: clock,
 	}
-	return startGateHarnessWith(t, h, gate, consumer, configs...)
+	return startGateHarnessWith(t, h, gate, consumer, setup, configs...)
 }
 
 // startGateHarness runs gate and its first run generation. consumer is nil
-// when the gate owns a real consumer.
+// when the gate owns a real consumer; setup, when set, prepares the probe.
 func startGateHarness(
 	t testing.TB,
 	gate *ownershipgate.Gate,
 	consumer *gateFakeConsumer,
+	setup func(*gateProbe),
 	configs ...confgroup.Config,
 ) *gateHarness {
 	t.Helper()
-	return startGateHarnessWith(t, &gateHarness{}, gate, consumer, configs...)
+	return startGateHarnessWith(t, &gateHarness{}, gate, consumer, setup, configs...)
 }
 
 func startGateHarnessWith(
@@ -350,11 +378,15 @@ func startGateHarnessWith(
 	h *gateHarness,
 	gate *ownershipgate.Gate,
 	consumer *gateFakeConsumer,
+	setup func(*gateProbe),
 	configs ...confgroup.Config,
 ) *gateHarness {
 	t.Helper()
 	h.t, h.consumer, h.gate = t, consumer, gate
 	h.probe, h.output = &gateProbe{}, newProcessSynchronizedBuffer()
+	if setup != nil {
+		setup(h.probe)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); gate.Run(ctx) }()

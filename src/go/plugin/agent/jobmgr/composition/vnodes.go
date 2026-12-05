@@ -38,6 +38,16 @@ type vnodeBinding struct {
 	acquirer          vnodes.SNMPAcquirer
 	acquisition       vnodeAcquisition
 	dependencyChanged func(string) // nonblocking post-commit named-vnode notification
+	ownership         vnodeOwnershipRules
+}
+
+// vnodeOwnershipRules applies the high availability node rule to vnode edits.
+type vnodeOwnershipRules interface {
+	// VnodeEditConflict returns the public error of an edit that would make
+	// the vnode's jobs break the node rule.
+	VnodeEditConflict(next *vnodes.Config) error
+	// VnodeChanged follows a committed vnode change without blocking.
+	VnodeChanged(name string)
 }
 
 func newVNodeBinding(
@@ -181,6 +191,9 @@ func (vb *vnodeBinding) prepareAdd(
 	if failure != nil {
 		return vb.noop(scope, *failure, nil)
 	}
+	if failure := vb.ownershipConflict(next); failure != nil {
+		return vb.noop(scope, *failure, nil)
+	}
 	current, exists := vb.config.Authored(name)
 	expected := uint64(0)
 	if exists {
@@ -230,6 +243,9 @@ func (vb *vnodeBinding) prepareUpdate(
 	}
 	next, failure := vb.parseVNode(input, name)
 	if failure != nil {
+		return vb.noop(scope, *failure, nil)
+	}
+	if failure := vb.ownershipConflict(next); failure != nil {
 		return vb.noop(scope, *failure, nil)
 	}
 	prepared, err := vb.config.PrepareUpsert(name, current.Snapshot.Revision, next)
@@ -430,6 +446,24 @@ func validateInitialVNodeSet(initial map[string]*vnodes.Config) error {
 	return nil
 }
 
+// ownershipConflict rejects a vnode edit that would make the vnode's jobs
+// break the high availability node rule.
+func (vb *vnodeBinding) ownershipConflict(next *vnodes.Config) *lifecycle.SealedResult {
+	if vb.ownership == nil {
+		return nil
+	}
+	err := vb.ownership.VnodeEditConflict(next)
+	if err == nil {
+		return nil
+	}
+	message, ok := dyncfg.PublicMessage(err)
+	if !ok {
+		message = "high availability: the vnode edit breaks the node rule."
+	}
+	result := mustDynCfgMessage(400, message)
+	return &result
+}
+
 func (vb *vnodeBinding) affectedJobs(name string) []string {
 	var affected []string
 	for _, id := range vb.graph.IDs() {
@@ -487,6 +521,9 @@ func (vb *vnodeBinding) configCreateCleanup(vnode *vnodes.Config) lifecycle.Task
 		vb.syncAcquisition(vnode.Name)
 		if vb.dependencyChanged != nil {
 			vb.dependencyChanged(vnode.Name)
+		}
+		if vb.ownership != nil {
+			vb.ownership.VnodeChanged(vnode.Name)
 		}
 		return err
 	}

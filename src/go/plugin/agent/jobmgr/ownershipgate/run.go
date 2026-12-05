@@ -57,8 +57,9 @@ func (r *Run) Claim(id string) (unit ownershipunit.Unit, claimant string, dorman
 // claim registers or moves the unit and clears any deadline. A dormant claim
 // only keeps an existing registration of the unit, with the deadline it has
 // or one from now; it never registers a unit again, so a commit prepared
-// before the deadline cannot extend it. Applying the same claim again
-// changes nothing.
+// before the deadline cannot extend it. A claim on the same unit with
+// another node updates the registered node and keeps the decision. Applying
+// the same claim again changes nothing.
 func (r *Run) Reconcile(id string, unit ownershipunit.Unit, claimant string, dormant bool) {
 	g := r.gate
 	g.mu.Lock()
@@ -77,6 +78,7 @@ func (r *Run) Reconcile(id string, unit ownershipunit.Unit, claimant string, dor
 		if rearm {
 			reg.deadline = g.now().Add(DormantClaimGrace)
 		}
+		g.setNodeLocked(id, reg, unit)
 		reg.claimant = claimant
 		g.mu.Unlock()
 		if rearm {
@@ -92,6 +94,8 @@ func (r *Run) Reconcile(id string, unit ownershipunit.Unit, claimant string, dor
 		reg.unit, reg.installed = unit, false
 		g.consumer.Set(id, g.wire(unit))
 		g.consumer.SetCollecting(id, false)
+	} else {
+		g.setNodeLocked(id, reg, unit)
 	}
 	reg.claimant, reg.deadline = claimant, time.Time{}
 	g.mu.Unlock()
@@ -214,6 +218,16 @@ func (r *Run) Recheck(ids ...string) {
 	}
 	g.mu.Unlock()
 	g.signal()
+}
+
+// setNodeLocked registers the node of unit, the unit reg holds, when it
+// changed. The consumer keeps the unit's decision and the job's report.
+func (g *Gate) setNodeLocked(id string, reg *registration, unit ownershipunit.Unit) {
+	if reg.unit.Node == unit.Node {
+		return
+	}
+	reg.unit = unit
+	g.consumer.Set(id, g.wire(unit))
 }
 
 func (g *Gate) removeLocked(id string) {

@@ -159,6 +159,7 @@ func (fa factoryAttachment) attach(
 	attached.jobConfigLifecycle = candidate.jobConfigLifecycle
 	attached.jobConfigSnapshot = candidate.jobConfigSnapshot
 	attached.ownershipUnit = candidate.ownershipUnit
+	attached.nodeHolding = candidate.nodeHolding
 	if candidate.runtimeStage != nil || candidate.vnodeStage != nil {
 		attached.attachProjections = func() error {
 			var runtimeErr error
@@ -357,6 +358,7 @@ func (f *Factory) build(
 		jobConfigIdentity:  jobConfigIdentity,
 		jobConfigLifecycle: jobConfigLifecycle,
 		ownershipUnit:      ownershipUnit,
+		nodeHolding:        holdingOf(config, ownershipUnit, vnodeOwnershipOf(vnode)),
 	}
 	if hasFunctions && f.config.HandlerStager == nil {
 		return constructed, errors.New("job output: function-bearing job has no handler lifecycle")

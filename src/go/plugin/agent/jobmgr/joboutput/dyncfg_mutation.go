@@ -119,7 +119,7 @@ func (dcjc *DynCfgJobController) prepareMutationAfterApplyAndFallback(
 			return nil, err
 		}
 	}
-	dependencyCommit = composeAfterApply(dependencyCommit, jobConfigReconcile)
+	dependencyCommit = composeAfterApply(dependencyCommit, dcjc.prepareNodeJobChange(scope.ID, postimage), jobConfigReconcile)
 	if err := dcjc.validateCandidateAdmission(ctx, reply.candidate); err != nil {
 		if successor != nil {
 			err = rollbackSuccessorMutation(successor, err)
@@ -130,7 +130,9 @@ func (dcjc *DynCfgJobController) prepareMutationAfterApplyAndFallback(
 	// dependency and candidate ownership only after all yielding work has finished.
 	if candidate != nil {
 		if _, err := candidate.inspect(); err != nil {
-			return nil, &candidatePreflightError{cause: err}
+			return nil, &candidatePreflightError{
+				cause: err,
+			}
 		}
 	}
 	mutation, err := dcjc.graph.PrepareMutation([]dyncfg.GraphChange{{ID: scope.ID, Config: postimage}})
@@ -200,6 +202,7 @@ func (dcjc *DynCfgJobController) newActivationFallback(
 	}
 	dependencyCommit = composeAfterApply(
 		dependencyCommit,
+		dcjc.prepareNodeJobChange(id, postimage),
 		dcjc.prepareJobConfigLifecycleReconcile(
 			id,
 			postimage,
@@ -250,7 +253,11 @@ func (dcjc *DynCfgJobController) prepareMutationWithActivationFallbacks(
 		}
 		busy.afterApply = composeAfterApply(commit, busy.afterApply)
 		if work := reply.candidate.after.Active; work != nil {
-			blocked, err := dcjc.candidates.prepareOutcome(scope.ID, work.Token, candidateOutcome{Kind: candidateFrameworkBlocked, Block: candidateBlockQuarantined, Listed: true}, dcjc.scheduler.retries.now())
+			blocked, err := dcjc.candidates.prepareOutcome(scope.ID, work.Token, candidateOutcome{
+				Kind:   candidateFrameworkBlocked,
+				Block:  candidateBlockQuarantined,
+				Listed: true,
+			}, dcjc.scheduler.retries.now())
 			if err != nil {
 				return nil, rollbackSuccessorMutation(successor, err)
 			}
@@ -260,7 +267,8 @@ func (dcjc *DynCfgJobController) prepareMutationWithActivationFallbacks(
 			}
 			commit, err := dcjc.prepareCandidateCommit(blocked, false, restartObservationTransition{
 				settlement: &activationRestartSettlement{
-					work: work.Token, result: rejectedResult(testFailure(jobmgr.ErrProcessAttemptQuarantined)),
+					work:   work.Token,
+					result: rejectedResult(testFailure(jobmgr.ErrProcessAttemptQuarantined)),
 				},
 			})
 			if err != nil {

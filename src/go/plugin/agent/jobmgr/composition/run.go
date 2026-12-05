@@ -245,7 +245,9 @@ func newRunGeneration(
 		config.Diagnostics,
 		config.Modules,
 		config.ProcessFunctions,
-		funcapi.ProcessFunctionContext{LookupVnodeGUID: vnodeConfig.LookupGUID},
+		funcapi.ProcessFunctionContext{
+			LookupVnodeGUID: vnodeConfig.LookupGUID,
+		},
 		config.Frames,
 		initialRoutes...,
 	)
@@ -324,6 +326,7 @@ func newRunGeneration(
 	vnodeBinding.dependencyChanged = func(name string) {
 		dynCfgJobs.NotifyDependencyChanged("vnode", name)
 	}
+	vnodeBinding.ownership = dynCfgJobs
 	subscriptions := &dependencySubscriptions{}
 	kernel, err := jobmgr.NewCommandKernel(
 		run,

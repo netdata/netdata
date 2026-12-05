@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package joboutput
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"sync"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
+	"gopkg.in/yaml.v2"
+)
+
+// Node rule: within one plugin, every job whose node GUID is known from its
+// configuration (a configured vnode, or the node a shared job's collector
+// declares) has the same unit and the same sharing as the other jobs of that
+// node. The job that claims a node first keeps it; a later job that breaks
+// the rule is not admitted.
+
+// nodeSharing is how a job shares the node it writes.
+type nodeSharing struct {
+	shared bool
+	unit   string // unit ID of a shared job
+	group  string
+}
+
+// vnodeOwnership is what a configured vnode decides about the ownership of
+// the jobs that report into it.
+type vnodeOwnership struct {
+	nodeSharing
+	node string // canonical GUID; empty when the vnode has no valid GUID
+}
+
+func vnodeOwnershipOf(snapshot jobruntime.VnodeSnapshot) vnodeOwnership {
+	if snapshot.Vnode == nil {
+		return vnodeOwnership{}
+	}
+	vnode := ownershipunit.Vnode{
+		Name:   snapshot.Vnode.Name,
+		GUID:   snapshot.Vnode.GUID,
+		Option: snapshot.HA,
+	}
+	if unit, shared, err := vnode.Unit(); err == nil && shared {
+		return vnodeOwnership{
+			nodeSharing: nodeSharing{
+				shared: true,
+				unit:   unit.ID,
+				group:  unit.Group,
+			},
+			node: unit.Node,
+		}
+	}
+	return vnodeOwnership{
+		node: vnode.Node(),
+	}
+}
+
+// rebuilds reports whether jobs built with o must be built again for now:
+// either side is shared and the sharing, the unit or the node differs. A
+// vnode that is not shared on either side keeps the live GUID path.
+func (o vnodeOwnership) rebuilds(now vnodeOwnership) bool {
+	return (o.shared || now.shared) && o != now
+}
+
+// nodeHolding is the node a job writes, as the node rule sees it.
+type nodeHolding struct {
+	label string // "module:job"
+	// vnode is the configured vnode the job reports into. Its node and
+	// sharing are read from the vnode authority at check time; pin is what
+	// they were when the job was built.
+	vnode string
+	pin   vnodeOwnership
+	// node and sharing of a shared job that does not report into a vnode.
+	node    string
+	sharing nodeSharing
+}
+
+// holdingOf returns the node holding of a constructed job: every job that
+// reports into a vnode, and a shared job whose collector declares its node.
+// Other jobs hold no node.
+func holdingOf(config confgroup.Config, unit *ownershipunit.Unit, vnode vnodeOwnership) *nodeHolding {
+	label := config.Module() + ":" + config.Name()
+	if name := config.Vnode(); name != "" {
+		return &nodeHolding{
+			label: label,
+			vnode: name,
+			pin:   vnode,
+		}
+	}
+	if unit == nil || unit.Node == "" {
+		return nil
+	}
+	return &nodeHolding{
+		label: label,
+		node:  unit.Node,
+		sharing: nodeSharing{
+			shared: true,
+			unit:   unit.ID,
+			group:  unit.Group,
+		},
+	}
+}
+
+// waitingHolding returns the node holding of a shared job that waits for
+// ownership, from its configuration and unit: the unit of a vnode job is the
+// vnode's.
+func waitingHolding(config confgroup.Config, unit ownershipunit.Unit) *nodeHolding {
+	var vnode vnodeOwnership
+	if config.Vnode() != "" {
+		vnode = vnodeOwnership{
+			nodeSharing: nodeSharing{
+				shared: true,
+				unit:   unit.ID,
+				group:  unit.Group,
+			},
+			node: unit.Node,
+		}
+	}
+	return holdingOf(config, &unit, vnode)
+}
+
+// nodeIndex holds the node of every admitted job of one run that holds one.
+// A job holds its node from its install or standby commit until a graph
+// change removes, disables or unshares it; its next install or standby
+// commit replaces the holding. Changes are made in the apply of job graph
+// transactions, which hold the job graph claim; the lock also serves the
+// vnode route's commit cleanup.
+type nodeIndex struct {
+	mu      sync.Mutex
+	jobs    map[string]*nodeHolding        // job ID → holding
+	byNode  map[string]map[string]struct{} // node → job IDs (declared node, or the vnode's pinned node)
+	byVnode map[string]map[string]struct{} // vnode name → job IDs
+	waiting map[string]struct{}            // jobs waiting because of a conflict
+}
+
+func newNodeIndex() *nodeIndex {
+	return &nodeIndex{
+		jobs:    make(map[string]*nodeHolding),
+		byNode:  make(map[string]map[string]struct{}),
+		byVnode: make(map[string]map[string]struct{}),
+		waiting: make(map[string]struct{}),
+	}
+}
+
+func (h *nodeHolding) indexedNode() string {
+	if h.vnode != "" {
+		return h.pin.node
+	}
+	return h.node
+}
+
+// set records the job's holding, or drops it when h is nil. It returns the
+// jobs waiting on a conflict when the change can resolve one; the caller
+// wakes them.
+func (ni *nodeIndex) set(id string, h *nodeHolding) (wake []string) {
+	ni.mu.Lock()
+	defer ni.mu.Unlock()
+	old := ni.jobs[id]
+	if old == nil && h == nil {
+		return nil
+	}
+	if old != nil {
+		removeIndexed(ni.byNode, old.indexedNode(), id)
+		removeIndexed(ni.byVnode, old.vnode, id)
+		delete(ni.jobs, id)
+	}
+	if h != nil {
+		ni.jobs[id] = h
+		addIndexed(ni.byNode, h.indexedNode(), id)
+		addIndexed(ni.byVnode, h.vnode, id)
+	}
+	if old == nil || (h != nil && *old == *h) {
+		return nil
+	}
+	return ni.takeWaitingLocked()
+}
+
+// wait records a job that waits because of a conflict.
+func (ni *nodeIndex) wait(id string) {
+	ni.mu.Lock()
+	ni.waiting[id] = struct{}{}
+	ni.mu.Unlock()
+}
+
+// takeWaiting returns and forgets the jobs waiting on a conflict.
+func (ni *nodeIndex) takeWaiting() []string {
+	ni.mu.Lock()
+	defer ni.mu.Unlock()
+	return ni.takeWaitingLocked()
+}
+
+func (ni *nodeIndex) takeWaitingLocked() []string {
+	if len(ni.waiting) == 0 {
+		return nil
+	}
+	ids := slices.Collect(maps.Keys(ni.waiting))
+	clear(ni.waiting)
+	return ids
+}
+
+// holding returns the job's holding.
+func (ni *nodeIndex) holding(id string) (nodeHolding, bool) {
+	ni.mu.Lock()
+	defer ni.mu.Unlock()
+	h := ni.jobs[id]
+	if h == nil {
+		return nodeHolding{}, false
+	}
+	return *h, true
+}
+
+// vnodeHolders returns the jobs that report into the vnode.
+func (ni *nodeIndex) vnodeHolders(name string) []string {
+	ni.mu.Lock()
+	defer ni.mu.Unlock()
+	return slices.Sorted(maps.Keys(ni.byVnode[name]))
+}
+
+// conflict returns the label of another job that writes node with a
+// different sharing than sharing, or "" when there is none. Jobs of the
+// vnode named skip are not compared: they share it by definition. vnode
+// reads a vnode's current ownership.
+func (ni *nodeIndex) conflict(
+	id string,
+	node string,
+	sharing nodeSharing,
+	skip string,
+	vnode func(string) (vnodeOwnership, bool),
+) string {
+	if node == "" {
+		return ""
+	}
+	ni.mu.Lock()
+	defer ni.mu.Unlock()
+	var conflicts []string
+	for other := range ni.byNode[node] {
+		h := ni.jobs[other]
+		if other == id || h == nil {
+			continue
+		}
+		otherSharing := h.sharing
+		if h.vnode != "" {
+			if h.vnode == skip {
+				continue
+			}
+			current, ok := vnode(h.vnode)
+			if !ok || current.node != node {
+				continue
+			}
+			otherSharing = current.nodeSharing
+		}
+		if otherSharing != sharing {
+			conflicts = append(conflicts, h.label)
+		}
+	}
+	if len(conflicts) == 0 {
+		return ""
+	}
+	return slices.Min(conflicts)
+}
+
+func addIndexed(index map[string]map[string]struct{}, key, id string) {
+	if key == "" {
+		return
+	}
+	ids := index[key]
+	if ids == nil {
+		ids = make(map[string]struct{})
+		index[key] = ids
+	}
+	ids[id] = struct{}{}
+}
+
+func removeIndexed(index map[string]map[string]struct{}, key, id string) {
+	if ids := index[key]; ids != nil {
+		delete(ids, id)
+		if len(ids) == 0 {
+			delete(index, key)
+		}
+	}
+}
+
+// nodeConflictError is the public reason a job breaks the node rule.
+func nodeConflictError(other string) error {
+	message := fmt.Sprintf(
+		"high availability: the job writes the same node as job '%s', which is shared differently; "+
+			"jobs of one node need the same ha setting",
+		other,
+	)
+	return dyncfg.NewPublicError(message, fmt.Errorf("%s", message))
+}
+
+// keepsNodeHolding reports whether a graph change keeps a job's node
+// holding: the job stays enabled and still sets ha or references a vnode.
+func keepsNodeHolding(postimage *dyncfg.GraphConfig) bool {
+	if postimage == nil || postimage.Status == dyncfg.StatusDisabled.String() {
+		return false
+	}
+	var config struct {
+		HA    any    `yaml:"ha"`
+		Vnode string `yaml:"vnode"`
+	}
+	if err := yaml.Unmarshal(postimage.Payload, &config); err != nil {
+		return true // the job's next build decides
+	}
+	return config.HA != nil || config.Vnode != ""
+}

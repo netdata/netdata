@@ -58,6 +58,8 @@ type OwnershipGate interface {
 	// Release drops the job's registration; the unit is released when no
 	// other job holds it.
 	Release(id string)
+	// Recheck queues the ownership check of the jobs without blocking.
+	Recheck(ids ...string)
 }
 
 // ownershipWaitMessage answers a restart whose rebuilt job waits for
@@ -161,6 +163,10 @@ func (dcjc *DynCfgJobController) prepareOwnershipWait(
 	permit lifecycle.LongLivedPermit,
 	unit ownershipunit.Unit,
 ) (lifecycle.PreparedResourceTransaction, error) {
+	holding := waitingHolding(attempt.spec.config, unit)
+	if conflict := dcjc.checkNodeRule(scope.ID, holding); conflict != nil {
+		return dcjc.prepareNodeConflictWait(ctx, attempt, current, scope, permit, conflict)
+	}
 	token := attempt.spec.work.Token
 	delta, err := dcjc.candidates.prepareOutcome(
 		scope.ID,
@@ -202,6 +208,7 @@ func (dcjc *DynCfgJobController) prepareOwnershipWait(
 	gate := dcjc.ownershipGate()
 	// The commit registered unit; the wait only reads the decision.
 	wait := func() {
+		dcjc.holdNode(scope.ID, holding)
 		if !dcjc.scheduler.accepted.waitForOwnership(scope.ID, attempt.token) || gate == nil {
 			return
 		}
@@ -217,18 +224,23 @@ func (dcjc *DynCfgJobController) prepareOwnershipWait(
 	}, nil
 }
 
-// ownershipInstalled records an installed shared successor with the gate.
-// The installing commit already reconciled the job's claim: an unshared
-// successor released the unit of its shared predecessor.
+// ownershipInstalled records an installed shared successor with the gate,
+// and the successor's node holding with the node index. The installing commit
+// already reconciled the job's claim: an unshared successor released the unit
+// of its shared predecessor.
 func (dcjc *DynCfgJobController) ownershipInstalled(id string, successor PreparedJob) func() {
 	gate := dcjc.ownershipGate()
 	if gate == nil || successor.state == nil {
 		return nil
 	}
-	if _, shared := successor.state.constructed.OwnershipUnit(); !shared {
-		return nil
+	_, shared := successor.state.constructed.OwnershipUnit()
+	holding := successor.state.constructed.nodeHolding
+	return func() {
+		if shared {
+			gate.Installed(id)
+		}
+		dcjc.holdNode(id, holding)
 	}
-	return func() { gate.Installed(id) }
 }
 
 func (dcjc *DynCfgJobController) ownershipStopped(id string) func() {
@@ -256,8 +268,9 @@ func (dcjc *DynCfgJobController) CheckOwnership(ctx context.Context, id string) 
 }
 
 // planOwnershipCheck stops an installed shared job whose member no longer
-// collects its unit, keeps it enabled, and re-arms accepted activation in the
-// same transaction. The re-armed activation reaches the gate and commits the
+// collects its unit, or an installed job whose vnode changed how it is
+// shared since the job was built, keeps it enabled, and re-arms accepted
+// activation in the same transaction. The re-armed activation reaches the gate and commits the
 // standby wait or installs again. Every other job is left alone.
 func (dcjc *DynCfgJobController) planOwnershipCheck(id string) jobmgr.WorkPlan {
 	return jobmgr.WorkPlan{
@@ -276,6 +289,9 @@ func (dcjc *DynCfgJobController) planOwnershipCheck(id string) jobmgr.WorkPlan {
 				gate := dcjc.ownershipGate()
 				if gate == nil || current == nil || !exists {
 					return dcjc.noop(scope, current, permit, noResponseResult())
+				}
+				if dcjc.vnodeResharedSinceBuild(id) {
+					return dcjc.prepareDependentStop(ctx, record, current, scope, permit, false, nil)
 				}
 				if collect, registered := gate.Granted(id); collect || !registered {
 					return dcjc.noop(scope, current, permit, noResponseResult())

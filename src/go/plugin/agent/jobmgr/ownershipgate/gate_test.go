@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
@@ -273,6 +274,43 @@ func TestGateInstalledChecksAnsweredStandby(t *testing.T) {
 	run.Installed("job")
 	require.Eventually(t, func() bool { return checker.count("job") > 0 }, 5*time.Second, time.Millisecond,
 		"the installed job is not checked")
+}
+
+func TestGateReconcileRegistersChangedNode(t *testing.T) {
+	gate, consumer, clock := newTestGate(t)
+	run := gate.NewRun()
+	nodeOf := func() string {
+		consumer.mu.Lock()
+		defer consumer.mu.Unlock()
+		return uuid.UUID(consumer.keys["job"].NodeID).String()
+	}
+	at := func(node string) ownershipunit.Unit {
+		u := unit("a")
+		u.Node = node
+		return u
+	}
+	const nodeA, nodeB, nodeC = "11111111-1111-1111-1111-111111111111",
+		"22222222-2222-2222-2222-222222222222",
+		"33333333-3333-3333-3333-333333333333"
+
+	run.Reconcile("job", at(nodeA), "config-1", false)
+	consumer.set("manual:a", true)
+	run.Installed("job")
+
+	run.Reconcile("job", at(nodeB), "config-2", false)
+	require.Equal(t, nodeB, nodeOf(), "a held claim registers the new node")
+	require.True(t, run.Collects("job", at(nodeB)), "the unit keeps its decision")
+	_, collecting := consumer.state()
+	require.Equal(t, map[string]bool{"job": true}, collecting, "the installed runtime keeps reporting")
+
+	run.Reconcile("job", at(nodeC), "config-3", true)
+	require.Equal(t, nodeC, nodeOf(), "a dormant claim registers the new node")
+	want := map[string]Claim{"job": {
+		Unit:     at(nodeC),
+		Claimant: "config-3",
+		Deadline: clock.Now().Add(DormantClaimGrace),
+	}}
+	require.Equal(t, want, gate.Claims())
 }
 
 func TestGateIgnoresRetiredRun(t *testing.T) {
