@@ -11,9 +11,16 @@ import (
 // collectTables reads the table statistics and the table I/O statistics of every collected database. Each query has
 // its own failure state; the I/O statistics establish a table's identity on their own when the statistics are not read.
 func (c *Collector) collectTables(now time.Time) {
+	interval := c.updateInterval()
 	c.forEachDatabase(func(name string, db *sql.DB) {
-		statsRead := c.runDatabaseQuery(now, opTableStats, name, func() error { return c.collectTableStatsIn(db) })
-		c.runDatabaseQuery(now, opTableIO, name, func() error { return c.collectTableIOIn(db, statsRead) })
+		statsRead := c.runDatabaseQuery(
+			now,
+			opTableStats,
+			interval,
+			name,
+			func() error { return c.collectTableStatsIn(db) },
+		)
+		c.runDatabaseQuery(now, opTableIO, interval, name, func() error { return c.collectTableIOIn(db, statsRead) })
 	})
 }
 

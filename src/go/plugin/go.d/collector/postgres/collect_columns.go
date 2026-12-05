@@ -9,7 +9,7 @@ import (
 )
 
 func (c *Collector) collectNullColumns(now time.Time) {
-	c.queryEachDatabase(now, opNullColumns, c.collectNullColumnsIn)
+	c.queryEachDatabase(now, opNullColumns, c.slowQueryInterval(), c.collectNullColumnsIn)
 }
 
 func (c *Collector) collectNullColumnsIn(db *sql.DB) error {

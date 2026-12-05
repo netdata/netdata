@@ -8,6 +8,12 @@ import (
 
 const slowQueriesInterval = 5 * time.Minute
 
+// slowQueryInterval is how often the slow queries (bloat and column statistics) run: every slowQueriesInterval, or
+// every cycle when the update interval is longer.
+func (c *Collector) slowQueryInterval() time.Duration {
+	return max(slowQueriesInterval, c.updateInterval())
+}
+
 const (
 	pgVersion94 = 9_04_00
 	pgVersion10 = 10_00_00

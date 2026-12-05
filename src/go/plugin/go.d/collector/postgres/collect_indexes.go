@@ -10,7 +10,7 @@ import (
 )
 
 func (c *Collector) collectIndexes(now time.Time) {
-	c.queryEachDatabase(now, opIndexStats, c.collectIndexStatsIn)
+	c.queryEachDatabase(now, opIndexStats, c.updateInterval(), c.collectIndexStatsIn)
 }
 
 func (c *Collector) collectIndexStatsIn(db *sql.DB) error {

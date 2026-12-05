@@ -132,8 +132,8 @@ func (s *queryStatus) succeeded(key queryKey) {
 	delete(s.backoff, key)
 }
 
-// failed delays the query: one update interval after its first failure, twice the previous delay after each further
-// one, up to queryRetryMax. It returns the delay.
+// failed delays the query: one interval (how often the query runs) after its first failure, twice the previous delay
+// after each further one, up to queryRetryMax or the interval when it is longer. It returns the delay.
 func (s *queryStatus) failed(key queryKey, now time.Time, interval time.Duration) time.Duration {
 	b := s.backoff[key]
 	if b == nil {
@@ -141,9 +141,10 @@ func (s *queryStatus) failed(key queryKey, now time.Time, interval time.Duration
 		s.backoff[key] = b
 	}
 	b.failures++
-	delay := queryRetryMax
+	maxDelay := max(queryRetryMax, interval)
+	delay := maxDelay
 	if shift := b.failures - 1; shift < 16 {
-		delay = min(interval<<shift, queryRetryMax)
+		delay = min(interval<<shift, maxDelay)
 	}
 	b.retryAt = now.Add(delay)
 	return delay
@@ -163,9 +164,9 @@ func (c *Collector) updateInterval() time.Duration {
 }
 
 // runQuery runs a server-wide collection query unless it waits for a retry. It returns an error only when the cycle
-// cannot go on: the connection failed, or a second query timed out in this cycle (the server is not answering; pgx
-// closes the session on a timeout and the server keeps running the abandoned statement). A failure of the query
-// itself is logged, delays its next attempt and leaves its metrics unwritten.
+// cannot go on: the connection failed, or a second query timed out in this cycle (a server that does not answer within
+// the timeout would make every remaining query wait for it; pgx cancels the timed-out statement and closes its
+// session). A failure of the query itself is logged, delays its next attempt and leaves its metrics unwritten.
 func (c *Collector) runQuery(now time.Time, op operation, run func() error) error {
 	key := queryKey{
 		op: op,
@@ -214,15 +215,21 @@ func (c *Collector) runQueries(now time.Time, queries []collectionQuery) error {
 	return nil
 }
 
-// runDatabaseQuery runs a query in one database unless it waits for a retry, and reports whether it succeeded. Its
-// failures never stop the cycle: a connection failure is retried in the next cycle, a failure of the query itself
-// delays its next attempt like a server-wide query.
-func (c *Collector) runDatabaseQuery(now time.Time, op operation, dbname string, run func() error) bool {
+// runDatabaseQuery runs a query in one database unless it waits for a retry, and reports whether it succeeded. interval
+// is how often the query runs. Its failures never stop the cycle: a connection failure is retried in its next run, a
+// failure of the query itself delays its next attempt like a server-wide query.
+func (c *Collector) runDatabaseQuery(
+	now time.Time,
+	op operation,
+	interval time.Duration,
+	dbname string,
+	run func() error,
+) bool {
 	key := queryKey{
 		op:       op,
 		database: dbname,
 	}
-	if !c.queries.due(key, now, c.updateInterval()) {
+	if !c.queries.due(key, now, interval) {
 		return false
 	}
 	err := run()
@@ -231,7 +238,7 @@ func (c *Collector) runDatabaseQuery(now time.Time, op operation, dbname string,
 		return true
 	}
 	if !connectionLost(err) {
-		delay := c.queries.failed(key, now, c.updateInterval())
+		delay := c.queries.failed(key, now, interval)
 		err = fmt.Errorf("%v; trying again in %s", err, delay)
 	}
 	c.warnDatabaseQuery(op.String(), dbname, err)

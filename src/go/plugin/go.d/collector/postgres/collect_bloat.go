@@ -9,7 +9,7 @@ import (
 )
 
 func (c *Collector) collectBloat(now time.Time) {
-	c.queryEachDatabase(now, opBloat, c.collectBloatIn)
+	c.queryEachDatabase(now, opBloat, c.slowQueryInterval(), c.collectBloatIn)
 }
 
 func (c *Collector) collectBloatIn(db *sql.DB) error {

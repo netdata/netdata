@@ -135,6 +135,14 @@ func TestQueryStatus_Backoff(t *testing.T) {
 	)
 	assert.Equal(t, queryRetryMax, delays[len(delays)-1])
 
+	// A query that runs less often than queryRetryMax waits for its next run.
+	slow := queryKey{
+		op: opBloat,
+	}
+	assert.Equal(t, 10*time.Minute, s.failed(slow, start, 10*time.Minute))
+	assert.Equal(t, 10*time.Minute, s.failed(slow, start, 10*time.Minute))
+	s.succeeded(slow)
+
 	s.succeeded(key)
 	assert.True(t, s.due(key, start, interval))
 	assert.Equal(t, interval, s.failed(key, start, interval), "a success resets the delay")
@@ -205,7 +213,27 @@ func (h *failureHarness) collect(
 	if first {
 		expectStatementsNotInstalled(h.t, h.mock)
 	}
+	var injected int
+	for _, q := range queries {
+		if _, ok := fail[q.query]; ok && !skip[q.query] {
+			injected++
+		}
+	}
+	failures := make(map[queryKey]int)
+	for key, b := range h.c.queries.backoff {
+		failures[key] = b.failures
+	}
+
 	err := collectCycle(h.t, h.c)
+
+	// Each injected failure, and nothing else, delays its query: a query the test did not plan fails too.
+	var failed int
+	for key, b := range h.c.queries.backoff {
+		if b.failures > failures[key] {
+			failed++
+		}
+	}
+	assert.Equal(h.t, injected, failed, "collection queries that failed in this cycle")
 	h.now = h.now.Add(h.c.updateInterval())
 	return committedSeries(h.c), err
 }
@@ -286,20 +314,28 @@ func TestCollector_FailingQueryBacksOff(t *testing.T) {
 
 	// Delays of one, then two update intervals: the third cycle skips the query, the fourth retries it.
 	for i, step := range []struct {
-		fail    map[string]error
-		skip    map[string]bool
-		written bool
+		fail map[string]error
+		skip map[string]bool
+		// failures counts the query's consecutive failures after the cycle; the query is written when it is 0.
+		failures int
 	}{
-		{fail: refused},
-		{fail: refused},
-		{skip: map[string]bool{walWrites: true}},
-		{written: true},
-		{written: true},
+		{fail: refused, failures: 1},
+		{fail: refused, failures: 2},
+		{skip: map[string]bool{walWrites: true}, failures: 2},
+		{},
+		{},
 	} {
 		mx, err := h.collect(primaryCycleQueries(i == 0), step.fail, step.skip)
 		require.NoError(t, err, "cycle %d", i+1)
 		assert.Contains(t, mx, "server_uptime", "cycle %d", i+1)
-		if step.written {
+		var failures int
+		if b := h.c.queries.backoff[queryKey{
+			op: opWALWrites,
+		}]; b != nil {
+			failures = b.failures
+		}
+		assert.Equal(t, step.failures, failures, "cycle %d", i+1)
+		if step.failures == 0 {
 			assert.Contains(t, mx, "wal_writes", "cycle %d", i+1)
 		} else {
 			assert.NotContains(t, mx, "wal_writes", "cycle %d", i+1)
@@ -321,14 +357,117 @@ func TestCollector_SettingsReadAgainUntilBothSucceed(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, mx, "server_connections_utilization")
 	assert.Contains(t, mx, "locks_utilization")
+	assert.True(t, h.c.server.settingsCheckedAt.IsZero(), "a failed read leaves the settings due")
 
+	bothRead := h.now
 	mx, err = h.collect(append(settings, primaryCycleQueries(false)...), nil, nil)
 	require.NoError(t, err)
 	assert.Contains(t, mx, "server_connections_utilization")
+	assert.Equal(t, bothRead, h.c.server.settingsCheckedAt)
 
 	// Both settings read: the next read is due after recheckSettingsInterval.
 	_, err = h.collect(primaryCycleQueries(false), nil, nil)
 	require.NoError(t, err)
+	assert.Equal(t, bothRead, h.c.server.settingsCheckedAt)
+	assert.Empty(t, h.c.queries.backoff)
+}
+
+func TestCollector_SlowQueryFailureWaitsForItsNextRun(t *testing.T) {
+	h := newFailureHarness(t)
+	start := h.now
+	_, err := h.collect(
+		primaryCycleQueries(true),
+		map[string]error{
+			queryStatUserTables(false):  pgError("ERROR", "42501"),
+			queryBloat(false):           pgError("ERROR", "57014"),
+			queryColumnNullStats(false): pgError("ERROR", "42501"),
+		},
+		nil,
+	)
+	require.NoError(t, err)
+
+	retryIn := func() map[operation]time.Duration {
+		delays := make(map[operation]time.Duration)
+		for key, b := range h.c.queries.backoff {
+			delays[key.op] = b.retryAt.Sub(start)
+		}
+		return delays
+	}
+	// The bloat and column statistics queries run every slowQueriesInterval, the table statistics every cycle.
+	assert.Equal(
+		t,
+		map[operation]time.Duration{
+			opTableStats:  time.Second,
+			opBloat:       slowQueriesInterval,
+			opNullColumns: slowQueriesInterval,
+		},
+		retryIn(),
+	)
+}
+
+func TestCollector_FailedReadDiscardsItsRows(t *testing.T) {
+	clean := newFailureHarness(t)
+	_, err := clean.collect(primaryCycleQueries(true), nil, nil)
+	require.NoError(t, err)
+	baseline, err := clean.collect(primaryCycleQueries(false), nil, nil)
+	require.NoError(t, err)
+
+	// The second cycle's query fails after its first row ("postgres"); the databases stay listed.
+	tests := map[string]struct {
+		query string
+		drop  func(key string) bool
+	}{
+		"database statistics": {
+			query: queryDatabaseStats(),
+			drop: hasPrefix("db_numbackends", "db_xact_", "db_blks_", "db_tup_", "db_temp_", "db_deadlocks",
+				"databases_count"),
+		},
+		"database size": {
+			query: queryDatabaseSize(140004), drop: hasPrefix("db_size"),
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			h := newFailureHarness(t)
+			_, err := h.collect(primaryCycleQueries(true), nil, nil)
+			require.NoError(t, err)
+			fail := map[string]error{tc.query: failAfterFirstRow{pgError("ERROR", "57014")}}
+			got, err := h.collect(primaryCycleQueries(false), fail, nil)
+			require.NoError(t, err)
+			assert.Equal(t, without(t, baseline, tc.drop), got)
+		})
+	}
+}
+
+func TestCollector_FailedConflictsReadDiscardsItsRows(t *testing.T) {
+	c := New()
+	c.UpdateEvery = 1
+	require.NoError(t, c.Init(context.Background()))
+	db, mock := newMock(t)
+	c.db, c.server.version, c.server.inRecovery = db, 140004, new(true)
+	now := time.Unix(1_800_000_000, 0)
+	conflicts := seriesKey("db_confl_lock", "database", "postgres")
+
+	for i, rows := range []*sqlmock.Rows{
+		mustMockRows(t, dataVer140004DatabaseConflicts),
+		mustMockRows(t, dataVer140004DatabaseConflicts).RowError(1, pgError("ERROR", "57014")),
+	} {
+		c.resetMetrics()
+		mockExpect(t, mock, queryDatabaseStats(), dataVer140004DatabaseStats)
+		runCollectionQuery(t, c, opDatabaseStats, c.collectDatabaseStats)
+		mock.ExpectQuery(queryDatabaseConflicts()).WillReturnRows(rows)
+		require.NoError(
+			t,
+			c.runQuery(now.Add(time.Duration(i)*time.Second), opDatabaseConflicts, c.collectDatabaseConflicts),
+		)
+		mx := publishCycle(t, c)
+		if i == 0 {
+			assert.Contains(t, mx, conflicts)
+		} else {
+			assert.NotContains(t, mx, conflicts, "rows read before the failure are discarded")
+		}
+	}
+	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestCollector_FailedListingKeepsEntities(t *testing.T) {
@@ -435,22 +574,22 @@ func TestCollector_DatabaseQueryFailures(t *testing.T) {
 		return func() error { runs++; return err }
 	}
 
-	assert.False(t, c.runDatabaseQuery(now, opIndexStats, "app", run(pgError("ERROR", "42501"))))
+	assert.False(t, c.runDatabaseQuery(now, opIndexStats, time.Second, "app", run(pgError("ERROR", "42501"))))
 	assert.False(
 		t,
-		c.runDatabaseQuery(now.Add(400*time.Millisecond), opIndexStats, "app", run(nil)),
+		c.runDatabaseQuery(now.Add(400*time.Millisecond), opIndexStats, time.Second, "app", run(nil)),
 		"waits for the retry",
 	)
 	assert.Equal(t, 1, runs)
-	assert.True(t, c.runDatabaseQuery(now.Add(time.Second), opIndexStats, "app", run(nil)))
+	assert.True(t, c.runDatabaseQuery(now.Add(time.Second), opIndexStats, time.Second, "app", run(nil)))
 	assert.Empty(t, c.queries.backoff)
 
 	// A connection failure is tried again in the next cycle.
-	assert.False(t, c.runDatabaseQuery(now, opBloat, "app", run(pgError("FATAL", "57P01"))))
+	assert.False(t, c.runDatabaseQuery(now, opBloat, time.Second, "app", run(pgError("FATAL", "57P01"))))
 	assert.Empty(t, c.queries.backoff)
 
 	// A database that is no longer collected forgets its failures.
-	c.runDatabaseQuery(now, opIndexStats, "app", run(pgError("ERROR", "42501")))
+	c.runDatabaseQuery(now, opIndexStats, time.Second, "app", run(pgError("ERROR", "42501")))
 	c.secondaryDBs["app"] = &secondaryDB{}
 	c.removeSecondaryDatabase("app", c.secondaryDBs["app"])
 	assert.Empty(t, c.queries.backoff)

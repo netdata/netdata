@@ -108,9 +108,9 @@ func (c *Collector) warnDatabaseQuery(operation, dbname string, err error) {
 }
 
 // queryEachDatabase runs a per-database query in every collected database (runDatabaseQuery).
-func (c *Collector) queryEachDatabase(now time.Time, op operation, query func(*sql.DB) error) {
+func (c *Collector) queryEachDatabase(now time.Time, op operation, interval time.Duration, query func(*sql.DB) error) {
 	c.forEachDatabase(func(name string, db *sql.DB) {
-		c.runDatabaseQuery(now, op, name, func() error { return query(db) })
+		c.runDatabaseQuery(now, op, interval, name, func() error { return query(db) })
 	})
 }
 

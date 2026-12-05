@@ -158,13 +158,24 @@ func primaryCycleQueries(first bool) []mockQuery {
 	return qs
 }
 
+// failAfterFirstRow, as a fail value of expectQueries, returns the query's first row and then the error.
+type failAfterFirstRow struct{ err error }
+
+func (f failAfterFirstRow) Error() string { return f.err.Error() }
+
 // expectQueries expects the queries in order. A query in fail returns its error instead of rows; a query in skip
 // must not be sent.
 func expectQueries(t *testing.T, m sqlmock.Sqlmock, queries []mockQuery, fail map[string]error, skip map[string]bool) {
 	t.Helper()
 	for _, q := range queries {
-		switch err, failed := fail[q.query]; {
+		err, failed := fail[q.query]
+		afterFirstRow, midResult := err.(failAfterFirstRow)
+		switch {
 		case skip[q.query]:
+		case midResult:
+			m.ExpectQuery(q.query).
+				WillReturnRows(mustMockRows(t, q.rows).RowError(1, afterFirstRow.err)).
+				RowsWillBeClosed()
 		case failed:
 			m.ExpectQuery(q.query).WillReturnError(err)
 		default:

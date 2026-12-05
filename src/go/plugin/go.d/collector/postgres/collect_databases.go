@@ -21,7 +21,7 @@ func (c *Collector) collectDatabaseStats() error {
 	q := queryDatabaseStats()
 
 	var m *dbMetrics
-	return c.queryRows(q, func(column, value string, _ bool) {
+	err := c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "datname":
 			m = c.getDBMetrics(value)
@@ -58,13 +58,20 @@ func (c *Collector) collectDatabaseStats() error {
 			m.deadlocks = parseInt(value)
 		}
 	})
+	if err != nil {
+		// A failed read keeps none of its rows.
+		for _, m := range c.mx.dbs {
+			m.statsRead = false
+		}
+	}
+	return err
 }
 
 func (c *Collector) collectDatabaseSize() error {
 	q := queryDatabaseSize(c.server.version)
 
 	var m *dbMetrics
-	return c.queryRows(q, func(column, value string, _ bool) {
+	err := c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "datname":
 			m = c.getDBMetrics(value)
@@ -72,13 +79,19 @@ func (c *Collector) collectDatabaseSize() error {
 			m.size = new(parseInt(value))
 		}
 	})
+	if err != nil {
+		for _, m := range c.mx.dbs {
+			m.size = nil
+		}
+	}
+	return err
 }
 
 func (c *Collector) collectDatabaseConflicts() error {
 	q := queryDatabaseConflicts()
 
 	var m *dbMetrics
-	return c.queryRows(q, func(column, value string, _ bool) {
+	err := c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "datname":
 			m = c.getDBMetrics(value)
@@ -95,6 +108,12 @@ func (c *Collector) collectDatabaseConflicts() error {
 			m.conflDeadlock = parseInt(value)
 		}
 	})
+	if err != nil {
+		for _, m := range c.mx.dbs {
+			m.conflictsRead = false
+		}
+	}
+	return err
 }
 
 func (c *Collector) collectDatabaseLocks() error {
