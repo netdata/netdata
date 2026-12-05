@@ -516,7 +516,7 @@ func TestGateWarnsWithInvalidUnitReason(t *testing.T) {
 	long.Label.Job = string(bytes.Repeat([]byte("j"), 256))
 
 	run := gate.NewRun()
-	require.True(t, run.Wait("long", long))
+	require.True(t, wait(run, "long", long))
 	require.Contains(t, out.String(), "collects without coordination")
 	require.Contains(t, out.String(), "job must be 1 to 255 bytes")
 }
