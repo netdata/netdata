@@ -72,9 +72,11 @@ requests follow the exceptions above. Remote mutation or durable local state sel
    different jobs another). Trace one successful cycle and one cycle with unfinished cleanup before designing the
    engine. If housekeeping would stop measurement, either state the real dependency or separate the two state
    dimensions; do not shorten a safety interval to hide the stall. For a target several Agents may poll, decide what
-   identifies it from configuration alone (`src/go/plugin/framework/ownershipunit/README.md#target-identity`). The job
-   manager parks a shared job that another Agent collects in `standby`
-   (`src/go/plugin/agent/jobmgr/ARCHITECTURE.md#the-ownership-gate`); the collector adds no coordination of its own.
+   identifies it from configuration alone (`src/go/plugin/framework/ownershipunit/README.md#target-identity`); a
+   collector that creates a node declares that node's GUID. The job manager parks a shared job that another Agent
+   collects in `standby` (`src/go/plugin/agent/jobmgr/ARCHITECTURE.md#the-ownership-gate`) and keeps the jobs of one
+   node on one unit (`src/go/plugin/agent/jobmgr/ARCHITECTURE.md#the-node-rule`); the collector adds no coordination
+   of its own.
 5. **Operator surface.** One decision record row per proposed option, the mode form as a user task, and the
    consumer traces for defaults and null: `operator-surface.md`. List the implementation details you intentionally do
    not expose.

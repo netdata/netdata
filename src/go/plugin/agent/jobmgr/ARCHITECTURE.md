@@ -1002,6 +1002,35 @@ collects.
 `composition/ownership_gate_test.go` drives these rules through the real kernel; `ownershipgate/gate_provider_test.go`
 runs the gate's consumer against a provider over the platform transport.
 
+### The node rule
+
+Within one plugin, jobs whose node GUID is known from configuration and equal have the same unit and the same sharing.
+Two jobs of one vnode always agree, so conflicts come from a collector-declared node: declared against a vnode GUID,
+or declared against declared.
+
+- **Who holds a node.** Every job that reports into a configured vnode, and every shared job whose collector declares
+  its node (`ownershipunit.Unit.Node`). An unshared job without a vnode holds nothing and makes no collector call, so
+  a shared job and an unshared twin that write one node are not detected (the same happens without high
+  availability). The index (`joboutput/ownership_node.go`) is per run; a job holds its node from its install or
+  standby commit until a graph change removes it, disables it, or leaves it without `ha` and a vnode.
+- **First holder keeps the node.** A vnode holder is compared with the vnode's current sharing. Members load equal
+  configuration files in the same order; DynCfg jobs added in a different order on different members can be refused
+  on different sides, and the message makes that visible.
+- **Where it is checked.** Before the standby commit and before the deciding read of an installation. A job that
+  breaks the rule is not admitted: its activation waits on its `ownership` dependency, accepted, with a warning
+  naming the other job, and wakes when a holding changes or a vnode commits. Interactive UPDATE and RESTART also
+  check their preflight and reply `400` naming the other job. ENABLE keeps its contract: it accepts enabled intent,
+  and the activation waits.
+- **Vnode edits.** A vnode `add` or `update` that would make its jobs break the rule is rejected with `400`. A
+  committed edit that changes the vnode's sharing, unit or GUID while it is shared on either side rebuilds its jobs:
+  the gate queues an ownership check of every installed job of the vnode, which stops it and re-arms activation; a
+  standby job wakes on its `vnode` dependency; a build that started before the edit is not installed
+  (`vnodeCurrent`). Edits of an unshared vnode rebuild nothing.
+- **Across plugins.** The rule is per plugin. Jobs of one node in two plugins of one member get the same answer from
+  the provider; a node shared in one plugin and unshared in another is not detected.
+
+`composition/ownership_node_test.go` drives these rules through the real kernel.
+
 ### V1 vs V2
 
 Job Manager orchestrates both collector contracts identically; only the runtime adapter differs

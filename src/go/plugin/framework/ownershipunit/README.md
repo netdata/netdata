@@ -46,6 +46,11 @@ behavior: collectors do nothing for it.
   no address, endpoint, credential or secret reference into either in clear: they hold names as written (plugin,
   module, job, a manual unit name), a node GUID (a configured vnode's, or the one a collector declares) or a target
   hash. A name is the operator's choice, so a job or unit named after a host shows that host.
+- The unit carries `Node`, the canonical GUID of the node the job writes when configuration names it: its configured
+  vnode's GUID, or the node its collector declares. A job with a manual name still asks the collector, only to name
+  the node: a declaration error then leaves the node unknown and does not fail the job. The job manager's
+  [node rule](../../agent/jobmgr/ARCHITECTURE.md#the-node-rule) checks it, and the gate reports it to the provider as
+  the unit's `NodeID`.
 - The unit is fixed when the job is constructed (`joboutput.ConstructedJob.OwnershipUnit`). Resolution errors fail
   construction as invalid configuration with a public message.
 
