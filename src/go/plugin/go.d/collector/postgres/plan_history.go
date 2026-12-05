@@ -59,34 +59,36 @@ func newPlanHistory(root string, host *eventjournal.HostIdentity) *PlanHistory {
 	}
 	h.writer = eventjournal.NewSharedWriter(eventjournal.SharedWriterConfig[*pgfunc.PlanEvent]{
 		Writer: eventjournal.WriterConfig[*pgfunc.PlanEvent]{
-			Dir:       h.dir,
-			Source:    pgfunc.PlanHistoryOwner,
-			Policy:    policy,
-			Encoder:   pgfunc.PlanEventEncoder{},
-			Name:      "postgres plan history",
-			OnFailure: h.reportFailure,
+			Dir:     h.dir,
+			Source:  pgfunc.PlanHistoryOwner,
+			Policy:  policy,
+			Encoder: pgfunc.PlanEventEncoder{},
+			Name:    "postgres plan history",
+			OnFailure: func(err error) {
+				h.reportFailure(func() { h.Errorf("plan history journal failed, the next event reopens it: %v", err) })
+			},
 		},
 		Host: host.Fresh,
 	})
 	return h
 }
 
-// reportFailure keeps logging outside the stream worker and the finalizer. A stalled
-// destination holds at most one report across all attempts to reopen the journal.
-func (h *PlanHistory) reportFailure(err error) {
+// reportFailure keeps a stalled log destination from delaying service shutdown or journal recovery.
+// At most one startup or worker diagnostic can be outstanding.
+func (h *PlanHistory) reportFailure(report func()) {
 	if !h.reportingFailure.CompareAndSwap(false, true) {
 		return
 	}
 	go func() {
 		defer h.reportingFailure.Store(false)
-		h.Errorf("plan history journal failed, the next event reopens it: %v", err)
+		report()
 	}()
 }
 
 // Run opens an existing stream, then waits for shutdown.
 func (h *PlanHistory) Run(ctx context.Context) {
-	if err := h.writer.OpenExisting(ctx); err != nil && !errors.Is(err, eventjournal.ErrClosed) {
-		h.Warningf("opening the plan history journal: %v", err)
+	if err := h.writer.OpenExisting(ctx); err != nil && ctx.Err() == nil && !errors.Is(err, eventjournal.ErrClosed) {
+		h.reportFailure(func() { h.Warningf("opening the plan history journal: %v", err) })
 	}
 	<-ctx.Done()
 }

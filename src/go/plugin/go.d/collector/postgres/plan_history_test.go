@@ -174,6 +174,42 @@ func TestPlanHistory_RecoversWhileErrorLoggingIsBlocked(t *testing.T) {
 	assert.Equal(t, "42", rows[0]["PGPLAN_QUERYID"])
 }
 
+func TestPlanHistory_StartupWarningAllowsRecoveryAndShutdown(t *testing.T) {
+	h := newTestPlanHistory(t)
+	first := newPlanHistory(h.root, h.host)
+	t.Cleanup(func() { _ = first.Finalize(context.Background()) })
+	require.NoError(t, first.Write(t.Context(), "test", pgfunc.PlanEvent{Message: "first writer"}))
+
+	log := &blockedHistoryLog{entered: make(chan struct{}), release: make(chan struct{})}
+	defer close(log.release)
+	h.Logger = logger.NewWithWriter(log)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() {
+		h.Run(ctx)
+		close(stopped)
+	}()
+	select {
+	case <-log.entered: // startup reported the journal lease held by the first writer
+	case <-time.After(5 * time.Second):
+		t.Fatal("startup did not report the busy journal")
+	}
+
+	require.NoError(t, first.Finalize(context.Background()))
+	require.NoError(t, h.Write(t.Context(), "test", pgfunc.PlanEvent{Message: "recovered writer"}))
+	cancel()
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("service shutdown waited for the startup warning")
+	}
+	require.NoError(t, h.Finalize(context.Background()))
+	rows := queryPlanHistory(t, h.root, `{"last": 10, "direction": "backward"}`)
+	require.Len(t, rows, 2)
+	assert.Equal(t, "recovered writer", rows[0]["MESSAGE"])
+}
+
 type blockedHistoryLog struct {
 	entered, release chan struct{}
 }
