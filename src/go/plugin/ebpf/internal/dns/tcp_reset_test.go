@@ -100,3 +100,25 @@ func TestTCPResetBelongsToCurrentDNSConnection(t *testing.T) {
 		})
 	}
 }
+
+func TestTCPResetSurvivesStreamAdmissionOnRetransmission(t *testing.T) {
+	var tr tracker
+	for i := range tcpDirectionLimit {
+		tr.observeFrame(tcpTestPeer(i).frameWithTCPHeader(nil, false, 99, testTCPSYN), 1)
+	}
+	link := tcpTestPeer(tcpDirectionLimit)
+	q := tcpPayload(dnsMessage(t, 3, "admitted.example.", dnsmessage.TypeA, false, 0))
+	r := tcpPayload(dnsMessage(t, 3, "admitted.example.", dnsmessage.TypeA, true, 0))
+	tr.observeFrame(link.frameWithTCPHeaderAndAck(q, false, 500, testTCPACK, 900), 10)
+
+	// A slot opens. The next captured segment repeats only the query prefix.
+	tr.observeFrame(tcpTestPeer(0).frameWithTCPHeader(nil, false, 100, testTCPRST), 20)
+	tr.observeFrame(link.frameWithTCPHeaderAndAck(q[:2], false, 500, testTCPACK, 900), 30)
+	end := 500 + uint32(len(q))
+	tr.observeFrame(link.frameWithTCPHeaderAndAck(nil, false, end, testTCPRST|testTCPACK, 900), 40)
+	tr.observeFrame(link.frameWithTCPHeaderAndAck(r, true, 900, testTCPACK, end), 50)
+	require.Empty(t, tr.snapshot(50))
+	expired := link.tcpFlow("admitted.example", dnsmessage.TypeA, 10+queryTimeoutUsec, 0)
+	expired.TimedOut = true
+	require.Equal(t, []Flow{expired}, tr.snapshot(10+queryTimeoutUsec))
+}

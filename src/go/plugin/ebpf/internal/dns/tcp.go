@@ -26,9 +26,10 @@ const (
 // Directions and unanswered questions retain the same connection. Removing
 // its tuple from the index leaves the old questions on their timeout schedule.
 type tcpConnection struct {
-	key     endpoints
-	refs    int
-	aligned *tcpAligned
+	key       endpoints
+	refs      int
+	aligned   *tcpQueryHandshake
+	positions [2]tcpResetPosition
 }
 
 type tcpStreams struct {
@@ -45,7 +46,7 @@ type tcpStream struct {
 	position   *list.Element
 	progress   uint64
 	next       uint32
-	peerACK    tcpAcknowledgment
+	resetPos   *tcpResetPosition
 
 	sawSYN, sawFIN, closed     bool
 	initialSeq, synAck, finSeq uint32
@@ -201,7 +202,8 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 			streams.indexConnection(conn)
 		}
 		conn.refs++
-		s = &tcpStream{connection: conn, key: key, next: seq, sawSYN: syn, initialSeq: packet.sequence, progress: now}
+		s = &tcpStream{connection: conn, key: key, next: seq, sawSYN: syn, initialSeq: packet.sequence, progress: now,
+			resetPos: conn.resetPosition(key)}
 		if syn {
 			s.synAck = packet.ack
 			s.synDataLen = packet.synDataLen
@@ -244,8 +246,12 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 		s.progress = now
 		streams.byProgress.MoveToBack(s.position)
 	}
-	if (syn || s.closed || s.next != before) && packet.flags&tcpACK != 0 {
-		s.peerACK.observe(packet.ack)
+	if syn || s.closed || s.next != before {
+		next := s.next
+		if s.closed {
+			next++ // The reassembly cursor stops at the last byte before FIN.
+		}
+		s.resetPos.observe(next, packet)
 	}
 }
 
@@ -310,13 +316,12 @@ func (t *tracker) consumeSegment(s *tcpStream, packet *transport, seq uint32, da
 	}
 }
 
-// A pending packet-aligned question retains handshake and sequence evidence
-// without allocating a reassembly direction.
-type tcpAligned struct {
+// Without a direction slot, retain just the first query's handshake evidence
+// while an answer is pending. A pure SYN or an unmatched reply takes no slot.
+type tcpQueryHandshake struct {
 	clientSeq, synBytes    uint32
 	serverSeq, serverAck   uint32
 	clientSYN, serverKnown bool
-	positions              [2]tcpResetPosition
 }
 
 func (streams *tcpStreams) matchesAlignedHandshake(packet *transport) bool {
@@ -352,7 +357,7 @@ func (streams *tcpStreams) alignedConnection(packet *transport, admit bool) *tcp
 	if !admit {
 		return nil
 	}
-	h := &tcpAligned{clientSeq: packet.sequence}
+	h := &tcpQueryHandshake{clientSeq: packet.sequence}
 	if packet.flags&tcpSYN != 0 {
 		h.clientSYN, h.synBytes = true, packet.synDataLen
 	} else if packet.flags&tcpACK != 0 {
