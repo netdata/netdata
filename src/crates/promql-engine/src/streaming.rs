@@ -4,8 +4,8 @@ use crate::{
     accounting::{MemoryKind, QueryAccounting},
     execution::ExecutionError,
     storage::{
-        Control, ControlStride, PageSamples, ProviderResources, ResourceOwner, SamplePage,
-        StorageError, TimeBounds, page_bytes, validate_walk_sample,
+        Control, ControlStride, PageSamples, ProviderResources, ResourceOwner, ResourcePolicy,
+        SamplePage, StorageError, TimeBounds, page_bytes, validate_walk_sample,
     },
     value::SampleRef,
 };
@@ -48,6 +48,7 @@ impl<'a> RetainedSource<'a> {
 
 #[cfg(feature = "qualification")]
 impl SeriesSource for RetainedSource<'_> {
+    type Owner = crate::storage::TrackResources;
     fn resources(&self) -> ProviderResources {
         self.reader.resources()
     }
@@ -134,6 +135,8 @@ pub(crate) struct Endpoint {
 /// bounds. The consumer charges the whole page and visits its requested prefix.
 /// A break ends delivery immediately. The reader owns the consumer's error.
 pub trait SeriesSource {
+    #[doc(hidden)]
+    type Owner: ResourcePolicy;
     fn resources(&self) -> ProviderResources;
     /// True when the current position has reached the end of the opening bounds.
     fn exhausted(&self) -> bool {
@@ -167,8 +170,8 @@ pub trait SeriesSource {
     fn release_through(&mut self, time_ms: i64, control: &Control) -> Result<(), ExecutionError>;
 }
 
-pub struct SeriesReader<'a, S> {
-    source: Option<ResourceOwner<S>>,
+pub struct SeriesReader<'a, S: SeriesSource> {
+    source: Option<ResourceOwner<S, <S as SeriesSource>::Owner>>,
     account: &'a QueryAccounting,
     bounds: TimeBounds,
     scanned_to: Option<i64>,
@@ -182,7 +185,7 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         account: &'a QueryAccounting,
     ) -> Result<Self, StorageError> {
         let resources = source.resources();
-        let source = ResourceOwner::new(source, resources, account);
+        let source = ResourceOwner::<S, S::Owner>::with_policy(source, resources, account);
         if bounds.start_ms > bounds.end_ms || source.value.max_page_samples() == 0 {
             return Err(StorageError::Invalid("invalid stream bounds or page size"));
         }

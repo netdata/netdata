@@ -527,6 +527,7 @@ mod tests {
     }
 
     impl SeriesSource for TierSource<'_> {
+        type Owner = crate::storage::TrackResources;
         fn resources(&self) -> ProviderResources {
             ProviderResources::default()
         }
@@ -674,6 +675,7 @@ mod tests {
     struct ComputedSamples<'a>(&'a [Sample]);
 
     impl SeriesSource for ComputedSamples<'_> {
+        type Owner = crate::storage::TrackResources;
         fn resources(&self) -> ProviderResources {
             ProviderResources::default()
         }

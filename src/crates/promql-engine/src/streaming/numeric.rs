@@ -684,6 +684,7 @@ mod tests {
             replayed: &'a Cell<usize>,
         }
         impl SeriesSource for InterruptedRank<'_> {
+            type Owner = crate::storage::TrackResources;
             fn resources(&self) -> ProviderResources {
                 ProviderResources {
                     held_bytes: 32,

@@ -2395,6 +2395,7 @@ mod tests {
         next_calls: usize,
     }
     impl Series for AcquisitionSeries {
+        type Owner = crate::storage::TrackResources;
         type Cursor<'a> = AcquisitionCursor<'a>;
         fn label_count(&self) -> usize {
             0
@@ -2421,6 +2422,7 @@ mod tests {
         }
     }
     impl SampleCursor for AcquisitionCursor<'_> {
+        type Owner = crate::storage::TrackResources;
         fn resources(&self) -> ProviderResources {
             self.inner.resources()
         }

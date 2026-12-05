@@ -18,7 +18,7 @@ pub(super) struct Average {
     pub(super) last: i64,
 }
 
-struct Row<'a, S> {
+struct Row<'a, S: crate::streaming::SeriesSource> {
     input: SeriesReader<'a, S>,
     labels: SampleLabels<'a>,
     projected: bool,
@@ -26,7 +26,7 @@ struct Row<'a, S> {
     captures: OwnedSamples,
 }
 
-pub(super) struct Consumer<'a, S> {
+pub(super) struct Consumer<'a, S: crate::streaming::SeriesSource> {
     spec: Average,
     rows: AccountedVec<Row<'a, S>>,
     slot: &'a Cell<Option<f64>>,

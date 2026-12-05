@@ -274,6 +274,7 @@ impl QueryProvider for FixtureQuery<'_> {
     }
 }
 impl<'a> SeriesSelection for FixtureSelection<'a> {
+    type Owner = netdata_promql_engine::storage::TrackResources;
     type Series = FixtureHandle<'a>;
     fn resources(&self) -> ProviderResources {
         ProviderResources::default()
@@ -328,6 +329,7 @@ impl<'a> SeriesSelection for FixtureSelection<'a> {
     }
 }
 impl Series for FixtureHandle<'_> {
+    type Owner = netdata_promql_engine::storage::TrackResources;
     type Cursor<'a>
         = FixtureCursor<'a>
     where
@@ -364,6 +366,7 @@ impl Series for FixtureHandle<'_> {
     }
 }
 impl SampleCursor for FixtureCursor<'_> {
+    type Owner = netdata_promql_engine::storage::TrackResources;
     fn resources(&self) -> ProviderResources {
         ProviderResources::default()
     }

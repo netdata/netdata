@@ -44,6 +44,7 @@ impl<'a> Pages<'a> {
 }
 
 impl SeriesSource for Pages<'_> {
+    type Owner = crate::storage::TrackResources;
     fn resources(&self) -> ProviderResources {
         ProviderResources {
             held_bytes: (self.scratch.capacity() * size_of::<Sample>()) as u64,

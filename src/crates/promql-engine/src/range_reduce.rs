@@ -1880,6 +1880,7 @@ mod tests {
         next_calls: usize,
     }
     impl Series for AverageSeries {
+        type Owner = crate::storage::TrackResources;
         type Cursor<'a> = AverageCursor<'a>;
         fn label_count(&self) -> usize {
             0
@@ -1905,6 +1906,7 @@ mod tests {
         }
     }
     impl SampleCursor for AverageCursor<'_> {
+        type Owner = crate::storage::TrackResources;
         fn resources(&self) -> ProviderResources {
             self.inner.resources()
         }
@@ -2578,6 +2580,7 @@ mod tests {
             opened: std::cell::Cell<usize>,
         }
         impl Series for Changing {
+            type Owner = crate::storage::TrackResources;
             type Cursor<'a> = GeneratedCursor<'a>;
             fn label_count(&self) -> usize {
                 0

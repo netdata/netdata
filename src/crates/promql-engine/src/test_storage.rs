@@ -529,6 +529,7 @@ pub(crate) struct GeneratedCursor<'a> {
 }
 
 impl Series for GeneratedSeries {
+    type Owner = crate::storage::TrackResources;
     type Cursor<'a> = GeneratedCursor<'a>;
     fn label_count(&self) -> usize {
         0
@@ -566,6 +567,7 @@ impl Series for GeneratedSeries {
 }
 
 impl SampleCursor for GeneratedCursor<'_> {
+    type Owner = crate::storage::TrackResources;
     fn resources(&self) -> ProviderResources {
         let mut bytes = self.values.capacity() * size_of::<Sample>();
         for (index, sample) in self.values.iter().enumerate() {
@@ -884,6 +886,7 @@ impl crate::storage::QueryProvider for FixtureQuery<'_> {
     }
 }
 impl<'a> crate::storage::SeriesSelection for FixtureSelection<'a> {
+    type Owner = crate::storage::TrackResources;
     type Series = FixtureHandle<'a>;
     fn resources(&self) -> ProviderResources {
         if self.accounting.is_some() {
@@ -936,6 +939,7 @@ impl<'a> crate::storage::SeriesSelection for FixtureSelection<'a> {
     }
 }
 impl Series for FixtureHandle<'_> {
+    type Owner = crate::storage::TrackResources;
     type Cursor<'a>
         = GeneratedCursor<'a>
     where

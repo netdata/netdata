@@ -1040,6 +1040,7 @@ mod tests {
             bounds: std::cell::RefCell<Vec<TimeBounds>>,
         }
         impl Series for Tracked {
+            type Owner = crate::storage::TrackResources;
             type Cursor<'a> = crate::test_storage::GeneratedCursor<'a>;
             fn label_count(&self) -> usize {
                 0

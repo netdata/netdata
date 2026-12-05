@@ -561,6 +561,8 @@ pub(crate) fn temporary_storage_error(account: &QueryAccounting, message: &[u8])
     StorageError::Provider(bytes)
 }
 pub trait SeriesSelection {
+    #[doc(hidden)]
+    type Owner: ResourcePolicy;
     type Series: Series;
     fn resources(&self) -> ProviderResources;
     fn next(&mut self, control: &Control) -> Result<Option<Self::Series>, StorageError>;
@@ -603,6 +605,8 @@ impl SelectorSpan {
     }
 }
 pub trait Series {
+    #[doc(hidden)]
+    type Owner: ResourcePolicy;
     #[doc(hidden)]
     fn native_selector_span(&self) -> SelectorSpan {
         SelectorSpan::default()
@@ -650,6 +654,8 @@ pub trait Series {
     ) -> Result<Self::Cursor<'_>, StorageError>;
 }
 pub trait SampleCursor {
+    #[doc(hidden)]
+    type Owner: ResourcePolicy;
     fn resources(&self) -> ProviderResources;
     fn max_page_samples(&self) -> usize;
     /// Reborrow the last successful page without moving the cursor or calling the provider.
@@ -730,16 +736,57 @@ pub(crate) struct ResourceLease {
     cache: u64,
 }
 
+#[doc(hidden)]
+pub trait ResourcePolicy: Sized {
+    fn new(account: &QueryAccounting, resources: ProviderResources) -> Self;
+    fn update(&mut self, resources: ProviderResources);
+}
+
+#[doc(hidden)]
+#[repr(transparent)]
+pub struct TrackResources(ResourceLease);
+impl TrackResources {
+    pub(crate) fn update(&mut self, resources: ProviderResources) {
+        self.0.update(resources);
+    }
+}
+impl ResourcePolicy for TrackResources {
+    fn new(account: &QueryAccounting, resources: ProviderResources) -> Self {
+        Self(ResourceLease::new(account, resources))
+    }
+    fn update(&mut self, resources: ProviderResources) {
+        TrackResources::update(self, resources);
+    }
+}
+
+#[doc(hidden)]
+pub struct SelfAccounting;
+impl ResourcePolicy for SelfAccounting {
+    fn new(_account: &QueryAccounting, _resources: ProviderResources) -> Self {
+        Self
+    }
+    fn update(&mut self, _resources: ProviderResources) {}
+}
+
 /// Release accounting after the provider destructor has released its resource.
-pub(crate) struct ResourceOwner<T> {
+pub(crate) struct ResourceOwner<T, P = TrackResources> {
     pub(crate) value: T,
-    pub(crate) lease: ResourceLease,
+    pub(crate) lease: P,
 }
 impl<T> ResourceOwner<T> {
     pub(crate) fn new(value: T, resources: ProviderResources, account: &QueryAccounting) -> Self {
+        Self::with_policy(value, resources, account)
+    }
+}
+impl<T, P: ResourcePolicy> ResourceOwner<T, P> {
+    pub(crate) fn with_policy(
+        value: T,
+        resources: ProviderResources,
+        account: &QueryAccounting,
+    ) -> Self {
         Self {
             value,
-            lease: ResourceLease::new(account, resources),
+            lease: P::new(account, resources),
         }
     }
 }
@@ -1780,6 +1827,7 @@ mod tests {
             fail_seek: bool,
         }
         impl Series for Source {
+            type Owner = crate::storage::TrackResources;
             type Cursor<'a> = Cursor<'a>;
             fn label_count(&self) -> usize {
                 self.inner.label_count()
@@ -1803,6 +1851,7 @@ mod tests {
             }
         }
         impl SampleCursor for Cursor<'_> {
+            type Owner = crate::storage::TrackResources;
             fn resources(&self) -> ProviderResources {
                 self.inner.resources()
             }

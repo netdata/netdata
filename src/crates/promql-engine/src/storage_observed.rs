@@ -377,6 +377,7 @@ impl<Q: QueryProvider> TemporaryFloatBits for ObservedTemporary<'_, '_, '_, Q> {
 impl<'a, Q: QueryProvider, S: SeriesSelection + 'a> SeriesSelection
     for ObservedSelection<'a, Q, S>
 {
+    type Owner = SelfAccounting;
     type Series = ObservedSeries<'a, Q, S::Series, S>;
     fn resources(&self) -> ProviderResources {
         ProviderResources::default()
@@ -480,6 +481,8 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection> SeriesObservation
     }
 }
 impl<Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSeries<'_, Q, S, P> {
+    type Owner = SelfAccounting;
+
     fn native_selector_span(&self) -> SelectorSpan {
         self.value
             .as_ref()
@@ -552,6 +555,8 @@ impl<C: SampleCursor> ObservedCursor<'_, C> {
     }
 }
 impl<C: SampleCursor> SampleCursor for ObservedCursor<'_, C> {
+    type Owner = SelfAccounting;
+
     fn resources(&self) -> ProviderResources {
         ProviderResources::default()
     }
@@ -718,6 +723,7 @@ mod tests {
         }
     }
     impl<'a> SeriesSelection for Selection<'a> {
+        type Owner = crate::storage::TrackResources;
         type Series = Handle<'a>;
         fn resources(&self) -> ProviderResources {
             assert!(!self.pool.closed.get());
@@ -741,6 +747,7 @@ mod tests {
         }
     }
     impl Series for Handle<'_> {
+        type Owner = crate::storage::TrackResources;
         type Cursor<'a>
             = Cursor<'a>
         where
@@ -800,6 +807,7 @@ mod tests {
         }
     }
     impl SampleCursor for Cursor<'_> {
+        type Owner = crate::storage::TrackResources;
         fn resources(&self) -> ProviderResources {
             ProviderResources {
                 held_bytes: self.held.capacity() as u64,
@@ -857,6 +865,69 @@ mod tests {
     fn held(account: &QueryAccounting) -> u64 {
         account.snapshot().memory[MemoryKind::ProviderHeld as usize].current
     }
+
+    #[test]
+    fn observed_owner_policies_keep_real_cursor_charges_and_drop_transfers() {
+        fn self_selection<T: SeriesSelection<Owner = SelfAccounting>>() {}
+        fn self_series<T: Series<Owner = SelfAccounting>>() {}
+        fn self_cursor<T: SampleCursor<Owner = SelfAccounting>>() {}
+        self_selection::<ObservedSelection<'static, ObservedQuery<Source>, Selection<'static>>>();
+        self_series::<
+            ObservedSeries<'static, ObservedQuery<Source>, Handle<'static>, Selection<'static>>,
+        >();
+        self_cursor::<ObservedCursor<'static, Cursor<'static>>>();
+        assert_eq!(std::mem::size_of::<SelfAccounting>(), 0);
+        assert_eq!(
+            std::mem::size_of::<TrackResources>(),
+            std::mem::size_of::<ResourceLease>()
+        );
+        type TestCursor<'a> = ObservedCursor<'a, Cursor<'a>>;
+        assert_eq!(
+            std::mem::size_of::<ResourceOwner<TestCursor<'static>, TrackResources>>()
+                - std::mem::size_of::<ResourceOwner<TestCursor<'static>, SelfAccounting>>(),
+            std::mem::size_of::<ResourceLease>()
+        );
+
+        for transfer_drop in [false, true] {
+            let engine = EngineAccounting::default();
+            let account = engine.query();
+            let control = Control::default();
+            let bounds = TimeBounds {
+                start_ms: 0,
+                end_ms: 0,
+            };
+            let raw = SourceProvider(Mode {
+                transfer_drop,
+                ..Mode::default()
+            })
+            .open(bounds, &control)
+            .unwrap();
+            let query = ObservedQuery::new(raw, &account);
+            let mut selection = query
+                .select(
+                    SelectionRequest {
+                        matchers: &[],
+                        bounds,
+                        hints: SelectionHints::default(),
+                        accounting: Some(&account),
+                    },
+                    &control,
+                )
+                .unwrap();
+            let series = selection.next(&control).unwrap().unwrap();
+            let reader =
+                crate::streaming::open_cursor(&series, bounds, &control, &account).unwrap();
+            assert_eq!(held(&account), 16);
+            drop(reader);
+            assert_eq!(held(&account), if transfer_drop { 16 } else { 0 });
+            drop((series, selection));
+            drop(query);
+            account.snapshot().assert_memory_released();
+            drop(account);
+            engine.snapshot().assert_memory_released();
+        }
+    }
+
     struct ResourceProbe<'a>(&'a Cell<Option<&'a dyn Fn()>>);
     impl QueryProvider for ResourceProbe<'_> {
         type Selection<'a>

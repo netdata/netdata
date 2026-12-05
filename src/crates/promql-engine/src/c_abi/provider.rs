@@ -755,6 +755,7 @@ impl storage::QueryProvider for Query<'_> {
     }
 }
 impl<'a> storage::SeriesSelection for Selection<'a> {
+    type Owner = storage::TrackResources;
     type Series = Series<'a>;
     fn resources(&self) -> ProviderResources {
         self.owner.resources()
@@ -859,6 +860,7 @@ impl<'a> storage::SeriesSelection for Selection<'a> {
     }
 }
 impl storage::Series for Series<'_> {
+    type Owner = storage::TrackResources;
     fn native_selector_span(&self) -> storage::SelectorSpan {
         self.owner
             .provider
@@ -1035,6 +1037,7 @@ impl storage::RetainedGauge for Cursor<'_> {
 }
 
 impl storage::SampleCursor for Cursor<'_> {
+    type Owner = storage::TrackResources;
     fn resources(&self) -> ProviderResources {
         self.owner.resources()
     }

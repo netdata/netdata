@@ -550,6 +550,7 @@ mod tests {
         owner: &'a ObservedSeries,
     }
     impl Series for ObservedSeries {
+        type Owner = crate::storage::TrackResources;
         type Cursor<'a> = ObservedCursor<'a>;
         fn label_count(&self) -> usize {
             0
@@ -572,6 +573,7 @@ mod tests {
         }
     }
     impl SampleCursor for ObservedCursor<'_> {
+        type Owner = crate::storage::TrackResources;
         fn resources(&self) -> ProviderResources {
             self.inner.resources()
         }

@@ -6,8 +6,10 @@ use crate::{
     value::SampleValueRef,
 };
 
-struct CursorSource<'a, C> {
-    cursor: ResourceOwner<C>,
+type OwnedCursor<C> = ResourceOwner<C, <C as SampleCursor>::Owner>;
+
+struct CursorSource<'a, C: SampleCursor> {
+    cursor: OwnedCursor<C>,
     maximum: usize,
     bounds: TimeBounds,
     account: &'a QueryAccounting,
@@ -42,17 +44,17 @@ fn own_cursor<'a, S: Series>(
     bounds: TimeBounds,
     control: &Control,
     account: &QueryAccounting,
-) -> Result<ResourceOwner<S::Cursor<'a>>, StorageError> {
+) -> Result<OwnedCursor<S::Cursor<'a>>, StorageError> {
     account.provider_call();
     let cursor = series
         .cursor(bounds, control)
         .map_err(|e| e.accounted(account))?;
     let resources = cursor.resources();
-    Ok(ResourceOwner::new(cursor, resources, account))
+    Ok(ResourceOwner::with_policy(cursor, resources, account))
 }
 
 fn from_owner<C: SampleCursor>(
-    cursor: ResourceOwner<C>,
+    cursor: OwnedCursor<C>,
     bounds: TimeBounds,
     account: &QueryAccounting,
 ) -> Result<SeriesReader<'_, CursorSource<'_, C>>, StorageError> {
@@ -73,7 +75,7 @@ fn from_owner<C: SampleCursor>(
 }
 
 fn seek<C: SampleCursor>(
-    cursor: &mut ResourceOwner<C>,
+    cursor: &mut OwnedCursor<C>,
     time_ms: i64,
     control: &Control,
     account: &QueryAccounting,
@@ -85,7 +87,7 @@ fn seek<C: SampleCursor>(
 }
 
 fn next_page<'a, C: SampleCursor>(
-    cursor: &'a mut ResourceOwner<C>,
+    cursor: &'a mut OwnedCursor<C>,
     maximum: usize,
     control: &Control,
     account: &QueryAccounting,
@@ -156,7 +158,7 @@ impl MatrixInterval {
 }
 
 /// A matrix uses the same left-open interval for its membership and arithmetic passes.
-pub(crate) struct MatrixStream<'a, S> {
+pub(crate) struct MatrixStream<'a, S: SeriesSource> {
     stream: SeriesReader<'a, S>,
     lower_ms: i64,
     end_ms: i64,
@@ -335,7 +337,7 @@ pub(crate) fn read_matrix<S: Series>(
 }
 
 fn prime_matrix<'a, C: SampleCursor>(
-    mut cursor: ResourceOwner<C>,
+    mut cursor: OwnedCursor<C>,
     physical: TimeBounds,
     interval: MatrixInterval,
     control: &Control,
@@ -427,6 +429,7 @@ mod tests {
     }
 
     impl SampleCursor for StrictCursor {
+        type Owner = crate::storage::TrackResources;
         fn resources(&self) -> ProviderResources {
             ProviderResources::default()
         }
@@ -469,6 +472,26 @@ mod tests {
                 resources: *resources,
             }))
         }
+    }
+
+    #[test]
+    fn cursor_owner_policy_follows_the_cursor_not_its_runtime_snapshot() {
+        use crate::storage_observed::ObservedCursor;
+        fn tracked<T: SeriesSource<Owner = crate::storage::TrackResources>>() {}
+        fn self_accounted<T: SeriesSource<Owner = crate::storage::SelfAccounting>>() {}
+        tracked::<CursorSource<'static, StrictCursor>>();
+        self_accounted::<CursorSource<'static, ObservedCursor<'static, StrictCursor>>>();
+        assert_eq!(std::mem::size_of::<crate::storage::SelfAccounting>(), 0);
+        assert_eq!(
+            std::mem::size_of::<crate::storage::TrackResources>(),
+            std::mem::size_of::<crate::storage::ResourceLease>()
+        );
+        type Source = CursorSource<'static, StrictCursor>;
+        assert_eq!(
+            std::mem::size_of::<ResourceOwner<Source, crate::storage::TrackResources>>()
+                - std::mem::size_of::<ResourceOwner<Source, crate::storage::SelfAccounting>>(),
+            std::mem::size_of::<crate::storage::ResourceLease>()
+        );
     }
 
     #[test]
@@ -709,6 +732,7 @@ mod tests {
         }
 
         impl SampleCursor for MatrixCursor<'_> {
+            type Owner = crate::storage::TrackResources;
             fn resources(&self) -> ProviderResources {
                 self.cursor.resources()
             }
@@ -797,6 +821,8 @@ mod tests {
 }
 
 impl<C: SampleCursor> SeriesSource for CursorSource<'_, C> {
+    type Owner = <C as SampleCursor>::Owner;
+
     fn seek_consuming(&mut self, time_ms: i64, control: &Control) -> Result<(), ExecutionError> {
         seek(&mut self.cursor, time_ms, control, self.account)?;
         self.next_at = Some(time_ms);

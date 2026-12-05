@@ -164,7 +164,7 @@ impl Member<'_> {
     }
 }
 
-struct Reduction<'a, Source> {
+struct Reduction<'a, Source: crate::streaming::SeriesSource> {
     outer: Option<subquery::Consumer<'a, Source>>,
     descriptors: &'a [GroupDescriptor],
     groups: AccountedVec<Group<'a>>,
@@ -699,7 +699,7 @@ impl Plan {
     fn walk_native<Q: QueryProvider, S: Series, O: OutputSink>(
         &self,
         query: &Q,
-        roster: &[ResourceOwner<S>],
+        roster: &[ResourceOwner<S, <S as Series>::Owner>],
         bounds: TimeBounds,
         members: &mut [Member<'_>],
         reduction: &mut Reduction<'_, impl crate::streaming::SeriesSource>,

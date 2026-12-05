@@ -84,6 +84,8 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
 impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionError>> SeriesSource
     for ComputedFloats<P>
 {
+    type Owner = crate::storage::TrackResources;
+
     fn resources(&self) -> ProviderResources {
         ProviderResources::default()
     }

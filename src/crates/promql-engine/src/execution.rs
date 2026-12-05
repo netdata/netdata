@@ -5263,70 +5263,87 @@ impl CompiledQuery {
         };
         for series_id in 0..catalog.len(selector_node) {
             catalog
-                .with_series(
-                    selector_node,
-                    series_id,
-                    |series| -> Result<(), E> {
-                        control.check()?;
-                        let labels = series.label_views_checked(account, control)?;
-                        if !matches_checked(&labels, &selector.matchers, Some(account), control)? {
-                            return Ok(());
-                        }
-                        if extended {
-                            let extension = crate::range_extended::matrix(
-                                series,
-                                crate::range_float::RateInput {
-                                    window: crate::range_float::RateWindow {
-                                        start_ms: physical_start,
-                                        end_ms: physical_end,
-                                        range_ns: range,
-                                        start_timestamps: false,
-                                    },
-                                    range_start_ms: start_ms,
-                                    range_end_ms: end_ms,
-                                    data_bounds: Some(data_bounds),
+                .with_series(selector_node, series_id, |series| -> Result<(), E> {
+                    control.check()?;
+                    let labels = series.label_views_checked(account, control)?;
+                    if !matches_checked(&labels, &selector.matchers, Some(account), control)? {
+                        return Ok(());
+                    }
+                    if extended {
+                        let extension = crate::range_extended::matrix(
+                            series,
+                            crate::range_float::RateInput {
+                                window: crate::range_float::RateWindow {
+                                    start_ms: physical_start,
+                                    end_ms: physical_end,
+                                    range_ns: range,
+                                    start_timestamps: false,
                                 },
-                                matrix,
-                                smoothed,
+                                range_start_ms: start_ms,
+                                range_end_ms: end_ms,
+                                data_bounds: Some(data_bounds),
+                            },
+                            matrix,
+                            smoothed,
+                            control,
+                            account,
+                        )?;
+                        extension
+                            .output
+                            .checked(smoothed, prepared, control, account)?;
+                        prepared.sample_statistics_time(root, header.start_ms, control, account)?;
+                        crate::statistics::add_units(
+                            &mut sample_units,
+                            extension.sample_units(),
+                            account,
+                        );
+                        statistics.add(extension.sample_units());
+                        extension.visit(|time_ms, value| {
+                            visit(
+                                series_id,
+                                &labels,
+                                time_ms,
+                                crate::value::SampleValueRef::Float(value),
+                            )
+                        })?;
+                    } else {
+                        let mut statistics_checked = false;
+                        let progress = scan_matrix(
+                            series,
+                            bounds,
+                            Some(matrix),
+                            control,
+                            account,
+                            |sample| -> Result<(), E> {
+                                if !statistics_checked {
+                                    prepared.sample_statistics_time(
+                                        root,
+                                        header.start_ms,
+                                        control,
+                                        account,
+                                    )?;
+                                    statistics_checked = true;
+                                }
+                                visit(series_id, &labels, sample.time_ms, sample.value)
+                            },
+                        )?;
+                        crate::statistics::add_units(
+                            &mut sample_units,
+                            progress.map_or(0, |progress| progress.sample_units),
+                            account,
+                        );
+                        statistics.add(progress.map_or(0, |progress| progress.sample_units));
+                        if !statistics_checked {
+                            prepared.sample_statistics_time(
+                                root,
+                                header.start_ms,
                                 control,
                                 account,
                             )?;
-                            extension.output.checked(smoothed, prepared, control, account)?;
-                            prepared.sample_statistics_time(root, header.start_ms, control, account)?;
-                            crate::statistics::add_units(&mut sample_units, extension.sample_units(), account);
-                            statistics.add(extension.sample_units());
-                            extension.visit(|time_ms, value| {
-                                visit(series_id, &labels, time_ms, crate::value::SampleValueRef::Float(value))
-                            })?;
-                        } else {
-                            let mut statistics_checked = false;
-                            let progress = scan_matrix(
-                                series,
-                                bounds,
-                                Some(matrix),
-                                control,
-                                account,
-                                |sample| -> Result<(), E> {
-                                    if !statistics_checked {
-                                        prepared.sample_statistics_time(
-                                            root, header.start_ms, control, account,
-                                        )?;
-                                        statistics_checked = true;
-                                    }
-                                    visit(series_id, &labels, sample.time_ms, sample.value)
-                                },
-                            )?;
-                            crate::statistics::add_units(&mut sample_units, progress.map_or(0, |progress| progress.sample_units), account);
-                            statistics.add(progress.map_or(0, |progress| progress.sample_units));
-                            if !statistics_checked {
-                                prepared.sample_statistics_time(
-                                    root, header.start_ms, control, account,
-                                )?;
-                            }
                         }
-                        Ok(())
-                    },
-                )
+                    }
+                    Ok(())
+                })
                 .expect("catalog ordinal")?;
         }
         Ok((notes, sample_units))
@@ -28196,6 +28213,7 @@ mod tests {
             }
         }
         impl SeriesSelection for FailedSelection {
+            type Owner = crate::storage::TrackResources;
             type Series = crate::test_storage::FixtureHandle<'static>;
             fn resources(&self) -> ProviderResources {
                 ProviderResources::default()

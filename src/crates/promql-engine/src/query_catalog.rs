@@ -8,18 +8,24 @@ use crate::{
     query_bounds,
     query_preparation::Prepared,
     storage::{
-        Control, Interrupted, QueryProvider, ResourceOwner, SelectionRequest, Series,
-        SeriesSelection, StorageError, matches_checked, validate_labels_checked,
+        Control, Interrupted, QueryProvider, ResourceOwner, ResourcePolicy, SelectionRequest,
+        Series, SeriesSelection, StorageError, matches_checked, validate_labels_checked,
     },
 };
 use std::cell::RefCell;
 
 pub(crate) type SelectedSeries<'q, Q> =
     <<Q as QueryProvider>::Selection<'q> as SeriesSelection>::Series;
+type OwnedSeries<'q, Q> =
+    ResourceOwner<SelectedSeries<'q, Q>, <SelectedSeries<'q, Q> as Series>::Owner>;
+type OwnedSelection<'q, Q> = ResourceOwner<
+    <Q as QueryProvider>::Selection<'q>,
+    <<Q as QueryProvider>::Selection<'q> as SeriesSelection>::Owner,
+>;
 struct Site<'q, Q: QueryProvider + 'q> {
     // Retained descendants release before the provider selection and query.
-    series: Option<AccountedVec<ResourceOwner<SelectedSeries<'q, Q>>>>,
-    selection: Option<ResourceOwner<Q::Selection<'q>>>,
+    series: Option<AccountedVec<OwnedSeries<'q, Q>>>,
+    selection: Option<OwnedSelection<'q, Q>>,
     failure: Option<AccountedVec<u8>>,
 }
 pub(crate) struct Catalog<'q, Q: QueryProvider + 'q> {
@@ -112,7 +118,10 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             let (selection, failure) = match selection {
                 Ok(value) => {
                     let resources = value.resources();
-                    (Some(ResourceOwner::new(value, resources, account)), None)
+                    (
+                        Some(ResourceOwner::with_policy(value, resources, account)),
+                        None,
+                    )
                 }
                 Err(StorageError::Provider(bytes)) => (None, Some(bytes)),
                 Err(error) => return Err(error.into()),
@@ -235,7 +244,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         let resources = selection.resources();
         let mut site = Site {
             series: None,
-            selection: Some(ResourceOwner::new(selection, resources, account)),
+            selection: Some(ResourceOwner::with_policy(selection, resources, account)),
             failure: None,
         };
         let annotations = self
@@ -297,7 +306,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             match result {
                 Ok(Some(value)) => {
                     let resources = value.resources();
-                    let value = ResourceOwner::new(value, resources, account);
+                    let value = ResourceOwner::with_policy(value, resources, account);
                     if let Err(error) = control.check() {
                         return Err(ExpansionFailure {
                             error: error.into(),
@@ -425,7 +434,7 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
     pub(crate) fn with_roster<R>(
         &self,
         node: NodeId,
-        visit: impl for<'s> FnOnce(&'s [ResourceOwner<SelectedSeries<'q, Q>>]) -> R,
+        visit: impl for<'s> FnOnce(&'s [OwnedSeries<'q, Q>]) -> R,
     ) -> R {
         let sites = self.sites.borrow();
         visit(

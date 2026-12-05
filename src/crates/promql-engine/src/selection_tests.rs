@@ -168,6 +168,7 @@ impl QueryProvider for Query<'_> {
     }
 }
 impl<'a> SeriesSelection for Selection<'a> {
+    type Owner = crate::storage::TrackResources;
     type Series = Handle<'a>;
     fn resources(&self) -> ProviderResources {
         self.inner.resources()
@@ -220,6 +221,7 @@ impl<'a> SeriesSelection for Selection<'a> {
     }
 }
 impl Series for Handle<'_> {
+    type Owner = crate::storage::TrackResources;
     type Cursor<'a>
         = GeneratedCursor<'a>
     where

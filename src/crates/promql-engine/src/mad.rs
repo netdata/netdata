@@ -346,6 +346,7 @@ mod tests {
         seek_ms: Option<i64>,
     }
     impl SampleCursor for ReplayCursor<'_> {
+        type Owner = crate::storage::TrackResources;
         fn resources(&self) -> ProviderResources {
             self.inner.resources()
         }
@@ -367,6 +368,7 @@ mod tests {
         }
     }
     impl Series for ReplayFault {
+        type Owner = crate::storage::TrackResources;
         type Cursor<'a> = ReplayCursor<'a>;
         fn label_count(&self) -> usize {
             0
