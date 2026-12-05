@@ -676,8 +676,9 @@ reporting verified processes. On amd64 and arm64, the next
 sample for the same verified process includes activity since its last
 successful publication. Apps and cgroups calculate the page-cache hit ratio
 from the hits and misses they count in that interval. An established chart
-reports 100% when it counts no accesses. Activity from a process that exits
-before the reader sees its row can be missing from all three charts.
+reports 100% when it counts no accesses. If a process exits before a reader
+sees its row, that process's hits and misses can be missing from the app or
+cgroup counts and the corresponding ratio. Host charts count activity independently.
 
 If the PID is reused after the identity check, a reader can attribute the
 old row to the replacement. Jobs verify identities at their own intervals. When
