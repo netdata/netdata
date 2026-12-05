@@ -78,8 +78,9 @@ func (svnl *stagedVNodeLookup) close() {
 }
 
 // pinnedVnodeLookup is the live vnode lookup of an installed job whose run
-// has an ownership gate. While the vnode is shared differently from how the
-// job was built, it reports no snapshot: the job keeps the snapshot it has
+// has an ownership gate. A vnode job is shared by its vnode's ha, so the
+// vnode alone decides the job's sharing. While the vnode is shared
+// differently from how the job was built, it reports no snapshot: the job keeps the snapshot it has
 // and writes the vnode it was built with until its rebuild. The commit that
 // reshared the vnode queued the job's ownership check, which rebuilds it.
 type pinnedVnodeLookup struct {
