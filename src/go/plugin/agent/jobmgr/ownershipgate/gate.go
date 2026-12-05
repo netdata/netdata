@@ -298,15 +298,20 @@ func (g *Gate) drain(ctx context.Context) {
 }
 
 // warningLocked returns the warning about a job that registers on a unit
-// that collects without coordination, once per answer. The caller writes it
-// after releasing the gate mutex.
+// that collects without coordination, once per answer. An invalid unit is
+// never sent, so the warning carries the reason. The caller writes it after
+// releasing the gate mutex.
 func (g *Gate) warningLocked(r *registration, d ownership.Decision) string {
 	switch d.Answer {
 	case ownership.StatusNoGroup, ownership.StatusInvalidUnit:
 		if r.warned != d.Answer {
 			r.warned = d.Answer
-			return fmt.Sprintf("collection ownership: job %q collects without coordination: the unit is %s",
-				r.unit.Label.Module+"/"+r.unit.Label.Job, d.Answer)
+			reason := "the unit is " + d.Answer.String()
+			if err := g.wire(r.unit).Validate(); err != nil {
+				reason = err.Error()
+			}
+			return fmt.Sprintf("collection ownership: job %q collects without coordination: %s",
+				r.unit.Label.Module+"/"+r.unit.Label.Job, reason)
 		}
 	default:
 		r.warned = d.Answer

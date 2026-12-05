@@ -504,3 +504,22 @@ func TestGateDiagnosticsDoNotBlockOwnershipChanges(t *testing.T) {
 		})
 	}
 }
+
+// A unit the consumer cannot send collects without coordination; the gate's
+// warning carries the reason, since the consumer writes none.
+func TestGateWarnsWithInvalidUnitReason(t *testing.T) {
+	var out bytes.Buffer
+	gate, err := New(Config{
+		PluginName: "go.d",
+		RunDir:     t.TempDir(),
+		Log:        logger.NewWithWriter(&out),
+	})
+	require.NoError(t, err)
+	long := unit("long")
+	long.Label.Job = string(bytes.Repeat([]byte("j"), 256))
+
+	run := gate.NewRun()
+	require.True(t, run.Wait("long", long))
+	require.Contains(t, out.String(), "collects without coordination")
+	require.Contains(t, out.String(), "job must be 1 to 255 bytes")
+}

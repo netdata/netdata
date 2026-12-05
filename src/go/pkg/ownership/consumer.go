@@ -148,8 +148,9 @@ func newConsumerID() (uint64, error) {
 
 // Set adds the job key holding unit u, or moves it to u, and returns its
 // decision. A unit that breaks the contract is not sent; its jobs collect
-// with the answer StatusInvalidUnit, which the caller reports. Set writes
-// no log: callers may hold their own locks around it.
+// with the answer StatusInvalidUnit, which the caller reports with the
+// reason from Unit.Validate. Set writes no log: callers may hold their own
+// locks around it.
 func (c *Consumer) Set(key string, u Unit) Decision {
 	err := u.Validate()
 
