@@ -3,7 +3,6 @@
 package windows
 
 import (
-	"net/netip"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
@@ -33,23 +32,8 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 // spellings of one host are one target. Anything else, such as a secret
 // reference, is kept as written: its case can name a different value.
 func targetEndpoint(host string) string {
-	if _, err := netip.ParseAddr(host); err == nil {
+	if ownershipunit.LiteralHost(host) {
 		return canonicalEndpoint(host)
 	}
-	for _, r := range host {
-		if !isHostNameRune(r) {
-			return host
-		}
-	}
-	return canonicalEndpoint(host)
-}
-
-// isHostNameRune reports whether r can appear in a DNS host name as
-// configured: letters, digits, '.', '-' and '_'.
-func isHostNameRune(r rune) bool {
-	switch {
-	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-		return true
-	}
-	return strings.ContainsRune(".-_", r)
+	return host
 }

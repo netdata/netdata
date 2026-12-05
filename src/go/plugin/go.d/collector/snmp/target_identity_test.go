@@ -83,6 +83,28 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			config: "hostname: 192.0.2.10\ncreate_vnode: no\nupdate_every: ${env:EVERY}\nlocal_vnode:\n  stale_after: ${env:STALE}\n",
 			want:   ownershipunit.TargetIdentity{Input: map[string]string{"address": "192.0.2.10", "port": "161"}},
 		},
+		"created vnode: GUID from a host name": {
+			config: "hostname: router.example\n",
+			want:   ownershipunit.TargetIdentity{NodeGUID: "f4fbde8e-4ca8-5f1b-818e-a750b6b61fb2"},
+		},
+		// A hostname reference names the node only once it resolves, after
+		// the job starts: the address and port identify the job.
+		"created vnode with a hostname reference: address and port": {
+			config: "hostname: ${env:ROUTER_ADDRESS}\n",
+			want: ownershipunit.TargetIdentity{
+				Input: map[string]string{"address": "${env:ROUTER_ADDRESS}", "port": "161"},
+			},
+		},
+		"legacy inline vnode object with a hostname reference: address and port": {
+			config: "hostname: ${store:vault:routers:address}\nvnode:\n  hostname: router\n",
+			want: ownershipunit.TargetIdentity{
+				Input: map[string]string{"address": "${store:vault:routers:address}", "port": "161"},
+			},
+		},
+		"created vnode with a hostname reference and a configured GUID: the GUID": {
+			config: "hostname: ${env:ROUTER_ADDRESS}\nlocal_vnode:\n  guid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\n",
+			want:   ownershipunit.TargetIdentity{NodeGUID: "3f2504e0-4f89-11d3-9a0c-0305e82c3301"},
+		},
 		"no hostname": {
 			config:  "community: public\n",
 			wantErr: true,
@@ -170,6 +192,7 @@ func TestCollector_TargetIdentityUnit(t *testing.T) {
 func TestCollector_TargetIdentityMatchesCreatedNode(t *testing.T) {
 	for name, config := range map[string]string{
 		"hostname":          "hostname: 192.0.2.10\n",
+		"host name":         "hostname: router.example\n",
 		"configured":        "hostname: 192.0.2.10\nlocal_vnode:\n  guid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\n",
 		"legacy":            "hostname: 192.0.2.10\nvnode:\n  guid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\n",
 		"legacy empty GUID": "hostname: 192.0.2.10\nvnode:\n  hostname: router\n  guid:\n",
