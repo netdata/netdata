@@ -32,11 +32,6 @@ enum Pending {
     Typed(AccountedVec<(i64, ProjectedSeed<ValueParts>)>),
 }
 
-enum MemberValue {
-    Float(f64),
-    Typed(ProjectedSeed<ValueParts>),
-}
-
 struct Member<'a> {
     group: usize,
     name: &'a [u8],
@@ -136,32 +131,6 @@ impl Member<'_> {
         Ok(())
     }
 
-    fn restore_pending_raw(&mut self) {
-        let MemberInput::Raw(raw) = &mut self.input else {
-            unreachable!("moving-window member has no selector seed")
-        };
-        if raw.seed.is_some() {
-            return;
-        }
-        let Some(time) = self.through else {
-            return;
-        };
-        let Pending::Typed(values) = &mut self.pending else {
-            unreachable!("raw selector pending typed values")
-        };
-        assert_eq!(values.len(), 1, "one unconsumed raw tick");
-        let (pending_time, state) = values.pop().expect("checked pending raw tick");
-        assert_eq!(pending_time, time);
-        raw.seed = Some(state);
-    }
-
-    fn push_raw(&mut self, time: i64, state: ProjectedSeed<ValueParts>) {
-        let Pending::Typed(values) = &mut self.pending else {
-            unreachable!("raw selector pending typed values")
-        };
-        values.push((time, state));
-    }
-
     fn restore_raw(&mut self, state: ProjectedSeed<ValueParts>) {
         let MemberInput::Raw(raw) = &mut self.input else {
             unreachable!("moving-window member has no selector seed")
@@ -170,7 +139,7 @@ impl Member<'_> {
         raw.seed = Some(state);
     }
 
-    fn take(&mut self, time: i64) -> Option<MemberValue> {
+    fn take(&mut self, time: i64) -> Option<f64> {
         match &mut self.pending {
             Pending::Floats { values, samples } => {
                 let &(t, value) = values.get(self.head)?;
@@ -185,15 +154,11 @@ impl Member<'_> {
                     values.drain(..self.head);
                     self.head = 0;
                 }
-                Some(MemberValue::Float(value))
+                Some(value)
             }
             Pending::Typed(values) => {
-                let t = values.first().map(|(t, _)| *t)?;
-                debug_assert!(t >= time);
-                if t != time {
-                    return None;
-                }
-                Some(MemberValue::Typed(values.remove(0).1))
+                debug_assert!(values.is_empty());
+                unreachable!("raw selector reduces from its retained seed")
             }
         }
     }
@@ -226,31 +191,33 @@ impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
             // Storage can return pages in extent order. Floating addition uses provider roster order.
             for member in members.iter_mut() {
                 run.control.check()?;
-                let Some(value) = member.take(time) else {
-                    continue;
-                };
                 let drop_name = run.plan.projection != LabelProjection::All;
-                let annotation = match value {
-                    MemberValue::Float(value) => self.groups[member.group].add(
+                let annotation = if matches!(&member.input, MemberInput::Raw(_)) {
+                    let MemberInput::Raw(raw) = &member.input else {
+                        unreachable!("raw selector member")
+                    };
+                    let Some(point) = raw.seed.as_ref().and_then(ProjectedSeed::selected) else {
+                        continue;
+                    };
+                    let (_, _, value) = point.parts();
+                    self.groups[member.group].add(
+                        self.operator,
+                        value,
+                        drop_name,
+                        run.control,
+                        run.account,
+                    )?
+                } else {
+                    let Some(value) = member.take(time) else {
+                        continue;
+                    };
+                    self.groups[member.group].add(
                         self.operator,
                         &OwnedValue::Float(value),
                         drop_name,
                         run.control,
                         run.account,
-                    )?,
-                    MemberValue::Typed(state) => {
-                        let point = state.selected().expect("pending raw value");
-                        let (_, _, value) = point.parts();
-                        let annotation = self.groups[member.group].add(
-                            self.operator,
-                            value,
-                            drop_name,
-                            run.control,
-                            run.account,
-                        )?;
-                        member.restore_raw(state);
-                        annotation
-                    }
+                    )?
                 };
                 if matches!(run.plan.operator, Operator::Raw)
                     && let Some(kind) = annotation
@@ -401,11 +368,7 @@ impl Plan {
                 run.progress.units().saturating_sub(before),
                 run.account,
             );
-            if state.selected().is_some() && !discard_pending {
-                member.push_raw(tick, state);
-            } else {
-                member.restore_raw(state);
-            }
+            member.restore_raw(state);
             member.examined(ordinal, tick, discard_pending, run)?;
         }
         Ok(())
@@ -421,9 +384,6 @@ impl Plan {
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         if matches!(self.operator, Operator::Raw) {
-            if discard_pending {
-                member.restore_pending_raw();
-            }
             return self.advance_raw_member(ordinal, member, reader, time, discard_pending, run);
         }
         let bounds = reader.bounds();
