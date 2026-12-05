@@ -385,25 +385,69 @@ func (r *captureRun) genericEvent(ctx context.Context, st *statementCapture, ite
 	return 0
 }
 
-// recordedEvents groups the plans used since the previous round before classifying their events.
+// recordedEvents classifies the recorded plans used since the previous round and writes their events.
 func (r *captureRun) recordedEvents(st *statementCapture, item captureCandidate) {
+	inUse := r.foldRecorded(st, item.recorded)
+	if len(inUse) == 0 {
+		return
+	}
+	var single string
+	if len(inUse) == 1 {
+		single = inUse[0].fingerprint
+	}
+	event, previous := st.observe(single)
+	for _, u := range inUse {
+		f := u.fingerprint
+		if st.wrote(f) {
+			continue
+		}
+		// The event shows the text of the plan in use when this read returned it, else the text kept for f, and the
+		// ID of the plan that text belongs to.
+		text := st.texts[f]
+		if u.text != nil {
+			text = *u.text
+		}
+		ev := PlanEvent{
+			Event:               event,
+			Source:              st.source,
+			Fingerprint:         f,
+			PreviousFingerprint: previous,
+			EnginePlanID:        text.planID,
+			HasStats:            true,
+			Calls:               u.calls,
+			TotalTime:           u.totalTime,
+		}
+		plan, cut := capText(text.text, maxEventPlanBytes)
+		ev.Plan, ev.PlanTruncated = plan, cut || text.truncated
+		r.emit(st, &item.stmt, ev, explain.TextRootLabel(text.text))
+	}
+}
+
+// recordedUse is a fingerprint of the recorded plans used since the previous round.
+type recordedUse struct {
+	fingerprint string
+	text        *fingerprintText // of the plan with the most time among those in use, when read now
+	// The statistics of all plans read now with this fingerprint.
+	calls     int64
+	totalTime float64
+}
+
+// foldRecorded updates the statement's known plans and texts with the plans read now, and returns the fingerprints in
+// use since the previous round, ranked by total time.
+func (r *captureRun) foldRecorded(st *statementCapture, recorded []recordedPlanSnapshot) []recordedUse {
 	first := st.plans == nil
 	// The texts of the fingerprints of the plans read now: a plan ID read again later brings its text again.
 	texts := make(map[string]fingerprintText)
-	type inUse struct {
-		fingerprint string
-		text        *fingerprintText // of the plan with the most time among those in use, when read now
-	}
-	var order []*inUse
-	byFingerprint := make(map[string]*inUse)
-	plans := make(map[string]knownPlan, len(item.recorded))
+	var inUse []recordedUse
+	used := make(map[string]bool) // the fingerprints in inUse
+	plans := make(map[string]knownPlan, len(recorded))
 	type planStats struct {
 		calls     int64
 		totalTime float64
 	}
 	stats := make(map[string]planStats) // of all plans with a fingerprint
 
-	for _, plan := range item.recorded { // ranked by total time
+	for _, plan := range recorded { // ranked by total time
 		state, known := st.plans[plan.id]
 		var read *fingerprintText
 		if !known || plan.hasText {
@@ -426,17 +470,17 @@ func (r *captureRun) recordedEvents(st *statementCapture, item captureCandidate)
 			}
 			state.fingerprint = fingerprint
 		}
-		used := false
+		inUseNow := false
 		switch {
 		case first && r.recorder.kind == auroraRecorder:
 			// Aurora keeps plans and their statistics until a reset, so the plan with the most time may be one no
 			// longer in use: the first read is the baseline.
 		case first:
-			used = true // pg_stat_monitor keeps recent buckets only
+			inUseNow = true // pg_stat_monitor keeps recent buckets only
 		case !known:
-			used = true
+			inUseNow = true
 		default:
-			used = plan.activity.advancedSince(state.activity)
+			inUseNow = plan.activity.advancedSince(state.activity)
 		}
 		state.activity = plan.activity
 		plans[plan.id] = state
@@ -449,50 +493,21 @@ func (r *captureRun) recordedEvents(st *statementCapture, item captureCandidate)
 			calls:     s.calls + plan.activity.calls,
 			totalTime: s.totalTime + plan.totalTime,
 		}
-		if used && byFingerprint[state.fingerprint] == nil {
-			u := &inUse{
+		if inUseNow && !used[state.fingerprint] {
+			used[state.fingerprint] = true
+			inUse = append(inUse, recordedUse{
 				fingerprint: state.fingerprint,
 				text:        read,
-			}
-			byFingerprint[state.fingerprint] = u
-			order = append(order, u)
+			})
 		}
 	}
 	st.plans, st.texts = plans, texts
 
-	if len(order) == 0 {
-		return
+	for i := range inUse {
+		s := stats[inUse[i].fingerprint]
+		inUse[i].calls, inUse[i].totalTime = s.calls, s.totalTime
 	}
-	var single string
-	if len(order) == 1 {
-		single = order[0].fingerprint
-	}
-	event, previous := st.observe(single)
-	for _, u := range order {
-		f := u.fingerprint
-		if st.wrote(f) {
-			continue
-		}
-		// The event shows the text of the plan in use when this read returned it, else the text kept for f, and the
-		// ID of the plan that text belongs to.
-		text := st.texts[f]
-		if u.text != nil {
-			text = *u.text
-		}
-		ev := PlanEvent{
-			Event:               event,
-			Source:              st.source,
-			Fingerprint:         f,
-			PreviousFingerprint: previous,
-			EnginePlanID:        text.planID,
-			HasStats:            true,
-			Calls:               stats[f].calls,
-			TotalTime:           stats[f].totalTime,
-		}
-		plan, cut := capText(text.text, maxEventPlanBytes)
-		ev.Plan, ev.PlanTruncated = plan, cut || text.truncated
-		r.emit(st, &item.stmt, ev, explain.TextRootLabel(text.text))
-	}
+	return inUse
 }
 
 // emit writes the event and marks its fingerprint written when write accepts it.
