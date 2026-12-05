@@ -116,6 +116,31 @@ An earlier single-process cachestat test attached the released ring and the nati
 
 The earlier grouped sync chart also exposed a shared chart-lifecycle issue. After a live replacement removed one dimension, the Agent still listed it alongside a surviving dimension that received 115 fresh samples. The removed dimension had 115 nulls. Explicit retirement in a control removed it from live metadata and allowed re-enabling the same ID. The development sync collector now gives each syscall a labelled chart with a stable `calls` dimension. Step 21 adopted that chart design for changing entities and dropped the general dimension-retirement check. [Mount and sync tests](https://github.com/netdata/netdata/pull/25180)
 
+### DNS-over-TCP replay with reordering and incomplete handshakes
+
+We replayed the saved Debian capture through the DNS packet decoder from `49d2640da4` in #25234. The original 150 packets covered ten distinct TCP connections. The client and server had confirmed 26 replies, including six segmented replies and six small follow-ups on the same connection. All ten opening handshakes were present, and payloads arrived contiguously in each direction.
+
+| Offline replay of the captured traffic | Packets fed to the decoder | Expected replies observed |
+| --- | ---: | ---: |
+| Original capture | 150 | 26 / 26 |
+| Reorder two segments of each large reply and duplicate one segment | 156 | 26 / 26 |
+| Start observing each new connection at its SYN-ACK | 140 | 26 / 26 |
+
+Every replay reported each reply once with NOERROR. Each connection in the capture used a different client port, so the trace contained no reconnect using the same address and port pair at both ends.
+
+Two controlled offline cases covered behavior missing from that trace.
+
+- **Reordered, overlapping data.** Two queued segments with different starting offsets partially overlapped. The decoder reported one successful 3,437-byte reply. This exercise used two of the 64 queue slots. Whether overlapping segments at the limit cause a missing reply remains unmeasured.
+- **Connection reuse.** When the decoder retained closed state for an earlier connection using the same addresses and ports, observing the new connection from its SYN-ACK yielded **no row for the new query**, even after the five-second timeout. The query and reply were both supplied to the decoder. The new row appeared with either a fully observed handshake or an empty tracker. This reproduced a reader-state error in the packet path. Its frequency in live traffic is unknown. [DNS stream reader](internal/dns/tcp.go) · [DNS packet regressions](internal/dns/tcp_packet_test.go)
+
+#### Replay after the connection reuse fix
+
+On `49c013e117`, the same reconnect with a missed opening SYN produced one successful row for the new query. Its latency was 10 µs, measured from the new request. The empty-tracker and fully observed handshake controls also produced the new row once. The packet-level regression covers both closed streams and streams with an incomplete DNS message when the addresses and ports are reused. It also checks that a matching SYN-ACK preserves client data sent on the opening SYN and that a duplicate SYN-ACK preserves a partially received query. [Reader fix and regressions](https://github.com/netdata/netdata/commit/49c013e117e9b46e92ab35f024730417ce6541f5)
+
+All three variants of the saved Debian capture again produced 26/26 successful replies exactly once, including all six large replies and their six same-connection follow-ups. There were no false timeouts. The two-segment overlap control still produced one complete reply. These were offline runs with the same capture, endpoint records and replay inputs on both revisions.
+
+A separate control repeated the same DNS transaction ID, name and type while the previous connection still had an unanswered query. The reply arrived 100 ms after the retry and 1.1 s after the original request. The tracker emitted one successful row with a latency of **1.1 s**. On the fixed reader this happened with either handshake capture pattern. The parent showed the same result with a fully captured handshake. Pending DNS questions are matched by endpoints and DNS question identity across TCP connections. [Pending question matching](internal/dns/tracker.go)
+
 ## Earlier kernel checks that changed the implementation
 
 These tests used disposable guests during the port. The linked coverage guide gives the commands and names the kernels tested, including older kernels where startup reports an unsupported hook.
