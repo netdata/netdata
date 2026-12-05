@@ -87,9 +87,12 @@ for t in "${tables[@]}"; do
     f="${audit}/${t}"
     if [[ -f "${f}" && -r "${f}" ]]; then
         # Use the result only if the whole table parses.
-        impact="$(jq -r --argjson cid "${CID}" \
+        if ! impact="$(jq -r --argjson cid "${CID}" \
             'first(.[] | select(.cid==$cid) | .displayImpact | select(. != null and . != "")) // empty' \
-            "${f}" 2>/dev/null)" || impact=""
+            "${f}" 2>/dev/null)"; then
+            echo -e "${COV_YELLOW}[WARN]${COV_NC} ignoring unparsable table ${f}" >&2
+            impact=""
+        fi
         [[ -n "${impact}" ]] && break
     fi
 done

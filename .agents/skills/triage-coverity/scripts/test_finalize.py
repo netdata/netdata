@@ -131,6 +131,8 @@ print("200", end="")
         (self.table.parent / "o1205-all.json").write_text('[{"cid":42,"displayImpact":"High"}] garbage')
         result = self.run_script("TRUE_BUG_LOGIC", scope="o1205")
         self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("ignoring unparsable table", result.stderr)
+        self.assertIn("raw/o1205-all.json", result.stderr)
         self.assertFalse(self.capture.exists())
 
     def test_invalid_scope_is_rejected(self):
