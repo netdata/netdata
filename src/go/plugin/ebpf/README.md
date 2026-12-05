@@ -493,8 +493,9 @@ If capture starts midstream, decoding assumes the first observed payload begins
 at a DNS message boundary.
 
 The collector tracks up to 1,024 TCP directions and shares 2 MiB of payload
-storage across partial messages and out-of-order segments. It can hold up to
-64 out-of-order segments per direction within one maximum-sized DNS frame.
+storage across partial messages and out-of-order data. Each direction can queue
+up to 64 ranges within one maximum-sized DNS frame. Segments with overlapping
+bytes share a range and the collector stores the shared bytes once.
 After five seconds without forward progress, the collector drops the state and
 treats the next payload as a new framing boundary. Closed directions give up their
 slots first. A capture gap or exhausted buffer can cause a query to be missed or

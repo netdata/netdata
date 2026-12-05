@@ -5,7 +5,6 @@ package dns
 import (
 	"container/list"
 	"encoding/binary"
-	"slices"
 )
 
 const (
@@ -56,11 +55,6 @@ type tcpStream struct {
 	message    []byte // A partial message; capacity equals its declared length.
 	skip       int    // Remaining bytes of a message refused by the buffer budget.
 	queued     []tcpSegment
-}
-
-type tcpSegment struct {
-	seq  uint32
-	data []byte
 }
 
 func (streams *tcpStreams) lookupConnection(key endpoints) *tcpConnection {
@@ -122,7 +116,7 @@ func (streams *tcpStreams) clearBuffers(s *tcpStream) {
 	streams.buffered -= cap(s.message)
 	s.message = nil
 	for _, seg := range s.queued {
-		streams.buffered -= len(seg.data)
+		streams.buffered -= cap(seg.buf)
 	}
 	s.queued = nil
 	s.skip = 0
@@ -234,8 +228,8 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 				seg := s.queued[0]
 				s.queued[0] = tcpSegment{}
 				s.queued = s.queued[1:]
-				streams.buffered -= len(seg.data)
-				t.consumeSegment(s, packet, seg.seq, seg.data, now)
+				streams.buffered -= cap(seg.buf)
+				t.consumeSegment(s, packet, seg.seq, seg.bytes(), now)
 			}
 		}
 	}
@@ -251,32 +245,6 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 		s.progress = now
 		streams.byProgress.MoveToBack(s.position)
 	}
-}
-
-func (streams *tcpStreams) queue(s *tcpStream, seq uint32, data []byte) {
-	if uint64(seq-s.next)+uint64(len(data)) > tcpWindowBytes {
-		return
-	}
-	i, same := slices.BinarySearchFunc(s.queued, seq, func(seg tcpSegment, pos uint32) int {
-		return int(int32(seg.seq - pos))
-	})
-	if same {
-		old := s.queued[i].data
-		if len(old) >= len(data) || streams.buffered+len(data)-len(old) > tcpBufferBudget {
-			return
-		}
-		streams.buffered -= len(old)
-	} else {
-		if len(s.queued) >= tcpSegmentLimit || streams.buffered+len(data) > tcpBufferBudget {
-			return
-		}
-		s.queued = slices.Insert(s.queued, i, tcpSegment{})
-	}
-	// The capture socket reuses its frame on the next read.
-	copyData := make([]byte, len(data))
-	copy(copyData, data)
-	s.queued[i] = tcpSegment{seq: seq, data: copyData}
-	streams.buffered += len(data)
 }
 
 func (t *tracker) consumeSegment(s *tcpStream, packet *transport, seq uint32, data []byte, now uint64) {
