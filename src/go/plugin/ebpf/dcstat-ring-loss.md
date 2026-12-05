@@ -1,8 +1,19 @@
 # Measure dcstat PID ring loss
 
-Use this check on a quiet amd64 or arm64 development VM with `collect_pids: true`
-and an active dcstat ring in `ebpf-dev.plugin`. It reports how many PID records
-the kernel failed to reserve since the job attached. The result covers the whole job.
+With `collect_pids: true` and an active dcstat ring, `ebpf-dev.plugin` reports
+failed reservations on the `ebpf.dcstat_pid_ring_drops` chart. Its `dropped`
+dimension shows events/s across all processes. The underlying cumulative counter
+sums failures on every possible CPU since this attachment. A fresh chart sample
+requires the collector to run.
+
+Use the following independent check on a quiet amd64 or arm64 development VM.
+It derives the cumulative loss from attempted lookups and accepted ring records.
+Compare the change in `lost` across two drained boundaries with the change in
+the raw collected `dropped` counter from the same attachment. Use the Agent's
+`/api/v1/allmetrics?format=prometheus&source=as-collected&timestamps=yes`
+export and read `netdata_ebpf_dcstat_pid_ring_drops_total` with `dimension="dropped"`
+when using the default Prometheus prefix.
+Use a fresh collection timestamp at each boundary.
 
 A poll that reports no stable sample gives no loss estimate. Keep the last
 successful baseline and retry on the same maps. See the
