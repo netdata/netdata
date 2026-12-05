@@ -501,7 +501,10 @@ up to 64 ranges within one maximum-sized DNS frame. Segments with overlapping
 bytes share a range and the collector stores the shared bytes once.
 After five seconds without forward progress, the collector drops the state and
 treats the next payload as a new framing boundary. Closed directions give up their
-slots first. A capture gap or exhausted buffer can cause a query to be missed or
+slots first. When all directions are active, the reader can still decode complete
+DNS messages that fit in a packet. It remembers the handshake for up to 512 such
+connections for five seconds after their last matched reply. A capture gap or
+exhausted buffer can cause a query to be missed or
 a reply to appear as a timeout. IP fragments and IPv6 extension header chains
 remain outside the capture scope.
 

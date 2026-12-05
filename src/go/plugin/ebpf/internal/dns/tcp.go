@@ -23,8 +23,8 @@ const (
 	tcpSegmentLimit = 64
 )
 
-// Directions and unanswered questions retain the same connection. Removing
-// its tuple from the index leaves the old questions on their timeout schedule.
+// Directions, questions and recent aligned replies retain the connection.
+// Removing its tuple from the index leaves pending questions on their original deadlines.
 type tcpConnection struct {
 	key       endpoints
 	refs      int
@@ -33,11 +33,12 @@ type tcpConnection struct {
 }
 
 type tcpStreams struct {
-	connections map[endpoints]*tcpConnection
-	byDirection map[endpoints]*tcpStream
-	byProgress  list.List // Active directions, oldest forward progress first.
-	closed      list.List // FIN-closed directions, oldest close first.
-	buffered    int       // Owned payload capacity, including queued segments.
+	connections   map[endpoints]*tcpConnection
+	byDirection   map[endpoints]*tcpStream
+	byProgress    list.List // Active directions, oldest forward progress first.
+	closed        list.List // FIN-closed directions, oldest close first.
+	recentAligned list.List // Connections ordered by their last successful aligned exchange.
+	buffered      int       // Owned payload capacity, including queued segments.
 }
 
 type tcpStream struct {
@@ -81,11 +82,22 @@ func (streams *tcpStreams) releaseConnection(c *tcpConnection) {
 }
 
 func (streams *tcpStreams) forgetConnection(key endpoints) {
-	delete(streams.connections, key)
-	delete(streams.connections, key.reverse())
+	if c := streams.lookupConnection(key); c != nil {
+		if c.aligned != nil && c.aligned.recent != nil {
+			streams.releaseRecent(c)
+		}
+		delete(streams.connections, c.key)
+	}
 }
 
 func (streams *tcpStreams) expire(now uint64) {
+	for front := streams.recentAligned.Front(); front != nil; front = streams.recentAligned.Front() {
+		c := front.Value.(*tcpConnection)
+		if now-c.aligned.lastReply < queryTimeoutUsec {
+			break
+		}
+		streams.releaseRecent(c)
+	}
 	if len(streams.byDirection) == 0 {
 		return
 	}
@@ -316,12 +328,35 @@ func (t *tracker) consumeSegment(s *tcpStream, packet *transport, seq uint32, da
 	}
 }
 
-// Without a direction slot, retain just the first query's handshake evidence
-// while an answer is pending. A pure SYN or an unmatched reply takes no slot.
+// The first packet-aligned query supplies the handshake evidence for this connection.
+// A pure SYN or an unmatched reply takes no slot.
 type tcpQueryHandshake struct {
+	recent                 *list.Element
+	lastReply              uint64
 	clientSeq, synBytes    uint32
 	serverSeq, serverAck   uint32
 	clientSYN, serverKnown bool
+}
+
+// A matched reply can release the last pending question between two exchanges.
+func (streams *tcpStreams) rememberAlignedReply(c *tcpConnection, now uint64) {
+	h := c.aligned
+	h.lastReply = now
+	if h.recent != nil {
+		streams.recentAligned.MoveToBack(h.recent)
+		return
+	}
+	if streams.recentAligned.Len() == pendingLimit {
+		streams.releaseRecent(streams.recentAligned.Front().Value.(*tcpConnection))
+	}
+	c.refs++
+	h.recent = streams.recentAligned.PushBack(c)
+}
+
+func (streams *tcpStreams) releaseRecent(c *tcpConnection) {
+	streams.recentAligned.Remove(c.aligned.recent)
+	c.aligned.recent = nil
+	streams.releaseConnection(c)
 }
 
 func (streams *tcpStreams) matchesAlignedHandshake(packet *transport) bool {
