@@ -40,6 +40,12 @@ type checkingGate struct {
 	records    atomic.Pointer[joboutput.DynCfgJobController]
 	active     atomic.Bool
 	reconciles atomic.Int64
+	reads      atomic.Int64 // Claim calls of the job manager
+}
+
+func (c *checkingGate) Claim(id string) (ownershipunit.Unit, string, bool, bool) {
+	c.reads.Add(1)
+	return c.OwnershipGate.Claim(id)
 }
 
 func (c *checkingGate) Reconcile(id string, unit ownershipunit.Unit, claimant string, dormant bool) {
@@ -72,7 +78,7 @@ func (c *checkingGate) mismatch(id string) string {
 		return ""
 	}
 	claim, enabled := records.OwnershipClaim(id)
-	unit, claimant, dormant, ok := c.Claim(id)
+	unit, claimant, dormant, ok := c.OwnershipGate.Claim(id)
 	switch {
 	case claim == nil && ok:
 		return "the gate holds a unit the record does not claim"

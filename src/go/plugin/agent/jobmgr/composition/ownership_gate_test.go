@@ -38,6 +38,7 @@ func TestOwnershipGateStandbyGrantLoss(t *testing.T) {
 	h.standby()
 	require.False(t, h.consumer.isCollecting(gateJobID))
 	h.noMoreProbes(1, 1)
+	require.Zero(t, h.consumer.released(gateJobID), "the rebuild after a loss keeps the unit")
 }
 
 func TestOwnershipGateUnsharedJobIsInert(t *testing.T) {
@@ -47,6 +48,7 @@ func TestOwnershipGateUnsharedJobIsInert(t *testing.T) {
 	h.waitGraph(dyncfg.StatusRunning)
 	require.Zero(t, h.consumer.setCount(), "an unshared job registers nothing")
 	require.Zero(t, h.check.reconciles.Load(), "an unshared job has no claim to reconcile")
+	require.LessOrEqual(t, h.check.reads.Load(), int64(1), "an unshared job reads the gate once per run")
 	_, registered := h.consumer.registered(gateJobID)
 	require.False(t, registered)
 	require.NotContains(t, h.statusFrames(), dyncfg.StatusStandby.String())
@@ -369,13 +371,17 @@ func TestOwnershipGateReloadKeepsUnits(t *testing.T) {
 	h.consumer.grant(gateUnitID)
 	h.running()
 
-	h.stopRun()
-	mark := len(h.output.String())
-	h.startRun(shared)
-	// A kept job finds its unit registered and collected: it does not wait.
-	h.running()
-	require.NotContains(t, h.output.String()[mark:], "status standby")
-	require.NotContains(t, h.output.String()[mark:], "create standby")
-	_, registered := h.consumer.registered(gateJobID)
-	require.True(t, registered)
+	// A kept job finds its unit registered and collected at every reload: it
+	// does not wait, and the unit is never released.
+	for range 2 {
+		h.stopRun()
+		mark := len(h.output.String())
+		h.startRun(shared)
+		h.running()
+		require.NotContains(t, h.output.String()[mark:], "status standby")
+		require.NotContains(t, h.output.String()[mark:], "create standby")
+		_, registered := h.consumer.registered(gateJobID)
+		require.True(t, registered)
+	}
+	require.Zero(t, h.consumer.released(gateJobID))
 }
