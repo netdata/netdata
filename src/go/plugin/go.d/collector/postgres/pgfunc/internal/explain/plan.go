@@ -43,7 +43,8 @@ func ParseJSON(data []byte) (*Plan, error) {
 // Rows returns the plan as table rows, depth first in psql order.
 func (p *Plan) Rows() []Row { return planRows(p.root) }
 
-// Text returns the plan rendered as PostgreSQL text EXPLAIN output.
+// Text returns the plan rendered in the layout of PostgreSQL's text EXPLAIN output, without output lists and with
+// conditions and details sorted (renderPlanText).
 func (p *Plan) Text() string { return renderPlanText(p.root) }
 
 // RootLabel returns the label of the top plan node.

@@ -4,8 +4,9 @@ package explain
 
 import "strings"
 
-// The byte classes below follow the digit, ident_start and ident_cont classes of PostgreSQL's scan.l. The statement
-// checker keeps its own copies: it scans input SQL strictly, while this package reads EXPLAIN output leniently.
+// This file holds how EXPLAIN output is lexed: byte classes, quoting, identifiers and numbers. The byte classes follow
+// the digit, ident_start and ident_cont classes of PostgreSQL's scan.l. The statement checker keeps its own copies:
+// it scans input SQL strictly, while this package reads EXPLAIN output leniently.
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 

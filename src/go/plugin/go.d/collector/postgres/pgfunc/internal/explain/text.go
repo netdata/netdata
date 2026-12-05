@@ -43,7 +43,8 @@ type textPlanFrame struct {
 	headerCol int
 }
 
-// textPlanLines preserves newlines in quoted node identifiers, SQL expressions and raw CTE headers.
+// textPlanLines splits a text plan into logical lines: a node line, a property line or a subplan header, each with the
+// newlines its quoted node identifiers, SQL expressions and raw CTE headers hold.
 func textPlanLines(text string) []string {
 	var lines []string
 	haveRoot := false

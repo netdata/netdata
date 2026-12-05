@@ -14,9 +14,10 @@ type qualifierResolver func(string) string
 // constants and parameters in it:
 //   - each constant or parameter, with what PostgreSQL prints around it, becomes one "?": a quoted literal with its
 //     cast ('-5'::integer, '2026-01-02 00:00:00'::timestamp without time zone, '{1,2}'::integer[]), a number, a
-//     boolean, a NULL value (NULL::integer, not the NULL of IS NULL), $n, a parameter in parentheses with a cast (($1)::text), an ARRAY[...] of them, and an arithmetic
-//     expression of them (($1 - $2)), an operator of them ('{"a": 1}'::jsonb ->> 'a'::text) or a function called
-//     with them (lower($1), "App"."Norm"($1)), which a custom plan folds into one constant;
+//     boolean, a NULL value (NULL::integer, not the NULL of IS NULL), $n, a parameter in parentheses with a cast
+//     (($1)::text), an ARRAY[...] of them, and an arithmetic expression of them (($1 - $2)), an operator of them
+//     ('{"a": 1}'::jsonb ->> 'a'::text) or a function called with them (lower($1), "App"."Norm"($1)), which a custom
+//     plan folds into one constant;
 //   - casts of columns and other expressions stay, type modifiers included;
 //   - the conjuncts of a condition "(a AND b)" are sorted, because the planner orders them by their estimated cost.
 //

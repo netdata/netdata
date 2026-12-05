@@ -112,7 +112,7 @@ func planShape(rows []Row, root *scanBindings, nodeSizes []int) (json.RawMessage
 }
 
 // Each Append member numbers its own scans and can reference scans in enclosing scopes.
-// An input missing from the covered plan can be compared only within one predicate.
+// An input missing from the covered plan can be compared only within one AND term (normalizeCondition).
 type scanBindings struct {
 	outer  *scanBindings
 	prefix string
