@@ -961,8 +961,9 @@ collects.
   a change that disables, removes or unshares it releases it at once. The Agent replays saved configurations without
   an end marker, so a fixed bound decides.
 - **Uncoordinated decisions collect.** With no provider, a unit past the no-answer grace, an invalid unit or an
-  unknown group collects. The consumer logs each unit's change to one of the last two answers; the gate warns when a
-  job registers on a unit that already has one.
+  unknown group collects. The consumer logs each unit's change to one of the last two answers, and the start of
+  collection after the no-answer grace, naming the unit and its job; the gate warns when a job registers on a unit
+  that already has one.
 - **No I/O under the gate's locks.** The consumer's change callback takes only the change bookkeeping lock, the
   worker that submits ownership checks writes no diagnostics, and the registration warning is written after the gate
   mutex is released, so a stalled log sink cannot hold back renewals or a loss check.
