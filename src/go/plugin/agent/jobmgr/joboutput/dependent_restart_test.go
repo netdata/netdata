@@ -129,8 +129,8 @@ func TestDependentStartResumesWithoutPreflight(t *testing.T) {
 			}
 			controller.modules["module"] = creator
 			config := factoryTestConfig(false).SetSourceType(confgroup.TypeDyncfg)
-			seedSecretPausedTest(t, controller, graph, config)
-			commands := bindSecretRestartTestWorkers(t, controller)
+			seedDependentPausedTest(t, controller, graph, config)
+			commands := bindDependentRestartTestWorkers(t, controller)
 			work, started, err := controller.PlanDependentStart(config.FullName())
 			require.NoError(t, err)
 			require.False(t, work.Transaction.AllocateSuccessor)
@@ -173,7 +173,7 @@ func TestDependentStartDoesNotEnablePassiveDisabledOrRemovedJobs(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			controller, graph, _, _, _ := newDynCfgJobTestHarness(t)
-			commands := bindSecretRestartTestWorkers(t, controller)
+			commands := bindDependentRestartTestWorkers(t, controller)
 			config := factoryTestConfig(false).SetSourceType(confgroup.TypeDyncfg)
 			if name != "removed" {
 				seedDynCfgJobGraphRecord(t, controller, graph, config, status)
@@ -203,8 +203,8 @@ func TestDependentDeadlineCannotResumeRevokedGeneration(t *testing.T) {
 		t.Run(map[bool]string{false: "disabled", true: "removed"}[remove], func(t *testing.T) {
 			controller, graph, _, _, _ := newDynCfgJobTestHarness(t)
 			config := factoryTestConfig(false).SetSourceType(confgroup.TypeDyncfg)
-			seedSecretPausedTest(t, controller, graph, config)
-			commands := bindSecretRestartTestWorkers(t, controller)
+			seedDependentPausedTest(t, controller, graph, config)
+			commands := bindDependentRestartTestWorkers(t, controller)
 			_, started, err := controller.PlanDependentStart(config.FullName())
 			require.NoError(t, err)
 			record, _ := graph.Lookup(config.FullName())
@@ -232,12 +232,12 @@ func TestDependentDeadlineCannotResumeRevokedGeneration(t *testing.T) {
 	}
 }
 
-func bindSecretRestartTestWorkers(t *testing.T, controller *DynCfgJobController) *activationTestCommands {
+func bindDependentRestartTestWorkers(t *testing.T, controller *DynCfgJobController) *activationTestCommands {
 	t.Helper()
 	return bindHandoffTestWorkers(t, controller)
 }
 
-func seedSecretPausedTest(t *testing.T, controller *DynCfgJobController, graph *dyncfg.Graph, config confgroup.Config) {
+func seedDependentPausedTest(t *testing.T, controller *DynCfgJobController, graph *dyncfg.Graph, config confgroup.Config) {
 	t.Helper()
 	seedDynCfgJobGraphRecord(t, controller, graph, config, dyncfg.StatusDisabled)
 	scope := lifecycle.ResourceTransactionScope{

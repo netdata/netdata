@@ -209,7 +209,7 @@ func TestAcceptedHandoffReleasesCandidateWhenActivationRevoked(t *testing.T) {
 					}
 				})
 				config := factoryTestConfig(false).SetSourceType(confgroup.TypeDyncfg)
-				seedSecretPausedTest(t, controller, graph, config)
+				seedDependentPausedTest(t, controller, graph, config)
 				bindHandoffTestWorkers(t, controller)
 				stage, err := controller.factory.newCandidate(config)
 				require.NoError(t, err)
