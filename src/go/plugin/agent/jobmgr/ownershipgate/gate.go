@@ -312,7 +312,6 @@ func (g *Gate) drain(ctx context.Context) {
 	g.mu.Lock()
 	run := g.run
 	checks := slices.Collect(maps.Keys(g.checks))
-	clear(g.checks)
 	for id := range dirty {
 		r := g.jobs[id]
 		if r == nil {
@@ -322,10 +321,11 @@ func (g *Gate) drain(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		if !decision.Collect && !slices.Contains(checks, id) {
+		if _, queued := g.checks[id]; !decision.Collect && !queued {
 			checks = append(checks, id)
 		}
 	}
+	clear(g.checks)
 	var checker Checker
 	if run != nil {
 		checker = run.checker
