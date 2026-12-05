@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -44,13 +45,30 @@ type planStatement struct {
 	refusal      string // text, database or provenance refusal, independent of the role preview
 	// recordedPlans counts the plan IDs the provider recorded for the statement, 0 when its text is unavailable.
 	recordedPlans int64
+	identity      statementIdentity
 }
+
+// statementIdentity is the pg_stat_statements identity of a statement: the database and role OIDs the provider
+// recorded, and the query ID. pg_stat_monitor computes the same query ID. Several Row IDs can share one identity.
+type statementIdentity struct {
+	databaseOID uint32
+	roleOID     uint32
+	queryID     int64
+}
+
+// A provider row is a Top Queries row. A chart combines applications and clients of one statement.
+type statementScope int
+
+const (
+	providerRows statementScope = iota
+	chartedStatements
+)
 
 // statementSource reads the verified view using the transaction that holds its lock.
 type statementSource struct {
 	tx         *sql.Tx
 	view       statsViewIdentity
-	statements string // grouped source rows used by both ranking and ID lookup
+	statements string // provider rows grouped for the requested scope
 	// maxTextLen is pg_stat_monitor's text limit in bytes, 0 for pg_stat_statements, which keeps the whole text.
 	maxTextLen int
 	version    int
@@ -62,11 +80,12 @@ type statementSource struct {
 var planSourceColumns = []string{"rowId", "query", "database", "user", "totalTime"}
 
 // openStatementSource detects the statistics view, its columns and, for pg_stat_monitor, its text limit.
-func (f *funcQueryPlan) openStatementSource(
+func (r *Router) openStatementSource(
 	ctx context.Context,
 	tx *sql.Tx,
 	timeout functionTimeout,
 	version int,
+	scope statementScope,
 ) (*statementSource, *funcapi.FunctionResponse) {
 	locked, resp := lockStatsView(ctx, tx, timeout)
 	if resp != nil {
@@ -93,22 +112,25 @@ func (f *funcQueryPlan) openStatementSource(
 		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "roleOID"}, agg: aggKey, src: "userid"},
 		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "databaseOID"}, agg: aggCatalog, expr: "d.oid"},
 		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "startupName"}, agg: aggCatalog, expr: databaseStartupBytesSQL},
+		// Plan capture looks statements up by the pg_stat_statements identity its charts use.
+		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "statementDBID"}, agg: aggKey, src: "dbid"},
+		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "queryID"}, agg: aggKey, src: "queryid"},
 	)
 	source := &statementSource{
 		tx:      tx,
 		view:    locked,
 		version: version,
-		planAll: f.router.cfg.Functions.QueryPlan.PlanAllStatements,
+		planAll: r.cfg.Functions.QueryPlan.PlanAllStatements,
 	}
 	// pg_stat_monitor returns the recorded bytes in the listing database without transcoding them.
 	unsupportedEncoding := "d.encoding = pg_catalog.pg_char_to_encoding('SQL_ASCII')"
-	var where string
+	var filters []string
 	if src.name == queryStatsSourcePgStatMonitor {
 		if !view["dbid"] || !view["queryid"] || !view["cmd_type"] {
 			return nil, funcapi.UnavailableResponse("Query Plan requires dbid, queryid and cmd_type in the pg_stat_monitor view")
 		}
 		// Diagnostic rows can contain the outer session's SQL. Exclude them before choosing a group's text.
-		where = "WHERE s.cmd_type OPERATOR(pg_catalog.<>) 0"
+		filters = append(filters, "s.cmd_type OPERATOR(pg_catalog.<>) 0")
 		limit, err := pgsmTextLimit(ctx, tx)
 		if err != nil {
 			return nil, timeout.queryError(ctx, err, "failed to read pg_stat_monitor.pgsm_query_max_len")
@@ -127,7 +149,25 @@ func (f *funcQueryPlan) openStatementSource(
 	if col, ok := source.recorded.countColumn(); ok {
 		cols = append(cols, col)
 	}
-	source.statements = statementsSQL(src, view, cols, where)
+	keys := identityKeys(view)
+	var fromSuffix string
+	if scope == chartedStatements {
+		keys = []string{"dbid", "userid", "queryid"}
+		fromSuffix = captureIdentityJoin
+		// PG12/13 chart the whole triple. Since PG14 only top-level statements can be ranked.
+		if version >= pgVersion14 {
+			if !view["toplevel"] {
+				return nil, funcapi.UnavailableResponse("plan history needs toplevel in the statistics view on PostgreSQL 14 or later")
+			}
+			filters = append(filters, "s.toplevel")
+			source.recorded.topLevelOnly = true
+		}
+	}
+	source.recorded.keys = keys
+	if len(filters) > 0 {
+		fromSuffix += " WHERE " + strings.Join(filters, " AND ")
+	}
+	source.statements = statementsSQL(src, view, cols, keys, fromSuffix)
 	return source, nil
 }
 
@@ -202,7 +242,8 @@ func (s *statementSource) verifiedRowsSQL(inner, textExpr, previewOnly string) s
 	plansCTE, plansJoin, plansCount := s.recorded.listingCount()
 	return verifiedStatsReadSQL + ", " + monitorRolesCTE + plansCTE + ` SELECT s."rowId", p.text, s."database", s."user", pg_catalog.octet_length(s."query"),
 		` + planRoleDecisionSQL(s.version, s.planAll) + `,
-		s."roleOID", s."databaseOID", s."startupName", verified.ok, s."unsupportedEncoding", ` + previewOnly + `, ` + plansCount + `
+		s."roleOID", s."databaseOID", s."startupName", verified.ok, s."unsupportedEncoding", ` + previewOnly + `, ` + plansCount + `,
+		s."statementDBID", s."queryID"
 		FROM verified LEFT JOIN (` + inner + `) s ON verified.ok LEFT JOIN monitor m ON true` + plansJoin + `
 		CROSS JOIN LATERAL (SELECT CASE WHEN s."databaseOID" IS NOT NULL AND s."unsupportedEncoding" IS NULL THEN ` + textExpr + ` END AS text) p`
 }
@@ -222,9 +263,10 @@ func (s *statementSource) readStatements(ctx context.Context, query string, look
 		var verified bool
 		var sourceBytes, recordedPlans sql.NullInt64
 		var decision planRoleDecision
-		var roleOID, databaseOID sql.Null[uint32]
+		var roleOID, databaseOID, statementDBID sql.Null[uint32]
+		var queryID sql.NullInt64
 		err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &decision, &roleOID, &databaseOID, &startupName,
-			&verified, &unsupportedEncoding, &partial, &recordedPlans)
+			&verified, &unsupportedEncoding, &partial, &recordedPlans, &statementDBID, &queryID)
 		if err != nil {
 			return nil, err
 		}
@@ -242,6 +284,11 @@ func (s *statementSource) readStatements(ctx context.Context, query string, look
 			startupName: startupName.String,
 			roleName:    user.String,
 			roleOID:     roleOID.V,
+			identity: statementIdentity{
+				databaseOID: statementDBID.V,
+				roleOID:     roleOID.V,
+				queryID:     queryID.Int64,
+			},
 			rolePreview: decision,
 			previewOnly: partial.Bool,
 			sourceBytes: sourceBytes.Int64,

@@ -14,8 +14,8 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-// router routes method calls to the Function handlers and owns the detection caches they share.
-type router struct {
+// Router serves a job's PostgreSQL Functions and provides the planning operations used by Plan History.
+type Router struct {
 	deps Deps
 	cfg  Config
 
@@ -29,12 +29,8 @@ type router struct {
 	handlers map[string]funcapi.MethodHandler
 }
 
-func NewRouter(deps Deps, cfg Config) funcapi.MethodHandler {
-	return newRouter(deps, cfg)
-}
-
-func newRouter(deps Deps, cfg Config) *router {
-	r := &router{
+func NewRouter(deps Deps, cfg Config) *Router {
+	r := &Router{
 		deps:         deps,
 		cfg:          cfg,
 		statsColumns: make(map[queryStatsSourceName]map[string]bool),
@@ -47,12 +43,12 @@ func newRouter(deps Deps, cfg Config) *router {
 }
 
 // Compile-time interface check.
-var _ funcapi.MethodTimeoutHandler = (*router)(nil)
-var _ funcapi.RawMethodHandler = (*router)(nil)
+var _ funcapi.MethodTimeoutHandler = (*Router)(nil)
+var _ funcapi.RawMethodHandler = (*Router)(nil)
 
 // MethodTimeout gives each request one budget: the Functions controller runs MethodParams and Handle under one
 // deadline, so the detection in Top Queries MethodParams and the query in Handle share the configured timeout.
-func (r *router) MethodTimeout(method string) time.Duration {
+func (r *Router) MethodTimeout(method string) time.Duration {
 	switch method {
 	case topQueriesMethodID:
 		return r.cfg.topQueriesTimeout().value
@@ -64,14 +60,14 @@ func (r *router) MethodTimeout(method string) time.Duration {
 	return 0
 }
 
-func (r *router) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
+func (r *Router) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
 	if h, ok := r.handlers[method]; ok {
 		return h.MethodParams(ctx, method)
 	}
 	return nil, fmt.Errorf("unknown method: %s", method)
 }
 
-func (r *router) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
+func (r *Router) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
 	if h, ok := r.handlers[method]; ok {
 		return h.Handle(ctx, method, params)
 	}
@@ -79,14 +75,14 @@ func (r *router) Handle(ctx context.Context, method string, params funcapi.Resol
 }
 
 // HandleRaw routes a raw request to a handler that takes raw requests.
-func (r *router) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+func (r *Router) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
 	if h, ok := r.handlers[req.Method].(funcapi.RawMethodHandler); ok {
 		return h.HandleRaw(ctx, req)
 	}
 	return funcapi.NotFoundResponse(req.Method)
 }
 
-func (r *router) Cleanup(ctx context.Context) {
+func (r *Router) Cleanup(ctx context.Context) {
 	for _, h := range r.handlers {
 		h.Cleanup(ctx)
 	}
@@ -102,7 +98,7 @@ func Methods() []funcapi.FunctionConfig {
 }
 
 // conn returns a connection for one request, or the response that reports why there is none.
-func (r *router) conn(ctx context.Context, timeout functionTimeout) (*sql.Conn, bool, *funcapi.FunctionResponse) {
+func (r *Router) conn(ctx context.Context, timeout functionTimeout) (*sql.Conn, bool, *funcapi.FunctionResponse) {
 	conn, usingMetrics, err := r.deps.Conn(ctx)
 	switch {
 	case err == nil:
@@ -116,7 +112,7 @@ func (r *router) conn(ctx context.Context, timeout functionTimeout) (*sql.Conn, 
 
 // forgetQueryStats drops the detected query statistics source and its view columns, so the next call detects them
 // again.
-func (r *router) forgetQueryStats() {
+func (r *Router) forgetQueryStats() {
 	r.mu.Lock()
 	r.statsSource = queryStatsSource{}
 	clear(r.statsColumns)
@@ -124,7 +120,7 @@ func (r *router) forgetQueryStats() {
 }
 
 // version returns the server version number (for example 170002), querying it on first use.
-func (r *router) version(ctx context.Context, db Queryer) (int, error) {
+func (r *Router) version(ctx context.Context, db Queryer) (int, error) {
 	r.mu.RLock()
 	v := r.serverVersion
 	r.mu.RUnlock()

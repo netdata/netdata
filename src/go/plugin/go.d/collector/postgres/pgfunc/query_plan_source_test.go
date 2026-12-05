@@ -134,7 +134,7 @@ func TestFuncQueryPlan_Unavailable(t *testing.T) {
 			pt := newPlanTest(t, tc.cfg)
 			tc.prepare(pt)
 			if tc.notReady {
-				pt.router = newRouter(testDeps{}, pt.router.cfg)
+				pt.router = NewRouter(testDeps{}, pt.router.cfg)
 			}
 
 			resp := pt.handle(funcapi.RawMethodRequest{

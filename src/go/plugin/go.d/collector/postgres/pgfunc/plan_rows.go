@@ -118,6 +118,35 @@ func (p *explainPlan) refusalReason(version int) string {
 	}
 }
 
+// planLabel identifies the node, its source and index, and its effective column qualifier.
+type planLabel struct {
+	name   string
+	object string // source, quoted as individual SQL identifier components
+	index  string // index, quoted as individual SQL identifier components
+	alias  string // decoded effective binding (including an implicit source name)
+}
+
+func (l planLabel) baseName() string {
+	name := strings.TrimPrefix(strings.TrimPrefix(l.name, "Parallel "), "Async ")
+	return strings.TrimSuffix(name, " Backward")
+}
+
+// physicalText renders the portion of a PostgreSQL node label that names the physical operator and its inputs.
+func (l planLabel) physicalText() string {
+	label := l.name
+	if l.index != "" {
+		if l.baseName() == "Bitmap Index Scan" {
+			label += " on " + l.index
+		} else {
+			label += " using " + l.index
+		}
+	}
+	if l.object != "" {
+		label += " on " + l.object
+	}
+	return label
+}
+
 // planRow is one plan node as a table row.
 type planRow struct {
 	id           int
@@ -125,6 +154,7 @@ type planRow struct {
 	depth        int
 	node         string
 	nodeType     string
+	label        planLabel
 	relationship string
 	relation     string
 	index        string
@@ -148,12 +178,14 @@ func planRows(root *planNode) []planRow {
 			estimate = "0"
 		}
 		conditions, details := planProperties(n)
+		label, display := planNodeLabel(n)
 		row := planRow{
 			id:           len(rows) + 1,
 			parent:       parent,
 			depth:        depth,
-			node:         strings.Repeat(" ", max(0, 6*(depth-1))) + arrowPrefix(depth) + nodeLabel(n),
+			node:         strings.Repeat(" ", max(0, 6*(depth-1))) + arrowPrefix(depth) + display,
 			nodeType:     n.text("Node Type"),
+			label:        label,
 			relationship: n.text("Subplan Name"),
 			relation:     qualifiedName(n.text("Schema"), n.text("Relation Name")),
 			index:        n.text("Index Name"),
@@ -189,31 +221,56 @@ func arrowPrefix(depth int) string {
 // nodeLabel names a node the way psql prints it, for example "Parallel Index Scan Backward using orders_pkey on
 // app.orders o".
 func nodeLabel(n *planNode) string {
-	var b strings.Builder
-	if n.flag("Parallel Aware") {
-		b.WriteString("Parallel ")
-	}
-	if n.flag("Async Capable") {
-		b.WriteString("Async ")
-	}
-	b.WriteString(nodeName(n))
+	_, display := planNodeLabel(n)
+	return display
+}
 
+func planNodeLabel(n *planNode) (planLabel, string) {
+	label := planLabel{name: nodeName(n)}
+	if n.flag("Async Capable") {
+		label.name = "Async " + label.name
+	}
+	if n.flag("Parallel Aware") {
+		label.name = "Parallel " + label.name
+	}
+
+	bitmapIndex := n.text("Node Type") == "Bitmap Index Scan"
 	if index := n.text("Index Name"); index != "" {
-		switch {
-		case n.text("Node Type") == "Bitmap Index Scan":
-			b.WriteString(" on ")
-		case n.text("Scan Direction") == "Backward":
-			b.WriteString(" Backward using ")
-		default:
-			b.WriteString(" using ")
+		label.index = quoteIdent(index)
+		if !bitmapIndex && n.text("Scan Direction") == "Backward" {
+			label.name += " Backward"
 		}
-		b.WriteString(quoteIdent(index))
 	}
-	if target := scanTarget(n); target != "" {
-		b.WriteString(" on ")
-		b.WriteString(target)
+
+	var object string
+	for _, key := range scanObjectKeys {
+		if object = n.text(key); object != "" {
+			label.object = quoteIdent(object)
+			if schema := n.text("Schema"); schema != "" {
+				label.object = quoteIdent(schema) + "." + label.object
+			}
+			break
+		}
 	}
-	return b.String()
+	alias, hasAlias := n.fields["Alias"]
+	aliasText, _ := alias.(string)
+	if !bitmapIndex {
+		label.alias = aliasText
+		if !hasAlias {
+			label.alias = object
+		}
+	}
+
+	display := label.physicalText()
+	if hasAlias && (object == "" || aliasText != object) {
+		if object == "" {
+			display += " on "
+		} else {
+			display += " "
+		}
+		display += quoteIdent(aliasText)
+	}
+	return label, display
 }
 
 // nodeName is the node type with what psql folds into it: aggregate strategy and mode, join type, set operation,
@@ -263,33 +320,6 @@ func nodeName(n *planNode) string {
 // scanObjectKeys name what a scan reads; at most one is present.
 var scanObjectKeys = []string{"Relation Name", "Function Name", "CTE Name", "Tuplestore Name", "Table Function Name"}
 
-// scanTarget is what psql prints after "on": the schema-qualified object and its alias when the alias differs.
-func scanTarget(n *planNode) string {
-	var object string
-	for _, k := range scanObjectKeys {
-		if object = n.text(k); object != "" {
-			break
-		}
-	}
-	alias, hasAlias := n.fields["Alias"]
-	aliasText, _ := alias.(string)
-	if object == "" && !hasAlias {
-		return ""
-	}
-	var parts []string
-	if object != "" {
-		name := quoteIdent(object)
-		if schema := n.text("Schema"); schema != "" {
-			name = quoteIdent(schema) + "." + name
-		}
-		parts = append(parts, name)
-	}
-	if hasAlias && (object == "" || aliasText != object) {
-		parts = append(parts, quoteIdent(aliasText))
-	}
-	return strings.Join(parts, " ")
-}
-
 func qualifiedName(schema, name string) string {
 	if schema == "" || name == "" {
 		return name
@@ -338,7 +368,12 @@ func isConditionKey(key string) bool {
 
 // planProperties formats conditions and details as sorted "Key: value" pairs.
 func planProperties(n *planNode) (string, string) {
-	var conditions, details []string
+	conditions, details := nodeProperties(n)
+	return strings.Join(conditions, "; "), strings.Join(details, "; ")
+}
+
+// nodeProperties returns the conditions and details of a node as sorted "Key: value" pairs.
+func nodeProperties(n *planNode) (conditions, details []string) {
 	for key, value := range n.fields {
 		condition := isConditionKey(key)
 		if !condition && displayedPlanKeys[key] {
@@ -357,7 +392,7 @@ func planProperties(n *planNode) (string, string) {
 	}
 	slices.Sort(conditions)
 	slices.Sort(details)
-	return strings.Join(conditions, "; "), strings.Join(details, "; ")
+	return conditions, details
 }
 
 func formatValue(v any) string {

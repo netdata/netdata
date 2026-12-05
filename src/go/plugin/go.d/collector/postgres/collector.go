@@ -26,14 +26,31 @@ var configSchema string
 //go:embed "charts.yaml"
 var chartTemplateYAML string
 
-func init() {
-	collectorapi.Register("postgres", collectorapi.Creator{
+// Creator registers the postgres collector. Every job writes plan history to history, and the Plan History Function
+// reads it.
+func Creator(history *PlanHistory) collectorapi.Creator {
+	if history == nil {
+		panic("postgres Creator requires a non-nil plan history")
+	}
+	return collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		CreateV2:        func() collectorapi.CollectorV2 { return New() },
+		CreateV2: func() collectorapi.CollectorV2 {
+			c := New()
+			c.planHistory = history
+			return c
+		},
 		Config:          func() any { return &Config{} },
 		SharedFunctions: pgfunc.Methods,
-		MethodHandler:   pgFunctionHandler,
-	})
+		AgentFunctions: func() []funcapi.FunctionConfig {
+			return []funcapi.FunctionConfig{pgfunc.PlanHistoryFunctionConfig(history.Available)}
+		},
+		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+			if job == nil { // Agent Functions run without a job.
+				return pgfunc.NewPlanHistoryHandler(history.root)
+			}
+			return pgFunctionHandler(job)
+		},
+	}
 }
 
 func New() *Collector {
@@ -77,6 +94,7 @@ func New() *Collector {
 }
 
 type Config struct {
+	Name               string                 `yaml:"name,omitempty" json:"name,omitempty"`
 	Vnode              string                 `yaml:"vnode,omitempty" json:"vnode"`
 	UpdateEvery        int                    `yaml:"update_every,omitempty" json:"update_every"`
 	AutoDetectionRetry int                    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
@@ -138,6 +156,13 @@ type (
 		now   func() time.Time
 
 		funcRouter funcapi.MethodHandler
+
+		// planHistory receives plan history events; nil in tests that construct the collector directly.
+		// planCapture is nil unless functions.query_plan.history turns capture on. captureQueue hands each
+		// statement ranking to Run.
+		planHistory  *PlanHistory
+		planCapture  *pgfunc.PlanCapture
+		captureQueue chan []pgfunc.CaptureStatement
 	}
 	dbConn struct {
 		db         *sql.DB
@@ -193,10 +218,16 @@ func (c *Collector) Init(context.Context) error {
 	functionDB.SetMaxIdleConns(0)
 	c.functionDB = functionDB
 
-	c.funcRouter = pgfunc.NewRouter(functionDeps{collector: c}, pgfunc.Config{
+	router := pgfunc.NewRouter(functionDeps{collector: c}, pgfunc.Config{
 		Functions: c.Functions,
 		Timeout:   c.Timeout.Duration(),
 	})
+	c.funcRouter = router
+	// Capture follows the charted statements, so max_statements: 0 turns it off too.
+	if q := c.Functions.QueryPlan; q.History && !q.Disabled && c.planHistory != nil && c.MaxStatements > 0 {
+		c.planCapture = router.NewPlanCapture()
+		c.captureQueue = make(chan []pgfunc.CaptureStatement, 1)
+	}
 
 	return nil
 }

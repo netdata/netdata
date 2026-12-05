@@ -463,4 +463,5 @@ func (c *Collector) rankStatements(now time.Time) {
 	s.selected = selected
 	clear(s.scores)
 	s.scoredAt, s.rankedAt = now, now
+	c.queueCapture(keys)
 }

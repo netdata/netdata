@@ -375,7 +375,7 @@ func TestBuildTopQueriesSQL(t *testing.T) {
 			contains: []string{
 				"GROUP BY s.dbid, s.userid, s.queryid, s.toplevel, s.application_name, s.client_ip\n",
 				`FROM "public"."pg_stat_monitor" s`,
-				`(pg_catalog.array_agg(s.query ORDER BY s.bucket_start_time DESC))[1] AS "query"`,
+				`(pg_catalog.array_agg(s.query ORDER BY s.bucket_start_time DESC, s.query))[1] AS "query"`,
 				`(pg_catalog.array_agg(s.comments ORDER BY s.bucket_start_time DESC) FILTER (WHERE s.comments OPERATOR(pg_catalog.<>) ''))[1] AS "comments"`,
 				`(pg_catalog.array_agg(pg_catalog.array_to_string(s.relations, ', ') ORDER BY s.bucket_start_time DESC))[1] AS "relations"`,
 				`COALESCE((pg_catalog.array_agg(s.elevel ORDER BY s.bucket_start_time DESC) FILTER (WHERE s.elevel OPERATOR(pg_catalog.>) 0))[1], 0) AS "elevel"`,
@@ -408,7 +408,7 @@ func TestBuildTopQueriesSQL(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cols, err := availableTopQueriesColumns(tc.src, tc.view)
 			require.NoError(t, err)
-			query := rankStatementsSQL(statementsSQL(tc.src, tc.view, cols, ""), tc.sort, 7)
+			query := rankStatementsSQL(statementsSQL(tc.src, tc.view, cols, identityKeys(tc.view), ""), tc.sort, 7)
 			for _, want := range tc.contains {
 				assert.Contains(t, query, want)
 			}
@@ -463,6 +463,14 @@ func (d testDeps) Conn(ctx context.Context) (*sql.Conn, bool, error) {
 	return conn, d.usingMetrics, err
 }
 
+func (d testDeps) PrivateConn(ctx context.Context) (*sql.Conn, error) {
+	if d.usingMetrics {
+		return nil, ErrMetricsReserved
+	}
+	conn, _, err := d.Conn(ctx)
+	return conn, err
+}
+
 func (d testDeps) ConnectDatabase(ctx context.Context, database string) (PlanConn, error) {
 	if d.connect == nil {
 		return nil, errors.New("no plan connection in this test")
@@ -470,12 +478,12 @@ func (d testDeps) ConnectDatabase(ctx context.Context, database string) (PlanCon
 	return d.connect(ctx, database)
 }
 
-func newMockRouter(t *testing.T) (*router, sqlmock.Sqlmock) {
+func newMockRouter(t *testing.T) (*Router, sqlmock.Sqlmock) {
 	t.Helper()
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	return newRouter(testDeps{db: db}, Config{Timeout: time.Second}), mock
+	return NewRouter(testDeps{db: db}, Config{Timeout: time.Second}), mock
 }
 
 const preferredStatsProviderPattern = `FROM pg_catalog\.pg_extension e .*ORDER BY \(e\.extname OPERATOR\(pg_catalog\.=\) 'pg_stat_monitor'\) DESC LIMIT 1`

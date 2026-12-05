@@ -173,9 +173,7 @@ func TestQueryPlanSearchPathPostgreSQL(t *testing.T) {
 				}, nil
 			},
 		}, pgfunc.Config{Timeout: c.Timeout.Duration()})
-		raw, ok := router.(funcapi.RawMethodHandler)
-		require.True(t, ok)
-		resp := raw.HandleRaw(ctx, request(statement))
+		resp := router.HandleRaw(ctx, request(statement))
 		assert.Equal(t, 1, dials)
 		assert.Zero(t, statementCalls, "the target refuses before using statement text")
 		require.Equal(t, 400, resp.Status, resp.Message)

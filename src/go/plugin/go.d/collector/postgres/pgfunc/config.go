@@ -28,6 +28,9 @@ type QueryPlanConfig struct {
 	// checks in planRoleDecisionSQL. PostgreSQL may call database functions while planning.
 	PlanAllStatements bool             `yaml:"plan_all_statements" json:"plan_all_statements"`
 	Timeout           confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
+	// History captures the plans of the charted statements after each ranking and writes plan history events.
+	// It follows Disabled, PlanAllStatements and Timeout.
+	History bool `yaml:"history" json:"history"`
 }
 
 // Config is the job configuration the Functions use.

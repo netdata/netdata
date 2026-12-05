@@ -21,6 +21,8 @@ type Deps interface {
 	// Conn returns a request connection and reports whether it came from the metrics pool.
 	// It waits under ctx and returns ErrNotReady while the collector has no pool to offer.
 	Conn(ctx context.Context) (conn *sql.Conn, usingMetrics bool, err error)
+	// PrivateConn checks out a Function session, returning ErrMetricsReserved when only the metrics pool is available.
+	PrivateConn(ctx context.Context) (*sql.Conn, error)
 	// PlanConnAllowed reports whether the collector can currently spare a private plan connection.
 	PlanConnAllowed() bool
 	// ConnectDatabase opens a connection of its own to the named database with the job's DSN and authentication,
@@ -43,3 +45,6 @@ type PlanConn interface {
 
 // ErrNotReady reports that the collector has not created its connection pools yet.
 var ErrNotReady = errors.New("collector is still initializing")
+
+// ErrMetricsReserved reports that background capture must yield the connection to metrics.
+var ErrMetricsReserved = errors.New("the metrics connection is reserved")

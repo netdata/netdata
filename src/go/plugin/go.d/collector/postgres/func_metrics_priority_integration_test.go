@@ -57,13 +57,12 @@ func TestQueryPlanMetricsPriorityPostgreSQL(t *testing.T) {
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
 
 	deps := &planPriorityDeps{functionDeps: functionDeps{collector: c}}
-	handler := pgfunc.NewRouter(deps, pgfunc.Config{Timeout: c.Timeout.Duration()}).(funcapi.RawMethodHandler)
+	handler := pgfunc.NewRouter(deps, pgfunc.Config{Timeout: c.Timeout.Duration()})
 	info := func(t *testing.T) string {
 		t.Helper()
 		r := handler.HandleRaw(ctx, funcapi.RawMethodRequest{Method: "query-plan", Info: true})
 		require.Equal(t, http.StatusOK, r.Status, r.Message)
-		require.Len(t, r.RequiredParams, 1)
-		for _, option := range r.RequiredParams[0].Options {
+		for _, option := range queryPlanStatementOptions(t, r) {
 			if strings.Contains(option.Name, statement) {
 				require.False(t, option.Disabled, option.Name)
 				return option.ID
@@ -76,7 +75,7 @@ func TestQueryPlanMetricsPriorityPostgreSQL(t *testing.T) {
 	plan := func(t *testing.T, status int) *funcapi.FunctionResponse {
 		t.Helper()
 		r := handler.HandleRaw(ctx, funcapi.RawMethodRequest{
-			Method: "query-plan", Args: []string{"statement:" + id},
+			Method: "query-plan", Args: []string{"statement:" + id, "plan:generic"},
 		})
 		t.Logf("Query Plan HTTP %d: %s", r.Status, r.Message)
 		assert.Equal(t, status, r.Status, r.Message)

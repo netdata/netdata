@@ -372,7 +372,7 @@ func TestFuncQueryPlan_AuroraRecordedPlans(t *testing.T) {
 	})
 	pt.mock.ExpectQuery(planStatementReadVerificationPattern+
 		`.*aurora_plans AS MATERIALIZED \(\s+SELECT pg_catalog\.json_build_array\(a\.dbid, a\.userid, a\.queryid, a\.toplevel\)::pg_catalog\.text AS "rowId", pg_catalog\.count\(DISTINCT a\.planid\) AS n\s+FROM pg_catalog\.aurora_stat_plans\(false\) a`+
-		`.*COALESCE\(ap\.n, 0\) FROM verified LEFT JOIN .*ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT 500\b`+
+		`.*COALESCE\(ap\.n, 0\),\s+s\."statementDBID", s\."queryID" FROM verified LEFT JOIN .*ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT 500\b`+
 		`.* ON verified\.ok LEFT JOIN monitor m ON true LEFT JOIN aurora_plans ap ON ap\."rowId" = s\."rowId"`).
 		WithArgs(planProviderExtensionOID, planProviderViewOID).
 		WillReturnRows(statementRows(stmt)).RowsWillBeClosed()
@@ -558,7 +558,7 @@ func TestRecordedPlanLabel(t *testing.T) {
 			},
 			kind: recordedPlansPgStatMonitor,
 			want: "Plan -42: Index Only Scan using p3_orders_customer on p3_orders · 35 calls · 0.200 ms mean · " +
-				"70% of recorded time · last seen 2026-12-04 10:20 UTC",
+				"70% of recorded time · latest bucket started 2026-12-04 10:20 UTC",
 		},
 		"Aurora plan with one call and a small share": {
 			plan: recordedPlan{

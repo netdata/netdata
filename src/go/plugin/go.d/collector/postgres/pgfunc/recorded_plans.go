@@ -37,10 +37,11 @@ const (
 
 // recordedPlanSource is where the statistics provider records the plans that executions used.
 type recordedPlanSource struct {
-	kind recordedPlanKind
-	note string   // why a statement can lack recorded plans, for the help text
-	keys []string // statement identity keys, in Row ID order
-	view string   // the qualified pg_stat_monitor view
+	kind         recordedPlanKind
+	note         string   // why a statement can lack recorded plans, for the help text
+	keys         []string // keys used to group statements from this source
+	topLevelOnly bool     // charted statements on PostgreSQL 14+
+	view         string   // the qualified pg_stat_monitor view
 }
 
 // pgsmPlanColumns are the pg_stat_monitor view columns a recorded plan read uses.
@@ -81,7 +82,6 @@ func detectRecordedPlans(
 	src queryStatsSource,
 	view map[string]bool,
 ) (recordedPlanSource, error) {
-	keys := identityKeys(view)
 	if src.name == queryStatsSourcePgStatMonitor {
 		if missing := missingColumns(view, pgsmPlanColumns); len(missing) > 0 {
 			return recordedPlanSource{
@@ -91,7 +91,6 @@ func detectRecordedPlans(
 		return recordedPlanSource{
 			kind: recordedPlansPgStatMonitor,
 			note: pgsmPlansNote,
-			keys: keys,
 			view: src.qualifiedView(),
 		}, nil
 	}
@@ -132,7 +131,7 @@ func detectRecordedPlans(
 			note: auroraPlansNote + " It is off on this server.",
 		}, nil
 	}
-	if missing := missingColumns(columns, append(slices.Clone(keys), auroraPlanColumns...)); len(missing) > 0 {
+	if missing := missingColumns(columns, append(identityKeys(view), auroraPlanColumns...)); len(missing) > 0 {
 		return recordedPlanSource{
 			note: "pg_catalog.aurora_stat_plans lacks the columns " + strings.Join(missing, ", ") + ".",
 		}, nil
@@ -140,7 +139,6 @@ func detectRecordedPlans(
 	return recordedPlanSource{
 		kind: recordedPlansAurora,
 		note: auroraPlansNote,
-		keys: keys,
 	}, nil
 }
 
@@ -173,6 +171,14 @@ func (r recordedPlanSource) countColumn() (pgColumn, bool) {
 	return col, r.kind == recordedPlansPgStatMonitor
 }
 
+// nestingFilter limits recorded-plan reads to the same executions as the statement lookup.
+func (r recordedPlanSource) nestingFilter(alias string) string {
+	if r.topLevelOnly {
+		return " AND " + alias + ".toplevel"
+	}
+	return ""
+}
+
 // listingCount returns what a statement read adds to count each statement's recorded plans: a CTE, its join and the
 // count expression. Aurora keeps plans outside the statistics view, so one grouped read serves all listed rows.
 func (r recordedPlanSource) listingCount() (cte, join, count string) {
@@ -183,7 +189,7 @@ func (r recordedPlanSource) listingCount() (cte, join, count string) {
 		cte = `, aurora_plans AS MATERIALIZED (
   SELECT ` + rowIDSQL(r.keys, "a.") + ` AS "rowId", pg_catalog.count(DISTINCT a.planid) AS n
   FROM pg_catalog.aurora_stat_plans(false) a
-  WHERE a.plan_type::pg_catalog.text = ANY (ARRAY['estimate', 'actual'])
+  WHERE a.plan_type::pg_catalog.text = ANY (ARRAY['estimate', 'actual'])` + r.nestingFilter("a") + `
   GROUP BY 1
 )`
 		return cte, ` LEFT JOIN aurora_plans ap ON ap."rowId" = s."rowId"`, "COALESCE(ap.n, 0)"
@@ -435,7 +441,7 @@ func (s planSelection) planOptions() []funcapi.ParamOption {
 
 const maxPlanRootLabelLength = 64
 
-// label reads "Plan <id>: <first node> · <calls> calls · <mean> mean · <share> of recorded time · last seen <time>".
+// label includes the latest bucket start for pg_stat_monitor or the capture time for Aurora.
 // pg_stat_monitor can list one plan per literal value; the first node and the time share tell them apart.
 func (p recordedPlan) label(kind recordedPlanKind) string {
 	var b strings.Builder
@@ -448,7 +454,7 @@ func (p recordedPlan) label(kind recordedPlanKind) string {
 		fmt.Fprintf(&b, " · %s of recorded time", formatShare(p.totalTime/p.allTime))
 	}
 	if !p.seen.IsZero() {
-		seen := "last seen"
+		seen := "latest bucket started"
 		if kind == recordedPlansAurora {
 			seen = "captured"
 		}

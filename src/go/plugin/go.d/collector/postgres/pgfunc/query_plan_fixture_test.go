@@ -113,7 +113,7 @@ func readPlanJSON(t *testing.T, name string) string {
 
 // planTest is a router whose statistics view and plan connections are scripted.
 type planTest struct {
-	router     *router
+	router     *Router
 	db         *sql.DB
 	mock       sqlmock.Sqlmock
 	conn       *fakePlanConn
@@ -168,7 +168,7 @@ func newPlanTest(t *testing.T, cfg Config) *planTest {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = time.Second
 	}
-	pt.router = newRouter(deps, cfg)
+	pt.router = NewRouter(deps, cfg)
 	return pt
 }
 
@@ -206,7 +206,7 @@ const planStatementReadVerificationPattern = `^WITH verified AS MATERIALIZED \(.
 	`.*p\.oid = \$1 AND p\.view_oid = \$2 AND p\.can_select.*AS ok`
 
 // The statement columns end with the recorded plan count of the provider.
-const planStatementDataJoinPattern = `, (?:0|s\."recordedPlans"|COALESCE\(ap\.n, 0\)) FROM verified LEFT JOIN \(.*d\.oid AS "databaseOID".*`
+const planStatementDataJoinPattern = `, (?:0|s\."recordedPlans"|COALESCE\(ap\.n, 0\)),\s+s\."statementDBID", s\."queryID" FROM verified LEFT JOIN \(.*d\.oid AS "databaseOID".*`
 
 const planStatementListPattern = `pg_catalog\.octet_length\(p\.text\) < pg_catalog\.octet_length\(s\."query"\)` + planStatementDataJoinPattern +
 	`ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT `
@@ -299,11 +299,11 @@ func (pt *planTest) expectStatements(stmts ...providerStatement) {
 }
 
 func newStatementRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleDecision", "roleOID", "databaseOID", "startupName", "verified", "unsupportedEncoding", "previewOnly", "recordedPlans"})
+	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleDecision", "roleOID", "databaseOID", "startupName", "verified", "unsupportedEncoding", "previewOnly", "recordedPlans", "statementDBID", "queryID"})
 }
 
 func emptyStatementRows(verified bool) *sqlmock.Rows {
-	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, nil, nil, verified, nil, nil, 0)
+	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, nil, nil, verified, nil, nil, 0, nil, nil)
 }
 
 // providerStatement describes one verified row from the statistics view.
@@ -320,6 +320,8 @@ type providerStatement struct {
 	unsupportedEncoding *string
 	previewOnly         *bool
 	recordedPlans       int
+	statementDBID       *int
+	queryID             *int64
 }
 
 func shopStatement(rowID, text string) providerStatement {
@@ -344,7 +346,8 @@ func statementRows(stmts ...providerStatement) *sqlmock.Rows {
 	rows := newStatementRows()
 	for _, stmt := range stmts {
 		rows.AddRow(stmt.rowID, stmt.text, stmt.database, stmt.roleName, stmt.sourceBytes, stmt.roleDecision,
-			stmt.roleOID, stmt.databaseOID, stmt.startupName, true, stmt.unsupportedEncoding, stmt.previewOnly, stmt.recordedPlans)
+			stmt.roleOID, stmt.databaseOID, stmt.startupName, true, stmt.unsupportedEncoding, stmt.previewOnly, stmt.recordedPlans,
+			stmt.statementDBID, stmt.queryID)
 	}
 	return rows
 }

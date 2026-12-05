@@ -135,7 +135,7 @@ func TestParseTextPlan(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, parseTextPlan(readRecordedPlan(t, tc.fixture)))
+			assertPlanTableRows(t, tc.want, parseTextPlan(readRecordedPlan(t, tc.fixture)))
 		})
 	}
 }
@@ -150,14 +150,13 @@ func TestParseTextPlan_CutPlan(t *testing.T) {
 	for i, row := range rows[:11] {
 		assert.Equal(t, i, row.depth, "row %d", row.id)
 	}
-	last := rows[len(rows)-1]
-	assert.Equal(t, planRow{
+	assertPlanTableRows(t, []planRow{{
 		id:       14,
 		parent:   8,
 		depth:    8,
 		node:     strings.Repeat(" ", 44) + "->  I",
 		nodeType: "I",
-	}, last)
+	}}, rows[len(rows)-1:])
 }
 
 func TestParseTextPlan_Robustness(t *testing.T) {
@@ -208,9 +207,112 @@ func TestParseTextPlan_Robustness(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, parseTextPlan(tc.text))
+			assertPlanTableRows(t, tc.want, parseTextPlan(tc.text))
 		})
 	}
+}
+
+func TestParseTextPlan_QuotedNewlines(t *testing.T) {
+	tests := map[string]string{
+		"literal with doubled quote":           "'it''s quoted\n  ->  Seq Scan on false_node\n  after list'",
+		"escaped quote in escape string":       "E'it\\'s quoted\n  ->  Seq Scan on false_node\n  after list'",
+		"ordinary literal ending in backslash": "'it''s quoted\n  ->  Seq Scan on false_node\n  after list\\'",
+		"identifier with doubled quote":        "\"it\"\"s quoted\n  ->  Seq Scan on false_node\n  after list\"",
+	}
+
+	for name, quoted := range tests {
+		t.Run(name, func(t *testing.T) {
+			filter := "Filter: (" + quoted + " IS NOT NULL)"
+			text := "Append\n  " + filter + "\n  ->  Seq Scan on real_node\n"
+			rows := parseTextPlan(text)
+			require.Len(t, rows, 2)
+			assert.Equal(t, filter, rows[0].conditions)
+			assert.Equal(t, "real_node", rows[1].relation)
+		})
+	}
+}
+
+func TestParseTextPlan_CutQuotedValue(t *testing.T) {
+	text := "Append\n  Filter: ('unfinished\n  ->  Seq Scan on false_node"
+	rows := parseTextPlan(text)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "Filter: ('unfinished\n  ->  Seq Scan on false_node", rows[0].conditions)
+
+	text = "Seq Scan on \"first \"\""
+	rows = parseTextPlan(text)
+	require.Len(t, rows, 1)
+	assert.Equal(t, `first "`, rows[0].relation)
+	assert.Equal(t, `"first """`, rows[0].label.object)
+}
+
+func TestParseTextPlan_QuotedProperties(t *testing.T) {
+	column := "\"it\"\"s quoted\n  ->  Seq Scan on false_node\n  still quoted\""
+	text := "HashAggregate\n  Output: " + column + "\n  Group Key: " + column + "\n  ->  Seq Scan on real_node\n"
+	rows := parseTextPlan(text)
+	require.Len(t, rows, 2)
+	assert.Equal(t, column, rows[0].output)
+	assert.Equal(t, "Group Key: "+column, rows[0].details)
+	assert.Equal(t, "real_node", rows[1].relation)
+
+	sampling := "Sampling: supplier's_sample ('before\n  ->  Seq Scan on false_node\n  after')"
+	text = "Sample Scan on t\n  " + sampling + "\n  ->  Result\n"
+	rows = parseTextPlan(text)
+	require.Len(t, rows, 2)
+	assert.Equal(t, sampling, rows[0].details)
+	assert.Equal(t, "Result", rows[1].nodeType)
+}
+
+func TestParseTextPlan_RawDetails(t *testing.T) {
+	text := "Insert on supplier\n  Conflict Resolution: NOTHING\n" +
+		"  Conflict Arbiter Indexes: supplier's_pkey\n  ->  Result\n"
+
+	rows := parseTextPlan(text)
+	require.Len(t, rows, 2)
+	assert.Equal(t, "Conflict Resolution: NOTHING; Conflict Arbiter Indexes: supplier's_pkey", rows[0].details)
+	assert.Equal(t, "Result", rows[1].nodeType)
+	assert.Equal(t, rows[0].id, rows[1].parent)
+
+	text = "Custom Scan (provider\")\n  ->  Seq Scan on t\n"
+	rows = parseTextPlan(text)
+	require.Len(t, rows, 2)
+	assert.Equal(t, `Custom Scan (provider")`, rows[0].node)
+	assert.Equal(t, "t", rows[1].relation)
+}
+
+func TestParseTextPlan_CTERawName(t *testing.T) {
+	text := "Result\n  CTE Sales Filter: sales' forecast\n    ->  Seq Scan on t"
+	rows := parseTextPlan(text)
+	require.Len(t, rows, 2)
+	assert.Equal(t, "CTE Sales Filter: sales' forecast", rows[1].relationship)
+
+	name := "sales\n  ->  Seq Scan on false_node"
+	text = "\n  \nCTE Scan on \"" + name + "\"\n"
+	rows = parseTextPlan(text)
+	require.Len(t, rows, 1)
+	assert.Equal(t, name, rows[0].label.alias)
+}
+
+func TestParseTextPlan_MultilineCTEHeader(t *testing.T) {
+	// PostgreSQL prints the materialized CTE's name raw in the header and quoted in the scan.
+	for _, name := range []string{"sales\nforecast", "\nforecast"} {
+		text := "Seq Scan on fp_outer\n  Filter: (id > (InitPlan 2).col1)\n  InitPlan 2\n" +
+			"    ->  Aggregate\n          CTE " + name + "\n            ->  Seq Scan on fp_inner\n" +
+			"                  Filter: (qty > 1)\n          ->  CTE Scan on \"" + name + "\""
+		for _, plan := range []string{text, pgsmFingerprintText(text, false)} {
+			rows := parseTextPlan(plan)
+			require.Len(t, rows, 4)
+			assert.Equal(t, rows[1].id, rows[2].parent)
+			assert.Equal(t, "CTE "+name, rows[2].relationship)
+			assert.Equal(t, rows[1].id, rows[3].parent)
+			assert.Empty(t, rows[3].relationship)
+			assert.Equal(t, name, rows[3].label.alias)
+		}
+	}
+
+	// A recorded plan can end in the raw name, before the CTE's first child.
+	cut := "Result\n  CTE sales\n->  forecast"
+	assert.Len(t, parseTextPlan(cut), 1)
+	assert.Equal(t, "Result", pgsmFingerprintText(cut, true))
 }
 
 func TestTextPlanTarget(t *testing.T) {
@@ -255,8 +357,16 @@ func TestTextPlanTarget(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			gotName, gotIndex, gotRelation := textPlanTarget(tc.label)
-			assert.Equal(t, []string{tc.name, tc.index, tc.relationName}, []string{gotName, gotIndex, gotRelation})
+			label, gotIndex, gotRelation := textPlanTarget(tc.label)
+			assert.Equal(t, []string{tc.name, tc.index, tc.relationName}, []string{label.name, gotIndex, gotRelation})
 		})
 	}
+}
+
+func assertPlanTableRows(t *testing.T, want, got []planRow) {
+	t.Helper()
+	for i := range got {
+		got[i].label = planLabel{}
+	}
+	assert.Equal(t, want, got)
 }

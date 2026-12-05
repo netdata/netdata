@@ -104,10 +104,10 @@ var runningQueriesColumns = []runningQueriesColumn{
 
 // funcRunningQueries handles the running-queries function.
 type funcRunningQueries struct {
-	router *router
+	router *Router
 }
 
-func newFuncRunningQueries(r *router) *funcRunningQueries {
+func newFuncRunningQueries(r *Router) *funcRunningQueries {
 	return &funcRunningQueries{router: r}
 }
 

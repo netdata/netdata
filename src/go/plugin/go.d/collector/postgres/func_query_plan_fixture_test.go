@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -86,4 +87,15 @@ func queryPlanTestRoleDSN(t *testing.T, dsn, database, role, password string) st
 		dsn += " dbname=" + database
 	}
 	return dsn + " user=" + role + " password=" + password
+}
+
+func queryPlanStatementOptions(t *testing.T, response *funcapi.FunctionResponse) []funcapi.ParamOption {
+	t.Helper()
+	for _, param := range response.RequiredParams {
+		if param.ID == "statement" {
+			return param.Options
+		}
+	}
+	t.Fatal("query-plan response omitted the statement selector")
+	return nil
 }
