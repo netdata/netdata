@@ -84,7 +84,7 @@ func (s *statsViewReader) statementsByID(ctx context.Context, ids []string) (map
 
 var errStatsViewChanged = errors.New("statistics view membership or access changed")
 
-func (s *statsViewReader) readError(ctx context.Context, timeout functionTimeout, err error, operation string) *funcapi.FunctionResponse {
+func (s *statsViewReader) readError(ctx context.Context, err error, operation string) *funcapi.FunctionResponse {
 	if ctx.Err() == nil {
 		qualified := s.view.qualifiedView()
 		if errors.Is(err, errStatsViewChanged) {
@@ -103,7 +103,7 @@ func (s *statsViewReader) readError(ctx context.Context, timeout functionTimeout
 			}
 		}
 	}
-	return timeout.queryError(ctx, err, "%s", operation)
+	return s.timeout.queryError(ctx, err, "%s", operation)
 }
 
 // Both the ranked preview and the full lookup verify membership and access in the same statement that reads the text.

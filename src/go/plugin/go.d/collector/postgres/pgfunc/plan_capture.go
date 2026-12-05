@@ -226,15 +226,11 @@ func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([
 	if err != nil {
 		return nil, "", fmt.Errorf("opening the statistics view: %w", err)
 	}
-	read, resp := beginStatsReadOn(ctx, conn, false, timeout)
+	reader, resp := p.router.openStatsViewReader(ctx, conn, false, timeout, groupByChartIdentity)
 	if resp != nil {
 		return nil, "", fmt.Errorf("opening the statistics view: %s", resp.Message)
 	}
-	defer read.close()
-	reader, resp := p.router.openListingReader(ctx, read.tx, timeout, groupByChartIdentity)
-	if resp != nil {
-		return nil, "", fmt.Errorf("opening the statistics view: %s", resp.Message)
-	}
+	defer reader.close()
 	found, err := reader.statementsByIdentity(ctx, due)
 	if err != nil {
 		return nil, "", fmt.Errorf("reading the charted statements: %w", err)

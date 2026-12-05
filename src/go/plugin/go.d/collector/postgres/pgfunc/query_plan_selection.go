@@ -149,7 +149,6 @@ func (rule selectionRule) eligibleWithoutFullText(s *viewStatement) bool {
 // firstEligibleStatement updates the ranked options as it checks their complete text.
 func (s *statsViewReader) firstEligibleStatement(
 	ctx context.Context,
-	timeout functionTimeout,
 	listed []viewStatement,
 	options []funcapi.ParamOption,
 	rule selectionRule,
@@ -167,7 +166,7 @@ func (s *statsViewReader) firstEligibleStatement(
 		ids, end := fullReadBatch(listed, i, budget, rule)
 		full, err := s.statementsByID(ctx, ids)
 		if err != nil {
-			return nil, s.readError(ctx, timeout, err, "failed to look up ranked statements")
+			return nil, s.readError(ctx, err, "failed to look up ranked statements")
 		}
 		var winner *viewStatement
 		for ; i < end; i++ {
@@ -220,7 +219,6 @@ func fullReadBatch(listed []viewStatement, start int, budget int64, rule selecti
 
 func (s *statsViewReader) requestedStatement(
 	ctx context.Context,
-	timeout functionTimeout,
 	listed []viewStatement,
 	id string,
 ) (*viewStatement, *funcapi.FunctionResponse) {
@@ -231,7 +229,7 @@ func (s *statsViewReader) requestedStatement(
 	} else {
 		rows, err := s.statementsByID(ctx, []string{id})
 		if err != nil {
-			return nil, s.readError(ctx, timeout, err, "failed to look up the statement")
+			return nil, s.readError(ctx, err, "failed to look up the statement")
 		}
 		var ok bool
 		if stmt, ok = rows[id]; !ok {

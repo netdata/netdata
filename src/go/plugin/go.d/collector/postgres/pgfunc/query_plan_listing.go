@@ -20,72 +20,6 @@ const catalogSearchPathSQL = "SET LOCAL search_path TO pg_catalog, pg_temp"
 
 const utf8ClientEncodingSQL = "SET LOCAL client_encoding TO UTF8"
 
-type statsRead struct {
-	conn              *sql.Conn
-	tx                *sql.Tx
-	sharedMetricsConn bool
-}
-
-func (r *Router) beginStatsRead(ctx context.Context, timeout functionTimeout) (*statsRead, *funcapi.FunctionResponse) {
-	conn, sharedMetricsConn, resp := r.conn(ctx, timeout)
-	if resp != nil {
-		return nil, resp
-	}
-	return beginStatsReadOn(ctx, conn, sharedMetricsConn, timeout)
-}
-
-// beginStatsReadOn starts a statistics read on conn, which it closes when the read cannot start.
-func beginStatsReadOn(
-	ctx context.Context,
-	conn *sql.Conn,
-	sharedMetricsConn bool,
-	timeout functionTimeout,
-) (*statsRead, *funcapi.FunctionResponse) {
-	// The catalog check after LOCK must see commits that occurred while waiting for the lock.
-	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
-	if err != nil {
-		_ = conn.Close()
-		return nil, timeout.queryError(ctx, err, "starting the query statistics transaction")
-	}
-	read := &statsRead{conn: conn, tx: tx, sharedMetricsConn: sharedMetricsConn}
-	if _, err := tx.ExecContext(ctx, catalogSearchPathSQL); err != nil {
-		read.close()
-		return nil, timeout.queryError(ctx, err, "setting the query statistics search path")
-	}
-	if _, err := tx.ExecContext(ctx, utf8ClientEncodingSQL); err != nil {
-		read.close()
-		return nil, timeout.queryError(ctx, err, "setting the listing connection's client encoding")
-	}
-	return read, nil
-}
-
-func (r *statsRead) close() {
-	_ = r.tx.Rollback()
-	_ = r.conn.Close()
-}
-
-// openListingReader checks the listing server of a statistics read and opens a reader of its statistics view.
-func (r *Router) openListingReader(
-	ctx context.Context,
-	tx *sql.Tx,
-	timeout functionTimeout,
-	grouping statementGrouping,
-) (*statsViewReader, *funcapi.FunctionResponse) {
-	var version int
-	var encoding string
-	err := tx.QueryRowContext(ctx, `SELECT current_setting('server_version_num'), current_setting('server_encoding')`).Scan(&version, &encoding)
-	if err != nil {
-		return nil, timeout.queryError(ctx, err, "failed to read the listing server version and encoding")
-	}
-	if resp := unsupportedPlanVersion(version); resp != nil {
-		return nil, resp
-	}
-	if encoding == "SQL_ASCII" {
-		return nil, funcapi.UnavailableResponse("Query Plan requires a listing database with a declared character encoding. The listing database uses SQL_ASCII.")
-	}
-	return r.openStatsViewReader(ctx, tx, timeout, version, grouping)
-}
-
 type statsViewIdentity struct {
 	statsView
 	extensionOID uint32
@@ -176,9 +110,14 @@ WHERE attrelid = $1 AND attnum > 0 AND NOT attisdropped`
 	return readColumnNames(ctx, tx, columnsSQL, viewOID)
 }
 
-// statsViewReader reads the verified view using the transaction that holds its lock.
+// statsViewReader reads the verified statistics view. It owns the listing connection and the read-only transaction
+// that holds the view's lock until close.
 type statsViewReader struct {
-	tx              *sql.Tx
+	conn              *sql.Conn
+	tx                *sql.Tx
+	sharedMetricsConn bool
+	timeout           functionTimeout
+
 	view            statsViewIdentity
 	statementsQuery string // provider rows grouped by the requested statement grouping
 	// maxTextLen is pg_stat_monitor's text limit in bytes, 0 for pg_stat_statements, which keeps the whole text.
@@ -188,32 +127,83 @@ type statsViewReader struct {
 	recorded   planRecorder
 }
 
-// openStatsViewReader detects the statistics view, its columns and, for pg_stat_monitor, its text limit.
+// openStatsViewReader starts a statistics read on conn, checks the listing server, and locks and reads its statistics
+// view. When the reader cannot open, it closes conn and returns the response that reports why.
 func (r *Router) openStatsViewReader(
 	ctx context.Context,
-	tx *sql.Tx,
+	conn *sql.Conn,
+	sharedMetricsConn bool,
 	timeout functionTimeout,
-	version int,
 	grouping statementGrouping,
 ) (*statsViewReader, *funcapi.FunctionResponse) {
-	locked, resp := lockStatsView(ctx, tx, timeout)
-	if resp != nil {
+	// The catalog check after LOCK must see commits that occurred while waiting for the lock.
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
+	if err != nil {
+		_ = conn.Close()
+		return nil, timeout.queryError(ctx, err, "starting the query statistics transaction")
+	}
+	reader := &statsViewReader{
+		conn:              conn,
+		tx:                tx,
+		sharedMetricsConn: sharedMetricsConn,
+		timeout:           timeout,
+		planAll:           r.cfg.Functions.QueryPlan.PlanAllStatements,
+	}
+	if resp := reader.open(ctx, grouping); resp != nil {
+		reader.close()
 		return nil, resp
 	}
-	viewCols, err := viewAttributeNames(ctx, tx, locked.viewOID)
+	return reader, nil
+}
+
+// close ends the statistics read and releases the listing connection.
+func (s *statsViewReader) close() {
+	_ = s.tx.Rollback()
+	_ = s.conn.Close()
+}
+
+// open prepares the transaction and checks the listing server before it detects the statistics view.
+func (s *statsViewReader) open(ctx context.Context, grouping statementGrouping) *funcapi.FunctionResponse {
+	if _, err := s.tx.ExecContext(ctx, catalogSearchPathSQL); err != nil {
+		return s.timeout.queryError(ctx, err, "setting the query statistics search path")
+	}
+	if _, err := s.tx.ExecContext(ctx, utf8ClientEncodingSQL); err != nil {
+		return s.timeout.queryError(ctx, err, "setting the listing connection's client encoding")
+	}
+	var encoding string
+	err := s.tx.QueryRowContext(ctx, `SELECT current_setting('server_version_num'), current_setting('server_encoding')`).Scan(&s.version, &encoding)
 	if err != nil {
-		return nil, timeout.queryError(ctx, err, "reading statistics view columns")
+		return s.timeout.queryError(ctx, err, "failed to read the listing server version and encoding")
+	}
+	if resp := unsupportedPlanVersion(s.version); resp != nil {
+		return resp
+	}
+	if encoding == "SQL_ASCII" {
+		return funcapi.UnavailableResponse("Query Plan requires a listing database with a declared character encoding. The listing database uses SQL_ASCII.")
+	}
+	return s.detectView(ctx, grouping)
+}
+
+// detectView locks the statistics view and detects its columns and, for pg_stat_monitor, its text limit.
+func (s *statsViewReader) detectView(ctx context.Context, grouping statementGrouping) *funcapi.FunctionResponse {
+	locked, resp := lockStatsView(ctx, s.tx, s.timeout)
+	if resp != nil {
+		return resp
+	}
+	viewCols, err := viewAttributeNames(ctx, s.tx, locked.viewOID)
+	if err != nil {
+		return s.timeout.queryError(ctx, err, "reading statistics view columns")
 	}
 	src := locked.statsView
 	available, err := availableColumns(src, viewCols)
 	if err != nil {
-		return nil, funcapi.UnavailableResponse(err.Error())
+		return funcapi.UnavailableResponse(err.Error())
 	}
 	cols := slices.DeleteFunc(available, func(col statementColumn) bool {
 		return !slices.Contains(sharedStatementColumns, col.Name)
 	})
 	if len(cols) != len(sharedStatementColumns) {
-		return nil, funcapi.InternalErrorResponse("%s lacks the columns a plan request reads", src.name)
+		return funcapi.InternalErrorResponse("%s lacks the columns a plan request reads", src.name)
 	}
 
 	// Target verification uses private catalog identities independently of the public Top Queries row ID.
@@ -229,26 +219,21 @@ func (r *Router) openStatsViewReader(
 		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "statementDBID"}, agg: aggKey, src: "dbid"},
 		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "queryID"}, agg: aggKey, src: "queryid"},
 	)
-	reader := &statsViewReader{
-		tx:      tx,
-		view:    locked,
-		version: version,
-		planAll: r.cfg.Functions.QueryPlan.PlanAllStatements,
-	}
+	s.view = locked
 	// pg_stat_monitor returns the recorded bytes in the listing database without transcoding them.
 	unsupportedEncoding := "d.encoding = pg_catalog.pg_char_to_encoding('SQL_ASCII')"
 	var filters []string
 	if src.name == extPgStatMonitor {
 		if !viewCols["dbid"] || !viewCols["queryid"] || !viewCols["cmd_type"] {
-			return nil, funcapi.UnavailableResponse("Query Plan requires dbid, queryid and cmd_type in the pg_stat_monitor view")
+			return funcapi.UnavailableResponse("Query Plan requires dbid, queryid and cmd_type in the pg_stat_monitor view")
 		}
 		// Diagnostic rows can contain the outer session's SQL. Exclude them before choosing a group's text.
 		filters = append(filters, "s.cmd_type OPERATOR(pg_catalog.<>) 0")
-		limit, err := pgsmTextLimit(ctx, tx)
+		limit, err := pgsmTextLimit(ctx, s.tx)
 		if err != nil {
-			return nil, timeout.queryError(ctx, err, "failed to read pg_stat_monitor.pgsm_query_max_len")
+			return s.timeout.queryError(ctx, err, "failed to read pg_stat_monitor.pgsm_query_max_len")
 		}
-		reader.maxTextLen = limit
+		s.maxTextLen = limit
 		unsupportedEncoding = "d.encoding <> pg_catalog.pg_char_to_encoding(pg_catalog.current_setting('server_encoding'))"
 	}
 	cols = append(cols, statementColumn{
@@ -256,10 +241,10 @@ func (r *Router) openStatsViewReader(
 		agg:        aggCatalog,
 		expr:       "CASE WHEN " + unsupportedEncoding + " THEN pg_catalog.pg_encoding_to_char(d.encoding) END",
 	})
-	if reader.recorded, err = detectRecordedPlans(ctx, tx, src, viewCols); err != nil {
-		return nil, timeout.queryError(ctx, err, "failed to detect recorded plans")
+	if s.recorded, err = detectRecordedPlans(ctx, s.tx, src, viewCols); err != nil {
+		return s.timeout.queryError(ctx, err, "failed to detect recorded plans")
 	}
-	if col, ok := reader.recorded.planCountColumn(); ok {
+	if col, ok := s.recorded.planCountColumn(); ok {
 		cols = append(cols, col)
 	}
 	keys := identityKeys(viewCols)
@@ -268,20 +253,20 @@ func (r *Router) openStatsViewReader(
 		keys = []string{"dbid", "userid", "queryid"}
 		fromSuffix = captureIdentityJoin
 		// PG12/13 chart the whole triple. Since PG14 only top-level statements can be ranked.
-		if version >= pgVersion14 {
+		if s.version >= pgVersion14 {
 			if !viewCols["toplevel"] {
-				return nil, funcapi.UnavailableResponse("plan history needs toplevel in the statistics view on PostgreSQL 14 or later")
+				return funcapi.UnavailableResponse("plan history needs toplevel in the statistics view on PostgreSQL 14 or later")
 			}
 			filters = append(filters, "s.toplevel")
-			reader.recorded.topLevelOnly = true
+			s.recorded.topLevelOnly = true
 		}
 	}
-	reader.recorded.keys = keys
+	s.recorded.keys = keys
 	if len(filters) > 0 {
 		fromSuffix += " WHERE " + strings.Join(filters, " AND ")
 	}
-	reader.statementsQuery = statementsSQL(src, viewCols, cols, keys, fromSuffix)
-	return reader, nil
+	s.statementsQuery = statementsSQL(src, viewCols, cols, keys, fromSuffix)
+	return nil
 }
 
 // pgsmTextLimit returns pg_stat_monitor's statement text limit in bytes. pg_settings keeps the number of bytes, where

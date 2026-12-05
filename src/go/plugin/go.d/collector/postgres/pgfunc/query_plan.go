@@ -133,23 +133,23 @@ func (f *funcQueryPlan) resolveRequest(
 	rowID string,
 	choice string,
 ) (*queryPlanRequest, *funcapi.FunctionResponse) {
-	read, resp := f.router.beginStatsRead(ctx, timeout)
+	conn, sharedMetricsConn, resp := f.router.conn(ctx, timeout)
 	if resp != nil {
 		return nil, resp
 	}
-	defer read.close()
-	reader, resp := f.router.openListingReader(ctx, read.tx, timeout, groupByRowID)
+	reader, resp := f.router.openStatsViewReader(ctx, conn, sharedMetricsConn, timeout, groupByRowID)
 	if resp != nil {
 		return nil, resp
 	}
+	defer reader.close()
 
 	listed, err := reader.rankedStatements(ctx, f.router.cfg.topQueriesLimit())
 	if err != nil {
-		return nil, reader.readError(ctx, timeout, err, "failed to list statements")
+		return nil, reader.readError(ctx, err, "failed to list statements")
 	}
 	request := &queryPlanRequest{
 		options:           make([]funcapi.ParamOption, len(listed)),
-		sharedMetricsConn: read.sharedMetricsConn,
+		sharedMetricsConn: reader.sharedMetricsConn,
 		recorder:          reader.recorded,
 	}
 	for i, stmt := range listed {
@@ -160,14 +160,14 @@ func (f *funcQueryPlan) resolveRequest(
 	}
 	rule := selectionRule{acceptRecorded: choice != planChoiceGeneric}
 	if rowID != "" {
-		request.statement, resp = reader.requestedStatement(ctx, timeout, listed, rowID)
+		request.statement, resp = reader.requestedStatement(ctx, listed, rowID)
 	} else {
-		request.statement, resp = reader.firstEligibleStatement(ctx, timeout, listed, request.options, rule)
+		request.statement, resp = reader.firstEligibleStatement(ctx, listed, request.options, rule)
 	}
 	if resp != nil {
 		return nil, resp
 	}
-	if resp := reader.choosePlan(ctx, timeout, request, choice, f.router.cfg.topQueriesLimit()); resp != nil {
+	if resp := reader.choosePlan(ctx, request, choice, f.router.cfg.topQueriesLimit()); resp != nil {
 		return nil, resp
 	}
 	return request, nil

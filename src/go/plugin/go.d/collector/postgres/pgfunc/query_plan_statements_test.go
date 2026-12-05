@@ -282,7 +282,7 @@ func TestFuncQueryPlan_InterruptionDuringStatisticsRead(t *testing.T) {
 	expired, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer stop()
 
-	reader := statsViewReader{view: statsViewIdentity{statsView: pgssSource}}
+	reader := statsViewReader{view: statsViewIdentity{statsView: pgssSource}, timeout: (Config{}).queryPlanTimeout()}
 	err := &pgconn.PgError{Code: "22021", Message: "invalid byte sequence"}
 	for _, tc := range []struct {
 		ctx    context.Context
@@ -291,7 +291,7 @@ func TestFuncQueryPlan_InterruptionDuringStatisticsRead(t *testing.T) {
 		{canceled, 499},
 		{expired, 504},
 	} {
-		resp := reader.readError(tc.ctx, (Config{}).queryPlanTimeout(), err, "listing statements")
+		resp := reader.readError(tc.ctx, err, "listing statements")
 		assert.Equal(t, tc.status, resp.Status, resp.Message)
 	}
 }

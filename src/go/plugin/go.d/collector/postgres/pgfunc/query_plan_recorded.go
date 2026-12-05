@@ -45,7 +45,6 @@ func parsePlanChoice(params funcapi.RawParams) (string, error) {
 // selection explains the statement.
 func (s *statsViewReader) choosePlan(
 	ctx context.Context,
-	timeout functionTimeout,
 	request *queryPlanRequest,
 	choice string,
 	limit int,
@@ -59,7 +58,7 @@ func (s *statsViewReader) choosePlan(
 		}
 		plans, err := s.readStatementPlans(ctx, stmt.rowID, requested, limit)
 		if err != nil {
-			return s.readError(ctx, timeout, err, "failed to read recorded plans")
+			return s.readError(ctx, err, "failed to read recorded plans")
 		}
 		request.plans = plans
 	}
@@ -82,7 +81,7 @@ func (s *statsViewReader) choosePlan(
 		if stmt.previewOnly && stmt.refusal == "" {
 			full, err := s.statementsByID(ctx, []string{stmt.rowID})
 			if err != nil {
-				return s.readError(ctx, timeout, err, "failed to look up the statement")
+				return s.readError(ctx, err, "failed to look up the statement")
 			}
 			checked, ok := full[stmt.rowID]
 			if !ok {
