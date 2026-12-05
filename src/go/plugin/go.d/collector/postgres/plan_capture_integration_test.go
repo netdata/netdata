@@ -22,7 +22,7 @@ import (
 // encoding must be declared (not SQL_ASCII).
 func TestPlanCapturePostgreSQL(t *testing.T) {
 	for provider, env := range map[string]string{
-		"pg_stat_statements": queryPlanTestDSNEnv,
+		"pg_stat_statements": testDSNEnv,
 		"pg_stat_monitor":    "NETDATA_POSTGRES_PGSM_TEST_DSN",
 	} {
 		t.Run(provider, func(t *testing.T) {
@@ -33,7 +33,7 @@ func TestPlanCapturePostgreSQL(t *testing.T) {
 
 // testPlanCapture charts a statement through real collections, captures its plan after the ranking, and captures it
 // again after its index is dropped: the second round records the change.
-func testPlanCapture(t *testing.T, cluster queryPlanTestCluster, provider string) {
+func testPlanCapture(t *testing.T, cluster testCluster, provider string) {
 	t.Helper()
 	ctx := t.Context()
 	var preloaded bool
@@ -89,9 +89,9 @@ func testPlanCapture(t *testing.T, cluster queryPlanTestCluster, provider string
 	// role, runs a second statement: only plan_all_statements plans it.
 	const statement = "SELECT count(*) FROM sample.readings WHERE value = 7"
 	const otherStatement = "SELECT count(*) FROM sample.readings WHERE id = 5"
-	roleDSN := queryPlanTestRoleDSN(t, cluster.dsn, name, name, password)
+	roleDSN := testRoleDSN(t, cluster.dsn, name, name, password)
 	workload := openTestDB(t, roleDSN, "")
-	otherWorkload := openTestDB(t, queryPlanTestRoleDSN(t, cluster.dsn, name, other, password), "")
+	otherWorkload := openTestDB(t, testRoleDSN(t, cluster.dsn, name, other, password), "")
 	run := func(t *testing.T) {
 		t.Helper()
 		for range 20 {
@@ -289,7 +289,7 @@ func TestPlanCaptureChartScope(t *testing.T) {
 	exec("GRANT SELECT ON readings TO " + role)
 
 	c := New()
-	c.DSN = queryPlanTestRoleDSN(t, cluster.dsn, name, name, password)
+	c.DSN = testRoleDSN(t, cluster.dsn, name, name, password)
 	c.Functions.QueryPlan.History = true
 	c.planHistory = newTestPlanHistory(t)
 	require.NoError(t, c.Init(ctx))

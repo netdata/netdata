@@ -5,7 +5,6 @@ package postgres
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -27,10 +26,7 @@ import (
 // The co-installation case also needs pg_stat_statements preloaded on the pg_stat_monitor cluster.
 
 func TestTopQueriesRowIdentityPostgreSQL(t *testing.T) {
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
-	}
+	dsn := testDSN(t, testDSNEnv)
 	ctx := context.Background()
 	admin := openTestDB(t, dsn, "")
 	dropTestDatabase(ctx, t, admin, "pgplans_db1")
@@ -70,10 +66,7 @@ func TestTopQueriesRowIdentityPostgreSQL(t *testing.T) {
 		}
 	}
 
-	c := New()
-	c.DSN = dsn
-	require.NoError(t, c.Init(ctx))
-	t.Cleanup(func() { c.Cleanup(ctx) })
+	c := newTestCollector(t, dsn)
 	require.NoError(t, collectCycle(t, c))
 
 	resp := callTopQueries(t, c, "calls")
@@ -92,10 +85,7 @@ func TestTopQueriesRowIdentityPostgreSQL(t *testing.T) {
 }
 
 func TestTopQueriesUnprivilegedPostgreSQL(t *testing.T) {
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
-	}
+	dsn := testDSN(t, testDSNEnv)
 	ctx := context.Background()
 	secret := make([]byte, 16)
 	_, err := rand.Read(secret)
@@ -127,10 +117,7 @@ func TestTopQueriesUnprivilegedPostgreSQL(t *testing.T) {
 	connStr := stdlib.RegisterConnConfig(cfg)
 	t.Cleanup(func() { stdlib.UnregisterConnConfig(connStr) })
 
-	c := New()
-	c.DSN = connStr
-	require.NoError(t, c.Init(ctx))
-	t.Cleanup(func() { c.Cleanup(ctx) })
+	c := newTestCollector(t, connStr)
 
 	resp := callTopQueries(t, c, "calls")
 	rows := functionRows(t, resp)
@@ -148,7 +135,7 @@ func TestTopQueriesUnprivilegedPostgreSQL(t *testing.T) {
 
 func TestTopQueriesFirstParamsFollowTheViewPostgreSQL(t *testing.T) {
 	c := newPoolTestCollector(t) // a new job: no Top Queries request has detected the view yet
-	admin := openTestDB(t, os.Getenv("NETDATA_POSTGRES_TEST_DSN"), "")
+	admin := openTestDB(t, testDSN(t, testDSNEnv), "")
 	var monitor bool
 	require.NoError(t, admin.QueryRowContext(context.Background(),
 		`SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'pg_stat_monitor')`).Scan(&monitor))
@@ -175,10 +162,7 @@ func TestTopQueriesFirstParamsFollowTheViewPostgreSQL(t *testing.T) {
 }
 
 func TestTopQueriesExtensionSchemaPostgreSQL(t *testing.T) {
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
-	}
+	dsn := testDSN(t, testDSNEnv)
 	ctx := context.Background()
 	admin := openTestDB(t, dsn, "")
 	dropTestDatabase(ctx, t, admin, "pgplans_extschema")
@@ -203,10 +187,7 @@ func TestTopQueriesExtensionSchemaPostgreSQL(t *testing.T) {
 	connStr := stdlib.RegisterConnConfig(cfg)
 	t.Cleanup(func() { stdlib.UnregisterConnConfig(connStr) })
 
-	c := New()
-	c.DSN = connStr
-	require.NoError(t, c.Init(ctx))
-	t.Cleanup(func() { c.Cleanup(ctx) })
+	c := newTestCollector(t, connStr)
 	require.NoError(t, collectCycle(t, c))
 
 	resp := callTopQueries(t, c, "totalTime")
@@ -216,10 +197,7 @@ func TestTopQueriesExtensionSchemaPostgreSQL(t *testing.T) {
 }
 
 func TestTopQueriesExtensionUpdatePostgreSQL(t *testing.T) {
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
-	}
+	dsn := testDSN(t, testDSNEnv)
 	ctx := context.Background()
 	admin := openTestDB(t, dsn, "")
 	var available int
@@ -245,10 +223,7 @@ WHERE name = 'pg_stat_statements' AND version IN ('1.10', '1.11')`).Scan(&availa
 	connStr := stdlib.RegisterConnConfig(cfg)
 	t.Cleanup(func() { stdlib.UnregisterConnConfig(connStr) })
 
-	c := New()
-	c.DSN = connStr
-	require.NoError(t, c.Init(ctx))
-	t.Cleanup(func() { c.Cleanup(ctx) })
+	c := newTestCollector(t, connStr)
 	require.NoError(t, collectCycle(t, c))
 	assert.NotEmpty(t, functionRows(t, callTopQueries(t, c, "totalTime")))
 
@@ -303,10 +278,7 @@ WHERE query LIKE '%pgplans_pgsm_marker%' AND query NOT LIKE '%pg_stat_monitor%' 
 	require.Greater(t, buckets, int64(1), "the marker must span several buckets")
 	require.EqualValues(t, executions, rawCalls)
 
-	c := New()
-	c.DSN = dsn
-	require.NoError(t, c.Init(ctx))
-	t.Cleanup(func() { c.Cleanup(ctx) })
+	c := newTestCollector(t, dsn)
 	require.NoError(t, collectCycle(t, c))
 
 	resp := callTopQueries(t, c, "calls")
@@ -382,35 +354,4 @@ func assertUniqueKeys(t *testing.T, resp *funcapi.FunctionResponse, rows []map[s
 	for key, n := range seen {
 		assert.Equal(t, 1, n, "%s %q repeats", keyColumn, key)
 	}
-}
-
-func openTestDB(t *testing.T, dsn, dbname string) *sql.DB {
-	t.Helper()
-	cfg, err := pgx.ParseConfig(dsn)
-	require.NoError(t, err)
-	if dbname != "" {
-		cfg.Database = dbname
-	}
-	db := stdlib.OpenDB(*cfg)
-	t.Cleanup(func() { _ = db.Close() })
-	require.NoError(t, db.PingContext(context.Background()))
-	return db
-}
-
-// dropTestDatabase drops a test database together with its sessions. DROP DATABASE ... WITH (FORCE) needs
-// PostgreSQL 13; on 12 the sessions are terminated first.
-func dropTestDatabase(ctx context.Context, t *testing.T, db *sql.DB, name string) {
-	t.Helper()
-	var version int
-	require.NoError(t, db.QueryRowContext(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&version))
-	if version >= 130000 {
-		_, err := db.ExecContext(ctx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)")
-		require.NoError(t, err)
-		return
-	}
-	_, err := db.ExecContext(ctx,
-		`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, name)
-	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, "DROP DATABASE IF EXISTS "+name)
-	require.NoError(t, err)
 }

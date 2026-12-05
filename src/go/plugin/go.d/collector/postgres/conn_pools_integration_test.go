@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
-	"os"
 	"testing"
 	"time"
 
@@ -64,7 +63,7 @@ func TestFunctionsShareTheOnlyConnectionPostgreSQL(t *testing.T) {
 
 func TestMetricsKeepTheOnlyConnectionPostgreSQL(t *testing.T) {
 	c := newOneConnectionCollector(t, "")
-	admin := openTestDB(t, os.Getenv("NETDATA_POSTGRES_TEST_DSN"), "")
+	admin := openTestDB(t, testDSN(t, testDSNEnv), "")
 
 	// The metrics session closes, as when its lifetime ends.
 	c.db.SetMaxIdleConns(0)
@@ -80,7 +79,7 @@ func TestMetricsKeepTheOnlyConnectionPostgreSQL(t *testing.T) {
 func TestMetricsRefusedAtMostOncePerIntervalPostgreSQL(t *testing.T) {
 	c := newOneConnectionCollector(t, "")
 	ctx := context.Background()
-	admin := openTestDB(t, os.Getenv("NETDATA_POSTGRES_TEST_DSN"), "")
+	admin := openTestDB(t, testDSN(t, testDSNEnv), "")
 
 	// Each round kills the metrics session, as a server restart or an idle session timeout does. The pool still
 	// counts it, so a Function can open its own session and take the only slot while metrics reconnect.
@@ -104,10 +103,7 @@ func TestMetricsRefusedAtMostOncePerIntervalPostgreSQL(t *testing.T) {
 }
 
 func TestRefusedDatabaseIsCollectedLaterPostgreSQL(t *testing.T) {
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
-	}
+	dsn := testDSN(t, testDSNEnv)
 	ctx := context.Background()
 	admin := openTestDB(t, dsn, "")
 	for _, stmt := range []string{
@@ -137,10 +133,7 @@ func TestRefusedDatabaseIsCollectedLaterPostgreSQL(t *testing.T) {
 }
 
 func TestDatabaseLimitKeepsFunctionsOnTheirOwnConnectionPostgreSQL(t *testing.T) {
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
-	}
+	dsn := testDSN(t, testDSNEnv)
 	ctx := context.Background()
 	admin := openTestDB(t, dsn, "")
 	dropTestDatabase(ctx, t, admin, "pgplans_closed_db")
@@ -238,10 +231,7 @@ func newOneConnectionCollector(t *testing.T, dbSelector string) *Collector {
 // limit (-1 for none), with dbSelector as collect_databases_matching.
 func newRoleCollector(t *testing.T, role string, connLimit int, dbSelector string) *Collector {
 	t.Helper()
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
-	}
+	dsn := testDSN(t, testDSNEnv)
 	ctx := context.Background()
 	secret := make([]byte, 16)
 	_, err := rand.Read(secret)
@@ -294,18 +284,4 @@ func methodRequiredParams(method string) []funcapi.ParamConfig {
 		}
 	}
 	return nil
-}
-
-func newPoolTestCollector(t *testing.T) *Collector {
-	t.Helper()
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name a test cluster")
-	}
-	c := New()
-	c.DSN = dsn
-	require.NoError(t, c.Init(context.Background()))
-	t.Cleanup(func() { c.Cleanup(context.Background()) })
-	require.NoError(t, collectCycle(t, c))
-	return c
 }

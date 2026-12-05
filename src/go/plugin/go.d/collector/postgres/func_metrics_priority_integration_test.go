@@ -18,7 +18,7 @@ import (
 )
 
 func TestQueryPlanMetricsPriorityPostgreSQL(t *testing.T) {
-	cluster := openQueryPlanTestCluster(t, queryPlanTestDSNEnv)
+	cluster := openQueryPlanTestCluster(t, testDSNEnv)
 	ctx := t.Context()
 	dsn, admin := cluster.dsn, cluster.admin
 
@@ -45,16 +45,13 @@ func TestQueryPlanMetricsPriorityPostgreSQL(t *testing.T) {
 	exec(t, targetDB, "CREATE TABLE public.plan_priority_fixture (value integer)")
 	exec(t, targetDB, "GRANT SELECT ON public.plan_priority_fixture TO "+roleIdent)
 	require.NoError(t, targetDB.Close())
-	roleDSN := queryPlanTestRoleDSN(t, dsn, listing, role, password)
+	roleDSN := testRoleDSN(t, dsn, listing, role, password)
 	workload := openTestDB(t, roleDSN, target)
 	const statement = "SELECT value FROM public.plan_priority_fixture"
 	exec(t, workload, statement)
 	require.NoError(t, workload.Close())
 
-	c := New()
-	c.DSN = roleDSN
-	require.NoError(t, c.Init(ctx))
-	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	c := newTestCollector(t, roleDSN)
 
 	deps := &planPriorityDeps{functionDeps: functionDeps{collector: c}}
 	handler := pgfunc.NewRouter(deps, pgfunc.Config{Timeout: c.Timeout.Duration()})

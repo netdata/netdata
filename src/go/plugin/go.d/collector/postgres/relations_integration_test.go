@@ -18,10 +18,7 @@ import (
 
 // Run against an isolated PostgreSQL cluster; this test creates databases and relations.
 func TestRelationSelectionPostgreSQL(t *testing.T) {
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
-	}
+	dsn := testDSN(t, testDSNEnv)
 	ctx := context.Background()
 	c := New()
 	c.DSN = dsn
@@ -157,10 +154,7 @@ func TestRelationSelectionPostgreSQL(t *testing.T) {
 
 // Run against an isolated PostgreSQL cluster; this test creates a schema.
 func TestColumnStatisticsPostgreSQL(t *testing.T) {
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
-	}
+	dsn := testDSN(t, testDSNEnv)
 	ctx := context.Background()
 	c := New()
 	c.DSN = dsn

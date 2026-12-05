@@ -5,7 +5,6 @@ package postgres
 import (
 	"context"
 	"crypto/rand"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,10 +19,7 @@ import (
 // Run with NETDATA_POSTGRES_TEST_DSN pointing to an isolated cluster that preloads pg_stat_statements.
 // This creates and drops its own database. The test role must be able to create a database and the extension.
 func TestStatementCollectionPostgreSQL(t *testing.T) {
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
-	}
+	dsn := testDSN(t, testDSNEnv)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	admin := openTestDB(t, dsn, "")
