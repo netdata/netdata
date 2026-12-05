@@ -42,8 +42,8 @@ type endpoints struct {
 
 type transport struct {
 	endpoints
-	sequence uint32
-	flags    byte
+	sequence, ack uint32
+	flags         byte
 }
 
 func parseTransport(frame []byte) (transport, []byte, bool) {
@@ -119,6 +119,7 @@ func parseTransport(frame []byte) (transport, []byte, bool) {
 			return packet, nil, false
 		}
 		packet.sequence = binary.BigEndian.Uint32(payload[4:8])
+		packet.ack = binary.BigEndian.Uint32(payload[8:12])
 		packet.flags = payload[13]
 		dnsPayload = payload[dataOffset:]
 	default:

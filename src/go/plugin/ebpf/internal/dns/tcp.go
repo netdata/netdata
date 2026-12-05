@@ -37,8 +37,9 @@ type tcpStream struct {
 	progress uint64
 	next     uint32
 
-	sawSYN, sawFIN, closed bool
-	synSeq, finSeq         uint32
+	sawSYN, sawFIN, closed     bool
+	initialSeq, synAck, finSeq uint32
+	synDataLen                 uint32
 
 	prefixByte byte
 	halfPrefix bool
@@ -97,6 +98,18 @@ func (key endpoints) reverse() endpoints {
 	return key
 }
 
+// A SYN-ACK can acknowledge the opening SYN and data carried on it.
+func (s *tcpStream) matchesOpeningACK(ack uint32) bool {
+	if s == nil || s.closed {
+		return false
+	}
+	if !s.sawSYN {
+		// The first client data may have been captured before the SYN-ACK.
+		return ack == s.initialSeq
+	}
+	return ack-(s.initialSeq+1) <= s.synDataLen
+}
+
 func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 	if len(payload) == 0 && packet.flags&(tcpSYN|tcpRST|tcpFIN) == 0 {
 		return
@@ -113,13 +126,16 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 	seq := packet.sequence
 	syn := packet.flags&tcpSYN != 0
 	if syn {
-		if s == nil || !s.sawSYN || s.synSeq != seq {
+		synACK := packet.flags&tcpACK != 0
+		if s == nil || !s.sawSYN || s.initialSeq != seq || (synACK && s.synAck != packet.ack) {
+			peer := streams.byDirection[key.reverse()]
+			// A captured opening SYN already removed the previous server direction.
+			// Preserve client data only for its own handshake.
+			if !synACK || (s != nil && s.sawSYN) || !peer.matchesOpeningACK(packet.ack) {
+				streams.remove(peer)
+			}
 			streams.remove(s)
 			s = nil
-			if packet.flags&tcpACK == 0 {
-				// A new opening SYN also retires the previous reverse direction.
-				streams.remove(streams.byDirection[key.reverse()])
-			}
 		}
 		seq++ // SYN precedes any payload in sequence space.
 	}
@@ -139,7 +155,11 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 		if streams.byDirection == nil {
 			streams.byDirection = make(map[endpoints]*tcpStream)
 		}
-		s = &tcpStream{key: key, next: seq, sawSYN: syn, synSeq: packet.sequence, progress: now}
+		s = &tcpStream{key: key, next: seq, sawSYN: syn, initialSeq: packet.sequence, progress: now}
+		if syn {
+			s.synAck = packet.ack
+			s.synDataLen = uint32(len(payload))
+		}
 		s.position = streams.byProgress.PushBack(s)
 		streams.byDirection[key] = s
 	}
