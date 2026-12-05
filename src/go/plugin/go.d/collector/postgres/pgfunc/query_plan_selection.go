@@ -227,14 +227,9 @@ func (s *statsViewReader) requestedStatement(
 	if i >= 0 && (!listed[i].previewOnly || listed[i].refusal != "") {
 		stmt = listed[i]
 	} else {
-		rows, err := s.statementsByID(ctx, []string{id})
-		if err != nil {
-			return nil, s.readError(ctx, err, "failed to look up the statement")
-		}
-		var ok bool
-		if stmt, ok = rows[id]; !ok {
-			return nil, funcapi.ErrorResponse(404,
-				"the statement is no longer in %s. Request info again to refresh the statement choices.", s.view.name)
+		var resp *funcapi.FunctionResponse
+		if stmt, resp = s.currentStatement(ctx, id); resp != nil {
+			return nil, resp
 		}
 	}
 	// The plan choice decides whether a statement with recorded plans needs to be explainable.

@@ -82,6 +82,21 @@ func (s *statsViewReader) statementsByID(ctx context.Context, ids []string) (map
 	return found, nil
 }
 
+// currentStatement reads one statement by its Row ID, with the complete checked text, or reports that the view no
+// longer has it.
+func (s *statsViewReader) currentStatement(ctx context.Context, rowID string) (viewStatement, *funcapi.FunctionResponse) {
+	rows, err := s.statementsByID(ctx, []string{rowID})
+	if err != nil {
+		return viewStatement{}, s.readError(ctx, err, "failed to look up the statement")
+	}
+	stmt, ok := rows[rowID]
+	if !ok {
+		return viewStatement{}, funcapi.ErrorResponse(404,
+			"the statement is no longer in %s. Request info again to refresh the statement choices.", s.view.name)
+	}
+	return stmt, nil
+}
+
 var errStatsViewChanged = errors.New("statistics view membership or access changed")
 
 func (s *statsViewReader) readError(ctx context.Context, err error, operation string) *funcapi.FunctionResponse {

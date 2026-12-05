@@ -79,17 +79,9 @@ func (s *statsViewReader) choosePlan(
 		}
 		// The statement was chosen for recorded plans that are gone. Explaining it needs its checked complete text.
 		if stmt.previewOnly && stmt.refusal == "" {
-			full, err := s.statementsByID(ctx, []string{stmt.rowID})
-			if err != nil {
-				return s.readError(ctx, err, "failed to look up the statement")
-			}
-			checked, ok := full[stmt.rowID]
-			if !ok {
-				return funcapi.ErrorResponse(
-					404,
-					"the statement is no longer in %s. Request info again to refresh the statement choices.",
-					s.view.name,
-				)
+			checked, resp := s.currentStatement(ctx, stmt.rowID)
+			if resp != nil {
+				return resp
 			}
 			checked.recordedPlans = stmt.recordedPlans
 			*stmt = checked
