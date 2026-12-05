@@ -210,6 +210,43 @@ func TestPlanFingerprint_SelfJoinBindings(t *testing.T) {
 	assert.Equal(t, jsonPlanFingerprint(t, raw), jsonPlanFingerprint(t, renamed))
 }
 
+// PostgreSQL 17 reverses the build input for the same prepared query under UNION ALL
+// when the selective parameter moves from one side of the self-join to the other.
+func TestPlanFingerprint_AppendSelfJoin(t *testing.T) {
+	const member = `  ->  Hash Join
+        Hash Cond: (b.k = a.k)
+        Join Filter: (a.customer <> b.seller)
+        ->  Seq Scan on orders b
+              Filter: (x < 9000)
+        ->  Hash
+              ->  Seq Scan on orders a
+                    Filter: (x < 10)`
+	swapped := strings.NewReplacer("b.k = a.k", "a.k = b.k", "orders a", "orders b", "orders b", "orders a").Replace(member)
+	alike := strings.NewReplacer("orders b", "archive rhs", "orders a", "archive lhs", "b.", "rhs.", "a.", "lhs.").Replace(member)
+	fp := func(text string) string { return planFingerprint(parseTextPlan(pgsmFingerprintText(text, false))) }
+	for _, appendNode := range []string{"Append", "Merge Append"} {
+		plan := func(members ...string) string {
+			return appendNode + "\n" + strings.Join(members, "\n") + "\n  ->  Result"
+		}
+		require.NotEqual(t, fp(plan(member)), fp(plan(swapped)))
+		require.Equal(t, fp(plan(member)), fp(plan(alike, member)))
+		require.Equal(t, fp(plan(member, swapped)), fp(plan(swapped, member)))
+		require.NotEqual(t, fp(plan(member, swapped)), fp(plan(member, alike)))
+	}
+	// Alike members consume one share of the prefix budget. Distinct bindings consume two.
+	// The long predicate on the sibling scan puts it near the 512-byte cutoff.
+	const tail = "\n  ->  Seq Scan on dims\n        Filter: ("
+	suffix := tail + strings.Repeat("flag OR ", 12) + "other_flag)"
+	covered := func(second string) bool {
+		members := strings.ReplaceAll(member+"\n"+second, "\n", "\n      ")
+		text := "Nested Loop\n  ->  Append\n      " + members + suffix
+		require.Less(t, len(text), pgsmPlanTextLimit)
+		return strings.HasSuffix(pgsmFingerprintText(text, false), suffix)
+	}
+	require.True(t, covered(alike))
+	require.False(t, covered(swapped))
+}
+
 func TestPlanFingerprint_QuotedIdentifiersAndLiterals(t *testing.T) {
 	a := `[{"Plan":{"Node Type":"Seq Scan","Schema":"app.schema","Relation Name":"orders"}}]`
 	b := `[{"Plan":{"Node Type":"Seq Scan","Schema":"app","Relation Name":"schema.orders"}}]`

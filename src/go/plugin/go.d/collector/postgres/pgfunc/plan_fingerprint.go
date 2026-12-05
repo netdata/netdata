@@ -24,8 +24,8 @@ import (
 // set, and its fingerprint stays while they are scanned alike.
 //
 // The children of an Append or Merge Append are partitions or union members. They count without their relation and
-// index names and their column qualifiers, as a set, so a new partition scanned like the others leaves the
-// fingerprint unchanged, while a partition scanned another way changes it.
+// index names, as a set. Scan bindings are local to each member, so adding an alike partition leaves
+// the fingerprint unchanged while changing which input a join condition uses can distinguish two plans.
 //
 // Fingerprints compare only plans of one source: JSON and text EXPLAIN output name the same plan differently.
 
@@ -47,17 +47,29 @@ func planFingerprint(rows []planRow) string {
 	if len(rows) == 0 {
 		return ""
 	}
+	sum := sha256.Sum256(planShape(rows, false))
+	return hex.EncodeToString(sum[:])[:fingerprintHexLength]
+}
+
+// planShape encodes a plan or a detached Append member. Member shapes omit physical partition names.
+func planShape(rows []planRow, member bool) json.RawMessage {
 	children := make(map[int][]int, len(rows))
-	members := make(map[int]bool)
-	bindings := make(scanBindings)
+	root := &scanBindings{prefix: "@r"}
+	scopes := make([]*scanBindings, len(rows)+1)
+	scopes[0] = root
 	for i, row := range rows {
 		children[row.parent] = append(children[row.parent], i)
-		if alias := row.label.alias; !members[row.parent] && alias != "" && bindings[alias] == "" {
-			// Number scan occurrences outside Append members. Additional alike partitions then leave the
-			// bindings of later siblings unchanged, while two scans of one relation have distinct bindings.
-			bindings[alias] = fmt.Sprintf("@r%d", len(bindings)+1)
+		scope := scopes[row.parent]
+		if row.parent != 0 && isAppendNode(rows[row.parent-1].label.name) {
+			scope = &scanBindings{outer: scope, prefix: scope.prefix + "m"}
 		}
-		members[row.id] = members[row.parent] || isAppendNode(row.label.name)
+		if alias := row.label.alias; alias != "" && scope.names[alias] == "" {
+			if scope.names == nil {
+				scope.names = make(map[string]string)
+			}
+			scope.names[alias] = fmt.Sprintf("%s%d", scope.prefix, len(scope.names)+1)
+		}
+		scopes[row.id] = scope
 	}
 	var encode func(i int) json.RawMessage
 	encode = func(i int) json.RawMessage {
@@ -66,11 +78,10 @@ func planFingerprint(rows []planRow) string {
 			Name:         row.label.name,
 			Relationship: normalizePlanExpr(row.relationship, nil),
 		}
-		if members[row.parent] {
-			node.Conditions = normalizePlanExpr(row.conditions, omitQualifier)
-		} else {
+		scope := scopes[row.id]
+		node.Conditions = normalizePredicates(row.conditions, scope.normalizePredicate)
+		if !member && scope == root {
 			node.Object, node.Index = row.label.object, row.label.index
-			node.Conditions = normalizePredicates(row.conditions, bindings.normalizePredicate)
 		}
 		isAppend := isAppendNode(row.label.name)
 		for _, c := range children[row.id] {
@@ -89,19 +100,24 @@ func planFingerprint(rows []planRow) string {
 		}
 		return data
 	}
-	sum := sha256.Sum256(encode(0))
-	return hex.EncodeToString(sum[:])[:fingerprintHexLength]
+	return encode(0)
 }
 
-// scanBindings assigns identities to scans in plan order. Unknown inputs can be
-// compared only within one predicate, independently of the order of AND terms.
-type scanBindings map[string]string
+// Each Append member numbers its own scans and can reference scans in enclosing scopes.
+// An input missing from the covered plan can be compared only within one predicate.
+type scanBindings struct {
+	outer  *scanBindings
+	prefix string
+	names  map[string]string
+}
 
-func (bindings scanBindings) normalizePredicate(s string) string {
+func (bindings *scanBindings) normalizePredicate(s string) string {
 	var unknown map[string]string
 	resolve := func(name string) string {
-		if binding := bindings[name]; binding != "" {
-			return binding
+		for scope := bindings; scope != nil; scope = scope.outer {
+			if binding := scope.names[name]; binding != "" {
+				return binding
+			}
 		}
 		if unknown == nil {
 			unknown = make(map[string]string)
@@ -501,9 +517,9 @@ func pgsmFingerprintText(text string, truncated bool) string {
 	}
 
 	type openNode struct {
-		col     int             // of the node line's arrow
-		members map[string]bool // of an Append or Merge Append: the shapes of its members so far
-		counted bool            // its lines count toward the budget
+		col     int                 // of the node line's arrow
+		members map[pgsmMember]bool // shapes charged to this Append or Merge Append
+		counted bool                // its lines count toward the budget
 	}
 	var open []openNode
 	size, end := 0, 0 // end is the line after the last node that fits
@@ -522,18 +538,18 @@ func pgsmFingerprintText(text string, truncated bool) string {
 			}
 			parent := open[len(open)-1]
 			node.counted = parent.counted
-			if parent.members != nil {
-				shape := pgsmMemberShape(lines[start:], node.col)
-				if node.counted && !parent.members[shape] {
-					size += len(shape)
+			if node.counted && parent.members != nil {
+				member := pgsmMemberShape(lines[start:], node.col)
+				if !parent.members[member] {
+					size += member.size
+					parent.members[member] = true
 				}
-				parent.members[shape] = true
 				node.counted = false // the shape counted the member's lines
 			}
 		}
 		label := parsePlanLabel(lines[start])
-		if isAppendNode(label.name) {
-			node.members = make(map[string]bool)
+		if node.counted && isAppendNode(label.name) {
+			node.members = make(map[pgsmMember]bool)
 		}
 		open = append(open, node)
 
@@ -554,25 +570,31 @@ func pgsmFingerprintText(text string, truncated bool) string {
 	return strings.Join(lines[:end], "\n")
 }
 
-// pgsmMemberShape returns what the fingerprint covers of the Append member whose node line, with its arrow at col,
-// starts lines: the lines of the member and its children, without the names of relations and indexes and the
-// qualifiers of columns, with constants replaced. Partitions scanned alike have one shape.
-func pgsmMemberShape(lines []string, col int) string {
-	var b strings.Builder
-	for i, line := range lines {
+// Including the printed size keeps the budget independent of member order when two
+// structurally identical members have different lengths of recorded properties.
+type pgsmMember struct {
+	shape string
+	size  int
+}
+
+// pgsmMemberShape uses the same structural identity as the final fingerprint to deduplicate members.
+// The budget counts printed bytes, excluding physical names and qualifiers as before.
+func pgsmMemberShape(lines []string, col int) pgsmMember {
+	end, size := 0, 0
+	for _, line := range lines {
 		content := strings.TrimLeft(line, " ")
 		indent := len(line) - len(content)
-		if i > 0 && indent <= col {
+		if end > 0 && indent <= col {
 			break // a sibling, or a line of an ancestor
 		}
-		if i == 0 || isTextPlanNodeLine(line) {
-			b.WriteString(line[:indent] + parsePlanLabel(line).name)
+		if end == 0 || isTextPlanNodeLine(line) {
+			size += indent + len(parsePlanLabel(line).name) + 1
 		} else {
-			b.WriteString(normalizePlanExpr(line, omitQualifier))
+			size += len(normalizePlanExpr(line, omitQualifier)) + 1
 		}
-		b.WriteByte('\n')
+		end++
 	}
-	return b.String()
+	return pgsmMember{shape: string(planShape(parseTextPlanLines(lines[:end]), true)), size: size}
 }
 
 // isTextPlanNodeLine reports whether a line of a text plan starts a node below the top one.

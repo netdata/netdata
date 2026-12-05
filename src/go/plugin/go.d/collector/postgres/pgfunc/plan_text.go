@@ -144,9 +144,14 @@ func planQuoteEnd(text string, start int) int {
 // rows of the plan table. The Node column keeps each node line as recorded. It never fails: a line it cannot place
 // becomes a detail of the closest node, so a cut plan shows what it holds.
 func parseTextPlan(text string) []planRow {
+	return parseTextPlanLines(textPlanLines(text))
+}
+
+// parseTextPlanLines accepts a whole plan or a member starting with a child arrow.
+func parseTextPlanLines(lines []string) []planRow {
 	var rows []planRow
 	var stack []textPlanFrame
-	for _, line := range textPlanLines(text) {
+	for _, line := range lines {
 		line = strings.TrimRight(line, " \t\r")
 		content := strings.TrimLeft(line, " ")
 		if content == "" {
@@ -155,10 +160,11 @@ func parseTextPlan(text string) []planRow {
 		col := len(line) - len(content)
 
 		if len(rows) == 0 {
-			rows = append(rows, textPlanNode(line, content, 1, 0, 0))
+			label := strings.TrimPrefix(content, "->  ")
+			rows = append(rows, textPlanNode(line, label, 1, 0, 0))
 			stack = append(stack, textPlanFrame{
 				row:     0,
-				propCol: col + 2,
+				propCol: col + len(content) - len(label) + 2,
 			})
 			continue
 		}
