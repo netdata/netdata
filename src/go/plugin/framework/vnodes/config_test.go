@@ -151,11 +151,11 @@ func TestConfigHA(t *testing.T) {
 			yaml: "name: router\nhostname: router\nguid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\n",
 		},
 		"shared": {
-			yaml: "name: router\nhostname: router\nguid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\nha:\n  enabled: yes\n  group: dc1\n",
+			yaml: "name: router\nhostname: router\nguid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\nstale_after: 60s\nha:\n  enabled: yes\n  group: dc1\n",
 			want: &ownershipunit.Option{Enabled: new(true), Group: "dc1"},
 		},
 		"manual name": {
-			yaml: "name: router\nhostname: router\nguid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\nha:\n  name: core-router\n",
+			yaml: "name: router\nhostname: router\nguid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\nstale_after: 60s\nha:\n  name: core-router\n",
 			want: &ownershipunit.Option{Name: "core-router"},
 		},
 		"invalid group": {
@@ -182,6 +182,73 @@ func TestConfigHA(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, test.want, c.HA)
+		})
+	}
+}
+
+func TestConfigHARequiresStaleAfter(t *testing.T) {
+	const wantErr = "stale_after is required when ha is enabled: " +
+		"set it longer than the slowest update_every of the jobs on this vnode"
+	const static = "name: router\nhostname: router\nguid: 3f2504e0-4f89-11d3-9a0c-0305e82c3301\n"
+	const snmp = "name: router\nmode: snmp\nmode_snmp:\n  address: router\n  credentials:\n    community: fixture\n"
+	tests := map[string]struct {
+		yaml    string
+		ha      *ownershipunit.Option // set after decoding, which rejects an invalid option itself
+		wantErr string
+	}{
+		"static, ha enabled, no stale_after": {
+			yaml:    static + "ha:\n  enabled: yes\n",
+			wantErr: wantErr,
+		},
+		"static, ha enabled, zero stale_after": {
+			yaml:    static + "stale_after: 0s\nha:\n  enabled: yes\n",
+			wantErr: wantErr,
+		},
+		"static, ha enabled, stale_after set": {
+			yaml: static + "stale_after: 60s\nha:\n  enabled: yes\n",
+		},
+		"static, ha by name only, no stale_after": {
+			yaml:    static + "ha:\n  name: core-router\n",
+			wantErr: wantErr,
+		},
+		"static, ha disabled with a name, no stale_after": {
+			yaml: static + "ha:\n  enabled: no\n  name: core-router\n",
+		},
+		"static, no ha, no stale_after": {
+			yaml: static,
+		},
+		"static, invalid ha wins": {
+			yaml:    static,
+			ha:      &ownershipunit.Option{Group: "dc1"},
+			wantErr: "ha must set enabled or name",
+		},
+		"snmp, ha enabled, no stale_after": {
+			yaml:    snmp + "ha:\n  enabled: yes\n",
+			wantErr: wantErr,
+		},
+		"snmp, ha enabled, stale_after set": {
+			yaml: snmp + "stale_after: 120s\nha:\n  enabled: yes\n",
+		},
+		"snmp, no ha, no stale_after": {
+			yaml: snmp,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			var c Config
+			require.NoError(t, yaml.Unmarshal([]byte(test.yaml), &c))
+			c.SourceType = "user"
+			if test.ha != nil {
+				c.HA = test.ha
+			}
+
+			err := c.Validate()
+
+			if test.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, test.wantErr)
 		})
 	}
 }

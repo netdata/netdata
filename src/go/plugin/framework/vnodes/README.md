@@ -81,6 +81,11 @@ the provider's credentials are never substituted. The configured vnode owns host
   reaches `jobruntime.VnodeSnapshot.HA`, advances the record revision and leaves `MetadataRevision` unchanged.
 - Every job that reports into a shared vnode is one unit, `node:<vnode GUID>` unless the option names it. A job that
   references a vnode MUST NOT set `ha` itself; the job is rejected as invalid configuration.
+- A vnode whose `ha` is enabled (by `enabled: yes` or by a `name`) MUST set a non-zero `stale_after`, longer than the
+  slowest `update_every` of its jobs; `Config.Validate` rejects it otherwise (file load skips it, DynCfg answers 400).
+  - Reason: when ownership moves, the stale setting takes the node offline on the member that stopped collecting it.
+    Without it that member keeps the node online with no data, and its sender can take the node back on the Parent
+    whenever the collecting member is quiet for 30 seconds.
 - A job's unit is fixed when the job is constructed. An `ha` edit on a vnode, like other vnode edits, does not rebuild
   the jobs that use it.
 
