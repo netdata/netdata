@@ -127,11 +127,9 @@ type Collector struct {
 	funcRouter funcapi.MethodHandler
 
 	// planHistory receives plan history events; nil in tests that construct the collector directly.
-	// planCapture is nil unless functions.query_plan.history turns capture on. captureQueue hands each
-	// statement ranking to Run.
-	planHistory  *PlanHistory
-	planCapture  *pgfunc.PlanCapture
-	captureQueue chan []pgfunc.CaptureStatement
+	planHistory *PlanHistory
+	// capture is nil unless functions.query_plan.history turns plan capture on.
+	capture *planCaptureLoop
 }
 
 func (c *Collector) Configuration() any {
@@ -184,8 +182,7 @@ func (c *Collector) Init(context.Context) error {
 	c.funcRouter = router
 	// Capture follows the charted statements, so max_statements: 0 turns it off too.
 	if q := c.Functions.QueryPlan; q.History && !q.Disabled && c.planHistory != nil && c.MaxStatements > 0 {
-		c.planCapture = router.NewPlanCapture()
-		c.captureQueue = make(chan []pgfunc.CaptureStatement, 1)
+		c.capture = &planCaptureLoop{plans: router.NewPlanCapture(), queue: make(chan []pgfunc.CaptureStatement, 1)}
 	}
 
 	return nil
@@ -236,7 +233,7 @@ func (c *Collector) Cleanup(ctx context.Context) {
 // metrics collection. Without capture it only waits for shutdown.
 func (c *Collector) Run(ctx context.Context, ready func()) error {
 	ready()
-	if c.planCapture == nil {
+	if c.capture == nil {
 		<-ctx.Done()
 		return nil
 	}
@@ -244,7 +241,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case stmts := <-c.captureQueue:
+		case stmts := <-c.capture.queue:
 			c.captureRound(ctx, stmts)
 		}
 	}

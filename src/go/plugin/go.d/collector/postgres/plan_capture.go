@@ -18,10 +18,17 @@ import (
 // planCaptureWarnEvery limits the warnings of failed capture rounds and statements.
 const planCaptureWarnEvery = time.Hour
 
+// planCaptureLoop captures the plans of the charted statements. Collection queues each statement ranking; Run takes
+// the queued ranking and runs a capture round.
+type planCaptureLoop struct {
+	plans *pgfunc.PlanCapture
+	queue chan []pgfunc.CaptureStatement // holds one ranking
+}
+
 // queueCapture hands the ranked statements to the capture loop. The queue holds one round: a newer ranking replaces
 // a round that has not started.
 func (c *Collector) queueCapture(keys []statementKey) {
-	if c.planCapture == nil {
+	if c.capture == nil {
 		return
 	}
 	stmts := make([]pgfunc.CaptureStatement, len(keys))
@@ -33,11 +40,11 @@ func (c *Collector) queueCapture(keys []statementKey) {
 		}
 	}
 	select {
-	case <-c.captureQueue:
+	case <-c.capture.queue:
 	default:
 	}
 	select {
-	case c.captureQueue <- stmts:
+	case c.capture.queue <- stmts:
 	default:
 	}
 }
@@ -57,7 +64,7 @@ func (c *Collector) captureRound(ctx context.Context, stmts []pgfunc.CaptureStat
 		}
 		return err
 	}
-	round, err := c.planCapture.Round(ctx, c.now(), stmts, write)
+	round, err := c.capture.plans.Round(ctx, c.now(), stmts, write)
 	if ctx.Err() != nil {
 		return
 	}

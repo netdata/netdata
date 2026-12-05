@@ -45,30 +45,28 @@ func TestCollector_PlanCaptureGate(t *testing.T) {
 			require.NoError(t, collr.Init(context.Background()))
 			defer collr.Cleanup(context.Background())
 
-			assert.Equal(t, tc.want, collr.planCapture != nil)
-			assert.Equal(t, tc.want, collr.captureQueue != nil)
+			assert.Equal(t, tc.want, collr.capture != nil)
 		})
 	}
 }
 
 func TestCollector_QueueCaptureKeepsTheLatestRanking(t *testing.T) {
 	collr := New()
-	collr.planCapture = &pgfunc.PlanCapture{}
-	collr.captureQueue = make(chan []pgfunc.CaptureStatement, 1)
+	collr.capture = &planCaptureLoop{plans: &pgfunc.PlanCapture{}, queue: make(chan []pgfunc.CaptureStatement, 1)}
 
 	collr.queueCapture([]statementKey{{dbid: 1, userid: 10, queryid: 7}})
 	collr.queueCapture([]statementKey{{dbid: 2, userid: 20, queryid: -8}, {dbid: 3, userid: 30, queryid: 9}})
 
-	require.Len(t, collr.captureQueue, 1)
+	require.Len(t, collr.capture.queue, 1)
 	assert.Equal(t, []pgfunc.CaptureStatement{
 		{DatabaseOID: 2, RoleOID: 20, QueryID: -8},
 		{DatabaseOID: 3, RoleOID: 30, QueryID: 9},
-	}, <-collr.captureQueue)
+	}, <-collr.capture.queue)
 
 	// Without capture, rankings are not queued.
 	off := New()
 	off.queueCapture([]statementKey{{dbid: 1, userid: 10, queryid: 7}})
-	assert.Nil(t, off.captureQueue)
+	assert.Nil(t, off.capture)
 }
 
 func TestCollector_RunWithoutCapture(t *testing.T) {
@@ -92,8 +90,7 @@ func TestCollector_RunSurvivesAFailedRound(t *testing.T) {
 	collr := New()
 	collr.planHistory = newTestPlanHistory(t)
 	// A capture without a router panics in its round: the job must keep running.
-	collr.planCapture = &pgfunc.PlanCapture{}
-	collr.captureQueue = make(chan []pgfunc.CaptureStatement, 1)
+	collr.capture = &planCaptureLoop{plans: &pgfunc.PlanCapture{}, queue: make(chan []pgfunc.CaptureStatement, 1)}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -101,10 +98,10 @@ func TestCollector_RunSurvivesAFailedRound(t *testing.T) {
 	go func() { done <- collr.Run(ctx, func() {}) }()
 
 	collr.queueCapture([]statementKey{{dbid: 1, userid: 10, queryid: 7}})
-	require.Eventually(t, func() bool { return len(collr.captureQueue) == 0 }, 5*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return len(collr.capture.queue) == 0 }, 5*time.Second, 10*time.Millisecond)
 	// A second round is taken too: the loop survived the first.
 	collr.queueCapture([]statementKey{{dbid: 1, userid: 10, queryid: 7}})
-	require.Eventually(t, func() bool { return len(collr.captureQueue) == 0 }, 5*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return len(collr.capture.queue) == 0 }, 5*time.Second, 10*time.Millisecond)
 
 	cancel()
 	select {
