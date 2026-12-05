@@ -4,6 +4,7 @@
 #include "cgroup_ebpfgo_shared_memory.h"
 
 #if defined(OS_LINUX)
+#include "cgroup_ebpfgo_pid_charge.h"
 
 // Snapshot readiness is set externally to share the single SHM refresh
 // performed by cgroup_ebpfgo_cachestat_refresh() each tick.
@@ -19,30 +20,27 @@ static inline uint64_t cgroup_ebpfgo_dcstat_delta(uint64_t current, uint64_t pre
     return (current > previous) ? current - previous : 0;
 }
 
-/* Sums this interval's directory-cache activity for one cgroup.
- *
- * The SHM row carries the raw cumulative counters in curr/prev, so the interval
- * delta is computed per PID here.  cgroups.plugin ticks faster than the Go
- * publisher, so a PID only contributes when its ct is newer than the ct this
- * cgroup consumed last tick — without that gate every delta would be counted
- * once per tick until the next publish. A PID whose ct trails a peer's can
- * be missed, and a PID that moves can qualify in another cgroup. */
+// Both dcstat publishers issue a fresh ct when a PID's counters advance.
+typedef struct {
+    cgroup_pid_charge_t charge;
+    uint64_t ct;
+} dcstat_charge_t;
+
+static PID_CHARGES_JudyLSet charges_by_pid;
+
+void cgroup_ebpfgo_dcstat_cleanup(void)
+{
+    cgroup_pid_charges_clear(&charges_by_pid);
+}
+
+static bool still_published(const void *entry, const struct ebpf_pid_stat *item)
+{
+    const dcstat_charge_t *charge = entry;
+    return charge->ct == item->dc.ct;
+}
+
 static void cgroup_ebpfgo_dcstat_sum_pids(struct cgroup *cg)
 {
-    uint64_t prev_ct = cg->dcstat.ct;
-    uint64_t ct = 0;
-
-    cg->dcstat.ratio = 0;
-    cg->dcstat.reference = 0;
-    cg->dcstat.slow = 0;
-    cg->dcstat.not_found = 0;
-
-    /* Keep the consumed ct when the cgroup momentarily has no PIDs (an empty or
-     * unreadable cgroup.procs).  Resetting it would make the next tick treat
-     * every row as unconsumed and replay the last interval, spiking the charts. */
-    if (!cg->ebpf_pids_count)
-        return;
-
     uint64_t reference = 0;
     uint64_t slow = 0;
     uint64_t not_found = 0;
@@ -56,32 +54,32 @@ static void cgroup_ebpfgo_dcstat_sum_pids(struct cgroup *cg)
 
         const struct ebpf_publish_dcstat *dc = &item->dc;
 
-        if (dc->ct > ct)
-            ct = dc->ct;
-
-        if (dc->ct <= prev_ct)
+        if (!dc->ct)
             continue;
 
-        reference += cgroup_ebpfgo_dcstat_delta(dc->curr.cache_access, dc->prev.cache_access);
-        slow += cgroup_ebpfgo_dcstat_delta(dc->curr.file_system, dc->prev.file_system);
-        not_found += cgroup_ebpfgo_dcstat_delta(dc->curr.not_found, dc->prev.not_found);
+        uint64_t refs = cgroup_ebpfgo_dcstat_delta(dc->curr.cache_access, dc->prev.cache_access);
+        uint64_t lookups = cgroup_ebpfgo_dcstat_delta(dc->curr.file_system, dc->prev.file_system);
+        uint64_t misses = cgroup_ebpfgo_dcstat_delta(dc->curr.not_found, dc->prev.not_found);
+        if (!refs && !lookups && !misses)
+            continue;
 
+        dcstat_charge_t *charge = cgroup_pid_charge_get(&charges_by_pid, item->pid, sizeof(*charge));
+        if (!charge || charge->ct == dc->ct)
+            continue;
+
+        charge->ct = dc->ct;
+        reference += refs;
+        slow += lookups;
+        not_found += misses;
     }
 
-    /* The consumed marker is a watermark and must only move forward.  It is the
-     * maximum ct of whichever PIDs the cgroup happens to hold this tick, so a
-     * PID leaving the cgroup can lower that maximum; adopting it would move the
-     * boundary back and replay rows already accounted for on the next tick.
-     * ct only ever decreases across a reboot, which restarts the agent and
-     * zeroes this field anyway. */
-    if (ct > cg->dcstat.ct)
-        cg->dcstat.ct = ct;
     cg->dcstat.reference = (long long)reference;
     cg->dcstat.slow = (long long)slow;
     cg->dcstat.not_found = (long long)not_found;
 
     // Idle convention of the C dcstat collector: no lookups this interval means
     // a ratio of 0 (cachestat deliberately reports 100 in its idle case).
+    cg->dcstat.ratio = 0;
     if (reference) {
         uint64_t successful = (reference > not_found) ? reference - not_found : 0;
         cg->dcstat.ratio = (long long)((successful * 100) / reference);
@@ -96,6 +94,7 @@ void cgroup_ebpfgo_dcstat_update_locked(void)
 
         cgroup_ebpfgo_dcstat_sum_pids(cg);
     }
+    cgroup_pid_charges_prune(&charges_by_pid, still_published);
 }
 
 void cgroup_ebpfgo_dcstat_update_charts(struct cgroup *cg)
@@ -109,27 +108,8 @@ void cgroup_ebpfgo_dcstat_update_charts(struct cgroup *cg)
     if (unlikely(!cgroup_ebpfgo_dcstat_snapshot_ready))
         return;
 
-    /* Charts are created for every live cgroup while dcstat is publishing —
-     * deliberately NOT conditioned on this cgroup having directory-cache data.
-     *
-     * This matches the C module this replaced, which created the charts for
-     * every cgroup it had refreshed that cycle and never tested the values:
-     *     if (!(ect->flags & NETDATA_EBPF_CGROUP_HAS_DC_CHART) && ect->updated)
-     *         ebpf_create_specific_dc_charts(ect->name, update_every);
-     *
-     * Two narrower guards were tried here and both hid the charts:
-     *   - a values-based guard, which for dcstat can only pass while lookups are
-     *     actually happening (its idle ratio is 0, so every published value is 0
-     *     on a quiet interval);
-     *   - a presence-based guard (cg->dcstat.ct != 0), which hides any cgroup
-     *     whose PIDs carry no dcstat row — path lookups are far sparser than
-     *     page-cache activity, so cgroups routinely have none for long stretches.
-     *
-     * NOTE: cachestat deliberately differs — cgroup_ebpfgo_cachestat.c keeps a
-     * values-based guard, and a cgroup with no page-cache rows never reaches its
-     * calculate() step, so its charts stay hidden.  Do not "unify" the two:
-     * dcstat follows the C module it replaced. */
-
+    // Keep directory-cache charts visible for every live cgroup while dcstat is publishing,
+    // including groups with no PID row or no lookups this interval.
     const bool is_service = is_cgroup_systemd_service(cg);
     const char *ratio_context = is_service ? "systemd.service.dc_ratio" : "cgroup.dc_ratio";
     const char *reference_context = is_service ? "systemd.service.dc_reference" : "cgroup.dc_reference";
