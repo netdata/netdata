@@ -128,12 +128,11 @@ func (c *Collector) collectStatements(now time.Time) {
 	}
 
 	if err := c.readStatements(now, interval); err != nil {
+		c.warnStatements("reading pg_stat_statements", err)
 		if statementSourceGone(err) {
-			c.warnStatements("reading pg_stat_statements", err)
 			c.forgetStatements(now)
 			return
 		}
-		c.warnStatements("reading pg_stat_statements", err)
 		s.emptyValues()
 		// The first failure is retried at the next update interval, later ones at the read interval.
 		if s.failures++; s.failures > 1 {
@@ -223,9 +222,7 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 	}
 	s.source = src
 	window := facts.now - s.facts.now
-	rebase := !s.baseline || facts.statementSourceID != s.facts.statementSourceID ||
-		!facts.sameVisibility(s.facts) || (!src.toplevel && facts.track != s.facts.track) ||
-		window <= 0 || window > statementMaxWindows*interval.Seconds()
+	rebase := s.needsRebase(src, facts, window, statementMaxWindows*interval.Seconds())
 	if rebase && s.baseline {
 		// Charts keep their place with a gap for the window that cannot be measured.
 		s.emptyValues()
@@ -293,6 +290,16 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 
 	s.finishSnapshot(facts)
 	return nil
+}
+
+// needsRebase reports whether a snapshot can only become the new baseline instead of measuring a window: there is no
+// baseline yet; the source, the server or the entries visible to the role changed; pg_stat_statements.track changed
+// while the source has no toplevel column to tell entries apart; or the window since the baseline is empty or longer
+// than maxWindow seconds.
+func (s *statementStats) needsRebase(src *statementSource, facts statementFacts, window, maxWindow float64) bool {
+	return !s.baseline || facts.statementSourceID != s.facts.statementSourceID ||
+		!facts.sameVisibility(s.facts) || (!src.toplevel && facts.track != s.facts.track) ||
+		window <= 0 || window > maxWindow
 }
 
 func (s *statementStats) finishSnapshot(facts statementFacts) {
