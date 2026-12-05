@@ -185,6 +185,19 @@ A separate offline replay measured what happens when the collector lacks bytes f
 
 With the gap still open, the reader could not decode either reply. Each question first appeared as a timeout row exactly five seconds after its own request. All 12 were false timeouts against the client records. Filling the gap in time let the reader decode both replies exactly once. No run produced duplicate rows or left questions pending. Queue occupancy was controlled in the unit check. The replay used the saved traffic to measure the effect of missing or recovered bytes. [DNS tracker](internal/dns/tracker.go)
 
+#### Overlapping ranges share a slot at capacity
+
+The corrected reader (`6321fc0aee`) merged new bytes into an overlapping range with all 64 slots occupied. The queue held 64 ranges before and after admission. In a separate regression, an input that bridged two ranges reduced them to one and fit exactly within the shared 2 MiB limit. That budget includes spare capacity reserved to grow queued ranges. A disjoint range still required a free slot.
+
+Both saved Debian captures gave the same results. The full-queue replay presented each large reply's decoded bytes to the production queue and replayed the original follow-up on the same connection. The reconstructed reply matched the client’s SHA-256 digest in all 12 full-queue cases across the two captures.
+
+| Replay per capture | Peak queued ranges | Large replies | Same-connection follow-ups | Other replies | Missing, duplicate or timed-out rows |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original capture | 0 | 6 OK | 6 OK | 14 OK | 0 |
+| Overlap at full capacity | 64 | 6 OK | 6 OK | 14 OK | 0 |
+
+All 26 rows in each full-queue replay matched that capture’s original rows, including timestamps and latency. Each queue drained and the reader had zero pending requests after the five-second deadlines.
+
 ## Earlier kernel checks that changed the implementation
 
 These tests used disposable guests during the port. The linked coverage guide gives the commands and names the kernels tested, including older kernels where startup reports an unsupported hook.
