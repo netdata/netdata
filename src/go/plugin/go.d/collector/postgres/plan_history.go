@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
@@ -25,11 +26,12 @@ const (
 // events, and closes the stream at shutdown.
 type PlanHistory struct {
 	*logger.Logger
-	root   string // the postgres namespace directory, read by the Function
-	dir    string // the stream directory
-	host   *eventjournal.HostIdentity
-	writer *eventjournal.SharedWriter[*pgfunc.PlanEvent]
-	now    func() time.Time
+	root             string // the postgres namespace directory, read by the Function
+	dir              string // the stream directory
+	host             *eventjournal.HostIdentity
+	writer           *eventjournal.SharedWriter[*pgfunc.PlanEvent]
+	now              func() time.Time
+	reportingFailure atomic.Bool
 }
 
 // NewPlanHistory returns the plan history of the process, under the Agent log directory. It opens nothing until the
@@ -57,18 +59,28 @@ func newPlanHistory(root string, host *eventjournal.HostIdentity) *PlanHistory {
 	}
 	h.writer = eventjournal.NewSharedWriter(eventjournal.SharedWriterConfig[*pgfunc.PlanEvent]{
 		Writer: eventjournal.WriterConfig[*pgfunc.PlanEvent]{
-			Dir:     h.dir,
-			Source:  pgfunc.PlanHistoryOwner,
-			Policy:  policy,
-			Encoder: pgfunc.PlanEventEncoder{},
-			Name:    "postgres plan history",
-			OnFailure: func(err error) {
-				h.Errorf("plan history journal failed, the next event reopens it: %v", err)
-			},
+			Dir:       h.dir,
+			Source:    pgfunc.PlanHistoryOwner,
+			Policy:    policy,
+			Encoder:   pgfunc.PlanEventEncoder{},
+			Name:      "postgres plan history",
+			OnFailure: h.reportFailure,
 		},
 		Host: host.Fresh,
 	})
 	return h
+}
+
+// reportFailure keeps logging outside the stream worker and the finalizer. A stalled
+// destination holds at most one report across all attempts to reopen the journal.
+func (h *PlanHistory) reportFailure(err error) {
+	if !h.reportingFailure.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer h.reportingFailure.Store(false)
+		h.Errorf("plan history journal failed, the next event reopens it: %v", err)
+	}()
 }
 
 // Run opens an existing stream, then waits for shutdown.

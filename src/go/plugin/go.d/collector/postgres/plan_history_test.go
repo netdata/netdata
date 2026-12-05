@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
@@ -136,6 +137,51 @@ func TestPlanHistory_WriteAndQuery(t *testing.T) {
 			"PGPLAN_STATEMENT":      "SELECT * FROM orders o WHERE o.id = $1 LIMIT 1",
 		},
 	}, queryPlanHistory(t, h.root, `{"last": 10, "direction": "backward"}`))
+}
+
+func TestPlanHistory_RecoversWhileErrorLoggingIsBlocked(t *testing.T) {
+	h := newTestPlanHistory(t)
+	log := &blockedHistoryLog{entered: make(chan struct{}), release: make(chan struct{})}
+	defer close(log.release)
+	h.Logger = logger.NewWithWriter(log)
+
+	// A negative realtime timestamp makes the journal reject the queued entry.
+	h.now = func() time.Time { return time.Unix(-1, 0) }
+	require.NoError(t, h.Write(t.Context(), "test", pgfunc.PlanEvent{}))
+	select {
+	case <-log.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("journal failure was not reported")
+	}
+
+	h.now = time.Now
+	done := make(chan error, 1)
+	go func() {
+		if err := h.Write(t.Context(), "test", pgfunc.PlanEvent{QueryID: 42, Message: "recovered"}); err != nil {
+			done <- err
+			return
+		}
+		done <- h.Finalize(context.Background())
+	}()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("journal recovery or shutdown waited for the log destination")
+	}
+	rows := queryPlanHistory(t, h.root, `{"last": 10, "direction": "backward"}`)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "42", rows[0]["PGPLAN_QUERYID"])
+}
+
+type blockedHistoryLog struct {
+	entered, release chan struct{}
+}
+
+func (l *blockedHistoryLog) Write(data []byte) (int, error) {
+	close(l.entered)
+	<-l.release
+	return len(data), nil
 }
 
 func TestPlanHistory_RunStopsOnCancel(t *testing.T) {
