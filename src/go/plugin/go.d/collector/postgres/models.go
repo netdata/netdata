@@ -12,6 +12,10 @@ import (
 
 type collectedMetrics struct {
 	serverMetrics
+	// The running time histograms are cumulative, so they outlive each cycle's serverMetrics.
+	xactTimeHist  *runningTimeHistogram
+	queryTimeHist *runningTimeHistogram
+
 	dbs       map[string]*dbMetrics
 	tables    map[tableKey]*tableMetrics
 	indexes   map[indexKey]*indexMetrics
@@ -19,13 +23,8 @@ type collectedMetrics struct {
 	replSlots map[string]*replSlotMetrics
 }
 
+// serverMetrics are the server-wide observations of one collection cycle.
 type serverMetrics struct {
-	xactTimeHist  *runningTimeHistogram
-	queryTimeHist *runningTimeHistogram
-
-	maxConnections int64
-	maxLocksHeld   int64
-
 	uptime int64
 
 	// Indexed like catalogRelkinds.

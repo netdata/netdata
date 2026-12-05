@@ -9,13 +9,16 @@ import (
 )
 
 // serverInfo holds what collection knows about the server: the version, role attributes and recovery state, read
-// once per job, and when the connection and lock settings were last checked.
+// once per job, and the connection and lock settings with the time they were last checked.
 type serverInfo struct {
 	version           int
 	superUser         *bool
 	canExecutePgLsDir *bool
 	inRecovery        *bool
+
 	settingsCheckedAt time.Time
+	maxConnections    int64 // max_connections less superuser_reserved_connections
+	maxLocksHeld      int64 // lock table capacity
 }
 
 const recheckSettingsInterval = 30 * time.Minute
@@ -109,13 +112,13 @@ func (c *Collector) recheckSettings(now time.Time) error {
 		if err != nil {
 			return fmt.Errorf("querying settings max connections error: %v", err)
 		}
-		c.mx.maxConnections = maxConn
+		c.server.maxConnections = maxConn
 
 		maxLocks, err := c.queryInt(querySettingsMaxLocksHeld())
 		if err != nil {
 			return fmt.Errorf("querying settings max locks held error: %v", err)
 		}
-		c.mx.maxLocksHeld = maxLocks
+		c.server.maxLocksHeld = maxLocks
 	}
 
 	return nil

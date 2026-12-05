@@ -3,12 +3,7 @@
 package postgres
 
 func (c *Collector) resetMetrics() {
-	c.mx.serverMetrics = serverMetrics{
-		xactTimeHist:   c.mx.xactTimeHist,
-		queryTimeHist:  c.mx.queryTimeHist,
-		maxConnections: c.mx.maxConnections,
-		maxLocksHeld:   c.mx.maxLocksHeld,
-	}
+	c.mx.serverMetrics = serverMetrics{}
 	for name, m := range c.mx.dbs {
 		c.mx.dbs[name] = &dbMetrics{
 			inst:         m.inst,

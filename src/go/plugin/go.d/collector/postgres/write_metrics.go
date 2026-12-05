@@ -51,9 +51,9 @@ func (c *Collector) writeServerMetrics() {
 	si, mx := c.serverInst, &c.mx.serverMetrics
 
 	si.connUsed.Observe(float64(mx.connUsed))
-	if mx.maxConnections > 0 {
-		si.connAvailable.Observe(float64(mx.maxConnections - mx.connUsed))
-		si.connUtilization.Observe(float64(calcPercentage(mx.connUsed, mx.maxConnections)))
+	if maxConn := c.server.maxConnections; maxConn > 0 {
+		si.connAvailable.Observe(float64(maxConn - mx.connUsed))
+		si.connUtilization.Observe(float64(calcPercentage(mx.connUsed, maxConn)))
 	}
 	si.connStateActive.Observe(float64(mx.connStateActive))
 	si.connStateIdle.Observe(float64(mx.connStateIdle))
@@ -64,8 +64,8 @@ func (c *Collector) writeServerMetrics() {
 
 	// pg_stat_activity has 'backend_type' since PostgreSQL 10.
 	if c.server.version >= pgVersion10 {
-		si.xactTimeHist.ObservePoint(mx.xactTimeHist.point)
-		si.queryTimeHist.ObservePoint(mx.queryTimeHist.point)
+		si.xactTimeHist.ObservePoint(c.mx.xactTimeHist.point)
+		si.queryTimeHist.ObservePoint(c.mx.queryTimeHist.point)
 		writeActiveSessions(&si.activeSessions, &mx.activeSessions)
 	}
 
@@ -111,7 +111,7 @@ func (c *Collector) writeServerMetrics() {
 		}
 	}
 	si.databasesCount.Observe(float64(len(c.mx.dbs)))
-	si.locksUtilization.Observe(float64(calcPercentage(locksHeld, mx.maxLocksHeld)))
+	si.locksUtilization.Observe(float64(calcPercentage(locksHeld, c.server.maxLocksHeld)))
 }
 
 // writeActiveSessions writes every wait class, 0 when no session waits on it.
@@ -129,7 +129,7 @@ func (c *Collector) writeDatabaseMetrics(m *dbMetrics) {
 
 	di.numBackends.Observe(float64(m.numBackends))
 	if m.datConnLimit <= 0 {
-		di.numBackendsUtilization.Observe(float64(calcPercentage(m.numBackends, c.mx.maxConnections)))
+		di.numBackendsUtilization.Observe(float64(calcPercentage(m.numBackends, c.server.maxConnections)))
 	} else {
 		di.numBackendsUtilization.Observe(float64(calcPercentage(m.numBackends, m.datConnLimit)))
 	}
