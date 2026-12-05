@@ -88,8 +88,6 @@ func New() *Collector {
 			replApps:  make(map[string]*replStandbyAppMetrics),
 			replSlots: make(map[string]*replSlotMetrics),
 		},
-		recheckSettingsEvery: time.Minute * 30,
-		slowQueriesEvery:     time.Minute * 5,
 	}
 }
 
@@ -117,15 +115,13 @@ type (
 		dbConns                    map[string]*dbConn
 		relations                  map[*sql.DB]*databaseRelations
 
-		superUser            *bool
-		canExecutePgLsDir    *bool
-		inRecovery           *bool
-		pgVersion            int
-		dbSelector           matcher.Matcher
-		recheckSettingsTime  time.Time
-		recheckSettingsEvery time.Duration
-		slowQueriesTime      time.Time
-		slowQueriesEvery     time.Duration
+		superUser           *bool
+		canExecutePgLsDir   *bool
+		inRecovery          *bool
+		pgVersion           int
+		dbSelector          matcher.Matcher
+		recheckSettingsTime time.Time
+		slowQueriesTime     time.Time
 
 		azureTokenProvider *cloudauth.TokenProvider
 

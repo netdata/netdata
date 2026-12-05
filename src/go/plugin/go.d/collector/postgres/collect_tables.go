@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-func (c *Collector) collectTables() error {
-	return c.queryEachDatabase("table metrics", c.collectTablesIn)
+func (c *Collector) collectTables() {
+	c.queryEachDatabase("table metrics", c.collectTablesIn)
 }
 
 func (c *Collector) collectTablesIn(db *sql.DB) error {

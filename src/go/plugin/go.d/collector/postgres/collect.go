@@ -8,10 +8,14 @@ import (
 )
 
 const (
+	recheckSettingsInterval = 30 * time.Minute
+	slowQueriesInterval     = 5 * time.Minute
+)
+
+const (
 	pgVersion94 = 9_04_00
 	pgVersion10 = 10_00_00
 	pgVersion11 = 11_00_00
-	pgVersion13 = 13_00_00
 	pgVersion14 = 14_00_00
 	pgVersion15 = 15_00_00
 	pgVersion17 = 17_00_00
@@ -66,7 +70,7 @@ func (c *Collector) collect() error {
 
 	now := time.Now()
 
-	if now.Sub(c.recheckSettingsTime) > c.recheckSettingsEvery {
+	if now.Sub(c.recheckSettingsTime) > recheckSettingsInterval {
 		c.recheckSettingsTime = now
 		maxConn, err := c.readMaxConnections()
 		if err != nil {
@@ -98,21 +102,13 @@ func (c *Collector) collect() error {
 		}
 	}
 	c.refreshRelations(now)
-	if err := c.collectTables(); err != nil {
-		return err
-	}
-	if err := c.collectIndexes(); err != nil {
-		return err
-	}
+	c.collectTables()
+	c.collectIndexes()
 
-	if now.Sub(c.slowQueriesTime) > c.slowQueriesEvery {
+	if now.Sub(c.slowQueriesTime) > slowQueriesInterval {
 		c.slowQueriesTime = now
-		if err := c.collectBloat(); err != nil {
-			return err
-		}
-		if err := c.collectNullColumns(); err != nil {
-			return err
-		}
+		c.collectBloat()
+		c.collectNullColumns()
 	}
 
 	c.deriveMetrics()

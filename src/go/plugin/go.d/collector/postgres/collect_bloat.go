@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-func (c *Collector) collectBloat() error {
-	return c.queryEachDatabase("bloat estimates", c.collectBloatIn)
+func (c *Collector) collectBloat() {
+	c.queryEachDatabase("bloat estimates", c.collectBloatIn)
 }
 
 func (c *Collector) collectBloatIn(db *sql.DB) error {

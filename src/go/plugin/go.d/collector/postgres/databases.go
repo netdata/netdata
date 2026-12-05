@@ -14,7 +14,7 @@ func (c *Collector) refreshSecondaryDatabases() error {
 
 	var dbs []string
 	err := c.queryRows(q, func(_, value string, _ bool) {
-		if c.dbSelector != nil && c.dbSelector.MatchString(value) {
+		if c.dbSelector.MatchString(value) {
 			dbs = append(dbs, value)
 		}
 	})
@@ -90,13 +90,12 @@ func (c *Collector) warnDatabaseQuery(operation, dbname string, err error) {
 		Warningf("querying PostgreSQL %s in %s: %v", operation, target, err)
 }
 
-func (c *Collector) queryEachDatabase(operation string, query func(*sql.DB) error) error {
+func (c *Collector) queryEachDatabase(operation string, query func(*sql.DB) error) {
 	c.forEachDatabase(func(name string, db *sql.DB) {
 		if err := query(db); err != nil {
 			c.warnDatabaseQuery(operation, name, err)
 		}
 	})
-	return nil
 }
 
 func queryConnectableDatabases() string {

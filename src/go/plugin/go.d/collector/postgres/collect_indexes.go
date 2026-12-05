@@ -8,16 +8,8 @@ import (
 	"strings"
 )
 
-func (c *Collector) collectIndexes() error {
-	if err := c.collectIndexStats(); err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func (c *Collector) collectIndexStats() error {
-	return c.queryEachDatabase("index statistics", c.collectIndexStatsIn)
+func (c *Collector) collectIndexes() {
+	c.queryEachDatabase("index statistics", c.collectIndexStatsIn)
 }
 
 func (c *Collector) collectIndexStatsIn(db *sql.DB) error {

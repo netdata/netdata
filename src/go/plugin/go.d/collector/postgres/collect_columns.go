@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-func (c *Collector) collectNullColumns() error {
-	return c.queryEachDatabase("column statistics", c.collectNullColumnsIn)
+func (c *Collector) collectNullColumns() {
+	c.queryEachDatabase("column statistics", c.collectNullColumnsIn)
 }
 
 func (c *Collector) collectNullColumnsIn(db *sql.DB) error {

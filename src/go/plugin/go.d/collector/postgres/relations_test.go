@@ -414,7 +414,7 @@ func TestTableIdentityAcrossDatabases(t *testing.T) {
 		pm.ExpectQuery(queryStatIOUserTables(false)).WillReturnRows(sqlmock.NewRows([]string{"datname"}))
 		sm.ExpectQuery(queryStatUserTables(false)).WillReturnRows(rows("app_x", "s", 100+10*n, 5*n))
 		sm.ExpectQuery(queryStatIOUserTables(false)).WillReturnRows(sqlmock.NewRows([]string{"datname"}))
-		require.NoError(t, c.collectTables())
+		c.collectTables()
 		publishCycle(t, c)
 		charts := r.plan(t, c)
 		assert.Empty(t, r.removed, "cycle %d", cycle)
