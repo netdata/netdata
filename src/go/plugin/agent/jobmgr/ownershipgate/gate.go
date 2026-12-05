@@ -254,8 +254,9 @@ func (g *Gate) reconcile() {
 // drain checks every job whose decision may have changed. A job that does
 // not collect is checked on its lane even when no runtime is installed yet:
 // an installation prepared before the change may still apply. The worker
-// writes no diagnostics: the consumer reports each unit's uncoordinated
-// answer, so a stalled log sink cannot hold back a loss check.
+// writes no warnings: the consumer reports each unit's uncoordinated answer.
+// Its only line is a debug note for a check that a stopping run rejects,
+// written outside the gate mutex.
 func (g *Gate) drain(ctx context.Context) {
 	g.notifyMu.Lock()
 	dirty := g.dirty

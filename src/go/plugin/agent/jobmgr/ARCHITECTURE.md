@@ -963,10 +963,12 @@ collects.
 - **Uncoordinated decisions collect.** With no provider, a unit past the no-answer grace, an invalid unit or an
   unknown group collects. The consumer logs each unit's change to one of the last two answers, and the start of
   collection after the no-answer grace, naming the unit and its job; the gate warns when a job registers on a unit
-  that already has one.
+  that already has one, with the reason for a unit the consumer cannot send.
 - **No I/O under the gate's locks.** The consumer's change callback takes only the change bookkeeping lock, the
-  worker that submits ownership checks writes no diagnostics, and the registration warning is written after the gate
-  mutex is released, so a stalled log sink cannot hold back renewals or a loss check.
+  worker that submits ownership checks writes no warnings, and the registration warning is written after the gate
+  mutex is released, so a stalled log sink cannot hold back the gate's loss checks. The consumer writes its own
+  reports on its renewal goroutine, outside its locks: a sink stalled there delays its renewals and the answers they
+  bring, as an unreachable provider does.
 
 `composition/ownership_gate_test.go` drives these rules through the real kernel; `ownershipgate/gate_provider_test.go`
 runs the gate's consumer against a provider over the platform transport.
