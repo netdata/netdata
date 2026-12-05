@@ -90,9 +90,11 @@ type consumerJob struct {
 }
 
 type unitState struct {
-	unit  Unit
-	jobs  map[string]*consumerJob
-	added time.Time
+	unit Unit
+	// reported is the key of the job whose labels and node the unit carries.
+	reported string
+	jobs     map[string]*consumerJob
+	added    time.Time
 	// answer is the last answer; collect follows the rules from it.
 	answer  Status
 	collect bool
@@ -160,7 +162,7 @@ func (c *Consumer) Set(key string, u Unit) Decision {
 	if existed && !prev.invalid && err == nil && prev.unit.key() == u.key() {
 		prev.unit = u
 		st := c.units[u.key()]
-		st.unit = u
+		st.unit, st.reported = u, key
 		return st.decision()
 	}
 
@@ -183,7 +185,7 @@ func (c *Consumer) Set(key string, u Unit) Decision {
 		delete(c.releases, u.key())
 		c.signal()
 	}
-	st.unit = u
+	st.unit, st.reported = u, key
 	st.jobs[key] = job
 	return st.decision()
 }
@@ -208,9 +210,9 @@ func (c *Consumer) Remove(key string) {
 }
 
 // detachLocked removes key from its unit and queues the unit's release when
-// no job is left. Otherwise the unit reports the remaining job with the
-// smallest key, since the departed job may have been the one it reported;
-// its answer and collecting state stay.
+// no job is left. Otherwise, when key was the job the unit reported, the unit
+// reports the remaining job with the smallest key; its answer and collecting
+// state stay.
 func (c *Consumer) detachLocked(key string) {
 	job, ok := c.jobs[key]
 	if !ok || job.invalid {
@@ -227,7 +229,10 @@ func (c *Consumer) detachLocked(key string) {
 		c.signal()
 		return
 	}
-	st.unit = st.jobs[slices.Min(slices.Collect(maps.Keys(st.jobs)))].unit
+	if st.reported == key {
+		st.reported = slices.Min(slices.Collect(maps.Keys(st.jobs)))
+		st.unit = st.jobs[st.reported].unit
+	}
 }
 
 // Decision returns the job's decision.

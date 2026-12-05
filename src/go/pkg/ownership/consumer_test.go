@@ -588,18 +588,36 @@ func TestConsumerMoveResetsCollecting(t *testing.T) {
 	assert.False(t, leases[0].Collecting)
 }
 
-// A unit's jobs can write different nodes. The unit reports one of its jobs:
-// when that job leaves the unit, the renewal reports a remaining job, with its
-// label and node, and the unit keeps its answer and collecting state.
+// A unit's jobs can write different nodes. The unit reports one of its jobs,
+// the last one set: when that job leaves the unit, the renewal reports a
+// remaining job, with its label and node; when another job leaves, it keeps
+// reporting the same job. The unit keeps its answer and collecting state.
 func TestConsumerRenewsRemainingJobNode(t *testing.T) {
 	jobUnit := func(job string, node byte) Unit {
 		return Unit{ID: "manual:database", Group: "dc1", Module: "mysql", Job: job, NodeID: [16]byte{node}}
 	}
-	tests := map[string]func(c *Consumer){
-		"the reported job is removed":            func(c *Consumer) { c.Remove("b") },
-		"the reported job moves to another unit": func(c *Consumer) { c.Set("b", testUnit("manual:other")) },
+	tests := map[string]struct {
+		leave func(c *Consumer)
+		left  string
+		want  Unit
+	}{
+		"the reported job is removed": {
+			leave: func(c *Consumer) { c.Remove("b") },
+			left:  "b",
+			want:  jobUnit("a", 1),
+		},
+		"the reported job moves to another unit": {
+			leave: func(c *Consumer) { c.Set("b", testUnit("manual:other")) },
+			left:  "b",
+			want:  jobUnit("a", 1),
+		},
+		"another job is removed": {
+			leave: func(c *Consumer) { c.Remove("c") },
+			left:  "c",
+			want:  jobUnit("b", 2),
+		},
 	}
-	for name, leave := range tests {
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			e := newTestEndpoint(t, NewMemoryProvider())
 			e.start()
@@ -614,10 +632,10 @@ func TestConsumerRenewsRemainingJobNode(t *testing.T) {
 			c.cycle(context.Background())
 			changes.take()
 
-			leave(c)
+			test.leave(c)
 			c.cycle(context.Background())
 
-			remaining := slices.DeleteFunc(changes.take(), func(change string) bool { return strings.HasPrefix(change, "b ") })
+			remaining := slices.DeleteFunc(changes.take(), func(change string) bool { return strings.HasPrefix(change, test.left+" ") })
 			assert.Empty(t, remaining, "the remaining jobs' answer changed")
 			var got []Lease
 			for _, lease := range e.provider.Leases() {
@@ -628,7 +646,7 @@ func TestConsumerRenewsRemainingJobNode(t *testing.T) {
 			assert.Equal(t, []Lease{{
 				ConsumerID:   c.ID(),
 				ConsumerName: "go.d",
-				Unit:         jobUnit("a", 1),
+				Unit:         test.want,
 				Group:        "dc1",
 				Collecting:   true,
 				Expires:      clock.Now().Add(DefaultLease),
