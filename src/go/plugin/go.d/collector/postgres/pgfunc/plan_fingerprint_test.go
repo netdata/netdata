@@ -3,7 +3,10 @@
 package pgfunc
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -873,4 +876,59 @@ func TestRenderPlanText(t *testing.T) {
 			assert.Len(t, parseTextPlan(text), len(planRows(plan.root)))
 		})
 	}
+}
+
+// Fingerprints and rendered plans are written to the plan history journal, so their values must stay the same across
+// versions: a new value for the same plan would facet it as another plan and report a spurious change. The expected
+// values were produced by the released implementation for every query-plan fixture.
+func TestPlanFingerprint_PinnedValues(t *testing.T) {
+	type fingerprints struct {
+		generic        string // planFingerprint of an EXPLAIN (FORMAT JSON) plan
+		renderedSHA256 string // first 8 bytes of the SHA-256 of renderPlanText, the plan text an event carries
+		recorded       string // planFingerprint of a recorded text plan
+		pgsm           string // the same through the pg_stat_monitor budget, complete text
+		pgsmCut        string // the same through the pg_stat_monitor budget, text flagged as cut
+	}
+	want := map[string]fingerprints{
+		"pg13_prepare_join.json":                 {generic: "62ba724aef153774", renderedSHA256: "6da1fca42bcd768a"},
+		"pg17_generic_join.json":                 {generic: "62ba724aef153774", renderedSHA256: "6da1fca42bcd768a"},
+		"pg17_generic_partition_parallel.json":   {generic: "5601a8dc014fefa0", renderedSHA256: "4e0807080f79467d"},
+		"pg17_initplan_cte.json":                 {generic: "41d68f0516cfff9a", renderedSHA256: "019cd948d791a53a"},
+		"pg17_update.json":                       {generic: "bacc79f3c97d1182", renderedSHA256: "4fdc3d03499b16e4"},
+		"recorded_analyze.txt":                   {recorded: "cf8903ef0b97906b", pgsm: "cf8903ef0b97906b", pgsmCut: "5e55e7d1a9a01461"},
+		"recorded_costs.txt":                     {recorded: "cf8903ef0b97906b", pgsm: "cf8903ef0b97906b", pgsmCut: "5e55e7d1a9a01461"},
+		"recorded_pgsm24_cte_initplan.txt":       {recorded: "1f84cded07715f78", pgsm: "1f84cded07715f78", pgsmCut: "f197cc6d6ca08f29"},
+		"recorded_pgsm24_cut.txt":                {recorded: "6fcefc1d43b6a4a5", pgsm: "92376b11913f41ca", pgsmCut: "92376b11913f41ca"},
+		"recorded_pgsm24_cut_long_literal.txt":   {recorded: "08644e5ad36d797f", pgsm: "265eb5b763a91b18", pgsmCut: "265eb5b763a91b18"},
+		"recorded_pgsm24_cut_longer_literal.txt": {recorded: "06463ede35ee72d2", pgsm: "265eb5b763a91b18", pgsmCut: "265eb5b763a91b18"},
+		"recorded_pgsm24_cut_short_literal.txt":  {recorded: "41216d20816842a8", pgsm: "265eb5b763a91b18", pgsmCut: "265eb5b763a91b18"},
+		"recorded_pgsm24_index_only.txt":         {recorded: "2ecc7f63c392b86b", pgsm: "2ecc7f63c392b86b", pgsmCut: "0f13baa4489c1fd1"},
+		"recorded_pgsm24_subplan.txt":            {recorded: "de55748ac299107f", pgsm: "de55748ac299107f", pgsmCut: "bc2bd3cd32d80322"},
+	}
+
+	files, err := filepath.Glob(filepath.Join("testdata", "query_plan", "*"))
+	require.NoError(t, err)
+	got := make(map[string]fingerprints)
+	for _, path := range files {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		name := filepath.Base(path)
+		if strings.HasSuffix(name, ".json") {
+			plan, err := parseExplainJSON(data)
+			require.NoError(t, err, name)
+			sum := sha256.Sum256([]byte(renderPlanText(plan.root)))
+			got[name] = fingerprints{
+				generic:        planFingerprint(planRows(plan.root)),
+				renderedSHA256: fmt.Sprintf("%x", sum[:8]),
+			}
+			continue
+		}
+		text := string(data)
+		got[name] = fingerprints{
+			recorded: planFingerprint(parseTextPlan(text)),
+			pgsm:     planFingerprint(parseTextPlan(pgsmFingerprintText(text, false))),
+			pgsmCut:  planFingerprint(parseTextPlan(pgsmFingerprintText(text, true))),
+		}
+	}
+	assert.Equal(t, want, got)
 }
