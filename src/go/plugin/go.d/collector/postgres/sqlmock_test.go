@@ -31,7 +31,8 @@ func newMock(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
 
 // strictQueryMatcher fails the test when a query is not the next expected one. The collector logs a failing collection
 // query and tries it again later instead of failing the cycle, so the error sqlmock returns for an unplanned query
-// would otherwise go unnoticed.
+// would otherwise go unnoticed. sqlmock rejects a query after the last expectation without calling the matcher: a test
+// that must catch that checks the collector's failed queries (c.queries.backoff), as failureHarness.collect does.
 func strictQueryMatcher(t *testing.T) sqlmock.QueryMatcher {
 	return sqlmock.QueryMatcherFunc(func(expectedSQL, actualSQL string) error {
 		err := sqlmock.QueryMatcherEqual.Match(expectedSQL, actualSQL)

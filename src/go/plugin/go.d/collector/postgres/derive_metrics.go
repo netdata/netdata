@@ -83,7 +83,7 @@ func (c *Collector) deriveMetrics() {
 	// The delta and lag queries list the same pg_stat_replication rows.
 	if ok[opStandbyWALDelta] || ok[opStandbyWALLag] {
 		for name, m := range c.mx.replApps {
-			if !m.deltaRead && !m.lagRead {
+			if delta, lag := m.listed(ok); !delta && !lag {
 				delete(c.mx.replApps, name)
 			}
 		}

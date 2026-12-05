@@ -199,6 +199,12 @@ type replStandbyAppMetrics struct {
 	walReplayLag int64
 }
 
+// listed reports which of this cycle's queries listed the application. A query that failed partway does not count:
+// its rows are incomplete.
+func (m *replStandbyAppMetrics) listed(ok *[opCount]bool) (delta, lag bool) {
+	return m.deltaRead && ok[opStandbyWALDelta], m.lagRead && ok[opStandbyWALLag]
+}
+
 type replSlotMetrics struct {
 	inst *replSlotInstruments
 	name string

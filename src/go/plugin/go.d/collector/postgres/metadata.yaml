@@ -390,7 +390,7 @@ modules:
             when: Netdata monitors Amazon Aurora PostgreSQL.
             cause: Aurora answers the WAL position functions, such as `pg_current_wal_lsn()`, only when logical replication is on. The Write-Ahead Log writes chart has no data; the other metrics are collected.
             fix: |
-              No action is needed if you do not use logical replication: the chart stays empty, and Netdata keeps trying the query again every 5 minutes.
+              No action is needed if you do not use logical replication: the chart stays empty, and Netdata keeps trying the query again, with a delay that doubles after each failure up to 5 minutes.
 
               :::caution
 

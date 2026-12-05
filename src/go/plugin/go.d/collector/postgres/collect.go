@@ -24,7 +24,8 @@ const (
 )
 
 // collect queries the server and updates the collector state; writeMetrics publishes that state. It fails when the
-// connection or the server facts fail; a collection query that fails on its own is skipped for a while (runQuery).
+// connection or the server facts fail, or when a second query times out in one collection; a collection query that
+// fails on its own is skipped for a while (runQuery).
 func (c *Collector) collect() error {
 	if c.db == nil {
 		db, err := c.openPrimaryConnection()

@@ -289,8 +289,7 @@ func (c *Collector) writeIndexMetrics(m *indexMetrics) {
 // writeReplAppMetrics writes the delta and the lag of an application when this cycle's query read them completely:
 // the values add up over the application's rows.
 func (c *Collector) writeReplAppMetrics(m *replStandbyAppMetrics) {
-	ok := &c.queries.ok
-	deltaRead, lagRead := m.deltaRead && ok[opStandbyWALDelta], m.lagRead && ok[opStandbyWALLag]
+	deltaRead, lagRead := m.listed(&c.queries.ok)
 	if !deltaRead && !lagRead {
 		return
 	}
