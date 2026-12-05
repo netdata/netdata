@@ -341,8 +341,9 @@ func (r *captureRun) captureOne(ctx context.Context, item captureCandidate) (sta
 	case source != PlanSourceGeneric:
 		r.recordedEvents(st, item)
 	case item.stmt.refusalReason() != "":
-		// No planning connection was opened. The next ranking may have a server-recorded plan.
-		st.retry.record(0)
+		// No planning connection was opened. Unlike a refusal found while planning, this one does not wait a day:
+		// the next ranking may have a server-recorded plan.
+		st.retry.failures = 0
 		return 400, false
 	default:
 		status = r.genericEvent(ctx, st, item)
