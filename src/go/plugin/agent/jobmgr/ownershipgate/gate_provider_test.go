@@ -109,6 +109,82 @@ func TestGateFollowsProvider(t *testing.T) {
 	)
 }
 
+// TestGateChecksInstallAfterDormantExpiry covers a dormant claim that ends
+// between a build's deciding read and the apply of its installation: the
+// installing commit registers the unit again, undecided, and the first
+// standby answer checks the job on its lane.
+func TestGateChecksInstallAfterDormantExpiry(t *testing.T) {
+	const token = 0x5eed
+	runDir := shortRunDir(t)
+	log := logger.New()
+	log.Mute()
+
+	provider := ownership.NewMemoryProvider()
+	provider.SetTiming(2*time.Second, time.Second)
+	provider.SetGroups("dc1")
+	server := ownership.NewServer(runDir, token, provider, log)
+	served := make(chan error, 1)
+	go func() { served <- server.Run() }()
+	select {
+	case <-server.Listening():
+	case err := <-served:
+		t.Fatalf("provider stopped before listening: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("provider not listening after 10s")
+	}
+	defer func() { server.Stop(); require.NoError(t, <-served) }()
+
+	clock := &testClock{
+		now: time.Unix(1000, 0),
+	}
+	gate, err := New(Config{
+		PluginName: "go.d",
+		RunDir:     runDir,
+		AuthToken:  token,
+		Log:        log,
+		Now:        clock.Now,
+	})
+	require.NoError(t, err)
+	run := gate.NewRun()
+	checker := &recordingChecker{}
+	run.Bind(checker)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); gate.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	a := unit("a")
+	run.Reconcile("job", a, "config-old", false)
+	require.Eventually(t, func() bool { return run.Decide("job", a) }, 10*time.Second, 10*time.Millisecond,
+		"the unit is owned")
+
+	// A changed configuration builds while the claim is dormant; its deciding
+	// read sees the owned unit.
+	run.Reconcile("job", a, "config-old", true)
+	require.True(t, run.Decide("job", a))
+
+	// The deadline passes before the installation applies.
+	clock.advance(DormantClaimGrace)
+	gate.expire()
+	_, _, _, registered := run.Claim("job")
+	require.False(t, registered)
+	provider.SetVerdict("dc1", "manual:a", ownership.StatusStandby)
+
+	// The installing commit holds the claim for the new configuration.
+	run.Reconcile("job", a, "config-new", false)
+	run.Installed("job")
+	d, ok := gate.consumer.Decision("job")
+	require.True(t, ok)
+	require.Equal(t, ownership.Decision{Collect: false, Answer: ownership.StatusNone}, d,
+		"a fresh registration is undecided")
+	require.Zero(t, checker.count("job"), "no check before an answer")
+
+	require.Eventually(t, func() bool { return checker.count("job") > 0 }, 10*time.Second, 10*time.Millisecond,
+		"the first standby answer checks the installed job")
+	d, _ = gate.consumer.Decision("job")
+	require.Equal(t, ownership.StatusStandby, d.Answer)
+}
+
 // shortRunDir is a run directory short enough for a Unix socket path;
 // t.TempDir() follows $TMPDIR, which on macOS can exceed the limit.
 func shortRunDir(t *testing.T) string {

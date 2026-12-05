@@ -266,7 +266,10 @@ func (g *Gate) armExpiry(timer *time.Timer) {
 }
 
 // expire releases every dormant registration past its deadline. The job's
-// record keeps its dormant claim, which reads as no claim from then on.
+// record's dormant claim reads as no claim and ends at its next commit. It
+// takes no lane: a build in flight either finds no registration at its
+// deciding read, or registers the unit afresh at installation and is checked
+// at the unit's first answer that does not grant it.
 func (g *Gate) expire() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
