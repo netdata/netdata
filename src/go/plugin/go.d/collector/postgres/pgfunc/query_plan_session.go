@@ -26,7 +26,7 @@ type genericPlan struct {
 }
 
 // planSession is a private connection to the statement's database, inside its read-only plan transaction, whose route
-// readTargetStartup verified.
+// readTargetStartup verified and whose search path holds only the system catalog schemas.
 type planSession struct {
 	conn    PlanConn
 	timeout functionTimeout
@@ -73,10 +73,10 @@ func (r *Router) planGeneric(
 		return nil, resp
 	}
 	stmt.database = startup.databaseLabel
-	session := &planSession{conn: conn, timeout: timeout, startup: startup}
 	if _, err := conn.SimpleQuery(ctx, catalogSearchPathSQL); err != nil {
 		return nil, timeout.queryError(ctx, err, "failed to set the plan connection's catalog search path")
 	}
+	session := &planSession{conn: conn, timeout: timeout, startup: startup}
 	roleName, resp := session.authorizeRole(ctx, r.cfg.Functions.QueryPlan.PlanAllStatements, stmt.roleOID)
 	if resp != nil {
 		return nil, resp
