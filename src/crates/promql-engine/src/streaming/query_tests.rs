@@ -3598,6 +3598,93 @@ fn grouped_raw_selector_without_preserves_labels_and_sum() {
 }
 
 #[test]
+fn grouped_raw_selector_by_name_preserves_the_metric_label() {
+    let query = Engine::default()
+        .compile(
+            b"sum by(__name__)(counter_total)",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(4, 1, 2);
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 4000 },
+        true,
+    );
+    assert_eq!(answer.series.len(), 1);
+    assert_eq!(floats(&answer.series[0]), [(4000, 8f64.to_bits())]);
+    assert!(
+        answer.series[0].labels.0.iter().any(|label| {
+            &label.name[..] == b"__name__" && &label.value[..] == b"counter_total"
+        })
+    );
+    observations.assert_memory_released();
+}
+
+#[test]
+fn grouped_raw_selector_groups_on_explicit_metadata() {
+    let query = Engine::default()
+        .compile(
+            b"sum by(__type__,__unit__)(counter_total)",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(4, 1, 2);
+    for series in &mut provider.series {
+        series
+            .labels
+            .push((b"__type__".to_vec(), b"counter".to_vec()));
+        series
+            .labels
+            .push((b"__unit__".to_vec(), b"request".to_vec()));
+        series.labels.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 4000 },
+        true,
+    );
+    assert_eq!(answer.series.len(), 1);
+    assert_eq!(floats(&answer.series[0]), [(4000, 8f64.to_bits())]);
+    for (name, value) in [(b"__type__", b"counter"), (b"__unit__", b"request")] {
+        assert!(
+            answer.series[0]
+                .labels
+                .0
+                .iter()
+                .any(|label| { &label.name[..] == name && &label.value[..] == value })
+        );
+    }
+    observations.assert_memory_released();
+}
+
+#[test]
+fn grouped_raw_selector_admits_a_label_only_matcher() {
+    let query = Engine::default()
+        .compile(
+            br#"sum({job="worker"})"#,
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(4, 1, 2);
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 4000 },
+        true,
+    );
+    assert_eq!(answer.series.len(), 1);
+    assert!(answer.series[0].labels.0.is_empty());
+    assert_eq!(floats(&answer.series[0]), [(4000, 8f64.to_bits())]);
+    observations.assert_memory_released();
+}
+
+#[test]
 fn grouped_raw_selector_mixed_input_publishes_the_go_warning() {
     let engine = Engine::default();
     let query = engine
@@ -3711,6 +3798,62 @@ fn grouped_raw_selector_resumes_sparse_future_pages() {
         );
         observations.assert_memory_released();
     }
+}
+
+#[test]
+fn grouped_raw_selector_failure_drains_every_remaining_tick() {
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"sum by(job)(counter_total)",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    for mode in ["open", "read"] {
+        let mut provider = FixtureProvider::new(2, 1, 2);
+        provider.series[0].source.sample = |index| Sample {
+            time_ms: if index == 0 { 1000 } else { 4000 },
+            start_time_ms: 0,
+            value: SampleValue::Float((index + 1) as f64),
+        };
+        provider.series[1].source.failure_message = Some(b"member b failure");
+        if mode == "open" {
+            provider.series[1].source.fail_open = true;
+        } else {
+            provider.series[1].source.fail_page = Some(0);
+        }
+        let mut sink = Transaction::default();
+        let report = query.execute_streaming_reported(
+            &provider,
+            range(2000, 4000, 1000),
+            &Control::default(),
+            &mut sink,
+        );
+        assert!(matches!(
+            &report.result,
+            Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(message))))
+                if &message[..] == b"member b failure"
+        ));
+        assert_eq!(
+            report
+                .observations
+                .statistics
+                .samples
+                .total_queryable_samples,
+            3,
+            "{mode}"
+        );
+        assert_eq!(
+            report.observations.statistics.samples.samples_read, 2,
+            "{mode}"
+        );
+        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        provider.assert_closed();
+        report.assert_retained_callback_error_memory();
+    }
+    drop(query);
+    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]

@@ -136,6 +136,25 @@ impl Member<'_> {
         Ok(())
     }
 
+    fn restore_pending_raw(&mut self) {
+        let MemberInput::Raw(raw) = &mut self.input else {
+            unreachable!("moving-window member has no selector seed")
+        };
+        if raw.seed.is_some() {
+            return;
+        }
+        let Some(time) = self.through else {
+            return;
+        };
+        let Pending::Typed(values) = &mut self.pending else {
+            unreachable!("raw selector pending typed values")
+        };
+        assert_eq!(values.len(), 1, "one unconsumed raw tick");
+        let (pending_time, point) = values.pop().expect("checked pending raw tick");
+        assert_eq!(pending_time, time);
+        raw.seed = Some(ProjectedSeed::new(time, Some(point)));
+    }
+
     fn push_raw(&mut self, time: i64, point: SelectedPoint<ValueParts>) {
         let Pending::Typed(values) = &mut self.pending else {
             unreachable!("raw selector pending typed values")
@@ -320,6 +339,13 @@ impl Plan {
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         while member.through.is_none_or(|old| old < time) {
+            let tick = match member.through {
+                None => self.first,
+                Some(previous) => previous
+                    .checked_add(self.schedule.step_ms)
+                    .filter(|tick| *tick <= time)
+                    .ok_or(StorageError::Invalid("invalid raw selector drain schedule"))?,
+            };
             let (span, seed) = {
                 let MemberInput::Raw(raw) = &mut member.input else {
                     unreachable!("raw selector member")
@@ -327,14 +353,14 @@ impl Plan {
                 (raw.span, raw.seed.take())
             };
             let window = crate::instant_select::InstantWindow::for_selector(
-                time,
-                time,
+                tick,
+                tick,
                 self.schedule.step_ms,
                 self.schedule.width,
                 span,
                 TimeBounds {
                     start_ms: reader.bounds().start_ms,
-                    end_ms: time,
+                    end_ms: tick,
                 },
                 false,
             );
@@ -351,7 +377,7 @@ impl Plan {
                 let (_, _, value) = point.parts();
                 run.value(
                     ordinal,
-                    time,
+                    tick,
                     Some(value.as_ref()),
                     point.units(),
                     member.name,
@@ -361,7 +387,7 @@ impl Plan {
             } else {
                 run.value(
                     ordinal,
-                    time,
+                    tick,
                     None,
                     0,
                     member.name,
@@ -375,11 +401,11 @@ impl Plan {
                 run.account,
             );
             match selected {
-                Some(point) if discard_pending => member.restore_raw(time, Some(point)),
-                Some(point) => member.push_raw(time, point),
-                None => member.restore_raw(time, None),
+                Some(point) if discard_pending => member.restore_raw(tick, Some(point)),
+                Some(point) => member.push_raw(tick, point),
+                None => member.restore_raw(tick, None),
             }
-            member.examined(ordinal, time, discard_pending, run)?;
+            member.examined(ordinal, tick, discard_pending, run)?;
         }
         Ok(())
     }
@@ -394,6 +420,9 @@ impl Plan {
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         if matches!(self.operator, Operator::Raw) {
+            if discard_pending {
+                member.restore_pending_raw();
+            }
             return self.advance_raw_member(ordinal, member, reader, time, discard_pending, run);
         }
         let bounds = reader.bounds();

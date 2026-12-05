@@ -135,6 +135,7 @@ enum Operator {
 impl Operator {
     fn labels(self) -> LabelProjection {
         let preserves_name = match self {
+            Self::Raw => return LabelProjection::All,
             Self::Single(window) => return window.labels(),
             Self::Window(WindowOperator::Select(kind)) => kind.preserves_name(),
             Self::Window(WindowOperator::Last) => true,
@@ -481,11 +482,6 @@ impl Plan {
             let lookback_ms = prepared.lookback_ms(query.options.lookback_ms);
             let offset_ns = prepared.offset(node, selector.modifiers.original_offset);
             let fixed = prepared.timestamp(node, &selector.modifiers).is_some();
-            let named = selector.matchers.iter().flatten().any(|matcher| {
-                matcher.kind == MatchType::Equal
-                    && &*matcher.name == b"__name__"
-                    && !matcher.value.is_empty()
-            });
             let span = grid.end_ms.checked_sub(grid.start_ms);
             if !matches!(series_root, SeriesRoot::Values)
                 || lookback_ms < 0
@@ -494,7 +490,6 @@ impl Plan {
                 || selector.modifiers.original_offset_expression.is_some()
                 || selector.anchored
                 || selector.smoothed
-                || !named
                 || grid.interval_ms <= 0
                 || span.is_none_or(|span| span < 0)
                 || grid.start_ms.checked_sub(lookback_ms).is_none()
