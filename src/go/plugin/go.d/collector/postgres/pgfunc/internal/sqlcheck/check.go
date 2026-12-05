@@ -36,10 +36,6 @@ const (
 	RefusalNotRead                     // not a SELECT, VALUES, TABLE or WITH statement
 )
 
-// squashedListComment is how pg_stat_statements 1.12 (PostgreSQL 18) writes a list of constants it squashed into
-// one placeholder.
-const squashedListComment = "/*, ... */"
-
 // Check classifies a complete statement text.
 func Check(ctx context.Context, text string) (Result, error) {
 	return classifyStatement(ctx, text, false)

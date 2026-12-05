@@ -10,8 +10,6 @@ import (
 // A qualifierResolver returns the canonical name of a column's source. An empty name removes the qualifier.
 type qualifierResolver func(string) string
 
-func omitQualifier(string) string { return "" }
-
 // normalizePlanExpr returns a plan expression the way its fingerprint covers it, the same for every value of the
 // constants and parameters in it:
 //   - each constant or parameter, with what PostgreSQL prints around it, becomes one "?": a quoted literal with its
@@ -289,17 +287,6 @@ func skipTypeName(s string, i int) int {
 	}
 }
 
-// skipPlanIdent advances over one quoted or unquoted identifier component.
-func skipPlanIdent(s string, i int) int {
-	if i < len(s) && s[i] == '"' {
-		return planQuoteEnd(s, i)
-	}
-	for i < len(s) && isIdentCont(s[i]) {
-		i++
-	}
-	return i
-}
-
 // splitPlanExpr splits only between top-level expressions. A quoted separator or
 // one inside a function argument belongs to the predicate. A cut group stays whole.
 func splitPlanExpr(s, separator string) []string {
@@ -331,34 +318,4 @@ func splitPlanExpr(s, separator string) []string {
 		return nil
 	}
 	return append(parts, s[start:])
-}
-
-func skipNumber(s string, i int) int {
-	for i < len(s) && isDigit(s[i]) {
-		i++
-	}
-	if i+1 < len(s) && s[i] == '.' && isDigit(s[i+1]) {
-		i++
-		for i < len(s) && isDigit(s[i]) {
-			i++
-		}
-	}
-	if i+1 < len(s) && (s[i] == 'e' || s[i] == 'E') {
-		j := i + 1
-		if j+1 < len(s) && (s[j] == '+' || s[j] == '-') {
-			j++
-		}
-		if j < len(s) && isDigit(s[j]) {
-			i = j
-			for i < len(s) && isDigit(s[i]) {
-				i++
-			}
-		}
-	}
-	return i
-}
-
-// qualifierAt reports whether s[i] is the dot between a qualifier and the name it qualifies.
-func qualifierAt(s string, i int) bool {
-	return i+1 < len(s) && s[i] == '.' && (isIdentStart(s[i+1]) || s[i+1] == '"')
 }

@@ -133,6 +133,10 @@ func (s *statementScanner) next() token {
 	return token{kind: kind, text: text[start:i]}
 }
 
+// squashedListComment is how pg_stat_statements 1.12 (PostgreSQL 18) writes a list of constants it squashed into
+// one placeholder.
+const squashedListComment = "/*, ... */"
+
 func (s *statementScanner) skipTrivia() {
 	for s.more(s.pos) {
 		i := s.pos

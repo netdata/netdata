@@ -219,20 +219,6 @@ func qualifiedName(schema, name string) string {
 	return schema + "." + name
 }
 
-// quoteIdent quotes a name that is not a plain lower-case identifier, like quote_identifier() without the keyword
-// check.
-func quoteIdent(name string) string {
-	plain := name != "" && !isDigit(name[0])
-	for i := 0; plain && i < len(name); i++ {
-		c := name[i]
-		plain = c >= 'a' && c <= 'z' || isDigit(c) || c == '_'
-	}
-	if plain {
-		return name
-	}
-	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
-}
-
 // displayedPlanKeys lists the properties shown by the label or by their own columns.
 var displayedPlanKeys = func() map[string]bool {
 	keys := map[string]bool{
@@ -256,6 +242,16 @@ func isConditionKey(key string) bool {
 	}
 	return key == "Filter" || key == "Run Condition" || strings.HasSuffix(key, " Cond") ||
 		strings.HasSuffix(key, " Filter")
+}
+
+// isTextPlanKey matches property names such as "Index Cond", "Sort Key" and "Heap Fetches".
+func isTextPlanKey(key string) bool {
+	for _, c := range key {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == ' ' || c == '-') {
+			return false
+		}
+	}
+	return key != ""
 }
 
 // planProperties formats conditions and details as sorted "Key: value" pairs.

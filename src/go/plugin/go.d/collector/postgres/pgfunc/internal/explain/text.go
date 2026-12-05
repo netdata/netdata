@@ -121,25 +121,6 @@ func textPlanExpression(content string) string {
 	return ""
 }
 
-// planQuoteEnd finds the end of a PostgreSQL EXPLAIN literal or identifier, or the end of cut text.
-func planQuoteEnd(text string, start int) int {
-	quote := text[start]
-	escape := quote == '\'' && start > 0 && (text[start-1] == 'E' || text[start-1] == 'e') &&
-		(start == 1 || !isIdentCont(text[start-2]))
-	for i := start + 1; i < len(text); i++ {
-		switch {
-		case escape && text[i] == '\\':
-			i++
-		case text[i] == quote:
-			if i+1 == len(text) || text[i+1] != quote {
-				return i + 1
-			}
-			i++
-		}
-	}
-	return len(text)
-}
-
 // ParseText reads a plan in PostgreSQL's text EXPLAIN format, as pg_stat_monitor and Aurora record it, into the
 // rows of the plan table. The Node column keeps each node line as recorded. It never fails: a line it cannot place
 // becomes a detail of the closest node, so a cut plan shows what it holds.
@@ -300,24 +281,6 @@ func cutPlanIdentifier(s string) (planIdentifier, string) {
 	return planIdentifier{canonical: canonical.String(), display: display.String(), last: part}, rest
 }
 
-func cutPlanIdentifierPart(s string) (part, rest string) {
-	if strings.HasPrefix(s, `"`) {
-		end := planQuoteEnd(s, 0)
-		body := s[1:end]
-		// If the name ends with the text, only an odd run of trailing quotes contains a closing delimiter.
-		trailingQuotes := len(body) - len(strings.TrimRight(body, `"`))
-		if end < len(s) || trailingQuotes%2 == 1 {
-			body = body[:len(body)-1]
-		}
-		return strings.ReplaceAll(body, `""`, `"`), s[end:]
-	}
-	end := strings.IndexAny(s, ". ")
-	if end < 0 {
-		end = len(s)
-	}
-	return s[:end], s[end:]
-}
-
 // addTextPlanProperty files a "Key: value" line under conditions, output or details, keeping the recorded order.
 func addTextPlanProperty(row *Row, line string) {
 	key, value, ok := strings.Cut(line, ": ")
@@ -333,16 +296,6 @@ func addTextPlanProperty(row *Row, line string) {
 	default:
 		row.Details = joinPlanText(row.Details, line)
 	}
-}
-
-// isTextPlanKey matches property names such as "Index Cond", "Sort Key" and "Heap Fetches".
-func isTextPlanKey(key string) bool {
-	for _, c := range key {
-		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == ' ' || c == '-') {
-			return false
-		}
-	}
-	return key != ""
 }
 
 func joinPlanText(have, add string) string {
@@ -371,28 +324,4 @@ func cutTextPlanSuffix(label string) (name, suffix string) {
 		}
 	}
 	return label[:end], label[end:]
-}
-
-// indexUnquoted returns the index of the first sep in s outside double-quoted identifiers, or -1. A quoted
-// identifier can hold any text, including " on " or " (actual ". A doubled quote inside one toggles the state twice.
-func indexUnquoted(s, sep string) int {
-	quoted := false
-	for i := 0; i < len(s); i++ {
-		if s[i] == '"' {
-			quoted = !quoted
-			continue
-		}
-		if !quoted && strings.HasPrefix(s[i:], sep) {
-			return i
-		}
-	}
-	return -1
-}
-
-// cutUnquoted is strings.Cut that skips separators inside double-quoted identifiers.
-func cutUnquoted(s, sep string) (before, after string, found bool) {
-	if i := indexUnquoted(s, sep); i >= 0 {
-		return s[:i], s[i+len(sep):], true
-	}
-	return s, "", false
 }

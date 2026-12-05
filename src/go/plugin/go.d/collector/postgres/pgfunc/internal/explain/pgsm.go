@@ -18,6 +18,8 @@ const PgsmPlanTextLimit = 1023
 // an earlier one, which the budget does not count, have the rest of the limit less that line.
 const pgsmFingerprintBudget = 512
 
+func omitQualifier(string) string { return "" }
+
 // PgsmFingerprintText returns the part of a pg_stat_monitor plan text its fingerprint covers: whole nodes, the first
 // one always, while the text with its constants replaced stays within pgsmFingerprintBudget bytes. A member of an
 // Append or Merge Append counts its shape (pgsmMemberShape) with its children, and a member alike an earlier one
