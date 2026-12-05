@@ -167,7 +167,18 @@ In the same-port reconnect control, both requests used the same DNS ID and quest
 | Retry’s identity | 1 timeout at 5.1 s | 1 OK at 1.2 s, 100 ms from the retry |
 | Different or unavailable identity | 1 timeout at 5.1 s | 1 timeout at 6.1 s, 0 OK |
 
-Repeated snapshots after both deadlines showed exactly two rows in each case. A separate current-connection reset control verified that clearing the lookup leaves the pending question on its original deadline, both with TCP reassembly and with packet-aligned DNS decoding. Each saved Debian capture contained 26 endpoint-confirmed responses on ten distinct connections, with zero resets or tuple reopens. Direct packet-replay verification of the delayed-reset case remains open. [Packet-level controls](internal/dns/tcp_packet_test.go)
+Repeated snapshots after both deadlines showed exactly two rows in each case. A separate current-connection reset control verified that clearing the lookup leaves the pending question on its original deadline, both with TCP reassembly and with packet-aligned DNS decoding. Each saved Debian capture contained 26 endpoint-confirmed responses on ten distinct connections, with zero resets or tuple reopens. The pre-fix result for a delayed reset was inferred from these component checks and the source. [Packet-level controls](internal/dns/tcp_packet_test.go)
+
+On the corrected reader (`a432432829`), a packet-level regression used two connections with identical addresses and ports, DNS ID and question. It delivered the reset while the retry was outstanding. Full TCP reassembly and packet-aligned decoding at the direction limit returned the same rows.
+
+| Origin of reset | Old query | Retry |
+| --- | --- | --- |
+| Previous connection | 1 timeout at 5.1 s | 1 OK at 1.2 s, 100 ms from the retry |
+| Current connection | 1 timeout at 5.1 s | 1 timeout at 6.1 s |
+
+The retry also succeeded when the two server sequence numbers matched and the acknowledgment identified the old reset. Snapshots at both deadlines and one second later showed no duplicates. Separate controls verified opening refusal, a half-close across sequence wrap and a valid current reset after a packet-aligned query acquired a reassembly slot on a retransmission. Both saved Debian captures also replayed unchanged on the fixed reader, with 26/26 successful rows each. The reconnect and delayed reset were exercised in the in-memory packet regression. A passive reader can distinguish connection generations only when their captured sequence or acknowledgment information differs.
+
+The persistent-connection benchmark used prebuilt binaries, `GOMAXPROCS=1` and 12 paired samples with alternating run order. The median time per query/reply was 268.7 ns on `6321fc0aee` and 274.6 ns on the fix. The median within-pair increase was 4.25 ns (1.59%). Both readers allocated 48 bytes in two allocations per exchange. [DNS correlation benchmark](internal/dns/tcp_bench_test.go)
 
 #### Large DNS replies with a nearly full out-of-order queue
 
