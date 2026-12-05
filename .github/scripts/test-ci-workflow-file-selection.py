@@ -235,8 +235,8 @@ new AsyncFunction('github', 'context', input.script)(github, context).then(conso
                     self.assertEqual(selected(missing_base, missing_head), "run=true")
             # Each input should independently activate the query suite.
             for path in ("src/libnetdata/aral/aral.c", "src/a.cc", "src/a.h", "src/a.cpp", "src/a.hxx", "src/a.c++",
-                         "src/deep/CMakeLists.txt", "src/go/plugin/ebpf/CMakeLists.txt", "packaging/cmake/config.cmake.h.in",
-                         ".github/codeql/c-cpp-config.yml",
+                         "src/deep/CMakeLists.txt", "src/go/plugin/ebpf/CMakeLists.txt",
+                         "packaging/cmake/config.cmake.h.in", ".github/codeql/c-cpp-config.yml",
                          "src/exporting/prometheus/remote_write/remote_write.proto"):
                 with self.subTest(path=path):
                     before = git("rev-parse", "HEAD")
