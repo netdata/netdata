@@ -170,6 +170,7 @@ func (t *tracker) observeMessage(packet *transport, message []byte, now uint64, 
 	// The decoder renders non-ASCII bytes as decimal escapes. Lowercase
 	// its ASCII output while preserving escapes and label boundaries.
 	key := questionKey{
+		connection: conn,
 		server:     server,
 		client:     client,
 		domain:     strings.ToLower(name),
@@ -179,18 +180,6 @@ func (t *tracker) observeMessage(packet *transport, message []byte, now uint64, 
 		protocol:   packet.protocol,
 		ipVersion:  packet.ipVersion,
 	}
-	if packet.protocol == protocolTCP && conn == nil {
-		// At the direction limit, a packet-aligned query can still own a
-		// connection until its reply or timeout.
-		conn = t.tcp.lookupConnection(packet.endpoints)
-		if conn == nil {
-			if isResponse || len(t.pending) == pendingLimit {
-				return
-			}
-			conn = t.tcp.newConnection(packet.endpoints)
-		}
-	}
-	key.connection = conn
 	if isResponse {
 		t.respond(key, now, flags&dnsRCodeMask)
 		return

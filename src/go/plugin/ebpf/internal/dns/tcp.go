@@ -27,8 +27,9 @@ const (
 // Directions and unanswered questions retain the same connection. Removing
 // its tuple from the index leaves the old questions on their timeout schedule.
 type tcpConnection struct {
-	key  endpoints
-	refs int
+	key     endpoints
+	refs    int
+	aligned *tcpQueryHandshake
 }
 
 type tcpStreams struct {
@@ -69,13 +70,11 @@ func (streams *tcpStreams) lookupConnection(key endpoints) *tcpConnection {
 	return streams.connections[key.reverse()]
 }
 
-func (streams *tcpStreams) newConnection(key endpoints) *tcpConnection {
+func (streams *tcpStreams) indexConnection(c *tcpConnection) {
 	if streams.connections == nil {
 		streams.connections = make(map[endpoints]*tcpConnection)
 	}
-	c := &tcpConnection{key: key}
-	streams.connections[key] = c
-	return c
+	streams.connections[c.key] = c
 }
 
 func (streams *tcpStreams) releaseConnection(c *tcpConnection) {
@@ -148,6 +147,15 @@ func (s *tcpStream) matchesOpeningACK(ack uint32) bool {
 	return ack-(s.initialSeq+1) <= s.synDataLen
 }
 
+func (streams *tcpStreams) startsConnection(packet *transport, s, peer *tcpStream) bool {
+	if s == nil && peer == nil {
+		return !streams.matchesAlignedHandshake(packet)
+	}
+	// A captured opening SYN already removed the previous server direction.
+	// Preserve client data only for its own handshake.
+	return packet.flags&tcpACK == 0 || (s != nil && s.sawSYN) || !peer.matchesOpeningACK(packet.ack)
+}
+
 func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 	if len(payload) == 0 && packet.flags&(tcpSYN|tcpRST|tcpFIN) == 0 {
 		return
@@ -168,9 +176,7 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 		synACK := packet.flags&tcpACK != 0
 		if s == nil || !s.sawSYN || s.initialSeq != seq || (synACK && s.synAck != packet.ack) {
 			peer := streams.byDirection[key.reverse()]
-			// A captured opening SYN already removed the previous server direction.
-			// Preserve client data only for its own handshake.
-			if !synACK || (s != nil && s.sawSYN) || !peer.matchesOpeningACK(packet.ack) {
+			if streams.startsConnection(packet, s, peer) {
 				streams.forgetConnection(key)
 				streams.remove(peer)
 			}
@@ -187,7 +193,7 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 			oldest := streams.closed.Front()
 			if oldest == nil {
 				// Packet-aligned DNS remains observable even when all slots are active.
-				t.completeTCPMessages(packet, payload, now, nil)
+				t.observeAlignedTCP(packet, payload, now)
 				return
 			}
 			streams.remove(oldest.Value.(*tcpStream))
@@ -197,7 +203,8 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 		}
 		conn := streams.lookupConnection(key)
 		if conn == nil {
-			conn = streams.newConnection(key)
+			conn = &tcpConnection{key: key}
+			streams.indexConnection(conn)
 		}
 		conn.refs++
 		s = &tcpStream{connection: conn, key: key, next: seq, sawSYN: syn, initialSeq: packet.sequence, progress: now}
@@ -330,6 +337,66 @@ func (t *tracker) consumeSegment(s *tcpStream, packet *transport, seq uint32, da
 			return
 		}
 	}
+}
+
+// Without a direction slot, retain just the first query's handshake evidence
+// while an answer is pending. A pure SYN or an unmatched reply takes no slot.
+type tcpQueryHandshake struct {
+	clientSeq, synBytes    uint32
+	serverSeq, serverAck   uint32
+	clientSYN, serverKnown bool
+}
+
+func (streams *tcpStreams) matchesAlignedHandshake(packet *transport) bool {
+	client := packet.flags&tcpACK == 0
+	key := packet.endpoints
+	if !client {
+		key = key.reverse()
+	}
+	c := streams.connections[key]
+	if c == nil || c.aligned == nil {
+		return false
+	}
+	h := c.aligned
+	if client {
+		return h.clientSYN && h.clientSeq == packet.sequence
+	}
+	if h.serverKnown {
+		return h.serverSeq == packet.sequence && h.serverAck == packet.ack
+	}
+	if !h.clientSYN || packet.ack-(h.clientSeq+1) > h.synBytes {
+		return false
+	}
+	h.serverSeq, h.serverAck, h.serverKnown = packet.sequence, packet.ack, true
+	return true
+}
+
+func (t *tracker) observeAlignedTCP(packet *transport, payload []byte, now uint64) {
+	if len(payload) < 2 {
+		return
+	}
+	if conn := t.tcp.lookupConnection(packet.endpoints); conn != nil {
+		t.completeTCPMessages(packet, payload, now, conn)
+		return
+	}
+	if packet.destPort != dnsPort || len(t.pending) == pendingLimit {
+		return
+	}
+	conn := &tcpConnection{key: packet.endpoints}
+	t.completeTCPMessages(packet, payload, now, conn)
+	if conn.refs == 0 {
+		return
+	}
+	h := &tcpQueryHandshake{clientSeq: packet.sequence}
+	if packet.flags&tcpSYN != 0 {
+		h.clientSYN, h.synBytes = true, uint32(len(payload))
+	} else if packet.flags&tcpACK != 0 {
+		// If this is the first ordinary query, its sequence and ACK identify
+		// both halves of a retransmitted SYN-ACK.
+		h.serverSeq, h.serverAck, h.serverKnown = packet.ack-1, packet.sequence, true
+	}
+	conn.aligned = h
+	t.tcp.indexConnection(conn)
 }
 
 // Complete messages already in the capture buffer need no reassembly allocation.
