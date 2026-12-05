@@ -428,7 +428,13 @@ func TestPlanHelp_Settings(t *testing.T) {
 		roleName: "app",
 	}
 
-	help := planHelp(170002, stmt, "monitor", searchPathSetting{value: `"app", public`, source: "role"}, `["pg_catalog","app","public"]`, plan)
+	generic := &genericPlan{
+		plan:    plan,
+		startup: targetStartup{version: 170002, planningRole: "monitor"},
+		path:    searchPathSetting{value: `"app", public`, source: "role"},
+		schemas: `["pg_catalog","app","public"]`,
+	}
+	help := generic.help(stmt)
 	assert.Contains(t, help, `search_path: "app", public. Source: role. Effective schemas: ["pg_catalog","app","public"].`)
 	assert.Contains(t, help, "Planner settings that differ from their defaults: enable_seqscan = off, work_mem = 64MB.")
 }

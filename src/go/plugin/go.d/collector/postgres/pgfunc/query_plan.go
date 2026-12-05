@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/explain"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
@@ -195,15 +194,16 @@ func (f *funcQueryPlan) genericPlanResponse(
 	cs := planColumnSet()
 	return &funcapi.FunctionResponse{
 		Status:            200,
-		Help:              planHelp(generic.version, stmt, generic.planningRole, generic.path, generic.schemas, generic.plan),
+		Help:              generic.help(stmt),
 		Columns:           cs.BuildColumns(),
 		Data:              planData(generic.plan.Rows()),
 		DefaultSortColumn: "rowId",
 	}
 }
 
-// planHelp describes the plan: what it is, the statement, and what it was planned with.
-func planHelp(version int, stmt *viewStatement, planningRole string, path searchPathSetting, schemas string, plan *explain.Plan) string {
+// help describes the plan: what it is, the statement, and what it was planned with.
+func (g *genericPlan) help(stmt *viewStatement) string {
+	version := g.startup.version
 	route := "EXPLAIN (GENERIC_PLAN)"
 	if version < pgVersion16 {
 		route = "PREPARE with plan_cache_mode = force_generic_plan"
@@ -212,17 +212,17 @@ func planHelp(version int, stmt *viewStatement, planningRole string, path search
 	fmt.Fprintf(&b, "%s For placeholders such as $1, PostgreSQL infers the type from the recorded SQL. "+
 		"A different type in the original statement can change the comparison operator and whether PostgreSQL uses an index. "+
 		"Planned with %s on PostgreSQL %d.\n\n", genericPlanHelp, route, version/10000)
-	value := path.value
+	value := g.path.value
 	if value == "" {
 		value = "(empty)"
 	}
 	fmt.Fprintf(&b, "Database: %s. Recorded role: %s. Planning role: %s. search_path: %s. Source: %s. Effective schemas: %s.\n",
-		orUnknown(stmt.database), orUnknown(stmt.roleName), planningRole, value, path.source, schemas)
+		orUnknown(stmt.database), orUnknown(stmt.roleName), g.startup.planningRole, value, g.path.source, g.schemas)
 	b.WriteString("The search path uses current defaults. The statistics view omits application-session overrides. Row-level security and other planner settings follow the planning session.\n")
 
 	// The plan session sets plan_cache_mode and search_path itself; the route and the line above name them.
 	var settings []string
-	for key, value := range plan.Settings() {
+	for key, value := range g.plan.Settings() {
 		if key != "plan_cache_mode" && key != "search_path" {
 			settings = append(settings, key+" = "+value)
 		}

@@ -79,12 +79,12 @@ FROM (SELECT $1::oid AS "roleOID", (SELECT rolname FROM pg_catalog.pg_roles WHER
 LEFT JOIN monitor m ON true`
 }
 
-func authorizePlanRole(
-	ctx context.Context, conn PlanConn, timeout functionTimeout, version int, widen bool, roleOID uint32,
-) (string, *funcapi.FunctionResponse) {
-	row, err := conn.QueryRow(ctx, targetRoleSQL(version, widen), strconv.FormatUint(uint64(roleOID), 10))
+// authorizeRole checks that the planning role may plan the recorded role's statement and returns the recorded role's
+// current name.
+func (s *planSession) authorizeRole(ctx context.Context, widen bool, roleOID uint32) (string, *funcapi.FunctionResponse) {
+	row, err := s.conn.QueryRow(ctx, targetRoleSQL(s.startup.version, widen), strconv.FormatUint(uint64(roleOID), 10))
 	if err != nil {
-		return "", timeout.verificationError(ctx, err, "failed to verify roles on the planning connection")
+		return "", s.timeout.verificationError(ctx, err, "failed to verify roles on the planning connection")
 	}
 	if len(row) != 2 {
 		return "", funcapi.UnavailableResponse("the planning connection returned an incomplete role check")

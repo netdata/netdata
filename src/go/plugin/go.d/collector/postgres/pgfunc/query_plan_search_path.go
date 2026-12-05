@@ -36,12 +36,11 @@ LIMIT 1`
 // Read after set_config, under the statement's path. JSON preserves the order and quotes each schema name.
 const effectiveSchemasSQL = `SELECT pg_catalog.array_to_json(pg_catalog.current_schemas(true))::pg_catalog.text`
 
-func resolveSearchPath(
-	ctx context.Context, conn PlanConn, timeout functionTimeout, stmt *viewStatement,
-	version int, startup searchPathSetting, monitor string,
-) (searchPathSetting, *funcapi.FunctionResponse) {
+// searchPath returns the search_path the recorded role gets in the statement's database, with $user expanded.
+func (s *planSession) searchPath(ctx context.Context, stmt *viewStatement) (searchPathSetting, *funcapi.FunctionResponse) {
 	var path searchPathSetting
-	row, err := conn.QueryRow(ctx, searchPathSQL, strconv.FormatUint(uint64(stmt.roleOID), 10))
+	startup := s.startup.searchPath
+	row, err := s.conn.QueryRow(ctx, searchPathSQL, strconv.FormatUint(uint64(stmt.roleOID), 10))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		switch startup.source {
@@ -52,14 +51,14 @@ func resolveSearchPath(
 				"(planning connection source: %s). Set search_path for the application role or database", stmt.roleName, stmt.database, startup.source)
 		}
 	case err != nil:
-		return path, timeout.queryError(ctx, err, "failed to read the search_path of role %q", stmt.roleName)
+		return path, s.timeout.queryError(ctx, err, "failed to read the search_path of role %q", stmt.roleName)
 	case len(row) != 2 || row[1] == "":
 		return path, funcapi.InternalErrorResponse("the plan connection returned an incomplete search_path setting")
 	default:
 		path = searchPathSetting{value: row[0], source: row[1]}
 	}
 
-	expanded, ok := replaceUserInSearchPath(path.value, stmt.roleName, monitor, version)
+	expanded, ok := replaceUserInSearchPath(path.value, stmt.roleName, s.startup.planningRole, s.startup.version)
 	if !ok {
 		return path, funcapi.ErrorResponse(400, "cannot expand $user for role %q on the planning connection. "+
 			"Set an explicit search_path for the application role", stmt.roleName)

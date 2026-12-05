@@ -19,11 +19,18 @@ import (
 
 // genericPlan is a statement's estimated generic plan and the session PostgreSQL planned it in.
 type genericPlan struct {
-	plan         *explain.Plan
-	version      int
-	planningRole string
-	path         searchPathSetting
-	schemas      string
+	plan    *explain.Plan
+	startup targetStartup
+	path    searchPathSetting
+	schemas string
+}
+
+// planSession is a private connection to the statement's database, inside its read-only plan transaction, whose route
+// readTargetStartup verified.
+type planSession struct {
+	conn    PlanConn
+	timeout functionTimeout
+	startup targetStartup
 }
 
 // planGeneric plans the statement on a private connection to its database, inside a read-only transaction. It
@@ -66,50 +73,52 @@ func (r *Router) planGeneric(
 		return nil, resp
 	}
 	stmt.database = startup.databaseLabel
+	session := &planSession{conn: conn, timeout: timeout, startup: startup}
 	if _, err := conn.SimpleQuery(ctx, catalogSearchPathSQL); err != nil {
 		return nil, timeout.queryError(ctx, err, "failed to set the plan connection's catalog search path")
 	}
-	roleName, resp := authorizePlanRole(
-		ctx, conn, timeout, startup.version, r.cfg.Functions.QueryPlan.PlanAllStatements, stmt.roleOID)
+	roleName, resp := session.authorizeRole(ctx, r.cfg.Functions.QueryPlan.PlanAllStatements, stmt.roleOID)
 	if resp != nil {
 		return nil, resp
 	}
 	// The recorded role may have been renamed since listing. Use the name resolved from its OID.
 	stmt.roleName = roleName
-	path, resp := resolveSearchPath(ctx, conn, timeout, stmt, startup.version, startup.searchPath, startup.planningRole)
+	path, resp := session.searchPath(ctx, stmt)
 	if resp != nil {
 		return nil, resp
 	}
-	budget := timeout.duration.Milliseconds()
-	_, err = conn.Query(ctx, planTransactionSettingsSQL,
+	schemas, resp := session.configure(ctx, path)
+	if resp != nil {
+		return nil, resp
+	}
+	plan, resp := session.readPlan(ctx, stmt.planSQL)
+	if resp != nil {
+		return nil, resp
+	}
+	if resp := session.end(ctx); resp != nil {
+		return nil, resp
+	}
+	return &genericPlan{plan: plan, startup: startup, path: path, schemas: schemas}, nil
+}
+
+// configure sets the plan transaction's timeouts and the statement's search_path, and returns the schemas the
+// statement's names resolve in.
+func (s *planSession) configure(ctx context.Context, path searchPathSetting) (string, *funcapi.FunctionResponse) {
+	budget := s.timeout.duration.Milliseconds()
+	_, err := s.conn.Query(ctx, planTransactionSettingsSQL,
 		strconv.FormatInt(max(budget, 1), 10), strconv.FormatInt(max(budget/2, 1), 10), path.value)
 	if err != nil {
-		return nil, timeout.queryError(ctx, err, "failed to configure the plan session")
+		return "", s.timeout.queryError(ctx, err, "failed to configure the plan session")
 	}
 
-	schemas, err := conn.QueryRow(ctx, effectiveSchemasSQL)
+	schemas, err := s.conn.QueryRow(ctx, effectiveSchemasSQL)
 	if err != nil {
-		return nil, timeout.queryError(ctx, err, "failed to read the plan session's effective schemas")
+		return "", s.timeout.queryError(ctx, err, "failed to read the plan session's effective schemas")
 	}
 	if len(schemas) != 1 || schemas[0] == "" {
-		return nil, funcapi.InternalErrorResponse("could not determine the plan session's effective schemas")
+		return "", funcapi.InternalErrorResponse("could not determine the plan session's effective schemas")
 	}
-
-	plan, resp := readExplainPlan(ctx, conn, timeout, startup.version, stmt.planSQL)
-	if resp != nil {
-		return nil, resp
-	}
-	if resp := endPlanTransaction(ctx, conn, timeout, startup.version); resp != nil {
-		return nil, resp
-	}
-	generic := &genericPlan{
-		plan:         plan,
-		version:      startup.version,
-		planningRole: startup.planningRole,
-		path:         path,
-		schemas:      schemas[0],
-	}
-	return generic, nil
+	return schemas[0], nil
 }
 
 type targetStartup struct {
@@ -211,25 +220,23 @@ const (
 	sqlStateObjectNotInPrerequisiteState = "55000"
 )
 
-// readExplainPlan asks PostgreSQL for one generic plan and checks it before any rows are rendered.
+// readPlan asks PostgreSQL for one generic plan and checks it before any rows are rendered.
 // GENERIC_PLAN needs the simple protocol, which can run multiple statements. First use the extended
 // protocol to require a single statement: parse PREPARE on PostgreSQL 16+, or run PREPARE on 12–15.
-func readExplainPlan(
-	ctx context.Context, conn PlanConn, timeout functionTimeout, version int, statementSQL string,
-) (*explain.Plan, *funcapi.FunctionResponse) {
+func (s *planSession) readPlan(ctx context.Context, statementSQL string) (*explain.Plan, *funcapi.FunctionResponse) {
 	prepare := "PREPARE " + preparedPlanName + " AS " + statementSQL
 	var out []string
 	var err error
-	if version >= pgVersion16 {
-		if err := conn.Parse(ctx, prepare); err != nil {
-			return nil, planError(ctx, timeout, err, "failed to parse the statement")
+	if s.startup.version >= pgVersion16 {
+		if err := s.conn.Parse(ctx, prepare); err != nil {
+			return nil, planError(ctx, s.timeout, err, "failed to parse the statement")
 		}
-		out, err = conn.SimpleQuery(ctx, "EXPLAIN (GENERIC_PLAN, FORMAT JSON, VERBOSE, SETTINGS) "+statementSQL)
+		out, err = s.conn.SimpleQuery(ctx, "EXPLAIN (GENERIC_PLAN, FORMAT JSON, VERBOSE, SETTINGS) "+statementSQL)
 	} else {
-		out, err = explainPrepared(ctx, conn, prepare)
+		out, err = explainPrepared(ctx, s.conn, prepare)
 	}
 	if err != nil {
-		return nil, planError(ctx, timeout, err, "failed to plan the statement")
+		return nil, planError(ctx, s.timeout, err, "failed to plan the statement")
 	}
 	if len(out) != 1 {
 		return nil, funcapi.InternalErrorResponse("EXPLAIN returned %d rows, want 1", len(out))
@@ -238,22 +245,23 @@ func readExplainPlan(
 	if err != nil {
 		return nil, funcapi.InternalErrorResponse("%v", err)
 	}
-	if reason := planRefusal(plan.Inspect(), version); reason != "" {
+	if reason := planRefusal(plan.Inspect(), s.startup.version); reason != "" {
 		return nil, funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reason)
 	}
 	return plan, nil
 }
 
-func endPlanTransaction(ctx context.Context, conn PlanConn, timeout functionTimeout, version int) *funcapi.FunctionResponse {
+// end ends the plan transaction.
+func (s *planSession) end(ctx context.Context) *funcapi.FunctionResponse {
 	// A transaction pooler can release the backend as soon as ROLLBACK succeeds.
 	// Remove the named SQL statement while still pinned. Native EXPLAIN uses an unnamed protocol statement.
-	if version < pgVersion16 {
-		if _, err := conn.SimpleQuery(ctx, "DEALLOCATE "+preparedPlanName); err != nil {
-			return timeout.queryError(ctx, err, "deallocating the plan statement")
+	if s.startup.version < pgVersion16 {
+		if _, err := s.conn.SimpleQuery(ctx, "DEALLOCATE "+preparedPlanName); err != nil {
+			return s.timeout.queryError(ctx, err, "deallocating the plan statement")
 		}
 	}
-	if _, err := conn.SimpleQuery(ctx, "ROLLBACK"); err != nil {
-		return timeout.queryError(ctx, err, "ending the plan transaction")
+	if _, err := s.conn.SimpleQuery(ctx, "ROLLBACK"); err != nil {
+		return s.timeout.queryError(ctx, err, "ending the plan transaction")
 	}
 	return nil
 }
