@@ -74,9 +74,9 @@ requests follow the exceptions above. Remote mutation or durable local state sel
    dimensions; do not shorten a safety interval to hide the stall. For a target several Agents may poll, decide what
    identifies it from configuration alone (`src/go/plugin/framework/ownershipunit/README.md#target-identity`); a
    collector that creates a node declares that node's GUID. The job manager parks a shared job that another Agent
-   collects in `standby` (`src/go/plugin/agent/jobmgr/ARCHITECTURE.md#the-ownership-gate`) and keeps the jobs of one
-   node on one unit (`src/go/plugin/agent/jobmgr/ARCHITECTURE.md#the-node-rule`); the collector adds no coordination
-   of its own.
+   collects in `standby` (`src/go/plugin/agent/jobmgr/ARCHITECTURE.md#the-ownership-gate`) and requires jobs of one
+   plugin that write one node known from configuration to share it alike: one unit and one sharing
+   (`src/go/plugin/agent/jobmgr/ARCHITECTURE.md#the-node-rule`); the collector adds no coordination of its own.
 5. **Operator surface.** One decision record row per proposed option, the mode form as a user task, and the
    consumer traces for defaults and null: `operator-surface.md`. List the implementation details you intentionally do
    not expose.

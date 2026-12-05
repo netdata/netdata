@@ -50,7 +50,8 @@ func (f *autoDetectionFailure) resolveOwnership(job ConstructedJob) {
 }
 
 // ownership is what the failed build resolved about sharing and its node. It
-// never passed the node rule, so it sets no node on the claim.
+// never passed the node rule: its node only lets the claim keep the node it
+// already holds when the two are the same.
 func (f *autoDetectionFailure) ownership(config confgroup.Config) ownershipResolution {
 	if !f.built {
 		return ownershipResolution{}

@@ -318,7 +318,7 @@
     },
     "stale_after": {
       "ui:placeholder": "300",
-      "ui:help": "In YAML, durations such as `5m` are also accepted. An explicit value overrides `_node_stale_after_seconds` in the host labels. Required when the vnode sets `ha`: set it longer than the slowest `update_every` of the jobs on the vnode."
+      "ui:help": "In YAML, durations such as `5m` are also accepted. An explicit value overrides `_node_stale_after_seconds` in the host labels. Required when the vnode enables `ha`: set it longer than the slowest `update_every` of the jobs on the vnode."
     },
     "ui:order": [
       "mode",

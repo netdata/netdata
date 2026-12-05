@@ -308,7 +308,8 @@ type candidateMessages struct {
 }
 
 // prepareCandidate prepares and probes the candidate while the incumbent keeps
-// running. UPDATE rejects every preflight failure except an ownership wait,
+// running. UPDATE rejects every preflight failure, and a candidate that breaks
+// the node rule with 400, except an ownership wait the node rule admits,
 // which commits the configuration and arms accepted activation. RESTART of an already failed
 // job may retain its operational retry policy; rejected edits preserve the graph
 // and incumbent. A successful candidate transfers to accepted activation;
