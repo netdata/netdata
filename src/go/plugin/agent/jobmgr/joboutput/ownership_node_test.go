@@ -387,24 +387,6 @@ func TestNodeIndexRefuse(t *testing.T) {
 	}
 }
 
-func TestNodeIndexVnodeHolders(t *testing.T) {
-	index := newNodeIndex()
-	for _, id := range []string{"m_b", "m_a"} {
-		index.set(id, &nodeHolding{
-			label: id,
-			vnode: "db",
-		}, vnodeOwnership{})
-	}
-	index.set("m_c", &nodeHolding{
-		label: "m_c",
-		vnode: "other",
-	}, vnodeOwnership{})
-	assert.Equal(t, []string{"m_a", "m_b"}, index.vnodeHolders("db"))
-	index.set("m_a", nil, vnodeOwnership{})
-	assert.Equal(t, []string{"m_b"}, index.vnodeHolders("db"))
-	assert.Empty(t, index.vnodeHolders("none"))
-}
-
 func TestNodeIndexTracksVnodes(t *testing.T) {
 	sharedA := nodeSharing{
 		shared: true,

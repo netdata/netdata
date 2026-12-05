@@ -356,34 +356,43 @@ func (dcjc *DynCfgJobController) prepareOwnershipClaim(delta *candidateDelta) fu
 }
 
 // staleClaim reports whether the prior claim was resolved from a vnode that
-// has been reshared since: the pin of the node it holds, or, once it holds
-// none, its unit against what the claimant's vnode decides now. nextClaim
-// consults the second only for the same claimant, so it does not compare
-// claimants. It is the claim derivation's ownership read: a delta whose
-// admission did not already read the node index records the epoch here, and
-// the commit verifies it.
+// has been reshared since (claimBuiltFrom). nextClaim consults it for an
+// unchanged claimant only, so it does not compare claimants. It is the claim
+// derivation's ownership read: a delta whose admission did not already read
+// the node index records the epoch here, and the commit verifies it.
 func (dcjc *DynCfgJobController) staleClaim(delta *candidateDelta, prior *OwnershipClaim) bool {
-	if prior == nil {
-		return false
-	}
-	built := prior.node
-	if built == nil {
-		config, ok := claimant(delta.after)
-		if !ok || config.Vnode() == "" {
-			return false
-		}
-		built = &nodeHolding{
-			vnode: config.Vnode(),
-			pin:   unitOwnership(prior.Unit),
-		}
-	}
-	if built.vnode == "" {
+	built, ok := claimBuiltFrom(prior, delta.after)
+	if !ok {
 		return false
 	}
 	if !delta.resolution.epoch.read {
 		delta.resolution.epoch = dcjc.readOwnershipEpoch()
 	}
-	return dcjc.resharedSinceBuild(built)
+	return dcjc.resharedSinceBuild(&built)
+}
+
+// claimBuiltFrom returns what a record's claim was resolved from when that
+// is a vnode: the node it holds, or, while it holds a unit and no node (a
+// failed build sets none, and a claim held again has none until a build
+// passes the node rule), the claimant's vnode pinned to the unit. A vnode
+// job's unit is always the vnode's (ownershipunit.Job.Check).
+func claimBuiltFrom(claim *OwnershipClaim, r *candidateRecord) (nodeHolding, bool) {
+	switch {
+	case claim == nil:
+		return nodeHolding{}, false
+	case claim.node != nil:
+		return *claim.node, claim.node.vnode != ""
+	case !claim.HoldsUnit():
+		return nodeHolding{}, false
+	}
+	config, ok := claimant(r)
+	if !ok || config.Vnode() == "" {
+		return nodeHolding{}, false
+	}
+	return nodeHolding{
+		vnode: config.Vnode(),
+		pin:   unitOwnership(claim.Unit),
+	}, true
 }
 
 // unitOwnership is the vnode ownership a shared vnode job's unit was resolved

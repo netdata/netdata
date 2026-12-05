@@ -1059,9 +1059,10 @@ or declared against declared.
   is a preflight: when another job takes the node after it, the UPDATE is accepted and the job waits with the warning.
   ENABLE keeps its contract: it accepts enabled intent, and the activation waits.
 - **Vnode edits.** A vnode `add` or `update` that would make its jobs break the rule is rejected with `400`. A committed
-  edit that changes the vnode's sharing, unit or GUID while it is shared on either side rebuilds every job of the
-  vnode, whatever its state; every vnode commit, acquisition included, re-keys the index and reconciles the vnode's
-  jobs:
+  edit that changes the vnode's sharing, unit or GUID while it is shared on either side rebuilds every job whose claim
+  was resolved from the vnode, whatever its state: the node the claim holds, or, while it holds its unit and no node
+  yet, the claimant's vnode. Every vnode commit, acquisition included, re-keys the index when it changes the vnode's
+  ownership, and reconciles the vnode's jobs:
   - an installed job: the gate queues its ownership check, which stops it and re-arms activation;
   - a job waiting in standby or on another dependency wakes on its `vnode` dependency; a wait that resolves nothing
     turns the stale claim dormant;

@@ -169,34 +169,63 @@ func (dcjc *DynCfgJobController) VnodeCommitted(name string, before, after *vnod
 }
 
 // VnodeChanged follows every committed vnode change, added, updated, removed
-// or acquired: it queues the ownership check of each job holding the vnode
-// whose sharing, unit or node changed since the job was built, and wakes the
-// jobs waiting on a node conflict. The check rebuilds the job in any state
-// but a build in flight (planOwnershipCheck). Jobs waiting on the vnode are
-// woken by its dependency notification. It never blocks.
+// or acquired: it queues the ownership check of each job whose committed
+// claim was resolved from the vnode before it changed how its jobs are
+// shared, and wakes the jobs waiting on a node conflict. The check rebuilds
+// the job in any state but a build in flight (planOwnershipCheck). Jobs
+// waiting on the vnode are woken by its dependency notification. It never
+// blocks.
 func (dcjc *DynCfgJobController) VnodeChanged(name string) {
 	gate := dcjc.ownershipGate()
 	if gate == nil {
 		return
 	}
-	// Only jobs whose vnode changed how they are shared are checked; the
+	// Only claims whose vnode changed how they are shared are checked; the
 	// jobs of a vnode without ha follow the edit through the live path.
-	holders := slices.DeleteFunc(dcjc.nodes.vnodeHolders(name), func(id string) bool {
-		return !dcjc.vnodeResharedSinceBuild(id)
-	})
-	if len(holders) != 0 {
-		gate.Recheck(holders...)
+	if stale := dcjc.vnodeClaimsReshared(name); len(stale) != 0 {
+		gate.Recheck(stale...)
 	}
 	dcjc.wakeNodeConflicts(dcjc.nodes.waiters())
 }
 
-// vnodeResharedSinceBuild reports whether the vnode the node a job holds was
-// built with changed how its jobs are shared since.
-func (dcjc *DynCfgJobController) vnodeResharedSinceBuild(id string) bool {
-	h, ok := dcjc.nodes.holding(id)
-	if !ok || h.vnode == "" {
-		return false
+// vnodeClaimsReshared returns the jobs whose committed claim was resolved
+// from the vnode and is stale: the vnode changed how its jobs are shared
+// since. It reads every record: it runs once per vnode commit.
+func (dcjc *DynCfgJobController) vnodeClaimsReshared(name string) []string {
+	type claimed struct {
+		id    string
+		built nodeHolding
 	}
-	now, ok := dcjc.vnodeOwnershipNow(h.vnode)
-	return ok && h.reshared(now)
+	var claims []claimed
+	c := dcjc.candidates
+	c.mu.Lock()
+	for id, r := range c.records {
+		if built, ok := claimBuiltFrom(r.claim, r); ok && built.vnode == name {
+			claims = append(claims, claimed{id: id, built: built})
+		}
+	}
+	c.mu.Unlock()
+	var ids []string
+	for _, claim := range claims {
+		if dcjc.resharedSinceBuild(&claim.built) {
+			ids = append(ids, claim.id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// claimResharedSinceBuild reports whether the vnode the job's committed claim
+// was resolved from changed how its jobs are shared since (claimBuiltFrom).
+func (dcjc *DynCfgJobController) claimResharedSinceBuild(id string) bool {
+	c := dcjc.candidates
+	c.mu.Lock()
+	r := c.records[id]
+	var built nodeHolding
+	ok := false
+	if r != nil {
+		built, ok = claimBuiltFrom(r.claim, r)
+	}
+	c.mu.Unlock()
+	return ok && dcjc.resharedSinceBuild(&built)
 }

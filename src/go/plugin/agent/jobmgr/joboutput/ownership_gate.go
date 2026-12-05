@@ -286,8 +286,8 @@ func (dcjc *DynCfgJobController) CheckOwnership(ctx context.Context, id string) 
 // activation in the same transaction. The re-armed activation reaches the
 // gate and commits the standby wait or installs again.
 //
-// A job that is not installed and holds a node whose vnode was reshared
-// since its build is re-armed on its record (prepareOwnershipRearm). Every
+// A job that is not installed and whose claim was resolved from a vnode
+// reshared since is re-armed on its record (prepareOwnershipRearm). Every
 // other job is left alone.
 func (dcjc *DynCfgJobController) planOwnershipCheck(id string) jobmgr.WorkPlan {
 	return jobmgr.WorkPlan{
@@ -308,12 +308,12 @@ func (dcjc *DynCfgJobController) planOwnershipCheck(id string) jobmgr.WorkPlan {
 					return dcjc.noop(scope, current, permit, noResponseResult())
 				}
 				if current == nil {
-					if !dcjc.vnodeResharedSinceBuild(id) {
+					if !dcjc.claimResharedSinceBuild(id) {
 						return dcjc.noop(scope, current, permit, noResponseResult())
 					}
 					return dcjc.prepareOwnershipRearm(ctx, scope, permit, id)
 				}
-				if dcjc.vnodeResharedSinceBuild(id) {
+				if dcjc.claimResharedSinceBuild(id) {
 					return dcjc.prepareDependentStop(ctx, record, current, scope, permit, false, nil)
 				}
 				if collect, registered := gate.Granted(id); collect || !registered {
@@ -325,8 +325,8 @@ func (dcjc *DynCfgJobController) planOwnershipCheck(id string) jobmgr.WorkPlan {
 	}
 }
 
-// prepareOwnershipRearm re-arms a job that is not installed and holds a node
-// whose vnode was reshared since its build. The record decides how
+// prepareOwnershipRearm re-arms a job that is not installed and whose claim
+// was resolved from a vnode reshared since (claimResharedSinceBuild). The record decides how
 // (prepareRearm): a job in automatic retry backoff builds at once, a blocked
 // or dormant job commits its record as it is, which turns the stale claim
 // dormant, and a build in flight or a waiting activation is left to the

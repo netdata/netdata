@@ -67,6 +67,42 @@ func TestOwnershipNodeVnodeReshareDuringRetryBackoff(t *testing.T) {
 	}
 }
 
+// A claim held again after a reload holds its unit and no node until a build
+// passes the node rule. A job whose rebuild fails into retry backoff keeps
+// that claim; a commit that reshares its vnode rebuilds it at once, as it
+// does a job holding the node.
+func TestOwnershipNodeVnodeReshareRebuildsClaimWithoutNode(t *testing.T) {
+	job := confgroup.Config{
+		"module":              "test",
+		"name":                "job",
+		"update_every":        1,
+		"vnode":               "db",
+		"autodetection_retry": 3600,
+	}.SetSource("test").SetSourceType(confgroup.TypeUser).SetProvider("test")
+	h := newGateHarness(t, job)
+	code, _ := h.vnodeCommand("db", dyncfg.CommandAdd, vnodePayload(nodeGUIDA, `{"name":"old"}`))
+	require.Equal(t, 202, code)
+	h.consumer.grant("manual:old")
+	h.waitGraph(dyncfg.StatusRunning)
+
+	h.stopRun()
+	h.probe.failCheck.Store(true)
+	h.startRun(job)
+	code, _ = h.vnodeCommand("db", dyncfg.CommandAdd, vnodePayload(nodeGUIDA, `{"name":"old"}`))
+	require.Equal(t, 202, code)
+	h.waitGraph(dyncfg.StatusFailed)
+	h.waitRegisteredNode(gateJobID, "manual:old", nodeGUIDA)
+	claim, _ := h.generation.dyncfg.OwnershipClaim(gateJobID)
+	require.True(t, claim.HoldsUnit() && !claim.HoldsNode() && !claim.Dormant, "claim %+v", claim)
+
+	// No scheduler tick runs: the rebuild does not wait for the retry
+	// deadline.
+	code, _ = h.vnodeCommand("db", dyncfg.CommandUpdate, vnodePayload(nodeGUIDA, `{"name":"new"}`))
+	require.Equal(t, 202, code)
+	h.waitRegisteredNode(gateJobID, "manual:new", nodeGUIDA)
+	h.claimsAgree()
+}
+
 // A job parked on a missing dependency keeps the claim its last build
 // resolved. A reshare of its vnode wakes it; the build parks again without
 // resolving anything, and the stale claim turns dormant: the member no longer

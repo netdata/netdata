@@ -4,7 +4,6 @@ package joboutput
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -317,13 +316,6 @@ func (ni *nodeIndex) holding(id string) (nodeHolding, bool) {
 		return nodeHolding{}, false
 	}
 	return *h, true
-}
-
-// vnodeHolders returns the jobs that report into the vnode.
-func (ni *nodeIndex) vnodeHolders(name string) []string {
-	ni.mu.Lock()
-	defer ni.mu.Unlock()
-	return slices.Sorted(maps.Keys(ni.byVnode[name]))
 }
 
 // conflict returns the smallest label of another job that writes node with
