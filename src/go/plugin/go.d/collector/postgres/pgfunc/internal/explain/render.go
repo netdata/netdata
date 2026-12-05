@@ -18,7 +18,7 @@ func renderPlanText(root *planNode) string {
 		propCol := 2
 		if arrowCol >= 0 {
 			b.WriteString(strings.Repeat(" ", arrowCol))
-			b.WriteString("->  ")
+			b.WriteString(childArrow)
 			propCol = arrowCol + 6
 		}
 		b.WriteString(nodeLabel(n))

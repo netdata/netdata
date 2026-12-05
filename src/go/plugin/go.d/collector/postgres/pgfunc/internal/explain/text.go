@@ -32,6 +32,9 @@ var textPlanModifyNodes = map[string]bool{
 	"Foreign Insert": true, "Foreign Update": true, "Foreign Delete": true,
 }
 
+// childArrow starts the line of every node below the top one.
+const childArrow = "->  "
+
 // textPlanFrame is a node whose properties and children may follow.
 type textPlanFrame struct {
 	row       int    // index in the rows
@@ -52,10 +55,10 @@ func textPlanLines(text string) []string {
 		content := strings.TrimLeft(text[:end], " ")
 		switch {
 		case strings.TrimRight(content, " \t\r") == "":
-		case !haveRoot || strings.HasPrefix(content, "->  "):
+		case !haveRoot || strings.HasPrefix(content, childArrow):
 			haveRoot = true
 			// Node types are fixed except for the raw Custom Scan provider name.
-			nodeType := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(content, "->  "), "Parallel "), "Async ")
+			nodeType := withoutNodeModes(strings.TrimPrefix(content, childArrow))
 			if strings.HasPrefix(nodeType, "Custom Scan (") {
 				_, content, _ = strings.Cut(nodeType, ") on ")
 			}
@@ -64,7 +67,7 @@ func textPlanLines(text string) []string {
 			// EXPLAIN prints the name raw, then its child arrow one level deeper. A truncated
 			// header may end before the arrow. The delimiter itself is unescaped in a name.
 			indent := text[:end-len(content)]
-			child := strings.Index(text[end:], "\n"+indent+"  ->  ")
+			child := strings.Index(text[end:], "\n"+indent+"  "+childArrow)
 			if child < 0 {
 				return append(lines, text)
 			}
@@ -141,7 +144,7 @@ func parseTextPlanLines(lines []string) []Row {
 		col := len(line) - len(content)
 
 		if len(rows) == 0 {
-			label := strings.TrimPrefix(content, "->  ")
+			label := strings.TrimPrefix(content, childArrow)
 			rows = append(rows, parseTextNode(line, label, 1, 0, 0))
 			stack = append(stack, textPlanFrame{
 				row:     0,
@@ -155,7 +158,7 @@ func parseTextPlanLines(lines []string) []Row {
 		}
 		top := &stack[len(stack)-1]
 
-		if label, ok := strings.CutPrefix(content, "->  "); ok {
+		if label, ok := strings.CutPrefix(content, childArrow); ok {
 			parent := rows[top.row]
 			row := parseTextNode(line, label, len(rows)+1, parent.ID, parent.Depth+1)
 			switch {
@@ -211,7 +214,7 @@ func parseTextNode(line, label string, id, parent, depth int) Row {
 
 // textLineIdentity reads the node identity from a printed node line.
 func textLineIdentity(line string) nodeIdentity {
-	line = strings.TrimPrefix(strings.TrimLeft(line, " "), "->  ")
+	line = strings.TrimPrefix(strings.TrimLeft(line, " "), childArrow)
 	line, _ = cutTextPlanSuffix(strings.TrimRight(line, " \t\r"))
 	identity, _, _ := textPlanTarget(line)
 	return identity

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 )
 
 // A plan fingerprint identifies the shape and conditions of a plan. It covers each node's name (with its join type,
@@ -47,7 +46,7 @@ func Fingerprint(rows []Row) string {
 	if len(rows) == 0 {
 		return ""
 	}
-	shape, _ := planShape(rows, &scanBindings{prefix: "@r"}, nil)
+	shape, _ := planShape(rows, rootScope(), nil)
 	sum := sha256.Sum256(shape)
 	return hex.EncodeToString(sum[:])[:fingerprintHexLength]
 }
@@ -61,7 +60,7 @@ func planShape(rows []Row, root *scanBindings, nodeSizes []int) (json.RawMessage
 	for i, row := range rows {
 		children[row.Parent] = append(children[row.Parent], i)
 		scope := scopes[row.Parent]
-		if row.Parent != 0 && isAppendNode(rows[row.Parent-1].identity.name) {
+		if row.Parent != 0 && rows[row.Parent-1].identity.isAppend() {
 			scope = scope.member()
 		}
 		scope.bind(row.identity.alias)
@@ -82,7 +81,7 @@ func planShape(rows []Row, root *scanBindings, nodeSizes []int) (json.RawMessage
 			// JSON identifies the function independently of aliases and physical partitions.
 			node.Object = row.identity.object
 		}
-		isAppend := isAppendNode(row.identity.name)
+		isAppend := row.identity.isAppend()
 		var size int
 		var charged pgsmMemberSet
 		if nodeSizes != nil {
@@ -120,6 +119,9 @@ type scanBindings struct {
 	names  map[string]string
 }
 
+// rootScope returns the scope of the scans outside Append members.
+func rootScope() *scanBindings { return &scanBindings{prefix: "@r"} }
+
 func (bindings *scanBindings) member() *scanBindings {
 	return &scanBindings{outer: bindings, prefix: bindings.prefix + "m"}
 }
@@ -151,11 +153,4 @@ func (bindings *scanBindings) normalizeTerm(s string) string {
 		return unknown[name]
 	}
 	return collapseConstants(replaceConstants(s, resolve))
-}
-
-// isAppendNode reports whether a node name, as fingerprintLabel reads it, is an Append or Merge Append: a node whose
-// children are partitions or union members.
-func isAppendNode(name string) bool {
-	base := strings.TrimPrefix(strings.TrimPrefix(name, "Parallel "), "Async ")
-	return base == "Append" || base == "Merge Append"
 }

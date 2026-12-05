@@ -19,8 +19,20 @@ type nodeIdentity struct {
 }
 
 func (id nodeIdentity) baseName() string {
-	name := strings.TrimPrefix(strings.TrimPrefix(id.name, "Parallel "), "Async ")
-	return strings.TrimSuffix(name, " Backward")
+	return strings.TrimSuffix(withoutNodeModes(id.name), " Backward")
+}
+
+// isAppend reports whether the node is an Append or Merge Append: a node whose children are partitions or union
+// members.
+func (id nodeIdentity) isAppend() bool {
+	base := withoutNodeModes(id.name)
+	return base == "Append" || base == "Merge Append"
+}
+
+// withoutNodeModes removes the "Parallel " and "Async " prefixes, in the order PostgreSQL prints them, from a node
+// name.
+func withoutNodeModes(name string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(name, "Parallel "), "Async ")
 }
 
 // physicalText renders the portion of a PostgreSQL node label that names the physical operator and its inputs.
@@ -107,7 +119,7 @@ func arrowPrefix(depth int) string {
 	if depth == 0 {
 		return ""
 	}
-	return "->  "
+	return childArrow
 }
 
 // nodeLabel names a node the way psql prints it, for example "Parallel Index Scan Backward using orders_pkey on

@@ -48,8 +48,8 @@ func PgsmFingerprintText(text string, truncated bool) string {
 		counted bool          // its lines count toward the budget
 	}
 	var open []openNode
-	outer := &scanBindings{prefix: "@r"} // scans already covered outside Append members
-	size, end := 0, 0                    // end is the line after the last node that fits
+	outer := rootScope() // scans already covered outside Append members
+	size, end := 0, 0    // end is the line after the last node that fits
 	for start := 0; start < len(lines); {
 		next := start + 1
 		for next < len(lines) && !isChildNodeLine(lines[next]) {
@@ -71,7 +71,7 @@ func PgsmFingerprintText(text string, truncated bool) string {
 			}
 		}
 		identity := textLineIdentity(lines[start])
-		if node.counted && isAppendNode(identity.name) {
+		if node.counted && identity.isAppend() {
 			node.members = make(pgsmMemberSet)
 		}
 		open = append(open, node)
@@ -79,7 +79,7 @@ func PgsmFingerprintText(text string, truncated bool) string {
 		if node.counted {
 			// Count the printed layout and the physical object/index, with no charge for a scan alias.
 			// In property lines every column qualifier occupies one byte regardless of its spelling.
-			prefix := len(lines[start]) - len(strings.TrimPrefix(strings.TrimLeft(lines[start], " "), "->  "))
+			prefix := len(lines[start]) - len(strings.TrimPrefix(strings.TrimLeft(lines[start], " "), childArrow))
 			size += prefix + len(identity.physicalText()) + 1
 			for _, line := range lines[start+1 : next] {
 				size += len(normalizePlanExpr(line, func(string) string { return "r" })) + 1
@@ -139,5 +139,5 @@ func pgsmMemberShape(lines []string, col int, outer *scanBindings) (json.RawMess
 
 // isChildNodeLine reports whether a line of a text plan starts a node below the top one.
 func isChildNodeLine(line string) bool {
-	return strings.HasPrefix(strings.TrimLeft(line, " "), "->  ")
+	return strings.HasPrefix(strings.TrimLeft(line, " "), childArrow)
 }
