@@ -154,7 +154,7 @@ At the tested revision, apps remembered which sample each PID had contributed. T
 
 #### After tracking the last counted interval per PID
 
-The cgroup reader at `554dec966d` identifies an interval by its PID, timestamp and both sets of cumulative counters. The first monitored cgroup that observes the interval counts it. A later move can change which cgroup receives the next interval.
+The cgroup reader at `554dec966d` identifies an interval by its PID, timestamp and both sets of cumulative counters. The first monitored cgroup that observes the interval counts it. A later move can change which cgroup receives the next interval. The tested reader and regression match the rebased implementation. [Published reader fix](https://github.com/netdata/netdata/commit/4e6e2e774f2322a6af0b16f990a7e499d2f7260b)
 
 We reran both trials on Debian 13 amd64 with the patched Agent and apps binaries and the same development writer binary as the master run. The two cgroups combined counted each burst **once**. Every hit and miss stayed with the source, which had already counted the burst before the worker moved.
 
