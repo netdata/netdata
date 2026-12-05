@@ -2,7 +2,8 @@
 //! Query-scoped, repeatable typed storage. Providers own their handles and pages.
 use crate::{
     accounting::{
-        AccountedVec, EngineAccounting, MemoryKind, MemoryLease, QueryAccounting, ReferenceLease,
+        AccountedVec, EngineAccounting, MemoryKind, MemoryLease, MemoryTarget, QueryAccounting,
+        ReferenceLease, reconcile_memory, resize_memory,
     },
     frontend::ast::Matcher,
     shared::Strong,
@@ -724,8 +725,9 @@ fn validate_labels_with(
 
 #[derive(Debug)]
 pub(crate) struct ResourceLease {
-    held: MemoryLease,
-    cache: MemoryLease,
+    account: QueryAccounting,
+    held: u64,
+    cache: u64,
 }
 
 /// Release accounting after the provider destructor has released its resource.
@@ -749,23 +751,83 @@ impl ResourceLease {
         c: (&mut Self, ProviderResources),
         d: (&mut Self, ProviderResources),
     ) {
-        MemoryLease::reconcile([
-            (&mut a.0.held, a.1.held_bytes),
-            (&mut a.0.cache, a.1.shared_cache_bytes),
-            (&mut b.0.held, b.1.held_bytes),
-            (&mut b.0.cache, b.1.shared_cache_bytes),
-            (&mut c.0.held, c.1.held_bytes),
-            (&mut c.0.cache, c.1.shared_cache_bytes),
-            (&mut d.0.held, d.1.held_bytes),
-            (&mut d.0.cache, d.1.shared_cache_bytes),
+        reconcile_memory([
+            MemoryTarget::new(
+                &a.0.account,
+                MemoryKind::ProviderHeld,
+                &mut a.0.held,
+                a.1.held_bytes,
+            ),
+            MemoryTarget::new(
+                &a.0.account,
+                MemoryKind::SharedCacheReference,
+                &mut a.0.cache,
+                a.1.shared_cache_bytes,
+            ),
+            MemoryTarget::new(
+                &b.0.account,
+                MemoryKind::ProviderHeld,
+                &mut b.0.held,
+                b.1.held_bytes,
+            ),
+            MemoryTarget::new(
+                &b.0.account,
+                MemoryKind::SharedCacheReference,
+                &mut b.0.cache,
+                b.1.shared_cache_bytes,
+            ),
+            MemoryTarget::new(
+                &c.0.account,
+                MemoryKind::ProviderHeld,
+                &mut c.0.held,
+                c.1.held_bytes,
+            ),
+            MemoryTarget::new(
+                &c.0.account,
+                MemoryKind::SharedCacheReference,
+                &mut c.0.cache,
+                c.1.shared_cache_bytes,
+            ),
+            MemoryTarget::new(
+                &d.0.account,
+                MemoryKind::ProviderHeld,
+                &mut d.0.held,
+                d.1.held_bytes,
+            ),
+            MemoryTarget::new(
+                &d.0.account,
+                MemoryKind::SharedCacheReference,
+                &mut d.0.cache,
+                d.1.shared_cache_bytes,
+            ),
         ]);
     }
     pub(crate) fn pair(a: &mut Self, ar: ProviderResources, b: &mut Self, br: ProviderResources) {
-        MemoryLease::reconcile([
-            (&mut a.held, ar.held_bytes),
-            (&mut a.cache, ar.shared_cache_bytes),
-            (&mut b.held, br.held_bytes),
-            (&mut b.cache, br.shared_cache_bytes),
+        reconcile_memory([
+            MemoryTarget::new(
+                &a.account,
+                MemoryKind::ProviderHeld,
+                &mut a.held,
+                ar.held_bytes,
+            ),
+            MemoryTarget::new(
+                &a.account,
+                MemoryKind::SharedCacheReference,
+                &mut a.cache,
+                ar.shared_cache_bytes,
+            ),
+            MemoryTarget::new(
+                &b.account,
+                MemoryKind::ProviderHeld,
+                &mut b.held,
+                br.held_bytes,
+            ),
+            MemoryTarget::new(
+                &b.account,
+                MemoryKind::SharedCacheReference,
+                &mut b.cache,
+                br.shared_cache_bytes,
+            ),
         ]);
     }
     pub(crate) fn triple(
@@ -776,28 +838,73 @@ impl ResourceLease {
         c: &mut Self,
         cr: ProviderResources,
     ) {
-        MemoryLease::reconcile([
-            (&mut a.held, ar.held_bytes),
-            (&mut a.cache, ar.shared_cache_bytes),
-            (&mut b.held, br.held_bytes),
-            (&mut b.cache, br.shared_cache_bytes),
-            (&mut c.held, cr.held_bytes),
-            (&mut c.cache, cr.shared_cache_bytes),
+        reconcile_memory([
+            MemoryTarget::new(
+                &a.account,
+                MemoryKind::ProviderHeld,
+                &mut a.held,
+                ar.held_bytes,
+            ),
+            MemoryTarget::new(
+                &a.account,
+                MemoryKind::SharedCacheReference,
+                &mut a.cache,
+                ar.shared_cache_bytes,
+            ),
+            MemoryTarget::new(
+                &b.account,
+                MemoryKind::ProviderHeld,
+                &mut b.held,
+                br.held_bytes,
+            ),
+            MemoryTarget::new(
+                &b.account,
+                MemoryKind::SharedCacheReference,
+                &mut b.cache,
+                br.shared_cache_bytes,
+            ),
+            MemoryTarget::new(
+                &c.account,
+                MemoryKind::ProviderHeld,
+                &mut c.held,
+                cr.held_bytes,
+            ),
+            MemoryTarget::new(
+                &c.account,
+                MemoryKind::SharedCacheReference,
+                &mut c.cache,
+                cr.shared_cache_bytes,
+            ),
         ]);
     }
     pub(crate) fn new(account: &QueryAccounting, resources: ProviderResources) -> Self {
-        Self {
-            held: account.hold(MemoryKind::ProviderHeld, resources.held_bytes),
-            cache: account.hold(
-                MemoryKind::SharedCacheReference,
-                resources.shared_cache_bytes,
-            ),
-        }
+        let mut result = Self {
+            account: account.clone(),
+            held: 0,
+            cache: 0,
+        };
+        result.update(resources);
+        result
     }
 
     pub(crate) fn update(&mut self, resources: ProviderResources) {
-        self.held.resize(resources.held_bytes);
-        self.cache.resize(resources.shared_cache_bytes);
+        resize_memory(
+            &self.account,
+            MemoryKind::ProviderHeld,
+            &mut self.held,
+            resources.held_bytes,
+        );
+        resize_memory(
+            &self.account,
+            MemoryKind::SharedCacheReference,
+            &mut self.cache,
+            resources.shared_cache_bytes,
+        );
+    }
+}
+impl Drop for ResourceLease {
+    fn drop(&mut self) {
+        self.update(ProviderResources::default());
     }
 }
 
@@ -1485,6 +1592,122 @@ mod tests {
         accounting::EngineAccounting,
         histogram::{FloatHistogramRef, Span},
     };
+
+    #[test]
+    fn compact_resource_leases_preserve_batches_transfers_and_release() {
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(std::mem::size_of::<ResourceLease>(), 24);
+        let engine = EngineAccounting::default();
+        let query = engine.query();
+        let snapshots = [
+            ProviderResources {
+                held_bytes: 100,
+                shared_cache_bytes: 40,
+            },
+            ProviderResources {
+                held_bytes: 20,
+                shared_cache_bytes: 80,
+            },
+            ProviderResources {
+                held_bytes: 30,
+                shared_cache_bytes: 10,
+            },
+            ProviderResources {
+                held_bytes: 10,
+                shared_cache_bytes: 30,
+            },
+        ];
+        let [mut a, mut b, mut c, mut d] =
+            snapshots.map(|resources| ResourceLease::new(&query, resources));
+        let before = (engine.snapshot(), query.snapshot());
+        ResourceLease::pair(&mut a, snapshots[0], &mut b, snapshots[1]);
+        ResourceLease::triple(
+            &mut a,
+            snapshots[0],
+            &mut b,
+            snapshots[1],
+            &mut c,
+            snapshots[2],
+        );
+        ResourceLease::quartet(
+            (&mut a, snapshots[0]),
+            (&mut b, snapshots[1]),
+            (&mut c, snapshots[2]),
+            (&mut d, snapshots[3]),
+        );
+        assert_eq!((engine.snapshot(), query.snapshot()), before);
+
+        ResourceLease::pair(
+            &mut a,
+            ProviderResources {
+                held_bytes: 50,
+                shared_cache_bytes: 70,
+            },
+            &mut b,
+            ProviderResources {
+                held_bytes: 70,
+                shared_cache_bytes: 50,
+            },
+        );
+        let after = query.snapshot();
+        for (kind, delta) in [
+            (MemoryKind::ProviderHeld, 50),
+            (MemoryKind::SharedCacheReference, 30),
+        ] {
+            let before = &before.1.memory[kind as usize];
+            let after = &after.memory[kind as usize];
+            assert_eq!(after.current, before.current);
+            assert_eq!(after.peak, before.peak);
+            assert_eq!(after.acquired, before.acquired + delta);
+            assert_eq!(after.released, before.released + delta);
+        }
+        drop((a, b, c, d));
+        query.snapshot().assert_memory_released();
+        drop(query);
+        engine.snapshot().assert_memory_released();
+    }
+
+    #[test]
+    fn compact_resource_batches_reject_mixed_queries_before_mutation() {
+        let engine = EngineAccounting::default();
+        let left = engine.query();
+        let right = engine.query();
+        let mut a = ResourceLease::new(
+            &left,
+            ProviderResources {
+                held_bytes: 3,
+                shared_cache_bytes: 5,
+            },
+        );
+        let mut b = ResourceLease::new(
+            &right,
+            ProviderResources {
+                held_bytes: 7,
+                shared_cache_bytes: 11,
+            },
+        );
+        let before = (engine.snapshot(), left.snapshot(), right.snapshot());
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ResourceLease::pair(
+                    &mut a,
+                    ProviderResources::default(),
+                    &mut b,
+                    ProviderResources::default(),
+                );
+            }))
+            .is_err()
+        );
+        assert_eq!(
+            (engine.snapshot(), left.snapshot(), right.snapshot()),
+            before
+        );
+        drop((a, b));
+        left.snapshot().assert_memory_released();
+        right.snapshot().assert_memory_released();
+        drop((left, right));
+        engine.snapshot().assert_memory_released();
+    }
     #[test]
     fn moving_seeks_can_revisit_the_validated_tail_or_reach_eof() {
         use crate::{

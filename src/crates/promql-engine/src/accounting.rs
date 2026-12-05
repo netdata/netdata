@@ -513,6 +513,97 @@ impl AllocationContext {
         Self::new(&self.query, kind)
     }
 }
+pub(crate) struct MemoryTarget<'a> {
+    account: &'a QueryAccounting,
+    kind: MemoryKind,
+    current: &'a mut u64,
+    next: u64,
+}
+impl<'a> MemoryTarget<'a> {
+    pub(crate) fn new(
+        account: &'a QueryAccounting,
+        kind: MemoryKind,
+        current: &'a mut u64,
+        next: u64,
+    ) -> Self {
+        Self {
+            account,
+            kind,
+            current,
+            next,
+        }
+    }
+}
+
+pub(crate) fn reconcile_memory<const N: usize>(mut targets: [MemoryTarget<'_>; N]) {
+    if N == 0 {
+        return;
+    }
+    let owner = targets[0].account;
+    assert!(
+        targets
+            .iter()
+            .all(|target| owner.0.same_allocation(&target.account.0)),
+        "snapshot owners must share a query"
+    );
+    if targets.iter().all(|target| *target.current == target.next) {
+        return;
+    }
+    let owner = owner.clone();
+    let mut engine = lock(&owner.0.engine.0);
+    let mut query = lock(&owner.0.observations);
+    #[cfg(feature = "qualification")]
+    if let Some(observer) = &owner.0.engine.1 {
+        observer.ledger(
+            targets
+                .iter()
+                .map(|target| (target.kind, *target.current, target.next)),
+        );
+    }
+    // Ownership transfer is one observation, not overlapping allocations.
+    for target in &mut targets {
+        if target.next < *target.current {
+            let released = *target.current - target.next;
+            engine.memory[target.kind as usize].release(released);
+            query.memory[target.kind as usize].release(released);
+        }
+    }
+    for target in targets {
+        if target.next >= *target.current {
+            let acquired = target.next - *target.current;
+            engine.memory[target.kind as usize].acquire(acquired);
+            query.memory[target.kind as usize].acquire(acquired);
+        }
+        *target.current = target.next;
+    }
+}
+
+pub(crate) fn resize_memory(
+    account: &QueryAccounting,
+    kind: MemoryKind,
+    current: &mut u64,
+    next: u64,
+) {
+    if next == *current {
+        return;
+    }
+    let mut engine = lock(&account.0.engine.0);
+    let mut query = lock(&account.0.observations);
+    let index = kind as usize;
+    if next >= *current {
+        engine.memory[index].acquire(next - *current);
+        query.memory[index].acquire(next - *current);
+    } else {
+        engine.memory[index].release(*current - next);
+        query.memory[index].release(*current - next);
+    }
+    #[cfg(feature = "qualification")]
+    if let Some(observer) = &account.0.engine.1 {
+        observer.ledger([(kind, *current, next)]);
+    }
+    *current = next;
+}
+
 impl MemoryLease {
     #[cfg(feature = "qualification")]
     pub(crate) fn qualification_page(&self, key: usize, bytes: u64, acquire: bool) {
@@ -520,63 +611,16 @@ impl MemoryLease {
             observer.page(key, bytes, acquire);
         }
     }
-    pub(crate) fn reconcile<const N: usize>(mut targets: [(&mut Self, u64); N]) {
-        if N == 0 {
-            return;
-        }
-        let owner = &targets[0].0.query;
-        assert!(
-            targets
-                .iter()
-                .all(|(lease, _)| owner.0.same_allocation(&lease.query.0)),
-            "snapshot owners must share a query"
-        );
-        if targets.iter().all(|(lease, bytes)| lease.bytes == *bytes) {
-            return;
-        }
-        let owner = owner.clone();
-        let mut engine = lock(&owner.0.engine.0);
-        let mut query = lock(&owner.0.observations);
-        #[cfg(feature = "qualification")]
-        if let Some(observer) = &owner.0.engine.1 {
-            observer.ledger(targets.iter().map(|(lease, bytes)| (lease.kind, lease.bytes, *bytes)));
-        }
-        // Ownership transfer is one observation, not overlapping allocations.
-        for (lease, bytes) in &mut targets {
-            if *bytes < lease.bytes {
-                let released = lease.bytes - *bytes;
-                engine.memory[lease.kind as usize].release(released);
-                query.memory[lease.kind as usize].release(released);
-            }
-        }
-        for (lease, bytes) in targets {
-            if bytes >= lease.bytes {
-                let acquired = bytes - lease.bytes;
-                engine.memory[lease.kind as usize].acquire(acquired);
-                query.memory[lease.kind as usize].acquire(acquired);
-            }
-            lease.bytes = bytes;
-        }
+    #[cfg(test)]
+    pub(crate) fn reconcile<const N: usize>(targets: [(&mut Self, u64); N]) {
+        reconcile_memory(targets.map(|(lease, next)| {
+            let Self { query, kind, bytes } = lease;
+            MemoryTarget::new(query, *kind, bytes, next)
+        }));
     }
-    pub fn resize(&mut self, bytes: u64) {
-        if bytes == self.bytes {
-            return;
-        }
-        let mut engine = lock(&self.query.0.engine.0);
-        let mut query = lock(&self.query.0.observations);
-        let index = self.kind as usize;
-        if bytes >= self.bytes {
-            engine.memory[index].acquire(bytes - self.bytes);
-            query.memory[index].acquire(bytes - self.bytes);
-        } else {
-            engine.memory[index].release(self.bytes - bytes);
-            query.memory[index].release(self.bytes - bytes);
-        }
-        #[cfg(feature = "qualification")]
-        if let Some(observer) = &self.query.0.engine.1 {
-            observer.ledger([(self.kind, self.bytes, bytes)]);
-        }
-        self.bytes = bytes;
+    pub fn resize(&mut self, next: u64) {
+        let Self { query, kind, bytes } = self;
+        resize_memory(query, *kind, bytes, next);
     }
     pub fn bytes(&self) -> u64 {
         self.bytes
