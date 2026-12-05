@@ -451,12 +451,7 @@ func (r *captureRun) foldRecorded(st *statementCapture, recorded []recordedPlanS
 		state, known := st.plans[plan.id]
 		var read *fingerprintText
 		if !known || plan.hasText {
-			text := plan.text
-			truncated := r.recorder.kind == pgStatMonitorRecorder && plan.textBytes >= explain.PgsmPlanTextLimit
-			if r.recorder.kind == pgStatMonitorRecorder {
-				text = explain.PgsmFingerprintText(text, truncated)
-			}
-			fingerprint := explain.Fingerprint(explain.ParseText(text))
+			fingerprint, truncated := r.recorder.fingerprint(plan.text, plan.textBytes)
 			if fingerprint == "" {
 				continue // nothing complete to fingerprint
 			}

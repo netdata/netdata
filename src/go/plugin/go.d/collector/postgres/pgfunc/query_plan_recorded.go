@@ -209,7 +209,7 @@ func formatMillis(ms float64) string {
 func recordedPlanResponse(request *queryPlanRequest) *funcapi.FunctionResponse {
 	plan := request.recorded
 	rows := explain.ParseText(plan.text)
-	truncated := request.recorder.kind == pgStatMonitorRecorder && plan.textBytes >= explain.PgsmPlanTextLimit
+	truncated := request.recorder.textCut(plan.textBytes)
 	if truncated {
 		rows = append(rows, explain.Row{
 			ID:      len(rows) + 1,

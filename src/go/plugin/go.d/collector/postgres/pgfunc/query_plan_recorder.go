@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/explain"
 )
 
 type recordedPlanKind int
@@ -27,6 +28,23 @@ type planRecorder struct {
 	keys         []string // keys used to group statements from this recorder
 	topLevelOnly bool     // charted statements on PostgreSQL 14+
 	view         string   // the qualified pg_stat_monitor view
+}
+
+// textCut reports whether the recorder cut a plan text of textBytes bytes: pg_stat_monitor keeps at most
+// explain.PgsmPlanTextLimit bytes.
+func (r planRecorder) textCut(textBytes int64) bool {
+	return r.kind == pgStatMonitorRecorder && textBytes >= explain.PgsmPlanTextLimit
+}
+
+// fingerprint returns the fingerprint of a recorded plan text of textBytes bytes, "" when no node is complete, and
+// whether the recorder cut the text. A pg_stat_monitor fingerprint covers the part of the text explain.
+// PgsmFingerprintText selects.
+func (r planRecorder) fingerprint(text string, textBytes int64) (fingerprint string, cut bool) {
+	cut = r.textCut(textBytes)
+	if r.kind == pgStatMonitorRecorder {
+		text = explain.PgsmFingerprintText(text, cut)
+	}
+	return explain.Fingerprint(explain.ParseText(text)), cut
 }
 
 // pgsmPlanColumns are the pg_stat_monitor view columns a recorded plan read uses.
