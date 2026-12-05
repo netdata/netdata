@@ -193,13 +193,13 @@ func aggregateExpr(col pgColumn, view map[string]bool) string {
    OPERATOR(pg_catalog.-) pg_catalog.power(pg_catalog.sum(s.%[4]s) OPERATOR(pg_catalog./) pg_catalog.sum(s.%[3]s)::pg_catalog.float8, 2),
    0)) END`, executed, value, col.countSrc, col.totalSrc)
 	case aggLatest:
-		return latestExpr(value, "", view)
+		return col.latestExpr("", view)
 	case aggLatestNonEmpty:
-		return latestExpr(value, value+" OPERATOR(pg_catalog.<>) ''", view)
+		return col.latestExpr(value+" OPERATOR(pg_catalog.<>) ''", view)
 	case aggErrorLevel:
-		return fmt.Sprintf("COALESCE(%s, 0)", latestExpr(value, errored, view))
+		return fmt.Sprintf("COALESCE(%s, 0)", col.latestExpr(errored, view))
 	case aggLatestError:
-		return latestExpr(value, errored, view)
+		return col.latestExpr(errored, view)
 	case aggOldestBucket:
 		return fmt.Sprintf("pg_catalog.min(%s)::pg_catalog.text", value)
 	case aggDistinctCount:
@@ -209,11 +209,9 @@ func aggregateExpr(col pgColumn, view map[string]bool) string {
 	}
 }
 
-// latestExpr picks the value of the most recent bucket among the rows matching filter. Rows of one bucket can carry
-// different values, for example the text of each plan's first execution, so the smallest value breaks the tie and a
-// repeated read returns the same value. Without buckets (pg_stat_statements) the rows of one identity carry one
-// statement, so any value will do.
-func latestExpr(value, filter string, view map[string]bool) string {
+// latestExpr picks a value from the most recent bucket among the rows matching filter.
+func (col pgColumn) latestExpr(filter string, view map[string]bool) string {
+	value := col.wrap("s." + col.src)
 	var where string
 	if filter != "" {
 		where = " FILTER (WHERE " + filter + ")"
@@ -221,5 +219,10 @@ func latestExpr(value, filter string, view map[string]bool) string {
 	if !view[bucketColumn] {
 		return fmt.Sprintf("pg_catalog.max(%s)%s", value, where)
 	}
-	return fmt.Sprintf("(pg_catalog.array_agg(%[1]s ORDER BY s.%[2]s DESC, %[1]s)%[3]s)[1]", value, bucketColumn, where)
+	order := "s." + bucketColumn + " DESC"
+	if col.src == "query" {
+		// Plans in the same bucket can carry different literal values. Pick a repeatable statement text.
+		order += ", " + value
+	}
+	return fmt.Sprintf("(pg_catalog.array_agg(%s ORDER BY %s)%s)[1]", value, order, where)
 }
