@@ -187,7 +187,7 @@ func (s *statsViewReader) readStatements(ctx context.Context, query string, look
 		case unsupportedEncoding.String == "SQL_ASCII":
 			stmt.refusal = reasonSQLASCII
 		case unsupportedEncoding.Valid:
-			stmt.refusal = fmt.Sprintf("pg_stat_monitor recorded its text in %s, which differs from the listing database encoding", unsupportedEncoding.String)
+			stmt.refusal = fmt.Sprintf(reasonEncodingFormat, unsupportedEncoding.String)
 		default:
 			if err := s.classifyText(ctx, &stmt); err != nil {
 				return nil, err

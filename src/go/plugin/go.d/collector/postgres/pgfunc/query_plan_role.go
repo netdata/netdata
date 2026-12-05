@@ -11,14 +11,6 @@ import (
 
 type planRoleDecision string
 
-const (
-	reasonRoleCannotAssume = "its role cannot assume the monitoring role, so planning it could run its code with more privileges"
-	reasonUnsafeWidening   = "plan_all_statements needs a non-superuser monitoring role without server-file access; see the setup documentation"
-	reasonSwitchedMonitor  = "default planning requires the monitoring login, session role and effective role to match"
-	reasonMissingPlanRole  = "the recorded statement role no longer exists or its identity is unavailable"
-	reasonUnknownMonitor   = "could not establish the login, session and effective roles of the monitoring connection"
-)
-
 func (decision planRoleDecision) reason() string {
 	switch decision {
 	case "allowed":

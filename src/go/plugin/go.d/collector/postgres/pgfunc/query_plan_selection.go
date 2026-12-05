@@ -177,7 +177,7 @@ func (s *statsViewReader) firstEligibleStatement(
 			if !ok {
 				gone := listed[i]
 				gone.recordedPlans = 0
-				options[i] = gone.option("it is no longer in the statistics view")
+				options[i] = gone.option(reasonGone)
 				continue
 			}
 			options[i] = stmt.option(stmt.refusalReason())
