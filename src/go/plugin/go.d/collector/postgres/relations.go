@@ -97,7 +97,8 @@ func (c *Collector) refreshRelations(now time.Time) {
 				c.warnDatabaseQuery(surface.operation, name, err)
 				continue
 			}
-			if !s.observed.IsZero() && s.reset != reset {
+			// Only table activity carries the database statistics reset time; a reset invalidates table derivatives.
+			if !surface.indexes && !s.observed.IsZero() && s.reset != reset {
 				for _, m := range c.mx.tables {
 					if m.owner == db {
 						m.sampled, m.ioSampled = false, false

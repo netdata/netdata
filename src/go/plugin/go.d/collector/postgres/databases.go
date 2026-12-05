@@ -76,9 +76,9 @@ func (c *Collector) refreshSecondaryDatabases() error {
 }
 
 func (c *Collector) removeSecondaryDatabase(dbname string, conn *secondaryDB) {
-	c.retireDatabaseRelations(conn.db)
 	delete(c.secondaryDBs, dbname)
 	if conn.db != nil {
+		c.retireDatabaseRelations(conn.db)
 		_ = conn.db.Close()
 	}
 }
