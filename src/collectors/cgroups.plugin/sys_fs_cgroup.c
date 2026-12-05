@@ -1340,6 +1340,7 @@ static void cgroup_main_cleanup(void *pptr) {
     }
 
     cgroup_ebpfgo_cachestat_cleanup();
+    cgroup_ebpfgo_dcstat_cleanup();
     cgroup_ebpfgo_shared_memory_close();
 
     static_thread->enabled = NETDATA_MAIN_THREAD_EXITED;
@@ -1489,6 +1490,8 @@ void cgroups_main(void *ptr) {
             cgroup_ebpfgo_cachestat_update_locked();
         if (dcstat_ok)
             cgroup_ebpfgo_dcstat_update_locked();
+        else if (shm_ready)
+            cgroup_ebpfgo_dcstat_cleanup();
         if (fd_ok)
             cgroup_ebpfgo_fd_update_locked();
         if (socket_ok)
