@@ -139,7 +139,22 @@ On `49c013e117`, the same reconnect with a missed opening SYN produced one succe
 
 All three variants of the saved Debian capture again produced 26/26 successful replies exactly once, including all six large replies and their six same-connection follow-ups. There were no false timeouts. The two-segment overlap control still produced one complete reply. These were offline runs with the same capture, endpoint records and replay inputs on both revisions.
 
-A separate control repeated the same DNS transaction ID, name and type while the previous connection still had an unanswered query. The reply arrived 100 ms after the retry and 1.1 s after the original request. The tracker emitted one successful row with a latency of **1.1 s**. On the fixed reader this happened with either handshake capture pattern. The parent showed the same result with a fully captured handshake. Pending DNS questions are matched by endpoints and DNS question identity across TCP connections. [Pending question matching](internal/dns/tracker.go)
+#### Repeating an unanswered question on a new TCP connection
+
+The offline control issued the same DNS transaction ID, name and type on two connections with identical addresses and ports. The first request arrived at 1.0 s, the retry at 2.0 s and the only reply at 2.1 s. The first request's five-second deadline was 6.0 s. We ran each revision with the full second handshake and with the opening SYN omitted.
+
+| Reader revision | Reply latency in both handshake variants | Old request at 6.0 s |
+| --- | ---: | --- |
+| `49c013e117` | 1.1 s from the original request | No timeout row |
+| `5ab0c7a820` | 100 ms from the retry | One timeout at the original deadline |
+
+The earlier reader at `49d2640da4` also showed the 1.1 s latency with a fully captured handshake. The fixed reader returned one successful row before the deadline and both rows at the deadline. Subsequent snapshots contained the same two rows. A packet-level regression also checked the case where capture missed the new question itself. The reply on the new connection left the old request to time out. [DNS packet regressions](internal/dns/tcp_packet_test.go)
+
+The original, reordered/duplicated and opening-SYN-omitted variants of the saved Debian capture each retained all 26 endpoint-confirmed replies exactly once with zero false timeouts. All six segmented replies and their six same-connection follow-ups succeeded in every variant. The capture uses ten different client ports. The timing comparison above comes from the controlled same-port reconnect.
+
+At the TCP direction limit, packet-level tests also checked a query carried on the opening SYN and an ordinary query followed by a duplicate SYN-ACK. Both received the expected successful replies. When stream slots reopened, duplicate handshakes preserved pending questions and the sequence position of a partially observed connection. When capture starts later in a stream, earlier traffic can advance both sequence numbers and leave the opening handshake ambiguous. [TCP admission tests](internal/dns/tcp_limits_test.go)
+
+In five interleaved local runs per revision, the median persistent-connection benchmark took 275.6 ns per query/reply pair on the parent and 288.1 ns on the fix, a difference of 12.5 ns. Both used 48 bytes and two allocations per pair. The benchmark used in-memory packets and `GOMAXPROCS=1`. [TCP correlation benchmark](internal/dns/tcp_bench_test.go)
 
 ## Earlier kernel checks that changed the implementation
 
