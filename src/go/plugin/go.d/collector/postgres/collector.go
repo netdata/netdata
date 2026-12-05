@@ -93,28 +93,6 @@ func New() *Collector {
 	}
 }
 
-type Config struct {
-	Name               string                 `yaml:"name,omitempty" json:"name,omitempty"`
-	Vnode              string                 `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int                    `yaml:"update_every,omitempty" json:"update_every"`
-	AutoDetectionRetry int                    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	DSN                string                 `yaml:"dsn" json:"dsn"`
-	Timeout            confopt.Duration       `yaml:"timeout,omitempty" json:"timeout"`
-	CloudAuth          cloudauth.Config       `yaml:"cloud_auth" json:"cloud_auth"`
-	DBSelector         string                 `yaml:"collect_databases_matching,omitempty" json:"collect_databases_matching"`
-	XactTimeHistogram  histogramBounds        `yaml:"transaction_time_histogram,omitempty" json:"transaction_time_histogram"`
-	QueryTimeHistogram histogramBounds        `yaml:"query_time_histogram,omitempty" json:"query_time_histogram"`
-	MaxDBTables        int64                  `yaml:"max_db_tables" json:"max_db_tables"`
-	MaxDBIndexes       int64                  `yaml:"max_db_indexes" json:"max_db_indexes"`
-	MaxStatements      int64                  `yaml:"max_statements" json:"max_statements"`
-	Functions          pgfunc.FunctionsConfig `yaml:"functions,omitempty" json:"functions"`
-}
-
-type histogramBounds []float64
-
-// IsZero lets YAML omit an unspecified option while preserving an explicit empty list.
-func (b histogramBounds) IsZero() bool { return b == nil }
-
 type (
 	Collector struct {
 		collectorapi.Base
@@ -274,5 +252,23 @@ func (c *Collector) Cleanup(ctx context.Context) {
 	c.relations = nil
 	for dbname, conn := range c.dbConns {
 		c.removeSecondaryDatabase(dbname, conn)
+	}
+}
+
+// Run captures plans for plan history when the job turns it on: one round after each statement ranking, away from
+// metrics collection. Without capture it only waits for shutdown.
+func (c *Collector) Run(ctx context.Context, ready func()) error {
+	ready()
+	if c.planCapture == nil {
+		<-ctx.Done()
+		return nil
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case stmts := <-c.captureQueue:
+			c.captureRound(ctx, stmts)
+		}
 	}
 }

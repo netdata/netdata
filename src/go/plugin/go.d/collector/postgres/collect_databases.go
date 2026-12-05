@@ -158,3 +158,104 @@ func (c *Collector) doQueryDatabaseLocks() error {
 		}
 	})
 }
+
+func (c *Collector) getDBMetrics(name string) *dbMetrics {
+	db, ok := c.mx.dbs[name]
+	if !ok {
+		db = &dbMetrics{name: name}
+		c.mx.dbs[name] = db
+	}
+	return db
+}
+
+func queryDatabaseStats() string {
+	// definition by version: https://pgpedia.info/p/pg_stat_database.html
+	// docs: https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-DATABASE-VIEW
+	// code: https://github.com/postgres/postgres/blob/366283961ac0ed6d89014444c6090f3fd02fce0a/src/backend/catalog/system_views.sql#L1018
+
+	return `
+SELECT stat.datname,
+       numbackends,
+       pg_database.datconnlimit,
+       xact_commit,
+       xact_rollback,
+       blks_read * current_setting('block_size')::numeric AS blks_read_bytes,
+       blks_hit * current_setting('block_size')::numeric  AS blks_hit_bytes,
+       tup_returned,
+       tup_fetched,
+       tup_inserted,
+       tup_updated,
+       tup_deleted,
+       conflicts,
+       temp_files,
+       temp_bytes,
+       deadlocks
+FROM pg_stat_database stat
+         INNER JOIN
+     pg_database
+     ON pg_database.datname = stat.datname
+WHERE pg_database.datistemplate = false;
+`
+}
+
+func queryDatabaseSize(version int) string {
+	if version < pgVersion10 {
+		return `
+SELECT datname,
+       pg_database_size(datname) AS size
+FROM pg_database
+WHERE pg_database.datistemplate = false
+  AND has_database_privilege((SELECT CURRENT_USER), pg_database.datname, 'connect');
+`
+	}
+	return `
+SELECT datname,
+       pg_database_size(datname) AS size
+FROM pg_database
+WHERE pg_database.datistemplate = false
+  AND (has_database_privilege((SELECT CURRENT_USER), datname, 'connect')
+       OR pg_has_role((SELECT CURRENT_USER), 'pg_read_all_stats', 'MEMBER'));
+`
+}
+
+func queryDatabaseConflicts() string {
+	// definition by version: https://pgpedia.info/p/pg_stat_database_conflicts.html
+	// docs: https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-DATABASE-CONFLICTS-VIEW
+	// code: https://github.com/postgres/postgres/blob/366283961ac0ed6d89014444c6090f3fd02fce0a/src/backend/catalog/system_views.sql#L1058
+
+	return `
+SELECT stat.datname,
+       confl_tablespace,
+       confl_lock,
+       confl_snapshot,
+       confl_bufferpin,
+       confl_deadlock
+FROM pg_stat_database_conflicts stat
+         INNER JOIN
+     pg_database
+     ON pg_database.datname = stat.datname
+WHERE pg_database.datistemplate = false;
+`
+}
+
+func queryDatabaseLocks() string {
+	// definition by version: https://pgpedia.info/p/pg_locks.html
+	// docs: https://www.postgresql.org/docs/current/view-pg-locks.html
+
+	return `
+SELECT pg_database.datname,
+       mode,
+       granted,
+       count(mode) AS locks_count
+FROM pg_locks
+         INNER JOIN
+     pg_database
+     ON pg_database.oid = pg_locks.database
+WHERE pg_database.datistemplate = false
+GROUP BY datname,
+         mode,
+         granted
+ORDER BY datname,
+         mode;
+`
+}

@@ -2,7 +2,10 @@
 
 package postgres
 
-import "database/sql"
+import (
+	"database/sql"
+	"strings"
+)
 
 func (c *Collector) doQueryColumns() error {
 	return c.queryEachDatabase("column statistics", c.doDBQueryColumns)
@@ -63,4 +66,51 @@ func (c *Collector) doDBQueryColumns(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+func queryColumnsStats(filtered bool) string {
+	q := `
+SELECT current_database()        AS datname,
+       nspname                   AS schemaname,
+       relname,
+       st.attname,
+       typname,
+       (st.null_frac * 100)::int AS null_percent,
+       case
+           when st.n_distinct >= 0
+               then st.n_distinct
+           else
+               abs(st.n_distinct) * reltuples
+           end                   AS "distinct"
+FROM pg_class c
+         JOIN
+     pg_namespace ns
+     ON
+         (ns.oid = relnamespace)
+         JOIN
+     pg_attribute at
+     ON
+         (c.oid = attrelid)
+         JOIN
+     pg_type t
+     ON
+         (t.oid = atttypid)
+         JOIN
+     pg_stats st
+     ON
+         (st.schemaname = ns.nspname AND st.tablename = relname AND st.attname = at.attname AND NOT st.inherited)
+WHERE relkind = 'r'
+  AND nspname NOT LIKE E'pg\\_%'
+  AND nspname != 'information_schema'
+  AND NOT attisdropped
+  AND attstattarget IS DISTINCT FROM 0
+  AND reltuples >= 100
+ORDER BY nspname,
+         relname,
+         st.attname;
+`
+	if filtered {
+		q = strings.Replace(q, "WHERE relkind", "WHERE c.oid = ANY($1::oid[]) AND relkind", 1)
+	}
+	return q
 }

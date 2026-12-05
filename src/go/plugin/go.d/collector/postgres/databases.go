@@ -3,75 +3,9 @@
 package postgres
 
 import (
-	"strconv"
+	"database/sql"
 	"time"
 )
-
-func (c *Collector) doQueryServerVersion() (int, error) {
-	q := queryServerVersion()
-
-	var s string
-	if err := c.doQueryRow(q, &s); err != nil {
-		return 0, err
-	}
-
-	return strconv.Atoi(s)
-}
-
-func (c *Collector) doQueryIsSuperUser() (bool, error) {
-	q := queryIsSuperUser()
-
-	var v bool
-	if err := c.doQueryRow(q, &v); err != nil {
-		return false, err
-	}
-
-	return v, nil
-}
-
-func (c *Collector) doQueryCanExecutePgLsDir() (bool, error) {
-	q := queryCanExecutePgLsDir()
-
-	var v bool
-	if err := c.doQueryRow(q, &v); err != nil {
-		return false, err
-	}
-
-	return v, nil
-}
-
-func (c *Collector) doQueryPGIsInRecovery() (bool, error) {
-	q := queryPGIsInRecovery()
-
-	var v bool
-	if err := c.doQueryRow(q, &v); err != nil {
-		return false, err
-	}
-
-	return v, nil
-}
-
-func (c *Collector) doQuerySettingsMaxConnections() (int64, error) {
-	q := querySettingsMaxConnections()
-
-	var s string
-	if err := c.doQueryRow(q, &s); err != nil {
-		return 0, err
-	}
-
-	return strconv.ParseInt(s, 10, 64)
-}
-
-func (c *Collector) doQuerySettingsMaxLocksHeld() (int64, error) {
-	q := querySettingsMaxLocksHeld()
-
-	var s string
-	if err := c.doQueryRow(q, &s); err != nil {
-		return 0, err
-	}
-
-	return strconv.ParseInt(s, 10, 64)
-}
 
 const connErrMax = 3
 
@@ -135,4 +69,43 @@ func (c *Collector) removeSecondaryDatabase(dbname string, conn *dbConn) {
 	if conn.db != nil {
 		_ = conn.db.Close()
 	}
+}
+
+// forEachDatabase passes an empty name for the DSN database.
+func (c *Collector) forEachDatabase(fn func(name string, db *sql.DB)) {
+	fn("", c.db)
+	for name, conn := range c.dbConns {
+		if conn.db != nil {
+			fn(name, conn.db)
+		}
+	}
+}
+
+func (c *Collector) warnDatabaseQuery(operation, dbname string, err error) {
+	target := "the DSN database"
+	if dbname != "" {
+		target = "database '" + dbname + "'"
+	}
+	c.Limit("postgres:"+operation+":"+dbname, 1, queryWarningEvery).
+		Warningf("querying PostgreSQL %s in %s: %v", operation, target, err)
+}
+
+func (c *Collector) queryEachDatabase(operation string, query func(*sql.DB) error) error {
+	c.forEachDatabase(func(name string, db *sql.DB) {
+		if err := query(db); err != nil {
+			c.warnDatabaseQuery(operation, name, err)
+		}
+	})
+	return nil
+}
+
+func queryQueryableDatabaseList() string {
+	return `
+SELECT datname
+FROM pg_database
+WHERE datallowconn = true
+  AND datistemplate = false
+  AND datname != current_database()
+  AND has_database_privilege((SELECT CURRENT_USER), datname, 'connect');
+`
 }

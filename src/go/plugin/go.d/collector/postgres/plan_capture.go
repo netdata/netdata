@@ -18,24 +18,6 @@ import (
 // planCaptureWarnEvery limits the warnings of failed capture rounds and statements.
 const planCaptureWarnEvery = time.Hour
 
-// Run captures plans for plan history when the job turns it on: one round after each statement ranking, away from
-// metrics collection. Without capture it only waits for shutdown.
-func (c *Collector) Run(ctx context.Context, ready func()) error {
-	ready()
-	if c.planCapture == nil {
-		<-ctx.Done()
-		return nil
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case stmts := <-c.captureQueue:
-			c.captureRound(ctx, stmts)
-		}
-	}
-}
-
 // queueCapture hands the ranked statements to the capture loop. The queue holds one round: a newer ranking replaces
 // a round that has not started.
 func (c *Collector) queueCapture(keys []statementKey) {

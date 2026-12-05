@@ -214,3 +214,80 @@ func (c *Collector) doDBQueryStatIOUserTables(db *sql.DB, statsComplete bool) er
 	}
 	return nil
 }
+
+func queryStatUserTables(filtered bool) string {
+	q := `
+SELECT current_database()                                   as datname,
+       relid,
+       schemaname,
+       relname,
+       inh.parent_relname,
+       seq_scan,
+       seq_tup_read,
+       idx_scan,
+       idx_tup_fetch,
+       n_tup_ins,
+       n_tup_upd,
+       n_tup_del,
+       n_tup_hot_upd,
+       n_live_tup,
+       n_dead_tup,
+       EXTRACT(epoch from now() - last_vacuum)              as last_vacuum,
+       EXTRACT(epoch from now() - last_autovacuum)          as last_autovacuum,
+       EXTRACT(epoch from now() - last_analyze)             as last_analyze,
+       EXTRACT(epoch from now() - last_autoanalyze)         as last_autoanalyze,
+       vacuum_count,
+       autovacuum_count,
+       analyze_count,
+       autoanalyze_count,
+       pg_total_relation_size(quote_ident(schemaname) || '.' || quote_ident(relname)) as total_relation_size
+FROM pg_stat_user_tables
+LEFT JOIN(
+    SELECT 
+      c.oid AS child_oid, 
+      p.relname AS parent_relname 
+    FROM 
+      pg_inherits 
+      JOIN pg_class AS c ON (inhrelid = c.oid) 
+      JOIN pg_class AS p ON (inhparent = p.oid)
+  ) AS inh ON inh.child_oid = relid 
+WHERE has_schema_privilege(schemaname, 'USAGE');
+`
+	if filtered {
+		q = strings.Replace(q, "WHERE has_schema_privilege", "WHERE relid = ANY($1::oid[]) AND has_schema_privilege", 1)
+	}
+	return q
+}
+
+func queryStatIOUserTables(filtered bool) string {
+	q := `
+SELECT current_database()                                       AS datname,
+       relid,
+       schemaname,
+       relname,
+       inh.parent_relname,
+       heap_blks_read * current_setting('block_size')::numeric  AS heap_blks_read_bytes,
+       heap_blks_hit * current_setting('block_size')::numeric   AS heap_blks_hit_bytes,
+       idx_blks_read * current_setting('block_size')::numeric   AS idx_blks_read_bytes,
+       idx_blks_hit * current_setting('block_size')::numeric    AS idx_blks_hit_bytes,
+       toast_blks_read * current_setting('block_size')::numeric AS toast_blks_read_bytes,
+       toast_blks_hit * current_setting('block_size')::numeric  AS toast_blks_hit_bytes,
+       tidx_blks_read * current_setting('block_size')::numeric  AS tidx_blks_read_bytes,
+       tidx_blks_hit * current_setting('block_size')::numeric   AS tidx_blks_hit_bytes
+FROM pg_statio_user_tables
+LEFT JOIN(
+    SELECT 
+      c.oid AS child_oid, 
+      p.relname AS parent_relname 
+    FROM 
+      pg_inherits 
+      JOIN pg_class AS c ON (inhrelid = c.oid) 
+      JOIN pg_class AS p ON (inhparent = p.oid)
+  ) AS inh ON inh.child_oid = relid
+WHERE has_schema_privilege(schemaname, 'USAGE');
+`
+	if filtered {
+		q = strings.Replace(q, "WHERE has_schema_privilege", "WHERE relid = ANY($1::oid[]) AND has_schema_privilege", 1)
+	}
+	return q
+}

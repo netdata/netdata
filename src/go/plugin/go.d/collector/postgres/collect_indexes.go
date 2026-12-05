@@ -5,6 +5,7 @@ package postgres
 import (
 	"database/sql"
 	"maps"
+	"strings"
 )
 
 func (c *Collector) doQueryIndexesMetrics() error {
@@ -85,4 +86,34 @@ func (c *Collector) doDBQueryStatUserIndexes(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+func queryStatUserIndexes(filtered bool) string {
+	q := `
+SELECT current_database()                                as datname,
+       indexrelid,
+       schemaname,
+       relname,
+       indexrelname,
+       inh.parent_relname,
+       idx_scan,
+       idx_tup_read,
+       idx_tup_fetch,
+       pg_relation_size(quote_ident(schemaname) || '.' || quote_ident(indexrelname)::text) as size
+FROM pg_stat_user_indexes
+LEFT JOIN(
+    SELECT 
+      c.oid AS child_oid, 
+      p.relname AS parent_relname 
+    FROM 
+      pg_inherits 
+      JOIN pg_class AS c ON (inhrelid = c.oid) 
+      JOIN pg_class AS p ON (inhparent = p.oid)
+  ) AS inh ON inh.child_oid = relid
+WHERE has_schema_privilege(schemaname, 'USAGE');
+`
+	if filtered {
+		q = strings.Replace(q, "WHERE has_schema_privilege", "WHERE indexrelid = ANY($1::oid[]) AND has_schema_privilege", 1)
+	}
+	return q
 }

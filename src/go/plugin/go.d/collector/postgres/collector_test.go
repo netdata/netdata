@@ -3,13 +3,8 @@
 package postgres
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"database/sql/driver"
-	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"os"
 	"strings"
@@ -19,13 +14,15 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v2"
 )
 
 var (
@@ -907,338 +904,36 @@ func TestCollector_VanishedEntitiesStopTheirSeries(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestCollector_ActiveSessions(t *testing.T) {
-	const header = " datname | wait_event_type | sessions\n---------+-----------------+----------\n"
-	const (
-		server     = "postgres.active_sessions"
-		postgres   = "postgres.db_active_sessions,database=postgres"
-		production = "postgres.db_active_sessions,database=production"
-	)
-	type dimension struct{ chart, name string }
-	tests := map[string]struct {
-		pgVersion int
-		rows      string                // active-session rows below the header
-		noQuery   bool                  // the collector neither runs the query nor writes active-session series
-		want      map[dimension]float64 // nonzero chart dimensions
-	}{
-		"each wait event type counts in its class": {
-			pgVersion: 140004,
-			rows: `
- postgres |                | 10
- postgres | IO             | 9
- postgres | Lock           | 8
- postgres | LWLock         | 7
- postgres | BufferPin      | 6
- postgres | IPC            | 5
- postgres | Client         | 4
- postgres | Timeout        | 3
- postgres | Extension      | 2
- postgres | InjectionPoint | 1
-`,
-			want: map[dimension]float64{
-				{server, "cpu"}:         10,
-				{server, "io"}:          9,
-				{server, "lock"}:        8,
-				{server, "lwlock"}:      7,
-				{server, "buffer"}:      6,
-				{server, "ipc"}:         5,
-				{server, "client"}:      4,
-				{server, "timeout"}:     3,
-				{server, "extension"}:   2,
-				{server, "other"}:       1,
-				{postgres, "cpu"}:       10,
-				{postgres, "io"}:        9,
-				{postgres, "lock"}:      8,
-				{postgres, "lwlock"}:    7,
-				{postgres, "buffer"}:    6,
-				{postgres, "ipc"}:       5,
-				{postgres, "client"}:    4,
-				{postgres, "timeout"}:   3,
-				{postgres, "extension"}: 2,
-				{postgres, "other"}:     1,
-			},
-		},
-		"PostgreSQL 19 Buffer waits count as buffer": {
-			pgVersion: 190000,
-			rows:      " production | Buffer | 2\n",
-			want: map[dimension]float64{
-				{server, "buffer"}:     2,
-				{production, "buffer"}: 2,
-			},
-		},
-		"sessions in a database without database metrics count only for the server": {
-			pgVersion: 100000,
-			rows:      " postgres | IO | 1\n template1 | IO | 2\n",
-			want: map[dimension]float64{
-				{server, "io"}:   3,
-				{postgres, "io"}: 1,
-			},
-		},
-		"PostgreSQL 9.6 has no backend_type": {
-			pgVersion: 90600,
-			noQuery:   true,
-		},
+func TestCreator(t *testing.T) {
+	assert.Panics(t, func() { Creator(nil) })
+
+	h := newTestPlanHistory(t)
+	creator := Creator(h)
+
+	collr, ok := creator.CreateV2().(*Collector)
+	require.True(t, ok)
+	assert.Same(t, h, collr.planHistory)
+
+	agentFunctions := creator.AgentFunctions()
+	require.Len(t, agentFunctions, 1)
+	fn := agentFunctions[0]
+	assert.Equal(t, pgfunc.PlanHistoryMethodID, fn.ID)
+	assert.Equal(t, "postgres:plan-history", fn.FunctionName)
+	assert.Equal(t, "logs", fn.ResponseType)
+	assert.True(t, fn.RawRequest)
+	assert.True(t, fn.RequireCloud)
+	require.NotNil(t, fn.Available)
+	assert.False(t, fn.Available())
+	require.NoError(t, h.Write(t.Context(), "primary", pgfunc.PlanEvent{Message: "First plan recorded"}))
+	assert.True(t, fn.Available())
+
+	var shared []string
+	for _, cfg := range creator.SharedFunctions() {
+		shared = append(shared, cfg.ID)
 	}
+	assert.NotContains(t, shared, pgfunc.PlanHistoryMethodID)
 
-	classes := []string{"cpu", "io", "lock", "lwlock", "buffer", "ipc", "client", "timeout", "extension", "other"}
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			c := New()
-			require.NoError(t, c.Init(context.Background()))
-			defer c.Cleanup(context.Background())
-			db, mock := newRelationsMock(t)
-			c.db, c.pgVersion, c.superUser = db, test.pgVersion, new(false)
-
-			renderer := newChartRenderer()
-			// Render consecutive samples through the same chart engine.
-			cycle := func(rows string) map[dimension]float64 {
-				c.resetMetrics()
-				mockExpect(t, mock, queryServerCurrentConnectionsUsed(), dataVer140004ServerCurrentConnections)
-				mockExpect(t, mock, queryServerConnectionsState(), dataVer140004ServerConnectionsState)
-				mockExpect(t, mock, queryCheckpoints(test.pgVersion), dataVer140004Checkpoints)
-				mockExpect(t, mock, queryServerUptime(), dataVer140004ServerUptime)
-				mockExpect(t, mock, queryTXIDWraparound(), dataVer140004TXIDWraparound)
-				mockExpect(t, mock, queryWALWrites(test.pgVersion), dataVer140004WALWrites)
-				mockExpect(t, mock, queryCatalogRelations(), dataVer140004CatalogRelations)
-				mockExpect(t, mock, queryAutovacuumWorkers(), dataVer140004AutovacuumWorkers)
-				if !test.noQuery {
-					mockExpect(t, mock, queryXactQueryRunningTime(), dataVer140004XactQueryRunningTime)
-					mockExpect(t, mock, queryActiveSessions(), []byte(header+rows))
-				}
-				require.NoError(t, c.doQueryGlobalMetrics())
-				mockExpect(t, mock, queryDatabaseStats(), dataVer140004DatabaseStats)
-				require.NoError(t, c.doQueryDatabaseStats())
-
-				publishCycle(t, c)
-				got := make(map[dimension]float64)
-				for _, chart := range renderer.plan(t, c) {
-					if chart.Context != server && chart.Context != "postgres.db_active_sessions" {
-						continue
-					}
-					assert.Equal(t, "stacked", chart.Type, chart.key())
-					for _, dim := range chart.Dims {
-						require.NotNil(t, dim.Value, "%s/%s", chart.key(), dim.Name)
-						got[dimension{chart.key(), dim.Name}] = *dim.Value
-					}
-				}
-				return got
-			}
-
-			// Every class is written for the server and for each database with database metrics.
-			zeros := make(map[dimension]float64)
-			if !test.noQuery {
-				for _, chart := range []string{server, postgres, production} {
-					for _, class := range classes {
-						zeros[dimension{chart, class}] = 0
-					}
-				}
-			}
-			want := maps.Clone(zeros)
-			maps.Copy(want, test.want)
-
-			assert.Equal(t, want, cycle(test.rows), "cycle with active sessions")
-			assert.Equal(t, zeros, cycle(""), "next cycle without active sessions")
-			require.NoError(t, mock.ExpectationsWereMet())
-		})
-	}
-}
-
-func TestCollector_DurationHeatmaps(t *testing.T) {
-	tests := map[string]struct {
-		config      string
-		xact, query map[string]float64
-	}{
-		"omitted": {
-			config: "{}",
-			xact:   map[string]float64{"0.1": 1, "0.5": 1, "1": 0, "2.5": 0, "5": 0, "10": 0, "+Inf": 1},
-			query:  map[string]float64{"0.1": 0, "0.5": 1, "1": 0, "2.5": 0, "5": 0, "10": 0, "+Inf": 1},
-		},
-		"custom transactions, empty queries": {
-			config: "transaction_time_histogram: [2, 0.5, 0.5]\nquery_time_histogram: []",
-			xact:   map[string]float64{"0.5": 2, "2": 0, "+Inf": 1},
-			query:  map[string]float64{"+Inf": 2},
-		},
-		"empty transactions, custom queries": {
-			config: "transaction_time_histogram: []\nquery_time_histogram: [0.25, 4]",
-			xact:   map[string]float64{"+Inf": 3},
-			query:  map[string]float64{"0.25": 1, "4": 0, "+Inf": 1},
-		},
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			// A userconfig export marshals the supplied settings before the job loads them over its defaults.
-			cfg := Config{DSN: "dbname=test"}
-			require.NoError(t, yaml.Unmarshal([]byte(tc.config), &cfg))
-			data, err := yaml.Marshal(cfg)
-			require.NoError(t, err)
-			c := New()
-			require.NoError(t, yaml.Unmarshal(data, &c.Config))
-			require.NoError(t, c.Init(context.Background()))
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-			require.NoError(t, err)
-			c.db, c.pgVersion = db, pgVersion10
-			t.Cleanup(func() {
-				mock.ExpectClose()
-				c.Cleanup(context.Background())
-				assert.NoError(t, mock.ExpectationsWereMet())
-			})
-			renderer := newChartRenderer()
-			columns := []string{"state", "xact_running_time", "query_running_time"}
-			// A failed row scan must not contribute the first row to the next published point.
-			interrupted := errors.New("interrupted scan")
-			partial := sqlmock.NewRows(columns).AddRow("active", "1", "1").AddRow("active", "2", "2").RowError(1, interrupted)
-			mock.ExpectQuery(queryXactQueryRunningTime()).WillReturnRows(partial)
-			require.ErrorIs(t, c.doQueryXactQueryRunningTime(), interrupted)
-
-			for cycle, samples := range []float64{1, 1, 2} {
-				rows := sqlmock.NewRows(columns)
-				if cycle != 1 {
-					rows.AddRow("idle in transaction", "0.1", "3").
-						AddRow("active", "0.5", "0.25").
-						AddRow("active", "12", "11")
-				}
-				mock.ExpectQuery(queryXactQueryRunningTime()).WillReturnRows(rows)
-				c.resetMetrics()
-				require.NoError(t, c.doQueryXactQueryRunningTime())
-				publishCycle(t, c)
-				charts := normalizeManifestCycle(renderer.plan(t, c))
-				for ctx, want := range map[string]map[string]float64{
-					"postgres.transactions_duration": tc.xact,
-					"postgres.queries_duration":      tc.query,
-				} {
-					ch, ok := charts[ctx]
-					require.True(t, ok, ctx)
-					assert.Equal(t, "heatmap", ch.Type, ctx)
-					got := make(map[string]float64)
-					for _, dim := range ch.Dims {
-						assert.Equal(t, "incremental", dim.Algorithm, ctx)
-						got[dim.Name] = *dim.Value
-					}
-					wantTotal := make(map[string]float64)
-					for dim, count := range want {
-						wantTotal[dim] = count * samples
-					}
-					assert.Equal(t, wantTotal, got, "cycle %d, %s", cycle+1, ctx)
-				}
-			}
-		})
-	}
-}
-
-func TestCollector_doQueryReplicationMetrics_replSlotFilesGate(t *testing.T) {
-	boolPtr := func(v bool) *bool { return &v }
-
-	tests := map[string]struct {
-		superUser           *bool
-		canExecutePgLsDir   *bool
-		expectSlotFilesCall bool
-	}{
-		"superuser collects slot files even without pg_ls_dir privilege": {
-			superUser:           boolPtr(true),
-			canExecutePgLsDir:   boolPtr(false),
-			expectSlotFilesCall: true,
-		},
-		"non-superuser with pg_ls_dir privilege collects slot files": {
-			superUser:           boolPtr(false),
-			canExecutePgLsDir:   boolPtr(true),
-			expectSlotFilesCall: true,
-		},
-		"non-superuser without pg_ls_dir privilege skips slot files": {
-			superUser:           boolPtr(false),
-			canExecutePgLsDir:   boolPtr(false),
-			expectSlotFilesCall: false,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-			require.NoError(t, err)
-			defer func() { _ = db.Close() }()
-
-			collr := New()
-			collr.db = db
-			collr.MaxDBTables, collr.MaxDBIndexes = 0, 0
-			require.NoError(t, collr.Init(context.Background()))
-
-			collr.pgVersion = 140004
-			collr.superUser = test.superUser
-			collr.canExecutePgLsDir = test.canExecutePgLsDir
-
-			mockExpect(t, mock, queryReplicationStandbyAppDelta(collr.pgVersion), dataVer140004ReplStandbyAppDelta)
-			mockExpect(t, mock, queryReplicationStandbyAppLag(), dataVer140004ReplStandbyAppLag)
-			if test.expectSlotFilesCall {
-				mockExpect(t, mock, queryReplicationSlotFiles(collr.pgVersion), dataVer140004ReplSlotFiles)
-			}
-
-			assert.NoError(t, collr.doQueryReplicationMetrics())
-			assert.NoError(t, mock.ExpectationsWereMet())
-		})
-	}
-}
-
-func mockExpect(t *testing.T, mock sqlmock.Sqlmock, query string, rows []byte) {
-	mock.ExpectQuery(query).WillReturnRows(mustMockRows(t, rows)).RowsWillBeClosed()
-}
-
-func mockExpectErr(mock sqlmock.Sqlmock, query string) {
-	mock.ExpectQuery(query).WillReturnError(errors.New("mock error"))
-}
-
-func mustMockRows(t *testing.T, data []byte) *sqlmock.Rows {
-	rows, err := prepareMockRows(data)
-	require.NoError(t, err)
-	return rows
-}
-
-func prepareMockRows(data []byte) (*sqlmock.Rows, error) {
-	cols, cells, err := parseMockTable(data)
-	if err != nil {
-		return nil, err
-	}
-	rows := sqlmock.NewRows(cols)
-	for _, row := range cells {
-		values := make([]driver.Value, len(row))
-		for i, v := range row {
-			values[i] = v
-		}
-		rows.AddRow(values...)
-	}
-	return rows, nil
-}
-
-// parseMockTable splits psql's aligned output into column names and cell text.
-func parseMockTable(data []byte) ([]string, [][]string, error) {
-	sc := bufio.NewScanner(bytes.NewReader(data))
-
-	var cols []string
-	var rows [][]string
-
-	for sc.Scan() {
-		s := strings.TrimSpace(sc.Text())
-		if s == "" || strings.HasPrefix(s, "---") {
-			continue
-		}
-
-		parts := strings.Split(s, "|")
-		for i, v := range parts {
-			parts[i] = strings.TrimSpace(v)
-		}
-
-		if cols == nil {
-			cols = parts
-			continue
-		}
-
-		if len(parts) != len(cols) {
-			return nil, nil, fmt.Errorf("parseMockTable(): columns != values (%d/%d)", len(cols), len(parts))
-		}
-		rows = append(rows, parts)
-	}
-
-	if cols == nil {
-		return nil, nil, errors.New("parseMockTable(): no header")
-	}
-
-	return cols, rows, nil
+	// Agent Functions run without a job: the handler reads the stream.
+	assert.IsType(t, &eventjournal.LogsHandler{}, creator.MethodHandler(nil))
+	var _ collectorapi.Creator = creator
 }

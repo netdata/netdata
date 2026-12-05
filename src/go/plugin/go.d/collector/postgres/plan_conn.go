@@ -7,33 +7,8 @@ import (
 	"database/sql"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 )
-
-// ConnectDatabase opens a connection of its own for one Function request, to the named database with the job's DSN
-// and authentication. It never shares a connection with metric collection.
-func (d functionDeps) ConnectDatabase(ctx context.Context, database string) (pgfunc.PlanConn, error) {
-	c := d.collector
-	cfg, err := planConnConfig(c.DSN, database)
-	if err != nil {
-		return nil, err
-	}
-	if c.CloudAuth.IsEnabled() {
-		if err := c.azureADBeforeConnect(ctx, cfg); err != nil {
-			return nil, err
-		}
-	}
-	conn, err := pgx.ConnectConfig(ctx, cfg)
-	if err != nil {
-		return nil, err
-	}
-	return planConn{
-		conn: conn.PgConn(),
-	}, nil
-}
 
 // planConn runs plan requests on the wire protocol directly, which decides whether a text may hold several
 // statements.

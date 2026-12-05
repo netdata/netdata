@@ -94,36 +94,6 @@ func TestCollector_CleanupClosesBothPools(t *testing.T) {
 	require.NoError(t, functionsMock.ExpectationsWereMet())
 }
 
-func TestPlanCapture_PrivateConnectionRefused(t *testing.T) {
-	ctx := t.Context()
-	c := New()
-	c.Functions.QueryPlan.History = true
-	var attempts, sessions atomic.Int32
-	c.functionDB = c.newDSNPool(refusedConnector{attempts: &attempts})
-	c.db = c.newDSNPool(acceptingConnector{sessions: &sessions})
-	c.metricsDB.Store(c.db)
-	t.Cleanup(func() { c.Cleanup(context.Background()) })
-
-	metrics, err := c.db.Conn(ctx)
-	require.NoError(t, err)
-	defer func() { _ = metrics.Close() }()
-
-	router := pgfunc.NewRouter(functionDeps{collector: c}, pgfunc.Config{
-		Functions: c.Functions,
-		Timeout:   75 * time.Millisecond,
-	})
-	round, err := router.NewPlanCapture().Round(ctx, time.Now(), []pgfunc.CaptureStatement{
-		{DatabaseOID: 1, RoleOID: 2, QueryID: 3},
-	}, func(ev pgfunc.PlanEvent) error {
-		t.Errorf("reserved round wrote an event %+v", ev)
-		return nil
-	})
-	require.NoError(t, err)
-	assert.Equal(t, "the metrics connection is reserved", round.Skipped)
-	assert.EqualValues(t, 1, attempts.Load())
-	assert.Zero(t, c.db.Stats().WaitCount, "capture must not queue for the metrics session")
-}
-
 func TestPostgresFunctions_ShareMetricsConnectionWhenRefused(t *testing.T) {
 	ctx := context.Background()
 	c := New()

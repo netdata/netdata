@@ -54,34 +54,6 @@ func (c *Collector) relationsFor(db *sql.DB) *databaseRelations {
 	return c.relations[db]
 }
 
-// forEachDatabase passes an empty name for the DSN database.
-func (c *Collector) forEachDatabase(fn func(name string, db *sql.DB)) {
-	fn("", c.db)
-	for name, conn := range c.dbConns {
-		if conn.db != nil {
-			fn(name, conn.db)
-		}
-	}
-}
-
-func (c *Collector) warnDatabaseQuery(operation, dbname string, err error) {
-	target := "the DSN database"
-	if dbname != "" {
-		target = "database '" + dbname + "'"
-	}
-	c.Limit("postgres:"+operation+":"+dbname, 1, queryWarningEvery).
-		Warningf("querying PostgreSQL %s in %s: %v", operation, target, err)
-}
-
-func (c *Collector) queryEachDatabase(operation string, query func(*sql.DB) error) error {
-	c.forEachDatabase(func(name string, db *sql.DB) {
-		if err := query(db); err != nil {
-			c.warnDatabaseQuery(operation, name, err)
-		}
-	})
-	return nil
-}
-
 func (c *Collector) refreshRelations(now time.Time) {
 	c.forEachDatabase(func(name string, db *sql.DB) {
 		r := c.relationsFor(db)

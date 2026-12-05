@@ -141,3 +141,17 @@ func rowPercentages(sent bool, a, b incDelta) (float64, float64) {
 	}
 	return 100 * float64(da) / float64(total), 100 * float64(db) / float64(total)
 }
+
+func calcPercentage(value, total int64) (v int64) {
+	if total == 0 {
+		return 0
+	}
+	if v = value * 100 / total; v < 0 {
+		v = -v
+	}
+	return v
+}
+
+func calcDeltaPercentage(a, b incDelta) int64 {
+	return calcPercentage(a.delta(), a.delta()+b.delta())
+}
