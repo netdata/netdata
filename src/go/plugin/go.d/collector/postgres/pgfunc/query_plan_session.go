@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/explain"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 // genericPlan is a statement's estimated generic plan and the session PostgreSQL planned it in.
@@ -166,6 +165,46 @@ func readTargetStartup(
 	return startup, nil
 }
 
+// An unverifiable target is unavailable. Preserve the shared cancellation and timeout responses.
+func (t functionTimeout) verificationError(ctx context.Context, err error, format string, args ...any) *funcapi.FunctionResponse {
+	resp := t.queryError(ctx, err, format, args...)
+	if resp.Status == 500 {
+		resp.Status = 503
+	}
+	return resp
+}
+
+// A transaction pooler may acquire the real backend only when it receives BEGIN.
+func (t functionTimeout) targetAcquisitionError(ctx context.Context, err error, database, operation string) *funcapi.FunctionResponse {
+	cause := err
+	var connectErr *pgconn.ConnectError
+	if errors.As(err, &connectErr) {
+		// pgx joins failed endpoint attempts in order. Classify the last and keep the full diagnostic.
+		var attempts interface{ Unwrap() []error }
+		if errors.As(connectErr.Unwrap(), &attempts) {
+			if all := attempts.Unwrap(); len(all) > 0 {
+				cause = all[len(all)-1]
+			}
+		}
+	}
+	if resp := t.interruption(ctx, cause); resp != nil {
+		return resp
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(cause, &pgErr) && pgErr.Code == sqlStateTooManyConnections {
+		return funcapi.ErrorResponse(503, "the server refused a connection to database %q because of a "+
+			"connection limit; a query plan needs one connection besides the metrics connection", database)
+	}
+	return funcapi.InternalErrorResponse("%s %q: %v", operation, database, err)
+}
+
+// SQLSTATE codes a plan request maps to its own statuses.
+const (
+	sqlStateTooManyConnections = "53300"
+	sqlStateLockNotAvailable   = "55P03"
+	sqlStateUnknownDatabase    = "3D000"
+)
+
 // readExplainPlan asks PostgreSQL for one generic plan and checks it before any rows are rendered.
 // GENERIC_PLAN needs the simple protocol, which can run multiple statements. First use the extended
 // protocol to require a single statement: parse PREPARE on PostgreSQL 16+, or run PREPARE on 12–15.
@@ -280,43 +319,6 @@ func planError(
 		return funcapi.ErrorResponse(400, "PostgreSQL cannot plan the statement from its text: %s", pgErr.Message)
 	}
 	return timeout.queryError(ctx, err, format, args...)
-}
-
-// planHelp describes the plan: what it is, the statement, and what it was planned with.
-func planHelp(version int, stmt *viewStatement, planningRole string, path searchPathSetting, schemas string, plan *explain.Plan) string {
-	route := "EXPLAIN (GENERIC_PLAN)"
-	if version < pgVersion16 {
-		route = "PREPARE with plan_cache_mode = force_generic_plan"
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s For placeholders such as $1, PostgreSQL infers the type from the recorded SQL. "+
-		"A different type in the original statement can change the comparison operator and whether PostgreSQL uses an index. "+
-		"Planned with %s on PostgreSQL %d.\n\n", genericPlanHelp, route, version/10000)
-	value := path.value
-	if value == "" {
-		value = "(empty)"
-	}
-	fmt.Fprintf(&b, "Database: %s. Recorded role: %s. Planning role: %s. search_path: %s. Source: %s. Effective schemas: %s.\n",
-		orUnknown(stmt.database), orUnknown(stmt.roleName), planningRole, value, path.source, schemas)
-	b.WriteString("The search path uses current defaults. The statistics view omits application-session overrides. Row-level security and other planner settings follow the planning session.\n")
-
-	// The plan session sets plan_cache_mode and search_path itself; the route and the line above name them.
-	var settings []string
-	for key, value := range plan.Settings() {
-		if key != "plan_cache_mode" && key != "search_path" {
-			settings = append(settings, key+" = "+value)
-		}
-	}
-	if len(settings) > 0 {
-		slices.Sort(settings)
-		fmt.Fprintf(&b, "Planner settings that differ from their defaults: %s.\n", strings.Join(settings, ", "))
-	}
-	if stmt.squashedList {
-		b.WriteString("pg_stat_statements merged a list of constants into one placeholder, so this is the plan " +
-			"for a one-element list.\n")
-	}
-	fmt.Fprintf(&b, "\nStatement: %s", strmutil.TruncateText(stmt.text, maxQueryTextLength))
-	return b.String()
 }
 
 // StartupMessage uses the catalog bytes of datname, even when the client reads SQL results in UTF8.

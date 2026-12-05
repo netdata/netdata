@@ -33,18 +33,6 @@ func statementParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 	}
 }
 
-// queryPlanRequest holds the ranked previews and, for a data request, the statement and the plan to show.
-type queryPlanRequest struct {
-	options           []funcapi.ParamOption
-	statement         *viewStatement
-	sharedMetricsConn bool
-
-	recorder planRecorder
-	choice   string                // the plan selector value
-	plans    []recordedPlanSummary // the statement's recorded plans
-	recorded *recordedPlanSummary  // the recorded plan to show; nil to explain the statement
-}
-
 // The dashboard replaces its options on every successful response and needs the displayed ID for its next refresh.
 func (s queryPlanRequest) selector() []funcapi.ParamConfig {
 	options := s.options

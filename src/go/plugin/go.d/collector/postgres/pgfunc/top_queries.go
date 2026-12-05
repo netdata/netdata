@@ -258,14 +258,6 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, time
 	}
 }
 
-// noQueryStatsResponse says how to install a query statistics extension.
-func noQueryStatsResponse() *funcapi.FunctionResponse {
-	return funcapi.UnavailableResponse("No query statistics extension is installed in this database. " +
-		"Choose pg_stat_monitor (recommended) or pg_stat_statements. Check SHOW shared_preload_libraries. " +
-		"If the chosen library is missing, append it to the existing list in the server configuration and restart PostgreSQL. " +
-		"Then connect to this database and run CREATE EXTENSION pg_stat_monitor or CREATE EXTENSION pg_stat_statements for the chosen library.")
-}
-
 // resolveSortColumn returns the requested sort option when available, else the default one.
 func resolveSortColumn(requested string, cols []statementColumn) string {
 	var fallback string
