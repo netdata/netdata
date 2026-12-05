@@ -14,7 +14,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
-// Plan history retention: at most 1 GiB and 90 days for all jobs together.
+// All jobs share this journal policy. An archive's age is measured from its newest entry.
 const (
 	planHistoryMaxSize     = 1 << 30
 	planHistoryMaxDuration = "90d"
