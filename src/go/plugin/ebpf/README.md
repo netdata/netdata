@@ -471,7 +471,7 @@ On Linux amd64 and arm64, the `dns` job supplies the installed network viewer’
 network namespace. The table shows the domain, query type, transport, IP family,
 server address, latency and result. An idle job publishes an empty table.
 
-The job reads packets continuously. Its only setting, `update_every`, controls how
+The job reads packets continuously. Its `update_every` setting controls how
 often it publishes the most recent 20 seconds of completed queries. The default is
 10 seconds and the supported range is 1–20 seconds. If more than 20 seconds
 pass between publications, a query can expire before it appears. At the maximum
@@ -500,6 +500,8 @@ or private `/dev/shm` mount.
 If the Agent kills the plugin, Linux closes its packet socket and releases its
 filter. The last shared snapshot can remain visible for twice the job interval
 plus five seconds. A new native writer can reclaim a verified dead generation.
+If the shared memory is locked at startup, the job tries again automatically.
+The default `autodetection_retry` interval is five seconds for retryable startup failures.
 
 ## Arena drop charts
 
