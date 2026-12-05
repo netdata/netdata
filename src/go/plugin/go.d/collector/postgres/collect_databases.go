@@ -28,42 +28,42 @@ func (c *Collector) collectDatabases() error {
 func (c *Collector) collectDatabaseStats() error {
 	q := queryDatabaseStats()
 
-	var db string
+	var m *dbMetrics
 	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "datname":
-			db = value
-			c.getDBMetrics(db).updated = true
+			m = c.getDBMetrics(value)
+			m.updated = true
 		case "numbackends":
-			c.getDBMetrics(db).numBackends = parseInt(value)
+			m.numBackends = parseInt(value)
 		case "datconnlimit":
-			c.getDBMetrics(db).datConnLimit = parseInt(value)
+			m.datConnLimit = parseInt(value)
 		case "xact_commit":
-			c.getDBMetrics(db).xactCommit.last = parseInt(value)
+			m.xactCommit.last = parseInt(value)
 		case "xact_rollback":
-			c.getDBMetrics(db).xactRollback.last = parseInt(value)
+			m.xactRollback.last = parseInt(value)
 		case "blks_read_bytes":
-			c.getDBMetrics(db).blksRead.last = parseInt(value)
+			m.blksRead.last = parseInt(value)
 		case "blks_hit_bytes":
-			c.getDBMetrics(db).blksHit.last = parseInt(value)
+			m.blksHit.last = parseInt(value)
 		case "tup_returned":
-			c.getDBMetrics(db).tupReturned.last = parseInt(value)
+			m.tupReturned.last = parseInt(value)
 		case "tup_fetched":
-			c.getDBMetrics(db).tupFetched.last = parseInt(value)
+			m.tupFetched.last = parseInt(value)
 		case "tup_inserted":
-			c.getDBMetrics(db).tupInserted = parseInt(value)
+			m.tupInserted = parseInt(value)
 		case "tup_updated":
-			c.getDBMetrics(db).tupUpdated = parseInt(value)
+			m.tupUpdated = parseInt(value)
 		case "tup_deleted":
-			c.getDBMetrics(db).tupDeleted = parseInt(value)
+			m.tupDeleted = parseInt(value)
 		case "conflicts":
-			c.getDBMetrics(db).conflicts = parseInt(value)
+			m.conflicts = parseInt(value)
 		case "temp_files":
-			c.getDBMetrics(db).tempFiles = parseInt(value)
+			m.tempFiles = parseInt(value)
 		case "temp_bytes":
-			c.getDBMetrics(db).tempBytes = parseInt(value)
+			m.tempBytes = parseInt(value)
 		case "deadlocks":
-			c.getDBMetrics(db).deadlocks = parseInt(value)
+			m.deadlocks = parseInt(value)
 		}
 	})
 }
@@ -71,13 +71,13 @@ func (c *Collector) collectDatabaseStats() error {
 func (c *Collector) collectDatabaseSize() error {
 	q := queryDatabaseSize(c.server.version)
 
-	var db string
+	var m *dbMetrics
 	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "datname":
-			db = value
+			m = c.getDBMetrics(value)
 		case "size":
-			c.getDBMetrics(db).size = new(parseInt(value))
+			m.size = new(parseInt(value))
 		}
 	})
 }
@@ -85,22 +85,22 @@ func (c *Collector) collectDatabaseSize() error {
 func (c *Collector) collectDatabaseConflicts() error {
 	q := queryDatabaseConflicts()
 
-	var db string
+	var m *dbMetrics
 	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "datname":
-			db = value
-			c.getDBMetrics(db).updated = true
+			m = c.getDBMetrics(value)
+			m.updated = true
 		case "confl_tablespace":
-			c.getDBMetrics(db).conflTablespace = parseInt(value)
+			m.conflTablespace = parseInt(value)
 		case "confl_lock":
-			c.getDBMetrics(db).conflLock = parseInt(value)
+			m.conflLock = parseInt(value)
 		case "confl_snapshot":
-			c.getDBMetrics(db).conflSnapshot = parseInt(value)
+			m.conflSnapshot = parseInt(value)
 		case "confl_bufferpin":
-			c.getDBMetrics(db).conflBufferpin = parseInt(value)
+			m.conflBufferpin = parseInt(value)
 		case "confl_deadlock":
-			c.getDBMetrics(db).conflDeadlock = parseInt(value)
+			m.conflDeadlock = parseInt(value)
 		}
 	})
 }
@@ -108,13 +108,14 @@ func (c *Collector) collectDatabaseConflicts() error {
 func (c *Collector) collectDatabaseLocks() error {
 	q := queryDatabaseLocks()
 
-	var db, mode string
+	var m *dbMetrics
+	var mode string
 	var granted bool
 	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "datname":
-			db = value
-			c.getDBMetrics(db).updated = true
+			m = c.getDBMetrics(value)
+			m.updated = true
 		case "mode":
 			mode = value
 		case "granted":
@@ -124,7 +125,7 @@ func (c *Collector) collectDatabaseLocks() error {
 			if i < 0 {
 				return
 			}
-			if m := c.getDBMetrics(db); granted {
+			if granted {
 				m.locksHeld[i] = parseInt(value)
 			} else {
 				m.locksAwaited[i] = parseInt(value)
