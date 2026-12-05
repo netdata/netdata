@@ -235,7 +235,7 @@ func TestRestartContinuationStorePause(t *testing.T) {
 				require.NotNil(t, fixture.current)
 				staleReady = fixture.commands.next(t, "internal/jobs/runtime-ready")
 			}
-			stop, stopped, err := fixture.controller.PlanSecretDependentStop(fixture.config.FullName())
+			stop, stopped, err := fixture.controller.PlanDependentStop(fixture.config.FullName())
 			require.NoError(t, err)
 			fixture.current = applyActivationTestSubmission(t, activationTestSubmission{
 				plan: stop,
@@ -245,7 +245,7 @@ func TestRestartContinuationStorePause(t *testing.T) {
 			require.True(t, didStop)
 			require.Nil(t, fixture.current)
 			fixture.snapshot.Load().current.Store(false)
-			start, _, err := fixture.controller.PlanSecretDependentStart(fixture.config.FullName())
+			start, _, err := fixture.controller.PlanDependentStart(fixture.config.FullName())
 			require.NoError(t, err)
 			fixture.current = applyActivationTestSubmission(t, activationTestSubmission{
 				plan: start,

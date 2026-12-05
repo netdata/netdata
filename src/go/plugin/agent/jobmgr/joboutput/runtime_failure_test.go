@@ -693,11 +693,11 @@ func TestRuntimeStartupFailureUsesEveryActivationPath(t *testing.T) {
 			var err error
 			if path == "secret" {
 				require.NoError(t, permit.AbortUnused())
-				stopPlan, _, planErr := controller.PlanSecretDependentStop(cfg.FullName())
+				stopPlan, _, planErr := controller.PlanDependentStop(cfg.FullName())
 				require.NoError(t, planErr)
 				current = runtimeTestApplyNotification(t, stopPlan, current)
 				require.Nil(t, current)
-				plan, _, planErr := controller.PlanSecretDependentStart(cfg.FullName())
+				plan, _, planErr := controller.PlanDependentStart(cfg.FullName())
 				require.NoError(t, planErr)
 				prepared, err = plan.Transaction.Prepare(t.Context(), nil,
 					lifecycle.ResourceTransactionScope{

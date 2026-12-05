@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSecretDependentStopQuiescesEnabledIntent(t *testing.T) {
+func TestDependentStopQuiescesEnabledIntent(t *testing.T) {
 	for name, test := range map[string]struct {
 		status    dyncfg.Status
 		installed bool
@@ -88,7 +88,7 @@ func TestSecretDependentStopQuiescesEnabledIntent(t *testing.T) {
 			if current != nil {
 				scope.Current = current.Identity()
 			}
-			work, stopped, err := controller.PlanSecretDependentStop(scope.ID)
+			work, stopped, err := controller.PlanDependentStop(scope.ID)
 			require.NoError(t, err)
 			transaction, err := work.Transaction.Prepare(t.Context(), current, scope, lifecycle.LongLivedPermit{})
 			require.NoError(t, err)
@@ -117,7 +117,7 @@ func TestSecretDependentStopQuiescesEnabledIntent(t *testing.T) {
 	}
 }
 
-func TestSecretDependentStartResumesWithoutPreflight(t *testing.T) {
+func TestDependentStartResumesWithoutPreflight(t *testing.T) {
 	for _, deadline := range []bool{false, true} {
 		t.Run(map[bool]string{false: "apply", true: "child deadline"}[deadline], func(t *testing.T) {
 			controller, graph, _, _, state := newDynCfgJobTestHarness(t)
@@ -131,7 +131,7 @@ func TestSecretDependentStartResumesWithoutPreflight(t *testing.T) {
 			config := factoryTestConfig(false).SetSourceType(confgroup.TypeDyncfg)
 			seedSecretPausedTest(t, controller, graph, config)
 			commands := bindSecretRestartTestWorkers(t, controller)
-			work, started, err := controller.PlanSecretDependentStart(config.FullName())
+			work, started, err := controller.PlanDependentStart(config.FullName())
 			require.NoError(t, err)
 			require.False(t, work.Transaction.AllocateSuccessor)
 			require.Empty(t, work.YieldClaimOnPrepare)
@@ -167,7 +167,7 @@ func TestSecretDependentStartResumesWithoutPreflight(t *testing.T) {
 	}
 }
 
-func TestSecretDependentStartDoesNotEnablePassiveDisabledOrRemovedJobs(t *testing.T) {
+func TestDependentStartDoesNotEnablePassiveDisabledOrRemovedJobs(t *testing.T) {
 	for name, status := range map[string]dyncfg.Status{
 		"passive": dyncfg.StatusAccepted, "disabled": dyncfg.StatusDisabled, "removed": "",
 	} {
@@ -178,7 +178,7 @@ func TestSecretDependentStartDoesNotEnablePassiveDisabledOrRemovedJobs(t *testin
 			if name != "removed" {
 				seedDynCfgJobGraphRecord(t, controller, graph, config, status)
 			}
-			work, started, err := controller.PlanSecretDependentStart(config.FullName())
+			work, started, err := controller.PlanDependentStart(config.FullName())
 			require.NoError(t, err)
 			transaction, err := work.Transaction.Prepare(t.Context(), nil,
 				lifecycle.ResourceTransactionScope{
@@ -198,14 +198,14 @@ func TestSecretDependentStartDoesNotEnablePassiveDisabledOrRemovedJobs(t *testin
 	}
 }
 
-func TestSecretDependentDeadlineCannotResumeRevokedGeneration(t *testing.T) {
+func TestDependentDeadlineCannotResumeRevokedGeneration(t *testing.T) {
 	for _, remove := range []bool{false, true} {
 		t.Run(map[bool]string{false: "disabled", true: "removed"}[remove], func(t *testing.T) {
 			controller, graph, _, _, _ := newDynCfgJobTestHarness(t)
 			config := factoryTestConfig(false).SetSourceType(confgroup.TypeDyncfg)
 			seedSecretPausedTest(t, controller, graph, config)
 			commands := bindSecretRestartTestWorkers(t, controller)
-			_, started, err := controller.PlanSecretDependentStart(config.FullName())
+			_, started, err := controller.PlanDependentStart(config.FullName())
 			require.NoError(t, err)
 			record, _ := graph.Lookup(config.FullName())
 			target := dynCfgTarget{
@@ -254,7 +254,7 @@ func seedSecretPausedTest(t *testing.T, controller *DynCfgJobController, graph *
 	)
 	require.NoError(t, err)
 	require.Nil(t, runtimeTestApply(t, enabled))
-	plan, stopped, err := controller.PlanSecretDependentStop(config.FullName())
+	plan, stopped, err := controller.PlanDependentStop(config.FullName())
 	require.NoError(t, err)
 	prepared, err := plan.Transaction.Prepare(t.Context(), nil, scope, lifecycle.LongLivedPermit{})
 	require.NoError(t, err)
