@@ -18,28 +18,23 @@ const PgsmPlanTextLimit = 1023
 // an earlier one, which the budget does not count, have the rest of the limit less that line.
 const pgsmFingerprintBudget = 512
 
+// The budget counts the column qualifiers of property lines by two rules that recorded fingerprints depend on: each
+// qualifier of a node counted on its own takes one byte whatever its spelling (oneByteQualifier), and the qualifiers
+// of an Append member, which counts through its shape, take none (omitQualifier).
+func oneByteQualifier(string) string { return "r" }
+
 func omitQualifier(string) string { return "" }
 
 // PgsmFingerprintText returns the part of a pg_stat_monitor plan text its fingerprint covers: whole nodes, the first
 // one always, while the text with its constants replaced stays within pgsmFingerprintBudget bytes. A member of an
 // Append or Merge Append counts its shape (pgsmMemberShape) with its children, and a member alike an earlier one
 // counts nothing, as the fingerprint counts it once: a new partition scanned like the others, or values that select
-// other partitions scanned alike, leave the covered nodes alike.
-//
-// A cut text first loses its last line, which may hold a part of a node or a property, and its last node, which may
-// have lost properties or children: whether all of it fits the budget is unknown. Only the top node, when it is the
-// last, keeps its line.
+// other partitions scanned alike, leave the covered nodes alike. A cut text first loses its incomplete tail
+// (dropIncompleteTail).
 func PgsmFingerprintText(text string, truncated bool) string {
 	lines := textPlanLines(text)
 	if truncated {
-		lines = lines[:len(lines)-1]
-		last := 0
-		for i := 1; i < len(lines); i++ {
-			if isChildNodeLine(lines[i]) {
-				last = i
-			}
-		}
-		lines = lines[:min(max(last, 1), len(lines))]
+		lines = dropIncompleteTail(lines)
 	}
 
 	type openNode struct {
@@ -78,11 +73,10 @@ func PgsmFingerprintText(text string, truncated bool) string {
 
 		if node.counted {
 			// Count the printed layout and the physical object/index, with no charge for a scan alias.
-			// In property lines every column qualifier occupies one byte regardless of its spelling.
 			prefix := len(lines[start]) - len(strings.TrimPrefix(strings.TrimLeft(lines[start], " "), childArrow))
 			size += prefix + len(identity.physicalText()) + 1
 			for _, line := range lines[start+1 : next] {
-				size += len(normalizePlanExpr(line, func(string) string { return "r" })) + 1
+				size += len(normalizePlanExpr(line, oneByteQualifier)) + 1
 			}
 		}
 		if size > pgsmFingerprintBudget && start > 0 {
@@ -94,6 +88,20 @@ func PgsmFingerprintText(text string, truncated bool) string {
 		end, start = next, next
 	}
 	return strings.Join(lines[:end], "\n")
+}
+
+// dropIncompleteTail drops the lines of a cut text that may be incomplete: the last line, which may hold a part of a
+// node or a property, and the last node, which may have lost properties or children, so whether all of it fits the
+// budget is unknown. Only the top node, when it is the last, keeps its line.
+func dropIncompleteTail(lines []string) []string {
+	lines = lines[:len(lines)-1]
+	last := 0
+	for i := 1; i < len(lines); i++ {
+		if isChildNodeLine(lines[i]) {
+			last = i
+		}
+	}
+	return lines[:min(max(last, 1), len(lines))]
 }
 
 // Including the printed size keeps the budget independent of member order when two
@@ -116,8 +124,9 @@ func (members pgsmMemberSet) charge(shape json.RawMessage, size int) int {
 	return size
 }
 
-// pgsmMemberShape uses the same structural identity as the final fingerprint to deduplicate members.
-// The budget counts printed bytes, excluding physical names and qualifiers as before.
+// pgsmMemberShape returns the shape of the Append member that starts the lines, in the structural identity the
+// fingerprint uses, so alike members count once, and its size: for each node line its indentation and node name,
+// without the arrow, object and index, and its property lines without column qualifiers (omitQualifier).
 func pgsmMemberShape(lines []string, col int, outer *scanBindings) (json.RawMessage, int) {
 	var sizes []int
 	end := 0
