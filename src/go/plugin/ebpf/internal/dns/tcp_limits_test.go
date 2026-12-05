@@ -130,6 +130,49 @@ func TestTCPAlignedQueryKeepsItsHandshakeAtDirectionLimit(t *testing.T) {
 	require.Empty(t, flows.tcp.connections)
 }
 
+func TestTCPAlignedReconnectAfterCompletedQuery(t *testing.T) {
+	link := tcpTestPeer(tcpDirectionLimit)
+	q := tcpPayload(dnsMessage(t, 7, "reuse.test.", dnsmessage.TypeA, false, 0))
+	r := tcpPayload(dnsMessage(t, 7, "reuse.test.", dnsmessage.TypeA, true, 0))
+	for _, tc := range []struct {
+		name  string
+		admit bool
+		reset bool
+	}{
+		{name: "aligned reply"},
+		{name: "aligned reset", reset: true},
+		{name: "admitted reply", admit: true},
+		{name: "admitted reset", admit: true, reset: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var flows tracker
+			for i := range tcpDirectionLimit {
+				flows.observeFrame(tcpTestPeer(i).frameWithTCPHeader(nil, false, 99, testTCPSYN), 1)
+			}
+			flows.observeFrame(link.frameWithTCPHeaderAndAck(q, false, 5000, testTCPACK, 9000), 10)
+			flows.observeFrame(link.frameWithTCPHeaderAndAck(r, true, 9000, testTCPACK, 5000+uint32(len(q))), 20)
+			if tc.admit {
+				flows.observeFrame(tcpTestPeer(0).frameWithTCPHeader(nil, false, 100, testTCPRST), 25)
+			}
+
+			// Capture resumes at the first query of the new connection. Its
+			// retransmitted SYN-ACK confirms the opening after that query.
+			flows.observeFrame(link.frameWithTCPHeaderAndAck(q, false, 500, testTCPACK, 900), 30)
+			flows.observeFrame(link.tcpSYNACK(899, 500), 32)
+			if tc.reset {
+				flows.observeFrame(link.frameWithTCPHeaderAndAck(nil, true, 900, testTCPRST|testTCPACK, 500+uint32(len(q))), 35)
+			}
+			flows.observeFrame(link.frameWithTCPHeaderAndAck(r, true, 900, testTCPACK, 500+uint32(len(q))), 40)
+			want := link.tcpFlow("reuse.test", dnsmessage.TypeA, 40, 10)
+			if tc.reset {
+				want = link.tcpFlow("reuse.test", dnsmessage.TypeA, 30+queryTimeoutUsec, 0)
+				want.TimedOut = true
+			}
+			require.Equal(t, []Flow{link.tcpFlow("reuse.test", dnsmessage.TypeA, 20, 10), want}, flows.snapshot(40+queryTimeoutUsec))
+		})
+	}
+}
+
 func TestTCPRecentAlignedHandshakesStayBounded(t *testing.T) {
 	var flows tracker
 	for i := range tcpDirectionLimit {
