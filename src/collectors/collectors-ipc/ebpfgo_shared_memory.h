@@ -15,7 +15,22 @@
 // Established page-cache charts report 100% in an interval with no counted accesses.
 static inline uint64_t ebpfgo_cachestat_hit_ratio(uint64_t hits, uint64_t misses)
 {
-    return hits || misses ? (uint64_t)(100.0 * hits / ((double)hits + (double)misses)) : 100;
+    if (!misses)
+        return 100;
+
+    if (hits <= UINT64_MAX / 100 && misses <= UINT64_MAX - hits)
+        return hits * 100 / (hits + misses);
+
+    // Split the total into 100 * whole + remainder without overflowing.
+    uint64_t remainder = hits % 100 + misses % 100;
+    uint64_t whole = hits / 100 + misses / 100 + remainder / 100;
+    remainder %= 100;
+
+    // At this scale whole is larger than 100. Ignoring the remainder can
+    // overestimate the percentage by at most one. Test the exact boundary.
+    uint64_t percent = hits / whole;
+    uint64_t extra_hits = (percent * remainder + 99) / 100;
+    return hits % whole < extra_hits ? percent - 1 : percent;
 }
 
 typedef struct netdata_ebpfgo_shared_pid_memory {
