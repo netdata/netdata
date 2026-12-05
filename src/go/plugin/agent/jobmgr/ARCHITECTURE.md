@@ -1045,7 +1045,10 @@ or declared against declared.
   only its node is dropped, which wakes the jobs refused on that node. A refusal resolves nothing, so a refused changed
   configuration leaves the claim dormant, as any changed configuration that has not resolved does. Interactive UPDATE
   and RESTART also check their preflight and reply `400` naming the other job; a RESTART whose activation meets a
-  conflict after its preflight is answered the same way while the job waits. ENABLE keeps its contract: it accepts
+  conflict after its preflight is answered the same way while the job waits. The check at the standby commit and at
+  installation is the authoritative one; the `400` of an interactive UPDATE comes from its preflight. When admission
+  validation yields the graph claim (only modules with activation dependencies) and another job takes the node
+  meanwhile, the UPDATE is accepted and the job waits with the warning instead. ENABLE keeps its contract: it accepts
   enabled intent, and the activation waits.
 - **Vnode edits.** A vnode `add` or `update` that would make its jobs break the rule is rejected with `400`. A committed
   edit that changes the vnode's sharing, unit or GUID while it is shared on either side rebuilds its jobs: the gate
