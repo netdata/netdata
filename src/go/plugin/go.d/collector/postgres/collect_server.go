@@ -3,61 +3,30 @@
 package postgres
 
 import (
-	"fmt"
+	"database/sql"
 	"slices"
 	"strconv"
+	"time"
 )
 
-func (c *Collector) collectServerMetrics() error {
-	if err := c.collectConnectionsUsed(); err != nil {
-		return fmt.Errorf("querying server connections used error: %v", err)
-	}
-	if err := c.collectConnectionsState(); err != nil {
-		return fmt.Errorf("querying server connections state error: %v", err)
-	}
-	if err := c.collectCheckpoints(); err != nil {
-		return fmt.Errorf("querying database conflicts error: %v", err)
-	}
-	if err := c.collectUptime(); err != nil {
-		return fmt.Errorf("querying server uptime error: %v", err)
-	}
-	if err := c.collectTXIDWraparound(); err != nil {
-		return fmt.Errorf("querying txid wraparound error: %v", err)
-	}
-	if err := c.collectWALWrites(); err != nil {
-		return fmt.Errorf("querying wal writes error: %v", err)
-	}
-	if err := c.collectCatalogRelations(); err != nil {
-		return fmt.Errorf("querying catalog relations error: %v", err)
-	}
-	if c.server.version >= pgVersion94 {
-		if err := c.collectAutovacuumWorkers(); err != nil {
-			return fmt.Errorf("querying autovacuum workers error: %v", err)
-		}
-	}
-	if c.server.version >= pgVersion10 {
-		if err := c.collectXactQueryRunningTime(); err != nil {
-			return fmt.Errorf("querying xact/query running time: %v", err)
-		}
-		if err := c.collectActiveSessions(); err != nil {
-			return fmt.Errorf("querying active sessions: %v", err)
-		}
-	}
-
-	if !c.isSuperUser() {
-		return nil
-	}
-
-	if c.server.version >= pgVersion94 {
-		if err := c.collectWALFiles(); err != nil {
-			return fmt.Errorf("querying wal files error: %v", err)
-		}
-	}
-	if err := c.collectWALArchiveFiles(); err != nil {
-		return fmt.Errorf("querying wal archive files error: %v", err)
-	}
-
-	return nil
+func (c *Collector) collectServerMetrics(now time.Time) error {
+	version, superUser := c.server.version, c.isSuperUser()
+	return c.runQueries(now, []collectionQuery{
+		{opConnectionsUsed, c.collectConnectionsUsed, true},
+		{opConnectionsState, c.collectConnectionsState, true},
+		{opCheckpoints, c.collectCheckpoints, true},
+		{opUptime, c.collectUptime, true},
+		{opTXIDWraparound, c.collectTXIDWraparound, true},
+		{opWALWrites, c.collectWALWrites, true},
+		{opCatalogRelations, c.collectCatalogRelations, true},
+		{opAutovacuumWorkers, c.collectAutovacuumWorkers, version >= pgVersion94},
+		// pg_stat_activity has backend_type since PostgreSQL 10.
+		{opXactQueryRunningTime, c.collectXactQueryRunningTime, version >= pgVersion10},
+		{opActiveSessions, c.collectActiveSessions, version >= pgVersion10},
+		// The WAL directory listings need superuser.
+		{opWALFiles, c.collectWALFiles, superUser && version >= pgVersion94},
+		{opWALArchiveFiles, c.collectWALArchiveFiles, superUser},
+	})
 }
 
 func (c *Collector) collectConnectionsUsed() error {
@@ -157,10 +126,12 @@ func (c *Collector) collectTXIDWraparound() error {
 	})
 }
 
+// collectWALWrites reads the WAL position. A standby that does not stream (it restores WAL from the archive) has no
+// receive position: the value is NULL and the metric is not written.
 func (c *Collector) collectWALWrites() error {
 	q := queryWALWrites(c.server.version)
 
-	var v int64
+	var v sql.NullInt64
 	if err := c.queryRow(q, &v); err != nil {
 		return err
 	}

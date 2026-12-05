@@ -3,26 +3,18 @@
 package postgres
 
 import (
-	"fmt"
 	"slices"
+	"time"
 )
 
-func (c *Collector) collectDatabases() error {
-	if err := c.collectDatabaseStats(); err != nil {
-		return fmt.Errorf("querying database stats error: %v", err)
-	}
-	if err := c.collectDatabaseSize(); err != nil {
-		return fmt.Errorf("querying database size error: %v", err)
-	}
-	if c.isInRecovery() {
-		if err := c.collectDatabaseConflicts(); err != nil {
-			return fmt.Errorf("querying database conflicts error: %v", err)
-		}
-	}
-	if err := c.collectDatabaseLocks(); err != nil {
-		return fmt.Errorf("querying database locks error: %v", err)
-	}
-	return nil
+func (c *Collector) collectDatabases(now time.Time) error {
+	return c.runQueries(now, []collectionQuery{
+		{opDatabaseStats, c.collectDatabaseStats, true},
+		{opDatabaseSize, c.collectDatabaseSize, true},
+		// Recovery conflicts happen only on a standby.
+		{opDatabaseConflicts, c.collectDatabaseConflicts, c.isInRecovery()},
+		{opDatabaseLocks, c.collectDatabaseLocks, true},
+	})
 }
 
 func (c *Collector) collectDatabaseStats() error {
@@ -33,7 +25,7 @@ func (c *Collector) collectDatabaseStats() error {
 		switch column {
 		case "datname":
 			m = c.getDBMetrics(value)
-			m.updated = true
+			m.statsRead = true
 		case "numbackends":
 			m.numBackends = parseInt(value)
 		case "datconnlimit":
@@ -90,7 +82,7 @@ func (c *Collector) collectDatabaseConflicts() error {
 		switch column {
 		case "datname":
 			m = c.getDBMetrics(value)
-			m.updated = true
+			m.conflictsRead = true
 		case "confl_tablespace":
 			m.conflTablespace = parseInt(value)
 		case "confl_lock":
@@ -115,7 +107,6 @@ func (c *Collector) collectDatabaseLocks() error {
 		switch column {
 		case "datname":
 			m = c.getDBMetrics(value)
-			m.updated = true
 		case "mode":
 			mode = value
 		case "granted":
@@ -127,6 +118,7 @@ func (c *Collector) collectDatabaseLocks() error {
 			}
 			if granted {
 				m.locksHeld[i] = parseInt(value)
+				c.mx.locksHeld += m.locksHeld[i]
 			} else {
 				m.locksAwaited[i] = parseInt(value)
 			}

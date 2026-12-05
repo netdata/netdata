@@ -374,6 +374,29 @@ modules:
     troubleshooting:
       errors:
         list:
+          - error: "querying PostgreSQL `query`: `error`; trying again in `delay`"
+            when: Data collection runs a query that the server refuses or cannot answer, for example because the monitoring user lacks a privilege or the server does not offer a function the query uses.
+            cause: The named query failed on its own. Netdata keeps collecting the other metrics and leaves the charts of this query without data. It tries the query again after one update interval and doubles the delay after each further failure, up to 5 minutes. The warning is logged at most once every 5 minutes.
+            fix: Act on the PostgreSQL error at the end of the message, for example by granting the privilege it names to the monitoring user. The charts fill again at the next successful attempt.
+          - error: "querying PostgreSQL `query` in database '`database`': `error`; trying again in `delay`"
+            when: "`collect_databases_matching` selects databases, or the collector reads table and index statistics."
+            cause: A query that runs in each collected database failed in that database. The other databases and metrics are still collected. Netdata tries the query again in that database with the same doubling delay, up to 5 minutes.
+            fix: Act on the PostgreSQL error at the end of the message in the named database, for example by granting the monitoring user the privilege it names there.
+          - error: "querying PostgreSQL WAL writes: ERROR: wal_level must be set to 'logical' (SQLSTATE 55000); trying again in `delay`"
+            when: Netdata monitors Amazon Aurora PostgreSQL.
+            cause: Aurora answers the WAL position functions, such as `pg_current_wal_lsn()`, only when logical replication is on. The Write-Ahead Log writes chart has no data; the other metrics are collected.
+            fix: |
+              No action is needed if you do not use logical replication: the chart stays empty, and Netdata keeps trying the query again every 5 minutes.
+
+              :::caution
+
+              Do not turn on logical replication only for this chart: the cluster then writes more WAL. If you use logical replication, set `rds.logical_replication = 1` in the DB cluster parameter group and reboot the writer instance.
+
+              :::
+          - error: "querying PostgreSQL `query`: timeout: context deadline exceeded (a second query timed out in this collection)"
+            when: The server is slow or blocked, for example by lock waits or heavy load.
+            cause: Two queries of one data collection exceeded `timeout`. Netdata skips the first query that times out, like any failed query, and fails the collection on the second, because a server that does not answer within the timeout would make every remaining query wait for it.
+            fix: Check what slows the server, such as long lock waits in `pg_stat_activity`. If the server is busy but healthy, raise `timeout`.
           - error: "PostgreSQL cannot plan the statement from its text: permission denied for table `table`"
             when: Query Plan explains a statement.
             cause: The monitoring user has no `SELECT` privilege on a table the statement reads. PostgreSQL checks table privileges when it plans a statement.

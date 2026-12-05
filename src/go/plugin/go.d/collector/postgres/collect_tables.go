@@ -4,25 +4,17 @@ package postgres
 
 import (
 	"database/sql"
-	"errors"
-	"fmt"
 	"strings"
+	"time"
 )
 
-func (c *Collector) collectTables() {
-	c.queryEachDatabase("table metrics", c.collectTablesIn)
-}
-
-func (c *Collector) collectTablesIn(db *sql.DB) error {
-	statsErr := c.collectTableStatsIn(db)
-	ioErr := c.collectTableIOIn(db, statsErr == nil)
-	if statsErr != nil {
-		statsErr = fmt.Errorf("statistics: %w", statsErr)
-	}
-	if ioErr != nil {
-		ioErr = fmt.Errorf("I/O statistics: %w", ioErr)
-	}
-	return errors.Join(statsErr, ioErr)
+// collectTables reads the table statistics and the table I/O statistics of every collected database. Each query has
+// its own failure state; the I/O statistics establish a table's identity on their own when the statistics are not read.
+func (c *Collector) collectTables(now time.Time) {
+	c.forEachDatabase(func(name string, db *sql.DB) {
+		statsRead := c.runDatabaseQuery(now, opTableStats, name, func() error { return c.collectTableStatsIn(db) })
+		c.runDatabaseQuery(now, opTableIO, name, func() error { return c.collectTableIOIn(db, statsRead) })
+	})
 }
 
 func (c *Collector) collectTableStatsIn(db *sql.DB) error {

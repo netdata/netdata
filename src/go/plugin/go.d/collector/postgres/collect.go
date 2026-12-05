@@ -17,7 +17,8 @@ const (
 	pgVersion17 = 17_00_00
 )
 
-// collect queries the server and updates the collector state; writeMetrics publishes that state.
+// collect queries the server and updates the collector state; writeMetrics publishes that state. It fails when the
+// connection or the server facts fail; a collection query that fails on its own is skipped for a while (runQuery).
 func (c *Collector) collect() error {
 	if c.db == nil {
 		db, err := c.openPrimaryConnection()
@@ -32,36 +33,35 @@ func (c *Collector) collect() error {
 		return err
 	}
 
-	now := time.Now()
+	now := c.now()
+	c.resetMetrics()
 
 	if err := c.recheckSettings(now); err != nil {
 		return err
 	}
 
-	c.resetMetrics()
-
-	if err := c.collectServerMetrics(); err != nil {
+	if err := c.collectServerMetrics(now); err != nil {
 		return err
 	}
-	if err := c.collectReplication(); err != nil {
+	if err := c.collectReplication(now); err != nil {
 		return err
 	}
-	if err := c.collectDatabases(); err != nil {
+	if err := c.collectDatabases(now); err != nil {
 		return err
 	}
 	if c.dbSelector != nil {
-		if err := c.refreshSecondaryDatabases(); err != nil {
+		if err := c.refreshSecondaryDatabases(now); err != nil {
 			return err
 		}
 	}
 	c.refreshRelations(now)
-	c.collectTables()
-	c.collectIndexes()
+	c.collectTables(now)
+	c.collectIndexes(now)
 
 	if now.Sub(c.slowQueriesTime) > slowQueriesInterval {
 		c.slowQueriesTime = now
-		c.collectBloat()
-		c.collectNullColumns()
+		c.collectBloat(now)
+		c.collectNullColumns(now)
 	}
 
 	c.deriveMetrics()

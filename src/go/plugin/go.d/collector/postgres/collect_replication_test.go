@@ -54,7 +54,7 @@ func TestCollector_collectReplication_replSlotFilesGate(t *testing.T) {
 				mockExpect(t, mock, queryReplicationSlotFiles(collr.server.version), dataVer140004ReplSlotFiles)
 			}
 
-			assert.NoError(t, collr.collectReplication())
+			assert.NoError(t, collr.collectReplication(collr.now()))
 			assert.NoError(t, mock.ExpectationsWereMet())
 		})
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
@@ -25,6 +26,7 @@ func TestTableSourcesIndependent(t *testing.T) {
 			db, mock := newMock(t)
 			c.db, c.MaxDBTables = db, limit
 			c.relationsFor(db).tables.selected = activityRows(activity(1, "t1", 0))
+			now := time.Unix(1_800_000_000, 0)
 			collect := func(stats, io *sqlmock.Rows) map[string]float64 {
 				c.resetMetrics()
 				s := mock.ExpectQuery(queryStatUserTables(limit > 0))
@@ -43,7 +45,9 @@ func TestTableSourcesIndependent(t *testing.T) {
 				} else {
 					i.WillReturnRows(io)
 				}
-				c.collectTables()
+				// One update interval later, a query that failed in the last cycle is due again.
+				now = now.Add(c.updateInterval())
+				c.collectTables(now)
 				return publishCycle(t, c)
 			}
 			s := func(metric string) string { return tableSeries(metric, "db", "public", "t1") }
@@ -80,6 +84,7 @@ func TestTableIOInitialObservationAndIdentity(t *testing.T) {
 	require.NoError(t, c.Init(context.Background()))
 	db, mock := newMock(t)
 	c.db, c.MaxDBTables = db, 0
+	now := time.Unix(1_800_000_000, 0)
 	collect := func(stats *sqlmock.Rows, oid uint32, name string) map[string]float64 {
 		c.resetMetrics()
 		s := mock.ExpectQuery(queryStatUserTables(false))
@@ -89,7 +94,8 @@ func TestTableIOInitialObservationAndIdentity(t *testing.T) {
 			s.WillReturnRows(stats)
 		}
 		mock.ExpectQuery(queryStatIOUserTables(false)).WillReturnRows(tableIO(oid, name, 100, 200))
-		c.collectTables()
+		now = now.Add(c.updateInterval())
+		c.collectTables(now)
 		return publishCycle(t, c)
 	}
 	t1 := func(metric string) string { return tableSeries(metric, "db", "public", "t1") }
@@ -134,7 +140,7 @@ func TestTableSourcesDatabaseIsolation(t *testing.T) {
 	pm.ExpectQuery(queryStatIOUserTables(false)).WillReturnRows(tableIO(1, "t1", 100, 200))
 	sm.ExpectQuery(queryStatUserTables(false)).WillReturnRows(sqlmock.NewRows([]string{"datname", "relid", "schemaname", "relname", "n_tup_upd"}).AddRow("secondary", 1, "public", "t1", 50))
 	sm.ExpectQuery(queryStatIOUserTables(false)).WillReturnRows(sqlmock.NewRows([]string{"datname", "relid", "schemaname", "relname", "heap_blks_read_bytes", "heap_blks_hit_bytes"}).AddRow("secondary", 1, "public", "t1", 300, 400))
-	c.collectTables()
+	c.collectTables(c.now())
 	mx := publishCycle(t, c)
 	assert.Equal(t, 100.0, mx[tableSeries("table_heap_blks_read", "db", "public", "t1")])
 	assert.NotContains(t, mx, tableSeries("table_n_tup_upd", "db", "public", "t1"))
@@ -261,7 +267,7 @@ func TestTableIdentityAcrossDatabases(t *testing.T) {
 		pm.ExpectQuery(queryStatIOUserTables(false)).WillReturnRows(sqlmock.NewRows([]string{"datname"}))
 		sm.ExpectQuery(queryStatUserTables(false)).WillReturnRows(rows("app_x", "s", 100+10*n, 5*n))
 		sm.ExpectQuery(queryStatIOUserTables(false)).WillReturnRows(sqlmock.NewRows([]string{"datname"}))
-		c.collectTables()
+		c.collectTables(c.now())
 		publishCycle(t, c)
 		charts := r.plan(t, c)
 		assert.Empty(t, r.removed, "cycle %d", cycle)

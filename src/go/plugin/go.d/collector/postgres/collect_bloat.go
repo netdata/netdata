@@ -5,10 +5,11 @@ package postgres
 import (
 	"database/sql"
 	"strings"
+	"time"
 )
 
-func (c *Collector) collectBloat() {
-	c.queryEachDatabase("bloat estimates", c.collectBloatIn)
+func (c *Collector) collectBloat(now time.Time) {
+	c.queryEachDatabase(now, opBloat, c.collectBloatIn)
 }
 
 func (c *Collector) collectBloatIn(db *sql.DB) error {

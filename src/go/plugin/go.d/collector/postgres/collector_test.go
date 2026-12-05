@@ -5,9 +5,12 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"io"
 	"math"
+	"net"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -264,7 +267,7 @@ func TestCollector_Check(t *testing.T) {
 				mockExpect(t, m, queryColumnNullStats(false), dataVer140004ColumnsStats)
 			},
 		},
-		"Fail when the second query unsuccessful (v14.4)": {
+		"Fail when the connection is lost during collection (v14.4)": {
 			wantFail: true,
 			prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
 				mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
@@ -276,7 +279,14 @@ func TestCollector_Check(t *testing.T) {
 				mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
 
 				mockExpect(t, m, queryServerCurrentConnectionsUsed(), dataVer140004ServerCurrentConnections)
-				mockExpectErr(m, queryServerConnectionsState())
+				m.ExpectQuery(queryServerConnectionsState()).WillReturnError(pgError("FATAL", "57P01"))
+			},
+		},
+		"Success when a collection query fails on its own": {
+			prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
+				expectQueries(t, m, primaryCycleQueries(true), map[string]error{
+					queryWALWrites(140004): pgError("ERROR", "55000"),
+				}, nil)
 			},
 		},
 		"Fail when querying the database version returns an error": {
@@ -285,7 +295,7 @@ func TestCollector_Check(t *testing.T) {
 				mockExpectErr(m, queryServerVersion())
 			},
 		},
-		"Fail when querying settings max connection returns an error": {
+		"Fail when the connection is lost reading the max connections setting": {
 			wantFail: true,
 			prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
 				mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
@@ -293,7 +303,7 @@ func TestCollector_Check(t *testing.T) {
 				mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
 				mockExpect(t, m, queryIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
 
-				mockExpectErr(m, querySettingsMaxConnections())
+				m.ExpectQuery(querySettingsMaxConnections()).WillReturnError(io.ErrUnexpectedEOF)
 			},
 		},
 	}
@@ -694,7 +704,7 @@ func TestCollector_Collect(t *testing.T) {
 				},
 			},
 		},
-		"Fail when querying settings max connections returns an error": {
+		"Fail when the connection is lost reading the max connections setting": {
 			{
 				prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
 					mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
@@ -702,7 +712,7 @@ func TestCollector_Collect(t *testing.T) {
 					mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
 					mockExpect(t, m, queryIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
 
-					mockExpectErr(m, querySettingsMaxConnections())
+					m.ExpectQuery(querySettingsMaxConnections()).WillReturnError(pgError("FATAL", "57P01"))
 				},
 				check: func(t *testing.T, collr *Collector) {
 					assert.Error(t, collectCycle(t, collr))
@@ -710,7 +720,7 @@ func TestCollector_Collect(t *testing.T) {
 				},
 			},
 		},
-		"Fail when querying the server connections returns an error": {
+		"Fail when the connection is lost querying the server connections": {
 			{
 				prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
 					mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
@@ -721,7 +731,12 @@ func TestCollector_Collect(t *testing.T) {
 					mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
 					mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
 
-					mockExpectErr(m, queryServerCurrentConnectionsUsed())
+					m.ExpectQuery(queryServerCurrentConnectionsUsed()).
+						WillReturnError(&net.OpError{
+							Op:  "read",
+							Net: "tcp",
+							Err: syscall.ECONNRESET,
+						})
 				},
 				check: func(t *testing.T, collr *Collector) {
 					assert.Error(t, collectCycle(t, collr))
@@ -860,12 +875,27 @@ func TestCollector_VanishedEntitiesStopTheirSeries(t *testing.T) {
 	}
 	cycle := func(vanished bool) map[string]float64 {
 		c.resetMetrics()
-		mockExpect(t, mock, queryReplicationStandbyAppDelta(c.server.version), without(dataVer140004ReplStandbyAppDelta, "phys-standby2", vanished))
-		mockExpect(t, mock, queryReplicationStandbyAppLag(), without(dataVer140004ReplStandbyAppLag, "phys-standby2", vanished))
-		mockExpect(t, mock, queryReplicationSlotFiles(c.server.version), without(dataVer140004ReplSlotFiles, "ocean", vanished))
-		require.NoError(t, c.collectReplication())
+		mockExpect(
+			t,
+			mock,
+			queryReplicationStandbyAppDelta(c.server.version),
+			without(dataVer140004ReplStandbyAppDelta, "phys-standby2", vanished),
+		)
+		mockExpect(
+			t,
+			mock,
+			queryReplicationStandbyAppLag(),
+			without(dataVer140004ReplStandbyAppLag, "phys-standby2", vanished),
+		)
+		mockExpect(
+			t,
+			mock,
+			queryReplicationSlotFiles(c.server.version),
+			without(dataVer140004ReplSlotFiles, "ocean", vanished),
+		)
+		require.NoError(t, c.collectReplication(c.now()))
 		mockExpect(t, mock, queryDatabaseStats(), without(dataVer140004DatabaseStats, "production", vanished))
-		require.NoError(t, c.collectDatabaseStats())
+		runCollectionQuery(t, c, opDatabaseStats, c.collectDatabaseStats)
 		return publishCycle(t, c)
 	}
 	series := map[string]string{

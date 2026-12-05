@@ -5,7 +5,8 @@ package postgres
 import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
 // writeMetrics writes this cycle's observations into the metric store. A family is written only when this cycle
-// observed it; its charts follow from what is written.
+// observed it: a query that failed or waits for a retry leaves its metrics unwritten. Its charts follow from what is
+// written.
 func (c *Collector) writeMetrics() {
 	c.writeServerMetrics()
 	for _, m := range c.mx.dbs {
@@ -48,70 +49,85 @@ func (c *Collector) writeStatementMetrics() {
 }
 
 func (c *Collector) writeServerMetrics() {
-	si, mx := c.serverInst, &c.mx.serverMetrics
+	si, mx, ok := c.serverInst, &c.mx.serverMetrics, &c.queries.ok
 
-	si.connUsed.Observe(float64(mx.connUsed))
-	if maxConn := c.server.maxConnections; maxConn > 0 {
-		si.connAvailable.Observe(float64(maxConn - mx.connUsed))
-		si.connUtilization.Observe(float64(calcPercentage(mx.connUsed, maxConn)))
+	if ok[opConnectionsUsed] {
+		si.connUsed.Observe(float64(mx.connUsed))
+		if maxConn := c.server.maxConnections; maxConn > 0 {
+			si.connAvailable.Observe(float64(maxConn - mx.connUsed))
+			si.connUtilization.Observe(float64(calcPercentage(mx.connUsed, maxConn)))
+		}
 	}
-	si.connStateActive.Observe(float64(mx.connStateActive))
-	si.connStateIdle.Observe(float64(mx.connStateIdle))
-	si.connStateIdleInTrans.Observe(float64(mx.connStateIdleInTrans))
-	si.connStateIdleInTransAborted.Observe(float64(mx.connStateIdleInTransAborted))
-	si.connStateFastpathFunctionCall.Observe(float64(mx.connStateFastpathFunctionCall))
-	si.connStateDisabled.Observe(float64(mx.connStateDisabled))
+	if ok[opConnectionsState] {
+		si.connStateActive.Observe(float64(mx.connStateActive))
+		si.connStateIdle.Observe(float64(mx.connStateIdle))
+		si.connStateIdleInTrans.Observe(float64(mx.connStateIdleInTrans))
+		si.connStateIdleInTransAborted.Observe(float64(mx.connStateIdleInTransAborted))
+		si.connStateFastpathFunctionCall.Observe(float64(mx.connStateFastpathFunctionCall))
+		si.connStateDisabled.Observe(float64(mx.connStateDisabled))
+	}
 
-	// pg_stat_activity has 'backend_type' since PostgreSQL 10.
-	if c.server.version >= pgVersion10 {
+	if ok[opXactQueryRunningTime] {
 		si.xactTimeHist.ObservePoint(c.mx.xactTimeHist.point)
 		si.queryTimeHist.ObservePoint(c.mx.queryTimeHist.point)
+	}
+	if ok[opActiveSessions] {
 		writeActiveSessions(&si.activeSessions, &mx.activeSessions)
 	}
 
-	si.uptime.Observe(float64(mx.uptime))
-	si.checkpointsTimed.ObserveTotal(float64(mx.checkpointsTimed))
-	si.checkpointsReq.ObserveTotal(float64(mx.checkpointsReq))
-	si.checkpointWriteTime.ObserveTotal(float64(mx.checkpointWriteTime))
-	si.checkpointSyncTime.ObserveTotal(float64(mx.checkpointSyncTime))
-	si.buffersCheckpoint.ObserveTotal(float64(mx.buffersCheckpoint))
-	si.buffersClean.ObserveTotal(float64(mx.buffersClean))
-	si.maxwrittenClean.ObserveTotal(float64(mx.maxwrittenClean))
-	si.buffersBackend.ObserveTotal(float64(mx.buffersBackend))
-	si.buffersBackendFsync.ObserveTotal(float64(mx.buffersBackendFsync))
-	si.buffersAlloc.ObserveTotal(float64(mx.buffersAlloc))
-	si.oldestXID.Observe(float64(mx.oldestXID))
-	si.percentTowardsWraparound.Observe(float64(mx.percentTowardsWraparound))
-	si.percentTowardsEmergencyAutovacuum.Observe(float64(mx.percentTowardsEmergencyAutovacuum))
-	si.walWrites.ObserveTotal(float64(mx.walWrites))
-
-	// The WAL directory listings need superuser.
-	if c.isSuperUser() {
+	if ok[opUptime] {
+		si.uptime.Observe(float64(mx.uptime))
+	}
+	if ok[opCheckpoints] {
+		si.checkpointsTimed.ObserveTotal(float64(mx.checkpointsTimed))
+		si.checkpointsReq.ObserveTotal(float64(mx.checkpointsReq))
+		si.checkpointWriteTime.ObserveTotal(float64(mx.checkpointWriteTime))
+		si.checkpointSyncTime.ObserveTotal(float64(mx.checkpointSyncTime))
+		si.buffersCheckpoint.ObserveTotal(float64(mx.buffersCheckpoint))
+		si.buffersClean.ObserveTotal(float64(mx.buffersClean))
+		si.maxwrittenClean.ObserveTotal(float64(mx.maxwrittenClean))
+		si.buffersBackend.ObserveTotal(float64(mx.buffersBackend))
+		si.buffersBackendFsync.ObserveTotal(float64(mx.buffersBackendFsync))
+		si.buffersAlloc.ObserveTotal(float64(mx.buffersAlloc))
+	}
+	if ok[opTXIDWraparound] {
+		si.oldestXID.Observe(float64(mx.oldestXID))
+		si.percentTowardsWraparound.Observe(float64(mx.percentTowardsWraparound))
+		si.percentTowardsEmergencyAutovacuum.Observe(float64(mx.percentTowardsEmergencyAutovacuum))
+	}
+	if ok[opWALWrites] && mx.walWrites.Valid {
+		si.walWrites.ObserveTotal(float64(mx.walWrites.Int64))
+	}
+	if ok[opWALFiles] {
 		si.walRecycledFiles.Observe(float64(mx.walRecycledFiles))
 		si.walWrittenFiles.Observe(float64(mx.walWrittenFiles))
+	}
+	if ok[opWALArchiveFiles] {
 		si.walArchiveFilesReady.Observe(float64(mx.walArchiveFilesReady))
 		si.walArchiveFilesDone.Observe(float64(mx.walArchiveFilesDone))
 	}
 
-	for i := range catalogRelkinds {
-		si.relkindCount[i].Observe(float64(mx.relkindCount[i]))
-		si.relkindSize[i].Observe(float64(mx.relkindSize[i]))
-	}
-
-	si.autovacuumAnalyze.Observe(float64(mx.autovacuumWorkersAnalyze))
-	si.autovacuumVacuumAnalyze.Observe(float64(mx.autovacuumWorkersVacuumAnalyze))
-	si.autovacuumVacuum.Observe(float64(mx.autovacuumWorkersVacuum))
-	si.autovacuumVacuumFreeze.Observe(float64(mx.autovacuumWorkersVacuumFreeze))
-	si.autovacuumBrinSummarize.Observe(float64(mx.autovacuumWorkersBrinSummarize))
-
-	var locksHeld int64
-	for _, m := range c.mx.dbs {
-		for _, n := range m.locksHeld {
-			locksHeld += n
+	if ok[opCatalogRelations] {
+		for i := range catalogRelkinds {
+			si.relkindCount[i].Observe(float64(mx.relkindCount[i]))
+			si.relkindSize[i].Observe(float64(mx.relkindSize[i]))
 		}
 	}
-	si.databasesCount.Observe(float64(len(c.mx.dbs)))
-	si.locksUtilization.Observe(float64(calcPercentage(locksHeld, c.server.maxLocksHeld)))
+
+	if ok[opAutovacuumWorkers] {
+		si.autovacuumAnalyze.Observe(float64(mx.autovacuumWorkersAnalyze))
+		si.autovacuumVacuumAnalyze.Observe(float64(mx.autovacuumWorkersVacuumAnalyze))
+		si.autovacuumVacuum.Observe(float64(mx.autovacuumWorkersVacuum))
+		si.autovacuumVacuumFreeze.Observe(float64(mx.autovacuumWorkersVacuumFreeze))
+		si.autovacuumBrinSummarize.Observe(float64(mx.autovacuumWorkersBrinSummarize))
+	}
+
+	if ok[opDatabaseStats] {
+		si.databasesCount.Observe(float64(len(c.mx.dbs)))
+	}
+	if ok[opDatabaseLocks] && c.server.maxLocksHeld > 0 {
+		si.locksUtilization.Observe(float64(calcPercentage(mx.locksHeld, c.server.maxLocksHeld)))
+	}
 }
 
 // writeActiveSessions writes every wait class, 0 when no session waits on it.
@@ -125,38 +141,44 @@ func (c *Collector) writeDatabaseMetrics(m *dbMetrics) {
 	if m.inst == nil {
 		m.inst = newDBInstruments(c.meter, m.name)
 	}
-	di := m.inst
+	di, ok := m.inst, &c.queries.ok
 
-	di.numBackends.Observe(float64(m.numBackends))
-	if m.datConnLimit <= 0 {
-		di.numBackendsUtilization.Observe(float64(calcPercentage(m.numBackends, c.server.maxConnections)))
-	} else {
-		di.numBackendsUtilization.Observe(float64(calcPercentage(m.numBackends, m.datConnLimit)))
+	if m.statsRead {
+		di.numBackends.Observe(float64(m.numBackends))
+		connLimit := m.datConnLimit
+		if connLimit <= 0 { // no database limit: the share of the server limit
+			connLimit = c.server.maxConnections
+		}
+		if connLimit > 0 {
+			di.numBackendsUtilization.Observe(float64(calcPercentage(m.numBackends, connLimit)))
+		}
+		di.xactCommit.ObserveTotal(float64(m.xactCommit.last))
+		di.xactRollback.ObserveTotal(float64(m.xactRollback.last))
+		di.xactCommitPerc.Observe(m.xactCommitPerc)
+		di.xactRollbackPerc.Observe(m.xactRollbackPerc)
+		m.ratioSent = true
+		di.blksRead.ObserveTotal(float64(m.blksRead.last))
+		di.blksHit.ObserveTotal(float64(m.blksHit.last))
+		di.blksReadPerc.Observe(float64(m.blksReadPerc))
+		di.tupReturned.ObserveTotal(float64(m.tupReturned.last))
+		di.tupFetched.ObserveTotal(float64(m.tupFetched.last))
+		di.tupFetchedPerc.Observe(float64(m.tupFetchedPerc))
+		di.tupInserted.ObserveTotal(float64(m.tupInserted))
+		di.tupUpdated.ObserveTotal(float64(m.tupUpdated))
+		di.tupDeleted.ObserveTotal(float64(m.tupDeleted))
+		di.tempFiles.ObserveTotal(float64(m.tempFiles))
+		di.tempBytes.ObserveTotal(float64(m.tempBytes))
+		di.deadlocks.ObserveTotal(float64(m.deadlocks))
+		// Recovery conflicts happen only on a standby.
+		if c.isInRecovery() {
+			di.conflicts.ObserveTotal(float64(m.conflicts))
+		}
 	}
-	di.xactCommit.ObserveTotal(float64(m.xactCommit.last))
-	di.xactRollback.ObserveTotal(float64(m.xactRollback.last))
-	di.xactCommitPerc.Observe(m.xactCommitPerc)
-	di.xactRollbackPerc.Observe(m.xactRollbackPerc)
-	m.ratioSent = true
-	di.blksRead.ObserveTotal(float64(m.blksRead.last))
-	di.blksHit.ObserveTotal(float64(m.blksHit.last))
-	di.blksReadPerc.Observe(float64(m.blksReadPerc))
-	di.tupReturned.ObserveTotal(float64(m.tupReturned.last))
-	di.tupFetched.ObserveTotal(float64(m.tupFetched.last))
-	di.tupFetchedPerc.Observe(float64(m.tupFetchedPerc))
-	di.tupInserted.ObserveTotal(float64(m.tupInserted))
-	di.tupUpdated.ObserveTotal(float64(m.tupUpdated))
-	di.tupDeleted.ObserveTotal(float64(m.tupDeleted))
 	if m.size != nil {
 		di.size.Observe(float64(*m.size))
 	}
-	di.tempFiles.ObserveTotal(float64(m.tempFiles))
-	di.tempBytes.ObserveTotal(float64(m.tempBytes))
-	di.deadlocks.ObserveTotal(float64(m.deadlocks))
 
-	// Recovery conflicts happen only on a standby.
-	if c.isInRecovery() {
-		di.conflicts.ObserveTotal(float64(m.conflicts))
+	if m.conflictsRead {
 		di.conflTablespace.ObserveTotal(float64(m.conflTablespace))
 		di.conflLock.ObserveTotal(float64(m.conflLock))
 		di.conflSnapshot.ObserveTotal(float64(m.conflSnapshot))
@@ -164,12 +186,14 @@ func (c *Collector) writeDatabaseMetrics(m *dbMetrics) {
 		di.conflDeadlock.ObserveTotal(float64(m.conflDeadlock))
 	}
 
-	for i := range lockModes {
-		di.locksHeld[i].Observe(float64(m.locksHeld[i]))
-		di.locksAwaited[i].Observe(float64(m.locksAwaited[i]))
+	// A database without locks or active sessions is not in those results: its values are 0.
+	if ok[opDatabaseLocks] {
+		for i := range lockModes {
+			di.locksHeld[i].Observe(float64(m.locksHeld[i]))
+			di.locksAwaited[i].Observe(float64(m.locksAwaited[i]))
+		}
 	}
-
-	if c.server.version >= pgVersion10 {
+	if ok[opActiveSessions] {
 		writeActiveSessions(&di.activeSessions, &m.activeSessions)
 	}
 }
@@ -262,22 +286,37 @@ func (c *Collector) writeIndexMetrics(m *indexMetrics) {
 	}
 }
 
+// writeReplAppMetrics writes the delta and the lag of an application when this cycle's query read them completely:
+// the values add up over the application's rows.
 func (c *Collector) writeReplAppMetrics(m *replStandbyAppMetrics) {
+	ok := &c.queries.ok
+	deltaRead, lagRead := m.deltaRead && ok[opStandbyWALDelta], m.lagRead && ok[opStandbyWALLag]
+	if !deltaRead && !lagRead {
+		return
+	}
 	if m.inst == nil {
 		m.inst = newReplAppInstruments(c.meter, m.name)
 	}
 	ri := m.inst
 
-	ri.walSentDelta.Observe(float64(m.walSentDelta))
-	ri.walWriteDelta.Observe(float64(m.walWriteDelta))
-	ri.walFlushDelta.Observe(float64(m.walFlushDelta))
-	ri.walReplayDelta.Observe(float64(m.walReplayDelta))
-	ri.walWriteLag.Observe(float64(m.walWriteLag))
-	ri.walFlushLag.Observe(float64(m.walFlushLag))
-	ri.walReplayLag.Observe(float64(m.walReplayLag))
+	if deltaRead {
+		ri.walSentDelta.Observe(float64(m.walSentDelta))
+		ri.walWriteDelta.Observe(float64(m.walWriteDelta))
+		ri.walFlushDelta.Observe(float64(m.walFlushDelta))
+		ri.walReplayDelta.Observe(float64(m.walReplayDelta))
+	}
+	if lagRead {
+		ri.walWriteLag.Observe(float64(m.walWriteLag))
+		ri.walFlushLag.Observe(float64(m.walFlushLag))
+		ri.walReplayLag.Observe(float64(m.walReplayLag))
+	}
 }
 
+// writeReplSlotMetrics writes a slot when this cycle's query read it completely: the values add up over its rows.
 func (c *Collector) writeReplSlotMetrics(m *replSlotMetrics) {
+	if !m.updated || !c.queries.ok[opReplicationSlotFiles] {
+		return
+	}
 	if m.inst == nil {
 		m.inst = newReplSlotInstruments(c.meter, m.name)
 	}

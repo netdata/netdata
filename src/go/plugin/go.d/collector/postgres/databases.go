@@ -9,7 +9,7 @@ import (
 
 const (
 	connErrMax = 3
-	// Repeated per-database and pg_stat_statements query failures are logged at most once per window.
+	// Repeated failures of a collection query are logged at most once per window.
 	queryWarningEvery = 5 * time.Minute
 )
 
@@ -21,16 +21,20 @@ type secondaryDB struct {
 	retryAt time.Time
 }
 
-func (c *Collector) refreshSecondaryDatabases() error {
+// refreshSecondaryDatabases opens the databases collect_databases_matching selects and closes those gone. While the
+// listing fails, the databases collected so far stay.
+func (c *Collector) refreshSecondaryDatabases(now time.Time) error {
 	q := queryConnectableDatabases()
 
 	var dbs []string
-	err := c.queryRows(q, func(_, value string, _ bool) {
-		if c.dbSelector.MatchString(value) {
-			dbs = append(dbs, value)
-		}
+	err := c.runQuery(now, opConnectableDatabases, func() error {
+		return c.queryRows(q, func(_, value string, _ bool) {
+			if c.dbSelector.MatchString(value) {
+				dbs = append(dbs, value)
+			}
+		})
 	})
-	if err != nil {
+	if err != nil || !c.queries.ok[opConnectableDatabases] {
 		return err
 	}
 
@@ -45,7 +49,7 @@ func (c *Collector) refreshSecondaryDatabases() error {
 			c.secondaryDBs[dbname] = conn
 		}
 
-		if conn.db != nil || conn.connErrors >= connErrMax || time.Now().Before(conn.retryAt) {
+		if conn.db != nil || conn.connErrors >= connErrMax || now.Before(conn.retryAt) {
 			continue
 		}
 
@@ -53,7 +57,7 @@ func (c *Collector) refreshSecondaryDatabases() error {
 		if err != nil {
 			if connectionLimitReached(err) {
 				// A limit of the role, the database or the server, which can lift: try again later, never give up.
-				conn.retryAt = time.Now().Add(refusedConnRetryInterval)
+				conn.retryAt = now.Add(refusedConnRetryInterval)
 				c.Warningf("%v; trying again in %s", err, refusedConnRetryInterval)
 				continue
 			}
@@ -77,6 +81,7 @@ func (c *Collector) refreshSecondaryDatabases() error {
 
 func (c *Collector) removeSecondaryDatabase(dbname string, conn *secondaryDB) {
 	delete(c.secondaryDBs, dbname)
+	c.queries.forgetDatabase(dbname)
 	if conn.db != nil {
 		c.retireDatabaseRelations(conn.db)
 		_ = conn.db.Close()
@@ -102,11 +107,10 @@ func (c *Collector) warnDatabaseQuery(operation, dbname string, err error) {
 		Warningf("querying PostgreSQL %s in %s: %v", operation, target, err)
 }
 
-func (c *Collector) queryEachDatabase(operation string, query func(*sql.DB) error) {
+// queryEachDatabase runs a per-database query in every collected database (runDatabaseQuery).
+func (c *Collector) queryEachDatabase(now time.Time, op operation, query func(*sql.DB) error) {
 	c.forEachDatabase(func(name string, db *sql.DB) {
-		if err := query(db); err != nil {
-			c.warnDatabaseQuery(operation, name, err)
-		}
+		c.runDatabaseQuery(now, op, name, func() error { return query(db) })
 	})
 }
 

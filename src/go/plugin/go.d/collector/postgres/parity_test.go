@@ -101,41 +101,76 @@ var manifestScenarios = map[string]manifestScenario{
 	},
 	"regular user on a primary": {
 		cycles: []func(t *testing.T, m sqlmock.Sqlmock){
-			func(t *testing.T, m sqlmock.Sqlmock) {
-				notInRecovery := []byte(" pg_is_in_recovery\n-------------------\n f\n")
-				mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
-				mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserFalse)
-				mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserFalse)
-				mockExpect(t, m, queryIsInRecovery(), notInRecovery)
-				mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
-				mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
-
-				mockExpect(t, m, queryServerCurrentConnectionsUsed(), dataVer140004ServerCurrentConnections)
-				mockExpect(t, m, queryServerConnectionsState(), dataVer140004ServerConnectionsState)
-				mockExpect(t, m, queryCheckpoints(140004), dataVer140004Checkpoints)
-				mockExpect(t, m, queryServerUptime(), dataVer140004ServerUptime)
-				mockExpect(t, m, queryTXIDWraparound(), dataVer140004TXIDWraparound)
-				mockExpect(t, m, queryWALWrites(140004), dataVer140004WALWrites)
-				mockExpect(t, m, queryCatalogRelations(), dataVer140004CatalogRelations)
-				mockExpect(t, m, queryAutovacuumWorkers(), dataVer140004AutovacuumWorkers)
-				mockExpect(t, m, queryXactQueryRunningTime(), dataVer140004XactQueryRunningTime)
-				mockExpect(t, m, queryActiveSessions(), dataVer140004ActiveSessions)
-
-				mockExpect(t, m, queryReplicationStandbyAppDelta(140004), dataVer140004ReplStandbyAppDelta)
-				mockExpect(t, m, queryReplicationStandbyAppLag(), dataVer140004ReplStandbyAppLag)
-
-				mockExpect(t, m, queryDatabaseStats(), dataVer140004DatabaseStats)
-				mockExpect(t, m, queryDatabaseSize(140004), dataVer140004DatabaseSize)
-				mockExpect(t, m, queryDatabaseLocks(), dataVer140004DatabaseLocks)
-
-				mockExpect(t, m, queryStatUserTables(false), dataVer140004StatUserTablesDBPostgres)
-				mockExpect(t, m, queryStatIOUserTables(false), dataVer140004StatIOUserTablesDBPostgres)
-				mockExpect(t, m, queryStatUserIndexes(false), dataVer140004StatUserIndexesDBPostgres)
-				mockExpect(t, m, queryBloat(false), dataVer140004Bloat)
-				mockExpect(t, m, queryColumnNullStats(false), dataVer140004ColumnsStats)
-			},
+			func(t *testing.T, m sqlmock.Sqlmock) { expectQueries(t, m, primaryCycleQueries(true), nil, nil) },
 		},
 	},
+}
+
+// mockQuery is a query a collection cycle sends and the rows it returns.
+type mockQuery struct {
+	query string
+	rows  []byte
+}
+
+// primaryCycleQueries lists, in order, the queries a regular user's collection cycle sends to a PostgreSQL 14 primary.
+// The first cycle also reads the server facts and the settings, and runs the slow queries.
+func primaryCycleQueries(first bool) []mockQuery {
+	var qs []mockQuery
+	if first {
+		qs = append(qs,
+			mockQuery{queryServerVersion(), dataVer140004ServerVersionNum},
+			mockQuery{queryIsSuperUser(), dataVer140004IsSuperUserFalse},
+			mockQuery{queryCanExecutePgLsDir(), dataVer140004IsSuperUserFalse},
+			mockQuery{queryIsInRecovery(), []byte(" pg_is_in_recovery\n-------------------\n f\n")},
+			mockQuery{querySettingsMaxConnections(), dataVer140004SettingsMaxConnections},
+			mockQuery{querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld},
+		)
+	}
+	qs = append(qs,
+		mockQuery{queryServerCurrentConnectionsUsed(), dataVer140004ServerCurrentConnections},
+		mockQuery{queryServerConnectionsState(), dataVer140004ServerConnectionsState},
+		mockQuery{queryCheckpoints(140004), dataVer140004Checkpoints},
+		mockQuery{queryServerUptime(), dataVer140004ServerUptime},
+		mockQuery{queryTXIDWraparound(), dataVer140004TXIDWraparound},
+		mockQuery{queryWALWrites(140004), dataVer140004WALWrites},
+		mockQuery{queryCatalogRelations(), dataVer140004CatalogRelations},
+		mockQuery{queryAutovacuumWorkers(), dataVer140004AutovacuumWorkers},
+		mockQuery{queryXactQueryRunningTime(), dataVer140004XactQueryRunningTime},
+		mockQuery{queryActiveSessions(), dataVer140004ActiveSessions},
+
+		mockQuery{queryReplicationStandbyAppDelta(140004), dataVer140004ReplStandbyAppDelta},
+		mockQuery{queryReplicationStandbyAppLag(), dataVer140004ReplStandbyAppLag},
+
+		mockQuery{queryDatabaseStats(), dataVer140004DatabaseStats},
+		mockQuery{queryDatabaseSize(140004), dataVer140004DatabaseSize},
+		mockQuery{queryDatabaseLocks(), dataVer140004DatabaseLocks},
+
+		mockQuery{queryStatUserTables(false), dataVer140004StatUserTablesDBPostgres},
+		mockQuery{queryStatIOUserTables(false), dataVer140004StatIOUserTablesDBPostgres},
+		mockQuery{queryStatUserIndexes(false), dataVer140004StatUserIndexesDBPostgres},
+	)
+	if first {
+		qs = append(qs,
+			mockQuery{queryBloat(false), dataVer140004Bloat},
+			mockQuery{queryColumnNullStats(false), dataVer140004ColumnsStats},
+		)
+	}
+	return qs
+}
+
+// expectQueries expects the queries in order. A query in fail returns its error instead of rows; a query in skip
+// must not be sent.
+func expectQueries(t *testing.T, m sqlmock.Sqlmock, queries []mockQuery, fail map[string]error, skip map[string]bool) {
+	t.Helper()
+	for _, q := range queries {
+		switch err, failed := fail[q.query]; {
+		case skip[q.query]:
+		case failed:
+			m.ExpectQuery(q.query).WillReturnError(err)
+		default:
+			mockExpect(t, m, q.query, q.rows)
+		}
+	}
 }
 
 // manifestCounterBumps advances counters after the first cycle so that delta-derived values (ratios) are non-zero,

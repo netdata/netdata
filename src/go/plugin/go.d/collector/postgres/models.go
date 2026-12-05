@@ -54,7 +54,7 @@ type serverMetrics struct {
 	percentTowardsWraparound          int64
 	percentTowardsEmergencyAutovacuum int64
 
-	walWrites            int64
+	walWrites            sql.NullInt64 // NULL on a standby that does not stream
 	walRecycledFiles     int64
 	walWrittenFiles      int64
 	walArchiveFilesReady int64
@@ -67,14 +67,19 @@ type serverMetrics struct {
 	autovacuumWorkersBrinSummarize int64
 
 	activeSessions [waitClassCount]int64
+
+	locksHeld int64 // granted locks of the collected modes in all databases
 }
 
 type dbMetrics struct {
 	inst *dbInstruments
 	name string
 
-	updated   bool
-	ratioSent bool // a transactions ratio was sent, so the next one is a share of the increase since then
+	// listed: the last successful statistics query listed the database. A database stays while that query fails.
+	listed        bool
+	statsRead     bool // this cycle read the database statistics
+	conflictsRead bool // this cycle read the recovery conflicts
+	ratioSent     bool // a transactions ratio was sent, so the next one is a share of the increase since then
 
 	numBackends  int64
 	datConnLimit int64
@@ -182,7 +187,7 @@ type replStandbyAppMetrics struct {
 	inst *replAppInstruments
 	name string
 
-	updated bool
+	deltaRead, lagRead bool // this cycle's delta and lag queries listed the application
 
 	walSentDelta   int64
 	walWriteDelta  int64
