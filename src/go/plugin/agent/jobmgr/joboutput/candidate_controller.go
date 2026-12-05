@@ -369,7 +369,6 @@ type candidateView struct {
 	Proposal         *candidateWork
 	Enablement       candidateEnablement
 	Phase            candidatePhase
-	OwnershipWait    bool
 	Intent           uint64
 	SearchClosed     bool
 	FrameworkBlocked bool
@@ -383,7 +382,7 @@ func (c *candidateController) view(name string) *candidateView {
 	if r == nil || c.closed {
 		return nil
 	}
-	v := &candidateView{Enablement: r.Enablement, Phase: r.Phase, OwnershipWait: r.OwnershipWait, Intent: r.Intent, SearchClosed: r.SearchClosed, FrameworkBlocked: r.FrameworkBlocked, Manual: r.Manual}
+	v := &candidateView{Enablement: r.Enablement, Phase: r.Phase, Intent: r.Intent, SearchClosed: r.SearchClosed, FrameworkBlocked: r.FrameworkBlocked, Manual: r.Manual}
 	if r.Binding != nil {
 		binding := *r.Binding
 		v.Binding = &binding
@@ -395,6 +394,16 @@ func (c *candidateController) view(name string) *candidateView {
 		v.Proposal = cloneCandidateWork(r.Proposal)
 	}
 	return v
+}
+
+// ownershipWait reports whether the job's committed record waits for
+// collection ownership. Status publication calls it for every accepted
+// frame, so it copies nothing.
+func (c *candidateController) ownershipWait(name string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r := c.records[name]
+	return r != nil && !c.closed && r.Phase == candidateWaitingPhase && r.OwnershipWait
 }
 
 func (c *candidateController) valid(name string, token candidateWorkToken) bool {

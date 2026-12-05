@@ -131,8 +131,7 @@ func (dcjc *DynCfgJobController) ownershipStatus(id string, status dyncfg.Status
 	if status != dyncfg.StatusAccepted || dcjc.ownershipGate() == nil || dcjc.scheduler == nil {
 		return status
 	}
-	record := dcjc.candidates.view(id)
-	if record == nil || record.Phase != candidateWaitingPhase || !record.OwnershipWait {
+	if !dcjc.candidates.ownershipWait(id) {
 		return status
 	}
 	present, waiting := dcjc.scheduler.accepted.parked(id)
