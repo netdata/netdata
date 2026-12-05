@@ -208,7 +208,9 @@ func (c *Consumer) Remove(key string) {
 }
 
 // detachLocked removes key from its unit and queues the unit's release when
-// no job is left.
+// no job is left. Otherwise the unit reports the remaining job with the
+// smallest key, since the departed job may have been the one it reported;
+// its answer and collecting state stay.
 func (c *Consumer) detachLocked(key string) {
 	job, ok := c.jobs[key]
 	if !ok || job.invalid {
@@ -223,7 +225,9 @@ func (c *Consumer) detachLocked(key string) {
 		delete(c.units, job.unit.key())
 		c.releases[job.unit.key()] = &pendingRelease{unit: st.unit, since: c.now()}
 		c.signal()
+		return
 	}
+	st.unit = st.jobs[slices.Min(slices.Collect(maps.Keys(st.jobs)))].unit
 }
 
 // Decision returns the job's decision.

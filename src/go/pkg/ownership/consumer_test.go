@@ -588,6 +588,56 @@ func TestConsumerMoveResetsCollecting(t *testing.T) {
 	assert.False(t, leases[0].Collecting)
 }
 
+// A unit's jobs can write different nodes. The unit reports one of its jobs:
+// when that job leaves the unit, the renewal reports a remaining job, with its
+// label and node, and the unit keeps its answer and collecting state.
+func TestConsumerRenewsRemainingJobNode(t *testing.T) {
+	jobUnit := func(job string, node byte) Unit {
+		return Unit{ID: "manual:database", Group: "dc1", Module: "mysql", Job: job, NodeID: [16]byte{node}}
+	}
+	tests := map[string]func(c *Consumer){
+		"the reported job is removed":            func(c *Consumer) { c.Remove("b") },
+		"the reported job moves to another unit": func(c *Consumer) { c.Set("b", testUnit("manual:other")) },
+	}
+	for name, leave := range tests {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEndpoint(t, NewMemoryProvider())
+			e.start()
+			clock := newFakeClock()
+			e.provider.SetClock(clock.Now)
+			c, changes := newTestConsumer(t, e, clock)
+
+			c.Set("c", jobUnit("c", 3))
+			c.Set("a", jobUnit("a", 1))
+			c.Set("b", jobUnit("b", 2))
+			c.SetCollecting("a", true)
+			c.cycle(context.Background())
+			changes.take()
+
+			leave(c)
+			c.cycle(context.Background())
+
+			remaining := slices.DeleteFunc(changes.take(), func(change string) bool { return strings.HasPrefix(change, "b ") })
+			assert.Empty(t, remaining, "the remaining jobs' answer changed")
+			var got []Lease
+			for _, lease := range e.provider.Leases() {
+				if lease.Unit.ID == "manual:database" {
+					got = append(got, lease)
+				}
+			}
+			assert.Equal(t, []Lease{{
+				ConsumerID:   c.ID(),
+				ConsumerName: "go.d",
+				Unit:         jobUnit("a", 1),
+				Group:        "dc1",
+				Collecting:   true,
+				Expires:      clock.Now().Add(DefaultLease),
+			}}, got)
+			assert.Equal(t, Decision{Collect: true, Answer: StatusOwned}, decision(t, c, "a"))
+		})
+	}
+}
+
 // A provider with another token, for example one left from a previous Agent
 // run, rejects the handshake. The consumer must reconnect once the right
 // provider listens.
