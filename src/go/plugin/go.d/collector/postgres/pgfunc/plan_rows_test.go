@@ -12,125 +12,125 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-func readPlanFixture(t *testing.T, name string) *explainPlan {
+func readPlanFixture(t *testing.T, name string) *Plan {
 	t.Helper()
-	plan, err := parseExplainJSON([]byte(readPlanJSON(t, name)))
+	plan, err := ParseJSON([]byte(readPlanJSON(t, name)))
 	require.NoError(t, err)
 	return plan
 }
 
 // The generic plan of the same join on PostgreSQL 17 (GENERIC_PLAN) and 13 (PREPARE + EXPLAIN EXECUTE).
-var joinPlanRows = []planRow{
+var joinPlanRows = []Row{
 	{
-		id:          1,
-		parent:      0,
-		depth:       0,
-		node:        "Limit",
-		nodeType:    "Limit",
-		startupCost: 969.83,
-		totalCost:   969.83,
-		rows:        "1",
-		width:       43,
-		output:      "c.region, (count(*)), (sum(o.total))",
+		ID:          1,
+		Parent:      0,
+		Depth:       0,
+		Node:        "Limit",
+		NodeType:    "Limit",
+		StartupCost: 969.83,
+		TotalCost:   969.83,
+		Rows:        "1",
+		Width:       43,
+		Output:      "c.region, (count(*)), (sum(o.total))",
 	},
 	{
-		id:           2,
-		parent:       1,
-		depth:        1,
-		node:         "->  Sort",
-		nodeType:     "Sort",
-		relationship: "Outer",
-		startupCost:  969.83,
-		totalCost:    969.84,
-		rows:         "2",
-		width:        43,
-		details:      "Sort Key: (count(*)) DESC",
-		output:       "c.region, (count(*)), (sum(o.total))",
+		ID:           2,
+		Parent:       1,
+		Depth:        1,
+		Node:         "->  Sort",
+		NodeType:     "Sort",
+		Relationship: "Outer",
+		StartupCost:  969.83,
+		TotalCost:    969.84,
+		Rows:         "2",
+		Width:        43,
+		Details:      "Sort Key: (count(*)) DESC",
+		Output:       "c.region, (count(*)), (sum(o.total))",
 	},
 	{
-		id:           3,
-		parent:       2,
-		depth:        2,
-		node:         "      ->  HashAggregate",
-		nodeType:     "Aggregate",
-		relationship: "Outer",
-		startupCost:  969.8,
-		totalCost:    969.82,
-		rows:         "2",
-		width:        43,
-		details:      "Group Key: c.region; Planned Partitions: 0",
-		output:       "c.region, count(*), sum(o.total)",
+		ID:           3,
+		Parent:       2,
+		Depth:        2,
+		Node:         "      ->  HashAggregate",
+		NodeType:     "Aggregate",
+		Relationship: "Outer",
+		StartupCost:  969.8,
+		TotalCost:    969.82,
+		Rows:         "2",
+		Width:        43,
+		Details:      "Group Key: c.region; Planned Partitions: 0",
+		Output:       "c.region, count(*), sum(o.total)",
 	},
 	{
-		id:           4,
-		parent:       3,
-		depth:        3,
-		node:         "            ->  Hash Join",
-		nodeType:     "Hash Join",
-		relationship: "Outer",
-		startupCost:  267.38,
-		totalCost:    907.3,
-		rows:         "8333",
-		width:        7,
-		conditions:   "Hash Cond: (o.customer_id = c.id)",
-		details:      "Inner Unique: true",
-		output:       "c.region, o.total",
+		ID:           4,
+		Parent:       3,
+		Depth:        3,
+		Node:         "            ->  Hash Join",
+		NodeType:     "Hash Join",
+		Relationship: "Outer",
+		StartupCost:  267.38,
+		TotalCost:    907.3,
+		Rows:         "8333",
+		Width:        7,
+		Conditions:   "Hash Cond: (o.customer_id = c.id)",
+		Details:      "Inner Unique: true",
+		Output:       "c.region, o.total",
 	},
 	{
-		id:           5,
-		parent:       4,
-		depth:        4,
-		node:         "                  ->  Bitmap Heap Scan on app.orders o",
-		nodeType:     "Bitmap Heap Scan",
-		relationship: "Outer",
-		relation:     "app.orders",
-		startupCost:  211.38,
-		totalCost:    829.38,
-		rows:         "8333",
-		width:        8,
-		conditions:   "Filter: (o.status = $1); Recheck Cond: (o.customer_id > $2)",
-		output:       "o.id, o.customer_id, o.status, o.total, o.created",
+		ID:           5,
+		Parent:       4,
+		Depth:        4,
+		Node:         "                  ->  Bitmap Heap Scan on app.orders o",
+		NodeType:     "Bitmap Heap Scan",
+		Relationship: "Outer",
+		Relation:     "app.orders",
+		StartupCost:  211.38,
+		TotalCost:    829.38,
+		Rows:         "8333",
+		Width:        8,
+		Conditions:   "Filter: (o.status = $1); Recheck Cond: (o.customer_id > $2)",
+		Output:       "o.id, o.customer_id, o.status, o.total, o.created",
 	},
 	{
-		id:           6,
-		parent:       5,
-		depth:        5,
-		node:         "                        ->  Bitmap Index Scan on orders_customer_idx",
-		nodeType:     "Bitmap Index Scan",
-		relationship: "Outer",
-		index:        "orders_customer_idx",
-		startupCost:  0,
-		totalCost:    209.29,
-		rows:         "16667",
-		width:        0,
-		conditions:   "Index Cond: (o.customer_id > $2)",
+		ID:           6,
+		Parent:       5,
+		Depth:        5,
+		Node:         "                        ->  Bitmap Index Scan on orders_customer_idx",
+		NodeType:     "Bitmap Index Scan",
+		Relationship: "Outer",
+		Index:        "orders_customer_idx",
+		StartupCost:  0,
+		TotalCost:    209.29,
+		Rows:         "16667",
+		Width:        0,
+		Conditions:   "Index Cond: (o.customer_id > $2)",
 	},
 	{
-		id:           7,
-		parent:       4,
-		depth:        4,
-		node:         "                  ->  Hash",
-		nodeType:     "Hash",
-		relationship: "Inner",
-		startupCost:  31,
-		totalCost:    31,
-		rows:         "2000",
-		width:        7,
-		output:       "c.region, c.id",
+		ID:           7,
+		Parent:       4,
+		Depth:        4,
+		Node:         "                  ->  Hash",
+		NodeType:     "Hash",
+		Relationship: "Inner",
+		StartupCost:  31,
+		TotalCost:    31,
+		Rows:         "2000",
+		Width:        7,
+		Output:       "c.region, c.id",
 	},
 	{
-		id:           8,
-		parent:       7,
-		depth:        5,
-		node:         "                        ->  Seq Scan on app.customers c",
-		nodeType:     "Seq Scan",
-		relationship: "Outer",
-		relation:     "app.customers",
-		startupCost:  0,
-		totalCost:    31,
-		rows:         "2000",
-		width:        7,
-		output:       "c.region, c.id",
+		ID:           8,
+		Parent:       7,
+		Depth:        5,
+		Node:         "                        ->  Seq Scan on app.customers c",
+		NodeType:     "Seq Scan",
+		Relationship: "Outer",
+		Relation:     "app.customers",
+		StartupCost:  0,
+		TotalCost:    31,
+		Rows:         "2000",
+		Width:        7,
+		Output:       "c.region, c.id",
 	},
 }
 
@@ -160,19 +160,19 @@ func TestPlanRows_JoinFixtures(t *testing.T) {
 			require.Len(t, wire.Data, len(joinPlanRows))
 			for rowIndex, row := range joinPlanRows {
 				var parent any
-				if row.parent != 0 {
-					parent = row.parent
+				if row.Parent != 0 {
+					parent = row.Parent
 				}
 				want := []any{
-					row.id, row.node, row.nodeType, row.relation, row.index, row.startupCost, row.totalCost,
-					row.rows, row.width, row.conditions, row.details, row.output, row.depth, parent, row.relationship,
+					row.ID, row.Node, row.NodeType, row.Relation, row.Index, row.StartupCost, row.TotalCost,
+					row.Rows, row.Width, row.Conditions, row.Details, row.Output, row.Depth, parent, row.Relationship,
 				}
 				require.Len(t, wire.Data[rowIndex], len(want))
 				for colIndex, cell := range want {
 					expected, err := json.Marshal(cell)
 					require.NoError(t, err)
 					assert.Equal(t, string(expected), string(wire.Data[rowIndex][colIndex]),
-						"row %d, column %s", row.id, columns[colIndex])
+						"row %d, column %s", row.ID, columns[colIndex])
 				}
 			}
 		})
@@ -294,10 +294,10 @@ func TestPlanRows_TreeShape(t *testing.T) {
 			var got []shape
 			for _, r := range planRows(readPlanFixture(t, tc.fixture).root) {
 				got = append(got, shape{
-					node:         r.node,
-					relationship: r.relationship,
-					conditions:   r.conditions,
-					details:      r.details,
+					node:         r.Node,
+					relationship: r.Relationship,
+					conditions:   r.Conditions,
+					details:      r.Details,
 				})
 			}
 			assert.Equal(t, tc.want, got)
@@ -378,7 +378,7 @@ func TestNodeLabel(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			plan, err := parseExplainJSON([]byte(`[{"Plan":` + tc.fields + `}]`))
+			plan, err := ParseJSON([]byte(`[{"Plan":` + tc.fields + `}]`))
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, nodeLabel(plan.root))
 		})
@@ -426,19 +426,19 @@ func TestPlanSemanticLabels(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			jsonPlan, err := parseExplainJSON([]byte(`[{"Plan":` + tc.fields + `}]`))
+			jsonPlan, err := ParseJSON([]byte(`[{"Plan":` + tc.fields + `}]`))
 			require.NoError(t, err)
 			jsonRows := planRows(jsonPlan.root)
 			require.Len(t, jsonRows, 1)
 			assert.Equal(t, tc.want, jsonRows[0].label)
-			assert.Equal(t, tc.text, jsonRows[0].node)
+			assert.Equal(t, tc.text, jsonRows[0].Node)
 
 			text := "  ->  " + tc.text + "  (cost=0.00..0.00 rows=0 width=0)"
 			assert.Equal(t, tc.want, parsePlanLabel(text))
-			textRows := parseTextPlan("Append\n" + text)
+			textRows := ParseText("Append\n" + text)
 			require.Len(t, textRows, 2)
 			assert.Equal(t, tc.want, textRows[1].label)
-			assert.Equal(t, text, textRows[1].node)
+			assert.Equal(t, text, textRows[1].Node)
 		})
 	}
 }
@@ -457,7 +457,7 @@ func TestParseExplainJSON_Invalid(t *testing.T) {
 
 	for name, input := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, err := parseExplainJSON([]byte(input))
+			_, err := ParseJSON([]byte(input))
 			assert.Error(t, err)
 		})
 	}

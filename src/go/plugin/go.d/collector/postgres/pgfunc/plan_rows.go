@@ -12,8 +12,8 @@ import (
 	"strings"
 )
 
-// explainPlan holds the single plan returned by EXPLAIN (FORMAT JSON, VERBOSE, SETTINGS).
-type explainPlan struct {
+// Plan holds the single plan returned by EXPLAIN (FORMAT JSON, VERBOSE, SETTINGS).
+type Plan struct {
 	root     *planNode
 	settings map[string]any
 }
@@ -23,7 +23,8 @@ type planNode struct {
 	children []*planNode
 }
 
-func parseExplainJSON(data []byte) (*explainPlan, error) {
+// ParseJSON decodes the output of EXPLAIN (FORMAT JSON), which must hold exactly one plan.
+func ParseJSON(data []byte) (*Plan, error) {
 	var plans []struct {
 		Plan     map[string]any
 		Settings map[string]any
@@ -40,7 +41,25 @@ func parseExplainJSON(data []byte) (*explainPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &explainPlan{root: root, settings: plans[0].Settings}, nil
+	return &Plan{root: root, settings: plans[0].Settings}, nil
+}
+
+// Rows returns the plan as table rows, depth first in psql order.
+func (p *Plan) Rows() []Row { return planRows(p.root) }
+
+// Text returns the plan rendered as PostgreSQL text EXPLAIN output.
+func (p *Plan) Text() string { return renderPlanText(p.root) }
+
+// RootLabel returns the label of the top plan node.
+func (p *Plan) RootLabel() string { return nodeLabel(p.root) }
+
+// Settings returns the planner settings EXPLAIN reported, with values formatted for display.
+func (p *Plan) Settings() map[string]string {
+	settings := make(map[string]string, len(p.settings))
+	for key, value := range p.settings {
+		settings[key] = formatValue(value)
+	}
+	return settings
 }
 
 // Keep unknown node properties for Details and preserve the order of the Plans array.
@@ -85,26 +104,26 @@ func (n *planNode) flag(key string) bool {
 	return b
 }
 
-// planInspection holds the plan properties that decide whether the plan may be shown.
-type planInspection struct {
-	modifiesData    bool // a ModifyTable node
-	locksRows       bool // a LockRows node
-	removedSubplans bool // an Append or Merge Append node with "Subplans Removed" > 0
+// Inspection holds the plan properties that decide whether the plan may be shown.
+type Inspection struct {
+	ModifiesData    bool // a ModifyTable node
+	LocksRows       bool // a LockRows node
+	RemovedSubplans bool // an Append or Merge Append node with "Subplans Removed" > 0
 }
 
-// inspect walks the decoded plan before any rows are produced.
-func (p *explainPlan) inspect() planInspection {
-	var in planInspection
+// Inspect walks the decoded plan before any rows are produced.
+func (p *Plan) Inspect() Inspection {
+	var in Inspection
 	var visit func(*planNode)
 	visit = func(n *planNode) {
 		switch n.text("Node Type") {
 		case "ModifyTable":
-			in.modifiesData = true
+			in.ModifiesData = true
 		case "LockRows":
-			in.locksRows = true
+			in.LocksRows = true
 		case "Append", "Merge Append":
 			if n.number("Subplans Removed") > 0 {
-				in.removedSubplans = true
+				in.RemovedSubplans = true
 			}
 		}
 		for _, child := range n.children {
@@ -144,30 +163,30 @@ func (l planLabel) physicalText() string {
 	return label
 }
 
-// planRow is one plan node as a table row.
-type planRow struct {
-	id           int
-	parent       int // 0 for the top node
-	depth        int
-	node         string
-	nodeType     string
+// Row is one plan node as a table row.
+type Row struct {
+	ID           int
+	Parent       int // 0 for the top node
+	Depth        int
+	Node         string
+	NodeType     string
 	label        planLabel
-	relationship string
-	relation     string
-	index        string
-	startupCost  float64
-	totalCost    float64
-	rows         json.Number // EXPLAIN estimates can exceed int64
-	width        int64
-	estimated    bool // the node has cost, row and width estimates
-	conditions   string
-	details      string
-	output       string
+	Relationship string
+	Relation     string
+	Index        string
+	StartupCost  float64
+	TotalCost    float64
+	Rows         json.Number // EXPLAIN estimates can exceed int64
+	Width        int64
+	Estimated    bool // the node has cost, row and width estimates
+	Conditions   string
+	Details      string
+	Output       string
 }
 
 // planRows flattens the plan depth first, in psql order.
-func planRows(root *planNode) []planRow {
-	var rows []planRow
+func planRows(root *planNode) []Row {
+	var rows []Row
 	var walk func(n *planNode, parent, depth int)
 	walk = func(n *planNode, parent, depth int) {
 		estimate, ok := n.fields["Plan Rows"].(json.Number)
@@ -176,31 +195,31 @@ func planRows(root *planNode) []planRow {
 		}
 		conditions, details := planProperties(n)
 		label, display := planNodeLabel(n)
-		row := planRow{
-			id:           len(rows) + 1,
-			parent:       parent,
-			depth:        depth,
-			node:         strings.Repeat(" ", max(0, 6*(depth-1))) + arrowPrefix(depth) + display,
-			nodeType:     n.text("Node Type"),
+		row := Row{
+			ID:           len(rows) + 1,
+			Parent:       parent,
+			Depth:        depth,
+			Node:         strings.Repeat(" ", max(0, 6*(depth-1))) + arrowPrefix(depth) + display,
+			NodeType:     n.text("Node Type"),
 			label:        label,
-			relationship: n.text("Subplan Name"),
-			relation:     qualifiedName(n.text("Schema"), n.text("Relation Name")),
-			index:        n.text("Index Name"),
-			startupCost:  n.number("Startup Cost"),
-			totalCost:    n.number("Total Cost"),
-			rows:         estimate,
-			width:        int64(math.Round(n.number("Plan Width"))),
-			estimated:    true,
-			conditions:   conditions,
-			details:      details,
-			output:       formatValue(n.fields["Output"]),
+			Relationship: n.text("Subplan Name"),
+			Relation:     qualifiedName(n.text("Schema"), n.text("Relation Name")),
+			Index:        n.text("Index Name"),
+			StartupCost:  n.number("Startup Cost"),
+			TotalCost:    n.number("Total Cost"),
+			Rows:         estimate,
+			Width:        int64(math.Round(n.number("Plan Width"))),
+			Estimated:    true,
+			Conditions:   conditions,
+			Details:      details,
+			Output:       formatValue(n.fields["Output"]),
 		}
-		if row.relationship == "" {
-			row.relationship = n.text("Parent Relationship")
+		if row.Relationship == "" {
+			row.Relationship = n.text("Parent Relationship")
 		}
 		rows = append(rows, row)
 		for _, c := range n.children {
-			walk(c, row.id, depth+1)
+			walk(c, row.ID, depth+1)
 		}
 	}
 	walk(root, 0, 0)

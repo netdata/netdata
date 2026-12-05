@@ -613,7 +613,7 @@ func TestFuncQueryPlan_FinalConnectionAttempt(t *testing.T) {
 }
 
 func TestPlanHelp_Settings(t *testing.T) {
-	plan, err := parseExplainJSON([]byte(`[{"Plan":{"Node Type":"Result"},"Settings":{
+	plan, err := ParseJSON([]byte(`[{"Plan":{"Node Type":"Result"},"Settings":{
 		"work_mem":"64MB","plan_cache_mode":"force_generic_plan","search_path":"app, public","enable_seqscan":"off"
 	}}]`))
 	require.NoError(t, err)

@@ -33,14 +33,14 @@ func (f *funcQueryPlan) explain(
 		Status:            200,
 		Help:              planHelp(generic.version, stmt, generic.planningRole, generic.path, generic.schemas, generic.plan),
 		Columns:           cs.BuildColumns(),
-		Data:              planData(planRows(generic.plan.root)),
+		Data:              planData(generic.plan.Rows()),
 		DefaultSortColumn: "rowId",
 	}
 }
 
 // genericPlan is a statement's estimated generic plan and the session PostgreSQL planned it in.
 type genericPlan struct {
-	plan         *explainPlan
+	plan         *Plan
 	version      int
 	planningRole string
 	path         planSearchPath
@@ -191,7 +191,7 @@ func readPlanStartup(
 // protocol to require a single statement: parse PREPARE on PostgreSQL 16+, or run PREPARE on 12–15.
 func readExplainPlan(
 	ctx context.Context, conn PlanConn, timeout functionTimeout, version int, statementSQL string,
-) (*explainPlan, *funcapi.FunctionResponse) {
+) (*Plan, *funcapi.FunctionResponse) {
 	prepare := "PREPARE " + preparedPlanName + " AS " + statementSQL
 	var out []string
 	var err error
@@ -209,24 +209,24 @@ func readExplainPlan(
 	if len(out) != 1 {
 		return nil, funcapi.InternalErrorResponse("EXPLAIN returned %d rows, want 1", len(out))
 	}
-	plan, err := parseExplainJSON([]byte(out[0]))
+	plan, err := ParseJSON([]byte(out[0]))
 	if err != nil {
 		return nil, funcapi.InternalErrorResponse("%v", err)
 	}
-	if reason := planRefusal(plan.inspect(), version); reason != "" {
+	if reason := planRefusal(plan.Inspect(), version); reason != "" {
 		return nil, funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reason)
 	}
 	return plan, nil
 }
 
 // planRefusal returns why a decoded generic plan is not shown, or "" when it may be shown.
-func planRefusal(in planInspection, version int) string {
+func planRefusal(in Inspection, version int) string {
 	switch {
-	case in.modifiesData:
+	case in.ModifiesData:
 		return reasonModifiesData
-	case in.locksRows:
+	case in.LocksRows:
 		return reasonLocksRows
-	case version < pgVersion16 && in.removedSubplans:
+	case version < pgVersion16 && in.RemovedSubplans:
 		return "PostgreSQL omitted partition scans during initialization, so the complete generic plan is unavailable"
 	default:
 		return ""
@@ -357,7 +357,7 @@ func (t functionTimeout) targetAcquisitionError(ctx context.Context, err error, 
 }
 
 // planHelp describes the plan: what it is, the statement, and what it was planned with.
-func planHelp(version int, stmt *planStatement, planningRole string, path planSearchPath, schemas string, plan *explainPlan) string {
+func planHelp(version int, stmt *planStatement, planningRole string, path planSearchPath, schemas string, plan *Plan) string {
 	route := "EXPLAIN (GENERIC_PLAN)"
 	if version < pgVersion16 {
 		route = "PREPARE with plan_cache_mode = force_generic_plan"
@@ -376,9 +376,9 @@ func planHelp(version int, stmt *planStatement, planningRole string, path planSe
 
 	// The plan session sets plan_cache_mode and search_path itself; the route and the line above name them.
 	var settings []string
-	for key, value := range plan.settings {
+	for key, value := range plan.Settings() {
 		if key != "plan_cache_mode" && key != "search_path" {
-			settings = append(settings, key+" = "+formatValue(value))
+			settings = append(settings, key+" = "+value)
 		}
 	}
 	if len(settings) > 0 {

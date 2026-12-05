@@ -24,8 +24,8 @@ const (
 	planChoiceGeneric = "generic" // the estimated generic plan
 )
 
-// pgsmPlanTextLimit is the most plan text pg_stat_monitor keeps, in bytes.
-const pgsmPlanTextLimit = 1023
+// PgsmPlanTextLimit is the most plan text pg_stat_monitor keeps, in bytes.
+const PgsmPlanTextLimit = 1023
 
 type recordedPlanKind int
 
@@ -445,7 +445,7 @@ const maxPlanRootLabelLength = 64
 // pg_stat_monitor can list one plan per literal value; the first node and the time share tell them apart.
 func (p recordedPlan) label(kind recordedPlanKind) string {
 	var b strings.Builder
-	root := strmutil.TruncateText(textPlanRootLabel(p.firstLine), maxPlanRootLabelLength)
+	root := strmutil.TruncateText(TextLabel(p.firstLine), maxPlanRootLabelLength)
 	fmt.Fprintf(&b, "Plan %s: %s · %s", p.id, root, countCalls(p.calls))
 	if p.calls > 0 {
 		fmt.Fprintf(&b, " · %s mean", formatMillis(p.totalTime/float64(p.calls)))
@@ -494,13 +494,13 @@ func formatMillis(ms float64) string {
 // recordedPlanResponse shows the selected recorded plan. No planner runs and no target connection opens.
 func recordedPlanResponse(sel *planSelection) *funcapi.FunctionResponse {
 	plan := sel.recorded
-	rows := parseTextPlan(plan.text)
-	truncated := sel.recordedSource.kind == recordedPlansPgStatMonitor && plan.textBytes >= pgsmPlanTextLimit
+	rows := ParseText(plan.text)
+	truncated := sel.recordedSource.kind == recordedPlansPgStatMonitor && plan.textBytes >= PgsmPlanTextLimit
 	if truncated {
-		rows = append(rows, planRow{
-			id:      len(rows) + 1,
-			node:    fmt.Sprintf("(plan cut: pg_stat_monitor keeps at most %d bytes of plan text)", pgsmPlanTextLimit),
-			details: "The rest of the recorded plan is missing.",
+		rows = append(rows, Row{
+			ID:      len(rows) + 1,
+			Node:    fmt.Sprintf("(plan cut: pg_stat_monitor keeps at most %d bytes of plan text)", PgsmPlanTextLimit),
+			Details: "The rest of the recorded plan is missing.",
 		})
 	}
 	cs := planColumnSet()
@@ -514,7 +514,7 @@ func recordedPlanResponse(sel *planSelection) *funcapi.FunctionResponse {
 }
 
 // recordedPlanHelp describes the recorded plan: where it comes from, its statistics, its limits and the statement.
-func recordedPlanHelp(sel *planSelection, rows []planRow, truncated bool) string {
+func recordedPlanHelp(sel *planSelection, rows []Row, truncated bool) string {
 	plan, stmt, src := sel.recorded, sel.statement, sel.recordedSource
 	var b strings.Builder
 	fmt.Fprintf(
@@ -552,7 +552,7 @@ func recordedPlanHelp(sel *planSelection, rows []planRow, truncated bool) string
 			&b,
 			"pg_stat_monitor keeps at most %d bytes of plan text. This plan reached that limit, so its last "+
 				"lines are missing and the last node line may be cut.\n",
-			pgsmPlanTextLimit,
+			PgsmPlanTextLimit,
 		)
 	}
 	fmt.Fprintf(&b, "Database: %s. Recorded role: %s.\n", orUnknown(stmt.database), orUnknown(stmt.roleName))
@@ -562,9 +562,9 @@ func recordedPlanHelp(sel *planSelection, rows []planRow, truncated bool) string
 
 // auroraCaptureContent says what the captured plan text holds: aurora_stat_plans.with_costs and with_analyze
 // decide whether it has estimated costs, measurements of one execution, both or neither.
-func auroraCaptureContent(rows []planRow) string {
-	estimated := slices.ContainsFunc(rows, func(r planRow) bool { return r.estimated })
-	measured := slices.ContainsFunc(rows, func(r planRow) bool { return strings.HasPrefix(r.details, "Actual: ") })
+func auroraCaptureContent(rows []Row) string {
+	estimated := slices.ContainsFunc(rows, func(r Row) bool { return r.Estimated })
+	measured := slices.ContainsFunc(rows, func(r Row) bool { return strings.HasPrefix(r.Details, "Actual: ") })
 	switch {
 	case estimated && measured:
 		return "with estimated costs and the EXPLAIN ANALYZE measurements of one execution"

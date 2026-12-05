@@ -381,7 +381,7 @@ func (p *PlanCapture) genericEvent(
 	if resp != nil {
 		return resp.Status
 	}
-	fingerprint := planFingerprint(planRows(generic.plan.root))
+	fingerprint := Fingerprint(generic.plan.Rows())
 	event, previous := st.observe(fingerprint)
 	key := planEventKey{st.source, fingerprint}
 	if _, written := st.written[key]; written {
@@ -393,8 +393,8 @@ func (p *PlanCapture) genericEvent(
 		Fingerprint:         fingerprint,
 		PreviousFingerprint: previous,
 	}
-	ev.Plan, ev.PlanTruncated = capText(renderPlanText(generic.plan.root), maxEventPlanBytes)
-	if write(newPlanEvent(now, &stmt, item.id, ev, nodeLabel(generic.plan.root))) == nil {
+	ev.Plan, ev.PlanTruncated = capText(generic.plan.Text(), maxEventPlanBytes)
+	if write(newPlanEvent(now, &stmt, item.id, ev, generic.plan.RootLabel())) == nil {
 		st.written[key] = now
 	}
 	return 0
@@ -423,11 +423,11 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 		var read *capturedPlanText
 		if !known || plan.hasText {
 			text := plan.text
-			truncated := item.source.kind == recordedPlansPgStatMonitor && plan.textBytes >= pgsmPlanTextLimit
+			truncated := item.source.kind == recordedPlansPgStatMonitor && plan.textBytes >= PgsmPlanTextLimit
 			if item.source.kind == recordedPlansPgStatMonitor {
-				text = pgsmFingerprintText(text, truncated)
+				text = PgsmFingerprintText(text, truncated)
 			}
-			fingerprint := planFingerprint(parseTextPlan(text))
+			fingerprint := Fingerprint(ParseText(text))
 			if fingerprint == "" {
 				continue // nothing complete to fingerprint
 			}
@@ -507,7 +507,7 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 		}
 		plan, cut := capText(text.text, maxEventPlanBytes)
 		ev.Plan, ev.PlanTruncated = plan, cut || text.truncated
-		root := textPlanRootLabel(strings.SplitN(text.text, "\n", 2)[0])
+		root := TextLabel(strings.SplitN(text.text, "\n", 2)[0])
 		if write(newPlanEvent(now, &item.stmt, item.id, ev, root)) == nil {
 			st.written[key] = now
 		}

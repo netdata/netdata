@@ -142,8 +142,8 @@ func TestPlanFingerprint_TextPlans(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			base := planFingerprint(parseTextPlan(tc.base))
-			variant := planFingerprint(parseTextPlan(tc.variant))
+			base := Fingerprint(ParseText(tc.base))
+			variant := Fingerprint(ParseText(tc.variant))
 			require.Len(t, base, fingerprintHexLength)
 			if tc.same {
 				assert.Equal(t, base, variant)
@@ -171,9 +171,9 @@ func TestPlanFingerprint_UnseenScanBindings(t *testing.T) {
 			"  ->  Seq Scan on plan_gate_join x\n  ->  Materialize\n        ->  Seq Scan on plan_gate_join y"
 	}
 	fp := func(text string, cut bool) string {
-		rows := parseTextPlan(pgsmFingerprintText(text, cut))
+		rows := ParseText(PgsmFingerprintText(text, cut))
 		require.Len(t, rows, 1)
-		return planFingerprint(rows)
+		return Fingerprint(rows)
 	}
 	base := plan(slices.Concat(left, right))
 	reordered := plan(slices.Concat(right, left))
@@ -182,11 +182,11 @@ func TestPlanFingerprint_UnseenScanBindings(t *testing.T) {
 	assert.Equal(t, want, fp(reordered, false))
 	renamed := strings.NewReplacer("x.", "outer_row.", "y.", "inner_row.", "join x", "join outer_row", "join y", "join inner_row")
 	assert.Equal(t, want, fp(renamed.Replace(reordered), false))
-	cut := base + "\n        Filter: (x.a = '" + strings.Repeat("a", pgsmPlanTextLimit)
-	assert.Equal(t, want, fp(cut[:pgsmPlanTextLimit], true))
+	cut := base + "\n        Filter: (x.a = '" + strings.Repeat("a", PgsmPlanTextLimit)
+	assert.Equal(t, want, fp(cut[:PgsmPlanTextLimit], true))
 
 	fingerprint := func(filter string) string {
-		return planFingerprint(parseTextPlan("Nested Loop\n  Join Filter: (" + filter + ")"))
+		return Fingerprint(ParseText("Nested Loop\n  Join Filter: (" + filter + ")"))
 	}
 	assert.NotEqual(t, fingerprint("f(x.a, x.b)"), fingerprint("f(x.a, y.b)"))
 	assert.Equal(t, fingerprint("f(x.a) AND g(x.b)"), fingerprint("f(x.a) AND g(y.b)"))
@@ -198,7 +198,7 @@ func TestPlanFingerprint_SelfJoinBindings(t *testing.T) {
 		return "Hash Join\n  Hash Cond: (" + condition + ")\n  ->  Seq Scan on orders " + left +
 			"\n  ->  Hash\n        ->  Seq Scan on orders " + right
 	}
-	fp := func(text string) string { return planFingerprint(parseTextPlan(pgsmFingerprintText(text, false))) }
+	fp := func(text string) string { return Fingerprint(ParseText(PgsmFingerprintText(text, false))) }
 	want := fp(plan("a", "b", "a.customer = b.seller"))
 	assert.Equal(t, want, fp(plan(`"buyer orders"`, "s", `"buyer orders".customer = s.seller`)))
 	assert.NotEqual(t, want, fp(plan("a", "b", "b.customer = a.seller")))
@@ -226,7 +226,7 @@ func TestPlanFingerprint_AppendSelfJoin(t *testing.T) {
                     Filter: (x < 10)`
 	swapped := strings.NewReplacer("b.k = a.k", "a.k = b.k", "orders a", "orders b", "orders b", "orders a").Replace(member)
 	alike := strings.NewReplacer("orders b", "archive rhs", "orders a", "archive lhs", "b.", "rhs.", "a.", "lhs.").Replace(member)
-	fp := func(text string) string { return planFingerprint(parseTextPlan(pgsmFingerprintText(text, false))) }
+	fp := func(text string) string { return Fingerprint(ParseText(PgsmFingerprintText(text, false))) }
 	for _, appendNode := range []string{"Append", "Merge Append"} {
 		plan := func(members ...string) string {
 			return appendNode + "\n" + strings.Join(members, "\n") + "\n  ->  Result"
@@ -243,8 +243,8 @@ func TestPlanFingerprint_AppendSelfJoin(t *testing.T) {
 	covered := func(second string) bool {
 		members := strings.ReplaceAll(member+"\n"+second, "\n", "\n      ")
 		text := "Nested Loop\n  ->  Append\n      " + members + suffix
-		require.Less(t, len(text), pgsmPlanTextLimit)
-		return strings.HasSuffix(pgsmFingerprintText(text, false), suffix)
+		require.Less(t, len(text), PgsmPlanTextLimit)
+		return strings.HasSuffix(PgsmFingerprintText(text, false), suffix)
 	}
 	require.True(t, covered(alike))
 	require.False(t, covered(swapped))
@@ -252,11 +252,11 @@ func TestPlanFingerprint_AppendSelfJoin(t *testing.T) {
 
 func TestPlanFingerprint_FunctionScan(t *testing.T) {
 	// PostgreSQL prints the same bare target for a single function and for an alias on ROWS FROM.
-	fp := func(text string) string { return planFingerprint(parseTextPlan(pgsmFingerprintText(text, false))) }
+	fp := func(text string) string { return Fingerprint(ParseText(PgsmFingerprintText(text, false))) }
 	for _, target := range []string{"f", "g", "generate_series", "generate_series g", `"App"."Series" "row alias"`} {
 		line := "Function Scan on " + target
 		require.Equal(t, fp("Function Scan on f"), fp(line), target)
-		require.Equal(t, line, parseTextPlan(line)[0].node)
+		require.Equal(t, line, ParseText(line)[0].Node)
 	}
 	join := func(target, condition string) string {
 		return "Nested Loop\n  Join Filter: (" + condition + ")\n  ->  Function Scan on " + target + "\n  ->  Seq Scan on orders o"
@@ -269,8 +269,8 @@ func TestPlanFingerprint_FunctionScan(t *testing.T) {
 	tail := "\n  ->  Seq Scan on items\n        Filter: (" + strings.Repeat("flag OR ", 52) + "other_flag)"
 	short := head + "f" + tail
 	long := head + strings.Repeat("x", 63) + tail
-	require.True(t, strings.HasSuffix(pgsmFingerprintText(short, false), tail))
-	require.True(t, strings.HasSuffix(pgsmFingerprintText(long, false), tail))
+	require.True(t, strings.HasSuffix(PgsmFingerprintText(short, false), tail))
+	require.True(t, strings.HasSuffix(PgsmFingerprintText(long, false), tail))
 
 	const scan = `{"Node Type":"Function Scan","Function Name":"series","Schema":"app","Alias":"f"}`
 	for _, root := range []string{scan, `{"Node Type":"Append","Plans":[` + scan + `,{"Node Type":"Result"}]}`} {
@@ -284,7 +284,7 @@ func TestPlanFingerprint_QuotedIdentifiersAndLiterals(t *testing.T) {
 	a := `[{"Plan":{"Node Type":"Seq Scan","Schema":"app.schema","Relation Name":"orders"}}]`
 	b := `[{"Plan":{"Node Type":"Seq Scan","Schema":"app","Relation Name":"schema.orders"}}]`
 	assert.NotEqual(t, jsonPlanFingerprint(t, a), jsonPlanFingerprint(t, b))
-	fp := func(text string) string { return planFingerprint(parseTextPlan(pgsmFingerprintText(text, false))) }
+	fp := func(text string) string { return Fingerprint(ParseText(PgsmFingerprintText(text, false))) }
 	assert.NotEqual(t, fp(`Seq Scan on "app.schema".orders`), fp(`Seq Scan on app."schema.orders"`))
 	assert.Equal(t, fp("Seq Scan on t\n  Filter: (s = 'abc'::text)"),
 		fp("Seq Scan on t\n  Filter: (s = 'a\n  ->  Result\nb'::text)"))
@@ -293,7 +293,7 @@ func TestPlanFingerprint_QuotedIdentifiersAndLiterals(t *testing.T) {
 func TestPgsmFingerprintText_AliasLength(t *testing.T) {
 	text := readRecordedPlan(t, "recorded_pgsm24_cte_initplan.txt")
 	long := strings.Replace(text, "p3_orders p3_orders_1\n", "p3_orders "+strings.Repeat("x", 63)+"\n", 1)
-	fp := func(text string) string { return planFingerprint(parseTextPlan(pgsmFingerprintText(text, false))) }
+	fp := func(text string) string { return Fingerprint(ParseText(PgsmFingerprintText(text, false))) }
 	assert.Equal(t, fp(text), fp(long))
 }
 
@@ -451,7 +451,7 @@ func TestPlanFingerprint_OtherValues(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var fingerprints []string
 			for _, plan := range tc.plans {
-				fingerprints = append(fingerprints, planFingerprint(parseTextPlan(plan)))
+				fingerprints = append(fingerprints, Fingerprint(ParseText(plan)))
 			}
 			if tc.same {
 				for i, f := range fingerprints[1:] {
@@ -476,7 +476,7 @@ func TestPlanFingerprint_SQLValueFunctions(t *testing.T) {
 		{"n = 1", "n = (XMLEXISTS(('/a'::text) PASSING ($2)))::integer"},
 	}
 	fingerprint := func(predicate string) string {
-		return planFingerprint(parseTextPlan(valuePlan("Seq Scan on t", "Filter: ("+predicate+")")))
+		return Fingerprint(ParseText(valuePlan("Seq Scan on t", "Filter: ("+predicate+")")))
 	}
 	for _, pair := range pairs {
 		assert.Equal(t, fingerprint(pair.custom), fingerprint(pair.generic), pair.generic)
@@ -542,14 +542,14 @@ func TestPlanFingerprint_JSONPlans(t *testing.T) {
 
 func jsonPlanFingerprint(t *testing.T, data string) string {
 	t.Helper()
-	plan, err := parseExplainJSON([]byte(data))
+	plan, err := ParseJSON([]byte(data))
 	require.NoError(t, err)
-	return planFingerprint(planRows(plan.root))
+	return Fingerprint(planRows(plan.root))
 }
 
 func TestPlanFingerprint_Empty(t *testing.T) {
-	assert.Empty(t, planFingerprint(nil))
-	assert.Empty(t, planFingerprint(parseTextPlan("")))
+	assert.Empty(t, Fingerprint(nil))
+	assert.Empty(t, Fingerprint(ParseText("")))
 }
 
 func TestPgsmFingerprintText(t *testing.T) {
@@ -617,11 +617,11 @@ func TestPgsmFingerprintText(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			got := pgsmFingerprintText(tc.text, tc.truncated)
+			got := PgsmFingerprintText(tc.text, tc.truncated)
 			if tc.want == covered {
 				// The literal of the plan stays as recorded: compare the fingerprints.
-				assert.Equal(t, planFingerprint(parseTextPlan(tc.want)), planFingerprint(parseTextPlan(got)), got)
-				assert.Len(t, parseTextPlan(got), len(parseTextPlan(covered)))
+				assert.Equal(t, Fingerprint(ParseText(tc.want)), Fingerprint(ParseText(got)), got)
+				assert.Len(t, ParseText(got), len(ParseText(covered)))
 				return
 			}
 			assert.Equal(t, tc.want, got)
@@ -644,8 +644,8 @@ func TestPgsmFingerprintText_Partitions(t *testing.T) {
 	const seqDims = "Seq Scan on dims d\n              Filter: (name = 'x'::text)"
 	const indexDims = "Index Scan using dims_name on dims d\n              Index Cond: (name = 'x'::text)"
 	fingerprint := func(text string) string {
-		require.Less(t, len(text), pgsmPlanTextLimit, "pg_stat_monitor keeps the whole plan")
-		return planFingerprint(parseTextPlan(pgsmFingerprintText(text, false)))
+		require.Less(t, len(text), PgsmPlanTextLimit, "pg_stat_monitor keeps the whole plan")
+		return Fingerprint(ParseText(PgsmFingerprintText(text, false)))
 	}
 
 	want := fingerprint(plan(1, seqDims))
@@ -672,7 +672,7 @@ func TestPgsmFingerprintText_CorrelatedAppend(t *testing.T) {
         ->  Index Scan using d_key on items d
               Index Cond: (k = `
 	tail := "\n        ->  Seq Scan on trailing e\n              Filter: (" + strings.Repeat("flag OR ", 28) + "last_flag)"
-	covered := func(outer string) string { return pgsmFingerprintText(head+outer+".k)"+tail, false) }
+	covered := func(outer string) string { return PgsmFingerprintText(head+outer+".k)"+tail, false) }
 	require.Contains(t, covered("a"), tail)
 	require.NotContains(t, covered("b"), "trailing")
 }
@@ -688,10 +688,10 @@ func TestPgsmFingerprintText_NestedAppend(t *testing.T) {
 		return b.String()
 	}
 	fp := func(text string) string {
-		require.Less(t, len(text), pgsmPlanTextLimit)
-		covered := pgsmFingerprintText(text, false)
+		require.Less(t, len(text), PgsmPlanTextLimit)
+		covered := PgsmFingerprintText(text, false)
 		require.Contains(t, covered, "Seq Scan on other x")
-		return planFingerprint(parseTextPlan(covered))
+		return Fingerprint(ParseText(covered))
 	}
 	require.Equal(t, fp(plan(2)), fp(plan(8)))
 }
@@ -709,9 +709,9 @@ func TestPgsmFingerprintText_PrunedPartitions(t *testing.T) {
 			"        Index Cond: (id = e.dim_id)"
 	}
 	for pad := range pgsmFingerprintBudget {
-		short := pgsmFingerprintText(plan("events_9", "events_10", pad), false)
-		long := pgsmFingerprintText(plan("events_10", "events_11", pad), false)
-		require.Equal(t, planFingerprint(parseTextPlan(short)), planFingerprint(parseTextPlan(long)), "pad %d", pad)
+		short := PgsmFingerprintText(plan("events_9", "events_10", pad), false)
+		long := PgsmFingerprintText(plan("events_10", "events_11", pad), false)
+		require.Equal(t, Fingerprint(ParseText(short)), Fingerprint(ParseText(long)), "pad %d", pad)
 	}
 }
 
@@ -868,12 +868,12 @@ func TestRenderPlanText(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			plan, err := parseExplainJSON([]byte(readPlanJSON(t, tc.fixture)))
+			plan, err := ParseJSON([]byte(readPlanJSON(t, tc.fixture)))
 			require.NoError(t, err)
 			text := renderPlanText(plan.root)
 			assert.Equal(t, tc.want, text)
 			// The rendering reads back as a plan of the same shape.
-			assert.Len(t, parseTextPlan(text), len(planRows(plan.root)))
+			assert.Len(t, ParseText(text), len(planRows(plan.root)))
 		})
 	}
 }
@@ -883,9 +883,9 @@ func TestRenderPlanText(t *testing.T) {
 // values were produced by the released implementation for every query-plan fixture.
 func TestPlanFingerprint_PinnedValues(t *testing.T) {
 	type fingerprints struct {
-		generic        string // planFingerprint of an EXPLAIN (FORMAT JSON) plan
+		generic        string // Fingerprint of an EXPLAIN (FORMAT JSON) plan
 		renderedSHA256 string // first 8 bytes of the SHA-256 of renderPlanText, the plan text an event carries
-		recorded       string // planFingerprint of a recorded text plan
+		recorded       string // Fingerprint of a recorded text plan
 		pgsm           string // the same through the pg_stat_monitor budget, complete text
 		pgsmCut        string // the same through the pg_stat_monitor budget, text flagged as cut
 	}
@@ -914,20 +914,20 @@ func TestPlanFingerprint_PinnedValues(t *testing.T) {
 		require.NoError(t, err)
 		name := filepath.Base(path)
 		if strings.HasSuffix(name, ".json") {
-			plan, err := parseExplainJSON(data)
+			plan, err := ParseJSON(data)
 			require.NoError(t, err, name)
 			sum := sha256.Sum256([]byte(renderPlanText(plan.root)))
 			got[name] = fingerprints{
-				generic:        planFingerprint(planRows(plan.root)),
+				generic:        Fingerprint(planRows(plan.root)),
 				renderedSHA256: fmt.Sprintf("%x", sum[:8]),
 			}
 			continue
 		}
 		text := string(data)
 		got[name] = fingerprints{
-			recorded: planFingerprint(parseTextPlan(text)),
-			pgsm:     planFingerprint(parseTextPlan(pgsmFingerprintText(text, false))),
-			pgsmCut:  planFingerprint(parseTextPlan(pgsmFingerprintText(text, true))),
+			recorded: Fingerprint(ParseText(text)),
+			pgsm:     Fingerprint(ParseText(PgsmFingerprintText(text, false))),
+			pgsmCut:  Fingerprint(ParseText(PgsmFingerprintText(text, true))),
 		}
 	}
 	assert.Equal(t, want, got)

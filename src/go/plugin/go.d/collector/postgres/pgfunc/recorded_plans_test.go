@@ -137,7 +137,7 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 		plans     []providerPlan
 		status    int
 		message   string
-		wantRows  []planRow
+		wantRows  []Row
 		wantHelp  []string
 		wantPlans []string // plan selector IDs
 		default_  string
@@ -161,7 +161,7 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 				{id: "-222", calls: 5, totalTime: 30, rows: 5, seen: seenAt, text: subplan, allTime: 100},
 			},
 			status:   200,
-			wantRows: parseTextPlan(indexOnly),
+			wantRows: ParseText(indexOnly),
 			wantHelp: []string{
 				"Recorded plan 111 from pg_stat_monitor",
 				"35 calls",
@@ -181,7 +181,7 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 				{id: "-222", calls: 5, totalTime: 30, text: subplan, withText: true, allTime: 100},
 			},
 			status:    200,
-			wantRows:  parseTextPlan(subplan),
+			wantRows:  ParseText(subplan),
 			wantHelp:  []string{"Recorded plan -222 from pg_stat_monitor"},
 			wantPlans: []string{planChoiceAuto, planChoiceGeneric, "111", "-222"},
 			default_:  "-222",
@@ -213,7 +213,7 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 			recordedOnly: reasonModifiesData,
 			plans:        onePlan,
 			status:       200,
-			wantRows:     parseTextPlan(indexOnly),
+			wantRows:     ParseText(indexOnly),
 			wantHelp:     []string{"Recorded plan 7"},
 			wantPlans:    []string{planChoiceAuto, planChoiceGeneric, "7"},
 			default_:     planChoiceAuto,
@@ -223,7 +223,7 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 			recordedOnly: reasonRolePrivilege,
 			plans:        onePlan,
 			status:       200,
-			wantRows:     parseTextPlan(indexOnly),
+			wantRows:     ParseText(indexOnly),
 			wantHelp:     []string{"Recorded plan 7"},
 			wantPlans:    []string{planChoiceAuto, planChoiceGeneric, "7"},
 			default_:     planChoiceAuto,
@@ -345,11 +345,11 @@ func TestFuncQueryPlan_RecordedPlanCut(t *testing.T) {
 	resp := pt.handle(funcapi.RawMethodRequest{})
 	require.Equal(t, 200, resp.Status, resp.Message)
 
-	rows := parseTextPlan(cut)
-	marker := planRow{
-		id:      len(rows) + 1,
-		node:    "(plan cut: pg_stat_monitor keeps at most 1023 bytes of plan text)",
-		details: "The rest of the recorded plan is missing.",
+	rows := ParseText(cut)
+	marker := Row{
+		ID:      len(rows) + 1,
+		Node:    "(plan cut: pg_stat_monitor keeps at most 1023 bytes of plan text)",
+		Details: "The rest of the recorded plan is missing.",
 	}
 	assert.Equal(t, planData(append(rows, marker)), resp.Data)
 	assert.Contains(t, resp.Help, "This plan reached that limit")
@@ -402,7 +402,7 @@ func TestFuncQueryPlan_AuroraRecordedPlans(t *testing.T) {
 	})
 	require.Equal(t, 200, resp.Status, resp.Message)
 
-	assert.Equal(t, planData(parseTextPlan(costs)), resp.Data)
+	assert.Equal(t, planData(ParseText(costs)), resp.Data)
 	assert.Contains(t, resp.Help, "Recorded plan 1602979607 from Aurora PostgreSQL (aurora_stat_plans)")
 	assert.Contains(t, resp.Help, "Aurora normalizes the statement text, but the plan text keeps the literal values")
 	ids, defaults := planOptionIDs(t, resp)
@@ -442,7 +442,7 @@ func TestAuroraCaptureContent(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, auroraCaptureContent(parseTextPlan(tc.text)))
+			assert.Equal(t, tc.want, auroraCaptureContent(ParseText(tc.text)))
 		})
 	}
 }

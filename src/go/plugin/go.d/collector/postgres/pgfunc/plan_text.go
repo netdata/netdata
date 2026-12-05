@@ -140,16 +140,16 @@ func planQuoteEnd(text string, start int) int {
 	return len(text)
 }
 
-// parseTextPlan reads a plan in PostgreSQL's text EXPLAIN format, as pg_stat_monitor and Aurora record it, into the
+// ParseText reads a plan in PostgreSQL's text EXPLAIN format, as pg_stat_monitor and Aurora record it, into the
 // rows of the plan table. The Node column keeps each node line as recorded. It never fails: a line it cannot place
 // becomes a detail of the closest node, so a cut plan shows what it holds.
-func parseTextPlan(text string) []planRow {
+func ParseText(text string) []Row {
 	return parseTextPlanLines(textPlanLines(text))
 }
 
 // parseTextPlanLines accepts a whole plan or a member starting with a child arrow.
-func parseTextPlanLines(lines []string) []planRow {
-	var rows []planRow
+func parseTextPlanLines(lines []string) []Row {
+	var rows []Row
 	var stack []textPlanFrame
 	for _, line := range lines {
 		line = strings.TrimRight(line, " \t\r")
@@ -176,10 +176,10 @@ func parseTextPlanLines(lines []string) []planRow {
 
 		if label, ok := strings.CutPrefix(content, "->  "); ok {
 			parent := rows[top.row]
-			row := textPlanNode(line, label, len(rows)+1, parent.id, parent.depth+1)
+			row := textPlanNode(line, label, len(rows)+1, parent.ID, parent.Depth+1)
 			switch {
 			case top.header != "" && col > top.headerCol:
-				row.relationship = top.header
+				row.Relationship = top.header
 			case col <= top.propCol:
 				top.header = "" // ordinary children follow the initplans
 			}
@@ -201,30 +201,30 @@ func parseTextPlanLines(lines []string) []planRow {
 }
 
 // textPlanNode reads one node line: label first, then optional estimates and measurements.
-func textPlanNode(line, label string, id, parent, depth int) planRow {
-	row := planRow{
-		id:     id,
-		parent: parent,
-		depth:  depth,
-		node:   line,
+func textPlanNode(line, label string, id, parent, depth int) Row {
+	row := Row{
+		ID:     id,
+		Parent: parent,
+		Depth:  depth,
+		Node:   line,
 	}
 	label, suffix := cutTextPlanSuffix(label)
 	if suffix != "" {
 		if m := textPlanCosts.FindStringSubmatch(suffix); m != nil {
-			row.startupCost, _ = strconv.ParseFloat(m[1], 64)
-			row.totalCost, _ = strconv.ParseFloat(m[2], 64)
-			row.rows = json.Number(m[3])
-			row.width, _ = strconv.ParseInt(m[4], 10, 64)
-			row.estimated = true
+			row.StartupCost, _ = strconv.ParseFloat(m[1], 64)
+			row.TotalCost, _ = strconv.ParseFloat(m[2], 64)
+			row.Rows = json.Number(m[3])
+			row.Width, _ = strconv.ParseInt(m[4], 10, 64)
+			row.Estimated = true
 		}
 		if m := textPlanActual.FindStringSubmatch(suffix); m != nil {
-			row.details = "Actual: " + m[1]
+			row.Details = "Actual: " + m[1]
 		} else if strings.Contains(suffix, "(never executed)") {
-			row.details = "Actual: never executed"
+			row.Details = "Actual: never executed"
 		}
 	}
-	row.label, row.index, row.relation = textPlanTarget(label)
-	row.nodeType = strings.TrimSuffix(row.label.name, " Backward")
+	row.label, row.Index, row.Relation = textPlanTarget(label)
+	row.NodeType = strings.TrimSuffix(row.label.name, " Backward")
 	return row
 }
 
@@ -319,19 +319,19 @@ func cutPlanIdentifierPart(s string) (part, rest string) {
 }
 
 // addTextPlanProperty files a "Key: value" line under conditions, output or details, keeping the recorded order.
-func addTextPlanProperty(row *planRow, line string) {
+func addTextPlanProperty(row *Row, line string) {
 	key, value, ok := strings.Cut(line, ": ")
 	if !ok || !isTextPlanKey(key) {
-		row.details = joinPlanText(row.details, line)
+		row.Details = joinPlanText(row.Details, line)
 		return
 	}
 	switch {
 	case isConditionKey(key):
-		row.conditions = joinPlanText(row.conditions, line)
+		row.Conditions = joinPlanText(row.Conditions, line)
 	case key == "Output":
-		row.output = joinPlanText(row.output, value)
+		row.Output = joinPlanText(row.Output, value)
 	default:
-		row.details = joinPlanText(row.details, line)
+		row.Details = joinPlanText(row.Details, line)
 	}
 }
 
@@ -352,8 +352,8 @@ func joinPlanText(have, add string) string {
 	return have + "; " + add
 }
 
-// textPlanRootLabel returns the label of a plan's first line, without its estimates, for selector labels.
-func textPlanRootLabel(line string) string {
+// TextLabel returns the label of a plan's first line, without its estimates, for selector labels.
+func TextLabel(line string) string {
 	label, _ := cutTextPlanSuffix(strings.TrimSpace(line))
 	return label
 }

@@ -42,8 +42,8 @@ type fingerprintNode struct {
 	Children     []json.RawMessage `json:"k,omitempty"`
 }
 
-// planFingerprint returns the fingerprint of plan rows, from planRows or parseTextPlan.
-func planFingerprint(rows []planRow) string {
+// Fingerprint returns the fingerprint of plan rows, from Plan.Rows or ParseText.
+func Fingerprint(rows []Row) string {
 	if len(rows) == 0 {
 		return ""
 	}
@@ -54,28 +54,28 @@ func planFingerprint(rows []planRow) string {
 
 // planShape encodes a plan in its enclosing scan scope. When printed node sizes are supplied,
 // it also totals the bytes charged to this subtree, counting alike Append members once at every level.
-func planShape(rows []planRow, root *scanBindings, nodeSizes []int) (json.RawMessage, int) {
+func planShape(rows []Row, root *scanBindings, nodeSizes []int) (json.RawMessage, int) {
 	children := make(map[int][]int, len(rows))
 	scopes := make([]*scanBindings, len(rows)+1)
 	scopes[0] = root
 	for i, row := range rows {
-		children[row.parent] = append(children[row.parent], i)
-		scope := scopes[row.parent]
-		if row.parent != 0 && isAppendNode(rows[row.parent-1].label.name) {
+		children[row.Parent] = append(children[row.Parent], i)
+		scope := scopes[row.Parent]
+		if row.Parent != 0 && isAppendNode(rows[row.Parent-1].label.name) {
 			scope = scope.member()
 		}
 		scope.bind(row.label.alias)
-		scopes[row.id] = scope
+		scopes[row.ID] = scope
 	}
 	var encode func(i int) (json.RawMessage, int)
 	encode = func(i int) (json.RawMessage, int) {
 		row := rows[i]
 		node := fingerprintNode{
 			Name:         row.label.name,
-			Relationship: normalizePlanExpr(row.relationship, nil),
+			Relationship: normalizePlanExpr(row.Relationship, nil),
 		}
-		scope := scopes[row.id]
-		node.Conditions = normalizePredicates(row.conditions, scope.normalizePredicate)
+		scope := scopes[row.ID]
+		node.Conditions = normalizePredicates(row.Conditions, scope.normalizePredicate)
 		if scope.outer == nil {
 			node.Object, node.Index = row.label.object, row.label.index
 		} else if row.label.baseName() == "Function Scan" {
@@ -91,7 +91,7 @@ func planShape(rows []planRow, root *scanBindings, nodeSizes []int) (json.RawMes
 				charged = make(pgsmMemberSet)
 			}
 		}
-		for _, c := range children[row.id] {
+		for _, c := range children[row.ID] {
 			child, childSize := encode(c)
 			node.Children = append(node.Children, child)
 			size += charged.charge(child, childSize)
@@ -511,13 +511,13 @@ func qualifierAt(s string, i int) bool {
 
 // pgsmFingerprintBudget is how much of a pg_stat_monitor plan its fingerprint covers, in bytes of plan text with its
 // constants replaced (normalizePlanExpr): its first nodes, while they fit. pg_stat_monitor cuts plan text at
-// pgsmPlanTextLimit bytes, so the plans of one statement for longer or shorter constants are cut after other nodes.
+// PgsmPlanTextLimit bytes, so the plans of one statement for longer or shorter constants are cut after other nodes.
 // They share the covered nodes while each text holds them and the line of the node after them whole: what the
 // constants take beyond the one byte the budget counts for each, the names in Append members, and the members alike
 // an earlier one, which the budget does not count, have the rest of the limit less that line.
 const pgsmFingerprintBudget = 512
 
-// pgsmFingerprintText returns the part of a pg_stat_monitor plan text its fingerprint covers: whole nodes, the first
+// PgsmFingerprintText returns the part of a pg_stat_monitor plan text its fingerprint covers: whole nodes, the first
 // one always, while the text with its constants replaced stays within pgsmFingerprintBudget bytes. A member of an
 // Append or Merge Append counts its shape (pgsmMemberShape) with its children, and a member alike an earlier one
 // counts nothing, as the fingerprint counts it once: a new partition scanned like the others, or values that select
@@ -526,7 +526,7 @@ const pgsmFingerprintBudget = 512
 // A cut text first loses its last line, which may hold a part of a node or a property, and its last node, which may
 // have lost properties or children: whether all of it fits the budget is unknown. Only the top node, when it is the
 // last, keeps its line.
-func pgsmFingerprintText(text string, truncated bool) string {
+func PgsmFingerprintText(text string, truncated bool) string {
 	lines := textPlanLines(text)
 	if truncated {
 		lines = lines[:len(lines)-1]
