@@ -231,6 +231,10 @@ func TestOwnershipLifetimePassiveAdd(t *testing.T) {
 				require.Zero(t, h.consumer.released(gateJobID))
 			} else {
 				h.waitUnregistered()
+				// The record's next commit finds no registration and keeps no claim.
+				require.Equal(t, 200, h.command([]string{gateExternal, "disable"}, ""))
+				claim, _ := h.generation.dyncfg.OwnershipClaim(gateJobID)
+				require.Nil(t, claim)
 			}
 			h.claimsAgree()
 		})

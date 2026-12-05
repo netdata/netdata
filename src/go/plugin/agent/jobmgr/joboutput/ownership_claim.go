@@ -156,7 +156,8 @@ func (dcjc *DynCfgJobController) OwnershipClaim(id string) (claim *OwnershipClai
 // prepareOwnershipClaim derives the claim of a delta about to commit and
 // returns the gate reconcile for its apply, nil when the job has no claim
 // before or after. The prior claim is the gate's registration: a dormant
-// claim the gate released at its deadline is no claim.
+// claim the gate released at its deadline is no claim, and the commit clears
+// it from the record.
 func (dcjc *DynCfgJobController) prepareOwnershipClaim(delta *candidateDelta) func() {
 	gate := dcjc.ownershipGate()
 	if gate == nil || delta.Decision.Ignored {
@@ -174,11 +175,11 @@ func (dcjc *DynCfgJobController) prepareOwnershipClaim(delta *candidateDelta) fu
 			}
 		}
 	}
-	if prior == nil && (!delta.resolution.known || !delta.resolution.shared) {
-		return nil
-	}
 	next := nextClaim(prior, delta)
-	delta.after.claim = next
+	delta.after.claim = next // a claim the gate released ends here too
+	if prior == nil && next == nil {
+		return nil // nothing registered before or after
+	}
 	id := delta.name
 	if next == nil {
 		return func() { gate.Release(id) }
