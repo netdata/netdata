@@ -3,7 +3,6 @@
 package explain
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -22,12 +21,8 @@ func renderPlanText(root *planNode) string {
 			propCol = arrowCol + 6
 		}
 		b.WriteString(nodeLabel(n))
-		rows, ok := n.fields["Plan Rows"].(json.Number)
-		if !ok {
-			rows = "0"
-		}
 		fmt.Fprintf(&b, "  (cost=%.2f..%.2f rows=%s width=%.0f)\n",
-			n.number("Startup Cost"), n.number("Total Cost"), rows, n.number("Plan Width"))
+			n.number("Startup Cost"), n.number("Total Cost"), n.rowEstimate(), n.number("Plan Width"))
 		conditions, details := nodeProperties(n)
 		for _, prop := range slices.Concat(conditions, details) {
 			b.WriteString(strings.Repeat(" ", propCol))

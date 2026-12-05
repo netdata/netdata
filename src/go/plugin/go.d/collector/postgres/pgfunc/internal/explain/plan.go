@@ -95,6 +95,15 @@ func (n *planNode) number(key string) float64 {
 	return f
 }
 
+// rowEstimate returns the node's "Plan Rows", or "0" when the plan has none, for the table and the rendered text alike.
+func (n *planNode) rowEstimate() json.Number {
+	rows, ok := n.fields["Plan Rows"].(json.Number)
+	if !ok {
+		return "0"
+	}
+	return rows
+}
+
 func (n *planNode) flag(key string) bool {
 	b, _ := n.fields[key].(bool)
 	return b

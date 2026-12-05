@@ -77,11 +77,7 @@ func planRows(root *planNode) []Row {
 	var rows []Row
 	var walk func(n *planNode, parent, depth int)
 	walk = func(n *planNode, parent, depth int) {
-		estimate, ok := n.fields["Plan Rows"].(json.Number)
-		if !ok {
-			estimate = "0"
-		}
-		conditions, details := planProperties(n)
+		conditions, details := nodeProperties(n)
 		identity, display := jsonNodeIdentity(n)
 		row := Row{
 			ID:           len(rows) + 1,
@@ -95,11 +91,11 @@ func planRows(root *planNode) []Row {
 			Index:        n.text("Index Name"),
 			StartupCost:  n.number("Startup Cost"),
 			TotalCost:    n.number("Total Cost"),
-			PlanRows:     estimate,
+			PlanRows:     n.rowEstimate(),
 			Width:        int64(math.Round(n.number("Plan Width"))),
 			Estimated:    true,
-			Conditions:   conditions,
-			Details:      details,
+			Conditions:   strings.Join(conditions, "; "),
+			Details:      strings.Join(details, "; "),
 			Output:       formatValue(n.fields["Output"]),
 		}
 		if row.Relationship == "" {
@@ -264,12 +260,6 @@ func isPropertyKey(key string) bool {
 		}
 	}
 	return key != ""
-}
-
-// planProperties formats conditions and details as sorted "Key: value" pairs.
-func planProperties(n *planNode) (string, string) {
-	conditions, details := nodeProperties(n)
-	return strings.Join(conditions, "; "), strings.Join(details, "; ")
 }
 
 // nodeProperties returns the conditions and details of a node as sorted "Key: value" pairs.
