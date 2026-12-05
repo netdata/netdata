@@ -9,8 +9,7 @@ import (
 )
 
 func cachestatMapRow(row pidtracker.Row[native.Snapshot], origin native.Snapshot) pidshm.CachestatRow {
-	// Apps and cgroups derive their ratios from cumulative v6 counters. Keep
-	// the counters relative to the verified process's first BPF snapshot.
+	// The v6 cumulative fields are relative to the verified process's first snapshot.
 	relative := func(c native.Snapshot) pidshm.Counters {
 		return pidshm.Counters{
 			MarkPageAccessed:   uint32(c.MarkPageAccessed - origin.MarkPageAccessed),
